@@ -1,0 +1,20 @@
+connected: true
+insert: affected 1 id Some(1)
+text insert: affected 2 id Some(2)
+binary: [Int(1), Text("Ada ✓"), Int(36), Int(4000000000), Text("18446744073709551615"), Float(9.5), Float(0.25), Text("12.50"), Bytes([0, 1, 255]), Text("1815-12-10"), Text("2025-12-10 13:05:09.123456"), Text("-838:59:59"), Null]
+text:   [Int(1), Text("Ada ✓"), Int(36), Int(4000000000), Text("18446744073709551615"), Float(9.5), Float(0.25), Text("12.50"), Bytes([0, 1, 255]), Text("1815-12-10"), Text("2025-12-10 13:05:09.123456"), Text("-838:59:59"), Null]
+columns: id,name,age,visits,big,score,ratio,balance,photo,born,seen,lasted,NULL
+cache: size 3 hits 4 misses 3
+duplicate: unique=true code=1062 broken=false
+syntax: 1064
+parameter count: bad parameter: the statement takes 2 parameters, but 1 were given
+still works: 2
+deleted 3 in transaction: true
+after rollback: 3 rows, in transaction: false
+failed transaction: true ages kept: 77
+batch variables: 3
+pool: total 12 open <= 3: true
+big value: 300000
+tls: true
+plain login: tls=false answer=42
+wrong password: auth error

@@ -1,0 +1,453 @@
+// Building and reading protocol messages (spec/databases.md, DB9).
+
+use db.{DbError}
+
+/// A message being built: integers in either byte order, NUL-terminated strings, and raw bytes appended in turn.
+///
+/// ```
+/// # use dbnet.{Writer}
+/// let mut w = Writer.new()
+/// w.u8(81)
+/// w.i32_be(258)
+/// w.cstr("hi")
+/// assert_eq(w.bytes, [81 as u8, 0, 0, 1, 2, 104, 105, 0].to_list())
+/// ```
+struct Writer : Clone, Debug {
+    bytes: List<u8>,
+}
+
+Writer {
+    /// An empty message.
+    ///
+    /// ```
+    /// # use dbnet.{Writer}
+    /// assert_eq(Writer.new().len(), 0)
+    /// ```
+    fn new(): Writer {
+        Writer { bytes: List<u8>.new() }
+    }
+
+    /// How many bytes the message has.
+    ///
+    /// ```
+    /// # use dbnet.{Writer}
+    /// let mut w = Writer.new()
+    /// w.u16_le(1)
+    /// assert_eq(w.len(), 2)
+    /// ```
+    fn len(&self): usize {
+        self.bytes.len()
+    }
+
+    /// Appends a byte.
+    ///
+    /// ```
+    /// # use dbnet.{Writer}
+    /// let mut w = Writer.new()
+    /// w.u8(7)
+    /// assert_eq(w.bytes[0], 7)
+    /// ```
+    fn u8(&mut self, value: u8) {
+        self.bytes.push(value)
+    }
+
+    /// Appends `value` as two bytes, most significant first.
+    ///
+    /// ```
+    /// # use dbnet.{Writer}
+    /// let mut w = Writer.new()
+    /// w.i16_be(-2)
+    /// assert_eq(w.bytes, [255 as u8, 254].to_list())
+    /// ```
+    fn i16_be(&mut self, value: i16) {
+        let v = value as u16
+        self.bytes.push((v >> 8) as u8)
+        self.bytes.push(v as u8)
+    }
+
+    /// Appends `value` as four bytes, most significant first.
+    ///
+    /// ```
+    /// # use dbnet.{Writer}
+    /// let mut w = Writer.new()
+    /// w.i32_be(1)
+    /// assert_eq(w.bytes, [0 as u8, 0, 0, 1].to_list())
+    /// ```
+    fn i32_be(&mut self, value: i32) {
+        let v = value as u32
+        self.bytes.push((v >> 24) as u8)
+        self.bytes.push((v >> 16) as u8)
+        self.bytes.push((v >> 8) as u8)
+        self.bytes.push(v as u8)
+    }
+
+    /// Appends `value` as two bytes, least significant first.
+    ///
+    /// ```
+    /// # use dbnet.{Writer}
+    /// let mut w = Writer.new()
+    /// w.u16_le(258)
+    /// assert_eq(w.bytes, [2 as u8, 1].to_list())
+    /// ```
+    fn u16_le(&mut self, value: u16) {
+        self.bytes.push(value as u8)
+        self.bytes.push((value >> 8) as u8)
+    }
+
+    /// Appends `value` as three bytes, least significant first (MySQL's packet length).
+    ///
+    /// ```
+    /// # use dbnet.{Writer}
+    /// let mut w = Writer.new()
+    /// w.u24_le(65536)
+    /// assert_eq(w.bytes, [0 as u8, 0, 1].to_list())
+    /// ```
+    fn u24_le(&mut self, value: u32) {
+        self.bytes.push(value as u8)
+        self.bytes.push((value >> 8) as u8)
+        self.bytes.push((value >> 16) as u8)
+    }
+
+    /// Appends `value` as four bytes, least significant first.
+    ///
+    /// ```
+    /// # use dbnet.{Writer}
+    /// let mut w = Writer.new()
+    /// w.u32_le(1)
+    /// assert_eq(w.bytes, [1 as u8, 0, 0, 0].to_list())
+    /// ```
+    fn u32_le(&mut self, value: u32) {
+        self.u16_le(value as u16)
+        self.u16_le((value >> 16) as u16)
+    }
+
+    /// Appends `value` as eight bytes, least significant first.
+    ///
+    /// ```
+    /// # use dbnet.{Writer}
+    /// let mut w = Writer.new()
+    /// w.u64_le(256)
+    /// assert_eq(w.bytes, [0 as u8, 1, 0, 0, 0, 0, 0, 0].to_list())
+    /// ```
+    fn u64_le(&mut self, value: u64) {
+        self.u32_le(value as u32)
+        self.u32_le((value >> 32) as u32)
+    }
+
+    /// Appends the bytes of `value`, an IEEE 754 double, least significant first.
+    ///
+    /// ```
+    /// # use dbnet.{Writer}
+    /// let mut w = Writer.new()
+    /// w.f64_le(1.0)
+    /// assert_eq(w.bytes[7], 63)
+    /// ```
+    fn f64_le(&mut self, value: f64) {
+        self.u64_le(value.to_bits())
+    }
+
+    /// Appends the bytes of `text` and a NUL.
+    ///
+    /// ```
+    /// # use dbnet.{Writer}
+    /// let mut w = Writer.new()
+    /// w.cstr("a")
+    /// assert_eq(w.bytes, [97 as u8, 0].to_list())
+    /// ```
+    fn cstr(&mut self, text: str) {
+        for b in text.as_bytes().iter() {
+            self.bytes.push(b)
+        }
+        self.bytes.push(0)
+    }
+
+    /// Appends `data` as it is.
+    ///
+    /// ```
+    /// # use dbnet.{Writer}
+    /// let mut w = Writer.new()
+    /// w.put([1 as u8, 2].to_list().as_slice())
+    /// assert_eq(w.len(), 2)
+    /// ```
+    fn put(&mut self, data: [u8]) {
+        for b in data.iter() {
+            self.bytes.push(b)
+        }
+    }
+
+    /// Writes `value` as four bytes, most significant first, over the bytes at `at` (a length filled in later).
+    ///
+    /// ```
+    /// # use dbnet.{Writer}
+    /// let mut w = Writer.new()
+    /// w.i32_be(0)
+    /// w.patch_i32_be(0, 4)
+    /// assert_eq(w.bytes, [0 as u8, 0, 0, 4].to_list())
+    /// ```
+    fn patch_i32_be(&mut self, at: usize, value: i32) {
+        let v = value as u32
+        self.bytes[at] = (v >> 24) as u8
+        self.bytes[at + 1] = (v >> 16) as u8
+        self.bytes[at + 2] = (v >> 8) as u8
+        self.bytes[at + 3] = v as u8
+    }
+
+    /// Writes `value` as four bytes, least significant first, over the bytes at `at`.
+    ///
+    /// ```
+    /// # use dbnet.{Writer}
+    /// let mut w = Writer.new()
+    /// w.u32_le(0)
+    /// w.patch_u32_le(0, 5)
+    /// assert_eq(w.bytes, [5 as u8, 0, 0, 0].to_list())
+    /// ```
+    fn patch_u32_le(&mut self, at: usize, value: u32) {
+        self.bytes[at] = value as u8
+        self.bytes[at + 1] = (value >> 8) as u8
+        self.bytes[at + 2] = (value >> 16) as u8
+        self.bytes[at + 3] = (value >> 24) as u8
+    }
+}
+
+/// Reads a message from the front: each call takes the next field, and running out of bytes is a `Protocol` error.
+///
+/// ```
+/// # use dbnet.{Reader}
+/// let data = [0 as u8, 0, 1, 0, 104, 105, 0, 9].to_list()
+/// let mut r = Reader.new(data)
+/// assert_eq(r.i32_be().unwrap(), 256)
+/// assert_eq(r.cstr().unwrap().as_str(), "hi")
+/// assert_eq(r.u8().unwrap(), 9)
+/// assert(r.u8().is_err())
+/// ```
+struct Reader : Clone, Debug {
+    priv data: List<u8>,
+    priv pos: usize,
+}
+
+Reader {
+    /// A reader at the start of `data`.
+    ///
+    /// ```
+    /// # use dbnet.{Reader}
+    /// assert_eq(Reader.new(List<u8>.new()).remaining(), 0)
+    /// ```
+    fn new(data: List<u8>): Reader {
+        Reader { data: data, pos: 0 }
+    }
+
+    /// How many bytes are left.
+    ///
+    /// ```
+    /// # use dbnet.{Reader}
+    /// assert_eq(Reader.new([1 as u8].to_list()).remaining(), 1)
+    /// ```
+    fn remaining(&self): usize {
+        self.data.len() - self.pos
+    }
+
+    /// The position of the next byte.
+    ///
+    /// ```
+    /// # use dbnet.{Reader}
+    /// assert_eq(Reader.new([1 as u8].to_list()).position(), 0)
+    /// ```
+    fn position(&self): usize {
+        self.pos
+    }
+
+    priv fn need(&self, count: usize): Result<(), DbError> {
+        if self.data.len() - self.pos < count {
+            return Result.Err(DbError.Protocol(format("a message ended early: {} more bytes were expected", count)))
+        }
+        Result.Ok(())
+    }
+
+    /// The next byte.
+    ///
+    /// ```
+    /// # use dbnet.{Reader}
+    /// assert_eq(Reader.new([7 as u8].to_list()).u8().unwrap(), 7)
+    /// ```
+    fn u8(&mut self): Result<u8, DbError> {
+        self.need(1)?
+        let b = self.data[self.pos]
+        self.pos = self.pos + 1
+        Result.Ok(b)
+    }
+
+    /// The byte after the next one, without taking anything.
+    ///
+    /// ```
+    /// # use dbnet.{Reader}
+    /// assert_eq(Reader.new([7 as u8].to_list()).peek(), Option.Some(7))
+    /// ```
+    fn peek(&self): Option<u8> {
+        if self.pos < self.data.len() {
+            return Option.Some(self.data[self.pos])
+        }
+        Option.None
+    }
+
+    /// The next two bytes, most significant first.
+    ///
+    /// ```
+    /// # use dbnet.{Reader}
+    /// assert_eq(Reader.new([255 as u8, 255].to_list()).i16_be().unwrap(), -1)
+    /// ```
+    fn i16_be(&mut self): Result<i16, DbError> {
+        self.need(2)?
+        let v = ((self.data[self.pos] as u16) << 8) | (self.data[self.pos + 1] as u16)
+        self.pos = self.pos + 2
+        Result.Ok(v as i16)
+    }
+
+    /// The next four bytes, most significant first.
+    ///
+    /// ```
+    /// # use dbnet.{Reader}
+    /// assert_eq(Reader.new([255 as u8, 255, 255, 254].to_list()).i32_be().unwrap(), -2)
+    /// ```
+    fn i32_be(&mut self): Result<i32, DbError> {
+        self.need(4)?
+        let mut v: u32 = 0
+        for i in 0..4 as usize {
+            v = (v << 8) | (self.data[self.pos + i] as u32)
+        }
+        self.pos = self.pos + 4
+        Result.Ok(v as i32)
+    }
+
+    /// The next two bytes, least significant first.
+    ///
+    /// ```
+    /// # use dbnet.{Reader}
+    /// assert_eq(Reader.new([1 as u8, 2].to_list()).u16_le().unwrap(), 513)
+    /// ```
+    fn u16_le(&mut self): Result<u16, DbError> {
+        self.need(2)?
+        let v = (self.data[self.pos] as u16) | ((self.data[self.pos + 1] as u16) << 8)
+        self.pos = self.pos + 2
+        Result.Ok(v)
+    }
+
+    /// The next three bytes, least significant first.
+    ///
+    /// ```
+    /// # use dbnet.{Reader}
+    /// assert_eq(Reader.new([1 as u8, 0, 1].to_list()).u24_le().unwrap(), 65537)
+    /// ```
+    fn u24_le(&mut self): Result<u32, DbError> {
+        self.need(3)?
+        let v =
+            (self.data[self.pos] as u32) |
+            ((self.data[self.pos + 1] as u32) << 8) |
+            ((self.data[self.pos + 2] as u32) << 16)
+        self.pos = self.pos + 3
+        Result.Ok(v)
+    }
+
+    /// The next four bytes, least significant first.
+    ///
+    /// ```
+    /// # use dbnet.{Reader}
+    /// assert_eq(Reader.new([1 as u8, 0, 0, 0].to_list()).u32_le().unwrap(), 1)
+    /// ```
+    fn u32_le(&mut self): Result<u32, DbError> {
+        let lo = self.u16_le()? as u32
+        let hi = self.u16_le()? as u32
+        Result.Ok(lo | (hi << 16))
+    }
+
+    /// The next eight bytes, least significant first.
+    ///
+    /// ```
+    /// # use dbnet.{Reader}
+    /// assert_eq(Reader.new([0 as u8, 1, 0, 0, 0, 0, 0, 0].to_list()).u64_le().unwrap(), 256)
+    /// ```
+    fn u64_le(&mut self): Result<u64, DbError> {
+        let lo = self.u32_le()? as u64
+        let hi = self.u32_le()? as u64
+        Result.Ok(lo | (hi << 32))
+    }
+
+    /// The next eight bytes as an IEEE 754 double, least significant first.
+    ///
+    /// ```
+    /// # use dbnet.{Reader}
+    /// assert_eq(Reader.new([0 as u8, 0, 0, 0, 0, 0, 240, 63].to_list()).f64_le().unwrap(), 1.0)
+    /// ```
+    fn f64_le(&mut self): Result<f64, DbError> {
+        Result.Ok(f64.from_bits(self.u64_le()?))
+    }
+
+    /// The next four bytes as an IEEE 754 single, least significant first.
+    ///
+    /// ```
+    /// # use dbnet.{Reader}
+    /// assert_eq(Reader.new([0 as u8, 0, 128, 63].to_list()).f32_le().unwrap(), 1.0)
+    /// ```
+    fn f32_le(&mut self): Result<f32, DbError> {
+        Result.Ok(f32.from_bits(self.u32_le()?))
+    }
+
+    /// The next `count` bytes.
+    ///
+    /// ```
+    /// # use dbnet.{Reader}
+    /// assert_eq(Reader.new([1 as u8, 2, 3].to_list()).take(2).unwrap(), [1 as u8, 2].to_list())
+    /// ```
+    fn take(&mut self, count: usize): Result<List<u8>, DbError> {
+        self.need(count)?
+        let out = self.data[self.pos..self.pos + count].to_list()
+        self.pos = self.pos + count
+        Result.Ok(out)
+    }
+
+    /// Every byte that is left.
+    ///
+    /// ```
+    /// # use dbnet.{Reader}
+    /// let mut r = Reader.new([1 as u8, 2].to_list())
+    /// let _ = r.u8()
+    /// assert_eq(r.rest(), [2 as u8].to_list())
+    /// ```
+    fn rest(&mut self): List<u8> {
+        let out = self.data[self.pos..self.data.len()].to_list()
+        self.pos = self.data.len()
+        out
+    }
+
+    /// The bytes up to the next NUL, as text; the NUL is taken too.
+    ///
+    /// ```
+    /// # use dbnet.{Reader}
+    /// assert(Reader.new([104 as u8].to_list()).cstr().is_err())
+    /// ```
+    fn cstr(&mut self): Result<String, DbError> {
+        let mut end = self.pos
+        while end < self.data.len() && self.data[end] != 0 {
+            end = end + 1
+        }
+        if end >= self.data.len() {
+            return Result.Err(DbError.Protocol("a string in a message has no terminating NUL".to_string()))
+        }
+        let out = text(self.data[self.pos..end])?
+        self.pos = end + 1
+        Result.Ok(out)
+    }
+}
+
+/// `bytes` as UTF-8 text, or a `Protocol` error.
+///
+/// ```
+/// # use dbnet
+/// assert_eq(dbnet.text("ok".as_bytes()).unwrap().as_str(), "ok")
+/// assert(dbnet.text([255 as u8].to_list().as_slice()).is_err())
+/// ```
+fn text(bytes: [u8]): Result<String, DbError> {
+    match String.from_utf8(bytes.to_list()) {
+        Result.Ok(s) => Result.Ok(s),
+        Result.Err(_) => Result.Err(DbError.Protocol("the server sent text that is not UTF-8".to_string())),
+    }
+}

@@ -1,0 +1,404 @@
+// A scripted database server for the driver tests (spec/databases.md). A `Server` listens on 127.0.0.1 and a port the
+// system picks, accepts one connection, and plays a list of steps: send bytes, read one request in the protocol's
+// framing, or close. It records a short description of every request it reads, so a test prints what the driver sent.
+
+use dbnet.{Reader, Writer}
+
+enum Step : Clone {
+    /// Writes these bytes.
+    Send(List<u8>),
+    /// Reads one PostgreSQL request: the startup message first, then messages up to a Sync, Query, password, or
+    /// Terminate.
+    ReadPg,
+    /// Reads one MySQL packet.
+    ReadMy,
+    /// Closes the connection.
+    Close,
+}
+
+/// The bytes the server has read and not used yet, over the connection.
+struct Conn {
+    stream: net.TcpStream,
+    pending: List<u8>,
+    start: usize,
+}
+
+Conn {
+    /// Waits until `n` unused bytes are there; false when the client closed first.
+    fn need(&mut self, n: usize): bool {
+        while self.pending.len() - self.start < n {
+            match self.stream.read(&mut self.pending, 4096) {
+                Result.Ok(0) => return false,
+                Result.Ok(_) => {}
+                Result.Err(_) => return false,
+            }
+        }
+        true
+    }
+
+    fn take(&mut self, n: usize): List<u8> {
+        let out = self.pending[self.start..self.start + n].to_list()
+        self.start = self.start + n
+        out
+    }
+}
+
+priv fn be32(b: &List<u8>): usize {
+    ((b[0] as usize) << 24) | ((b[1] as usize) << 16) | ((b[2] as usize) << 8) | (b[3] as usize)
+}
+
+/// The text of a NUL-terminated string at the start of `bytes`.
+priv fn cstr(bytes: [u8]): String {
+    let mut end: usize = 0
+    while end < bytes.len() && bytes[end] != 0 {
+        end = end + 1
+    }
+    String.from_utf8_lossy(bytes[0..end])
+}
+
+/// Reads one PostgreSQL request and describes it: the startup parameters, or the message tags and, for a query or a
+/// password, its text.
+priv fn read_pg(conn: &mut Conn, started: &mut bool): Option<String> {
+    if !*started {
+        *started = true
+        if !conn.need(4) {
+            return Option.None
+        }
+        let length = be32(&conn.take(4))
+        if !conn.need(length - 4) {
+            return Option.None
+        }
+        let body = conn.take(length - 4)
+        let mut parts = List<String>.new()
+        let mut at: usize = 4
+        while at < body.len() && body[at] != 0 {
+            let key = cstr(body[at..body.len()])
+            at = at + key.len() + 1
+            let value = cstr(body[at..body.len()])
+            at = at + value.len() + 1
+            parts.push(format("{}={}", key, value))
+        }
+        return Option.Some(format("startup {}", parts.join(" ")))
+    }
+    let mut tags = List<String>.new()
+    loop {
+        if !conn.need(5) {
+            return Option.None
+        }
+        let head = conn.take(5)
+        let tag = head[0]
+        let length = be32(&head[1..5].to_list())
+        if !conn.need(length - 4) {
+            return Option.None
+        }
+        let body = conn.take(length - 4)
+        tags.push((tag as u32).to_char().unwrap().to_string())
+        if tag == 81 || tag == 112 {
+            tags.push(format("{:?}", cstr(body.as_slice())))
+            return Option.Some(tags.join(" "))
+        }
+        if tag == 83 || tag == 88 {
+            return Option.Some(tags.join(" "))
+        }
+    }
+}
+
+/// Reads one MySQL packet and describes it by its sequence number and its bytes: a command's text, or the bytes in
+/// hexadecimal.
+priv fn read_my(conn: &mut Conn, seq: &mut u8): Option<List<u8>> {
+    if !conn.need(4) {
+        return Option.None
+    }
+    let head = conn.take(4)
+    let length = (head[0] as usize) | ((head[1] as usize) << 8) | ((head[2] as usize) << 16)
+    *seq = head[3] + 1
+    if !conn.need(length) {
+        return Option.None
+    }
+    Option.Some(conn.take(length))
+}
+
+struct Server {
+    listener: net.TcpListener,
+    port: u16,
+    log: Mutex<List<String>>,
+}
+
+Server {
+    fn start(): Server {
+        let listener = net.TcpListener.bind("127.0.0.1:0").unwrap()
+        let port = listener.local_addr().unwrap().port()
+        Server { listener: listener, port: port, log: Mutex.new(List<String>.new()) }
+    }
+
+    /// Plays `steps` on the first connection. A MySQL `Send` gets its packet header here, with the next sequence
+    /// number, when `mysql` is true.
+    fn serve(&self, steps: &List<Step>, mysql: bool) {
+        let (stream, _) = self.listener.accept().unwrap()
+        let mut conn = Conn { stream: stream, pending: List<u8>.new(), start: 0 }
+        let mut started = false
+        let mut seq: u8 = 0
+        for step in steps.iter() {
+            match step {
+                Step.Send(bytes) => {
+                    if mysql {
+                        let mut w = Writer.new()
+                        w.u24_le(bytes.len() as u32)
+                        w.u8(seq)
+                        w.put(bytes.as_slice())
+                        seq = seq + 1
+                        let _ = conn.stream.write_all(w.bytes.as_slice())
+                    } else {
+                        let _ = conn.stream.write_all(bytes.as_slice())
+                    }
+                }
+                Step.ReadPg => {
+                    match read_pg(&mut conn, &mut started) {
+                        Option.Some(text) => self.record(text),
+                        Option.None => self.record("(closed)".to_string()),
+                    }
+                }
+                Step.ReadMy => {
+                    match read_my(&mut conn, &mut seq) {
+                        Option.Some(packet) => self.record(describe_my(&packet)),
+                        Option.None => self.record("(closed)".to_string()),
+                    }
+                }
+                Step.Close => break,
+            }
+        }
+        let mut scratch = List<u8>.new()
+        loop {
+            match conn.stream.read(&mut scratch, 1024) {
+                Result.Ok(0) => break,
+                Result.Ok(_) => {}
+                Result.Err(_) => break,
+            }
+        }
+        let _ = conn.stream.close()
+    }
+
+    priv fn record(&self, text: String) {
+        self.log.lock(|list| list.push(text))
+    }
+
+    fn requests(&self): List<String> {
+        self.log.lock(|list| {
+            let mut copy = List<String>.new()
+            for item in list.iter() {
+                copy.push(item.clone())
+            }
+            copy
+        })
+    }
+}
+
+priv fn describe_my(packet: &List<u8>): String {
+    if !packet.is_empty() && packet[0] == 3 {
+        return format("query {:?}", String.from_utf8_lossy(packet[1..packet.len()]))
+    }
+    if !packet.is_empty() && packet[0] == 1 {
+        return "quit".to_string()
+    }
+    if packet.len() > 32 {
+        // A handshake response: capabilities, size, charset, 23 zeros, the user, the answer, the database, the plugin.
+        let mut r = Reader.new((*packet).clone())
+        let _ = r.take(32).unwrap()
+        let user = r.cstr().unwrap()
+        let length = r.u8().unwrap() as usize
+        let answer = r.take(length).unwrap()
+        let database = r.cstr().unwrap()
+        let plugin = r.cstr().unwrap()
+        return format(
+            "login user={} database={} plugin={} answer={}",
+            user,
+            database,
+            plugin,
+            db.hex(answer.as_slice()),
+        )
+    }
+    format("packet {}", db.hex(packet.as_slice()))
+}
+
+/// Runs `client` against a server that plays `steps`, and returns the requests the server read.
+fn scripted<F: Fn(u16)>(steps: List<Step>, mysql: bool, client: F): List<String> {
+    let server = Server.start()
+    task.scope(|s| {
+        s.spawn(|| server.serve(&steps, mysql))
+        client(server.port)
+    })
+    server.requests()
+}
+
+// ----- PostgreSQL messages ----------------------------------------------------------------------------------------
+
+fn pg(tag: u8, body: [u8]): List<u8> {
+    let mut w = Writer.new()
+    w.u8(tag)
+    w.i32_be((body.len() + 4) as i32)
+    w.put(body)
+    w.bytes
+}
+
+fn pg_auth(kind: i32, extra: [u8]): List<u8> {
+    let mut w = Writer.new()
+    w.i32_be(kind)
+    w.put(extra)
+    pg(82, w.bytes.as_slice())
+}
+
+/// AuthenticationOk, a server_version, the backend key, and ReadyForQuery.
+fn pg_ready(): List<u8> {
+    let mut out = pg_auth(0, List<u8>.new().as_slice())
+    let mut s = Writer.new()
+    s.cstr("server_version")
+    s.cstr("17.0 (scripted)")
+    out.extend_from_slice(pg(83, s.bytes.as_slice()).as_slice())
+    let mut k = Writer.new()
+    k.i32_be(4242)
+    k.i32_be(7)
+    out.extend_from_slice(pg(75, k.bytes.as_slice()).as_slice())
+    out.extend_from_slice(pg(90, [73 as u8].to_list().as_slice()).as_slice())
+    out
+}
+
+/// RowDescription for `id int4, name text`.
+fn pg_columns(): List<u8> {
+    let mut w = Writer.new()
+    w.i16_be(2)
+    for (name, oid) in [("id", 23), ("name", 25)] {
+        w.cstr(name)
+        w.i32_be(0)
+        w.i16_be(0)
+        w.i32_be(oid)
+        w.i16_be(-1)
+        w.i32_be(-1)
+        w.i16_be(0)
+    }
+    pg(84, w.bytes.as_slice())
+}
+
+fn pg_row(id: str, name: Option<str>): List<u8> {
+    let mut w = Writer.new()
+    w.i16_be(2)
+    w.i32_be(id.len() as i32)
+    w.put(id.as_bytes())
+    match name {
+        Option.Some(text) => {
+            w.i32_be(text.len() as i32)
+            w.put(text.as_bytes())
+        }
+        Option.None => w.i32_be(-1),
+    }
+    pg(68, w.bytes.as_slice())
+}
+
+fn pg_complete(tag: str): List<u8> {
+    let mut w = Writer.new()
+    w.cstr(tag)
+    pg(67, w.bytes.as_slice())
+}
+
+fn pg_error(code: str, message: str): List<u8> {
+    let mut w = Writer.new()
+    w.u8(83)
+    w.cstr("ERROR")
+    w.u8(67)
+    w.cstr(code)
+    w.u8(77)
+    w.cstr(message)
+    w.u8(0)
+    pg(69, w.bytes.as_slice())
+}
+
+fn pg_idle(): List<u8> {
+    pg(90, [73 as u8].to_list().as_slice())
+}
+
+fn join(parts: [List<u8>]): List<u8> {
+    let mut out = List<u8>.new()
+    for p in parts.iter() {
+        out.extend_from_slice(p.as_slice())
+    }
+    out
+}
+
+// ----- MySQL packets ----------------------------------------------------------------------------------------------
+
+/// A protocol 10 greeting offering mysql_native_password with the scramble 1, 2, ..., 20, and without
+/// CLIENT_DEPRECATE_EOF, so the driver reads EOF packets.
+fn my_greeting(): List<u8> {
+    let mut w = Writer.new()
+    w.u8(10)
+    w.cstr("8.4.0-scripted")
+    w.u32_le(77)
+    for i in 1..9 {
+        w.u8(i as u8)
+    }
+    w.u8(0)
+    // LONG_PASSWORD, LONG_FLAG, CONNECT_WITH_DB, PROTOCOL_41, TRANSACTIONS, SECURE_CONNECTION; PLUGIN_AUTH above
+    let caps: u32 = 1 | 4 | 8 | 512 | 8192 | 32768 | 131072 | 524288
+    w.u16_le(caps as u16)
+    w.u8(45)
+    w.u16_le(2)
+    w.u16_le((caps >> 16) as u16)
+    w.u8(21)
+    w.put([0 as u8; 10][0..10])
+    for i in 9..21 {
+        w.u8(i as u8)
+    }
+    w.u8(0)
+    w.cstr("mysql_native_password")
+    w.bytes
+}
+
+fn my_ok(affected: u8, last_id: u8): List<u8> {
+    [0 as u8, affected, last_id, 2, 0, 0, 0].to_list()
+}
+
+fn my_eof(): List<u8> {
+    [254 as u8, 0, 0, 2, 0].to_list()
+}
+
+fn my_error(code: u16, state: str, message: str): List<u8> {
+    let mut w = Writer.new()
+    w.u8(255)
+    w.u16_le(code)
+    w.u8(35)
+    w.put(state.as_bytes())
+    w.put(message.as_bytes())
+    w.bytes
+}
+
+priv fn lenenc_text(w: &mut Writer, text: str) {
+    w.u8(text.len() as u8)
+    w.put(text.as_bytes())
+}
+
+/// A column definition: `kind` 3 is INT, 253 is VARCHAR.
+fn my_column(name: str, kind: u8): List<u8> {
+    let mut w = Writer.new()
+    for part in ["def", "shop", "people", "people", name, name] {
+        lenenc_text(&mut w, part)
+    }
+    w.u8(12)
+    w.u16_le(if kind == 3 { 63 } else { 45 })
+    w.u32_le(11)
+    w.u8(kind)
+    w.u16_le(0)
+    w.u8(0)
+    w.u16_le(0)
+    w.bytes
+}
+
+/// A text row; `None` is NULL.
+fn my_row(values: [Option<String>]): List<u8> {
+    let mut w = Writer.new()
+    for v in values.iter() {
+        match v {
+            Option.Some(text) => lenenc_text(&mut w, text.as_str()),
+            Option.None => w.u8(251),
+        }
+    }
+    w.bytes
+}

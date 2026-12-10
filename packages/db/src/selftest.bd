@@ -1,0 +1,313 @@
+// Tests of the pool, the transaction helper, and the statement cache against a fake driver (spec/databases.md, DB5-DB7).
+
+use conn.{Connection, Connector, Session, ok, transaction}
+use errors.{DbError}
+use pool.{Pool, PoolConfig}
+use row.{ExecResult, Rows}
+use value.{Value}
+
+/// A connection that records what it was asked to run in a shared log.
+priv struct Fake {
+    id: usize,
+    log: Shared<Mutex<List<String>>>,
+    broken: bool,
+    tx: bool,
+    pings_fail: bool,
+}
+
+Fake {
+    priv fn note(&self, text: str) {
+        let line = format("#{} {}", self.id, text)
+        self.log.get().lock(|list| list.push(line))
+    }
+}
+
+Fake : Session {
+    fn ping(&mut self): Result<(), DbError> {
+        self.note("ping")
+        if self.pings_fail {
+            return Result.Err(DbError.Closed)
+        }
+        Result.Ok(())
+    }
+
+    fn is_broken(&self): bool {
+        self.broken
+    }
+
+    fn reset(&mut self): Result<(), DbError> {
+        if self.tx {
+            return self.rollback()
+        }
+        Result.Ok(())
+    }
+}
+
+Fake : Connection {
+    fn execute(&mut self, sql: str, params: [Value]): Result<ExecResult, DbError> {
+        self.note(format("execute {} {:?}", sql, params.to_list()).as_str())
+        if sql == "fail" {
+            return Result.Err(DbError.Server { code: "42000".to_string(), message: "bad".to_string() })
+        }
+        if sql == "break" {
+            self.broken = true
+            return Result.Err(DbError.Closed)
+        }
+        Result.Ok(ExecResult { rows_affected: params.len() as u64, last_insert_id: Option.None })
+    }
+
+    fn query(&mut self, sql: str, params: [Value]): Result<Rows, DbError> {
+        self.note(format("query {}", sql).as_str())
+        let mut rows = Rows.new(["id".to_string(), "arg".to_string()].to_list())
+        let arg = if params.len() > 0 { params[0].clone() } else { Value.Null }
+        rows.push([Value.Int(self.id as i64), arg].to_list())
+        Result.Ok(rows)
+    }
+
+    fn batch(&mut self, sql: str): Result<(), DbError> {
+        self.note(sql)
+        if sql == "BEGIN" {
+            self.tx = true
+        } else if sql == "COMMIT" || sql == "ROLLBACK" {
+            self.tx = false
+        }
+        Result.Ok(())
+    }
+
+    fn in_transaction(&self): bool {
+        self.tx
+    }
+}
+
+priv struct FakeConnector {
+    next: AtomicUsize,
+    log: Shared<Mutex<List<String>>>,
+    refuse: bool,
+    pings_fail: bool,
+}
+
+FakeConnector {
+    priv fn new(): FakeConnector {
+        FakeConnector {
+            next: AtomicUsize.new(1),
+            log: Shared.new(Mutex.new(List<String>.new())),
+            refuse: false,
+            pings_fail: false,
+        }
+    }
+}
+
+FakeConnector : Connector {
+    type Conn = Fake
+
+    fn connect(&self): Result<Fake, DbError> {
+        if self.refuse {
+            return Result.Err(DbError.Connect { addr: "fake".to_string(), reason: "refused".to_string() })
+        }
+        let id = self.next.fetch_add(1)
+        self.log.get().lock(|list| list.push(format("connect #{}", id)))
+        Result.Ok(Fake { id: id, log: self.log.clone(), broken: false, tx: false, pings_fail: self.pings_fail })
+    }
+}
+
+priv fn lines(log: &Shared<Mutex<List<String>>>): List<String> {
+    log.get().lock(|list| (*list).clone())
+}
+
+priv fn small(max: usize): PoolConfig {
+    let mut config = PoolConfig.new()
+    config.max_size = max
+    config.acquire_timeout = Duration.from_millis(50)
+    config
+}
+
+test "a returned connection is reused" {
+    let connector = FakeConnector.new()
+    let log = connector.log.clone()
+    let pool = Pool.new(connector, small(2))
+    {
+        let mut conn = pool.get().unwrap()
+        let row = conn.query_one("select", [Value.Int(5)].to_list().as_slice()).unwrap()
+        assert_eq(row.int(0).unwrap(), 1)?
+        assert_eq(row.int_named("arg").unwrap(), 5)?
+    }
+    assert_eq(pool.status().idle, 1)?
+    {
+        let mut conn = pool.get().unwrap()
+        let row = conn.query_one("again", List<Value>.new().as_slice()).unwrap()
+        assert_eq(row.int(0).unwrap(), 1)?
+    }
+    let status = pool.status()
+    assert_eq(status.open, 1)?
+    assert_eq(status.idle, 1)?
+    assert_eq(lines(&log).join(" | ").as_str(), "connect #1 | #1 query select | #1 query again")?
+}
+
+test "the pool opens at most max_size connections and then times out" {
+    let pool = Pool.new(FakeConnector.new(), small(2))
+    let a = pool.get().unwrap()
+    let b = pool.get().unwrap()
+    assert_eq(pool.status().open, 2)?
+    match pool.get() {
+        Result.Ok(_) => panic("a third connection was lent out"),
+        Result.Err(failure) => match failure {
+            DbError.PoolTimeout { waited_ms: _ } => {}
+            other => panic(format("unexpected {}", other)),
+        }
+    }
+    drop(a)
+    let c = pool.get().unwrap()
+    assert_eq(pool.status().open, 2)?
+    drop(b)
+    drop(c)
+    assert_eq(pool.status().idle, 2)?
+}
+
+test "a waiting task gets the connection another returns" {
+    let mut config = small(1)
+    config.acquire_timeout = Duration.from_secs(5)
+    let pool = Pool.new(FakeConnector.new(), config)
+    let got = AtomicUsize.new(0)
+    task.scope(|s| {
+        s.spawn(|| {
+            let held = pool.get().unwrap()
+            time.sleep(Duration.from_millis(30))
+            drop(held)
+        })
+        s.spawn(|| {
+            time.sleep(Duration.from_millis(5))
+            let mut conn = pool.get().unwrap()
+            let row = conn.query_one("q", List<Value>.new().as_slice()).unwrap()
+            let _ = got.fetch_add(row.int(0).unwrap() as usize)
+        })
+    })
+    assert_eq(got.load(), 1)?
+    assert_eq(pool.status().open, 1)?
+}
+
+test "a broken connection is closed instead of returned" {
+    let connector = FakeConnector.new()
+    let log = connector.log.clone()
+    let pool = Pool.new(connector, small(2))
+    {
+        let mut conn = pool.get().unwrap()
+        assert(conn.execute("break", List<Value>.new().as_slice()).is_err())?
+        assert(conn.is_broken())?
+    }
+    assert_eq(pool.status().open, 0)?
+    let mut conn = pool.get().unwrap()
+    let row = conn.query_one("q", List<Value>.new().as_slice()).unwrap()
+    assert_eq(row.int(0).unwrap(), 2)?
+    assert_eq(lines(&log)[0].as_str(), "connect #1")?
+}
+
+test "a connection returned inside a transaction is rolled back" {
+    let connector = FakeConnector.new()
+    let log = connector.log.clone()
+    let pool = Pool.new(connector, small(1))
+    {
+        let mut conn = pool.get().unwrap()
+        conn.begin().unwrap()
+        assert(conn.in_transaction())?
+    }
+    let conn = pool.get().unwrap()
+    assert(!conn.in_transaction())?
+    assert_eq(lines(&log).join(" | ").as_str(), "connect #1 | #1 BEGIN | #1 ROLLBACK")?
+}
+
+test "an idle connection that fails its ping is replaced" {
+    let mut connector = FakeConnector.new()
+    connector.pings_fail = true
+    let log = connector.log.clone()
+    let mut config = small(1)
+    config.test_after_idle = Option.Some(Duration.from_millis(0))
+    let pool = Pool.new(connector, config)
+    drop(pool.get().unwrap())
+    time.sleep(Duration.from_millis(2))
+    let mut conn = pool.get().unwrap()
+    let row = conn.query_one("q", List<Value>.new().as_slice()).unwrap()
+    assert_eq(row.int(0).unwrap(), 2)?
+    assert_eq(lines(&log).join(" | ").as_str(), "connect #1 | #1 ping | connect #2 | #2 query q")?
+}
+
+test "an idle connection past its idle timeout is closed" {
+    let mut config = small(1)
+    config.idle_timeout = Option.Some(Duration.from_millis(1))
+    let pool = Pool.new(FakeConnector.new(), config)
+    drop(pool.get().unwrap())
+    time.sleep(Duration.from_millis(5))
+    let mut conn = pool.get().unwrap()
+    assert_eq(conn.query_one("q", List<Value>.new().as_slice()).unwrap().int(0).unwrap(), 2)?
+}
+
+test "a failure to connect is reported and frees the slot" {
+    let mut connector = FakeConnector.new()
+    connector.refuse = true
+    let pool = Pool.new(connector, small(1))
+    match pool.get() {
+        Result.Ok(_) => panic("connected"),
+        Result.Err(failure) => { assert_eq(failure.to_string().as_str(), "cannot connect to fake: refused")? }
+    }
+    assert_eq(pool.status().open, 0)?
+}
+
+test "close empties the pool and refuses get" {
+    let pool = Pool.new(FakeConnector.new(), small(2))
+    let lent = pool.get().unwrap()
+    drop(pool.get().unwrap())
+    assert_eq(pool.status().idle, 1)?
+    pool.close()
+    assert_eq(pool.status().idle, 0)?
+    assert_eq(pool.status().open, 1)?
+    drop(lent)
+    assert_eq(pool.status().open, 0)?
+    assert(pool.get().is_err())?
+}
+
+test "detach takes a connection out of the pool" {
+    let pool = Pool.new(FakeConnector.new(), small(1))
+    let conn = pool.get().unwrap().detach()
+    assert_eq(conn.id, 1)?
+    assert_eq(pool.status().open, 0)?
+}
+
+test "transaction commits on Ok and rolls back on Err" {
+    let connector = FakeConnector.new()
+    let log = connector.log.clone()
+    let mut conn = connector.connect().unwrap()
+    let done = transaction(&mut conn, |tx| {
+        tx.execute("insert", [Value.from("a")].to_list().as_slice())?
+        ok(7)
+    })
+    assert_eq(done.unwrap(), 7)?
+    let failed = transaction(&mut conn, |tx| {
+        tx.execute("fail", List<Value>.new().as_slice())?
+        ok(0)
+    })
+    assert_eq(failed.unwrap_err().code().as_str(), "42000")?
+    assert(!conn.in_transaction())?
+    assert_eq(
+        lines(&log).join(" | ").as_str(),
+        "connect #1 | #1 BEGIN | #1 execute insert [Text(\"a\")] | #1 COMMIT | #1 BEGIN | #1 execute fail [] | #1 ROLLBACK",
+    )?
+}
+
+test "pooled connections are shared by tasks" {
+    let mut config = small(3)
+    config.acquire_timeout = Duration.from_secs(10)
+    let pool = Pool.new(FakeConnector.new(), config)
+    let total = AtomicUsize.new(0)
+    task.scope(|s| {
+        for _ in 0..8 {
+            s.spawn(|| {
+                for _ in 0..5 {
+                    let mut conn = pool.get().unwrap()
+                    let _ = conn.query("q", List<Value>.new().as_slice()).unwrap()
+                    let _ = total.fetch_add(1)
+                }
+            })
+        }
+    })
+    assert_eq(total.load(), 40)?
+    assert(pool.status().open <= 3)?
+}

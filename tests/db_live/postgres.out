@@ -1,0 +1,20 @@
+connected: version reported true
+returning id: 1
+inserted: 2
+columns: id,name,age,score,photo,active,balance,born,nothing
+values: [Int(1), Text("Ada"), Int(36), Float(9.5), Bytes([0, 1, 255]), Bool(true), Text("12.50"), Text("1815-12-10"), Null]
+cache: size 4 hits 4 misses 4
+older than 30: Ada,Alan
+duplicate: unique=true code=23505 broken=false
+syntax: 42601
+parameter count: 08P01
+still works: 2
+in transaction: true
+after rollback: 3 rows, in transaction: false
+failed transaction: true ages kept: 77
+aborted transaction: 22012 then 25P02
+notifications: 1 burdin_jobs "job 42"
+pool: total 12 open <= 3: true
+big value: 200000
+tls: true
+wrong password: auth error

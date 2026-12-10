@@ -1,0 +1,26 @@
+connected: wire version at least 6: true
+dropped twice: ok
+inserted id: {"$oid": "65a1b2c3d4e5f60718293a4b"}
+round trip equal: true
+read back: {"_id": {"$oid": "65a1b2c3d4e5f60718293a4b"}, "name": "Ada ✓", "age": 36, "big": 9007199254740993, "score": 9.5, "whole": 2.0, "admin": true, "nothing": null, "tags": ["x", 1, {"k": "v"}], "photo": {"$binary": {"base64": "AAH/", "subType": "00"}}, "uuid": {"$binary": {"base64": "AQEBAQEBAQEBAQEBAQEBAQ==", "subType": "04"}}, "born": {"$date": {"$numberLong": "-4102444800000"}}, "pattern": {"$regularExpression": {"pattern": "^a.*", "options": "i"}}, "low": {"$minKey": 1}, "high": {"$maxKey": 1}, "nested": {"deep": {"deeper": 1}}}
+insert_many: 4 ids, all object ids: true
+sorted by age: Linus,Margaret,Ada ✓,Alan,Grace
+projected: {"name": "Linus"}
+age >= 40: 2
+in batches of 2: Ada ✓,Alan,Grace,Linus,Margaret
+skip 1 limit 2: Alan,Grace
+missing: None
+count: 5 1
+aggregate: {"_id": null, "total": 90, "n": 3}
+update_one: UpdateResult { matched: 1, modified: 1, upserted_id: None }
+update_many: matched 5 modified 5
+upsert: matched 0 inserted an object id: true
+replace: matched 1 modified 1
+delete_one: 1 delete_many: 2
+left: Linus,Margaret
+index: name_1
+duplicate: code=11000 unique=true
+unknown command: code=59 usable=true
+wrong password: auth=true
+collections: ["people"]
+pooled: 3 PoolStatus { open: 1, idle: 0, max_size: 2 }

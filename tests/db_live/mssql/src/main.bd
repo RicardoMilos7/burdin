@@ -1,0 +1,175 @@
+// The mssql driver against a real SQL Server (spec/databases.md, MS1-MS9). tests/check_databases.py runs it with
+// BURDIN_TEST_MSSQL set to a URL of a login that may create tables in its database; the output is compared with
+// tests/db_live/mssql.out.
+
+use db.{Connection, DbError, Pool, PoolConfig, Value}
+use mssql
+use mssql.{Client, Config}
+
+fn none(): List<Value> {
+    List<Value>.new()
+}
+
+fn main(): Result<()> {
+    let url = env.get("BURDIN_TEST_MSSQL").expect("BURDIN_TEST_MSSQL is not set")
+    let mut client = mssql.connect(url.as_str())?
+    println(
+        "connected: version 13 or later: {} tls: {}",
+        (i64.parse(client.server_version().split(".").next().unwrap()) orelse 0) >= 13,
+        client.is_tls(),
+    )
+    client.batch("IF OBJECT_ID('burdin_people') IS NOT NULL DROP TABLE burdin_people")?
+    client.batch(
+        "CREATE TABLE burdin_people (id INT IDENTITY PRIMARY KEY, name NVARCHAR(50) NOT NULL UNIQUE, nick VARCHAR(20), age TINYINT, visits SMALLINT, big BIGINT, score FLOAT, ratio REAL, balance DECIMAL(12,3), price MONEY, active BIT, photo VARBINARY(MAX), notes NVARCHAR(MAX), uid UNIQUEIDENTIFIER, born DATE, seen DATETIME2(3), at DATETIME, lasted TIME(2), zoned DATETIMEOFFSET(0))",
+    )?
+
+    // a prepared insert with every kind of parameter (MS4, MS6)
+    let long = "ü".repeat(5000)
+    let insert = "INSERT INTO burdin_people (name, nick, age, visits, big, score, ratio, balance, price, active, photo, notes, uid, born, seen, at, lasted, zoned) OUTPUT INSERTED.id VALUES (@p1, @p2, @p3, @p4, @p5, @p6, @p7, @p8, @p9, @p10, @p11, @p12, @p13, @p14, @p15, @p16, @p17, @p18)"
+    let row = client.query_one(
+        insert,
+        [
+            Value.from("Ada ✓"),
+            Value.from("café"),
+            Value.Int(36),
+            Value.Int(-300),
+            Value.Int(9007199254740993),
+            Value.Float(9.5),
+            Value.Float(0.25),
+            Value.from("-12.5"),
+            Value.from("19.99"),
+            Value.Bool(true),
+            Value.Bytes([0 as u8, 1, 255].to_list()),
+            Value.Text(long.clone()),
+            Value.from("6F9619FF-8B86-D011-B42D-00C04FC964FF"),
+            Value.from("1815-12-10"),
+            Value.from("2024-02-29 13:45:01.250"),
+            Value.from("2024-02-29 13:45:01.333"),
+            Value.from("07:30:15.5"),
+            Value.from("2024-06-01 10:00:00 +02:00"),
+        ]
+            .to_list()
+            .as_slice(),
+    )?
+    println("inserted id: {}", row.int(0)?)
+    let rows = client.query(
+        "SELECT name, nick, age, visits, big, score, ratio, balance, price, active, photo, uid, born, seen, at, lasted, zoned FROM burdin_people",
+        none().as_slice(),
+    )?
+    println("columns: {}", rows.columns().join(","))
+    println("values: {:?}", rows.rows[0].values)
+    let notes = client.query_one("SELECT notes, LEN(notes) FROM burdin_people", none().as_slice())?
+    println("long text: equal={} length={}", notes.text(0)? == long, notes.int(1)?)
+    let nulls = client.query_one(
+        "SELECT CAST(NULL AS INT), CAST(NULL AS NVARCHAR(5)), CAST(NULL AS VARBINARY(MAX)), @p1",
+        [Value.Null].to_list().as_slice(),
+    )?
+    println("nulls: {:?}", nulls.values)
+
+    // more rows, the statement cache, and counts (MS6)
+    for (name, age) in [("Grace", 45), ("Linus", 21), ("Margaret", 33)] {
+        let done = client.execute(
+            "INSERT INTO burdin_people (name, age) VALUES (@p1, @p2)",
+            [Value.from(name), Value.Int(age as i64)].to_list().as_slice(),
+        )?
+        print("{} ", done.rows_affected)
+    }
+    println("")
+    let (size, hits, misses) = client.cache_stats()
+    println("cache: size {} hits {} misses {}", size, hits, misses)
+    let older = client.query(
+        "SELECT name FROM burdin_people WHERE age > @p1 ORDER BY age",
+        [Value.Int(30)].to_list().as_slice(),
+    )?
+    let mut names = List<String>.new()
+    for r in older.rows.iter() {
+        names.push(r.text(0)?)
+    }
+    println("older than 30: {}", names.join(","))
+    let done = client.execute(
+        "UPDATE burdin_people SET visits = 1 WHERE age < @p1",
+        [Value.Int(40)].to_list().as_slice(),
+    )?
+    println("updated: {} last insert id: {:?}", done.rows_affected, done.last_insert_id)
+    println(
+        "several statements: {}",
+        client
+            .execute(
+                "UPDATE burdin_people SET visits = 2 WHERE name = N'Grace'; UPDATE burdin_people SET visits = 3",
+                none().as_slice(),
+            )?
+            .rows_affected,
+    )
+
+    // transactions (MS7)
+    client.begin()?
+    println("in transaction: {}", client.in_transaction())
+    let _ = client.execute("DELETE FROM burdin_people WHERE name = @p1", [Value.from("Linus")].to_list().as_slice())?
+    client.rollback()?
+    println(
+        "after rollback: in transaction {} count {}",
+        client.in_transaction(),
+        client.query_one("SELECT COUNT(*) FROM burdin_people", none().as_slice())?.int(0)?,
+    )
+    let kept = db.transaction(&mut client, |c| {
+        let _ = c.execute("DELETE FROM burdin_people WHERE name = @p1", [Value.from("Linus")].to_list().as_slice())?
+        db.ok(c.query_one("SELECT COUNT(*) FROM burdin_people", none().as_slice())?.int(0)?)
+    })?
+    println(
+        "committed: {} now {}",
+        kept,
+        client.query_one("SELECT COUNT(*) FROM burdin_people", none().as_slice())?.int(0)?,
+    )
+
+    // errors (MS8)
+    match client.execute("INSERT INTO burdin_people (name) VALUES (@p1)", [Value.from("Grace")].to_list().as_slice()) {
+        Result.Ok(_) => println("duplicate: inserted"),
+        Result.Err(e) => println("duplicate: code={} unique={}", e.code(), e.is_unique_violation()),
+    }
+    match client.query("SELECT nope FROM burdin_people", none().as_slice()) {
+        Result.Ok(_) => println("bad column: ok"),
+        Result.Err(e) => println(
+            "bad column: code={} usable={}",
+            e.code(),
+            client.query_one("SELECT 1", none().as_slice()).is_ok(),
+        ),
+    }
+    match client.query("SELECT 1/0", none().as_slice()) {
+        Result.Ok(_) => println("divide: ok"),
+        Result.Err(e) => println("divide: code={}", e.code()),
+    }
+    let mut bad = Config.parse(url.as_str())?
+    bad.password = Option.Some("wrong".to_string())
+    match Client.connect(&bad) {
+        Result.Ok(_) => println("wrong password: connected"),
+        Result.Err(e) => println(
+            "wrong password: auth={}",
+            match e {
+                DbError.Auth(_) => true,
+                _ => false,
+            },
+        ),
+    }
+
+    // a pool (MS9): a transaction left open is rolled back when the connection returns
+    let mut settings = PoolConfig.new()
+    settings.max_size = 2
+    let pool = Pool.new(Config.parse(url.as_str())?, settings)
+    {
+        let mut conn = pool.get()?
+        conn.begin()?
+        let _ = conn.execute("DELETE FROM burdin_people", none().as_slice())?
+    }
+    let mut conn = pool.get()?
+    println(
+        "pooled: rolled back on return: {} {:?}",
+        conn.query_one("SELECT COUNT(*) FROM burdin_people", none().as_slice())?.int(0)?,
+        pool.status(),
+    )
+    drop(conn)
+    pool.close()
+
+    client.batch("DROP TABLE burdin_people")?
+    client.close()
+    Result.Ok(())
+}

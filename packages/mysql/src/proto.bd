@@ -1,0 +1,494 @@
+// The pieces of the MySQL protocol: length-encoded fields, column definitions, password scrambles, and how values are
+// encoded in the text and binary protocols (spec/databases.md, MY2-MY4).
+
+use crypto.{sha1, sha256}
+use db.{DbError, Value}
+use dbnet.{Reader, Writer}
+
+const CLIENT_LONG_PASSWORD: u32 = 1
+const CLIENT_LONG_FLAG: u32 = 4
+const CLIENT_CONNECT_WITH_DB: u32 = 8
+const CLIENT_PROTOCOL_41: u32 = 512
+const CLIENT_SSL: u32 = 2048
+const CLIENT_TRANSACTIONS: u32 = 8192
+const CLIENT_SECURE_CONNECTION: u32 = 32768
+const CLIENT_MULTI_STATEMENTS: u32 = 65536
+const CLIENT_MULTI_RESULTS: u32 = 131072
+const CLIENT_PS_MULTI_RESULTS: u32 = 262144
+const CLIENT_PLUGIN_AUTH: u32 = 524288
+const CLIENT_PLUGIN_AUTH_LENENC: u32 = 2097152
+const CLIENT_DEPRECATE_EOF: u32 = 16777216
+
+const STATUS_IN_TRANS: u16 = 1
+const STATUS_MORE_RESULTS: u16 = 8
+
+/// utf8mb4 with its general collation: understood by MySQL 5.5 and later and every MariaDB.
+const UTF8MB4: u8 = 45
+/// The character set number of binary strings: a column in it holds bytes, not text.
+const BINARY: u16 = 63
+
+/// A length-encoded integer (MY2): one byte under 251, then `0xFC` and two bytes, `0xFD` and three, `0xFE` and eight.
+///
+/// ```
+/// # use mysql.proto
+/// # use dbnet.{Writer}
+/// let mut w = Writer.new()
+/// proto.put_lenenc(&mut w, 300)
+/// assert_eq(w.bytes, [252 as u8, 44, 1].to_list())
+/// ```
+fn put_lenenc(w: &mut Writer, value: u64) {
+    if value < 251 {
+        w.u8(value as u8)
+    } else if value < 65536 {
+        w.u8(252)
+        w.u16_le(value as u16)
+    } else if value < 16777216 {
+        w.u8(253)
+        w.u24_le(value as u32)
+    } else {
+        w.u8(254)
+        w.u64_le(value)
+    }
+}
+
+/// `data` with its length in front, length-encoded.
+///
+/// ```
+/// # use mysql.proto
+/// # use dbnet.{Writer}
+/// let mut w = Writer.new()
+/// proto.put_lenenc_bytes(&mut w, "ab".as_bytes())
+/// assert_eq(w.bytes, [2 as u8, 97, 98].to_list())
+/// ```
+fn put_lenenc_bytes(w: &mut Writer, data: [u8]) {
+    put_lenenc(w, data.len() as u64)
+    w.put(data)
+}
+
+/// Reads a length-encoded integer. `0xFB` (a NULL in a text row) reads as `None`.
+///
+/// ```
+/// # use mysql.proto
+/// # use dbnet.{Reader}
+/// let mut r = Reader.new([253 as u8, 1, 0, 1, 251].to_list())
+/// assert_eq(proto.lenenc(&mut r).unwrap(), Option.Some(65537))
+/// assert_eq(proto.lenenc(&mut r).unwrap(), Option.None)
+/// ```
+fn lenenc(r: &mut Reader): Result<Option<u64>, DbError> {
+    let first = r.u8()?
+    if first < 251 {
+        return Result.Ok(Option.Some(first as u64))
+    }
+    if first == 251 {
+        return Result.Ok(Option.None)
+    }
+    if first == 252 {
+        return Result.Ok(Option.Some(r.u16_le()? as u64))
+    }
+    if first == 253 {
+        return Result.Ok(Option.Some(r.u24_le()? as u64))
+    }
+    if first == 254 {
+        return Result.Ok(Option.Some(r.u64_le()?))
+    }
+    Result.Err(DbError.Protocol("0xFF is not a length-encoded integer".to_string()))
+}
+
+/// A length-encoded integer that must be there.
+///
+/// ```
+/// # use mysql.proto
+/// # use dbnet.{Reader}
+/// let mut r = Reader.new([5 as u8].to_list())
+/// assert_eq(proto.lenenc_int(&mut r).unwrap(), 5)
+/// ```
+fn lenenc_int(r: &mut Reader): Result<u64, DbError> {
+    match lenenc(r)? {
+        Option.Some(n) => Result.Ok(n),
+        Option.None => Result.Err(DbError.Protocol("a length is NULL".to_string())),
+    }
+}
+
+/// A length-encoded string: its length, then its bytes.
+///
+/// ```
+/// # use mysql.proto
+/// # use dbnet.{Reader}
+/// let mut r = Reader.new([2 as u8, 104, 105].to_list())
+/// assert_eq(proto.lenenc_bytes(&mut r).unwrap(), "hi".as_bytes().to_list())
+/// ```
+fn lenenc_bytes(r: &mut Reader): Result<List<u8>, DbError> {
+    let length = lenenc_int(r)?
+    r.take(length as usize)
+}
+
+/// A length-encoded string as text.
+///
+/// ```
+/// # use mysql.proto
+/// # use dbnet.{Reader}
+/// let mut r = Reader.new([1 as u8, 120].to_list())
+/// assert_eq(proto.lenenc_text(&mut r).unwrap().as_str(), "x")
+/// ```
+fn lenenc_text(r: &mut Reader): Result<String, DbError> {
+    let bytes = lenenc_bytes(r)?
+    dbnet.text(bytes.as_slice())
+}
+
+/// The `mysql_native_password` answer (MY3): `SHA1(password) XOR SHA1(scramble + SHA1(SHA1(password)))`, empty for
+/// an empty password.
+///
+/// ```
+/// # use mysql.proto
+/// # use db
+/// let scramble = [1 as u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20].to_list()
+/// assert_eq(db.hex(proto.native_password("secret", scramble.as_slice()).as_slice()).as_str(), "b32bb3a583e1340c0a1108d58b1be49781ad8c2f")
+/// assert(proto.native_password("", scramble.as_slice()).is_empty())
+/// ```
+fn native_password(password: str, scramble: [u8]): List<u8> {
+    if password.is_empty() {
+        return List<u8>.new()
+    }
+    let stage1 = sha1(password.as_bytes())
+    let stage2 = sha1(stage1.as_slice())
+    let mut salted = scramble.to_list()
+    for b in stage2.iter() {
+        salted.push(b)
+    }
+    let mask = sha1(salted.as_slice())
+    xor(stage1.as_slice(), mask.as_slice())
+}
+
+/// The `caching_sha2_password` answer (MY3): `SHA256(password) XOR SHA256(SHA256(SHA256(password)) + scramble)`,
+/// empty for an empty password.
+///
+/// ```
+/// # use mysql.proto
+/// # use db
+/// let scramble = [1 as u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20].to_list()
+/// assert_eq(db.hex(proto.sha2_password("secret", scramble.as_slice()).as_slice()).as_str(), "746ebe205d56a0707acb3e796e834e0dd7b1d61743b26bd5202c7a623230c7c9")
+/// ```
+fn sha2_password(password: str, scramble: [u8]): List<u8> {
+    if password.is_empty() {
+        return List<u8>.new()
+    }
+    let stage1 = sha256(password.as_bytes())
+    let stage2 = sha256(stage1.as_slice())
+    let mut salted = stage2
+    for b in scramble.iter() {
+        salted.push(b)
+    }
+    let mask = sha256(salted.as_slice())
+    xor(stage1.as_slice(), mask.as_slice())
+}
+
+/// `a` XOR `b`, byte by byte, `b` repeated as often as needed.
+///
+/// ```
+/// # use mysql.proto
+/// assert_eq(proto.xor([1 as u8, 2, 3].to_list().as_slice(), [1 as u8].to_list().as_slice()), [0 as u8, 3, 2].to_list())
+/// ```
+fn xor(a: [u8], b: [u8]): List<u8> {
+    let mut out = List<u8>.new()
+    for i in 0..a.len() {
+        out.push(a[i] ^ b[i % b.len()])
+    }
+    out
+}
+
+/// A column of a result: its name, its type code, its flags, and its character set (MY4).
+///
+/// ```
+/// # use mysql.proto.{Column}
+/// let column = Column { name: "id".to_string(), kind: 8, flags: 32, charset: 63 }
+/// assert(column.is_unsigned())
+/// ```
+struct Column : Clone, Debug {
+    name: String,
+    kind: u8,
+    flags: u16,
+    charset: u16,
+}
+
+Column {
+    /// Whether the column is an `UNSIGNED` integer.
+    ///
+    /// ```
+    /// # use mysql.proto.{Column}
+    /// assert(!Column { name: "n".to_string(), kind: 3, flags: 0, charset: 63 }.is_unsigned())
+    /// ```
+    fn is_unsigned(&self): bool {
+        (self.flags & 32) != 0
+    }
+
+    /// Whether the column holds bytes rather than text: a binary string type, or `BIT`.
+    ///
+    /// ```
+    /// # use mysql.proto.{Column}
+    /// assert(Column { name: "b".to_string(), kind: 252, flags: 0, charset: 63 }.is_binary())
+    /// assert(!Column { name: "t".to_string(), kind: 252, flags: 0, charset: 45 }.is_binary())
+    /// ```
+    fn is_binary(&self): bool {
+        self.kind == 16
+            || (
+                self.charset == BINARY
+                    && (
+                        self.kind == 249
+                            || self.kind == 250
+                            || self.kind == 251
+                            || self.kind == 252
+                            || self.kind == 253
+                            || self.kind == 254
+                            || self.kind == 15
+                    )
+            )
+    }
+}
+
+/// Reads a `ColumnDefinition41` packet.
+///
+/// ```
+/// # use mysql.proto
+/// # use dbnet.{Reader, Writer}
+/// let mut w = Writer.new()
+/// for part in ["def", "db", "t", "t", "id", "id"].iter() {
+///     proto.put_lenenc_bytes(&mut w, part.as_bytes())
+/// }
+/// w.u8(12)
+/// w.u16_le(63)
+/// w.u32_le(20)
+/// w.u8(8)
+/// w.u16_le(32)
+/// w.u8(0)
+/// w.u16_le(0)
+/// let column = proto.column(w.bytes).unwrap()
+/// assert_eq(column.name.as_str(), "id")
+/// assert_eq(column.kind, 8)
+/// ```
+fn column(payload: List<u8>): Result<Column, DbError> {
+    let mut r = Reader.new(payload)
+    for _ in 0..4 {
+        let _ = lenenc_bytes(&mut r)?
+    }
+    let name = lenenc_text(&mut r)?
+    let _ = lenenc_bytes(&mut r)?
+    let _ = lenenc_int(&mut r)?
+    let charset = r.u16_le()?
+    let _ = r.u32_le()?
+    let kind = r.u8()?
+    let flags = r.u16_le()?
+    Result.Ok(Column { name: name, kind: kind, flags: flags, charset: charset })
+}
+
+/// Whether a type code is an integer type.
+priv fn is_integer(kind: u8): bool {
+    kind == 1 || kind == 2 || kind == 3 || kind == 8 || kind == 9 || kind == 13
+}
+
+/// The value of a text-protocol field of `column` (MY4): integers and floats become numbers, binary strings bytes,
+/// and everything else text in the server's format.
+///
+/// ```
+/// # use mysql.proto
+/// # use mysql.proto.{Column}
+/// # use db.{Value}
+/// let id = Column { name: "id".to_string(), kind: 3, flags: 0, charset: 63 }
+/// assert_eq(proto.text_value(&id, "-7".as_bytes()).unwrap(), Value.Int(-7))
+/// let big = Column { name: "n".to_string(), kind: 8, flags: 32, charset: 63 }
+/// assert_eq(proto.text_value(&big, "18446744073709551615".as_bytes()).unwrap(), Value.from("18446744073709551615"))
+/// ```
+fn text_value(column: &Column, data: [u8]): Result<Value, DbError> {
+    if column.is_binary() {
+        return Result.Ok(Value.Bytes(data.to_list()))
+    }
+    let text = dbnet.text(data)?
+    if is_integer(column.kind) {
+        return match i64.parse(text.as_str()) {
+            Result.Ok(n) => Result.Ok(Value.Int(n)),
+            Result.Err(_) => Result.Ok(Value.Text(text)),
+        }
+    }
+    if column.kind == 4 || column.kind == 5 {
+        return match f64.parse(text.as_str()) {
+            Result.Ok(x) => Result.Ok(Value.Float(x)),
+            Result.Err(_) => Result.Ok(Value.Text(text)),
+        }
+    }
+    Result.Ok(Value.Text(text))
+}
+
+priv fn pad2(n: u32): String {
+    if n < 10 {
+        format("0{}", n)
+    } else {
+        n.to_string()
+    }
+}
+
+/// Reads one binary-protocol value of `column` (MY4). Dates and times become text in the server's own format.
+///
+/// ```
+/// # use mysql.proto
+/// # use mysql.proto.{Column}
+/// # use dbnet.{Reader}
+/// # use db.{Value}
+/// let when = Column { name: "at".to_string(), kind: 12, flags: 0, charset: 63 }
+/// let mut r = Reader.new([7 as u8, 233, 7, 12, 10, 13, 5, 9].to_list())
+/// assert_eq(proto.binary_value(&when, &mut r).unwrap(), Value.from("2025-12-10 13:05:09"))
+/// ```
+fn binary_value(column: &Column, r: &mut Reader): Result<Value, DbError> {
+    let kind = column.kind
+    let unsigned = column.is_unsigned()
+    if kind == 1 {
+        let b = r.u8()?
+        return Result.Ok(Value.Int(if unsigned { b as i64 } else { (b as i8) as i64 }))
+    }
+    if kind == 2 || kind == 13 {
+        let v = r.u16_le()?
+        return Result.Ok(Value.Int(if unsigned { v as i64 } else { (v as i16) as i64 }))
+    }
+    if kind == 3 || kind == 9 {
+        let v = r.u32_le()?
+        return Result.Ok(Value.Int(if unsigned { v as i64 } else { (v as i32) as i64 }))
+    }
+    if kind == 8 {
+        let v = r.u64_le()?
+        if unsigned && v > 9223372036854775807 {
+            return Result.Ok(Value.Text(v.to_string()))
+        }
+        return Result.Ok(Value.Int(v as i64))
+    }
+    if kind == 4 {
+        return Result.Ok(Value.Float(r.f32_le()? as f64))
+    }
+    if kind == 5 {
+        return Result.Ok(Value.Float(r.f64_le()?))
+    }
+    if kind == 6 {
+        return Result.Ok(Value.Null)
+    }
+    if kind == 7 || kind == 10 || kind == 12 {
+        let length = r.u8()?
+        let mut year: u32 = 0
+        let mut month: u32 = 0
+        let mut day: u32 = 0
+        let mut hour: u32 = 0
+        let mut minute: u32 = 0
+        let mut second: u32 = 0
+        let mut micro: u32 = 0
+        if length >= 4 {
+            year = r.u16_le()? as u32
+            month = r.u8()? as u32
+            day = r.u8()? as u32
+        }
+        if length >= 7 {
+            hour = r.u8()? as u32
+            minute = r.u8()? as u32
+            second = r.u8()? as u32
+        }
+        if length >= 11 {
+            micro = r.u32_le()?
+        }
+        let date = format("{}-{}-{}", year, pad2(month), pad2(day))
+        if kind == 10 {
+            return Result.Ok(Value.Text(date))
+        }
+        let mut text = format("{} {}:{}:{}", date, pad2(hour), pad2(minute), pad2(second))
+        if micro > 0 {
+            text = format("{}.{}", text, micro_text(micro))
+        }
+        return Result.Ok(Value.Text(text))
+    }
+    if kind == 11 {
+        let length = r.u8()?
+        if length == 0 {
+            return Result.Ok(Value.from("00:00:00"))
+        }
+        let negative = r.u8()? == 1
+        let days = r.u32_le()?
+        let hours = days * 24 + r.u8()? as u32
+        let minute = r.u8()? as u32
+        let second = r.u8()? as u32
+        let micro = if length >= 12 { r.u32_le()? } else { 0 }
+        let mut text = format("{}{}:{}:{}", if negative { "-" } else { "" }, pad2(hours), pad2(minute), pad2(second))
+        if micro > 0 {
+            text = format("{}.{}", text, micro_text(micro))
+        }
+        return Result.Ok(Value.Text(text))
+    }
+    let data = lenenc_bytes(r)?
+    if column.is_binary() {
+        return Result.Ok(Value.Bytes(data))
+    }
+    Result.Ok(Value.Text(dbnet.text(data.as_slice())?))
+}
+
+priv fn micro_text(micro: u32): String {
+    let digits = micro.to_string()
+    format("{}{}", "0".repeat(6 - digits.len()), digits)
+}
+
+/// The type code and binary form a parameter is sent with in `COM_STMT_EXECUTE` (MY4): `LONGLONG` for `Int` and
+/// `Bool`, `DOUBLE` for `Float`, `VAR_STRING` for `Text`, `BLOB` for `Bytes`, and `NULL` for `Null` (whose value is in
+/// the null bitmap, not here).
+///
+/// ```
+/// # use mysql.proto
+/// # use db.{Value}
+/// let (kind, bytes) = proto.binary_param(&Value.Int(1))
+/// assert_eq(kind, 8)
+/// assert_eq(bytes, [1 as u8, 0, 0, 0, 0, 0, 0, 0].to_list())
+/// assert_eq(proto.binary_param(&Value.from("ab")), (253 as u8, [2 as u8, 97, 98].to_list()))
+/// ```
+fn binary_param(value: &Value): (u8, List<u8>) {
+    let mut w = Writer.new()
+    match *value {
+        Value.Null => (6, w.bytes),
+        Value.Bool(b) => {
+            w.u64_le(if b { 1 } else { 0 })
+            (8, w.bytes)
+        }
+        Value.Int(n) => {
+            w.u64_le(n as u64)
+            (8, w.bytes)
+        }
+        Value.Float(x) => {
+            w.f64_le(x)
+            (5, w.bytes)
+        }
+        Value.Text(text) => {
+            put_lenenc_bytes(&mut w, text.as_bytes())
+            (253, w.bytes)
+        }
+        Value.Bytes(bytes) => {
+            put_lenenc_bytes(&mut w, bytes.as_slice())
+            (252, w.bytes)
+        }
+    }
+}
+
+/// The fields of an `ERR` packet (after its `0xFF`) as a `Server` error: the MySQL error number is the code, and the
+/// message keeps the SQLSTATE in front.
+///
+/// ```
+/// # use mysql.proto
+/// let mut payload = [38 as u8, 4].to_list()
+/// for b in "#23000Duplicate entry".as_bytes().iter() {
+///     payload.push(b)
+/// }
+/// let failure = proto.server_error(payload).unwrap()
+/// assert_eq(failure.code().as_str(), "1062")
+/// assert_eq(failure.to_string().as_str(), "server error 1062: 23000 Duplicate entry")
+/// ```
+fn server_error(payload: List<u8>): Result<DbError, DbError> {
+    let mut r = Reader.new(payload)
+    let code = r.u16_le()?
+    let mut state = String.new()
+    if r.peek() == Option.Some(35 as u8) {
+        let _ = r.u8()?
+        state = dbnet.text(r.take(5)?.as_slice())?
+    }
+    let message = dbnet.text(r.rest().as_slice())?
+    let text = if state.is_empty() { message } else { format("{} {}", state, message) }
+    Result.Ok(DbError.Server { code: code.to_string(), message: text })
+}

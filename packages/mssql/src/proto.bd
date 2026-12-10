@@ -1,0 +1,866 @@
+// The pieces of TDS, the protocol SQL Server speaks (MS-TDS 7.4 and 8.0): packets, the PRELOGIN and LOGIN7 messages,
+// UTF-16 text, and the data types (spec/databases.md, MS2-MS5).
+
+use db.{DbError, Value}
+use dbnet.{Reader, Writer}
+
+/// Packet types.
+const SQL_BATCH: u8 = 1
+const RPC: u8 = 3
+const REPLY: u8 = 4
+const LOGIN7: u8 = 16
+const PRELOGIN: u8 = 18
+
+/// Token types in a reply.
+const TOKEN_RETURNSTATUS: u8 = 121
+const TOKEN_COLMETADATA: u8 = 129
+const TOKEN_TABNAME: u8 = 164
+const TOKEN_COLINFO: u8 = 165
+const TOKEN_ORDER: u8 = 169
+const TOKEN_ERROR: u8 = 170
+const TOKEN_INFO: u8 = 171
+const TOKEN_RETURNVALUE: u8 = 172
+const TOKEN_LOGINACK: u8 = 173
+const TOKEN_FEATUREEXTACK: u8 = 174
+const TOKEN_ROW: u8 = 209
+const TOKEN_NBCROW: u8 = 210
+const TOKEN_ENVCHANGE: u8 = 227
+const TOKEN_SESSIONSTATE: u8 = 228
+const TOKEN_SSPI: u8 = 237
+const TOKEN_DONE: u8 = 253
+const TOKEN_DONEPROC: u8 = 254
+const TOKEN_DONEINPROC: u8 = 255
+
+/// The stored procedures an RPC request names by number.
+const SP_EXECUTESQL: u16 = 10
+const SP_EXECUTE: u16 = 12
+const SP_PREPEXEC: u16 = 13
+const SP_UNPREPARE: u16 = 15
+
+/// The collation sent with text parameters: Latin1_General, case-insensitive. The server converts it as needed.
+priv const COLLATION: [u8; 5] = [9, 4, 208, 0, 52]
+
+/// The text as UTF-16, little-endian, as TDS sends every string.
+///
+/// ```
+/// # use mssql.proto.{utf16}
+/// assert_eq(utf16("Aé"), [65 as u8, 0, 233, 0].to_list())
+/// assert_eq(utf16("😀"), [61 as u8, 216, 0, 222].to_list())
+/// ```
+fn utf16(text: str): List<u8> {
+    let mut out = List<u8>.new()
+    for c in text.chars() {
+        let code = c as u32
+        if code < 65536 {
+            out.push(code as u8)
+            out.push((code >> 8) as u8)
+        } else {
+            let v = code - 65536
+            let high = 55296 + (v >> 10)
+            let low = 56320 + (v & 1023)
+            out.push(high as u8)
+            out.push((high >> 8) as u8)
+            out.push(low as u8)
+            out.push((low >> 8) as u8)
+        }
+    }
+    out
+}
+
+/// UTF-16 bytes as text. A lone surrogate becomes U+FFFD.
+///
+/// ```
+/// # use mssql.proto.{from_utf16, utf16}
+/// assert_eq(from_utf16(utf16("héllo 😀").as_slice()).as_str(), "héllo 😀")
+/// ```
+fn from_utf16(bytes: [u8]): String {
+    let mut out = String.new()
+    let mut i: usize = 0
+    while i + 1 < bytes.len() {
+        let unit = (bytes[i] as u32) | ((bytes[i + 1] as u32) << 8)
+        i = i + 2
+        if unit >= 55296 && unit < 56320 && i + 1 < bytes.len() {
+            let next = (bytes[i] as u32) | ((bytes[i + 1] as u32) << 8)
+            if next >= 56320 && next < 57344 {
+                i = i + 2
+                let code = 65536 + ((unit - 55296) << 10) + (next - 56320)
+                out.push(code.to_char() orelse '�')
+                continue
+            }
+        }
+        out.push(unit.to_char() orelse '�')
+    }
+    out
+}
+
+/// A password as LOGIN7 carries it: UTF-16 with each byte's halves swapped and then XORed with 0xA5.
+///
+/// ```
+/// # use mssql.proto.{scramble}
+/// assert_eq(scramble("a"), [179 as u8, 165].to_list())
+/// ```
+fn scramble(password: str): List<u8> {
+    let mut out = List<u8>.new()
+    for b in utf16(password).iter() {
+        out.push(((b << 4) | (b >> 4)) ^ 165)
+    }
+    out
+}
+
+/// The text of 8-bit characters: UTF-8 when the bytes are valid UTF-8 (a UTF-8 collation), Windows-1252 otherwise (the
+/// default Latin1 collations) (MS5).
+///
+/// ```
+/// # use mssql.proto.{from_single_byte}
+/// assert_eq(from_single_byte([99 as u8, 97, 102, 233].to_list().as_slice()).as_str(), "café")
+/// assert_eq(from_single_byte([128 as u8].to_list().as_slice()).as_str(), "€")
+/// assert_eq(from_single_byte("café".as_bytes()).as_str(), "café")
+/// ```
+fn from_single_byte(bytes: [u8]): String {
+    match String.from_utf8(bytes.to_list()) {
+        Result.Ok(text) => return text,
+        Result.Err(_) => {}
+    }
+    // Windows-1252 differs from Latin-1 only in 0x80-0x9F.
+    let high: [u32; 32] = [
+        8364,
+        129,
+        8218,
+        402,
+        8222,
+        8230,
+        8224,
+        8225,
+        710,
+        8240,
+        352,
+        8249,
+        338,
+        141,
+        381,
+        143,
+        144,
+        8216,
+        8217,
+        8220,
+        8221,
+        8226,
+        8211,
+        8212,
+        732,
+        8482,
+        353,
+        8250,
+        339,
+        157,
+        382,
+        376,
+    ]
+    let mut out = String.new()
+    for b in bytes.iter() {
+        let code = if b >= 128 && b < 160 { high[(b - 128) as usize] } else { b as u32 }
+        out.push(code.to_char() orelse '�')
+    }
+    out
+}
+
+/// Writes one TDS message as packets of at most `packet_size` bytes; the last has the end-of-message bit (MS2).
+///
+/// ```
+/// # use mssql.proto.{packets}
+/// let out = packets(1, [7 as u8; 10].to_list().as_slice(), 13)
+/// assert_eq(out.len(), 10 + 2 * 8)
+/// assert_eq(out[1], 0)
+/// assert_eq(out[14], 1)
+/// ```
+fn packets(kind: u8, payload: [u8], packet_size: usize): List<u8> {
+    let room = packet_size - 8
+    let mut out = List<u8>.new()
+    let mut at: usize = 0
+    let mut id: u8 = 1
+    loop {
+        let end = if at + room < payload.len() { at + room } else { payload.len() }
+        let last = end == payload.len()
+        let length = end - at + 8
+        out.push(kind)
+        out.push(if last { 1 } else { 0 })
+        out.push((length >> 8) as u8)
+        out.push(length as u8)
+        out.push(0)
+        out.push(0)
+        out.push(id)
+        out.push(0)
+        out.extend_from_slice(payload[at..end])
+        at = end
+        id = id + 1
+        if last {
+            return out
+        }
+    }
+}
+
+/// The PRELOGIN request: version, encryption, instance, thread, and MARS (off) (MS3).
+///
+/// ```
+/// # use mssql.proto.{prelogin}
+/// let message = prelogin(2)
+/// assert_eq(message[0], 0)
+/// assert_eq(message[25], 255)
+/// assert_eq(message[32], 2)
+/// ```
+fn prelogin(encryption: u8): List<u8> {
+    let mut w = Writer.new()
+    let data_start: usize = 5 * 5 + 1
+    let options: [(u8, usize); 5] = [(0, 6), (1, 1), (2, 1), (3, 4), (4, 1)]
+    let mut offset = data_start
+    for (token, length) in options.iter() {
+        w.u8(token)
+        w.u8((offset >> 8) as u8)
+        w.u8(offset as u8)
+        w.u8((length >> 8) as u8)
+        w.u8(length as u8)
+        offset = offset + length
+    }
+    w.u8(255)
+    // version: 0.1.0, sub-build 0
+    w.put([0 as u8, 1, 0, 0, 0, 0].to_list().as_slice())
+    w.u8(encryption)
+    w.u8(0)
+    w.u32_le(0)
+    w.u8(0)
+    w.bytes
+}
+
+/// The server's answer to PRELOGIN: its encryption option (MS3).
+///
+/// ```
+/// # use mssql.proto.{prelogin, prelogin_encryption}
+/// assert_eq(prelogin_encryption(prelogin(3).as_slice()).unwrap(), 3)
+/// assert(prelogin_encryption([255 as u8].to_list().as_slice()).is_err())
+/// ```
+fn prelogin_encryption(payload: [u8]): Result<u8, DbError> {
+    let mut i: usize = 0
+    while i + 5 <= payload.len() && payload[i] != 255 {
+        let token = payload[i]
+        let offset = ((payload[i + 1] as usize) << 8) | (payload[i + 2] as usize)
+        let length = ((payload[i + 3] as usize) << 8) | (payload[i + 4] as usize)
+        if token == 1 && length >= 1 && offset < payload.len() {
+            return Result.Ok(payload[offset])
+        }
+        i = i + 5
+    }
+    Result.Err(DbError.Protocol("the PRELOGIN reply has no encryption option".to_string()))
+}
+
+/// What LOGIN7 carries (MS3).
+struct Login {
+    tds_version: u32,
+    packet_size: u32,
+    host: String,
+    user: String,
+    password: String,
+    app: String,
+    server: String,
+    database: String,
+}
+
+/// The LOGIN7 message.
+///
+/// ```
+/// # use mssql.proto.{Login, login7}
+/// let login = Login {
+///     tds_version: 1946157060,
+///     packet_size: 4096,
+///     host: "h".to_string(),
+///     user: "sa".to_string(),
+///     password: "p".to_string(),
+///     app: "a".to_string(),
+///     server: "s".to_string(),
+///     database: String.new(),
+/// }
+/// let message = login7(&login)
+/// assert_eq(message.len(), 94 + 2 * (1 + 2 + 1 + 1 + 1 + 12))
+/// assert_eq(message[0] as usize, message.len())
+/// ```
+fn login7(login: &Login): List<u8> {
+    let fields: [List<u8>; 9] = [
+        utf16(login.host.as_str()),
+        utf16(login.user.as_str()),
+        scramble(login.password.as_str()),
+        utf16(login.app.as_str()),
+        utf16(login.server.as_str()),
+        List<u8>.new(),
+        utf16("burdin-mssql"),
+        List<u8>.new(),
+        utf16(login.database.as_str()),
+    ]
+    let mut w = Writer.new()
+    w.u32_le(0)
+    w.u32_le(login.tds_version)
+    w.u32_le(login.packet_size)
+    w.u32_le(1)
+    w.u32_le(0)
+    w.u32_le(0)
+    // USE_DB_ON, INIT_DB_FATAL, SET_LANG_ON; INIT_LANG_FATAL, ODBC_ON; no type flags; no extensions.
+    w.u8(224)
+    w.u8(3)
+    w.u8(0)
+    w.u8(0)
+    w.u32_le(0)
+    w.u32_le(1033)
+    let mut offset: usize = 94
+    for field in fields.iter() {
+        w.u8(offset as u8)
+        w.u8((offset >> 8) as u8)
+        let chars = field.len() / 2
+        w.u8(chars as u8)
+        w.u8((chars >> 8) as u8)
+        offset = offset + field.len()
+    }
+    // client id, SSPI, attach file, change password, long SSPI length
+    w.put([0 as u8; 6].to_list().as_slice())
+    for _ in 0..3 {
+        w.u8(offset as u8)
+        w.u8((offset >> 8) as u8)
+        w.u8(0)
+        w.u8(0)
+    }
+    w.u32_le(0)
+    for field in fields.iter() {
+        w.put(field.as_slice())
+    }
+    let length = w.len() as u32
+    w.patch_u32_le(0, length)
+    w.bytes
+}
+
+/// How a column's values are laid out in a row.
+enum Layout : Copy, Clone, Eq, Debug {
+    /// A fixed number of bytes, never NULL.
+    Fixed(usize),
+    /// A one-byte length first (0 is NULL).
+    ByteLen,
+    /// A two-byte length first (0xFFFF is NULL).
+    ShortLen,
+    /// Partially length-prefixed: a total length, then chunks (a `max` type).
+    Plp,
+    /// TEXT, NTEXT, and IMAGE: a text pointer, a timestamp, and a four-byte length.
+    Text,
+    /// sql_variant: a four-byte length, a base type, and its properties.
+    Variant,
+}
+
+/// A column's type (MS5).
+struct Column : Clone, Debug {
+    name: String,
+    kind: u8,
+    layout: Layout,
+    precision: u8,
+    scale: u8,
+}
+
+/// Reads a TYPE_INFO (MS5).
+fn type_info(r: &mut Reader): Result<Column, DbError> {
+    let kind = r.u8()?
+    let mut column = Column { name: String.new(), kind: kind, layout: Layout.ByteLen, precision: 0, scale: 0 }
+    if kind == 31 {
+        column.layout = Layout.Fixed(0)
+    } else if kind == 48 || kind == 50 {
+        column.layout = Layout.Fixed(1)
+    } else if kind == 52 {
+        column.layout = Layout.Fixed(2)
+    } else if kind == 56 || kind == 59 || kind == 58 || kind == 122 {
+        column.layout = Layout.Fixed(4)
+    } else if kind == 127 || kind == 62 || kind == 61 || kind == 60 {
+        column.layout = Layout.Fixed(8)
+    } else if kind == 38 || kind == 104 || kind == 109 || kind == 110 || kind == 111 || kind == 36 {
+        let _ = r.u8()?
+    } else if kind == 106 || kind == 108 {
+        let _ = r.u8()?
+        column.precision = r.u8()?
+        column.scale = r.u8()?
+    } else if kind == 40 {
+        // DATE has no type information, and a length in the row.
+    } else if kind == 41 || kind == 42 || kind == 43 {
+        column.scale = r.u8()?
+    } else if kind == 167 || kind == 175 || kind == 231 || kind == 239 {
+        let max = r.u16_le()?
+        let _ = r.take(5)?
+        column.layout = if max == 65535 { Layout.Plp } else { Layout.ShortLen }
+    } else if kind == 165 || kind == 173 {
+        let max = r.u16_le()?
+        column.layout = if max == 65535 { Layout.Plp } else { Layout.ShortLen }
+    } else if kind == 241 {
+        // XML: an optional schema collection.
+        if r.u8()? == 1 {
+            let _ = b_varchar(r)?
+            let _ = b_varchar(r)?
+            let _ = us_varchar(r)?
+        }
+        column.layout = Layout.Plp
+    } else if kind == 240 {
+        // A CLR type, read as its bytes.
+        let _ = r.u16_le()?
+        let _ = b_varchar(r)?
+        let _ = b_varchar(r)?
+        let _ = b_varchar(r)?
+        let _ = us_varchar(r)?
+        column.layout = Layout.Plp
+    } else if kind == 35 || kind == 99 || kind == 34 {
+        let _ = r.u32_le()?
+        if kind != 34 {
+            let _ = r.take(5)?
+        }
+        let parts = r.u8()?
+        for _ in 0..parts {
+            let _ = us_varchar(r)?
+        }
+        column.layout = Layout.Text
+    } else if kind == 98 {
+        let _ = r.u32_le()?
+        column.layout = Layout.Variant
+    } else {
+        return Result.Err(DbError.Protocol(format("unknown data type 0x{:02x}", kind)))
+    }
+    Result.Ok(column)
+}
+
+/// A string with a one-byte length in characters.
+fn b_varchar(r: &mut Reader): Result<String, DbError> {
+    let chars = r.u8()? as usize
+    Result.Ok(from_utf16(r.take(chars * 2)?.as_slice()))
+}
+
+/// A string with a two-byte length in characters.
+fn us_varchar(r: &mut Reader): Result<String, DbError> {
+    let chars = r.u16_le()? as usize
+    Result.Ok(from_utf16(r.take(chars * 2)?.as_slice()))
+}
+
+/// The bytes of one value in a row, or `None` for NULL.
+fn value_bytes(r: &mut Reader, column: &Column): Result<Option<List<u8>>, DbError> {
+    match column.layout {
+        Layout.Fixed(n) => {
+            if n == 0 {
+                return Result.Ok(Option.None)
+            }
+            Result.Ok(Option.Some(r.take(n)?))
+        }
+        Layout.ByteLen => {
+            let n = r.u8()? as usize
+            if n == 0 {
+                return Result.Ok(Option.None)
+            }
+            Result.Ok(Option.Some(r.take(n)?))
+        }
+        Layout.ShortLen => {
+            let n = r.u16_le()?
+            if n == 65535 {
+                return Result.Ok(Option.None)
+            }
+            Result.Ok(Option.Some(r.take(n as usize)?))
+        }
+        Layout.Plp => {
+            let total = r.u64_le()?
+            if total == 18446744073709551615 {
+                return Result.Ok(Option.None)
+            }
+            let mut out = List<u8>.new()
+            loop {
+                let chunk = r.u32_le()? as usize
+                if chunk == 0 {
+                    break
+                }
+                out.extend_from_slice(r.take(chunk)?.as_slice())
+            }
+            Result.Ok(Option.Some(out))
+        }
+        Layout.Text => {
+            let pointer = r.u8()? as usize
+            if pointer == 0 {
+                return Result.Ok(Option.None)
+            }
+            let _ = r.take(pointer + 8)?
+            let n = r.u32_le()? as usize
+            Result.Ok(Option.Some(r.take(n)?))
+        }
+        Layout.Variant => {
+            let n = r.u32_le()? as usize
+            if n == 0 {
+                return Result.Ok(Option.None)
+            }
+            Result.Ok(Option.Some(r.take(n)?))
+        }
+    }
+}
+
+priv fn le_int(bytes: &List<u8>): i64 {
+    let mut n: u64 = 0
+    for i in 0..bytes.len() {
+        n = n | ((bytes[i] as u64) << (8 * i as u64))
+    }
+    let bits = bytes.len() as u64 * 8
+    if bits < 64 && (n >> (bits - 1)) & 1 == 1 {
+        (n | (18446744073709551615 << bits)) as i64
+    } else {
+        n as i64
+    }
+}
+
+priv fn le_uint(bytes: [u8]): u64 {
+    let mut n: u64 = 0
+    for i in 0..bytes.len() {
+        n = n | ((bytes[i] as u64) << (8 * i as u64))
+    }
+    n
+}
+
+/// The magnitude in `bytes` (little-endian, any length) as decimal digits.
+///
+/// ```
+/// # use mssql.proto.{decimal_digits}
+/// assert_eq(decimal_digits([255 as u8; 16].to_list().as_slice()).as_str(), "340282366920938463463374607431768211455")
+/// assert_eq(decimal_digits([0 as u8; 4].to_list().as_slice()).as_str(), "0")
+/// ```
+fn decimal_digits(bytes: [u8]): String {
+    let mut number = bytes.to_list()
+    let mut digits = List<u8>.new()
+    loop {
+        let mut remainder: u32 = 0
+        let mut zero = true
+        let mut i = number.len()
+        while i > 0 {
+            i = i - 1
+            let current = (remainder << 8) | (number[i] as u32)
+            number[i] = (current / 10) as u8
+            remainder = current % 10
+            if number[i] != 0 {
+                zero = false
+            }
+        }
+        digits.push(48 + remainder as u8)
+        if zero {
+            break
+        }
+    }
+    digits.reverse()
+    String.from_utf8(digits).unwrap()
+}
+
+/// `digits` with a decimal point `scale` places from the right.
+priv fn with_point(digits: String, scale: usize, negative: bool): String {
+    let mut text = digits
+    while text.len() <= scale {
+        text = format("0{}", text)
+    }
+    let point = text.len() - scale
+    let out = if scale == 0 { text.clone() } else { format("{}.{}", text[0..point], text[point..text.len()]) }
+    if negative && out.chars().any(|c| c != '0' && c != '.') {
+        format("-{}", out)
+    } else {
+        out
+    }
+}
+
+/// The civil date of a day count since 1970-01-01.
+priv fn civil(days: i64): (i64, i64, i64) {
+    let z = days + 719468
+    let era = (if z >= 0 { z } else { z - 146096 }) / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let y = yoe + era * 400 + (if m <= 2 { 1 } else { 0 })
+    (y, m, d)
+}
+
+/// A day count since 0001-01-01 as `YYYY-MM-DD`.
+///
+/// ```
+/// # use mssql.proto.{date_text}
+/// assert_eq(date_text(0).as_str(), "0001-01-01")
+/// assert_eq(date_text(738885).as_str(), "2024-01-01")
+/// ```
+fn date_text(days: i64): String {
+    let (y, m, d) = civil(days - 719162)
+    format("{:04}-{:02}-{:02}", y, m, d)
+}
+
+/// A count of 10^-scale seconds since midnight as `HH:MM:SS` with `scale` fractional digits.
+///
+/// ```
+/// # use mssql.proto.{time_text}
+/// assert_eq(time_text(450015, 1).as_str(), "12:30:01.5")
+/// assert_eq(time_text(45001, 0).as_str(), "12:30:01")
+/// ```
+fn time_text(units: u64, scale: u8): String {
+    let mut per_second: u64 = 1
+    for _ in 0..scale {
+        per_second = per_second * 10
+    }
+    let seconds = units / per_second
+    let fraction = units % per_second
+    let base = format("{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)
+    if scale == 0 {
+        base
+    } else {
+        let digits = format("{}", fraction)
+        let mut padded = String.new()
+        for _ in digits.len()..scale as usize {
+            padded.push('0')
+        }
+        padded.push_str(digits.as_str())
+        format("{}.{}", base, padded)
+    }
+}
+
+priv fn time_length(scale: u8): usize {
+    if scale <= 2 {
+        3
+    } else if scale <= 4 {
+        4
+    } else {
+        5
+    }
+}
+
+priv fn guid_text(b: &List<u8>): String {
+    let order: [usize; 16] = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15]
+    let mut out = String.new()
+    for i in 0..order.len() {
+        if i == 4 || i == 6 || i == 8 || i == 10 {
+            out.push('-')
+        }
+        out.push_str(format("{:02X}", b[order[i]]).as_str())
+    }
+    out
+}
+
+/// The `db.Value` of one value's bytes (MS5): integers are `Int`; `bit` is `Bool`; `float` and `real` are `Float`;
+/// text is `Text`; binary is `Bytes`; `decimal`, `money`, dates and times, and `uniqueidentifier` are `Text` in the
+/// form SQL Server prints them.
+fn decode(column: &Column, bytes: List<u8>): Result<Value, DbError> {
+    let kind = column.kind
+    let n = bytes.len()
+    if kind == 48 || kind == 52 || kind == 56 || kind == 127 || kind == 38 {
+        if n == 1 {
+            return Result.Ok(Value.Int(bytes[0] as i64))
+        }
+        return Result.Ok(Value.Int(le_int(&bytes)))
+    }
+    if kind == 50 || kind == 104 {
+        return Result.Ok(Value.Bool(bytes[0] != 0))
+    }
+    if kind == 62 || kind == 59 || kind == 109 {
+        if n == 4 {
+            return Result.Ok(Value.Float(f32.from_bits(le_uint(bytes.as_slice()) as u32) as f64))
+        }
+        return Result.Ok(Value.Float(f64.from_bits(le_uint(bytes.as_slice()))))
+    }
+    if kind == 60 || kind == 122 || kind == 110 {
+        let amount = if n == 4 {
+            le_int(&bytes)
+        } else {
+            let high = le_int(&bytes[0..4].to_list())
+            let low = le_uint(bytes[4..8])
+            (high << 32) | (low as i64)
+        }
+        let magnitude = if amount < 0 { (0 - amount) as u64 } else { amount as u64 }
+        return Result.Ok(Value.Text(with_point(magnitude.to_string(), 4, amount < 0)))
+    }
+    if kind == 106 || kind == 108 {
+        let negative = bytes[0] == 0
+        return Result.Ok(Value.Text(with_point(decimal_digits(bytes[1..n]), column.scale as usize, negative)))
+    }
+    if kind == 167 || kind == 175 || kind == 35 {
+        return Result.Ok(Value.Text(from_single_byte(bytes.as_slice())))
+    }
+    if kind == 231 || kind == 239 || kind == 99 || kind == 241 {
+        return Result.Ok(Value.Text(from_utf16(bytes.as_slice())))
+    }
+    if kind == 165 || kind == 173 || kind == 34 || kind == 240 {
+        return Result.Ok(Value.Bytes(bytes))
+    }
+    if kind == 36 {
+        return Result.Ok(Value.Text(guid_text(&bytes)))
+    }
+    if kind == 40 {
+        return Result.Ok(Value.Text(date_text(le_uint(bytes.as_slice()) as i64)))
+    }
+    if kind == 41 {
+        return Result.Ok(Value.Text(time_text(le_uint(bytes.as_slice()), column.scale)))
+    }
+    if kind == 42 || kind == 43 {
+        let t = time_length(column.scale)
+        let mut units = le_uint(bytes[0..t])
+        let mut days = le_uint(bytes[t..t + 3]) as i64
+        let mut suffix = String.new()
+        if kind == 43 {
+            // Stored in UTC with the offset in minutes after it: show the local time and the offset.
+            let offset = le_int(&bytes[t + 3..t + 5].to_list())
+            let mut per_minute: u64 = 60
+            for _ in 0..column.scale {
+                per_minute = per_minute * 10
+            }
+            let day_units = per_minute * 1440
+            let mut total = days * day_units as i64 + units as i64 + offset * per_minute as i64
+            if total < 0 {
+                total = 0
+            }
+            days = total / day_units as i64
+            units = (total % day_units as i64) as u64
+            let sign = if offset < 0 { '-' } else { '+' }
+            let minutes = if offset < 0 { 0 - offset } else { offset }
+            suffix = format(" {}{:02}:{:02}", sign, minutes / 60, minutes % 60)
+        }
+        return Result.Ok(Value.Text(format("{} {}{}", date_text(days), time_text(units, column.scale), suffix)))
+    }
+    if kind == 61 || kind == 111 && n == 8 {
+        let days = le_int(&bytes[0..4].to_list())
+        let ticks = le_uint(bytes[4..8])
+        let ms = (ticks * 10 + 1) / 3
+        let seconds = ms / 1000
+        let (y, m, d) = civil(days - 25567)
+        return Result.Ok(
+            Value.Text(
+                format(
+                    "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",
+                    y,
+                    m,
+                    d,
+                    seconds / 3600,
+                    seconds / 60 % 60,
+                    seconds % 60,
+                    ms % 1000,
+                ),
+            ),
+        )
+    }
+    if kind == 58 || kind == 111 {
+        let days = le_uint(bytes[0..2]) as i64
+        let minutes = le_uint(bytes[2..4])
+        let (y, m, d) = civil(days - 25567)
+        return Result.Ok(Value.Text(format("{:04}-{:02}-{:02} {:02}:{:02}:00", y, m, d, minutes / 60, minutes % 60)))
+    }
+    if kind == 98 {
+        return Result.Err(DbError.Unsupported("sql_variant values; CAST the column to a concrete type".to_string()))
+    }
+    Result.Err(DbError.Protocol(format("no decoding for data type 0x{:02x}", kind)))
+}
+
+/// The parameter declaration (`@p1 bigint`) and the TYPE_INFO and value bytes of one parameter (MS4).
+///
+/// ```
+/// # use mssql.proto.{param}
+/// # use db.{Value}
+/// let (declared, _) = param(&Value.Int(1))
+/// assert_eq(declared.as_str(), "bigint")
+/// assert_eq(param(&Value.from("x")).0.as_str(), "nvarchar(4000)")
+/// assert_eq(param(&Value.Null).0.as_str(), "nvarchar(4000)")
+/// ```
+fn param(value: &Value): (String, List<u8>) {
+    let mut w = Writer.new()
+    let declared = match *value {
+        Value.Null => {
+            w.u8(231)
+            w.u16_le(8000)
+            w.put(COLLATION[0..5])
+            w.u16_le(65535)
+            "nvarchar(4000)"
+        }
+        Value.Bool(b) => {
+            w.put([104 as u8, 1, 1, if b { 1 } else { 0 }].to_list().as_slice())
+            "bit"
+        }
+        Value.Int(n) => {
+            w.put([38 as u8, 8, 8].to_list().as_slice())
+            w.u64_le(n as u64)
+            "bigint"
+        }
+        Value.Float(x) => {
+            w.put([109 as u8, 8, 8].to_list().as_slice())
+            w.f64_le(x)
+            "float"
+        }
+        Value.Text(text) => {
+            let data = utf16(text.as_str())
+            w.u8(231)
+            if data.len() <= 8000 {
+                w.u16_le(8000)
+                w.put(COLLATION[0..5])
+                w.u16_le(data.len() as u16)
+                w.put(data.as_slice())
+                "nvarchar(4000)"
+            } else {
+                w.u16_le(65535)
+                w.put(COLLATION[0..5])
+                plp(&mut w, data.as_slice())
+                "nvarchar(max)"
+            }
+        }
+        Value.Bytes(data) => {
+            w.u8(165)
+            if data.len() <= 8000 {
+                w.u16_le(8000)
+                w.u16_le(data.len() as u16)
+                w.put(data.as_slice())
+                "varbinary(8000)"
+            } else {
+                w.u16_le(65535)
+                plp(&mut w, data.as_slice())
+                "varbinary(max)"
+            }
+        }
+    }
+    (declared.to_string(), w.bytes)
+}
+
+/// An `nvarchar(max)` parameter holding `text` (the statement and the declarations of `sp_executesql`).
+fn text_param(text: str): List<u8> {
+    let mut w = Writer.new()
+    w.u8(231)
+    w.u16_le(65535)
+    w.put(COLLATION[0..5])
+    plp(&mut w, utf16(text).as_slice())
+    w.bytes
+}
+
+/// An `int` parameter (a prepared statement's handle), or NULL.
+fn int_param(value: Option<i32>): List<u8> {
+    match value {
+        Option.Some(n) => {
+            let mut w = Writer.new()
+            w.put([38 as u8, 4, 4].to_list().as_slice())
+            w.u32_le(n as u32)
+            w.bytes
+        }
+        Option.None => [38 as u8, 4, 0].to_list(),
+    }
+}
+
+priv fn plp(w: &mut Writer, data: [u8]) {
+    w.u64_le(data.len() as u64)
+    if data.len() > 0 {
+        w.u32_le(data.len() as u32)
+        w.put(data)
+    }
+    w.u32_le(0)
+}
+
+/// The ALL_HEADERS block every request starts with: the transaction descriptor and one outstanding request (MS2).
+///
+/// ```
+/// # use mssql.proto.{all_headers}
+/// assert_eq(all_headers(0).len(), 22)
+/// ```
+fn all_headers(transaction: u64): List<u8> {
+    let mut w = Writer.new()
+    w.u32_le(22)
+    w.u32_le(18)
+    w.u16_le(2)
+    w.u64_le(transaction)
+    w.u32_le(1)
+    w.bytes
+}

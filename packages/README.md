@@ -73,6 +73,23 @@ Official packages today:
   multiline values), process-environment loader without overriding existing variables, and `Deserialize` integration on
   the serialization framework (issue #541; `packages/dotenv/README.md`).
 
+The database packages (issue #269; `spec/databases.md`):
+
+- `db` — the driver interface (`Connection`, `Session`, `Connector`), `Value`, rows, one `DbError`, URLs, a generic
+  connection pool, and the per-connection statement cache (`packages/db/README.md`).
+- `dbnet` — what the network drivers share: a buffered socket with timeouts and TLS through `tls`, message bytes, and
+  SCRAM-SHA-256 (`packages/dbnet/README.md`).
+- `sqlite` — SQLite through the C bridge to the system's library (`packages/sqlite/README.md`).
+- `postgres` — PostgreSQL's protocol 3.0 in pure Burdin: SCRAM, the extended protocol, `LISTEN`/`NOTIFY`, and TLS
+  (`packages/postgres/README.md`).
+- `mysql` — MySQL and MariaDB in pure Burdin: `caching_sha2_password` (with RSA-OAEP), the binary protocol, and TLS
+  (`packages/mysql/README.md`).
+- `mssql` — SQL Server's TDS 7.4 in pure Burdin: `sp_prepexec` statements, every data type, and transactions
+  (`packages/mssql/README.md`).
+- `redis` — Redis and Valkey in pure Burdin: RESP3 and RESP2, pipelines, transactions, pub/sub, streams, and Lua
+  scripts (issue #556; `packages/redis/README.md`).
+- `mongodb` — MongoDB in pure Burdin: BSON, OP_MSG, SCRAM-SHA-256, cursors, and CRUD (`packages/mongodb/README.md`).
+
 Later libraries are added here, one folder each, as they are written.
 
 A test that needs an official package points `BURDIN_PACKAGES` at the fixtures in `tests/packages/official` instead of

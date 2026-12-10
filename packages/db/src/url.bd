@@ -1,0 +1,222 @@
+// Connection URLs (spec/databases.md, DB8).
+
+use errors.{DbError}
+
+/// A connection URL taken apart: `scheme://user:password@host:port/database?key=value&...`. The user, the password,
+/// the database, and every query value are percent-decoded. Each driver reads the parts it understands and names its
+/// own default port and options (DB8).
+///
+/// ```
+/// # use db.{DbUrl}
+/// let url = DbUrl.parse("postgres://ada:s%40cret@db.example:5433/shop?sslmode=disable").unwrap()
+/// assert_eq(url.scheme.as_str(), "postgres")
+/// assert_eq(url.user.as_str(), "ada")
+/// assert_eq(url.password, Option.Some("s@cret".to_string()))
+/// assert_eq(url.host.as_str(), "db.example")
+/// assert_eq(url.port, Option.Some(5433))
+/// assert_eq(url.database.as_str(), "shop")
+/// assert_eq(url.option("sslmode"), Option.Some("disable".to_string()))
+/// ```
+struct DbUrl : Clone, Debug, Eq {
+    scheme: String,
+    user: String,
+    password: Option<String>,
+    /// The host, without brackets for an IPv6 address. Several hosts (`a:1,b:2`) are kept as written; see `hosts`.
+    host: String,
+    port: Option<u16>,
+    /// The path without its leading `/`.
+    database: String,
+    /// The query parameters, in order.
+    options: List<(String, String)>,
+}
+
+DbUrl {
+    /// Parses `text`. A URL without `://`, a port that is not a number from 0 to 65535, and a bad percent escape are
+    /// `InvalidUrl`.
+    ///
+    /// ```
+    /// # use db.{DbUrl}
+    /// assert(DbUrl.parse("not a url").is_err())
+    /// let url = DbUrl.parse("redis://localhost").unwrap()
+    /// assert_eq(url.port, Option.None)
+    /// assert_eq(url.database.as_str(), "")
+    /// ```
+    fn parse(text: str): Result<DbUrl, DbError> {
+        let scheme_end = match text.find_str("://") {
+            Option.Some(i) => i,
+            Option.None => return Result.Err(
+                DbError.InvalidUrl(format("{:?} has no scheme (such as postgres://)", text)),
+            ),
+        }
+        let scheme = text[0..scheme_end].to_lowercase()
+        let rest = text[scheme_end + 3..text.len()]
+        let (before_query, query) = match rest.find('?') {
+            Option.Some(i) => (rest[0..i], rest[i + 1..rest.len()]),
+            Option.None => (rest, ""),
+        }
+        let (authority, path) = match before_query.find('/') {
+            Option.Some(i) => (before_query[0..i], before_query[i + 1..before_query.len()]),
+            Option.None => (before_query, ""),
+        }
+        let mut user = String.new()
+        let mut password: Option<String> = Option.None
+        let mut hostport = authority
+        match authority.rfind('@') {
+            Option.Some(at) => {
+                let info = authority[0..at]
+                hostport = authority[at + 1..authority.len()]
+                match info.find(':') {
+                    Option.Some(colon) => {
+                        user = decode(info[0..colon])?
+                        password = Option.Some(decode(info[colon + 1..info.len()])?)
+                    }
+                    Option.None => user = decode(info)?,
+                }
+            }
+            Option.None => {}
+        }
+        let mut host = hostport.to_string()
+        let mut port: Option<u16> = Option.None
+        if hostport.find(',').is_none() {
+            if hostport.starts_with("[") {
+                match hostport.find(']') {
+                    Option.Some(close) => {
+                        host = hostport[1..close].to_string()
+                        let after = hostport[close + 1..hostport.len()]
+                        if after.starts_with(":") {
+                            port = Option.Some(parse_port(after[1..after.len()])?)
+                        }
+                    }
+                    Option.None => return Result.Err(DbError.InvalidUrl("an IPv6 host has no closing ]".to_string())),
+                }
+            } else {
+                match hostport.rfind(':') {
+                    Option.Some(colon) => {
+                        host = hostport[0..colon].to_string()
+                        port = Option.Some(parse_port(hostport[colon + 1..hostport.len()])?)
+                    }
+                    Option.None => {}
+                }
+            }
+        }
+        let mut options = List<(String, String)>.new()
+        if !query.is_empty() {
+            for pair in query.split("&") {
+                if pair.is_empty() {
+                    continue
+                }
+                match pair.find('=') {
+                    Option.Some(eq) => options.push((decode(pair[0..eq])?, decode(pair[eq + 1..pair.len()])?)),
+                    Option.None => options.push((decode(pair)?, String.new())),
+                }
+            }
+        }
+        Result.Ok(DbUrl {
+            scheme: scheme,
+            user: user,
+            password: password,
+            host: host,
+            port: port,
+            database: decode(path)?,
+            options: options,
+        })
+    }
+
+    /// The value of the query parameter `key` (the last one when it is repeated).
+    ///
+    /// ```
+    /// # use db.{DbUrl}
+    /// let url = DbUrl.parse("mysql://h/d?a=1&a=2").unwrap()
+    /// assert_eq(url.option("a"), Option.Some("2".to_string()))
+    /// assert_eq(url.option("b"), Option.None)
+    /// ```
+    fn option(&self, key: str): Option<String> {
+        let mut found: Option<String> = Option.None
+        for (k, v) in self.options.iter() {
+            if k.as_str() == key {
+                found = Option.Some(v.clone())
+            }
+        }
+        found
+    }
+
+    /// Every `host:port` the URL names, with `default_port` where a host gives none. A list of hosts (`a:1,b`) is a
+    /// MongoDB replica set's seed list.
+    ///
+    /// ```
+    /// # use db.{DbUrl}
+    /// let url = DbUrl.parse("mongodb://a:1,b/x").unwrap()
+    /// assert_eq(url.hosts(27017), [("a".to_string(), 1 as u16), ("b".to_string(), 27017 as u16)].to_list())
+    /// ```
+    fn hosts(&self, default_port: u16): List<(String, u16)> {
+        let mut out = List<(String, u16)>.new()
+        if self.host.find(',').is_none() {
+            out.push((self.host.clone(), self.port orelse default_port))
+            return out
+        }
+        for part in self.host.split(",") {
+            match part.rfind(':') {
+                Option.Some(colon) => {
+                    let port = u16.parse(part[colon + 1..part.len()]) orelse default_port
+                    out.push((part[0..colon].to_string(), port))
+                }
+                Option.None => out.push((part.to_string(), default_port)),
+            }
+        }
+        out
+    }
+}
+
+priv fn parse_port(text: str): Result<u16, DbError> {
+    match u16.parse(text) {
+        Result.Ok(port) => Result.Ok(port),
+        Result.Err(_) => Result.Err(DbError.InvalidUrl(format("the port {:?} is not a number from 0 to 65535", text))),
+    }
+}
+
+priv fn hex_digit(b: u8): Option<u8> {
+    if b >= 48 && b <= 57 {
+        Option.Some(b - 48)
+    } else if b >= 97 && b <= 102 {
+        Option.Some(b - 87)
+    } else if b >= 65 && b <= 70 {
+        Option.Some(b - 55)
+    } else {
+        Option.None
+    }
+}
+
+/// `text` with every `%XX` escape replaced by its byte. `+` is kept as it is.
+///
+/// ```
+/// # use db.url
+/// assert_eq(url.decode("a%20b").unwrap().as_str(), "a b")
+/// assert(url.decode("%zz").is_err())
+/// ```
+fn decode(text: str): Result<String, DbError> {
+    let bytes = text.as_bytes()
+    let mut out = List<u8>.new()
+    let mut i: usize = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == 37 {
+            if i + 2 >= bytes.len() {
+                return Result.Err(DbError.InvalidUrl(format("a % escape in {:?} is cut short", text)))
+            }
+            let hi = hex_digit(bytes[i + 1])
+            let lo = hex_digit(bytes[i + 2])
+            match (hi, lo) {
+                (Option.Some(h), Option.Some(l)) => out.push(h * 16 + l),
+                _ => return Result.Err(DbError.InvalidUrl(format("{:?} has a bad % escape", text))),
+            }
+            i = i + 3
+        } else {
+            out.push(b)
+            i = i + 1
+        }
+    }
+    match String.from_utf8(out) {
+        Result.Ok(s) => Result.Ok(s),
+        Result.Err(_) => Result.Err(DbError.InvalidUrl(format("{:?} does not decode to UTF-8", text))),
+    }
+}

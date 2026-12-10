@@ -69,6 +69,11 @@ tests/
                        mutual TLS, truncation, timeouts; its test certificates are committed under `src/certs` and made
                        by `tests/tls/regenerate.py`); needs OpenSSL's development files installed (`libssl-dev`,
                        `brew install openssl@3`)
+  s3_db/               stage 3: the database packages (spec/databases.md): `s3_db/drivers` runs SQLite end to end
+                       through a pool, and the postgres and mysql drivers against scripted servers in the same program
+                       (logins with known password hashes, the extended protocol and its statement cache, result sets,
+                       and errors); needs the SQLite library (`libsqlite3-dev`); the live tests against real servers
+                       are `tests/db_live/` and run by `tests/check_databases.py`
   target_typing/       target-typed initializers `.name`, `.name(args)`, and `.{ ... }`, whose type is the expected type
                        of their position (spec/target-typing.md): run and compile-fail programs
   edition2027/         edition 2027's reference parameters (spec/reference-parameters.md, BP1-BP14): `x: T` owns, `&T` and

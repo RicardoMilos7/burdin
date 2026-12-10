@@ -1,0 +1,447 @@
+// A buffered connection to a database server, plain or over TLS (spec/databases.md, DB9).
+
+use db.{DbError, io_error}
+use tls.{ClientConfig, TlsStream, TrustStore}
+
+/// What a driver does about TLS, the modes PostgreSQL's `sslmode` names (DB9).
+///
+/// ```
+/// # use dbnet.{TlsMode}
+/// assert_eq(TlsMode.parse("verify-full").unwrap(), TlsMode.VerifyFull)
+/// assert(TlsMode.parse("sometimes").is_err())
+/// assert(TlsMode.Require.encrypts())
+/// ```
+enum TlsMode : Copy, Clone, Debug, Eq {
+    /// Never use TLS.
+    Disable,
+    /// Use TLS when the server offers it, without verifying its certificate; otherwise go on in plain text.
+    Prefer,
+    /// Use TLS, without verifying the server's certificate; fail when the server does not offer it.
+    Require,
+    /// Use TLS and verify the certificate chain and the host name.
+    VerifyFull,
+}
+
+TlsMode {
+    /// `disable`, `prefer`, `require`, or `verify-full`; `allow` reads as `prefer`, and `verify-ca` as `verify-full`
+    /// (the `tls` package always checks the host name). `true` and `false` read as `require` and `disable`.
+    ///
+    /// ```
+    /// # use dbnet.{TlsMode}
+    /// assert_eq(TlsMode.parse("verify-ca").unwrap(), TlsMode.VerifyFull)
+    /// ```
+    fn parse(text: str): Result<TlsMode, DbError> {
+        let t = text.to_ascii_lowercase()
+        let s = t.as_str()
+        if s == "disable" || s == "false" || s == "disabled" {
+            Result.Ok(TlsMode.Disable)
+        } else if s == "prefer" || s == "allow" || s == "preferred" {
+            Result.Ok(TlsMode.Prefer)
+        } else if s == "require" || s == "true" || s == "required" {
+            Result.Ok(TlsMode.Require)
+        } else if s == "verify-full" || s == "verify-ca" || s == "verify_identity" || s == "verify_ca" {
+            Result.Ok(TlsMode.VerifyFull)
+        } else {
+            Result.Err(DbError.InvalidUrl(format("unknown TLS mode {:?}", text)))
+        }
+    }
+
+    /// Whether the mode ever asks for TLS.
+    ///
+    /// ```
+    /// # use dbnet.{TlsMode}
+    /// assert(!TlsMode.Disable.encrypts())
+    /// ```
+    fn encrypts(self): bool {
+        self != TlsMode.Disable
+    }
+}
+
+/// TLS settings for a connection: the mode and, for `VerifyFull`, the certificates to trust (the system's when none
+/// are named).
+///
+/// ```
+/// # use dbnet.{TlsMode, TlsOptions}
+/// let options = TlsOptions.new(TlsMode.Require)
+/// assert_eq(options.mode, TlsMode.Require)
+/// ```
+struct TlsOptions : Clone, Debug {
+    mode: TlsMode,
+    /// A PEM file of the certificates to trust instead of the system's.
+    root_cert: Option<String>,
+    /// The ALPN protocols to offer, in order (TDS 8.0 offers `tds/8.0`); empty offers none.
+    alpn: List<String>,
+}
+
+TlsOptions {
+    /// `mode` with the system's trust store.
+    ///
+    /// ```
+    /// # use dbnet.{TlsMode, TlsOptions}
+    /// assert(TlsOptions.new(TlsMode.Disable).root_cert.is_none())
+    /// ```
+    fn new(mode: TlsMode): TlsOptions {
+        TlsOptions { mode: mode, root_cert: Option.None, alpn: List<String>.new() }
+    }
+
+    /// The client configuration this asks for.
+    priv fn client_config(&self): Result<ClientConfig, DbError> {
+        let made = match self.root_cert {
+            Option.Some(path) => {
+                let mut store = TrustStore.empty()
+                match store.add_pem_file(path.as_str()) {
+                    Result.Ok(_) => {}
+                    Result.Err(failure) => return Result.Err(DbError.Tls(failure.to_string())),
+                }
+                ClientConfig.with_trust(&store)
+            }
+            Option.None => ClientConfig.new(),
+        }
+        let mut config = match made {
+            Result.Ok(config) => config,
+            Result.Err(failure) => return Result.Err(DbError.Tls(failure.to_string())),
+        }
+        if self.mode != TlsMode.VerifyFull {
+            config.insecure_skip_verify()
+        }
+        if !self.alpn.is_empty() {
+            match config.alpn(&self.alpn) {
+                Result.Ok(_) => {}
+                Result.Err(failure) => return Result.Err(DbError.Tls(failure.to_string())),
+            }
+        }
+        Result.Ok(config)
+    }
+}
+
+/// A connection to a server with a read buffer: the driver reads whole messages with `read_exact` and writes them with
+/// `write_all`. Any failure marks the stream broken (DB6).
+///
+/// ```
+/// # use dbnet.{Stream}
+/// let listener = net.TcpListener.bind("127.0.0.1:0").unwrap()
+/// let port = listener.local_addr().unwrap().port()
+/// let stream = Stream.connect("127.0.0.1", port, Duration.from_secs(5)).unwrap()
+/// assert(!stream.is_tls())
+/// ```
+struct Stream {
+    /// The plain socket, when the stream has not started TLS (at most one element).
+    priv plain: List<TcpStream>,
+    /// The TLS stream, once it has (at most one element).
+    priv secure: List<TlsStream>,
+    priv buffer: List<u8>,
+    priv start: usize,
+    priv broken: bool,
+    priv addr: String,
+}
+
+Stream {
+    /// Connects to `host` and `port`, waiting at most `timeout`.
+    ///
+    /// ```
+    /// # use dbnet.{Stream}
+    /// let failure = Stream.connect("127.0.0.1", 1, Duration.from_secs(5)).unwrap_err()
+    /// assert(failure.is_connection_failure())
+    /// ```
+    fn connect(host: str, port: u16, timeout: Duration): Result<Stream, DbError> {
+        let addr = format("{}:{}", host, port)
+        match TcpStream.connect_timeout(addr.as_str(), timeout) {
+            Result.Ok(tcp) => {
+                let _ = tcp.set_nodelay(true)
+                let mut plain = List<TcpStream>.new()
+                plain.push(tcp)
+                Result.Ok(
+                    Stream {
+                        plain: plain,
+                        secure: List<TlsStream>.new(),
+                        buffer: List<u8>.new(),
+                        start: 0,
+                        broken: false,
+                        addr: addr,
+                    },
+                )
+            }
+            Result.Err(failure) => Result.Err(DbError.Connect { addr: addr, reason: failure.kind().to_string() }),
+        }
+    }
+
+    /// A stream connected to nothing: every read and write fails with `Closed`. It stands in for a stream that was
+    /// taken out of a value that is being closed.
+    ///
+    /// ```
+    /// # use dbnet.{Stream}
+    /// assert(Stream.closed().is_broken())
+    /// ```
+    fn closed(): Stream {
+        Stream {
+            plain: List<TcpStream>.new(),
+            secure: List<TlsStream>.new(),
+            buffer: List<u8>.new(),
+            start: 0,
+            broken: true,
+            addr: String.new(),
+        }
+    }
+
+    /// The `host:port` the stream is connected to.
+    ///
+    /// ```
+    /// # use dbnet.{Stream}
+    /// let listener = net.TcpListener.bind("127.0.0.1:0").unwrap()
+    /// let port = listener.local_addr().unwrap().port()
+    /// let stream = Stream.connect("127.0.0.1", port, Duration.from_secs(5)).unwrap()
+    /// assert_eq(stream.addr(), format("127.0.0.1:{}", port))
+    /// ```
+    fn addr(&self): String {
+        self.addr.clone()
+    }
+
+    /// Starts TLS on the connection, as `server_name`, after the driver's own negotiation said the server agrees.
+    ///
+    /// ```
+    /// # use dbnet.{Stream, TlsMode, TlsOptions}
+    /// fn secure(stream: Stream): Stream {
+    ///     stream.start_tls("db.example", &TlsOptions.new(TlsMode.VerifyFull)).unwrap()
+    /// }
+    /// ```
+    fn start_tls(self, server_name: str, options: &TlsOptions): Result<Stream, DbError> {
+        let config = options.client_config()?
+        let mut me = self
+        if !me.secure.is_empty() {
+            return Result.Ok(me)
+        }
+        let tcp = match me.plain.pop() {
+            Option.Some(tcp) => tcp,
+            Option.None => return Result.Err(DbError.Closed),
+        }
+        match TlsStream.connect(tcp, server_name, &config) {
+            Result.Ok(secure) => {
+                me.secure.push(secure)
+                Result.Ok(me)
+            }
+            Result.Err(failure) => {
+                me.broken = true
+                Result.Err(DbError.Tls(failure.to_string()))
+            }
+        }
+    }
+
+    /// Whether the connection runs over TLS.
+    ///
+    /// ```
+    /// # use dbnet.{Stream}
+    /// fn secure(stream: &Stream): bool {
+    ///     stream.is_tls()
+    /// }
+    /// ```
+    fn is_tls(&self): bool {
+        !self.secure.is_empty()
+    }
+
+    /// Whether a read or write failed, so the connection can no longer be used.
+    ///
+    /// ```
+    /// # use dbnet.{Stream}
+    /// fn usable(stream: &Stream): bool {
+    ///     !stream.is_broken()
+    /// }
+    /// ```
+    fn is_broken(&self): bool {
+        self.broken
+    }
+
+    /// Marks the connection unusable.
+    ///
+    /// ```
+    /// # use dbnet.{Stream}
+    /// fn give_up(stream: &mut Stream) {
+    ///     stream.mark_broken()
+    /// }
+    /// ```
+    fn mark_broken(&mut self) {
+        self.broken = true
+    }
+
+    /// Limits how long one read or write may wait. `None` waits as long as it takes.
+    ///
+    /// ```
+    /// # use dbnet.{Stream}
+    /// fn patient(stream: &mut Stream) {
+    ///     stream.set_timeout(Option.Some(Duration.from_secs(30)))
+    /// }
+    /// ```
+    fn set_timeout(&mut self, timeout: Option<Duration>) {
+        if !self.plain.is_empty() {
+            self.plain[0].set_read_timeout(timeout)
+            self.plain[0].set_write_timeout(timeout)
+        }
+        if !self.secure.is_empty() {
+            self.secure[0].set_read_timeout(timeout)
+            self.secure[0].set_write_timeout(timeout)
+        }
+    }
+
+    /// How many bytes are read but not yet taken.
+    ///
+    /// ```
+    /// # use dbnet.{Stream}
+    /// fn pending(stream: &Stream): usize {
+    ///     stream.buffered()
+    /// }
+    /// ```
+    fn buffered(&self): usize {
+        self.buffer.len() - self.start
+    }
+
+    priv fn fill(&mut self): Result<(), DbError> {
+        if self.start > 0 && self.start == self.buffer.len() {
+            self.buffer.clear()
+            self.start = 0
+        } else if self.start > 65536 {
+            let rest = self.buffer[self.start..self.buffer.len()].to_list()
+            self.buffer = rest
+            self.start = 0
+        }
+        let mut buffer = mem.replace(&mut self.buffer, List<u8>.new())
+        let got = if !self.secure.is_empty() {
+            self.secure[0].read(&mut buffer, 65536)
+        } else if !self.plain.is_empty() {
+            self.plain[0].read(&mut buffer, 65536)
+        } else {
+            Result.Ok(0)
+        }
+        self.buffer = buffer
+        match got {
+            Result.Ok(0) => {
+                self.broken = true
+                Result.Err(DbError.Closed)
+            }
+            Result.Ok(_) => Result.Ok(()),
+            Result.Err(failure) => {
+                self.broken = true
+                Result.Err(io_error("reading from the server", &failure))
+            }
+        }
+    }
+
+    /// Reads exactly `count` bytes.
+    ///
+    /// ```
+    /// # use dbnet.{Stream}
+    /// fn header(stream: &mut Stream): List<u8> {
+    ///     stream.read_exact(4).unwrap()
+    /// }
+    /// ```
+    fn read_exact(&mut self, count: usize): Result<List<u8>, DbError> {
+        if self.broken {
+            return Result.Err(DbError.Closed)
+        }
+        while self.buffered() < count {
+            self.fill()?
+        }
+        let out = self.buffer[self.start..self.start + count].to_list()
+        self.start = self.start + count
+        Result.Ok(out)
+    }
+
+    /// Reads one byte.
+    ///
+    /// ```
+    /// # use dbnet.{Stream}
+    /// fn tag(stream: &mut Stream): u8 {
+    ///     stream.read_u8().unwrap()
+    /// }
+    /// ```
+    fn read_u8(&mut self): Result<u8, DbError> {
+        if self.broken {
+            return Result.Err(DbError.Closed)
+        }
+        if self.buffered() == 0 {
+            self.fill()?
+        }
+        let b = self.buffer[self.start]
+        self.start = self.start + 1
+        Result.Ok(b)
+    }
+
+    /// Reads bytes up to and including `delimiter`, and returns them without it.
+    ///
+    /// ```
+    /// # use dbnet.{Stream}
+    /// fn line(stream: &mut Stream): List<u8> {
+    ///     stream.read_until(10).unwrap()
+    /// }
+    /// ```
+    fn read_until(&mut self, delimiter: u8): Result<List<u8>, DbError> {
+        if self.broken {
+            return Result.Err(DbError.Closed)
+        }
+        let mut scanned: usize = 0
+        loop {
+            let mut i = self.start + scanned
+            while i < self.buffer.len() {
+                if self.buffer[i] == delimiter {
+                    let out = self.buffer[self.start..i].to_list()
+                    self.start = i + 1
+                    return Result.Ok(out)
+                }
+                i = i + 1
+            }
+            scanned = self.buffer.len() - self.start
+            self.fill()?
+        }
+    }
+
+    /// Writes all of `data`.
+    ///
+    /// ```
+    /// # use dbnet.{Stream}
+    /// fn send(stream: &mut Stream) {
+    ///     stream.write_all("PING\r\n".as_bytes()).unwrap()
+    /// }
+    /// ```
+    fn write_all(&mut self, data: [u8]): Result<(), DbError> {
+        if self.broken {
+            return Result.Err(DbError.Closed)
+        }
+        let sent = if !self.secure.is_empty() {
+            self.secure[0].write_all(data)
+        } else if !self.plain.is_empty() {
+            self.plain[0].write_all(data)
+        } else {
+            Result.Err(IoError.WriteZero)
+        }
+        match sent {
+            Result.Ok(_) => Result.Ok(()),
+            Result.Err(failure) => {
+                self.broken = true
+                Result.Err(io_error("writing to the server", &failure))
+            }
+        }
+    }
+
+    /// Closes the connection.
+    ///
+    /// ```
+    /// # use dbnet.{Stream}
+    /// fn done(stream: Stream) {
+    ///     stream.close()
+    /// }
+    /// ```
+    fn close(self) {
+        let mut me = self
+        match me.secure.pop() {
+            Option.Some(secure) => {
+                let mut secure = secure
+                let _ = secure.close()
+            }
+            Option.None => {}
+        }
+        match me.plain.pop() {
+            Option.Some(tcp) => {
+                let _ = tcp.close()
+            }
+            Option.None => {}
+        }
+    }
+}

@@ -1,0 +1,146 @@
+// SCRAM-SHA-256 (RFC 5802 and RFC 7677), the password exchange of PostgreSQL and MongoDB (spec/databases.md, DB9).
+
+use crypto.{HashAlg, constant_time_eq, hmac, pbkdf2, random_bytes, sha256}
+use db.{DbError}
+
+/// The client side of one SCRAM-SHA-256 exchange, without channel binding: `client_first`, then `client_final` with the
+/// server's first message, then `verify` with its last. The password is used as it is (no SASLprep), which is exact for
+/// ASCII passwords.
+///
+/// ```
+/// # use dbnet.{Scram}
+/// // RFC 7677, section 3
+/// let mut scram = Scram.with_nonce("user", "pencil", "rOprNGfwEbeRWgbNEkqO")
+/// assert_eq(scram.client_first().as_str(), "n,,n=user,r=rOprNGfwEbeRWgbNEkqO")
+/// let last = scram.client_final("r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096").unwrap()
+/// assert_eq(last.as_str(), "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=")
+/// assert(scram.verify("v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=").is_ok())
+/// assert(scram.verify("v=AAAA").is_err())
+/// ```
+struct Scram : Clone {
+    priv password: String,
+    priv nonce: String,
+    priv first_bare: String,
+    priv auth_message: String,
+    priv server_key: List<u8>,
+}
+
+Scram {
+    /// An exchange for `user` (PostgreSQL sends an empty name: the server takes it from the startup message) with a
+    /// fresh random nonce.
+    ///
+    /// ```
+    /// # use dbnet.{Scram}
+    /// let scram = Scram.new("", "secret")
+    /// assert(scram.client_first().starts_with("n,,n=,r="))
+    /// ```
+    fn new(user: str, password: str): Scram {
+        let nonce = encoding.base64_encode(random_bytes(18).as_slice())
+        Scram.with_nonce(user, password, nonce.as_str())
+    }
+
+    /// An exchange with the nonce given, for tests against known answers.
+    ///
+    /// ```
+    /// # use dbnet.{Scram}
+    /// assert(Scram.with_nonce("a,b=c", "p", "n").client_first().as_str() == "n,,n=a=2Cb=3Dc,r=n")
+    /// ```
+    fn with_nonce(user: str, password: str, nonce: str): Scram {
+        let name = user.replace("=", "=3D").replace(",", "=2C")
+        Scram {
+            password: password.to_string(),
+            nonce: nonce.to_string(),
+            first_bare: format("n={},r={}", name, nonce),
+            auth_message: String.new(),
+            server_key: List<u8>.new(),
+        }
+    }
+
+    /// The client's first message.
+    ///
+    /// ```
+    /// # use dbnet.{Scram}
+    /// assert(Scram.new("u", "p").client_first().starts_with("n,,n=u,r="))
+    /// ```
+    fn client_first(&self): String {
+        format("n,,{}", self.first_bare)
+    }
+
+    /// The client's final message, with its proof, for the server's first message. A server nonce that does not
+    /// extend the client's, a missing salt, or an iteration count under 4096 is an `Auth` error.
+    ///
+    /// ```
+    /// # use dbnet.{Scram}
+    /// let mut scram = Scram.with_nonce("", "p", "abc")
+    /// assert(scram.client_final("r=xyz,s=AAAA,i=4096").is_err())
+    /// ```
+    fn client_final(&mut self, server_first: str): Result<String, DbError> {
+        let mut nonce = String.new()
+        let mut salt_text = String.new()
+        let mut iterations: u32 = 0
+        for part in server_first.split(",") {
+            if part.starts_with("r=") {
+                nonce = part[2..part.len()].to_string()
+            } else if part.starts_with("s=") {
+                salt_text = part[2..part.len()].to_string()
+            } else if part.starts_with("i=") {
+                iterations = u32.parse(part[2..part.len()]) orelse 0
+            } else if part.starts_with("e=") {
+                return Result.Err(DbError.Auth(format("the server refused SCRAM: {}", part[2..part.len()])))
+            }
+        }
+        if !nonce.starts_with(self.nonce.as_str()) || nonce.len() == self.nonce.len() {
+            return Result.Err(DbError.Auth("the server's SCRAM nonce does not extend the client's".to_string()))
+        }
+        if iterations < 4096 {
+            return Result.Err(
+                DbError.Auth(
+                    format("the server asked for {} SCRAM iterations; at least 4096 are required", iterations),
+                ),
+            )
+        }
+        let salt = match encoding.base64_decode(salt_text.as_str()) {
+            Result.Ok(bytes) => bytes,
+            Result.Err(_) => return Result.Err(DbError.Auth("the server's SCRAM salt is not base64".to_string())),
+        }
+        let salted = match pbkdf2(HashAlg.Sha256, self.password.as_bytes(), salt.as_slice(), iterations, 32) {
+            Result.Ok(key) => key,
+            Result.Err(failure) => return Result.Err(DbError.Auth(failure.to_string())),
+        }
+        let client_key = hmac(HashAlg.Sha256, salted.as_slice(), "Client Key".as_bytes())
+        let stored_key = sha256(client_key.as_slice())
+        let without_proof = format("c=biws,r={}", nonce)
+        self.auth_message = format("{},{},{}", self.first_bare, server_first, without_proof)
+        let signature = hmac(HashAlg.Sha256, stored_key.as_slice(), self.auth_message.as_bytes())
+        let mut proof = List<u8>.new()
+        for i in 0..client_key.len() {
+            proof.push(client_key[i] ^ signature[i])
+        }
+        self.server_key = hmac(HashAlg.Sha256, salted.as_slice(), "Server Key".as_bytes())
+        Result.Ok(format("{},p={}", without_proof, encoding.base64_encode(proof.as_slice())))
+    }
+
+    /// Checks the server's final message: its signature proves the server knows the password too.
+    ///
+    /// ```
+    /// # use dbnet.{Scram}
+    /// let scram = Scram.new("", "p")
+    /// assert(scram.verify("e=invalid-proof").is_err())
+    /// ```
+    fn verify(&self, server_final: str): Result<(), DbError> {
+        for part in server_final.split(",") {
+            if part.starts_with("e=") {
+                return Result.Err(DbError.Auth(format("the server refused SCRAM: {}", part[2..part.len()])))
+            }
+            if part.starts_with("v=") {
+                let expected = hmac(HashAlg.Sha256, self.server_key.as_slice(), self.auth_message.as_bytes())
+                let given = encoding.base64_decode(part[2..part.len()]) orelse List<u8>.new()
+                if !self.server_key.is_empty() && constant_time_eq(expected.as_slice(), given.as_slice()) {
+                    return Result.Ok(())
+                }
+                return Result.Err(DbError.Auth("the server's SCRAM signature is wrong".to_string()))
+            }
+        }
+        Result.Err(DbError.Auth("the server's last SCRAM message has no signature".to_string()))
+    }
+}

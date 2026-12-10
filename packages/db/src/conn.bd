@@ -1,0 +1,140 @@
+// The driver interface (spec/databases.md, DB4 and DB5).
+
+use errors.{DbError}
+use row.{ExecResult, Row, Rows}
+use value.{Value}
+
+/// What a `Pool` needs of a connection, SQL or not: a way to check it, whether a failure broke it, and a way to make it
+/// ready for its next user (DB4). Every driver's client implements it, the Redis and MongoDB clients included.
+///
+/// ```
+/// # use db.{DbError, Session}
+/// fn healthy<S: Session>(session: &mut S): bool {
+///     !session.is_broken() && session.ping().is_ok()
+/// }
+/// ```
+interface Session {
+    /// Asks the server whether the connection still works.
+    fn ping(&mut self): Result<(), DbError>
+
+    /// Whether a failure has made the connection unusable (DB6). A pool drops such a connection.
+    fn is_broken(&self): bool
+
+    /// Makes the connection ready for its next user, as a pool does when the connection comes back (DB6): an SQL
+    /// connection rolls back a transaction left open. A failure here makes the pool close the connection.
+    fn reset(&mut self): Result<(), DbError>
+}
+
+/// An open connection to an SQL database. Every SQL driver's client implements it, so code written against
+/// `C: Connection` runs on any of them, and a `Pool` hands out its connections through it (DB4).
+///
+/// The SQL text goes to the server unchanged: parameters are written in the database's own placeholder syntax (`$1`
+/// for PostgreSQL, `?` for MySQL and SQLite, `@p1` for SQL Server) and bound from `params` in order, never spliced
+/// into the text. A statement with parameters is prepared once per connection and kept in the connection's statement
+/// cache (DB7).
+///
+/// ```
+/// # use db.{Connection, DbError, ExecResult, Rows, Value}
+/// fn count<C: Connection>(conn: &mut C): Result<i64, DbError> {
+///     let row = conn.query_one("SELECT count(*) FROM users", List<Value>.new().as_slice())?
+///     row.int(0)
+/// }
+/// ```
+interface Connection requires Session {
+    /// Runs a statement that returns no rows and reports what it changed.
+    fn execute(&mut self, sql: str, params: [Value]): Result<ExecResult, DbError>
+
+    /// Runs a query and returns every row it produced.
+    fn query(&mut self, sql: str, params: [Value]): Result<Rows, DbError>
+
+    /// Runs one or more statements, separated by `;`, with no parameters, and drops any rows they return. This is
+    /// the call for schema scripts.
+    fn batch(&mut self, sql: str): Result<(), DbError>
+
+    /// Whether a transaction is open on the connection.
+    fn in_transaction(&self): bool
+
+    /// Starts a transaction.
+    fn begin(&mut self): Result<(), DbError> {
+        self.batch("BEGIN")
+    }
+
+    /// Commits the open transaction.
+    fn commit(&mut self): Result<(), DbError> {
+        self.batch("COMMIT")
+    }
+
+    /// Rolls back the open transaction.
+    fn rollback(&mut self): Result<(), DbError> {
+        self.batch("ROLLBACK")
+    }
+
+    /// The only row a query returned: `NoRows` when there was none, the first when there were several.
+    fn query_one(&mut self, sql: str, params: [Value]): Result<Row, DbError> {
+        let rows = self.query(sql, params)?
+        rows.first()
+    }
+
+    /// The first row a query returned, or `None`.
+    fn query_opt(&mut self, sql: str, params: [Value]): Result<Option<Row>, DbError> {
+        let rows = self.query(sql, params)?
+        if rows.is_empty() {
+            return Result.Ok(Option.None)
+        }
+        Result.Ok(Option.Some(rows.rows[0].clone()))
+    }
+}
+
+/// What opens connections: a driver's configuration. A `Pool` holds one and calls `connect` when it needs another
+/// connection (DB5).
+///
+/// ```
+/// # use db.{Connector}
+/// fn open<K: Connector>(connector: &K): bool {
+///     connector.connect().is_ok()
+/// }
+/// ```
+interface Connector {
+    type Conn: Session
+
+    /// Opens a new connection.
+    fn connect(&self): Result<Self.Conn, DbError>
+}
+
+/// Runs `body` inside a transaction: `begin`, then `commit` when `body` returns `Ok`, and `rollback` when it returns
+/// `Err` (the error is passed on; a failed rollback does not hide it) (DB5).
+///
+/// ```
+/// # use db.{Connection, DbError, Value}
+/// fn transfer<C: Connection>(conn: &mut C): Result<(), DbError> {
+///     db.transaction(conn, |tx| {
+///         tx.execute("UPDATE accounts SET balance = balance - 10 WHERE id = 1", List<Value>.new().as_slice())?
+///         tx.execute("UPDATE accounts SET balance = balance + 10 WHERE id = 2", List<Value>.new().as_slice())?
+///         db.ok(())
+///     })
+/// }
+/// ```
+fn transaction<C: Connection, R, F: FnOnce(&mut C): Result<R, DbError>>(conn: &mut C, body: F): Result<R, DbError> {
+    conn.begin()?
+    match body(conn) {
+        Result.Ok(value) => {
+            conn.commit()?
+            Result.Ok(value)
+        }
+        Result.Err(failure) => {
+            let _ = conn.rollback()
+            Result.Err(failure)
+        }
+    }
+}
+
+/// `Result.Ok(value)` with `DbError` as its error type. A closure handed to `transaction` ends with it, because a
+/// closure body that only says `Result.Ok(value)` leaves its error type unknown.
+///
+/// ```
+/// # use db
+/// assert_eq(db.ok(3).unwrap(), 3)
+/// ```
+fn ok<T>(value: T): Result<T, DbError> {
+    Result.Ok(value)
+}

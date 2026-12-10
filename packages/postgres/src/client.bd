@@ -1,0 +1,613 @@
+use db.{Connection, DbError, ExecResult, Rows, Session, StatementCache, Value}
+use dbnet.{Reader, Scram, Stream, TlsMode, Writer}
+
+// A connection to a PostgreSQL server (spec/databases.md, PG1-PG9).
+
+use config.{Config}
+use proto
+
+/// A prepared statement the server holds: its name and the names and types of its result columns.
+priv struct Prepared : Clone {
+    name: String,
+    columns: List<String>,
+    types: List<i32>,
+}
+
+/// A notification a `NOTIFY` sent to a channel this connection listens on (PG8).
+///
+/// ```
+/// # use postgres.{Notification}
+/// let note = Notification { process_id: 7, channel: "jobs".to_string(), payload: "42".to_string() }
+/// assert_eq(note.channel.as_str(), "jobs")
+/// ```
+struct Notification : Clone, Debug, Eq {
+    /// The server process that sent it.
+    process_id: i32,
+    channel: String,
+    payload: String,
+}
+
+/// An open connection to a PostgreSQL server: a `db.Connection` (PG1). Parameters are written `$1`, `$2`, ... and
+/// bound in order. A statement with parameters is prepared under a name and kept in the connection's statement cache,
+/// so running it again skips parsing and planning (PG5).
+///
+/// ```
+/// # use postgres
+/// # use db.{Connection, Session, Value}
+/// fn names(url: str): List<String> {
+///     let mut client = postgres.connect(url).unwrap()
+///     let rows = client.query("SELECT name FROM users WHERE age > $1", [Value.Int(30)].to_list().as_slice()).unwrap()
+///     let mut out = List<String>.new()
+///     for row in rows.rows.iter() {
+///         out.push(row.text(0).unwrap())
+///     }
+///     out
+/// }
+/// ```
+struct Client {
+    priv stream: Stream,
+    priv cache: StatementCache<Prepared>,
+    priv counter: u64,
+    priv status: u8,
+    priv parameters: List<(String, String)>,
+    priv process_id: i32,
+    priv secret: i32,
+    priv notifications: List<Notification>,
+    priv to_close: List<String>,
+}
+
+/// One backend message: its type byte and body.
+priv struct Message {
+    tag: u8,
+    body: List<u8>,
+}
+
+Client {
+    /// Connects and logs in as `config` says (PG2, PG3).
+    ///
+    /// ```
+    /// # use postgres.{Client, Config}
+    /// let mut config = Config.new()
+    /// config.host = "127.0.0.1".to_string()
+    /// config.port = 1
+    /// assert(Client.connect(&config).unwrap_err().is_connection_failure())
+    /// ```
+    fn connect(config: &Config): Result<Client, DbError> {
+        let mut stream = Stream.connect(config.host.as_str(), config.port, config.connect_timeout)?
+        stream.set_timeout(Option.Some(config.connect_timeout))
+        if config.tls.mode.encrypts() {
+            stream.write_all(proto.ssl_request().as_slice())?
+            let answer = stream.read_u8()?
+            if answer == 83 {
+                stream = stream.start_tls(config.host.as_str(), &config.tls)?
+            } else if config.tls.mode != TlsMode.Prefer {
+                return Result.Err(DbError.Tls("the server does not accept TLS connections".to_string()))
+            }
+        }
+        let mut client = Client {
+            stream: stream,
+            cache: StatementCache<Prepared>.new(config.statement_cache),
+            counter: 0,
+            status: 73,
+            parameters: List<(String, String)>.new(),
+            process_id: 0,
+            secret: 0,
+            notifications: List<Notification>.new(),
+            to_close: List<String>.new(),
+        }
+        let mut params = List<(String, String)>.new()
+        params.push(("user".to_string(), config.user.clone()))
+        if !config.database.is_empty() {
+            params.push(("database".to_string(), config.database.clone()))
+        }
+        params.push(("application_name".to_string(), config.application_name.clone()))
+        params.push(("client_encoding".to_string(), "UTF8".to_string()))
+        client.stream.write_all(proto.startup(params).as_slice())?
+        client.authenticate(config)?
+        client.ready()?
+        client.stream.set_timeout(config.io_timeout)
+        Result.Ok(client)
+    }
+
+    /// Reads one message; notices are dropped, notifications and parameter changes are kept, and an `ErrorResponse`
+    /// with severity `FATAL` or `PANIC` breaks the connection (PG6).
+    priv fn read(&mut self): Result<Message, DbError> {
+        loop {
+            let tag = self.stream.read_u8()?
+            let mut header = Reader.new(self.stream.read_exact(4)?)
+            let length = header.i32_be()?
+            if length < 4 || length > 1073741824 {
+                self.stream.mark_broken()
+                return Result.Err(DbError.Protocol(format("a message claims a length of {}", length)))
+            }
+            let body = self.stream.read_exact((length - 4) as usize)?
+            if tag == 78 {
+                continue
+            }
+            if tag == 65 {
+                let mut r = Reader.new(body)
+                let pid = r.i32_be()?
+                let channel = r.cstr()?
+                let payload = r.cstr()?
+                self.notifications.push(Notification { process_id: pid, channel: channel, payload: payload })
+                continue
+            }
+            if tag == 83 {
+                let mut r = Reader.new(body)
+                let name = r.cstr()?
+                let value = r.cstr()?
+                self.set_parameter(name, value)
+                continue
+            }
+            if tag == 69 {
+                let fields = proto.error_fields(body.clone())?
+                let severity = proto.field(&fields, 86)
+                if severity == "FATAL" || severity == "PANIC" {
+                    self.stream.mark_broken()
+                }
+            }
+            return Result.Ok(Message { tag: tag, body: body })
+        }
+    }
+
+    priv fn set_parameter(&mut self, name: String, value: String) {
+        let mut i: usize = 0
+        while i < self.parameters.len() {
+            if self.parameters[i].0 == name {
+                self.parameters[i] = (name, value)
+                return
+            }
+            i = i + 1
+        }
+        self.parameters.push((name, value))
+    }
+
+    priv fn error_of(&self, message: &Message): DbError {
+        match proto.error_fields(message.body.clone()) {
+            Result.Ok(fields) => proto.server_error(&fields),
+            Result.Err(failure) => failure,
+        }
+    }
+
+    /// Answers the server's authentication requests until it says `AuthenticationOk` (PG3).
+    priv fn authenticate(&mut self, config: &Config): Result<(), DbError> {
+        let password = config.password.clone() orelse String.new()
+        let mut scram: Option<Scram> = Option.None
+        loop {
+            let message = self.read()?
+            if message.tag == 69 {
+                let failure = self.error_of(&message)
+                let code = failure.code()
+                if code == "28P01" || code == "28000" {
+                    return Result.Err(DbError.Auth(failure.to_string()))
+                }
+                return Result.Err(failure)
+            }
+            if message.tag != 82 {
+                return Result.Err(self.unexpected(message.tag, "authentication"))
+            }
+            let mut r = Reader.new(message.body)
+            let kind = r.i32_be()?
+            if kind == 0 {
+                return Result.Ok(())
+            } else if kind == 3 {
+                if config.password.is_none() {
+                    return Result.Err(DbError.Auth("the server asks for a password, and none was given".to_string()))
+                }
+                let mut w = Writer.new()
+                w.cstr(password.as_str())
+                self.stream.write_all(proto.message(112, w.bytes.as_slice()).as_slice())?
+            } else if kind == 5 {
+                if config.password.is_none() {
+                    return Result.Err(DbError.Auth("the server asks for a password, and none was given".to_string()))
+                }
+                let salt = r.take(4)?
+                let mut w = Writer.new()
+                w.cstr(proto.md5_password(config.user.as_str(), password.as_str(), salt.as_slice()).as_str())
+                self.stream.write_all(proto.message(112, w.bytes.as_slice()).as_slice())?
+            } else if kind == 10 {
+                let mut offered = false
+                loop {
+                    let mechanism = r.cstr()?
+                    if mechanism.is_empty() {
+                        break
+                    }
+                    if mechanism == "SCRAM-SHA-256" {
+                        offered = true
+                    }
+                }
+                if !offered {
+                    return Result.Err(
+                        DbError.Unsupported("the server offers no SASL mechanism but SCRAM-SHA-256-PLUS".to_string()),
+                    )
+                }
+                if config.password.is_none() {
+                    return Result.Err(DbError.Auth("the server asks for a password, and none was given".to_string()))
+                }
+                let exchange = Scram.new("", password.as_str())
+                let first = exchange.client_first()
+                let mut w = Writer.new()
+                w.cstr("SCRAM-SHA-256")
+                w.i32_be(first.len() as i32)
+                w.put(first.as_bytes())
+                self.stream.write_all(proto.message(112, w.bytes.as_slice()).as_slice())?
+                scram = Option.Some(exchange)
+            } else if kind == 11 {
+                let mut exchange = match scram.take() {
+                    Option.Some(exchange) => exchange,
+                    Option.None => return Result.Err(DbError.Protocol("SASL continue without SASL".to_string())),
+                }
+                let server_first = dbnet.text(r.rest().as_slice())?
+                let last = exchange.client_final(server_first.as_str())?
+                self.stream.write_all(proto.message(112, last.as_bytes()).as_slice())?
+                scram = Option.Some(exchange)
+            } else if kind == 12 {
+                let server_final = dbnet.text(r.rest().as_slice())?
+                match scram.take() {
+                    Option.Some(exchange) => exchange.verify(server_final.as_str())?,
+                    Option.None => return Result.Err(DbError.Protocol("SASL final without SASL".to_string())),
+                }
+            } else {
+                return Result.Err(
+                    DbError.Unsupported(
+                        format("authentication method {} (only password, MD5, and SCRAM-SHA-256 are supported)", kind),
+                    ),
+                )
+            }
+        }
+    }
+
+    /// Reads what follows a successful login, up to the first `ReadyForQuery`.
+    priv fn ready(&mut self): Result<(), DbError> {
+        loop {
+            let message = self.read()?
+            if message.tag == 75 {
+                let mut r = Reader.new(message.body)
+                self.process_id = r.i32_be()?
+                self.secret = r.i32_be()?
+            } else if message.tag == 90 {
+                self.status = message.body[0]
+                return Result.Ok(())
+            } else if message.tag == 69 {
+                return Result.Err(self.error_of(&message))
+            } else {
+                return Result.Err(self.unexpected(message.tag, "logging in"))
+            }
+        }
+    }
+
+    priv fn unexpected(&mut self, tag: u8, during: str): DbError {
+        self.stream.mark_broken()
+        DbError.Protocol(format("unexpected message {:?} while {}", (tag as u32).to_char().unwrap_or(' '), during))
+    }
+
+    /// Runs `sql` with `params` through the extended protocol (PG5): from the statement cache when it holds the text,
+    /// prepared now otherwise, all in one round trip.
+    priv fn run(&mut self, sql: str, params: [Value]): Result<(Rows, u64), DbError> {
+        if self.stream.is_broken() {
+            return Result.Err(DbError.Closed)
+        }
+        let mut key = sql.to_string()
+        for p in params.iter() {
+            key.push(':')
+            key.push_str(proto.param_type(&p).to_string().as_str())
+        }
+        let mut out = Writer.new()
+        while self.to_close.len() > 0 {
+            let name = self.to_close.pop().unwrap()
+            let mut w = Writer.new()
+            w.u8(83)
+            w.cstr(name.as_str())
+            out.put(proto.message(67, w.bytes.as_slice()).as_slice())
+        }
+        let cached = self.cache.get(key.as_str())
+        let mut fresh = false
+        let statement = match cached {
+            Option.Some(statement) => statement,
+            Option.None => {
+                fresh = true
+                let name = if self.cache.capacity() > 0 {
+                    self.counter = self.counter + 1
+                    format("burdin_{}", self.counter)
+                } else {
+                    String.new()
+                }
+                let mut parse = Writer.new()
+                parse.cstr(name.as_str())
+                parse.cstr(sql)
+                parse.i16_be(params.len() as i16)
+                for p in params.iter() {
+                    parse.i32_be(proto.param_type(&p))
+                }
+                out.put(proto.message(80, parse.bytes.as_slice()).as_slice())
+                let mut describe = Writer.new()
+                describe.u8(83)
+                describe.cstr(name.as_str())
+                out.put(proto.message(68, describe.bytes.as_slice()).as_slice())
+                Prepared { name: name, columns: List<String>.new(), types: List<i32>.new() }
+            }
+        }
+        let mut bind = Writer.new()
+        bind.cstr("")
+        bind.cstr(statement.name.as_str())
+        bind.i16_be(1)
+        bind.i16_be(0)
+        bind.i16_be(params.len() as i16)
+        for p in params.iter() {
+            match proto.param_text(&p) {
+                Option.Some(bytes) => {
+                    bind.i32_be(bytes.len() as i32)
+                    bind.put(bytes.as_slice())
+                }
+                Option.None => bind.i32_be(-1),
+            }
+        }
+        bind.i16_be(1)
+        bind.i16_be(0)
+        out.put(proto.message(66, bind.bytes.as_slice()).as_slice())
+        let mut execute = Writer.new()
+        execute.cstr("")
+        execute.i32_be(0)
+        out.put(proto.message(69, execute.bytes.as_slice()).as_slice())
+        out.put(proto.message(83, List<u8>.new().as_slice()).as_slice())
+        self.stream.write_all(out.bytes.as_slice())?
+
+        let mut columns = statement.columns.clone()
+        let mut types = statement.types.clone()
+        let mut rows = Rows.new(columns.clone())
+        let mut count: u64 = 0
+        let mut failure: Option<DbError> = Option.None
+        let mut parsed = false
+        loop {
+            let message = self.read()?
+            let tag = message.tag
+            if tag == 90 {
+                self.status = message.body[0]
+                break
+            } else if tag == 49 {
+                parsed = true
+            } else if tag == 84 {
+                let (names, oids) = row_description(message.body)?
+                columns = names
+                types = oids
+                rows = Rows.new(columns.clone())
+            } else if tag == 68 {
+                if failure.is_none() {
+                    match data_row(message.body, &types) {
+                        Result.Ok(values) => rows.push(values),
+                        Result.Err(bad) => failure = Option.Some(bad),
+                    }
+                }
+            } else if tag == 67 {
+                let mut r = Reader.new(message.body)
+                count = proto.tag_count(r.cstr()?.as_str())
+            } else if tag == 69 {
+                if failure.is_none() {
+                    failure = Option.Some(self.error_of(&message))
+                }
+            } else if tag == 116 || tag == 110 || tag == 50 || tag == 51 || tag == 73 || tag == 115 {
+                // ParameterDescription, NoData, BindComplete, CloseComplete, EmptyQueryResponse, PortalSuspended
+            } else {
+                return Result.Err(self.unexpected(tag, "running a statement"))
+            }
+        }
+        if fresh && parsed && !statement.name.is_empty() {
+            if failure.is_some() {
+                self.to_close.push(statement.name.clone())
+            } else {
+                let kept = Prepared { name: statement.name.clone(), columns: columns, types: types }
+                match self.cache.insert(key.as_str(), kept) {
+                    Option.Some(evicted) => self.to_close.push(evicted.name),
+                    Option.None => {}
+                }
+            }
+        }
+        match failure {
+            Option.Some(bad) => Result.Err(bad),
+            Option.None => Result.Ok((rows, count)),
+        }
+    }
+
+    /// Runs `sql` through the simple protocol: any number of statements, no parameters (PG7).
+    priv fn simple(&mut self, sql: str): Result<(), DbError> {
+        if self.stream.is_broken() {
+            return Result.Err(DbError.Closed)
+        }
+        let mut w = Writer.new()
+        w.cstr(sql)
+        self.stream.write_all(proto.message(81, w.bytes.as_slice()).as_slice())?
+        let mut failure: Option<DbError> = Option.None
+        loop {
+            let message = self.read()?
+            if message.tag == 90 {
+                self.status = message.body[0]
+                break
+            }
+            if message.tag == 69 && failure.is_none() {
+                failure = Option.Some(self.error_of(&message))
+            }
+            if message.tag == 71 || message.tag == 72 {
+                return Result.Err(self.unexpected(message.tag, "running a script (COPY is not supported)"))
+            }
+        }
+        match failure {
+            Option.Some(bad) => Result.Err(bad),
+            Option.None => Result.Ok(()),
+        }
+    }
+
+    /// The value of a parameter the server reported, such as `server_version`, `TimeZone`, or `integer_datetimes`.
+    ///
+    /// ```
+    /// # use postgres.{Client}
+    /// fn zone(client: &Client): Option<String> {
+    ///     client.parameter("TimeZone")
+    /// }
+    /// ```
+    fn parameter(&self, name: str): Option<String> {
+        for (key, value) in self.parameters.iter() {
+            if key.as_str() == name {
+                return Option.Some(value.clone())
+            }
+        }
+        Option.None
+    }
+
+    /// The server's version, as it reports it (`17.2`).
+    ///
+    /// ```
+    /// # use postgres.{Client}
+    /// fn version(client: &Client): String {
+    ///     client.server_version()
+    /// }
+    /// ```
+    fn server_version(&self): String {
+        self.parameter("server_version") orelse String.new()
+    }
+
+    /// The process ID of the server process serving this connection.
+    ///
+    /// ```
+    /// # use postgres.{Client}
+    /// fn pid(client: &Client): i32 {
+    ///     client.process_id()
+    /// }
+    /// ```
+    fn process_id(&self): i32 {
+        self.process_id
+    }
+
+    /// Whether the connection runs over TLS.
+    ///
+    /// ```
+    /// # use postgres.{Client}
+    /// fn secure(client: &Client): bool {
+    ///     client.is_tls()
+    /// }
+    /// ```
+    fn is_tls(&self): bool {
+        self.stream.is_tls()
+    }
+
+    /// The notifications that arrived since the last call, in order (PG8). Notifications arrive with the answers to
+    /// other statements; `ping` reads any that are waiting.
+    ///
+    /// ```
+    /// # use postgres.{Client}
+    /// # use db.{Connection}
+    /// fn poll(client: &mut Client): usize {
+    ///     client.ping().unwrap()
+    ///     client.take_notifications().len()
+    /// }
+    /// ```
+    fn take_notifications(&mut self): List<Notification> {
+        mem.replace(&mut self.notifications, List<Notification>.new())
+    }
+
+    /// How many statements the cache holds, and how many lookups found one and how many did not (PG5).
+    ///
+    /// ```
+    /// # use postgres.{Client}
+    /// fn hits(client: &Client): u64 {
+    ///     client.cache_stats().1
+    /// }
+    /// ```
+    fn cache_stats(&self): (usize, u64, u64) {
+        let (hits, misses) = self.cache.stats()
+        (self.cache.len(), hits, misses)
+    }
+
+    /// Says goodbye to the server and closes the connection.
+    ///
+    /// ```
+    /// # use postgres.{Client}
+    /// fn done(client: Client) {
+    ///     client.close()
+    /// }
+    /// ```
+    fn close(self) {
+        let mut me = self
+        if !me.stream.is_broken() {
+            let _ = me.stream.write_all(proto.message(88, List<u8>.new().as_slice()).as_slice())
+        }
+        let stream = mem.replace(&mut me.stream, Stream.closed())
+        stream.close()
+    }
+}
+
+/// The column names and type OIDs of a `RowDescription`.
+priv fn row_description(body: List<u8>): Result<(List<String>, List<i32>), DbError> {
+    let mut r = Reader.new(body)
+    let count = r.i16_be()?
+    let mut names = List<String>.new()
+    let mut types = List<i32>.new()
+    for _ in 0..count {
+        names.push(r.cstr()?)
+        let _ = r.take(6)?
+        types.push(r.i32_be()?)
+        let _ = r.take(8)?
+    }
+    Result.Ok((names, types))
+}
+
+/// The values of a `DataRow`, decoded by the column types.
+priv fn data_row(body: List<u8>, types: &List<i32>): Result<List<Value>, DbError> {
+    let mut r = Reader.new(body)
+    let count = r.i16_be()? as usize
+    let mut values = List<Value>.new()
+    for i in 0..count {
+        let length = r.i32_be()?
+        if length < 0 {
+            values.push(Value.Null)
+        } else {
+            let data = r.take(length as usize)?
+            let oid = if i < types.len() { types[i] } else { 25 }
+            values.push(proto.decode(oid, data.as_slice())?)
+        }
+    }
+    Result.Ok(values)
+}
+
+Client : Session {
+    fn ping(&mut self): Result<(), DbError> {
+        self.simple("")
+    }
+    fn is_broken(&self): bool {
+        self.stream.is_broken()
+    }
+    fn reset(&mut self): Result<(), DbError> {
+        if self.in_transaction() {
+            return self.rollback()
+        }
+        Result.Ok(())
+    }
+}
+
+Client : Connection {
+    fn execute(&mut self, sql: str, params: [Value]): Result<ExecResult, DbError> {
+        let (_, count) = self.run(sql, params)?
+        Result.Ok(ExecResult { rows_affected: count, last_insert_id: Option.None })
+    }
+
+    fn query(&mut self, sql: str, params: [Value]): Result<Rows, DbError> {
+        let (rows, _) = self.run(sql, params)?
+        Result.Ok(rows)
+    }
+
+    fn batch(&mut self, sql: str): Result<(), DbError> {
+        self.simple(sql)
+    }
+
+    fn in_transaction(&self): bool {
+        self.status != 73
+    }
+}
+
+Client : Drop {
+    fn drop(&mut self) {
+        if !self.stream.is_broken() {
+            let _ = self.stream.write_all(proto.message(88, List<u8>.new().as_slice()).as_slice())
+            self.stream.mark_broken()
+        }
+    }
+}

@@ -1,0 +1,4 @@
+// SQLite through the C bridge, as a `db.Connection` (spec/databases.md, SQ1-SQ6).
+
+use database
+use database.{Database, Options, open, version}

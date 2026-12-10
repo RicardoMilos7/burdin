@@ -1,0 +1,1002 @@
+use db.{Connector, DbError, DbUrl, Session}
+use dbnet.{Reader, Scram, Stream, TlsMode, TlsOptions, Writer}
+
+// A connection to a MongoDB server: OP_MSG, the handshake, SCRAM-SHA-256, and the CRUD commands (spec/databases.md,
+// MG2-MG9).
+
+use bson.{Bson, Document, ObjectId}
+
+/// How to reach a server. `Config.parse(url)` reads a `mongodb://` URL; `Config.new()` gives the defaults. A `Config`
+/// is a `db.Connector`, so a `db.Pool` can hold MongoDB connections (MG9).
+///
+/// ```
+/// # use mongodb.{Config}
+/// let config = Config.parse("mongodb://app:pw@a.example,b.example:27018/shop?authSource=admin").unwrap()
+/// assert_eq(config.hosts.len(), 2)
+/// assert_eq(config.hosts[1].1, 27018)
+/// assert_eq(config.database.as_str(), "shop")
+/// assert_eq(config.auth_source.as_str(), "admin")
+/// ```
+struct Config : Clone, Debug {
+    /// The servers to try, in order: the first that accepts the connection is used (MG3).
+    hosts: List<(String, u16)>,
+    /// The user; empty for no authentication.
+    user: String,
+    password: Option<String>,
+    /// The database the collection methods use.
+    database: String,
+    /// The database that holds the user.
+    auth_source: String,
+    tls: TlsOptions,
+    /// The name the server logs for the connection.
+    app_name: String,
+    connect_timeout: Duration,
+    /// How long one reply may take. `None` waits as long as the command takes.
+    io_timeout: Option<Duration>,
+}
+
+Config {
+    /// `localhost:27017`, database `test`, no authentication, no TLS, and 10 seconds to connect.
+    ///
+    /// ```
+    /// # use mongodb.{Config}
+    /// assert_eq(Config.new().hosts[0].1, 27017)
+    /// ```
+    fn new(): Config {
+        Config {
+            hosts: [("localhost".to_string(), 27017 as u16)].to_list(),
+            user: String.new(),
+            password: Option.None,
+            database: "test".to_string(),
+            auth_source: "admin".to_string(),
+            tls: TlsOptions.new(TlsMode.Disable),
+            app_name: String.new(),
+            connect_timeout: Duration.from_secs(10),
+            io_timeout: Option.None,
+        }
+    }
+
+    /// Reads `mongodb://user:password@host1:port1,host2:port2/database?options`. The options are `authSource`,
+    /// `authMechanism` (only `SCRAM-SHA-256`), `tls` or `ssl` (`true` verifies the certificate), `tlsInsecure`,
+    /// `tlsCAFile`, `appName`, `connectTimeoutMS`, `socketTimeoutMS`, and `directConnection`, `retryWrites`, and
+    /// `w`, which are accepted and do nothing (MG3). The user's database defaults to the URL's database, or `admin`.
+    /// `mongodb+srv://` needs DNS SRV records and is `Unsupported`.
+    ///
+    /// ```
+    /// # use mongodb.{Config}
+    /// # use dbnet.{TlsMode}
+    /// assert_eq(Config.parse("mongodb://h/?tls=true").unwrap().tls.mode, TlsMode.VerifyFull)
+    /// assert_eq(Config.parse("mongodb://u:p@h/app").unwrap().auth_source.as_str(), "app")
+    /// assert(Config.parse("mongodb+srv://cluster.example").is_err())
+    /// assert(Config.parse("mongodb://h/?authMechanism=PLAIN").is_err())
+    /// assert(Config.parse("mongodb://h/?frobnicate=1").is_err())
+    /// ```
+    fn parse(url: str): Result<Config, DbError> {
+        let parsed = DbUrl.parse(url)?
+        if parsed.scheme == "mongodb+srv" {
+            return Result.Err(
+                DbError.Unsupported(
+                    "mongodb+srv:// needs DNS SRV lookups; list the hosts in a mongodb:// URL".to_string(),
+                ),
+            )
+        }
+        if parsed.scheme != "mongodb" {
+            return Result.Err(DbError.InvalidUrl(format("the scheme is {:?}, not mongodb", parsed.scheme)))
+        }
+        let mut config = Config.new()
+        if !parsed.host.is_empty() {
+            config.hosts = parsed.hosts(27017)
+        }
+        config.user = parsed.user.clone()
+        config.password = parsed.password.clone()
+        if !parsed.database.is_empty() {
+            config.database = parsed.database.clone()
+            config.auth_source = parsed.database.clone()
+        }
+        for (key, value) in parsed.options.iter() {
+            let k = key.as_str()
+            let v = value.as_str()
+            if k == "authSource" {
+                config.auth_source = value.clone()
+            } else if k == "authMechanism" {
+                if v != "SCRAM-SHA-256" {
+                    return Result.Err(
+                        DbError.Unsupported(
+                            format("the authentication mechanism {}; only SCRAM-SHA-256 is supported", v),
+                        ),
+                    )
+                }
+            } else if k == "tls" || k == "ssl" {
+                if v == "true" {
+                    if config.tls.mode == TlsMode.Disable {
+                        config.tls.mode = TlsMode.VerifyFull
+                    }
+                } else {
+                    config.tls.mode = TlsMode.Disable
+                }
+            } else if k == "tlsInsecure" || k == "tlsAllowInvalidCertificates" {
+                if v == "true" {
+                    config.tls.mode = TlsMode.Require
+                }
+            } else if k == "tlsCAFile" {
+                config.tls.root_cert = Option.Some(value.clone())
+            } else if k == "appName" {
+                config.app_name = value.clone()
+            } else if k == "connectTimeoutMS" {
+                config.connect_timeout = Duration.from_millis(millis(k, v)?)
+            } else if k == "socketTimeoutMS" {
+                let ms = millis(k, v)?
+                config.io_timeout = if ms == 0 { Option.None } else { Option.Some(Duration.from_millis(ms)) }
+            } else if k == "directConnection" || k == "retryWrites" || k == "w" {
+                // Accepted for compatibility: one server is used either way, and writes use the server's defaults.
+            } else {
+                return Result.Err(DbError.InvalidUrl(format("unknown option {:?}", k)))
+            }
+        }
+        Result.Ok(config)
+    }
+}
+
+priv fn millis(key: str, value: str): Result<u64, DbError> {
+    match u64.parse(value) {
+        Result.Ok(n) => Result.Ok(n),
+        Result.Err(_) => Result.Err(DbError.InvalidUrl(format("{} {:?} is not a number", key, value))),
+    }
+}
+
+/// Opens a connection.
+///
+/// ```
+/// # use mongodb.{Config}
+/// let config = Config.parse("mongodb://127.0.0.1:1").unwrap()
+/// assert(config.connect().is_err())
+/// ```
+Config : Connector {
+    type Conn = Client
+
+    fn connect(&self): Result<Client, DbError> {
+        Client.connect(self)
+    }
+}
+
+/// Opens a connection to the server a `mongodb://` URL names.
+///
+/// ```
+/// # use mongodb
+/// assert(mongodb.connect("mongodb://127.0.0.1:1").is_err())
+/// ```
+fn connect(url: str): Result<Client, DbError> {
+    Client.connect(&Config.parse(url)?)
+}
+
+/// What `find` asks for besides the filter (MG5).
+///
+/// ```
+/// # use mongodb.{Bson, Document, FindOptions}
+/// let mut options = FindOptions.new()
+/// options.sort = Option.Some(Document.new().with("age", Bson.from(-1)))
+/// options.limit = 10
+/// ```
+struct FindOptions : Clone, Debug {
+    /// The order, such as `{age: -1}`.
+    sort: Option<Document>,
+    /// The fields to return, such as `{name: 1, _id: 0}`.
+    projection: Option<Document>,
+    /// At most this many documents; 0 for no limit.
+    limit: i64,
+    /// Skip this many first.
+    skip: i64,
+    /// How many documents each round trip brings; 0 for the server's choice.
+    batch_size: i32,
+}
+
+FindOptions {
+    /// No sort, projection, limit, or skip.
+    ///
+    /// ```
+    /// # use mongodb.{FindOptions}
+    /// assert_eq(FindOptions.new().limit, 0)
+    /// ```
+    fn new(): FindOptions {
+        FindOptions { sort: Option.None, projection: Option.None, limit: 0, skip: 0, batch_size: 0 }
+    }
+}
+
+/// What an update did (MG6).
+struct UpdateResult : Clone, Debug, Eq {
+    /// How many documents matched the filter.
+    matched: u64,
+    /// How many of them changed.
+    modified: u64,
+    /// The `_id` of the document an upsert inserted.
+    upserted_id: Option<Bson>,
+}
+
+/// The opcode of OP_MSG, the one message kind the client speaks (MG2).
+priv const OP_MSG: u32 = 2013
+/// The driver's name and version in the handshake.
+priv const DRIVER: str = "burdin-mongodb"
+priv const DRIVER_VERSION: str = "0.1.0"
+
+/// An open connection to a MongoDB server (MG3). The collection methods work in `database()`; `use_database` picks
+/// another. A `Client` is a `db.Session`, so a `db.Pool` can hold it.
+///
+/// ```
+/// # use mongodb.{Bson, Client, Document}
+/// fn adults(client: &mut Client): usize {
+///     let filter = Document.new().with("age", Bson.from(Document.new().with("$gte", Bson.from(18))))
+///     client.find("people", filter).unwrap().len()
+/// }
+/// ```
+struct Client {
+    priv stream: Stream,
+    priv database: String,
+    priv request_id: i32,
+    priv max_wire_version: i64,
+    priv max_bson_size: usize,
+    priv max_message_size: usize,
+    priv max_batch: usize,
+}
+
+Client {
+    /// Connects to the first host that accepts, says `hello`, and authenticates with SCRAM-SHA-256 when `config` has a
+    /// user (MG3, MG4). A server older than MongoDB 3.6 (wire version 6) is `Unsupported`.
+    ///
+    /// ```
+    /// # use mongodb.{Client, Config}
+    /// let config = Config.parse("mongodb://127.0.0.1:1").unwrap()
+    /// assert(Client.connect(&config).unwrap_err().is_connection_failure())
+    /// ```
+    fn connect(config: &Config): Result<Client, DbError> {
+        let mut last = DbError.Connect { addr: "no host".to_string(), reason: "the URL names no host".to_string() }
+        for (host, port) in config.hosts.iter() {
+            match Client.connect_to(config, host.as_str(), port) {
+                Result.Ok(client) => return Result.Ok(client),
+                Result.Err(failure) => {
+                    if !failure.is_connection_failure() {
+                        return Result.Err(failure)
+                    }
+                    last = failure
+                }
+            }
+        }
+        Result.Err(last)
+    }
+
+    priv fn connect_to(config: &Config, host: str, port: u16): Result<Client, DbError> {
+        let mut stream = Stream.connect(host, port, config.connect_timeout)?
+        if config.tls.mode.encrypts() {
+            stream = stream.start_tls(host, &config.tls)?
+        }
+        stream.set_timeout(Option.Some(config.connect_timeout))
+        let mut client = Client {
+            stream: stream,
+            database: config.database.clone(),
+            request_id: 0,
+            max_wire_version: 0,
+            max_bson_size: 16777216,
+            max_message_size: 48000000,
+            max_batch: 100000,
+        }
+        let mut hello = Document.new().with("hello", Bson.from(1)).with("helloOk", Bson.from(true))
+        let mut meta = Document
+            .new()
+            .with(
+                "driver",
+                Bson.from(Document.new().with("name", Bson.from(DRIVER)).with("version", Bson.from(DRIVER_VERSION))),
+            )
+            .with("os", Bson.from(Document.new().with("type", Bson.from(os_name()))))
+        if !config.app_name.is_empty() {
+            meta.insert("application", Bson.from(Document.new().with("name", Bson.from(config.app_name.as_str()))))
+        }
+        hello.insert("client", Bson.from(meta))
+        let reply = client.command_in("admin", hello)?
+        client.max_wire_version = reply.get_i64("maxWireVersion") orelse 0
+        if client.max_wire_version < 6 {
+            return Result.Err(
+                DbError.Unsupported(
+                    format("the server's wire version is {}; MongoDB 3.6 or later is needed", client.max_wire_version),
+                ),
+            )
+        }
+        client.max_bson_size = (reply.get_i64("maxBsonObjectSize") orelse 16777216) as usize
+        client.max_message_size = (reply.get_i64("maxMessageSizeBytes") orelse 48000000) as usize
+        client.max_batch = (reply.get_i64("maxWriteBatchSize") orelse 100000) as usize
+        if !config.user.is_empty() {
+            client.authenticate(config)?
+        }
+        client.stream.set_timeout(config.io_timeout)
+        Result.Ok(client)
+    }
+
+    /// SCRAM-SHA-256 through `saslStart` and `saslContinue` (MG4).
+    priv fn authenticate(&mut self, config: &Config): Result<(), DbError> {
+        let password = config.password.clone() orelse String.new()
+        let mut scram = Scram.new(config.user.as_str(), password.as_str())
+        let source = config.auth_source.as_str()
+        let start = Document
+            .new()
+            .with("saslStart", Bson.from(1))
+            .with("mechanism", Bson.from("SCRAM-SHA-256"))
+            .with("payload", Bson.Binary(0, scram.client_first().as_bytes().to_list()))
+            .with("options", Bson.from(Document.new().with("skipEmptyExchange", Bson.from(true))))
+        let first = auth_step(self.command_in(source, start))?
+        let conversation = first.get("conversationId") orelse Bson.from(1)
+        let server_first = payload_of(&first)?
+        let client_final = scram.client_final(server_first.as_str())?
+        let next = Document
+            .new()
+            .with("saslContinue", Bson.from(1))
+            .with("conversationId", conversation.clone())
+            .with("payload", Bson.Binary(0, client_final.as_bytes().to_list()))
+        let mut reply = auth_step(self.command_in(source, next))?
+        scram.verify(payload_of(&reply)?.as_str())?
+        // An older server wants one more, empty, step before it says done.
+        while !(reply.get_bool("done") orelse true) {
+            let empty = Document
+                .new()
+                .with("saslContinue", Bson.from(1))
+                .with("conversationId", conversation.clone())
+                .with("payload", Bson.Binary(0, List<u8>.new()))
+            reply = auth_step(self.command_in(source, empty))?
+        }
+        Result.Ok(())
+    }
+
+    /// The database the collection methods use.
+    ///
+    /// ```
+    /// # use mongodb.{Client}
+    /// fn name(client: &Client): String {
+    ///     client.database()
+    /// }
+    /// ```
+    fn database(&self): String {
+        self.database.clone()
+    }
+
+    /// Makes the collection methods use `name`.
+    ///
+    /// ```
+    /// # use mongodb.{Client}
+    /// fn switch(client: &mut Client) {
+    ///     client.use_database("reports")
+    /// }
+    /// ```
+    fn use_database(&mut self, name: str) {
+        self.database = name.to_string()
+    }
+
+    /// The server's highest wire version (17 is MongoDB 6.0, 21 is 7.0, 25 is 8.0).
+    ///
+    /// ```
+    /// # use mongodb.{Client}
+    /// fn modern(client: &Client): bool {
+    ///     client.max_wire_version() >= 17
+    /// }
+    /// ```
+    fn max_wire_version(&self): i64 {
+        self.max_wire_version
+    }
+
+    /// Runs `command` in `database()` and returns the reply (MG2). A reply whose `ok` is not 1 is `DbError.Server`
+    /// with the numeric code and the server's message (MG7).
+    ///
+    /// ```
+    /// # use mongodb.{Bson, Client, Document}
+    /// fn stats(client: &mut Client): Document {
+    ///     client.run_command(Document.new().with("dbStats", Bson.from(1))).unwrap()
+    /// }
+    /// ```
+    fn run_command(&mut self, command: Document): Result<Document, DbError> {
+        let database = self.database.clone()
+        self.command_in(database.as_str(), command)
+    }
+
+    /// Runs `command` in the `admin` database.
+    ///
+    /// ```
+    /// # use mongodb.{Bson, Client, Document}
+    /// fn databases(client: &mut Client): Document {
+    ///     client.admin_command(Document.new().with("listDatabases", Bson.from(1))).unwrap()
+    /// }
+    /// ```
+    fn admin_command(&mut self, command: Document): Result<Document, DbError> {
+        self.command_in("admin", command)
+    }
+
+    priv fn command_in(&mut self, database: str, command: Document): Result<Document, DbError> {
+        let reply = self.round_trip(database, command)?
+        check(&reply)?
+        Result.Ok(reply)
+    }
+
+    /// Sends one OP_MSG with `command` as its body and reads the reply's body (MG2).
+    priv fn round_trip(&mut self, database: str, command: Document): Result<Document, DbError> {
+        if self.stream.is_broken() {
+            return Result.Err(DbError.Closed)
+        }
+        let mut body = command
+        body.insert("$db", Bson.from(database))
+        let encoded = body.encode()?
+        if encoded.len() > self.max_bson_size + 16384 {
+            return Result.Err(
+                DbError.Param(
+                    format("the command is {} bytes; the server takes {}", encoded.len(), self.max_bson_size),
+                ),
+            )
+        }
+        self.request_id = self.request_id + 1
+        let mut w = Writer.new()
+        w.u32_le((16 + 4 + 1 + encoded.len()) as u32)
+        w.u32_le(self.request_id as u32)
+        w.u32_le(0)
+        w.u32_le(OP_MSG)
+        w.u32_le(0)
+        w.u8(0)
+        w.put(encoded.as_slice())
+        self.stream.write_all(w.bytes.as_slice())?
+        self.read_reply()
+    }
+
+    priv fn read_reply(&mut self): Result<Document, DbError> {
+        let mut header = Reader.new(self.stream.read_exact(16)?)
+        let length = header.u32_le()? as usize
+        let _request = header.u32_le()?
+        let response_to = header.u32_le()?
+        let opcode = header.u32_le()?
+        if length < 21 || length > self.max_message_size + 16 {
+            self.stream.mark_broken()
+            return Result.Err(DbError.Protocol(format("a reply of {} bytes", length)))
+        }
+        let mut r = Reader.new(self.stream.read_exact(length - 16)?)
+        if opcode != OP_MSG || response_to != self.request_id as u32 {
+            self.stream.mark_broken()
+            return Result.Err(
+                DbError.Protocol(format("an unexpected reply (opcode {}, to request {})", opcode, response_to)),
+            )
+        }
+        let flags = r.u32_le()?
+        let end = if flags & 1 != 0 { length - 16 - 4 } else { length - 16 }
+        let mut body = Option<Document>.None
+        while r.position() < end {
+            let kind = r.u8()?
+            if kind == 0 {
+                body = Option.Some(Document.read(&mut r)?)
+            } else if kind == 1 {
+                // A document sequence: its size, an identifier, and documents. Servers do not send one in a reply
+                // to a request that did not ask for it; skip it.
+                let size = r.u32_le()? as usize
+                if size < 4 {
+                    self.stream.mark_broken()
+                    return Result.Err(DbError.Protocol("a document sequence is too short".to_string()))
+                }
+                let _ = r.take(size - 4)?
+            } else {
+                self.stream.mark_broken()
+                return Result.Err(DbError.Protocol(format("an OP_MSG section of kind {}", kind)))
+            }
+        }
+        match body {
+            Option.Some(doc) => Result.Ok(doc),
+            Option.None => {
+                self.stream.mark_broken()
+                Result.Err(DbError.Protocol("a reply without a body".to_string()))
+            }
+        }
+    }
+
+    /// Inserts `doc` into `collection` and returns its `_id`; a document without one gets a new `ObjectId`, first
+    /// (MG6). A duplicate key is a `DbError` whose `is_unique_violation` is true.
+    ///
+    /// ```
+    /// # use mongodb.{Bson, Client, Document}
+    /// fn add(client: &mut Client): Bson {
+    ///     client.insert_one("people", Document.new().with("name", Bson.from("Ada"))).unwrap()
+    /// }
+    /// ```
+    fn insert_one(&mut self, collection: str, doc: Document): Result<Bson, DbError> {
+        let ids = self.insert_many(collection, [doc].to_list())?
+        Result.Ok(ids[0].clone())
+    }
+
+    /// Inserts `docs` in order and returns their `_id`s, in as many `insert` commands as the server's batch and size
+    /// limits need (MG6). The first failure stops the rest; the documents before it stay inserted.
+    ///
+    /// ```
+    /// # use mongodb.{Bson, Client, Document}
+    /// fn add(client: &mut Client): usize {
+    ///     let docs = [Document.new().with("n", Bson.from(1)), Document.new().with("n", Bson.from(2))].to_list()
+    ///     client.insert_many("numbers", docs).unwrap().len()
+    /// }
+    /// ```
+    fn insert_many(&mut self, collection: str, docs: List<Document>): Result<List<Bson>, DbError> {
+        let mut ids = List<Bson>.new()
+        let mut batch = List<Bson>.new()
+        let mut size: usize = 0
+        for doc in docs.into_iter() {
+            let doc = with_id(doc)
+            let id = doc.get("_id").unwrap()
+            let length = doc.encode()?.len()
+            if !batch.is_empty() && (batch.len() >= self.max_batch || size + length > self.max_bson_size) {
+                let full = mem.replace(&mut batch, List<Bson>.new())
+                self.insert_batch(collection, full)?
+                size = 0
+            }
+            size = size + length
+            batch.push(Bson.from(doc))
+            ids.push(id)
+        }
+        if !batch.is_empty() {
+            self.insert_batch(collection, batch)?
+        }
+        Result.Ok(ids)
+    }
+
+    priv fn insert_batch(&mut self, collection: str, docs: List<Bson>): Result<(), DbError> {
+        let command = Document
+            .new()
+            .with("insert", Bson.from(collection))
+            .with("documents", Bson.Array(docs))
+            .with("ordered", Bson.from(true))
+        let _ = self.run_command(command)?
+        Result.Ok(())
+    }
+
+    /// Every document in `collection` that matches `filter`, in the server's order (MG5). The whole result is read:
+    /// the cursor is followed with `getMore` until the server closes it.
+    ///
+    /// ```
+    /// # use mongodb.{Client, Document}
+    /// fn everything(client: &mut Client): usize {
+    ///     client.find("people", Document.new()).unwrap().len()
+    /// }
+    /// ```
+    fn find(&mut self, collection: str, filter: Document): Result<List<Document>, DbError> {
+        self.find_with(collection, filter, &FindOptions.new())
+    }
+
+    /// `find` with a sort, a projection, a limit, a skip, or a batch size.
+    ///
+    /// ```
+    /// # use mongodb.{Bson, Client, Document, FindOptions}
+    /// fn oldest(client: &mut Client): List<Document> {
+    ///     let mut options = FindOptions.new()
+    ///     options.sort = Option.Some(Document.new().with("age", Bson.from(-1)))
+    ///     options.limit = 3
+    ///     client.find_with("people", Document.new(), &options).unwrap()
+    /// }
+    /// ```
+    fn find_with(&mut self, collection: str, filter: Document, options: &FindOptions): Result<List<Document>, DbError> {
+        let mut command = Document.new().with("find", Bson.from(collection)).with("filter", Bson.from(filter))
+        match options.sort {
+            Option.Some(sort) => command.insert("sort", Bson.from(sort.clone())),
+            Option.None => {}
+        }
+        match options.projection {
+            Option.Some(projection) => command.insert("projection", Bson.from(projection.clone())),
+            Option.None => {}
+        }
+        if options.limit > 0 {
+            command.insert("limit", Bson.from(options.limit))
+        }
+        if options.skip > 0 {
+            command.insert("skip", Bson.from(options.skip))
+        }
+        if options.batch_size > 0 {
+            command.insert("batchSize", Bson.from(options.batch_size))
+        }
+        let reply = self.run_command(command)?
+        self.drain(collection, reply, options.batch_size)
+    }
+
+    /// The first document that matches `filter`, or `None`.
+    ///
+    /// ```
+    /// # use mongodb.{Bson, Client, Document}
+    /// fn by_name(client: &mut Client, name: str): Option<Document> {
+    ///     client.find_one("people", Document.new().with("name", Bson.from(name))).unwrap()
+    /// }
+    /// ```
+    fn find_one(&mut self, collection: str, filter: Document): Result<Option<Document>, DbError> {
+        let command = Document
+            .new()
+            .with("find", Bson.from(collection))
+            .with("filter", Bson.from(filter))
+            .with("limit", Bson.from(1))
+            .with("singleBatch", Bson.from(true))
+        let reply = self.run_command(command)?
+        let mut docs = self.drain(collection, reply, 0)?
+        if docs.is_empty() {
+            Result.Ok(Option.None)
+        } else {
+            Result.Ok(Option.Some(docs.remove(0)))
+        }
+    }
+
+    /// Runs an aggregation `pipeline` on `collection` and returns every document it produces (MG5).
+    ///
+    /// ```
+    /// # use mongodb.{Bson, Client, Document}
+    /// fn ages(client: &mut Client): List<Document> {
+    ///     let group = Document.new().with("_id", Bson.Null).with("total", Bson.from(Document.new().with("$sum", Bson.from("$age"))))
+    ///     client.aggregate("people", [Document.new().with("$group", Bson.from(group))].to_list()).unwrap()
+    /// }
+    /// ```
+    fn aggregate(&mut self, collection: str, pipeline: List<Document>): Result<List<Document>, DbError> {
+        let mut stages = List<Bson>.new()
+        for stage in pipeline.into_iter() {
+            stages.push(Bson.from(stage))
+        }
+        let command = Document
+            .new()
+            .with("aggregate", Bson.from(collection))
+            .with("pipeline", Bson.Array(stages))
+            .with("cursor", Bson.from(Document.new()))
+        let reply = self.run_command(command)?
+        self.drain(collection, reply, 0)
+    }
+
+    /// How many documents in `collection` match `filter`.
+    ///
+    /// ```
+    /// # use mongodb.{Client, Document}
+    /// fn total(client: &mut Client): u64 {
+    ///     client.count("people", Document.new()).unwrap()
+    /// }
+    /// ```
+    fn count(&mut self, collection: str, filter: Document): Result<u64, DbError> {
+        let group = Document
+            .new()
+            .with("_id", Bson.from(1))
+            .with("n", Bson.from(Document.new().with("$sum", Bson.from(1))))
+        let pipeline = [
+            Document.new().with("$match", Bson.from(filter)),
+            Document.new().with("$group", Bson.from(group)),
+        ].to_list()
+        let docs = self.aggregate(collection, pipeline)?
+        if docs.is_empty() {
+            return Result.Ok(0)
+        }
+        Result.Ok((docs[0].get_i64("n") orelse 0) as u64)
+    }
+
+    /// The documents of the cursor in `reply` and of every `getMore` after it.
+    priv fn drain(&mut self, collection: str, reply: Document, batch_size: i32): Result<List<Document>, DbError> {
+        let mut docs = List<Document>.new()
+        let mut cursor = cursor_of(&reply)?
+        loop {
+            let id = cursor.get("id") orelse Bson.Int64(0)
+            let key = if cursor.contains("firstBatch") { "firstBatch" } else { "nextBatch" }
+            for item in (cursor.get_array(key) orelse List<Bson>.new()).into_iter() {
+                match item {
+                    Bson.Document(doc) => docs.push(doc),
+                    _ => return Result.Err(
+                        DbError.Protocol("a cursor batch holds something other than documents".to_string()),
+                    ),
+                }
+            }
+            if (id.as_i64() orelse 0) == 0 {
+                return Result.Ok(docs)
+            }
+            let mut more = Document.new().with("getMore", id).with("collection", Bson.from(collection))
+            if batch_size > 0 {
+                more.insert("batchSize", Bson.from(batch_size))
+            }
+            let next = self.run_command(more)?
+            cursor = cursor_of(&next)?
+        }
+    }
+
+    /// Applies `update` (operators such as `{$set: {...}}`, or a pipeline) to the first document that matches
+    /// `filter` (MG6).
+    ///
+    /// ```
+    /// # use mongodb.{Bson, Client, Document}
+    /// fn birthday(client: &mut Client) {
+    ///     let filter = Document.new().with("name", Bson.from("Ada"))
+    ///     let update = Document.new().with("$inc", Bson.from(Document.new().with("age", Bson.from(1))))
+    ///     let _ = client.update_one("people", filter, update).unwrap()
+    /// }
+    /// ```
+    fn update_one(&mut self, collection: str, filter: Document, update: Document): Result<UpdateResult, DbError> {
+        self.update(collection, filter, Bson.from(update), false, false)
+    }
+
+    /// Applies `update` to every document that matches `filter`.
+    ///
+    /// ```
+    /// # use mongodb.{Bson, Client, Document}
+    /// fn archive(client: &mut Client): u64 {
+    ///     let update = Document.new().with("$set", Bson.from(Document.new().with("archived", Bson.from(true))))
+    ///     client.update_many("people", Document.new(), update).unwrap().modified
+    /// }
+    /// ```
+    fn update_many(&mut self, collection: str, filter: Document, update: Document): Result<UpdateResult, DbError> {
+        self.update(collection, filter, Bson.from(update), true, false)
+    }
+
+    /// Applies `update` to the first document that matches `filter`, or inserts one built from the filter and the
+    /// update when none does.
+    ///
+    /// ```
+    /// # use mongodb.{Bson, Client, Document}
+    /// fn hit(client: &mut Client, page: str) {
+    ///     let update = Document.new().with("$inc", Bson.from(Document.new().with("hits", Bson.from(1))))
+    ///     let _ = client.upsert_one("pages", Document.new().with("_id", Bson.from(page)), update).unwrap()
+    /// }
+    /// ```
+    fn upsert_one(&mut self, collection: str, filter: Document, update: Document): Result<UpdateResult, DbError> {
+        self.update(collection, filter, Bson.from(update), false, true)
+    }
+
+    /// Replaces the first document that matches `filter` with `replacement` (which keeps the old `_id`).
+    ///
+    /// ```
+    /// # use mongodb.{Bson, Client, Document}
+    /// fn rename(client: &mut Client) {
+    ///     let replacement = Document.new().with("name", Bson.from("Grace"))
+    ///     let _ = client.replace_one("people", Document.new().with("name", Bson.from("Ada")), replacement).unwrap()
+    /// }
+    /// ```
+    fn replace_one(&mut self, collection: str, filter: Document, replacement: Document): Result<UpdateResult, DbError> {
+        self.update(collection, filter, Bson.from(replacement), false, false)
+    }
+
+    priv fn update(&mut self, collection: str, filter: Document, update: Bson, multi: bool, upsert: bool): Result<
+        UpdateResult,
+        DbError,
+    > {
+        let statement = Document
+            .new()
+            .with("q", Bson.from(filter))
+            .with("u", update)
+            .with("multi", Bson.from(multi))
+            .with("upsert", Bson.from(upsert))
+        let command = Document
+            .new()
+            .with("update", Bson.from(collection))
+            .with("updates", Bson.Array([Bson.from(statement)].to_list()))
+        let reply = self.run_command(command)?
+        let upserted: Option<Bson> = match reply.get_array("upserted") {
+            Option.Some(items) => {
+                if items.is_empty() {
+                    Option.None
+                } else {
+                    match items[0].as_document() {
+                        Option.Some(doc) => doc.get("_id"),
+                        Option.None => Option.None,
+                    }
+                }
+            }
+            Option.None => Option.None,
+        }
+        Result.Ok(UpdateResult {
+            matched: (reply.get_i64("n") orelse 0) as u64 - (if upserted.is_some() { 1 } else { 0 }),
+            modified: (reply.get_i64("nModified") orelse 0) as u64,
+            upserted_id: upserted,
+        })
+    }
+
+    /// Deletes the first document that matches `filter`; returns how many were deleted (0 or 1) (MG6).
+    ///
+    /// ```
+    /// # use mongodb.{Bson, Client, Document}
+    /// fn forget(client: &mut Client): u64 {
+    ///     client.delete_one("people", Document.new().with("name", Bson.from("Ada"))).unwrap()
+    /// }
+    /// ```
+    fn delete_one(&mut self, collection: str, filter: Document): Result<u64, DbError> {
+        self.delete(collection, filter, 1)
+    }
+
+    /// Deletes every document that matches `filter`; returns how many were deleted.
+    ///
+    /// ```
+    /// # use mongodb.{Client, Document}
+    /// fn clear(client: &mut Client): u64 {
+    ///     client.delete_many("people", Document.new()).unwrap()
+    /// }
+    /// ```
+    fn delete_many(&mut self, collection: str, filter: Document): Result<u64, DbError> {
+        self.delete(collection, filter, 0)
+    }
+
+    priv fn delete(&mut self, collection: str, filter: Document, limit: i32): Result<u64, DbError> {
+        let statement = Document.new().with("q", Bson.from(filter)).with("limit", Bson.from(limit))
+        let command = Document
+            .new()
+            .with("delete", Bson.from(collection))
+            .with("deletes", Bson.Array([Bson.from(statement)].to_list()))
+        let reply = self.run_command(command)?
+        Result.Ok((reply.get_i64("n") orelse 0) as u64)
+    }
+
+    /// Creates an index on `keys` (such as `{email: 1}`) and returns its name, which is built from the keys as the
+    /// server's tools build it (`email_1`) (MG6).
+    ///
+    /// ```
+    /// # use mongodb.{Bson, Client, Document}
+    /// fn unique_email(client: &mut Client) {
+    ///     let _ = client.create_index("people", Document.new().with("email", Bson.from(1)), true).unwrap()
+    /// }
+    /// ```
+    fn create_index(&mut self, collection: str, keys: Document, unique: bool): Result<String, DbError> {
+        let mut parts = List<String>.new()
+        for field in keys.fields().iter() {
+            let direction = match field.value.as_i64() {
+                Option.Some(n) => n.to_string(),
+                Option.None => field.value.as_str() orelse "1".to_string(),
+            }
+            parts.push(format("{}_{}", field.name, direction))
+        }
+        let name = parts.join("_")
+        let mut index = Document.new().with("key", Bson.from(keys)).with("name", Bson.from(name.as_str()))
+        if unique {
+            index.insert("unique", Bson.from(true))
+        }
+        let command = Document
+            .new()
+            .with("createIndexes", Bson.from(collection))
+            .with("indexes", Bson.Array([Bson.from(index)].to_list()))
+        let _ = self.run_command(command)?
+        Result.Ok(name)
+    }
+
+    /// Drops `collection`; a collection that does not exist is not an error.
+    ///
+    /// ```
+    /// # use mongodb.{Client}
+    /// fn reset(client: &mut Client) {
+    ///     client.drop_collection("people").unwrap()
+    /// }
+    /// ```
+    fn drop_collection(&mut self, collection: str): Result<(), DbError> {
+        match self.run_command(Document.new().with("drop", Bson.from(collection))) {
+            Result.Ok(_) => Result.Ok(()),
+            Result.Err(failure) => {
+                if failure.code() == "26" {
+                    Result.Ok(())
+                } else {
+                    Result.Err(failure)
+                }
+            }
+        }
+    }
+
+    /// The names of the collections in `database()`, sorted.
+    ///
+    /// ```
+    /// # use mongodb.{Client}
+    /// fn tables(client: &mut Client): List<String> {
+    ///     client.list_collections().unwrap()
+    /// }
+    /// ```
+    fn list_collections(&mut self): Result<List<String>, DbError> {
+        let command = Document.new().with("listCollections", Bson.from(1)).with("nameOnly", Bson.from(true))
+        let reply = self.run_command(command)?
+        let mut names = List<String>.new()
+        for doc in self.drain("$cmd.listCollections", reply, 0)?.iter() {
+            names.push(doc.get_str("name") orelse String.new())
+        }
+        names.sort()
+        Result.Ok(names)
+    }
+
+    /// Closes the connection.
+    ///
+    /// ```
+    /// # use mongodb.{Client}
+    /// fn done(client: Client) {
+    ///     client.close()
+    /// }
+    /// ```
+    fn close(self) {
+        let mut me = self
+        let stream = mem.replace(&mut me.stream, Stream.closed())
+        stream.close()
+    }
+}
+
+Client : Session {
+    fn ping(&mut self): Result<(), DbError> {
+        let _ = self.admin_command(Document.new().with("ping", Bson.from(1)))?
+        Result.Ok(())
+    }
+
+    fn is_broken(&self): bool {
+        self.stream.is_broken()
+    }
+
+    /// Nothing outlives a command on a connection, so there is nothing to reset (MG9).
+    fn reset(&mut self): Result<(), DbError> {
+        Result.Ok(())
+    }
+}
+
+priv fn os_name(): String {
+    if target.os == target.Os.Linux {
+        "linux".to_string()
+    } else if target.os == target.Os.MacOs {
+        "darwin".to_string()
+    } else if target.os == target.Os.Windows {
+        "windows".to_string()
+    } else {
+        "unknown".to_string()
+    }
+}
+
+/// `doc` with an `_id` first: its own, or a new `ObjectId`.
+priv fn with_id(doc: Document): Document {
+    if doc.contains("_id") {
+        return doc
+    }
+    let mut out = Document.new().with("_id", Bson.from(ObjectId.new()))
+    for field in doc.fields().into_iter() {
+        out.insert(field.name.as_str(), field.value)
+    }
+    out
+}
+
+/// The error a reply carries (MG7): `ok` other than 1, the first of `writeErrors`, or a `writeConcernError`. The code
+/// is the server's number (11000 is a duplicate key), and the message is `codeName: errmsg`.
+priv fn check(reply: &Document): Result<(), DbError> {
+    let ok = reply.get_f64("ok") orelse 0.0
+    if ok != 1.0 {
+        return Result.Err(server_error(reply))
+    }
+    match reply.get_array("writeErrors") {
+        Option.Some(errors) => {
+            if !errors.is_empty() {
+                match errors[0].as_document() {
+                    Option.Some(doc) => return Result.Err(server_error(&doc)),
+                    Option.None => {}
+                }
+            }
+        }
+        Option.None => {}
+    }
+    match reply.get_document("writeConcernError") {
+        Option.Some(doc) => return Result.Err(server_error(&doc)),
+        Option.None => {}
+    }
+    Result.Ok(())
+}
+
+priv fn server_error(doc: &Document): DbError {
+    let code = doc.get_i64("code") orelse 0
+    let message = doc.get_str("errmsg") orelse "the command failed".to_string()
+    let text = match doc.get_str("codeName") {
+        Option.Some(name) => format("{}: {}", name, message),
+        Option.None => message,
+    }
+    DbError.Server { code: code.to_string(), message: text }
+}
+
+/// An authentication step's reply; a failure is `DbError.Auth`.
+priv fn auth_step(reply: Result<Document, DbError>): Result<Document, DbError> {
+    match reply {
+        Result.Ok(doc) => Result.Ok(doc),
+        Result.Err(failure) => {
+            if failure.is_connection_failure() {
+                Result.Err(failure)
+            } else {
+                Result.Err(DbError.Auth(failure.to_string()))
+            }
+        }
+    }
+}
+
+priv fn payload_of(reply: &Document): Result<String, DbError> {
+    match reply.get("payload") {
+        Option.Some(Bson.Binary(_, data)) => dbnet.text(data.as_slice()),
+        _ => Result.Err(DbError.Protocol("an authentication reply without a payload".to_string())),
+    }
+}
+
+priv fn cursor_of(reply: &Document): Result<Document, DbError> {
+    match reply.get_document("cursor") {
+        Option.Some(cursor) => Result.Ok(cursor),
+        Option.None => Result.Err(DbError.Protocol("a reply without a cursor".to_string())),
+    }
+}

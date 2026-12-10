@@ -1,0 +1,49 @@
+//@ run
+//> == sqlite
+//> sqlite insert: 1 id Some(1)
+//> sqlite insert: 1 id Some(2)
+//> sqlite columns: id,name,score,photo,ok,missing
+//> sqlite row: [Int(1), Text("Ada"), Float(9.5), Bytes([1, 2]), Int(1), Null]
+//> sqlite row: [Int(2), Text("Grace"), Float(8.0), Bytes([1, 2]), Int(1), Null]
+//> sqlite transaction: rolled back, unique=true
+//> sqlite count: 2
+//> sqlite pool: PoolStatus { open: 1, idle: 0, max_size: 1 }
+//> == postgres
+//> pg version: 17.0 (scripted)
+//> pg rows: ["id", "name"] [Int(1), Text("Ada")] [Int(2), Null]
+//> pg rows: ["id", "name"] [Int(3), Text("Grace")]
+//> pg error: server error 23505: duplicate key value violates unique constraint unique=true
+//> pg cache: (1, 1, 2)
+//> pg sent: startup user=app database=shop application_name=conformance client_encoding=UTF8
+//> pg sent: p "secret"
+//> pg sent: P D B E S
+//> pg sent: B E S
+//> pg sent: P D B E S
+//> pg sent: Q "CREATE TABLE t (x int)"
+//> pg sent: X
+//> pg md5 sent: p "md5911f527656472583a006e7727877b33e"
+//> pg refused: authentication failed: server error 28P01: password authentication failed for user "app"
+//> == mysql
+//> my version: 8.4.0-scripted connection 77
+//> my rows: ["id", "name"] [Int(1), Text("Ada ✓")] [Int(2), Null]
+//> my insert: affected 1 id Some(5)
+//> my error: server error 1062: 23000 Duplicate entry 'Ada' for key 'name' unique=true
+//> my sent: login user=app database=shop plugin=mysql_native_password answer=b32bb3a583e1340c0a1108d58b1be49781ad8c2f
+//> my sent: query "SELECT id, name FROM people"
+//> my sent: query "INSERT INTO people (name) VALUES ('Grace')"
+//> my sent: query "INSERT INTO people (name) VALUES ('Ada')"
+//> my sent: quit
+
+use mycase
+use pgcase
+use sqlitecase
+
+fn main() {
+    task.set_workers(4)
+    println("== sqlite")
+    sqlitecase.run()
+    println("== postgres")
+    pgcase.run()
+    println("== mysql")
+    mycase.run()
+}

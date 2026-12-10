@@ -1,0 +1,176 @@
+// The per-connection statement cache (spec/databases.md, DB7).
+
+/// A least-recently-used cache of prepared statements, keyed by their SQL text. Each driver keeps one per connection:
+/// a statement with parameters is prepared on the server the first time its text is seen, and reused while it stays
+/// in the cache. When the cache is full, the statement used longest ago is evicted and handed back to the driver,
+/// which closes it on the server (DB7).
+///
+/// ```
+/// # use db.{StatementCache}
+/// let mut cache = StatementCache<i32>.new(2)
+/// assert_eq(cache.insert("a", 1), Option.None)
+/// assert_eq(cache.insert("b", 2), Option.None)
+/// assert_eq(cache.get("a"), Option.Some(1))
+/// assert_eq(cache.insert("c", 3), Option.Some(2))
+/// assert_eq(cache.get("b"), Option.None)
+/// ```
+struct StatementCache<S> {
+    priv capacity: usize,
+    priv keys: List<String>,
+    priv items: List<S>,
+    priv ticks: List<u64>,
+    priv clock: u64,
+    priv hits: u64,
+    priv misses: u64,
+}
+
+StatementCache<S> where S: Clone {
+    /// An empty cache that holds at most `capacity` statements. Zero turns caching off: `insert` hands the statement
+    /// straight back.
+    ///
+    /// ```
+    /// # use db.{StatementCache}
+    /// let mut cache = StatementCache<i32>.new(0)
+    /// assert_eq(cache.insert("a", 1), Option.Some(1))
+    /// ```
+    fn new(capacity: usize): StatementCache<S> {
+        StatementCache {
+            capacity: capacity,
+            keys: List<String>.new(),
+            items: List<S>.new(),
+            ticks: List<u64>.new(),
+            clock: 0,
+            hits: 0,
+            misses: 0,
+        }
+    }
+
+    /// How many statements the cache holds.
+    ///
+    /// ```
+    /// # use db.{StatementCache}
+    /// assert_eq(StatementCache<i32>.new(4).len(), 0)
+    /// ```
+    fn len(&self): usize {
+        self.keys.len()
+    }
+
+    /// The most statements the cache holds.
+    ///
+    /// ```
+    /// # use db.{StatementCache}
+    /// assert_eq(StatementCache<i32>.new(4).capacity(), 4)
+    /// ```
+    fn capacity(&self): usize {
+        self.capacity
+    }
+
+    /// How many lookups found a statement, and how many did not.
+    ///
+    /// ```
+    /// # use db.{StatementCache}
+    /// let mut cache = StatementCache<i32>.new(4)
+    /// let _ = cache.get("a")
+    /// assert_eq(cache.stats(), (0, 1))
+    /// ```
+    fn stats(&self): (u64, u64) {
+        (self.hits, self.misses)
+    }
+
+    priv fn position(&self, sql: str): Option<usize> {
+        let mut i: usize = 0
+        while i < self.keys.len() {
+            if self.keys[i].as_str() == sql {
+                return Option.Some(i)
+            }
+            i = i + 1
+        }
+        Option.None
+    }
+
+    /// The statement prepared for `sql`, which becomes the most recently used.
+    ///
+    /// ```
+    /// # use db.{StatementCache}
+    /// let mut cache = StatementCache<i32>.new(4)
+    /// let _ = cache.insert("a", 1)
+    /// assert_eq(cache.get("a"), Option.Some(1))
+    /// ```
+    fn get(&mut self, sql: str): Option<S> {
+        match self.position(sql) {
+            Option.Some(i) => {
+                self.clock = self.clock + 1
+                self.ticks[i] = self.clock
+                self.hits = self.hits + 1
+                Option.Some(self.items[i].clone())
+            }
+            Option.None => {
+                self.misses = self.misses + 1
+                Option.None
+            }
+        }
+    }
+
+    /// Keeps `statement` for `sql`. Returns the statement that left the cache to make room (or the one it replaced, or
+    /// `statement` itself when the capacity is zero), which the caller closes.
+    ///
+    /// ```
+    /// # use db.{StatementCache}
+    /// let mut cache = StatementCache<i32>.new(1)
+    /// let _ = cache.insert("a", 1)
+    /// assert_eq(cache.insert("a", 5), Option.Some(1))
+    /// assert_eq(cache.get("a"), Option.Some(5))
+    /// ```
+    fn insert(&mut self, sql: str, statement: S): Option<S> {
+        if self.capacity == 0 {
+            return Option.Some(statement)
+        }
+        self.clock = self.clock + 1
+        match self.position(sql) {
+            Option.Some(i) => {
+                let old = self.items[i].clone()
+                self.items[i] = statement
+                self.ticks[i] = self.clock
+                return Option.Some(old)
+            }
+            Option.None => {}
+        }
+        let mut evicted: Option<S> = Option.None
+        if self.keys.len() >= self.capacity {
+            let mut oldest: usize = 0
+            let mut i: usize = 1
+            while i < self.ticks.len() {
+                if self.ticks[i] < self.ticks[oldest] {
+                    oldest = i
+                }
+                i = i + 1
+            }
+            let _ = self.keys.remove(oldest)
+            let _ = self.ticks.remove(oldest)
+            evicted = Option.Some(self.items.remove(oldest))
+        }
+        self.keys.push(sql.to_string())
+        self.items.push(statement)
+        self.ticks.push(self.clock)
+        evicted
+    }
+
+    /// Takes every statement out of the cache, for the driver to close.
+    ///
+    /// ```
+    /// # use db.{StatementCache}
+    /// let mut cache = StatementCache<i32>.new(4)
+    /// let _ = cache.insert("a", 1)
+    /// assert_eq(cache.drain(), [1].to_list())
+    /// assert_eq(cache.len(), 0)
+    /// ```
+    fn drain(&mut self): List<S> {
+        let mut out = List<S>.new()
+        while self.items.len() > 0 {
+            out.push(self.items.remove(0))
+        }
+        self.keys.clear()
+        self.ticks.clear()
+        out
+    }
+}

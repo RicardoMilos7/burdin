@@ -1,0 +1,311 @@
+// RSA-OAEP encryption with SHA-1, for `caching_sha2_password` over a connection without TLS (spec/databases.md, MY3).
+// Only the public-key operation is here: the server holds the private key.
+
+use crypto.{random_bytes, sha1}
+use db.{DbError}
+
+/// An RSA public key: the modulus and the exponent, big-endian, without leading zeros.
+priv struct PublicKey {
+    modulus: List<u8>,
+    exponent: List<u8>,
+}
+
+/// Reads a DER length at `at`; returns it and the position after it.
+priv fn der_length(der: &List<u8>, at: usize): Result<(usize, usize), DbError> {
+    if at >= der.len() {
+        return Result.Err(bad_key())
+    }
+    let first = der[at]
+    if first < 128 {
+        return Result.Ok((first as usize, at + 1))
+    }
+    let count = (first & 127) as usize
+    if count == 0 || count > 4 || at + count >= der.len() {
+        return Result.Err(bad_key())
+    }
+    let mut length: usize = 0
+    for i in 0..count {
+        length = (length << 8) | (der[at + 1 + i] as usize)
+    }
+    Result.Ok((length, at + 1 + count))
+}
+
+priv fn bad_key(): DbError {
+    DbError.Auth("the server's RSA public key does not parse".to_string())
+}
+
+/// The contents of the DER element with tag `tag` at `at`, and the position after the element.
+priv fn der_element(der: &List<u8>, at: usize, tag: u8): Result<(usize, usize, usize), DbError> {
+    if at >= der.len() || der[at] != tag {
+        return Result.Err(bad_key())
+    }
+    let (length, start) = der_length(der, at + 1)?
+    if start + length > der.len() {
+        return Result.Err(bad_key())
+    }
+    Result.Ok((start, start + length, start + length))
+}
+
+priv fn strip_zeros(bytes: List<u8>): List<u8> {
+    let mut i: usize = 0
+    while i + 1 < bytes.len() && bytes[i] == 0 {
+        i = i + 1
+    }
+    bytes[i..bytes.len()].to_list()
+}
+
+/// Reads a PEM public key: `BEGIN PUBLIC KEY` (SubjectPublicKeyInfo) or `BEGIN RSA PUBLIC KEY` (PKCS #1).
+priv fn parse_pem(pem: str): Result<PublicKey, DbError> {
+    let mut body = String.new()
+    for line in pem.lines() {
+        let t = line.trim()
+        if !t.starts_with("-----") {
+            body.push_str(t)
+        }
+    }
+    let der = match encoding.base64_decode(body.as_str()) {
+        Result.Ok(der) => der,
+        Result.Err(_) => return Result.Err(bad_key()),
+    }
+    let (outer, _, _) = der_element(&der, 0, 48)?
+    let mut at = outer
+    if at < der.len() && der[at] == 48 {
+        let (_, after_algorithm, _) = der_element(&der, at, 48)?
+        let (bits, _, _) = der_element(&der, after_algorithm, 3)?
+        let (inner, _, _) = der_element(&der, bits + 1, 48)?
+        at = inner
+    }
+    let (n_start, n_end, next) = der_element(&der, at, 2)?
+    let (e_start, e_end, _) = der_element(&der, next, 2)?
+    Result.Ok(
+        PublicKey {
+            modulus: strip_zeros(der[n_start..n_end].to_list()),
+            exponent: strip_zeros(der[e_start..e_end].to_list()),
+        },
+    )
+}
+
+/// Big-endian bytes as little-endian 32-bit limbs, `limbs` of them.
+priv fn to_limbs(bytes: [u8], limbs: usize): List<u32> {
+    let mut out = List<u32>.new()
+    out.resize(limbs, 0)
+    let mut i: usize = 0
+    while i < bytes.len() {
+        let b = bytes[bytes.len() - 1 - i] as u32
+        out[i / 4] = out[i / 4] | (b << ((i % 4) * 8) as u32)
+        i = i + 1
+    }
+    out
+}
+
+priv fn from_limbs(limbs: &List<u32>, length: usize): List<u8> {
+    let mut out = List<u8>.new()
+    out.resize(length, 0)
+    let mut i: usize = 0
+    while i < length {
+        let limb = if i / 4 < limbs.len() { limbs[i / 4] } else { 0 }
+        out[length - 1 - i] = (limb >> ((i % 4) * 8) as u32) as u8
+        i = i + 1
+    }
+    out
+}
+
+/// Whether `a >= b`, both with the same number of limbs.
+priv fn at_least(a: &List<u32>, b: &List<u32>): bool {
+    let mut i = a.len()
+    while i > 0 {
+        i = i - 1
+        if a[i] != b[i] {
+            return a[i] > b[i]
+        }
+    }
+    true
+}
+
+/// `a - b`, in place, when `a >= b`.
+priv fn subtract(a: &mut List<u32>, b: &List<u32>) {
+    let mut borrow: u64 = 0
+    for i in 0..a.len() {
+        let x = a[i] as u64
+        let y = b[i] as u64 + borrow
+        if x >= y {
+            a[i] = (x - y) as u32
+            borrow = 0
+        } else {
+            a[i] = (x + 4294967296 - y) as u32
+            borrow = 1
+        }
+    }
+}
+
+/// Montgomery multiplication: `a * b / R mod n`, where `R` is 2 to the power of 32 times the number of limbs.
+priv fn mont_mul(a: &List<u32>, b: &List<u32>, n: &List<u32>, n_inv: u32): List<u32> {
+    let s = n.len()
+    let mut t = List<u64>.new()
+    t.resize(s + 2, 0)
+    for i in 0..s {
+        let mut carry: u64 = 0
+        for j in 0..s {
+            let sum = t[j] + (a[j] as u64) * (b[i] as u64) + carry
+            t[j] = sum & 4294967295
+            carry = sum >> 32
+        }
+        let sum = t[s] + carry
+        t[s] = sum & 4294967295
+        t[s + 1] = sum >> 32
+        let m = ((t[0] as u32).wrapping_mul(n_inv)) as u64
+        let mut carry2 = (t[0] + m * (n[0] as u64)) >> 32
+        for j in 1..s {
+            let sum2 = t[j] + m * (n[j] as u64) + carry2
+            t[j - 1] = sum2 & 4294967295
+            carry2 = sum2 >> 32
+        }
+        let sum3 = t[s] + carry2
+        t[s - 1] = sum3 & 4294967295
+        t[s] = t[s + 1] + (sum3 >> 32)
+        t[s + 1] = 0
+    }
+    let mut out = List<u32>.new()
+    for j in 0..s {
+        out.push(t[j] as u32)
+    }
+    if t[s] != 0 || at_least(&out, n) {
+        subtract(&mut out, n)
+    }
+    out
+}
+
+/// `base ^ exponent mod modulus`, all big-endian; the result has as many bytes as the modulus.
+priv fn mod_pow(base: [u8], exponent: [u8], modulus: [u8]): List<u8> {
+    let s = (modulus.len() + 3) / 4
+    let n = to_limbs(modulus, s)
+    let mut inv: u32 = 1
+    for _ in 0..5 {
+        inv = inv.wrapping_mul((2 as u32).wrapping_sub(n[0].wrapping_mul(inv)))
+    }
+    let n_inv = (0 as u32).wrapping_sub(inv)
+    // R^2 mod n, by doubling 1 64*s times
+    let mut r2 = List<u32>.new()
+    r2.resize(s, 0)
+    r2[0] = 1
+    for _ in 0..(64 * s) {
+        let mut carry: u32 = 0
+        for i in 0..s {
+            let next = r2[i] >> 31
+            r2[i] = (r2[i] << 1) | carry
+            carry = next
+        }
+        if carry != 0 || at_least(&r2, &n) {
+            subtract(&mut r2, &n)
+        }
+    }
+    let x = mont_mul(&to_limbs(base, s), &r2, &n, n_inv)
+    let mut one = List<u32>.new()
+    one.resize(s, 0)
+    one[0] = 1
+    let mut result = mont_mul(&one, &r2, &n, n_inv)
+    for byte in exponent.iter() {
+        let mut bit: i32 = 7
+        while bit >= 0 {
+            result = mont_mul(&result, &result, &n, n_inv)
+            if ((byte >> bit as u8) & 1) == 1 {
+                result = mont_mul(&result, &x, &n, n_inv)
+            }
+            bit = bit - 1
+        }
+    }
+    let plain = mont_mul(&result, &one, &n, n_inv)
+    from_limbs(&plain, modulus.len())
+}
+
+/// MGF1 with SHA-1.
+priv fn mgf1(seed: [u8], length: usize): List<u8> {
+    let mut out = List<u8>.new()
+    let mut counter: u32 = 0
+    while out.len() < length {
+        let mut input = seed.to_list()
+        input.push((counter >> 24) as u8)
+        input.push((counter >> 16) as u8)
+        input.push((counter >> 8) as u8)
+        input.push(counter as u8)
+        for b in sha1(input.as_slice()).iter() {
+            if out.len() < length {
+                out.push(b)
+            }
+        }
+        counter = counter + 1
+    }
+    out
+}
+
+priv fn oaep_with_seed(pem: str, message: [u8], seed: [u8]): Result<List<u8>, DbError> {
+    let key = parse_pem(pem)?
+    let k = key.modulus.len()
+    if message.len() + 42 > k {
+        return Result.Err(DbError.Auth("the password is too long for the server's RSA key".to_string()))
+    }
+    let mut block = sha1(List<u8>.new().as_slice())
+    for _ in 0..(k - message.len() - 42) {
+        block.push(0)
+    }
+    block.push(1)
+    for b in message.iter() {
+        block.push(b)
+    }
+    let block_mask = mgf1(seed, k - 21)
+    let mut masked_block = List<u8>.new()
+    for i in 0..block.len() {
+        masked_block.push(block[i] ^ block_mask[i])
+    }
+    let seed_mask = mgf1(masked_block.as_slice(), 20)
+    let mut encoded = List<u8>.new()
+    encoded.push(0)
+    for i in 0..20 as usize {
+        encoded.push(seed[i] ^ seed_mask[i])
+    }
+    for b in masked_block.iter() {
+        encoded.push(b)
+    }
+    Result.Ok(mod_pow(encoded.as_slice(), key.exponent.as_slice(), key.modulus.as_slice()))
+}
+
+/// `message` encrypted with RSA-OAEP (SHA-1, MGF1, no label) under the PEM public key `pem` (MY3).
+///
+/// ```
+/// # use mysql.rsa
+/// assert(rsa.encrypt_oaep("not a key", "x".as_bytes()).is_err())
+/// ```
+fn encrypt_oaep(pem: str, message: [u8]): Result<List<u8>, DbError> {
+    oaep_with_seed(pem, message, random_bytes(20).as_slice())
+}
+
+priv const TEST_KEY: str = "-----BEGIN PUBLIC KEY-----
+MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQClQjIfqkd0Z5e9B+erMyLYf+yX
+13z1fZKjaZS74o0CUrVs+PmsRco93A2Hk5npdLjXeLL1n3ZqdYgC9U6E1uc5VQca
+MhmzI7SB3rKIHOBWOy3MXgbeaIGGFuH/2Co/JFz5s2DMt5u3ovhEClXdMBcSbqVp
+8dZZroQ05W5N+RS5WwIDAQAB
+-----END PUBLIC KEY-----
+"
+
+test "modular exponentiation matches a known answer" {
+    let key = parse_pem(TEST_KEY).unwrap()
+    assert_eq(key.exponent, [1 as u8, 0, 1].to_list())?
+    assert_eq(key.modulus.len(), 128)?
+    let result = mod_pow([48 as u8, 57].to_list().as_slice(), key.exponent.as_slice(), key.modulus.as_slice())
+    assert_eq(
+        db.hex(result.as_slice()),
+        "0cb140a8b72d1797e2c26eccfbc8a139791adb3289c38f7d430bbc19c99d8a9be61466d593dcd94279d4a5148d6010b62f3de29b77656f7ba4b06284b27e1c5efeb133207e5ede34361e1b060184396231fdcbb4ec899af7237f8652fdb2a90f258511046425f628d1cf07534a57d47c3b8693b263bf03d729591407e3d2047c".to_string(),
+    )?
+}
+
+test "OAEP with a fixed seed matches a ciphertext OpenSSL decrypts" {
+    let mut seed = List<u8>.new()
+    for i in 0..20 {
+        seed.push(i as u8)
+    }
+    let cipher = oaep_with_seed(TEST_KEY, "secret\0".as_bytes(), seed.as_slice()).unwrap()
+    assert_eq(
+        db.hex(cipher.as_slice()),
+        "6ee9153c8fee100706d473d7e6a7bd94fe043d637ffde671a3341bc883f59049a25a02cc0b54f32ec0e508272105f035c8f67a48a8342139a6ab803ec81117cd3ededbcc55790162781e27b88293f900db391f9245c6afbc8ae612d2b81845afe980065ec75409b2e7f24d6f1a67cecb814d85795197b04edbe4aa0dfdc901f5".to_string(),
+    )?
+}

@@ -1,0 +1,399 @@
+use db.{DbError, Value}
+use dbnet.{Reader, Writer}
+
+// The client against a scripted TDS server on 127.0.0.1, and the value decodings against bytes SQL Server sends
+// (spec/databases.md, MS2-MS9).
+
+use client.{Client, Config}
+use proto.{Column, Layout}
+
+/// Reads one message (its packets up to end-of-message) and returns its type and payload.
+priv fn read_message(conn: &mut net.TcpStream, pending: &mut List<u8>): Option<(u8, List<u8>)> {
+    let mut payload = List<u8>.new()
+    loop {
+        while pending.len() < 8 {
+            match conn.read(pending, 4096) {
+                Result.Ok(0) => return Option.None,
+                Result.Ok(_) => {}
+                Result.Err(_) => return Option.None,
+            }
+        }
+        let length = ((pending[2] as usize) << 8) | (pending[3] as usize)
+        while pending.len() < length {
+            match conn.read(pending, 4096) {
+                Result.Ok(0) => return Option.None,
+                Result.Ok(_) => {}
+                Result.Err(_) => return Option.None,
+            }
+        }
+        let kind = pending[0]
+        let last = pending[1] & 1 == 1
+        payload.extend_from_slice(pending[8..length])
+        let mut rest = List<u8>.new()
+        rest.extend_from_slice(pending[length..pending.len()])
+        *pending = rest
+        if last {
+            return Option.Some((kind, payload))
+        }
+    }
+}
+
+/// A short description of a request: the packet type and, for a batch, its text, or for an RPC, the procedure number.
+priv fn describe(kind: u8, payload: &List<u8>): String {
+    if kind == 1 {
+        return format("batch {}", proto.from_utf16(payload[22..payload.len()]))
+    }
+    if kind == 3 {
+        return format("rpc {}", (payload[24] as u32) | ((payload[25] as u32) << 8))
+    }
+    if kind == 16 {
+        return "login".to_string()
+    }
+    if kind == 18 {
+        return "prelogin".to_string()
+    }
+    format("type {}", kind)
+}
+
+priv fn serve(listener: &net.TcpListener, replies: &List<List<u8>>): List<String> {
+    let (conn, _) = listener.accept().unwrap()
+    let mut conn = conn
+    let mut pending = List<u8>.new()
+    let mut seen = List<String>.new()
+    for reply in replies.iter() {
+        match read_message(&mut conn, &mut pending) {
+            Option.Some((kind, payload)) => {
+                seen.push(describe(kind, &payload))
+                let out = proto.packets(4, reply.as_slice(), 4096)
+                let _ = conn.write_all(out.as_slice())
+            }
+            Option.None => break,
+        }
+    }
+    let mut scratch = List<u8>.new()
+    loop {
+        match conn.read(&mut scratch, 1024) {
+            Result.Ok(0) => break,
+            Result.Ok(_) => {}
+            Result.Err(_) => break,
+        }
+    }
+    let _ = conn.close()
+    seen
+}
+
+priv fn scripted<F: Fn(&Config): String>(replies: List<List<u8>>, body: F): (String, List<String>) {
+    let listener = net.TcpListener.bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let mut config = Config.new()
+    config.host = "127.0.0.1".to_string()
+    config.port = port
+    config.password = Option.Some("pw".to_string())
+    config.io_timeout = Option.Some(Duration.from_secs(5))
+    let seen = Mutex.new(List<String>.new())
+    let mut out = String.new()
+    task.scope(|s| {
+        s.spawn(|| {
+            let commands = serve(&listener, &replies)
+            seen.lock(|list| {
+                for c in commands.iter() {
+                    list.push(c.clone())
+                }
+            })
+        })
+        out = body(&config)
+    })
+    let commands = seen.lock(|list| {
+        let mut copy = List<String>.new()
+        for c in list.iter() {
+            copy.push(c.clone())
+        }
+        copy
+    })
+    (out, commands)
+}
+
+// ----- building replies ------------------------------------------------------------------------------------------
+
+priv fn b_varchar(w: &mut Writer, text: str) {
+    let units = proto.utf16(text)
+    w.u8((units.len() / 2) as u8)
+    w.put(units.as_slice())
+}
+
+priv fn prelogin_reply(encryption: u8): List<u8> {
+    proto.prelogin(encryption)
+}
+
+priv fn done(w: &mut Writer, token: u8, status: u16, count: u64) {
+    w.u8(token)
+    w.u16_le(status)
+    w.u16_le(0)
+    w.u64_le(count)
+}
+
+priv fn login_ok(): List<u8> {
+    let mut w = Writer.new()
+    // ENVCHANGE: database master
+    let mut e = Writer.new()
+    e.u8(1)
+    b_varchar(&mut e, "master")
+    b_varchar(&mut e, "")
+    w.u8(227)
+    w.u16_le(e.len() as u16)
+    w.put(e.bytes.as_slice())
+    // LOGINACK
+    let mut a = Writer.new()
+    a.u8(1)
+    a.u32_le(1946157060)
+    b_varchar(&mut a, "Microsoft SQL Server")
+    a.put([16 as u8, 0, 16, 239].to_list().as_slice())
+    w.u8(173)
+    w.u16_le(a.len() as u16)
+    w.put(a.bytes.as_slice())
+    done(&mut w, 253, 0, 0)
+    w.bytes
+}
+
+priv fn error_token(w: &mut Writer, number: u32, class: u8, message: str) {
+    let mut e = Writer.new()
+    e.u32_le(number)
+    e.u8(1)
+    e.u8(class)
+    let units = proto.utf16(message)
+    e.u16_le((units.len() / 2) as u16)
+    e.put(units.as_slice())
+    b_varchar(&mut e, "srv")
+    b_varchar(&mut e, "")
+    e.u32_le(1)
+    w.u8(170)
+    w.u16_le(e.len() as u16)
+    w.put(e.bytes.as_slice())
+}
+
+/// A result set of one INTN column `n` and one NVARCHAR column `t`, with these rows (NULL text as `None`).
+priv fn result(w: &mut Writer, rows: &List<(i64, Option<String>)>) {
+    w.u8(129)
+    w.u16_le(2)
+    w.u32_le(0)
+    w.u16_le(9)
+    w.put([38 as u8, 8].to_list().as_slice())
+    b_varchar(w, "n")
+    w.u32_le(0)
+    w.u16_le(9)
+    w.u8(231)
+    w.u16_le(100)
+    w.put([9 as u8, 4, 208, 0, 52].to_list().as_slice())
+    b_varchar(w, "t")
+    for (n, t) in rows.iter() {
+        w.u8(209)
+        w.u8(8)
+        w.u64_le(n as u64)
+        match t {
+            Option.Some(text) => {
+                let units = proto.utf16(text.as_str())
+                w.u16_le(units.len() as u16)
+                w.put(units.as_slice())
+            }
+            Option.None => w.u16_le(65535),
+        }
+    }
+}
+
+test "login, a batch, a prepared statement, and its reuse" {
+    let mut script = List<List<u8>>.new()
+    script.push(prelogin_reply(2))
+    script.push(login_ok())
+    let mut w = Writer.new()
+    result(&mut w, &[(1 as i64, Option.Some("one".to_string())), (2, Option<String>.None)].to_list())
+    done(&mut w, 253, 16, 2)
+    script.push(w.bytes)
+    // sp_prepexec: the handle as an output parameter, the rows, and the procedure's end
+    let mut p = Writer.new()
+    p.u8(172)
+    p.u16_le(0)
+    b_varchar(&mut p, "@handle")
+    p.u8(1)
+    p.u32_le(0)
+    p.u16_le(0)
+    p.put([38 as u8, 4, 4, 7, 0, 0, 0].to_list().as_slice())
+    result(&mut p, &[(42 as i64, Option.Some("x".to_string()))].to_list())
+    done(&mut p, 255, 16, 1)
+    done(&mut p, 254, 0, 0)
+    script.push(p.bytes)
+    let mut q = Writer.new()
+    done(&mut q, 255, 16, 3)
+    done(&mut q, 254, 0, 0)
+    script.push(q.bytes)
+    let (out, seen) = scripted(script, |config| {
+        let mut client = Client.connect(config).unwrap()
+        let mut parts = List<String>.new()
+        parts.push(format("{} {}", client.server_version(), client.database()))
+        let rows = client.query("SELECT n, t FROM x", List<Value>.new().as_slice()).unwrap()
+        parts.push(format("{:?} {:?} {:?}", rows.columns(), rows.rows[0].values, rows.rows[1].values))
+        let one = client.query_one("SELECT @p1", [Value.Int(42)].to_list().as_slice()).unwrap()
+        parts.push(format("{:?}", one.values))
+        let done = client.execute("SELECT @p1", [Value.Int(1)].to_list().as_slice()).unwrap()
+        parts.push(format("affected {} cache {:?}", done.rows_affected, client.cache_stats()))
+        client.close()
+        parts.join(" | ")
+    })
+    assert_eq(
+        out.as_str(),
+        "16.0.4335 master | [\"n\", \"t\"] [Int(1), Text(\"one\")] [Int(2), Null] | [Int(42), Text(\"x\")] | affected 3 cache (1, 1, 1)",
+    )?
+    assert_eq(seen.join(", ").as_str(), "prelogin, login, batch SELECT n, t FROM x, rpc 13, rpc 12")?
+}
+
+test "a wrong password is an authentication error" {
+    let mut script = List<List<u8>>.new()
+    script.push(prelogin_reply(2))
+    let mut w = Writer.new()
+    error_token(&mut w, 18456, 14, "Login failed for user 'sa'.")
+    done(&mut w, 253, 2, 0)
+    script.push(w.bytes)
+    let (out, _) = scripted(script, |config| {
+        match Client.connect(config) {
+            Result.Ok(client) => {
+                client.close()
+                "connected".to_string()
+            }
+            Result.Err(DbError.Auth(text)) => format("auth: {}", text),
+            Result.Err(e) => e.to_string(),
+        }
+    })
+    assert_eq(out.as_str(), "auth: Login failed for user 'sa'. (error 18456)")?
+}
+
+test "a server that requires the older encryption is refused" {
+    let mut script = List<List<u8>>.new()
+    script.push(prelogin_reply(3))
+    let (out, _) = scripted(script, |config| {
+        match Client.connect(config) {
+            Result.Ok(client) => {
+                client.close()
+                "connected".to_string()
+            }
+            Result.Err(e) => e.to_string(),
+        }
+    })
+    assert(out.contains("encrypt=strict"))?
+}
+
+test "an error in a batch is a server error and the connection stays usable" {
+    let mut script = List<List<u8>>.new()
+    script.push(prelogin_reply(2))
+    script.push(login_ok())
+    let mut w = Writer.new()
+    error_token(&mut w, 2627, 14, "Violation of PRIMARY KEY constraint.")
+    done(&mut w, 253, 2, 0)
+    script.push(w.bytes)
+    let mut ok = Writer.new()
+    done(&mut ok, 253, 16, 1)
+    script.push(ok.bytes)
+    let (out, _) = scripted(script, |config| {
+        let mut client = Client.connect(config).unwrap()
+        let failure = client.batch("INSERT x").unwrap_err()
+        let next = client.execute("UPDATE x", List<Value>.new().as_slice()).unwrap()
+        client.close()
+        format("{} unique={} next={}", failure, failure.is_unique_violation(), next.rows_affected)
+    })
+    assert_eq(out.as_str(), "server error 2627: Violation of PRIMARY KEY constraint. unique=true next=1")?
+}
+
+test "a transaction descriptor from BEGIN is sent with later requests" {
+    let mut script = List<List<u8>>.new()
+    script.push(prelogin_reply(2))
+    script.push(login_ok())
+    let mut w = Writer.new()
+    w.u8(227)
+    w.u16_le(11)
+    w.put([8 as u8, 8, 1, 2, 3, 4, 5, 6, 7, 8, 0].to_list().as_slice())
+    done(&mut w, 253, 0, 0)
+    script.push(w.bytes)
+    let mut c = Writer.new()
+    c.u8(227)
+    c.u16_le(11)
+    c.put([9 as u8, 0, 8, 1, 2, 3, 4, 5, 6, 7, 8].to_list().as_slice())
+    done(&mut c, 253, 0, 0)
+    script.push(c.bytes)
+    let (out, _) = scripted(script, |config| {
+        let mut client = Client.connect(config).unwrap()
+        client.begin().unwrap()
+        let open = client.in_transaction()
+        client.commit().unwrap()
+        let closed = !client.in_transaction()
+        client.close()
+        format("open={} closed={}", open, closed)
+    })
+    assert_eq(out.as_str(), "open=true closed=true")?
+}
+
+// ----- decoding values ----------------------------------------------------------------------------------------------
+
+priv fn column(kind: u8, scale: u8): Column {
+    Column { name: String.new(), kind: kind, layout: Layout.ByteLen, precision: 18, scale: scale }
+}
+
+priv fn decoded(kind: u8, scale: u8, bytes: [u8]): String {
+    format("{:?}", proto.decode(&column(kind, scale), bytes.to_list()).unwrap())
+}
+
+test "integers, floats, and bits" {
+    assert_eq(decoded(48, 0, [200 as u8].to_list().as_slice()).as_str(), "Int(200)")?
+    assert_eq(decoded(52, 0, [212 as u8, 254].to_list().as_slice()).as_str(), "Int(-300)")?
+    assert_eq(decoded(38, 0, [255 as u8, 255, 255, 255].to_list().as_slice()).as_str(), "Int(-1)")?
+    assert_eq(decoded(50, 0, [1 as u8].to_list().as_slice()).as_str(), "Bool(true)")?
+    assert_eq(decoded(59, 0, [0 as u8, 0, 128, 62].to_list().as_slice()).as_str(), "Float(0.25)")?
+}
+
+test "decimals and money" {
+    // DECIMAL(12,3) -12.500: sign 0, magnitude 12500
+    assert_eq(decoded(106, 3, [0 as u8, 212, 48, 0, 0].to_list().as_slice()).as_str(), "Text(\"-12.500\")")?
+    assert_eq(decoded(106, 2, [1 as u8, 5, 0, 0, 0].to_list().as_slice()).as_str(), "Text(\"0.05\")")?
+    // MONEY 19.99: 199900 split into high and low halves
+    assert_eq(decoded(60, 0, [0 as u8, 0, 0, 0, 220, 12, 3, 0].to_list().as_slice()).as_str(), "Text(\"19.9900\")")?
+    assert_eq(decoded(122, 0, [255 as u8, 255, 255, 255].to_list().as_slice()).as_str(), "Text(\"-0.0001\")")?
+}
+
+test "dates and times" {
+    // DATE 2024-01-01 is day 738885 since 0001-01-01
+    assert_eq(decoded(40, 0, [69 as u8, 70, 11].to_list().as_slice()).as_str(), "Text(\"2024-01-01\")")?
+    // TIME(2) 07:30:15.50 = 2701550 hundredths
+    assert_eq(decoded(41, 2, [238 as u8, 56, 41].to_list().as_slice()).as_str(), "Text(\"07:30:15.50\")")?
+    // DATETIME 1900-01-02 00:00:00.003: day 1, one tick
+    assert_eq(
+        decoded(61, 0, [1 as u8, 0, 0, 0, 1, 0, 0, 0].to_list().as_slice()).as_str(),
+        "Text(\"1900-01-02 00:00:00.003\")",
+    )?
+    // SMALLDATETIME 1900-01-01 01:01
+    assert_eq(decoded(58, 0, [0 as u8, 0, 61, 0].to_list().as_slice()).as_str(), "Text(\"1900-01-01 01:01:00\")")?
+    // DATETIMEOFFSET(0) 2024-01-01 00:00:00 UTC at +02:00 is 02:00 local
+    assert_eq(
+        decoded(43, 0, [0 as u8, 0, 0, 69, 70, 11, 120, 0].to_list().as_slice()).as_str(),
+        "Text(\"2024-01-01 02:00:00 +02:00\")",
+    )?
+}
+
+test "text, binary, and identifiers" {
+    assert_eq(decoded(231, 0, proto.utf16("héllo").as_slice()).as_str(), "Text(\"héllo\")")?
+    assert_eq(decoded(167, 0, [99 as u8, 97, 102, 233].to_list().as_slice()).as_str(), "Text(\"café\")")?
+    assert_eq(decoded(165, 0, [0 as u8, 255].to_list().as_slice()).as_str(), "Bytes([0, 255])")?
+    let guid = [255 as u8, 25, 150, 111, 134, 139, 17, 208, 180, 45, 0, 192, 79, 201, 100, 255].to_list()
+    assert_eq(decoded(36, 0, guid.as_slice()).as_str(), "Text(\"6F9619FF-8B86-D011-B42D-00C04FC964FF\")")?
+    assert(proto.decode(&column(98, 0), [0 as u8].to_list()).is_err())?
+}
+
+test "a PLP value arrives in chunks" {
+    let mut w = Writer.new()
+    w.u64_le(4)
+    w.u32_le(2)
+    w.put([1 as u8, 2].to_list().as_slice())
+    w.u32_le(2)
+    w.put([3 as u8, 4].to_list().as_slice())
+    w.u32_le(0)
+    let mut r = Reader.new(w.bytes)
+    let mut c = column(165, 0)
+    c.layout = Layout.Plp
+    assert_eq(proto.value_bytes(&mut r, &c).unwrap(), Option.Some([1 as u8, 2, 3, 4].to_list()))?
+}

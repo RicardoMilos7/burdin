@@ -81,7 +81,9 @@ not updated and may disagree with the repository.
    package: the `Command`/`Arg` builder, the parsing rules, environment fallbacks, the help and error texts, `derive Args`,
    and the completion scripts and manual pages generated from the command, `spec/tls.md` is the `tls` package: OpenSSL 3 through the
    C bridge as the backend, the memory-BIO engine, configuration and verification, certificates and keys, the stream,
-   errors, and linking (the decision, issue #322),
+   errors, and linking (the decision, issue #322), `spec/databases.md` is the database packages: the `db` interface,
+   values, rows, errors, the pool and the statement cache, the network layer, and the SQLite, PostgreSQL, MySQL,
+   SQL Server, Redis, and MongoDB drivers (issue #269),
    `spec/toolchain.md` is the toolchain manager: `burdin
    toolchain`, the `burdin` proxy, `burdin-toolchain.toml`, components, and `self update`/`uninstall`, and `spec/debug.md` is debugging: the
    panic hook, symbolized panic frames, variable lifetimes, the gdb/lldb printers, the Windows Natvis file,
@@ -169,6 +171,7 @@ python3 tests/check_x509.py              check the `x509` official package: ~160
 python3 tests/check_args.py              check the `args` official package: the parse, derive, help, completion, and man-page fixtures (tests/args), exit statuses, shell syntax checks, the implicit `use args` load, and its official pin
 python3 tests/check_link.py              check the `[link]` manifest table: a dependency's libraries reach the link by name, target tables, and the manifest errors (needs a built driver)
 python3 tests/check_tls.py               check the `tls` official package: the committed test certificates, the conformance program (clients and servers over 127.0.0.1), the declared OpenSSL symbols, the README's examples, the implicit `use tls` load, and its official pin (needs OpenSSL 3 to link)
+python3 tests/check_databases.py         check the database packages: each package's tests (scripted servers included), the official pin, and the live tests in tests/db_live when BURDIN_TEST_<DB> names a server (needs libsqlite3)
 python3 tests/check_toolchain.py         check the toolchain manager and the `burdin` proxy against fixture releases (needs rustc and curl)
 python3 tests/check_check.py             check `burdin check`: fixtures and goldens, equivalence with a build over the conformance suite, no codegen
 python3 tests/check_inspect.py           check `burdin expand` (goldens, and every m17/m19/m20/m21 expansion re-checked and run), `--emit`, `burdin asm`, `burdin bloat`, `check --print-instances`

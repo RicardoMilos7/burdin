@@ -17,6 +17,7 @@ The summary below reflects the current state of the compiler and standard librar
 | Stage 2 tasks (2.1 to 2.4): the task scheduler, channels, shared state, and asynchronous I/O | Complete |
 | Tooling: the formatter, linter, documentation generator, language server, debug adapter, REPL, and toolchain manager | Available; see the [command line](/reference/cli/) |
 | Official packages: `json`, `toml`, `crypto`, `math`, `compress`, `archive`, `http` (client and barebones server), and `tls` | Available |
+| Database drivers: `db` (interface and pool), `sqlite`, `postgres`, `mysql` (and MariaDB), `mssql`, `redis`, and `mongodb` | Available |
 
 The conformance suite is the measure of what works. Each milestone has tests in `tests/`, and the suite runs in debug and
 release builds on every change.

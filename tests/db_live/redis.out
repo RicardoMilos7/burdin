@@ -1,0 +1,57 @@
+== RESP3
+protocol: 3
+get: Some("Ada ✓") missing: None
+bytes: Some([0, 13, 10, 255])
+incr: 1 42 43
+set_nx: true false
+ttl in range: true none: -1 missing: -2
+exists: true false del: true false
+hash: Some("Ada") [("lang", "en"), ("name", "Ada")]
+list: 3 ["a", "b", "c"] pop: Some("a")
+set: true ["x", "y"]
+zset: ["a", "b"] Some(2.5)
+hgetall items: 4
+float: Some(1.5)
+error: code=WRONGTYPE usable=true
+script: Some(5) Some(10) digest matches: true eval: ["1", "two"]
+stream: 1-1 2 entries: 2 [("temp", "21"), ("room", "a")]
+read after first: 1 same id: true none after last: 0
+group: 1 Some("21") then 1 ack: true false
+xdel: true false len: 1
+pipeline: Some("OK"), Some("2"), error WRONGTYPE, Some("2")
+transaction: Some([Int(3), Int(4)])
+watched key changed: None
+published to: 1 1
+message: news None hello
+message: log.disk Some("log.*") full
+then: timeout reusable while subscribed: false
+== RESP2
+protocol: 2
+get: Some("Ada ✓") missing: None
+bytes: Some([0, 13, 10, 255])
+incr: 1 42 43
+set_nx: true false
+ttl in range: true none: -1 missing: -2
+exists: true false del: true false
+hash: Some("Ada") [("lang", "en"), ("name", "Ada")]
+list: 3 ["a", "b", "c"] pop: Some("a")
+set: true ["x", "y"]
+zset: ["a", "b"] Some(2.5)
+hgetall items: 4
+float: Some(1.5)
+error: code=WRONGTYPE usable=true
+script: Some(5) Some(10) digest matches: true eval: ["1", "two"]
+stream: 1-1 2 entries: 2 [("temp", "21"), ("room", "a")]
+read after first: 1 same id: true none after last: 0
+group: 1 Some("21") then 1 ack: true false
+xdel: true false len: 1
+pipeline: Some("OK"), Some("2"), error WRONGTYPE, Some("2")
+transaction: Some([Int(3), Int(4)])
+watched key changed: None
+published to: 1 1
+message: news None hello
+message: log.disk Some("log.*") full
+then: timeout reusable while subscribed: false
+wrong password: auth=true
+refused: connection failure=true
+pooled: Some("3") PoolStatus { open: 1, idle: 0, max_size: 2 }

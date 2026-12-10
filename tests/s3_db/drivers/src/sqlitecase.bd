@@ -1,0 +1,56 @@
+// The sqlite driver end to end, through the `db` interfaces: a pool, prepared statements and their cache, every value
+// kind, a transaction that rolls back, and a constraint error (spec/databases.md, DB1-DB8, SQ1-SQ6).
+
+use db.{Connection, Pool, PoolConfig, Value}
+use sqlite.{Options}
+
+fn run() {
+    let mut options = Options.new(":memory:")
+    options.statement_cache = 2
+    let mut settings = PoolConfig.new()
+    settings.max_size = 1
+    let pool = Pool.new(options, settings)
+    let mut conn = pool.get().unwrap()
+    conn
+        .batch(
+            "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, score REAL, photo BLOB, ok INTEGER)",
+        )
+        .unwrap()
+    for (name, score) in [("Ada", 9.5), ("Grace", 8.0)] {
+        let done = conn
+            .execute(
+                "INSERT INTO people (name, score, photo, ok) VALUES (?, ?, ?, ?)",
+                [Value.from(name), Value.Float(score), Value.Bytes([1 as u8, 2].to_list()), Value.Bool(true)]
+                    .to_list()
+                    .as_slice(),
+            )
+            .unwrap()
+        println("sqlite insert: {} id {:?}", done.rows_affected, done.last_insert_id)
+    }
+    let rows = conn
+        .query(
+            "SELECT id, name, score, photo, ok, NULL AS missing FROM people ORDER BY id",
+            List<Value>.new().as_slice(),
+        )
+        .unwrap()
+    println("sqlite columns: {}", rows.columns().join(","))
+    for row in rows.rows.iter() {
+        println("sqlite row: {:?}", row.values)
+    }
+    let result = db.transaction(conn.conn(), |c| {
+        let _ = c.execute("DELETE FROM people", List<Value>.new().as_slice())?
+        let _ = c.execute("INSERT INTO people (name) VALUES (?)", [Value.from("Ada")].to_list().as_slice())?
+        c.execute("INSERT INTO people (name) VALUES (?)", [Value.from("Ada")].to_list().as_slice())
+    })
+    match result {
+        Result.Ok(_) => println("sqlite transaction: committed"),
+        Result.Err(e) => println("sqlite transaction: rolled back, unique={}", e.is_unique_violation()),
+    }
+    println(
+        "sqlite count: {}",
+        conn.query_one("SELECT COUNT(*) FROM people", List<Value>.new().as_slice()).unwrap().int(0).unwrap(),
+    )
+    println("sqlite pool: {:?}", pool.status())
+    drop(conn)
+    pool.close()
+}

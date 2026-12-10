@@ -1,0 +1,665 @@
+use db.{Connection, DbError, ExecResult, Rows, Session, StatementCache, Value}
+use dbnet.{Reader, Stream, TlsMode, Writer}
+
+// A connection to a MySQL or MariaDB server (spec/databases.md, MY1-MY9).
+
+use config.{Config}
+use proto
+use proto.{Column}
+use rsa
+
+/// A statement the server prepared: its ID, how many parameters it takes, and its result columns.
+priv struct Prepared : Clone {
+    id: u32,
+    params: usize,
+}
+
+/// What a command answered: the rows of its first result set, and the counts of its last `OK` packet.
+priv struct Outcome {
+    rows: Rows,
+    affected: u64,
+    last_id: u64,
+}
+
+/// An open connection to a MySQL or MariaDB server: a `db.Connection` (MY1). Parameters are written `?` and bound in
+/// order. A statement with parameters runs through the binary protocol as a server-side prepared statement kept in the
+/// connection's statement cache (MY5); a statement without parameters runs as a plain text query, so it may be any
+/// statement the server accepts.
+///
+/// ```
+/// # use mysql
+/// # use db.{Connection, Session, Value}
+/// fn add(url: str, name: str): i64 {
+///     let mut client = mysql.connect(url).unwrap()
+///     let done = client.execute("INSERT INTO users (name) VALUES (?)", [Value.from(name)].to_list().as_slice()).unwrap()
+///     done.last_insert_id.unwrap()
+/// }
+/// ```
+struct Client {
+    priv stream: Stream,
+    priv seq: u8,
+    priv capabilities: u32,
+    priv status: u16,
+    priv server_version: String,
+    priv connection_id: u32,
+    priv cache: StatementCache<Prepared>,
+}
+
+Client {
+    /// Connects and logs in as `config` says (MY2, MY3).
+    ///
+    /// ```
+    /// # use mysql.{Client, Config}
+    /// let mut config = Config.new()
+    /// config.host = "127.0.0.1".to_string()
+    /// config.port = 1
+    /// assert(Client.connect(&config).unwrap_err().is_connection_failure())
+    /// ```
+    fn connect(config: &Config): Result<Client, DbError> {
+        let mut stream = Stream.connect(config.host.as_str(), config.port, config.connect_timeout)?
+        stream.set_timeout(Option.Some(config.connect_timeout))
+        let mut client = Client {
+            stream: stream,
+            seq: 0,
+            capabilities: 0,
+            status: 0,
+            server_version: String.new(),
+            connection_id: 0,
+            cache: StatementCache<Prepared>.new(config.statement_cache),
+        }
+        let greeting = client.read_packet()?
+        if !greeting.is_empty() && greeting[0] == 255 {
+            return Result.Err(proto.server_error(greeting[1..greeting.len()].to_list())?)
+        }
+        let mut r = Reader.new(greeting)
+        let version = r.u8()?
+        if version != 10 {
+            return Result.Err(DbError.Unsupported(format("handshake protocol {} (only 10 is supported)", version)))
+        }
+        client.server_version = r.cstr()?
+        client.connection_id = r.u32_le()?
+        let mut scramble = r.take(8)?
+        let _ = r.u8()?
+        let mut server_caps = r.u16_le()? as u32
+        let mut plugin = "mysql_native_password".to_string()
+        if r.remaining() > 0 {
+            let _ = r.u8()?
+            client.status = r.u16_le()?
+            server_caps = server_caps | ((r.u16_le()? as u32) << 16)
+            let data_length = r.u8()? as usize
+            let _ = r.take(10)?
+            if (server_caps & proto.CLIENT_SECURE_CONNECTION) != 0 {
+                let more = if data_length > 8 { data_length - 8 } else { 13 }
+                let rest = r.take(if more > 13 { more } else { 13 })?
+                for b in rest.iter() {
+                    scramble.push(b)
+                }
+                while scramble.len() > 20 {
+                    let _ = scramble.pop()
+                }
+            }
+            if (server_caps & proto.CLIENT_PLUGIN_AUTH) != 0 && r.remaining() > 0 {
+                plugin = r.cstr()?
+            }
+        }
+        if (server_caps & proto.CLIENT_PROTOCOL_41) == 0 {
+            return Result.Err(DbError.Unsupported("the server does not speak protocol 4.1".to_string()))
+        }
+        let wanted =
+            proto.CLIENT_LONG_PASSWORD |
+            proto.CLIENT_LONG_FLAG |
+            proto.CLIENT_PROTOCOL_41 |
+            proto.CLIENT_TRANSACTIONS |
+            proto.CLIENT_SECURE_CONNECTION |
+            proto.CLIENT_MULTI_STATEMENTS |
+            proto.CLIENT_MULTI_RESULTS |
+            proto.CLIENT_PS_MULTI_RESULTS |
+            proto.CLIENT_PLUGIN_AUTH |
+            proto.CLIENT_PLUGIN_AUTH_LENENC |
+            proto.CLIENT_DEPRECATE_EOF |
+            proto.CLIENT_CONNECT_WITH_DB
+        let mut caps = wanted & server_caps
+        if config.database.is_empty() {
+            caps = caps & (0xFFFFFFFF ^ proto.CLIENT_CONNECT_WITH_DB)
+        }
+        if config.tls.mode.encrypts() {
+            if (server_caps & proto.CLIENT_SSL) != 0 {
+                caps = caps | proto.CLIENT_SSL
+                let mut w = Writer.new()
+                w.u32_le(caps)
+                w.u32_le(16777216)
+                w.u8(proto.UTF8MB4)
+                w.put([0 as u8; 23][0..23])
+                client.write_packet(w.bytes.as_slice())?
+                let plain = mem.replace(&mut client.stream, Stream.closed())
+                client.stream = plain.start_tls(config.host.as_str(), &config.tls)?
+            } else if config.tls.mode != TlsMode.Prefer {
+                return Result.Err(DbError.Tls("the server does not accept TLS connections".to_string()))
+            }
+        }
+        client.capabilities = caps
+        let password = config.password.clone() orelse String.new()
+        let mut w = Writer.new()
+        w.u32_le(caps)
+        w.u32_le(16777216)
+        w.u8(proto.UTF8MB4)
+        w.put([0 as u8; 23][0..23])
+        w.cstr(config.user.as_str())
+        let answer = scramble_for(plugin.as_str(), password.as_str(), scramble.as_slice())?
+        if (caps & proto.CLIENT_PLUGIN_AUTH_LENENC) != 0 {
+            proto.put_lenenc_bytes(&mut w, answer.as_slice())
+        } else {
+            w.u8(answer.len() as u8)
+            w.put(answer.as_slice())
+        }
+        if (caps & proto.CLIENT_CONNECT_WITH_DB) != 0 {
+            w.cstr(config.database.as_str())
+        }
+        if (caps & proto.CLIENT_PLUGIN_AUTH) != 0 {
+            w.cstr(plugin.as_str())
+        }
+        client.write_packet(w.bytes.as_slice())?
+        client.authenticate(plugin, password, scramble)?
+        client.stream.set_timeout(config.io_timeout)
+        Result.Ok(client)
+    }
+
+    /// Follows the server through authentication: `OK`, an error, an auth switch, or `caching_sha2_password`'s extra
+    /// round (MY3).
+    priv fn authenticate(&mut self, plugin: String, password: String, scramble: List<u8>): Result<(), DbError> {
+        let mut plugin = plugin
+        let mut scramble = scramble
+        loop {
+            let packet = self.read_packet()?
+            if packet.is_empty() {
+                return Result.Err(DbError.Protocol("an empty packet during authentication".to_string()))
+            }
+            let first = packet[0]
+            if first == 0 {
+                self.read_ok(packet)?
+                return Result.Ok(())
+            }
+            if first == 255 {
+                let failure = proto.server_error(packet[1..packet.len()].to_list())?
+                if failure.code() == "1045" || failure.code() == "1698" {
+                    return Result.Err(DbError.Auth(failure.to_string()))
+                }
+                return Result.Err(failure)
+            }
+            if first == 254 {
+                let mut r = Reader.new(packet[1..packet.len()].to_list())
+                plugin = r.cstr()?
+                scramble = r.rest()
+                while scramble.len() > 20 {
+                    let _ = scramble.pop()
+                }
+                let answer = scramble_for(plugin.as_str(), password.as_str(), scramble.as_slice())?
+                self.write_packet(answer.as_slice())?
+                continue
+            }
+            if first == 1 && plugin == "caching_sha2_password" {
+                if packet.len() >= 2 && packet[1] == 3 {
+                    continue
+                }
+                if packet.len() >= 2 && packet[1] == 4 {
+                    let mut secret = password.as_bytes().to_list()
+                    secret.push(0)
+                    if self.stream.is_tls() {
+                        self.write_packet(secret.as_slice())?
+                    } else {
+                        self.write_packet([2 as u8][0..1])?
+                        let key_packet = self.read_packet()?
+                        if key_packet.is_empty() || key_packet[0] != 1 {
+                            return Result.Err(DbError.Auth("the server did not send its RSA public key".to_string()))
+                        }
+                        let pem = dbnet.text(key_packet[1..key_packet.len()])?
+                        let sealed = rsa.encrypt_oaep(
+                            pem.as_str(),
+                            proto.xor(secret.as_slice(), scramble.as_slice()).as_slice(),
+                        )?
+                        self.write_packet(sealed.as_slice())?
+                    }
+                    continue
+                }
+            }
+            return Result.Err(
+                DbError.Protocol(format("unexpected packet {} during authentication with {}", first, plugin)),
+            )
+        }
+    }
+
+    priv fn deprecate_eof(&self): bool {
+        (self.capabilities & proto.CLIENT_DEPRECATE_EOF) != 0
+    }
+
+    /// Reads one logical packet, joining the 16 MiB pieces of a large one.
+    priv fn read_packet(&mut self): Result<List<u8>, DbError> {
+        let mut payload = List<u8>.new()
+        loop {
+            let mut header = Reader.new(self.stream.read_exact(4)?)
+            let length = header.u24_le()?
+            self.seq = header.u8()?.wrapping_add(1)
+            let piece = self.stream.read_exact(length as usize)?
+            for b in piece.iter() {
+                payload.push(b)
+            }
+            if length < 16777215 {
+                return Result.Ok(payload)
+            }
+        }
+    }
+
+    /// Writes `payload` as one logical packet, cut into 16 MiB pieces.
+    priv fn write_packet(&mut self, payload: [u8]): Result<(), DbError> {
+        let mut w = Writer.new()
+        let mut at: usize = 0
+        loop {
+            let rest = payload.len() - at
+            let length: usize = if rest > 16777215 { 16777215 } else { rest }
+            w.u24_le(length as u32)
+            w.u8(self.seq)
+            self.seq = self.seq.wrapping_add(1)
+            w.put(payload[at..at + length])
+            at = at + length
+            if length < 16777215 {
+                break
+            }
+        }
+        self.stream.write_all(w.bytes.as_slice())
+    }
+
+    /// Starts a command: its sequence numbers start again at zero.
+    priv fn command(&mut self, payload: [u8]): Result<(), DbError> {
+        if self.stream.is_broken() {
+            return Result.Err(DbError.Closed)
+        }
+        self.seq = 0
+        self.write_packet(payload)
+    }
+
+    /// Reads an `OK` packet (starting `0x00` or `0xFE`): the affected rows and the last insert ID.
+    priv fn read_ok(&mut self, packet: List<u8>): Result<(u64, u64), DbError> {
+        let mut r = Reader.new(packet)
+        let _ = r.u8()?
+        let affected = proto.lenenc_int(&mut r)?
+        let last_id = proto.lenenc_int(&mut r)?
+        if r.remaining() >= 2 {
+            self.status = r.u16_le()?
+        }
+        Result.Ok((affected, last_id))
+    }
+
+    priv fn fail(&mut self, failure: DbError): DbError {
+        if failure.is_connection_failure() {
+            self.stream.mark_broken()
+        }
+        failure
+    }
+
+    /// Reads every result of a command (MY4): result sets, `OK`s, and an `ERR`. The rows of the first result set are
+    /// kept when `collect` is set.
+    priv fn results(&mut self, binary: bool, collect: bool): Result<Outcome, DbError> {
+        let mut outcome = Outcome { rows: Rows.new(List<String>.new()), affected: 0, last_id: 0 }
+        let mut first_set = true
+        loop {
+            let packet = self.read_packet()?
+            if packet.is_empty() {
+                return Result.Err(self.fail(DbError.Protocol("an empty response packet".to_string())))
+            }
+            let head = packet[0]
+            if head == 0 {
+                let (affected, last_id) = self.read_ok(packet)?
+                outcome.affected = affected
+                outcome.last_id = last_id
+            } else if head == 255 {
+                return Result.Err(proto.server_error(packet[1..packet.len()].to_list())?)
+            } else if head == 251 {
+                self.write_packet(List<u8>.new().as_slice())?
+                let _ = self.results(false, false)
+                return Result.Err(DbError.Unsupported("LOAD DATA LOCAL INFILE".to_string()))
+            } else {
+                let mut r = Reader.new(packet)
+                let count = proto.lenenc_int(&mut r)? as usize
+                let mut columns = List<Column>.new()
+                for _ in 0..count {
+                    columns.push(proto.column(self.read_packet()?)?)
+                }
+                if !self.deprecate_eof() {
+                    let _ = self.read_packet()?
+                }
+                let mut names = List<String>.new()
+                for c in columns.iter() {
+                    names.push(c.name.clone())
+                }
+                let keep = collect && first_set
+                if keep {
+                    outcome.rows = Rows.new(names)
+                }
+                first_set = false
+                loop {
+                    let row = self.read_packet()?
+                    if row.is_empty() {
+                        return Result.Err(self.fail(DbError.Protocol("an empty row packet".to_string())))
+                    }
+                    if row[0] == 254 && row.len() < 16777215 {
+                        if self.deprecate_eof() {
+                            let _ = self.read_ok(row)?
+                        } else {
+                            let mut e = Reader.new(row)
+                            let _ = e.u8()?
+                            let _ = e.u16_le()?
+                            self.status = e.u16_le()?
+                        }
+                        break
+                    }
+                    if row[0] == 255 {
+                        return Result.Err(proto.server_error(row[1..row.len()].to_list())?)
+                    }
+                    if keep {
+                        let values = if binary { binary_row(row, &columns)? } else { text_row(row, &columns)? }
+                        outcome.rows.push(values)
+                    }
+                }
+            }
+            if (self.status & proto.STATUS_MORE_RESULTS) == 0 {
+                return Result.Ok(outcome)
+            }
+        }
+    }
+
+    /// Runs `sql` as a text query (`COM_QUERY`).
+    priv fn text_query(&mut self, sql: str, collect: bool): Result<Outcome, DbError> {
+        let mut w = Writer.new()
+        w.u8(3)
+        w.put(sql.as_bytes())
+        self.command(w.bytes.as_slice())?
+        self.results(false, collect)
+    }
+
+    /// The prepared statement for `sql`, from the cache or prepared now (`COM_STMT_PREPARE`, MY5).
+    priv fn prepare(&mut self, sql: str): Result<Prepared, DbError> {
+        match self.cache.get(sql) {
+            Option.Some(statement) => return Result.Ok(statement),
+            Option.None => {}
+        }
+        let mut w = Writer.new()
+        w.u8(22)
+        w.put(sql.as_bytes())
+        self.command(w.bytes.as_slice())?
+        let packet = self.read_packet()?
+        if packet.is_empty() {
+            return Result.Err(self.fail(DbError.Protocol("an empty prepare response".to_string())))
+        }
+        if packet[0] == 255 {
+            return Result.Err(proto.server_error(packet[1..packet.len()].to_list())?)
+        }
+        let mut r = Reader.new(packet)
+        let _ = r.u8()?
+        let id = r.u32_le()?
+        let columns = r.u16_le()? as usize
+        let params = r.u16_le()? as usize
+        for _ in 0..params {
+            let _ = self.read_packet()?
+        }
+        if params > 0 && !self.deprecate_eof() {
+            let _ = self.read_packet()?
+        }
+        for _ in 0..columns {
+            let _ = self.read_packet()?
+        }
+        if columns > 0 && !self.deprecate_eof() {
+            let _ = self.read_packet()?
+        }
+        let statement = Prepared { id: id, params: params }
+        match self.cache.insert(sql, statement.clone()) {
+            Option.Some(evicted) => {
+                if evicted.id != id {
+                    self.close_statement(evicted.id)?
+                }
+            }
+            Option.None => {}
+        }
+        Result.Ok(statement)
+    }
+
+    priv fn close_statement(&mut self, id: u32): Result<(), DbError> {
+        let mut w = Writer.new()
+        w.u8(25)
+        w.u32_le(id)
+        self.command(w.bytes.as_slice())
+    }
+
+    /// Runs a prepared statement with `params` (`COM_STMT_EXECUTE`, MY4).
+    priv fn run_prepared(&mut self, sql: str, params: [Value], collect: bool): Result<Outcome, DbError> {
+        let statement = self.prepare(sql)?
+        let cached = self.cache.capacity() > 0
+        if statement.params != params.len() {
+            if !cached {
+                self.close_statement(statement.id)?
+            }
+            return Result.Err(
+                DbError.Param(
+                    format("the statement takes {} parameters, but {} were given", statement.params, params.len()),
+                ),
+            )
+        }
+        let mut w = Writer.new()
+        w.u8(23)
+        w.u32_le(statement.id)
+        w.u8(0)
+        w.u32_le(1)
+        if params.len() > 0 {
+            let mut bitmap = List<u8>.new()
+            bitmap.resize((params.len() + 7) / 8, 0)
+            for i in 0..params.len() {
+                if params[i].is_null() {
+                    bitmap[i / 8] = bitmap[i / 8] | ((1 as u8) << (i % 8) as u8)
+                }
+            }
+            w.put(bitmap.as_slice())
+            w.u8(1)
+            let mut values = Writer.new()
+            for p in params.iter() {
+                let (kind, bytes) = proto.binary_param(&p)
+                w.u8(kind)
+                w.u8(0)
+                values.put(bytes.as_slice())
+            }
+            w.put(values.bytes.as_slice())
+        }
+        self.command(w.bytes.as_slice())?
+        let outcome = self.results(true, collect)
+        if !cached {
+            self.close_statement(statement.id)?
+        }
+        outcome
+    }
+
+    priv fn run(&mut self, sql: str, params: [Value], collect: bool): Result<Outcome, DbError> {
+        let outcome = if params.is_empty() {
+            self.text_query(sql, collect)
+        } else {
+            self.run_prepared(sql, params, collect)
+        }
+        match outcome {
+            Result.Ok(done) => Result.Ok(done),
+            Result.Err(failure) => Result.Err(self.fail(failure)),
+        }
+    }
+
+    /// The server's version string (`8.4.3`, or `11.4.2-MariaDB`).
+    ///
+    /// ```
+    /// # use mysql.{Client}
+    /// fn is_mariadb(client: &Client): bool {
+    ///     client.server_version().contains("MariaDB")
+    /// }
+    /// ```
+    fn server_version(&self): String {
+        self.server_version.clone()
+    }
+
+    /// The server's ID for this connection (what `KILL` takes).
+    ///
+    /// ```
+    /// # use mysql.{Client}
+    /// fn id(client: &Client): u32 {
+    ///     client.connection_id()
+    /// }
+    /// ```
+    fn connection_id(&self): u32 {
+        self.connection_id
+    }
+
+    /// Whether the connection runs over TLS.
+    ///
+    /// ```
+    /// # use mysql.{Client}
+    /// fn secure(client: &Client): bool {
+    ///     client.is_tls()
+    /// }
+    /// ```
+    fn is_tls(&self): bool {
+        self.stream.is_tls()
+    }
+
+    /// How many statements the cache holds, and how many lookups found one and how many did not (MY5).
+    ///
+    /// ```
+    /// # use mysql.{Client}
+    /// fn hits(client: &Client): u64 {
+    ///     client.cache_stats().1
+    /// }
+    /// ```
+    fn cache_stats(&self): (usize, u64, u64) {
+        let (hits, misses) = self.cache.stats()
+        (self.cache.len(), hits, misses)
+    }
+
+    /// Says goodbye to the server (`COM_QUIT`) and closes the connection.
+    ///
+    /// ```
+    /// # use mysql.{Client}
+    /// fn done(client: Client) {
+    ///     client.close()
+    /// }
+    /// ```
+    fn close(self) {
+        let mut me = self
+        let _ = me.command([1 as u8][0..1])
+        me.stream.mark_broken()
+        let stream = mem.replace(&mut me.stream, Stream.closed())
+        stream.close()
+    }
+}
+
+/// The answer to the server's challenge for `plugin` (MY3).
+priv fn scramble_for(plugin: str, password: str, scramble: [u8]): Result<List<u8>, DbError> {
+    if plugin == "mysql_native_password" {
+        return Result.Ok(proto.native_password(password, scramble))
+    }
+    if plugin == "caching_sha2_password" {
+        return Result.Ok(proto.sha2_password(password, scramble))
+    }
+    if plugin == "mysql_clear_password" {
+        let mut out = password.as_bytes().to_list()
+        out.push(0)
+        return Result.Ok(out)
+    }
+    Result.Err(
+        DbError.Unsupported(
+            format(
+                "the authentication plugin {} (mysql_native_password, caching_sha2_password, and mysql_clear_password are supported)",
+                plugin,
+            ),
+        ),
+    )
+}
+
+/// The values of a text-protocol row.
+priv fn text_row(packet: List<u8>, columns: &List<Column>): Result<List<Value>, DbError> {
+    let mut r = Reader.new(packet)
+    let mut values = List<Value>.new()
+    for column in columns.iter() {
+        match proto.lenenc(&mut r)? {
+            Option.None => values.push(Value.Null),
+            Option.Some(length) => {
+                let data = r.take(length as usize)?
+                values.push(proto.text_value(&column, data.as_slice())?)
+            }
+        }
+    }
+    Result.Ok(values)
+}
+
+/// The values of a binary-protocol row: a `0x00`, the null bitmap (offset by two bits), then the values.
+priv fn binary_row(packet: List<u8>, columns: &List<Column>): Result<List<Value>, DbError> {
+    let mut r = Reader.new(packet)
+    let _ = r.u8()?
+    let bitmap = r.take((columns.len() + 9) / 8)?
+    let mut values = List<Value>.new()
+    for i in 0..columns.len() {
+        let bit = i + 2
+        if (bitmap[bit / 8] >> (bit % 8) as u8) & 1 == 1 {
+            values.push(Value.Null)
+        } else {
+            values.push(proto.binary_value(&columns[i], &mut r)?)
+        }
+    }
+    Result.Ok(values)
+}
+
+Client : Session {
+    fn ping(&mut self): Result<(), DbError> {
+        self.command([14 as u8][0..1])?
+        let packet = self.read_packet()?
+        if packet.is_empty() || packet[0] != 0 {
+            return Result.Err(self.fail(DbError.Protocol("the server did not answer the ping with OK".to_string())))
+        }
+        let _ = self.read_ok(packet)?
+        Result.Ok(())
+    }
+    fn is_broken(&self): bool {
+        self.stream.is_broken()
+    }
+    fn reset(&mut self): Result<(), DbError> {
+        if self.in_transaction() {
+            return self.rollback()
+        }
+        Result.Ok(())
+    }
+}
+
+Client : Connection {
+    fn execute(&mut self, sql: str, params: [Value]): Result<ExecResult, DbError> {
+        let outcome = self.run(sql, params, false)?
+        Result.Ok(
+            ExecResult {
+                rows_affected: outcome.affected,
+                last_insert_id: if outcome.last_id == 0 { Option.None } else { Option.Some(outcome.last_id as i64) },
+            },
+        )
+    }
+
+    fn query(&mut self, sql: str, params: [Value]): Result<Rows, DbError> {
+        Result.Ok(self.run(sql, params, true)?.rows)
+    }
+
+    fn batch(&mut self, sql: str): Result<(), DbError> {
+        let _ = self.run(sql, List<Value>.new().as_slice(), false)?
+        Result.Ok(())
+    }
+
+    fn in_transaction(&self): bool {
+        (self.status & proto.STATUS_IN_TRANS) != 0
+    }
+}
+
+Client : Drop {
+    fn drop(&mut self) {
+        if !self.stream.is_broken() {
+            let _ = self.command([1 as u8][0..1])
+            self.stream.mark_broken()
+        }
+    }
+}

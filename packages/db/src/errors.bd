@@ -1,0 +1,105 @@
+// The one error type every driver reports (spec/databases.md, DB3).
+
+/// Every way a database call can fail. The variant says what kind of failure it was, so a caller can tell a server's
+/// answer (a constraint, a syntax error) from a broken connection without parsing the message.
+///
+/// ```
+/// # use db
+/// let failure = db.DbError.Server { code: "23505".to_string(), message: "duplicate key".to_string() }
+/// assert_eq(failure.code().as_str(), "23505")
+/// assert(!failure.is_connection_failure())
+/// assert(db.DbError.Closed.is_connection_failure())
+/// ```
+error enum DbError : Clone, Debug, Eq {
+    InvalidUrl(String) "invalid database URL: {0}",
+    Connect { addr: String, reason: String } "cannot connect to {addr}: {reason}",
+    Auth(String) "authentication failed: {0}",
+    Tls(String) "TLS failed: {0}",
+    Server { code: String, message: String } "server error {code}: {message}",
+    Protocol(String) "protocol error: {0}",
+    Io(String) "I/O error: {0}",
+    Timeout(String) "timed out while {0}",
+    Closed "the connection is closed",
+    NoRows "the query returned no rows",
+    NoColumn(String) "no column named {0}",
+    ColumnIndex { index: usize, count: usize } "column {index} does not exist (the row has {count})",
+    Type { column: String, expected: String, found: String } "column {column} holds {found}, not {expected}",
+    Param(String) "bad parameter: {0}",
+    Unsupported(String) "not supported: {0}",
+    PoolTimeout { waited_ms: u64 } "timed out after {waited_ms} ms waiting for a pooled connection",
+}
+
+DbError {
+    /// Whether the connection that reported this can no longer be trusted: it could not be opened, the socket failed or
+    /// timed out, the peer closed it, or the bytes did not follow the protocol. A pool drops such a connection
+    /// instead of reusing it (DB6).
+    ///
+    /// ```
+    /// # use db
+    /// assert(db.DbError.Io("connection reset".to_string()).is_connection_failure())
+    /// assert(!db.DbError.NoRows.is_connection_failure())
+    /// ```
+    fn is_connection_failure(&self): bool {
+        match *self {
+            DbError.Connect { addr: _, reason: _ } => true,
+            DbError.Io(_) => true,
+            DbError.Timeout(_) => true,
+            DbError.Closed => true,
+            DbError.Protocol(_) => true,
+            DbError.Tls(_) => true,
+            // lint: allow(else_on_local_enum)
+            else => false,
+        }
+    }
+
+    /// The server's error code (a SQLSTATE such as `23505`, or the driver's own code), or `""` when the error did not
+    /// come from the server.
+    ///
+    /// ```
+    /// # use db
+    /// assert_eq(db.DbError.Closed.code().as_str(), "")
+    /// ```
+    fn code(&self): String {
+        match *self {
+            DbError.Server { code, message: _ } => code.clone(),
+            // lint: allow(else_on_local_enum)
+            else => String.new(),
+        }
+    }
+
+    /// Whether the server rejected the statement because it would break a unique or primary-key constraint: SQLSTATE
+    /// `23505` (PostgreSQL), MySQL error 1062, SQLite's `SQLITE_CONSTRAINT_UNIQUE` (2067) and
+    /// `SQLITE_CONSTRAINT_PRIMARYKEY` (1555), SQL Server errors 2601 and 2627, and MongoDB error 11000 (DB3).
+    ///
+    /// ```
+    /// # use db
+    /// let failure = db.DbError.Server { code: "1062".to_string(), message: "Duplicate entry".to_string() }
+    /// assert(failure.is_unique_violation())
+    /// ```
+    fn is_unique_violation(&self): bool {
+        let code = self.code()
+        code == "23505"
+            || code == "1062"
+            || code == "2067"
+            || code == "1555"
+            || code == "2601"
+            || code == "2627"
+            || code == "11000"
+    }
+}
+
+/// The `DbError` a failed socket call becomes: a timeout keeps its own variant, everything else keeps the system's
+/// words.
+///
+/// ```
+/// # use db
+/// let failure = db.io_error("reading", &IoError.UnexpectedEof)
+/// assert(failure.is_connection_failure())
+/// ```
+fn io_error(op: str, failure: &IoError): DbError {
+    match failure.kind() {
+        IoErrorKind.TimedOut => DbError.Timeout(op.to_string()),
+        IoErrorKind.UnexpectedEof => DbError.Closed,
+        _ => DbError.Io(format("{} while {}", failure, op)),
+    }
+}

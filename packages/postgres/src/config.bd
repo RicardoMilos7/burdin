@@ -1,0 +1,137 @@
+use db.{Connector, DbError, DbUrl}
+use dbnet.{TlsMode, TlsOptions}
+
+// Connection settings (spec/databases.md, PG1).
+
+use client.{Client}
+
+/// How to reach a server and log in. `Config.parse(url)` reads a `postgres://` URL; `Config.new()` gives the defaults,
+/// and each field may be changed after it. A `Config` is a `db.Connector`, so it can fill a `db.Pool`.
+///
+/// ```
+/// # use postgres.{Config}
+/// let config = Config.parse("postgres://ada:pw@db.example:5433/shop?sslmode=require&application_name=api").unwrap()
+/// assert_eq(config.host.as_str(), "db.example")
+/// assert_eq(config.port, 5433)
+/// assert_eq(config.user.as_str(), "ada")
+/// assert_eq(config.database.as_str(), "shop")
+/// assert_eq(config.application_name.as_str(), "api")
+/// ```
+struct Config : Clone, Debug {
+    host: String,
+    port: u16,
+    user: String,
+    password: Option<String>,
+    /// The database; empty means the server's default, the user's name.
+    database: String,
+    tls: TlsOptions,
+    application_name: String,
+    connect_timeout: Duration,
+    /// How long one read or write may wait for the server. `None` waits as long as a query takes.
+    io_timeout: Option<Duration>,
+    /// How many prepared statements each connection keeps (PG5); 0 prepares every statement afresh.
+    statement_cache: usize,
+}
+
+Config {
+    /// `localhost:5432`, user `postgres`, no password, TLS when the server offers it (`sslmode=prefer`), 10 seconds to
+    /// connect, and 100 cached statements.
+    ///
+    /// ```
+    /// # use postgres.{Config}
+    /// assert_eq(Config.new().port, 5432)
+    /// ```
+    fn new(): Config {
+        Config {
+            host: "localhost".to_string(),
+            port: 5432,
+            user: "postgres".to_string(),
+            password: Option.None,
+            database: String.new(),
+            tls: TlsOptions.new(TlsMode.Prefer),
+            application_name: "burdin".to_string(),
+            connect_timeout: Duration.from_secs(10),
+            io_timeout: Option.None,
+            statement_cache: 100,
+        }
+    }
+
+    /// Reads `postgres://user:password@host:port/database?options` (`postgresql://` too). The options are `sslmode`
+    /// (`disable`, `prefer`, `require`, `verify-ca`, `verify-full`), `sslrootcert`, `application_name`,
+    /// `connect_timeout` (seconds), `statement_cache`, and `io_timeout` (seconds). Another option is `InvalidUrl`.
+    ///
+    /// ```
+    /// # use postgres.{Config}
+    /// assert(Config.parse("mysql://h/d").is_err())
+    /// assert(Config.parse("postgres://h/d?frobnicate=1").is_err())
+    /// assert_eq(Config.parse("postgresql://h").unwrap().user.as_str(), "postgres")
+    /// ```
+    fn parse(url: str): Result<Config, DbError> {
+        let parsed = DbUrl.parse(url)?
+        if parsed.scheme != "postgres" && parsed.scheme != "postgresql" {
+            return Result.Err(DbError.InvalidUrl(format("the scheme is {:?}, not postgres", parsed.scheme)))
+        }
+        let mut config = Config.new()
+        if !parsed.host.is_empty() {
+            config.host = parsed.host.clone()
+        }
+        config.port = parsed.port orelse 5432
+        if !parsed.user.is_empty() {
+            config.user = parsed.user.clone()
+        }
+        config.password = parsed.password.clone()
+        config.database = parsed.database.clone()
+        for (key, value) in parsed.options.iter() {
+            let k = key.as_str()
+            if k == "sslmode" {
+                config.tls.mode = TlsMode.parse(value.as_str())?
+            } else if k == "sslrootcert" {
+                config.tls.root_cert = Option.Some(value.clone())
+            } else if k == "application_name" {
+                config.application_name = value.clone()
+            } else if k == "connect_timeout" {
+                config.connect_timeout = Duration.from_secs(number(k, value.as_str())?)
+            } else if k == "io_timeout" {
+                config.io_timeout = Option.Some(Duration.from_secs(number(k, value.as_str())?))
+            } else if k == "statement_cache" {
+                config.statement_cache = number(k, value.as_str())? as usize
+            } else {
+                return Result.Err(DbError.InvalidUrl(format("unknown option {:?}", k)))
+            }
+        }
+        Result.Ok(config)
+    }
+}
+
+priv fn number(key: str, value: str): Result<u64, DbError> {
+    match u64.parse(value) {
+        Result.Ok(n) => Result.Ok(n),
+        Result.Err(_) => Result.Err(DbError.InvalidUrl(format("{} {:?} is not a number", key, value))),
+    }
+}
+
+/// Opens a connection.
+///
+/// ```
+/// # use postgres.{Config}
+/// let mut config = Config.new()
+/// config.port = 1
+/// assert(config.connect().is_err())
+/// ```
+Config : Connector {
+    type Conn = Client
+
+    fn connect(&self): Result<Client, DbError> {
+        Client.connect(self)
+    }
+}
+
+/// Opens a connection to the server a `postgres://` URL names.
+///
+/// ```
+/// # use postgres
+/// assert(postgres.connect("postgres://127.0.0.1:1/x?sslmode=disable").is_err())
+/// ```
+fn connect(url: str): Result<Client, DbError> {
+    Client.connect(&Config.parse(url)?)
+}
