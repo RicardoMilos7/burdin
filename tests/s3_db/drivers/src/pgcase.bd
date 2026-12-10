@@ -1,0 +1,113 @@
+// The postgres driver against a scripted server: cleartext and MD5 authentication, the extended protocol, the
+// statement cache, NULLs, and an error with its SQLSTATE (spec/databases.md, PG2-PG8).
+
+use db.{Connection, Value}
+use postgres
+
+use support.{Step, join, pg_auth, pg_columns, pg_complete, pg_error, pg_idle, pg_ready, pg_row, scripted}
+
+fn none(): List<Value> {
+    List<Value>.new()
+}
+
+fn run() {
+    // cleartext password, a query, the same query again (cached), and a batch
+    let mut steps = List<Step>.new()
+    steps.push(Step.ReadPg)
+    steps.push(Step.Send(pg_auth(3, List<u8>.new().as_slice())))
+    steps.push(Step.ReadPg)
+    steps.push(Step.Send(pg_ready()))
+    steps.push(Step.ReadPg)
+    let first = join(
+        [
+            empty(49),
+            support.pg(116, [0 as u8, 1, 0, 0, 0, 23].to_list().as_slice()),
+            pg_columns(),
+            empty(50),
+            pg_row("1", Option.Some("Ada")),
+            pg_row("2", Option<str>.None),
+            pg_complete("SELECT 2"),
+            pg_idle(),
+        ]
+            .to_list()
+            .as_slice(),
+    )
+    steps.push(Step.Send(first))
+    steps.push(Step.ReadPg)
+    steps.push(
+        Step.Send(
+            join(
+                [empty(50), pg_row("3", Option.Some("Grace")), pg_complete("SELECT 1"), pg_idle()].to_list().as_slice(),
+            ),
+        ),
+    )
+    steps.push(Step.ReadPg)
+    steps.push(
+        Step.Send(
+            join([pg_error("23505", "duplicate key value violates unique constraint"), pg_idle()].to_list().as_slice()),
+        ),
+    )
+    steps.push(Step.ReadPg)
+    steps.push(Step.Send(join([pg_complete("CREATE TABLE"), pg_idle()].to_list().as_slice())))
+    steps.push(Step.ReadPg)
+    let seen = scripted(steps, false, |port| {
+        let url = format("postgres://app:secret@127.0.0.1:{}/shop?sslmode=disable&application_name=conformance", port)
+        let mut client = postgres.connect(url.as_str()).unwrap()
+        println("pg version: {}", client.server_version())
+        for n in [1 as i64, 2] {
+            let rows = client
+                .query("SELECT id, name FROM people WHERE id >= $1", [Value.Int(n)].to_list().as_slice())
+                .unwrap()
+            let mut shown = List<String>.new()
+            for row in rows.rows.iter() {
+                shown.push(format("{:?}", row.values))
+            }
+            println("pg rows: {:?} {}", rows.columns(), shown.join(" "))
+        }
+        let failure = client
+            .execute("INSERT INTO people VALUES ($1)", [Value.from("Ada")].to_list().as_slice())
+            .unwrap_err()
+        println("pg error: {} unique={}", failure, failure.is_unique_violation())
+        client.batch("CREATE TABLE t (x int)").unwrap()
+        println("pg cache: {:?}", client.cache_stats())
+        client.close()
+    })
+    for request in seen.iter() {
+        println("pg sent: {}", request)
+    }
+
+    // MD5 authentication: the server checks the hash of the password, the user, and the salt
+    let mut md5 = List<Step>.new()
+    md5.push(Step.ReadPg)
+    md5.push(Step.Send(pg_auth(5, [1 as u8, 2, 3, 4].to_list().as_slice())))
+    md5.push(Step.ReadPg)
+    md5.push(Step.Send(pg_ready()))
+    md5.push(Step.ReadPg)
+    let seen = scripted(md5, false, |port| {
+        let client = postgres
+            .connect(format("postgres://app:secret@127.0.0.1:{}/shop?sslmode=disable", port).as_str())
+            .unwrap()
+        client.close()
+    })
+    println("pg md5 sent: {}", seen[1])
+
+    // a refused password
+    let mut refused = List<Step>.new()
+    refused.push(Step.ReadPg)
+    refused.push(Step.Send(pg_auth(3, List<u8>.new().as_slice())))
+    refused.push(Step.ReadPg)
+    refused.push(Step.Send(pg_error("28P01", "password authentication failed for user \"app\"")))
+    let _ = scripted(refused, false, |port| {
+        match postgres.connect(format("postgres://app:wrong@127.0.0.1:{}/shop?sslmode=disable", port).as_str()) {
+            Result.Ok(client) => {
+                println("pg refused: connected")
+                client.close()
+            }
+            Result.Err(e) => println("pg refused: {}", e),
+        }
+    })
+}
+
+priv fn empty(tag: u8): List<u8> {
+    support.pg(tag, List<u8>.new().as_slice())
+}

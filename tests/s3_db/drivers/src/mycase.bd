@@ -1,0 +1,48 @@
+// The mysql driver against a scripted server: the protocol 10 greeting, mysql_native_password, a text result set with
+// EOF packets, an OK with the last insert id, and an error with its code (spec/databases.md, MY2-MY8).
+
+use db.{Connection, Value}
+use mysql
+
+use support.{Step, my_column, my_eof, my_error, my_greeting, my_ok, my_row, scripted}
+
+fn run() {
+    let mut steps = List<Step>.new()
+    steps.push(Step.Send(my_greeting()))
+    steps.push(Step.ReadMy)
+    steps.push(Step.Send(my_ok(0, 0)))
+    steps.push(Step.ReadMy)
+    steps.push(Step.Send([2 as u8].to_list()))
+    steps.push(Step.Send(my_column("id", 3)))
+    steps.push(Step.Send(my_column("name", 253)))
+    steps.push(Step.Send(my_eof()))
+    steps.push(Step.Send(my_row([Option.Some("1".to_string()), Option.Some("Ada ✓".to_string())].to_list().as_slice())))
+    steps.push(Step.Send(my_row([Option.Some("2".to_string()), Option<String>.None].to_list().as_slice())))
+    steps.push(Step.Send(my_eof()))
+    steps.push(Step.ReadMy)
+    steps.push(Step.Send(my_ok(1, 5)))
+    steps.push(Step.ReadMy)
+    steps.push(Step.Send(my_error(1062, "23000", "Duplicate entry 'Ada' for key 'name'")))
+    steps.push(Step.ReadMy)
+    let seen = scripted(steps, true, |port| {
+        let mut client = mysql
+            .connect(format("mysql://app:secret@127.0.0.1:{}/shop?ssl-mode=disabled", port).as_str())
+            .unwrap()
+        println("my version: {} connection {}", client.server_version(), client.connection_id())
+        let none = List<Value>.new()
+        let rows = client.query("SELECT id, name FROM people", none.as_slice()).unwrap()
+        let mut shown = List<String>.new()
+        for row in rows.rows.iter() {
+            shown.push(format("{:?}", row.values))
+        }
+        println("my rows: {:?} {}", rows.columns(), shown.join(" "))
+        let done = client.execute("INSERT INTO people (name) VALUES ('Grace')", none.as_slice()).unwrap()
+        println("my insert: affected {} id {:?}", done.rows_affected, done.last_insert_id)
+        let failure = client.execute("INSERT INTO people (name) VALUES ('Ada')", none.as_slice()).unwrap_err()
+        println("my error: {} unique={}", failure, failure.is_unique_violation())
+        client.close()
+    })
+    for request in seen.iter() {
+        println("my sent: {}", request)
+    }
+}
