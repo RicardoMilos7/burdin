@@ -1,0 +1,559 @@
+// Serialization framework Deserializer for ConfigNode with source/file/line/field-path errors (issue #542).
+
+use errors.{ConfigError, ErrorKind, Origin}
+use value.{ConfigNode, ConfigValue}
+
+priv enum DeFrame {
+    Table { entries: List<(String, ConfigNode)>, index: usize, has_field: bool },
+    Seq { items: List<ConfigNode>, index: usize },
+    EnumOption { is_some: bool, node: ConfigNode },
+}
+
+priv struct ConfigDeserializer {
+    current: Option<ConfigNode>,
+    stack: List<DeFrame>,
+    path_stack: List<String>,
+    last_origin: Option<Origin>,
+    last_path: String,
+    fail_origin: Option<Origin>,
+    fail_path: Option<String>,
+}
+
+ConfigDeserializer {
+    priv fn new(root: ConfigNode): ConfigDeserializer {
+        let origin = root.origin.clone()
+        ConfigDeserializer {
+            current: Option.Some(root),
+            stack: List<DeFrame>.new(),
+            path_stack: List<String>.new(),
+            last_origin: Option.Some(origin),
+            last_path: String.new(),
+            fail_origin: Option.None,
+            fail_path: Option.None,
+        }
+    }
+
+    priv fn current_path(&self): String {
+        let mut out = String.new()
+        let mut i: usize = 0
+        while i < self.path_stack.len() {
+            if i > 0 {
+                out.push('.')
+            }
+            out.push_str(self.path_stack[i].as_str())
+            i = i + 1
+        }
+        out
+    }
+
+    priv fn record_err(&mut self, msg: String, origin: Option<Origin>): DeError {
+        let path = self.current_path()
+        self.fail_path = if path.len() > 0 { Option.Some(path) } else { Option.None }
+        self.fail_origin = origin
+        DeError.new(msg)
+    }
+
+    priv fn take_current(&mut self): Result<ConfigNode, DeError> {
+        let cur = match self.current {
+            Option.Some(v) => Option.Some(v.clone()),
+            Option.None => Option.None,
+        }
+        self.current = Option.None
+        match cur {
+            Option.Some(v) => {
+                self.last_origin = Option.Some(v.origin.clone())
+                self.last_path = self.current_path()
+                Result.Ok(v)
+            }
+            Option.None => {
+                let orig = self.last_origin.clone()
+                Result.Err(self.record_err(String.from("unexpected end of configuration value"), orig))
+            }
+        }
+    }
+
+    priv fn parse_bool_str(&mut self, s: str, origin: Origin): Result<bool, DeError> {
+        let lower = s.trim().to_lowercase()
+        let t = lower.as_str()
+        if t == "true" || t == "yes" || t == "on" || t == "1" {
+            Result.Ok(true)
+        } else if t == "false" || t == "no" || t == "off" || t == "0" {
+            Result.Ok(false)
+        } else {
+            Result.Err(self.record_err(format("expected bool, got string \"{s}\""), Option.Some(origin)))
+        }
+    }
+
+    priv fn parse_i64_node(&mut self, node: ConfigNode, type_label: str): Result<i64, DeError> {
+        let origin = node.origin.clone()
+        match node.value {
+            ConfigValue.Int(v) => Result.Ok(v),
+            ConfigValue.Uint(v) => {
+                if v <= 9223372036854775807 {
+                    Result.Ok(v as i64)
+                } else {
+                    Result.Err(self.record_err(format("{type_label} out of range: {v}"), Option.Some(origin)))
+                }
+            }
+            ConfigValue.Str(s) => match i64.parse(s.trim()) {
+                Result.Ok(v) => Result.Ok(v),
+                Result.Err(_) => Result.Err(
+                    self.record_err(format("expected {type_label}, got string \"{s}\""), Option.Some(origin)),
+                ),
+            }
+            other => Result.Err(
+                self.record_err(format("expected {type_label}, got {}", other.type_name()), Option.Some(origin)),
+            ),
+        }
+    }
+
+    priv fn parse_u64_node(&mut self, node: ConfigNode, type_label: str): Result<u64, DeError> {
+        let origin = node.origin.clone()
+        match node.value {
+            ConfigValue.Uint(v) => Result.Ok(v),
+            ConfigValue.Int(v) => {
+                if v >= 0 {
+                    Result.Ok(v as u64)
+                } else {
+                    Result.Err(
+                        self.record_err(format("expected {type_label}, got negative integer {v}"), Option.Some(origin)),
+                    )
+                }
+            }
+            ConfigValue.Str(s) => match u64.parse(s.trim()) {
+                Result.Ok(v) => Result.Ok(v),
+                Result.Err(_) => Result.Err(
+                    self.record_err(format("expected {type_label}, got string \"{s}\""), Option.Some(origin)),
+                ),
+            }
+            other => Result.Err(
+                self.record_err(format("expected {type_label}, got {}", other.type_name()), Option.Some(origin)),
+            ),
+        }
+    }
+
+    priv fn parse_f64_node(&mut self, node: ConfigNode, type_label: str): Result<f64, DeError> {
+        let origin = node.origin.clone()
+        match node.value {
+            ConfigValue.Float(v) => Result.Ok(v),
+            ConfigValue.Int(v) => Result.Ok(v as f64),
+            ConfigValue.Uint(v) => Result.Ok(v as f64),
+            ConfigValue.Str(s) => match f64.parse(s.trim()) {
+                Result.Ok(v) => Result.Ok(v),
+                Result.Err(_) => Result.Err(
+                    self.record_err(format("expected {type_label}, got string \"{s}\""), Option.Some(origin)),
+                ),
+            }
+            other => Result.Err(
+                self.record_err(format("expected {type_label}, got {}", other.type_name()), Option.Some(origin)),
+            ),
+        }
+    }
+}
+
+priv fn split_seq_string(s: str, origin: Origin): List<ConfigNode> {
+    let mut items = List<ConfigNode>.new()
+    let trimmed = s.trim()
+    let inner = if trimmed.starts_with("[") && trimmed.ends_with("]") && trimmed.len() >= 2 {
+        trimmed[1..trimmed.len() - 1].trim()
+    } else {
+        trimmed
+    }
+    if inner.len() == 0 {
+        return items
+    }
+    for part in inner.split(",") {
+        let p = part.trim()
+        let cleaned = if p.len() >= 2
+            && ((p.starts_with("\"") && p.ends_with("\"")) || (p.starts_with("'") && p.ends_with("'"))) {
+            p[1..p.len() - 1]
+        } else {
+            p
+        }
+        items.push(ConfigNode.new(ConfigValue.Str(String.from(cleaned)), origin.clone()))
+    }
+    items
+}
+
+ConfigDeserializer : Deserializer {
+    fn deserialize_unit(&mut self): Result<(), DeError> {
+        let _ = self.take_current()?
+        Result.Ok(())
+    }
+
+    fn deserialize_bool(&mut self): Result<bool, DeError> {
+        let node = self.take_current()?
+        let origin = node.origin.clone()
+        match node.value {
+            ConfigValue.Bool(b) => Result.Ok(b),
+            ConfigValue.Str(s) => self.parse_bool_str(s.as_str(), origin),
+            other => Result.Err(
+                self.record_err(format("expected bool, got {}", other.type_name()), Option.Some(origin)),
+            ),
+        }
+    }
+
+    fn deserialize_i8(&mut self): Result<i8, DeError> {
+        let node = self.take_current()?
+        let origin = node.origin.clone()
+        let v = self.parse_i64_node(node, "i8")?
+        if v < -128 || v > 127 {
+            return Result.Err(self.record_err(format("i8 out of range: {v}"), Option.Some(origin)))
+        }
+        Result.Ok(v as i8)
+    }
+
+    fn deserialize_i16(&mut self): Result<i16, DeError> {
+        let node = self.take_current()?
+        let origin = node.origin.clone()
+        let v = self.parse_i64_node(node, "i16")?
+        if v < -32768 || v > 32767 {
+            return Result.Err(self.record_err(format("i16 out of range: {v}"), Option.Some(origin)))
+        }
+        Result.Ok(v as i16)
+    }
+
+    fn deserialize_i32(&mut self): Result<i32, DeError> {
+        let node = self.take_current()?
+        let origin = node.origin.clone()
+        let v = self.parse_i64_node(node, "i32")?
+        if v < -2147483648 || v > 2147483647 {
+            return Result.Err(self.record_err(format("i32 out of range: {v}"), Option.Some(origin)))
+        }
+        Result.Ok(v as i32)
+    }
+
+    fn deserialize_i64(&mut self): Result<i64, DeError> {
+        let node = self.take_current()?
+        self.parse_i64_node(node, "i64")
+    }
+
+    fn deserialize_isize(&mut self): Result<isize, DeError> {
+        let node = self.take_current()?
+        let v = self.parse_i64_node(node, "isize")?
+        Result.Ok(v as isize)
+    }
+
+    fn deserialize_u8(&mut self): Result<u8, DeError> {
+        let node = self.take_current()?
+        let origin = node.origin.clone()
+        let v = self.parse_u64_node(node, "u8")?
+        if v > 255 {
+            return Result.Err(self.record_err(format("u8 out of range: {v}"), Option.Some(origin)))
+        }
+        Result.Ok(v as u8)
+    }
+
+    fn deserialize_u16(&mut self): Result<u16, DeError> {
+        let node = self.take_current()?
+        let origin = node.origin.clone()
+        let v = self.parse_u64_node(node, "u16")?
+        if v > 65535 {
+            return Result.Err(self.record_err(format("u16 out of range: {v}"), Option.Some(origin)))
+        }
+        Result.Ok(v as u16)
+    }
+
+    fn deserialize_u32(&mut self): Result<u32, DeError> {
+        let node = self.take_current()?
+        let origin = node.origin.clone()
+        let v = self.parse_u64_node(node, "u32")?
+        if v > 4294967295 {
+            return Result.Err(self.record_err(format("u32 out of range: {v}"), Option.Some(origin)))
+        }
+        Result.Ok(v as u32)
+    }
+
+    fn deserialize_u64(&mut self): Result<u64, DeError> {
+        let node = self.take_current()?
+        self.parse_u64_node(node, "u64")
+    }
+
+    fn deserialize_usize(&mut self): Result<usize, DeError> {
+        let node = self.take_current()?
+        let v = self.parse_u64_node(node, "usize")?
+        Result.Ok(v as usize)
+    }
+
+    fn deserialize_f32(&mut self): Result<f32, DeError> {
+        let node = self.take_current()?
+        let v = self.parse_f64_node(node, "f32")?
+        Result.Ok(v as f32)
+    }
+
+    fn deserialize_f64(&mut self): Result<f64, DeError> {
+        let node = self.take_current()?
+        self.parse_f64_node(node, "f64")
+    }
+
+    fn deserialize_char(&mut self): Result<char, DeError> {
+        let node = self.take_current()?
+        let origin = node.origin.clone()
+        match node.value {
+            ConfigValue.Str(s) => {
+                let mut chars = s.chars()
+                match chars.next() {
+                    Option.Some(c) => {
+                        if chars.next().is_some() {
+                            Result.Err(
+                                self.record_err(format("expected single char, got \"{s}\""), Option.Some(origin)),
+                            )
+                        } else {
+                            Result.Ok(c)
+                        }
+                    }
+                    Option.None => Result.Err(
+                        self.record_err(String.from("expected single char, got empty string"), Option.Some(origin)),
+                    ),
+                }
+            }
+            other => Result.Err(
+                self.record_err(format("expected char, got {}", other.type_name()), Option.Some(origin)),
+            ),
+        }
+    }
+
+    fn deserialize_str(&mut self): Result<String, DeError> {
+        let node = self.take_current()?
+        let origin = node.origin.clone()
+        match node.value {
+            ConfigValue.Str(s) => Result.Ok(s),
+            ConfigValue.Int(v) => Result.Ok(format("{v}")),
+            ConfigValue.Uint(v) => Result.Ok(format("{v}")),
+            ConfigValue.Float(v) => Result.Ok(format("{v}")),
+            ConfigValue.Bool(b) => Result.Ok(if b { String.from("true") } else { String.from("false") }),
+            other => Result.Err(
+                self.record_err(format("expected string, got {}", other.type_name()), Option.Some(origin)),
+            ),
+        }
+    }
+
+    fn deserialize_bytes(&mut self): Result<List<u8>, DeError> {
+        let s = self.deserialize_str()?
+        let mut out = List<u8>.new()
+        let raw = s.as_bytes()
+        let mut i: usize = 0
+        while i < raw.len() {
+            out.push(raw[i])
+            i = i + 1
+        }
+        Result.Ok(out)
+    }
+
+    fn begin_seq(&mut self): Result<(), DeError> {
+        let node = self.take_current()?
+        let origin = node.origin.clone()
+        match node.value {
+            ConfigValue.Seq(items) => {
+                self.stack.push(DeFrame.Seq { items: items, index: 0 })
+                Result.Ok(())
+            }
+            ConfigValue.Str(s) => {
+                let items = split_seq_string(s.as_str(), origin)
+                self.stack.push(DeFrame.Seq { items: items, index: 0 })
+                Result.Ok(())
+            }
+            other => Result.Err(
+                self.record_err(format("expected list, got {}", other.type_name()), Option.Some(origin)),
+            ),
+        }
+    }
+
+    fn has_next_seq_element(&mut self): Result<bool, DeError> {
+        match self.stack.pop() {
+            Option.Some(DeFrame.Seq { items, index }) => {
+                if index < items.len() {
+                    let item = items[index].clone()
+                    self.current = Option.Some(item)
+                    self.stack.push(DeFrame.Seq { items: items, index: index + 1 })
+                    Result.Ok(true)
+                } else {
+                    self.stack.push(DeFrame.Seq { items: items, index: index })
+                    Result.Ok(false)
+                }
+            }
+            _ => {
+                let orig = self.last_origin.clone()
+                Result.Err(self.record_err(String.from("expected sequence frame"), orig))
+            }
+        }
+    }
+
+    fn end_seq(&mut self): Result<(), DeError> {
+        let _ = self.stack.pop()
+        Result.Ok(())
+    }
+
+    fn begin_map(&mut self): Result<(), DeError> {
+        let node = self.take_current()?
+        let origin = node.origin.clone()
+        match node.value {
+            ConfigValue.Table(entries) => {
+                self.stack.push(DeFrame.Table { entries: entries, index: 0, has_field: false })
+                Result.Ok(())
+            }
+            other => Result.Err(
+                self.record_err(format("expected table, got {}", other.type_name()), Option.Some(origin)),
+            ),
+        }
+    }
+
+    fn has_next_map_entry(&mut self): Result<bool, DeError> {
+        self.has_next_field()
+    }
+
+    fn map_key(&mut self): Result<String, DeError> {
+        self.field_name()
+    }
+
+    fn end_map(&mut self): Result<(), DeError> {
+        self.end_struct()
+    }
+
+    fn begin_struct(&mut self, _name: str): Result<(), DeError> {
+        self.begin_map()
+    }
+
+    fn has_next_field(&mut self): Result<bool, DeError> {
+        match self.stack.pop() {
+            Option.Some(DeFrame.Table { entries, index, has_field }) => {
+                if has_field {
+                    let _ = self.path_stack.pop()
+                }
+                let has = index < entries.len()
+                self.stack.push(DeFrame.Table { entries: entries, index: index, has_field: false })
+                Result.Ok(has)
+            }
+            _ => {
+                let orig = self.last_origin.clone()
+                Result.Err(self.record_err(String.from("expected table frame"), orig))
+            }
+        }
+    }
+
+    fn field_name(&mut self): Result<String, DeError> {
+        match self.stack.pop() {
+            Option.Some(DeFrame.Table { entries, index, has_field: _ }) => {
+                if index < entries.len() {
+                    let (k, v) = entries[index].clone()
+                    self.path_stack.push(k.clone())
+                    self.stack.push(DeFrame.Table { entries: entries, index: index + 1, has_field: true })
+                    self.current = Option.Some(v)
+                    Result.Ok(k)
+                } else {
+                    self.stack.push(DeFrame.Table { entries: entries, index: index, has_field: false })
+                    let orig = self.last_origin.clone()
+                    Result.Err(self.record_err(String.from("no more fields in table"), orig))
+                }
+            }
+            _ => {
+                let orig = self.last_origin.clone()
+                Result.Err(self.record_err(String.from("expected table frame"), orig))
+            }
+        }
+    }
+
+    fn end_struct(&mut self): Result<(), DeError> {
+        match self.stack.pop() {
+            Option.Some(DeFrame.Table { entries: _, index: _, has_field }) => {
+                if has_field {
+                    let _ = self.path_stack.pop()
+                }
+            }
+            _ => {}
+        }
+        Result.Ok(())
+    }
+
+    fn begin_enum(&mut self, name: str): Result<(), DeError> {
+        let node = self.take_current()?
+        if name == "Option" {
+            let is_some = match node.value {
+                ConfigValue.Null => false,
+                _ => true,
+            }
+            self.stack.push(DeFrame.EnumOption { is_some: is_some, node: node })
+            Result.Ok(())
+        } else {
+            self.stack.push(DeFrame.EnumOption { is_some: false, node: node })
+            Result.Ok(())
+        }
+    }
+
+    fn variant_name(&mut self): Result<String, DeError> {
+        match self.stack.pop() {
+            Option.Some(DeFrame.EnumOption { is_some, node }) => {
+                if is_some {
+                    self.current = Option.Some(node.clone())
+                    self.stack.push(DeFrame.EnumOption { is_some: is_some, node: node })
+                    Result.Ok(String.from("Some"))
+                } else {
+                    let origin = node.origin.clone()
+                    let res: Result<String, DeError> = match node.value.clone() {
+                        ConfigValue.Null => Result.Ok(String.from("None")),
+                        ConfigValue.Str(s) => Result.Ok(s),
+                        other => Result.Err(
+                            self.record_err(
+                                format("expected enum variant name, got {}", other.type_name()),
+                                Option.Some(origin),
+                            ),
+                        ),
+                    }
+                    self.stack.push(DeFrame.EnumOption { is_some: is_some, node: node })
+                    res
+                }
+            }
+            _ => {
+                let orig = self.last_origin.clone()
+                Result.Err(self.record_err(String.from("expected enum frame"), orig))
+            }
+        }
+    }
+
+    fn begin_variant_payload(&mut self, _arity: usize): Result<(), DeError> {
+        Result.Ok(())
+    }
+
+    fn variant_payload_field(&mut self, _index: usize): Result<(), DeError> {
+        Result.Ok(())
+    }
+
+    fn end_variant_payload(&mut self, _arity: usize): Result<(), DeError> {
+        let _ = self.stack.pop()
+        Result.Ok(())
+    }
+}
+
+/// Deserializes a `ConfigNode` into `T`, attaching field path and `Origin` to any error.
+fn deserialize_node<T: Deserialize>(root: &ConfigNode): Result<T, ConfigError> {
+    let owned = (*root).clone()
+    let mut de = ConfigDeserializer.new(owned)
+    match T.deserialize(&mut de) {
+        Result.Ok(v) => Result.Ok(v),
+        Result.Err(err) => {
+            let path = match de.fail_path {
+                Option.Some(p) => Option.Some(p.clone()),
+                Option.None => {
+                    let cur = de.current_path()
+                    if cur.len() > 0 {
+                        Option.Some(cur)
+                    } else if de.last_path.len() > 0 {
+                        Option.Some(de.last_path.clone())
+                    } else {
+                        Option.None
+                    }
+                }
+            }
+            let origin = match de.fail_origin {
+                Option.Some(o) => Option.Some(o.clone()),
+                Option.None => de.last_origin.clone(),
+            }
+            Result.Err(ConfigError {
+                kind: ErrorKind.Deserialize,
+                message: err.message.clone(),
+                path: path,
+                origin: origin,
+            })
+        }
+    }
+}

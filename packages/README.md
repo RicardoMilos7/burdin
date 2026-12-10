@@ -76,6 +76,9 @@ Official packages today:
   with BOM sniffing, UTF-32LE/BE, Latin-1/Windows-1252 and the other 27 single-byte code pages, Shift_JIS, EUC-JP,
   GBK/GB18030, Big5, and EUC-KR, with streaming decoders, replacement/fatal/HTML error modes, and WHATWG label
   resolution (issue #544; `packages/charset/README.md`).
+- `config` — declarative layered configuration loading (`derive Config, Deserialize` with `#[Config]` and `#[Field]`,
+  merging defaults, TOML/JSON/YAML/INI/dotenv files, environment variables, and CLI flags, with provenance errors and
+  `ConfigWatcher` reloading) (issue #542; `packages/config/README.md`).
 
 The database packages (issue #269; `spec/databases.md`):
 

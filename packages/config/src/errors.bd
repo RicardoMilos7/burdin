@@ -1,0 +1,188 @@
+// Errors and value provenance for layered configuration loading (issue #542).
+
+/// The kind of configuration source a value came from.
+enum SourceKind : Copy, Clone, Eq, Debug {
+    Default,
+    File,
+    Memory,
+    Env,
+    Cli,
+    Unknown,
+}
+
+/// Where a configuration value originated: source kind, optional file path, line number, and source key.
+struct Origin : Clone, Eq, Debug {
+    kind: SourceKind,
+    source: String,
+    file: Option<String>,
+    line: Option<usize>,
+}
+
+Origin {
+    fn unknown(): Origin {
+        Origin {
+            kind: SourceKind.Unknown,
+            source: String.from("unknown"),
+            file: Option.None,
+            line: Option.None,
+        }
+    }
+
+    fn default_val(): Origin {
+        Origin {
+            kind: SourceKind.Default,
+            source: String.from("default"),
+            file: Option.None,
+            line: Option.None,
+        }
+    }
+
+    fn file(path: str, line: Option<usize>): Origin {
+        Origin {
+            kind: SourceKind.File,
+            source: String.from(path),
+            file: Option.Some(String.from(path)),
+            line: line,
+        }
+    }
+
+    fn memory(name: str, line: Option<usize>): Origin {
+        Origin {
+            kind: SourceKind.Memory,
+            source: String.from(name),
+            file: Option.None,
+            line: line,
+        }
+    }
+
+    fn env(var_name: str): Origin {
+        Origin {
+            kind: SourceKind.Env,
+            source: String.from(var_name),
+            file: Option.None,
+            line: Option.None,
+        }
+    }
+
+    fn cli(flag_name: str): Origin {
+        Origin {
+            kind: SourceKind.Cli,
+            source: String.from(flag_name),
+            file: Option.None,
+            line: Option.None,
+        }
+    }
+
+    /// Formats the origin for diagnostics (e.g. `file 'config.toml', line 4`, `env 'APP_PORT'`).
+    fn describe(&self): String {
+        match self.kind {
+            SourceKind.Default => String.from("default"),
+            SourceKind.File => {
+                let path = match self.file {
+                    Option.Some(p) => p.as_str(),
+                    Option.None => self.source.as_str(),
+                }
+                match self.line {
+                    Option.Some(ln) => format("file '{path}', line {ln}"),
+                    Option.None => format("file '{path}'"),
+                }
+            }
+            SourceKind.Memory => {
+                let name = self.source.as_str()
+                match self.line {
+                    Option.Some(ln) => format("source '{name}', line {ln}"),
+                    Option.None => format("source '{name}'"),
+                }
+            }
+            SourceKind.Env => format("env '{}'", self.source.as_str()),
+            SourceKind.Cli => format("cli '{}'", self.source.as_str()),
+            SourceKind.Unknown => String.from("unknown source"),
+        }
+    }
+}
+
+/// Categories of configuration loading errors.
+enum ErrorKind : Copy, Clone, Eq, Debug {
+    Io,
+    Parse,
+    Deserialize,
+    UnsupportedFormat,
+    InvalidConfig,
+}
+
+/// Error returned when loading, merging, deserializing, or reloading configuration fails.
+struct ConfigError : Clone, Debug {
+    kind: ErrorKind,
+    message: String,
+    path: Option<String>,
+    origin: Option<Origin>,
+}
+
+ConfigError {
+    fn new(kind: ErrorKind, message: String): ConfigError {
+        ConfigError {
+            kind: kind,
+            message: message,
+            path: Option.None,
+            origin: Option.None,
+        }
+    }
+
+    fn with_path(kind: ErrorKind, message: String, path: String, origin: Option<Origin>): ConfigError {
+        ConfigError {
+            kind: kind,
+            message: message,
+            path: Option.Some(path),
+            origin: origin,
+        }
+    }
+
+    fn io(file: str, message: String): ConfigError {
+        ConfigError {
+            kind: ErrorKind.Io,
+            message: message,
+            path: Option.None,
+            origin: Option.Some(Origin.file(file, Option.None)),
+        }
+    }
+
+    fn parse(origin: Origin, message: String): ConfigError {
+        ConfigError {
+            kind: ErrorKind.Parse,
+            message: message,
+            path: Option.None,
+            origin: Option.Some(origin),
+        }
+    }
+
+    fn format_message(&self): String {
+        let mut out = String.from("config error")
+        match self.path {
+            Option.Some(p) => {
+                if p.len() > 0 {
+                    out.push_str(format(" at '{}'", p.as_str()).as_str())
+                }
+            }
+            Option.None => {}
+        }
+        match self.origin {
+            Option.Some(o) => { out.push_str(format(" ({})", o.describe().as_str()).as_str()) }
+            Option.None => {}
+        }
+        out.push_str(": ")
+        out.push_str(self.message.as_str())
+        out
+    }
+}
+
+ConfigError : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad(self.format_message().as_str())
+    }
+}
+
+ConfigError : Error {
+    fn message(&self): String {
+        self.format_message()
+    }
+}
