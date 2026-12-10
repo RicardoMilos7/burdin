@@ -41,7 +41,7 @@ priv struct Overlapped repr(C) {
     internal_high: usize,
     offset: u32,
     offset_high: u32,
-    h_event: CPtr<u8>,
+    h_event: i64,
 }
 
 priv struct FileNotifyInfoHeader : Copy repr(C) {
@@ -58,16 +58,16 @@ extern "C" {
         lp_security_attributes: CPtr<u8>,
         dw_creation_disposition: u32,
         dw_flags_and_attributes: u32,
-        h_template_file: CPtr<u8>,
-    ): CPtr<u8>
+        h_template_file: i64,
+    ): i64
     fn CreateEventW(
         lp_event_attributes: CPtr<u8>,
         b_manual_reset: i32,
         b_initial_state: i32,
         lp_name: CPtr<u16>,
-    ): CPtr<u8>
+    ): i64
     fn ReadDirectoryChangesW(
-        h_directory: CPtr<u8>,
+        h_directory: i64,
         lp_buffer: CPtr<u8>,
         n_buffer_length: u32,
         b_watch_subtree: i32,
@@ -76,16 +76,16 @@ extern "C" {
         lp_overlapped: CPtr<Overlapped>,
         lp_completion_routine: CPtr<u8>,
     ): i32
-    fn WaitForSingleObject(h_handle: CPtr<u8>, dw_milliseconds: u32): u32
+    fn WaitForSingleObject(h_handle: i64, dw_milliseconds: u32): u32
     fn GetOverlappedResult(
-        h_file: CPtr<u8>,
+        h_file: i64,
         lp_overlapped: CPtr<Overlapped>,
         lp_number_of_bytes_transferred: CPtr<u32>,
         b_wait: i32,
     ): i32
-    fn CancelIoEx(h_file: CPtr<u8>, lp_overlapped: CPtr<Overlapped>): i32
-    fn ResetEvent(h_event: CPtr<u8>): i32
-    fn CloseHandle(h_object: CPtr<u8>): i32
+    fn CancelIoEx(h_file: i64, lp_overlapped: CPtr<Overlapped>): i32
+    fn ResetEvent(h_event: i64): i32
+    fn CloseHandle(h_object: i64): i32
 }
 
 priv fn utf16_z(s: str): List<u16> {
@@ -137,8 +137,8 @@ priv fn decode_utf16_le(ptr: CPtr<u8>, byte_len: usize): String {
 priv struct WinWatch {
     path: String,
     recursive: bool,
-    dir_handle: CPtr<u8>,
-    event_handle: CPtr<u8>,
+    dir_handle: i64,
+    event_handle: i64,
     ov: CPtr<Overlapped>,
     buf: CPtr<u8>,
     buf_len: u32,
@@ -202,10 +202,9 @@ fn run_windows_loop(
                                     CPtr<u8>.null(),
                                     OPEN_EXISTING,
                                     FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
-                                    CPtr<u8>.null(),
+                                    0,
                                 )
-                                let invalid = (-1 as isize) as CPtr<u8>
-                                if h_dir == invalid || h_dir == CPtr<u8>.null() {
+                                if h_dir == -1 || h_dir == 0 {
                                     let no_code: Option<i32> = Option.None
                                     Result.Err(WatchError.System {
                                         message: format("CreateFileW failed for {}", path),
