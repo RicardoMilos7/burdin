@@ -3,6 +3,8 @@
 // integers, `0x00`/`0xff` booleans, zero unused bits in a bit string, and the time forms RFC 5280 allows. A tag is
 // one byte, so tag numbers above 30 are not supported.
 
+use charset.Encoding
+
 use errors.X509Error
 
 /// The universal tags this package reads and writes.
@@ -1203,33 +1205,33 @@ priv fn decode_string(tag: u8, content: [u8], at: usize): Result<String, X509Err
         return Result.Ok(out)
     }
     if tag == TAG_TELETEX_STRING {
-        let mut out = String.new()
-        for b in content {
-            out.push((b as u32).to_char().unwrap())
-        }
+        let (out, _) = Encoding.Latin1.decode(content)
         return Result.Ok(out)
     }
-    if tag == TAG_BMP_STRING || tag == TAG_UNIVERSAL_STRING {
-        let width: usize = if tag == TAG_BMP_STRING { 2 } else { 4 }
-        if content.len() % width != 0 {
+    if tag == TAG_UNIVERSAL_STRING {
+        if content.len() % 4 != 0 {
+            return Result.Err(der_error(at, "wide string has a partial character"))
+        }
+        return match Encoding.Utf32Be.decode_fatal(content) {
+            Result.Ok(s) => Result.Ok(s),
+            Result.Err(_) => Result.Err(der_error(at, "wide string has a character that is not a scalar value")),
+        }
+    }
+    if tag == TAG_BMP_STRING {
+        if content.len() % 2 != 0 {
             return Result.Err(der_error(at, "wide string has a partial character"))
         }
         let mut out = String.new()
         let mut i: usize = 0
         while i < content.len() {
-            let mut code: u32 = 0
-            let mut j: usize = 0
-            while j < width {
-                code = (code << 8) | (content[i + j] as u32)
-                j = j + 1
-            }
+            let code = ((content[i] as u32) << 8) | (content[i + 1] as u32)
             match code.to_char() {
                 Option.Some(c) => out.push(c),
                 Option.None => return Result.Err(
                     der_error(at, "wide string has a character that is not a scalar value"),
                 ),
             }
-            i = i + width
+            i = i + 2
         }
         return Result.Ok(out)
     }
@@ -1708,22 +1710,7 @@ DerWriter {
     /// ```
     fn write_string(&mut self, tag: u8, text: str) {
         if tag == TAG_BMP_STRING {
-            let mut content = List<u8>.new()
-            for c in text.chars() {
-                let code = c as u32
-                if code >= 0x10000 {
-                    let v = code - 0x10000
-                    let hi = 0xd800 + (v >> 10)
-                    let lo = 0xdc00 + (v & 0x3ff)
-                    content.push((hi >> 8) as u8)
-                    content.push((hi & 0xff) as u8)
-                    content.push((lo >> 8) as u8)
-                    content.push((lo & 0xff) as u8)
-                } else {
-                    content.push((code >> 8) as u8)
-                    content.push((code & 0xff) as u8)
-                }
-            }
+            let (content, _) = Encoding.Utf16Be.encode(text)
             self.write_tlv(tag, content.as_slice())
         } else {
             self.write_tlv(tag, text.as_bytes())

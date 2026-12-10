@@ -1,0 +1,229 @@
+// Binary lookup tables for WHATWG single-byte and CJK encodings.
+
+priv fn sb_data(): [u8] {
+    embed("tables/sb_tables.bin")
+}
+
+priv fn jis0208_data(): [u8] {
+    embed("tables/jis0208.bin")
+}
+
+priv fn jis0212_data(): [u8] {
+    embed("tables/jis0212.bin")
+}
+
+priv fn gb18030_data(): [u8] {
+    embed("tables/gb18030.bin")
+}
+
+priv fn gb18030_ranges_data(): [u8] {
+    embed("tables/gb18030_ranges.bin")
+}
+
+priv fn big5_data(): [u8] {
+    embed("tables/big5.bin")
+}
+
+priv fn euckr_data(): [u8] {
+    embed("tables/euckr.bin")
+}
+
+priv fn read_u16_le(data: [u8], offset: usize): u32 {
+    (data[offset] as u32) | ((data[offset + 1] as u32) << 8)
+}
+
+priv fn read_u32_le(data: [u8], offset: usize): u32 {
+    (data[offset] as u32) |
+        ((data[offset + 1] as u32) << 8) |
+        ((data[offset + 2] as u32) << 16) |
+        ((data[offset + 3] as u32) << 24)
+}
+
+/// Decodes a byte `b >= 0x80` in single-byte table `table_id` (0..28). Returns 0 if unmapped.
+fn sb_decode(table_id: usize, b: u8): u32 {
+    let data = sb_data()
+    let offset = (table_id * 128 + ((b - 128) as usize)) * 2
+    read_u16_le(data, offset)
+}
+
+/// Encodes a non-ASCII code point `cp` in single-byte table `table_id` (0..28).
+fn sb_encode(table_id: usize, cp: u32): Option<u8> {
+    if cp == 0 || cp > 0xFFFF {
+        return Option.None
+    }
+    let data = sb_data()
+    let base = table_id * 128 * 2
+    let mut i: usize = 0
+    while i < 128 {
+        if read_u16_le(data, base + i * 2) == cp {
+            return Option.Some((128 + i) as u8)
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+/// Looks up a JIS X 0208 pointer (0..8836). Returns 0 if unmapped.
+fn jis0208_decode(pointer: usize): u32 {
+    if pointer >= 8836 {
+        return 0
+    }
+    read_u16_le(jis0208_data(), pointer * 2)
+}
+
+/// Finds the first JIS X 0208 pointer for `cp`.
+fn jis0208_encode(cp: u32): Option<usize> {
+    if cp == 0 || cp > 0xFFFF {
+        return Option.None
+    }
+    let data = jis0208_data()
+    let mut i: usize = 0
+    while i < 8836 {
+        if read_u16_le(data, i * 2) == cp {
+            return Option.Some(i)
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+/// Looks up a JIS X 0212 pointer (0..8836). Returns 0 if unmapped.
+fn jis0212_decode(pointer: usize): u32 {
+    if pointer >= 8836 {
+        return 0
+    }
+    read_u16_le(jis0212_data(), pointer * 2)
+}
+
+/// Looks up a GB18030 2-byte pointer (0..23940). Returns 0 if unmapped.
+fn gb18030_decode(pointer: usize): u32 {
+    if pointer >= 23940 {
+        return 0
+    }
+    read_u16_le(gb18030_data(), pointer * 2)
+}
+
+/// Finds the GB18030 2-byte pointer for `cp`.
+fn gb18030_encode_2byte(cp: u32): Option<usize> {
+    if cp == 0 || cp > 0xFFFF {
+        return Option.None
+    }
+    let data = gb18030_data()
+    let mut i: usize = 0
+    while i < 23940 {
+        if read_u16_le(data, i * 2) == cp {
+            return Option.Some(i)
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+/// Decodes a GB18030 4-byte pointer to a Unicode code point.
+fn gb18030_range_decode(pointer: u32): Option<u32> {
+    if pointer >= 189000 && pointer <= 1237575 {
+        let cp = pointer - 189000 + 0x10000
+        if cp <= 0x10FFFF {
+            return Option.Some(cp)
+        }
+        return Option.None
+    }
+    if pointer > 39419 {
+        return Option.None
+    }
+    let data = gb18030_ranges_data()
+    let count = data.len() / 8
+    let mut lo: usize = 0
+    let mut hi: usize = count
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2
+        let p = read_u32_le(data, mid * 8)
+        if p <= pointer {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    let base_ptr = read_u32_le(data, lo * 8)
+    let base_cp = read_u32_le(data, lo * 8 + 4)
+    if pointer < base_ptr {
+        return Option.None
+    }
+    let cp = base_cp + (pointer - base_ptr)
+    if cp <= 0xFFFF && !(cp >= 0xD800 && cp <= 0xDFFF) {
+        Option.Some(cp)
+    } else {
+        Option.None
+    }
+}
+
+/// Encodes a BMP or supplementary code point to a GB18030 4-byte pointer.
+fn gb18030_range_encode(cp: u32): u32 {
+    if cp >= 0x10000 {
+        return cp - 0x10000 + 189000
+    }
+    let data = gb18030_ranges_data()
+    let count = data.len() / 8
+    let mut lo: usize = 0
+    let mut hi: usize = count
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2
+        let c = read_u32_le(data, mid * 8 + 4)
+        if c <= cp {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    let base_ptr = read_u32_le(data, lo * 8)
+    let base_cp = read_u32_le(data, lo * 8 + 4)
+    base_ptr + (cp - base_cp)
+}
+
+/// Looks up a Big5 pointer (0..19782). Returns 0 if unmapped.
+fn big5_decode(pointer: usize): u32 {
+    if pointer >= 19782 {
+        return 0
+    }
+    read_u32_le(big5_data(), pointer * 4)
+}
+
+/// Finds the Big5 pointer for `cp` (excluding HKSCS range < 5024 per WHATWG encoder).
+fn big5_encode(cp: u32): Option<usize> {
+    if cp == 0 {
+        return Option.None
+    }
+    let data = big5_data()
+    let mut i: usize = 5024
+    while i < 19782 {
+        if read_u32_le(data, i * 4) == cp {
+            return Option.Some(i)
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+/// Looks up an EUC-KR pointer (0..23940). Returns 0 if unmapped.
+fn euckr_decode(pointer: usize): u32 {
+    if pointer >= 23940 {
+        return 0
+    }
+    read_u16_le(euckr_data(), pointer * 2)
+}
+
+/// Finds the EUC-KR pointer for `cp`.
+fn euckr_encode(cp: u32): Option<usize> {
+    if cp == 0 || cp > 0xFFFF {
+        return Option.None
+    }
+    let data = euckr_data()
+    let mut i: usize = 0
+    while i < 23940 {
+        if read_u16_le(data, i * 2) == cp {
+            return Option.Some(i)
+        }
+        i = i + 1
+    }
+    Option.None
+}

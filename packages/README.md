@@ -72,6 +72,10 @@ Official packages today:
 - `dotenv` — `.env` file reader (`KEY=value`, `export`, single/double/backtick quotes, escapes, `${VAR}` expansion,
   multiline values), process-environment loader without overriding existing variables, and `Deserialize` integration on
   the serialization framework (issue #541; `packages/dotenv/README.md`).
+- `charset` — conversion between UTF-8 and legacy text encodings following the WHATWG Encoding Standard: UTF-16LE/BE
+  with BOM sniffing, UTF-32LE/BE, Latin-1/Windows-1252 and the other 27 single-byte code pages, Shift_JIS, EUC-JP,
+  GBK/GB18030, Big5, and EUC-KR, with streaming decoders, replacement/fatal/HTML error modes, and WHATWG label
+  resolution (issue #544; `packages/charset/README.md`).
 
 The database packages (issue #269; `spec/databases.md`):
 

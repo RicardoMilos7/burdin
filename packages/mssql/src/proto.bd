@@ -1,6 +1,7 @@
 // The pieces of TDS, the protocol SQL Server speaks (MS-TDS 7.4 and 8.0): packets, the PRELOGIN and LOGIN7 messages,
 // UTF-16 text, and the data types (spec/databases.md, MS2-MS5).
 
+use charset.Encoding
 use db.{DbError, Value}
 use dbnet.{Reader, Writer}
 
@@ -48,22 +49,7 @@ priv const COLLATION: [u8; 5] = [9, 4, 208, 0, 52]
 /// assert_eq(utf16("😀"), [61 as u8, 216, 0, 222].to_list())
 /// ```
 fn utf16(text: str): List<u8> {
-    let mut out = List<u8>.new()
-    for c in text.chars() {
-        let code = c as u32
-        if code < 65536 {
-            out.push(code as u8)
-            out.push((code >> 8) as u8)
-        } else {
-            let v = code - 65536
-            let high = 55296 + (v >> 10)
-            let low = 56320 + (v & 1023)
-            out.push(high as u8)
-            out.push((high >> 8) as u8)
-            out.push(low as u8)
-            out.push((low >> 8) as u8)
-        }
-    }
+    let (out, _) = Encoding.Utf16Le.encode(text)
     out
 }
 
@@ -74,22 +60,7 @@ fn utf16(text: str): List<u8> {
 /// assert_eq(from_utf16(utf16("héllo 😀").as_slice()).as_str(), "héllo 😀")
 /// ```
 fn from_utf16(bytes: [u8]): String {
-    let mut out = String.new()
-    let mut i: usize = 0
-    while i + 1 < bytes.len() {
-        let unit = (bytes[i] as u32) | ((bytes[i + 1] as u32) << 8)
-        i = i + 2
-        if unit >= 55296 && unit < 56320 && i + 1 < bytes.len() {
-            let next = (bytes[i] as u32) | ((bytes[i + 1] as u32) << 8)
-            if next >= 56320 && next < 57344 {
-                i = i + 2
-                let code = 65536 + ((unit - 55296) << 10) + (next - 56320)
-                out.push(code.to_char() orelse '�')
-                continue
-            }
-        }
-        out.push(unit.to_char() orelse '�')
-    }
+    let (out, _) = Encoding.Utf16Le.decode(bytes)
     out
 }
 
@@ -121,46 +92,7 @@ fn from_single_byte(bytes: [u8]): String {
         Result.Ok(text) => return text,
         Result.Err(_) => {}
     }
-    // Windows-1252 differs from Latin-1 only in 0x80-0x9F.
-    let high: [u32; 32] = [
-        8364,
-        129,
-        8218,
-        402,
-        8222,
-        8230,
-        8224,
-        8225,
-        710,
-        8240,
-        352,
-        8249,
-        338,
-        141,
-        381,
-        143,
-        144,
-        8216,
-        8217,
-        8220,
-        8221,
-        8226,
-        8211,
-        8212,
-        732,
-        8482,
-        353,
-        8250,
-        339,
-        157,
-        382,
-        376,
-    ]
-    let mut out = String.new()
-    for b in bytes.iter() {
-        let code = if b >= 128 && b < 160 { high[(b - 128) as usize] } else { b as u32 }
-        out.push(code.to_char() orelse '�')
-    }
+    let (out, _) = Encoding.Windows1252.decode(bytes)
     out
 }
 

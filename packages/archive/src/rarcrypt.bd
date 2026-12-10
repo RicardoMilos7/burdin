@@ -2,6 +2,7 @@
 // RAR 5's checksums turned into MACs. The keys follow the public descriptions of the formats (RARLAB's RAR 5 technote,
 // and rarfile's ISC-licensed RAR 3 key derivation, with RAR 3's SHA-1 that rewrites its input).
 
+use charset.Encoding
 use crypto.{Aes, HashAlg, hmac}
 
 /// SHA-1 with a state that can be copied, so a digest can be taken in the middle of the stream.
@@ -150,27 +151,16 @@ RarSha1 {
 
 /// The password in UTF-16LE, at most 127 characters (RAR's limit).
 priv fn utf16le(password: str): List<u8> {
-    let mut out = List<u8>.new()
+    let mut clipped = String.new()
     let mut count: usize = 0
     for ch in password.chars() {
         if count == 127 {
             break
         }
-        let c = ch as u32
-        if c >= 0x10000 {
-            let v = c - 0x10000
-            let hi = 0xD800 + (v >> 10)
-            let lo = 0xDC00 + (v & 0x3FF)
-            out.push(hi as u8)
-            out.push((hi >> 8) as u8)
-            out.push(lo as u8)
-            out.push((lo >> 8) as u8)
-        } else {
-            out.push(c as u8)
-            out.push((c >> 8) as u8)
-        }
+        clipped.push(ch)
         count = count + 1
     }
+    let (out, _) = Encoding.Utf16Le.encode(clipped.as_str())
     out
 }
 
