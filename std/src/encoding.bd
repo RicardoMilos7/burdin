@@ -532,6 +532,12 @@ fn hex_encode_to(data: [u8], out: &mut String) {
 }
 
 /// Appends the uppercase hexadecimal of the bytes to `out`.
+///
+/// ```
+/// let mut s = String.from("0x")
+/// hex_encode_upper_to("Zz".as_bytes(), &mut s)
+/// assert_eq(s, String.from("0x5A7A"))
+/// ```
 fn hex_encode_upper_to(data: [u8], out: &mut String) {
     hex_to(data, HEX_UPPER, out)
 }
@@ -635,6 +641,10 @@ fn hex_encode_ct(data: [u8]): String {
 }
 
 /// `hex_encode_upper` for secret bytes.
+///
+/// ```
+/// assert_eq(hex_encode_upper_ct("Zz".as_bytes()), String.from("5A7A"))
+/// ```
 fn hex_encode_upper_ct(data: [u8]): String {
     hex_ct(data, 7)
 }
@@ -1223,13 +1233,30 @@ struct Base64 : Copy, Clone, Eq, Debug {
 }
 
 /// RFC 4648 section 4: `+` and `/`, padded. This is `base64_encode` and `base64_decode`.
+///
+/// ```
+/// assert_eq(BASE64.encode("~~~~".as_bytes()), String.from("fn5+fg=="))
+/// ```
 const BASE64: Base64 = Base64 { url_safe: false, pad: true, lenient: false, canonical: false, line_length: 0 }
 /// The standard alphabet without padding; the decoder takes the padding or its absence.
+///
+/// ```
+/// assert_eq(BASE64_NO_PAD.encode("~~~~".as_bytes()), String.from("fn5+fg"))
+/// assert_eq(BASE64_NO_PAD.decode("fn5+fg==").unwrap(), "~~~~".to_utf8())
+/// ```
 const BASE64_NO_PAD: Base64 = Base64 { url_safe: false, pad: false, lenient: false, canonical: false, line_length: 0 }
 /// RFC 4648 section 5: `-` and `_`, padded.
+///
+/// ```
+/// assert_eq(BASE64_URL.encode("~~~~".as_bytes()), String.from("fn5-fg=="))
+/// ```
 const BASE64_URL: Base64 = Base64 { url_safe: true, pad: true, lenient: false, canonical: false, line_length: 0 }
 /// The URL-safe alphabet without padding, as in JSON Web Tokens. This is `base64_url_encode` and
 /// `base64_url_decode`.
+///
+/// ```
+/// assert_eq(BASE64_URL_NO_PAD.encode("~~~~".as_bytes()), String.from("fn5-fg"))
+/// ```
 const BASE64_URL_NO_PAD: Base64 = Base64 {
     url_safe: true,
     pad: false,
@@ -1238,10 +1265,19 @@ const BASE64_URL_NO_PAD: Base64 = Base64 {
     line_length: 0,
 }
 /// RFC 2045 MIME: the standard alphabet, padded, lines of 76 characters joined by CRLF, and a lenient decoder.
+///
+/// ```
+/// assert_eq(BASE64_MIME.line_length(), 76)
+/// assert_eq(BASE64_MIME.decode("Zm9v\r\nYmFy").unwrap(), "foobar".to_utf8())
+/// ```
 const BASE64_MIME: Base64 = Base64 { url_safe: false, pad: true, lenient: true, canonical: false, line_length: 76 }
 
 Base64 {
     /// The same configuration, encoding with `=` padding or without it.
+    ///
+    /// ```
+    /// assert_eq(BASE64.with_padding(false).encode("f".as_bytes()), String.from("Zg"))
+    /// ```
     fn with_padding(self, pad: bool): Base64 {
         Base64 {
             url_safe: self.url_safe,
@@ -1254,6 +1290,11 @@ Base64 {
 
     /// The same configuration with a lenient decoder or not. A lenient decoder also takes the other alphabet's two
     /// digits, skips space, tab, CR, and LF, and takes padding or its absence.
+    ///
+    /// ```
+    /// assert(BASE64.decode("Zm9v\nYmFy").is_err())
+    /// assert_eq(BASE64.with_lenient(true).decode("Zm9v\nYmFy").unwrap(), "foobar".to_utf8())
+    /// ```
     fn with_lenient(self, lenient: bool): Base64 {
         Base64 {
             url_safe: self.url_safe,
@@ -1267,6 +1308,11 @@ Base64 {
     /// The same configuration with a canonical decoder or not. A canonical decoder rejects non-zero unused bits in
     /// the last digit (`TrailingBits`), and an unpadded configuration rejects `=`, so every byte string has exactly
     /// one accepted text.
+    ///
+    /// ```
+    /// assert_eq(BASE64.decode("Zh==").unwrap(), "f".to_utf8())
+    /// assert(BASE64.with_canonical(true).decode("Zh==").is_err())
+    /// ```
     fn with_canonical(self, canonical: bool): Base64 {
         Base64 {
             url_safe: self.url_safe,
@@ -1279,6 +1325,10 @@ Base64 {
 
     /// The same configuration, wrapping the encoding into lines of `length` characters joined by CRLF (0: no
     /// wrapping). There is no line break after the last line, and the decoder skips CR and LF.
+    ///
+    /// ```
+    /// assert_eq(BASE64.with_line_length(4).encode("foobar".as_bytes()), String.from("Zm9v\r\nYmFy"))
+    /// ```
     fn with_line_length(self, length: usize): Base64 {
         Base64 {
             url_safe: self.url_safe,
@@ -1290,26 +1340,51 @@ Base64 {
     }
 
     /// Whether the configuration pads with `=`.
+    ///
+    /// ```
+    /// assert(BASE64.padding())
+    /// assert(!BASE64_URL_NO_PAD.padding())
+    /// ```
     fn padding(self): bool {
         self.pad
     }
 
     /// Whether the decoder is lenient.
+    ///
+    /// ```
+    /// assert(BASE64_MIME.is_lenient())
+    /// assert(!BASE64.is_lenient())
+    /// ```
     fn is_lenient(self): bool {
         self.lenient
     }
 
     /// Whether the decoder is canonical.
+    ///
+    /// ```
+    /// assert(!BASE64.is_canonical())
+    /// assert(BASE64.with_canonical(true).is_canonical())
+    /// ```
     fn is_canonical(self): bool {
         self.canonical
     }
 
     /// The line length of a wrapped encoding, or 0.
+    ///
+    /// ```
+    /// assert_eq(BASE64.line_length(), 0)
+    /// assert_eq(BASE64_MIME.line_length(), 76)
+    /// ```
     fn line_length(self): usize {
         self.line_length
     }
 
     /// How many characters `encode` writes for `n` bytes, line breaks included.
+    ///
+    /// ```
+    /// assert_eq(BASE64.encoded_len(5), 8)
+    /// assert_eq(BASE64_NO_PAD.encoded_len(5), 7)
+    /// ```
     fn encoded_len(self, n: usize): usize {
         let digits = if self.pad { (n + 2) / 3 * 4 } else { (n * 4 + 2) / 3 }
         if self.line_length == 0 || digits == 0 {
@@ -1320,6 +1395,10 @@ Base64 {
     }
 
     /// The bytes as base64 text.
+    ///
+    /// ```
+    /// assert_eq(BASE64.encode("foo".as_bytes()), String.from("Zm9v"))
+    /// ```
     fn encode(self, data: [u8]): String {
         let mut out = String.new()
         self.encode_to(data, &mut out)
@@ -1376,6 +1455,11 @@ Base64 {
     }
 
     /// The bytes the base64 text spells (`spec/stdlib.md`, "Encodings", for the errors).
+    ///
+    /// ```
+    /// assert_eq(BASE64.decode("Zm9v").unwrap(), "foo".to_utf8())
+    /// assert_eq(BASE64.decode("Zm9"), Result.Err(DecodeError.InvalidLength))
+    /// ```
     fn decode(self, text: str): Result<List<u8>, DecodeError> {
         let mut out = List<u8>.new()
         self.decode_to(text, &mut out)?
@@ -1384,6 +1468,12 @@ Base64 {
 
     /// Appends the bytes the base64 text spells to `out` and returns how many there were. On an error `out` is left
     /// as it was.
+    ///
+    /// ```
+    /// let mut out = "x".to_utf8()
+    /// assert_eq(BASE64.decode_to("Zm9v", &mut out).unwrap(), 3)
+    /// assert_eq(out, "xfoo".to_utf8())
+    /// ```
     fn decode_to(self, text: str, out: &mut List<u8>): Result<usize, DecodeError> {
         let start = out.len()
         match self.decode_into(text, out) {
@@ -1454,6 +1544,10 @@ Base64 {
     // ---- constant time ----
 
     /// `encode` for secret bytes: no branch and no table lookup depends on a byte's value, only on the length.
+    ///
+    /// ```
+    /// assert_eq(BASE64.encode_ct("foo".as_bytes()), String.from("Zm9v"))
+    /// ```
     fn encode_ct(self, data: [u8]): String {
         let mut bytes = List<u8>.with_capacity(self.encoded_len(data.len()))
         let (c62, c63) = if self.url_safe { (45, 95) } else { (43, 47) }
@@ -1492,6 +1586,10 @@ Base64 {
     /// the end, as `InvalidInput`, without its position. The text must be the configuration's canonical encoding:
     /// its own alphabet, its padding, the CRLF of a wrapped configuration only where the encoder puts them, no other
     /// whitespace, and zero unused bits (the length and the line breaks are not secret).
+    ///
+    /// ```
+    /// assert_eq(BASE64.decode_ct("Zm9v").unwrap(), "foo".to_utf8())
+    /// ```
     fn decode_ct(self, text: str): Result<List<u8>, DecodeError> {
         let bytes = text.as_bytes()
         let n = bytes.len()
@@ -1615,6 +1713,11 @@ fn base64_url_decode(text: str): Result<List<u8>, DecodeError> {
 // ---- base32 ----
 
 /// The digits a base32 configuration uses.
+///
+/// ```
+/// assert_eq(BASE32_HEX.alphabet(), Alphabet32.ExtendedHex)
+/// assert_eq(Base32.new(Alphabet32.Standard, true).encode("f".as_bytes()), String.from("MY======"))
+/// ```
 enum Alphabet32 : Copy, Clone, Eq, Debug {
     /// RFC 4648 section 6: `A`-`Z` then `2`-`7`.
     Standard,
@@ -1640,12 +1743,28 @@ struct Base32 : Copy, Clone, Eq, Debug {
 }
 
 /// RFC 4648 section 6, padded.
+///
+/// ```
+/// assert_eq(BASE32.encode("hi".as_bytes()), String.from("NBUQ===="))
+/// ```
 const BASE32: Base32 = Base32 { alphabet: Alphabet32.Standard, pad: true, lenient: false, canonical: false }
 /// The standard alphabet without padding, as in TOTP secrets.
+///
+/// ```
+/// assert_eq(BASE32_NO_PAD.encode("hi".as_bytes()), String.from("NBUQ"))
+/// ```
 const BASE32_NO_PAD: Base32 = Base32 { alphabet: Alphabet32.Standard, pad: false, lenient: false, canonical: false }
 /// RFC 4648 section 7, padded.
+///
+/// ```
+/// assert_eq(BASE32_HEX.encode("f".as_bytes()), String.from("CO======"))
+/// ```
 const BASE32_HEX: Base32 = Base32 { alphabet: Alphabet32.ExtendedHex, pad: true, lenient: false, canonical: false }
 /// The extended-hex alphabet without padding.
+///
+/// ```
+/// assert_eq(BASE32_HEX_NO_PAD.encode("f".as_bytes()), String.from("CO"))
+/// ```
 const BASE32_HEX_NO_PAD: Base32 = Base32 {
     alphabet: Alphabet32.ExtendedHex,
     pad: false,
@@ -1653,6 +1772,11 @@ const BASE32_HEX_NO_PAD: Base32 = Base32 {
     canonical: false,
 }
 /// Crockford's base32, never padded.
+///
+/// ```
+/// assert_eq(BASE32_CROCKFORD.encode("f".as_bytes()), String.from("CR"))
+/// assert_eq(BASE32_CROCKFORD.decode("cr").unwrap(), "f".to_utf8())
+/// ```
 const BASE32_CROCKFORD: Base32 = Base32 {
     alphabet: Alphabet32.Crockford,
     pad: false,
@@ -1662,11 +1786,20 @@ const BASE32_CROCKFORD: Base32 = Base32 {
 
 Base32 {
     /// The configuration of an alphabet, padded or not (Crockford's is never padded).
+    ///
+    /// ```
+    /// let b32 = Base32.new(Alphabet32.ExtendedHex, false)
+    /// assert_eq(b32.encode("f".as_bytes()), String.from("CO"))
+    /// ```
     fn new(alphabet: Alphabet32, pad: bool): Base32 {
         Base32 { alphabet: alphabet, pad: pad && alphabet != Alphabet32.Crockford, lenient: false, canonical: false }
     }
 
     /// The same configuration, encoding with `=` padding or without it (Crockford's is never padded).
+    ///
+    /// ```
+    /// assert_eq(BASE32.with_padding(false).encode("hi".as_bytes()), String.from("NBUQ"))
+    /// ```
     fn with_padding(self, pad: bool): Base32 {
         Base32 {
             alphabet: self.alphabet,
@@ -1678,37 +1811,69 @@ Base32 {
 
     /// The same configuration with a lenient decoder or not. A lenient decoder also takes lowercase digits, skips
     /// space, tab, CR, and LF, and takes padding or its absence.
+    ///
+    /// ```
+    /// assert(BASE32.decode("nbuq====").is_err())
+    /// assert_eq(BASE32.with_lenient(true).decode("nbuq====").unwrap(), "hi".to_utf8())
+    /// ```
     fn with_lenient(self, lenient: bool): Base32 {
         Base32 { alphabet: self.alphabet, pad: self.pad, lenient: lenient, canonical: self.canonical }
     }
 
     /// The same configuration with a canonical decoder or not: non-zero unused bits in the last digit are
     /// `TrailingBits`, and an unpadded configuration rejects `=`.
+    ///
+    /// ```
+    /// assert(!BASE32.is_canonical())
+    /// assert(BASE32.with_canonical(true).is_canonical())
+    /// ```
     fn with_canonical(self, canonical: bool): Base32 {
         Base32 { alphabet: self.alphabet, pad: self.pad, lenient: self.lenient, canonical: canonical }
     }
 
     /// The configuration's alphabet.
+    ///
+    /// ```
+    /// assert_eq(BASE32_CROCKFORD.alphabet(), Alphabet32.Crockford)
+    /// ```
     fn alphabet(self): Alphabet32 {
         self.alphabet
     }
 
     /// Whether the configuration pads with `=`.
+    ///
+    /// ```
+    /// assert(BASE32.padding())
+    /// assert(!BASE32_CROCKFORD.padding())
+    /// ```
     fn padding(self): bool {
         self.pad
     }
 
     /// Whether the decoder is lenient.
+    ///
+    /// ```
+    /// assert(!BASE32.is_lenient())
+    /// ```
     fn is_lenient(self): bool {
         self.lenient
     }
 
     /// Whether the decoder is canonical.
+    ///
+    /// ```
+    /// assert(!BASE32.is_canonical())
+    /// ```
     fn is_canonical(self): bool {
         self.canonical
     }
 
     /// How many characters `encode` writes for `n` bytes.
+    ///
+    /// ```
+    /// assert_eq(BASE32.encoded_len(2), 8)
+    /// assert_eq(BASE32_NO_PAD.encoded_len(2), 4)
+    /// ```
     fn encoded_len(self, n: usize): usize {
         if self.pad {
             (n + 4) / 5 * 8
@@ -1718,6 +1883,10 @@ Base32 {
     }
 
     /// The bytes as base32 text.
+    ///
+    /// ```
+    /// assert_eq(BASE32.encode("hi".as_bytes()), String.from("NBUQ===="))
+    /// ```
     fn encode(self, data: [u8]): String {
         let mut out = String.new()
         self.encode_to(data, &mut out)
@@ -1726,6 +1895,12 @@ Base32 {
 
     /// Appends the base32 text of the bytes to `out`; nothing is allocated when `out` has the room. The encoder
     /// computes every digit without a table, so it is also constant-time.
+    ///
+    /// ```
+    /// let mut s = String.from("secret=")
+    /// BASE32_NO_PAD.encode_to("hi".as_bytes(), &mut s)
+    /// assert_eq(s, String.from("secret=NBUQ"))
+    /// ```
     fn encode_to(self, data: [u8], out: &mut String) {
         let mut bytes = __string_into_bytes(take(out))
         bytes.reserve(self.encoded_len(data.len()))
@@ -1756,6 +1931,10 @@ Base32 {
     }
 
     /// `encode` for secret bytes; the encoder already has no table and no branch on the bytes' values.
+    ///
+    /// ```
+    /// assert_eq(BASE32.encode_ct("hi".as_bytes()), String.from("NBUQ===="))
+    /// ```
     fn encode_ct(self, data: [u8]): String {
         self.encode(data)
     }
@@ -1795,6 +1974,10 @@ Base32 {
     }
 
     /// The bytes the base32 text spells.
+    ///
+    /// ```
+    /// assert_eq(BASE32.decode("NBUQ====").unwrap(), "hi".to_utf8())
+    /// ```
     fn decode(self, text: str): Result<List<u8>, DecodeError> {
         let mut out = List<u8>.new()
         self.decode_to(text, &mut out)?
@@ -1803,6 +1986,12 @@ Base32 {
 
     /// Appends the bytes the base32 text spells to `out` and returns how many there were. On an error `out` is left
     /// as it was.
+    ///
+    /// ```
+    /// let mut out: List<u8> = List.new()
+    /// assert_eq(BASE32.decode_to("NBUQ====", &mut out).unwrap(), 2)
+    /// assert_eq(out, "hi".to_utf8())
+    /// ```
     fn decode_to(self, text: str, out: &mut List<u8>): Result<usize, DecodeError> {
         let start = out.len()
         match self.decode_into(text, out) {
@@ -1869,6 +2058,10 @@ Base32 {
     /// the end, as `InvalidInput`, without its position. The text must be the configuration's canonical encoding:
     /// its own digits (uppercase, though Crockford's still takes lowercase and its aliases), its padding, no
     /// whitespace or hyphens, and zero unused bits.
+    ///
+    /// ```
+    /// assert_eq(BASE32.decode_ct("NBUQ====").unwrap(), "hi".to_utf8())
+    /// ```
     fn decode_ct(self, text: str): Result<List<u8>, DecodeError> {
         let bytes = text.as_bytes()
         let m = bytes.len()
@@ -1947,6 +2140,12 @@ fn base58_encode(data: [u8]): String {
 }
 
 /// Appends the base58 text of the bytes to `out`.
+///
+/// ```
+/// let mut s = String.from("id:")
+/// base58_encode_to("hello".as_bytes(), &mut s)
+/// assert_eq(s, String.from("id:Cn8eVZg"))
+/// ```
 fn base58_encode_to(data: [u8], out: &mut String) {
     let n = data.len()
     let mut zeros: usize = 0
@@ -1989,6 +2188,11 @@ fn base58_encode_to(data: [u8], out: &mut String) {
 }
 
 /// The bytes the base58 text spells. A character outside the alphabet (whitespace included) is `InvalidCharacter`.
+///
+/// ```
+/// assert_eq(base58_decode("Cn8eVZg").unwrap(), "hello".to_utf8())
+/// assert(base58_decode("0OIl").is_err())
+/// ```
 fn base58_decode(text: str): Result<List<u8>, DecodeError> {
     let mut out = List<u8>.new()
     base58_decode_to(text, &mut out)?
@@ -1997,6 +2201,12 @@ fn base58_decode(text: str): Result<List<u8>, DecodeError> {
 
 /// Appends the bytes the base58 text spells to `out` and returns how many there were. On an error `out` is left as
 /// it was.
+///
+/// ```
+/// let mut out: List<u8> = List.new()
+/// assert_eq(base58_decode_to("Cn8eVZg", &mut out).unwrap(), 5)
+/// assert_eq(out, "hello".to_utf8())
+/// ```
 fn base58_decode_to(text: str, out: &mut List<u8>): Result<usize, DecodeError> {
     let bytes = text.as_bytes()
     let n = bytes.len()
@@ -2056,32 +2266,77 @@ struct AsciiSet : Copy, Clone, Eq, Debug {
 }
 
 /// The C0 controls (0x00 to 0x1F), DEL, and `%`.
+///
+/// ```
+/// assert_eq(percent_encode("a b\n", ASCII_CONTROLS), String.from("a b%0A"))
+/// ```
 const ASCII_CONTROLS: AsciiSet = AsciiSet { low: 0x00000020ffffffff, high: 0x8000000000000000 }
 /// `ASCII_CONTROLS` and space, `"`, `<`, `>`, and the backtick: for a URL fragment.
+///
+/// ```
+/// assert_eq(percent_encode("a b#c", URL_FRAGMENT), String.from("a%20b#c"))
+/// ```
 const URL_FRAGMENT: AsciiSet = AsciiSet { low: 0x50000025ffffffff, high: 0x8000000100000000 }
 /// `ASCII_CONTROLS` and space, `"`, `#`, `<`, and `>`: for a URL query.
+///
+/// ```
+/// assert_eq(percent_encode("a b#c", URL_QUERY), String.from("a%20b%23c"))
+/// ```
 const URL_QUERY: AsciiSet = AsciiSet { low: 0x5000002dffffffff, high: 0x8000000000000000 }
 /// `URL_QUERY` and `?`, `^`, the backtick, `{`, and `}`: for a URL path, which keeps its `/` separators.
+///
+/// ```
+/// assert_eq(percent_encode("a b?c/d", URL_PATH), String.from("a%20b%3Fc/d"))
+/// ```
 const URL_PATH: AsciiSet = AsciiSet { low: 0xd000002dffffffff, high: 0xa800000140000000 }
 /// `URL_PATH` and `/`, `:`, `;`, `=`, `@`, `[`, `\`, `]`, and `|`: for the user name and password of a URL.
+///
+/// ```
+/// assert_eq(percent_encode("a:b@c", URL_USERINFO), String.from("a%3Ab%40c"))
+/// ```
 const URL_USERINFO: AsciiSet = AsciiSet { low: 0xfc00802dffffffff, high: 0xb800000178000001 }
 /// `URL_USERINFO` and `$`, `&`, `+`, and `,`: for one component (a path segment, a query key or value).
+///
+/// ```
+/// assert_eq(percent_encode("a&b=c/d", URL_COMPONENT), String.from("a%26b%3Dc%2Fd"))
+/// ```
 const URL_COMPONENT: AsciiSet = AsciiSet { low: 0xfc00987dffffffff, high: 0xb800000178000001 }
 /// `URL_COMPONENT` and `!`, `'`, `(`, `)`, and `~`: `application/x-www-form-urlencoded`, which also writes space as
 /// `+` (`form_encode`).
+///
+/// ```
+/// assert_eq(percent_encode("a*b~", URL_FORM), String.from("a*b%7E"))
+/// ```
 const URL_FORM: AsciiSet = AsciiSet { low: 0xfc009bffffffffff, high: 0xf800000178000001 }
 /// Every byte but RFC 3986's unreserved characters (letters, digits, `-`, `.`, `_`, and `~`): `url_encode`.
+///
+/// ```
+/// assert_eq(percent_encode("a~b!", URL_UNRESERVED), String.from("a~b%21"))
+/// ```
 const URL_UNRESERVED: AsciiSet = AsciiSet { low: 0xfc009fffffffffff, high: 0xb800000178000001 }
 /// Every byte but the ASCII letters and digits.
+///
+/// ```
+/// assert_eq(percent_encode("a-b", NON_ALPHANUMERIC), String.from("a%2Db"))
+/// ```
 const NON_ALPHANUMERIC: AsciiSet = AsciiSet { low: 0xfc00ffffffffffff, high: 0xf8000001f8000001 }
 
 AsciiSet {
     /// The set that escapes no ASCII byte (bytes from 128 up are still escaped).
+    ///
+    /// ```
+    /// assert(!AsciiSet.empty().contains(65))
+    /// assert_eq(percent_encode("a b", AsciiSet.empty()), String.from("a b"))
+    /// ```
     fn empty(): AsciiSet {
         AsciiSet { low: 0, high: 0 }
     }
 
     /// The same set with the byte added. A byte from 128 up changes nothing.
+    ///
+    /// ```
+    /// assert(AsciiSet.empty().add(65).contains(65))
+    /// ```
     fn add(self, b: u8): AsciiSet {
         if b < 64 {
             AsciiSet { low: self.low | (1 << (b as u64)), high: self.high }
@@ -2093,6 +2348,10 @@ AsciiSet {
     }
 
     /// The same set without the byte. A byte from 128 up is always escaped all the same.
+    ///
+    /// ```
+    /// assert_eq(percent_encode("a b", URL_QUERY.remove(32)), String.from("a b"))
+    /// ```
     fn remove(self, b: u8): AsciiSet {
         if b < 64 {
             AsciiSet { low: self.low & !(1 << (b as u64)), high: self.high }
@@ -2104,11 +2363,21 @@ AsciiSet {
     }
 
     /// Every byte either set escapes.
+    ///
+    /// ```
+    /// let set = URL_PATH.union(AsciiSet.empty().add(44))
+    /// assert_eq(percent_encode("a,b c", set), String.from("a%2Cb%20c"))
+    /// ```
     fn union(self, other: AsciiSet): AsciiSet {
         AsciiSet { low: self.low | other.low, high: self.high | other.high }
     }
 
     /// Whether an encoder with this set escapes the byte.
+    ///
+    /// ```
+    /// assert(URL_PATH.contains(32))
+    /// assert(!URL_PATH.contains(47))
+    /// ```
     fn contains(self, b: u8): bool {
         if b < 64 {
             (self.low >> (b as u64)) & 1 == 1
@@ -2161,6 +2430,10 @@ fn percent_encode(text: str, set: AsciiSet): String {
 }
 
 /// `percent_encode` of arbitrary bytes.
+///
+/// ```
+/// assert_eq(percent_encode_bytes("a b".as_bytes(), URL_PATH), String.from("a%20b"))
+/// ```
 fn percent_encode_bytes(data: [u8], set: AsciiSet): String {
     let mut out = String.new()
     percent_to(data, set, false, &mut out)
@@ -2168,6 +2441,12 @@ fn percent_encode_bytes(data: [u8], set: AsciiSet): String {
 }
 
 /// Appends the percent-encoding of the bytes to `out`.
+///
+/// ```
+/// let mut s = String.from("/files/")
+/// percent_encode_to("my file".as_bytes(), URL_PATH, &mut s)
+/// assert_eq(s, String.from("/files/my%20file"))
+/// ```
 fn percent_encode_to(data: [u8], set: AsciiSet, out: &mut String) {
     percent_to(data, set, false, out)
 }
@@ -2184,6 +2463,12 @@ fn form_encode(text: str): String {
 }
 
 /// Appends the form encoding of the bytes to `out`.
+///
+/// ```
+/// let mut s = String.from("q=")
+/// form_encode_to("a b&c".as_bytes(), &mut s)
+/// assert_eq(s, String.from("q=a+b%26c"))
+/// ```
 fn form_encode_to(data: [u8], out: &mut String) {
     percent_to(data, URL_FORM, true, out)
 }
@@ -2251,6 +2536,12 @@ fn percent_decode(text: str): Result<List<u8>, DecodeError> {
 
 /// Appends the bytes the percent-encoded text spells to `out` and returns how many there were. On an error `out` is
 /// left as it was.
+///
+/// ```
+/// let mut out: List<u8> = List.new()
+/// assert_eq(percent_decode_to("a%20b", &mut out).unwrap(), 3)
+/// assert_eq(out, "a b".to_utf8())
+/// ```
 fn percent_decode_to(text: str, out: &mut List<u8>): Result<usize, DecodeError> {
     let start = out.len()
     match percent_into(text, true, false, out) {
@@ -2276,6 +2567,11 @@ fn percent_decode_lenient(text: str): List<u8> {
 
 /// `percent_decode` for text: the decoded bytes must be UTF-8, or the error is `InvalidUtf8` with the offset in the
 /// decoded bytes.
+///
+/// ```
+/// assert_eq(percent_decode_str("caf%C3%A9").unwrap(), String.from("café"))
+/// assert(percent_decode_str("%FF").is_err())
+/// ```
 fn percent_decode_str(text: str): Result<String, DecodeError> {
     let mut bytes = List<u8>.with_capacity(text.len())
     percent_into(text, true, false, &mut bytes)?
