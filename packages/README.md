@@ -87,6 +87,10 @@ Official packages today:
   (`OsRng`), unbiased ranges, statistical distributions (normal, log-normal, exponential, Poisson, binomial, gamma,
   beta, Bernoulli), $O(1)$ weighted choice (`WeightedIndex` via Vose's Alias Method), and shuffling/sampling for
   `List<T>`, with reproducible seeded streams (issue #570; `packages/rand/README.md`).
+- `uuid` — UUIDs (RFC 9562) in versions 1, 3, 4, 5, 6, 7, and 8, with the nil and max UUIDs, the four text forms
+  (hyphenated, simple, URN, braced), monotonic generators (`UuidGen` for versions 1, 6, and 7; `UlidGen` for ULIDs), ULIDs
+  (26-character Crockford base32, sortable by time), and `Serialize`/`Deserialize` as text or bytes (issue #573;
+  `packages/uuid/README.md`).
 
 The database packages (issue #269; `spec/databases.md`):
 
