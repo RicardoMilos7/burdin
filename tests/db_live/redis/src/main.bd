@@ -1,0 +1,155 @@
+// The redis driver against a real Redis server (spec/databases.md, RD1-RD8). tests/check_databases.py runs it with
+// BURDIN_TEST_REDIS set to a URL of a server whose database 15 may be flushed; the output is compared with
+// tests/db_live/redis.out.
+
+use db.{DbError, Pool, PoolConfig, Session}
+use redis
+use redis.{Client, Cmd, Config, Pipeline}
+
+fn open(url: str, protocol: u8): Result<Client, DbError> {
+    let mut config = Config.parse(url)?
+    config.database = 15
+    config.protocol = protocol
+    Client.connect(&config)
+}
+
+fn main(): Result<()> {
+    let url = env.get("BURDIN_TEST_REDIS").expect("BURDIN_TEST_REDIS is not set")
+    for protocol in [3 as u8, 2] {
+        println("== RESP{}", protocol)
+        let mut client = open(url.as_str(), protocol)?
+        println("protocol: {}", client.protocol())
+        let _ = client.run(Cmd.new("FLUSHDB"))?
+
+        // strings, counters, and expiry (RD3, RD4)
+        client.set("name", "Ada ✓")?
+        println("get: {:?} missing: {:?}", client.get("name")?, client.get("nope")?)
+        client.set_bytes("blob", [0 as u8, 13, 10, 255].to_list().as_slice())?
+        println("bytes: {:?}", client.get_bytes("blob")?)
+        println("incr: {} {} {}", client.incr("n")?, client.incr_by("n", 41)?, client.incr("n")?)
+        println("set_nx: {} {}", client.set_nx("lock", "a")?, client.set_nx("lock", "b")?)
+        client.set_ex("temp", "x", 100)?
+        let ttl = client.ttl("temp")?
+        println(
+            "ttl in range: {} none: {} missing: {}",
+            ttl > 90 && ttl <= 100,
+            client.ttl("name")?,
+            client.ttl("nope")?,
+        )
+        println(
+            "exists: {} {} del: {} {}",
+            client.exists("name")?,
+            client.exists("nope")?,
+            client.del("name")?,
+            client.del("name")?,
+        )
+
+        // hashes, lists, sets, sorted sets
+        let _ = client.hset("user", "name", "Ada")?
+        let _ = client.hset("user", "lang", "en")?
+        let mut fields = client.hgetall("user")?
+        fields.sort()
+        println("hash: {:?} {:?}", client.hget("user", "name")?, fields)
+        let _ = client.rpush("jobs", "b")?
+        let _ = client.rpush("jobs", "c")?
+        println(
+            "list: {} {:?} pop: {:?}",
+            client.lpush("jobs", "a")?,
+            client.lrange("jobs", 0, -1)?,
+            client.lpop("jobs")?,
+        )
+        let _ = client.sadd("tags", "y")?
+        println("set: {} {:?}", client.sadd("tags", "x")?, client.smembers("tags")?)
+        let _ = client.zadd("board", 2.5, "b")?
+        let _ = client.zadd("board", 1.0, "a")?
+        println("zset: {:?} {:?}", client.zrange("board", 0, -1)?, client.zscore("board", "b")?)
+
+        // replies of every shape through `run` (RD2)
+        let info = client.run(Cmd.new("HGETALL").arg("user"))?
+        println("hgetall items: {}", info.items().len())
+        println("float: {:?}", client.run(Cmd.new("INCRBYFLOAT").arg("f").arg_float(1.5))?.float())
+        match client.run(Cmd.new("INCR").arg("jobs")) {
+            Result.Ok(_) => println("no error"),
+            Result.Err(e) => println("error: code={} usable={}", e.code(), client.ping().is_ok()),
+        }
+
+        // pipelines and transactions (RD5)
+        let mut pipeline = Pipeline.new()
+        pipeline.add(Cmd.new("SET").arg("p").arg("1"))
+        pipeline.add(Cmd.new("INCR").arg("p"))
+        pipeline.add(Cmd.new("INCR").arg("tags"))
+        pipeline.add(Cmd.new("GET").arg("p"))
+        let mut parts = List<String>.new()
+        for r in client.pipeline(&pipeline)?.iter() {
+            match r {
+                Result.Ok(reply) => parts.push(format("{:?}", reply.text())),
+                Result.Err(e) => parts.push(format("error {}", e.code())),
+            }
+        }
+        println("pipeline: {}", parts.join(", "))
+        let mut tx = Pipeline.new()
+        tx.add(Cmd.new("INCR").arg("p"))
+        tx.add(Cmd.new("INCR").arg("p"))
+        println("transaction: {:?}", client.transaction(&tx)?)
+        let _ = client.run(Cmd.new("WATCH").arg("p"))?
+        let mut other = open(url.as_str(), protocol)?
+        let _ = other.incr("p")?
+        println("watched key changed: {:?}", client.transaction(&tx)?)
+
+        // pub/sub (RD6)
+        let mut listener = open(url.as_str(), protocol)?
+        listener.subscribe(&["news".to_string()].to_list())?
+        listener.psubscribe(&["log.*".to_string()].to_list())?
+        println("published to: {} {}", other.publish("news", "hello")?, other.publish("log.disk", "full")?)
+        let first = listener.next_message(Option.Some(Duration.from_secs(5)))?
+        let second = listener.next_message(Option.Some(Duration.from_secs(5)))?
+        println("message: {} {:?} {}", first.channel, first.pattern, first.text())
+        println("message: {} {:?} {}", second.channel, second.pattern, second.text())
+        let quiet = match listener.next_message(Option.Some(Duration.from_millis(100))) {
+            Result.Err(DbError.Timeout(_)) => "timeout".to_string(),
+            Result.Ok(m) => m.text(),
+            Result.Err(e) => e.to_string(),
+        }
+        println("then: {} reusable while subscribed: {}", quiet, listener.reset().is_ok())
+        listener.close()
+        other.close()
+        client.close()
+    }
+
+    // errors (RD7)
+    let mut bad = Config.parse(url.as_str())?
+    bad.password = Option.Some("wrong".to_string())
+    match Client.connect(&bad) {
+        Result.Ok(_) => println("wrong password: connected"),
+        Result.Err(e) => println(
+            "wrong password: auth={}",
+            match e {
+                DbError.Auth(_) => true,
+                _ => false,
+            },
+        ),
+    }
+    let mut refused = Config.parse(url.as_str())?
+    refused.port = 1
+    match Client.connect(&refused) {
+        Result.Ok(_) => println("refused: connected"),
+        Result.Err(e) => println("refused: connection failure={}", e.is_connection_failure()),
+    }
+
+    // a pool of Redis connections (RD8)
+    let mut config = Config.parse(url.as_str())?
+    config.database = 15
+    let mut settings = PoolConfig.new()
+    settings.max_size = 2
+    let pool = Pool.new(config, settings)
+    for _ in 0..3 {
+        let mut conn = pool.get()?
+        let _ = conn.conn().incr("pooled")?
+    }
+    let mut conn = pool.get()?
+    println("pooled: {:?} {:?}", conn.conn().get("pooled")?, pool.status())
+    let _ = conn.conn().run(Cmd.new("FLUSHDB"))?
+    conn.detach()
+    pool.close()
+    Result.Ok(())
+}

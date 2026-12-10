@@ -1,0 +1,358 @@
+// The client against a scripted server on 127.0.0.1: the handshake, commands, pipelines, transactions, and pub/sub,
+// with the exact commands the client sent (spec/databases.md, RD1-RD8).
+
+use db.{DbError, Pool, PoolConfig}
+
+use client.{Client, Config, Pipeline}
+use reply.{Cmd}
+
+/// Reads one RESP command (an array of bulk strings) and returns its arguments joined by spaces. `None` when the client
+/// closed first.
+priv fn read_command(conn: &mut net.TcpStream, pending: &mut List<u8>): Option<String> {
+    loop {
+        match parse_command(&*pending) {
+            Option.Some((text, used)) => {
+                let mut rest = List<u8>.new()
+                rest.extend_from_slice(pending[used..pending.len()])
+                *pending = rest
+                return Option.Some(text)
+            }
+            Option.None => {}
+        }
+        match conn.read(pending, 4096) {
+            Result.Ok(0) => return Option.None,
+            Result.Ok(_) => {}
+            Result.Err(_) => return Option.None,
+        }
+    }
+}
+
+/// A complete command at the start of `bytes`, and how many bytes it used.
+priv fn parse_command(bytes: &List<u8>): Option<(String, usize)> {
+    let mut at: usize = 0
+    let count = header(bytes, &mut at, 42)?
+    let mut parts = List<String>.new()
+    for _ in 0..count {
+        let length = header(bytes, &mut at, 36)?
+        if at + length + 2 > bytes.len() {
+            return Option.None
+        }
+        parts.push(String.from_utf8_lossy(bytes[at..at + length]))
+        at = at + length + 2
+    }
+    Option.Some((parts.join(" "), at))
+}
+
+/// `<kind><number>\r\n` at `*at`.
+priv fn header(bytes: &List<u8>, at: &mut usize, kind: u8): Option<usize> {
+    if *at >= bytes.len() || bytes[*at] != kind {
+        return Option.None
+    }
+    let mut i = *at + 1
+    let mut n: usize = 0
+    while i < bytes.len() && bytes[i] != 13 {
+        n = n * 10 + (bytes[i] - 48) as usize
+        i = i + 1
+    }
+    if i + 1 >= bytes.len() {
+        return Option.None
+    }
+    *at = i + 2
+    Option.Some(n)
+}
+
+/// Serves one connection: for each reply in `replies`, reads a command and writes the reply (an empty reply writes
+/// nothing, for a command that gets no answer of its own). Returns the commands read.
+priv fn serve(listener: &net.TcpListener, replies: &List<String>): List<String> {
+    let (conn, _) = listener.accept().unwrap()
+    let mut conn = conn
+    let mut pending = List<u8>.new()
+    let mut seen = List<String>.new()
+    for reply in replies.iter() {
+        match read_command(&mut conn, &mut pending) {
+            Option.Some(text) => seen.push(text),
+            Option.None => break,
+        }
+        if !reply.is_empty() {
+            let bytes = reply.to_utf8()
+            let _ = conn.write_all(bytes[0..bytes.len()])
+        }
+    }
+    // Wait for the client to close, so it never sees the connection reset early.
+    let mut scratch = List<u8>.new()
+    loop {
+        match conn.read(&mut scratch, 1024) {
+            Result.Ok(0) => break,
+            Result.Ok(_) => {}
+            Result.Err(_) => break,
+        }
+    }
+    let _ = conn.close()
+    seen
+}
+
+/// Runs `body` as a client of a server that plays `replies`, and returns what `body` returned with the commands the
+/// server read.
+priv fn scripted<F: Fn(&Config): String>(replies: List<String>, body: F): (String, List<String>) {
+    let listener = net.TcpListener.bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let mut config = Config.new()
+    config.host = "127.0.0.1".to_string()
+    config.port = port
+    config.io_timeout = Option.Some(Duration.from_secs(5))
+    let seen = Mutex.new(List<String>.new())
+    let mut out = String.new()
+    task.scope(|s| {
+        s.spawn(|| {
+            let commands = serve(&listener, &replies)
+            seen.lock(|list| {
+                for c in commands.iter() {
+                    list.push(c.clone())
+                }
+            })
+        })
+        out = body(&config)
+    })
+    let commands = seen.lock(|list| {
+        let mut copy = List<String>.new()
+        for c in list.iter() {
+            copy.push(c.clone())
+        }
+        copy
+    })
+    (out, commands)
+}
+
+priv fn hello3(): String {
+    "%2\r\n+server\r\n+redis\r\n+proto\r\n:3\r\n".to_string()
+}
+
+test "RESP3 handshake with credentials, then typed commands" {
+    let mut script = List<String>.new()
+    script.push(hello3())
+    script.push("+OK\r\n".to_string())
+    script.push("+OK\r\n".to_string())
+    script.push("$5\r\nhello\r\n".to_string())
+    script.push("_\r\n".to_string())
+    script.push(":7\r\n".to_string())
+    script.push("*2\r\n$1\r\na\r\n$1\r\nb\r\n".to_string())
+    script.push(",1.5\r\n".to_string())
+    script.push(":1\r\n".to_string())
+    let (out, seen) = scripted(script, |config| {
+        let mut config = (*config).clone()
+        config.user = "app".to_string()
+        config.password = Option.Some("pw".to_string())
+        config.database = 2
+        let mut client = Client.connect(&config).unwrap()
+        let mut parts = List<String>.new()
+        parts.push(format("protocol={}", client.protocol()))
+        client.set("k", "hello").unwrap()
+        parts.push(format("get={:?}", client.get("k").unwrap()))
+        parts.push(format("missing={:?}", client.get("nope").unwrap()))
+        parts.push(format("incr={}", client.incr("n").unwrap()))
+        parts.push(format("range={:?}", client.lrange("l", 0, -1).unwrap()))
+        parts.push(format("score={:?}", client.zscore("z", "m").unwrap()))
+        parts.push(format("del={}", client.del("k").unwrap()))
+        client.close()
+        parts.join(" ")
+    })
+    assert_eq(
+        out.as_str(),
+        "protocol=3 get=Some(\"hello\") missing=None incr=7 range=[\"a\", \"b\"] score=Some(1.5) del=true",
+    )?
+    assert_eq(
+        seen.join(" | ").as_str(),
+        "HELLO 3 AUTH app pw | SELECT 2 | SET k hello | GET k | GET nope | INCR n | LRANGE l 0 -1 | ZSCORE z m | DEL k",
+    )?
+}
+
+test "an old server falls back to RESP2 and AUTH" {
+    let mut script = List<String>.new()
+    script.push("-ERR unknown command 'HELLO'\r\n".to_string())
+    script.push("+OK\r\n".to_string())
+    script.push("+PONG\r\n".to_string())
+    let (out, seen) = scripted(script, |config| {
+        let mut config = (*config).clone()
+        config.password = Option.Some("pw".to_string())
+        let mut client = Client.connect(&config).unwrap()
+        client.ping().unwrap()
+        let protocol = client.protocol()
+        client.close()
+        format("protocol={}", protocol)
+    })
+    assert_eq(out.as_str(), "protocol=2")?
+    assert_eq(seen.join(" | ").as_str(), "HELLO 3 AUTH default pw | AUTH pw | PING")?
+}
+
+test "a wrong password is an authentication error" {
+    let mut script = List<String>.new()
+    script.push("-WRONGPASS invalid username-password pair or user is disabled.\r\n".to_string())
+    let (out, _) = scripted(script, |config| {
+        let mut config = (*config).clone()
+        config.password = Option.Some("bad".to_string())
+        match Client.connect(&config) {
+            Result.Ok(client) => {
+                client.close()
+                "connected".to_string()
+            }
+            Result.Err(failure) => {
+                let kind = match failure {
+                    DbError.Auth(_) => "auth",
+                    _ => "other",
+                }
+                format("{}: {}", kind, failure)
+            }
+        }
+    })
+    assert(out.starts_with("auth: "))?
+    assert(out.contains("WRONGPASS"))?
+}
+
+test "an error reply is a server error with its code, and the connection stays usable" {
+    let mut script = List<String>.new()
+    script.push(hello3())
+    script.push("-WRONGTYPE Operation against a key holding the wrong kind of value\r\n".to_string())
+    script.push(":1\r\n".to_string())
+    let (out, _) = scripted(script, |config| {
+        let mut client = Client.connect(config).unwrap()
+        let failure = client.incr("list").unwrap_err()
+        let code = failure.code()
+        let next = client.incr("n").unwrap()
+        let broken = client.is_broken()
+        client.close()
+        format("{} {} {} broken={}", code, failure, next, broken)
+    })
+    assert_eq(
+        out.as_str(),
+        "WRONGTYPE server error WRONGTYPE: Operation against a key holding the wrong kind of value 1 broken=false",
+    )?
+}
+
+test "a pipeline is one write, and each reply keeps its place" {
+    let mut script = List<String>.new()
+    script.push(hello3())
+    script.push(":1\r\n".to_string())
+    script.push("-ERR value is not an integer or out of range\r\n".to_string())
+    script.push("$1\r\n1\r\n".to_string())
+    let (out, seen) = scripted(script, |config| {
+        let mut client = Client.connect(config).unwrap()
+        let mut pipeline = Pipeline.new()
+        pipeline.add(Cmd.new("INCR").arg("a"))
+        pipeline.add(Cmd.new("INCR").arg("s"))
+        pipeline.add(Cmd.new("GET").arg("a"))
+        let replies = client.pipeline(&pipeline).unwrap()
+        let mut parts = List<String>.new()
+        for r in replies.iter() {
+            match r {
+                Result.Ok(reply) => parts.push(format("{:?}", reply)),
+                Result.Err(e) => parts.push(format("error {}", e.code())),
+            }
+        }
+        client.close()
+        parts.join(", ")
+    })
+    assert_eq(out.as_str(), "Int(1), error ERR, Bulk([49])")?
+    assert_eq(seen.join(" | ").as_str(), "HELLO 3 | INCR a | INCR s | GET a")?
+}
+
+test "a transaction wraps the commands in MULTI and EXEC" {
+    let mut script = List<String>.new()
+    script.push(hello3())
+    script.push("+OK\r\n".to_string())
+    script.push("+QUEUED\r\n".to_string())
+    script.push("+QUEUED\r\n".to_string())
+    script.push("*2\r\n:4\r\n:5\r\n".to_string())
+    script.push("+OK\r\n".to_string())
+    script.push("+QUEUED\r\n".to_string())
+    script.push("_\r\n".to_string())
+    let (out, seen) = scripted(script, |config| {
+        let mut client = Client.connect(config).unwrap()
+        let mut pipeline = Pipeline.new()
+        pipeline.add(Cmd.new("DECR").arg("a"))
+        pipeline.add(Cmd.new("INCR").arg("b"))
+        let first = client.transaction(&pipeline).unwrap()
+        let mut one = Pipeline.new()
+        one.add(Cmd.new("INCR").arg("b"))
+        let aborted = client.transaction(&one).unwrap()
+        client.close()
+        format("{:?} {:?}", first, aborted)
+    })
+    assert_eq(out.as_str(), "Some([Int(4), Int(5)]) None")?
+    assert_eq(seen.join(" | ").as_str(), "HELLO 3 | MULTI | DECR a | INCR b | EXEC | MULTI | INCR b | EXEC")?
+}
+
+test "a MULTI left open is discarded when the connection is reset" {
+    let mut script = List<String>.new()
+    script.push(hello3())
+    script.push("+OK\r\n".to_string())
+    script.push("+OK\r\n".to_string())
+    let (out, seen) = scripted(script, |config| {
+        let mut client = Client.connect(config).unwrap()
+        let _ = client.run(Cmd.new("multi")).unwrap()
+        let reset = client.reset()
+        client.close()
+        format("{:?}", reset)
+    })
+    assert_eq(out.as_str(), "Ok(())")?
+    assert_eq(seen.join(" | ").as_str(), "HELLO 3 | multi | DISCARD")?
+}
+
+test "subscribe, receive pushed messages, and refuse to be reused while subscribed" {
+    let mut script = List<String>.new()
+    script.push(hello3())
+    script.push(
+        ">3\r\n$9\r\nsubscribe\r\n$4\r\nnews\r\n:1\r\n>3\r\n$7\r\nmessage\r\n$4\r\nnews\r\n$2\r\nhi\r\n".to_string(),
+    )
+    script.push(">3\r\n$11\r\nunsubscribe\r\n$4\r\nnews\r\n:0\r\n".to_string())
+    let (out, seen) = scripted(script, |config| {
+        let mut client = Client.connect(config).unwrap()
+        client.subscribe(&["news".to_string()].to_list()).unwrap()
+        let message = client.next_message(Option.Some(Duration.from_secs(5))).unwrap()
+        let refused = client.reset().is_err()
+        client.unsubscribe(&List<String>.new()).unwrap()
+        let reusable = client.reset().is_ok()
+        client.close()
+        format("{} {} refused={} reusable={}", message.channel, message.text(), refused, reusable)
+    })
+    assert_eq(out.as_str(), "news hi refused=true reusable=true")?
+    assert_eq(seen.join(" | ").as_str(), "HELLO 3 | SUBSCRIBE news | UNSUBSCRIBE")?
+}
+
+test "waiting for a message times out" {
+    let mut script = List<String>.new()
+    script.push(hello3())
+    script.push(">3\r\n$9\r\nsubscribe\r\n$1\r\nc\r\n:1\r\n".to_string())
+    let (out, _) = scripted(script, |config| {
+        let mut client = Client.connect(config).unwrap()
+        client.subscribe(&["c".to_string()].to_list()).unwrap()
+        let waited = client.next_message(Option.Some(Duration.from_millis(50)))
+        let text = match waited {
+            Result.Ok(_) => "message".to_string(),
+            Result.Err(DbError.Timeout(_)) => "timeout".to_string(),
+            Result.Err(e) => e.to_string(),
+        }
+        client.close()
+        text
+    })
+    assert_eq(out.as_str(), "timeout")?
+}
+
+test "a pool holds Redis connections" {
+    let mut script = List<String>.new()
+    script.push(hello3())
+    script.push(":1\r\n".to_string())
+    script.push(":2\r\n".to_string())
+    let (out, _) = scripted(script, |config| {
+        let pool = Pool.new((*config).clone(), PoolConfig.new())
+        let mut parts = List<String>.new()
+        for _ in 0..2 {
+            let mut conn = pool.get().unwrap()
+            parts.push(conn.conn().incr("n").unwrap().to_string())
+        }
+        let status = pool.status()
+        parts.push(format("open={}", status.open))
+        pool.close()
+        parts.join(" ")
+    })
+    assert_eq(out.as_str(), "1 2 open=1")?
+}

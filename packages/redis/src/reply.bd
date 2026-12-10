@@ -1,0 +1,429 @@
+// What the server answers, and how a command is written (spec/databases.md, RD2 and RD3).
+
+use db.{DbError}
+use dbnet.{Stream, Writer}
+
+/// One reply from the server, in RESP2 or RESP3 (RD2). An error reply is not a `Reply`: it comes back as
+/// `DbError.Server`, with the error's first word (`ERR`, `WRONGTYPE`, ...) as the code.
+///
+/// ```
+/// # use redis.{Reply}
+/// let reply = Reply.Bulk("hello".as_bytes().to_list())
+/// assert_eq(reply.text().unwrap().as_str(), "hello")
+/// assert(Reply.Nil.is_nil())
+/// ```
+enum Reply : Clone, Debug, Eq {
+    /// The null bulk string or array of RESP2, or RESP3's null.
+    Nil,
+    /// A simple string, such as `OK` or `PONG`.
+    Simple(String),
+    Int(i64),
+    /// A bulk string: the bytes of a value.
+    Bulk(List<u8>),
+    Array(List<Reply>),
+    /// A RESP3 map, in the order the server sent it.
+    Map(List<(Reply, Reply)>),
+    /// A RESP3 set.
+    Set(List<Reply>),
+    Double(f64),
+    Bool(bool),
+    /// A RESP3 big number, as its decimal text.
+    BigNumber(String),
+    /// A RESP3 verbatim string, without its format prefix.
+    Verbatim(String),
+    /// A RESP3 push (a pub/sub message, an invalidation).
+    Push(List<Reply>),
+}
+
+Reply {
+    /// Whether the reply is null.
+    ///
+    /// ```
+    /// # use redis.{Reply}
+    /// assert(!Reply.Int(0).is_nil())
+    /// ```
+    fn is_nil(&self): bool {
+        match *self {
+            Reply.Nil => true,
+            _ => false,
+        }
+    }
+
+    /// The reply as text: a bulk, simple, or verbatim string, or the decimal form of a number. `None` otherwise.
+    ///
+    /// ```
+    /// # use redis.{Reply}
+    /// assert_eq(Reply.Int(3).text(), Option.Some("3".to_string()))
+    /// assert_eq(Reply.Nil.text(), Option.None)
+    /// ```
+    fn text(&self): Option<String> {
+        match *self {
+            Reply.Simple(s) => Option.Some(s.clone()),
+            Reply.Verbatim(s) => Option.Some(s.clone()),
+            Reply.BigNumber(s) => Option.Some(s.clone()),
+            Reply.Bulk(bytes) => match String.from_utf8(bytes.clone()) {
+                Result.Ok(s) => Option.Some(s),
+                Result.Err(_) => Option.None,
+            }
+            Reply.Int(n) => Option.Some(n.to_string()),
+            Reply.Double(x) => Option.Some(x.to_string()),
+            _ => Option.None,
+        }
+    }
+
+    /// The reply as an integer: an integer, a boolean, or a string that is one.
+    ///
+    /// ```
+    /// # use redis.{Reply}
+    /// assert_eq(Reply.Bulk("42".as_bytes().to_list()).int(), Option.Some(42))
+    /// ```
+    fn int(&self): Option<i64> {
+        match *self {
+            Reply.Int(n) => Option.Some(n),
+            Reply.Bool(b) => Option.Some(if b { 1 } else { 0 }),
+            _ => match self.text() {
+                Option.Some(t) => i64.parse(t.as_str()).ok(),
+                Option.None => Option.None,
+            }
+        }
+    }
+
+    /// The reply as a float: a double, an integer, or a string that is a number (what `ZSCORE` answers in RESP2).
+    ///
+    /// ```
+    /// # use redis.{Reply}
+    /// assert_eq(Reply.Bulk("1.5".as_bytes().to_list()).float(), Option.Some(1.5))
+    /// ```
+    fn float(&self): Option<f64> {
+        match *self {
+            Reply.Double(x) => Option.Some(x),
+            Reply.Int(n) => Option.Some(n as f64),
+            _ => match self.text() {
+                Option.Some(t) => f64.parse(t.as_str()).ok(),
+                Option.None => Option.None,
+            }
+        }
+    }
+
+    /// The bytes of a string reply.
+    ///
+    /// ```
+    /// # use redis.{Reply}
+    /// assert_eq(Reply.Simple("OK".to_string()).bytes(), Option.Some("OK".as_bytes().to_list()))
+    /// ```
+    fn bytes(&self): Option<List<u8>> {
+        match *self {
+            Reply.Bulk(bytes) => Option.Some(bytes.clone()),
+            Reply.Simple(s) => Option.Some(s.as_bytes().to_list()),
+            Reply.Verbatim(s) => Option.Some(s.as_bytes().to_list()),
+            _ => Option.None,
+        }
+    }
+
+    /// The elements of an array, set, or push; a map's keys and values, alternating; nothing for null; and the reply
+    /// itself otherwise.
+    ///
+    /// ```
+    /// # use redis.{Reply}
+    /// assert_eq(Reply.Map([(Reply.Int(1), Reply.Int(2))].to_list()).items().len(), 2)
+    /// ```
+    fn items(&self): List<Reply> {
+        match *self {
+            Reply.Array(items) => items.clone(),
+            Reply.Set(items) => items.clone(),
+            Reply.Push(items) => items.clone(),
+            Reply.Map(pairs) => {
+                let mut out = List<Reply>.new()
+                for (k, v) in pairs.iter() {
+                    out.push(k.clone())
+                    out.push(v.clone())
+                }
+                out
+            }
+            Reply.Nil => List<Reply>.new(),
+            _ => [(*self).clone()].to_list(),
+        }
+    }
+
+    /// The text of each element of `items()`; an element without text (a nested array, a null) is skipped.
+    ///
+    /// ```
+    /// # use redis.{Reply}
+    /// let reply = Reply.Array([Reply.Bulk("a".as_bytes().to_list()), Reply.Nil, Reply.Int(2)].to_list())
+    /// assert_eq(reply.strings().join(","), "a,2".to_string())
+    /// ```
+    fn strings(&self): List<String> {
+        let mut out = List<String>.new()
+        for item in self.items().iter() {
+            match item.text() {
+                Option.Some(t) => out.push(t),
+                Option.None => {}
+            }
+        }
+        out
+    }
+}
+
+/// A command and its arguments, built one argument at a time (RD3). Every argument is sent as a bulk string, so a
+/// key or value may hold any bytes.
+///
+/// ```
+/// # use redis.{Cmd}
+/// let cmd = Cmd.new("SET").arg("greeting").arg("hello").arg("EX").arg_int(60)
+/// assert_eq(cmd.len(), 5)
+/// assert_eq(cmd.encode(), "*5\r\n$3\r\nSET\r\n$8\r\ngreeting\r\n$5\r\nhello\r\n$2\r\nEX\r\n$2\r\n60\r\n".as_bytes().to_list())
+/// ```
+struct Cmd : Clone, Debug {
+    priv args: List<List<u8>>,
+}
+
+Cmd {
+    /// A command named `name`, with no arguments yet.
+    ///
+    /// ```
+    /// # use redis.{Cmd}
+    /// assert_eq(Cmd.new("PING").len(), 1)
+    /// ```
+    fn new(name: str): Cmd {
+        let mut args = List<List<u8>>.new()
+        args.push(name.as_bytes().to_list())
+        Cmd { args: args }
+    }
+
+    /// Adds a text argument.
+    ///
+    /// ```
+    /// # use redis.{Cmd}
+    /// assert_eq(Cmd.new("GET").arg("k").len(), 2)
+    /// ```
+    fn arg(self, value: str): Cmd {
+        let mut me = self
+        me.args.push(value.as_bytes().to_list())
+        me
+    }
+
+    /// Adds a binary argument.
+    ///
+    /// ```
+    /// # use redis.{Cmd}
+    /// assert_eq(Cmd.new("SET").arg("k").arg_bytes([0 as u8, 255].to_list().as_slice()).len(), 3)
+    /// ```
+    fn arg_bytes(self, value: [u8]): Cmd {
+        let mut me = self
+        me.args.push(value.to_list())
+        me
+    }
+
+    /// Adds an integer argument, in decimal.
+    ///
+    /// ```
+    /// # use redis.{Cmd}
+    /// assert_eq(Cmd.new("EXPIRE").arg("k").arg_int(-1).len(), 3)
+    /// ```
+    fn arg_int(self, value: i64): Cmd {
+        self.arg(value.to_string().as_str())
+    }
+
+    /// Adds a float argument, in decimal.
+    ///
+    /// ```
+    /// # use redis.{Cmd}
+    /// assert_eq(Cmd.new("ZADD").arg("k").arg_float(1.5).len(), 3)
+    /// ```
+    fn arg_float(self, value: f64): Cmd {
+        self.arg(value.to_string().as_str())
+    }
+
+    /// How many words the command has, its name included.
+    ///
+    /// ```
+    /// # use redis.{Cmd}
+    /// assert_eq(Cmd.new("DEL").arg("a").arg("b").len(), 3)
+    /// ```
+    fn len(&self): usize {
+        self.args.len()
+    }
+
+    /// The command's name, as written.
+    ///
+    /// ```
+    /// # use redis.{Cmd}
+    /// assert_eq(Cmd.new("get").name().as_str(), "get")
+    /// ```
+    fn name(&self): String {
+        String.from_utf8(self.args[0].clone()) orelse String.new()
+    }
+
+    /// The command as RESP: an array of bulk strings.
+    ///
+    /// ```
+    /// # use redis.{Cmd}
+    /// assert_eq(Cmd.new("PING").encode(), "*1\r\n$4\r\nPING\r\n".as_bytes().to_list())
+    /// ```
+    fn encode(&self): List<u8> {
+        let mut w = Writer.new()
+        w.put(format("*{}\r\n", self.args.len()).as_bytes())
+        for a in self.args.iter() {
+            w.put(format("${}\r\n", a.len()).as_bytes())
+            w.put(a.as_slice())
+            w.put("\r\n".as_bytes())
+        }
+        w.bytes
+    }
+}
+
+/// Starts a command: `redis.cmd("GET").arg(key)`.
+///
+/// ```
+/// # use redis
+/// assert_eq(redis.cmd("INFO").len(), 1)
+/// ```
+fn cmd(name: str): Cmd {
+    Cmd.new(name)
+}
+
+priv fn line(stream: &mut Stream): Result<String, DbError> {
+    let mut bytes = stream.read_until(10)?
+    if bytes.is_empty() || bytes[bytes.len() - 1] != 13 {
+        stream.mark_broken()
+        return Result.Err(DbError.Protocol("a reply line does not end in CRLF".to_string()))
+    }
+    let _ = bytes.pop()
+    dbnet.text(bytes.as_slice())
+}
+
+priv fn number(stream: &mut Stream, text: str): Result<i64, DbError> {
+    match i64.parse(text) {
+        Result.Ok(n) => Result.Ok(n),
+        Result.Err(_) => {
+            stream.mark_broken()
+            Result.Err(DbError.Protocol(format("{:?} is not a number", text)))
+        }
+    }
+}
+
+priv fn blob(stream: &mut Stream, length: i64): Result<List<u8>, DbError> {
+    let data = stream.read_exact(length as usize)?
+    let end = stream.read_exact(2)?
+    if end[0] != 13 || end[1] != 10 {
+        stream.mark_broken()
+        return Result.Err(DbError.Protocol("a bulk string does not end in CRLF".to_string()))
+    }
+    Result.Ok(data)
+}
+
+priv fn server_error(text: str): DbError {
+    match text.find(' ') {
+        Option.Some(space) => DbError.Server {
+            code: text[0..space].to_string(),
+            message: text[space + 1..text.len()].to_string(),
+        },
+        Option.None => DbError.Server { code: text.to_string(), message: String.new() },
+    }
+}
+
+/// Reads one reply (RD2). An error reply is `Ok(Err(...))`, so the stream stays usable; a broken stream is `Err`.
+fn read_reply(stream: &mut Stream): Result<Result<Reply, DbError>, DbError> {
+    let kind = stream.read_u8()?
+    let rest = line(stream)?
+    let text = rest.as_str()
+    if kind == 43 {
+        return Result.Ok(Result.Ok(Reply.Simple(text.to_string())))
+    }
+    if kind == 45 {
+        return Result.Ok(Result.Err(server_error(text)))
+    }
+    if kind == 58 {
+        return Result.Ok(Result.Ok(Reply.Int(number(stream, text)?)))
+    }
+    if kind == 36 {
+        let length = number(stream, text)?
+        if length < 0 {
+            return Result.Ok(Result.Ok(Reply.Nil))
+        }
+        return Result.Ok(Result.Ok(Reply.Bulk(blob(stream, length)?)))
+    }
+    if kind == 42 || kind == 126 || kind == 62 {
+        let count = number(stream, text)?
+        if count < 0 {
+            return Result.Ok(Result.Ok(Reply.Nil))
+        }
+        let mut items = List<Reply>.new()
+        let mut failure: Option<DbError> = Option.None
+        for _ in 0..count {
+            match read_reply(stream)? {
+                Result.Ok(item) => items.push(item),
+                Result.Err(bad) => if failure.is_none() { failure = Option.Some(bad) }
+            }
+        }
+        match failure {
+            Option.Some(bad) => return Result.Ok(Result.Err(bad)),
+            Option.None => {}
+        }
+        if kind == 126 {
+            return Result.Ok(Result.Ok(Reply.Set(items)))
+        }
+        if kind == 62 {
+            return Result.Ok(Result.Ok(Reply.Push(items)))
+        }
+        return Result.Ok(Result.Ok(Reply.Array(items)))
+    }
+    if kind == 37 || kind == 124 {
+        let count = number(stream, text)?
+        let mut pairs = List<(Reply, Reply)>.new()
+        for _ in 0..count {
+            let key = read_reply(stream)?
+            let value = read_reply(stream)?
+            match (key, value) {
+                (Result.Ok(k), Result.Ok(v)) => pairs.push((k, v)),
+                _ => {}
+            }
+        }
+        if kind == 124 {
+            // An attribute: metadata about the next reply, which is the reply itself.
+            return read_reply(stream)
+        }
+        return Result.Ok(Result.Ok(Reply.Map(pairs)))
+    }
+    if kind == 95 {
+        return Result.Ok(Result.Ok(Reply.Nil))
+    }
+    if kind == 35 {
+        return Result.Ok(Result.Ok(Reply.Bool(text == "t")))
+    }
+    if kind == 44 {
+        let x = if text == "inf" {
+            1.0 / 0.0
+        } else if text == "-inf" {
+            -1.0 / 0.0
+        } else if text == "nan" {
+            0.0 / 0.0
+        } else {
+            match f64.parse(text) {
+                Result.Ok(x) => x,
+                Result.Err(_) => {
+                    stream.mark_broken()
+                    return Result.Err(DbError.Protocol(format("{:?} is not a double", text)))
+                }
+            }
+        }
+        return Result.Ok(Result.Ok(Reply.Double(x)))
+    }
+    if kind == 40 {
+        return Result.Ok(Result.Ok(Reply.BigNumber(text.to_string())))
+    }
+    if kind == 33 {
+        let size = number(stream, text)?
+        let data = blob(stream, size)?
+        return Result.Ok(Result.Err(server_error(dbnet.text(data.as_slice())?.as_str())))
+    }
+    if kind == 61 {
+        let size = number(stream, text)?
+        let data = blob(stream, size)?
+        let all = dbnet.text(data.as_slice())?
+        let body = if all.len() >= 4 { all[4..all.len()].to_string() } else { all }
+        return Result.Ok(Result.Ok(Reply.Verbatim(body)))
+    }
+    stream.mark_broken()
+    Result.Err(DbError.Protocol(format("unknown reply type {:?}", (kind as u32).to_char().unwrap_or('?'))))
+}

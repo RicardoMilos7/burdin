@@ -1,0 +1,949 @@
+// A connection to a Redis server (spec/databases.md, RD1-RD8).
+
+use db.{Connector, DbError, DbUrl, Session}
+use dbnet.{Stream, TlsMode, TlsOptions}
+
+use reply.{Cmd, Reply, read_reply}
+
+/// How to reach a server. `Config.parse(url)` reads a `redis://` or `rediss://` URL; `Config.new()` gives the defaults.
+/// A `Config` is a `db.Connector`, so a `db.Pool` can hold Redis connections (RD8).
+///
+/// ```
+/// # use redis.{Config}
+/// let config = Config.parse("redis://:pw@cache.example:6380/2").unwrap()
+/// assert_eq(config.host.as_str(), "cache.example")
+/// assert_eq(config.port, 6380)
+/// assert_eq(config.database, 2)
+/// assert_eq(config.password, Option.Some("pw".to_string()))
+/// ```
+struct Config : Clone, Debug {
+    host: String,
+    port: u16,
+    /// The ACL user; empty for the default user.
+    user: String,
+    password: Option<String>,
+    /// The logical database `SELECT` picks.
+    database: i64,
+    tls: TlsOptions,
+    /// 3 asks for RESP3 with `HELLO`; 2 stays with RESP2. A server older than Redis 6 is spoken to in RESP2 either way.
+    protocol: u8,
+    /// The name `CLIENT SETNAME` gives the connection; empty for none.
+    client_name: String,
+    connect_timeout: Duration,
+    /// How long one reply may take. `None` waits as long as the command takes.
+    io_timeout: Option<Duration>,
+}
+
+Config {
+    /// `localhost:6379`, database 0, no password, no TLS, RESP3, and 10 seconds to connect.
+    ///
+    /// ```
+    /// # use redis.{Config}
+    /// assert_eq(Config.new().port, 6379)
+    /// ```
+    fn new(): Config {
+        Config {
+            host: "localhost".to_string(),
+            port: 6379,
+            user: String.new(),
+            password: Option.None,
+            database: 0,
+            tls: TlsOptions.new(TlsMode.Disable),
+            protocol: 3,
+            client_name: String.new(),
+            connect_timeout: Duration.from_secs(10),
+            io_timeout: Option.None,
+        }
+    }
+
+    /// Reads `redis://user:password@host:port/database` (`rediss://` for TLS with verification). The options are
+    /// `protocol` (2 or 3), `tls` (a mode, such as `require` to skip verification), `client_name`, and
+    /// `connect_timeout` and `io_timeout` (seconds).
+    ///
+    /// ```
+    /// # use redis.{Config}
+    /// # use dbnet.{TlsMode}
+    /// assert_eq(Config.parse("rediss://h").unwrap().tls.mode, TlsMode.VerifyFull)
+    /// assert(Config.parse("redis://h/x").is_err())
+    /// assert(Config.parse("http://h").is_err())
+    /// ```
+    fn parse(url: str): Result<Config, DbError> {
+        let parsed = DbUrl.parse(url)?
+        let mut config = Config.new()
+        if parsed.scheme == "rediss" {
+            config.tls.mode = TlsMode.VerifyFull
+        } else if parsed.scheme != "redis" && parsed.scheme != "valkey" {
+            return Result.Err(DbError.InvalidUrl(format("the scheme is {:?}, not redis", parsed.scheme)))
+        }
+        if !parsed.host.is_empty() {
+            config.host = parsed.host.clone()
+        }
+        config.port = parsed.port orelse 6379
+        config.user = parsed.user.clone()
+        config.password = parsed.password.clone()
+        if !parsed.database.is_empty() {
+            match i64.parse(parsed.database.as_str()) {
+                Result.Ok(n) => config.database = n,
+                Result.Err(_) => return Result.Err(
+                    DbError.InvalidUrl(format("the database {:?} is not a number", parsed.database)),
+                ),
+            }
+        }
+        for (key, value) in parsed.options.iter() {
+            let k = key.as_str()
+            if k == "protocol" {
+                config.protocol = if value.as_str() == "2" { 2 } else { 3 }
+            } else if k == "tls" || k == "ssl" {
+                config.tls.mode = TlsMode.parse(value.as_str())?
+            } else if k == "tls_ca" {
+                config.tls.root_cert = Option.Some(value.clone())
+            } else if k == "client_name" {
+                config.client_name = value.clone()
+            } else if k == "connect_timeout" {
+                config.connect_timeout = Duration.from_secs(u64.parse(value.as_str()) orelse 10)
+            } else if k == "io_timeout" {
+                config.io_timeout = Option.Some(Duration.from_secs(u64.parse(value.as_str()) orelse 30))
+            } else {
+                return Result.Err(DbError.InvalidUrl(format("unknown option {:?}", k)))
+            }
+        }
+        Result.Ok(config)
+    }
+}
+
+/// Opens a connection.
+///
+/// ```
+/// # use redis.{Config}
+/// let mut config = Config.new()
+/// config.port = 1
+/// assert(config.connect().is_err())
+/// ```
+Config : Connector {
+    type Conn = Client
+
+    fn connect(&self): Result<Client, DbError> {
+        Client.connect(self)
+    }
+}
+
+/// Opens a connection to the server a `redis://` URL names.
+///
+/// ```
+/// # use redis
+/// assert(redis.connect("redis://127.0.0.1:1").is_err())
+/// ```
+fn connect(url: str): Result<Client, DbError> {
+    Client.connect(&Config.parse(url)?)
+}
+
+/// A message a subscription received (RD6).
+///
+/// ```
+/// # use redis.{Message}
+/// let message = Message { channel: "news".to_string(), pattern: Option.None, payload: "hi".as_bytes().to_list() }
+/// assert_eq(message.text().as_str(), "hi")
+/// ```
+struct Message : Clone, Debug, Eq {
+    channel: String,
+    /// The pattern that matched, for a `psubscribe`.
+    pattern: Option<String>,
+    payload: List<u8>,
+}
+
+Message {
+    /// The payload as text (invalid UTF-8 replaced).
+    ///
+    /// ```
+    /// # use redis.{Message}
+    /// let message = Message { channel: "c".to_string(), pattern: Option.None, payload: List<u8>.new() }
+    /// assert(message.text().is_empty())
+    /// ```
+    fn text(&self): String {
+        String.from_utf8_lossy(self.payload.as_slice())
+    }
+}
+
+/// Commands queued to be sent together (RD5): `Client.pipeline` sends them in one write and reads every reply, and
+/// `Client.transaction` wraps them in `MULTI` and `EXEC`.
+///
+/// ```
+/// # use redis.{Pipeline, Cmd}
+/// let mut pipeline = Pipeline.new()
+/// pipeline.add(Cmd.new("INCR").arg("hits"))
+/// pipeline.add(Cmd.new("GET").arg("hits"))
+/// assert_eq(pipeline.len(), 2)
+/// ```
+struct Pipeline : Clone, Debug {
+    priv commands: List<Cmd>,
+}
+
+Pipeline {
+    /// An empty pipeline.
+    ///
+    /// ```
+    /// # use redis.{Pipeline}
+    /// assert_eq(Pipeline.new().len(), 0)
+    /// ```
+    fn new(): Pipeline {
+        Pipeline { commands: List<Cmd>.new() }
+    }
+
+    /// Queues `command`.
+    ///
+    /// ```
+    /// # use redis.{Pipeline, Cmd}
+    /// let mut pipeline = Pipeline.new()
+    /// pipeline.add(Cmd.new("PING"))
+    /// assert_eq(pipeline.len(), 1)
+    /// ```
+    fn add(&mut self, command: Cmd) {
+        self.commands.push(command)
+    }
+
+    /// How many commands are queued.
+    ///
+    /// ```
+    /// # use redis.{Pipeline}
+    /// assert_eq(Pipeline.new().len(), 0)
+    /// ```
+    fn len(&self): usize {
+        self.commands.len()
+    }
+}
+
+/// An open connection to a Redis server (RD1). `run` sends any command; the typed helpers cover the common ones. A
+/// `Client` is a `db.Session`, so a `db.Pool` can hold it.
+///
+/// ```
+/// # use redis
+/// fn visit(url: str): i64 {
+///     let mut client = redis.connect(url).unwrap()
+///     client.set("greeting", "hello").unwrap()
+///     client.incr("visits").unwrap()
+/// }
+/// ```
+struct Client {
+    priv stream: Stream,
+    priv protocol: u8,
+    priv subscriptions: usize,
+    priv in_multi: bool,
+    priv pending: List<Message>,
+}
+
+Client {
+    /// Connects, then `HELLO` (RESP3, with the credentials) or `AUTH`, `SELECT`, and `CLIENT SETNAME` as `config` asks
+    /// (RD1).
+    ///
+    /// ```
+    /// # use redis.{Client, Config}
+    /// let mut config = Config.new()
+    /// config.host = "127.0.0.1".to_string()
+    /// config.port = 1
+    /// assert(Client.connect(&config).unwrap_err().is_connection_failure())
+    /// ```
+    fn connect(config: &Config): Result<Client, DbError> {
+        let mut stream = Stream.connect(config.host.as_str(), config.port, config.connect_timeout)?
+        if config.tls.mode.encrypts() {
+            stream = stream.start_tls(config.host.as_str(), &config.tls)?
+        }
+        stream.set_timeout(Option.Some(config.connect_timeout))
+        let mut client = Client {
+            stream: stream,
+            protocol: 2,
+            subscriptions: 0,
+            in_multi: false,
+            pending: List<Message>.new(),
+        }
+        let user = if config.user.is_empty() { "default".to_string() } else { config.user.clone() }
+        let mut authenticated = false
+        if config.protocol == 3 {
+            let mut hello = Cmd.new("HELLO").arg("3")
+            match config.password {
+                Option.Some(password) => hello = hello.arg("AUTH").arg(user.as_str()).arg(password.as_str()),
+                Option.None => {}
+            }
+            match client.run(hello) {
+                Result.Ok(_) => {
+                    client.protocol = 3
+                    authenticated = true
+                }
+                Result.Err(failure) => {
+                    let code = failure.code()
+                    if code == "WRONGPASS" || code == "NOAUTH" || code == "NOPERM" {
+                        return Result.Err(DbError.Auth(failure.to_string()))
+                    }
+                    if failure.is_connection_failure() {
+                        return Result.Err(failure)
+                    }
+                }
+            }
+        }
+        if !authenticated {
+            match config.password {
+                Option.Some(password) => {
+                    let auth = if config.user.is_empty() {
+                        Cmd.new("AUTH").arg(password.as_str())
+                    } else {
+                        Cmd.new("AUTH").arg(user.as_str()).arg(password.as_str())
+                    }
+                    match client.run(auth) {
+                        Result.Ok(_) => {}
+                        Result.Err(failure) => {
+                            if failure.is_connection_failure() {
+                                return Result.Err(failure)
+                            }
+                            return Result.Err(DbError.Auth(failure.to_string()))
+                        }
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        if config.database != 0 {
+            let _ = client.run(Cmd.new("SELECT").arg_int(config.database))?
+        }
+        if !config.client_name.is_empty() {
+            let _ = client.run(Cmd.new("CLIENT").arg("SETNAME").arg(config.client_name.as_str()))?
+        }
+        client.stream.set_timeout(config.io_timeout)
+        Result.Ok(client)
+    }
+
+    /// The RESP version the connection speaks: 2 or 3.
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn resp3(client: &Client): bool {
+    ///     client.protocol() == 3
+    /// }
+    /// ```
+    fn protocol(&self): u8 {
+        self.protocol
+    }
+
+    /// Reads the next reply that answers a command: a RESP3 push that arrives first (a pub/sub message) is kept for
+    /// `next_message`.
+    priv fn answer(&mut self): Result<Reply, DbError> {
+        loop {
+            let reply = read_reply(&mut self.stream)??
+            match reply {
+                Reply.Push(items) => {
+                    match message_of(&items) {
+                        Option.Some(message) => self.pending.push(message),
+                        Option.None => {}
+                    }
+                }
+                other => return Result.Ok(other),
+            }
+        }
+    }
+
+    /// Sends `command` and returns its reply (RD3). An error reply is `DbError.Server`.
+    ///
+    /// ```
+    /// # use redis
+    /// fn size(client: &mut redis.Client): i64 {
+    ///     client.run(redis.cmd("DBSIZE")).unwrap().int().unwrap()
+    /// }
+    /// ```
+    fn run(&mut self, command: Cmd): Result<Reply, DbError> {
+        if self.stream.is_broken() {
+            return Result.Err(DbError.Closed)
+        }
+        let name = command.name().to_uppercase()
+        self.stream.write_all(command.encode().as_slice())?
+        let reply = self.answer()
+        if name == "MULTI" && reply.is_ok() {
+            self.in_multi = true
+        } else if name == "EXEC" || name == "DISCARD" {
+            self.in_multi = false
+        }
+        reply
+    }
+
+    /// Sends every queued command in one write and reads each reply in order (RD5). The outer `Result` is the
+    /// connection's; each command's own error is in its place in the list.
+    ///
+    /// ```
+    /// # use redis.{Client, Cmd, Pipeline}
+    /// fn two(client: &mut Client): usize {
+    ///     let mut pipeline = Pipeline.new()
+    ///     pipeline.add(Cmd.new("PING"))
+    ///     pipeline.add(Cmd.new("PING"))
+    ///     client.pipeline(&pipeline).unwrap().len()
+    /// }
+    /// ```
+    fn pipeline(&mut self, pipeline: &Pipeline): Result<List<Result<Reply, DbError>>, DbError> {
+        if self.stream.is_broken() {
+            return Result.Err(DbError.Closed)
+        }
+        let mut out = List<u8>.new()
+        for command in pipeline.commands.iter() {
+            for b in command.encode().iter() {
+                out.push(b)
+            }
+        }
+        self.stream.write_all(out.as_slice())?
+        let mut replies = List<Result<Reply, DbError>>.new()
+        for _ in 0..pipeline.commands.len() {
+            loop {
+                let reply = read_reply(&mut self.stream)?
+                match reply {
+                    Result.Ok(Reply.Push(items)) => {
+                        match message_of(&items) {
+                            Option.Some(message) => self.pending.push(message),
+                            Option.None => {}
+                        }
+                    }
+                    other => {
+                        replies.push(other)
+                        break
+                    }
+                }
+            }
+        }
+        Result.Ok(replies)
+    }
+
+    /// Runs the queued commands atomically: `MULTI`, the commands, `EXEC`, in one round trip (RD5). The result is
+    /// `EXEC`'s list of replies, or `None` when a `WATCH`ed key changed and the transaction did not run. A command the
+    /// server refused to queue makes the whole transaction an error.
+    ///
+    /// ```
+    /// # use redis.{Client, Cmd, Pipeline}
+    /// fn move_point(client: &mut Client) {
+    ///     let mut pipeline = Pipeline.new()
+    ///     pipeline.add(Cmd.new("DECR").arg("a"))
+    ///     pipeline.add(Cmd.new("INCR").arg("b"))
+    ///     let replies = client.transaction(&pipeline).unwrap().unwrap()
+    /// }
+    /// ```
+    fn transaction(&mut self, pipeline: &Pipeline): Result<Option<List<Reply>>, DbError> {
+        let mut wrapped = Pipeline.new()
+        wrapped.add(Cmd.new("MULTI"))
+        for command in pipeline.commands.iter() {
+            wrapped.add(command.clone())
+        }
+        wrapped.add(Cmd.new("EXEC"))
+        let mut replies = self.pipeline(&wrapped)?
+        let exec = replies.pop().unwrap()
+        for reply in replies.into_iter() {
+            match reply {
+                Result.Ok(_) => {}
+                Result.Err(failure) => return Result.Err(failure),
+            }
+        }
+        match exec? {
+            Reply.Nil => Result.Ok(Option.None),
+            other => Result.Ok(Option.Some(other.items())),
+        }
+    }
+
+    /// `GET`: the value of `key` as text, or `None`.
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn name(client: &mut Client): Option<String> {
+    ///     client.get("name").unwrap()
+    /// }
+    /// ```
+    fn get(&mut self, key: str): Result<Option<String>, DbError> {
+        Result.Ok(self.run(Cmd.new("GET").arg(key))?.text())
+    }
+
+    /// `GET`: the value of `key` as bytes, or `None`.
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn blob(client: &mut Client): Option<List<u8>> {
+    ///     client.get_bytes("blob").unwrap()
+    /// }
+    /// ```
+    fn get_bytes(&mut self, key: str): Result<Option<List<u8>>, DbError> {
+        Result.Ok(self.run(Cmd.new("GET").arg(key))?.bytes())
+    }
+
+    /// `SET key value`.
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn store(client: &mut Client) {
+    ///     client.set("name", "Ada").unwrap()
+    /// }
+    /// ```
+    fn set(&mut self, key: str, value: str): Result<(), DbError> {
+        let _ = self.run(Cmd.new("SET").arg(key).arg(value))?
+        Result.Ok(())
+    }
+
+    /// `SET key value` with binary data.
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn store(client: &mut Client) {
+    ///     client.set_bytes("blob", [0 as u8, 1].to_list().as_slice()).unwrap()
+    /// }
+    /// ```
+    fn set_bytes(&mut self, key: str, value: [u8]): Result<(), DbError> {
+        let _ = self.run(Cmd.new("SET").arg(key).arg_bytes(value))?
+        Result.Ok(())
+    }
+
+    /// `SET key value EX seconds`: the key expires after `seconds`.
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn session(client: &mut Client) {
+    ///     client.set_ex("session", "token", 3600).unwrap()
+    /// }
+    /// ```
+    fn set_ex(&mut self, key: str, value: str, seconds: i64): Result<(), DbError> {
+        let _ = self.run(Cmd.new("SET").arg(key).arg(value).arg("EX").arg_int(seconds))?
+        Result.Ok(())
+    }
+
+    /// `SET key value NX`: sets the key only when it does not exist, and says whether it did.
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn lock(client: &mut Client): bool {
+    ///     client.set_nx("lock", "me").unwrap()
+    /// }
+    /// ```
+    fn set_nx(&mut self, key: str, value: str): Result<bool, DbError> {
+        Result.Ok(!self.run(Cmd.new("SET").arg(key).arg(value).arg("NX"))?.is_nil())
+    }
+
+    /// `DEL key`: whether the key existed.
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn forget(client: &mut Client): bool {
+    ///     client.del("name").unwrap()
+    /// }
+    /// ```
+    fn del(&mut self, key: str): Result<bool, DbError> {
+        Result.Ok((self.run(Cmd.new("DEL").arg(key))?.int() orelse 0) > 0)
+    }
+
+    /// `EXISTS key`.
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn known(client: &mut Client): bool {
+    ///     client.exists("name").unwrap()
+    /// }
+    /// ```
+    fn exists(&mut self, key: str): Result<bool, DbError> {
+        Result.Ok((self.run(Cmd.new("EXISTS").arg(key))?.int() orelse 0) > 0)
+    }
+
+    /// `INCR key`: the new value.
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn hit(client: &mut Client): i64 {
+    ///     client.incr("hits").unwrap()
+    /// }
+    /// ```
+    fn incr(&mut self, key: str): Result<i64, DbError> {
+        self.integer(Cmd.new("INCR").arg(key))
+    }
+
+    /// `INCRBY key by`: the new value.
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn add(client: &mut Client): i64 {
+    ///     client.incr_by("hits", 10).unwrap()
+    /// }
+    /// ```
+    fn incr_by(&mut self, key: str, by: i64): Result<i64, DbError> {
+        self.integer(Cmd.new("INCRBY").arg(key).arg_int(by))
+    }
+
+    /// `EXPIRE key seconds`: whether the key exists.
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn soon(client: &mut Client): bool {
+    ///     client.expire("name", 10).unwrap()
+    /// }
+    /// ```
+    fn expire(&mut self, key: str, seconds: i64): Result<bool, DbError> {
+        Result.Ok(self.integer(Cmd.new("EXPIRE").arg(key).arg_int(seconds))? == 1)
+    }
+
+    /// `TTL key`: seconds to live, -1 for a key without one, -2 for a missing key.
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn left(client: &mut Client): i64 {
+    ///     client.ttl("name").unwrap()
+    /// }
+    /// ```
+    fn ttl(&mut self, key: str): Result<i64, DbError> {
+        self.integer(Cmd.new("TTL").arg(key))
+    }
+
+    /// `HSET key field value`: whether the field is new.
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn rename(client: &mut Client): bool {
+    ///     client.hset("user:1", "name", "Ada").unwrap()
+    /// }
+    /// ```
+    fn hset(&mut self, key: str, field: str, value: str): Result<bool, DbError> {
+        Result.Ok(self.integer(Cmd.new("HSET").arg(key).arg(field).arg(value))? == 1)
+    }
+
+    /// `HGET key field`.
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn name(client: &mut Client): Option<String> {
+    ///     client.hget("user:1", "name").unwrap()
+    /// }
+    /// ```
+    fn hget(&mut self, key: str, field: str): Result<Option<String>, DbError> {
+        Result.Ok(self.run(Cmd.new("HGET").arg(key).arg(field))?.text())
+    }
+
+    /// `HGETALL key`: every field and value, in the order the server sent them.
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn fields(client: &mut Client): usize {
+    ///     client.hgetall("user:1").unwrap().len()
+    /// }
+    /// ```
+    fn hgetall(&mut self, key: str): Result<List<(String, String)>, DbError> {
+        let items = self.run(Cmd.new("HGETALL").arg(key))?.strings()
+        let mut out = List<(String, String)>.new()
+        let mut i: usize = 0
+        while i + 1 < items.len() {
+            out.push((items[i].clone(), items[i + 1].clone()))
+            i = i + 2
+        }
+        Result.Ok(out)
+    }
+
+    /// `RPUSH key value`: the length of the list.
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn enqueue(client: &mut Client): i64 {
+    ///     client.rpush("jobs", "job 1").unwrap()
+    /// }
+    /// ```
+    fn rpush(&mut self, key: str, value: str): Result<i64, DbError> {
+        self.integer(Cmd.new("RPUSH").arg(key).arg(value))
+    }
+
+    /// `LPUSH key value`: the length of the list.
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn push(client: &mut Client): i64 {
+    ///     client.lpush("jobs", "urgent").unwrap()
+    /// }
+    /// ```
+    fn lpush(&mut self, key: str, value: str): Result<i64, DbError> {
+        self.integer(Cmd.new("LPUSH").arg(key).arg(value))
+    }
+
+    /// `LPOP key`.
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn next(client: &mut Client): Option<String> {
+    ///     client.lpop("jobs").unwrap()
+    /// }
+    /// ```
+    fn lpop(&mut self, key: str): Result<Option<String>, DbError> {
+        Result.Ok(self.run(Cmd.new("LPOP").arg(key))?.text())
+    }
+
+    /// `LRANGE key start stop`.
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn all(client: &mut Client): List<String> {
+    ///     client.lrange("jobs", 0, -1).unwrap()
+    /// }
+    /// ```
+    fn lrange(&mut self, key: str, start: i64, stop: i64): Result<List<String>, DbError> {
+        Result.Ok(self.run(Cmd.new("LRANGE").arg(key).arg_int(start).arg_int(stop))?.strings())
+    }
+
+    /// `SADD key member`: whether the member is new.
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn tag(client: &mut Client): bool {
+    ///     client.sadd("tags", "db").unwrap()
+    /// }
+    /// ```
+    fn sadd(&mut self, key: str, member: str): Result<bool, DbError> {
+        Result.Ok(self.integer(Cmd.new("SADD").arg(key).arg(member))? == 1)
+    }
+
+    /// `SMEMBERS key`, sorted, so the order does not depend on the server.
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn tags(client: &mut Client): List<String> {
+    ///     client.smembers("tags").unwrap()
+    /// }
+    /// ```
+    fn smembers(&mut self, key: str): Result<List<String>, DbError> {
+        let mut members = self.run(Cmd.new("SMEMBERS").arg(key))?.strings()
+        members.sort()
+        Result.Ok(members)
+    }
+
+    /// `ZADD key score member`: whether the member is new.
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn rank(client: &mut Client): bool {
+    ///     client.zadd("board", 10.5, "ada").unwrap()
+    /// }
+    /// ```
+    fn zadd(&mut self, key: str, score: f64, member: str): Result<bool, DbError> {
+        Result.Ok(self.integer(Cmd.new("ZADD").arg(key).arg_float(score).arg(member))? == 1)
+    }
+
+    /// `ZSCORE key member`.
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn score(client: &mut Client): Option<f64> {
+    ///     client.zscore("board", "ada").unwrap()
+    /// }
+    /// ```
+    fn zscore(&mut self, key: str, member: str): Result<Option<f64>, DbError> {
+        Result.Ok(self.run(Cmd.new("ZSCORE").arg(key).arg(member))?.float())
+    }
+
+    /// `ZRANGE key start stop`: members from the lowest score.
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn top(client: &mut Client): List<String> {
+    ///     client.zrange("board", 0, 2).unwrap()
+    /// }
+    /// ```
+    fn zrange(&mut self, key: str, start: i64, stop: i64): Result<List<String>, DbError> {
+        Result.Ok(self.run(Cmd.new("ZRANGE").arg(key).arg_int(start).arg_int(stop))?.strings())
+    }
+
+    /// `PUBLISH channel message`: how many subscribers received it.
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn announce(client: &mut Client): i64 {
+    ///     client.publish("news", "hello").unwrap()
+    /// }
+    /// ```
+    fn publish(&mut self, channel: str, message: str): Result<i64, DbError> {
+        self.integer(Cmd.new("PUBLISH").arg(channel).arg(message))
+    }
+
+    priv fn integer(&mut self, command: Cmd): Result<i64, DbError> {
+        let name = command.name()
+        match self.run(command)?.int() {
+            Option.Some(n) => Result.Ok(n),
+            Option.None => Result.Err(DbError.Protocol(format("{} did not answer with an integer", name))),
+        }
+    }
+
+    priv fn subscribe_with(&mut self, verb: str, channels: &List<String>): Result<(), DbError> {
+        let mut command = Cmd.new(verb)
+        for c in channels.iter() {
+            command = command.arg(c.as_str())
+        }
+        self.stream.write_all(command.encode().as_slice())?
+        let mut confirmed: usize = 0
+        while confirmed < channels.len() {
+            let reply = read_reply(&mut self.stream)??
+            let items = reply.items()
+            let kind = if items.is_empty() { String.new() } else { items[0].text() orelse String.new() }
+            if kind == verb.to_lowercase() {
+                confirmed = confirmed + 1
+                self.subscriptions = (items[2].int() orelse 0) as usize
+            } else {
+                match message_of(&items) {
+                    Option.Some(message) => self.pending.push(message),
+                    Option.None => {}
+                }
+            }
+        }
+        Result.Ok(())
+    }
+
+    /// `SUBSCRIBE` to `channels`; their messages arrive through `next_message` (RD6). While a RESP2 connection is
+    /// subscribed it may only subscribe, unsubscribe, and ping; a RESP3 connection may run any command.
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn listen(client: &mut Client) {
+    ///     client.subscribe(&["news".to_string()].to_list()).unwrap()
+    ///     let message = client.next_message(Option.None).unwrap()
+    /// }
+    /// ```
+    fn subscribe(&mut self, channels: &List<String>): Result<(), DbError> {
+        self.subscribe_with("SUBSCRIBE", channels)
+    }
+
+    /// `PSUBSCRIBE` to channel patterns such as `news.*`.
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn listen(client: &mut Client) {
+    ///     client.psubscribe(&["news.*".to_string()].to_list()).unwrap()
+    /// }
+    /// ```
+    fn psubscribe(&mut self, patterns: &List<String>): Result<(), DbError> {
+        self.subscribe_with("PSUBSCRIBE", patterns)
+    }
+
+    /// `UNSUBSCRIBE` from `channels` (every channel when the list is empty).
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn stop(client: &mut Client) {
+    ///     client.unsubscribe(&List<String>.new()).unwrap()
+    /// }
+    /// ```
+    fn unsubscribe(&mut self, channels: &List<String>): Result<(), DbError> {
+        let mut command = Cmd.new("UNSUBSCRIBE")
+        for c in channels.iter() {
+            command = command.arg(c.as_str())
+        }
+        self.stream.write_all(command.encode().as_slice())?
+        // One confirmation per named channel, or, for every channel, confirmations until none is left (one arrives
+        // even when there was no subscription).
+        let mut confirmed: usize = 0
+        loop {
+            let reply = read_reply(&mut self.stream)??
+            let items = reply.items()
+            let kind = if items.is_empty() { String.new() } else { items[0].text() orelse String.new() }
+            if kind == "unsubscribe" || kind == "punsubscribe" {
+                confirmed = confirmed + 1
+                self.subscriptions = (items[2].int() orelse 0) as usize
+                let done = if channels.is_empty() { self.subscriptions == 0 } else { confirmed >= channels.len() }
+                if done {
+                    return Result.Ok(())
+                }
+            } else {
+                match message_of(&items) {
+                    Option.Some(message) => self.pending.push(message),
+                    Option.None => {}
+                }
+            }
+        }
+    }
+
+    /// The next message of a subscription, waiting at most `timeout` (`DbError.Timeout` after that; `None` waits as
+    /// long as it takes) (RD6).
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn poll(client: &mut Client): bool {
+    ///     client.next_message(Option.Some(Duration.from_millis(100))).is_ok()
+    /// }
+    /// ```
+    fn next_message(&mut self, timeout: Option<Duration>): Result<Message, DbError> {
+        if !self.pending.is_empty() {
+            return Result.Ok(self.pending.remove(0))
+        }
+        self.stream.set_timeout(timeout)
+        loop {
+            let reply = match read_reply(&mut self.stream) {
+                Result.Ok(reply) => reply?,
+                Result.Err(failure) => {
+                    self.stream.set_timeout(Option.None)
+                    return Result.Err(failure)
+                }
+            }
+            match message_of(&reply.items()) {
+                Option.Some(message) => {
+                    self.stream.set_timeout(Option.None)
+                    return Result.Ok(message)
+                }
+                Option.None => {}
+            }
+        }
+    }
+
+    /// Closes the connection (`QUIT` is not needed: the server sees the socket close).
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn done(client: Client) {
+    ///     client.close()
+    /// }
+    /// ```
+    fn close(self) {
+        let mut me = self
+        let stream = mem.replace(&mut me.stream, Stream.closed())
+        stream.close()
+    }
+}
+
+/// The message a pub/sub reply carries: `message channel payload` or `pmessage pattern channel payload`.
+priv fn message_of(items: &List<Reply>): Option<Message> {
+    if items.len() < 3 {
+        return Option.None
+    }
+    let kind = items[0].text() orelse String.new()
+    if kind == "message" {
+        return Option.Some(
+            Message {
+                channel: items[1].text() orelse String.new(),
+                pattern: Option.None,
+                payload: items[2].bytes() orelse List<u8>.new(),
+            },
+        )
+    }
+    if kind == "pmessage" && items.len() >= 4 {
+        return Option.Some(
+            Message {
+                channel: items[2].text() orelse String.new(),
+                pattern: items[1].text(),
+                payload: items[3].bytes() orelse List<u8>.new(),
+            },
+        )
+    }
+    Option.None
+}
+
+Client : Session {
+    fn ping(&mut self): Result<(), DbError> {
+        if self.subscriptions > 0 && self.protocol == 2 {
+            return Result.Ok(())
+        }
+        let _ = self.run(Cmd.new("PING"))?
+        Result.Ok(())
+    }
+
+    fn is_broken(&self): bool {
+        self.stream.is_broken()
+    }
+
+    /// A transaction left open with `MULTI` is discarded and unread messages are dropped. A connection that is still
+    /// subscribed is not reused: `reset` fails, so the pool closes it (RD8).
+    fn reset(&mut self): Result<(), DbError> {
+        if self.subscriptions > 0 {
+            return Result.Err(DbError.Unsupported("a subscribed connection is not returned to the pool".to_string()))
+        }
+        if self.in_multi {
+            let _ = self.run(Cmd.new("DISCARD"))?
+        }
+        self.pending.clear()
+        Result.Ok(())
+    }
+}
