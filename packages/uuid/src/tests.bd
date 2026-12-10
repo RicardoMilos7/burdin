@@ -1,0 +1,276 @@
+//! Unit tests for the `uuid` package: parsing and formatting, the variants and versions, the generators, ULIDs, and
+//! the errors. The known-answer vectors and the serialization checks are in `tests/check_uuid.py`.
+
+use uuid.{Ulid, UlidBytes, UlidError, UlidGen, Uuid, UuidBytes, UuidError, UuidFormat, UuidGen, Variant}
+
+test "nil and max are the two extremes" {
+    assert(Uuid.nil().is_nil())?
+    assert(Uuid.max().is_max())?
+    assert(Uuid.nil() < Uuid.max())?
+    assert_eq(Uuid.nil().version(), 0)?
+    assert_eq(Uuid.max().version(), 15)?
+}
+
+test "the four text forms round-trip" {
+    let id = Uuid.parse("67e55044-10b1-426f-9247-bb680e5fe0c8").unwrap()
+    assert_eq(id.to_hyphenated().as_str(), "67e55044-10b1-426f-9247-bb680e5fe0c8")?
+    assert_eq(id.to_simple().as_str(), "67e5504410b1426f9247bb680e5fe0c8")?
+    assert_eq(id.to_urn().as_str(), "urn:uuid:67e55044-10b1-426f-9247-bb680e5fe0c8")?
+    assert_eq(id.to_braced().as_str(), "{{67e55044-10b1-426f-9247-bb680e5fe0c8}}")?
+    assert_eq(Uuid.parse(id.to_simple().as_str()).unwrap(), id)?
+    assert_eq(Uuid.parse(id.to_urn().as_str()).unwrap(), id)?
+    assert_eq(Uuid.parse(id.to_braced().as_str()).unwrap(), id)?
+}
+
+test "uppercase output and case-insensitive parsing" {
+    let id = Uuid.parse("67E55044-10B1-426F-9247-BB680E5FE0C8").unwrap()
+    assert_eq(id.format_as(UuidFormat.Hyphenated, true).as_str(), "67E55044-10B1-426F-9247-BB680E5FE0C8")?
+    assert_eq(id.format_as(UuidFormat.Simple, false).as_str(), "67e5504410b1426f9247bb680e5fe0c8")?
+    assert_eq(Uuid.parse("URN:UUID:67e55044-10b1-426f-9247-bb680e5fe0c8").unwrap(), id)?
+}
+
+test "malformed text is rejected with the position of the fault" {
+    match Uuid.parse("67e55044-10b1-426f-9247-bb680e5fe0c") {
+        Result.Err(e) => assert_eq(e, UuidError.InvalidLength { len: 35 })?,
+        Result.Ok(_) => assert(false)?,
+    }
+    match Uuid.parse("67e55044x10b1-426f-9247-bb680e5fe0c8") {
+        Result.Err(e) => assert_eq(e, UuidError.InvalidHyphen { index: 8 })?,
+        Result.Ok(_) => assert(false)?,
+    }
+    match Uuid.parse("67e55044-10b1-426f-9247-bb680e5fe0cz") {
+        Result.Err(e) => assert_eq(e, UuidError.InvalidCharacter { index: 35, found: 'z' })?,
+        Result.Ok(_) => assert(false)?,
+    }
+    match Uuid.parse("{{67e55044-10b1-426f-9247-bb680e5fe0c8x") {
+        Result.Err(e) => assert_eq(
+            e,
+            UuidError.InvalidFormat { detail: String.from("a 38-character UUID must be wrapped in braces") },
+        )?,
+        Result.Ok(_) => assert(false)?,
+    }
+    match Uuid.parse("xrn:uuid:67e55044-10b1-426f-9247-bb680e5fe0c8") {
+        Result.Err(e) => assert_eq(
+            e,
+            UuidError.InvalidFormat { detail: String.from("a 45-character UUID must start with `urn:uuid:`") },
+        )?,
+        Result.Ok(_) => assert(false)?,
+    }
+    assert(Uuid.parse("").is_err())?
+}
+
+test "bytes round-trip and reject the wrong length" {
+    let id = Uuid.v4()
+    let bytes = id.to_bytes()
+    assert_eq(bytes.len(), 16)?
+    assert_eq(Uuid.from_bytes(bytes.as_slice()).unwrap(), id)?
+    let mut short = List<u8>.new()
+    short.push(1 as u8)
+    match Uuid.from_bytes(short.as_slice()) {
+        Result.Err(e) => assert_eq(e, UuidError.InvalidByteLength { len: 1 })?,
+        Result.Ok(_) => assert(false)?,
+    }
+}
+
+test "the variant comes from the top bits of byte 8" {
+    assert_eq(Uuid.from_u64_pair(0, 0x0000000000000000).variant(), Variant.Ncs)?
+    assert_eq(Uuid.from_u64_pair(0, 0x7fffffffffffffff).variant(), Variant.Ncs)?
+    assert_eq(Uuid.from_u64_pair(0, 0x8000000000000000).variant(), Variant.Rfc9562)?
+    assert_eq(Uuid.from_u64_pair(0, 0xbfffffffffffffff).variant(), Variant.Rfc9562)?
+    assert_eq(Uuid.from_u64_pair(0, 0xc000000000000000).variant(), Variant.Microsoft)?
+    assert_eq(Uuid.from_u64_pair(0, 0xdfffffffffffffff).variant(), Variant.Microsoft)?
+    assert_eq(Uuid.from_u64_pair(0, 0xe000000000000000).variant(), Variant.Future)?
+    assert_eq(Uuid.from_u64_pair(0, 0xffffffffffffffff).variant(), Variant.Future)?
+}
+
+test "version 4 has the version and RFC variant bits, and random calls differ" {
+    let a = Uuid.v4()
+    let b = Uuid.v4()
+    assert_eq(a.version(), 4)?
+    assert_eq(a.variant(), Variant.Rfc9562)?
+    assert(a != b)?
+    assert(a.unix_millis().is_none())?
+}
+
+test "name-based UUIDs are deterministic and depend on the namespace" {
+    let dns = Uuid.namespace_dns()
+    assert_eq(Uuid.v5(dns, "python.org".as_bytes()), Uuid.v5(dns, "python.org".as_bytes()))?
+    assert(Uuid.v5(dns, "python.org".as_bytes()) != Uuid.v5(Uuid.namespace_url(), "python.org".as_bytes()))?
+    assert_eq(Uuid.v5(dns, "python.org".as_bytes()).to_hyphenated().as_str(), "886313e1-3b8a-5372-9b90-0c9aee199e5d")?
+    assert_eq(Uuid.v3(dns, "python.org".as_bytes()).to_hyphenated().as_str(), "6fa459ea-ee8a-3ca4-894e-db77e160355e")?
+    assert_eq(Uuid.v3(dns, "python.org".as_bytes()).version(), 3)?
+    assert_eq(Uuid.v5(dns, "python.org".as_bytes()).version(), 5)?
+}
+
+test "version 8 takes the caller's bytes and sets the version and variant" {
+    let mut custom = List<u8>.new()
+    let mut i = 0
+    while i < 16 {
+        custom.push(0xff as u8)
+        i += 1
+    }
+    let id = Uuid.v8(custom.as_slice()).unwrap()
+    assert_eq(id.version(), 8)?
+    assert_eq(id.variant(), Variant.Rfc9562)?
+    assert_eq(id.to_hyphenated().as_str(), "ffffffff-ffff-8fff-bfff-ffffffffffff")?
+    let mut fifteen = List<u8>.new()
+    let mut j = 0
+    while j < 15 {
+        fifteen.push(0 as u8)
+        j += 1
+    }
+    assert(Uuid.v8(fifteen.as_slice()).is_err())?
+}
+
+test "the time-based fields of versions 1, 6, and 7" {
+    let v1 = Uuid.v1_from_parts(0x1ec9414c232ab00, 0x33c8, 0x9f6bdeced846)
+    assert_eq(v1.version(), 1)?
+    assert_eq(v1.gregorian_ticks(), Option.Some(0x1ec9414c232ab00))?
+    assert_eq(v1.clock_seq(), Option.Some(0x33c8))?
+    assert_eq(v1.node_id(), Option.Some(0x9f6bdeced846))?
+    assert_eq(v1.unix_millis(), Option.Some(1645557742000))?
+    let v6 = Uuid.v6_from_parts(0x1ec9414c232ab00, 0x33c8, 0x9f6bdeced846)
+    assert_eq(v6.version(), 6)?
+    assert_eq(v6.gregorian_ticks(), Option.Some(0x1ec9414c232ab00))?
+    assert_eq(v6.unix_millis(), Option.Some(1645557742000))?
+    assert_eq(v6.clock_seq(), Option.Some(0x33c8))?
+    assert_eq(v6.node_id(), Option.Some(0x9f6bdeced846))?
+    let v7 = Uuid.v7_from_parts(1645557742000, 0xcc3, 0x18c4dc0c0c07398f)
+    assert_eq(v7.unix_millis(), Option.Some(1645557742000))?
+    assert_eq(v7.gregorian_ticks(), Option.None)?
+    assert_eq(v7.node_id(), Option.None)?
+    assert_eq(v7.clock_seq(), Option.None)?
+}
+
+test "a version 1 timestamp before 1970 has no Unix time" {
+    let id = Uuid.v1_from_parts(10, 0, 0)
+    assert_eq(id.unix_millis(), Option.None)?
+}
+
+test "UUIDs from one version 7 generator sort in creation order" {
+    let mut gen = UuidGen.new()
+    let mut previous = gen.v7()
+    let mut i = 0
+    while i < 3000 {
+        let next = gen.v7()
+        assert(previous < next)?
+        previous = next
+        i += 1
+    }
+}
+
+test "version 1 and version 6 from one generator are strictly increasing" {
+    let mut gen = UuidGen.with_node(0x9f6bdeced846, 0x33c8)
+    let mut last1 = gen.v1()
+    let mut last6 = gen.v6()
+    assert_eq(last1.node_id(), Option.Some(0x9f6bdeced846))?
+    assert_eq(last6.clock_seq(), Option.Some(0x33c8))?
+    let mut i = 0
+    while i < 2000 {
+        let a = gen.v1()
+        assert(a.gregorian_ticks().unwrap() > last1.gregorian_ticks().unwrap())?
+        last1 = a
+        let b = gen.v6()
+        assert(b.gregorian_ticks().unwrap() > last6.gregorian_ticks().unwrap())?
+        last6 = b
+        i += 1
+    }
+}
+
+test "a generator's node has the multicast bit when it is random" {
+    let mut gen = UuidGen.new()
+    let node = gen.v1().node_id().unwrap()
+    assert(node & 0x010000000000 != 0)?
+}
+
+test "ULID text round-trips, and the nil and max values are fixed" {
+    let id = Ulid.parse("01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap()
+    assert_eq(id.to_string().as_str(), "01ARZ3NDEKTSV4RRFFQ69G5FAV")?
+    assert_eq(id.unix_millis(), 1469922850259)?
+    assert_eq(Ulid.nil().to_string().as_str(), "00000000000000000000000000")?
+    assert_eq(Ulid.max().to_string().as_str(), "7ZZZZZZZZZZZZZZZZZZZZZZZZZ")?
+    assert_eq(Ulid.parse("7zzzzzzzzzzzzzzzzzzzzzzzzz").unwrap(), Ulid.max())?
+}
+
+test "ULID text is case-insensitive and reads the aliases" {
+    assert_eq(Ulid.parse("01arz3ndektsv4rrffq69g5fav").unwrap(), Ulid.parse("01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap())?
+    // `I` and `L` read as `1`, and `O` reads as `0`.
+    assert_eq(Ulid.parse("0OOOOOOOOOOOOOOOOOOOOOOOOO").unwrap(), Ulid.parse("00000000000000000000000000").unwrap())?
+    assert_eq(Ulid.parse("0IIIIIIIIIIIIIIIIIIIIIIIII").unwrap(), Ulid.parse("01111111111111111111111111").unwrap())?
+}
+
+test "ULID parsing rejects bad length, bad characters, and overflow" {
+    match Ulid.parse("01ARZ3NDEKTSV4RRFFQ69G5FA") {
+        Result.Err(e) => assert_eq(e, UlidError.InvalidLength { len: 25 })?,
+        Result.Ok(_) => assert(false)?,
+    }
+    match Ulid.parse("01ARZ3NDEKTSV4RRFFQ69G5FAU") {
+        Result.Err(e) => assert_eq(e, UlidError.InvalidCharacter { index: 25, found: 'U' })?,
+        Result.Ok(_) => assert(false)?,
+    }
+    match Ulid.parse("8ZZZZZZZZZZZZZZZZZZZZZZZZZ") {
+        Result.Err(e) => assert_eq(e, UlidError.Overflow)?,
+        Result.Ok(_) => assert(false)?,
+    }
+}
+
+test "ULID timestamps are 48 bits" {
+    assert(Ulid.from_parts(0xffffffffffff, 0, 0).is_ok())?
+    match Ulid.from_parts(0x1000000000000, 0, 0) {
+        Result.Err(e) => assert_eq(e, UlidError.TimestampOverflow { millis: 0x1000000000000 })?,
+        Result.Ok(_) => assert(false)?,
+    }
+}
+
+test "ULID bytes round-trip and the random part is 10 bytes" {
+    let id = Ulid.from_parts(1469922850259, 0xabcd, 0x0123456789abcdef).unwrap()
+    let bytes = id.to_bytes()
+    assert_eq(bytes.len(), 16)?
+    assert_eq(Ulid.from_bytes(bytes.as_slice()).unwrap(), id)?
+    assert_eq(id.random().len(), 10)?
+    assert_eq(id.random()[0], 0xab as u8)?
+    let mut one = List<u8>.new()
+    one.push(0 as u8)
+    assert(Ulid.from_bytes(one.as_slice()).is_err())?
+}
+
+test "a monotonic ULID generator keeps order within one millisecond" {
+    let mut gen = UlidGen.new()
+    let a = gen.next_at(1000).unwrap()
+    let b = gen.next_at(1000).unwrap()
+    let c = gen.next_at(999).unwrap()
+    assert(a < b && b < c)?
+    assert_eq(c.unix_millis(), 1000)?
+    let d = gen.next_at(1001).unwrap()
+    assert_eq(d.unix_millis(), 1001)?
+    assert(c < d)?
+}
+
+test "a carry from the low random word moves into the high random word" {
+    let id = Ulid.from_parts(5, 0, 0xffffffffffffffff).unwrap().increment().unwrap()
+    assert_eq(id.random()[1], 1 as u8)?
+    assert_eq(id.random()[2], 0 as u8)?
+    assert_eq(id.unix_millis(), 5)?
+}
+
+test "a monotonic ULID runs out of random bits only at the very end" {
+    let mut gen = UlidGen.new()
+    let mut last = gen.next_at(5).unwrap()
+    let mut i = 0
+    while i < 500 {
+        let id = gen.next_at(5).unwrap()
+        assert(last < id)?
+        last = id
+        i += 1
+    }
+    assert(Ulid.max().increment().is_err())?
+    match Ulid.max().increment() {
+        Result.Err(e) => assert_eq(e, UlidError.RandomOverflow)?,
+        Result.Ok(_) => assert(false)?,
+    }
+}
+
+test "UUID and ULID wrappers serialize their bytes" {
+    assert_eq(UuidBytes { value: Uuid.nil() }.value, Uuid.nil())?
+    assert_eq(UlidBytes { value: Ulid.nil() }.value, Ulid.nil())?
+}

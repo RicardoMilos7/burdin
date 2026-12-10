@@ -1,0 +1,23 @@
+# op TAB text TAB - TAB - TAB expected (canonical text, or ERR <Variant>)
+parse	00000000-0000-0000-0000-000000000000	-	-	00000000-0000-0000-0000-000000000000
+parse	ffffffff-ffff-ffff-ffff-ffffffffffff	-	-	ffffffff-ffff-ffff-ffff-ffffffffffff
+parse	6ba7b810-9dad-11d1-80b4-00c04fd430c8	-	-	6ba7b810-9dad-11d1-80b4-00c04fd430c8
+parse	6BA7B810-9DAD-11D1-80B4-00C04FD430C8	-	-	6ba7b810-9dad-11d1-80b4-00c04fd430c8
+parse	6ba7b8109dad11d180b400c04fd430c8	-	-	6ba7b810-9dad-11d1-80b4-00c04fd430c8
+parse	urn:uuid:6ba7b810-9dad-11d1-80b4-00c04fd430c8	-	-	6ba7b810-9dad-11d1-80b4-00c04fd430c8
+parse	URN:UUID:6BA7B810-9DAD-11D1-80B4-00C04FD430C8	-	-	6ba7b810-9dad-11d1-80b4-00c04fd430c8
+parse	{6ba7b810-9dad-11d1-80b4-00c04fd430c8}	-	-	6ba7b810-9dad-11d1-80b4-00c04fd430c8
+parse	{6BA7B810-9DAD-11D1-80B4-00C04FD430C8}	-	-	6ba7b810-9dad-11d1-80b4-00c04fd430c8
+parse	1ec9414c-232a-6b00-b3c8-9f6bdeced846	-	-	1ec9414c-232a-6b00-b3c8-9f6bdeced846
+parse	017f22e2-79b0-7cc3-98c4-dc0c0c07398f	-	-	017f22e2-79b0-7cc3-98c4-dc0c0c07398f
+parse	6ba7b810-9dad-11d1-80b4-00c04fd430c	-	-	ERR InvalidLength
+parse	6ba7b810-9dad-11d1-80b4-00c04fd430c8a	-	-	ERR InvalidLength
+parse	6ba7b8109dad11d180b400c04fd430c	-	-	ERR InvalidLength
+parse	6ba7b810x9dad-11d1-80b4-00c04fd430c8	-	-	ERR InvalidHyphen
+parse	6ba7b810-9dad-11d1-80b4-00c04fd430cg	-	-	ERR InvalidCharacter
+parse	6ba7b810-9dad-11d1-80b4-00c04fd430c8 	-	-	ERR InvalidLength
+parse	xrn:uuid:6ba7b810-9dad-11d1-80b4-00c04fd430c8	-	-	ERR InvalidFormat
+parse	{6ba7b810-9dad-11d1-80b4-00c04fd430c8	-	-	ERR InvalidLength
+parse	{6ba7b810-9dad-11d1-80b4-00c04fd430c8x	-	-	ERR InvalidFormat
+parse	6ba7b810-9dad-11d1-80b4-00c04fd430c8}	-	-	ERR InvalidLength
+parse		-	-	ERR InvalidLength

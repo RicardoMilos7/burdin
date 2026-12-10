@@ -1,0 +1,328 @@
+use filter.{EnvFilter}
+use log.{
+    Field,
+    LEVEL_DEBUG,
+    LEVEL_ERROR,
+    LEVEL_INFO,
+    LEVEL_OFF,
+    LEVEL_TRACE,
+    Level,
+    Logger,
+    Record,
+    Span,
+    debug_val,
+    display,
+    flag,
+    int,
+    kv,
+    level_enabled,
+}
+use sink.{
+    FormatKind,
+    MemorySink,
+    MultiSink,
+    NonBlockingSink,
+    SinkBox,
+    format_compact,
+    format_json,
+    format_pretty,
+    format_timestamp_utc,
+}
+
+priv struct UserId : Debug {
+    raw: u64,
+}
+
+UserId : Display {
+    fn fmt(&self, f: &mut fmt.Formatter) {
+        f.write_str(format("usr_{self.raw}").as_str())
+    }
+}
+
+test "level parsing and severity" {
+    assert_eq(Level.parse("off").unwrap(), Level.Off)?
+    assert_eq(Level.parse("ERROR").unwrap(), Level.Error)?
+    assert_eq(Level.parse("err").unwrap(), Level.Error)?
+    assert_eq(Level.parse("warn").unwrap(), Level.Warn)?
+    assert_eq(Level.parse("WARNING").unwrap(), Level.Warn)?
+    assert_eq(Level.parse("Info").unwrap(), Level.Info)?
+    assert_eq(Level.parse("debug").unwrap(), Level.Debug)?
+    assert_eq(Level.parse("  trace  ").unwrap(), Level.Trace)?
+
+    assert(Level.parse("verbose").is_err())?
+    assert_eq(Level.Off.severity(), 0)?
+    assert_eq(Level.Error.severity(), 1)?
+    assert_eq(Level.Warn.severity(), 2)?
+    assert_eq(Level.Info.severity(), 3)?
+    assert_eq(Level.Debug.severity(), 4)?
+    assert_eq(Level.Trace.severity(), 5)?
+    assert_eq(format("{}", Level.Warn).as_str(), "WARN")?
+}
+
+test "env filter parsing and longest prefix matching" {
+    let filter = EnvFilter.parse("warn,http=debug,http.client=trace,db=off").unwrap()
+
+    assert(filter.matches(Level.Error, "app"))?
+    assert(filter.matches(Level.Warn, "app"))?
+    assert(!filter.matches(Level.Info, "app"))?
+
+    // Exact and prefix matches for `http`
+    assert(filter.matches(Level.Debug, "http"))?
+    assert(filter.matches(Level.Debug, "http.server"))?
+    assert(!filter.matches(Level.Trace, "http.server"))?
+
+    // Longer prefix `http.client` overrides `http`
+    assert(filter.matches(Level.Trace, "http.client"))?
+    assert(filter.matches(Level.Trace, "http.client.pool"))?
+
+    // Boundary check: `http2` must not match `http`
+    assert(!filter.matches(Level.Debug, "http2"))?
+    assert(filter.matches(Level.Warn, "http2"))?
+
+    // `db=off` suppresses even Error
+    assert(!filter.matches(Level.Error, "db"))?
+    assert(!filter.matches(Level.Error, "db.postgres"))?
+
+    assert_eq(filter.max_level(), Level.Trace)?
+}
+
+test "env filter errors on invalid directives" {
+    assert(EnvFilter.parse("http=").is_err())?
+    assert(EnvFilter.parse("=debug").is_err())?
+    assert(EnvFilter.parse("http=bogus").is_err())?
+    assert(EnvFilter.parse("notalevel").is_err())?
+}
+
+test "env filter from_env reads BURDIN_LOG" {
+    let prev = env.get("BURDIN_LOG")
+    let _ = env.set("BURDIN_LOG", "error,net=debug")
+    let f = EnvFilter.from_env()
+    assert(!f.matches(Level.Warn, "app"))?
+    assert(f.matches(Level.Error, "app"))?
+    assert(f.matches(Level.Debug, "net.tls"))?
+
+    match prev {
+        Option.Some(v) => {
+            let _ = env.set("BURDIN_LOG", v.as_str())
+        }
+        Option.None => {
+            let _ = env.remove("BURDIN_LOG")
+        }
+    }
+}
+
+test "structured fields with display and debug" {
+    let uid = UserId { raw: 42 }
+    let f_disp = Field.from_display("user", &uid)
+    let f_dbg = Field.from_debug("user_dbg", &uid)
+    let f_int = Field.int("latency_ms", -5)
+    let f_uint = Field.uint("bytes", 1024)
+    let f_float = Field.float("ratio", 0.5)
+    let f_bool = Field.bool("ok", true)
+
+    assert_eq(format("{}", f_disp.value).as_str(), "usr_42")?
+    assert(format("{}", f_dbg.value).contains("42"))?
+    assert_eq(format("{}", f_int.value).as_str(), "-5")?
+    assert_eq(format("{}", f_uint.value).as_str(), "1024")?
+    assert_eq(format("{}", f_float.value).as_str(), "0.5")?
+    assert_eq(format("{}", f_bool.value).as_str(), "true")?
+}
+
+test "compact, pretty, and json formatting" {
+    // 2026-01-02T03:04:05.067Z = 1767323045 seconds + 67_000_000 nanos
+    let ts: i64 = 1_767_323_045_067_000_000
+    assert_eq(format_timestamp_utc(ts).as_str(), "2026-01-02T03:04:05.067Z")?
+
+    let mut rec = Record.with_timestamp(ts, Level.Info, "http.server", "handled \"req\"")
+    rec.fields.push(Field.int("status", 200))
+    rec.fields.push(Field.str("path", "/api/v1"))
+    rec.fields.push(Field.str("note", "hello world"))
+    rec.fields.push(Field.bool("cached", false))
+
+    let compact = format_compact(&rec)
+    assert_eq(
+        compact.as_str(),
+        "2026-01-02T03:04:05.067Z INFO http.server handled \"req\" status=200 path=/api/v1 note=\"hello world\" cached=false",
+    )?
+
+    let pretty_plain = format_pretty(&rec, false)
+    assert(pretty_plain.contains("2026-01-02T03:04:05.067Z INFO  http.server: handled \"req\""))?
+    assert(pretty_plain.contains("status=200"))?
+
+    let pretty_ansi = format_pretty(&rec, true)
+    assert(pretty_ansi.contains("http.server"))?
+    assert(pretty_ansi.len() > pretty_plain.len())?
+
+    let json_line = format_json(&rec)
+    assert_eq(
+        json_line.as_str(),
+        "{{\"timestamp\":\"2026-01-02T03:04:05.067Z\",\"level\":\"INFO\",\"target\":\"http.server\",\"message\":\"handled \\\"req\\\"\",\"fields\":{{\"status\":200,\"path\":\"/api/v1\",\"note\":\"hello world\",\"cached\":false}}}}",
+    )?
+}
+
+test "spans propagate across scheduler tasks" {
+    let sink = MemorySink.new(FormatKind.Json)
+    let logger = Logger.builder().filter_spec("debug").target("http").sink(sink.clone()).build()
+
+    let root = logger.span("request").str("req_id", "abc-123")
+    assert_eq(root.depth(), 1)?
+    assert(root.parent_id().is_none())?
+
+    let child = root.child("auth").uint("user_id", 7)
+    assert_eq(child.depth(), 2)?
+    assert_eq(child.parent_id(), Option.Some(root.id()))?
+
+    let handle = child.spawn(|s: Span| {
+        task.yield()
+        let inner = s.child("db_query")
+        inner.info_event("fetched profile").int("rows", 1).send()
+        inner.depth()
+    })
+
+    let depth = handle.join()
+    assert_eq(depth, 3)?
+
+    let recs = sink.records()
+    assert_eq(recs.len(), 1)?
+    assert_eq(recs[0].message.as_str(), "fetched profile")?
+    assert_eq(recs[0].spans.len(), 3)?
+    assert_eq(recs[0].spans[0].name.as_str(), "request")?
+    assert_eq(recs[0].spans[1].name.as_str(), "auth")?
+    assert_eq(recs[0].spans[2].name.as_str(), "db_query")?
+    assert_eq(recs[0].spans[1].parent_id, Option.Some(recs[0].spans[0].id))?
+    assert_eq(recs[0].spans[2].parent_id, Option.Some(recs[0].spans[1].id))?
+
+    let lines = sink.lines()
+    assert(lines[0].contains("\"spans\":["))?
+    assert(lines[0].contains("\"req_id\":\"abc-123\""))?
+    assert(lines[0].contains("\"db_query\""))?
+    assert(lines[0].contains("\"rows\":1"))?
+}
+
+test "multi sink fans out to multiple formats" {
+    let mem_compact = MemorySink.new(FormatKind.Compact)
+    let mem_json = MemorySink.new(FormatKind.Json)
+
+    let mut sinks = List<SinkBox>.new()
+    sinks.push(SinkBox.new(mem_compact.clone()))
+    sinks.push(SinkBox.new(mem_json.clone()))
+
+    let logger = Logger.builder().level(Level.Info).target("app").sink(MultiSink.new(sinks)).build()
+    logger.info("started")
+    logger.debug("filtered out")
+
+    assert_eq(mem_compact.len(), 1)?
+    assert_eq(mem_json.len(), 1)?
+    assert(mem_compact.lines()[0].contains("INFO app started"))?
+    assert(mem_json.lines()[0].contains("\"message\":\"started\""))?
+}
+
+test "rolling file sink rotates on max_bytes and enforces max_files" {
+    let base = "rolling_test.log"
+    let logger = Logger
+        .builder()
+        .level(Level.Info)
+        .target("worker")
+        .rolling_file(base, 80, 2, FormatKind.Compact)
+        .build()
+
+    let mut i: i64 = 0
+    while i < 8 {
+        logger.info_event("event payload").int("seq", i).send()
+        i = i + 1
+    }
+
+    assert(fs.exists("rolling_test.log"))?
+    assert(fs.exists("rolling_test.log.1"))?
+    assert(fs.exists("rolling_test.log.2"))?
+    assert(!fs.exists("rolling_test.log.3"))?
+
+    let active = io.read_to_string("rolling_test.log").unwrap()
+    assert(active.contains("seq=7"))?
+}
+
+test "non-blocking sink delivers asynchronously and shuts down cleanly" {
+    let mem = MemorySink.new(FormatKind.Compact)
+    let nb = NonBlockingSink.new(mem.clone(), 64)
+    let logger = Logger.builder().level(Level.Info).target("async").sink(nb.clone()).build()
+
+    let mut i: i64 = 0
+    while i < 10 {
+        logger.info_event("msg").int("n", i).send()
+        i = i + 1
+    }
+
+    logger.flush()
+    assert_eq(mem.len(), 10)?
+    assert_eq(nb.dropped_count(), 0)?
+
+    nb.shutdown()
+    logger.info("after shutdown")
+    assert_eq(nb.dropped_count(), 1)?
+    assert_eq(mem.len(), 10)?
+}
+
+test "fluent events, inline fields, and contextual child loggers" {
+    let mem = MemorySink.new(FormatKind.Json)
+    let base = Logger
+        .builder()
+        .filter_spec("info,http=debug")
+        .target("app")
+        .sink(mem.clone())
+        .build()
+        .with_str("service", "billing")
+
+    let http = base.with_target("http.server").with_int("port", 8080)
+    let uid = UserId { raw: 9 }
+
+    let ev = http.debug_event("request").str("method", "POST").display("user", &uid)
+    ev.debug_val("raw", &uid).bool("tls", true).send()
+
+    let resp_fields = [
+        int("status", 201),
+        kv("path", "/charge"),
+        flag("ok", true),
+        display("user", &uid),
+        debug_val("raw", &uid),
+    ]
+    http.info_with("response", resp_fields[0..resp_fields.len()])
+
+    // Filtered out on default target `app`
+    base.debug("hidden")
+
+    assert_eq(mem.len(), 2)?
+    let lines = mem.lines()
+    assert(lines[0].contains("\"target\":\"http.server\""))?
+    assert(lines[0].contains("\"service\":\"billing\""))?
+    assert(lines[0].contains("\"port\":8080"))?
+    assert(lines[0].contains("\"method\":\"POST\""))?
+    assert(lines[0].contains("\"user\":\"usr_9\""))?
+    assert(lines[0].contains("\"tls\":true"))?
+    assert(lines[1].contains("\"status\":201"))?
+    assert(lines[1].contains("\"path\":\"/charge\""))?
+    assert(lines[1].contains("\"ok\":true"))?
+}
+
+const COMPTIME_MAX_LEVEL: u8 = LEVEL_INFO
+
+test "zero-cost compile-time disabled path" {
+    let mut evaluated: i32 = 0
+
+    if level_enabled(COMPTIME_MAX_LEVEL, LEVEL_DEBUG) {
+        evaluated = evaluated + 1
+    }
+    if level_enabled(COMPTIME_MAX_LEVEL, LEVEL_TRACE) {
+        evaluated = evaluated + 1
+    }
+    if level_enabled(COMPTIME_MAX_LEVEL, LEVEL_INFO) {
+        evaluated = evaluated + 10
+    }
+    if level_enabled(COMPTIME_MAX_LEVEL, LEVEL_ERROR) {
+        evaluated = evaluated + 100
+    }
+    if level_enabled(LEVEL_OFF, LEVEL_ERROR) {
+        evaluated = evaluated + 1000
+    }
+
+    assert_eq(evaluated, 110)?
+}
