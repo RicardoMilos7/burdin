@@ -1,0 +1,605 @@
+// `.env` file reader, process-environment loader, and serialization-framework
+// deserializer (issue #541).
+
+use de.DotenvDeserializer
+
+/// Errors produced when parsing or loading `.env` files.
+error enum DotenvError {
+    Syntax { line: usize, message: String } "dotenv syntax error on line {line}: {message}",
+    Io { message: String } "io error: {message}",
+    Env { message: String } "environment error: {message}",
+}
+
+/// Parses `.env` text into a `Map<String, String>`.
+///
+/// Later definitions of the same key overwrite earlier ones. Variable expansion
+/// (`${VAR}`, `$VAR`, `${VAR:-default}`, `${VAR-default}`) resolves against
+/// variables already defined in the same input first, then `env.get`.
+fn parse(text: str): Result<Map<String, String>, DotenvError> {
+    let entries = parse_entries(text)?
+    let mut out = Map<String, String>.new()
+    let mut i: usize = 0
+    while i < entries.len() {
+        let (k, v) = entries[i].clone()
+        out.insert(k, v)
+        i = i + 1
+    }
+    Result.Ok(out)
+}
+
+/// Parses a `.env` file from disk into a `Map<String, String>`.
+fn parse_file(path: str): Result<Map<String, String>, DotenvError> {
+    match io.read_to_string(path) {
+        Result.Ok(content) => parse(content.as_str()),
+        Result.Err(e) => Result.Err(DotenvError.Io { message: format("{e}") }),
+    }
+}
+
+/// Parses `.env` text into an ordered list of `(key, value)` pairs.
+fn parse_entries(text: str): Result<List<(String, String)>, DotenvError> {
+    let has_bom = {
+        let b = text.as_bytes()
+        b.len() >= 3 && b[0] == 239 && b[1] == 187 && b[2] == 191
+    }
+    let input = if has_bom { text[3..text.len()] } else { text }
+    let bytes = input.as_bytes()
+    let mut i: usize = 0
+    let mut line: usize = 1
+    let mut entries = List<(String, String)>.new()
+    let mut vars = Map<String, String>.new()
+
+    while i < bytes.len() {
+        // Skip horizontal whitespace
+        while i < bytes.len() && (bytes[i] == 32 || bytes[i] == 9) {
+            i = i + 1
+        }
+        if i >= bytes.len() {
+            break
+        }
+        // Empty line
+        if bytes[i] == 10 {
+            i = i + 1
+            line = line + 1
+            continue
+        }
+        if bytes[i] == 13 {
+            i = i + 1
+            if i < bytes.len() && bytes[i] == 10 {
+                i = i + 1
+            }
+            line = line + 1
+            continue
+        }
+        // Comment line
+        if bytes[i] == 35 {
+            while i < bytes.len() && bytes[i] != 10 {
+                i = i + 1
+            }
+            if i < bytes.len() && bytes[i] == 10 {
+                i = i + 1
+                line = line + 1
+            }
+            continue
+        }
+
+        let entry_line = line
+
+        // Optional `export` prefix followed by horizontal whitespace
+        if i + 6 < bytes.len() && input[i..i + 6] == "export" && (bytes[i + 6] == 32 || bytes[i + 6] == 9) {
+            i = i + 6
+            while i < bytes.len() && (bytes[i] == 32 || bytes[i] == 9) {
+                i = i + 1
+            }
+        }
+
+        // Read key up to `=` or newline
+        let key_start = i
+        while i < bytes.len() && bytes[i] != 61 && bytes[i] != 10 && bytes[i] != 13 {
+            i = i + 1
+        }
+        if i >= bytes.len() || bytes[i] != 61 {
+            return Result.Err(DotenvError.Syntax {
+                line: entry_line,
+                message: String.from("expected '=' in assignment"),
+            })
+        }
+        let key = input[key_start..i].trim()
+        if !is_valid_key(key) {
+            return Result.Err(DotenvError.Syntax {
+                line: entry_line,
+                message: format("invalid variable name '{key}'"),
+            })
+        }
+        // Consume '='
+        i = i + 1
+
+        // Skip horizontal whitespace after '='
+        while i < bytes.len() && (bytes[i] == 32 || bytes[i] == 9) {
+            i = i + 1
+        }
+
+        let value = if i >= bytes.len() || bytes[i] == 10 || bytes[i] == 13 {
+            // Empty value
+            if i < bytes.len() && bytes[i] == 13 {
+                i = i + 1
+            }
+            if i < bytes.len() && bytes[i] == 10 {
+                i = i + 1
+                line = line + 1
+            }
+            String.new()
+        } else if bytes[i] == 34 {
+            // Double-quoted value (multiline, escapes, expansion)
+            i = i + 1
+            let mut raw = String.new()
+            let mut closed = false
+            while i < bytes.len() {
+                let b = bytes[i]
+                if b == 92 {
+                    if i + 1 >= bytes.len() {
+                        return Result.Err(DotenvError.Syntax {
+                            line: entry_line,
+                            message: String.from("trailing backslash in double-quoted value"),
+                        })
+                    }
+                    let next = bytes[i + 1]
+                    if next == 110 {
+                        raw.push('\n')
+                        i = i + 2
+                    } else if next == 114 {
+                        raw.push('\r')
+                        i = i + 2
+                    } else if next == 116 {
+                        raw.push('\t')
+                        i = i + 2
+                    } else if next == 92 {
+                        raw.push('\\')
+                        i = i + 2
+                    } else if next == 34 {
+                        raw.push('"')
+                        i = i + 2
+                    } else if next == 36 {
+                        // Sentinel for escaped '$' so expansion leaves it literal
+                        raw.push('\0')
+                        i = i + 2
+                    } else {
+                        raw.push('\\')
+                        raw.push((next as u32).to_char().unwrap())
+                        i = i + 2
+                    }
+                    continue
+                }
+                if b == 34 {
+                    closed = true
+                    i = i + 1
+                    break
+                }
+                if b == 13 {
+                    if i + 1 < bytes.len() && bytes[i + 1] == 10 {
+                        raw.push('\n')
+                        i = i + 2
+                        line = line + 1
+                        continue
+                    }
+                }
+                if b == 10 {
+                    raw.push('\n')
+                    i = i + 1
+                    line = line + 1
+                    continue
+                }
+                let start = i
+                i = i + 1
+                while i < bytes.len() && bytes[i] != 92 && bytes[i] != 34 && bytes[i] != 10 && bytes[i] != 13 {
+                    i = i + 1
+                }
+                raw.push_str(input[start..i])
+            }
+            if !closed {
+                return Result.Err(DotenvError.Syntax {
+                    line: entry_line,
+                    message: String.from("unterminated double-quoted value"),
+                })
+            }
+            // Consume trailing whitespace / inline comment to end of line
+            let (next_i, next_line) = consume_trailing_after_quote(input, i, line, entry_line)?
+            i = next_i
+            line = next_line
+            expand_vars(raw.as_str(), &vars)
+        } else if bytes[i] == 39 || bytes[i] == 96 {
+            // Single-quoted or backtick-quoted value (multiline, raw/literal, no expansion)
+            let quote = bytes[i]
+            i = i + 1
+            let mut raw = String.new()
+            let mut closed = false
+            while i < bytes.len() {
+                let b = bytes[i]
+                if b == quote {
+                    closed = true
+                    i = i + 1
+                    break
+                }
+                if b == 13 {
+                    if i + 1 < bytes.len() && bytes[i + 1] == 10 {
+                        raw.push('\n')
+                        i = i + 2
+                        line = line + 1
+                        continue
+                    }
+                }
+                if b == 10 {
+                    raw.push('\n')
+                    i = i + 1
+                    line = line + 1
+                    continue
+                }
+                let start = i
+                i = i + 1
+                while i < bytes.len() && bytes[i] != quote && bytes[i] != 10 && bytes[i] != 13 {
+                    i = i + 1
+                }
+                raw.push_str(input[start..i])
+            }
+            if !closed {
+                return Result.Err(DotenvError.Syntax {
+                    line: entry_line,
+                    message: String.from("unterminated quoted value"),
+                })
+            }
+            let (next_i, next_line) = consume_trailing_after_quote(input, i, line, entry_line)?
+            i = next_i
+            line = next_line
+            raw
+        } else {
+            // Unquoted value to end of line, stripping inline `#` comment preceded by whitespace
+            let val_start = i
+            while i < bytes.len() && bytes[i] != 10 && bytes[i] != 13 {
+                i = i + 1
+            }
+            let raw_slice = input[val_start..i]
+            if i < bytes.len() && bytes[i] == 13 {
+                i = i + 1
+            }
+            if i < bytes.len() && bytes[i] == 10 {
+                i = i + 1
+                line = line + 1
+            }
+            let stripped = strip_inline_comment(raw_slice).trim_end()
+            expand_vars(stripped, &vars)
+        }
+
+        let k_owned = key.to_string()
+        vars.insert(k_owned.clone(), value.clone())
+        entries.push((k_owned, value))
+    }
+
+    Result.Ok(entries)
+}
+
+/// Loads `.env` from the current directory into the process environment without
+/// overriding variables that are already set. Returns the number of variables set.
+fn load(): Result<usize, DotenvError> {
+    load_file(".env")
+}
+
+/// Loads the `.env` file at `path` into the process environment without overriding
+/// variables that are already set. Returns the number of variables set.
+fn load_file(path: str): Result<usize, DotenvError> {
+    match io.read_to_string(path) {
+        Result.Ok(content) => load_str(content.as_str()),
+        Result.Err(e) => Result.Err(DotenvError.Io { message: format("{e}") }),
+    }
+}
+
+/// Parses `text` and loads its variables into the process environment without
+/// overriding variables that are already set. Returns the number of variables set.
+fn load_str(text: str): Result<usize, DotenvError> {
+    let entries = parse_entries(text)?
+    let mut set_count: usize = 0
+    let mut i: usize = 0
+    while i < entries.len() {
+        let (k, v) = entries[i].clone()
+        if env.get(k.as_str()).is_none() {
+            match env.set(k.as_str(), v.as_str()) {
+                Result.Ok(_) => set_count = set_count + 1,
+                Result.Err(e) => return Result.Err(DotenvError.Env { message: format("{e}") }),
+            }
+        }
+        i = i + 1
+    }
+    Result.Ok(set_count)
+}
+
+/// Loads the `.env` file at `path` into the process environment, overriding
+/// existing variables. Returns the number of variables set.
+fn load_file_override(path: str): Result<usize, DotenvError> {
+    match io.read_to_string(path) {
+        Result.Ok(content) => load_str_override(content.as_str()),
+        Result.Err(e) => Result.Err(DotenvError.Io { message: format("{e}") }),
+    }
+}
+
+/// Parses `text` and loads its variables into the process environment, overriding
+/// existing variables. Returns the number of variables set.
+fn load_str_override(text: str): Result<usize, DotenvError> {
+    let entries = parse_entries(text)?
+    let mut set_count: usize = 0
+    let mut i: usize = 0
+    while i < entries.len() {
+        let (k, v) = entries[i].clone()
+        match env.set(k.as_str(), v.as_str()) {
+            Result.Ok(_) => set_count = set_count + 1,
+            Result.Err(e) => return Result.Err(DotenvError.Env { message: format("{e}") }),
+        }
+        i = i + 1
+    }
+    Result.Ok(set_count)
+}
+
+/// Deserializes `T` from `.env` text, lowercasing keys to match Burdin `snake_case` struct fields.
+fn from_str<T: Deserialize>(text: str): Result<T, DeError> {
+    let vars = match parse(text) {
+        Result.Ok(m) => m,
+        Result.Err(e) => return Result.Err(DeError.new(format("{e}"))),
+    }
+    from_map(&vars)
+}
+
+/// Deserializes `T` from `.env` text, preserving exact key casing.
+fn from_str_exact<T: Deserialize>(text: str): Result<T, DeError> {
+    let vars = match parse(text) {
+        Result.Ok(m) => m,
+        Result.Err(e) => return Result.Err(DeError.new(format("{e}"))),
+    }
+    from_map_exact(&vars)
+}
+
+/// Deserializes `T` from a `.env` file on disk, lowercasing keys to match struct fields.
+fn from_file<T: Deserialize>(path: str): Result<T, DeError> {
+    let vars = match parse_file(path) {
+        Result.Ok(m) => m,
+        Result.Err(e) => return Result.Err(DeError.new(format("{e}"))),
+    }
+    from_map(&vars)
+}
+
+/// Deserializes `T` from a parsed `Map<String, String>`, lowercasing keys to match struct fields.
+fn from_map<T: Deserialize>(vars: &Map<String, String>): Result<T, DeError> {
+    let mut entries = List<(String, String)>.new()
+    for (k, v) in vars.iter() {
+        entries.push((k.to_lowercase(), (*v).clone()))
+    }
+    let mut de = DotenvDeserializer.new(entries)
+    T.deserialize(&mut de)
+}
+
+/// Deserializes `T` from a parsed `Map<String, String>`, preserving exact key casing.
+fn from_map_exact<T: Deserialize>(vars: &Map<String, String>): Result<T, DeError> {
+    let mut entries = List<(String, String)>.new()
+    for (k, v) in vars.iter() {
+        entries.push(((*k).clone(), (*v).clone()))
+    }
+    let mut de = DotenvDeserializer.new(entries)
+    T.deserialize(&mut de)
+}
+
+// ----- internal helpers ----------------------------------------------------------------------------------------
+
+priv fn is_key_start(b: u8): bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+priv fn is_key_cont(b: u8): bool {
+    is_key_start(b) || (b >= 48 && b <= 57)
+}
+
+priv fn is_valid_key(key: str): bool {
+    let bytes = key.as_bytes()
+    if bytes.len() == 0 || !is_key_start(bytes[0]) {
+        return false
+    }
+    let mut i: usize = 1
+    while i < bytes.len() {
+        if !is_key_cont(bytes[i]) {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+priv fn consume_trailing_after_quote(
+    input: str,
+    start_i: usize,
+    start_line: usize,
+    entry_line: usize,
+): Result<(usize, usize), DotenvError> {
+    let bytes = input.as_bytes()
+    let mut i = start_i
+    let mut line = start_line
+    while i < bytes.len() && (bytes[i] == 32 || bytes[i] == 9) {
+        i = i + 1
+    }
+    if i < bytes.len() && bytes[i] == 35 {
+        while i < bytes.len() && bytes[i] != 10 {
+            i = i + 1
+        }
+    }
+    if i < bytes.len() && bytes[i] == 13 {
+        i = i + 1
+    }
+    if i < bytes.len() && bytes[i] == 10 {
+        i = i + 1
+        line = line + 1
+        return Result.Ok((i, line))
+    }
+    if i < bytes.len() {
+        return Result.Err(DotenvError.Syntax {
+            line: entry_line,
+            message: String.from("unexpected trailing characters after quoted value"),
+        })
+    }
+    Result.Ok((i, line))
+}
+
+priv fn strip_inline_comment(s: str): str {
+    let bytes = s.as_bytes()
+    let mut i: usize = 0
+    while i < bytes.len() {
+        if bytes[i] == 35 && (i == 0 || bytes[i - 1] == 32 || bytes[i - 1] == 9) {
+            return s[0..i]
+        }
+        i = i + 1
+    }
+    s
+}
+
+priv fn lookup_var(name: str, local: &Map<String, String>): Option<String> {
+    let key = name.to_string()
+    match local.get(&key) {
+        Option.Some(v) => Option.Some((*v).clone()),
+        Option.None => env.get(name),
+    }
+}
+
+priv fn expand_vars(text: str, local: &Map<String, String>): String {
+    let bytes = text.as_bytes()
+    let mut out = String.new()
+    let mut i: usize = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == 0 {
+            // Escaped '$' sentinel from double-quoted parser
+            out.push('$')
+            i = i + 1
+            continue
+        }
+        if b == 36 {
+            if i + 1 < bytes.len() && bytes[i + 1] == 123 {
+                // ${VAR}, ${VAR:-default}, ${VAR-default}
+                let mut j = i + 2
+                while j < bytes.len() && bytes[j] != 125 {
+                    j = j + 1
+                }
+                if j < bytes.len() && bytes[j] == 125 {
+                    let expr = text[i + 2..j]
+                    let expanded = eval_brace_expr(expr, local)
+                    out.push_str(expanded.as_str())
+                    i = j + 1
+                    continue
+                }
+            } else if i + 1 < bytes.len() && is_key_start(bytes[i + 1]) {
+                let name_start = i + 1
+                let mut j = name_start + 1
+                while j < bytes.len() && is_key_cont(bytes[j]) {
+                    j = j + 1
+                }
+                let name = text[name_start..j]
+                match lookup_var(name, local) {
+                    Option.Some(v) => out.push_str(v.as_str()),
+                    Option.None => {}
+                }
+                i = j
+                continue
+            }
+            out.push('$')
+            i = i + 1
+            continue
+        }
+        let start = i
+        i = i + 1
+        while i < bytes.len() && bytes[i] != 36 && bytes[i] != 0 {
+            i = i + 1
+        }
+        out.push_str(text[start..i])
+    }
+    out
+}
+
+priv fn eval_brace_expr(expr: str, local: &Map<String, String>): String {
+    let bytes = expr.as_bytes()
+    // Check for `:-` or `-`
+    let mut i: usize = 0
+    while i < bytes.len() {
+        if bytes[i] == 58 && i + 1 < bytes.len() && bytes[i + 1] == 45 {
+            let name = expr[0..i]
+            let default_val = expr[i + 2..expr.len()]
+            return match lookup_var(name, local) {
+                Option.Some(v) => if v.len() > 0 { v } else { default_val.to_string() }
+                Option.None => default_val.to_string(),
+            }
+        }
+        if bytes[i] == 45 {
+            let name = expr[0..i]
+            let default_val = expr[i + 1..expr.len()]
+            return match lookup_var(name, local) {
+                Option.Some(v) => v,
+                Option.None => default_val.to_string(),
+            }
+        }
+        i = i + 1
+    }
+    match lookup_var(expr, local) {
+        Option.Some(v) => v,
+        Option.None => String.new(),
+    }
+}
+
+// ----- inline tests --------------------------------------------------------------------------------------------
+
+priv struct TestAppConfig : Deserialize, Eq, Debug {
+    host: String,
+    port: u16,
+    debug: bool,
+}
+
+test "parse basic, export, quotes, escapes, and comments" {
+    let input = "# comment\nHOST=localhost # inline comment\nexport PORT=8080\nSINGLE='hello $HOST \\n'\nDOUBLE=\"line1\\nline2\\t\\$literal\"\nEMPTY=\n"
+    let m = parse(input).unwrap()
+    assert_eq((*m.get(&String.from("HOST")).unwrap()).clone(), String.from("localhost"))?
+    assert_eq((*m.get(&String.from("PORT")).unwrap()).clone(), String.from("8080"))?
+    assert_eq((*m.get(&String.from("SINGLE")).unwrap()).clone(), String.from("hello $HOST \\n"))?
+    assert_eq((*m.get(&String.from("DOUBLE")).unwrap()).clone(), String.from("line1\nline2\t$literal"))?
+    assert_eq((*m.get(&String.from("EMPTY")).unwrap()).clone(), String.from(""))?
+}
+
+test "variable expansion and defaults" {
+    let input = "BASE=/srv/app\nDATA=${{BASE}}/data\nALT=$BASE/alt\nFALLBACK=${{UNSET_DOTENV_TEST_VAR:-default_val}}\n"
+    let m = parse(input).unwrap()
+    assert_eq((*m.get(&String.from("DATA")).unwrap()).clone(), String.from("/srv/app/data"))?
+    assert_eq((*m.get(&String.from("ALT")).unwrap()).clone(), String.from("/srv/app/alt"))?
+    assert_eq((*m.get(&String.from("FALLBACK")).unwrap()).clone(), String.from("default_val"))?
+}
+
+test "multiline values" {
+    let input = "PEM=\"-----BEGIN KEY-----\nabc123\n-----END KEY-----\"\nRAW='line a\nline b'\n"
+    let m = parse(input).unwrap()
+    assert_eq(
+        (*m.get(&String.from("PEM")).unwrap()).clone(),
+        String.from("-----BEGIN KEY-----\nabc123\n-----END KEY-----"),
+    )?
+    assert_eq((*m.get(&String.from("RAW")).unwrap()).clone(), String.from("line a\nline b"))?
+}
+
+test "load into process environment without overriding existing vars" {
+    let existing_key = "BURDIN_DOTENV_TEST_EXISTING"
+    let new_key = "BURDIN_DOTENV_TEST_NEW"
+    env.set(existing_key, "already_set").unwrap()
+    env.remove(new_key).unwrap()
+
+    let count = load_str("BURDIN_DOTENV_TEST_EXISTING=from_file\nBURDIN_DOTENV_TEST_NEW=hello\n").unwrap()
+    assert_eq(count, 1)?
+    assert_eq(env.get(existing_key), Option.Some(String.from("already_set")))?
+    assert_eq(env.get(new_key), Option.Some(String.from("hello")))?
+
+    env.remove(existing_key).unwrap()
+    env.remove(new_key).unwrap()
+}
+
+test "deserialize struct from dotenv" {
+    let input = "HOST=127.0.0.1\nPORT=3000\nDEBUG=true\n"
+    let cfg = from_str<TestAppConfig>(input).unwrap()
+    assert_eq(cfg.host, String.from("127.0.0.1"))?
+    assert_eq(cfg.port, 3000)?
+    assert_eq(cfg.debug, true)?
+}

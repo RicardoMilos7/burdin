@@ -428,6 +428,13 @@ jobs:
       - name: Check the cbor package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_cbor.py
+      # The `ini` and `dotenv` official packages (issue #541): inline tests in debug/release and fixture checks.
+      - name: Check the ini package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_ini.py
+      - name: Check the dotenv package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_dotenv.py
 
       # The `toml` official package (issue #256; spec/toml.md): the tests/toml fixtures (the canonical form,
       # the spans, malformed input with its line, column, and message, reading through the framework, and
@@ -984,6 +991,13 @@ jobs:
       - name: Check the cbor package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_cbor.py
+      # The `ini` and `dotenv` official packages (issue #541): inline tests in debug/release and fixture checks.
+      - name: Check the ini package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_ini.py
+      - name: Check the dotenv package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_dotenv.py
 
       # The `toml` official package (issue #256; spec/toml.md): the tests/toml fixtures (the canonical form,
       # the spans, malformed input with its line, column, and message, reading through the framework, and
@@ -1612,6 +1626,13 @@ jobs:
       - name: Check the cbor package
         if: matrix.part == 'tools-pkg'
         run: python tests/check_cbor.py
+      # The `ini` and `dotenv` official packages (issue #541): inline tests in debug/release and fixture checks.
+      - name: Check the ini package
+        if: matrix.part == 'tools-pkg'
+        run: python tests/check_ini.py
+      - name: Check the dotenv package
+        if: matrix.part == 'tools-pkg'
+        run: python tests/check_dotenv.py
 
       # The `toml` official package (issue #256; spec/toml.md): the tests/toml fixtures (the canonical form,
       # the spans, malformed input with its line, column, and message, reading through the framework, and
