@@ -79,6 +79,10 @@ Official packages today:
 - `config` — declarative layered configuration loading (`derive Config, Deserialize` with `#[Config]` and `#[Field]`,
   merging defaults, TOML/JSON/YAML/INI/dotenv files, environment variables, and CLI flags, with provenance errors and
   `ConfigWatcher` reloading) (issue #542; `packages/config/README.md`).
+- `rand` — seedable generators (`Pcg32`, `Xoshiro256StarStar`, `ChaCha8Rng`/`12`/`20`), direct OS-entropy CSPRNG
+  (`OsRng`), unbiased ranges, statistical distributions (normal, log-normal, exponential, Poisson, binomial, gamma,
+  beta, Bernoulli), $O(1)$ weighted choice (`WeightedIndex` via Vose's Alias Method), and shuffling/sampling for
+  `List<T>`, with reproducible seeded streams (issue #570; `packages/rand/README.md`).
 
 The database packages (issue #269; `spec/databases.md`):
 

@@ -1,0 +1,114 @@
+// PCG32 (PCG-XSH-RR 64/32) pseudo-random number generator.
+//
+// Reference: Melissa E. O'Neill, "PCG: A Family of Simple Fast Space-Efficient
+// Statistically Good Algorithms for Random Number Generation" (2014).
+//
+// Stability guarantee: for any `(seed, stream)` pair, `Pcg32.new(seed, stream)` and
+// `Pcg32.from_seed(seed)` produce a fixed, platform-independent sequence of outputs.
+
+use core.{RngCore, fill_bytes_from_u32, os_seed_u64}
+
+priv const PCG_MULTIPLIER: u64 = 6364136223846793005
+priv const PCG_DEFAULT_STREAM: u64 = 0x0A02BDDF7BB3C0A7
+
+/// PCG32 (`PCG-XSH-RR` with 64-bit state and 32-bit output).
+///
+/// Supports $2^{63}$ independent streams via `Pcg32.new(seed, stream)` and $O(\log \Delta)$
+/// jump-ahead via `advance(delta)`.
+///
+/// Not cryptographically secure; use `ChaCha20Rng` or `OsRng` for security-sensitive uses.
+struct Pcg32 : Copy, Clone, Eq, Debug {
+    priv state: u64,
+    priv inc: u64,
+}
+
+Pcg32 {
+    /// Create a PCG32 generator with an explicit `seed` and `stream` selector.
+    ///
+    /// Different `stream` values select distinct, independent sequences of period $2^{64}$.
+    fn new(seed: u64, stream: u64): Pcg32 {
+        let inc = (stream << 1) | 1
+        let mut rng = Pcg32 { state: 0, inc: inc }
+        rng.step()
+        rng.state = rng.state.wrapping_add(seed)
+        rng.step()
+        rng
+    }
+
+    /// Create a PCG32 generator from a 64-bit `seed` using the standard default stream.
+    fn from_seed(seed: u64): Pcg32 {
+        Pcg32.new(seed, PCG_DEFAULT_STREAM)
+    }
+
+    /// Create a PCG32 generator seeded from the operating system's entropy source.
+    fn from_entropy(): Pcg32 {
+        Pcg32.new(os_seed_u64(), os_seed_u64())
+    }
+
+    /// Reconstruct a PCG32 generator from its raw `(state, inc)` pair.
+    ///
+    /// `inc` is forced to be odd (`inc | 1`) to preserve the full $2^{64}$ period.
+    fn from_parts(state: u64, inc: u64): Pcg32 {
+        Pcg32 { state: state, inc: inc | 1 }
+    }
+
+    /// Return the current internal 64-bit state.
+    fn state(&self): u64 {
+        self.state
+    }
+
+    /// Return the current odd increment (`(stream << 1) | 1`).
+    fn increment(&self): u64 {
+        self.inc
+    }
+
+    /// Return the 63-bit stream selector (`inc >> 1`).
+    fn stream(&self): u64 {
+        self.inc >> 1
+    }
+
+    /// Advance the internal LCG by `delta` steps in $O(\log \Delta)$ time.
+    ///
+    /// Because `delta` is modulo $2^{64}$, passing `0u64.wrapping_sub(k)` steps backwards by `k`.
+    fn advance(&mut self, delta: u64) {
+        let mut cur_mult = PCG_MULTIPLIER
+        let mut cur_plus = self.inc
+        let mut acc_mult: u64 = 1
+        let mut acc_plus: u64 = 0
+        let mut d = delta
+        while d > 0 {
+            if (d & 1) != 0 {
+                acc_mult = acc_mult.wrapping_mul(cur_mult)
+                acc_plus = acc_plus.wrapping_mul(cur_mult).wrapping_add(cur_plus)
+            }
+            cur_plus = cur_mult.wrapping_add(1).wrapping_mul(cur_plus)
+            cur_mult = cur_mult.wrapping_mul(cur_mult)
+            d = d >> 1
+        }
+        self.state = acc_mult.wrapping_mul(self.state).wrapping_add(acc_plus)
+    }
+
+    priv fn step(&mut self) {
+        self.state = self.state.wrapping_mul(PCG_MULTIPLIER).wrapping_add(self.inc)
+    }
+}
+
+Pcg32 : RngCore {
+    fn next_u32(&mut self): u32 {
+        let oldstate = self.state
+        self.step()
+        let xorshifted = (((oldstate >> 18) ^ oldstate) >> 27) as u32
+        let rot = (oldstate >> 59) as u32
+        xorshifted.rotate_right(rot)
+    }
+
+    fn next_u64(&mut self): u64 {
+        let lo = self.next_u32() as u64
+        let hi = self.next_u32() as u64
+        (hi << 32) | lo
+    }
+
+    fn fill_bytes(&mut self, dest: &mut List<u8>) {
+        fill_bytes_from_u32(self, dest)
+    }
+}
