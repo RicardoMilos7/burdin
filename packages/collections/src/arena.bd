@@ -1,0 +1,167 @@
+// Typed arena allocation and string interning built on `std.alloc.Arena`
+// (the `Allocator` interface, #182).
+
+use std.alloc.Arena
+
+/// An opaque index handle returned by `TypedArena<T>.alloc`.
+struct ArenaId : Copy, Clone, Eq, Ord, Hash, Debug {
+    index: u32,
+}
+
+ArenaId {
+    /// Returns the raw zero-based index of this handle.
+    fn raw(self): usize {
+        self.index as usize
+    }
+}
+
+/// A typed bump-allocated arena storing values of type `T` inside a
+/// `List<T, Arena>` backed by `std.alloc.Arena` (implementing `Allocator`).
+struct TypedArena<T> {
+    priv items: List<T, Arena>,
+}
+
+TypedArena<T> {
+    /// Creates an empty `TypedArena` backed by a fresh `std.alloc.Arena`.
+    fn new(): TypedArena<T> {
+        TypedArena {
+            items: List<T, Arena>.new_in(Arena.new()),
+        }
+    }
+
+    /// Creates an empty `TypedArena` using a caller-supplied `Arena`.
+    fn with_arena(arena: Arena): TypedArena<T> {
+        TypedArena {
+            items: List<T, Arena>.new_in(arena),
+        }
+    }
+
+    /// Allocates `value` in the arena and returns its `ArenaId`.
+    fn alloc(&mut self, value: T): ArenaId {
+        let idx = self.items.len() as u32
+        self.items.push(value)
+        ArenaId { index: idx }
+    }
+
+    /// Returns a reference to the value at `id`, if in bounds.
+    fn get(&self, id: ArenaId): Option<&T> {
+        let idx = id.index as usize
+        if idx < self.items.len() {
+            Option.Some(&self.items[idx])
+        } else {
+            Option.None
+        }
+    }
+
+    /// Returns a mutable reference to the value at `id`, if in bounds.
+    fn get_mut(&mut self, id: ArenaId): Option<&mut T> {
+        let idx = id.index as usize
+        if idx < self.items.len() {
+            Option.Some(&mut self.items[idx])
+        } else {
+            Option.None
+        }
+    }
+
+    /// Returns the number of allocated values.
+    fn len(&self): usize {
+        self.items.len()
+    }
+
+    /// Returns `true` if no values have been allocated.
+    fn is_empty(&self): bool {
+        self.items.is_empty()
+    }
+
+    /// Drops all values and replaces the backing arena with a fresh one.
+    fn reset(&mut self) {
+        self.items = List<T, Arena>.new_in(Arena.new())
+    }
+}
+
+/// A compact, copyable handle to an interned string in a `StringInterner`.
+struct Symbol : Copy, Clone, Eq, Ord, Hash, Debug {
+    id: u32,
+}
+
+Symbol {
+    /// Returns the numeric index of this symbol.
+    fn raw(self): u32 {
+        self.id
+    }
+}
+
+/// A string interner backed by `std.alloc.Arena` (`Allocator`), deduplicating
+/// strings into compact `Symbol` handles with O(1) resolution.
+struct StringInterner {
+    priv strings: List<String, Arena>,
+    priv table: Map<String, Symbol>,
+}
+
+StringInterner {
+    /// Creates an empty `StringInterner` backed by a fresh `Arena`.
+    fn new(): StringInterner {
+        StringInterner {
+            strings: List<String, Arena>.new_in(Arena.new()),
+            table: Map<String, Symbol>.new(),
+        }
+    }
+
+    /// Creates an empty `StringInterner` using a caller-supplied `Arena`.
+    fn with_arena(arena: Arena): StringInterner {
+        StringInterner {
+            strings: List<String, Arena>.new_in(arena),
+            table: Map<String, Symbol>.new(),
+        }
+    }
+
+    /// Interns `text`, returning its existing `Symbol` if already interned or
+    /// allocating a new `Symbol` otherwise.
+    fn intern(&mut self, text: str): Symbol {
+        let key = String.from(text)
+        if let Option.Some(sym_ref) = self.table.get(&key) {
+            return *sym_ref
+        }
+        let sym = Symbol {
+            id: self.strings.len() as u32,
+        }
+        self.strings.push(key.clone())
+        self.table.insert(key, sym)
+        sym
+    }
+
+    /// Looks up the `Symbol` for `text` without inserting it.
+    fn get(&self, text: str): Option<Symbol> {
+        let key = String.from(text)
+        match self.table.get(&key) {
+            Option.Some(sym_ref) => Option.Some(*sym_ref),
+            Option.None => Option.None,
+        }
+    }
+
+    /// Resolves `sym` back to its interned string slice, or `None` if invalid.
+    fn resolve(&self, sym: Symbol): Option<str> {
+        let idx = sym.id as usize
+        if idx < self.strings.len() {
+            Option.Some(self.strings[idx].as_str())
+        } else {
+            Option.None
+        }
+    }
+
+    /// Returns the number of unique interned strings.
+    fn len(&self): usize {
+        self.strings.len()
+    }
+
+    /// Returns `true` if no strings have been interned.
+    fn is_empty(&self): bool {
+        self.strings.is_empty()
+    }
+
+    /// Clears all interned strings and resets the backing arena.
+    fn clear(&mut self) {
+        self.strings = List<String, Arena>.new_in(Arena.new())
+        self.table.clear()
+    }
+}

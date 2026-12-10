@@ -1,0 +1,282 @@
+// Bit set and bit vector (`BitSet`, `BitVec`), packed 64 bits per `u64` word.
+
+priv fn popcount_u64(x: u64): usize {
+    let mut v = x
+    let mut count: usize = 0
+    while v != 0 {
+        v = v & (v - 1)
+        count = count + 1
+    }
+    count
+}
+
+/// A dynamically growing set of non-negative integer indices (`usize`) stored as a dense bitmask.
+struct BitSet : Clone, Eq {
+    priv words: List<u64>,
+}
+
+BitSet {
+    /// Creates an empty `BitSet`.
+    fn new(): BitSet {
+        BitSet { words: List<u64>.new() }
+    }
+
+    /// Creates an empty `BitSet` pre-allocated for bits `0..nbits`.
+    fn with_capacity(nbits: usize): BitSet {
+        let nwords = (nbits + 63) / 64
+        let mut words = List<u64>.new()
+        for _ in 0..nwords {
+            words.push(0)
+        }
+        BitSet { words: words }
+    }
+
+    priv fn ensure_word(&mut self, word_idx: usize) {
+        while self.words.len() <= word_idx {
+            self.words.push(0)
+        }
+    }
+
+    priv fn trim(&mut self) {
+        while !self.words.is_empty() && self.words[self.words.len() - 1] == 0 {
+            let _ = self.words.pop()
+        }
+    }
+
+    /// Inserts `bit` into the set. Returns `true` if `bit` was not previously present.
+    fn insert(&mut self, bit: usize): bool {
+        let w = bit / 64
+        let mask: u64 = (1 as u64) << ((bit % 64) as u64)
+        self.ensure_word(w)
+        let prev = (self.words[w] & mask) != 0
+        self.words[w] = self.words[w] | mask
+        !prev
+    }
+
+    /// Removes `bit` from the set. Returns `true` if `bit` was present.
+    fn remove(&mut self, bit: usize): bool {
+        let w = bit / 64
+        if w >= self.words.len() {
+            return false
+        }
+        let mask: u64 = (1 as u64) << ((bit % 64) as u64)
+        let prev = (self.words[w] & mask) != 0
+        self.words[w] = self.words[w] & (!mask)
+        if prev {
+            self.trim()
+        }
+        prev
+    }
+
+    /// Returns `true` if `bit` is present in the set.
+    fn contains(&self, bit: usize): bool {
+        let w = bit / 64
+        if w >= self.words.len() {
+            return false
+        }
+        let mask: u64 = (1 as u64) << ((bit % 64) as u64)
+        (self.words[w] & mask) != 0
+    }
+
+    /// Returns the number of set bits.
+    fn len(&self): usize {
+        let mut total: usize = 0
+        for w in self.words.iter() {
+            total = total + popcount_u64(w)
+        }
+        total
+    }
+
+    /// Returns `true` if no bits are set.
+    fn is_empty(&self): bool {
+        self.len() == 0
+    }
+
+    /// Clears all bits.
+    fn clear(&mut self) {
+        self.words.clear()
+    }
+
+    /// Returns the union of `self` and `other`.
+    fn union(&self, other: &BitSet): BitSet {
+        let n = if self.words.len() > other.words.len() { self.words.len() } else { other.words.len() }
+        let mut out = BitSet.new()
+        for i in 0..n {
+            let a = if i < self.words.len() { self.words[i] } else { 0 }
+            let b = if i < other.words.len() { other.words[i] } else { 0 }
+            out.words.push(a | b)
+        }
+        out.trim()
+        out
+    }
+
+    /// Returns the intersection of `self` and `other`.
+    fn intersection(&self, other: &BitSet): BitSet {
+        let n = if self.words.len() < other.words.len() { self.words.len() } else { other.words.len() }
+        let mut out = BitSet.new()
+        for i in 0..n {
+            out.words.push(self.words[i] & other.words[i])
+        }
+        out.trim()
+        out
+    }
+
+    /// Returns the set difference `self \ other`.
+    fn difference(&self, other: &BitSet): BitSet {
+        let mut out = BitSet.new()
+        for i in 0..self.words.len() {
+            let b = if i < other.words.len() { other.words[i] } else { 0 }
+            out.words.push(self.words[i] & (!b))
+        }
+        out.trim()
+        out
+    }
+
+    /// Returns the symmetric difference (`self ^ other`).
+    fn symmetric_difference(&self, other: &BitSet): BitSet {
+        let n = if self.words.len() > other.words.len() { self.words.len() } else { other.words.len() }
+        let mut out = BitSet.new()
+        for i in 0..n {
+            let a = if i < self.words.len() { self.words[i] } else { 0 }
+            let b = if i < other.words.len() { other.words[i] } else { 0 }
+            out.words.push(a ^ b)
+        }
+        out.trim()
+        out
+    }
+
+    /// Returns all set bit indices in ascending order.
+    fn to_list(&self): List<usize> {
+        let mut out = List<usize>.new()
+        for w in 0..self.words.len() {
+            let word = self.words[w]
+            if word != 0 {
+                for b in (0 as usize)..64 {
+                    let mask: u64 = (1 as u64) << (b as u64)
+                    if (word & mask) != 0 {
+                        out.push(w * 64 + b)
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// A dynamically sized packed vector of booleans (1 bit per element).
+struct BitVec : Clone, Eq {
+    priv words: List<u64>,
+    priv bit_len: usize,
+}
+
+BitVec {
+    /// Creates an empty `BitVec`.
+    fn new(): BitVec {
+        BitVec {
+            words: List<u64>.new(),
+            bit_len: 0,
+        }
+    }
+
+    /// Creates a `BitVec` of `count` bits initialized to `value`.
+    fn from_elem(count: usize, value: bool): BitVec {
+        let mut bv = BitVec.new()
+        for _ in 0..count {
+            bv.push(value)
+        }
+        bv
+    }
+
+    /// Returns the number of bits in the vector.
+    fn len(&self): usize {
+        self.bit_len
+    }
+
+    /// Returns `true` if the vector has length zero.
+    fn is_empty(&self): bool {
+        self.bit_len == 0
+    }
+
+    /// Appends a bit to the end of the vector.
+    fn push(&mut self, value: bool) {
+        let idx = self.bit_len
+        let w = idx / 64
+        if w >= self.words.len() {
+            self.words.push(0)
+        }
+        let mask: u64 = (1 as u64) << ((idx % 64) as u64)
+        if value {
+            self.words[w] = self.words[w] | mask
+        } else {
+            self.words[w] = self.words[w] & (!mask)
+        }
+        self.bit_len = self.bit_len + 1
+    }
+
+    /// Removes and returns the last bit, or `None` if empty.
+    fn pop(&mut self): Option<bool> {
+        if self.bit_len == 0 {
+            return Option.None
+        }
+        self.bit_len = self.bit_len - 1
+        let idx = self.bit_len
+        let w = idx / 64
+        let mask: u64 = (1 as u64) << ((idx % 64) as u64)
+        let val = (self.words[w] & mask) != 0
+        self.words[w] = self.words[w] & (!mask)
+        if self.bit_len % 64 == 0 && !self.words.is_empty() {
+            let _ = self.words.pop()
+        }
+        Option.Some(val)
+    }
+
+    /// Returns the bit at `index`, or `None` if out of bounds.
+    fn get(&self, index: usize): Option<bool> {
+        if index >= self.bit_len {
+            return Option.None
+        }
+        let w = index / 64
+        let mask: u64 = (1 as u64) << ((index % 64) as u64)
+        Option.Some((self.words[w] & mask) != 0)
+    }
+
+    /// Sets the bit at `index` to `value`. Panics if `index >= self.len()`.
+    fn set(&mut self, index: usize, value: bool) {
+        assert(index < self.bit_len, "BitVec.set: index out of bounds")
+        let w = index / 64
+        let mask: u64 = (1 as u64) << ((index % 64) as u64)
+        if value {
+            self.words[w] = self.words[w] | mask
+        } else {
+            self.words[w] = self.words[w] & (!mask)
+        }
+    }
+
+    /// Toggles the bit at `index`. Panics if `index >= self.len()`.
+    fn toggle(&mut self, index: usize) {
+        assert(index < self.bit_len, "BitVec.toggle: index out of bounds")
+        let w = index / 64
+        let mask: u64 = (1 as u64) << ((index % 64) as u64)
+        self.words[w] = self.words[w] ^ mask
+    }
+
+    /// Counts how many bits are `true`.
+    fn count_ones(&self): usize {
+        let mut total: usize = 0
+        for w in self.words.iter() {
+            total = total + popcount_u64(w)
+        }
+        total
+    }
+
+    /// Counts how many bits are `false`.
+    fn count_zeros(&self): usize {
+        self.bit_len - self.count_ones()
+    }
+
+    /// Clears all bits.
+    fn clear(&mut self) {
+        self.words.clear()
+        self.bit_len = 0
+    }
+}

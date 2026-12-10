@@ -1,0 +1,471 @@
+// Bounded LRU and LFU caches (`LruCache<K, V>`, `LfuCache<K, V>`) with
+// count-based and weight/size-based eviction.
+
+priv struct LruEntry<K, V> : Clone {
+    key: K,
+    value: V,
+    weight: usize,
+    tick: u64,
+}
+
+/// A Least-Recently-Used (LRU) cache supporting both count-based and
+/// weight/size-based eviction.
+struct LruCache<K: Eq + Hash + Clone, V> : Clone {
+    priv entries: List<LruEntry<K, V>>,
+    priv index: Map<K, usize>,
+    priv max_entries: Option<usize>,
+    priv max_weight: Option<usize>,
+    priv cur_weight: usize,
+    priv clock: u64,
+}
+
+LruCache<K, V> {
+    /// Creates an LRU cache that holds at most `max_entries` items.
+    fn new(max_entries: usize): LruCache<K, V> {
+        LruCache {
+            entries: List<LruEntry<K, V>>.new(),
+            index: Map<K, usize>.new(),
+            max_entries: Option.Some(max_entries),
+            max_weight: Option.None,
+            cur_weight: 0,
+            clock: 0,
+        }
+    }
+
+    /// Creates an LRU cache that holds items up to `max_weight` total weight/size.
+    fn with_max_weight(max_weight: usize): LruCache<K, V> {
+        LruCache {
+            entries: List<LruEntry<K, V>>.new(),
+            index: Map<K, usize>.new(),
+            max_entries: Option.None,
+            max_weight: Option.Some(max_weight),
+            cur_weight: 0,
+            clock: 0,
+        }
+    }
+
+    /// Creates an LRU cache enforcing both `max_entries` and `max_weight`.
+    fn with_limits(max_entries: usize, max_weight: usize): LruCache<K, V> {
+        LruCache {
+            entries: List<LruEntry<K, V>>.new(),
+            index: Map<K, usize>.new(),
+            max_entries: Option.Some(max_entries),
+            max_weight: Option.Some(max_weight),
+            cur_weight: 0,
+            clock: 0,
+        }
+    }
+
+    /// Returns the number of cached entries.
+    fn len(&self): usize {
+        self.entries.len()
+    }
+
+    /// Returns `true` if the cache is empty.
+    fn is_empty(&self): bool {
+        self.entries.is_empty()
+    }
+
+    /// Returns the sum of weights of all cached entries.
+    fn total_weight(&self): usize {
+        self.cur_weight
+    }
+
+    /// Removes all entries from the cache.
+    fn clear(&mut self) {
+        self.entries.clear()
+        self.index.clear()
+        self.cur_weight = 0
+    }
+
+    /// Returns `true` if `key` is in the cache without updating recency.
+    fn contains_key(&self, key: &K): bool {
+        self.index.contains_key(key)
+    }
+
+    /// Returns a reference to the value for `key` without updating recency.
+    fn peek(&self, key: &K): Option<&V> {
+        match self.index.get(key) {
+            Option.Some(idx_ref) => Option.Some(&self.entries[*idx_ref].value),
+            Option.None => Option.None,
+        }
+    }
+
+    /// Returns a reference to the value for `key` and marks it as most recently used.
+    fn get(&mut self, key: &K): Option<&V> {
+        let found: Option<usize> = match self.index.get(key) {
+            Option.Some(idx_ref) => Option.Some(*idx_ref),
+            Option.None => Option.None,
+        }
+        match found {
+            Option.Some(idx) => {
+                self.clock = self.clock + 1
+                self.entries[idx].tick = self.clock
+                Option.Some(&self.entries[idx].value)
+            }
+            Option.None => Option.None,
+        }
+    }
+
+    /// Inserts `key` and `value` with weight 1, evicting least-recently-used entries
+    /// as needed. Returns the previous value if `key` was already present.
+    fn put(&mut self, key: K, value: V): Option<V> {
+        self.put_weighted(key, value, 1)
+    }
+
+    /// Inserts `key` and `value` with the given `weight`, evicting least-recently-used
+    /// entries as needed. If the single item exceeds `max_weight` or `max_entries == 0`,
+    /// it is not cached and any previous value for `key` is returned.
+    fn put_weighted(&mut self, key: K, value: V, weight: usize): Option<V> {
+        let prev = self.remove(&key)
+        if let Option.Some(cap) = self.max_entries {
+            if cap == 0 {
+                return prev
+            }
+        }
+        if let Option.Some(mw) = self.max_weight {
+            if weight > mw {
+                return prev
+            }
+        }
+
+        self.clock = self.clock + 1
+        let idx = self.entries.len()
+        self.index.insert(key.clone(), idx)
+        self.entries.push(LruEntry {
+            key: key,
+            value: value,
+            weight: weight,
+            tick: self.clock,
+        })
+        self.cur_weight = self.cur_weight + weight
+        self.evict_if_needed()
+        prev
+    }
+
+    /// Removes `key` from the cache, returning its value if present.
+    fn remove(&mut self, key: &K): Option<V> {
+        let idx = match self.index.remove(key) {
+            Option.Some(i) => i,
+            Option.None => return Option.None,
+        }
+        let removed = self.swap_remove_at(idx)
+        Option.Some(removed.value)
+    }
+
+    priv fn swap_remove_at(&mut self, idx: usize): LruEntry<K, V> {
+        let last = self.entries.len() - 1
+        if idx == last {
+            let entry = self.entries.pop().unwrap()
+            self.cur_weight = self.cur_weight - entry.weight
+            return entry
+        }
+        let moved = self.entries.pop().unwrap()
+        let moved_key = moved.key.clone()
+        let mut slot = moved
+        std.mem.swap(&mut self.entries[idx], &mut slot)
+        self.index.insert(moved_key, idx)
+        self.cur_weight = self.cur_weight - slot.weight
+        slot
+    }
+
+    priv fn needs_eviction(&self): bool {
+        if let Option.Some(cap) = self.max_entries {
+            if self.entries.len() > cap {
+                return true
+            }
+        }
+        if let Option.Some(mw) = self.max_weight {
+            if self.cur_weight > mw {
+                return true
+            }
+        }
+        false
+    }
+
+    priv fn evict_if_needed(&mut self) {
+        while self.needs_eviction() && !self.entries.is_empty() {
+            let mut victim_idx: usize = 0
+            let mut min_tick = self.entries[0].tick
+            let mut i: usize = 1
+            while i < self.entries.len() {
+                if self.entries[i].tick < min_tick {
+                    min_tick = self.entries[i].tick
+                    victim_idx = i
+                }
+                i = i + 1
+            }
+            let victim_key = self.entries[victim_idx].key.clone()
+            let _ = self.index.remove(&victim_key)
+            let _ = self.swap_remove_at(victim_idx)
+        }
+    }
+}
+
+priv struct LfuEntry<K, V> : Clone {
+    key: K,
+    value: V,
+    weight: usize,
+    freq: u64,
+    tick: u64,
+}
+
+/// A Least-Frequently-Used (LFU) cache with LRU tie-breaking, supporting both
+/// count-based and weight/size-based eviction.
+struct LfuCache<K: Eq + Hash + Clone, V> : Clone {
+    priv entries: List<LfuEntry<K, V>>,
+    priv index: Map<K, usize>,
+    priv max_entries: Option<usize>,
+    priv max_weight: Option<usize>,
+    priv cur_weight: usize,
+    priv clock: u64,
+}
+
+LfuCache<K, V> {
+    /// Creates an LFU cache that holds at most `max_entries` items.
+    fn new(max_entries: usize): LfuCache<K, V> {
+        LfuCache {
+            entries: List<LfuEntry<K, V>>.new(),
+            index: Map<K, usize>.new(),
+            max_entries: Option.Some(max_entries),
+            max_weight: Option.None,
+            cur_weight: 0,
+            clock: 0,
+        }
+    }
+
+    /// Creates an LFU cache that holds items up to `max_weight` total weight/size.
+    fn with_max_weight(max_weight: usize): LfuCache<K, V> {
+        LfuCache {
+            entries: List<LfuEntry<K, V>>.new(),
+            index: Map<K, usize>.new(),
+            max_entries: Option.None,
+            max_weight: Option.Some(max_weight),
+            cur_weight: 0,
+            clock: 0,
+        }
+    }
+
+    /// Creates an LFU cache enforcing both `max_entries` and `max_weight`.
+    fn with_limits(max_entries: usize, max_weight: usize): LfuCache<K, V> {
+        LfuCache {
+            entries: List<LfuEntry<K, V>>.new(),
+            index: Map<K, usize>.new(),
+            max_entries: Option.Some(max_entries),
+            max_weight: Option.Some(max_weight),
+            cur_weight: 0,
+            clock: 0,
+        }
+    }
+
+    /// Returns the number of cached entries.
+    fn len(&self): usize {
+        self.entries.len()
+    }
+
+    /// Returns `true` if the cache is empty.
+    fn is_empty(&self): bool {
+        self.entries.is_empty()
+    }
+
+    /// Returns the sum of weights of all cached entries.
+    fn total_weight(&self): usize {
+        self.cur_weight
+    }
+
+    /// Removes all entries from the cache.
+    fn clear(&mut self) {
+        self.entries.clear()
+        self.index.clear()
+        self.cur_weight = 0
+    }
+
+    /// Returns `true` if `key` is in the cache without changing its frequency.
+    fn contains_key(&self, key: &K): bool {
+        self.index.contains_key(key)
+    }
+
+    /// Returns the current access frequency of `key`, or `None` if absent.
+    fn frequency(&self, key: &K): Option<u64> {
+        match self.index.get(key) {
+            Option.Some(idx_ref) => Option.Some(self.entries[*idx_ref].freq),
+            Option.None => Option.None,
+        }
+    }
+
+    /// Returns a reference to the value for `key` without updating frequency.
+    fn peek(&self, key: &K): Option<&V> {
+        match self.index.get(key) {
+            Option.Some(idx_ref) => Option.Some(&self.entries[*idx_ref].value),
+            Option.None => Option.None,
+        }
+    }
+
+    /// Returns a reference to the value for `key`, incrementing its frequency and recency.
+    fn get(&mut self, key: &K): Option<&V> {
+        let found: Option<usize> = match self.index.get(key) {
+            Option.Some(idx_ref) => Option.Some(*idx_ref),
+            Option.None => Option.None,
+        }
+        match found {
+            Option.Some(idx) => {
+                self.clock = self.clock + 1
+                self.entries[idx].freq = self.entries[idx].freq + 1
+                self.entries[idx].tick = self.clock
+                Option.Some(&self.entries[idx].value)
+            }
+            Option.None => Option.None,
+        }
+    }
+
+    /// Inserts `key` and `value` with weight 1, evicting least-frequently-used
+    /// (ties broken by least-recently-used) entries as needed.
+    fn put(&mut self, key: K, value: V): Option<V> {
+        self.put_weighted(key, value, 1)
+    }
+
+    /// Inserts `key` and `value` with `weight`, evicting least-frequently-used
+    /// entries as needed.
+    fn put_weighted(&mut self, key: K, value: V, weight: usize): Option<V> {
+        if let Option.Some(cap) = self.max_entries {
+            if cap == 0 {
+                return self.remove(&key)
+            }
+        }
+        if let Option.Some(mw) = self.max_weight {
+            if weight > mw {
+                return self.remove(&key)
+            }
+        }
+
+        let existing_idx: Option<usize> = match self.index.get(&key) {
+            Option.Some(idx_ref) => Option.Some(*idx_ref),
+            Option.None => Option.None,
+        }
+        match existing_idx {
+            Option.Some(idx) => {
+                self.clock = self.clock + 1
+                let old_weight = self.entries[idx].weight
+                self.cur_weight = self.cur_weight - old_weight + weight
+                self.entries[idx].weight = weight
+                self.entries[idx].freq = self.entries[idx].freq + 1
+                self.entries[idx].tick = self.clock
+                let mut val = value
+                std.mem.swap(&mut self.entries[idx].value, &mut val)
+                self.evict_if_needed(Option.Some(&key))
+                Option.Some(val)
+            }
+            Option.None => {
+                // Evict before inserting so the newly inserted item (freq = 1) is not
+                // immediately evicted ahead of older items.
+                self.evict_for_incoming(weight)
+
+                self.clock = self.clock + 1
+                let idx = self.entries.len()
+                self.index.insert(key.clone(), idx)
+                self.entries.push(LfuEntry {
+                    key: key,
+                    value: value,
+                    weight: weight,
+                    freq: 1,
+                    tick: self.clock,
+                })
+                self.cur_weight = self.cur_weight + weight
+                Option.None
+            }
+        }
+    }
+
+    /// Removes `key` from the cache, returning its value if present.
+    fn remove(&mut self, key: &K): Option<V> {
+        let idx = match self.index.remove(key) {
+            Option.Some(i) => i,
+            Option.None => return Option.None,
+        }
+        let removed = self.swap_remove_at(idx)
+        Option.Some(removed.value)
+    }
+
+    priv fn swap_remove_at(&mut self, idx: usize): LfuEntry<K, V> {
+        let last = self.entries.len() - 1
+        if idx == last {
+            let entry = self.entries.pop().unwrap()
+            self.cur_weight = self.cur_weight - entry.weight
+            return entry
+        }
+        let moved = self.entries.pop().unwrap()
+        let moved_key = moved.key.clone()
+        let mut slot = moved
+        std.mem.swap(&mut self.entries[idx], &mut slot)
+        self.index.insert(moved_key, idx)
+        self.cur_weight = self.cur_weight - slot.weight
+        slot
+    }
+
+    priv fn evict_for_incoming(&mut self, incoming_weight: usize) {
+        while !self.entries.is_empty() {
+            let over_count = match self.max_entries {
+                Option.Some(cap) => self.entries.len() + 1 > cap,
+                Option.None => false,
+            }
+            let over_weight = match self.max_weight {
+                Option.Some(mw) => self.cur_weight + incoming_weight > mw,
+                Option.None => false,
+            }
+            if !over_count && !over_weight {
+                return
+            }
+            self.evict_one(Option.None)
+        }
+    }
+
+    priv fn evict_if_needed(&mut self, keep_key: Option<&K>) {
+        while !self.entries.is_empty() {
+            let over_count = match self.max_entries {
+                Option.Some(cap) => self.entries.len() > cap,
+                Option.None => false,
+            }
+            let over_weight = match self.max_weight {
+                Option.Some(mw) => self.cur_weight > mw,
+                Option.None => false,
+            }
+            if !over_count && !over_weight {
+                return
+            }
+            self.evict_one(keep_key)
+        }
+    }
+
+    priv fn evict_one(&mut self, keep_key: Option<&K>) {
+        let mut victim_idx: Option<usize> = Option.None
+        let mut best_freq: u64 = 0
+        let mut best_tick: u64 = 0
+        let mut i: usize = 0
+        while i < self.entries.len() {
+            let skip = match keep_key {
+                Option.Some(k) => self.entries[i].key == *k,
+                Option.None => false,
+            }
+            if !skip {
+                let take = match victim_idx {
+                    Option.None => true,
+                    Option.Some(_) => {
+                        self.entries[i].freq < best_freq
+                            || (self.entries[i].freq == best_freq && self.entries[i].tick < best_tick)
+                    }
+                }
+                if take {
+                    victim_idx = Option.Some(i)
+                    best_freq = self.entries[i].freq
+                    best_tick = self.entries[i].tick
+                }
+            }
+            i = i + 1
+        }
+        if let Option.Some(vi) = victim_idx {
+            let victim_key = self.entries[vi].key.clone()
+            let _ = self.index.remove(&victim_key)
+            let _ = self.swap_remove_at(vi)
+        }
+    }
+}
