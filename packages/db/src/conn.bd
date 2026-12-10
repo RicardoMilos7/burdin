@@ -4,7 +4,28 @@ use errors.{DbError}
 use row.{ExecResult, Row, Rows}
 use value.{Value}
 
-/// An open connection to a database. Every SQL driver's client implements it, so code written against
+/// What a `Pool` needs of a connection, SQL or not: a way to check it, whether a failure broke it, and a way to make it
+/// ready for its next user (DB4). Every driver's client implements it, the Redis and MongoDB clients included.
+///
+/// ```
+/// # use db.{DbError, Session}
+/// fn healthy<S: Session>(session: &mut S): bool {
+///     !session.is_broken() && session.ping().is_ok()
+/// }
+/// ```
+interface Session {
+    /// Asks the server whether the connection still works.
+    fn ping(&mut self): Result<(), DbError>
+
+    /// Whether a failure has made the connection unusable (DB6). A pool drops such a connection.
+    fn is_broken(&self): bool
+
+    /// Makes the connection ready for its next user, as a pool does when the connection comes back (DB6): an SQL
+    /// connection rolls back a transaction left open. A failure here makes the pool close the connection.
+    fn reset(&mut self): Result<(), DbError>
+}
+
+/// An open connection to an SQL database. Every SQL driver's client implements it, so code written against
 /// `C: Connection` runs on any of them, and a `Pool` hands out its connections through it (DB4).
 ///
 /// The SQL text goes to the server unchanged: parameters are written in the database's own placeholder syntax (`$1`
@@ -19,7 +40,7 @@ use value.{Value}
 ///     row.int(0)
 /// }
 /// ```
-interface Connection {
+interface Connection requires Session {
     /// Runs a statement that returns no rows and reports what it changed.
     fn execute(&mut self, sql: str, params: [Value]): Result<ExecResult, DbError>
 
@@ -29,12 +50,6 @@ interface Connection {
     /// Runs one or more statements, separated by `;`, with no parameters, and drops any rows they return. This is
     /// the call for schema scripts.
     fn batch(&mut self, sql: str): Result<(), DbError>
-
-    /// Asks the server whether the connection still works.
-    fn ping(&mut self): Result<(), DbError>
-
-    /// Whether a failure has made the connection unusable (DB6). A pool drops such a connection.
-    fn is_broken(&self): bool
 
     /// Whether a transaction is open on the connection.
     fn in_transaction(&self): bool
@@ -80,7 +95,7 @@ interface Connection {
 /// }
 /// ```
 interface Connector {
-    type Conn: Connection
+    type Conn: Session
 
     /// Opens a new connection.
     fn connect(&self): Result<Self.Conn, DbError>

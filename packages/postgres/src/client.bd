@@ -1,7 +1,7 @@
 // A connection to a PostgreSQL server (spec/databases.md, PG1-PG9).
 
 use config.{Config}
-use db.{Connection, DbError, ExecResult, Rows, StatementCache, Value}
+use db.{Connection, DbError, ExecResult, Rows, Session, StatementCache, Value}
 use dbnet.{Reader, Scram, Stream, TlsMode, Writer}
 use proto
 
@@ -32,7 +32,7 @@ struct Notification : Clone, Debug, Eq {
 ///
 /// ```
 /// # use postgres
-/// # use db.{Connection, Value}
+/// # use db.{Connection, Session, Value}
 /// fn names(url: str): List<String> {
 ///     let mut client = postgres.connect(url).unwrap()
 ///     let rows = client.query("SELECT name FROM users WHERE age > $1", [Value.Int(30)].to_list().as_slice()).unwrap()
@@ -567,6 +567,21 @@ priv fn data_row(body: List<u8>, types: &List<i32>): Result<List<Value>, DbError
     Result.Ok(values)
 }
 
+Client : Session {
+    fn ping(&mut self): Result<(), DbError> {
+        self.simple("")
+    }
+    fn is_broken(&self): bool {
+        self.stream.is_broken()
+    }
+    fn reset(&mut self): Result<(), DbError> {
+        if self.in_transaction() {
+            return self.rollback()
+        }
+        Result.Ok(())
+    }
+}
+
 Client : Connection {
     fn execute(&mut self, sql: str, params: [Value]): Result<ExecResult, DbError> {
         let (_, count) = self.run(sql, params)?
@@ -580,14 +595,6 @@ Client : Connection {
 
     fn batch(&mut self, sql: str): Result<(), DbError> {
         self.simple(sql)
-    }
-
-    fn ping(&mut self): Result<(), DbError> {
-        self.simple("")
-    }
-
-    fn is_broken(&self): bool {
-        self.stream.is_broken()
     }
 
     fn in_transaction(&self): bool {

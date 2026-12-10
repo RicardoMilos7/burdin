@@ -1,6 +1,6 @@
 // Tests of the pool, the transaction helper, and the statement cache against a fake driver (spec/databases.md, DB5-DB7).
 
-use conn.{Connection, Connector, ok, transaction}
+use conn.{Connection, Connector, Session, ok, transaction}
 use errors.{DbError}
 use pool.{Pool, PoolConfig}
 use row.{ExecResult, Rows}
@@ -19,6 +19,27 @@ Fake {
     priv fn note(&self, text: str) {
         let line = format("#{} {}", self.id, text)
         self.log.get().lock(|list| list.push(line))
+    }
+}
+
+Fake : Session {
+    fn ping(&mut self): Result<(), DbError> {
+        self.note("ping")
+        if self.pings_fail {
+            return Result.Err(DbError.Closed)
+        }
+        Result.Ok(())
+    }
+
+    fn is_broken(&self): bool {
+        self.broken
+    }
+
+    fn reset(&mut self): Result<(), DbError> {
+        if self.tx {
+            return self.rollback()
+        }
+        Result.Ok(())
     }
 }
 
@@ -51,18 +72,6 @@ Fake : Connection {
             self.tx = false
         }
         Result.Ok(())
-    }
-
-    fn ping(&mut self): Result<(), DbError> {
-        self.note("ping")
-        if self.pings_fail {
-            return Result.Err(DbError.Closed)
-        }
-        Result.Ok(())
-    }
-
-    fn is_broken(&self): bool {
-        self.broken
     }
 
     fn in_transaction(&self): bool {

@@ -1,6 +1,6 @@
 // Connection pooling (spec/databases.md, DB6).
 
-use conn.{Connection, Connector}
+use conn.{Connection, Connector, Session}
 use errors.{DbError}
 use row.{ExecResult, Rows}
 use value.{Value}
@@ -77,7 +77,8 @@ priv struct PoolState<C> {
 ///
 /// The pool opens a connection only when none is idle and fewer than `max_size` are open; it reuses the connection
 /// returned most recently, so the others time out and close when the load drops. A connection that reports
-/// `is_broken` is closed instead of returned, and one returned with a transaction still open is rolled back first.
+/// `is_broken` is closed instead of returned, and every returned connection is `reset` first (an SQL connection rolls
+/// back a transaction left open).
 ///
 /// ```
 /// # use db.{Connection, Connector, Pool, PoolConfig}
@@ -278,7 +279,8 @@ priv enum Take<C> {
     Wait,
 }
 
-/// A connection lent out by a `Pool`. It is a `Connection`, and it goes back to the pool when it is dropped (DB6).
+/// A connection lent out by a `Pool`. It is a `Session`, a `Connection` when the driver's connection is one, and
+/// `conn()` reaches the driver's own calls; it goes back to the pool when it is dropped (DB6).
 ///
 /// ```
 /// # use db.{Connection, Connector, DbError, Pool, Value}
@@ -288,14 +290,27 @@ priv enum Take<C> {
 ///     Result.Ok(rows.len())
 /// }
 /// ```
-struct PooledConn<C: Connection> {
+struct PooledConn<C: Session> {
     priv slot: List<C>,
     priv born: Instant,
     priv state: Shared<Mutex<PoolState<C>>>,
     priv max_lifetime: Option<Duration>,
 }
 
-PooledConn<C> where C: Connection {
+PooledConn<C> where C: Session {
+    /// The connection itself, for the calls of its own type (a Redis client's `get`, a MongoDB client's `find`).
+    ///
+    /// ```
+    /// # use db.{Connector, Pool}
+    /// fn raw<K: Connector>(pool: &Pool<K>) {
+    ///     let mut lent = pool.get().unwrap()
+    ///     let conn = lent.conn()
+    /// }
+    /// ```
+    fn conn(&mut self): &mut C {
+        &mut self.slot[0]
+    }
+
     priv fn wrap(
         conn: C,
         born: Instant,
@@ -331,6 +346,26 @@ PooledConn<C> where C: Connection {
     }
 }
 
+PooledConn<C> : Session where C: Session {
+    fn ping(&mut self): Result<(), DbError> {
+        if self.slot.is_empty() {
+            return Result.Err(self.closed())
+        }
+        self.slot[0].ping()
+    }
+
+    fn is_broken(&self): bool {
+        self.slot.is_empty() || self.slot[0].is_broken()
+    }
+
+    fn reset(&mut self): Result<(), DbError> {
+        if self.slot.is_empty() {
+            return Result.Err(self.closed())
+        }
+        self.slot[0].reset()
+    }
+}
+
 PooledConn<C> : Connection where C: Connection {
     fn execute(&mut self, sql: str, params: [Value]): Result<ExecResult, DbError> {
         if self.slot.is_empty() {
@@ -351,17 +386,6 @@ PooledConn<C> : Connection where C: Connection {
             return Result.Err(self.closed())
         }
         self.slot[0].batch(sql)
-    }
-
-    fn ping(&mut self): Result<(), DbError> {
-        if self.slot.is_empty() {
-            return Result.Err(self.closed())
-        }
-        self.slot[0].ping()
-    }
-
-    fn is_broken(&self): bool {
-        self.slot.is_empty() || self.slot[0].is_broken()
     }
 
     fn in_transaction(&self): bool {
@@ -396,8 +420,8 @@ PooledConn<C> : Drop {
             Option.Some(conn) => {
                 let mut conn = conn
                 let mut keep = !conn.is_broken()
-                if keep && conn.in_transaction() {
-                    keep = conn.rollback().is_ok() && !conn.in_transaction()
+                if keep {
+                    keep = conn.reset().is_ok() && !conn.is_broken()
                 }
                 match self.max_lifetime {
                     Option.Some(limit) => if self.born.elapsed() > limit { keep = false }

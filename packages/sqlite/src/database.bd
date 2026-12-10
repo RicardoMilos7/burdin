@@ -1,6 +1,6 @@
 // A SQLite database handle (spec/databases.md, SQ1-SQ6).
 
-use db.{Connection, Connector, DbError, DbUrl, ExecResult, Rows, StatementCache, Value}
+use db.{Connection, Connector, DbError, DbUrl, ExecResult, Rows, Session, StatementCache, Value}
 use ffi
 
 /// How to open a database. `Options.new(path)` gives the defaults; each field may be changed after it. An `Options` is
@@ -135,7 +135,7 @@ Options : Connector {
 ///
 /// ```
 /// # use sqlite
-/// # use db.{Connection, Value}
+/// # use db.{Connection, Session, Value}
 /// let mut database = sqlite.open(":memory:").unwrap()
 /// database.batch("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)").unwrap()
 /// let done = database.execute("INSERT INTO t (name) VALUES (?)", [Value.from("Ada")].to_list().as_slice()).unwrap()
@@ -455,6 +455,24 @@ priv fn only_space(text: str): bool {
     true
 }
 
+Database : Session {
+    fn ping(&mut self): Result<(), DbError> {
+        if self.closed() {
+            return Result.Err(DbError.Closed)
+        }
+        Result.Ok(())
+    }
+    fn is_broken(&self): bool {
+        self.broken || self.closed()
+    }
+    fn reset(&mut self): Result<(), DbError> {
+        if self.in_transaction() {
+            return self.rollback()
+        }
+        Result.Ok(())
+    }
+}
+
 Database : Connection {
     fn execute(&mut self, sql: str, params: [Value]): Result<ExecResult, DbError> {
         let _ = self.run(sql, params, false)?
@@ -498,17 +516,6 @@ Database : Connection {
             }
         }
         Result.Ok(())
-    }
-
-    fn ping(&mut self): Result<(), DbError> {
-        if self.closed() {
-            return Result.Err(DbError.Closed)
-        }
-        Result.Ok(())
-    }
-
-    fn is_broken(&self): bool {
-        self.broken || self.closed()
     }
 
     fn in_transaction(&self): bool {

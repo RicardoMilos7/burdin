@@ -4,7 +4,7 @@
 use cache
 use cache.{StatementCache}
 use conn
-use conn.{Connection, Connector, ok, transaction}
+use conn.{Connection, Connector, Session, ok, transaction}
 use errors
 use errors.{DbError, io_error}
 use pool

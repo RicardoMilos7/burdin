@@ -1,7 +1,7 @@
 // A connection to a MySQL or MariaDB server (spec/databases.md, MY1-MY9).
 
 use config.{Config}
-use db.{Connection, DbError, ExecResult, Rows, StatementCache, Value}
+use db.{Connection, DbError, ExecResult, Rows, Session, StatementCache, Value}
 use dbnet.{Reader, Stream, TlsMode, Writer}
 use proto
 use proto.{Column}
@@ -27,7 +27,7 @@ priv struct Outcome {
 ///
 /// ```
 /// # use mysql
-/// # use db.{Connection, Value}
+/// # use db.{Connection, Session, Value}
 /// fn add(url: str, name: str): i64 {
 ///     let mut client = mysql.connect(url).unwrap()
 ///     let done = client.execute("INSERT INTO users (name) VALUES (?)", [Value.from(name)].to_list().as_slice()).unwrap()
@@ -608,6 +608,27 @@ priv fn binary_row(packet: List<u8>, columns: &List<Column>): Result<List<Value>
     Result.Ok(values)
 }
 
+Client : Session {
+    fn ping(&mut self): Result<(), DbError> {
+        self.command([14 as u8][0..1])?
+        let packet = self.read_packet()?
+        if packet.is_empty() || packet[0] != 0 {
+            return Result.Err(self.fail(DbError.Protocol("the server did not answer the ping with OK".to_string())))
+        }
+        let _ = self.read_ok(packet)?
+        Result.Ok(())
+    }
+    fn is_broken(&self): bool {
+        self.stream.is_broken()
+    }
+    fn reset(&mut self): Result<(), DbError> {
+        if self.in_transaction() {
+            return self.rollback()
+        }
+        Result.Ok(())
+    }
+}
+
 Client : Connection {
     fn execute(&mut self, sql: str, params: [Value]): Result<ExecResult, DbError> {
         let outcome = self.run(sql, params, false)?
@@ -626,20 +647,6 @@ Client : Connection {
     fn batch(&mut self, sql: str): Result<(), DbError> {
         let _ = self.run(sql, List<Value>.new().as_slice(), false)?
         Result.Ok(())
-    }
-
-    fn ping(&mut self): Result<(), DbError> {
-        self.command([14 as u8][0..1])?
-        let packet = self.read_packet()?
-        if packet.is_empty() || packet[0] != 0 {
-            return Result.Err(self.fail(DbError.Protocol("the server did not answer the ping with OK".to_string())))
-        }
-        let _ = self.read_ok(packet)?
-        Result.Ok(())
-    }
-
-    fn is_broken(&self): bool {
-        self.stream.is_broken()
     }
 
     fn in_transaction(&self): bool {

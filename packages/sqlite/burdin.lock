@@ -6,7 +6,7 @@ version = 1
 name = "db"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:212340d1132a48890655cde6eace62fac24127f4e7cf547c95300e9eb867d9a9"
+checksum = "sha256:1ddcc6e974174e41e032e71c77db362e973bbbc695ca97b05b23b69a0e8fb861"
 dependencies = []
 
 [[package]]
