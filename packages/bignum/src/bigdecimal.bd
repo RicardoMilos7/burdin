@@ -1,0 +1,399 @@
+use text.{parse_scientific, point_string}
+
+use bigint.BigInt
+// Arbitrary-precision decimals (spec/bignum.md, BN7): a `BigInt` coefficient and a scale, `coefficient / 10^scale`.
+// Addition, subtraction, multiplication, and remainder are exact; division rounds at an explicit scale.
+
+use biguint.BigUint
+use decimal.Decimal
+use errors.BigNumError
+use rational.Rational
+use round.RoundingMode
+
+/// The fractional digits the `/` operator keeps beyond the operands' own scales.
+priv const DIV_EXTRA_DIGITS: i64 = 32
+
+/// A decimal number of any size and precision: `coefficient / 10^scale`, where the scale may be negative (`12e3` is
+/// coefficient 12, scale -3).
+///
+/// `+`, `-`, `*`, and `%` are exact. A quotient may not have a finite decimal expansion, so division takes a scale
+/// and a rounding mode (`div_with`), or is exact or `None` (`div_exact`); the `/` operator is `div_with` at 32 digits
+/// beyond the larger operand scale, half to even, with trailing zeros removed.
+///
+/// ```
+/// # use bignum.{BigDecimal, RoundingMode}
+/// let a = BigDecimal.parse("123456789012345678901234567890.000000000000000000001").unwrap()
+/// let b = BigDecimal.parse("0.5").unwrap()
+/// assert_eq((a * b).to_string().as_str(), "61728394506172839450617283945.0000000000000000000005")
+/// let third = BigDecimal.from_i64(1).div_with(&BigDecimal.from_i64(3), 40, RoundingMode.HalfEven).unwrap()
+/// assert_eq(third.to_string().as_str(), "0.3333333333333333333333333333333333333333")
+/// assert(BigDecimal.from_i64(1).div_exact(&BigDecimal.from_i64(3)).is_none())
+/// ```
+struct BigDecimal : Clone {
+    priv coeff: BigInt,
+    priv scale: i64,
+}
+
+BigDecimal {
+    /// Zero.
+    fn zero(): BigDecimal {
+        BigDecimal { coeff: BigInt.zero(), scale: 0 }
+    }
+
+    /// `coefficient / 10^scale`.
+    fn new(coefficient: BigInt, scale: i64): BigDecimal {
+        BigDecimal { coeff: coefficient, scale: scale }
+    }
+
+    /// The integer `v`.
+    fn from_bigint(v: BigInt): BigDecimal {
+        BigDecimal { coeff: v, scale: 0 }
+    }
+
+    /// The integer `v`.
+    fn from_i64(v: i64): BigDecimal {
+        BigDecimal.from_bigint(BigInt.from_i64(v))
+    }
+
+    /// The same value and scale as `d`.
+    fn from_decimal(d: &Decimal): BigDecimal {
+        BigDecimal { coeff: d.big_mantissa(), scale: d.scale() as i64 }
+    }
+
+    /// The exact value of a finite `x`, or `None` for NaN and the infinities (`0.1` has 55 digits after the point).
+    fn from_f64(x: f64): Option<BigDecimal> {
+        match Rational.from_f64(x) {
+            Option.Some(r) => BigDecimal.from_rational_exact(&r),
+            Option.None => Option.None,
+        }
+    }
+
+    /// The exact value of `r` when its decimal expansion is finite (its denominator has no prime factor but 2 and 5),
+    /// else `None`.
+    fn from_rational_exact(r: &Rational): Option<BigDecimal> {
+        let den = r.denominator()
+        let two = BigUint.from_u64(2)
+        let five = BigUint.from_u64(5)
+        let mut rest = den
+        let mut twos: i64 = 0
+        let mut fives: i64 = 0
+        while rest.is_even() {
+            rest = rest.shr(1)
+            twos = twos + 1
+        }
+        loop {
+            let (q, rem) = rest.div_rem(&five)
+            if !rem.is_zero() {
+                break
+            }
+            rest = q
+            fives = fives + 1
+        }
+        if !rest.is_one() {
+            return Option.None
+        }
+        // n / (2^a 5^b) = n 2^(k-a) 5^(k-b) / 10^k with k = max(a, b).
+        let k = if twos > fives { twos } else { fives }
+        let factor = two.pow((k - twos) as u32) * five.pow((k - fives) as u32)
+        Option.Some(BigDecimal { coeff: r.numerator() * BigInt.from_biguint(factor), scale: k })
+    }
+
+    /// `r` rounded with `mode` to `scale` digits after the point.
+    fn from_rational(r: &Rational, scale: i64, mode: RoundingMode): BigDecimal {
+        let (n, d) = scaled(&r.numerator(), &BigInt.from_biguint(r.denominator()), scale)
+        BigDecimal { coeff: n.div_round(&d, mode), scale: scale }
+    }
+
+    /// The signed coefficient.
+    fn coefficient(&self): BigInt {
+        self.coeff.clone()
+    }
+
+    /// The number of digits after the point; negative when the value is a multiple of a power of ten.
+    fn scale(&self): i64 {
+        self.scale
+    }
+
+    /// Whether this is zero.
+    fn is_zero(&self): bool {
+        self.coeff.is_zero()
+    }
+
+    /// Whether this is below zero.
+    fn is_negative(&self): bool {
+        self.coeff.is_negative()
+    }
+
+    /// -1, 0, or 1.
+    fn signum(&self): i32 {
+        self.coeff.signum()
+    }
+
+    /// The absolute value.
+    fn abs(&self): BigDecimal {
+        BigDecimal { coeff: self.coeff.abs(), scale: self.scale }
+    }
+
+    /// The exact value as a fraction.
+    fn to_rational(&self): Rational {
+        if self.scale >= 0 {
+            Rational.new(self.coeff.clone(), BigInt.from_biguint(pow10(self.scale))).unwrap()
+        } else {
+            Rational.from_integer(self.coeff * BigInt.from_biguint(pow10(-self.scale)))
+        }
+    }
+
+    /// The value as a `Decimal`, rounded with `mode` to the largest scale (up to 28) that fits, or `None` when its
+    /// integer part does not fit.
+    fn to_decimal(&self, mode: RoundingMode): Option<Decimal> {
+        Decimal.from_rational(&self.to_rational(), mode)
+    }
+
+    /// The nearest `f64` (the C library's correctly rounded conversion of the decimal text).
+    fn to_f64(&self): f64 {
+        f64.parse(self.to_scientific_string().as_str()).unwrap()
+    }
+
+    /// The integer part (toward zero).
+    fn to_bigint(&self): BigInt {
+        self.with_scale(0, RoundingMode.Down).coeff
+    }
+
+    /// `self / other` rounded with `mode` to `scale` digits after the point, or `None` when `other` is zero.
+    fn div_with(&self, other: &BigDecimal, scale: i64, mode: RoundingMode): Option<BigDecimal> {
+        if other.is_zero() {
+            return Option.None
+        }
+        // self / other = (c1 / c2) * 10^(s2 - s1); the quotient at `scale` is round(c1 * 10^(scale + s2 - s1) / c2).
+        let (n, d) = scaled(&self.coeff, &other.coeff, scale + other.scale - self.scale)
+        Option.Some(BigDecimal { coeff: n.div_round(&d, mode), scale: scale })
+    }
+
+    /// The exact quotient with no trailing zeros, or `None` when `other` is zero or the quotient has no finite
+    /// decimal expansion.
+    fn div_exact(&self, other: &BigDecimal): Option<BigDecimal> {
+        if other.is_zero() {
+            return Option.None
+        }
+        match BigDecimal.from_rational_exact(&(self.to_rational() / other.to_rational())) {
+            Option.Some(q) => Option.Some(q.normalize()),
+            Option.None => Option.None,
+        }
+    }
+
+    /// The same value at exactly `scale` digits after the point, rounding with `mode` when digits are removed.
+    fn with_scale(&self, scale: i64, mode: RoundingMode): BigDecimal {
+        if scale >= self.scale {
+            return BigDecimal { coeff: self.coeff * BigInt.from_biguint(pow10(scale - self.scale)), scale: scale }
+        }
+        let q = self.coeff.div_round(&BigInt.from_biguint(pow10(self.scale - scale)), mode)
+        BigDecimal { coeff: q, scale: scale }
+    }
+
+    /// The value rounded half to even to at most `dp` digits after the point.
+    fn round_dp(&self, dp: i64): BigDecimal {
+        self.round_dp_with(dp, RoundingMode.HalfEven)
+    }
+
+    /// The value rounded with `mode` to at most `dp` digits after the point; one with fewer is returned unchanged.
+    fn round_dp_with(&self, dp: i64, mode: RoundingMode): BigDecimal {
+        if dp >= self.scale {
+            return (*self).clone()
+        }
+        self.with_scale(dp, mode)
+    }
+
+    /// The value rounded with `mode` to `digits` significant digits (at least 1).
+    ///
+    /// ```
+    /// # use bignum.{BigDecimal, RoundingMode}
+    /// let x = BigDecimal.parse("123456.789").unwrap()
+    /// assert_eq(x.round_sig(4, RoundingMode.HalfEven).to_string().as_str(), "123500")
+    /// assert_eq(x.round_sig(4, RoundingMode.HalfEven).scale(), -2)
+    /// ```
+    fn round_sig(&self, digits: u32, mode: RoundingMode): BigDecimal {
+        let have = self.coeff.magnitude().to_str_radix(10).len() as i64
+        let want: i64 = if digits == 0 { 1 } else { digits as i64 }
+        if self.coeff.is_zero() || have <= want {
+            return (*self).clone()
+        }
+        let rounded = self.with_scale(self.scale - (have - want), mode)
+        // Rounding up may add a digit (999 to 1000); drop the extra zero.
+        let now = rounded.coeff.magnitude().to_str_radix(10).len() as i64
+        if now > want {
+            rounded.with_scale(rounded.scale - 1, RoundingMode.Down)
+        } else {
+            rounded
+        }
+    }
+
+    /// The same value with no trailing zero in the coefficient (`1.500` becomes `1.5`, `1200` becomes `12e2`), and
+    /// zero at scale 0.
+    fn normalize(&self): BigDecimal {
+        if self.coeff.is_zero() {
+            return BigDecimal.zero()
+        }
+        let ten = BigUint.from_u64(10)
+        let mut m = self.coeff.magnitude()
+        let mut s = self.scale
+        loop {
+            let (q, r) = m.div_rem(&ten)
+            if !r.is_zero() {
+                break
+            }
+            m = q
+            s = s - 1
+        }
+        BigDecimal { coeff: BigInt.from_sign_magnitude(self.coeff.is_negative(), m), scale: s }
+    }
+
+    /// The value as `digits[.digits]e<exponent>` with one digit before the point (`1.2345e-7`), or `0` for zero.
+    fn to_scientific_string(&self): String {
+        if self.coeff.is_zero() {
+            return "0".to_string()
+        }
+        let digits = self.coeff.magnitude().to_str_radix(10)
+        let exp = (digits.len() as i64) - 1 - self.scale
+        let mut out = String.with_capacity(digits.len() + 24)
+        if self.coeff.is_negative() {
+            out.push('-')
+        }
+        out.push_str(digits.as_str()[0..1])
+        if digits.len() > 1 {
+            out.push('.')
+            out.push_str(digits.as_str()[1..digits.len()])
+        }
+        out.push_str(format("e{exp}").as_str())
+        out
+    }
+
+    /// Parses `[sign]digits[.digits][(e|E)[sign]digits]`, keeping the written scale (`1.50` has scale 2, `1.5e3`
+    /// has scale -2).
+    fn parse(text: str): Result<BigDecimal, BigNumError> {
+        let (coeff, exp) = parse_scientific(text)?
+        Result.Ok(BigDecimal { coeff: coeff, scale: -exp })
+    }
+
+    /// Both coefficients at the larger scale.
+    priv fn aligned_with(&self, other: &BigDecimal): (BigInt, BigInt, i64) {
+        if self.scale == other.scale {
+            return (self.coeff.clone(), other.coeff.clone(), self.scale)
+        }
+        if self.scale > other.scale {
+            let o = other.coeff * BigInt.from_biguint(pow10(self.scale - other.scale))
+            (self.coeff.clone(), o, self.scale)
+        } else {
+            let s = self.coeff * BigInt.from_biguint(pow10(other.scale - self.scale))
+            (s, other.coeff.clone(), other.scale)
+        }
+    }
+}
+
+priv fn pow10(n: i64): BigUint {
+    BigUint.from_u64(10).pow(n as u32)
+}
+
+/// `(n * 10^k, d)`, or `(n, d * 10^-k)` for a negative `k`.
+priv fn scaled(n: &BigInt, d: &BigInt, k: i64): (BigInt, BigInt) {
+    if k >= 0 {
+        (*n * BigInt.from_biguint(pow10(k)), (*d).clone())
+    } else {
+        ((*n).clone(), *d * BigInt.from_biguint(pow10(-k)))
+    }
+}
+
+/// Values are equal when they are the same number, whatever their scales (`1.0 == 1.00`).
+BigDecimal : Eq {
+    fn eq(&self, other: &BigDecimal): bool {
+        let (a, b, _) = self.aligned_with(other)
+        a == b
+    }
+}
+
+BigDecimal : Ord {
+    fn lt(&self, other: &BigDecimal): bool {
+        let (a, b, _) = self.aligned_with(other)
+        a < b
+    }
+}
+
+/// Equal values hash alike: the hash is of the normalized value.
+BigDecimal : Hash {
+    fn hash_from(&self, state: u64): u64 {
+        let n = self.normalize()
+        n.scale.hash_from(n.coeff.hash_from(state))
+    }
+}
+
+BigDecimal : Add {
+    fn add(&self, other: &BigDecimal): BigDecimal {
+        let (a, b, s) = self.aligned_with(other)
+        BigDecimal { coeff: a + b, scale: s }
+    }
+}
+
+BigDecimal : Sub {
+    fn sub(&self, other: &BigDecimal): BigDecimal {
+        let (a, b, s) = self.aligned_with(other)
+        BigDecimal { coeff: a - b, scale: s }
+    }
+}
+
+BigDecimal : Mul {
+    fn mul(&self, other: &BigDecimal): BigDecimal {
+        BigDecimal { coeff: self.coeff * other.coeff, scale: self.scale + other.scale }
+    }
+}
+
+BigDecimal : Div {
+    /// `div_with` at 32 digits beyond the larger operand scale (and at least 32), half to even, with trailing
+    /// zeros removed; it panics on a zero divisor.
+    fn div(&self, other: &BigDecimal): BigDecimal {
+        let base = if self.scale > other.scale { self.scale } else { other.scale }
+        let scale = (if base > 0 { base } else { 0 }) + DIV_EXTRA_DIGITS
+        match self.div_with(other, scale, RoundingMode.HalfEven) {
+            Option.Some(q) => q.normalize(),
+            Option.None => panic("BigDecimal: division by zero"),
+        }
+    }
+}
+
+BigDecimal : Rem {
+    /// `self - other * trunc(self / other)`, exact, with the sign of `self`; it panics on a zero divisor.
+    fn rem(&self, other: &BigDecimal): BigDecimal {
+        if other.is_zero() {
+            panic("BigDecimal: division by zero")
+        }
+        let (a, b, s) = self.aligned_with(other)
+        BigDecimal { coeff: a % b, scale: s }
+    }
+}
+
+BigDecimal : Neg {
+    fn neg(&self): BigDecimal {
+        BigDecimal { coeff: -self.coeff, scale: self.scale }
+    }
+}
+
+/// Positional digits with a point at the scale (`-1.50`, and `1200` for coefficient 12 at scale -2); a precision
+/// rounds half to even to that many digits and pads with zeros. The width, fill, alignment, `+`, and `0` of the
+/// placeholder apply.
+BigDecimal : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        let target = match f.precision() {
+            Option.Some(p) => p as i64,
+            Option.None => if self.scale > 0 { self.scale } else { 0 }
+        }
+        let v = self.abs().with_scale(target, RoundingMode.HalfEven)
+        let body = point_string(&v.coeff, target as usize)
+        let sign = if self.is_negative() { "-" } else if f.sign_plus() { "+" } else { "" }
+        f.pad_number(sign, "", body.as_str())
+    }
+}
+
+/// The same text as `Display` without a specifier.
+BigDecimal : Debug {
+    fn debug(&self, f: &mut Formatter) {
+        f.write_str(self.to_string().as_str())
+    }
+}

@@ -1,0 +1,15 @@
+// The one error type of the package: what parsing and the checked conversions report (spec/bignum.md, BN9).
+
+/// Why a number could not be parsed or converted.
+error enum BigNumError : Clone, Eq, Debug {
+    /// The text has no digits.
+    Empty "cannot parse a number from empty text",
+    /// A character that is not a digit of the radix, a misplaced sign, point, or exponent, at byte `position`.
+    InvalidDigit { position: usize } "invalid digit at byte {position}",
+    /// A radix outside 2 to 36.
+    InvalidRadix { radix: u32 } "radix {radix} is not between 2 and 36",
+    /// A rational number whose denominator is zero.
+    ZeroDenominator "the denominator is zero",
+    /// The value does not fit the target type (a `Decimal`, or an exponent beyond the supported range).
+    Overflow "the number is out of range",
+}

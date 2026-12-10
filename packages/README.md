@@ -87,6 +87,10 @@ Official packages today:
   (`OsRng`), unbiased ranges, statistical distributions (normal, log-normal, exponential, Poisson, binomial, gamma,
   beta, Bernoulli), $O(1)$ weighted choice (`WeightedIndex` via Vose's Alias Method), and shuffling/sampling for
   `List<T>`, with reproducible seeded streams (issue #570; `packages/rand/README.md`).
+- `bignum` — arbitrary-precision integers (`BigUint`, `BigInt`: operators, Karatsuba multiplication, Knuth division,
+  modular exponentiation and inverse, gcd, roots, radix 2 to 36), exact fractions (`Rational`, always in lowest terms),
+  a fixed 128-bit decimal (`Decimal`) and an arbitrary-precision one (`BigDecimal`) with explicit rounding modes, and
+  parsing and `Display` with the format specifiers (issue #568; `spec/bignum.md`, `packages/bignum/README.md`).
 
 The database packages (issue #269; `spec/databases.md`):
 

@@ -1,0 +1,14 @@
+// Arbitrary-precision integers, rationals, and decimals: the `bignum` official package (issue #568; spec/bignum.md).
+//
+// `BigUint` and `BigInt` are integers of any size, `Rational` is an exact fraction in lowest terms, `Decimal` is a
+// 128-bit decimal floating-point number for money, and `BigDecimal` is a decimal of any size and precision. All of
+// them take part in the operators (spec/operators.md), print through `Display` with the format specifiers
+// (spec/format.md), and parse from text with `parse`.
+
+use bigdecimal.BigDecimal
+use bigint.BigInt
+use biguint.BigUint
+use decimal.Decimal
+use errors.BigNumError
+use rational.Rational
+use round.RoundingMode

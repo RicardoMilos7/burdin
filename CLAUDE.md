@@ -72,7 +72,9 @@ not updated and may disagree with the repository.
    retries, and connection reuse (and that `https` is not supported), `spec/crypto.md` is the `crypto` package: the
    hashes, HMAC, HKDF, PBKDF2, ChaCha20-Poly1305, AES-GCM, X25519, and Ed25519 it provides in pure Burdin, what each
    reports, and why it is an experiment, not a security claim, `spec/math.md` is the `math` package: the integer, scalar,
-   statistics, vector, and matrix functions over `f64`, and which bad inputs panic and which give `Option.None`, `spec/compress.md`
+   statistics, vector, and matrix functions over `f64`, and which bad inputs panic and which give `Option.None`, `spec/bignum.md`
+   is the `bignum` package: `BigUint`, `BigInt`, `Rational`, the 128-bit `Decimal` and the arbitrary-precision
+   `BigDecimal`, their operators, rounding modes, text forms, and errors, `spec/compress.md`
    is the `compress` package: the formats, their one-shot and streaming forms, the checksums, the errors, and the
    fixtures, `spec/archive.md` is the `archive` package: ZIP, tar, and RAR (RAR written stored), encryption, RAR
    volumes, unpacking and its path rule, links, and the errors, `spec/x509.md`
@@ -165,6 +167,7 @@ python3 tests/check_json.py              check the `json` official package: the 
 python3 tests/check_toml.py              check the `toml` official package: the tests/toml fixtures, the implicit `use toml` load, and its official pin
 python3 tests/check_crypto.py            check the `crypto` official package: ~500 known-answer vectors (tests/crypto), the error messages, the implicit `use crypto` load, and its official pin
 python3 tests/check_math.py              check the `math` official package: ~2,400 known-answer cases (tests/math), the runner, the implicit `use math` load, and its official pin
+python3 tests/check_bignum.py            check the `bignum` official package: ~5,000 known-answer cases (tests/bignum), the runner, the implicit `use bignum` load, and its official pin
 python3 tests/check_encoding.py          check std's encodings: the tests/encoding fixtures (RFC 4648, base58, percent sets, errors) and random vectors against Python
 python3 tests/check_compress.py          check the `compress` official package: ~550 reference vectors and checksums (tests/compress), round trips read by reference decoders, the implicit `use compress` load, and its official pin
 python3 tests/check_archive.py           check the `archive` official package: ~40 archives from Info-ZIP, 7-Zip, GNU tar, Python, and RAR (tests/archive), the writers read by Python, the implicit `use archive` load, and its official pin
