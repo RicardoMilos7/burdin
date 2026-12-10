@@ -1,0 +1,299 @@
+// Event debouncing and rename pairing for file watching.
+
+use std.time.{Duration, Instant}
+
+use watch.{Event, EventKind}
+
+/// Low-level event kind emitted by OS backends before rename pairing and debouncing.
+enum RawEventKind : Copy, Clone, Eq, Debug {
+    Create,
+    Modify,
+    Remove,
+    RenameFrom,
+    RenameTo,
+    Metadata,
+    Other,
+}
+
+/// A raw filesystem event produced by a backend with an optional OS rename cookie and timestamp.
+struct RawEvent : Clone, Eq, Debug {
+    kind: RawEventKind,
+    path: String,
+    cookie: u32,
+    at: Instant,
+}
+
+RawEvent {
+    fn new(kind: RawEventKind, path: String, at: Instant): RawEvent {
+        RawEvent { kind: kind, path: path, cookie: 0, at: at }
+    }
+
+    fn with_cookie(kind: RawEventKind, path: String, cookie: u32, at: Instant): RawEvent {
+        RawEvent { kind: kind, path: path, cookie: cookie, at: at }
+    }
+}
+
+priv struct PendingRename {
+    is_from: bool,
+    path: String,
+    cookie: u32,
+    at: Instant,
+}
+
+/// Pairs `RenameFrom` and `RenameTo` raw events into a single `EventKind.Rename` event.
+///
+/// When both halves carry the same non-zero OS cookie (such as Linux `inotify`), they are paired
+/// immediately. When `cookie == 0` (such as Windows `FILE_ACTION_RENAMED_OLD_NAME`/`NEW_NAME` or
+/// heuristic backends), an incoming `RenameTo` pairs with the oldest pending `RenameFrom` (and vice
+/// versa). Unmatched halves expire after `window` into `Remove` (for `RenameFrom`) or `Create`
+/// (for `RenameTo`).
+struct RenamePairer {
+    priv window: Duration,
+    priv pending: List<PendingRename>,
+}
+
+RenamePairer {
+    fn new(window: Duration): RenamePairer {
+        RenamePairer { window: window, pending: List<PendingRename>.new() }
+    }
+
+    /// Processes a raw event, returning zero or one paired/converted `Event`.
+    fn push(&mut self, raw: RawEvent): Option<Event> {
+        match raw.kind {
+            RawEventKind.Create => Option.Some(Event {
+                kind: EventKind.Create,
+                path: raw.path,
+                from: Option.None,
+            }),
+            RawEventKind.Modify => Option.Some(Event {
+                kind: EventKind.Modify,
+                path: raw.path,
+                from: Option.None,
+            }),
+            RawEventKind.Remove => Option.Some(Event {
+                kind: EventKind.Remove,
+                path: raw.path,
+                from: Option.None,
+            }),
+            RawEventKind.Metadata => Option.Some(Event {
+                kind: EventKind.Metadata,
+                path: raw.path,
+                from: Option.None,
+            }),
+            RawEventKind.Other => Option.Some(Event {
+                kind: EventKind.Other,
+                path: raw.path,
+                from: Option.None,
+            }),
+            RawEventKind.RenameFrom => self.push_rename(true, raw.path, raw.cookie, raw.at),
+            RawEventKind.RenameTo => self.push_rename(false, raw.path, raw.cookie, raw.at),
+        }
+    }
+
+    priv fn push_rename(&mut self, is_from: bool, path: String, cookie: u32, at: Instant): Option<Event> {
+        let mut match_idx: Option<usize> = Option.None
+        let mut i: usize = 0
+        while i < self.pending.len() {
+            let p = &self.pending[i]
+            if p.is_from != is_from && p.cookie == cookie {
+                match_idx = Option.Some(i)
+                break
+            }
+            i = i + 1
+        }
+        match match_idx {
+            Option.Some(idx) => {
+                let other = self.pending.remove(idx)
+                if is_from {
+                    Option.Some(Event {
+                        kind: EventKind.Rename,
+                        path: other.path,
+                        from: Option.Some(path),
+                    })
+                } else {
+                    Option.Some(Event {
+                        kind: EventKind.Rename,
+                        path: path,
+                        from: Option.Some(other.path),
+                    })
+                }
+            }
+            Option.None => {
+                self.pending.push(PendingRename {
+                    is_from: is_from,
+                    path: path,
+                    cookie: cookie,
+                    at: at,
+                })
+                Option.None
+            }
+        }
+    }
+
+    /// Flushes any unmatched rename halves older than `window` as `Remove` or `Create`.
+    fn flush_expired(&mut self, now: Instant): List<Event> {
+        let mut out = List<Event>.new()
+        let mut kept = List<PendingRename>.new()
+        let mut items = List<PendingRename>.new()
+        while self.pending.len() > 0 {
+            items.push(self.pending.remove(0))
+        }
+        for item in items.into_iter() {
+            if now.duration_since(item.at) >= self.window {
+                let kind = if item.is_from { EventKind.Remove } else { EventKind.Create }
+                out.push(Event { kind: kind, path: item.path, from: Option.None })
+            } else {
+                kept.push(item)
+            }
+        }
+        self.pending = kept
+        out
+    }
+
+    /// Flushes all pending unmatched rename halves immediately.
+    fn flush_all(&mut self): List<Event> {
+        let mut out = List<Event>.new()
+        while self.pending.len() > 0 {
+            let item = self.pending.remove(0)
+            let kind = if item.is_from { EventKind.Remove } else { EventKind.Create }
+            out.push(Event { kind: kind, path: item.path, from: Option.None })
+        }
+        out
+    }
+
+    fn is_empty(&self): bool {
+        self.pending.len() == 0
+    }
+}
+
+priv struct PendingEvent {
+    event: Event,
+    last_seen: Instant,
+}
+
+/// Coalesces rapid events for the same path within a configurable debounce window.
+///
+/// Transition rules for consecutive events on the same path within the window:
+/// - `Create` + `Modify` / `Metadata` -> `Create`
+/// - `Create` + `Remove` -> dropped (ephemeral file)
+/// - `Modify` + `Modify` / `Metadata` -> `Modify`
+/// - `Modify` + `Remove` -> `Remove`
+/// - `Remove` + `Create` -> `Modify` (atomic replace)
+/// - `Metadata` + `Modify` -> `Modify`
+/// - `Metadata` + `Remove` -> `Remove`
+struct Debouncer {
+    priv window: Duration,
+    priv pending: List<PendingEvent>,
+}
+
+Debouncer {
+    fn new(window: Duration): Debouncer {
+        Debouncer { window: window, pending: List<PendingEvent>.new() }
+    }
+
+    /// Records an event at timestamp `now`. Returns any events that should be emitted immediately
+    /// (for example when `window` is zero).
+    fn push(&mut self, event: Event, now: Instant): List<Event> {
+        let mut out = List<Event>.new()
+        if self.window.is_zero() {
+            out.push(event)
+            return out
+        }
+
+        // Renames are kept distinct unless identical.
+        if event.kind == EventKind.Rename {
+            self.pending.push(PendingEvent { event: event, last_seen: now })
+            return out
+        }
+
+        let mut found: Option<usize> = Option.None
+        let mut i: usize = 0
+        while i < self.pending.len() {
+            if self.pending[i].event.path == event.path && self.pending[i].event.kind != EventKind.Rename {
+                found = Option.Some(i)
+                break
+            }
+            i = i + 1
+        }
+
+        match found {
+            Option.Some(idx) => {
+                let prev = self.pending[idx].event.kind
+                let next = event.kind
+                match coalesce_kinds(prev, next) {
+                    Option.Some(merged) => {
+                        self.pending[idx].event.kind = merged
+                        self.pending[idx].last_seen = now
+                    }
+                    Option.None => {
+                        // Create + Remove cancels out.
+                        let _ = self.pending.remove(idx)
+                    }
+                }
+            }
+            Option.None => { self.pending.push(PendingEvent { event: event, last_seen: now }) }
+        }
+        out
+    }
+
+    /// Returns all pending events whose debounce window has elapsed as of `now`.
+    fn flush_ready(&mut self, now: Instant): List<Event> {
+        let mut out = List<Event>.new()
+        let mut kept = List<PendingEvent>.new()
+        let mut items = List<PendingEvent>.new()
+        while self.pending.len() > 0 {
+            items.push(self.pending.remove(0))
+        }
+        for item in items.into_iter() {
+            if now.duration_since(item.last_seen) >= self.window {
+                out.push(item.event)
+            } else {
+                kept.push(item)
+            }
+        }
+        self.pending = kept
+        out
+    }
+
+    /// Flushes all pending events immediately.
+    fn flush_all(&mut self): List<Event> {
+        let mut out = List<Event>.new()
+        while self.pending.len() > 0 {
+            let item = self.pending.remove(0)
+            out.push(item.event)
+        }
+        out
+    }
+
+    fn is_empty(&self): bool {
+        self.pending.len() == 0
+    }
+}
+
+priv fn coalesce_kinds(prev: EventKind, next: EventKind): Option<EventKind> {
+    if prev == EventKind.Create {
+        if next == EventKind.Remove {
+            return Option.None
+        }
+        return Option.Some(EventKind.Create)
+    }
+    if prev == EventKind.Remove {
+        if next == EventKind.Create {
+            return Option.Some(EventKind.Modify)
+        }
+        return Option.Some(EventKind.Remove)
+    }
+    if prev == EventKind.Modify {
+        if next == EventKind.Remove {
+            return Option.Some(EventKind.Remove)
+        }
+        return Option.Some(EventKind.Modify)
+    }
+    if prev == EventKind.Metadata {
+        if next == EventKind.Modify || next == EventKind.Remove || next == EventKind.Create {
+            return Option.Some(next)
+        }
+        return Option.Some(EventKind.Metadata)
+    }
+    Option.Some(next)
+}

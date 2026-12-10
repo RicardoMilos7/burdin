@@ -1,0 +1,359 @@
+// File watching for Burdin (stage 3, issue #592).
+//
+// Cross-platform filesystem notifications delivered over `std.channel.Channel<Event>`:
+// - Linux: `inotify`
+// - macOS: `kqueue`
+// - Windows: `ReadDirectoryChangesW`
+// - Fallback on any platform: metadata polling
+//
+// Supports recursive directory watches, event debouncing, and rename pairing.
+
+use debounce.{Debouncer, RawEvent, RawEventKind, RenamePairer}
+priv use linux.run_inotify_loop
+priv use macos.run_kqueue_loop
+priv use poll.run_poll_loop
+priv use windows.run_windows_loop
+use std.channel.Channel
+use std.fs.{canonicalize, metadata}
+use std.io.IoErrorKind
+use std.target.{Os, os}
+use std.thread.{Thread, spawn}
+use std.time.Duration
+
+/// Whether a directory watch covers only direct children or the entire subtree.
+enum WatchMode : Copy, Clone, Eq, Debug {
+    NonRecursive,
+    Recursive,
+}
+
+/// The underlying notification backend used by a `Watcher`.
+enum Backend : Copy, Clone, Eq, Debug {
+    /// Selects the native OS backend (`Inotify` on Linux, `Kqueue` on macOS,
+    /// `ReadDirectoryChanges` on Windows) and falls back to `Poll` elsewhere.
+    Auto,
+    /// Linux `inotify`.
+    Inotify,
+    /// macOS `kqueue`.
+    Kqueue,
+    /// Windows `ReadDirectoryChangesW`.
+    ReadDirectoryChanges,
+    /// Cross-platform periodic metadata polling.
+    Poll,
+}
+
+/// The kind of filesystem change reported by an `Event`.
+enum EventKind : Copy, Clone, Eq, Debug {
+    Create,
+    Modify,
+    Remove,
+    Rename,
+    Metadata,
+    Other,
+}
+
+/// A filesystem change notification delivered on `Watcher.events()`.
+struct Event : Clone, Eq, Debug {
+    /// What kind of change occurred.
+    kind: EventKind,
+    /// The affected path (for `EventKind.Rename`, this is the destination path).
+    path: String,
+    /// For `EventKind.Rename`, the source path before the rename; `Option.None` otherwise.
+    from: Option<String>,
+}
+
+/// Configuration for a `Watcher`.
+struct Config : Clone, Eq, Debug {
+    /// Which backend to use (default `Backend.Auto`).
+    backend: Backend,
+    /// Coalescing window for rapid events on the same path (default 50 ms; zero disables debouncing).
+    debounce: Duration,
+    /// Polling interval when using `Backend.Poll` (default 100 ms).
+    poll_interval: Duration,
+    /// Maximum wait to pair a `RenameFrom` and `RenameTo` event (default 50 ms).
+    rename_window: Duration,
+    /// Bounded channel capacity, or `0` for an unbounded channel (default `0`).
+    channel_capacity: usize,
+}
+
+Config {
+    /// Returns the default watcher configuration.
+    fn default(): Config {
+        Config {
+            backend: Backend.Auto,
+            debounce: Duration.from_millis(50),
+            poll_interval: Duration.from_millis(100),
+            rename_window: Duration.from_millis(50),
+            channel_capacity: 0,
+        }
+    }
+
+    fn with_backend(self, backend: Backend): Config {
+        Config {
+            backend: backend,
+            debounce: self.debounce,
+            poll_interval: self.poll_interval,
+            rename_window: self.rename_window,
+            channel_capacity: self.channel_capacity,
+        }
+    }
+
+    fn with_debounce(self, debounce: Duration): Config {
+        Config {
+            backend: self.backend,
+            debounce: debounce,
+            poll_interval: self.poll_interval,
+            rename_window: self.rename_window,
+            channel_capacity: self.channel_capacity,
+        }
+    }
+
+    fn with_poll_interval(self, poll_interval: Duration): Config {
+        Config {
+            backend: self.backend,
+            debounce: self.debounce,
+            poll_interval: poll_interval,
+            rename_window: self.rename_window,
+            channel_capacity: self.channel_capacity,
+        }
+    }
+
+    fn with_rename_window(self, rename_window: Duration): Config {
+        Config {
+            backend: self.backend,
+            debounce: self.debounce,
+            poll_interval: self.poll_interval,
+            rename_window: rename_window,
+            channel_capacity: self.channel_capacity,
+        }
+    }
+
+    fn with_channel_capacity(self, capacity: usize): Config {
+        Config {
+            backend: self.backend,
+            debounce: self.debounce,
+            poll_interval: self.poll_interval,
+            rename_window: self.rename_window,
+            channel_capacity: capacity,
+        }
+    }
+}
+
+/// Errors returned by `Watcher` operations.
+error enum WatchError : Clone, Eq, Debug {
+    NotFound { path: String } "watch path not found: {path}",
+    PermissionDenied { path: String } "permission denied watching: {path}",
+    UnsupportedBackend { backend: Backend } "unsupported watch backend: {backend:?}",
+    System { message: String, os_code: Option<i32> } "watch system error: {message}",
+    Closed "watcher is closed",
+}
+
+enum WatchCmd {
+    Add {
+        path: String,
+        mode: WatchMode,
+        reply: Channel<Result<(), WatchError>>,
+    },
+    Remove {
+        path: String,
+        reply: Channel<Result<(), WatchError>>,
+    },
+    Stop,
+}
+
+/// Resolves `Backend.Auto` to the native backend for the current OS, or validates an explicit backend.
+fn resolve_backend(requested: Backend): Result<Backend, WatchError> {
+    match requested {
+        Backend.Auto => {
+            if os == Os.Linux {
+                Result.Ok(Backend.Inotify)
+            } else if os == Os.MacOs {
+                Result.Ok(Backend.Kqueue)
+            } else if os == Os.Windows {
+                Result.Ok(Backend.ReadDirectoryChanges)
+            } else {
+                Result.Ok(Backend.Poll)
+            }
+        }
+        Backend.Inotify => {
+            if os == Os.Linux {
+                Result.Ok(Backend.Inotify)
+            } else {
+                Result.Err(WatchError.UnsupportedBackend { backend: Backend.Inotify })
+            }
+        }
+        Backend.Kqueue => {
+            if os == Os.MacOs {
+                Result.Ok(Backend.Kqueue)
+            } else {
+                Result.Err(WatchError.UnsupportedBackend { backend: Backend.Kqueue })
+            }
+        }
+        Backend.ReadDirectoryChanges => {
+            if os == Os.Windows {
+                Result.Ok(Backend.ReadDirectoryChanges)
+            } else {
+                Result.Err(WatchError.UnsupportedBackend { backend: Backend.ReadDirectoryChanges })
+            }
+        }
+        Backend.Poll => Result.Ok(Backend.Poll),
+    }
+}
+
+/// A live filesystem watcher that delivers `Event`s on a `Channel<Event>`.
+///
+/// Dropping a `Watcher` stops its background thread and closes its event channel.
+struct Watcher {
+    priv backend_kind: Backend,
+    priv cmds: Channel<WatchCmd>,
+    priv events_ch: Channel<Event>,
+    priv worker: Option<Thread<()>>,
+    priv closed: bool,
+}
+
+Watcher {
+    /// Creates a new watcher with the default configuration (`Backend.Auto`).
+    fn new(): Result<Watcher, WatchError> {
+        Watcher.with_config(Config.default())
+    }
+
+    /// Creates a new watcher with the given configuration.
+    fn with_config(config: Config): Result<Watcher, WatchError> {
+        let active = resolve_backend(config.backend)?
+        let cmds: Channel<WatchCmd> = Channel.unbounded()
+        let events_ch: Channel<Event> = if config.channel_capacity == 0 {
+            Channel.unbounded()
+        } else {
+            Channel.bounded(config.channel_capacity)
+        }
+
+        let worker_cmds = cmds.clone()
+        let worker_events = events_ch.clone()
+        let worker_cfg = config
+
+        let worker = spawn(|| {
+            match active {
+                Backend.Inotify => run_inotify_loop(worker_cmds, worker_events, worker_cfg),
+                Backend.Kqueue => run_kqueue_loop(worker_cmds, worker_events, worker_cfg),
+                Backend.ReadDirectoryChanges => run_windows_loop(worker_cmds, worker_events, worker_cfg),
+                Backend.Poll => run_poll_loop(worker_cmds, worker_events, worker_cfg),
+                Backend.Auto => run_poll_loop(worker_cmds, worker_events, worker_cfg),
+            }
+        })
+
+        Result.Ok(Watcher {
+            backend_kind: active,
+            cmds: cmds,
+            events_ch: events_ch,
+            worker: Option.Some(worker),
+            closed: false,
+        })
+    }
+
+    /// Starts watching `path` with the given `WatchMode`.
+    ///
+    /// Returns once the backend has registered the watch.
+    fn watch(&self, path: str, mode: WatchMode): Result<(), WatchError> {
+        if self.closed {
+            return Result.Err(WatchError.Closed)
+        }
+        match metadata(path) {
+            Result.Ok(_) => {}
+            Result.Err(err) => {
+                if err.kind() == IoErrorKind.PermissionDenied {
+                    return Result.Err(WatchError.PermissionDenied { path: path.to_string() })
+                }
+                return Result.Err(WatchError.NotFound { path: path.to_string() })
+            }
+        }
+        let target_path = match canonicalize(path) {
+            Result.Ok(p) => p,
+            Result.Err(_) => path.to_string(),
+        }
+        let reply: Channel<Result<(), WatchError>> = Channel.bounded(1)
+        let cmd = WatchCmd.Add {
+            path: target_path,
+            mode: mode,
+            reply: reply.clone(),
+        }
+        match self.cmds.send(cmd) {
+            Result.Ok(()) => {}
+            Result.Err(_) => return Result.Err(WatchError.Closed),
+        }
+        match reply.recv() {
+            Option.Some(res) => res,
+            Option.None => Result.Err(WatchError.Closed),
+        }
+    }
+
+    /// Stops watching `path`.
+    fn unwatch(&self, path: str): Result<(), WatchError> {
+        if self.closed {
+            return Result.Err(WatchError.Closed)
+        }
+        let target_path = match canonicalize(path) {
+            Result.Ok(p) => p,
+            Result.Err(_) => path.to_string(),
+        }
+        let reply: Channel<Result<(), WatchError>> = Channel.bounded(1)
+        let cmd = WatchCmd.Remove {
+            path: target_path,
+            reply: reply.clone(),
+        }
+        match self.cmds.send(cmd) {
+            Result.Ok(()) => {}
+            Result.Err(_) => return Result.Err(WatchError.Closed),
+        }
+        match reply.recv() {
+            Option.Some(res) => res,
+            Option.None => Result.Err(WatchError.Closed),
+        }
+    }
+
+    /// Returns a cloned handle to the event channel.
+    ///
+    /// Events can be received with `.recv()`, `.try_recv()`, `for ev in watcher.events().iter()`,
+    /// or `select`.
+    fn events(&self): Channel<Event> {
+        self.events_ch.clone()
+    }
+
+    /// Returns the active backend selected for this watcher.
+    fn backend(&self): Backend {
+        self.backend_kind
+    }
+
+    /// Stops the watcher, joins its background thread, and closes the event channel.
+    fn close(&mut self) {
+        if self.closed {
+            return
+        }
+        self.closed = true
+        let _ = self.cmds.send(WatchCmd.Stop)
+        self.cmds.close()
+        match self.worker.take() {
+            Option.Some(handle) => { handle.join() }
+            Option.None => {}
+        }
+        self.events_ch.close()
+    }
+}
+
+Watcher : Drop {
+    fn drop(&mut self) {
+        self.close()
+    }
+}
+
+/// Convenience function: creates a default `Watcher` and begins watching `path`.
+fn watch(path: str, mode: WatchMode): Result<Watcher, WatchError> {
+    let watcher = Watcher.new()?
+    watcher.watch(path, mode)?
+    Result.Ok(watcher)
+}
+
+/// Convenience function: creates a `Watcher` with `config` and begins watching `path`.
+fn watch_with(path: str, mode: WatchMode, config: Config): Result<Watcher, WatchError> {
+    let watcher = Watcher.with_config(config)?
+    watcher.watch(path, mode)?
+    Result.Ok(watcher)
+}

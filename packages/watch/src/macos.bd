@@ -1,0 +1,449 @@
+use std.channel.{Channel, TryRecv}
+use std.fs.{metadata, read_dir}
+use std.path.Path
+use std.target.{Os, os}
+use std.time.Instant
+
+// macOS kqueue backend for file watching.
+
+use debounce.{Debouncer, RawEvent, RawEventKind, RenamePairer}
+use linux.c_string_bytes
+use poll.{emit_event, emit_raw, flush_pipelines}
+use watch.{Config, Event, EventKind, WatchCmd, WatchError, WatchMode}
+
+priv const AT_FDCWD: i32 = -2
+priv const O_EVTONLY: i32 = 0x8000
+priv const EVFILT_VNODE: i16 = -4
+priv const EV_ADD: u16 = 0x0001
+priv const EV_ENABLE: u16 = 0x0004
+priv const EV_CLEAR: u16 = 0x0020
+
+priv const NOTE_DELETE: u32 = 0x00000001
+priv const NOTE_WRITE: u32 = 0x00000002
+priv const NOTE_EXTEND: u32 = 0x00000004
+priv const NOTE_ATTRIB: u32 = 0x00000008
+priv const NOTE_RENAME: u32 = 0x00000020
+
+priv const KQ_VNODE_FFLAGS: u32 = NOTE_DELETE | NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | NOTE_RENAME
+
+priv struct KEvent : Copy repr(C) {
+    ident: usize,
+    filter: i16,
+    flags: u16,
+    fflags: u32,
+    data: isize,
+    udata: CPtr<u8>,
+}
+
+priv struct Timespec repr(C) {
+    tv_sec: i64,
+    tv_nsec: i64,
+}
+
+extern "C" {
+    fn kqueue(): i32
+    fn kevent(
+        kq: i32,
+        changelist: CPtr<KEvent>,
+        nchanges: i32,
+        eventlist: CPtr<KEvent>,
+        nevents: i32,
+        timeout: CPtr<Timespec>,
+    ): i32
+    fn openat(dirfd: i32, pathname: CPtr<u8>, flags: i32, mode: i32): i32
+    fn close(fd: i32): i32
+}
+
+priv struct KqEntry {
+    path: String,
+    is_dir: bool,
+    recursive: bool,
+    root: String,
+    children: List<String>,
+}
+
+priv fn kq_register_fd(kq: i32, fd: i32): bool {
+    let ev = KEvent {
+        ident: fd as usize,
+        filter: EVFILT_VNODE,
+        flags: EV_ADD | EV_ENABLE | EV_CLEAR,
+        fflags: KQ_VNODE_FFLAGS,
+        data: 0,
+        udata: unsafe { CPtr<u8>.null() },
+    }
+    let res = unsafe {
+        kevent(
+            kq,
+            &ev as CPtr<KEvent>,
+            1,
+            CPtr<KEvent>.null(),
+            0,
+            CPtr<Timespec>.null(),
+        )
+    }
+    res >= 0
+}
+
+priv fn kq_add_one(
+    kq: i32,
+    path: str,
+    recursive: bool,
+    root: str,
+    fd_to_entry: &mut Map<i32, KqEntry>,
+    path_to_fd: &mut Map<String, i32>,
+): Result<(), WatchError> {
+    let key = path.to_string()
+    if path_to_fd.contains_key(&key) {
+        return Result.Ok(())
+    }
+    let meta = match metadata(path) {
+        Result.Ok(m) => m,
+        Result.Err(_) => return Result.Err(WatchError.NotFound { path: key }),
+    }
+    let cpath = c_string_bytes(path)
+    let fd = unsafe { openat(AT_FDCWD, (&cpath[0]) as CPtr<u8>, O_EVTONLY, 0) }
+    if fd < 0 {
+        let no_code: Option<i32> = Option.None
+        return Result.Err(WatchError.System {
+            message: format("open(O_EVTONLY) failed for {}", path),
+            os_code: no_code,
+        })
+    }
+    if !kq_register_fd(kq, fd) {
+        unsafe {
+            let _ = close(fd)
+        }
+        let no_code: Option<i32> = Option.None
+        return Result.Err(WatchError.System {
+            message: format("kevent registration failed for {}", path),
+            os_code: no_code,
+        })
+    }
+    let mut children = List<String>.new()
+    if meta.is_dir() {
+        match read_dir(path) {
+            Result.Ok(list) => { children = list }
+            Result.Err(_) => {}
+        }
+    }
+    path_to_fd.insert(key.clone(), fd)
+    fd_to_entry.insert(
+        fd,
+        KqEntry {
+            path: key,
+            is_dir: meta.is_dir(),
+            recursive: recursive,
+            root: root.to_string(),
+            children: children,
+        },
+    )
+    Result.Ok(())
+}
+
+priv fn kq_add_tree(
+    kq: i32,
+    path: str,
+    recursive: bool,
+    root: str,
+    fd_to_entry: &mut Map<i32, KqEntry>,
+    path_to_fd: &mut Map<String, i32>,
+): Result<(), WatchError> {
+    kq_add_one(kq, path, recursive, root, fd_to_entry, path_to_fd)?
+    let entries = match read_dir(path) {
+        Result.Ok(list) => list,
+        Result.Err(_) => return Result.Ok(()),
+    }
+    let base = Path.new(path)
+    for name in entries.iter() {
+        let child = base.join(name.as_str()).as_str().to_string()
+        match metadata(child.as_str()) {
+            Result.Ok(m) => {
+                if m.is_dir() {
+                    if recursive {
+                        let _ = kq_add_tree(kq, child.as_str(), true, root, fd_to_entry, path_to_fd)
+                    }
+                } else {
+                    let _ = kq_add_one(kq, child.as_str(), false, root, fd_to_entry, path_to_fd)
+                }
+            }
+            Result.Err(_) => {}
+        }
+    }
+    Result.Ok(())
+}
+
+priv fn list_contains_str(list: &List<String>, target: &String): bool {
+    for item in list.iter() {
+        if item == *target {
+            return true
+        }
+    }
+    false
+}
+
+priv fn lookup_kq_entry(fd_to_entry: &Map<i32, KqEntry>, fd: i32): Option<(String, bool, bool, String, List<String>)> {
+    match fd_to_entry.get(&fd) {
+        Option.Some(e) => Option.Some((e.path.clone(), e.is_dir, e.recursive, e.root.clone(), e.children.clone())),
+        Option.None => Option.None,
+    }
+}
+
+priv fn update_kq_children(fd_to_entry: &mut Map<i32, KqEntry>, fd: i32, children: List<String>) {
+    match fd_to_entry.get_mut(&fd) {
+        Option.Some(e) => { e.children = children }
+        Option.None => {}
+    }
+}
+
+priv fn collect_matching_fds(fd_to_entry: &Map<i32, KqEntry>, path: str): List<i32> {
+    let mut out = List<i32>.new()
+    for (fd, entry) in fd_to_entry.iter() {
+        if entry.path.as_str() == path || entry.root.as_str() == path {
+            out.push(*fd)
+        }
+    }
+    out
+}
+
+fn run_kqueue_loop(
+    cmds: Channel<WatchCmd>,
+    events: Channel<Event>,
+    config: Config,
+) {
+    if os == Os.MacOs {
+        let kq = unsafe { kqueue() }
+        if kq < 0 {
+            events.close()
+            return
+        }
+
+        let mut fd_to_entry = Map<i32, KqEntry>.new()
+        let mut path_to_fd = Map<String, i32>.new()
+        let mut pairer = RenamePairer.new(config.rename_window)
+        let mut debouncer = Debouncer.new(config.debounce)
+
+        let mut ev_buf = List<KEvent>.with_capacity(64)
+        let mut ei: usize = 0
+        while ei < 64 {
+            ev_buf.push(KEvent {
+                ident: 0,
+                filter: 0,
+                flags: 0,
+                fflags: 0,
+                data: 0,
+                udata: unsafe { CPtr<u8>.null() },
+            })
+            ei = ei + 1
+        }
+
+        let ts = Timespec { tv_sec: 0, tv_nsec: 20_000_000 }
+        let mut running = true
+
+        while running {
+            loop {
+                match cmds.try_recv() {
+                    TryRecv.Value(cmd) => match cmd {
+                        WatchCmd.Add { path, mode, reply } => {
+                            let recursive = mode == WatchMode.Recursive
+                            let res = kq_add_tree(
+                                kq,
+                                path.as_str(),
+                                recursive,
+                                path.as_str(),
+                                &mut fd_to_entry,
+                                &mut path_to_fd,
+                            )
+                            let _ = reply.send(res)
+                        }
+                        WatchCmd.Remove { path, reply } => {
+                            let to_close = collect_matching_fds(&fd_to_entry, path.as_str())
+                            if to_close.len() == 0 {
+                                let err: Result<(), WatchError> = Result.Err(WatchError.NotFound { path: path })
+                                let _ = reply.send(err)
+                            } else {
+                                for fd in to_close.iter() {
+                                    unsafe {
+                                        let _ = close(fd)
+                                    }
+                                    match fd_to_entry.remove(&fd) {
+                                        Option.Some(e) => {
+                                            let _ = path_to_fd.remove(&e.path)
+                                        }
+                                        Option.None => {}
+                                    }
+                                }
+                                let ok: Result<(), WatchError> = Result.Ok(())
+                                let _ = reply.send(ok)
+                            }
+                        }
+                        WatchCmd.Stop => {
+                            running = false
+                            break
+                        }
+                    }
+                    TryRecv.Empty => break,
+                    TryRecv.Closed => {
+                        running = false
+                        break
+                    }
+                }
+            }
+
+            if !running {
+                break
+            }
+
+            let n = unsafe {
+                kevent(
+                    kq,
+                    CPtr<KEvent>.null(),
+                    0,
+                    (&mut ev_buf[0]) as CPtr<KEvent>,
+                    64,
+                    &ts as CPtr<Timespec>,
+                )
+            }
+            let now = Instant.now()
+
+            if n > 0 {
+                let mut i: usize = 0
+                let count = n as usize
+                while i < count {
+                    let kev = ev_buf[i]
+                    let fd = kev.ident as i32
+                    let fflags = kev.fflags
+
+                    let entry_info = lookup_kq_entry(&fd_to_entry, fd)
+
+                    match entry_info {
+                        Option.Some((epath, is_dir, is_recursive, root_path, old_children)) => {
+                            if is_dir && (fflags & NOTE_WRITE) != 0 {
+                                // Diff directory entries to detect created/removed/renamed children.
+                                let new_children = match read_dir(epath.as_str()) {
+                                    Result.Ok(list) => list,
+                                    Result.Err(_) => List<String>.new(),
+                                }
+                                let base = Path.new(epath.as_str())
+                                let mut created = List<String>.new()
+                                let mut removed = List<String>.new()
+                                for name in new_children.iter() {
+                                    if !list_contains_str(&old_children, &name) {
+                                        created.push(base.join(name.as_str()).as_str().to_string())
+                                    }
+                                }
+                                for name in old_children.iter() {
+                                    if !list_contains_str(&new_children, &name) {
+                                        removed.push(base.join(name.as_str()).as_str().to_string())
+                                    }
+                                }
+                                update_kq_children(&mut fd_to_entry, fd, new_children)
+                                // Pair 1-to-1 same-directory renames or emit Create/Remove.
+                                if created.len() == 1 && removed.len() == 1 {
+                                    emit_event(
+                                        &mut debouncer,
+                                        &events,
+                                        Event {
+                                            kind: EventKind.Rename,
+                                            path: created[0].clone(),
+                                            from: Option.Some(removed[0].clone()),
+                                        },
+                                        now,
+                                    )
+                                    let _ = kq_add_tree(
+                                        kq,
+                                        created[0].as_str(),
+                                        is_recursive,
+                                        root_path.as_str(),
+                                        &mut fd_to_entry,
+                                        &mut path_to_fd,
+                                    )
+                                } else {
+                                    for cpath in created.iter() {
+                                        emit_raw(
+                                            &mut pairer,
+                                            &mut debouncer,
+                                            &events,
+                                            RawEvent.new(RawEventKind.Create, cpath.clone(), now),
+                                        )
+                                        let _ = kq_add_tree(
+                                            kq,
+                                            cpath.as_str(),
+                                            is_recursive,
+                                            root_path.as_str(),
+                                            &mut fd_to_entry,
+                                            &mut path_to_fd,
+                                        )
+                                    }
+                                    for rpath in removed.iter() {
+                                        emit_raw(
+                                            &mut pairer,
+                                            &mut debouncer,
+                                            &events,
+                                            RawEvent.new(RawEventKind.Remove, rpath.clone(), now),
+                                        )
+                                    }
+                                }
+                            } else if !is_dir {
+                                if (fflags & NOTE_DELETE) != 0 {
+                                    emit_raw(
+                                        &mut pairer,
+                                        &mut debouncer,
+                                        &events,
+                                        RawEvent.new(RawEventKind.Remove, epath.clone(), now),
+                                    )
+                                } else if (fflags & NOTE_RENAME) != 0 {
+                                    emit_raw(
+                                        &mut pairer,
+                                        &mut debouncer,
+                                        &events,
+                                        RawEvent.new(RawEventKind.RenameFrom, epath.clone(), now),
+                                    )
+                                } else if (fflags & NOTE_WRITE) != 0 || (fflags & NOTE_EXTEND) != 0 {
+                                    emit_raw(
+                                        &mut pairer,
+                                        &mut debouncer,
+                                        &events,
+                                        RawEvent.new(RawEventKind.Modify, epath.clone(), now),
+                                    )
+                                } else if (fflags & NOTE_ATTRIB) != 0 {
+                                    emit_raw(
+                                        &mut pairer,
+                                        &mut debouncer,
+                                        &events,
+                                        RawEvent.new(RawEventKind.Metadata, epath.clone(), now),
+                                    )
+                                }
+                            }
+                        }
+                        Option.None => {}
+                    }
+                    i = i + 1
+                }
+            }
+
+            flush_pipelines(&mut pairer, &mut debouncer, &events, now)
+        }
+
+        // Flush remaining events and close all open fds.
+        for ev in pairer.flush_all().into_iter() {
+            let ready = debouncer.push(ev, Instant.now())
+            for r in ready.into_iter() {
+                let _ = events.send(r)
+            }
+        }
+        for ev in debouncer.flush_all().into_iter() {
+            let _ = events.send(ev)
+        }
+        for (fd, _entry) in fd_to_entry.iter() {
+            unsafe {
+                let _ = close(*fd)
+            }
+        }
+        unsafe {
+            let _ = close(kq)
+        }
+        events.close()
+    } else {
+        events.close()
+    }
+}

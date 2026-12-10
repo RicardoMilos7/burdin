@@ -1,0 +1,328 @@
+use std.channel.{Channel, TryRecv}
+use std.fs.{FileKind, Metadata, metadata, read_dir}
+use std.path.Path
+use std.time.{Duration, Instant, sleep}
+
+// Cross-platform polling backend for file watching.
+
+use debounce.{Debouncer, RawEvent, RawEventKind, RenamePairer}
+use watch.{Config, Event, EventKind, WatchCmd, WatchError, WatchMode}
+
+priv struct FileSnap : Clone, Eq {
+    size: u64,
+    modified: i64,
+    mode: u32,
+    kind: FileKind,
+}
+
+priv struct PollWatch {
+    root: String,
+    recursive: bool,
+}
+
+/// Scans `root` (and its subdirectories if `recursive`) and inserts metadata snapshots into `out`.
+priv fn snapshot_tree(root: str, recursive: bool, out: &mut Map<String, FileSnap>) {
+    let meta = match metadata(root) {
+        Result.Ok(m) => m,
+        Result.Err(_) => return,
+    }
+    let snap = FileSnap {
+        size: meta.size,
+        modified: meta.modified,
+        mode: meta.mode,
+        kind: meta.kind,
+    }
+    out.insert(root.to_string(), snap)
+    if meta.is_dir() {
+        scan_dir_children(root, recursive, out)
+    }
+}
+
+priv fn scan_dir_children(dir: str, recursive: bool, out: &mut Map<String, FileSnap>) {
+    let entries = match read_dir(dir) {
+        Result.Ok(list) => list,
+        Result.Err(_) => return,
+    }
+    let base = Path.new(dir)
+    for name in entries.iter() {
+        let child_path = base.join(name.as_str()).as_str().to_string()
+        let meta = match metadata(child_path.as_str()) {
+            Result.Ok(m) => m,
+            Result.Err(_) => continue,
+        }
+        let is_dir = meta.is_dir()
+        out.insert(
+            child_path.clone(),
+            FileSnap {
+                size: meta.size,
+                modified: meta.modified,
+                mode: meta.mode,
+                kind: meta.kind,
+            },
+        )
+        if recursive && is_dir {
+            scan_dir_children(child_path.as_str(), true, out)
+        }
+    }
+}
+
+priv fn build_snapshot(watches: &List<PollWatch>): Map<String, FileSnap> {
+    let mut snap = Map<String, FileSnap>.new()
+    for w in watches.iter() {
+        snapshot_tree(w.root.as_str(), w.recursive, &mut snap)
+    }
+    snap
+}
+
+/// Runs the polling backend loop on a background OS thread.
+fn run_poll_loop(
+    cmds: Channel<WatchCmd>,
+    events: Channel<Event>,
+    config: Config,
+) {
+    let mut watches = List<PollWatch>.new()
+    let mut prev = Map<String, FileSnap>.new()
+    let mut pairer = RenamePairer.new(config.rename_window)
+    let mut debouncer = Debouncer.new(config.debounce)
+
+    let step_ms: u64 = if config.poll_interval.as_millis() < 20 { config.poll_interval.as_millis() } else { 20 }
+    let step_dur = Duration.from_millis(if step_ms == 0 { 5 } else { step_ms })
+    let mut last_poll = Instant.now()
+    let mut running = true
+
+    while running {
+        // Drain all pending control commands first.
+        loop {
+            match cmds.try_recv() {
+                TryRecv.Value(cmd) => match cmd {
+                    WatchCmd.Add { path, mode, reply } => {
+                        let recursive = mode == WatchMode.Recursive
+                        let mut updated = false
+                        let mut i: usize = 0
+                        while i < watches.len() {
+                            if watches[i].root == path {
+                                watches[i].recursive = recursive
+                                updated = true
+                                break
+                            }
+                            i = i + 1
+                        }
+                        if !updated {
+                            watches.push(PollWatch { root: path.clone(), recursive: recursive })
+                        }
+                        snapshot_tree(path.as_str(), recursive, &mut prev)
+                        let ok: Result<(), WatchError> = Result.Ok(())
+                        let _ = reply.send(ok)
+                    }
+                    WatchCmd.Remove { path, reply } => {
+                        let mut i: usize = 0
+                        let mut found = false
+                        while i < watches.len() {
+                            if watches[i].root == path {
+                                let _ = watches.remove(i)
+                                found = true
+                                break
+                            }
+                            i = i + 1
+                        }
+                        if found {
+                            prev = build_snapshot(&watches)
+                            let ok: Result<(), WatchError> = Result.Ok(())
+                            let _ = reply.send(ok)
+                        } else {
+                            let err: Result<(), WatchError> = Result.Err(WatchError.NotFound { path: path })
+                            let _ = reply.send(err)
+                        }
+                    }
+                    WatchCmd.Stop => {
+                        running = false
+                        break
+                    }
+                }
+                TryRecv.Empty => break,
+                TryRecv.Closed => {
+                    running = false
+                    break
+                }
+            }
+        }
+
+        if !running {
+            break
+        }
+
+        let now = Instant.now()
+        if watches.len() > 0 && now.duration_since(last_poll) >= config.poll_interval {
+            last_poll = now
+            let curr = build_snapshot(&watches)
+
+            // Collect created and removed entries for heuristic rename pairing within the same cycle.
+            diff_snapshots(&prev, &curr, &mut pairer, &mut debouncer, &events, now)
+            prev = curr
+        }
+
+        flush_pipelines(&mut pairer, &mut debouncer, &events, now)
+        sleep(step_dur)
+    }
+
+    // Flush any remaining events before exiting.
+    for ev in pairer.flush_all().into_iter() {
+        let ready = debouncer.push(ev, Instant.now())
+        for r in ready.into_iter() {
+            let _ = events.send(r)
+        }
+    }
+    for ev in debouncer.flush_all().into_iter() {
+        let _ = events.send(ev)
+    }
+    events.close()
+}
+
+priv fn diff_snapshots(
+    prev: &Map<String, FileSnap>,
+    curr: &Map<String, FileSnap>,
+    pairer: &mut RenamePairer,
+    debouncer: &mut Debouncer,
+    events: &Channel<Event>,
+    now: Instant,
+) {
+    let mut created_paths = List<String>.new()
+    let mut removed_paths = List<String>.new()
+    let mut modified_paths = List<String>.new()
+    let mut metadata_paths = List<String>.new()
+
+    for (p, snap) in curr.iter() {
+        match prev.get(p) {
+            Option.None => { created_paths.push((*p).clone()) }
+            Option.Some(old) => {
+                if old.size != snap.size || old.modified != snap.modified || old.kind != snap.kind {
+                    modified_paths.push((*p).clone())
+                } else if old.mode != snap.mode {
+                    metadata_paths.push((*p).clone())
+                }
+            }
+        }
+    }
+
+    for (p, _snap) in prev.iter() {
+        if !curr.contains_key(p) {
+            removed_paths.push((*p).clone())
+        }
+    }
+
+    let mut matched_created = List<bool>.new()
+    let mut ci: usize = 0
+    while ci < created_paths.len() {
+        matched_created.push(false)
+        ci = ci + 1
+    }
+
+    let mut ri: usize = 0
+    while ri < removed_paths.len() {
+        let rpath = &removed_paths[ri]
+        let rsnap = prev.get(rpath).unwrap()
+        let mut paired = false
+        let mut j: usize = 0
+        while j < created_paths.len() {
+            if !matched_created[j] {
+                let cpath = &created_paths[j]
+                let csnap = curr.get(cpath).unwrap()
+                if rsnap.kind == csnap.kind && rsnap.size == csnap.size {
+                    matched_created[j] = true
+                    paired = true
+                    emit_event(
+                        debouncer,
+                        events,
+                        Event {
+                            kind: EventKind.Rename,
+                            path: (*cpath).clone(),
+                            from: Option.Some((*rpath).clone()),
+                        },
+                        now,
+                    )
+                    break
+                }
+            }
+            j = j + 1
+        }
+        if !paired {
+            emit_raw(
+                pairer,
+                debouncer,
+                events,
+                RawEvent.new(RawEventKind.Remove, (*rpath).clone(), now),
+            )
+        }
+        ri = ri + 1
+    }
+
+    let mut k: usize = 0
+    while k < created_paths.len() {
+        if !matched_created[k] {
+            emit_raw(
+                pairer,
+                debouncer,
+                events,
+                RawEvent.new(RawEventKind.Create, created_paths[k].clone(), now),
+            )
+        }
+        k = k + 1
+    }
+
+    for mp in modified_paths.iter() {
+        emit_raw(
+            pairer,
+            debouncer,
+            events,
+            RawEvent.new(RawEventKind.Modify, mp.clone(), now),
+        )
+    }
+
+    for mdp in metadata_paths.iter() {
+        emit_raw(
+            pairer,
+            debouncer,
+            events,
+            RawEvent.new(RawEventKind.Metadata, mdp.clone(), now),
+        )
+    }
+}
+
+fn emit_raw(
+    pairer: &mut RenamePairer,
+    debouncer: &mut Debouncer,
+    events: &Channel<Event>,
+    raw: RawEvent,
+) {
+    let at = raw.at
+    match pairer.push(raw) {
+        Option.Some(ev) => emit_event(debouncer, events, ev, at),
+        Option.None => {}
+    }
+}
+
+fn emit_event(
+    debouncer: &mut Debouncer,
+    events: &Channel<Event>,
+    ev: Event,
+    now: Instant,
+) {
+    let ready = debouncer.push(ev, now)
+    for r in ready.into_iter() {
+        let _ = events.send(r)
+    }
+}
+
+fn flush_pipelines(
+    pairer: &mut RenamePairer,
+    debouncer: &mut Debouncer,
+    events: &Channel<Event>,
+    now: Instant,
+) {
+    for ev in pairer.flush_expired(now).into_iter() {
+        emit_event(debouncer, events, ev, now)
+    }
+    for ev in debouncer.flush_ready(now).into_iter() {
+        let _ = events.send(ev)
+    }
+}

@@ -452,6 +452,10 @@ jobs:
       - name: Check the rand package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_rand.py
+      # The `watch` official package (issue #592): inotify, kqueue, ReadDirectoryChangesW, polling, debouncing, and rename pairing.
+      - name: Check the watch package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_watch_pkg.py
         
       # The `config` official package (issue #542): declarative derive, layered sources, provenance errors, and reload.
       - name: Check the config package
@@ -1045,6 +1049,10 @@ jobs:
       - name: Check the rand package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_rand.py
+      # The `watch` official package (issue #592): inotify, kqueue, ReadDirectoryChangesW, polling, debouncing, and rename pairing.
+      - name: Check the watch package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_watch_pkg.py
       # The `config` official package (issue #542): declarative derive, layered sources, provenance errors, and reload.
       - name: Check the config package
         if: matrix.part == 'tools-pkg'
@@ -1705,6 +1713,10 @@ jobs:
       - name: Check the rand package
         if: matrix.part == 'tools-pkg'
         run: python tests/check_rand.py
+      # The `watch` official package (issue #592): inotify, kqueue, ReadDirectoryChangesW, polling, debouncing, and rename pairing.
+      - name: Check the watch package
+        if: matrix.part == 'tools-pkg'
+        run: python tests/check_watch_pkg.py
       # The `config` official package (issue #542): declarative derive, layered sources, provenance errors, and reload.
       - name: Check the config package
         if: matrix.part == 'tools-pkg'

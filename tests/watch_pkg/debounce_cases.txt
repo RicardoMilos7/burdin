@@ -1,0 +1,11 @@
+# Debouncer coalescing fixture cases:
+# <input_events_comma_separated>|<expected_output_or_NONE>
+create,modify|create
+create,metadata|create
+create,remove|NONE
+modify,modify|modify
+modify,metadata|modify
+modify,remove|remove
+remove,create|modify
+metadata,modify|modify
+metadata,remove|remove
