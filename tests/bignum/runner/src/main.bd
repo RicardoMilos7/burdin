@@ -1,0 +1,447 @@
+// The known-answer runner behind tests/check_bignum.py (issue #568): `bignumkat <mode> <fixture>`.
+//
+// A fixture line is `name|op|arguments...|expected` (tests/bignum/regenerate.py says what each op takes). The modes
+// are `uint` (biguint.kat), `int` (bigint.kat), `rat` (rational.kat), `dec` (decimal.kat), and `bdec`
+// (bigdecimal.kat). Every argument is read with the package's own parser and every result is printed as text, so a
+// case passes when the text is exactly the expected one. For each line the runner prints `name: ok` or
+// `name: FAIL got ..., want ...`, then `cases=N failures=M`.
+
+use bignum.{BigDecimal, BigInt, BigNumError, BigUint, Decimal, Rational, RoundingMode}
+
+struct Tally {
+    cases: i32,
+    failures: i32,
+}
+
+Tally {
+    fn check(&mut self, name: str, got: str, want: str) {
+        self.cases = self.cases + 1
+        if got == want {
+            println("{}: ok", name)
+        } else {
+            self.failures = self.failures + 1
+            println("{}: FAIL got {}, want {}", name, got, want)
+        }
+    }
+}
+
+fn mode_of(s: str): RoundingMode {
+    if s == "half_even" {
+        RoundingMode.HalfEven
+    } else if s == "half_up" {
+        RoundingMode.HalfUp
+    } else if s == "half_down" {
+        RoundingMode.HalfDown
+    } else if s == "up" {
+        RoundingMode.Up
+    } else if s == "down" {
+        RoundingMode.Down
+    } else if s == "ceiling" {
+        RoundingMode.Ceiling
+    } else if s == "floor" {
+        RoundingMode.Floor
+    } else {
+        panic("bignumkat: unknown rounding mode")
+    }
+}
+
+fn num(s: str): i64 {
+    i64.parse(s).unwrap()
+}
+
+fn uint(s: str): BigUint {
+    BigUint.parse(s).unwrap()
+}
+
+fn int(s: str): BigInt {
+    BigInt.parse(s).unwrap()
+}
+
+fn rat(s: str): Rational {
+    Rational.parse(s).unwrap()
+}
+
+fn dec(s: str): Decimal {
+    Decimal.parse(s).unwrap()
+}
+
+fn bdec(s: str): BigDecimal {
+    BigDecimal.parse(s).unwrap()
+}
+
+fn f64_hex(x: f64): String {
+    format("{:016x}", x.to_bits())
+}
+
+fn f64_from_hex(s: str): f64 {
+    f64.from_bits(u64.parse_radix(s, 16).unwrap())
+}
+
+fn ordering(o: Ordering): String {
+    match o {
+        Ordering.Less => "-1".to_string(),
+        Ordering.Equal => "0".to_string(),
+        Ordering.Greater => "1".to_string(),
+    }
+}
+
+fn opt<T: Display>(v: Option<T>): String {
+    match v {
+        Option.Some(x) => x.to_string(),
+        Option.None => "none".to_string(),
+    }
+}
+
+fn res<T: Display>(v: Result<T, BigNumError>): String {
+    match v {
+        Result.Ok(x) => x.to_string(),
+        Result.Err(e) => format("err:{}", e),
+    }
+}
+
+/// `v` formatted with the specifier `[[fill]align][+][0][width][.precision]`, read when the program runs.
+fn styled<T: Display>(v: &T, spec: str): String {
+    let chars: List<char> = spec.chars().collect()
+    let mut i: usize = 0
+    let mut fill = ' '
+    let mut align: i32 = 0
+    if chars.len() >= 2 && align_code(chars[1]) != 0 {
+        fill = chars[0]
+        align = align_code(chars[1])
+        i = 2
+    } else if chars.len() >= 1 && align_code(chars[0]) != 0 {
+        align = align_code(chars[0])
+        i = 1
+    }
+    let mut plus = false
+    if i < chars.len() && chars[i] == '+' {
+        plus = true
+        i = i + 1
+    }
+    let mut zero = false
+    if i < chars.len() && chars[i] == '0' {
+        zero = true
+        i = i + 1
+    }
+    let mut has_width = false
+    let mut width: usize = 0
+    while i < chars.len() && chars[i].is_ascii_digit() {
+        has_width = true
+        width = width * 10 + (chars[i].to_digit(10).unwrap() as usize)
+        i = i + 1
+    }
+    let mut has_precision = false
+    let mut precision: usize = 0
+    if i < chars.len() && chars[i] == '.' {
+        has_precision = true
+        i = i + 1
+        while i < chars.len() && chars[i].is_ascii_digit() {
+            precision = precision * 10 + (chars[i].to_digit(10).unwrap() as usize)
+            i = i + 1
+        }
+    }
+    let mut f = Formatter.new()
+    f.set_spec(fill, align, plus, false, zero, has_width, width, has_precision, precision, 10)
+    v.fmt(&mut f)
+    f.finish()
+}
+
+fn align_code(c: char): i32 {
+    if c == '<' {
+        1
+    } else if c == '^' {
+        2
+    } else if c == '>' {
+        3
+    } else {
+        0
+    }
+}
+
+fn run_uint(t: &mut Tally, p: &List<String>) {
+    let name = p[0].as_str()
+    let op = p[1].as_str()
+    let want = p[p.len() - 1].as_str()
+    let got = if op == "add" {
+        (uint(p[2].as_str()) + uint(p[3].as_str())).to_string()
+    } else if op == "sub" {
+        opt(uint(p[2].as_str()).checked_sub(&uint(p[3].as_str())))
+    } else if op == "mul" {
+        (uint(p[2].as_str()) * uint(p[3].as_str())).to_string()
+    } else if op == "divrem" {
+        let (q, r) = uint(p[2].as_str()).div_rem(&uint(p[3].as_str()))
+        format("{} {}", q, r)
+    } else if op == "pow" {
+        uint(p[2].as_str()).pow(num(p[3].as_str()) as u32).to_string()
+    } else if op == "modpow" {
+        uint(p[2].as_str()).mod_pow(&uint(p[3].as_str()), &uint(p[4].as_str())).to_string()
+    } else if op == "gcd" {
+        uint(p[2].as_str()).gcd(&uint(p[3].as_str())).to_string()
+    } else if op == "lcm" {
+        uint(p[2].as_str()).lcm(&uint(p[3].as_str())).to_string()
+    } else if op == "sqrt" {
+        uint(p[2].as_str()).sqrt().to_string()
+    } else if op == "nroot" {
+        uint(p[2].as_str()).nth_root(num(p[3].as_str()) as u32).to_string()
+    } else if op == "shl" {
+        uint(p[2].as_str()).shl(num(p[3].as_str()) as usize).to_string()
+    } else if op == "shr" {
+        uint(p[2].as_str()).shr(num(p[3].as_str()) as usize).to_string()
+    } else if op == "and" {
+        (uint(p[2].as_str()) & uint(p[3].as_str())).to_string()
+    } else if op == "or" {
+        (uint(p[2].as_str()) | uint(p[3].as_str())).to_string()
+    } else if op == "xor" {
+        (uint(p[2].as_str()) ^ uint(p[3].as_str())).to_string()
+    } else if op == "toradix" {
+        uint(p[2].as_str()).to_str_radix(num(p[3].as_str()) as u32)
+    } else if op == "fromradix" {
+        res(BigUint.from_str_radix(p[2].as_str(), num(p[3].as_str()) as u32))
+    } else if op == "f64" {
+        f64_hex(uint(p[2].as_str()).to_f64())
+    } else if op == "bytes" {
+        let a = uint(p[2].as_str())
+        let bytes = a.to_bytes_be()
+        let round_trip = BigUint.from_bytes_be(bytes.as_slice()) == a
+        let le = a.to_bytes_le()
+        let round_trip_le = BigUint.from_bytes_le(le.as_slice()) == a
+        if round_trip && round_trip_le {
+            bytes.to_hex()
+        } else {
+            "round trip failed".to_string()
+        }
+    } else {
+        panic("bignumkat: unknown uint op")
+    }
+    t.check(name, got.as_str(), want)
+}
+
+fn run_int(t: &mut Tally, p: &List<String>) {
+    let name = p[0].as_str()
+    let op = p[1].as_str()
+    let want = p[p.len() - 1].as_str()
+    let got = if op == "add" {
+        (int(p[2].as_str()) + int(p[3].as_str())).to_string()
+    } else if op == "sub" {
+        (int(p[2].as_str()) - int(p[3].as_str())).to_string()
+    } else if op == "mul" {
+        (int(p[2].as_str()) * int(p[3].as_str())).to_string()
+    } else if op == "div" {
+        (int(p[2].as_str()) / int(p[3].as_str())).to_string()
+    } else if op == "rem" {
+        (int(p[2].as_str()) % int(p[3].as_str())).to_string()
+    } else if op == "divfloor" {
+        int(p[2].as_str()).div_floor(&int(p[3].as_str())).to_string()
+    } else if op == "modfloor" {
+        int(p[2].as_str()).mod_floor(&int(p[3].as_str())).to_string()
+    } else if op == "diveuclid" {
+        int(p[2].as_str()).div_euclid(&int(p[3].as_str())).to_string()
+    } else if op == "remeuclid" {
+        int(p[2].as_str()).rem_euclid(&int(p[3].as_str())).to_string()
+    } else if op == "divround" {
+        int(p[2].as_str()).div_round(&int(p[3].as_str()), mode_of(p[4].as_str())).to_string()
+    } else if op == "and" {
+        (int(p[2].as_str()) & int(p[3].as_str())).to_string()
+    } else if op == "or" {
+        (int(p[2].as_str()) | int(p[3].as_str())).to_string()
+    } else if op == "xor" {
+        (int(p[2].as_str()) ^ int(p[3].as_str())).to_string()
+    } else if op == "not" {
+        (!int(p[2].as_str())).to_string()
+    } else if op == "shr" {
+        int(p[2].as_str()).shr(num(p[3].as_str()) as usize).to_string()
+    } else if op == "shl" {
+        int(p[2].as_str()).shl(num(p[3].as_str()) as usize).to_string()
+    } else if op == "pow" {
+        int(p[2].as_str()).pow(num(p[3].as_str()) as u32).to_string()
+    } else if op == "modpow" {
+        opt(int(p[2].as_str()).mod_pow(&int(p[3].as_str()), &int(p[4].as_str())))
+    } else if op == "modinv" {
+        opt(int(p[2].as_str()).mod_inverse(&int(p[3].as_str())))
+    } else if op == "egcd" {
+        let a = int(p[2].as_str())
+        let b = int(p[3].as_str())
+        let (g, x, y) = a.extended_gcd(&b)
+        if a * x + b * y == g {
+            g.to_string()
+        } else {
+            "bad".to_string()
+        }
+    } else if op == "toi64" {
+        opt(int(p[2].as_str()).to_i64())
+    } else if op == "toi128" {
+        opt(int(p[2].as_str()).to_i128())
+    } else if op == "f64" {
+        f64_hex(int(p[2].as_str()).to_f64())
+    } else if op == "toradix" {
+        int(p[2].as_str()).to_str_radix(num(p[3].as_str()) as u32)
+    } else if op == "fromradix" {
+        res(BigInt.from_str_radix(p[2].as_str(), num(p[3].as_str()) as u32))
+    } else if op == "parse" {
+        res(BigInt.parse(p[2].as_str()))
+    } else if op == "fmt" {
+        styled(&int(p[2].as_str()), p[3].as_str())
+    } else {
+        panic("bignumkat: unknown int op")
+    }
+    t.check(name, got.as_str(), want)
+}
+
+fn run_rat(t: &mut Tally, p: &List<String>) {
+    let name = p[0].as_str()
+    let op = p[1].as_str()
+    let want = p[p.len() - 1].as_str()
+    let got = if op == "add" {
+        (rat(p[2].as_str()) + rat(p[3].as_str())).to_string()
+    } else if op == "sub" {
+        (rat(p[2].as_str()) - rat(p[3].as_str())).to_string()
+    } else if op == "mul" {
+        (rat(p[2].as_str()) * rat(p[3].as_str())).to_string()
+    } else if op == "div" {
+        opt(rat(p[2].as_str()).checked_div(&rat(p[3].as_str())))
+    } else if op == "rem" {
+        (rat(p[2].as_str()) % rat(p[3].as_str())).to_string()
+    } else if op == "cmp" {
+        ordering(rat(p[2].as_str()).cmp(&rat(p[3].as_str())))
+    } else if op == "floor" {
+        rat(p[2].as_str()).floor().to_string()
+    } else if op == "ceil" {
+        rat(p[2].as_str()).ceil().to_string()
+    } else if op == "trunc" {
+        rat(p[2].as_str()).trunc().to_string()
+    } else if op == "round" {
+        rat(p[2].as_str()).round().to_string()
+    } else if op == "dec" {
+        rat(p[2].as_str()).to_decimal_string(num(p[3].as_str()) as u32, mode_of(p[4].as_str()))
+    } else if op == "pow" {
+        let a = rat(p[2].as_str())
+        let e = num(p[3].as_str()) as i32
+        if a.is_zero() && e < 0 {
+            "none".to_string()
+        } else {
+            a.pow(e).to_string()
+        }
+    } else if op == "f64" {
+        f64_hex(rat(p[2].as_str()).to_f64())
+    } else if op == "fromf64" {
+        opt(Rational.from_f64(f64_from_hex(p[2].as_str())))
+    } else if op == "parse" {
+        res(Rational.parse(p[2].as_str()))
+    } else if op == "fmt" {
+        styled(&rat(p[2].as_str()), p[3].as_str())
+    } else {
+        panic("bignumkat: unknown rat op")
+    }
+    t.check(name, got.as_str(), want)
+}
+
+fn run_dec(t: &mut Tally, p: &List<String>) {
+    let name = p[0].as_str()
+    let op = p[1].as_str()
+    let want = p[p.len() - 1].as_str()
+    let got = if op == "add" {
+        opt(dec(p[2].as_str()).checked_add(&dec(p[3].as_str())))
+    } else if op == "sub" {
+        opt(dec(p[2].as_str()).checked_sub(&dec(p[3].as_str())))
+    } else if op == "mul" {
+        opt(dec(p[2].as_str()).checked_mul(&dec(p[3].as_str())))
+    } else if op == "div" {
+        opt(dec(p[2].as_str()).checked_div(&dec(p[3].as_str())))
+    } else if op == "rem" {
+        opt(dec(p[2].as_str()).checked_rem(&dec(p[3].as_str())))
+    } else if op == "cmp" {
+        ordering(dec(p[2].as_str()).cmp(&dec(p[3].as_str())))
+    } else if op == "round" {
+        dec(p[2].as_str()).round_dp_with(num(p[3].as_str()) as u32, mode_of(p[4].as_str())).to_string()
+    } else if op == "rescale" {
+        opt(dec(p[2].as_str()).rescale(num(p[3].as_str()) as u32, mode_of(p[4].as_str())))
+    } else if op == "fmt" {
+        styled(&dec(p[2].as_str()), format(".{}", p[3]).as_str())
+    } else if op == "fmtspec" {
+        styled(&dec(p[2].as_str()), p[3].as_str())
+    } else if op == "f64" {
+        f64_hex(dec(p[2].as_str()).to_f64())
+    } else if op == "bits" {
+        let d = dec(p[2].as_str())
+        let bits = d.to_bits()
+        if Decimal.from_bits(bits).unwrap().to_bits() == bits {
+            format("{:032x}", bits)
+        } else {
+            "round trip failed".to_string()
+        }
+    } else if op == "parse" {
+        res(Decimal.parse(p[2].as_str()))
+    } else if op == "fromrat" {
+        opt(Decimal.from_rational(&rat(p[2].as_str()), mode_of(p[3].as_str())))
+    } else {
+        panic("bignumkat: unknown dec op")
+    }
+    t.check(name, got.as_str(), want)
+}
+
+fn run_bdec(t: &mut Tally, p: &List<String>) {
+    let name = p[0].as_str()
+    let op = p[1].as_str()
+    let want = p[p.len() - 1].as_str()
+    let got = if op == "add" {
+        (bdec(p[2].as_str()) + bdec(p[3].as_str())).to_string()
+    } else if op == "sub" {
+        (bdec(p[2].as_str()) - bdec(p[3].as_str())).to_string()
+    } else if op == "mul" {
+        (bdec(p[2].as_str()) * bdec(p[3].as_str())).to_string()
+    } else if op == "rem" {
+        (bdec(p[2].as_str()) % bdec(p[3].as_str())).to_string()
+    } else if op == "div" {
+        (bdec(p[2].as_str()) / bdec(p[3].as_str())).to_string()
+    } else if op == "divwith" {
+        opt(bdec(p[2].as_str()).div_with(&bdec(p[3].as_str()), num(p[4].as_str()), mode_of(p[5].as_str())))
+    } else if op == "divexact" {
+        opt(bdec(p[2].as_str()).div_exact(&bdec(p[3].as_str())))
+    } else if op == "cmp" {
+        ordering(bdec(p[2].as_str()).cmp(&bdec(p[3].as_str())))
+    } else if op == "sci" {
+        bdec(p[2].as_str()).to_scientific_string()
+    } else if op == "sig" {
+        bdec(p[2].as_str()).round_sig(num(p[3].as_str()) as u32, mode_of(p[4].as_str())).to_string()
+    } else if op == "parse" {
+        res(BigDecimal.parse(p[2].as_str()))
+    } else if op == "fmt" {
+        styled(&bdec(p[2].as_str()), p[3].as_str())
+    } else if op == "f64" {
+        f64_hex(bdec(p[2].as_str()).to_f64())
+    } else if op == "fromf64" {
+        opt(BigDecimal.from_f64(f64_from_hex(p[2].as_str())))
+    } else {
+        panic("bignumkat: unknown bdec op")
+    }
+    t.check(name, got.as_str(), want)
+}
+
+fn main() {
+    let args = env.args()
+    let mode = args[1].as_str()
+    let text = read_to_string(args[2].as_str()).unwrap()
+    let mut t = Tally { cases: 0, failures: 0 }
+    for raw in text.lines() {
+        // Fields may begin or end with spaces (a padded result), so a line is not trimmed.
+        let line = if raw.ends_with("\r") { raw[0..raw.len() - 1] } else { raw }
+        if line.len() == 0 || line.starts_with("#") {
+            continue
+        }
+        let p: List<String> = line.split("|").map(|s: str| s.to_string()).collect()
+        if mode == "uint" {
+            run_uint(&mut t, &p)
+        } else if mode == "int" {
+            run_int(&mut t, &p)
+        } else if mode == "rat" {
+            run_rat(&mut t, &p)
+        } else if mode == "dec" {
+            run_dec(&mut t, &p)
+        } else if mode == "bdec" {
+            run_bdec(&mut t, &p)
+        } else {
+            panic("bignumkat: unknown mode")
+        }
+    }
+    println("cases={} failures={}", t.cases, t.failures)
+}

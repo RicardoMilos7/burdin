@@ -1,0 +1,101 @@
+use bigint.BigInt
+// Number text shared by the types (spec/bignum.md, BN8): the decimal and scientific forms `parse` accepts, and a
+// coefficient written with a decimal point.
+
+use biguint.BigUint
+use errors.BigNumError
+
+/// The largest exponent `parse_scientific` accepts, so that `10^exp` stays a reasonable size.
+priv const MAX_EXPONENT: i64 = 1_000_000
+
+/// Parses `[sign]digits[.digits][(e|E)[sign]digits]` into a coefficient and a power of ten: `-1.25e-3` is
+/// `(-125, -5)`. At least one digit must come before or after the point.
+priv fn parse_scientific(text: str): Result<(BigInt, i64), BigNumError> {
+    let bytes = text.as_bytes()
+    if bytes.is_empty() {
+        return Result.Err(BigNumError.Empty)
+    }
+    let mut i: usize = 0
+    let negative = bytes[0] == 45
+    if bytes[0] == 45 || bytes[0] == 43 {
+        i = 1
+    }
+    let mut digits = String.with_capacity(bytes.len())
+    let mut frac_digits: i64 = 0
+    let mut seen_point = false
+    while i < bytes.len() {
+        let c = bytes[i]
+        if c >= 48 && c <= 57 {
+            digits.push(c as char)
+            if seen_point {
+                frac_digits = frac_digits + 1
+            }
+        } else if c == 46 && !seen_point {
+            seen_point = true
+        } else if c == 101 || c == 69 {
+            break
+        } else {
+            return Result.Err(BigNumError.InvalidDigit { position: i })
+        }
+        i = i + 1
+    }
+    if digits.is_empty() {
+        return Result.Err(BigNumError.InvalidDigit { position: i })
+    }
+    let mut exp: i64 = 0
+    if i < bytes.len() {
+        // The exponent: `e` or `E`, an optional sign, and at least one digit.
+        let start = i
+        i = i + 1
+        let mut exp_negative = false
+        if i < bytes.len() && (bytes[i] == 45 || bytes[i] == 43) {
+            exp_negative = bytes[i] == 45
+            i = i + 1
+        }
+        if i >= bytes.len() {
+            return Result.Err(BigNumError.InvalidDigit { position: start })
+        }
+        while i < bytes.len() {
+            let c = bytes[i]
+            if c < 48 || c > 57 {
+                return Result.Err(BigNumError.InvalidDigit { position: i })
+            }
+            exp = exp * 10 + ((c - 48) as i64)
+            if exp > MAX_EXPONENT {
+                return Result.Err(BigNumError.Overflow)
+            }
+            i = i + 1
+        }
+        if exp_negative {
+            exp = -exp
+        }
+    }
+    let mag = BigUint.parse(digits.as_str())?
+    Result.Ok((BigInt.from_sign_magnitude(negative, mag), exp - frac_digits))
+}
+
+/// The integer `q` written with a point `dp` digits from the right (`-5`, 2 is `-0.05`).
+priv fn point_string(q: &BigInt, dp: usize): String {
+    let digits = q.magnitude().to_str_radix(10)
+    let mut out = String.with_capacity(digits.len() + dp + 3)
+    if q.is_negative() {
+        out.push('-')
+    }
+    if dp == 0 {
+        out.push_str(digits.as_str())
+        return out
+    }
+    if digits.len() <= dp {
+        out.push_str("0.")
+        for _ in 0..dp - digits.len() {
+            out.push('0')
+        }
+        out.push_str(digits.as_str())
+    } else {
+        let split = digits.len() - dp
+        out.push_str(digits.as_str()[0..split])
+        out.push('.')
+        out.push_str(digits.as_str()[split..digits.len()])
+    }
+    out
+}

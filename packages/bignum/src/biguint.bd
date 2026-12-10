@@ -1,0 +1,1007 @@
+// Unsigned big integers (spec/bignum.md, BN1-BN3): 32-bit limbs, least significant first, with no trailing zero limb,
+// so zero is the empty list and every value has exactly one representation. Multiplication is schoolbook below
+// `KARATSUBA_THRESHOLD` limbs and Karatsuba above it; division is Knuth's algorithm D.
+
+use errors.BigNumError
+
+/// The operand length, in 32-bit limbs, from which multiplication uses Karatsuba's method.
+priv const KARATSUBA_THRESHOLD: usize = 32
+
+/// A non-negative integer of any size.
+///
+/// `+`, `-`, `*`, `/`, `%`, `&`, `|`, `^`, and the comparisons are operators; `-` panics when the result would be
+/// negative and `/` and `%` panic on a zero divisor (use `checked_sub` and `checked_div` instead).
+///
+/// ```
+/// # use bignum.BigUint
+/// let a = BigUint.parse("340282366920938463463374607431768211456").unwrap()
+/// let b = BigUint.from_u64(1).shl(128)
+/// assert(a == b)
+/// assert_eq((a * b).to_string().as_str(), "115792089237316195423570985008687907853269984665640564039457584007913129639936")
+/// ```
+struct BigUint : Clone, Eq, Hash, Default {
+    priv limbs: List<u32>,
+}
+
+BigUint {
+    /// Zero.
+    fn zero(): BigUint {
+        BigUint { limbs: List<u32>.new() }
+    }
+
+    /// One.
+    fn one(): BigUint {
+        BigUint.from_u64(1)
+    }
+
+    /// `v`.
+    fn from_u64(v: u64): BigUint {
+        let mut limbs = List<u32>.new()
+        limbs.push((v & 0xffff_ffff) as u32)
+        limbs.push((v >> 32) as u32)
+        normalized(limbs)
+    }
+
+    /// `v`.
+    fn from_u128(v: u128): BigUint {
+        let mut limbs = List<u32>.new()
+        let mut x = v
+        while x != 0 {
+            limbs.push((x & 0xffff_ffff) as u32)
+            x = x >> 32
+        }
+        BigUint { limbs: limbs }
+    }
+
+    /// The number whose 32-bit digits, least significant first, are `limbs` (trailing zeros allowed).
+    fn from_limbs(limbs: [u32]): BigUint {
+        normalized(limbs.to_list())
+    }
+
+    /// The 32-bit digits, least significant first, with no trailing zero (empty for zero).
+    fn to_limbs(&self): List<u32> {
+        self.limbs.clone()
+    }
+
+    /// The number whose big-endian bytes are `bytes` (leading zeros allowed).
+    fn from_bytes_be(bytes: [u8]): BigUint {
+        let mut limbs = List<u32>.with_capacity(bytes.len() / 4 + 1)
+        let mut i = bytes.len()
+        while i > 0 {
+            let start = if i >= 4 { i - 4 } else { 0 }
+            let mut limb: u32 = 0
+            for j in start..i {
+                limb = (limb << 8) | (bytes[j] as u32)
+            }
+            limbs.push(limb)
+            i = start
+        }
+        normalized(limbs)
+    }
+
+    /// The number whose little-endian bytes are `bytes` (trailing zeros allowed).
+    fn from_bytes_le(bytes: [u8]): BigUint {
+        let mut limbs = List<u32>.with_capacity(bytes.len() / 4 + 1)
+        let mut i: usize = 0
+        while i < bytes.len() {
+            let end = if i + 4 <= bytes.len() { i + 4 } else { bytes.len() }
+            let mut limb: u32 = 0
+            let mut j = end
+            while j > i {
+                j = j - 1
+                limb = (limb << 8) | (bytes[j] as u32)
+            }
+            limbs.push(limb)
+            i = end
+        }
+        normalized(limbs)
+    }
+
+    /// The big-endian bytes with no leading zero byte (empty for zero).
+    fn to_bytes_be(&self): List<u8> {
+        let mut out = self.to_bytes_le()
+        let n = out.len()
+        for i in 0..n / 2 {
+            out.swap(i, n - 1 - i)
+        }
+        out
+    }
+
+    /// The little-endian bytes with no trailing zero byte (empty for zero).
+    fn to_bytes_le(&self): List<u8> {
+        let mut out = List<u8>.with_capacity(self.limbs.len() * 4)
+        for limb in self.limbs.iter() {
+            out.push((limb & 0xff) as u8)
+            out.push(((limb >> 8) & 0xff) as u8)
+            out.push(((limb >> 16) & 0xff) as u8)
+            out.push((limb >> 24) as u8)
+        }
+        while !out.is_empty() && out[out.len() - 1] == 0 {
+            let _ = out.pop()
+        }
+        out
+    }
+
+    /// The value as a `u64`, or `None` when it needs more than 64 bits.
+    fn to_u64(&self): Option<u64> {
+        if self.limbs.len() > 2 {
+            return Option.None
+        }
+        let mut v: u64 = 0
+        let mut i = self.limbs.len()
+        while i > 0 {
+            i = i - 1
+            v = (v << 32) | (self.limbs[i] as u64)
+        }
+        Option.Some(v)
+    }
+
+    /// The value as a `u128`, or `None` when it needs more than 128 bits.
+    fn to_u128(&self): Option<u128> {
+        if self.limbs.len() > 4 {
+            return Option.None
+        }
+        let mut v: u128 = 0
+        let mut i = self.limbs.len()
+        while i > 0 {
+            i = i - 1
+            v = (v << 32) | (self.limbs[i] as u128)
+        }
+        Option.Some(v)
+    }
+
+    /// The nearest `f64` (ties to even), or infinity when the value is beyond `f64.MAX`.
+    ///
+    /// ```
+    /// # use bignum.BigUint
+    /// assert_eq(BigUint.from_u64(1).shl(100).to_f64(), 1267650600228229401496703205376.0)
+    /// ```
+    fn to_f64(&self): f64 {
+        let bits = self.bits()
+        if bits <= 64 {
+            return self.to_u64().unwrap() as f64
+        }
+        // The top 64 bits, with every lower bit folded into the lowest one, round exactly like the whole value.
+        let shift = bits - 64
+        let top = self.shr(shift).to_u64().unwrap()
+        let sticky: u64 = if self.trailing_zeros().unwrap() < shift { 1 } else { 0 }
+        scale_by_pow2((top | sticky) as f64, shift as i64)
+    }
+
+    /// The integer part of `x`, or `None` when `x` is NaN, infinite, or at most -1.
+    fn from_f64(x: f64): Option<BigUint> {
+        if !x.is_finite() || x <= -1.0 {
+            return Option.None
+        }
+        if x < 1.0 {
+            return Option.Some(BigUint.zero())
+        }
+        let raw = x.to_bits()
+        let exp = ((raw >> 52) & 0x7ff) as i64 - 1075
+        let mantissa = (raw & 0x000f_ffff_ffff_ffff) | 0x0010_0000_0000_0000
+        if exp >= 0 {
+            Option.Some(BigUint.from_u64(mantissa).shl(exp as usize))
+        } else {
+            Option.Some(BigUint.from_u64(mantissa >> ((-exp) as u64)))
+        }
+    }
+
+    /// Whether this is zero.
+    fn is_zero(&self): bool {
+        self.limbs.is_empty()
+    }
+
+    /// Whether this is one.
+    fn is_one(&self): bool {
+        self.limbs.len() == 1 && self.limbs[0] == 1
+    }
+
+    /// Whether this is even (zero is even).
+    fn is_even(&self): bool {
+        self.limbs.is_empty() || self.limbs[0] & 1 == 0
+    }
+
+    /// Whether this is odd.
+    fn is_odd(&self): bool {
+        !self.is_even()
+    }
+
+    /// The number of significant bits (0 for zero).
+    fn bits(&self): usize {
+        if self.limbs.is_empty() {
+            return 0
+        }
+        let top = self.limbs[self.limbs.len() - 1]
+        self.limbs.len() * 32 - (top.leading_zeros() as usize)
+    }
+
+    /// Bit `i`, counting from the least significant.
+    fn bit(&self, i: usize): bool {
+        if i / 32 >= self.limbs.len() {
+            return false
+        }
+        (self.limbs[i / 32] >> ((i % 32) as u32)) & 1 == 1
+    }
+
+    /// Sets bit `i` to `value`.
+    fn set_bit(&mut self, i: usize, value: bool) {
+        let index = i / 32
+        let mask: u32 = (1 as u32) << ((i % 32) as u32)
+        if value {
+            if index >= self.limbs.len() {
+                self.limbs.resize(index + 1, 0)
+            }
+            self.limbs[index] = self.limbs[index] | mask
+        } else if index < self.limbs.len() {
+            self.limbs[index] = self.limbs[index] & !mask
+            while !self.limbs.is_empty() && self.limbs[self.limbs.len() - 1] == 0 {
+                let _ = self.limbs.pop()
+            }
+        }
+    }
+
+    /// The number of trailing zero bits, or `None` for zero.
+    fn trailing_zeros(&self): Option<usize> {
+        for i in 0..self.limbs.len() {
+            if self.limbs[i] != 0 {
+                return Option.Some(i * 32 + (self.limbs[i].trailing_zeros() as usize))
+            }
+        }
+        Option.None
+    }
+
+    /// The number of one bits.
+    fn count_ones(&self): usize {
+        let mut n: usize = 0
+        for limb in self.limbs.iter() {
+            n = n + (limb.count_ones() as usize)
+        }
+        n
+    }
+
+    /// `self - other`, or `None` when it would be negative.
+    fn checked_sub(&self, other: &BigUint): Option<BigUint> {
+        if cmp_limbs(self.limbs.as_slice(), other.limbs.as_slice()) == Ordering.Less {
+            return Option.None
+        }
+        Option.Some(normalized(limbs_sub(self.limbs.as_slice(), other.limbs.as_slice())))
+    }
+
+    /// The quotient and remainder of `self / divisor`; `divisor` must not be zero (it panics otherwise).
+    fn div_rem(&self, divisor: &BigUint): (BigUint, BigUint) {
+        if divisor.is_zero() {
+            panic("BigUint: division by zero")
+        }
+        let (q, r) = limbs_div_rem(self.limbs.as_slice(), divisor.limbs.as_slice())
+        (normalized(q), normalized(r))
+    }
+
+    /// The quotient and remainder, or `None` when `divisor` is zero.
+    fn checked_div_rem(&self, divisor: &BigUint): Option<(BigUint, BigUint)> {
+        if divisor.is_zero() {
+            return Option.None
+        }
+        Option.Some(self.div_rem(divisor))
+    }
+
+    /// `self / divisor`, or `None` when `divisor` is zero.
+    fn checked_div(&self, divisor: &BigUint): Option<BigUint> {
+        if divisor.is_zero() {
+            return Option.None
+        }
+        let (q, _) = self.div_rem(divisor)
+        Option.Some(q)
+    }
+
+    /// `self % divisor`, or `None` when `divisor` is zero.
+    fn checked_rem(&self, divisor: &BigUint): Option<BigUint> {
+        if divisor.is_zero() {
+            return Option.None
+        }
+        let (_, r) = self.div_rem(divisor)
+        Option.Some(r)
+    }
+
+    /// The quotient and remainder of a division by a small non-zero `d`.
+    fn div_rem_u32(&self, d: u32): (BigUint, u32) {
+        if d == 0 {
+            panic("BigUint: division by zero")
+        }
+        let mut q = self.limbs.clone()
+        let r = div_small_in_place(&mut q, d)
+        (normalized(q), r)
+    }
+
+    /// `self << n`.
+    fn shl(&self, n: usize): BigUint {
+        if self.is_zero() {
+            return BigUint.zero()
+        }
+        let words = n / 32
+        let bits = (n % 32) as u32
+        let mut out = List<u32>.with_capacity(self.limbs.len() + words + 1)
+        out.resize(words, 0)
+        if bits == 0 {
+            out.extend_from_slice(self.limbs.as_slice())
+        } else {
+            let mut carry: u32 = 0
+            for limb in self.limbs.iter() {
+                out.push((limb << bits) | carry)
+                carry = limb >> (32 - bits)
+            }
+            out.push(carry)
+        }
+        normalized(out)
+    }
+
+    /// `self >> n`, rounding toward zero.
+    fn shr(&self, n: usize): BigUint {
+        let words = n / 32
+        let bits = (n % 32) as u32
+        if words >= self.limbs.len() {
+            return BigUint.zero()
+        }
+        let mut out = List<u32>.with_capacity(self.limbs.len() - words)
+        for i in words..self.limbs.len() {
+            let lo = self.limbs[i] >> bits
+            let hi = if bits > 0 && i + 1 < self.limbs.len() { self.limbs[i + 1] << (32 - bits) } else { 0 }
+            out.push(lo | hi)
+        }
+        normalized(out)
+    }
+
+    /// `self` raised to `exp` (`0^0` is 1).
+    fn pow(&self, exp: u32): BigUint {
+        let mut result = BigUint.one()
+        let mut base = (*self).clone()
+        let mut e = exp
+        while e > 0 {
+            if e & 1 == 1 {
+                result = result * base
+            }
+            e = e >> 1
+            if e > 0 {
+                base = base * base
+            }
+        }
+        result
+    }
+
+    /// `self ^ exponent mod m`, with a four-bit window; `m` must not be zero (it panics otherwise).
+    ///
+    /// ```
+    /// # use bignum.BigUint
+    /// let r = BigUint.from_u64(4).mod_pow(&BigUint.from_u64(13), &BigUint.from_u64(497))
+    /// assert_eq(r.to_u64(), Option.Some(445))
+    /// ```
+    fn mod_pow(&self, exponent: &BigUint, m: &BigUint): BigUint {
+        if m.is_zero() {
+            panic("BigUint.mod_pow: the modulus is zero")
+        }
+        if m.is_one() {
+            return BigUint.zero()
+        }
+        let base = *self % *m
+        // table[i] = base^i mod m for i in 0..16.
+        let mut table = List<BigUint>.with_capacity(16)
+        table.push(BigUint.one())
+        for i in (1 as usize)..16 {
+            let next = table[i - 1] * base % *m
+            table.push(next)
+        }
+        let mut result = BigUint.one()
+        let mut i = (exponent.bits() + 3) / 4
+        while i > 0 {
+            i = i - 1
+            for _ in 0..4 {
+                result = result * result % *m
+            }
+            let mut window: usize = 0
+            for k in (0 as usize)..4 {
+                if exponent.bit(i * 4 + 3 - k) {
+                    window = window | ((1 as usize) << ((3 - k) as u64))
+                }
+            }
+            if window != 0 {
+                result = result * table[window] % *m
+            }
+        }
+        result
+    }
+
+    /// The greatest common divisor (`gcd(0, 0)` is 0).
+    fn gcd(&self, other: &BigUint): BigUint {
+        let mut a = (*self).clone()
+        let mut b = (*other).clone()
+        while !b.is_zero() {
+            let r = a % b
+            a = b
+            b = r
+        }
+        a
+    }
+
+    /// The least common multiple (0 when either is 0).
+    fn lcm(&self, other: &BigUint): BigUint {
+        if self.is_zero() || other.is_zero() {
+            return BigUint.zero()
+        }
+        *self / self.gcd(other) * *other
+    }
+
+    /// The integer square root: the largest `r` with `r * r <= self`.
+    fn sqrt(&self): BigUint {
+        if self.is_zero() {
+            return BigUint.zero()
+        }
+        // Newton's method from a power of two above the root, which decreases to the floor of the root.
+        let mut x = BigUint.one().shl((self.bits() + 1) / 2)
+        loop {
+            let y = (x + *self / x).shr(1)
+            if !(y < x) {
+                return x
+            }
+            x = y
+        }
+    }
+
+    /// The `n`th root rounded down; `n` must not be zero (it panics otherwise).
+    fn nth_root(&self, n: u32): BigUint {
+        if n == 0 {
+            panic("BigUint.nth_root: the zeroth root")
+        }
+        if n == 1 || self.is_zero() {
+            return (*self).clone()
+        }
+        let nn = BigUint.from_u64(n as u64)
+        let n1 = BigUint.from_u64((n - 1) as u64)
+        let mut x = BigUint.one().shl(self.bits() / (n as usize) + 1)
+        loop {
+            let y = (n1 * x + *self / x.pow(n - 1)) / nn
+            if !(y < x) {
+                return x
+            }
+            x = y
+        }
+    }
+
+    /// Parses decimal digits (no sign).
+    ///
+    /// ```
+    /// # use bignum.BigUint
+    /// assert_eq(BigUint.parse("18446744073709551616").unwrap(), BigUint.from_u64(1).shl(64))
+    /// assert(BigUint.parse("12a").is_err())
+    /// ```
+    fn parse(text: str): Result<BigUint, BigNumError> {
+        BigUint.from_str_radix(text, 10)
+    }
+
+    /// Parses digits in `radix` (2 to 36; letters in either case, no sign or prefix).
+    fn from_str_radix(text: str, radix: u32): Result<BigUint, BigNumError> {
+        parse_magnitude(text.as_bytes(), radix, 0)
+    }
+
+    /// The digits in `radix` (2 to 36, lowercase letters, no prefix); it panics for another radix.
+    ///
+    /// ```
+    /// # use bignum.BigUint
+    /// assert_eq(BigUint.from_u64(255).to_str_radix(16).as_str(), "ff")
+    /// assert_eq(BigUint.zero().to_str_radix(2).as_str(), "0")
+    /// ```
+    fn to_str_radix(&self, radix: u32): String {
+        if radix < 2 || radix > 36 {
+            panic("BigUint.to_str_radix: the radix is not between 2 and 36")
+        }
+        if self.is_zero() {
+            return "0".to_string()
+        }
+        if radix & (radix - 1) == 0 {
+            return self.to_str_pow2(radix)
+        }
+        // Divide by the largest power of the radix that fits in a limb, `per` digits at a time.
+        let mut chunk: u32 = radix
+        let mut per: usize = 1
+        while (chunk as u64) * (radix as u64) <= 0xffff_ffff {
+            chunk = chunk * radix
+            per = per + 1
+        }
+        let mut rest = self.limbs.clone()
+        let mut digits = List<u8>.with_capacity(self.bits() / 3 + per)
+        while !rest.is_empty() {
+            let mut r = div_small_in_place(&mut rest, chunk)
+            while !rest.is_empty() && rest[rest.len() - 1] == 0 {
+                let _ = rest.pop()
+            }
+            for _ in 0..per {
+                digits.push(DIGITS[(r % radix) as usize])
+                r = r / radix
+                if rest.is_empty() && r == 0 {
+                    break
+                }
+            }
+        }
+        while digits.len() > 1 && digits[digits.len() - 1] == 48 {
+            let _ = digits.pop()
+        }
+        let mut out = String.with_capacity(digits.len())
+        let mut i = digits.len()
+        while i > 0 {
+            i = i - 1
+            out.push(digits[i] as char)
+        }
+        out
+    }
+
+    priv fn to_str_pow2(&self, radix: u32): String {
+        let shift = radix.trailing_zeros() as usize
+        let mask = radix - 1
+        let n = (self.bits() + shift - 1) / shift
+        let mut out = String.with_capacity(n)
+        let mut i = n
+        while i > 0 {
+            i = i - 1
+            let mut d: u32 = 0
+            for k in 0..shift {
+                if self.bit(i * shift + shift - 1 - k) {
+                    d = d | ((1 as u32) << ((shift - 1 - k) as u32))
+                }
+            }
+            out.push(DIGITS[(d & mask) as usize] as char)
+        }
+        out
+    }
+}
+
+priv const DIGITS: [u8; 36] = [
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    97,
+    98,
+    99,
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    110,
+    111,
+    112,
+    113,
+    114,
+    115,
+    116,
+    117,
+    118,
+    119,
+    120,
+    121,
+    122,
+]
+
+BigUint : Ord {
+    fn lt(&self, other: &BigUint): bool {
+        cmp_limbs(self.limbs.as_slice(), other.limbs.as_slice()) == Ordering.Less
+    }
+}
+
+BigUint : Add {
+    fn add(&self, other: &BigUint): BigUint {
+        normalized(limbs_add(self.limbs.as_slice(), other.limbs.as_slice()))
+    }
+}
+
+BigUint : Sub {
+    /// `self - other`; it panics when the result would be negative.
+    fn sub(&self, other: &BigUint): BigUint {
+        match self.checked_sub(other) {
+            Option.Some(d) => d,
+            Option.None => panic("BigUint: subtraction overflow (the result would be negative)"),
+        }
+    }
+}
+
+BigUint : Mul {
+    fn mul(&self, other: &BigUint): BigUint {
+        normalized(limbs_mul(self.limbs.as_slice(), other.limbs.as_slice()))
+    }
+}
+
+BigUint : Div {
+    fn div(&self, other: &BigUint): BigUint {
+        let (q, _) = self.div_rem(other)
+        q
+    }
+}
+
+BigUint : Rem {
+    fn rem(&self, other: &BigUint): BigUint {
+        let (_, r) = self.div_rem(other)
+        r
+    }
+}
+
+BigUint : BitAnd {
+    fn bitand(&self, other: &BigUint): BigUint {
+        let n = if self.limbs.len() < other.limbs.len() { self.limbs.len() } else { other.limbs.len() }
+        let mut out = List<u32>.with_capacity(n)
+        for i in 0..n {
+            out.push(self.limbs[i] & other.limbs[i])
+        }
+        normalized(out)
+    }
+}
+
+BigUint : BitOr {
+    fn bitor(&self, other: &BigUint): BigUint {
+        let n = if self.limbs.len() > other.limbs.len() { self.limbs.len() } else { other.limbs.len() }
+        let mut out = List<u32>.with_capacity(n)
+        for i in 0..n {
+            out.push(limb_at(self.limbs.as_slice(), i) | limb_at(other.limbs.as_slice(), i))
+        }
+        normalized(out)
+    }
+}
+
+BigUint : BitXor {
+    fn bitxor(&self, other: &BigUint): BigUint {
+        let n = if self.limbs.len() > other.limbs.len() { self.limbs.len() } else { other.limbs.len() }
+        let mut out = List<u32>.with_capacity(n)
+        for i in 0..n {
+            out.push(limb_at(self.limbs.as_slice(), i) ^ limb_at(other.limbs.as_slice(), i))
+        }
+        normalized(out)
+    }
+}
+
+/// The decimal digits, honoring the width, fill, alignment, `+`, and `0` of the placeholder.
+BigUint : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        let digits = self.to_str_radix(10)
+        let sign = if f.sign_plus() { "+" } else { "" }
+        f.pad_number(sign, "", digits.as_str())
+    }
+}
+
+/// The same text as `Display`.
+BigUint : Debug {
+    fn debug(&self, f: &mut Formatter) {
+        f.write_str(self.to_str_radix(10).as_str())
+    }
+}
+
+// ----- limb arithmetic -------------------------------------------------------------------------------------------
+
+priv fn normalized(limbs: List<u32>): BigUint {
+    let mut l = limbs
+    while !l.is_empty() && l[l.len() - 1] == 0 {
+        let _ = l.pop()
+    }
+    BigUint { limbs: l }
+}
+
+priv fn limb_at(a: [u32], i: usize): u32 {
+    if i < a.len() {
+        a[i]
+    } else {
+        0
+    }
+}
+
+/// The length of `a` without its trailing zero limbs.
+priv fn significant(a: [u32]): usize {
+    let mut n = a.len()
+    while n > 0 && a[n - 1] == 0 {
+        n = n - 1
+    }
+    n
+}
+
+/// Compares two limb sequences (trailing zero limbs allowed).
+priv fn cmp_limbs(a: [u32], b: [u32]): Ordering {
+    let na = significant(a)
+    let nb = significant(b)
+    if na != nb {
+        return if na < nb { Ordering.Less } else { Ordering.Greater }
+    }
+    let mut i = na
+    while i > 0 {
+        i = i - 1
+        if a[i] != b[i] {
+            return if a[i] < b[i] { Ordering.Less } else { Ordering.Greater }
+        }
+    }
+    Ordering.Equal
+}
+
+priv fn limbs_add(a: [u32], b: [u32]): List<u32> {
+    let n = if a.len() > b.len() { a.len() } else { b.len() }
+    let mut out = List<u32>.with_capacity(n + 1)
+    let mut carry: u64 = 0
+    for i in 0..n {
+        let s = (limb_at(a, i) as u64) + (limb_at(b, i) as u64) + carry
+        out.push((s & 0xffff_ffff) as u32)
+        carry = s >> 32
+    }
+    out.push(carry as u32)
+    out
+}
+
+/// `a - b` for `a >= b`.
+priv fn limbs_sub(a: [u32], b: [u32]): List<u32> {
+    let mut out = List<u32>.with_capacity(a.len())
+    let mut borrow: u64 = 0
+    for i in 0..a.len() {
+        let d = (a[i] as u64) + 0x1_0000_0000 - (limb_at(b, i) as u64) - borrow
+        out.push((d & 0xffff_ffff) as u32)
+        borrow = 1 - (d >> 32)
+    }
+    out
+}
+
+/// Adds `x << (32 * shift)` into `acc`, which is long enough to hold the sum.
+priv fn add_into(acc: &mut List<u32>, x: [u32], shift: usize) {
+    let mut carry: u64 = 0
+    let mut i: usize = 0
+    while i < x.len() || carry != 0 {
+        let s = (acc[shift + i] as u64) + (limb_at(x, i) as u64) + carry
+        acc[shift + i] = (s & 0xffff_ffff) as u32
+        carry = s >> 32
+        i = i + 1
+    }
+}
+
+priv fn limbs_mul(a_in: [u32], b_in: [u32]): List<u32> {
+    let a = a_in[0..significant(a_in)]
+    let b = b_in[0..significant(b_in)]
+    if a.is_empty() || b.is_empty() {
+        return List<u32>.new()
+    }
+    if a.len() < KARATSUBA_THRESHOLD || b.len() < KARATSUBA_THRESHOLD {
+        return schoolbook_mul(a, b)
+    }
+    // Karatsuba: with a = a1 B^m + a0 and b = b1 B^m + b0,
+    // a b = z2 B^2m + ((a0 + a1)(b0 + b1) - z2 - z0) B^m + z0.
+    let longest = if a.len() > b.len() { a.len() } else { b.len() }
+    let m = (longest + 1) / 2
+    let a0 = a[0..min(m, a.len())]
+    let a1 = a[min(m, a.len())..a.len()]
+    let b0 = b[0..min(m, b.len())]
+    let b1 = b[min(m, b.len())..b.len()]
+    let z0 = limbs_mul(a0, b0)
+    let z2 = limbs_mul(a1, b1)
+    let sa = limbs_add(a0, a1)
+    let sb = limbs_add(b0, b1)
+    let z1_full = limbs_mul(sa.as_slice(), sb.as_slice())
+    let z1_part = limbs_sub(z1_full.as_slice(), z0.as_slice())
+    let z1 = limbs_sub(z1_part.as_slice(), z2.as_slice())
+    let mut out = List<u32>.new()
+    out.resize(a.len() + b.len() + 1, 0)
+    add_into(&mut out, z0.as_slice(), 0)
+    add_into(&mut out, z1.as_slice()[0..significant(z1.as_slice())], m)
+    add_into(&mut out, z2.as_slice(), 2 * m)
+    out
+}
+
+priv fn min(a: usize, b: usize): usize {
+    if a < b {
+        a
+    } else {
+        b
+    }
+}
+
+priv fn schoolbook_mul(a: [u32], b: [u32]): List<u32> {
+    let mut out = List<u32>.new()
+    out.resize(a.len() + b.len(), 0)
+    for i in 0..a.len() {
+        let x = a[i] as u64
+        if x == 0 {
+            continue
+        }
+        let mut carry: u64 = 0
+        for j in 0..b.len() {
+            let t = x * (b[j] as u64) + (out[i + j] as u64) + carry
+            out[i + j] = (t & 0xffff_ffff) as u32
+            carry = t >> 32
+        }
+        out[i + b.len()] = carry as u32
+    }
+    out
+}
+
+/// Divides `a` in place by a non-zero `d` and returns the remainder.
+priv fn div_small_in_place(a: &mut List<u32>, d: u32): u32 {
+    let dd = d as u64
+    let mut rem: u64 = 0
+    let mut i = a.len()
+    while i > 0 {
+        i = i - 1
+        let cur = (rem << 32) | (a[i] as u64)
+        a[i] = (cur / dd) as u32
+        rem = cur % dd
+    }
+    rem as u32
+}
+
+/// Multiplies `a` in place by `m` and adds `c`.
+priv fn mul_small_add_in_place(a: &mut List<u32>, m: u32, c: u32) {
+    let mut carry = c as u64
+    for i in 0..a.len() {
+        let t = (a[i] as u64) * (m as u64) + carry
+        a[i] = (t & 0xffff_ffff) as u32
+        carry = t >> 32
+    }
+    if carry != 0 {
+        a.push(carry as u32)
+    }
+}
+
+/// `limbs` shifted left by `s` bits (below 32), in exactly `len` limbs.
+priv fn shifted_left(limbs: [u32], s: u32, len: usize): List<u32> {
+    let mut out = List<u32>.new()
+    out.resize(len, 0)
+    for i in 0..limbs.len() {
+        let v = (limbs[i] as u64) << (s as u64)
+        out[i] = out[i] | ((v & 0xffff_ffff) as u32)
+        if i + 1 < len {
+            out[i + 1] = (v >> 32) as u32
+        }
+    }
+    out
+}
+
+/// The quotient and remainder of `a / b` for a non-zero `b` (Knuth, algorithm D, as in Hacker's Delight's divmnu).
+priv fn limbs_div_rem(a_in: [u32], b_in: [u32]): (List<u32>, List<u32>) {
+    let a = a_in[0..significant(a_in)]
+    let b = b_in[0..significant(b_in)]
+    if cmp_limbs(a, b) == Ordering.Less {
+        return (List<u32>.new(), a.to_list())
+    }
+    if b.len() == 1 {
+        let mut q = a.to_list()
+        let r = div_small_in_place(&mut q, b[0])
+        let mut rl = List<u32>.new()
+        rl.push(r)
+        return (q, rl)
+    }
+    let n = b.len()
+    let m = a.len() - n
+    let s = b[n - 1].leading_zeros()
+    let vn = shifted_left(b, s, n)
+    let mut un = shifted_left(a, s, a.len() + 1)
+    let mut q = List<u32>.new()
+    q.resize(m + 1, 0)
+    let base: u64 = 0x1_0000_0000
+    let mut jj = m + 1
+    while jj > 0 {
+        jj = jj - 1
+        let j = jj
+        let num = ((un[j + n] as u64) << 32) | (un[j + n - 1] as u64)
+        let mut qhat = num / (vn[n - 1] as u64)
+        let mut rhat = num % (vn[n - 1] as u64)
+        while qhat >= base || qhat * (vn[n - 2] as u64) > ((rhat << 32) | (un[j + n - 2] as u64)) {
+            qhat = qhat - 1
+            rhat = rhat + (vn[n - 1] as u64)
+            if rhat >= base {
+                break
+            }
+        }
+        let mut k: i64 = 0
+        for i in 0..n {
+            let p = qhat * (vn[i] as u64)
+            let t = (un[i + j] as i64) - k - ((p & 0xffff_ffff) as i64)
+            un[i + j] = (t & 0xffff_ffff) as u32
+            k = ((p >> 32) as i64) - (t >> 32)
+        }
+        let t = (un[j + n] as i64) - k
+        un[j + n] = (t & 0xffff_ffff) as u32
+        if t < 0 {
+            q[j] = (qhat - 1) as u32
+            let mut carry: u64 = 0
+            for i2 in 0..n {
+                let sum = (un[i2 + j] as u64) + (vn[i2] as u64) + carry
+                un[i2 + j] = (sum & 0xffff_ffff) as u32
+                carry = sum >> 32
+            }
+            un[j + n] = (((un[j + n] as u64) + carry) & 0xffff_ffff) as u32
+        } else {
+            q[j] = qhat as u32
+        }
+    }
+    // The remainder is un[0..n] shifted back right by s.
+    let mut r = List<u32>.with_capacity(n)
+    for i in 0..n {
+        if s == 0 {
+            r.push(un[i])
+        } else {
+            r.push((un[i] >> s) | (un[i + 1] << (32 - s)))
+        }
+    }
+    (q, r)
+}
+
+/// `x * 2^e`, without overflowing or underflowing an intermediate power of two.
+priv fn scale_by_pow2(x: f64, e: i64): f64 {
+    let mut v = x
+    let mut rest = e
+    while rest > 1000 {
+        v = v * 2.0.powi(1000)
+        rest = rest - 1000
+    }
+    while rest < -1000 {
+        v = v * 2.0.powi(-1000)
+        rest = rest + 1000
+    }
+    v * 2.0.powi(rest as i32)
+}
+
+/// The value of an ASCII digit in `radix`, or `None`.
+priv fn digit_value(c: u8, radix: u32): Option<u32> {
+    let v: u32 = if c >= 48 && c <= 57 {
+        (c - 48) as u32
+    } else if c >= 97 && c <= 122 {
+        (c - 97) as u32 + 10
+    } else if c >= 65 && c <= 90 {
+        (c - 65) as u32 + 10
+    } else {
+        return Option.None
+    }
+    if v < radix {
+        Option.Some(v)
+    } else {
+        Option.None
+    }
+}
+
+/// Parses the digits `text` in `radix`; `offset` is added to the byte positions an error reports.
+priv fn parse_magnitude(text: [u8], radix: u32, offset: usize): Result<BigUint, BigNumError> {
+    if radix < 2 || radix > 36 {
+        return Result.Err(BigNumError.InvalidRadix { radix: radix })
+    }
+    if text.is_empty() {
+        return Result.Err(BigNumError.Empty)
+    }
+    let mut chunk: u32 = radix
+    let mut per: usize = 1
+    while (chunk as u64) * (radix as u64) <= 0xffff_ffff {
+        chunk = chunk * radix
+        per = per + 1
+    }
+    let mut limbs = List<u32>.with_capacity(text.len() / 8 + 1)
+    let mut acc: u32 = 0
+    let mut scale: u32 = 1
+    let mut count: usize = 0
+    for i in 0..text.len() {
+        match digit_value(text[i], radix) {
+            Option.Some(d) => {
+                acc = acc * radix + d
+                scale = scale * radix
+                count = count + 1
+                if count == per {
+                    mul_small_add_in_place(&mut limbs, scale, acc)
+                    acc = 0
+                    scale = 1
+                    count = 0
+                }
+            }
+            Option.None => return Result.Err(BigNumError.InvalidDigit { position: offset + i }),
+        }
+    }
+    if count > 0 {
+        mul_small_add_in_place(&mut limbs, scale, acc)
+    }
+    Result.Ok(normalized(limbs))
+}
