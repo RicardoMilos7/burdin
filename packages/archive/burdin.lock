@@ -5,7 +5,14 @@ version = 1
 [[package]]
 name = "archive"
 version = "0.1.0"
-dependencies = ["compress", "crypto"]
+dependencies = ["charset", "compress", "crypto"]
+
+[[package]]
+name = "charset"
+version = "0.1.0"
+source = "official"
+checksum = "sha256:b5e86a38d9c110fdaf28be07a3a94a9e2073d7db12fdeb4993f70a2ce0f3918d"
+dependencies = []
 
 [[package]]
 name = "compress"

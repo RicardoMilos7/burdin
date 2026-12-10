@@ -277,11 +277,11 @@ with harness.temporary_dir("burdin-archive-") as work:
                 pass
         print(f"RAR readers of RarWriter's archives here: {', '.join(sorted(set(rar_readers))) or 'only the package'}")
 
-    # The lockfile pins the package and `compress` and `crypto`, which it uses, with the official source (PKG15, PKG17).
+    # The lockfile pins the package and `charset`, `compress`, and `crypto`, which it uses, with the official source (PKG15, PKG17).
     lock = harness.read_text(app / "burdin.lock")
-    for name in ("archive", "compress", "crypto"):
+    for name in ("archive", "charset", "compress", "crypto"):
         check(f'checksum = "{tree_checksum(official / name)}"' in lock, f"burdin.lock does not pin the {name} package's files")
-    check(lock.count('source = "official"') == 3, "burdin.lock does not record archive, compress, and crypto as official")
+    check(lock.count('source = "official"') == 4, "burdin.lock does not record archive, charset, compress, and crypto as official")
     locked = run_in(app, "build", ".", "--release", "--locked")
     check(locked.returncode == 0, f"`--locked` rejected the fresh lockfile: {err(locked)[:300]}")
     module = official / "archive" / "src" / "archive.bd"

@@ -1,0 +1,1469 @@
+//! Text encodings following the WHATWG Encoding Standard (issue #544).
+//!
+//! Converts between UTF-8 and legacy text encodings: UTF-16LE/BE (with BOM sniffing),
+//! UTF-32LE/BE, Latin-1/Windows-1252 and the other 27 WHATWG single-byte code pages,
+//! Shift_JIS, EUC-JP, GBK/GB18030, Big5, EUC-KR, replacement, and x-user-defined.
+
+priv use labels.{canonical_name, resolve_label}
+priv use tables.{
+    big5_decode,
+    big5_encode,
+    euckr_decode,
+    euckr_encode,
+    gb18030_decode,
+    gb18030_encode_2byte,
+    gb18030_range_decode,
+    gb18030_range_encode,
+    jis0208_decode,
+    jis0208_encode,
+    jis0212_decode,
+    sb_decode,
+    sb_encode,
+}
+
+/// How decoding or encoding handles malformed bytes or unmappable characters.
+enum ErrorMode : Copy, Clone, Eq, Debug {
+    /// Replace malformed sequences with U+FFFD (decode) or `?` (encode).
+    Replacement,
+    /// Stop and return `CharsetError`.
+    Fatal,
+    /// Encoder only: emit HTML numeric character references (`&#<decimal>;`).
+    Html,
+}
+
+/// An error reported in `ErrorMode.Fatal`.
+error enum CharsetError : Eq, Debug {
+    Malformed { offset: usize } "malformed byte sequence at offset {offset}",
+    Unmappable { code_point: u32, offset: usize } "unmappable code point U+{code_point:X} at offset {offset}",
+}
+
+/// A text encoding supported by the `charset` package.
+// lint: allow(non_pascal_case)
+enum Encoding : Copy, Clone, Eq, Debug {
+    Utf8,
+    Utf16Le,
+    Utf16Be,
+    Utf32Le,
+    Utf32Be,
+    /// Strict ISO-8859-1 (0x00..=0xFF maps 1:1 to U+0000..=U+00FF).
+    Latin1,
+    Ibm866,
+    Iso8859_2,
+    Iso8859_3,
+    Iso8859_4,
+    Iso8859_5,
+    Iso8859_6,
+    Iso8859_7,
+    Iso8859_8,
+    Iso8859_8I,
+    Iso8859_10,
+    Iso8859_13,
+    Iso8859_14,
+    Iso8859_15,
+    Iso8859_16,
+    Koi8R,
+    Koi8U,
+    Macintosh,
+    Windows874,
+    Windows1250,
+    Windows1251,
+    Windows1252,
+    Windows1253,
+    Windows1254,
+    Windows1255,
+    Windows1256,
+    Windows1257,
+    Windows1258,
+    XMacCyrillic,
+    Gbk,
+    Gb18030,
+    Big5,
+    EucJp,
+    ShiftJis,
+    EucKr,
+    Replacement,
+    XUserDefined,
+}
+
+/// Sniffs a leading Byte Order Mark (BOM) from `bytes`.
+/// Returns `Option.Some((encoding, bom_len))` if a UTF-32BE, UTF-32LE, UTF-8,
+/// UTF-16BE, or UTF-16LE BOM is present.
+fn sniff_bom(bytes: [u8]): Option<(Encoding, usize)> {
+    if bytes.len() >= 4 {
+        if bytes[0] == 0x00 && bytes[1] == 0x00 && bytes[2] == 0xFE && bytes[3] == 0xFF {
+            return Option.Some((Encoding.Utf32Be, 4))
+        }
+        if bytes[0] == 0xFF && bytes[1] == 0xFE && bytes[2] == 0x00 && bytes[3] == 0x00 {
+            return Option.Some((Encoding.Utf32Le, 4))
+        }
+    }
+    if bytes.len() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF {
+        return Option.Some((Encoding.Utf8, 3))
+    }
+    if bytes.len() >= 2 {
+        if bytes[0] == 0xFE && bytes[1] == 0xFF {
+            return Option.Some((Encoding.Utf16Be, 2))
+        }
+        if bytes[0] == 0xFF && bytes[1] == 0xFE {
+            return Option.Some((Encoding.Utf16Le, 2))
+        }
+    }
+    Option.None
+}
+
+/// Decodes `bytes` after sniffing a BOM; uses `fallback` if no BOM is present.
+/// Returns `(decoded_string, used_encoding, had_errors)`.
+fn decode_with_bom_sniffing(bytes: [u8], fallback: Encoding): (String, Encoding, bool) {
+    match sniff_bom(bytes) {
+        Option.Some((enc, bom_len)) => {
+            let (text, had_err) = enc.decode(bytes[bom_len..bytes.len()])
+            (text, enc, had_err)
+        }
+        Option.None => {
+            let (text, had_err) = fallback.decode(bytes)
+            (text, fallback, had_err)
+        }
+    }
+}
+
+priv fn sb_table_id(enc: Encoding): Option<usize> {
+    match enc {
+        Encoding.Ibm866 => Option.Some(0),
+        Encoding.Iso8859_2 => Option.Some(1),
+        Encoding.Iso8859_3 => Option.Some(2),
+        Encoding.Iso8859_4 => Option.Some(3),
+        Encoding.Iso8859_5 => Option.Some(4),
+        Encoding.Iso8859_6 => Option.Some(5),
+        Encoding.Iso8859_7 => Option.Some(6),
+        Encoding.Iso8859_8 => Option.Some(7),
+        Encoding.Iso8859_8I => Option.Some(8),
+        Encoding.Iso8859_10 => Option.Some(9),
+        Encoding.Iso8859_13 => Option.Some(10),
+        Encoding.Iso8859_14 => Option.Some(11),
+        Encoding.Iso8859_15 => Option.Some(12),
+        Encoding.Iso8859_16 => Option.Some(13),
+        Encoding.Koi8R => Option.Some(14),
+        Encoding.Koi8U => Option.Some(15),
+        Encoding.Macintosh => Option.Some(16),
+        Encoding.Windows874 => Option.Some(17),
+        Encoding.Windows1250 => Option.Some(18),
+        Encoding.Windows1251 => Option.Some(19),
+        Encoding.Windows1252 => Option.Some(20),
+        Encoding.Windows1253 => Option.Some(21),
+        Encoding.Windows1254 => Option.Some(22),
+        Encoding.Windows1255 => Option.Some(23),
+        Encoding.Windows1256 => Option.Some(24),
+        Encoding.Windows1257 => Option.Some(25),
+        Encoding.Windows1258 => Option.Some(26),
+        Encoding.XMacCyrillic => Option.Some(27),
+        _ => Option.None,
+    }
+}
+
+priv fn replacement_char(): char {
+    (0xFFFD as u32).to_char().unwrap()
+}
+
+priv fn push_replacement(dst: &mut String, mode: ErrorMode, offset: usize): Result<(), CharsetError> {
+    match mode {
+        ErrorMode.Fatal => Result.Err(CharsetError.Malformed { offset: offset }),
+        _ => {
+            dst.push(replacement_char())
+            Result.Ok(())
+        }
+    }
+}
+
+priv fn push_cp(dst: &mut String, cp: u32) {
+    dst.push(cp.to_char() orelse replacement_char())
+}
+
+priv fn push_unmappable(out: &mut List<u8>, cp: u32, mode: ErrorMode, offset: usize): Result<(), CharsetError> {
+    match mode {
+        ErrorMode.Fatal => Result.Err(CharsetError.Unmappable {
+            code_point: cp,
+            offset: offset,
+        }),
+        ErrorMode.Html => {
+            let esc = format("&#{cp};")
+            out.extend_from_slice(esc.as_bytes())
+            Result.Ok(())
+        }
+        ErrorMode.Replacement => {
+            out.push(63)
+            Result.Ok(())
+        }
+    }
+}
+
+Encoding {
+    /// Resolves a WHATWG encoding label (case-insensitive, ASCII whitespace trimmed).
+    fn for_label(label: str): Option<Encoding> {
+        resolve_label(label)
+    }
+
+    /// Returns the canonical WHATWG name of this encoding.
+    fn name(&self): str {
+        canonical_name(*self)
+    }
+
+    /// Creates a streaming decoder in `ErrorMode.Replacement`.
+    fn new_decoder(&self): Decoder {
+        Decoder.new(*self)
+    }
+
+    /// Creates a streaming decoder in `ErrorMode.Fatal`.
+    fn new_fatal_decoder(&self): Decoder {
+        Decoder.new_fatal(*self)
+    }
+
+    /// Decodes `bytes` in `ErrorMode.Replacement`. Returns `(text, had_errors)`.
+    fn decode(&self, bytes: [u8]): (String, bool) {
+        let mut dec = Decoder.new(*self)
+        match dec.decode_chunk(bytes, true) {
+            Result.Ok(res) => res,
+            Result.Err(_) => (String.new(), true),
+        }
+    }
+
+    /// Decodes `bytes` in `ErrorMode.Fatal`.
+    fn decode_fatal(&self, bytes: [u8]): Result<String, CharsetError> {
+        let mut dec = Decoder.new_fatal(*self)
+        let (text, _) = dec.decode_chunk(bytes, true)?
+        Result.Ok(text)
+    }
+
+    /// Decodes `bytes` using `mode`.
+    fn decode_with_mode(&self, bytes: [u8], mode: ErrorMode): Result<(String, bool), CharsetError> {
+        let mut dec = Decoder.with_mode(*self, mode)
+        dec.decode_chunk(bytes, true)
+    }
+
+    /// Strips a leading BOM matching this encoding if present, then decodes in replacement mode.
+    fn decode_with_bom_removal(&self, bytes: [u8]): (String, bool) {
+        let skip: usize = match sniff_bom(bytes) {
+            Option.Some((bom_enc, bom_len)) => {
+                if bom_enc == *self {
+                    bom_len
+                } else {
+                    0
+                }
+            }
+            Option.None => 0,
+        }
+        self.decode(bytes[skip..bytes.len()])
+    }
+
+    /// Encodes `text` in `ErrorMode.Replacement` (`?` for unmappable characters).
+    fn encode(&self, text: str): (List<u8>, bool) {
+        match self.encode_with_mode(text, ErrorMode.Replacement) {
+            Result.Ok(res) => res,
+            Result.Err(_) => (List<u8>.new(), true),
+        }
+    }
+
+    /// Encodes `text` in `ErrorMode.Html` (`&#<decimal>;` for unmappable characters).
+    fn encode_html(&self, text: str): (List<u8>, bool) {
+        match self.encode_with_mode(text, ErrorMode.Html) {
+            Result.Ok(res) => res,
+            Result.Err(_) => (List<u8>.new(), true),
+        }
+    }
+
+    /// Encodes `text` in `ErrorMode.Fatal`.
+    fn encode_fatal(&self, text: str): Result<List<u8>, CharsetError> {
+        let (bytes, _) = self.encode_with_mode(text, ErrorMode.Fatal)?
+        Result.Ok(bytes)
+    }
+
+    /// Encodes `text` using `mode`.
+    fn encode_with_mode(&self, text: str, mode: ErrorMode): Result<(List<u8>, bool), CharsetError> {
+        let mut out = List<u8>.new()
+        let mut had_err = false
+        let enc = *self
+
+        match enc {
+            Encoding.Utf8 => {
+                out.extend_from_slice(text.as_bytes())
+                return Result.Ok((out, false))
+            }
+            Encoding.Utf16Le => {
+                for c in text.chars() {
+                    let cp = c as u32
+                    if cp < 0x10000 {
+                        out.push(cp as u8)
+                        out.push((cp >> 8) as u8)
+                    } else {
+                        let v = cp - 0x10000
+                        let hi = 0xD800 + (v >> 10)
+                        let lo = 0xDC00 + (v & 0x3FF)
+                        out.push(hi as u8)
+                        out.push((hi >> 8) as u8)
+                        out.push(lo as u8)
+                        out.push((lo >> 8) as u8)
+                    }
+                }
+                return Result.Ok((out, false))
+            }
+            Encoding.Utf16Be => {
+                for c in text.chars() {
+                    let cp = c as u32
+                    if cp < 0x10000 {
+                        out.push((cp >> 8) as u8)
+                        out.push(cp as u8)
+                    } else {
+                        let v = cp - 0x10000
+                        let hi = 0xD800 + (v >> 10)
+                        let lo = 0xDC00 + (v & 0x3FF)
+                        out.push((hi >> 8) as u8)
+                        out.push(hi as u8)
+                        out.push((lo >> 8) as u8)
+                        out.push(lo as u8)
+                    }
+                }
+                return Result.Ok((out, false))
+            }
+            Encoding.Utf32Le => {
+                for c in text.chars() {
+                    let cp = c as u32
+                    out.push(cp as u8)
+                    out.push((cp >> 8) as u8)
+                    out.push((cp >> 16) as u8)
+                    out.push((cp >> 24) as u8)
+                }
+                return Result.Ok((out, false))
+            }
+            Encoding.Utf32Be => {
+                for c in text.chars() {
+                    let cp = c as u32
+                    out.push((cp >> 24) as u8)
+                    out.push((cp >> 16) as u8)
+                    out.push((cp >> 8) as u8)
+                    out.push(cp as u8)
+                }
+                return Result.Ok((out, false))
+            }
+            Encoding.Latin1 => {
+                let mut offset: usize = 0
+                for c in text.chars() {
+                    let cp = c as u32
+                    if cp <= 0xFF {
+                        out.push(cp as u8)
+                    } else {
+                        had_err = true
+                        push_unmappable(&mut out, cp, mode, offset)?
+                    }
+                    offset = offset + 1
+                }
+                return Result.Ok((out, had_err))
+            }
+            Encoding.XUserDefined => {
+                let mut offset: usize = 0
+                for c in text.chars() {
+                    let cp = c as u32
+                    if cp < 0x80 {
+                        out.push(cp as u8)
+                    } else if cp >= 0xF780 && cp <= 0xF7FF {
+                        out.push((cp - 0xF780 + 0x80) as u8)
+                    } else {
+                        had_err = true
+                        push_unmappable(&mut out, cp, mode, offset)?
+                    }
+                    offset = offset + 1
+                }
+                return Result.Ok((out, had_err))
+            }
+            Encoding.Replacement => {
+                // WHATWG: replacement has no encoder (falls back to UTF-8 in HTML, or errors).
+                out.extend_from_slice(text.as_bytes())
+                return Result.Ok((out, false))
+            }
+            _ => {}
+        }
+
+        // Single-byte encodings
+        match sb_table_id(enc) {
+            Option.Some(tid) => {
+                let mut offset: usize = 0
+                for c in text.chars() {
+                    let cp = c as u32
+                    if cp < 0x80 {
+                        out.push(cp as u8)
+                    } else {
+                        match sb_encode(tid, cp) {
+                            Option.Some(b) => out.push(b),
+                            Option.None => {
+                                had_err = true
+                                push_unmappable(&mut out, cp, mode, offset)?
+                            }
+                        }
+                    }
+                    offset = offset + 1
+                }
+                return Result.Ok((out, had_err))
+            }
+            Option.None => {}
+        }
+
+        // CJK encodings
+        let mut offset: usize = 0
+        for c in text.chars() {
+            let cp = c as u32
+            match enc {
+                Encoding.ShiftJis => {
+                    if cp <= 0x80 {
+                        out.push(cp as u8)
+                    } else if cp == 0x00A5 {
+                        out.push(0x5C)
+                    } else if cp == 0x203E {
+                        out.push(0x7E)
+                    } else if cp >= 0xFF61 && cp <= 0xFF9F {
+                        out.push((cp - 0xFF61 + 0xA1) as u8)
+                    } else {
+                        let mapped: u32 = if cp == 0x2212 { 0xFF0D } else { cp }
+                        match jis0208_encode(mapped) {
+                            Option.Some(ptr) => {
+                                let lead = ptr / 188
+                                let lead_off: usize = if lead < 0x1F { 0x81 } else { 0xC1 }
+                                let trail = ptr % 188
+                                let trail_off: usize = if trail < 0x3F { 0x40 } else { 0x41 }
+                                out.push((lead + lead_off) as u8)
+                                out.push((trail + trail_off) as u8)
+                            }
+                            Option.None => {
+                                had_err = true
+                                push_unmappable(&mut out, cp, mode, offset)?
+                            }
+                        }
+                    }
+                }
+                Encoding.EucJp => {
+                    if cp < 0x80 {
+                        out.push(cp as u8)
+                    } else if cp == 0x00A5 {
+                        out.push(0x5C)
+                    } else if cp == 0x203E {
+                        out.push(0x7E)
+                    } else if cp >= 0xFF61 && cp <= 0xFF9F {
+                        out.push(0x8E)
+                        out.push((cp - 0xFF61 + 0xA1) as u8)
+                    } else {
+                        let mapped: u32 = if cp == 0x2212 { 0xFF0D } else { cp }
+                        match jis0208_encode(mapped) {
+                            Option.Some(ptr) => {
+                                out.push((ptr / 94 + 0xA1) as u8)
+                                out.push((ptr % 94 + 0xA1) as u8)
+                            }
+                            Option.None => {
+                                had_err = true
+                                push_unmappable(&mut out, cp, mode, offset)?
+                            }
+                        }
+                    }
+                }
+                Encoding.Gbk => {
+                    if cp < 0x80 {
+                        out.push(cp as u8)
+                    } else if cp == 0x20AC {
+                        out.push(0x80)
+                    } else {
+                        match gb18030_encode_2byte(cp) {
+                            Option.Some(ptr) => {
+                                let lead = ptr / 190 + 0x81
+                                let trail = ptr % 190
+                                let trail_off: usize = if trail < 0x3F { 0x40 } else { 0x41 }
+                                out.push(lead as u8)
+                                out.push((trail + trail_off) as u8)
+                            }
+                            Option.None => {
+                                had_err = true
+                                push_unmappable(&mut out, cp, mode, offset)?
+                            }
+                        }
+                    }
+                }
+                Encoding.Gb18030 => {
+                    if cp < 0x80 {
+                        out.push(cp as u8)
+                    } else {
+                        match gb18030_encode_2byte(cp) {
+                            Option.Some(ptr) => {
+                                let lead = ptr / 190 + 0x81
+                                let trail = ptr % 190
+                                let trail_off: usize = if trail < 0x3F { 0x40 } else { 0x41 }
+                                out.push(lead as u8)
+                                out.push((trail + trail_off) as u8)
+                            }
+                            Option.None => {
+                                let ptr = gb18030_range_encode(cp)
+                                let b1 = ptr / 12600
+                                let r1 = ptr % 12600
+                                let b2 = r1 / 1260
+                                let r2 = r1 % 1260
+                                let b3 = r2 / 10
+                                let b4 = r2 % 10
+                                out.push((b1 + 0x81) as u8)
+                                out.push((b2 + 0x30) as u8)
+                                out.push((b3 + 0x81) as u8)
+                                out.push((b4 + 0x30) as u8)
+                            }
+                        }
+                    }
+                }
+                Encoding.Big5 => {
+                    if cp < 0x80 {
+                        out.push(cp as u8)
+                    } else {
+                        match big5_encode(cp) {
+                            Option.Some(ptr) => {
+                                let lead = ptr / 157 + 0x81
+                                let trail = ptr % 157
+                                let trail_off: usize = if trail < 0x3F { 0x40 } else { 0x62 }
+                                out.push(lead as u8)
+                                out.push((trail + trail_off) as u8)
+                            }
+                            Option.None => {
+                                had_err = true
+                                push_unmappable(&mut out, cp, mode, offset)?
+                            }
+                        }
+                    }
+                }
+                Encoding.EucKr => {
+                    if cp < 0x80 {
+                        out.push(cp as u8)
+                    } else {
+                        match euckr_encode(cp) {
+                            Option.Some(ptr) => {
+                                out.push((ptr / 190 + 0x81) as u8)
+                                out.push((ptr % 190 + 0x41) as u8)
+                            }
+                            Option.None => {
+                                had_err = true
+                                push_unmappable(&mut out, cp, mode, offset)?
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    had_err = true
+                    push_unmappable(&mut out, cp, mode, offset)?
+                }
+            }
+            offset = offset + 1
+        }
+        Result.Ok((out, had_err))
+    }
+}
+
+/// A streaming decoder that handles multi-byte sequences split across chunk boundaries.
+struct Decoder {
+    encoding: Encoding,
+    mode: ErrorMode,
+    pending: List<u8>,
+    /// High surrogate waiting for a low surrogate in UTF-16LE/BE.
+    utf16_high_surrogate: u32,
+    /// Total input bytes processed so far (for error offsets).
+    bytes_seen: usize,
+    /// For `Encoding.Replacement`: whether the single U+FFFD has already been emitted.
+    replacement_done: bool,
+}
+
+Decoder {
+    /// Creates a streaming decoder for `encoding` in `ErrorMode.Replacement`.
+    fn new(encoding: Encoding): Decoder {
+        Decoder.with_mode(encoding, ErrorMode.Replacement)
+    }
+
+    /// Creates a streaming decoder for `encoding` in `ErrorMode.Fatal`.
+    fn new_fatal(encoding: Encoding): Decoder {
+        Decoder.with_mode(encoding, ErrorMode.Fatal)
+    }
+
+    /// Creates a streaming decoder for `encoding` with `mode`.
+    fn with_mode(encoding: Encoding, mode: ErrorMode): Decoder {
+        Decoder {
+            encoding: encoding,
+            mode: mode,
+            pending: List<u8>.new(),
+            utf16_high_surrogate: 0,
+            bytes_seen: 0,
+            replacement_done: false,
+        }
+    }
+
+    /// Decodes a chunk of bytes into a new `String`. Set `last = true` on the final chunk.
+    fn decode_chunk(&mut self, bytes: [u8], last: bool): Result<(String, bool), CharsetError> {
+        let mut out = String.new()
+        let had_err = self.decode_to_string(bytes, &mut out, last)?
+        Result.Ok((out, had_err))
+    }
+
+    /// Flushes any trailing incomplete sequence at end-of-stream.
+    fn finish(&mut self): Result<(String, bool), CharsetError> {
+        let empty: [u8; 0] = []
+        self.decode_chunk(empty[0..0], true)
+    }
+
+    /// Decodes `bytes` and appends the result to `dst`. Returns `had_errors`.
+    fn decode_to_string(&mut self, bytes: [u8], dst: &mut String, last: bool): Result<bool, CharsetError> {
+        let mut had_err = false
+        let mut buf = List<u8>.with_capacity(self.pending.len() + bytes.len())
+        buf.extend_from_slice(self.pending.as_slice())
+        buf.extend_from_slice(bytes)
+        let pending_len = self.pending.len()
+        self.pending.clear()
+        let base_offset = self.bytes_seen - pending_len
+        self.bytes_seen = self.bytes_seen + bytes.len()
+
+        let data = buf.as_slice()
+        let len = data.len()
+        let mut i: usize = 0
+
+        match self.encoding {
+            Encoding.Replacement => {
+                if len > 0 && !self.replacement_done {
+                    self.replacement_done = true
+                    had_err = true
+                    push_replacement(dst, self.mode, base_offset)?
+                }
+                return Result.Ok(had_err)
+            }
+            Encoding.Latin1 => {
+                while i < len {
+                    push_cp(dst, data[i] as u32)
+                    i = i + 1
+                }
+                return Result.Ok(false)
+            }
+            Encoding.XUserDefined => {
+                while i < len {
+                    let b = data[i]
+                    if b < 0x80 {
+                        dst.push(b as char)
+                    } else {
+                        push_cp(dst, 0xF780 + (b as u32) - 0x80)
+                    }
+                    i = i + 1
+                }
+                return Result.Ok(false)
+            }
+            Encoding.Utf8 => {
+                while i < len {
+                    let b0 = data[i]
+                    if b0 < 0x80 {
+                        dst.push(b0 as char)
+                        i = i + 1
+                    } else if b0 >= 0xC2 && b0 <= 0xDF {
+                        if i + 1 >= len {
+                            if !last {
+                                self.pending.extend_from_slice(data[i..len])
+                                return Result.Ok(had_err)
+                            }
+                            had_err = true
+                            push_replacement(dst, self.mode, base_offset + i)?
+                            i = len
+                        } else {
+                            let b1 = data[i + 1]
+                            if (b1 & 0xC0) != 0x80 {
+                                had_err = true
+                                push_replacement(dst, self.mode, base_offset + i)?
+                                i = i + 1
+                            } else {
+                                let cp = (((b0 & 0x1F) as u32) << 6) | ((b1 & 0x3F) as u32)
+                                push_cp(dst, cp)
+                                i = i + 2
+                            }
+                        }
+                    } else if b0 >= 0xE0 && b0 <= 0xEF {
+                        if i + 1 >= len {
+                            if !last {
+                                self.pending.extend_from_slice(data[i..len])
+                                return Result.Ok(had_err)
+                            }
+                            had_err = true
+                            push_replacement(dst, self.mode, base_offset + i)?
+                            i = len
+                        } else {
+                            let b1 = data[i + 1]
+                            let valid_b1 = if b0 == 0xE0 {
+                                b1 >= 0xA0 && b1 <= 0xBF
+                            } else if b0 == 0xED {
+                                b1 >= 0x80 && b1 <= 0x9F
+                            } else {
+                                (b1 & 0xC0) == 0x80
+                            }
+                            if !valid_b1 {
+                                had_err = true
+                                push_replacement(dst, self.mode, base_offset + i)?
+                                i = i + 1
+                            } else if i + 2 >= len {
+                                if !last {
+                                    self.pending.extend_from_slice(data[i..len])
+                                    return Result.Ok(had_err)
+                                }
+                                had_err = true
+                                push_replacement(dst, self.mode, base_offset + i)?
+                                i = len
+                            } else {
+                                let b2 = data[i + 2]
+                                if (b2 & 0xC0) != 0x80 {
+                                    had_err = true
+                                    push_replacement(dst, self.mode, base_offset + i)?
+                                    i = i + 2
+                                } else {
+                                    let cp =
+                                        (((b0 & 0x0F) as u32) << 12) |
+                                        (((b1 & 0x3F) as u32) << 6) |
+                                        ((b2 & 0x3F) as u32)
+                                    push_cp(dst, cp)
+                                    i = i + 3
+                                }
+                            }
+                        }
+                    } else if b0 >= 0xF0 && b0 <= 0xF4 {
+                        if i + 1 >= len {
+                            if !last {
+                                self.pending.extend_from_slice(data[i..len])
+                                return Result.Ok(had_err)
+                            }
+                            had_err = true
+                            push_replacement(dst, self.mode, base_offset + i)?
+                            i = len
+                        } else {
+                            let b1 = data[i + 1]
+                            let valid_b1 = if b0 == 0xF0 {
+                                b1 >= 0x90 && b1 <= 0xBF
+                            } else if b0 == 0xF4 {
+                                b1 >= 0x80 && b1 <= 0x8F
+                            } else {
+                                (b1 & 0xC0) == 0x80
+                            }
+                            if !valid_b1 {
+                                had_err = true
+                                push_replacement(dst, self.mode, base_offset + i)?
+                                i = i + 1
+                            } else if i + 2 >= len {
+                                if !last {
+                                    self.pending.extend_from_slice(data[i..len])
+                                    return Result.Ok(had_err)
+                                }
+                                had_err = true
+                                push_replacement(dst, self.mode, base_offset + i)?
+                                i = len
+                            } else {
+                                let b2 = data[i + 2]
+                                if (b2 & 0xC0) != 0x80 {
+                                    had_err = true
+                                    push_replacement(dst, self.mode, base_offset + i)?
+                                    i = i + 2
+                                } else if i + 3 >= len {
+                                    if !last {
+                                        self.pending.extend_from_slice(data[i..len])
+                                        return Result.Ok(had_err)
+                                    }
+                                    had_err = true
+                                    push_replacement(dst, self.mode, base_offset + i)?
+                                    i = len
+                                } else {
+                                    let b3 = data[i + 3]
+                                    if (b3 & 0xC0) != 0x80 {
+                                        had_err = true
+                                        push_replacement(dst, self.mode, base_offset + i)?
+                                        i = i + 3
+                                    } else {
+                                        let cp =
+                                            (((b0 & 0x07) as u32) << 18) |
+                                            (((b1 & 0x3F) as u32) << 12) |
+                                            (((b2 & 0x3F) as u32) << 6) |
+                                            ((b3 & 0x3F) as u32)
+                                        push_cp(dst, cp)
+                                        i = i + 4
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        had_err = true
+                        push_replacement(dst, self.mode, base_offset + i)?
+                        i = i + 1
+                    }
+                }
+                return Result.Ok(had_err)
+            }
+            Encoding.Utf16Le => {
+                let res = self.decode_utf16(data, false, dst, base_offset, last)?
+                return Result.Ok(res)
+            }
+            Encoding.Utf16Be => {
+                let res = self.decode_utf16(data, true, dst, base_offset, last)?
+                return Result.Ok(res)
+            }
+            Encoding.Utf32Le => {
+                let res = self.decode_utf32(data, false, dst, base_offset, last)?
+                return Result.Ok(res)
+            }
+            Encoding.Utf32Be => {
+                let res = self.decode_utf32(data, true, dst, base_offset, last)?
+                return Result.Ok(res)
+            }
+            Encoding.ShiftJis => {
+                let res = self.decode_shift_jis(data, dst, base_offset, last)?
+                return Result.Ok(res)
+            }
+            Encoding.EucJp => {
+                let res = self.decode_euc_jp(data, dst, base_offset, last)?
+                return Result.Ok(res)
+            }
+            Encoding.Gbk => {
+                let res = self.decode_gb(data, false, dst, base_offset, last)?
+                return Result.Ok(res)
+            }
+            Encoding.Gb18030 => {
+                let res = self.decode_gb(data, true, dst, base_offset, last)?
+                return Result.Ok(res)
+            }
+            Encoding.Big5 => {
+                let res = self.decode_big5(data, dst, base_offset, last)?
+                return Result.Ok(res)
+            }
+            Encoding.EucKr => {
+                let res = self.decode_euc_kr(data, dst, base_offset, last)?
+                return Result.Ok(res)
+            }
+            _ => {}
+        }
+
+        // Single-byte encodings
+        match sb_table_id(self.encoding) {
+            Option.Some(tid) => {
+                while i < len {
+                    let b = data[i]
+                    if b < 0x80 {
+                        dst.push(b as char)
+                    } else {
+                        let cp = sb_decode(tid, b)
+                        if cp == 0 {
+                            had_err = true
+                            push_replacement(dst, self.mode, base_offset + i)?
+                        } else {
+                            push_cp(dst, cp)
+                        }
+                    }
+                    i = i + 1
+                }
+                return Result.Ok(had_err)
+            }
+            Option.None => {}
+        }
+
+        Result.Ok(had_err)
+    }
+
+    priv fn decode_utf16(
+        &mut self,
+        data: [u8],
+        be: bool,
+        dst: &mut String,
+        base_offset: usize,
+        last: bool,
+    ): Result<bool, CharsetError> {
+        let mut had_err = false
+        let len = data.len()
+        let mut i: usize = 0
+        while i + 1 < len {
+            let unit = if be {
+                ((data[i] as u32) << 8) | (data[i + 1] as u32)
+            } else {
+                (data[i] as u32) | ((data[i + 1] as u32) << 8)
+            }
+            i = i + 2
+            if self.utf16_high_surrogate != 0 {
+                let hi = self.utf16_high_surrogate
+                self.utf16_high_surrogate = 0
+                if unit >= 0xDC00 && unit <= 0xDFFF {
+                    let cp = 0x10000 + ((hi - 0xD800) << 10) + (unit - 0xDC00)
+                    push_cp(dst, cp)
+                    continue
+                } else {
+                    had_err = true
+                    push_replacement(dst, self.mode, base_offset + i - 2)?
+                    // Fall through to handle `unit` itself.
+                }
+            }
+            if unit >= 0xD800 && unit <= 0xDBFF {
+                self.utf16_high_surrogate = unit
+            } else if unit >= 0xDC00 && unit <= 0xDFFF {
+                had_err = true
+                push_replacement(dst, self.mode, base_offset + i - 2)?
+            } else {
+                push_cp(dst, unit)
+            }
+        }
+        if i < len {
+            if !last {
+                self.pending.extend_from_slice(data[i..len])
+            } else {
+                if self.utf16_high_surrogate != 0 {
+                    self.utf16_high_surrogate = 0
+                    had_err = true
+                    push_replacement(dst, self.mode, base_offset + i)?
+                }
+                had_err = true
+                push_replacement(dst, self.mode, base_offset + i)?
+            }
+        } else if last && self.utf16_high_surrogate != 0 {
+            self.utf16_high_surrogate = 0
+            had_err = true
+            push_replacement(dst, self.mode, base_offset + len)?
+        }
+        Result.Ok(had_err)
+    }
+
+    priv fn decode_utf32(
+        &mut self,
+        data: [u8],
+        be: bool,
+        dst: &mut String,
+        base_offset: usize,
+        last: bool,
+    ): Result<bool, CharsetError> {
+        let mut had_err = false
+        let len = data.len()
+        let mut i: usize = 0
+        while i + 3 < len {
+            let cp = if be {
+                ((data[i] as u32) << 24) |
+                    ((data[i + 1] as u32) << 16) |
+                    ((data[i + 2] as u32) << 8) |
+                    (data[i + 3] as u32)
+            } else {
+                (data[i] as u32) |
+                    ((data[i + 1] as u32) << 8) |
+                    ((data[i + 2] as u32) << 16) |
+                    ((data[i + 3] as u32) << 24)
+            }
+            if cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) {
+                had_err = true
+                push_replacement(dst, self.mode, base_offset + i)?
+            } else {
+                push_cp(dst, cp)
+            }
+            i = i + 4
+        }
+        if i < len {
+            if !last {
+                self.pending.extend_from_slice(data[i..len])
+            } else {
+                had_err = true
+                push_replacement(dst, self.mode, base_offset + i)?
+            }
+        }
+        Result.Ok(had_err)
+    }
+
+    priv fn decode_shift_jis(
+        &mut self,
+        data: [u8],
+        dst: &mut String,
+        base_offset: usize,
+        last: bool,
+    ): Result<bool, CharsetError> {
+        let mut had_err = false
+        let len = data.len()
+        let mut i: usize = 0
+        while i < len {
+            let b = data[i]
+            if b <= 0x80 {
+                dst.push(b as char)
+                i = i + 1
+            } else if b >= 0xA1 && b <= 0xDF {
+                push_cp(dst, 0xFF61 + (b as u32) - 0xA1)
+                i = i + 1
+            } else if (b >= 0x81 && b <= 0x9F) || (b >= 0xE0 && b <= 0xFC) {
+                if i + 1 >= len {
+                    if !last {
+                        self.pending.extend_from_slice(data[i..len])
+                        return Result.Ok(had_err)
+                    }
+                    had_err = true
+                    push_replacement(dst, self.mode, base_offset + i)?
+                    i = len
+                } else {
+                    let trail = data[i + 1]
+                    let lead_off: usize = if b < 0xA0 { 0x81 } else { 0xC1 }
+                    let trail_off: usize = if trail < 0x7F { 0x40 } else { 0x41 }
+                    if (trail >= 0x40 && trail <= 0x7E) || (trail >= 0x80 && trail <= 0xFC) {
+                        let ptr = ((b as usize) - lead_off) * 188 + ((trail as usize) - trail_off)
+                        if ptr >= 8836 && ptr <= 10715 {
+                            push_cp(dst, 0xE000 - 8836 + (ptr as u32))
+                            i = i + 2
+                        } else {
+                            let cp = jis0208_decode(ptr)
+                            if cp != 0 {
+                                push_cp(dst, cp)
+                                i = i + 2
+                            } else {
+                                had_err = true
+                                push_replacement(dst, self.mode, base_offset + i)?
+                                i = if trail < 0x80 { i + 1 } else { i + 2 }
+                            }
+                        }
+                    } else {
+                        had_err = true
+                        push_replacement(dst, self.mode, base_offset + i)?
+                        i = if trail < 0x80 { i + 1 } else { i + 2 }
+                    }
+                }
+            } else {
+                had_err = true
+                push_replacement(dst, self.mode, base_offset + i)?
+                i = i + 1
+            }
+        }
+        Result.Ok(had_err)
+    }
+
+    priv fn decode_euc_jp(
+        &mut self,
+        data: [u8],
+        dst: &mut String,
+        base_offset: usize,
+        last: bool,
+    ): Result<bool, CharsetError> {
+        let mut had_err = false
+        let len = data.len()
+        let mut i: usize = 0
+        while i < len {
+            let b = data[i]
+            if b < 0x80 {
+                dst.push(b as char)
+                i = i + 1
+            } else if b == 0x8E {
+                if i + 1 >= len {
+                    if !last {
+                        self.pending.extend_from_slice(data[i..len])
+                        return Result.Ok(had_err)
+                    }
+                    had_err = true
+                    push_replacement(dst, self.mode, base_offset + i)?
+                    i = len
+                } else {
+                    let b1 = data[i + 1]
+                    if b1 >= 0xA1 && b1 <= 0xDF {
+                        push_cp(dst, 0xFF61 + (b1 as u32) - 0xA1)
+                        i = i + 2
+                    } else {
+                        had_err = true
+                        push_replacement(dst, self.mode, base_offset + i)?
+                        i = if b1 < 0x80 { i + 1 } else { i + 2 }
+                    }
+                }
+            } else if b == 0x8F {
+                if i + 2 >= len {
+                    if !last {
+                        self.pending.extend_from_slice(data[i..len])
+                        return Result.Ok(had_err)
+                    }
+                    had_err = true
+                    push_replacement(dst, self.mode, base_offset + i)?
+                    i = len
+                } else {
+                    let b1 = data[i + 1]
+                    let b2 = data[i + 2]
+                    if b1 >= 0xA1 && b1 <= 0xFE && b2 >= 0xA1 && b2 <= 0xFE {
+                        let ptr = ((b1 as usize) - 0xA1) * 94 + ((b2 as usize) - 0xA1)
+                        let cp = jis0212_decode(ptr)
+                        if cp != 0 {
+                            push_cp(dst, cp)
+                            i = i + 3
+                        } else {
+                            had_err = true
+                            push_replacement(dst, self.mode, base_offset + i)?
+                            i = i + 3
+                        }
+                    } else {
+                        had_err = true
+                        push_replacement(dst, self.mode, base_offset + i)?
+                        i = i + 1
+                    }
+                }
+            } else if b >= 0xA1 && b <= 0xFE {
+                if i + 1 >= len {
+                    if !last {
+                        self.pending.extend_from_slice(data[i..len])
+                        return Result.Ok(had_err)
+                    }
+                    had_err = true
+                    push_replacement(dst, self.mode, base_offset + i)?
+                    i = len
+                } else {
+                    let b1 = data[i + 1]
+                    if b1 >= 0xA1 && b1 <= 0xFE {
+                        let ptr = ((b as usize) - 0xA1) * 94 + ((b1 as usize) - 0xA1)
+                        let cp = jis0208_decode(ptr)
+                        if cp != 0 {
+                            push_cp(dst, cp)
+                            i = i + 2
+                        } else {
+                            had_err = true
+                            push_replacement(dst, self.mode, base_offset + i)?
+                            i = i + 2
+                        }
+                    } else {
+                        had_err = true
+                        push_replacement(dst, self.mode, base_offset + i)?
+                        i = if b1 < 0x80 { i + 1 } else { i + 2 }
+                    }
+                }
+            } else {
+                had_err = true
+                push_replacement(dst, self.mode, base_offset + i)?
+                i = i + 1
+            }
+        }
+        Result.Ok(had_err)
+    }
+
+    priv fn decode_gb(
+        &mut self,
+        data: [u8],
+        allow_4byte: bool,
+        dst: &mut String,
+        base_offset: usize,
+        last: bool,
+    ): Result<bool, CharsetError> {
+        let mut had_err = false
+        let len = data.len()
+        let mut i: usize = 0
+        while i < len {
+            let b0 = data[i]
+            if b0 < 0x80 {
+                dst.push(b0 as char)
+                i = i + 1
+            } else if b0 == 0x80 {
+                push_cp(dst, 0x20AC)
+                i = i + 1
+            } else if b0 >= 0x81 && b0 <= 0xFE {
+                if i + 1 >= len {
+                    if !last {
+                        self.pending.extend_from_slice(data[i..len])
+                        return Result.Ok(had_err)
+                    }
+                    had_err = true
+                    push_replacement(dst, self.mode, base_offset + i)?
+                    i = len
+                } else {
+                    let b1 = data[i + 1]
+                    if allow_4byte && b1 >= 0x30 && b1 <= 0x39 {
+                        if i + 3 >= len {
+                            if !last {
+                                self.pending.extend_from_slice(data[i..len])
+                                return Result.Ok(had_err)
+                            }
+                            had_err = true
+                            push_replacement(dst, self.mode, base_offset + i)?
+                            i = len
+                        } else {
+                            let b2 = data[i + 2]
+                            let b3 = data[i + 3]
+                            if b2 >= 0x81 && b2 <= 0xFE && b3 >= 0x30 && b3 <= 0x39 {
+                                let ptr: u32 =
+                                    (((b0 as u32) - 0x81) * 10 + ((b1 as u32) - 0x30)) * 1260 +
+                                    ((b2 as u32) - 0x81) * 10 +
+                                    ((b3 as u32) - 0x30)
+                                match gb18030_range_decode(ptr) {
+                                    Option.Some(cp) => {
+                                        push_cp(dst, cp)
+                                        i = i + 4
+                                    }
+                                    Option.None => {
+                                        had_err = true
+                                        push_replacement(dst, self.mode, base_offset + i)?
+                                        i = i + 1
+                                    }
+                                }
+                            } else {
+                                had_err = true
+                                push_replacement(dst, self.mode, base_offset + i)?
+                                i = i + 1
+                            }
+                        }
+                    } else if (b1 >= 0x40 && b1 <= 0x7E) || (b1 >= 0x80 && b1 <= 0xFE) {
+                        let trail_off: usize = if b1 < 0x7F { 0x40 } else { 0x41 }
+                        let ptr = ((b0 as usize) - 0x81) * 190 + ((b1 as usize) - trail_off)
+                        let cp = gb18030_decode(ptr)
+                        if cp != 0 {
+                            push_cp(dst, cp)
+                            i = i + 2
+                        } else {
+                            had_err = true
+                            push_replacement(dst, self.mode, base_offset + i)?
+                            i = if b1 < 0x80 { i + 1 } else { i + 2 }
+                        }
+                    } else {
+                        had_err = true
+                        push_replacement(dst, self.mode, base_offset + i)?
+                        i = if b1 < 0x80 { i + 1 } else { i + 2 }
+                    }
+                }
+            } else {
+                had_err = true
+                push_replacement(dst, self.mode, base_offset + i)?
+                i = i + 1
+            }
+        }
+        Result.Ok(had_err)
+    }
+
+    priv fn decode_big5(
+        &mut self,
+        data: [u8],
+        dst: &mut String,
+        base_offset: usize,
+        last: bool,
+    ): Result<bool, CharsetError> {
+        let mut had_err = false
+        let len = data.len()
+        let mut i: usize = 0
+        while i < len {
+            let b0 = data[i]
+            if b0 < 0x80 {
+                dst.push(b0 as char)
+                i = i + 1
+            } else if b0 >= 0x81 && b0 <= 0xFE {
+                if i + 1 >= len {
+                    if !last {
+                        self.pending.extend_from_slice(data[i..len])
+                        return Result.Ok(had_err)
+                    }
+                    had_err = true
+                    push_replacement(dst, self.mode, base_offset + i)?
+                    i = len
+                } else {
+                    let b1 = data[i + 1]
+                    if (b1 >= 0x40 && b1 <= 0x7E) || (b1 >= 0xA1 && b1 <= 0xFE) {
+                        let trail_off: usize = if b1 < 0x7F { 0x40 } else { 0x62 }
+                        let ptr = ((b0 as usize) - 0x81) * 157 + ((b1 as usize) - trail_off)
+                        if ptr == 1133 {
+                            push_cp(dst, 0x00CA)
+                            push_cp(dst, 0x0304)
+                            i = i + 2
+                        } else if ptr == 1135 {
+                            push_cp(dst, 0x00CA)
+                            push_cp(dst, 0x030C)
+                            i = i + 2
+                        } else if ptr == 1164 {
+                            push_cp(dst, 0x00EA)
+                            push_cp(dst, 0x0304)
+                            i = i + 2
+                        } else if ptr == 1166 {
+                            push_cp(dst, 0x00EA)
+                            push_cp(dst, 0x030C)
+                            i = i + 2
+                        } else {
+                            let cp = big5_decode(ptr)
+                            if cp != 0 {
+                                push_cp(dst, cp)
+                                i = i + 2
+                            } else {
+                                had_err = true
+                                push_replacement(dst, self.mode, base_offset + i)?
+                                i = if b1 < 0x80 { i + 1 } else { i + 2 }
+                            }
+                        }
+                    } else {
+                        had_err = true
+                        push_replacement(dst, self.mode, base_offset + i)?
+                        i = if b1 < 0x80 { i + 1 } else { i + 2 }
+                    }
+                }
+            } else {
+                had_err = true
+                push_replacement(dst, self.mode, base_offset + i)?
+                i = i + 1
+            }
+        }
+        Result.Ok(had_err)
+    }
+
+    priv fn decode_euc_kr(
+        &mut self,
+        data: [u8],
+        dst: &mut String,
+        base_offset: usize,
+        last: bool,
+    ): Result<bool, CharsetError> {
+        let mut had_err = false
+        let len = data.len()
+        let mut i: usize = 0
+        while i < len {
+            let b0 = data[i]
+            if b0 < 0x80 {
+                dst.push(b0 as char)
+                i = i + 1
+            } else if b0 >= 0x81 && b0 <= 0xFE {
+                if i + 1 >= len {
+                    if !last {
+                        self.pending.extend_from_slice(data[i..len])
+                        return Result.Ok(had_err)
+                    }
+                    had_err = true
+                    push_replacement(dst, self.mode, base_offset + i)?
+                    i = len
+                } else {
+                    let b1 = data[i + 1]
+                    if b1 >= 0x41 && b1 <= 0xFE {
+                        let ptr = ((b0 as usize) - 0x81) * 190 + ((b1 as usize) - 0x41)
+                        let cp = euckr_decode(ptr)
+                        if cp != 0 {
+                            push_cp(dst, cp)
+                            i = i + 2
+                        } else {
+                            had_err = true
+                            push_replacement(dst, self.mode, base_offset + i)?
+                            i = if b1 < 0x80 { i + 1 } else { i + 2 }
+                        }
+                    } else {
+                        had_err = true
+                        push_replacement(dst, self.mode, base_offset + i)?
+                        i = if b1 < 0x80 { i + 1 } else { i + 2 }
+                    }
+                }
+            } else {
+                had_err = true
+                push_replacement(dst, self.mode, base_offset + i)?
+                i = i + 1
+            }
+        }
+        Result.Ok(had_err)
+    }
+}
+
+test "WHATWG label resolution" {
+    assert_eq(Encoding.for_label("utf-8"), Option.Some(Encoding.Utf8))?
+    assert_eq(Encoding.for_label("  UTF8 \t\n"), Option.Some(Encoding.Utf8))?
+    assert_eq(Encoding.for_label("latin1"), Option.Some(Encoding.Windows1252))?
+    assert_eq(Encoding.for_label("ISO-8859-1"), Option.Some(Encoding.Windows1252))?
+    assert_eq(Encoding.for_label("us-ascii"), Option.Some(Encoding.Windows1252))?
+    assert_eq(Encoding.for_label("cp1252"), Option.Some(Encoding.Windows1252))?
+    assert_eq(Encoding.for_label("shift_jis"), Option.Some(Encoding.ShiftJis))?
+    assert_eq(Encoding.for_label("windows-31j"), Option.Some(Encoding.ShiftJis))?
+    assert_eq(Encoding.for_label("euc-jp"), Option.Some(Encoding.EucJp))?
+    assert_eq(Encoding.for_label("gb2312"), Option.Some(Encoding.Gbk))?
+    assert_eq(Encoding.for_label("gb18030"), Option.Some(Encoding.Gb18030))?
+    assert_eq(Encoding.for_label("big5-hkscs"), Option.Some(Encoding.Big5))?
+    assert_eq(Encoding.for_label("windows-949"), Option.Some(Encoding.EucKr))?
+    assert_eq(Encoding.for_label("utf-16"), Option.Some(Encoding.Utf16Le))?
+    assert_eq(Encoding.for_label("utf-16be"), Option.Some(Encoding.Utf16Be))?
+    assert_eq(Encoding.for_label("utf-32"), Option.Some(Encoding.Utf32Le))?
+    assert_eq(Encoding.for_label("utf-32be"), Option.Some(Encoding.Utf32Be))?
+    assert_eq(Encoding.for_label("iso-2022-kr"), Option.Some(Encoding.Replacement))?
+    assert_eq(Encoding.for_label("unknown-encoding"), Option.None)?
+    assert_eq(Encoding.Windows1252.name(), "windows-1252")?
+    assert_eq(Encoding.ShiftJis.name(), "Shift_JIS")?
+}
+
+test "UTF-16 and UTF-32 round-trip and BOM sniffing" {
+    let sample = "Aé😀"
+    let (le, err_le) = Encoding.Utf16Le.encode(sample)
+    assert(!err_le)?
+    let (dec_le, dec_err_le) = Encoding.Utf16Le.decode(le.as_slice())
+    assert(!dec_err_le)?
+    assert_eq(dec_le.as_str(), sample)?
+
+    let (be, err_be) = Encoding.Utf16Be.encode(sample)
+    assert(!err_be)?
+    let (dec_be, dec_err_be) = Encoding.Utf16Be.decode(be.as_slice())
+    assert(!dec_err_be)?
+    assert_eq(dec_be.as_str(), sample)?
+
+    let mut with_bom = List<u8>.new()
+    with_bom.push(0xFE)
+    with_bom.push(0xFF)
+    with_bom.extend_from_slice(be.as_slice())
+    let (sniffed, enc, err) = decode_with_bom_sniffing(with_bom.as_slice(), Encoding.Utf8)
+    assert(!err)?
+    assert_eq(enc, Encoding.Utf16Be)?
+    assert_eq(sniffed.as_str(), sample)?
+
+    let (u32le, err32) = Encoding.Utf32Le.encode(sample)
+    assert(!err32)?
+    assert_eq(u32le.len(), 12)?
+    let (dec32, dec_err32) = Encoding.Utf32Le.decode(u32le.as_slice())
+    assert(!dec_err32)?
+    assert_eq(dec32.as_str(), sample)?
+}
+
+test "Windows-1252, Latin-1, and HTML numeric-escape mode" {
+    let raw: [u8; 5] = [99, 97, 102, 233, 128]
+    let (text, err) = Encoding.Windows1252.decode(raw[0..5])
+    assert(!err)?
+    assert_eq(text.as_str(), "café€")?
+
+    let (html_bytes, html_err) = Encoding.Windows1252.encode_html("Hi 😀!")
+    assert(html_err)?
+    let (html_str, _) = Encoding.Utf8.decode(html_bytes.as_slice())
+    assert_eq(html_str.as_str(), "Hi &#128512;!")?
+
+    assert(Encoding.Windows1252.encode_fatal("Hi 😀!").is_err())?
+}
+
+test "CJK encodings round-trip" {
+    let (sjis, e1) = Encoding.ShiftJis.encode("日本語ABCｶﾀｶﾅ")
+    assert(!e1)?
+    let (sjis_dec, e2) = Encoding.ShiftJis.decode(sjis.as_slice())
+    assert(!e2)?
+    assert_eq(sjis_dec.as_str(), "日本語ABCｶﾀｶﾅ")?
+
+    let (eucjp, e3) = Encoding.EucJp.encode("日本語ABCｶﾀｶﾅ")
+    assert(!e3)?
+    let (eucjp_dec, e4) = Encoding.EucJp.decode(eucjp.as_slice())
+    assert(!e4)?
+    assert_eq(eucjp_dec.as_str(), "日本語ABCｶﾀｶﾅ")?
+
+    let (gb, e5) = Encoding.Gb18030.encode("中文测试😀€")
+    assert(!e5)?
+    let (gb_dec, e6) = Encoding.Gb18030.decode(gb.as_slice())
+    assert(!e6)?
+    assert_eq(gb_dec.as_str(), "中文测试😀€")?
+
+    let (b5, e7) = Encoding.Big5.encode("繁體中文")
+    assert(!e7)?
+    let (b5_dec, e8) = Encoding.Big5.decode(b5.as_slice())
+    assert(!e8)?
+    assert_eq(b5_dec.as_str(), "繁體中文")?
+
+    let (kr, e9) = Encoding.EucKr.encode("한국어")
+    assert(!e9)?
+    let (kr_dec, e10) = Encoding.EucKr.decode(kr.as_slice())
+    assert(!e10)?
+    assert_eq(kr_dec.as_str(), "한국어")?
+}
+
+test "streaming decoder handles 1-byte chunks across boundaries" {
+    let sample = "Hello café 日本語 😀"
+    let (u8_bytes, _) = Encoding.Utf8.encode(sample)
+    let mut dec = Encoding.Utf8.new_decoder()
+    let mut out = String.new()
+    let mut i: usize = 0
+    while i < u8_bytes.len() {
+        let is_last = i + 1 == u8_bytes.len()
+        let err = dec.decode_to_string(u8_bytes[i..i + 1], &mut out, is_last).unwrap()
+        assert(!err)?
+        i = i + 1
+    }
+    assert_eq(out.as_str(), sample)?
+
+    let (u16_bytes, _) = Encoding.Utf16Le.encode(sample)
+    let mut dec16 = Encoding.Utf16Le.new_decoder()
+    let mut out16 = String.new()
+    let mut j: usize = 0
+    while j < u16_bytes.len() {
+        let is_last = j + 1 == u16_bytes.len()
+        let err = dec16.decode_to_string(u16_bytes[j..j + 1], &mut out16, is_last).unwrap()
+        assert(!err)?
+        j = j + 1
+    }
+    assert_eq(out16.as_str(), sample)?
+}

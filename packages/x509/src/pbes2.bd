@@ -1,5 +1,6 @@
 // PBES2 (RFC 8018 6.2: PBKDF2 with HMAC and AES-CBC) and legacy PKCS#12 PBE (`pbeWithSHAAnd3-KeyTripleDES-CBC`).
 
+use charset.Encoding
 use crypto.{HashAlg, aes_cbc_decrypt, aes_cbc_encrypt, pbkdf2, random_bytes}
 
 use der.{DerReader, DerWriter, Oid, TAG_INTEGER, TAG_SEQUENCE}
@@ -154,22 +155,7 @@ priv fn hmac_hash(oid: &Oid): Result<HashAlg, X509Error> {
 
 // The password as a BMPString with a terminating NUL (RFC 7292 B.1).
 priv fn bmp_password(password: str): List<u8> {
-    let mut out = List<u8>.new()
-    for c in password.chars() {
-        let code = c as u32
-        if code >= 0x10000 {
-            let v = code - 0x10000
-            let hi = 0xd800 + (v >> 10)
-            let lo = 0xdc00 + (v & 0x3ff)
-            out.push((hi >> 8) as u8)
-            out.push((hi & 0xff) as u8)
-            out.push((lo >> 8) as u8)
-            out.push((lo & 0xff) as u8)
-        } else {
-            out.push((code >> 8) as u8)
-            out.push((code & 0xff) as u8)
-        }
-    }
+    let (mut out, _) = Encoding.Utf16Be.encode(password)
     out.push(0)
     out.push(0)
     out

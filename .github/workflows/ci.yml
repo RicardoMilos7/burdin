@@ -440,6 +440,11 @@ jobs:
       - name: Check the std encodings
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_encoding.py
+      # The `charset` official package (issue #544): WHATWG text encodings, streaming decoders, and fixtures.
+      - name: Check the charset package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_charset.py
+        
       # The `config` official package (issue #542): declarative derive, layered sources, provenance errors, and reload.
       - name: Check the config package
         if: matrix.part == 'tools-pkg'
@@ -1020,6 +1025,10 @@ jobs:
       - name: Check the std encodings
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_encoding.py
+      # The `charset` official package (issue #544): WHATWG text encodings, streaming decoders, and fixtures.
+      - name: Check the charset package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_charset.py
       # The `config` official package (issue #542): declarative derive, layered sources, provenance errors, and reload.
       - name: Check the config package
         if: matrix.part == 'tools-pkg'
@@ -1668,6 +1677,10 @@ jobs:
       - name: Check the std encodings
         if: matrix.part == 'tools-pkg'
         run: python tests/check_encoding.py
+      # The `charset` official package (issue #544): WHATWG text encodings, streaming decoders, and fixtures.
+      - name: Check the charset package
+        if: matrix.part == 'tools-pkg'
+        run: python tests/check_charset.py
       # The `config` official package (issue #542): declarative derive, layered sources, provenance errors, and reload.
       - name: Check the config package
         if: matrix.part == 'tools-pkg'

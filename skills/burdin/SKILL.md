@@ -205,6 +205,44 @@ See [Toolchain, Packages, and Testing](./references/toolchain-and-testing.md)
 for package layout, `burdin.toml`, test fixtures, the formatting workflow, and
 build scripts.
 
+## Reuse Before Writing: Check What Already Exists
+
+Before writing a helper, check whether `std` or an official package already has
+it. Burdin's `std` and the official packages cover a lot, and a hand-rolled copy
+drifts from the shared one in edge cases and errors. Common cases:
+
+| Need | Already there |
+| --- | --- |
+| hex, base64, URL (percent) encoding | `std` encodings: `hex_encode`, `hex_decode`, `base64_encode`, `base64_url_encode`, `url_encode`, `url_decode` |
+| command-line flags, options, subcommands, help, completions | the `args` package (`derive Args`) |
+| JSON, TOML, CSV, YAML, XML, INI, `.env`, MessagePack, CBOR, protobuf, bincode | `json`, `toml`, `csv`, `yaml`, `xml`, `ini`, `dotenv`, `msgpack`, `cbor`, `protobuf`, `bincode` |
+| layered configuration (files, environment, defaults) | `config` |
+| hashes, HMAC, key derivation, ciphers, signatures | `crypto` (and `x509` for certificates) |
+| compression and archives | `compress`, `archive` |
+| HTTP, TLS, WebSocket | `http`, `tls`, `websocket` |
+| databases | `db` with `sqlite`, `postgres`, `mysql`, `mssql`, `redis`, `mongodb` |
+| regular expressions, numerics, images | `regex`, `math`, `images` |
+
+To check, search the API with `burdin std` or
+`burdin doc --std --output-format json`, browse the
+[API site](https://ricardomilos7.github.io/burdin/api/), and list the official
+packages (the `packages/` folder next to the `burdin` executable, or in the
+repository).
+
+If what you need is close but missing (a variant, an option, a function the
+module plainly should have), do not reimplement the module locally. Use what
+exists, keep any workaround small, and file an issue in the Burdin repository
+describing the gap:
+
+```sh
+gh issue create --repo RicardoMilos7/burdin \
+  --title "encoding: add <the missing piece>" \
+  --label enhancement --label stdlib \
+  --body "What is missing, the use case, and the workaround used meanwhile."
+```
+
+Use the `stdlib` label for `std` and the closest existing labels otherwise.
+
 ## Standard Library, Official Packages & C FFI
 
 - **Prelude (no import needed):** `Option`, `Result`, `AnyError`, `String`,
@@ -216,7 +254,7 @@ build scripts.
   `channel`, `marker`, `atomic`, `parallel`, `sync`, `alloc`, `serialize`.
 - **Official packages (import with `use <name>`, never in `burdin.toml`):**
   `json`, `toml`, `csv`, `yaml`, `xml`, `http`, `tls`, `regex`, `crypto`, `math`,
-  `args`.
+  `args`, and more (see the table above).
   ```burdin
   use json
 
