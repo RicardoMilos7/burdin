@@ -1,0 +1,6 @@
+{
+  "tags": ["json"],
+  "server": {
+    "listen_port": 9000
+  }
+}

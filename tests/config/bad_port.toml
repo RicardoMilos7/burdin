@@ -1,0 +1,4 @@
+name = "bad-app"
+
+[server]
+listen_port = "not-a-port"

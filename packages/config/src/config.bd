@@ -1,0 +1,8 @@
+use derives.{Config, Field}
+// Layered configuration loading for Burdin (issue #542).
+// Merges defaults, files (TOML, JSON, YAML, INI, dotenv), environment variables, and CLI flags
+// into typed structs via `derive Config, Deserialize`.
+
+use errors.{ConfigError, ErrorKind, Origin, SourceKind}
+use loader.{ConfigLoader, ConfigSchema, ConfigWatcher}
+use value.{ConfigNode, ConfigTree, ConfigValue, Format, ListMerge}
