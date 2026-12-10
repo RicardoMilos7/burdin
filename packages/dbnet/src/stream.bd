@@ -157,6 +157,24 @@ Stream {
         }
     }
 
+    /// A stream connected to nothing: every read and write fails with `Closed`. It stands in for a stream that was
+    /// taken out of a value that is being closed.
+    ///
+    /// ```
+    /// # use dbnet.{Stream}
+    /// assert(Stream.closed().is_broken())
+    /// ```
+    fn closed(): Stream {
+        Stream {
+            plain: List<TcpStream>.new(),
+            secure: List<TlsStream>.new(),
+            buffer: List<u8>.new(),
+            start: 0,
+            broken: true,
+            addr: String.new(),
+        }
+    }
+
     /// The `host:port` the stream is connected to.
     ///
     /// ```

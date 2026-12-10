@@ -1,0 +1,164 @@
+// The postgres driver against a real server (spec/databases.md, PG1-PG9). tests/check_databases.py runs it with
+// BURDIN_TEST_POSTGRES set to a URL whose user may create tables; the output is compared with tests/db_live/postgres.out.
+
+use db.{Connection, DbError, Pool, PoolConfig, Value}
+use postgres
+use postgres.{Config}
+
+fn none(): List<Value> {
+    List<Value>.new()
+}
+
+fn main(): Result<()> {
+    let url = env.get("BURDIN_TEST_POSTGRES").expect("BURDIN_TEST_POSTGRES is not set")
+    let mut client = postgres.connect(url.as_str())?
+    println("connected: version reported {}", !client.server_version().is_empty())
+    client.batch(
+        "DROP TABLE IF EXISTS burdin_people; CREATE TABLE burdin_people (id SERIAL PRIMARY KEY, name TEXT NOT NULL UNIQUE, age INT, score DOUBLE PRECISION, photo BYTEA, active BOOLEAN, balance NUMERIC(10,2), born DATE)",
+    )?
+
+    // inserts with every kind of parameter, RETURNING the key (PG4)
+    let added = client.query_one(
+        "INSERT INTO burdin_people (name, age, score, photo, active, balance, born) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+        [
+            Value.from("Ada"),
+            Value.Int(36),
+            Value.Float(9.5),
+            Value.Bytes([0 as u8, 1, 255].to_list()),
+            Value.Bool(true),
+            Value.from("12.50"),
+            Value.from("1815-12-10"),
+        ]
+            .to_list()
+            .as_slice(),
+    )?
+    println("returning id: {}", added.int(0)?)
+    let done = client.execute(
+        "INSERT INTO burdin_people (name, age) VALUES ($1, $2), ($3, $4)",
+        [Value.from("Alan"), Value.Int(41), Value.from("Grace"), Value.Null].to_list().as_slice(),
+    )?
+    println("inserted: {}", done.rows_affected)
+
+    // values come back with the right kinds
+    let row = client.query_one(
+        "SELECT id, name, age, score, photo, active, balance, born, NULL::text AS nothing FROM burdin_people WHERE name = $1",
+        [Value.from("Ada")].to_list().as_slice(),
+    )?
+    println("columns: {}", row.columns().join(","))
+    println("values: {:?}", row.values)
+
+    // the statement cache: the same text with the same kinds of parameters is prepared once (PG5)
+    for i in 0..5 {
+        let _ = client.query(
+            "SELECT name FROM burdin_people WHERE age > $1 ORDER BY id",
+            [Value.Int(i as i64)].to_list().as_slice(),
+        )?
+    }
+    let (size, hits, misses) = client.cache_stats()
+    println("cache: size {} hits {} misses {}", size, hits, misses)
+    let rows = client.query(
+        "SELECT name FROM burdin_people WHERE age > $1 ORDER BY id",
+        [Value.Int(30)].to_list().as_slice(),
+    )?
+    println("older than 30: {}", rows.rows.iter().map(|r| r.text(0).unwrap()).collect<List<String>>().join(","))
+
+    // errors: a unique violation, a syntax error, a wrong parameter count; the connection survives them (PG6)
+    match client.execute("INSERT INTO burdin_people (name) VALUES ($1)", [Value.from("Ada")].to_list().as_slice()) {
+        Result.Ok(_) => println("duplicate accepted?"),
+        Result.Err(failure) => println(
+            "duplicate: unique={} code={} broken={}",
+            failure.is_unique_violation(),
+            failure.code(),
+            client.is_broken(),
+        ),
+    }
+    match client.query("SELEC 1", none().as_slice()) {
+        Result.Ok(_) => println("syntax accepted?"),
+        Result.Err(failure) => println("syntax: {}", failure.code()),
+    }
+    match client.query("SELECT $1::int + $2::int", [Value.Int(1)].to_list().as_slice()) {
+        Result.Ok(_) => println("count accepted?"),
+        Result.Err(failure) => println("parameter count: {}", failure.code()),
+    }
+    println("still works: {}", client.query_one("SELECT 1 + 1", none().as_slice())?.int(0)?)
+
+    // transactions (PG7)
+    client.begin()?
+    let _ = client.execute("DELETE FROM burdin_people", none().as_slice())?
+    println("in transaction: {}", client.in_transaction())
+    client.rollback()?
+    println(
+        "after rollback: {} rows, in transaction: {}",
+        client.query_one("SELECT count(*) FROM burdin_people", none().as_slice())?.int(0)?,
+        client.in_transaction(),
+    )
+    let failed = db.transaction(&mut client, |tx| {
+        tx.execute("UPDATE burdin_people SET age = 0", none().as_slice())?
+        tx.execute("INSERT INTO burdin_people (name) VALUES ('Ada')", none().as_slice())?
+        db.ok(())
+    })
+    println(
+        "failed transaction: {} ages kept: {}",
+        failed.is_err(),
+        client.query_one("SELECT sum(age) FROM burdin_people", none().as_slice())?.int(0)?,
+    )
+    client.begin()?
+    let aborted = client.query("SELECT 1/0", none().as_slice())
+    let next = client.query("SELECT 1", none().as_slice())
+    println("aborted transaction: {} then {}", aborted.unwrap_err().code(), next.unwrap_err().code())
+    client.rollback()?
+
+    // LISTEN/NOTIFY (PG8)
+    client.batch("LISTEN burdin_jobs")?
+    let mut other = postgres.connect(url.as_str())?
+    other.batch("NOTIFY burdin_jobs, 'job 42'")?
+    client.ping()?
+    let notes = client.take_notifications()
+    println("notifications: {} {} {:?}", notes.len(), notes[0].channel, notes[0].payload)
+
+    // a pool shared by tasks (PG9)
+    let mut config = PoolConfig.new()
+    config.max_size = 3
+    let pool = Pool.new(Config.parse(url.as_str())?, config)
+    let total = AtomicI64.new(0)
+    task.scope(|s| {
+        for _ in 0..6 {
+            s.spawn(|| {
+                let mut conn = pool.get().unwrap()
+                let row = conn
+                    .query_one("SELECT count(*) FROM burdin_people WHERE age IS NOT NULL", List<Value>.new().as_slice())
+                    .unwrap()
+                let _ = total.fetch_add(row.int(0).unwrap())
+            })
+        }
+    })
+    println("pool: total {} open <= 3: {}", total.load(), pool.status().open <= 3)
+
+    // large values cross several network reads
+    let big = "x".repeat(200000)
+    let echoed = client.query_one("SELECT $1::text", [Value.from(big.as_str())].to_list().as_slice())?
+    println("big value: {}", echoed.text(0)?.len())
+
+    // TLS (PG2)
+    let mut tls_config = Config.parse(url.as_str())?
+    tls_config.tls.mode = postgres.TlsMode.Require
+    match postgres.Client.connect(&tls_config) {
+        Result.Ok(secure) => println("tls: {}", secure.is_tls()),
+        Result.Err(failure) => println("tls: {}", failure),
+    }
+
+    // a wrong password
+    let mut wrong = Config.parse(url.as_str())?
+    wrong.password = Option.Some("not the password".to_string())
+    match postgres.Client.connect(&wrong) {
+        Result.Ok(_) => println("wrong password accepted?"),
+        Result.Err(failure) => match failure {
+            DbError.Auth(_) => println("wrong password: auth error"),
+            other => println("wrong password: {}", other),
+        }
+    }
+
+    client.batch("DROP TABLE burdin_people")?
+    client.close()
+    Result.Ok(())
+}

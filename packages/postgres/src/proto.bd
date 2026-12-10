@@ -1,0 +1,249 @@
+// Messages of the frontend/backend protocol, and how values travel in them (spec/databases.md, PG2-PG4).
+
+use crypto.{md5}
+use db.{DbError, Value}
+use dbnet.{Reader, Writer}
+
+/// A frontend message: its type byte, then its length (which counts itself), then `body`.
+///
+/// ```
+/// # use postgres.proto
+/// assert_eq(proto.message(81, "x".as_bytes()), [81 as u8, 0, 0, 0, 5, 120].to_list())
+/// ```
+fn message(tag: u8, body: [u8]): List<u8> {
+    let mut w = Writer.new()
+    w.u8(tag)
+    w.i32_be((body.len() + 4) as i32)
+    w.put(body)
+    w.bytes
+}
+
+/// The startup message: protocol 3.0 and the parameters, each a name and a value (PG2).
+///
+/// ```
+/// # use postgres.proto
+/// let bytes = proto.startup([("user".to_string(), "ada".to_string())].to_list())
+/// assert_eq(bytes, [0 as u8, 0, 0, 18, 0, 3, 0, 0, 117, 115, 101, 114, 0, 97, 100, 97, 0, 0].to_list())
+/// ```
+fn startup(params: List<(String, String)>): List<u8> {
+    let mut w = Writer.new()
+    w.i32_be(0)
+    w.i32_be(196608)
+    for (name, value) in params.iter() {
+        w.cstr(name.as_str())
+        w.cstr(value.as_str())
+    }
+    w.u8(0)
+    let total = w.len() as i32
+    w.patch_i32_be(0, total)
+    w.bytes
+}
+
+/// The request to start TLS before the startup message (PG2).
+///
+/// ```
+/// # use postgres.proto
+/// assert_eq(proto.ssl_request(), [0 as u8, 0, 0, 8, 4, 210, 22, 47].to_list())
+/// ```
+fn ssl_request(): List<u8> {
+    let mut w = Writer.new()
+    w.i32_be(8)
+    w.i32_be(80877103)
+    w.bytes
+}
+
+/// The answer to an MD5 password request: `md5` and the hex MD5 of the hex MD5 of the password and user name, and the
+/// salt (PG3).
+///
+/// ```
+/// # use postgres.proto
+/// let answer = proto.md5_password("postgres", "secret", [1 as u8, 2, 3, 4].to_list().as_slice())
+/// assert_eq(answer.as_str(), "md5bb41a296aab6baccb36ff243a562abff")
+/// ```
+fn md5_password(user: str, password: str, salt: [u8]): String {
+    let mut first = password.as_bytes().to_list()
+    for b in user.as_bytes().iter() {
+        first.push(b)
+    }
+    let inner = db.hex(md5(first.as_slice()).as_slice())
+    let mut second = inner.as_bytes().to_list()
+    for b in salt.iter() {
+        second.push(b)
+    }
+    format("md5{}", db.hex(md5(second.as_slice()).as_slice()))
+}
+
+/// The type a parameter is declared with: `int8` for an `Int`, `float8` for a `Float`, `bool`, `bytea`, and "unknown"
+/// (0, so the server infers it from where the parameter is used) for `Text` and `Null` (PG4).
+///
+/// ```
+/// # use postgres.proto
+/// # use db.{Value}
+/// assert_eq(proto.param_type(&Value.Int(1)), 20)
+/// assert_eq(proto.param_type(&Value.from("x")), 0)
+/// ```
+fn param_type(value: &Value): i32 {
+    match *value {
+        Value.Null => 0,
+        Value.Bool(_) => 16,
+        Value.Int(_) => 20,
+        Value.Float(_) => 701,
+        Value.Text(_) => 0,
+        Value.Bytes(_) => 17,
+    }
+}
+
+/// The text form of a parameter, or `None` for `NULL` (PG4).
+///
+/// ```
+/// # use postgres.proto
+/// # use db.{Value}
+/// assert_eq(proto.param_text(&Value.Bool(true)), Option.Some("t".as_bytes().to_list()))
+/// assert_eq(proto.param_text(&Value.Float(0.0 / 0.0)), Option.Some("NaN".as_bytes().to_list()))
+/// assert_eq(proto.param_text(&Value.Bytes([1 as u8, 255].to_list())), Option.Some("\\x01ff".as_bytes().to_list()))
+/// assert_eq(proto.param_text(&Value.Null), Option.None)
+/// ```
+fn param_text(value: &Value): Option<List<u8>> {
+    match *value {
+        Value.Null => Option.None,
+        Value.Bool(b) => Option.Some((if b { "t" } else { "f" }).as_bytes().to_list()),
+        Value.Int(n) => Option.Some(n.to_string().as_bytes().to_list()),
+        Value.Float(x) => {
+            let text = if x != x {
+                "NaN".to_string()
+            } else if x == 1.0 / 0.0 {
+                "Infinity".to_string()
+            } else if x == -1.0 / 0.0 {
+                "-Infinity".to_string()
+            } else {
+                x.to_string()
+            }
+            Option.Some(text.as_bytes().to_list())
+        }
+        Value.Text(text) => Option.Some(text.as_bytes().to_list()),
+        Value.Bytes(bytes) => Option.Some(format("\\x{}", db.hex(bytes.as_slice())).as_bytes().to_list()),
+    }
+}
+
+/// The value a column of type `oid` holds, from its text form (PG4): booleans, the integer types, and the floating
+/// types become `Bool`, `Int`, and `Float`; `bytea` becomes `Bytes`; everything else stays `Text`.
+///
+/// ```
+/// # use postgres.proto
+/// # use db.{Value}
+/// assert_eq(proto.decode(23, "42".as_bytes()).unwrap(), Value.Int(42))
+/// assert_eq(proto.decode(16, "t".as_bytes()).unwrap(), Value.Bool(true))
+/// assert_eq(proto.decode(701, "-Infinity".as_bytes()).unwrap(), Value.Float(-1.0 / 0.0))
+/// assert_eq(proto.decode(17, "\\x00ff".as_bytes()).unwrap(), Value.Bytes([0 as u8, 255].to_list()))
+/// assert_eq(proto.decode(1700, "1.50".as_bytes()).unwrap(), Value.from("1.50"))
+/// ```
+fn decode(oid: i32, data: [u8]): Result<Value, DbError> {
+    let text = dbnet.text(data)?
+    let t = text.as_str()
+    if oid == 16 {
+        return Result.Ok(Value.Bool(t == "t"))
+    }
+    if oid == 20 || oid == 21 || oid == 23 || oid == 26 {
+        return match i64.parse(t) {
+            Result.Ok(n) => Result.Ok(Value.Int(n)),
+            Result.Err(_) => Result.Err(DbError.Protocol(format("the integer {:?} does not parse", t))),
+        }
+    }
+    if oid == 700 || oid == 701 {
+        if t == "NaN" {
+            return Result.Ok(Value.Float(0.0 / 0.0))
+        }
+        if t == "Infinity" {
+            return Result.Ok(Value.Float(1.0 / 0.0))
+        }
+        if t == "-Infinity" {
+            return Result.Ok(Value.Float(-1.0 / 0.0))
+        }
+        return match f64.parse(t) {
+            Result.Ok(x) => Result.Ok(Value.Float(x)),
+            Result.Err(_) => Result.Err(DbError.Protocol(format("the float {:?} does not parse", t))),
+        }
+    }
+    if oid == 17 && t.starts_with("\\x") {
+        return match encoding.hex_decode(t[2..t.len()]) {
+            Result.Ok(bytes) => Result.Ok(Value.Bytes(bytes)),
+            Result.Err(_) => Result.Err(DbError.Protocol("a bytea value is not hex".to_string())),
+        }
+    }
+    Result.Ok(Value.Text(text))
+}
+
+/// How many rows a command tag says the command touched: the last number of `INSERT 0 5`, `UPDATE 3`, `SELECT 4`, and
+/// the like, and 0 for a tag without one (`CREATE TABLE`).
+///
+/// ```
+/// # use postgres.proto
+/// assert_eq(proto.tag_count("INSERT 0 5"), 5)
+/// assert_eq(proto.tag_count("UPDATE 12"), 12)
+/// assert_eq(proto.tag_count("CREATE TABLE"), 0)
+/// ```
+fn tag_count(tag: str): u64 {
+    match tag.rfind(' ') {
+        Option.Some(space) => u64.parse(tag[space + 1..tag.len()]) orelse 0,
+        Option.None => 0,
+    }
+}
+
+/// The fields of an `ErrorResponse` or `NoticeResponse` body: each a code byte and a text (PG6).
+///
+/// ```
+/// # use postgres.proto
+/// let mut body = List<u8>.new()
+/// for b in "SERROR\0C23505\0Mduplicate key\0\0".as_bytes().iter() {
+///     body.push(b)
+/// }
+/// let fields = proto.error_fields(body).unwrap()
+/// assert_eq(proto.field(&fields, 67).as_str(), "23505")
+/// ```
+fn error_fields(body: List<u8>): Result<List<(u8, String)>, DbError> {
+    let mut r = Reader.new(body)
+    let mut fields = List<(u8, String)>.new()
+    loop {
+        let code = r.u8()?
+        if code == 0 {
+            break
+        }
+        fields.push((code, r.cstr()?))
+    }
+    Result.Ok(fields)
+}
+
+/// The text of field `code`, or "".
+///
+/// ```
+/// # use postgres.proto
+/// assert_eq(proto.field(&List<(u8, String)>.new(), 77).as_str(), "")
+/// ```
+fn field(fields: &List<(u8, String)>, code: u8): String {
+    for (c, text) in fields.iter() {
+        if c == code {
+            return text.clone()
+        }
+    }
+    String.new()
+}
+
+/// The `DbError` an `ErrorResponse` stands for: its SQLSTATE and message, with the detail and hint after it.
+///
+/// ```
+/// # use postgres.proto
+/// let fields = [(67 as u8, "42P01".to_string()), (77 as u8, "relation \"t\" does not exist".to_string())].to_list()
+/// assert_eq(proto.server_error(&fields).to_string().as_str(), "server error 42P01: relation \"t\" does not exist")
+/// ```
+fn server_error(fields: &List<(u8, String)>): DbError {
+    let mut message = field(fields, 77)
+    let detail = field(fields, 68)
+    if !detail.is_empty() {
+        message = format("{} ({})", message, detail)
+    }
+    let hint = field(fields, 72)
+    if !hint.is_empty() {
+        message = format("{}; hint: {}", message, hint)
+    }
+    DbError.Server { code: field(fields, 67), message: message }
+}
