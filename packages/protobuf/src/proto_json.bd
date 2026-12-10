@@ -12,92 +12,21 @@ use wire.ProtoError
 
 // ----- Base64 ----------------------------------------------------------------
 
-const B64_ALPHABET: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-
-/// Encodes `data` as standard base64 with `=` padding.
+/// Encodes `data` as standard base64 with `=` padding (`std`'s `BASE64`).
 fn base64_encode(data: [u8]): String {
-    let table = B64_ALPHABET.as_bytes()
-    let mut out = String.new()
-    let mut i: usize = 0
-    while i < data.len() {
-        let b0 = data[i] as u32
-        let has1 = i + 1 < data.len()
-        let has2 = i + 2 < data.len()
-        let b1: u32 = if has1 { data[i + 1] as u32 } else { 0 }
-        let b2: u32 = if has2 { data[i + 2] as u32 } else { 0 }
-        let triple = (b0 << 16) | (b1 << 8) | b2
-        out.push(table[((triple >> 18) & 0x3F) as usize] as char)
-        out.push(table[((triple >> 12) & 0x3F) as usize] as char)
-        if has1 {
-            out.push(table[((triple >> 6) & 0x3F) as usize] as char)
-        } else {
-            out.push('=')
-        }
-        if has2 {
-            out.push(table[(triple & 0x3F) as usize] as char)
-        } else {
-            out.push('=')
-        }
-        i = i + 3
-    }
-    out
+    BASE64.encode(data)
 }
 
-priv fn b64_val(b: u8): i32 {
-    if b >= 65 && b <= 90 {
-        (b - 65) as i32
-    } else if b >= 97 && b <= 122 {
-        (b - 97 + 26) as i32
-    } else if b >= 48 && b <= 57 {
-        (b - 48 + 52) as i32
-    } else if b == 43 || b == 45 {
-        62
-    } else if b == 47 || b == 95 {
-        63
-    } else {
-        -1
-    }
-}
-
-/// Decodes standard or URL-safe base64 (with or without `=` padding).
+/// Decodes standard or URL-safe base64, with or without `=` padding and with whitespace skipped (`std`'s lenient
+/// `BASE64`), as the Proto3 JSON mapping accepts.
 fn base64_decode(text: str): Result<List<u8>, ProtoError> {
-    let raw = text.as_bytes()
-    let mut vals = List<u32>.new()
-    let mut i: usize = 0
-    while i < raw.len() {
-        let b = raw[i]
-        if b == 61 || b == 32 || b == 10 || b == 13 || b == 9 {
-            i = i + 1
-            continue
+    match BASE64.with_lenient(true).decode(text) {
+        Result.Ok(bytes) => Result.Ok(bytes),
+        Result.Err(DecodeError.InvalidCharacter { index }) => {
+            Result.Err(ProtoError.at(index, "invalid base64 character".to_string()))
         }
-        let v = b64_val(b)
-        if v < 0 {
-            return Result.Err(ProtoError.at(i, "invalid base64 character".to_string()))
-        }
-        vals.push(v as u32)
-        i = i + 1
+        Result.Err(_) => Result.Err(ProtoError.new("invalid base64 length".to_string())),
     }
-    let mut out = List<u8>.new()
-    let mut j: usize = 0
-    while j < vals.len() {
-        let rem = vals.len() - j
-        if rem == 1 {
-            return Result.Err(ProtoError.new("invalid base64 length".to_string()))
-        }
-        let v0 = vals[j]
-        let v1 = vals[j + 1]
-        out.push(((v0 << 2) | (v1 >> 4)) as u8)
-        if rem >= 3 {
-            let v2 = vals[j + 2]
-            out.push((((v1 & 0x0F) << 4) | (v2 >> 2)) as u8)
-            if rem >= 4 {
-                let v3 = vals[j + 3]
-                out.push((((v2 & 0x03) << 6) | v3) as u8)
-            }
-        }
-        j = j + 4
-    }
-    Result.Ok(out)
 }
 
 // ----- Name conversion -------------------------------------------------------

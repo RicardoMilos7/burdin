@@ -1,0 +1,346 @@
+// The fixture runner of `std`'s encodings (issues #414 and #543; tests/check_encoding.py). It reads one fixture file of
+// tab-separated lines (`scheme`, `both`/`decode`/`error`, the bytes in hexadecimal, the text, and for `error` the
+// expected error) and checks each through the standard library: a `both` line encodes and decodes, also through the
+// constant-time functions and the `_to` forms where the scheme has them. It prints `FAIL` lines and then
+// `cases=N failures=F`, and exits with status 1 when anything failed.
+
+/// The bytes an even run of hexadecimal digits spells (the fixtures' own notation, read without the package).
+fn unhex(text: str): List<u8> {
+    let bytes = text.as_bytes()
+    let mut out = List<u8>.new()
+    let mut i: usize = 0
+    while i + 1 < bytes.len() {
+        out.push(nibble(bytes[i]) * 16 + nibble(bytes[i + 1]))
+        i = i + 2
+    }
+    out
+}
+
+fn nibble(b: u8): u8 {
+    if b >= 97 {
+        b - 87
+    } else {
+        b - 48
+    }
+}
+
+/// The fixture escapes: `\\`, `\t`, `\r`, and `\n`.
+fn unescape(text: str): String {
+    let mut out = String.new()
+    let mut escaped = false
+    for c in text.chars() {
+        if escaped {
+            if c == 't' {
+                out.push('\t')
+            } else if c == 'r' {
+                out.push('\r')
+            } else if c == 'n' {
+                out.push('\n')
+            } else {
+                out.push(c)
+            }
+            escaped = false
+        } else if c == '\\' {
+            escaped = true
+        } else {
+            out.push(c)
+        }
+    }
+    out
+}
+
+fn base64_config(scheme: str): Option<Base64> {
+    if scheme == "base64" {
+        Option.Some(BASE64)
+    } else if scheme == "base64-nopad" {
+        Option.Some(BASE64_NO_PAD)
+    } else if scheme == "base64url" {
+        Option.Some(BASE64_URL)
+    } else if scheme == "base64url-nopad" {
+        Option.Some(BASE64_URL_NO_PAD)
+    } else if scheme == "base64-mime" {
+        Option.Some(BASE64_MIME)
+    } else if scheme == "base64-lenient" {
+        Option.Some(BASE64.with_lenient(true))
+    } else if scheme == "base64-canonical" {
+        Option.Some(BASE64.with_canonical(true))
+    } else if scheme == "base64-nopad-canonical" {
+        Option.Some(BASE64_NO_PAD.with_canonical(true))
+    } else {
+        Option.None
+    }
+}
+
+fn base32_config(scheme: str): Option<Base32> {
+    if scheme == "base32" {
+        Option.Some(BASE32)
+    } else if scheme == "base32-nopad" {
+        Option.Some(BASE32_NO_PAD)
+    } else if scheme == "base32hex" {
+        Option.Some(BASE32_HEX)
+    } else if scheme == "base32hex-nopad" {
+        Option.Some(BASE32_HEX_NO_PAD)
+    } else if scheme == "crockford" {
+        Option.Some(BASE32_CROCKFORD)
+    } else if scheme == "base32-lenient" {
+        Option.Some(BASE32.with_lenient(true))
+    } else if scheme == "base32-canonical" {
+        Option.Some(BASE32.with_canonical(true))
+    } else if scheme == "crockford-canonical" {
+        Option.Some(BASE32_CROCKFORD.with_canonical(true))
+    } else {
+        Option.None
+    }
+}
+
+fn percent_set(scheme: str): Option<AsciiSet> {
+    if scheme == "pct-controls" {
+        Option.Some(ASCII_CONTROLS)
+    } else if scheme == "pct-fragment" {
+        Option.Some(URL_FRAGMENT)
+    } else if scheme == "pct-query" {
+        Option.Some(URL_QUERY)
+    } else if scheme == "pct-path" {
+        Option.Some(URL_PATH)
+    } else if scheme == "pct-userinfo" {
+        Option.Some(URL_USERINFO)
+    } else if scheme == "pct-component" {
+        Option.Some(URL_COMPONENT)
+    } else if scheme == "pct-nonalnum" {
+        Option.Some(NON_ALPHANUMERIC)
+    } else if scheme == "pct-unreserved" {
+        Option.Some(URL_UNRESERVED)
+    } else {
+        Option.None
+    }
+}
+
+/// What the scheme's encoder writes, and what its `_to` form appends after a prefix (without the prefix).
+fn encode(scheme: str, data: [u8]): (String, String) {
+    let mut to = String.from(">")
+    let text = if scheme == "hex" {
+        hex_encode_to(data, &mut to)
+        hex_encode(data)
+    } else if scheme == "hex-upper" {
+        hex_encode_upper_to(data, &mut to)
+        hex_encode_upper(data)
+    } else if scheme == "base58" {
+        base58_encode_to(data, &mut to)
+        base58_encode(data)
+    } else if scheme == "form" {
+        form_encode_to(data, &mut to)
+        form_encode(String.from_utf8(data.to_list()).unwrap().as_str())
+    } else {
+        match base64_config(scheme) {
+            Option.Some(config) => {
+                config.encode_to(data, &mut to)
+                config.encode(data)
+            }
+            Option.None => match base32_config(scheme) {
+                Option.Some(config) => {
+                    config.encode_to(data, &mut to)
+                    config.encode(data)
+                }
+                Option.None => match percent_set(scheme) {
+                    Option.Some(set) => {
+                        percent_encode_to(data, set, &mut to)
+                        percent_encode_bytes(data, set)
+                    }
+                    Option.None => String.from("<no encoder>"),
+                }
+            }
+        }
+    }
+    (text, String.from(to.as_str()[1..to.len()]))
+}
+
+/// The constant-time encoder's text, when the scheme has one.
+fn encode_ct(scheme: str, data: [u8]): Option<String> {
+    if scheme == "hex" {
+        Option.Some(hex_encode_ct(data))
+    } else if scheme == "hex-upper" {
+        Option.Some(hex_encode_upper_ct(data))
+    } else {
+        match base64_config(scheme) {
+            Option.Some(config) => Option.Some(config.encode_ct(data)),
+            Option.None => match base32_config(scheme) {
+                Option.Some(config) => Option.Some(config.encode_ct(data)),
+                Option.None => Option.None,
+            }
+        }
+    }
+}
+
+fn decode(scheme: str, text: str): Result<List<u8>, DecodeError> {
+    if scheme == "hex" || scheme == "hex-upper" {
+        hex_decode(text)
+    } else if scheme == "base58" {
+        base58_decode(text)
+    } else if scheme == "form" {
+        Result.Ok(form_decode(text)?.into_bytes())
+    } else if scheme == "pct-lenient" {
+        Result.Ok(percent_decode_lenient(text))
+    } else {
+        match base64_config(scheme) {
+            Option.Some(config) => config.decode(text),
+            Option.None => match base32_config(scheme) {
+                Option.Some(config) => config.decode(text),
+                Option.None => percent_decode(text),
+            }
+        }
+    }
+}
+
+/// The `_to` form of the decoder: what it appends after one byte already in the list.
+fn decode_to(scheme: str, text: str): Option<Result<List<u8>, DecodeError>> {
+    let mut out = List<u8>.new()
+    out.push(42)
+    let result = if scheme == "hex" || scheme == "hex-upper" {
+        hex_decode_to(text, &mut out)
+    } else if scheme == "base58" {
+        base58_decode_to(text, &mut out)
+    } else if scheme == "form" || scheme == "pct-lenient" {
+        return Option.None
+    } else {
+        match base64_config(scheme) {
+            Option.Some(config) => config.decode_to(text, &mut out),
+            Option.None => match base32_config(scheme) {
+                Option.Some(config) => config.decode_to(text, &mut out),
+                Option.None => percent_decode_to(text, &mut out),
+            }
+        }
+    }
+    match result {
+        Result.Ok(n) => {
+            if n + 1 != out.len() || out[0] != 42 {
+                return Option.Some(Result.Ok(List<u8>.new()))
+            }
+            Option.Some(Result.Ok(out.split_off(1)))
+        }
+        Result.Err(e) => Option.Some(Result.Err(e)),
+    }
+}
+
+fn decode_ct(scheme: str, text: str): Option<Result<List<u8>, DecodeError>> {
+    if scheme == "hex" || scheme == "hex-upper" {
+        Option.Some(hex_decode_ct(text))
+    } else {
+        match base64_config(scheme) {
+            Option.Some(config) => Option.Some(config.decode_ct(text)),
+            Option.None => match base32_config(scheme) {
+                Option.Some(config) => Option.Some(config.decode_ct(text)),
+                Option.None => Option.None,
+            }
+        }
+    }
+}
+
+/// Checks one fixture line; the problems are returned, so an empty list is a pass.
+fn check_line(fields: List<String>): List<String> {
+    let mut problems = List<String>.new()
+    let scheme = fields[0].as_str()
+    let kind = fields[1].as_str()
+    let data = unhex(fields[2].as_str())
+    let text = unescape(fields[3].as_str())
+    if kind == "error" {
+        let want = fields[4].clone()
+        match decode(scheme, text.as_str()) {
+            Result.Ok(bytes) => problems.push(format("decoded to {bytes:?}, want {want}")),
+            Result.Err(e) => {
+                let got = format("{e:?}")
+                if got != want {
+                    problems.push(format("error {got}, want {want}"))
+                }
+            }
+        }
+        match decode_to(scheme, text.as_str()) {
+            Option.Some(Result.Ok(_)) => problems.push(String.from("the _to form decoded it")),
+            _ => {}
+        }
+        return problems
+    }
+    match decode(scheme, text.as_str()) {
+        Result.Ok(bytes) => {
+            if bytes != data {
+                problems.push(format("decoded to {bytes:?}"))
+            }
+        }
+        Result.Err(e) => problems.push(format("decode failed: {e}")),
+    }
+    match decode_to(scheme, text.as_str()) {
+        Option.Some(Result.Ok(bytes)) => {
+            if bytes != data {
+                problems.push(format("the _to form decoded to {bytes:?}"))
+            }
+        }
+        Option.Some(Result.Err(e)) => problems.push(format("the _to form failed: {e}")),
+        Option.None => {}
+    }
+    if kind != "both" {
+        return problems
+    }
+    let (encoded, appended) = encode(scheme, data.as_slice())
+    if encoded != text {
+        problems.push(format("encoded to {encoded:?}"))
+    }
+    if appended != text {
+        problems.push(format("the _to form encoded to {appended:?}"))
+    }
+    match encode_ct(scheme, data.as_slice()) {
+        Option.Some(ct) => {
+            if ct != text {
+                problems.push(format("the constant-time encoder wrote {ct:?}"))
+            }
+        }
+        Option.None => {}
+    }
+    match decode_ct(scheme, text.as_str()) {
+        Option.Some(Result.Ok(bytes)) => {
+            if bytes != data {
+                problems.push(format("the constant-time decoder gave {bytes:?}"))
+            }
+        }
+        Option.Some(Result.Err(e)) => problems.push(format("the constant-time decoder failed: {e}")),
+        Option.None => {}
+    }
+    problems
+}
+
+fn main() {
+    let args = env.args()
+    if args.len() != 2 {
+        eprintln("usage: encvec <fixture>")
+        process.exit(2)
+    }
+    let content = io.read_to_string(args[1].as_str()).unwrap()
+    let mut cases: usize = 0
+    let mut failures: usize = 0
+    let mut number: usize = 0
+    for line in content.split("\n") {
+        number = number + 1
+        if line.len() == 0 || line.starts_with("#") {
+            continue
+        }
+        let mut fields = List<String>.new()
+        for field in line.split("\t") {
+            fields.push(String.from(field))
+        }
+        if fields.len() < 4 || (fields[1] == "error" && fields.len() < 5) {
+            println("FAIL line {number}: malformed")
+            failures = failures + 1
+            continue
+        }
+        cases = cases + 1
+        let problems = check_line(fields)
+        for problem in problems.iter() {
+            println("FAIL line {number} ({line}): {problem}")
+        }
+        if !problems.is_empty() {
+            failures = failures + 1
+        }
+    }
+    println("cases={cases} failures={failures}")
+    if failures > 0 {
+        process.exit(1)
+    }
+}

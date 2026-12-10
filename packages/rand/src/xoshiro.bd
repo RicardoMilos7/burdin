@@ -1,0 +1,135 @@
+// Xoshiro256** 1.0 pseudo-random number generator.
+//
+// Reference: David Blackman and Sebastiano Vigna, "Scrambled Linear Pseudorandom
+// Number Generators" (2018).
+//
+// Stability guarantee: `Xoshiro256StarStar.from_seed(seed)` expands `seed` via SplitMix64
+// (matching `std.random.Random.seeded`) and produces a fixed, platform-independent stream.
+
+use core.{RngCore, fill_bytes_from_u64, os_seed_u64, splitmix64_next}
+
+priv const JUMP: [u64; 4] = [
+    0x180EC6D33CFD0ABA,
+    0xD5A61266F0C9392C,
+    0xA9582618E03FC9AA,
+    0x39ABDC4529B1661C,
+]
+
+priv const LONG_JUMP: [u64; 4] = [
+    0x76E15D3EFEFDCBBF,
+    0xC5004E441C522FB3,
+    0x77710069854EE241,
+    0x39109BB02ACBE635,
+]
+
+/// Fast, high-quality 64-bit all-purpose generator (`xoshiro256** 1.0`) with 256 bits of state.
+///
+/// Supports `jump()` ($2^{128}$ steps) and `long_jump()` ($2^{192}$ steps) for generating
+/// non-overlapping parallel streams, as well as `split()` to fork an independent child stream.
+///
+/// Not cryptographically secure; use `ChaCha20Rng` or `OsRng` for security-sensitive uses.
+struct Xoshiro256StarStar : Copy, Clone, Eq {
+    priv s: [u64; 4],
+}
+
+Xoshiro256StarStar {
+    /// Create a generator seeded from a 64-bit `seed` expanded via SplitMix64.
+    fn from_seed(seed: u64): Xoshiro256StarStar {
+        let mut sm = seed
+        let s0 = splitmix64_next(&mut sm)
+        let s1 = splitmix64_next(&mut sm)
+        let s2 = splitmix64_next(&mut sm)
+        let s3 = splitmix64_next(&mut sm)
+        Xoshiro256StarStar { s: [s0, s1, s2, s3] }
+    }
+
+    /// Create a generator directly from its 256-bit state.
+    ///
+    /// If all four words are zero, falls back to `from_seed(0)` so the generator never
+    /// gets stuck in the all-zero state.
+    fn from_state(state: [u64; 4]): Xoshiro256StarStar {
+        if state[0] == 0 && state[1] == 0 && state[2] == 0 && state[3] == 0 {
+            return Xoshiro256StarStar.from_seed(0)
+        }
+        Xoshiro256StarStar { s: state }
+    }
+
+    /// Create a generator seeded from the operating system's entropy source.
+    fn from_entropy(): Xoshiro256StarStar {
+        let mut st: [u64; 4] = [os_seed_u64(), os_seed_u64(), os_seed_u64(), os_seed_u64()]
+        if st[0] == 0 && st[1] == 0 && st[2] == 0 && st[3] == 0 {
+            st[0] = 1
+        }
+        Xoshiro256StarStar { s: st }
+    }
+
+    /// Return a copy of the 256-bit internal state.
+    fn state(&self): [u64; 4] {
+        self.s
+    }
+
+    /// Advance the generator by $2^{128}$ steps (equivalent to $2^{128}$ calls to `next_u64`).
+    ///
+    /// Useful for creating up to $2^{128}$ non-overlapping subsequences for parallel tasks.
+    fn jump(&mut self) {
+        self.apply_jump(JUMP)
+    }
+
+    /// Advance the generator by $2^{192}$ steps (equivalent to $2^{192}$ calls to `next_u64`).
+    fn long_jump(&mut self) {
+        self.apply_jump(LONG_JUMP)
+    }
+
+    /// Fork an independent deterministic child generator by cloning the current state
+    /// and advancing `self` by $2^{128}$ steps via `jump()`.
+    fn split(&mut self): Xoshiro256StarStar {
+        let child = *self
+        self.jump()
+        child
+    }
+
+    priv fn apply_jump(&mut self, poly: [u64; 4]) {
+        let mut s0: u64 = 0
+        let mut s1: u64 = 0
+        let mut s2: u64 = 0
+        let mut s3: u64 = 0
+        let mut i: usize = 0
+        while i < 4 {
+            let mut b: u32 = 0
+            while b < 64 {
+                if (poly[i] & ((1 as u64) << b)) != 0 {
+                    s0 = s0 ^ self.s[0]
+                    s1 = s1 ^ self.s[1]
+                    s2 = s2 ^ self.s[2]
+                    s3 = s3 ^ self.s[3]
+                }
+                let _ = self.next_u64()
+                b = b + 1
+            }
+            i = i + 1
+        }
+        self.s = [s0, s1, s2, s3]
+    }
+}
+
+Xoshiro256StarStar : RngCore {
+    fn next_u32(&mut self): u32 {
+        (self.next_u64() >> 32) as u32
+    }
+
+    fn next_u64(&mut self): u64 {
+        let result = self.s[1].wrapping_mul(5).rotate_left(7).wrapping_mul(9)
+        let t = self.s[1] << 17
+        self.s[2] = self.s[2] ^ self.s[0]
+        self.s[3] = self.s[3] ^ self.s[1]
+        self.s[1] = self.s[1] ^ self.s[2]
+        self.s[0] = self.s[0] ^ self.s[3]
+        self.s[2] = self.s[2] ^ t
+        self.s[3] = self.s[3].rotate_left(45)
+        result
+    }
+
+    fn fill_bytes(&mut self, dest: &mut List<u8>) {
+        fill_bytes_from_u64(self, dest)
+    }
+}

@@ -174,18 +174,6 @@ priv fn parse_port(text: str): Result<u16, DbError> {
     }
 }
 
-priv fn hex_digit(b: u8): Option<u8> {
-    if b >= 48 && b <= 57 {
-        Option.Some(b - 48)
-    } else if b >= 97 && b <= 102 {
-        Option.Some(b - 87)
-    } else if b >= 65 && b <= 70 {
-        Option.Some(b - 55)
-    } else {
-        Option.None
-    }
-}
-
 /// `text` with every `%XX` escape replaced by its byte. `+` is kept as it is.
 ///
 /// ```
@@ -194,29 +182,14 @@ priv fn hex_digit(b: u8): Option<u8> {
 /// assert(url.decode("%zz").is_err())
 /// ```
 fn decode(text: str): Result<String, DbError> {
-    let bytes = text.as_bytes()
-    let mut out = List<u8>.new()
-    let mut i: usize = 0
-    while i < bytes.len() {
-        let b = bytes[i]
-        if b == 37 {
-            if i + 2 >= bytes.len() {
-                return Result.Err(DbError.InvalidUrl(format("a % escape in {:?} is cut short", text)))
-            }
-            let hi = hex_digit(bytes[i + 1])
-            let lo = hex_digit(bytes[i + 2])
-            match (hi, lo) {
-                (Option.Some(h), Option.Some(l)) => out.push(h * 16 + l),
-                _ => return Result.Err(DbError.InvalidUrl(format("{:?} has a bad % escape", text))),
-            }
-            i = i + 3
-        } else {
-            out.push(b)
-            i = i + 1
-        }
-    }
-    match String.from_utf8(out) {
+    match percent_decode_str(text) {
         Result.Ok(s) => Result.Ok(s),
-        Result.Err(_) => Result.Err(DbError.InvalidUrl(format("{:?} does not decode to UTF-8", text))),
+        Result.Err(DecodeError.InvalidLength) => {
+            Result.Err(DbError.InvalidUrl(format("a % escape in {:?} is cut short", text)))
+        }
+        Result.Err(DecodeError.InvalidUtf8 { .. }) => {
+            Result.Err(DbError.InvalidUrl(format("{:?} does not decode to UTF-8", text)))
+        }
+        Result.Err(_) => Result.Err(DbError.InvalidUrl(format("{:?} has a bad % escape", text))),
     }
 }

@@ -846,21 +846,62 @@ keeps all of them; a module's own declaration or `use` of that name still hides 
 Tests: `std/src/text.bd`, `m24_stdlib/string_case_allocations`, `std/src/text.bd`,
 `m24_stdlib/string_split_alloc`, `m24_stdlib/string_split_borrow` (E0111), `m24_stdlib/string_split_escape` (E0122), `m24_stdlib/string_split_field` (E0120).
 
-## Encodings (issue #414)
+## Encodings (issues #414 and #543)
 
 ```
-error enum DecodeError { InvalidLength, InvalidCharacter { index: usize }, InvalidUtf8 { index: usize } }
+error enum DecodeError : Copy, Clone, Eq, Debug {
+    InvalidLength, InvalidCharacter { index: usize }, InvalidUtf8 { index: usize },
+    TrailingBits { index: usize }, InvalidInput,
+}
 
 fn str.to_utf8(self): List<u8>             fn String.to_utf8(self): List<u8>
 fn from_utf8(data: [u8]): Result<String, DecodeError>
 
-fn hex_encode(data: [u8]): String          fn hex_encode_upper(data: [u8]): String
+fn hex_encode(data: [u8]): String              fn hex_encode_upper(data: [u8]): String
+fn hex_encode_to(data: [u8], out: &mut String) fn hex_encode_upper_to(data: [u8], out: &mut String)
 fn hex_decode(text: str): Result<List<u8>, DecodeError>
+fn hex_decode_to(text: str, out: &mut List<u8>): Result<usize, DecodeError>
+fn hex_encode_ct(data: [u8]): String           fn hex_encode_upper_ct(data: [u8]): String
+fn hex_decode_ct(text: str): Result<List<u8>, DecodeError>
 
+struct Base64 : Copy, Clone, Eq, Debug         // BASE64, BASE64_NO_PAD, BASE64_URL, BASE64_URL_NO_PAD, BASE64_MIME
+enum Alphabet32 : Copy, Clone, Eq, Debug { Standard, ExtendedHex, Crockford }
+struct Base32 : Copy, Clone, Eq, Debug         // BASE32, BASE32_NO_PAD, BASE32_HEX, BASE32_HEX_NO_PAD, BASE32_CROCKFORD
+    // both (each `with_` returns the changed copy):
+    fn with_padding(self, pad: bool)            fn with_lenient(self, lenient: bool)
+    fn with_canonical(self, canonical: bool)
+    fn padding(self): bool    fn is_lenient(self): bool    fn is_canonical(self): bool
+    fn encoded_len(self, n: usize): usize
+    fn encode(self, data: [u8]): String         fn encode_to(self, data: [u8], out: &mut String)
+    fn decode(self, text: str): Result<List<u8>, DecodeError>
+    fn decode_to(self, text: str, out: &mut List<u8>): Result<usize, DecodeError>
+    fn encode_ct(self, data: [u8]): String      fn decode_ct(self, text: str): Result<List<u8>, DecodeError>
+    // Base64 only: with_line_length(self, length: usize), line_length(self): usize
+    // Base32 only: Base32.new(alphabet: Alphabet32, pad: bool), alphabet(self): Alphabet32
 fn base64_encode(data: [u8]): String       fn base64_url_encode(data: [u8]): String
 fn base64_decode(text: str): Result<List<u8>, DecodeError>
 fn base64_url_decode(text: str): Result<List<u8>, DecodeError>
 
+fn base58_encode(data: [u8]): String           fn base58_encode_to(data: [u8], out: &mut String)
+fn base58_decode(text: str): Result<List<u8>, DecodeError>
+fn base58_decode_to(text: str, out: &mut List<u8>): Result<usize, DecodeError>
+
+struct AsciiSet : Copy, Clone, Eq, Debug {
+    fn empty(): AsciiSet   fn add(self, b: u8): AsciiSet   fn remove(self, b: u8): AsciiSet
+    fn union(self, other: AsciiSet): AsciiSet   fn contains(self, b: u8): bool
+}
+const ASCII_CONTROLS, URL_FRAGMENT, URL_QUERY, URL_PATH, URL_USERINFO, URL_COMPONENT, URL_FORM,
+      URL_UNRESERVED, NON_ALPHANUMERIC: AsciiSet
+fn percent_encode(text: str, set: AsciiSet): String
+fn percent_encode_bytes(data: [u8], set: AsciiSet): String
+fn percent_encode_to(data: [u8], set: AsciiSet, out: &mut String)
+fn form_encode(text: str): String              fn form_encode_to(data: [u8], out: &mut String)
+fn percent_decode(text: str): Result<List<u8>, DecodeError>
+fn percent_decode_to(text: str, out: &mut List<u8>): Result<usize, DecodeError>
+fn percent_decode_lenient(text: str): List<u8>
+fn percent_decode_str(text: str): Result<String, DecodeError>
+fn form_decode(text: str): Result<String, DecodeError>
+fn form_decode_lenient(text: str): String
 fn url_encode(text: str): String
 fn url_decode(text: str): Result<String, DecodeError>
 
@@ -868,19 +909,87 @@ fn List<u8>.to_hex(self): String           fn List<u8>.to_base64(self): String
 fn List<u8>.to_base64_url(self): String    fn List<u8>.to_text(self): Result<String, DecodeError>
 ```
 
-Encoders take bytes as a `[u8]` view (`bytes[0..bytes.len()]`; the `List<u8>` methods do that for the whole list) and
-return a `String`. `hex_encode` writes lowercase digits, two per byte; `hex_decode` accepts either case. `base64_encode`
-is RFC 4648 section 4 with `=` padding to a multiple of four characters; `base64_url_encode` is section 5 (`-` and
-`_`) **without** padding. `base64_decode` needs the padding and the standard alphabet; `base64_url_decode` takes the
-URL-safe alphabet with or without padding. Neither checks that the unused bits of the last character are zero.
-`url_encode` writes every byte of the UTF-8 form of the text as `%XX` (uppercase) except `A-Z a-z 0-9 - . _ ~`;
-`url_decode` turns `%XX` (either case) back into bytes and leaves every other character, `+` included, as it is.
-`from_utf8` accepts exactly the well-formed UTF-8 byte sequences.
+These are the only encoders in the repository: the official packages (`protobuf`'s base64, `http`'s query strings,
+`db`'s `hex` and URL decoding) call them rather than keep their own (issue #543). `from_utf8` accepts exactly the
+well-formed UTF-8 byte sequences.
 
-A decoder reports the first problem: `InvalidLength` for an odd number of hex digits, a base64 text that cannot be a
-whole number of bytes or whose padding is wrong, or a `%` cut off by the end of the text; `InvalidCharacter { index }`
-for a character that does not belong (`index` is its byte offset in the text); `InvalidUtf8 { index }` for the byte
-offset where the bytes stop being UTF-8.
+**EN1 Buffers.** Encoders take bytes as a `[u8]` view (the `List<u8>` methods pass the whole list). Every encoder
+returns a new `String`, and has a `_to` form (`hex_encode_to`, `Base64.encode_to`, ...) that appends to a caller's
+`String`, reserving the room first, so nothing is allocated when the string already has it. Every decoder returns a new
+`List<u8>`, and has a `_to` form that appends to a caller's list and returns how many bytes it appended; on an error
+the list is truncated back to its length before the call. A fresh result allocates at most once, and an empty one not
+at all.
+
+**EN2 Errors.** A decoder reports the first problem it meets, reading left to right; every index is a byte offset in
+the text. `InvalidLength` is a count of digits that cannot spell whole bytes (an odd number of hexadecimal digits, a
+base64 count of 1 mod 4, a base32 count of 1, 3, or 6 mod 8), padding that is the wrong amount or missing where the
+configuration needs it, or a `%` escape cut off by the end of the text. `InvalidCharacter` is a character outside the
+alphabet (and not skipped, EN4), a digit after the padding, or the first non-digit of a `%` escape. `InvalidUtf8` is
+for the decoders that return text, at the offset in the decoded bytes. `TrailingBits` is a canonical decoder's report
+of non-zero unused bits in the last digit (at that digit). `InvalidInput` is the constant-time decoders' only report of
+a bad digit (EN6).
+
+**EN3 Hexadecimal.** Two digits per byte, most significant first; `hex_encode` writes lowercase, `hex_encode_upper`
+uppercase, and `hex_decode` takes either case and skips nothing.
+
+**EN4 Base64.** RFC 4648: `BASE64` and `BASE64_NO_PAD` use `+` and `/`, `BASE64_URL` and `BASE64_URL_NO_PAD` use `-` and
+`_`; a padding configuration completes the last group with `=` to four characters. `BASE64_MIME` is RFC 2045: the
+standard alphabet, padded, lines of 76 characters joined by CRLF with none after the last, and a lenient decoder.
+`with_line_length(n)` wraps any configuration (0: none), its decoder skips CR and LF anywhere, and `encoded_len` counts
+the line breaks. The decoder of a padded configuration needs the padding; that of an unpadded one takes it or its
+absence. A lenient decoder (`with_lenient(true)`) also takes the other alphabet's two digits, skips space, tab, CR, and
+LF, and takes padding or its absence; any other byte is still `InvalidCharacter`. A canonical decoder
+(`with_canonical(true)`) rejects non-zero unused bits, and in an unpadded configuration rejects `=`, so every byte
+string has one accepted text; the predefined configurations are not canonical. `base64_encode` and `base64_decode` are
+`BASE64`; `base64_url_encode` and `base64_url_decode` are `BASE64_URL_NO_PAD`.
+
+**EN5 Base32.** RFC 4648 section 6 (`A`-`Z`, `2`-`7`) and section 7 (`0`-`9`, `A`-`V`), and Crockford's alphabet (`0`-`9`
+and `A`-`Z` without `I`, `L`, `O`, `U`), each five bits per digit in RFC 4648's bit order; padding completes the last
+group to eight characters, and Crockford's is never padded. The RFC 4648 decoders take uppercase only unless lenient;
+leniency and canonical decoding are as for base64 (EN4). Crockford's decoder always takes either case, reads `O` as `0`
+and `I` and `L` as `1`, and skips `-`. Crockford's check symbol is not supported.
+
+**EN6 Constant time.** `hex_encode_ct`, `hex_encode_upper_ct`, `hex_decode_ct`, and the `encode_ct` and `decode_ct`
+methods compute every digit with arithmetic and masks, with no table lookup and no branch on a byte's value; only the
+length, the line breaks of a wrapped configuration, and the padding take branches, and those the length reveals anyway.
+A bad digit is collected into one flag and reported at the end as `InvalidInput`, without its position. The
+constant-time decoders take exactly the configuration's canonical text: its own alphabet (uppercase for RFC 4648
+base32; Crockford's still takes lowercase and its aliases), its padding, CRLF only where a wrapped encoder writes them,
+no other whitespace and no hyphens, and zero unused bits; a length that cannot be one is `InvalidLength`. Base32's
+encoder has no table, so its `encode_ct` is `encode`. This is a best effort in a compiled language, not a security
+claim: nothing stops the optimizer from introducing a branch.
+
+**EN7 Base58.** The Bitcoin alphabet (`1`-`9`, `A`-`Z`, `a`-`z` without `0`, `O`, `I`, `l`). The bytes are one big-endian
+number written in base 58, and every leading zero byte is one leading `1`; the time grows with the square of the
+length. There is no checksum (Base58Check) and no skipping of whitespace.
+
+**EN8 Percent-encoding.** An encoder writes every byte the set contains, and every byte from 128 up, as `%XX` with
+uppercase digits, and every other byte as itself; `percent_encode` encodes the UTF-8 bytes of a text. The sets follow
+the WHATWG URL standard's percent-encode sets, each also holding `%` so that decoding gives back what was encoded:
+`ASCII_CONTROLS` (0x00-0x1F, DEL, `%`), `URL_FRAGMENT` (and space `"` `<` `>` `` ` ``), `URL_QUERY` (`ASCII_CONTROLS`
+and space `"` `#` `<` `>`), `URL_PATH` (`URL_QUERY` and `?` `^` `` ` `` `{` `}`), `URL_USERINFO` (`URL_PATH` and `/` `:`
+`;` `=` `@` `[` `\` `]` `|`), `URL_COMPONENT` (`URL_USERINFO` and `$` `&` `+` `,`), `URL_FORM` (`URL_COMPONENT` and `!` `'`
+`(` `)` `~`), `URL_UNRESERVED` (every byte but RFC 3986's unreserved characters `A-Z a-z 0-9 - . _ ~`), and
+`NON_ALPHANUMERIC`. `form_encode` is `application/x-www-form-urlencoded`: `URL_FORM` with space written as `+`.
+`url_encode` is `percent_encode` with `URL_UNRESERVED`. A decoder turns `%XX` in either case into one byte and keeps
+every other byte, `+` included; `form_decode` and `form_decode_lenient` read `+` as a space. A bad escape is an error
+(EN2) except in the lenient decoders, which keep it as it is; `form_decode_lenient` also replaces bytes that are not
+UTF-8 with U+FFFD. `url_decode` is `percent_decode_str`.
+
+| Rule | Tests |
+| --- | --- |
+| EN1 | `std/src/encoding.bd` (the buffer tests); `m24_stdlib/encoding_allocations`; the runner's `_to` checks on every fixture line in `tests/encoding` |
+| EN2 | `tests/encoding/errors.vec`; the error cases in `std/src/encoding.bd` and `m24_stdlib/encoding_allocations` |
+| EN3 | `tests/encoding/rfc4648.vec` (`hex`, `hex-upper`); `std/src/encoding.bd` |
+| EN4 | `tests/encoding/rfc4648.vec` (RFC 4648 section 10, binary inputs, MIME), `errors.vec`; `std/src/encoding.bd` |
+| EN5 | `tests/encoding/rfc4648.vec`, `crockford.vec`, `errors.vec`; `std/src/encoding.bd` |
+| EN6 | every `both` line of the hexadecimal, base64, and base32 schemes through the `_ct` functions; `std/src/encoding.bd` |
+| EN7 | `tests/encoding/base58.vec` (Bitcoin Core's vectors); `std/src/encoding.bd` |
+| EN8 | `tests/encoding/percent.vec` (every set on every ASCII byte); `std/src/encoding.bd` |
+
+`python3 tests/check_encoding.py` runs the fixtures through `tests/encoding/runner`, checks every fixture line against
+`tests/encoding/reference.py` (Python's `base64` module and an independent base58 and percent-encoder) and that the
+generated fixtures are current, and runs 680 seeded random inputs across every scheme.
 
 ## Byte buffers (issue #413)
 
@@ -2784,7 +2893,7 @@ standard library"). The table names them as `std/src/<module>`, next to the conf
 | String capacity and editing | `std/src/text.bd`, `m24_stdlib/string_plus_unsupported` |
 | Map in-place operations | `std/src/map.bd`, `m24_stdlib/map_get_or_insert_borrow`, `m24_stdlib/map_get_mut_needs_eq` |
 | Map views, updates, and construction | `std/src/map.bd`, `map_borrowed_key`, `map_borrowed_key_type`, `m24_stdlib/map_get_or_needs_eq`, `m24_stdlib/map_with_capacity_allocator` |
-| Encodings | `std/src/encoding.bd`, `m24_stdlib/encoding_allocations` |
+| Encodings | `std/src/encoding.bd`, `m24_stdlib/encoding_allocations`, `tests/encoding` (`tests/check_encoding.py`) |
 | Readers and writers | `std/src/rw.bd`, `m24_stdlib/rw_reader_needs_read`, `std/src/rw.bd` |
 | Byte buffers | `std/src/bytes.bd`, `std/src/sync.bd`, `m24_stdlib/bytes_allocations`, `m24_stdlib/shared_get_view_outlives` |
 | `Once` and `Lazy` | `std/src/lazy.bd` |

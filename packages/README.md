@@ -83,6 +83,10 @@ Official packages today:
   zoneinfo, Windows mapping, and embedded fallback), explicit DST disambiguation, RFC 3339 / ISO 8601 / RFC 2822 /
   compile-time-checked `strftime` parsing and formatting, and `Serialize`/`Deserialize` support (issue #566;
   `packages/datetime/README.md`).
+- `rand` — seedable generators (`Pcg32`, `Xoshiro256StarStar`, `ChaCha8Rng`/`12`/`20`), direct OS-entropy CSPRNG
+  (`OsRng`), unbiased ranges, statistical distributions (normal, log-normal, exponential, Poisson, binomial, gamma,
+  beta, Bernoulli), $O(1)$ weighted choice (`WeightedIndex` via Vose's Alias Method), and shuffling/sampling for
+  `List<T>`, with reproducible seeded streams (issue #570; `packages/rand/README.md`).
 
 The database packages (issue #269; `spec/databases.md`):
 

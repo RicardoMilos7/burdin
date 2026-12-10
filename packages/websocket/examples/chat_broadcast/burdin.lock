@@ -18,7 +18,7 @@ dependencies = []
 name = "http"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:92464d9dc30e540c55e40929536ef2f6fb8c04917b00375932b07a0305a904d1"
+checksum = "sha256:da3d71c2529544139d4c974ef16085efe24825ec9482ef7757bf52c4201d6c21"
 dependencies = ["tls"]
 
 [[package]]
@@ -37,5 +37,5 @@ dependencies = ["openssl_link"]
 name = "websocket"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:70c2e2f4497728ba987773c541e680887482526cc52ca0fa1327483839a23c38"
+checksum = "sha256:ea3a5750d4ca9f05af3c055b1cb3fe24312c033be37778649f35c5f58aa320f8"
 dependencies = ["crypto", "http"]

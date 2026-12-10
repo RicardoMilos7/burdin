@@ -1,0 +1,8 @@
+# Known-answer stability vectors for the `rand` official package (issue #570).
+# Format: <generator_spec> <hex_output_0> <hex_output_1> <hex_output_2> <hex_output_3>
+pcg32_42_54 a15c02b7 7b47f409 ba1d3330 83d2f293
+pcg32_seed42 b98da936 487e1b11 c0004f96 91425ee7
+xoshiro_seed42 15780b2e0c2ec716 6104d9866d113a7e ae17533239e499a1 ecb8ad4703b360a1
+chacha8_seed42 87c91afc 31159ef9 b4169001 17559844
+chacha12_seed42 f392fa12 280b7b79 bc931d07 4dadef83
+chacha20_seed42 ec2d9054 99f66d7 f0082d5d e41b1cf0

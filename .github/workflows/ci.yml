@@ -435,6 +435,11 @@ jobs:
       - name: Check the dotenv package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_dotenv.py
+      # std's encodings (issues #414 and #543; spec/stdlib.md, "Encodings"): the tests/encoding fixtures (RFC 4648,
+      # base58, percent sets, errors) and seeded random vectors checked against Python's encoders.
+      - name: Check the std encodings
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_encoding.py
       # The `charset` official package (issue #544): WHATWG text encodings, streaming decoders, and fixtures.
       - name: Check the charset package
         if: matrix.part == 'tools-pkg'
@@ -443,6 +448,10 @@ jobs:
       - name: Check the datetime package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_datetime.py
+      # The `rand` official package (issue #570): PCG32, Xoshiro256**, ChaCha8/12/20, OsRng, distributions, and sampling.
+      - name: Check the rand package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_rand.py
         
       # The `config` official package (issue #542): declarative derive, layered sources, provenance errors, and reload.
       - name: Check the config package
@@ -1019,6 +1028,11 @@ jobs:
       - name: Check the dotenv package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_dotenv.py
+      # std's encodings (issues #414 and #543; spec/stdlib.md, "Encodings"): the tests/encoding fixtures (RFC 4648,
+      # base58, percent sets, errors) and seeded random vectors checked against Python's encoders.
+      - name: Check the std encodings
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_encoding.py
       # The `charset` official package (issue #544): WHATWG text encodings, streaming decoders, and fixtures.
       - name: Check the charset package
         if: matrix.part == 'tools-pkg'
@@ -1027,6 +1041,10 @@ jobs:
       - name: Check the datetime package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_datetime.py
+      # The `rand` official package (issue #570): PCG32, Xoshiro256**, ChaCha8/12/20, OsRng, distributions, and sampling.
+      - name: Check the rand package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_rand.py
       # The `config` official package (issue #542): declarative derive, layered sources, provenance errors, and reload.
       - name: Check the config package
         if: matrix.part == 'tools-pkg'
@@ -1670,6 +1688,11 @@ jobs:
       - name: Check the dotenv package
         if: matrix.part == 'tools-pkg'
         run: python tests/check_dotenv.py
+      # std's encodings (issues #414 and #543; spec/stdlib.md, "Encodings"): the tests/encoding fixtures (RFC 4648,
+      # base58, percent sets, errors) and seeded random vectors checked against Python's encoders.
+      - name: Check the std encodings
+        if: matrix.part == 'tools-pkg'
+        run: python tests/check_encoding.py
       # The `charset` official package (issue #544): WHATWG text encodings, streaming decoders, and fixtures.
       - name: Check the charset package
         if: matrix.part == 'tools-pkg'
@@ -1678,6 +1701,10 @@ jobs:
       - name: Check the datetime package
         if: matrix.part == 'tools-pkg'
         run: python tests/check_datetime.py
+      # The `rand` official package (issue #570): PCG32, Xoshiro256**, ChaCha8/12/20, OsRng, distributions, and sampling.
+      - name: Check the rand package
+        if: matrix.part == 'tools-pkg'
+        run: python tests/check_rand.py
       # The `config` official package (issue #542): declarative derive, layered sources, provenance errors, and reload.
       - name: Check the config package
         if: matrix.part == 'tools-pkg'

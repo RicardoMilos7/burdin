@@ -1,0 +1,659 @@
+// Statistical distributions: Uniform (unbiased), Bernoulli, Normal, LogNormal,
+// Exponential, Poisson, Binomial, Gamma, Beta, and WeightedIndex (Vose's Alias Method).
+
+use core.{RandError, RngCore, next_open01_f64, next_unit_f64, uniform_below_u64, uniform_below_usize}
+
+priv const PI: f64 = 3.14159265358979323846264338327950288
+priv const U64_MAX: u64 = 18446744073709551615
+
+/// Draw a standard normal variate $N(0, 1)$ using the Marsaglia polar method.
+priv fn sample_standard_normal<R: RngCore>(rng: &mut R): f64 {
+    loop {
+        let u = 2.0 * next_unit_f64(rng) - 1.0
+        let v = 2.0 * next_unit_f64(rng) - 1.0
+        let s = u * u + v * v
+        if s > 0.0 && s < 1.0 {
+            let mul = (-2.0 * s.ln() / s).sqrt()
+            return u * mul
+        }
+    }
+}
+
+/// Natural log of the Gamma function (Lanczos approximation, g = 7, n = 9).
+/// Used internally by PTRS (Poisson) and BTRS (Binomial) rejection samplers.
+priv fn ln_gamma_approx(z: f64): f64 {
+    let p: [f64; 9] = [
+        0.99999999999980993,
+        676.5203681218851,
+        -1259.1392167224028,
+        771.32342877765313,
+        -176.61502916214059,
+        12.507343278686905,
+        -0.13857109526572012,
+        9.9843695780195716e-6,
+        1.5056327351493116e-7,
+    ]
+    let x = z - 1.0
+    let mut a = p[0]
+    let mut i: usize = 1
+    while i < 9 {
+        a = a + p[i] / (x + (i as f64))
+        i = i + 1
+    }
+    let t = x + 7.5
+    0.5 * (2.0 * PI).ln() + (x + 0.5) * t.ln() - t + a.ln()
+}
+
+/// Uniform distribution over `u64` values without modulo bias.
+struct UniformU64 : Copy, Clone, Eq, Debug {
+    priv low: u64,
+    priv range: u64,
+    priv full_range: bool,
+}
+
+UniformU64 {
+    /// Uniform distribution over the half-open interval `[low, high)`.
+    fn new(low: u64, high: u64): Result<UniformU64, RandError> {
+        if low >= high {
+            return Result.Err(RandError.EmptyRange)
+        }
+        Result.Ok(UniformU64 { low: low, range: high - low, full_range: false })
+    }
+
+    /// Uniform distribution over the closed interval `[low, high]`.
+    fn new_inclusive(low: u64, high: u64): Result<UniformU64, RandError> {
+        if low > high {
+            return Result.Err(RandError.EmptyRange)
+        }
+        let span = high - low
+        if span == U64_MAX {
+            Result.Ok(UniformU64 { low: 0, range: 0, full_range: true })
+        } else {
+            Result.Ok(UniformU64 { low: low, range: span + 1, full_range: false })
+        }
+    }
+
+    /// Draw a sample from this distribution.
+    fn sample<R: RngCore>(&self, rng: &mut R): u64 {
+        if self.full_range {
+            rng.next_u64()
+        } else {
+            self.low.wrapping_add(uniform_below_u64(rng, self.range))
+        }
+    }
+}
+
+/// Uniform distribution over `i64` values without modulo bias.
+struct UniformI64 : Copy, Clone, Eq, Debug {
+    priv low: i64,
+    priv range: u64,
+    priv full_range: bool,
+}
+
+UniformI64 {
+    /// Uniform distribution over the half-open interval `[low, high)`.
+    fn new(low: i64, high: i64): Result<UniformI64, RandError> {
+        if low >= high {
+            return Result.Err(RandError.EmptyRange)
+        }
+        let range = (high as u64).wrapping_sub(low as u64)
+        Result.Ok(UniformI64 { low: low, range: range, full_range: false })
+    }
+
+    /// Uniform distribution over the closed interval `[low, high]`.
+    fn new_inclusive(low: i64, high: i64): Result<UniformI64, RandError> {
+        if low > high {
+            return Result.Err(RandError.EmptyRange)
+        }
+        let span = (high as u64).wrapping_sub(low as u64)
+        if span == U64_MAX {
+            Result.Ok(UniformI64 { low: low, range: 0, full_range: true })
+        } else {
+            Result.Ok(UniformI64 { low: low, range: span + 1, full_range: false })
+        }
+    }
+
+    /// Draw a sample from this distribution.
+    fn sample<R: RngCore>(&self, rng: &mut R): i64 {
+        if self.full_range {
+            rng.next_u64() as i64
+        } else {
+            let offset = uniform_below_u64(rng, self.range)
+            (self.low as u64).wrapping_add(offset) as i64
+        }
+    }
+}
+
+/// Uniform distribution over `usize` values without modulo bias.
+struct UniformUsize : Copy, Clone, Eq, Debug {
+    priv low: usize,
+    priv range: usize,
+}
+
+UniformUsize {
+    /// Uniform distribution over the half-open interval `[low, high)`.
+    fn new(low: usize, high: usize): Result<UniformUsize, RandError> {
+        if low >= high {
+            return Result.Err(RandError.EmptyRange)
+        }
+        Result.Ok(UniformUsize { low: low, range: high - low })
+    }
+
+    /// Uniform distribution over the closed interval `[low, high]`.
+    fn new_inclusive(low: usize, high: usize): Result<UniformUsize, RandError> {
+        if low > high {
+            return Result.Err(RandError.EmptyRange)
+        }
+        Result.Ok(UniformUsize { low: low, range: (high - low) + 1 })
+    }
+
+    /// Draw a sample from this distribution.
+    fn sample<R: RngCore>(&self, rng: &mut R): usize {
+        self.low + uniform_below_usize(rng, self.range)
+    }
+}
+
+/// Uniform distribution over `f64` values in `[low, high)`.
+struct UniformF64 : Copy, Clone, Debug {
+    priv low: f64,
+    priv span: f64,
+}
+
+UniformF64 {
+    /// Uniform distribution over `[low, high)`.
+    fn new(low: f64, high: f64): Result<UniformF64, RandError> {
+        if !low.is_finite() || !high.is_finite() {
+            return Result.Err(RandError.InvalidParameter(String.from("bounds must be finite")))
+        }
+        if low >= high {
+            return Result.Err(RandError.EmptyRange)
+        }
+        let span = high - low
+        if !span.is_finite() {
+            return Result.Err(RandError.InvalidParameter(String.from("range span overflows f64")))
+        }
+        Result.Ok(UniformF64 { low: low, span: span })
+    }
+
+    /// Draw a sample in `[low, high)`.
+    fn sample<R: RngCore>(&self, rng: &mut R): f64 {
+        self.low + next_unit_f64(rng) * self.span
+    }
+}
+
+/// Bernoulli distribution: returns `true` with probability `p` and `false` with `1 - p`.
+struct Bernoulli : Copy, Clone, Debug {
+    priv p: f64,
+}
+
+Bernoulli {
+    /// Create a Bernoulli distribution with probability `p` in `[0.0, 1.0]`.
+    fn new(p: f64): Result<Bernoulli, RandError> {
+        if !p.is_finite() || p < 0.0 || p > 1.0 {
+            return Result.Err(RandError.InvalidParameter(String.from("probability p must be in [0.0, 1.0]")))
+        }
+        Result.Ok(Bernoulli { p: p })
+    }
+
+    /// Create a Bernoulli distribution with probability `numerator / denominator`.
+    fn from_ratio(numerator: u32, denominator: u32): Result<Bernoulli, RandError> {
+        if denominator == 0 || numerator > denominator {
+            return Result.Err(
+                RandError.InvalidParameter(String.from("ratio requires denominator > 0 and numerator <= denominator")),
+            )
+        }
+        Result.Ok(Bernoulli { p: (numerator as f64) / (denominator as f64) })
+    }
+
+    /// Return the success probability `p`.
+    fn p(&self): f64 {
+        self.p
+    }
+
+    /// Draw a boolean sample.
+    fn sample<R: RngCore>(&self, rng: &mut R): bool {
+        if self.p <= 0.0 {
+            return false
+        }
+        if self.p >= 1.0 {
+            return true
+        }
+        next_unit_f64(rng) < self.p
+    }
+}
+
+/// Normal (Gaussian) distribution $N(\mu, \sigma^2)$.
+struct Normal : Copy, Clone, Debug {
+    priv mean: f64,
+    priv std_dev: f64,
+}
+
+Normal {
+    /// Create a Normal distribution with given `mean` and `std_dev >= 0.0`.
+    fn new(mean: f64, std_dev: f64): Result<Normal, RandError> {
+        if !mean.is_finite() || !std_dev.is_finite() || std_dev < 0.0 {
+            return Result.Err(
+                RandError.InvalidParameter(String.from("mean must be finite and std_dev must be finite and >= 0.0")),
+            )
+        }
+        Result.Ok(Normal { mean: mean, std_dev: std_dev })
+    }
+
+    /// Standard normal distribution $N(0, 1)$.
+    fn standard(): Normal {
+        Normal { mean: 0.0, std_dev: 1.0 }
+    }
+
+    /// Return the mean $\mu$.
+    fn mean(&self): f64 {
+        self.mean
+    }
+
+    /// Return the standard deviation $\sigma$.
+    fn std_dev(&self): f64 {
+        self.std_dev
+    }
+
+    /// Draw a sample from $N(\mu, \sigma^2)$.
+    fn sample<R: RngCore>(&self, rng: &mut R): f64 {
+        if self.std_dev == 0.0 {
+            return self.mean
+        }
+        self.mean + self.std_dev * sample_standard_normal(rng)
+    }
+}
+
+/// Log-normal distribution $\exp(N(\mu, \sigma^2))$.
+struct LogNormal : Copy, Clone, Debug {
+    priv inner: Normal,
+}
+
+LogNormal {
+    /// Create a LogNormal distribution with underlying normal parameters `mu` and `sigma >= 0.0`.
+    fn new(mu: f64, sigma: f64): Result<LogNormal, RandError> {
+        let inner = Normal.new(mu, sigma)?
+        Result.Ok(LogNormal { inner: inner })
+    }
+
+    /// Draw a sample from the log-normal distribution.
+    fn sample<R: RngCore>(&self, rng: &mut R): f64 {
+        self.inner.sample(rng).exp()
+    }
+}
+
+/// Exponential distribution with rate parameter $\lambda > 0$ (mean $1 / \lambda$).
+struct Exponential : Copy, Clone, Debug {
+    priv lambda: f64,
+}
+
+Exponential {
+    /// Create an Exponential distribution with rate `lambda > 0.0`.
+    fn new(lambda: f64): Result<Exponential, RandError> {
+        if !lambda.is_finite() || lambda <= 0.0 {
+            return Result.Err(RandError.InvalidParameter(String.from("lambda must be finite and > 0.0")))
+        }
+        Result.Ok(Exponential { lambda: lambda })
+    }
+
+    /// Return the rate parameter $\lambda$.
+    fn lambda(&self): f64 {
+        self.lambda
+    }
+
+    /// Draw a sample from $\text{Exp}(\lambda)$.
+    fn sample<R: RngCore>(&self, rng: &mut R): f64 {
+        -next_open01_f64(rng).ln() / self.lambda
+    }
+}
+
+/// Poisson distribution with mean and variance $\lambda \ge 0$.
+///
+/// Uses Knuth's exact algorithm for $\lambda < 30$ and Hörmann's PTRS rejection method
+/// for $\lambda \ge 30$, giving $O(1)$ expected time for arbitrarily large $\lambda$.
+struct Poisson : Copy, Clone, Debug {
+    priv lambda: f64,
+}
+
+Poisson {
+    /// Create a Poisson distribution with mean `lambda >= 0.0`.
+    fn new(lambda: f64): Result<Poisson, RandError> {
+        if !lambda.is_finite() || lambda < 0.0 {
+            return Result.Err(RandError.InvalidParameter(String.from("lambda must be finite and >= 0.0")))
+        }
+        Result.Ok(Poisson { lambda: lambda })
+    }
+
+    /// Return the mean $\lambda$.
+    fn lambda(&self): f64 {
+        self.lambda
+    }
+
+    /// Draw a sample from $\text{Poisson}(\lambda)$.
+    fn sample<R: RngCore>(&self, rng: &mut R): u64 {
+        if self.lambda == 0.0 {
+            return 0
+        }
+        if self.lambda < 30.0 {
+            let l = (-self.lambda).exp()
+            let mut k: u64 = 0
+            let mut p = 1.0
+            loop {
+                k = k + 1
+                p = p * next_open01_f64(rng)
+                if p <= l {
+                    return k - 1
+                }
+            }
+        }
+        // Hörmann (1993) PTRS transformed rejection algorithm for large lambda.
+        let lam = self.lambda
+        let s = lam.sqrt()
+        let b = 0.931 + 2.53 * s
+        let a = -0.059 + 0.02483 * b
+        let inv_alpha = 1.1239 + 1.1328 / (b - 3.4)
+        let v_r = 0.9277 - 3.6224 / (b - 2.0)
+        let log_lam = lam.ln()
+        loop {
+            let u = next_unit_f64(rng) - 0.5
+            let v = next_open01_f64(rng)
+            let us = 0.5 - u.abs()
+            let k_f = ((2.0 * a / us + b) * u + lam + 0.43).floor()
+            if k_f < 0.0 {
+                continue
+            }
+            if us >= 0.07 && v <= v_r {
+                return k_f as u64
+            }
+            if k_f < 10.0 && us < 0.013 && v > us {
+                continue
+            }
+            let lhs = (v * inv_alpha / (a / (us * us) + b)).ln()
+            let rhs = -lam + k_f * log_lam - ln_gamma_approx(k_f + 1.0)
+            if lhs <= rhs {
+                return k_f as u64
+            }
+        }
+    }
+}
+
+/// Binomial distribution $\text{Binomial}(n, p)$.
+///
+/// Uses exact waiting-time sampling when $n \cdot \min(p, 1-p) < 10$ and Hörmann's BTRS
+/// transformed rejection algorithm for larger $n \cdot p$.
+struct Binomial : Copy, Clone, Debug {
+    priv n: u64,
+    priv p: f64,
+}
+
+Binomial {
+    /// Create a Binomial distribution with `n` trials and success probability `p` in `[0.0, 1.0]`.
+    fn new(n: u64, p: f64): Result<Binomial, RandError> {
+        if !p.is_finite() || p < 0.0 || p > 1.0 {
+            return Result.Err(RandError.InvalidParameter(String.from("probability p must be in [0.0, 1.0]")))
+        }
+        Result.Ok(Binomial { n: n, p: p })
+    }
+
+    /// Return the number of trials `n`.
+    fn n(&self): u64 {
+        self.n
+    }
+
+    /// Return the success probability `p`.
+    fn p(&self): f64 {
+        self.p
+    }
+
+    /// Draw a sample from $\text{Binomial}(n, p)$.
+    fn sample<R: RngCore>(&self, rng: &mut R): u64 {
+        if self.n == 0 || self.p <= 0.0 {
+            return 0
+        }
+        if self.p >= 1.0 {
+            return self.n
+        }
+        let flipped = self.p > 0.5
+        let p = if flipped { 1.0 - self.p } else { self.p }
+        let n_f = self.n as f64
+        let np = n_f * p
+        let result = if np < 10.0 {
+            // Exact geometric waiting-time algorithm.
+            let q_ln = (1.0 - p).ln()
+            let mut k: u64 = 0
+            let mut sum = 0.0
+            loop {
+                let g = (next_open01_f64(rng).ln() / q_ln).floor() + 1.0
+                sum = sum + g
+                if sum > n_f {
+                    break
+                }
+                k = k + 1
+            }
+            k
+        } else {
+            // Hörmann (1993) BTRS transformed rejection algorithm.
+            let q = 1.0 - p
+            let spq = (np * q).sqrt()
+            let b = 1.15 + 2.53 * spq
+            let a = -0.0873 + 0.0248 * b + 0.01 * p
+            let c = np + 0.5
+            let v_r = 0.92 - 4.2 / b
+            let alpha = (2.83 + 5.1 / b) * spq
+            let lpq = (p / q).ln()
+            let m = ((n_f + 1.0) * p).floor()
+            let h = ln_gamma_approx(m + 1.0) + ln_gamma_approx(n_f - m + 1.0)
+            let mut out: u64 = 0
+            loop {
+                let u = next_unit_f64(rng) - 0.5
+                let v = next_open01_f64(rng)
+                let us = 0.5 - u.abs()
+                let k_f = ((2.0 * a / us + b) * u + c).floor()
+                if k_f < 0.0 || k_f > n_f {
+                    continue
+                }
+                if us >= 0.07 && v <= v_r {
+                    out = k_f as u64
+                    break
+                }
+                let v_scaled = v * alpha / (a / (us * us) + b)
+                let rhs = h - ln_gamma_approx(k_f + 1.0) - ln_gamma_approx(n_f - k_f + 1.0) + (k_f - m) * lpq
+                if v_scaled.ln() <= rhs {
+                    out = k_f as u64
+                    break
+                }
+            }
+            out
+        }
+        if flipped {
+            self.n - result
+        } else {
+            result
+        }
+    }
+}
+
+/// Gamma distribution $\text{Gamma}(\alpha, \theta)$ with `shape` $\alpha > 0$ and `scale` $\theta > 0$.
+///
+/// Uses Marsaglia & Tsang's method (2000) for $\alpha \ge 1$ and the Ahrens-Dieter boost
+/// for $0 < \alpha < 1$.
+struct Gamma : Copy, Clone, Debug {
+    priv shape: f64,
+    priv scale: f64,
+}
+
+Gamma {
+    /// Create a Gamma distribution with `shape > 0.0` and `scale > 0.0`.
+    fn new(shape: f64, scale: f64): Result<Gamma, RandError> {
+        if !shape.is_finite() || shape <= 0.0 || !scale.is_finite() || scale <= 0.0 {
+            return Result.Err(RandError.InvalidParameter(String.from("shape and scale must be finite and > 0.0")))
+        }
+        Result.Ok(Gamma { shape: shape, scale: scale })
+    }
+
+    /// Return the shape parameter $\alpha$.
+    fn shape(&self): f64 {
+        self.shape
+    }
+
+    /// Return the scale parameter $\theta$.
+    fn scale(&self): f64 {
+        self.scale
+    }
+
+    priv fn sample_unit_ge1<R: RngCore>(shape: f64, rng: &mut R): f64 {
+        let d = shape - 1.0 / 3.0
+        let c = 1.0 / (9.0 * d).sqrt()
+        loop {
+            let mut x = 0.0
+            let mut v = 0.0
+            loop {
+                x = sample_standard_normal(rng)
+                v = 1.0 + c * x
+                if v > 0.0 {
+                    break
+                }
+            }
+            v = v * v * v
+            let u = next_open01_f64(rng)
+            let x2 = x * x
+            if u < 1.0 - 0.0331 * x2 * x2 {
+                return d * v
+            }
+            if u.ln() < 0.5 * x2 + d * (1.0 - v + v.ln()) {
+                return d * v
+            }
+        }
+    }
+
+    /// Draw a sample from $\text{Gamma}(\alpha, \theta)$.
+    fn sample<R: RngCore>(&self, rng: &mut R): f64 {
+        if self.shape >= 1.0 {
+            Gamma.sample_unit_ge1(self.shape, rng) * self.scale
+        } else {
+            let g = Gamma.sample_unit_ge1(self.shape + 1.0, rng)
+            let u = next_open01_f64(rng)
+            g * u.powf(1.0 / self.shape) * self.scale
+        }
+    }
+}
+
+/// Beta distribution $\text{Beta}(\alpha, \beta)$ on $[0, 1]$.
+struct Beta : Copy, Clone, Debug {
+    priv gamma_a: Gamma,
+    priv gamma_b: Gamma,
+}
+
+Beta {
+    /// Create a Beta distribution with `alpha > 0.0` and `beta > 0.0`.
+    fn new(alpha: f64, beta: f64): Result<Beta, RandError> {
+        let ga = Gamma.new(alpha, 1.0)?
+        let gb = Gamma.new(beta, 1.0)?
+        Result.Ok(Beta { gamma_a: ga, gamma_b: gb })
+    }
+
+    /// Draw a sample in `[0.0, 1.0]`.
+    fn sample<R: RngCore>(&self, rng: &mut R): f64 {
+        let x = self.gamma_a.sample(rng)
+        let y = self.gamma_b.sample(rng)
+        x / (x + y)
+    }
+}
+
+/// Discrete weighted distribution over indices `0..weights.len()`.
+///
+/// Precomputes Vose's Alias Method tables in $O(n)$ time so every `sample` call runs in $O(1)$.
+struct WeightedIndex : Clone, Debug {
+    priv prob: List<f64>,
+    priv alias: List<usize>,
+    priv total: f64,
+}
+
+WeightedIndex {
+    /// Build a `WeightedIndex` from a non-empty slice of non-negative finite weights
+    /// with a strictly positive sum.
+    fn new(weights: [f64]): Result<WeightedIndex, RandError> {
+        let n = weights.len()
+        if n == 0 {
+            return Result.Err(RandError.InvalidWeights(String.from("weights must not be empty")))
+        }
+        let mut total = 0.0
+        let mut i: usize = 0
+        while i < n {
+            let w = weights[i]
+            if !w.is_finite() || w < 0.0 {
+                return Result.Err(RandError.InvalidWeights(String.from("weights must be finite and >= 0.0")))
+            }
+            total = total + w
+            i = i + 1
+        }
+        if !total.is_finite() || total <= 0.0 {
+            return Result.Err(RandError.InvalidWeights(String.from("sum of weights must be finite and > 0.0")))
+        }
+
+        let mut prob = List<f64>.new()
+        let mut alias = List<usize>.new()
+        let mut scaled = List<f64>.new()
+        let mut small = List<usize>.new()
+        let mut large = List<usize>.new()
+
+        let n_f = n as f64
+        i = 0
+        while i < n {
+            prob.push(0.0)
+            alias.push(0)
+            let s = (weights[i] * n_f) / total
+            scaled.push(s)
+            if s < 1.0 {
+                small.push(i)
+            } else {
+                large.push(i)
+            }
+            i = i + 1
+        }
+
+        while !small.is_empty() && !large.is_empty() {
+            let l = small.pop().unwrap()
+            let g = large.pop().unwrap()
+            prob[l] = scaled[l]
+            alias[l] = g
+            scaled[g] = (scaled[g] + scaled[l]) - 1.0
+            if scaled[g] < 1.0 {
+                small.push(g)
+            } else {
+                large.push(g)
+            }
+        }
+        while !large.is_empty() {
+            let g = large.pop().unwrap()
+            prob[g] = 1.0
+            alias[g] = g
+        }
+        while !small.is_empty() {
+            let l = small.pop().unwrap()
+            prob[l] = 1.0
+            alias[l] = l
+        }
+
+        Result.Ok(WeightedIndex { prob: prob, alias: alias, total: total })
+    }
+
+    /// Number of weighted choices.
+    fn len(&self): usize {
+        self.prob.len()
+    }
+
+    /// Sum of all weights.
+    fn total_weight(&self): f64 {
+        self.total
+    }
+
+    /// Draw an index in `0..self.len()` in $O(1)$ time.
+    fn sample<R: RngCore>(&self, rng: &mut R): usize {
+        let i = uniform_below_usize(rng, self.prob.len())
+        if next_unit_f64(rng) < self.prob[i] {
+            i
+        } else {
+            self.alias[i]
+        }
+    }
+}

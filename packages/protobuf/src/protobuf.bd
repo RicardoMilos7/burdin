@@ -273,6 +273,11 @@ test "base64 and camelCase helpers" {
     assert_eq(decoded.len(), 5)?
     assert_eq(decoded[0], 104)?
     assert_eq(decoded[4], 111)?
+    // Proto3 JSON accepts the URL-safe alphabet, missing padding, and whitespace.
+    assert_eq(base64_decode("-_8").unwrap(), base64_decode("+/8=").unwrap())?
+    assert_eq(base64_decode(" aGVs\nbG8 ").unwrap(), decoded)?
+    assert(base64_decode("aGVs*").is_err())?
+    assert(base64_decode("a").is_err())?
 
     assert_eq(snake_to_lower_camel("first_name").as_str(), "firstName")?
     assert_eq(snake_to_pascal("contact_info").as_str(), "ContactInfo")?

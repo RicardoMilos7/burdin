@@ -35,7 +35,51 @@ prints the address (`burdin std --open` also opens a browser).
 
 - **`String` and `str`.** Building, editing, searching, splitting, and trimming text. A `str` is a view, and a `String`
   owns its text. `String + str` builds a new `String`, and a `String` compares with a `str` in either order.
-- **Encodings and byte buffers.** UTF-8 checks, checked slicing, and byte buffers for binary data.
+- **Encodings and byte buffers.** UTF-8 checks, checked slicing, and byte buffers for binary data, and the
+  byte-to-text encodings below.
+
+### Encodings
+
+Every encoding is in `std`, with nothing to import: hexadecimal; base64 with the standard or URL-safe alphabet, with
+or without padding, lenient or canonical decoding, and MIME line wrapping; base32 (RFC 4648, "base32hex", and
+Crockford's); base58 with the Bitcoin alphabet; and percent-encoding with a chosen set of bytes to escape
+(`ASCII_CONTROLS`, `URL_FRAGMENT`, `URL_QUERY`, `URL_PATH`, `URL_USERINFO`, `URL_COMPONENT`, `URL_FORM`,
+`URL_UNRESERVED`, `NON_ALPHANUMERIC`, or an `AsciiSet` of your own), plus the form encoding with `+` for space.
+`hex_encode`, `base64_encode`, `url_encode`, and their decoders are the short names for the common cases.
+
+```burdin
+fn main() {
+    let data = "any carnal pleasure".as_bytes()
+    println(hex_encode(data))
+    println(BASE64.encode(data))
+    println(BASE64_URL_NO_PAD.encode(data))
+    println(BASE32.encode(data))
+    println(base58_encode(data))
+    println(percent_encode("a b/c?d", URL_COMPONENT))
+    println(form_encode("name=J. Doe & co"))
+
+    let back = BASE64.decode("YW55IGNhcm5hbCBwbGVhc3VyZQ==").unwrap()
+    assert_eq(back, data.to_list())
+    match BASE64.decode("YW55=") {
+        Result.Ok(_) => {},
+        Result.Err(e) => println("error: {e}"),
+    }
+
+    // Reuse one buffer.
+    let mut line = String.new()
+    for chunk in ["ab", "cd"] {
+        line.clear()
+        hex_encode_to(chunk.as_bytes(), &mut line)
+        println(line)
+    }
+}
+```
+
+Each encoder also has a `_to` form that appends to a `String` you pass, and each decoder one that appends to a
+`List<u8>`. Hexadecimal, base64, and base32 have constant-time forms (`hex_encode_ct`, `BASE64.decode_ct`, ...) for
+secrets: they read every byte the same way and report a bad one without saying where. A failed decode is a
+`DecodeError` with the byte offset of the problem: an invalid character, a length or padding that cannot be whole
+bytes, invalid UTF-8, or non-zero unused bits that a canonical decoder (`BASE64.with_canonical(true)`) rejects.
 
 ## Collections
 
@@ -127,7 +171,7 @@ to a C function is `unsafe`. See [coming from C and C++](/coming-from/c-and-cpp/
 ## Official packages
 
 Some libraries ship with the compiler. A `use` line loads one, with no entry in `burdin.toml`: `use json`. The official
-packages are `json`, `bincode`, `toml`, `csv`, `yaml`, `xml`, `ini`, `dotenv`, `charset`, `config`, `datetime`, `msgpack`, `cbor`, `protobuf`, `http`, `tls`, `regex`, `crypto`, `x509`, `args`, `math`, `compress`, `archive`, and the database packages `db`, `sqlite`, `postgres`, `mysql`, `mssql`, `redis`, and `mongodb`. Their specifications are in the repository:
+packages are `json`, `bincode`, `toml`, `csv`, `yaml`, `xml`, `ini`, `dotenv`, `charset`, `config`, `datetime`, `msgpack`, `cbor`, `protobuf`, `http`, `tls`, `regex`, `crypto`, `x509`, `args`, `math`, `rand`, `compress`, `archive`, and the database packages `db`, `sqlite`, `postgres`, `mysql`, `mssql`, `redis`, and `mongodb`. Their specifications are in the repository:
 [packages](https://github.com/RicardoMilos7/burdin/blob/main/spec/packages.md),
 [http](https://github.com/RicardoMilos7/burdin/blob/main/spec/http-client.md),
 [crypto](https://github.com/RicardoMilos7/burdin/blob/main/spec/crypto.md),
