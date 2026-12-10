@@ -10,6 +10,11 @@ use float16
 use float16.{f16_to_f32, f16_to_f64, f32_to_f16, f64_to_f16_exact, f64_to_f32_exact}
 use reader
 use reader.Reader
+use std.atomic.AtomicUsize
+use std.marker.{Send, Sync}
+use std.sort.sort_by
+use std.sync.Mutex
+use std.task
 use types
 use types.{
     EncodeMode,
@@ -111,6 +116,117 @@ fn decode_value_with_limits(data: [u8], limits: Limits): Result<Value, DeError> 
         return Result.Err(DeError.new(format("byte offset {}: trailing bytes after value", r.offset())))
     }
     Result.Ok(value)
+}
+
+// ----- parallel batch API --------------------------------------------------------------------------------------
+
+priv const PAR_MIN_ITEMS: usize = 16
+priv const PAR_MAX_CHUNKS: usize = 32
+
+priv fn par_chunks<Out: Send, F: Fn(usize, usize): Result<List<Out>, DeError> + Sync>(
+    len: usize,
+    f: &F,
+): Result<List<Out>, DeError> {
+    if len == 0 {
+        return Result.Ok(List<Out>.new())
+    }
+    if len <= PAR_MIN_ITEMS {
+        return f(0, len)
+    }
+    let mut size: usize = (len + PAR_MAX_CHUNKS - 1) / PAR_MAX_CHUNKS
+    if size < 8 {
+        size = 8
+    }
+    let count: usize = (len + size - 1) / size
+    let slots = Mutex.new(List<(usize, Result<List<Out>, DeError>)>.new())
+    let ticket = AtomicUsize.new(0)
+    task.scope(|s| {
+        let mut started: usize = 0
+        while started < count {
+            s.spawn(|| {
+                let index = ticket.fetch_add(1)
+                let lo: usize = index * size
+                let mut hi: usize = lo + size
+                if hi > len {
+                    hi = len
+                }
+                let res: Result<List<Out>, DeError> = f(lo, hi)
+                slots.lock(|list| { list.push((index, res)) })
+            })
+            started = started + 1
+        }
+    })
+    let mut parts = slots.into_inner()
+    parts.sort_by(|a, b| a.0.cmp(&b.0))
+    let mut out = List<Out>.with_capacity(len)
+    for part in parts.into_iter() {
+        let chunk = part.1?
+        for item in chunk.into_iter() {
+            out.push(item)
+        }
+    }
+    Result.Ok(out)
+}
+
+/// Encodes each value in `values` to CBOR bytes in parallel using `EncodeMode.Standard`, preserving order.
+fn to_bytes_par<T: Serialize + Sync>(values: &List<T>): Result<List<List<u8>>, DeError> {
+    to_bytes_par_with_mode(values, EncodeMode.Standard)
+}
+
+/// Encodes each value in `values` to deterministic CBOR bytes in parallel, preserving order.
+fn to_bytes_deterministic_par<T: Serialize + Sync>(values: &List<T>): Result<List<List<u8>>, DeError> {
+    to_bytes_par_with_mode(values, EncodeMode.Deterministic)
+}
+
+/// Encodes each value in `values` to CBOR bytes in parallel using `mode`, preserving order.
+fn to_bytes_par_with_mode<T: Serialize + Sync>(
+    values: &List<T>,
+    mode: EncodeMode,
+): Result<List<List<u8>>, DeError> {
+    par_chunks(
+        values.len(),
+        &(
+            |lo, hi| {
+                let mut chunk = List<List<u8>>.with_capacity(hi - lo)
+                let mut i = lo
+                while i < hi {
+                    chunk.push(to_bytes_with_mode(&values[i], mode)?)
+                    i = i + 1
+                }
+                let ok: Result<List<List<u8>>, DeError> = Result.Ok(chunk)
+                ok
+            }
+        ),
+    )
+}
+
+/// Decodes each CBOR byte buffer in `inputs` in parallel using default `Limits`, preserving order
+/// and reporting the first error in index order.
+fn from_bytes_par<T: Deserialize + Send>(inputs: &List<List<u8>>): Result<List<T>, DeError> {
+    from_bytes_par_with_limits(inputs, Limits.default())
+}
+
+/// Decodes each CBOR byte buffer in `inputs` in parallel using `limits`, preserving order
+/// and reporting the first error in index order.
+fn from_bytes_par_with_limits<T: Deserialize + Send>(
+    inputs: &List<List<u8>>,
+    limits: Limits,
+): Result<List<T>, DeError> {
+    par_chunks(
+        inputs.len(),
+        &(
+            |lo, hi| {
+                let mut chunk = List<T>.with_capacity(hi - lo)
+                let mut i = lo
+                while i < hi {
+                    chunk.push(from_bytes_with_limits<T>(inputs[i].as_slice(), limits)?)
+                    i = i + 1
+                }
+                let ok: Result<List<T>, DeError> = Result.Ok(chunk)
+                ok
+            }
+        ),
+    )
 }
 
 // ----- inline tests --------------------------------------------------------------------------------------------
@@ -324,4 +440,40 @@ test "duplicate map keys rejected in deterministic mode" {
     entries.push((Value.Unsigned(1), Value.Text(String.from("b"))))
     let m = Value.Map(entries)
     assert(encode_value_deterministic(&m).is_err())?
+}
+
+test "parallel batch encode and decode matches sequential" {
+    let mut items = List<SampleItem>.new()
+    let mut i: u16 = 0
+    while i < 64 {
+        items.push(SampleItem {
+            zeta: format("item-{}", i),
+            a: i,
+            bb: (i % 2) == 0,
+            score: (i as f64) * 1.5,
+        })
+        i = i + 1
+    }
+    let par_enc = to_bytes_par(&items).unwrap()
+    assert_eq(par_enc.len(), items.len())?
+    let mut j: usize = 0
+    while j < items.len() {
+        assert_eq(par_enc[j], to_bytes(&items[j]).unwrap())?
+        j = j + 1
+    }
+    let par_dec = from_bytes_par<SampleItem>(&par_enc).unwrap()
+    assert_eq(par_dec, items)?
+
+    // Deterministic first error reporting
+    let mut bad_inputs = par_enc
+    let mut bad1 = List<u8>.new()
+    bad1.push(0xFF)
+    let mut bad2 = List<u8>.new()
+    bad2.push(0x1E)
+    bad_inputs[7] = bad1
+    bad_inputs[42] = bad2
+    let res: Result<List<SampleItem>, DeError> = from_bytes_par(&bad_inputs)
+    assert(res.is_err())?
+    let seq_err = from_bytes<SampleItem>(bad_inputs[7].as_slice()).unwrap_err()
+    assert_eq(format("{}", res.unwrap_err()), format("{}", seq_err))?
 }

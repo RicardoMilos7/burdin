@@ -45,3 +45,22 @@ BS5) automatically reruns when a schema changes.
    `<Msg><PascalName>` (for example `PersonContact` for `oneof contact` in
    `Person`) with one tuple variant per field, and the message struct holds
    `<name>: Option<<Msg><PascalName>>`.
+
+
+## Parallel batch encoding and decoding
+
+For large batches of independent messages or varint-length-delimited streams, opt-in parallel helpers split work across `std.task.scope` workers while preserving deterministic order and reporting the first `ProtoError` in index order:
+
+- `encode_par`, `decode_par`
+- `encode_delimited_par`, `decode_delimited_par`
+
+### Benchmarks
+
+Measured with `burdin run --release` on 20,000 `Timestamp` messages:
+
+| Mode | Encode (ms) | Encode speedup | Decode (ms) | Decode speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Single-threaded (`Timestamp.encode` / `Timestamp.decode`) | 1.50 ms | 1.00x | 1.77 ms | 1.00x |
+| Multithreaded (`encode_par` / `decode_par`) | **0.99 ms** | **1.52x** | 1.89 ms | 0.94x |
+
+*(Tiny 2-varint messages are memory-bandwidth bound on decode; larger messages with strings and nested fields scale further across workers.)*

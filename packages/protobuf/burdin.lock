@@ -6,7 +6,7 @@ version = 1
 name = "json"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:1c2db2fe1b9a47204ad877e17283b62bdae38d8f16d8e3a4189105b3ee971bfe"
+checksum = "sha256:9271341bdd4c609474875e2f88d3d7af3368eff2448cc97e7dee404e7671a5fe"
 dependencies = []
 
 [[package]]

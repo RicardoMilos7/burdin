@@ -121,3 +121,20 @@ back as it is read, and compare with writing the whole list), `semicolon`, `nohe
 (malformed input, one document per file), each with an `.expected` golden. It also checks the implicit `use csv` load and
 the official pin in `burdin.lock`. The `test` items in
 `src/csv.bd` run the writer errors and the hand-written sequence record (`tests/check_source_tests.py`).
+
+
+## Parallel encoding and decoding
+
+For large CSV tables, opt-in parallel helpers split rows across `std.task.scope` workers (preserving headers, quoted fields with embedded newlines, deterministic row order, and exact `DeError` reporting):
+
+- `to_string_par`, `to_string_par_with`
+- `from_str_par`, `from_str_par_with`
+
+### Benchmarks
+
+Measured with `burdin run --release` on 20,000 `Record` rows (`u64`, `String` name/email, `bool`, `f64`):
+
+| Mode | Encode (ms) | Encode speedup | Decode (ms) | Decode speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Single-threaded (`to_string` / `from_str`) | 43.20 ms | 1.00x | 15.92 ms | 1.00x |
+| Multithreaded (`to_string_par` / `from_str_par`) | **6.27 ms** | **6.89x** | **5.11 ms** | **3.11x** |

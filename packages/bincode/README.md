@@ -82,6 +82,17 @@ over 500 iterations:
 | `bincode` (`Config.legacy()`, fixint) | 11,200 B | 1.23x smaller | 34 µs | 6.9x faster | 68 µs | 2.2x faster |
 | `json` (`json.to_string` / `json.from_str`) | 13,770 B | 1.00x | 234 µs | 1.0x | 149 µs | 1.0x |
 
+### Parallel batch benchmarks
+
+Measured with `burdin run --release` on 20,000 `Record` structs (`u64`, `String` name/email, `bool`, `f64`):
+
+| Mode | Encode (ms) | Encode speedup | Decode (ms) | Decode speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Single-threaded (`to_bytes` / `from_bytes`) | 4.95 ms | 1.00x | 7.35 ms | 1.00x |
+| Multithreaded (`to_bytes_par` / `from_bytes_par`) | **1.97 ms** | **2.51x** | **2.48 ms** | **2.96x** |
+
+Length-framed stream helpers `to_framed_bytes_par` / `from_framed_bytes_par` (and `_with` variants) are also available for parallel encoding and decoding of `[u64 LE length][payload]` streams.
+
 ## Tests
 
 `tests/check_bincode.py` drives this package through fixture vectors in `tests/bincode/` (round-trip, exact wire bytes,

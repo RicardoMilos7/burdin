@@ -15,6 +15,12 @@
 // An empty string is written as `""` so that it can be told from `None`: an empty field with no quotes is `None`
 // (or the unit value), and an empty quoted field is the empty string.
 
+use std.atomic.AtomicUsize
+use std.marker.{Send, Sync}
+use std.sort.sort_by
+use std.sync.Mutex
+use std.task
+
 // ----- the writer ----------------------------------------------------------------------------------------------
 
 /// The CSV writer. Records are buffered one at a time (a header row needs every field name before it can be
@@ -1275,6 +1281,186 @@ fn from_str_with<T: Deserialize>(text: str, delimiter: char, has_headers: bool):
     __read_all(&mut reader)
 }
 
+// ----- parallel batch API --------------------------------------------------------------------------------------
+
+priv const PAR_MIN_ITEMS: usize = 16
+priv const PAR_MAX_CHUNKS: usize = 32
+
+priv fn __par_chunks<Out: Send, F: Fn(usize, usize): Result<Out, DeError> + Sync>(
+    len: usize,
+    f: &F,
+): Result<List<Out>, DeError> {
+    if len == 0 {
+        return Result.Ok(List<Out>.new())
+    }
+    let mut size: usize = (len + PAR_MAX_CHUNKS - 1) / PAR_MAX_CHUNKS
+    if size < 8 {
+        size = 8
+    }
+    let count: usize = (len + size - 1) / size
+    let slots = Mutex.new(List<(usize, Result<Out, DeError>)>.new())
+    let ticket = AtomicUsize.new(0)
+    task.scope(|s| {
+        let mut started: usize = 0
+        while started < count {
+            s.spawn(|| {
+                let index = ticket.fetch_add(1)
+                let lo: usize = index * size
+                let mut hi: usize = lo + size
+                if hi > len {
+                    hi = len
+                }
+                let res: Result<Out, DeError> = f(lo, hi)
+                slots.lock(|list| { list.push((index, res)) })
+            })
+            started = started + 1
+        }
+    })
+    let mut parts = slots.into_inner()
+    parts.sort_by(|a, b| a.0.cmp(&b.0))
+    let mut out = List<Out>.with_capacity(parts.len())
+    for part in parts.into_iter() {
+        out.push(part.1?)
+    }
+    Result.Ok(out)
+}
+
+/// Splits CSV `text` into logical record `(start, end)` byte ranges, respecting quoted fields with embedded newlines.
+priv fn __split_csv_records(text: str): List<(usize, usize)> {
+    let mut ranges = List<(usize, usize)>.new()
+    let bytes = text.as_bytes()
+    let mut start: usize = 0
+    let mut i: usize = 0
+    let mut in_quotes = false
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == '"' as u8 {
+            if in_quotes && i + 1 < bytes.len() && bytes[i + 1] == '"' as u8 {
+                i = i + 2
+                continue
+            }
+            in_quotes = !in_quotes
+            i = i + 1
+            continue
+        }
+        if !in_quotes && b == '\n' as u8 {
+            ranges.push((start, i + 1))
+            start = i + 1
+        }
+        i = i + 1
+    }
+    if start < bytes.len() {
+        ranges.push((start, bytes.len()))
+    }
+    ranges
+}
+
+/// Writes `records` as CSV with a header row in parallel, producing identical output to `to_string`.
+fn to_string_par<T: Serialize + Sync>(records: &List<T>): Result<String, DeError> {
+    to_string_par_with(records, ',', true)
+}
+
+/// Like `to_string_par`, with the delimiter and header row chosen.
+fn to_string_par_with<T: Serialize + Sync>(
+    records: &List<T>,
+    delimiter: char,
+    has_headers: bool,
+): Result<String, DeError> {
+    if records.len() <= PAR_MIN_ITEMS {
+        return to_string_with(records, delimiter, has_headers)
+    }
+    let mut first_writer = Writer.with_options(delimiter, has_headers)?
+    let mut start_idx: usize = 0
+    let mut prefix = String.new()
+    if has_headers {
+        match first_writer.write(&records[0]) {
+            Result.Ok(_) => {}
+            Result.Err(e) => return Result.Err(e.index(0)),
+        }
+        prefix = first_writer.finish()
+        start_idx = 1
+    }
+    let remaining = records.len() - start_idx
+    let parts = __par_chunks(
+        remaining,
+        &(
+            |lo, hi| {
+                let mut w = Writer.with_options(delimiter, false)?
+                let mut k = lo
+                while k < hi {
+                    let idx = start_idx + k
+                    match w.write(&records[idx]) {
+                        Result.Ok(_) => {}
+                        Result.Err(e) => return Result.Err(e.index(idx)),
+                    }
+                    k = k + 1
+                }
+                let ok: Result<String, DeError> = Result.Ok(w.finish())
+                ok
+            }
+        ),
+    )?
+    let mut total = prefix.len()
+    for p in parts.iter() {
+        total = total + p.len()
+    }
+    let mut out = String.with_capacity(total)
+    out.push_str(prefix.as_str())
+    for p in parts.iter() {
+        out.push_str(p.as_str())
+    }
+    Result.Ok(out)
+}
+
+/// Reads every record of `text` as a `T` in parallel. The first record is the header row.
+fn from_str_par<T: Deserialize + Send>(text: str): Result<List<T>, DeError> {
+    from_str_par_with(text, ',', true)
+}
+
+/// Like `from_str_par`, with the delimiter and header row chosen.
+fn from_str_par_with<T: Deserialize + Send>(
+    text: str,
+    delimiter: char,
+    has_headers: bool,
+): Result<List<T>, DeError> {
+    let ranges = __split_csv_records(text)
+    let data_start: usize = if has_headers { 1 } else { 0 }
+    if ranges.len() <= data_start + PAR_MIN_ITEMS {
+        return from_str_with(text, delimiter, has_headers)
+    }
+    let header_slice = if has_headers { text[ranges[0].0..ranges[0].1] } else { "" }
+    let data_len = ranges.len() - data_start
+    let parts = __par_chunks(
+        data_len,
+        &(
+            |lo, hi| {
+                let mut buf = String.new()
+                if has_headers {
+                    buf.push_str(header_slice)
+                    if !header_slice.ends_with("\n") {
+                        buf.push('\n')
+                    }
+                }
+                let mut k = lo
+                while k < hi {
+                    let (s, e) = ranges[data_start + k]
+                    buf.push_str(text[s..e])
+                    k = k + 1
+                }
+                let chunk: Result<List<T>, DeError> = from_str_with<T>(buf.as_str(), delimiter, has_headers)
+                chunk
+            }
+        ),
+    )?
+    let mut out = List<T>.with_capacity(data_len)
+    for part in parts.into_iter() {
+        for item in part.into_iter() {
+            out.push(item)
+        }
+    }
+    Result.Ok(out)
+}
+
 // ----- helpers -------------------------------------------------------------------------------------------------
 
 /// Writes every record, naming the index of one that fails.
@@ -1858,4 +2044,19 @@ test "delimiters, header rows, and the streaming reader" {
     assert_eq(writer.finish().as_str(), "t\t1\n")?
     assert(Writer.with_options('\n', true).is_err())?
     assert(Reader.with_options("a", '\r', true).is_err())?
+}
+
+test "parallel csv encode and decode matches sequential" {
+    let mut people = List<TestPerson>.new()
+    let mut i: u8 = 0
+    while i < 64 {
+        people.push(test_person(format("user-{}", i).as_str(), 20 + i))
+        i = i + 1
+    }
+    let seq = to_string(&people).unwrap()
+    let par = to_string_par(&people).unwrap()
+    assert_eq(par, seq)?
+
+    let decoded = from_str_par<TestPerson>(par.as_str()).unwrap()
+    assert_eq(decoded, people)?
 }

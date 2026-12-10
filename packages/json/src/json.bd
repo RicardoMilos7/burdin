@@ -11,6 +11,12 @@
 //   written as the payload itself (`Some`) or `null` (`None`).
 // A float that is not finite has no JSON number and is an error.
 
+use std.atomic.AtomicUsize
+use std.marker.{Send, Sync}
+use std.sort.sort_by
+use std.sync.Mutex
+use std.task
+
 // ----- the writer ----------------------------------------------------------------------------------------------
 
 /// One open container in the writer.
@@ -1250,6 +1256,167 @@ fn from_str<T: Deserialize>(text: str): Result<T, DeError> {
     Result.Ok(value)
 }
 
+// ----- parallel batch API --------------------------------------------------------------------------------------
+
+priv const PAR_MIN_ITEMS: usize = 16
+priv const PAR_MAX_CHUNKS: usize = 32
+
+priv fn par_chunks<Out: Send, F: Fn(usize, usize): Result<List<Out>, DeError> + Sync>(
+    len: usize,
+    f: &F,
+): Result<List<Out>, DeError> {
+    if len == 0 {
+        return Result.Ok(List<Out>.new())
+    }
+    if len <= PAR_MIN_ITEMS {
+        return f(0, len)
+    }
+    let mut size: usize = (len + PAR_MAX_CHUNKS - 1) / PAR_MAX_CHUNKS
+    if size < 8 {
+        size = 8
+    }
+    let count: usize = (len + size - 1) / size
+    let slots = Mutex.new(List<(usize, Result<List<Out>, DeError>)>.new())
+    let ticket = AtomicUsize.new(0)
+    task.scope(|s| {
+        let mut started: usize = 0
+        while started < count {
+            s.spawn(|| {
+                let index = ticket.fetch_add(1)
+                let lo: usize = index * size
+                let mut hi: usize = lo + size
+                if hi > len {
+                    hi = len
+                }
+                let res: Result<List<Out>, DeError> = f(lo, hi)
+                slots.lock(|list| { list.push((index, res)) })
+            })
+            started = started + 1
+        }
+    })
+    let mut parts = slots.into_inner()
+    parts.sort_by(|a, b| a.0.cmp(&b.0))
+    let mut out = List<Out>.with_capacity(len)
+    for part in parts.into_iter() {
+        let chunk = part.1?
+        for item in chunk.into_iter() {
+            out.push(item)
+        }
+    }
+    Result.Ok(out)
+}
+
+/// Writes each value in `values` as compact JSON in parallel, preserving order.
+fn to_string_par<T: Serialize + Sync>(values: &List<T>): Result<List<String>, DeError> {
+    par_chunks(
+        values.len(),
+        &(
+            |lo, hi| {
+                let mut chunk = List<String>.with_capacity(hi - lo)
+                let mut i = lo
+                while i < hi {
+                    chunk.push(to_string(&values[i])?)
+                    i = i + 1
+                }
+                let ok: Result<List<String>, DeError> = Result.Ok(chunk)
+                ok
+            }
+        ),
+    )
+}
+
+/// Writes each value in `values` as pretty-printed JSON in parallel, preserving order.
+fn to_string_pretty_par<T: Serialize + Sync>(values: &List<T>): Result<List<String>, DeError> {
+    par_chunks(
+        values.len(),
+        &(
+            |lo, hi| {
+                let mut chunk = List<String>.with_capacity(hi - lo)
+                let mut i = lo
+                while i < hi {
+                    chunk.push(to_string_pretty(&values[i])?)
+                    i = i + 1
+                }
+                let ok: Result<List<String>, DeError> = Result.Ok(chunk)
+                ok
+            }
+        ),
+    )
+}
+
+/// Reads each JSON string in `inputs` as a `T` in parallel, preserving order and reporting the first error in index order.
+fn from_str_par<T: Deserialize + Send>(inputs: &List<String>): Result<List<T>, DeError> {
+    par_chunks(
+        inputs.len(),
+        &(
+            |lo, hi| {
+                let mut chunk = List<T>.with_capacity(hi - lo)
+                let mut i = lo
+                while i < hi {
+                    chunk.push(from_str<T>(inputs[i].as_str())?)
+                    i = i + 1
+                }
+                let ok: Result<List<T>, DeError> = Result.Ok(chunk)
+                ok
+            }
+        ),
+    )
+}
+
+/// Encodes `values` in parallel as newline-delimited JSON (NDJSON), preserving order.
+fn to_ndjson_par<T: Serialize + Sync>(values: &List<T>): Result<String, DeError> {
+    let lines = to_string_par(values)?
+    let mut total: usize = 0
+    for line in lines.iter() {
+        total = total + line.len() + 1
+    }
+    let mut out = String.with_capacity(total)
+    for line in lines.iter() {
+        out.push_str(line.as_str())
+        out.push('\n')
+    }
+    Result.Ok(out)
+}
+
+/// Decodes newline-delimited JSON (NDJSON) in parallel, skipping blank lines, preserving order,
+/// and reporting the first error in line order.
+fn from_ndjson_par<T: Deserialize + Send>(text: str): Result<List<T>, DeError> {
+    let mut ranges: List<(usize, usize)> = List.new()
+    let bytes = text.as_bytes()
+    let mut start: usize = 0
+    let mut i: usize = 0
+    while i <= bytes.len() {
+        if i == bytes.len() || bytes[i] == '\n' as u8 {
+            let mut end = i
+            if end > start && bytes[end - 1] == '\r' as u8 {
+                end = end - 1
+            }
+            let slice = text[start..end]
+            if !slice.trim().is_empty() {
+                ranges.push((start, end))
+            }
+            start = i + 1
+        }
+        i = i + 1
+    }
+    par_chunks(
+        ranges.len(),
+        &(
+            |lo, hi| {
+                let mut chunk = List<T>.with_capacity(hi - lo)
+                let mut k = lo
+                while k < hi {
+                    let (s, e) = ranges[k]
+                    chunk.push(from_str<T>(text[s..e])?)
+                    k = k + 1
+                }
+                let ok: Result<List<T>, DeError> = Result.Ok(chunk)
+                ok
+            }
+        ),
+    )
+}
+
 // ----- helpers -------------------------------------------------------------------------------------------------
 
 /// Writes a floating-point value's text as a JSON number. `Display` writes a negative zero as `-.0`, and JSON
@@ -1559,4 +1726,35 @@ test "errors name the line, the column, and the path" {
     assert_eq(format("{}", missing.unwrap_err()).as_str(), "missing field 'y'")?
     assert(from_str<TestShape>(r#""Square""#).is_err())?
     assert(from_str<i32>("1 2").is_err())?
+}
+
+test "parallel batch and NDJSON round-trip matches sequential" {
+    let mut pts = List<TestPoint>.new()
+    let mut i: i64 = 0
+    while i < 64 {
+        pts.push(TestPoint { x: i, y: i * 2 })
+        i = i + 1
+    }
+    let encoded = to_string_par(&pts).unwrap()
+    assert_eq(encoded.len(), pts.len())?
+    let mut j: usize = 0
+    while j < pts.len() {
+        assert_eq(encoded[j], to_string(&pts[j]).unwrap())?
+        j = j + 1
+    }
+    let decoded = from_str_par<TestPoint>(&encoded).unwrap()
+    assert_eq(decoded, pts)?
+
+    let ndjson = to_ndjson_par(&pts).unwrap()
+    let from_nd = from_ndjson_par<TestPoint>(ndjson.as_str()).unwrap()
+    assert_eq(from_nd, pts)?
+
+    // Deterministic first error
+    let mut bad = encoded
+    bad[4] = String.from(r#"{"x": 1}"#)
+    bad[35] = String.from("not json")
+    let res: Result<List<TestPoint>, DeError> = from_str_par(&bad)
+    assert(res.is_err())?
+    let seq_err = from_str<TestPoint>(bad[4].as_str()).unwrap_err()
+    assert_eq(format("{}", res.unwrap_err()), format("{}", seq_err))?
 }
