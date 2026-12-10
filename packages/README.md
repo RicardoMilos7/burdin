@@ -72,6 +72,9 @@ Official packages today:
 - `dotenv` — `.env` file reader (`KEY=value`, `export`, single/double/backtick quotes, escapes, `${VAR}` expansion,
   multiline values), process-environment loader without overriding existing variables, and `Deserialize` integration on
   the serialization framework (issue #541; `packages/dotenv/README.md`).
+- `config` — declarative layered configuration loading (`derive Config, Deserialize` with `#[Config]` and `#[Field]`,
+  merging defaults, TOML/JSON/YAML/INI/dotenv files, environment variables, and CLI flags, with provenance errors and
+  `ConfigWatcher` reloading) (issue #542; `packages/config/README.md`).
 
 The database packages (issue #269; `spec/databases.md`):
 

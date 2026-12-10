@@ -1,0 +1,352 @@
+// Dynamic configuration tree with per-node Origin provenance and deep-merge rules (issue #542).
+
+use errors.{ConfigError, ErrorKind, Origin}
+
+/// How lists/arrays are combined when a higher-precedence source overrides a lower-precedence one.
+enum ListMerge : Copy, Clone, Eq, Debug {
+    /// Replace the lower-precedence list with the higher-precedence list (default).
+    Replace,
+    /// Append the higher-precedence list's items to the lower-precedence list.
+    Append,
+}
+
+ListMerge {
+    fn from_str(s: str): Result<ListMerge, ConfigError> {
+        let lower = s.trim().to_lowercase()
+        let t = lower.as_str()
+        if t == "replace" {
+            Result.Ok(ListMerge.Replace)
+        } else if t == "append" {
+            Result.Ok(ListMerge.Append)
+        } else {
+            Result.Err(
+                ConfigError.new(
+                    ErrorKind.InvalidConfig,
+                    format("invalid list_merge policy '{s}': expected 'replace' or 'append'"),
+                ),
+            )
+        }
+    }
+}
+
+/// Supported configuration file formats.
+enum Format : Copy, Clone, Eq, Debug {
+    Auto,
+    Toml,
+    Json,
+    Yaml,
+    Ini,
+    Dotenv,
+}
+
+Format {
+    /// Infers a configuration format from a file path's extension.
+    fn from_path(path: str): Result<Format, ConfigError> {
+        let lower = path.to_lowercase()
+        let p = lower.as_str()
+        if p.ends_with(".toml") {
+            Result.Ok(Format.Toml)
+        } else if p.ends_with(".json") {
+            Result.Ok(Format.Json)
+        } else if p.ends_with(".yaml") || p.ends_with(".yml") {
+            Result.Ok(Format.Yaml)
+        } else if p.ends_with(".ini") || p.ends_with(".cfg") || p.ends_with(".conf") {
+            Result.Ok(Format.Ini)
+        } else if p.ends_with(".env") || p == ".env" || p.ends_with("/.env") || p.ends_with("\\.env") {
+            Result.Ok(Format.Dotenv)
+        } else {
+            Result.Err(
+                ConfigError.new(
+                    ErrorKind.UnsupportedFormat,
+                    format("cannot infer config format from path '{path}'; specify Format explicitly"),
+                ),
+            )
+        }
+    }
+}
+
+/// A dynamically typed configuration value.
+enum ConfigValue : Clone, Debug {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Uint(u64),
+    Float(f64),
+    Str(String),
+    Seq(List<ConfigNode>),
+    Table(List<(String, ConfigNode)>),
+}
+
+ConfigValue {
+    fn type_name(&self): str {
+        match *self {
+            ConfigValue.Null => "null",
+            ConfigValue.Bool(_) => "bool",
+            ConfigValue.Int(_) => "integer",
+            ConfigValue.Uint(_) => "unsigned integer",
+            ConfigValue.Float(_) => "float",
+            ConfigValue.Str(_) => "string",
+            ConfigValue.Seq(_) => "list",
+            ConfigValue.Table(_) => "table",
+        }
+    }
+}
+
+/// A configuration value paired with the Origin that produced it.
+struct ConfigNode : Clone, Debug {
+    value: ConfigValue,
+    origin: Origin,
+}
+
+ConfigNode {
+    fn new(value: ConfigValue, origin: Origin): ConfigNode {
+        ConfigNode { value: value, origin: origin }
+    }
+
+    fn empty_table(origin: Origin): ConfigNode {
+        ConfigNode {
+            value: ConfigValue.Table(List<(String, ConfigNode)>.new()),
+            origin: origin,
+        }
+    }
+}
+
+/// Looks up a per-path `ListMerge` override, falling back to `default_policy`.
+fn resolve_list_merge(
+    path: str,
+    default_policy: ListMerge,
+    overrides: &List<(String, ListMerge)>,
+): ListMerge {
+    let mut i: usize = 0
+    while i < overrides.len() {
+        if overrides[i].0.as_str() == path {
+            return overrides[i].1
+        }
+        i = i + 1
+    }
+    default_policy
+}
+
+fn join_path(prefix: str, key: str): String {
+    if prefix.len() == 0 {
+        String.from(key)
+    } else {
+        format("{prefix}.{key}")
+    }
+}
+
+/// Deep-merges `overlay` onto `base` at `path`.
+/// - Tables are merged key-by-key (preserving sibling keys from `base`).
+/// - Sequences follow `ListMerge.Replace` or `ListMerge.Append` (with per-path overrides).
+/// - All other values are replaced by `overlay`.
+fn merge_nodes(
+    base: ConfigNode,
+    overlay: ConfigNode,
+    path: str,
+    default_list_merge: ListMerge,
+    list_overrides: &List<(String, ListMerge)>,
+): ConfigNode {
+    match base.value {
+        ConfigValue.Table(base_entries) => {
+            match overlay.value {
+                ConfigValue.Table(overlay_entries) => {
+                    let mut merged = base_entries
+                    let mut i: usize = 0
+                    while i < overlay_entries.len() {
+                        let (k, ov) = overlay_entries[i].clone()
+                        let child_path = join_path(path, k.as_str())
+                        let mut found = false
+                        let mut j: usize = 0
+                        while j < merged.len() {
+                            let is_same = merged[j].0.as_str() == k.as_str()
+                            if is_same {
+                                let existing = merged[j].1.clone()
+                                let combined = merge_nodes(
+                                    existing,
+                                    ov.clone(),
+                                    child_path.as_str(),
+                                    default_list_merge,
+                                    list_overrides,
+                                )
+                                merged[j] = (k.clone(), combined)
+                                found = true
+                                break
+                            }
+                            j = j + 1
+                        }
+                        if !found {
+                            merged.push((k, ov))
+                        }
+                        i = i + 1
+                    }
+                    ConfigNode {
+                        value: ConfigValue.Table(merged),
+                        origin: overlay.origin,
+                    }
+                }
+                _ => overlay,
+            }
+        }
+        ConfigValue.Seq(base_items) => {
+            match overlay.value {
+                ConfigValue.Seq(overlay_items) => {
+                    let policy = resolve_list_merge(path, default_list_merge, list_overrides)
+                    match policy {
+                        ListMerge.Replace => ConfigNode {
+                            value: ConfigValue.Seq(overlay_items),
+                            origin: overlay.origin,
+                        },
+                        ListMerge.Append => {
+                            let mut combined = base_items
+                            let mut i: usize = 0
+                            while i < overlay_items.len() {
+                                combined.push(overlay_items[i].clone())
+                                i = i + 1
+                            }
+                            ConfigNode {
+                                value: ConfigValue.Seq(combined),
+                                origin: overlay.origin,
+                            }
+                        }
+                    }
+                }
+                _ => overlay,
+            }
+        }
+        _ => overlay,
+    }
+}
+
+/// Inserts a value at a dotted path (e.g. `"server.port"`) inside a table node, creating intermediate tables as needed.
+fn set_nested_path(
+    root: ConfigNode,
+    segments: &List<String>,
+    index: usize,
+    leaf: ConfigNode,
+    default_list_merge: ListMerge,
+    list_overrides: &List<(String, ListMerge)>,
+    prefix: str,
+): ConfigNode {
+    if index >= segments.len() {
+        return merge_nodes(root, leaf, prefix, default_list_merge, list_overrides)
+    }
+    let key = segments[index].clone()
+    let child_path = join_path(prefix, key.as_str())
+    let mut entries = match root.value {
+        ConfigValue.Table(e) => e,
+        _ => List<(String, ConfigNode)>.new(),
+    }
+    let mut found = false
+    let mut i: usize = 0
+    while i < entries.len() {
+        let is_same = entries[i].0.as_str() == key.as_str()
+        if is_same {
+            let existing = entries[i].1.clone()
+            let updated = set_nested_path(
+                existing,
+                segments,
+                index + 1,
+                leaf.clone(),
+                default_list_merge,
+                list_overrides,
+                child_path.as_str(),
+            )
+            entries[i] = (key.clone(), updated)
+            found = true
+            break
+        }
+        i = i + 1
+    }
+    if !found {
+        let child = if index + 1 >= segments.len() {
+            leaf
+        } else {
+            set_nested_path(
+                ConfigNode.empty_table(leaf.origin.clone()),
+                segments,
+                index + 1,
+                leaf,
+                default_list_merge,
+                list_overrides,
+                child_path.as_str(),
+            )
+        }
+        entries.push((key, child))
+    }
+    ConfigNode {
+        value: ConfigValue.Table(entries),
+        origin: root.origin,
+    }
+}
+
+/// A merged configuration tree that can be inspected or deserialized into a typed struct.
+struct ConfigTree : Clone, Debug {
+    root: ConfigNode,
+}
+
+ConfigTree {
+    fn empty(): ConfigTree {
+        ConfigTree { root: ConfigNode.empty_table(Origin.default_val()) }
+    }
+
+    fn from_node(root: ConfigNode): ConfigTree {
+        ConfigTree { root: root }
+    }
+
+    /// Looks up a node by dotted path (e.g. `"server.port"`).
+    fn get(&self, path: str): Option<ConfigNode> {
+        let mut current = self.root.clone()
+        if path.len() == 0 {
+            return Option.Some(current)
+        }
+        for seg in path.split(".") {
+            match current.value {
+                ConfigValue.Table(entries) => {
+                    let mut found: Option<ConfigNode> = Option.None
+                    let mut i: usize = 0
+                    while i < entries.len() {
+                        if entries[i].0.as_str() == seg {
+                            found = Option.Some(entries[i].1.clone())
+                            break
+                        }
+                        i = i + 1
+                    }
+                    match found {
+                        Option.Some(next) => { current = next }
+                        Option.None => return Option.None,
+                    }
+                }
+                _ => return Option.None,
+            }
+        }
+        Option.Some(current)
+    }
+
+    /// Returns the `Origin` of the value at `path`, if present.
+    fn origin_of(&self, path: str): Option<Origin> {
+        match self.get(path) {
+            Option.Some(node) => Option.Some(node.origin),
+            Option.None => Option.None,
+        }
+    }
+
+    /// Returns the string representation of a scalar value at `path`, if present.
+    fn get_str(&self, path: str): Option<String> {
+        match self.get(path) {
+            Option.Some(node) => match node.value {
+                ConfigValue.Str(s) => Option.Some(s),
+                ConfigValue.Int(v) => Option.Some(format("{v}")),
+                ConfigValue.Uint(v) => Option.Some(format("{v}")),
+                ConfigValue.Float(v) => Option.Some(format("{v}")),
+                ConfigValue.Bool(b) => Option.Some(if b { String.from("true") } else { String.from("false") }),
+                _ => Option.None,
+            }
+            Option.None => Option.None,
+        }
+    }
+
+    /// Deserializes this configuration tree into `T`.
+    fn into<T: Deserialize>(&self): Result<T, ConfigError> {
+        de.deserialize_node<T>(&self.root)
+    }
+}
