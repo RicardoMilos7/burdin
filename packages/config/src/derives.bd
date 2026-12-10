@@ -1,0 +1,140 @@
+// Annotations and `derive Config` for declarative layered configuration (issue #542).
+
+use std.serialize.{rename, rename_deserialize}
+
+use errors.ConfigError
+use loader.{ConfigLoader, ConfigSchema, ConfigWatcher}
+use value.ListMerge
+
+/// Struct-level configuration options for `derive Config`.
+annotation Config on struct {
+    file: Option<str> = Option.None,
+    optional_file: Option<str> = Option.None,
+    env_prefix: Option<str> = Option.None,
+    env_separator: Option<str> = Option.None,
+    list_merge: Option<str> = Option.None,
+}
+
+/// Field-level configuration options for `derive Config`.
+annotation Field on field {
+    default: Option<str> = Option.None,
+    env: Option<str> = Option.None,
+    flag: Option<str> = Option.None,
+    short: Option<char> = Option.None,
+    list_merge: Option<str> = Option.None,
+}
+
+/// Builds a `ConfigSchema` from a struct `T`'s `#[Config]`, `#[Field]`, and `std.serialize` annotations.
+fn build_schema<T>(): ConfigSchema {
+    let mut schema = ConfigSchema.empty()
+
+    match T.get<Config>() {
+        Option.Some(cfg) => {
+            match cfg.file {
+                Option.Some(f) => schema.files.push((String.from(f), false)),
+                Option.None => {}
+            }
+            match cfg.optional_file {
+                Option.Some(f) => schema.files.push((String.from(f), true)),
+                Option.None => {}
+            }
+            match cfg.env_prefix {
+                Option.Some(p) => schema.env_prefix = String.from(p),
+                Option.None => {}
+            }
+            match cfg.env_separator {
+                Option.Some(s) => schema.env_separator = String.from(s),
+                Option.None => {}
+            }
+            match cfg.list_merge {
+                Option.Some(m) => {
+                    match ListMerge.from_str(m) {
+                        Result.Ok(policy) => schema.default_list_merge = policy,
+                        Result.Err(_) => {}
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        Option.None => {}
+    }
+
+    for f in T.fields {
+        // Respect std.serialize's #[rename("...")] and #[rename_deserialize("...")]
+        let mut key_name = f.name.clone()
+        if f.has<rename>() {
+            let r = f.get<rename>().unwrap()
+            key_name = String.from(r.name)
+        }
+        if f.has<rename_deserialize>() {
+            let r = f.get<rename_deserialize>().unwrap()
+            key_name = String.from(r.name)
+        }
+
+        if f.has<Field>() {
+            let fa = f.get<Field>().unwrap()
+            match fa.default {
+                Option.Some(d) => schema.defaults.push((key_name.clone(), String.from(d))),
+                Option.None => {}
+            }
+            match fa.env {
+                Option.Some(e) => schema.explicit_env.push((String.from(e), key_name.clone())),
+                Option.None => {}
+            }
+            let is_bool = f.Type.path == "bool"
+            match fa.flag {
+                Option.Some(fl) => schema.flag_specs.push((String.from(fl), fa.short, key_name.clone(), is_bool)),
+                Option.None => {
+                    match fa.short {
+                        Option.Some(ch) => schema.flag_specs.push(
+                            (key_name.clone(), Option.Some(ch), key_name.clone(), is_bool),
+                        ),
+                        Option.None => {}
+                    }
+                }
+            }
+            match fa.list_merge {
+                Option.Some(m) => {
+                    match ListMerge.from_str(m) {
+                        Result.Ok(policy) => schema.list_overrides.push((key_name.clone(), policy)),
+                        Result.Err(_) => {}
+                    }
+                }
+                Option.None => {}
+            }
+        }
+
+        // Recursively collect nested structs that also derive Config.
+        if implements<f.Type, Config>() {
+            let child = f.Type.__config_schema()
+            schema.merge_nested(key_name.as_str(), &child)
+        } else {
+            schema.all_paths.push(key_name.clone())
+        }
+    }
+
+    schema
+}
+
+/// Interface and user derive for declarative layered configuration structs.
+///
+/// Derive `Config, Deserialize` on a struct (with optional `#[Config(...)]` and `#[Field(...)]`
+/// annotations), then call `MyConfig.load()`, `MyConfig.loader()`, or `MyConfig.watch()`.
+interface Config {
+    fn __config_schema(): ConfigSchema {
+        const assert(Self.kind == TypeKind.Struct, "Config can only be derived for a struct")
+        build_schema<Self>()
+    }
+
+    fn loader(): ConfigLoader<Self> {
+        ConfigLoader<Self>.from_schema(Self.__config_schema())
+    }
+
+    fn load(): Result<Self, ConfigError> {
+        Self.loader().load()
+    }
+
+    fn watch(): Result<ConfigWatcher<Self>, ConfigError> {
+        Self.loader().watch()
+    }
+}

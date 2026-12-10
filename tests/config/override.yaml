@@ -1,0 +1,5 @@
+debug: true
+tags:
+  - yaml
+server:
+  workers: 16

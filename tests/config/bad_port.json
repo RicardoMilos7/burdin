@@ -1,0 +1,6 @@
+{
+  "name": "bad-json",
+  "server": {
+    "listen_port": "oops"
+  }
+}

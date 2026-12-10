@@ -1,0 +1,875 @@
+// Source parsers (TOML, JSON, YAML, INI, dotenv, environment variables, CLI flags) for `config` (issue #542).
+
+use std.fs
+
+use dotenv
+use ini
+use toml
+
+use errors.{ConfigError, ErrorKind, Origin}
+use value.{ConfigNode, ConfigValue, Format, ListMerge, set_nested_path}
+
+priv fn make_origin(source_name: str, is_file: bool, line: Option<usize>): Origin {
+    if is_file {
+        Origin.file(source_name, line)
+    } else {
+        Origin.memory(source_name, line)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// TOML
+// ---------------------------------------------------------------------------
+
+priv fn convert_toml_value(val: &toml.Value, source_name: str, is_file: bool, line: Option<usize>): ConfigNode {
+    let origin = make_origin(source_name, is_file, line)
+    match *val {
+        toml.Value.Str(s) => ConfigNode.new(ConfigValue.Str(s.clone()), origin),
+        toml.Value.Int(v) => ConfigNode.new(ConfigValue.Int(v), origin),
+        toml.Value.Float(v) => ConfigNode.new(ConfigValue.Float(v), origin),
+        toml.Value.Bool(b) => ConfigNode.new(ConfigValue.Bool(b), origin),
+        toml.Value.Datetime(_) => ConfigNode.new(ConfigValue.Str(String.from("<datetime>")), origin),
+        toml.Value.Array(items) => {
+            let mut out = List<ConfigNode>.new()
+            let mut i: usize = 0
+            while i < items.len() {
+                let item = &items[i]
+                let item_line = Option.Some(item.span.line)
+                out.push(convert_toml_value(&*item.value, source_name, is_file, item_line))
+                i = i + 1
+            }
+            ConfigNode.new(ConfigValue.Seq(out), origin)
+        }
+        toml.Value.Table(entries) => {
+            let mut out = List<(String, ConfigNode)>.new()
+            let mut i: usize = 0
+            while i < entries.len() {
+                let entry = &entries[i]
+                let item_line = Option.Some(entry.item.span.line)
+                let node = convert_toml_value(&*entry.item.value, source_name, is_file, item_line)
+                out.push((entry.key.clone(), node))
+                i = i + 1
+            }
+            ConfigNode.new(ConfigValue.Table(out), origin)
+        }
+    }
+}
+
+priv fn parse_toml_source(text: str, source_name: str, is_file: bool): Result<ConfigNode, ConfigError> {
+    match toml.parse(text) {
+        Result.Ok(val) => Result.Ok(convert_toml_value(&val, source_name, is_file, Option.None)),
+        Result.Err(err) => {
+            let origin = make_origin(source_name, is_file, Option.None)
+            Result.Err(ConfigError.parse(origin, err.message.clone()))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// JSON (recursive descent with 1-based line tracking)
+// ---------------------------------------------------------------------------
+
+priv struct JsonCursor {
+    bytes: List<u8>,
+    pos: usize,
+    line: usize,
+    source_name: String,
+    is_file: bool,
+}
+
+JsonCursor {
+    priv fn new(text: str, source_name: str, is_file: bool): JsonCursor {
+        let mut bytes = List<u8>.new()
+        let raw = text.as_bytes()
+        let mut i: usize = 0
+        while i < raw.len() {
+            bytes.push(raw[i])
+            i = i + 1
+        }
+        JsonCursor {
+            bytes: bytes,
+            pos: 0,
+            line: 1,
+            source_name: String.from(source_name),
+            is_file: is_file,
+        }
+    }
+
+    priv fn origin(&self): Origin {
+        make_origin(self.source_name.as_str(), self.is_file, Option.Some(self.line))
+    }
+
+    priv fn err(&self, msg: String): ConfigError {
+        ConfigError.parse(self.origin(), msg)
+    }
+
+    priv fn peek(&self): Option<u8> {
+        if self.pos < self.bytes.len() {
+            Option.Some(self.bytes[self.pos])
+        } else {
+            Option.None
+        }
+    }
+
+    priv fn bump(&mut self): Option<u8> {
+        if self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos]
+            self.pos = self.pos + 1
+            if b == 10 {
+                self.line = self.line + 1
+            }
+            Option.Some(b)
+        } else {
+            Option.None
+        }
+    }
+
+    priv fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos]
+            if b == 32 || b == 9 || b == 13 || b == 10 {
+                let _ = self.bump()
+            } else {
+                break
+            }
+        }
+    }
+
+    priv fn parse_value(&mut self): Result<ConfigNode, ConfigError> {
+        self.skip_ws()
+        let start_line = self.line
+        let origin = make_origin(self.source_name.as_str(), self.is_file, Option.Some(start_line))
+        match self.peek() {
+            Option.None => Result.Err(self.err(String.from("unexpected end of JSON input"))),
+            Option.Some(b) => {
+                if b == 123 { // '{'
+                    self.parse_object(origin)
+                } else if b == 91 { // '['
+                    self.parse_array(origin)
+                } else if b == 34 { // '"'
+                    let s = self.parse_string()?
+                    Result.Ok(ConfigNode.new(ConfigValue.Str(s), origin))
+                } else if b == 116 { // 't'
+                    self.expect_literal("true")?
+                    Result.Ok(ConfigNode.new(ConfigValue.Bool(true), origin))
+                } else if b == 102 { // 'f'
+                    self.expect_literal("false")?
+                    Result.Ok(ConfigNode.new(ConfigValue.Bool(false), origin))
+                } else if b == 110 { // 'n'
+                    self.expect_literal("null")?
+                    Result.Ok(ConfigNode.new(ConfigValue.Null, origin))
+                } else if b == 45 || (b >= 48 && b <= 57) {
+                    self.parse_number(origin)
+                } else {
+                    Result.Err(self.err(format("unexpected byte {b} in JSON")))
+                }
+            }
+        }
+    }
+
+    priv fn expect_literal(&mut self, lit: str): Result<(), ConfigError> {
+        let raw = lit.as_bytes()
+        let mut i: usize = 0
+        while i < raw.len() {
+            match self.bump() {
+                Option.Some(b) => {
+                    if b != raw[i] {
+                        return Result.Err(self.err(format("expected '{lit}' in JSON")))
+                    }
+                }
+                Option.None => return Result.Err(self.err(format("unexpected EOF expecting '{lit}'"))),
+            }
+            i = i + 1
+        }
+        Result.Ok(())
+    }
+
+    priv fn parse_string(&mut self): Result<String, ConfigError> {
+        match self.bump() {
+            Option.Some(34) => {}
+            _ => return Result.Err(self.err(String.from("expected '\"' to start JSON string"))),
+        }
+        let mut out = String.new()
+        while self.pos < self.bytes.len() {
+            let b = self.bump().unwrap()
+            if b == 34 { // '"'
+                return Result.Ok(out)
+            } else if b == 92 { // '\'
+                match self.bump() {
+                    Option.Some(34) => out.push('"'),
+                    Option.Some(92) => out.push('\\'),
+                    Option.Some(47) => out.push('/'),
+                    Option.Some(98) => out.push((8 as u8) as char),
+                    Option.Some(102) => out.push((12 as u8) as char),
+                    Option.Some(110) => out.push('\n'),
+                    Option.Some(114) => out.push('\r'),
+                    Option.Some(116) => out.push('\t'),
+                    Option.Some(other) => return Result.Err(self.err(format("unsupported JSON escape byte {other}"))),
+                    Option.None => return Result.Err(self.err(String.from("unterminated JSON escape"))),
+                }
+            } else {
+                out.push(b as char)
+            }
+        }
+        Result.Err(self.err(String.from("unterminated JSON string")))
+    }
+
+    priv fn parse_number(&mut self, origin: Origin): Result<ConfigNode, ConfigError> {
+        let mut raw = String.new()
+        let mut is_float = false
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos]
+            if (b >= 48 && b <= 57) || b == 45 || b == 43 || b == 46 || b == 101 || b == 69 {
+                if b == 46 || b == 101 || b == 69 {
+                    is_float = true
+                }
+                raw.push(b as char)
+                let _ = self.bump()
+            } else {
+                break
+            }
+        }
+        if is_float {
+            match f64.parse(raw.as_str()) {
+                Result.Ok(v) => Result.Ok(ConfigNode.new(ConfigValue.Float(v), origin)),
+                Result.Err(_) => Result.Err(ConfigError.parse(origin, format("invalid JSON float '{raw}'"))),
+            }
+        } else {
+            match i64.parse(raw.as_str()) {
+                Result.Ok(v) => Result.Ok(ConfigNode.new(ConfigValue.Int(v), origin)),
+                Result.Err(_) => match u64.parse(raw.as_str()) {
+                    Result.Ok(v) => Result.Ok(ConfigNode.new(ConfigValue.Uint(v), origin)),
+                    Result.Err(_) => Result.Err(ConfigError.parse(origin, format("invalid JSON integer '{raw}'"))),
+                }
+            }
+        }
+    }
+
+    priv fn parse_array(&mut self, origin: Origin): Result<ConfigNode, ConfigError> {
+        let _ = self.bump() // '['
+        let mut items = List<ConfigNode>.new()
+        self.skip_ws()
+        if self.peek() == Option.Some(93 as u8) { // ']'
+            let _ = self.bump()
+            return Result.Ok(ConfigNode.new(ConfigValue.Seq(items), origin))
+        }
+        loop {
+            let item = self.parse_value()?
+            items.push(item)
+            self.skip_ws()
+            match self.peek() {
+                Option.Some(44) => { // ','
+                    let _ = self.bump()
+                }
+                Option.Some(93) => { // ']'
+                    let _ = self.bump()
+                    break
+                }
+                _ => return Result.Err(self.err(String.from("expected ',' or ']' in JSON array"))),
+            }
+        }
+        Result.Ok(ConfigNode.new(ConfigValue.Seq(items), origin))
+    }
+
+    priv fn parse_object(&mut self, origin: Origin): Result<ConfigNode, ConfigError> {
+        let _ = self.bump() // '{'
+        let mut entries = List<(String, ConfigNode)>.new()
+        self.skip_ws()
+        if self.peek() == Option.Some(125 as u8) { // '}'
+            let _ = self.bump()
+            return Result.Ok(ConfigNode.new(ConfigValue.Table(entries), origin))
+        }
+        loop {
+            self.skip_ws()
+            let key = self.parse_string()?
+            self.skip_ws()
+            match self.bump() {
+                Option.Some(58) => {} // ':'
+                _ => return Result.Err(self.err(String.from("expected ':' after JSON object key"))),
+            }
+            let val = self.parse_value()?
+            entries.push((key, val))
+            self.skip_ws()
+            match self.peek() {
+                Option.Some(44) => { // ','
+                    let _ = self.bump()
+                }
+                Option.Some(125) => { // '}'
+                    let _ = self.bump()
+                    break
+                }
+                _ => return Result.Err(self.err(String.from("expected ',' or '}}' in JSON object"))),
+            }
+        }
+        Result.Ok(ConfigNode.new(ConfigValue.Table(entries), origin))
+    }
+}
+
+priv fn parse_json_source(text: str, source_name: str, is_file: bool): Result<ConfigNode, ConfigError> {
+    let mut cur = JsonCursor.new(text, source_name, is_file)
+    let node = cur.parse_value()?
+    cur.skip_ws()
+    if cur.pos < cur.bytes.len() {
+        return Result.Err(cur.err(String.from("trailing characters after JSON document")))
+    }
+    Result.Ok(node)
+}
+
+// ---------------------------------------------------------------------------
+// YAML (block & flow mappings/sequences/scalars with 1-based line tracking)
+// ---------------------------------------------------------------------------
+
+priv struct YamlLine {
+    indent: usize,
+    content: String,
+    line_no: usize,
+}
+
+priv fn strip_yaml_comment(s: str): String {
+    let mut out = String.new()
+    let mut in_single = false
+    let mut in_double = false
+    let mut prev_ws = true
+    let mut chars = s.chars()
+    loop {
+        match chars.next() {
+            Option.None => break,
+            Option.Some(c) => {
+                if c == '\'' && !in_double {
+                    in_single = !in_single
+                    out.push(c)
+                    prev_ws = false
+                } else if c == '"' && !in_single {
+                    in_double = !in_double
+                    out.push(c)
+                    prev_ws = false
+                } else if c == '#' && !in_single && !in_double && prev_ws {
+                    break
+                } else {
+                    prev_ws = c == ' ' || c == '\t'
+                    out.push(c)
+                }
+            }
+        }
+    }
+    String.from(out.trim_end())
+}
+
+priv fn parse_yaml_scalar(raw: str, origin: Origin): ConfigNode {
+    let t = raw.trim()
+    if t.len() == 0 || t == "null" || t == "~" || t == "Null" || t == "NULL" {
+        return ConfigNode.new(ConfigValue.Null, origin)
+    }
+    if t.len() >= 2 && ((t.starts_with("\"") && t.ends_with("\"")) || (t.starts_with("'") && t.ends_with("'"))) {
+        return ConfigNode.new(ConfigValue.Str(String.from(t[1..t.len() - 1])), origin)
+    }
+    if t.starts_with("[") && t.ends_with("]") && t.len() >= 2 {
+        let inner = t[1..t.len() - 1].trim()
+        let mut items = List<ConfigNode>.new()
+        if inner.len() > 0 {
+            for part in inner.split(",") {
+                items.push(parse_yaml_scalar(part, origin.clone()))
+            }
+        }
+        return ConfigNode.new(ConfigValue.Seq(items), origin)
+    }
+    if t.starts_with("{") && t.ends_with("}") && t.len() >= 2 {
+        let inner = t[1..t.len() - 1].trim()
+        let mut entries = List<(String, ConfigNode)>.new()
+        if inner.len() > 0 {
+            for part in inner.split(",") {
+                let kv = part.trim()
+                match kv.find(':') {
+                    Option.Some(colon) => {
+                        let k = kv[0..colon].trim()
+                        let v = kv[colon + 1..kv.len()].trim()
+                        entries.push((String.from(k), parse_yaml_scalar(v, origin.clone())))
+                    }
+                    Option.None => {}
+                }
+            }
+        }
+        return ConfigNode.new(ConfigValue.Table(entries), origin)
+    }
+    if t == "true" || t == "True" || t == "TRUE" {
+        return ConfigNode.new(ConfigValue.Bool(true), origin)
+    }
+    if t == "false" || t == "False" || t == "FALSE" {
+        return ConfigNode.new(ConfigValue.Bool(false), origin)
+    }
+    match i64.parse(t) {
+        Result.Ok(v) => return ConfigNode.new(ConfigValue.Int(v), origin),
+        Result.Err(_) => {}
+    }
+    match f64.parse(t) {
+        Result.Ok(v) => return ConfigNode.new(ConfigValue.Float(v), origin),
+        Result.Err(_) => {}
+    }
+    ConfigNode.new(ConfigValue.Str(String.from(t)), origin)
+}
+
+priv fn parse_yaml_block(
+    lines: &List<YamlLine>,
+    idx: &mut usize,
+    min_indent: usize,
+    source_name: str,
+    is_file: bool,
+): Result<ConfigNode, ConfigError> {
+    if *idx >= lines.len() {
+        return Result.Ok(ConfigNode.empty_table(make_origin(source_name, is_file, Option.None)))
+    }
+    let first = &lines[*idx]
+    let base_indent = first.indent
+    if base_indent < min_indent {
+        return Result.Ok(ConfigNode.empty_table(make_origin(source_name, is_file, Option.Some(first.line_no))))
+    }
+    let block_origin = make_origin(source_name, is_file, Option.Some(first.line_no))
+    if first.content.starts_with("- ") || first.content.as_str() == "-" {
+        let mut items = List<ConfigNode>.new()
+        while *idx < lines.len() {
+            let cur = &lines[*idx]
+            if cur.indent != base_indent {
+                break
+            }
+            if !cur.content.starts_with("- ") && cur.content.as_str() != "-" {
+                break
+            }
+            let item_origin = make_origin(source_name, is_file, Option.Some(cur.line_no))
+            let rest = if cur.content.len() > 2 { cur.content.as_str()[2..cur.content.len()].trim() } else { "" }
+            *idx = *idx + 1
+            if rest.len() > 0 {
+                items.push(parse_yaml_scalar(rest, item_origin))
+            } else if *idx < lines.len() && lines[*idx].indent > base_indent {
+                let child = parse_yaml_block(lines, idx, base_indent + 1, source_name, is_file)?
+                items.push(child)
+            } else {
+                items.push(ConfigNode.new(ConfigValue.Null, item_origin))
+            }
+        }
+        return Result.Ok(ConfigNode.new(ConfigValue.Seq(items), block_origin))
+    }
+
+    let mut entries = List<(String, ConfigNode)>.new()
+    while *idx < lines.len() {
+        let cur = &lines[*idx]
+        if cur.indent < base_indent {
+            break
+        }
+        if cur.indent > base_indent {
+            return Result.Err(
+                ConfigError.parse(
+                    make_origin(source_name, is_file, Option.Some(cur.line_no)),
+                    String.from("unexpected indentation in YAML"),
+                ),
+            )
+        }
+        let line_origin = make_origin(source_name, is_file, Option.Some(cur.line_no))
+        let content = cur.content.as_str()
+        match content.find(':') {
+            Option.Some(colon) => {
+                let raw_key = content[0..colon].trim()
+                let key = if raw_key.len() >= 2
+                    && (
+                        (raw_key.starts_with("\"") && raw_key.ends_with("\""))
+                            || (raw_key.starts_with("'") && raw_key.ends_with("'"))
+                    ) {
+                    raw_key[1..raw_key.len() - 1]
+                } else {
+                    raw_key
+                }
+                let rest = content[colon + 1..content.len()].trim()
+                *idx = *idx + 1
+                if rest.len() > 0 {
+                    entries.push((String.from(key), parse_yaml_scalar(rest, line_origin)))
+                } else if *idx < lines.len() && lines[*idx].indent > base_indent {
+                    let child = parse_yaml_block(lines, idx, base_indent + 1, source_name, is_file)?
+                    entries.push((String.from(key), child))
+                } else if *idx < lines.len()
+                    && lines[*idx].indent == base_indent
+                    && (lines[*idx].content.starts_with("- ") || lines[*idx].content.as_str() == "-") {
+                    let child = parse_yaml_block(lines, idx, base_indent, source_name, is_file)?
+                    entries.push((String.from(key), child))
+                } else {
+                    entries.push((String.from(key), ConfigNode.new(ConfigValue.Null, line_origin)))
+                }
+            }
+            Option.None => {
+                return Result.Err(
+                    ConfigError.parse(
+                        line_origin,
+                        format("expected 'key: value' in YAML, got '{content}'"),
+                    ),
+                )
+            }
+        }
+    }
+    Result.Ok(ConfigNode.new(ConfigValue.Table(entries), block_origin))
+}
+
+priv fn parse_yaml_source(text: str, source_name: str, is_file: bool): Result<ConfigNode, ConfigError> {
+    let mut lines = List<YamlLine>.new()
+    let mut line_no: usize = 0
+    for raw_line in text.split("\n") {
+        line_no = line_no + 1
+        let clean = if raw_line.ends_with("\r") { raw_line[0..raw_line.len() - 1] } else { raw_line }
+        let stripped = strip_yaml_comment(clean)
+        let trimmed = stripped.trim()
+        if trimmed.len() == 0 || trimmed == "---" || trimmed == "..." {
+            continue
+        }
+        let mut indent: usize = 0
+        let raw_bytes = clean.as_bytes()
+        while indent < raw_bytes.len() && raw_bytes[indent] == 32 {
+            indent = indent + 1
+        }
+        lines.push(YamlLine {
+            indent: indent,
+            content: String.from(trimmed),
+            line_no: line_no,
+        })
+    }
+    let mut idx: usize = 0
+    parse_yaml_block(&lines, &mut idx, 0, source_name, is_file)
+}
+
+// ---------------------------------------------------------------------------
+// INI (uses official `ini` package + 1-based line numbers)
+// ---------------------------------------------------------------------------
+
+priv fn find_ini_line(text: str, section: str, key: str): Option<usize> {
+    let mut cur_section = String.new()
+    let mut line_no: usize = 0
+    for raw_line in text.split("\n") {
+        line_no = line_no + 1
+        let t = raw_line.trim()
+        if t.len() == 0 || t.starts_with(";") || t.starts_with("#") {
+            continue
+        }
+        if t.starts_with("[") && t.ends_with("]") && t.len() >= 2 {
+            cur_section = String.from(t[1..t.len() - 1].trim())
+        } else if cur_section.as_str() == section {
+            match t.find('=') {
+                Option.Some(eq) => {
+                    let k = t[0..eq].trim()
+                    if k == key {
+                        return Option.Some(line_no)
+                    }
+                }
+                Option.None => {}
+            }
+        }
+    }
+    Option.None
+}
+
+priv fn parse_ini_source(text: str, source_name: str, is_file: bool): Result<ConfigNode, ConfigError> {
+    let doc = match ini.parse(text) {
+        Result.Ok(d) => d,
+        Result.Err(err) => {
+            return Result.Err(
+                ConfigError.parse(
+                    make_origin(source_name, is_file, Option.None),
+                    format("{err}"),
+                ),
+            )
+        }
+    }
+    let mut root_entries = List<(String, ConfigNode)>.new()
+    let global_keys = doc.keys("")
+    let mut i: usize = 0
+    while i < global_keys.len() {
+        let k = global_keys[i].clone()
+        match doc.get("", k.as_str()) {
+            Option.Some(v) => {
+                let ln = find_ini_line(text, "", k.as_str())
+                let origin = make_origin(source_name, is_file, ln)
+                root_entries.push((k, ConfigNode.new(ConfigValue.Str(v), origin)))
+            }
+            Option.None => {}
+        }
+        i = i + 1
+    }
+    let sections = doc.sections()
+    let mut s_idx: usize = 0
+    while s_idx < sections.len() {
+        let sec = sections[s_idx].clone()
+        if sec.len() > 0 {
+            let sec_keys = doc.keys(sec.as_str())
+            let mut sub = List<(String, ConfigNode)>.new()
+            let mut j: usize = 0
+            while j < sec_keys.len() {
+                let k = sec_keys[j].clone()
+                match doc.get(sec.as_str(), k.as_str()) {
+                    Option.Some(v) => {
+                        let ln = find_ini_line(text, sec.as_str(), k.as_str())
+                        let origin = make_origin(source_name, is_file, ln)
+                        sub.push((k, ConfigNode.new(ConfigValue.Str(v), origin)))
+                    }
+                    Option.None => {}
+                }
+                j = j + 1
+            }
+            let sec_origin = make_origin(source_name, is_file, Option.None)
+            root_entries.push((sec, ConfigNode.new(ConfigValue.Table(sub), sec_origin)))
+        }
+        s_idx = s_idx + 1
+    }
+    Result.Ok(ConfigNode.new(ConfigValue.Table(root_entries), make_origin(source_name, is_file, Option.None)))
+}
+
+// ---------------------------------------------------------------------------
+// Dotenv (uses official `dotenv` package + 1-based line numbers)
+// ---------------------------------------------------------------------------
+
+priv fn find_dotenv_line(text: str, key: str): Option<usize> {
+    let mut line_no: usize = 0
+    for raw_line in text.split("\n") {
+        line_no = line_no + 1
+        let raw_t = raw_line.trim()
+        let t = if raw_t.starts_with("export ") { raw_t[7..raw_t.len()].trim() } else { raw_t }
+        match t.find('=') {
+            Option.Some(eq) => {
+                if t[0..eq].trim() == key {
+                    return Option.Some(line_no)
+                }
+            }
+            Option.None => {}
+        }
+    }
+    Option.None
+}
+
+priv fn parse_dotenv_source(text: str, source_name: str, is_file: bool): Result<ConfigNode, ConfigError> {
+    let pairs = match dotenv.parse_entries(text) {
+        Result.Ok(p) => p,
+        Result.Err(err) => {
+            return Result.Err(
+                ConfigError.parse(
+                    make_origin(source_name, is_file, Option.None),
+                    format("{err}"),
+                ),
+            )
+        }
+    }
+    let mut entries = List<(String, ConfigNode)>.new()
+    let mut i: usize = 0
+    while i < pairs.len() {
+        let (k, v) = pairs[i].clone()
+        let ln = find_dotenv_line(text, k.as_str())
+        let origin = make_origin(source_name, is_file, ln)
+        entries.push((k.to_lowercase(), ConfigNode.new(ConfigValue.Str(v), origin)))
+        i = i + 1
+    }
+    Result.Ok(ConfigNode.new(ConfigValue.Table(entries), make_origin(source_name, is_file, Option.None)))
+}
+
+// ---------------------------------------------------------------------------
+// Public source entry points
+// ---------------------------------------------------------------------------
+
+/// Parses `text` in `format` into a `ConfigNode` with provenance.
+fn parse_str(text: str, fmt: Format, source_name: str, is_file: bool): Result<ConfigNode, ConfigError> {
+    match fmt {
+        Format.Toml => parse_toml_source(text, source_name, is_file),
+        Format.Json => parse_json_source(text, source_name, is_file),
+        Format.Yaml => parse_yaml_source(text, source_name, is_file),
+        Format.Ini => parse_ini_source(text, source_name, is_file),
+        Format.Dotenv => parse_dotenv_source(text, source_name, is_file),
+        Format.Auto => Result.Err(
+            ConfigError.new(
+                ErrorKind.UnsupportedFormat,
+                String.from("Format.Auto requires a file path to infer the format"),
+            ),
+        ),
+    }
+}
+
+/// Reads and parses a configuration file at `path`.
+fn parse_file(path: str, fmt: Format): Result<ConfigNode, ConfigError> {
+    let resolved_format = match fmt {
+        Format.Auto => Format.from_path(path)?,
+        other => other,
+    }
+    let bytes = match fs.read(path) {
+        Result.Ok(b) => b,
+        Result.Err(err) => return Result.Err(ConfigError.io(path, format("{err}"))),
+    }
+    let text = match String.from_utf8(bytes) {
+        Result.Ok(s) => s,
+        Result.Err(err) => return Result.Err(ConfigError.io(path, format("invalid UTF-8: {err}"))),
+    }
+    parse_str(text.as_str(), resolved_format, path, true)
+}
+
+/// Maps environment variables to a nested `ConfigNode`.
+/// - `prefix` (e.g. `"APP"`): matches `APP_<PATH>` (case-insensitive) and splits `<PATH>` by `separator` (e.g. `"__"`).
+/// - `explicit_env_map`: list of `(env_var_name, dotted_field_path)` for `#[Field(env: "...")]` overrides.
+fn from_env(
+    vars: &List<(String, String)>,
+    prefix: str,
+    separator: str,
+    explicit_env_map: &List<(String, String)>,
+    default_list_merge: ListMerge,
+    list_overrides: &List<(String, ListMerge)>,
+): ConfigNode {
+    let mut root = ConfigNode.empty_table(Origin.env(prefix))
+    let sep = if separator.len() > 0 { separator } else { "__" }
+    let full_prefix = if prefix.len() > 0 {
+        if prefix.ends_with("_") {
+            prefix.to_uppercase()
+        } else {
+            format("{}_", prefix.to_uppercase())
+        }
+    } else {
+        String.new()
+    }
+
+    let mut i: usize = 0
+    while i < vars.len() {
+        let (k, v) = vars[i].clone()
+        let mut matched_path: Option<String> = Option.None
+
+        // 1. Check explicit per-field env overrides first.
+        let mut j: usize = 0
+        while j < explicit_env_map.len() {
+            if explicit_env_map[j].0.as_str() == k.as_str() {
+                matched_path = Option.Some(explicit_env_map[j].1.clone())
+                break
+            }
+            j = j + 1
+        }
+
+        // 2. Otherwise match prefix + separator.
+        if matched_path.is_none() && full_prefix.len() > 0 {
+            let upper_k = k.to_uppercase()
+            if upper_k.starts_with(full_prefix.as_str()) && upper_k.len() > full_prefix.len() {
+                let rest = upper_k.as_str()[full_prefix.len()..upper_k.len()]
+                let mut dotted = String.new()
+                let mut first = true
+                for part in rest.split(sep) {
+                    if !first {
+                        dotted.push('.')
+                    }
+                    dotted.push_str(part.to_lowercase().as_str())
+                    first = false
+                }
+                if dotted.len() > 0 {
+                    matched_path = Option.Some(dotted)
+                }
+            }
+        }
+
+        match matched_path {
+            Option.Some(path) => {
+                let mut segs = List<String>.new()
+                for seg in path.split(".") {
+                    segs.push(String.from(seg))
+                }
+                let leaf = ConfigNode.new(ConfigValue.Str(v), Origin.env(k.as_str()))
+                root = set_nested_path(root, &segs, 0, leaf, default_list_merge, list_overrides, "")
+            }
+            Option.None => {}
+        }
+        i = i + 1
+    }
+    root
+}
+
+/// Maps CLI flags to a nested `ConfigNode`.
+/// `flag_specs`: list of `(long_flag, short_flag, dotted_field_path, is_bool)`.
+fn from_cli(
+    argv: &List<String>,
+    flag_specs: &List<(String, Option<char>, String, bool)>,
+    default_list_merge: ListMerge,
+    list_overrides: &List<(String, ListMerge)>,
+): Result<ConfigNode, ConfigError> {
+    let mut root = ConfigNode.empty_table(Origin.cli("argv"))
+    let mut i: usize = 0
+    while i < argv.len() {
+        let arg = argv[i].as_str()
+        if arg.starts_with("--") && arg.len() > 2 {
+            let body = arg[2..arg.len()]
+            let (flag_name, inline_val) = match body.find('=') {
+                Option.Some(eq) => (body[0..eq], Option.Some(String.from(body[eq + 1..body.len()]))),
+                Option.None => (body, Option.None),
+            }
+            let mut j: usize = 0
+            while j < flag_specs.len() {
+                let long_name = flag_specs[j].0.as_str()
+                let path = flag_specs[j].2.clone()
+                let is_bool = flag_specs[j].3
+                if long_name == flag_name {
+                    let val_str = match inline_val {
+                        Option.Some(v) => v,
+                        Option.None => {
+                            if is_bool {
+                                String.from("true")
+                            } else if i + 1 < argv.len() {
+                                i = i + 1
+                                argv[i].clone()
+                            } else {
+                                return Result.Err(
+                                    ConfigError.with_path(
+                                        ErrorKind.Parse,
+                                        format("flag '--{flag_name}' requires a value"),
+                                        path.clone(),
+                                        Option.Some(Origin.cli(format("--{flag_name}").as_str())),
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                    let mut segs = List<String>.new()
+                    for seg in path.split(".") {
+                        segs.push(String.from(seg))
+                    }
+                    let leaf = ConfigNode.new(
+                        ConfigValue.Str(val_str),
+                        Origin.cli(format("--{flag_name}").as_str()),
+                    )
+                    root = set_nested_path(root, &segs, 0, leaf, default_list_merge, list_overrides, "")
+                    break
+                }
+                j = j + 1
+            }
+        } else if arg.starts_with("-") && arg.len() == 2 {
+            let short_ch = arg.as_bytes()[1] as char
+            let mut j: usize = 0
+            while j < flag_specs.len() {
+                let short_opt = flag_specs[j].1
+                let path = flag_specs[j].2.clone()
+                let is_bool = flag_specs[j].3
+                if short_opt == Option.Some(short_ch) {
+                    let val_str = if is_bool {
+                        String.from("true")
+                    } else if i + 1 < argv.len() {
+                        i = i + 1
+                        argv[i].clone()
+                    } else {
+                        return Result.Err(
+                            ConfigError.with_path(
+                                ErrorKind.Parse,
+                                format("flag '-{short_ch}' requires a value"),
+                                path.clone(),
+                                Option.Some(Origin.cli(format("-{short_ch}").as_str())),
+                            ),
+                        )
+                    }
+                    let mut segs = List<String>.new()
+                    for seg in path.split(".") {
+                        segs.push(String.from(seg))
+                    }
+                    let leaf = ConfigNode.new(
+                        ConfigValue.Str(val_str),
+                        Origin.cli(format("-{short_ch}").as_str()),
+                    )
+                    root = set_nested_path(root, &segs, 0, leaf, default_list_merge, list_overrides, "")
+                    break
+                }
+                j = j + 1
+            }
+        }
+        i = i + 1
+    }
+    Result.Ok(root)
+}
