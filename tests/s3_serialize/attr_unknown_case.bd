@@ -1,0 +1,10 @@
+//@ compile-fail
+
+use std.serialize.{Serialize, Deserialize, rename_all}
+
+#[rename_all("not_a_case")] //~ E0291
+struct Bad: Serialize, Deserialize {
+    value: i32
+}
+
+fn main() {}

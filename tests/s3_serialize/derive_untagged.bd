@@ -1,0 +1,28 @@
+//@ run
+//> 42
+//> "hello"
+//> ok
+
+use std.serialize.{Serialize, Deserialize, to_text, from_text, untagged, expecting}
+
+#[untagged]
+#[expecting("an integer or a string")]
+enum IntOrStr: Serialize, Deserialize, Eq {
+    Int(i32)
+    Str(String)
+}
+
+fn main() {
+    let a = IntOrStr.Int(42)
+    let ta = to_text(&a).unwrap()
+    println(ta)
+    let ba = from_text<IntOrStr>(ta.as_str()).unwrap()
+    assert_eq(ba, IntOrStr.Int(42))
+
+    let b = IntOrStr.Str(String.from("hello"))
+    let tb = to_text(&b).unwrap()
+    println(tb)
+    let bb = from_text<IntOrStr>(tb.as_str()).unwrap()
+    assert_eq(bb, IntOrStr.Str(String.from("hello")))
+    println("ok")
+}

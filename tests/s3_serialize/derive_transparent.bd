@@ -1,0 +1,48 @@
+//@ run
+//> 42
+//> 42
+//> Raw { n: 100 }
+//> 100
+
+use std.serialize.{Serialize, Deserialize, to_text, from_text, transparent, from, into}
+
+#[transparent]
+struct UserId: Serialize, Deserialize, Eq {
+    raw: i32
+}
+
+struct Raw: Serialize, Deserialize, Eq {
+    n: i32
+}
+
+Raw {
+    fn from(p: &Positive): Raw {
+        Raw { n: p.n }
+    }
+}
+
+#[from("Raw")]
+#[into("Raw")]
+struct Positive: Serialize, Deserialize, Eq {
+    n: i32
+}
+
+Positive {
+    fn from(v: Raw): Positive {
+        Positive { n: v.n }
+    }
+}
+
+fn main() {
+    let id = UserId { raw: 42 }
+    let t = to_text(&id).unwrap()
+    println(t)
+    let back = from_text<UserId>(t.as_str()).unwrap()
+    println(format("{}", back.raw))
+
+    let p = Positive { n: 100 }
+    let pt = to_text(&p).unwrap()
+    println(pt)
+    let pback = from_text<Positive>(pt.as_str()).unwrap()
+    println(format("{}", pback.n))
+}

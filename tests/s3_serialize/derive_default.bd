@@ -1,0 +1,24 @@
+//@ run
+//> 8080 false
+//> 3000 true
+
+use std.serialize.{Serialize, Deserialize, from_text, default}
+
+fn default_port(): u16 {
+    8080
+}
+
+struct Server: Serialize, Deserialize, Eq {
+    #[default("default_port")]
+    port: u16
+    #[default]
+    tls: bool
+}
+
+fn main() {
+    let s1 = from_text<Server>(r#"Server {}"#).unwrap()
+    println(format("{} {}", s1.port, s1.tls))
+
+    let s2 = from_text<Server>(r#"Server { port: 3000, tls: true }"#).unwrap()
+    println(format("{} {}", s2.port, s2.tls))
+}

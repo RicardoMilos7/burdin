@@ -1,0 +1,28 @@
+//@ run
+//> Boxed { value: 20 }
+//> 10
+
+use std.serialize.{Serialize, Deserialize, Serializer, Deserializer, DeError, to_text, from_text, serialize_with, deserialize_with}
+
+fn write_doubled<S: Serializer>(v: i32, s: &mut S): Result<(), DeError> {
+    s.serialize_i32(v * 2)
+}
+
+fn read_halved<D: Deserializer>(d: &mut D): Result<i32, DeError> {
+    let v = d.deserialize_i32()?
+    Result.Ok(v / 2)
+}
+
+struct Boxed: Serialize, Deserialize, Eq {
+    #[serialize_with("write_doubled")]
+    #[deserialize_with("read_halved")]
+    value: i32
+}
+
+fn main() {
+    let b = Boxed { value: 10 }
+    let t = to_text(&b).unwrap()
+    println(t)
+    let back = from_text<Boxed>(t.as_str()).unwrap()
+    println(format("{}", back.value))
+}

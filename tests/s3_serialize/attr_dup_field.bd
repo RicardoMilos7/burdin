@@ -1,0 +1,12 @@
+//@ compile-fail
+
+use std.serialize.{Serialize, Deserialize, rename}
+
+struct Dup: Serialize, Deserialize {
+    #[rename("x")]
+    a: i32
+    #[rename("x")]
+    b: i32 //~ E0291
+}
+
+fn main() {}

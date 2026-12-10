@@ -1,0 +1,11 @@
+//@ compile-fail
+
+use std.serialize.{Serialize, Deserialize, other}
+
+enum BadOther: Serialize, Deserialize {
+    A
+    #[other] //~ E0291
+    B(i32)
+}
+
+fn main() {}

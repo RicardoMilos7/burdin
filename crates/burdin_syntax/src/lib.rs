@@ -7,6 +7,7 @@ pub mod error_item;
 pub mod lexer;
 pub mod lookahead;
 pub mod parser;
+pub(crate) mod serialize_attrs;
 pub mod spans;
 pub mod token;
 pub mod walk;

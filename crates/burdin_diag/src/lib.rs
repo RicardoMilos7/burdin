@@ -393,6 +393,7 @@ impl Code {
     /// An invalid `blocking` marker: on a declaration that is not an `extern "C"` function, or two declarations
     /// of one C symbol that disagree about it (`spec/io.md`, IO4).
     pub const INVALID_BLOCKING: Code = Code("E0290");
+    pub const INVALID_SERIALIZE_ATTR: Code = Code("E0291");
     /// A `#!` shebang line anywhere but the first line of a file (`spec/scripts.md`, SC2).
     pub const SHEBANG_PLACEMENT: Code = Code("E0300");
     /// A warning: a form the package's edition deprecates and the next edition removes (`spec/fix.md`, FX11).

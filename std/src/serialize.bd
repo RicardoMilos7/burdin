@@ -702,6 +702,99 @@ interface Deserialize {
     fn deserialize<D: Deserializer>(d: &mut D): Result<Self, DeError>
 }
 
+/// Overrides the serialized and deserialized name of a struct, enum, field, or variant (spec/serialization.md, SER17).
+annotation rename on struct, enum, field, variant { name: str }
+
+/// Overrides the serialized name of a struct, enum, field, or variant (spec/serialization.md, SER17).
+annotation rename_serialize on struct, enum, field, variant { name: str }
+
+/// Overrides the deserialized name of a struct, enum, field, or variant (spec/serialization.md, SER17).
+annotation rename_deserialize on struct, enum, field, variant { name: str }
+
+/// Applies a case convention to every field of a struct or every variant of an enum (spec/serialization.md, SER17).
+annotation rename_all on struct, enum, variant { style: str }
+
+/// Applies a case convention to every struct variant's field names on an enum (spec/serialization.md, SER17).
+annotation rename_all_fields on enum { style: str }
+
+/// Rejects unknown fields when deserializing a struct or enum (spec/serialization.md, SER17).
+annotation deny_unknown_fields on struct, enum
+
+/// Supplies a default value for a missing field on deserialize, from `Default.default()` or a named function (spec/serialization.md, SER17).
+annotation default on struct, field { path: Option<str> = Option.None }
+
+/// Uses an internally tagged representation for an enum, storing the variant name under `name` (spec/serialization.md, SER17).
+annotation tag on enum { name: str }
+
+/// Uses an adjacently tagged representation for an enum, storing the variant payload under `name` (spec/serialization.md, SER17).
+annotation content on enum requires tag { name: str }
+
+/// Uses an untagged representation for an enum or variant (spec/serialization.md, SER17).
+annotation untagged on enum, variant conflicts tag
+
+/// Serializes and deserializes a single-field struct directly as its inner field's type (spec/serialization.md, SER17).
+annotation transparent on struct
+
+/// Deserializes through another type and converts with `Self.from(value)` (spec/serialization.md, SER17).
+annotation from on struct, enum { ty: str }
+
+/// Deserializes through another type and converts with `Self.try_from(value)` (spec/serialization.md, SER17).
+annotation try_from on struct, enum { ty: str }
+
+/// Converts via `Target.from(self)` before serializing (spec/serialization.md, SER17).
+annotation into on struct, enum { ty: str }
+
+/// Custom expecting message used when deserialization fails (spec/serialization.md, SER17).
+annotation expecting on struct, enum { message: str }
+
+/// Overrides the generated `where` bounds on derived `Serialize` and `Deserialize` impls (spec/serialization.md, SER17).
+annotation bound on struct, enum, field { clause: str }
+
+/// Overrides the generated `where` bounds on a derived `Serialize` impl (spec/serialization.md, SER17).
+annotation bound_serialize on struct, enum, field { clause: str }
+
+/// Overrides the generated `where` bounds on a derived `Deserialize` impl (spec/serialization.md, SER17).
+annotation bound_deserialize on struct, enum, field { clause: str }
+
+/// Deserializes an enum's variant name directly from a string (spec/serialization.md, SER17).
+annotation variant_identifier on enum
+
+/// Deserializes an enum's field name directly from a string (spec/serialization.md, SER17).
+annotation field_identifier on enum
+
+/// Adds an extra name accepted when deserializing a field or variant (spec/serialization.md, SER17).
+annotation alias repeatable on field, variant { name: str }
+
+/// Skips a field or variant when both serializing and deserializing (spec/serialization.md, SER17).
+annotation skip on field, variant conflicts skip_serializing, skip_deserializing
+
+/// Skips a field or variant when serializing only (spec/serialization.md, SER17).
+annotation skip_serializing on field, variant conflicts skip
+
+/// Skips a field or variant when deserializing only (spec/serialization.md, SER17).
+annotation skip_deserializing on field, variant conflicts skip
+
+/// Skips serializing a field when the named predicate returns `true` (spec/serialization.md, SER17).
+annotation skip_serializing_if on field { path: str }
+
+/// Flattens a struct or map field's entries inline into the parent struct (spec/serialization.md, SER17).
+annotation flatten on field
+
+/// Serializes a field or variant using a named function (spec/serialization.md, SER17).
+annotation serialize_with on field, variant { path: str }
+
+/// Deserializes a field or variant using a named function (spec/serialization.md, SER17).
+annotation deserialize_with on field, variant { path: str }
+
+/// Uses `path.serialize` and `path.deserialize` for a field or variant (spec/serialization.md, SER17).
+annotation with on field, variant { path: str }
+
+/// Serializes a field by calling a named getter function on `self` (spec/serialization.md, SER17).
+annotation getter on field { path: str }
+
+/// Marks a catch-all variant that absorbs any unknown variant name on deserialize (spec/serialization.md, SER17).
+annotation other on variant
+
 /// What a format or a reader reports when a value cannot be written or read (spec/serialization.md, SER9 and SER10).
 /// `message` is the format's or the data model's text; `path` is the location of the offending value inside the
 /// value being handled (`config.servers[2].port`), empty when the error is at the value itself. The `field`,

@@ -101,9 +101,23 @@ TCP sockets and their addresses. Inside a task, socket operations wait without b
 
 ## Serialization
 
-The serialization framework: `Serialize` and `Deserialize`, derives for structs and enums, and the format-side
-serializers. The `json` and `toml` official packages build on it. See
+The serialization framework (`std.serialize`): `Serialize` and `Deserialize`, derives for structs and enums, and the
+format-side serializers. The `json` and `toml` official packages build on it. See
 [packages and modules](/guide/packages-and-modules/).
+
+Derived `Serialize` and `Deserialize` impls read annotations from `std.serialize`:
+
+- **Containers (`struct`, `enum`).** `#[rename]`, `#[rename_serialize]`, `#[rename_deserialize]`, `#[rename_all]`
+  (`lowercase`, `UPPERCASE`, `PascalCase`, `camelCase`, `snake_case`, `SCREAMING_SNAKE_CASE`, `kebab-case`,
+  `SCREAMING-KEBAB-CASE`), `#[rename_all_fields]`, `#[deny_unknown_fields]`, `#[default]`, `#[tag]`, `#[content]`,
+  `#[untagged]`, `#[transparent]`, `#[from]`, `#[try_from]`, `#[into]`, `#[expecting]`, `#[bound]`,
+  `#[bound_serialize]`, `#[bound_deserialize]`, `#[variant_identifier]`, `#[field_identifier]`.
+- **Fields.** `#[rename]`, `#[rename_serialize]`, `#[rename_deserialize]`, `#[alias]` (repeatable), `#[default]`,
+  `#[skip]`, `#[skip_serializing]`, `#[skip_deserializing]`, `#[skip_serializing_if]`, `#[flatten]`,
+  `#[serialize_with]`, `#[deserialize_with]`, `#[with]`, `#[getter]`, `#[bound]`.
+- **Variants.** `#[rename]`, `#[rename_serialize]`, `#[rename_deserialize]`, `#[rename_all]`, `#[alias]`, `#[skip]`,
+  `#[skip_serializing]`, `#[skip_deserializing]`, `#[other]`, `#[untagged]`, `#[serialize_with]`,
+  `#[deserialize_with]`, `#[with]`.
 
 ## The C bridge
 

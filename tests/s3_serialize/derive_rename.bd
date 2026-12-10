@@ -1,0 +1,41 @@
+//@ run
+//> Person { full_name: "Ada", years: 36 }
+//> ok
+//> Role.admin
+//> ok
+
+use std.serialize.{Serialize, Deserialize, to_text, from_text, rename, rename_serialize, rename_deserialize}
+
+#[rename("Person")]
+struct User: Serialize, Deserialize, Eq {
+    #[rename("full_name")]
+    name: String
+    #[rename_serialize("years")]
+    #[rename_deserialize("age_years")]
+    age: i32
+}
+
+#[rename("Role")]
+enum Kind: Serialize, Deserialize, Eq {
+    #[rename("admin")]
+    Admin
+    #[rename("guest")]
+    Guest
+}
+
+fn main() {
+    let u = User { name: String.from("Ada"), age: 36 }
+    let text = to_text(&u).unwrap()
+    println(text)
+    let back = from_text<User>(r#"Person { full_name: "Ada", age_years: 36 }"#).unwrap()
+    assert_eq(back.name, String.from("Ada"))
+    assert_eq(back.age, 36)
+    println("ok")
+
+    let k = Kind.Admin
+    let ktext = to_text(&k).unwrap()
+    println(ktext)
+    let kback = from_text<Kind>(ktext.as_str()).unwrap()
+    assert_eq(kback, Kind.Admin)
+    println("ok")
+}
