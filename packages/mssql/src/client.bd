@@ -1,0 +1,684 @@
+// A connection to SQL Server: the handshake, requests, the token stream, and the statement cache (spec/databases.md,
+// MS1-MS9).
+
+use db.{Connection, Connector, DbError, DbUrl, ExecResult, Rows, Session, StatementCache, Value}
+use dbnet.{Reader, Stream, TlsMode, TlsOptions}
+
+use proto
+use proto.{Column, Login}
+
+/// How to reach a server. `Config.parse(url)` reads a `sqlserver://` URL; `Config.new()` gives the defaults. A `Config`
+/// is a `db.Connector`, so a `db.Pool` can hold SQL Server connections (MS9).
+///
+/// ```
+/// # use mssql.{Config}
+/// let config = Config.parse("sqlserver://app:pw@db.example:1444/shop?encrypt=strict").unwrap()
+/// assert_eq(config.port, 1444)
+/// assert_eq(config.database.as_str(), "shop")
+/// assert(config.tls.mode.encrypts())
+/// ```
+struct Config : Clone, Debug {
+    host: String,
+    port: u16,
+    user: String,
+    password: Option<String>,
+    /// The database to use; empty for the login's default.
+    database: String,
+    /// `Disable` speaks TDS 7.4 without encryption. Any other mode speaks TDS 8.0: TLS first, then the login, as SQL
+    /// Server 2022 does with strict encryption (MS3).
+    tls: TlsOptions,
+    app_name: String,
+    connect_timeout: Duration,
+    io_timeout: Option<Duration>,
+    /// How many prepared statements a connection keeps (MS6); 0 runs each statement with `sp_executesql`.
+    statement_cache: usize,
+}
+
+Config {
+    /// `localhost:1433`, user `sa`, no encryption, and a cache of 100 statements.
+    ///
+    /// ```
+    /// # use mssql.{Config}
+    /// assert_eq(Config.new().port, 1433)
+    /// ```
+    fn new(): Config {
+        Config {
+            host: "localhost".to_string(),
+            port: 1433,
+            user: "sa".to_string(),
+            password: Option.None,
+            database: String.new(),
+            tls: TlsOptions.new(TlsMode.Disable),
+            app_name: "burdin".to_string(),
+            connect_timeout: Duration.from_secs(10),
+            io_timeout: Option.None,
+            statement_cache: 100,
+        }
+    }
+
+    /// Reads `sqlserver://user:password@host:port/database?options` (`mssql://` too). The options are `encrypt`
+    /// (`false`, or `strict` to verify the certificate), `trustServerCertificate` (`true` encrypts without verifying),
+    /// `tlsCAFile`, `appName`, `connectTimeout` and `ioTimeout` (seconds), and `statementCache`.
+    ///
+    /// ```
+    /// # use mssql.{Config}
+    /// # use dbnet.{TlsMode}
+    /// assert_eq(Config.parse("sqlserver://h?trustServerCertificate=true&encrypt=strict").unwrap().tls.mode, TlsMode.Require)
+    /// assert_eq(Config.parse("mssql://h").unwrap().user.as_str(), "sa")
+    /// assert(Config.parse("sqlserver://h?encrypt=true").is_err())
+    /// assert(Config.parse("postgres://h").is_err())
+    /// ```
+    fn parse(url: str): Result<Config, DbError> {
+        let parsed = DbUrl.parse(url)?
+        if parsed.scheme != "sqlserver" && parsed.scheme != "mssql" {
+            return Result.Err(DbError.InvalidUrl(format("the scheme is {:?}, not sqlserver", parsed.scheme)))
+        }
+        let mut config = Config.new()
+        if !parsed.host.is_empty() {
+            config.host = parsed.host.clone()
+        }
+        config.port = parsed.port orelse 1433
+        if !parsed.user.is_empty() {
+            config.user = parsed.user.clone()
+        }
+        config.password = parsed.password.clone()
+        config.database = parsed.database.clone()
+        let mut trust = false
+        for (key, value) in parsed.options.iter() {
+            let k = key.as_str()
+            let v = value.as_str()
+            if k == "encrypt" {
+                if v == "strict" {
+                    config.tls.mode = TlsMode.VerifyFull
+                } else if v == "false" || v == "disable" {
+                    config.tls.mode = TlsMode.Disable
+                } else {
+                    return Result.Err(
+                        DbError.Unsupported(
+                            format(
+                                "encrypt={}: TLS inside the TDS 7.4 login is not supported; use encrypt=strict (SQL Server 2022) or encrypt=false",
+                                v,
+                            ),
+                        ),
+                    )
+                }
+            } else if k == "trustServerCertificate" {
+                trust = v == "true"
+            } else if k == "tlsCAFile" {
+                config.tls.root_cert = Option.Some(value.clone())
+            } else if k == "appName" {
+                config.app_name = value.clone()
+            } else if k == "connectTimeout" {
+                config.connect_timeout = Duration.from_secs(number(k, v)?)
+            } else if k == "ioTimeout" {
+                config.io_timeout = Option.Some(Duration.from_secs(number(k, v)?))
+            } else if k == "statementCache" {
+                config.statement_cache = number(k, v)? as usize
+            } else {
+                return Result.Err(DbError.InvalidUrl(format("unknown option {:?}", k)))
+            }
+        }
+        if trust && config.tls.mode.encrypts() {
+            config.tls.mode = TlsMode.Require
+        }
+        Result.Ok(config)
+    }
+}
+
+priv fn number(key: str, value: str): Result<u64, DbError> {
+    match u64.parse(value) {
+        Result.Ok(n) => Result.Ok(n),
+        Result.Err(_) => Result.Err(DbError.InvalidUrl(format("{} {:?} is not a number", key, value))),
+    }
+}
+
+/// Opens a connection.
+///
+/// ```
+/// # use mssql.{Config}
+/// let mut config = Config.new()
+/// config.port = 1
+/// assert(config.connect().is_err())
+/// ```
+Config : Connector {
+    type Conn = Client
+
+    fn connect(&self): Result<Client, DbError> {
+        Client.connect(self)
+    }
+}
+
+/// Opens a connection to the server a `sqlserver://` URL names.
+///
+/// ```
+/// # use mssql
+/// assert(mssql.connect("sqlserver://127.0.0.1:1").is_err())
+/// ```
+fn connect(url: str): Result<Client, DbError> {
+    Client.connect(&Config.parse(url)?)
+}
+
+/// What one request returned: the first result set, the rows it affected, the output parameters, and the first error.
+priv struct Response {
+    columns: List<String>,
+    rows: List<List<Value>>,
+    has_result: bool,
+    affected: u64,
+    outputs: List<Value>,
+    failure: Option<DbError>,
+    logged_in: bool,
+}
+
+/// TDS 7.4, and TDS 8.0 for strict encryption.
+priv const TDS74: u32 = 1946157060
+priv const TDS80: u32 = 134217728
+
+/// An open connection to SQL Server (MS1). Statements use SQL Server's own parameters, `@p1`, `@p2`, ...; a statement
+/// with parameters is prepared once and kept (MS6).
+///
+/// ```
+/// # use mssql
+/// # use db.{Connection, Value}
+/// fn names(client: &mut mssql.Client): usize {
+///     client.query("SELECT name FROM people WHERE age > @p1", [Value.Int(30)].to_list().as_slice()).unwrap().len()
+/// }
+/// ```
+struct Client {
+    priv stream: Stream,
+    priv packet_size: usize,
+    priv transaction: u64,
+    priv database: String,
+    priv server_version: String,
+    priv cache: StatementCache<i32>,
+    priv unprepare: List<i32>,
+}
+
+Client {
+    /// Connects, negotiates with PRELOGIN (after TLS for strict encryption), and logs in with LOGIN7 (MS3). A server
+    /// that requires the older encryption inside the login is `Unsupported`; a wrong password is `DbError.Auth`.
+    ///
+    /// ```
+    /// # use mssql.{Client, Config}
+    /// let mut config = Config.new()
+    /// config.host = "127.0.0.1".to_string()
+    /// config.port = 1
+    /// assert(Client.connect(&config).unwrap_err().is_connection_failure())
+    /// ```
+    fn connect(config: &Config): Result<Client, DbError> {
+        let mut stream = Stream.connect(config.host.as_str(), config.port, config.connect_timeout)?
+        let strict = config.tls.mode.encrypts()
+        if strict {
+            let mut tls = config.tls.clone()
+            tls.alpn = ["tds/8.0".to_string()].to_list()
+            stream = stream.start_tls(config.host.as_str(), &tls)?
+        }
+        stream.set_timeout(Option.Some(config.connect_timeout))
+        let mut client = Client {
+            stream: stream,
+            packet_size: 4096,
+            transaction: 0,
+            database: String.new(),
+            server_version: String.new(),
+            cache: StatementCache<i32>.new(config.statement_cache),
+            unprepare: List<i32>.new(),
+        }
+        client.send(proto.PRELOGIN, proto.prelogin(if strict { 1 } else { 2 }).as_slice())?
+        let answer = client.read_message()?
+        let encryption = proto.prelogin_encryption(answer.as_slice())?
+        if !strict && (encryption == 1 || encryption == 3) {
+            client.stream.mark_broken()
+            return Result.Err(
+                DbError.Unsupported(
+                    "the server requires encryption; connect with encrypt=strict (SQL Server 2022 or later)".to_string(),
+                ),
+            )
+        }
+        let login = Login {
+            tds_version: if strict { TDS80 } else { TDS74 },
+            packet_size: 4096,
+            host: env.get("HOSTNAME") orelse "burdin".to_string(),
+            user: config.user.clone(),
+            password: config.password.clone() orelse String.new(),
+            app: config.app_name.clone(),
+            server: config.host.clone(),
+            database: config.database.clone(),
+        }
+        client.send(proto.LOGIN7, proto.login7(&login).as_slice())?
+        let response = client.response()?
+        match response.failure {
+            Option.Some(DbError.Server { code, message }) => {
+                client.stream.mark_broken()
+                if code == "18456"
+                    || code == "18452"
+                    || code == "18470"
+                    || code == "18486"
+                    || code == "18487"
+                    || code == "18488" {
+                    return Result.Err(DbError.Auth(format("{} (error {})", message, code)))
+                }
+                return Result.Err(DbError.Server { code: code, message: message })
+            }
+            Option.Some(other) => return Result.Err(other),
+            Option.None => {}
+        }
+        if !response.logged_in {
+            client.stream.mark_broken()
+            return Result.Err(DbError.Protocol("the server did not acknowledge the login".to_string()))
+        }
+        client.stream.set_timeout(config.io_timeout)
+        Result.Ok(client)
+    }
+
+    /// The server's version, such as `16.0.4135`.
+    ///
+    /// ```
+    /// # use mssql.{Client}
+    /// fn modern(client: &Client): bool {
+    ///     client.server_version().starts_with("16.")
+    /// }
+    /// ```
+    fn server_version(&self): String {
+        self.server_version.clone()
+    }
+
+    /// The database the server says the connection uses.
+    ///
+    /// ```
+    /// # use mssql.{Client}
+    /// fn current(client: &Client): String {
+    ///     client.database()
+    /// }
+    /// ```
+    fn database(&self): String {
+        self.database.clone()
+    }
+
+    /// Whether the connection runs over TLS.
+    ///
+    /// ```
+    /// # use mssql.{Client}
+    /// fn secure(client: &Client): bool {
+    ///     client.is_tls()
+    /// }
+    /// ```
+    fn is_tls(&self): bool {
+        self.stream.is_tls()
+    }
+
+    /// The statement cache's size, hits, and misses (MS6).
+    ///
+    /// ```
+    /// # use mssql.{Client}
+    /// fn hits(client: &Client): u64 {
+    ///     client.cache_stats().1
+    /// }
+    /// ```
+    fn cache_stats(&self): (usize, u64, u64) {
+        let (hits, misses) = self.cache.stats()
+        (self.cache.len(), hits, misses)
+    }
+
+    /// Closes the connection.
+    ///
+    /// ```
+    /// # use mssql.{Client}
+    /// fn done(client: Client) {
+    ///     client.close()
+    /// }
+    /// ```
+    fn close(self) {
+        let mut me = self
+        let stream = mem.replace(&mut me.stream, Stream.closed())
+        stream.close()
+    }
+
+    priv fn send(&mut self, kind: u8, payload: [u8]): Result<(), DbError> {
+        if self.stream.is_broken() {
+            return Result.Err(DbError.Closed)
+        }
+        self.stream.write_all(proto.packets(kind, payload, self.packet_size).as_slice())
+    }
+
+    /// The payload of one message: its packets up to the one with the end-of-message bit.
+    priv fn read_message(&mut self): Result<List<u8>, DbError> {
+        let mut payload = List<u8>.new()
+        loop {
+            let header = self.stream.read_exact(8)?
+            let length = ((header[2] as usize) << 8) | (header[3] as usize)
+            if length < 8 {
+                self.stream.mark_broken()
+                return Result.Err(DbError.Protocol(format("a packet of {} bytes", length)))
+            }
+            payload.extend_from_slice(self.stream.read_exact(length - 8)?.as_slice())
+            if header[1] & 1 == 1 {
+                return Result.Ok(payload)
+            }
+        }
+    }
+
+    /// Reads a reply and walks its tokens (MS5).
+    priv fn response(&mut self): Result<Response, DbError> {
+        let payload = self.read_message()?
+        let mut r = Reader.new(payload)
+        let mut out = Response {
+            columns: List<String>.new(),
+            rows: List<List<Value>>.new(),
+            has_result: false,
+            affected: 0,
+            outputs: List<Value>.new(),
+            failure: Option.None,
+            logged_in: false,
+        }
+        let mut columns = List<Column>.new()
+        let mut capturing = false
+        while r.remaining() > 0 {
+            match self.token(&mut r, &mut out, &mut columns, &mut capturing) {
+                Result.Ok(_) => {}
+                Result.Err(failure) => {
+                    self.stream.mark_broken()
+                    return Result.Err(failure)
+                }
+            }
+        }
+        Result.Ok(out)
+    }
+
+    priv fn token(
+        &mut self,
+        r: &mut Reader,
+        out: &mut Response,
+        columns: &mut List<Column>,
+        capturing: &mut bool,
+    ): Result<(), DbError> {
+        let token = r.u8()?
+        if token == proto.TOKEN_COLMETADATA {
+            let count = r.u16_le()?
+            columns.clear()
+            if count == 65535 {
+                return Result.Ok(())
+            }
+            for _ in 0..count {
+                let _user_type = r.u32_le()?
+                let _flags = r.u16_le()?
+                let mut column = proto.type_info(r)?
+                column.name = proto.b_varchar(r)?
+                columns.push(column)
+            }
+            *capturing = !out.has_result
+            if *capturing {
+                out.has_result = true
+                out.columns.clear()
+                for c in columns.iter() {
+                    out.columns.push(c.name.clone())
+                }
+            }
+        } else if token == proto.TOKEN_ROW || token == proto.TOKEN_NBCROW {
+            let mut nulls = List<u8>.new()
+            if token == proto.TOKEN_NBCROW {
+                nulls = r.take((columns.len() + 7) / 8)?
+            }
+            let mut values = List<Value>.new()
+            for i in 0..columns.len() {
+                let is_null = token == proto.TOKEN_NBCROW && (nulls[i / 8] >> (i % 8) as u8) & 1 == 1
+                if is_null {
+                    values.push(Value.Null)
+                } else {
+                    match proto.value_bytes(r, &columns[i])? {
+                        Option.Some(bytes) => values.push(proto.decode(&columns[i], bytes)?),
+                        Option.None => values.push(Value.Null),
+                    }
+                }
+            }
+            if *capturing {
+                out.rows.push(values)
+            }
+        } else if token == proto.TOKEN_DONE || token == proto.TOKEN_DONEPROC || token == proto.TOKEN_DONEINPROC {
+            let status = r.u16_le()?
+            let _command = r.u16_le()?
+            let count = r.u64_le()?
+            if status & 16 != 0 && token != proto.TOKEN_DONEPROC {
+                out.affected = out.affected + count
+            }
+            *capturing = false
+        } else if token == proto.TOKEN_ERROR {
+            let length = r.u16_le()? as usize
+            let mut e = Reader.new(r.take(length)?)
+            let number = e.u32_le()? as i32
+            let _state = e.u8()?
+            let class = e.u8()?
+            let message = proto.us_varchar(&mut e)?
+            if class >= 20 {
+                self.stream.mark_broken()
+            }
+            if out.failure.is_none() {
+                out.failure = Option.Some(DbError.Server { code: number.to_string(), message: message })
+            }
+        } else if token == proto.TOKEN_LOGINACK {
+            let length = r.u16_le()? as usize
+            let mut a = Reader.new(r.take(length)?)
+            let _interface = a.u8()?
+            let _version = a.u32_le()?
+            let _name = proto.b_varchar(&mut a)?
+            let major = a.u8()?
+            let minor = a.u8()?
+            let high = a.u8()? as u32
+            let low = a.u8()? as u32
+            self.server_version = format("{}.{}.{}", major, minor, (high << 8) | low)
+            out.logged_in = true
+        } else if token == proto.TOKEN_ENVCHANGE {
+            let length = r.u16_le()? as usize
+            let mut e = Reader.new(r.take(length)?)
+            let kind = e.u8()?
+            if kind == 1 {
+                self.database = proto.b_varchar(&mut e)?
+            } else if kind == 4 {
+                let size = proto.b_varchar(&mut e)?
+                self.packet_size = usize.parse(size.as_str()) orelse 4096
+                if self.packet_size < 512 {
+                    self.packet_size = 4096
+                }
+            } else if kind == 8 {
+                let n = e.u8()? as usize
+                let descriptor = e.take(n)?
+                let mut value: u64 = 0
+                for i in 0..descriptor.len() {
+                    value = value | ((descriptor[i] as u64) << (8 * i as u64))
+                }
+                self.transaction = value
+            } else if kind == 9 || kind == 10 || kind == 17 {
+                self.transaction = 0
+            }
+        } else if token == proto.TOKEN_RETURNVALUE {
+            let _ordinal = r.u16_le()?
+            let _name = proto.b_varchar(r)?
+            let _status = r.u8()?
+            let _user_type = r.u32_le()?
+            let _flags = r.u16_le()?
+            let column = proto.type_info(r)?
+            match proto.value_bytes(r, &column)? {
+                Option.Some(bytes) => out.outputs.push(proto.decode(&column, bytes)?),
+                Option.None => out.outputs.push(Value.Null),
+            }
+        } else if token == proto.TOKEN_RETURNSTATUS {
+            let _ = r.u32_le()?
+        } else if token == proto.TOKEN_INFO
+            || token == proto.TOKEN_ORDER
+            || token == proto.TOKEN_COLINFO
+            || token == proto.TOKEN_TABNAME
+            || token == proto.TOKEN_SSPI {
+            let length = r.u16_le()? as usize
+            let _ = r.take(length)?
+        } else if token == proto.TOKEN_SESSIONSTATE {
+            let length = r.u32_le()? as usize
+            let _ = r.take(length)?
+        } else if token == proto.TOKEN_FEATUREEXTACK {
+            loop {
+                let feature = r.u8()?
+                if feature == 255 {
+                    break
+                }
+                let length = r.u32_le()? as usize
+                let _ = r.take(length)?
+            }
+        } else {
+            return Result.Err(DbError.Protocol(format("unknown token 0x{:02x}", token)))
+        }
+        Result.Ok(())
+    }
+
+    /// Sends `sql` as a batch (MS4).
+    priv fn sql_batch(&mut self, sql: str): Result<Response, DbError> {
+        let mut payload = proto.all_headers(self.transaction)
+        payload.extend_from_slice(proto.utf16(sql).as_slice())
+        self.send(proto.SQL_BATCH, payload.as_slice())?
+        self.response()
+    }
+
+    /// Calls the stored procedure numbered `procedure` with `params`: each a name, whether it is an output, and its
+    /// TYPE_INFO and value (MS4).
+    priv fn rpc(&mut self, procedure: u16, params: &List<(String, bool, List<u8>)>): Result<Response, DbError> {
+        let mut payload = proto.all_headers(self.transaction)
+        payload.extend_from_slice([255 as u8, 255, procedure as u8, (procedure >> 8) as u8, 0, 0].to_list().as_slice())
+        for (name, output, bytes) in params.iter() {
+            let units = proto.utf16(name.as_str())
+            payload.push((units.len() / 2) as u8)
+            payload.extend_from_slice(units.as_slice())
+            payload.push(if output { 1 } else { 0 })
+            payload.extend_from_slice(bytes.as_slice())
+        }
+        self.send(proto.RPC, payload.as_slice())?
+        self.response()
+    }
+
+    /// Runs `sql` with `params` (MS4, MS6): as a batch without parameters; otherwise through the statement cache, with
+    /// `sp_prepexec` the first time, `sp_execute` after that, and `sp_executesql` when the cache is off.
+    priv fn run(&mut self, sql: str, params: [Value]): Result<Response, DbError> {
+        // Statements the cache let go of are released first.
+        while !self.unprepare.is_empty() {
+            let handle = self.unprepare.pop().unwrap()
+            let release = [(String.new(), false, proto.int_param(Option.Some(handle)))].to_list()
+            let _ = self.rpc(proto.SP_UNPREPARE, &release)?
+        }
+        if params.is_empty() {
+            return self.sql_batch(sql)
+        }
+        let mut declared = List<String>.new()
+        let mut values = List<(String, bool, List<u8>)>.new()
+        for i in 0..params.len() {
+            let (kind, bytes) = proto.param(&params[i])
+            declared.push(format("@p{} {}", i + 1, kind))
+            values.push((format("@p{}", i + 1), false, bytes))
+        }
+        let declaration = declared.join(",")
+        if self.cache.capacity() == 0 {
+            let mut all = [
+                (String.new(), false, proto.text_param(sql)),
+                (String.new(), false, proto.text_param(declaration.as_str())),
+            ].to_list()
+            for v in values.into_iter() {
+                all.push(v)
+            }
+            return self.rpc(proto.SP_EXECUTESQL, &all)
+        }
+        let key = format("{}\n{}", declaration, sql)
+        match self.cache.get(key.as_str()) {
+            Option.Some(handle) => {
+                let mut all = [(String.new(), false, proto.int_param(Option.Some(handle)))].to_list()
+                for v in values.into_iter() {
+                    all.push(v)
+                }
+                self.rpc(proto.SP_EXECUTE, &all)
+            }
+            Option.None => {
+                let mut all = [
+                    ("@handle".to_string(), true, proto.int_param(Option.None)),
+                    (String.new(), false, proto.text_param(declaration.as_str())),
+                    (String.new(), false, proto.text_param(sql)),
+                ].to_list()
+                for v in values.into_iter() {
+                    all.push(v)
+                }
+                let response = self.rpc(proto.SP_PREPEXEC, &all)?
+                if response.failure.is_none() && !response.outputs.is_empty() {
+                    match response.outputs[0].as_int() {
+                        Option.Some(handle) => {
+                            match self.cache.insert(key.as_str(), handle as i32) {
+                                Option.Some(evicted) => self.unprepare.push(evicted),
+                                Option.None => {}
+                            }
+                        }
+                        Option.None => {}
+                    }
+                }
+                Result.Ok(response)
+            }
+        }
+    }
+
+    priv fn checked(&mut self, sql: str, params: [Value]): Result<Response, DbError> {
+        let mut response = self.run(sql, params)?
+        match response.failure.take() {
+            Option.Some(failure) => Result.Err(failure),
+            Option.None => Result.Ok(response),
+        }
+    }
+}
+
+Client : Session {
+    fn ping(&mut self): Result<(), DbError> {
+        let _ = self.checked("SELECT 1", List<Value>.new().as_slice())?
+        Result.Ok(())
+    }
+
+    fn is_broken(&self): bool {
+        self.stream.is_broken()
+    }
+
+    /// Rolls back a transaction left open (MS9).
+    fn reset(&mut self): Result<(), DbError> {
+        if self.transaction != 0 {
+            self.rollback()?
+        }
+        Result.Ok(())
+    }
+}
+
+Client : Connection {
+    /// Runs a statement; `rows_affected` counts every statement's rows. SQL Server has no last insert id: use
+    /// `OUTPUT INSERTED.id` or `SCOPE_IDENTITY()` in a query.
+    fn execute(&mut self, sql: str, params: [Value]): Result<ExecResult, DbError> {
+        let response = self.checked(sql, params)?
+        Result.Ok(ExecResult { rows_affected: response.affected, last_insert_id: Option.None })
+    }
+
+    /// Runs a query and returns its first result set.
+    fn query(&mut self, sql: str, params: [Value]): Result<Rows, DbError> {
+        let response = self.checked(sql, params)?
+        let mut rows = Rows.new(response.columns)
+        for values in response.rows.into_iter() {
+            rows.push(values)
+        }
+        Result.Ok(rows)
+    }
+
+    fn batch(&mut self, sql: str): Result<(), DbError> {
+        let _ = self.checked(sql, List<Value>.new().as_slice())?
+        Result.Ok(())
+    }
+
+    fn in_transaction(&self): bool {
+        self.transaction != 0
+    }
+
+    fn begin(&mut self): Result<(), DbError> {
+        self.batch("BEGIN TRANSACTION")
+    }
+
+    fn commit(&mut self): Result<(), DbError> {
+        self.batch("COMMIT TRANSACTION")
+    }
+
+    fn rollback(&mut self): Result<(), DbError> {
+        self.batch("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION")
+    }
+}

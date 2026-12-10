@@ -1,0 +1,19 @@
+connected: version 13 or later: true tls: false
+inserted id: 1
+columns: name,nick,age,visits,big,score,ratio,balance,price,active,photo,uid,born,seen,at,lasted,zoned
+values: [Text("Ada ✓"), Text("café"), Int(36), Int(-300), Int(9007199254740993), Float(9.5), Float(0.25), Text("-12.500"), Text("19.9900"), Bool(true), Bytes([0, 1, 255]), Text("6F9619FF-8B86-D011-B42D-00C04FC964FF"), Text("1815-12-10"), Text("2024-02-29 13:45:01.250"), Text("2024-02-29 13:45:01.333"), Text("07:30:15.50"), Text("2024-06-01 10:00:00 +02:00")]
+long text: equal=true length=5000
+nulls: [Null, Null, Null, Null]
+1 1 1 
+cache: size 3 hits 2 misses 3
+older than 30: Margaret,Ada ✓,Grace
+updated: 3 last insert id: None
+several statements: 5
+in transaction: true
+after rollback: in transaction false count 4
+committed: 3 now 3
+duplicate: code=2627 unique=true
+bad column: code=207 usable=true
+divide: code=8134
+wrong password: auth=true
+pooled: rolled back on return: 3 PoolStatus { open: 1, idle: 0, max_size: 2 }

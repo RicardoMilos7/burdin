@@ -69,6 +69,8 @@ struct TlsOptions : Clone, Debug {
     mode: TlsMode,
     /// A PEM file of the certificates to trust instead of the system's.
     root_cert: Option<String>,
+    /// The ALPN protocols to offer, in order (TDS 8.0 offers `tds/8.0`); empty offers none.
+    alpn: List<String>,
 }
 
 TlsOptions {
@@ -79,7 +81,7 @@ TlsOptions {
     /// assert(TlsOptions.new(TlsMode.Disable).root_cert.is_none())
     /// ```
     fn new(mode: TlsMode): TlsOptions {
-        TlsOptions { mode: mode, root_cert: Option.None }
+        TlsOptions { mode: mode, root_cert: Option.None, alpn: List<String>.new() }
     }
 
     /// The client configuration this asks for.
@@ -101,6 +103,12 @@ TlsOptions {
         }
         if self.mode != TlsMode.VerifyFull {
             config.insecure_skip_verify()
+        }
+        if !self.alpn.is_empty() {
+            match config.alpn(&self.alpn) {
+                Result.Ok(_) => {}
+                Result.Err(failure) => return Result.Err(DbError.Tls(failure.to_string())),
+            }
         }
         Result.Ok(config)
     }
