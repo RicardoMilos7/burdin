@@ -1,0 +1,8 @@
+[package]
+name = "dbnet"
+version = "0.1.0"
+edition = "2027"
+
+# The plumbing the network database drivers share (spec/databases.md, DB9): a socket that may be upgraded to TLS
+# (through the `tls` package, so a program that uses a network driver links OpenSSL 3 on Linux and macOS, like `http`),
+# byte encoding, and SCRAM-SHA-256 (PostgreSQL and MongoDB).
