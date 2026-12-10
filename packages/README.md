@@ -79,6 +79,10 @@ Official packages today:
 - `config` — declarative layered configuration loading (`derive Config, Deserialize` with `#[Config]` and `#[Field]`,
   merging defaults, TOML/JSON/YAML/INI/dotenv files, environment variables, and CLI flags, with provenance errors and
   `ConfigWatcher` reloading) (issue #542; `packages/config/README.md`).
+- `datetime` — calendar dates, wall-clock times, exact and calendar durations, IANA TZif/POSIX time zones (system
+  zoneinfo, Windows mapping, and embedded fallback), explicit DST disambiguation, RFC 3339 / ISO 8601 / RFC 2822 /
+  compile-time-checked `strftime` parsing and formatting, and `Serialize`/`Deserialize` support (issue #566;
+  `packages/datetime/README.md`).
 - `rand` — seedable generators (`Pcg32`, `Xoshiro256StarStar`, `ChaCha8Rng`/`12`/`20`), direct OS-entropy CSPRNG
   (`OsRng`), unbiased ranges, statistical distributions (normal, log-normal, exponential, Poisson, binomial, gamma,
   beta, Bernoulli), $O(1)$ weighted choice (`WeightedIndex` via Vose's Alias Method), and shuffling/sampling for

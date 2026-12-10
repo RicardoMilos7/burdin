@@ -1,0 +1,1532 @@
+//! Calendar dates, wall-clock times, durations, and IANA time zones (issue #566).
+//!
+//! Builds on `std.time` with civil `Date`, `Time`, `DateTime`, `UtcOffset`,
+//! `OffsetDateTime`, `ZonedDateTime`, `TimeDelta`, `CalendarDuration`, IANA TZif
+//! time zones (system zoneinfo, Windows name mapping, and embedded fallback),
+//! explicit DST disambiguation, RFC 3339 / ISO 8601 / RFC 2822 / strftime
+//! parsing and formatting, and `std.serialize` support.
+
+use std.fmt.{Display, Formatter}
+use std.serialize.{DeError, Deserialize, Deserializer, Serialize, Serializer}
+use std.time.{Duration, SystemTime}
+
+use format.{
+    check_format,
+    format_iso_duration,
+    format_rfc2822,
+    format_rfc3339,
+    parse_iso_date,
+    parse_iso_datetime,
+    parse_iso_duration,
+    parse_iso_offset_datetime,
+    parse_iso_time,
+    parse_iso_zoned_datetime,
+    parse_rfc2822,
+    parse_rfc3339,
+    strftime_date,
+    strftime_datetime,
+    strftime_offset,
+    strftime_time,
+    strftime_zoned,
+    strptime_date,
+    strptime_datetime,
+    strptime_offset,
+    strptime_time,
+    validate_format,
+}
+use tz.{TimeZone, iana_to_windows, windows_to_iana}
+
+priv const NANOS_PER_SECOND: i64 = 1_000_000_000
+priv const SECONDS_PER_MINUTE: i64 = 60
+priv const SECONDS_PER_HOUR: i64 = 3_600
+priv const SECONDS_PER_DAY: i64 = 86_400
+
+/// Errors returned by date, time, time-zone, and formatting operations.
+error enum DateTimeError : Clone, Eq, Debug {
+    InvalidDate { year: i32, month: u8, day: u8 } "invalid date {year}-{month}-{day}",
+    InvalidOrdinal { year: i32, ordinal: u16 } "invalid ordinal day {ordinal} for year {year}",
+    InvalidIsoWeek { year: i32, week: u8 } "invalid ISO week {week} for year {year}",
+    InvalidTime {
+        hour: u8,
+        minute: u8,
+        second: u8,
+        nanosecond: u32,
+    } "invalid time {hour}:{minute}:{second}.{nanosecond}",
+    InvalidOffset { seconds: i32 } "invalid UTC offset {seconds} seconds",
+    OutOfRange { detail: String } "date/time value out of range: {detail}",
+    NegativeDuration "cannot convert negative TimeDelta to std.time.Duration",
+    AmbiguousTime { detail: String } "ambiguous local time during DST fold: {detail}",
+    NonExistentTime { detail: String } "non-existent local time during DST gap: {detail}",
+    UnknownTimeZone { name: String } "unknown time zone: {name}",
+    InvalidTimeZoneData { detail: String } "invalid time zone data: {detail}",
+    ParseError { detail: String } "parse error: {detail}",
+    InvalidFormat { detail: String } "invalid format string: {detail}",
+}
+
+/// Day of the week, ordered Monday (1) through Sunday (7) per ISO 8601.
+enum Weekday : Copy, Clone, Eq, Ord, Hash, Debug {
+    Monday,
+    Tuesday,
+    Wednesday,
+    Thursday,
+    Friday,
+    Saturday,
+    Sunday,
+}
+
+Weekday {
+    /// ISO 8601 weekday number: Monday = 1 .. Sunday = 7.
+    fn number_from_monday(self): u8 {
+        match self {
+            Weekday.Monday => 1,
+            Weekday.Tuesday => 2,
+            Weekday.Wednesday => 3,
+            Weekday.Thursday => 4,
+            Weekday.Friday => 5,
+            Weekday.Saturday => 6,
+            Weekday.Sunday => 7,
+        }
+    }
+
+    /// Weekday number starting at Sunday = 0 .. Saturday = 6 (POSIX `%w`).
+    fn number_from_sunday(self): u8 {
+        match self {
+            Weekday.Sunday => 0,
+            Weekday.Monday => 1,
+            Weekday.Tuesday => 2,
+            Weekday.Wednesday => 3,
+            Weekday.Thursday => 4,
+            Weekday.Friday => 5,
+            Weekday.Saturday => 6,
+        }
+    }
+
+    /// Constructs a `Weekday` from its ISO number (1 = Monday .. 7 = Sunday).
+    fn from_iso(n: u8): Option<Weekday> {
+        match n {
+            1 => Option.Some(Weekday.Monday),
+            2 => Option.Some(Weekday.Tuesday),
+            3 => Option.Some(Weekday.Wednesday),
+            4 => Option.Some(Weekday.Thursday),
+            5 => Option.Some(Weekday.Friday),
+            6 => Option.Some(Weekday.Saturday),
+            7 => Option.Some(Weekday.Sunday),
+            _ => Option.None,
+        }
+    }
+
+    /// The next day of the week.
+    fn next(self): Weekday {
+        match self {
+            Weekday.Monday => Weekday.Tuesday,
+            Weekday.Tuesday => Weekday.Wednesday,
+            Weekday.Wednesday => Weekday.Thursday,
+            Weekday.Thursday => Weekday.Friday,
+            Weekday.Friday => Weekday.Saturday,
+            Weekday.Saturday => Weekday.Sunday,
+            Weekday.Sunday => Weekday.Monday,
+        }
+    }
+
+    /// The previous day of the week.
+    fn prev(self): Weekday {
+        match self {
+            Weekday.Monday => Weekday.Sunday,
+            Weekday.Tuesday => Weekday.Monday,
+            Weekday.Wednesday => Weekday.Tuesday,
+            Weekday.Thursday => Weekday.Wednesday,
+            Weekday.Friday => Weekday.Thursday,
+            Weekday.Saturday => Weekday.Friday,
+            Weekday.Sunday => Weekday.Saturday,
+        }
+    }
+
+    /// Three-letter English abbreviation (`Mon` .. `Sun`).
+    fn short_name(self): str {
+        match self {
+            Weekday.Monday => "Mon",
+            Weekday.Tuesday => "Tue",
+            Weekday.Wednesday => "Wed",
+            Weekday.Thursday => "Thu",
+            Weekday.Friday => "Fri",
+            Weekday.Saturday => "Sat",
+            Weekday.Sunday => "Sun",
+        }
+    }
+
+    /// Full English name (`Monday` .. `Sunday`).
+    fn name(self): str {
+        match self {
+            Weekday.Monday => "Monday",
+            Weekday.Tuesday => "Tuesday",
+            Weekday.Wednesday => "Wednesday",
+            Weekday.Thursday => "Thursday",
+            Weekday.Friday => "Friday",
+            Weekday.Saturday => "Saturday",
+            Weekday.Sunday => "Sunday",
+        }
+    }
+}
+
+Weekday : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(self.name())
+    }
+}
+
+/// Calendar month, January (1) through December (12).
+enum Month : Copy, Clone, Eq, Ord, Hash, Debug {
+    January,
+    February,
+    March,
+    April,
+    May,
+    June,
+    July,
+    August,
+    September,
+    October,
+    November,
+    December,
+}
+
+Month {
+    /// Month number 1..=12.
+    fn number(self): u8 {
+        match self {
+            Month.January => 1,
+            Month.February => 2,
+            Month.March => 3,
+            Month.April => 4,
+            Month.May => 5,
+            Month.June => 6,
+            Month.July => 7,
+            Month.August => 8,
+            Month.September => 9,
+            Month.October => 10,
+            Month.November => 11,
+            Month.December => 12,
+        }
+    }
+
+    /// Constructs a `Month` from 1..=12.
+    fn from_number(n: u8): Option<Month> {
+        match n {
+            1 => Option.Some(Month.January),
+            2 => Option.Some(Month.February),
+            3 => Option.Some(Month.March),
+            4 => Option.Some(Month.April),
+            5 => Option.Some(Month.May),
+            6 => Option.Some(Month.June),
+            7 => Option.Some(Month.July),
+            8 => Option.Some(Month.August),
+            9 => Option.Some(Month.September),
+            10 => Option.Some(Month.October),
+            11 => Option.Some(Month.November),
+            12 => Option.Some(Month.December),
+            _ => Option.None,
+        }
+    }
+
+    /// Number of days in this month for the given Gregorian year.
+    fn days_in(self, year: i32): u8 {
+        days_in_month(year, self.number())
+    }
+
+    /// Three-letter English abbreviation (`Jan` .. `Dec`).
+    fn short_name(self): str {
+        match self {
+            Month.January => "Jan",
+            Month.February => "Feb",
+            Month.March => "Mar",
+            Month.April => "Apr",
+            Month.May => "May",
+            Month.June => "Jun",
+            Month.July => "Jul",
+            Month.August => "Aug",
+            Month.September => "Sep",
+            Month.October => "Oct",
+            Month.November => "Nov",
+            Month.December => "Dec",
+        }
+    }
+
+    /// Full English name (`January` .. `December`).
+    fn name(self): str {
+        match self {
+            Month.January => "January",
+            Month.February => "February",
+            Month.March => "March",
+            Month.April => "April",
+            Month.May => "May",
+            Month.June => "June",
+            Month.July => "July",
+            Month.August => "August",
+            Month.September => "September",
+            Month.October => "October",
+            Month.November => "November",
+            Month.December => "December",
+        }
+    }
+}
+
+Month : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(self.name())
+    }
+}
+
+/// Returns true if `year` is a leap year in the proleptic Gregorian calendar.
+fn is_leap_year(year: i32): bool {
+    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+}
+
+/// Returns the number of days in `month` (1..=12) of `year`.
+fn days_in_month(year: i32, month: u8): u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// Returns the number of days in `year` (365 or 366).
+fn days_in_year(year: i32): u16 {
+    if is_leap_year(year) {
+        366
+    } else {
+        365
+    }
+}
+
+/// Euclidean division `a / b` (with `b > 0`), rounding toward negative infinity.
+priv fn div_floor(a: i64, b: i64): i64 {
+    let q = a / b
+    let r = a % b
+    if r < 0 {
+        q - 1
+    } else {
+        q
+    }
+}
+
+/// Euclidean remainder `a mod b` (with `b > 0`), always in `0..b`.
+priv fn rem_floor(a: i64, b: i64): i64 {
+    let r = a % b
+    if r < 0 {
+        r + b
+    } else {
+        r
+    }
+}
+
+/// A calendar date in the proleptic Gregorian calendar (without time or time zone).
+struct Date : Copy, Clone, Eq, Ord, Hash, Debug {
+    year: i32,
+    month: u8,
+    day: u8,
+}
+
+Date {
+    /// Creates a validated calendar date.
+    fn new(year: i32, month: u8, day: u8): Result<Date, DateTimeError> {
+        if month < 1 || month > 12 {
+            return Result.Err(DateTimeError.InvalidDate { year, month, day })
+        }
+        let max_day = days_in_month(year, month)
+        if day < 1 || day > max_day {
+            return Result.Err(DateTimeError.InvalidDate { year, month, day })
+        }
+        Result.Ok(Date { year, month, day })
+    }
+
+    /// Creates a date from a year and 1-based day-of-year ordinal (1..=365 or 366).
+    fn from_ordinal(year: i32, ordinal: u16): Result<Date, DateTimeError> {
+        let max_ord = days_in_year(year)
+        if ordinal < 1 || ordinal > max_ord {
+            return Result.Err(DateTimeError.InvalidOrdinal { year, ordinal })
+        }
+        let mut rem = ordinal
+        let mut m: u8 = 1
+        while m <= 12 {
+            let dim = days_in_month(year, m) as u16
+            if rem <= dim {
+                return Result.Ok(Date { year, month: m, day: rem as u8 })
+            }
+            rem = rem - dim
+            m = m + 1
+        }
+        Result.Err(DateTimeError.InvalidOrdinal { year, ordinal })
+    }
+
+    /// Creates a date from an ISO 8601 week date `(iso_year, week, weekday)`.
+    fn from_iso_week(year: i32, week: u8, weekday: Weekday): Result<Date, DateTimeError> {
+        if week < 1 || week > 53 {
+            return Result.Err(DateTimeError.InvalidIsoWeek { year, week })
+        }
+        // January 4 is always in ISO week 1.
+        let jan4 = Date.new(year, 1, 4)?
+        let jan4_wd = jan4.weekday().number_from_monday() as i64
+        let week1_mon = jan4.to_unix_days() - (jan4_wd - 1)
+        let target_days = week1_mon + ((week as i64) - 1) * 7 + ((weekday.number_from_monday() as i64) - 1)
+        let d = Date.from_unix_days(target_days)?
+        let (check_y, check_w) = d.iso_week()
+        if check_y != year || check_w != week {
+            return Result.Err(DateTimeError.InvalidIsoWeek { year, week })
+        }
+        Result.Ok(d)
+    }
+
+    /// Converts days since the Unix epoch (1970-01-01 = 0) to a `Date`.
+    /// Uses Howard Hinnant's proleptic Gregorian civil-from-days algorithm.
+    fn from_unix_days(days: i64): Result<Date, DateTimeError> {
+        let z = days + 719468
+        let era = div_floor(z, 146097)
+        let doe = z - era * 146097
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+        let y = yoe + era * 400
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+        let mp = (5 * doy + 2) / 153
+        let d = doy - (153 * mp + 2) / 5 + 1
+        let m = if mp < 10 { mp + 3 } else { mp - 9 }
+        let final_y = if m <= 2 { y + 1 } else { y }
+        if final_y < -2147483648 || final_y > 2147483647 {
+            return Result.Err(DateTimeError.OutOfRange { detail: String.from("year overflows i32") })
+        }
+        Result.Ok(Date {
+            year: final_y as i32,
+            month: m as u8,
+            day: d as u8,
+        })
+    }
+
+    /// Converts this date to days since the Unix epoch (1970-01-01 = 0).
+    /// Uses Howard Hinnant's proleptic Gregorian days-from-civil algorithm.
+    fn to_unix_days(self): i64 {
+        let y = if self.month <= 2 { (self.year as i64) - 1 } else { self.year as i64 }
+        let era = div_floor(y, 400)
+        let yoe = y - era * 400
+        let m = self.month as i64
+        let mp = if m > 2 { m - 3 } else { m + 9 }
+        let doy = (153 * mp + 2) / 5 + (self.day as i64) - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        era * 146097 + doe - 719468
+    }
+
+    /// Returns the `Month` enum for this date.
+    fn month_enum(self): Month {
+        Month.from_number(self.month).unwrap()
+    }
+
+    /// Returns the 1-based day of the year (1..=365, or 366 in a leap year).
+    fn ordinal(self): u16 {
+        let mut total: u16 = 0
+        let mut m: u8 = 1
+        while m < self.month {
+            total = total + (days_in_month(self.year, m) as u16)
+            m = m + 1
+        }
+        total + (self.day as u16)
+    }
+
+    /// Returns the day of the week.
+    fn weekday(self): Weekday {
+        // 1970-01-01 was Thursday (ISO 4).
+        let idx = rem_floor(self.to_unix_days() + 3, 7)
+        Weekday.from_iso((idx + 1) as u8).unwrap()
+    }
+
+    /// Returns `(iso_week_year, iso_week_number)` per ISO 8601.
+    fn iso_week(self): (i32, u8) {
+        let ord = self.ordinal() as i32
+        let dow = self.weekday().number_from_monday() as i32
+        let w = (ord - dow + 10) / 7
+        if w < 1 {
+            let prev_year = self.year - 1
+            let dec31 = Date { year: prev_year, month: 12, day: 31 }
+            return dec31.iso_week()
+        }
+        if w == 53 {
+            // Check if Dec 31 of this year actually has 53 weeks.
+            let dec31 = Date { year: self.year, month: 12, day: 31 }
+            let dec31_dow = dec31.weekday().number_from_monday() as i32
+            if dec31_dow < 4 {
+                return (self.year + 1, 1)
+            }
+        }
+        (self.year, w as u8)
+    }
+
+    /// Returns true if this date's year is a leap year.
+    fn is_leap_year(self): bool {
+        is_leap_year(self.year)
+    }
+
+    /// Returns the number of days in this date's month.
+    fn days_in_month(self): u8 {
+        days_in_month(self.year, self.month)
+    }
+
+    /// Returns the number of days in this date's year.
+    fn days_in_year(self): u16 {
+        days_in_year(self.year)
+    }
+
+    /// Adds `days` (positive or negative) to this date.
+    fn add_days(self, days: i64): Result<Date, DateTimeError> {
+        Date.from_unix_days(self.to_unix_days() + days)
+    }
+
+    /// Subtracts `days` from this date.
+    fn sub_days(self, days: i64): Result<Date, DateTimeError> {
+        Date.from_unix_days(self.to_unix_days() - days)
+    }
+
+    /// Adds `months` (positive or negative), clamping the day to the target month's length.
+    fn add_months(self, months: i32): Result<Date, DateTimeError> {
+        let total_months = (self.year as i64) * 12 + ((self.month as i64) - 1) + (months as i64)
+        let new_year = div_floor(total_months, 12)
+        let new_month = (rem_floor(total_months, 12) + 1) as u8
+        if new_year < -2147483648 || new_year > 2147483647 {
+            return Result.Err(DateTimeError.OutOfRange { detail: String.from("year overflows i32") })
+        }
+        let max_d = days_in_month(new_year as i32, new_month)
+        let new_day = if self.day > max_d { max_d } else { self.day }
+        Result.Ok(Date {
+            year: new_year as i32,
+            month: new_month,
+            day: new_day,
+        })
+    }
+
+    /// Adds `years` (positive or negative), clamping Feb 29 to Feb 28 in non-leap years.
+    fn add_years(self, years: i32): Result<Date, DateTimeError> {
+        self.add_months(years * 12)
+    }
+
+    /// Adds the date portion (years, months, weeks, days) of a `CalendarDuration`.
+    fn add_calendar(self, cal: CalendarDuration): Result<Date, DateTimeError> {
+        let d1 = self.add_months(cal.years * 12 + cal.months)?
+        d1.add_days((cal.weeks as i64) * 7 + (cal.days as i64))
+    }
+
+    /// Signed number of days from `self` to `other` (`other - self`).
+    fn days_until(self, other: Date): i64 {
+        other.to_unix_days() - self.to_unix_days()
+    }
+
+    /// Signed number of days since `other` (`self - other`).
+    fn days_since(self, other: Date): i64 {
+        self.to_unix_days() - other.to_unix_days()
+    }
+
+    /// Combines this date with a `Time` into a civil `DateTime`.
+    fn at_time(self, time: Time): DateTime {
+        DateTime { date: self, time }
+    }
+
+    /// Combines this date with `hour:minute:second` into a civil `DateTime`.
+    fn at_hms(self, hour: u8, minute: u8, second: u8): Result<DateTime, DateTimeError> {
+        let t = Time.hms(hour, minute, second)?
+        Result.Ok(DateTime { date: self, time: t })
+    }
+
+    /// Combines this date with `00:00:00`.
+    fn midnight(self): DateTime {
+        DateTime { date: self, time: Time.midnight() }
+    }
+
+    /// Formats this date using a `strftime`-like format string.
+    fn format_with(self, fmt_str: str): Result<String, DateTimeError> {
+        strftime_date(self, fmt_str)
+    }
+
+    /// Parses an ISO 8601 date string (`YYYY-MM-DD`, `YYYYMMDD`, `YYYY-DDD`, or `YYYY-Www-D`).
+    fn parse(s: str): Result<Date, DateTimeError> {
+        parse_iso_date(s)
+    }
+}
+
+Date : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        if self.year < 0 {
+            let abs_y = -(self.year as i64)
+            f.write_str(format("-{abs_y:04}-{:02}-{:02}", self.month, self.day).as_str())
+        } else if self.year > 9999 {
+            f.write_str(format("+{:04}-{:02}-{:02}", self.year, self.month, self.day).as_str())
+        } else {
+            f.write_str(format("{:04}-{:02}-{:02}", self.year, self.month, self.day).as_str())
+        }
+    }
+}
+
+Date : Serialize {
+    fn serialize<S: Serializer>(&self, s: &mut S): Result<(), DeError> {
+        let text = format("{}", self)
+        s.serialize_str(text.as_str())
+    }
+}
+
+Date : Deserialize {
+    fn deserialize<D: Deserializer>(d: &mut D): Result<Date, DeError> {
+        let text = d.deserialize_str()?
+        match parse_iso_date(text.as_str()) {
+            Result.Ok(v) => Result.Ok(v),
+            Result.Err(e) => Result.Err(DeError { message: format("{}", e), path: String.new() }),
+        }
+    }
+}
+
+/// A wall-clock time of day with nanosecond precision (`00:00:00` .. `23:59:59.999999999`).
+struct Time : Copy, Clone, Eq, Ord, Hash, Debug {
+    hour: u8,
+    minute: u8,
+    second: u8,
+    nanosecond: u32,
+}
+
+Time {
+    /// Creates a validated wall-clock time.
+    fn new(hour: u8, minute: u8, second: u8, nanosecond: u32): Result<Time, DateTimeError> {
+        if hour > 23 || minute > 59 || second > 59 || nanosecond >= 1_000_000_000 {
+            return Result.Err(DateTimeError.InvalidTime { hour, minute, second, nanosecond })
+        }
+        Result.Ok(Time { hour, minute, second, nanosecond })
+    }
+
+    /// Creates a validated time with zero nanoseconds.
+    fn hms(hour: u8, minute: u8, second: u8): Result<Time, DateTimeError> {
+        Time.new(hour, minute, second, 0)
+    }
+
+    /// `00:00:00`.
+    fn midnight(): Time {
+        Time { hour: 0, minute: 0, second: 0, nanosecond: 0 }
+    }
+
+    /// `12:00:00`.
+    fn noon(): Time {
+        Time { hour: 12, minute: 0, second: 0, nanosecond: 0 }
+    }
+
+    /// Creates a `Time` from seconds since midnight (`0..86400`) and nanoseconds (`0..1_000_000_000`).
+    fn from_secs_since_midnight(secs: u32, nanos: u32): Result<Time, DateTimeError> {
+        if secs >= 86400 || nanos >= 1_000_000_000 {
+            return Result.Err(DateTimeError.OutOfRange { detail: String.from("seconds since midnight out of range") })
+        }
+        let h = (secs / 3600) as u8
+        let rem = secs % 3600
+        let m = (rem / 60) as u8
+        let s = (rem % 60) as u8
+        Result.Ok(Time { hour: h, minute: m, second: s, nanosecond: nanos })
+    }
+
+    /// Creates a `Time` from nanoseconds since midnight (`0..86_400_000_000_000`).
+    fn from_nanos_since_midnight(nanos: u64): Result<Time, DateTimeError> {
+        if nanos >= 86_400_000_000_000 {
+            return Result.Err(
+                DateTimeError.OutOfRange { detail: String.from("nanoseconds since midnight out of range") },
+            )
+        }
+        let secs = (nanos / 1_000_000_000) as u32
+        let sub = (nanos % 1_000_000_000) as u32
+        Time.from_secs_since_midnight(secs, sub)
+    }
+
+    /// Whole seconds elapsed since `00:00:00`.
+    fn secs_since_midnight(self): u32 {
+        (self.hour as u32) * 3600 + (self.minute as u32) * 60 + (self.second as u32)
+    }
+
+    /// Nanoseconds elapsed since `00:00:00`.
+    fn nanos_since_midnight(self): u64 {
+        (self.secs_since_midnight() as u64) * 1_000_000_000 + (self.nanosecond as u64)
+    }
+
+    /// Adds a `TimeDelta`, returning `(wrapped_time, day_carry)`.
+    fn add_delta(self, delta: TimeDelta): (Time, i64) {
+        let total_nanos = (self.nanosecond as i64) + (delta.nanos as i64)
+        let extra_secs = div_floor(total_nanos, NANOS_PER_SECOND)
+        let final_nanos = rem_floor(total_nanos, NANOS_PER_SECOND) as u32
+        let total_secs = (self.secs_since_midnight() as i64) + delta.secs + extra_secs
+        let day_carry = div_floor(total_secs, SECONDS_PER_DAY)
+        let day_secs = rem_floor(total_secs, SECONDS_PER_DAY) as u32
+        let t = Time.from_secs_since_midnight(day_secs, final_nanos).unwrap()
+        (t, day_carry)
+    }
+
+    /// Formats this time using a `strftime`-like format string.
+    fn format_with(self, fmt_str: str): Result<String, DateTimeError> {
+        strftime_time(self, fmt_str)
+    }
+
+    /// Parses an ISO 8601 time string.
+    fn parse(s: str): Result<Time, DateTimeError> {
+        parse_iso_time(s)
+    }
+}
+
+priv fn format_subsec(nanos: u32): String {
+    if nanos == 0 {
+        return String.new()
+    }
+    let full = format("{:09}", nanos)
+    let bytes = full.as_bytes()
+    let mut end = bytes.len()
+    while end > 0 && bytes[end - 1] == ('0' as u8) {
+        end = end - 1
+    }
+    let mut out = String.from(".")
+    let mut i: usize = 0
+    while i < end {
+        out.push(bytes[i] as char)
+        i = i + 1
+    }
+    out
+}
+
+Time : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        let frac = format_subsec(self.nanosecond)
+        f.write_str(format("{:02}:{:02}:{:02}{frac}", self.hour, self.minute, self.second).as_str())
+    }
+}
+
+Time : Serialize {
+    fn serialize<S: Serializer>(&self, s: &mut S): Result<(), DeError> {
+        let text = format("{}", self)
+        s.serialize_str(text.as_str())
+    }
+}
+
+Time : Deserialize {
+    fn deserialize<D: Deserializer>(d: &mut D): Result<Time, DeError> {
+        let text = d.deserialize_str()?
+        match parse_iso_time(text.as_str()) {
+            Result.Ok(v) => Result.Ok(v),
+            Result.Err(e) => Result.Err(DeError { message: format("{}", e), path: String.new() }),
+        }
+    }
+}
+
+/// A signed exact duration with nanosecond precision.
+/// Invariant: `0 <= nanos < 1_000_000_000`, so the total duration is `secs + nanos * 1e-9` seconds.
+struct TimeDelta : Copy, Clone, Eq, Ord, Hash, Debug {
+    secs: i64,
+    nanos: i32,
+}
+
+TimeDelta {
+    /// Zero duration.
+    fn zero(): TimeDelta {
+        TimeDelta { secs: 0, nanos: 0 }
+    }
+
+    /// Constructs a normalized `TimeDelta` from seconds and nanoseconds.
+    fn new(secs: i64, nanos: i64): TimeDelta {
+        let extra = div_floor(nanos, NANOS_PER_SECOND)
+        let rem = rem_floor(nanos, NANOS_PER_SECOND) as i32
+        TimeDelta { secs: secs + extra, nanos: rem }
+    }
+
+    /// Constructs a `TimeDelta` from whole seconds.
+    fn from_secs(secs: i64): TimeDelta {
+        TimeDelta { secs, nanos: 0 }
+    }
+
+    /// Constructs a `TimeDelta` from milliseconds.
+    fn from_millis(ms: i64): TimeDelta {
+        let s = div_floor(ms, 1_000)
+        let rem = rem_floor(ms, 1_000) as i32
+        TimeDelta { secs: s, nanos: rem * 1_000_000 }
+    }
+
+    /// Constructs a `TimeDelta` from microseconds.
+    fn from_micros(us: i64): TimeDelta {
+        let s = div_floor(us, 1_000_000)
+        let rem = rem_floor(us, 1_000_000) as i32
+        TimeDelta { secs: s, nanos: rem * 1_000 }
+    }
+
+    /// Constructs a `TimeDelta` from nanoseconds.
+    fn from_nanos(ns: i64): TimeDelta {
+        TimeDelta.new(0, ns)
+    }
+
+    /// Constructs a `TimeDelta` from minutes.
+    fn from_minutes(m: i64): TimeDelta {
+        TimeDelta { secs: m * SECONDS_PER_MINUTE, nanos: 0 }
+    }
+
+    /// Constructs a `TimeDelta` from hours.
+    fn from_hours(h: i64): TimeDelta {
+        TimeDelta { secs: h * SECONDS_PER_HOUR, nanos: 0 }
+    }
+
+    /// Constructs a `TimeDelta` from 24-hour days.
+    fn from_days(d: i64): TimeDelta {
+        TimeDelta { secs: d * SECONDS_PER_DAY, nanos: 0 }
+    }
+
+    /// Constructs a `TimeDelta` from 7-day weeks.
+    fn from_weeks(w: i64): TimeDelta {
+        TimeDelta { secs: w * 7 * SECONDS_PER_DAY, nanos: 0 }
+    }
+
+    /// Converts a non-negative `std.time.Duration` into a `TimeDelta`.
+    fn from_std(d: Duration): TimeDelta {
+        let total = d.as_nanos()
+        TimeDelta {
+            secs: (total / 1_000_000_000) as i64,
+            nanos: (total % 1_000_000_000) as i32,
+        }
+    }
+
+    /// Converts a non-negative `TimeDelta` into a `std.time.Duration`.
+    fn to_std(self): Result<Duration, DateTimeError> {
+        if self.is_negative() {
+            return Result.Err(DateTimeError.NegativeDuration)
+        }
+        let total_nanos = (self.secs as u64) * 1_000_000_000 + (self.nanos as u64)
+        Result.Ok(Duration.from_nanos(total_nanos))
+    }
+
+    fn is_zero(self): bool {
+        self.secs == 0 && self.nanos == 0
+    }
+
+    fn is_negative(self): bool {
+        self.secs < 0
+    }
+
+    fn neg(self): TimeDelta {
+        if self.nanos == 0 {
+            TimeDelta { secs: -self.secs, nanos: 0 }
+        } else {
+            TimeDelta { secs: -self.secs - 1, nanos: 1_000_000_000 - self.nanos }
+        }
+    }
+
+    fn abs(self): TimeDelta {
+        if self.is_negative() {
+            self.neg()
+        } else {
+            self
+        }
+    }
+
+    fn add(self, other: TimeDelta): TimeDelta {
+        TimeDelta.new(self.secs + other.secs, (self.nanos as i64) + (other.nanos as i64))
+    }
+
+    fn sub(self, other: TimeDelta): TimeDelta {
+        self.add(other.neg())
+    }
+
+    /// Whole seconds (truncated toward zero).
+    fn total_secs(self): i64 {
+        if self.secs < 0 && self.nanos > 0 {
+            self.secs + 1
+        } else {
+            self.secs
+        }
+    }
+
+    /// Total milliseconds (truncated toward zero).
+    fn total_millis(self): i64 {
+        if self.is_negative() {
+            let a = self.abs()
+            -(a.secs * 1_000 + (a.nanos as i64) / 1_000_000)
+        } else {
+            self.secs * 1_000 + (self.nanos as i64) / 1_000_000
+        }
+    }
+
+    /// Total nanoseconds (may overflow for durations > ~292 years).
+    fn total_nanos(self): i64 {
+        self.secs * NANOS_PER_SECOND + (self.nanos as i64)
+    }
+}
+
+TimeDelta : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        let neg = self.is_negative()
+        let a = self.abs()
+        let hours = a.secs / 3600
+        let mins = (a.secs % 3600) / 60
+        let secs = a.secs % 60
+        let mut out = String.new()
+        if neg {
+            out.push('-')
+        }
+        out.push_str("PT")
+        if hours > 0 {
+            out.push_str(format("{hours}H").as_str())
+        }
+        if mins > 0 {
+            out.push_str(format("{mins}M").as_str())
+        }
+        if secs > 0 || a.nanos > 0 || (hours == 0 && mins == 0) {
+            let frac = format_subsec(a.nanos as u32)
+            out.push_str(format("{secs}{frac}S").as_str())
+        }
+        f.write_str(out.as_str())
+    }
+}
+
+/// A duration combining calendar units (years, months, weeks, days) and exact time units.
+struct CalendarDuration : Copy, Clone, Eq, Debug {
+    years: i32,
+    months: i32,
+    weeks: i32,
+    days: i32,
+    hours: i64,
+    minutes: i64,
+    seconds: i64,
+    nanoseconds: i64,
+}
+
+CalendarDuration {
+    fn zero(): CalendarDuration {
+        CalendarDuration {
+            years: 0,
+            months: 0,
+            weeks: 0,
+            days: 0,
+            hours: 0,
+            minutes: 0,
+            seconds: 0,
+            nanoseconds: 0,
+        }
+    }
+
+    fn from_years(n: i32): CalendarDuration {
+        let mut d = CalendarDuration.zero()
+        d.years = n
+        d
+    }
+
+    fn from_months(n: i32): CalendarDuration {
+        let mut d = CalendarDuration.zero()
+        d.months = n
+        d
+    }
+
+    fn from_weeks(n: i32): CalendarDuration {
+        let mut d = CalendarDuration.zero()
+        d.weeks = n
+        d
+    }
+
+    fn from_days(n: i32): CalendarDuration {
+        let mut d = CalendarDuration.zero()
+        d.days = n
+        d
+    }
+
+    fn from_hours(n: i64): CalendarDuration {
+        let mut d = CalendarDuration.zero()
+        d.hours = n
+        d
+    }
+
+    fn from_minutes(n: i64): CalendarDuration {
+        let mut d = CalendarDuration.zero()
+        d.minutes = n
+        d
+    }
+
+    fn from_seconds(n: i64): CalendarDuration {
+        let mut d = CalendarDuration.zero()
+        d.seconds = n
+        d
+    }
+
+    fn with_years(self, n: i32): CalendarDuration {
+        let mut d = self
+        d.years = n
+        d
+    }
+
+    fn with_months(self, n: i32): CalendarDuration {
+        let mut d = self
+        d.months = n
+        d
+    }
+
+    fn with_weeks(self, n: i32): CalendarDuration {
+        let mut d = self
+        d.weeks = n
+        d
+    }
+
+    fn with_days(self, n: i32): CalendarDuration {
+        let mut d = self
+        d.days = n
+        d
+    }
+
+    fn with_hours(self, n: i64): CalendarDuration {
+        let mut d = self
+        d.hours = n
+        d
+    }
+
+    fn with_minutes(self, n: i64): CalendarDuration {
+        let mut d = self
+        d.minutes = n
+        d
+    }
+
+    fn with_seconds(self, n: i64): CalendarDuration {
+        let mut d = self
+        d.seconds = n
+        d
+    }
+
+    fn with_nanoseconds(self, n: i64): CalendarDuration {
+        let mut d = self
+        d.nanoseconds = n
+        d
+    }
+
+    /// Negates all fields.
+    fn neg(self): CalendarDuration {
+        CalendarDuration {
+            years: -self.years,
+            months: -self.months,
+            weeks: -self.weeks,
+            days: -self.days,
+            hours: -self.hours,
+            minutes: -self.minutes,
+            seconds: -self.seconds,
+            nanoseconds: -self.nanoseconds,
+        }
+    }
+
+    /// Extracts the exact time portion (hours, minutes, seconds, nanoseconds) as a `TimeDelta`.
+    fn time_delta(self): TimeDelta {
+        let secs = self.hours * SECONDS_PER_HOUR + self.minutes * SECONDS_PER_MINUTE + self.seconds
+        TimeDelta.new(secs, self.nanoseconds)
+    }
+
+    /// Parses an ISO 8601 duration string (e.g. `P1Y2M3DT4H5M6S`, `P2W`, `-PT30M`).
+    fn parse(s: str): Result<CalendarDuration, DateTimeError> {
+        parse_iso_duration(s)
+    }
+}
+
+CalendarDuration : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(format_iso_duration(*self).as_str())
+    }
+}
+
+CalendarDuration : Serialize {
+    fn serialize<S: Serializer>(&self, s: &mut S): Result<(), DeError> {
+        let text = format_iso_duration(*self)
+        s.serialize_str(text.as_str())
+    }
+}
+
+CalendarDuration : Deserialize {
+    fn deserialize<D: Deserializer>(d: &mut D): Result<CalendarDuration, DeError> {
+        let text = d.deserialize_str()?
+        match parse_iso_duration(text.as_str()) {
+            Result.Ok(v) => Result.Ok(v),
+            Result.Err(e) => Result.Err(DeError { message: format("{}", e), path: String.new() }),
+        }
+    }
+}
+
+/// A civil (naive) date and time without an offset or time zone.
+struct DateTime : Copy, Clone, Eq, Ord, Hash, Debug {
+    date: Date,
+    time: Time,
+}
+
+DateTime {
+    fn new(date: Date, time: Time): DateTime {
+        DateTime { date, time }
+    }
+
+    fn from_ymd_hms(year: i32, month: u8, day: u8, hour: u8, minute: u8, second: u8): Result<DateTime, DateTimeError> {
+        let d = Date.new(year, month, day)?
+        let t = Time.hms(hour, minute, second)?
+        Result.Ok(DateTime { date: d, time: t })
+    }
+
+    fn from_ymd_hms_nano(
+        year: i32,
+        month: u8,
+        day: u8,
+        hour: u8,
+        minute: u8,
+        second: u8,
+        nanosecond: u32,
+    ): Result<DateTime, DateTimeError> {
+        let d = Date.new(year, month, day)?
+        let t = Time.new(hour, minute, second, nanosecond)?
+        Result.Ok(DateTime { date: d, time: t })
+    }
+
+    /// Converts a Unix timestamp (seconds and nanoseconds since 1970-01-01T00:00:00Z) to a civil `DateTime`.
+    fn from_unix_timestamp(secs: i64, nanos: u32): Result<DateTime, DateTimeError> {
+        if nanos >= 1_000_000_000 {
+            return Result.Err(DateTimeError.OutOfRange { detail: String.from("nanoseconds >= 1_000_000_000") })
+        }
+        let days = div_floor(secs, SECONDS_PER_DAY)
+        let sod = rem_floor(secs, SECONDS_PER_DAY) as u32
+        let d = Date.from_unix_days(days)?
+        let t = Time.from_secs_since_midnight(sod, nanos)?
+        Result.Ok(DateTime { date: d, time: t })
+    }
+
+    /// Converts this civil `DateTime` to `(seconds, nanoseconds)` since 1970-01-01T00:00:00.
+    fn to_unix_timestamp(self): (i64, u32) {
+        let secs = self.date.to_unix_days() * SECONDS_PER_DAY + (self.time.secs_since_midnight() as i64)
+        (secs, self.time.nanosecond)
+    }
+
+    /// Adds a `TimeDelta` to this civil `DateTime`.
+    fn add_delta(self, delta: TimeDelta): Result<DateTime, DateTimeError> {
+        let (new_time, day_carry) = self.time.add_delta(delta)
+        let new_date = self.date.add_days(day_carry)?
+        Result.Ok(DateTime { date: new_date, time: new_time })
+    }
+
+    /// Adds a `CalendarDuration` (calendar date units first, then exact time units).
+    fn add_calendar(self, cal: CalendarDuration): Result<DateTime, DateTimeError> {
+        let d = self.date.add_calendar(cal)?
+        let dt = DateTime { date: d, time: self.time }
+        dt.add_delta(cal.time_delta())
+    }
+
+    /// Signed exact difference `self - other`.
+    fn sub_datetime(self, other: DateTime): TimeDelta {
+        let (s1, n1) = self.to_unix_timestamp()
+        let (s2, n2) = other.to_unix_timestamp()
+        TimeDelta.new(s1 - s2, (n1 as i64) - (n2 as i64))
+    }
+
+    /// Attaches a `UtcOffset` to produce an `OffsetDateTime`.
+    fn with_offset(self, offset: UtcOffset): OffsetDateTime {
+        OffsetDateTime { datetime: self, offset }
+    }
+
+    /// Interprets this civil `DateTime` in `tz` using `disambig` to resolve DST gaps/folds.
+    fn in_tz(self, tz: TimeZone, disambig: Disambiguation): Result<ZonedDateTime, DateTimeError> {
+        ZonedDateTime.from_local(self, tz, disambig)
+    }
+
+    /// Formats this civil `DateTime` using a `strftime`-like format string.
+    fn format_with(self, fmt_str: str): Result<String, DateTimeError> {
+        strftime_datetime(self, fmt_str)
+    }
+
+    /// Parses an ISO 8601 civil date-time string.
+    fn parse(s: str): Result<DateTime, DateTimeError> {
+        parse_iso_datetime(s)
+    }
+}
+
+DateTime : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(format("{}T{}", self.date, self.time).as_str())
+    }
+}
+
+DateTime : Serialize {
+    fn serialize<S: Serializer>(&self, s: &mut S): Result<(), DeError> {
+        let text = format("{}", self)
+        s.serialize_str(text.as_str())
+    }
+}
+
+DateTime : Deserialize {
+    fn deserialize<D: Deserializer>(d: &mut D): Result<DateTime, DeError> {
+        let text = d.deserialize_str()?
+        match parse_iso_datetime(text.as_str()) {
+            Result.Ok(v) => Result.Ok(v),
+            Result.Err(e) => Result.Err(DeError { message: format("{}", e), path: String.new() }),
+        }
+    }
+}
+
+/// A fixed offset from UTC in seconds (`-86399..=86399`, positive east of UTC).
+struct UtcOffset : Copy, Clone, Eq, Ord, Hash, Debug {
+    seconds: i32,
+}
+
+UtcOffset {
+    /// UTC (`+00:00`).
+    fn utc(): UtcOffset {
+        UtcOffset { seconds: 0 }
+    }
+
+    /// Creates a `UtcOffset` from total seconds east of UTC.
+    fn from_seconds(seconds: i32): Result<UtcOffset, DateTimeError> {
+        if seconds < -86399 || seconds > 86399 {
+            return Result.Err(DateTimeError.InvalidOffset { seconds })
+        }
+        Result.Ok(UtcOffset { seconds })
+    }
+
+    /// Creates a `UtcOffset` from signed hours and minutes (e.g. `(-5, 0)` for `-05:00`, `(5, 30)` for `+05:30`).
+    /// If `hours < 0`, `minutes` may be positive or negative; e.g. `from_hm(-5, 30)` and `from_hm(-5, -30)` both give `-05:30`.
+    fn from_hm(hours: i32, minutes: i32): Result<UtcOffset, DateTimeError> {
+        if hours < -23 || hours > 23 || minutes < -59 || minutes > 59 {
+            return Result.Err(DateTimeError.InvalidOffset { seconds: hours * 3600 + minutes * 60 })
+        }
+        let abs_m = if minutes < 0 { -minutes } else { minutes }
+        let total = if hours < 0 || (hours == 0 && minutes < 0) {
+            -((-hours) * 3600 + abs_m * 60)
+        } else {
+            hours * 3600 + abs_m * 60
+        }
+        UtcOffset.from_seconds(total)
+    }
+
+    /// Total seconds east of UTC.
+    fn total_seconds(self): i32 {
+        self.seconds
+    }
+
+    fn is_utc(self): bool {
+        self.seconds == 0
+    }
+
+    /// Formats as `+HH:MM` / `-HH:MM` (or `+HH:MM:SS` if sub-minute seconds are non-zero).
+    fn format_colon(self): String {
+        let sign = if self.seconds < 0 { "-" } else { "+" }
+        let abs_s = if self.seconds < 0 { -self.seconds } else { self.seconds }
+        let h = abs_s / 3600
+        let m = (abs_s % 3600) / 60
+        let s = abs_s % 60
+        if s == 0 {
+            format("{sign}{h:02}:{m:02}")
+        } else {
+            format("{sign}{h:02}:{m:02}:{s:02}")
+        }
+    }
+
+    /// Formats as `+HHMM` / `-HHMM` (RFC 2822 / strftime `%z`).
+    fn format_compact(self): String {
+        let sign = if self.seconds < 0 { "-" } else { "+" }
+        let abs_s = if self.seconds < 0 { -self.seconds } else { self.seconds }
+        let h = abs_s / 3600
+        let m = (abs_s % 3600) / 60
+        format("{sign}{h:02}{m:02}")
+    }
+}
+
+UtcOffset : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        if self.seconds == 0 {
+            f.write_str("Z")
+        } else {
+            f.write_str(self.format_colon().as_str())
+        }
+    }
+}
+
+/// An instant in time paired with a fixed `UtcOffset`.
+struct OffsetDateTime : Copy, Clone, Eq, Hash, Debug {
+    datetime: DateTime,
+    offset: UtcOffset,
+}
+
+OffsetDateTime {
+    fn new(datetime: DateTime, offset: UtcOffset): OffsetDateTime {
+        OffsetDateTime { datetime, offset }
+    }
+
+    /// Current UTC time from `std.time.SystemTime.now()`.
+    fn now_utc(): OffsetDateTime {
+        OffsetDateTime.from_system_time(SystemTime.now())
+    }
+
+    /// Converts a `std.time.SystemTime` to a UTC `OffsetDateTime`.
+    fn from_system_time(st: SystemTime): OffsetDateTime {
+        let total = st.unix_nanos()
+        let secs = div_floor(total, NANOS_PER_SECOND)
+        let nanos = rem_floor(total, NANOS_PER_SECOND) as u32
+        OffsetDateTime.from_unix_timestamp(secs, nanos).unwrap()
+    }
+
+    /// Converts a Unix timestamp `(secs, nanos)` to a UTC `OffsetDateTime`.
+    fn from_unix_timestamp(secs: i64, nanos: u32): Result<OffsetDateTime, DateTimeError> {
+        let dt = DateTime.from_unix_timestamp(secs, nanos)?
+        Result.Ok(OffsetDateTime { datetime: dt, offset: UtcOffset.utc() })
+    }
+
+    /// Returns `(secs, nanos)` since 1970-01-01T00:00:00Z.
+    fn to_unix_timestamp(self): (i64, u32) {
+        let (local_secs, nanos) = self.datetime.to_unix_timestamp()
+        (local_secs - (self.offset.seconds as i64), nanos)
+    }
+
+    /// Converts to `std.time.SystemTime`.
+    fn to_system_time(self): SystemTime {
+        let (secs, nanos) = self.to_unix_timestamp()
+        SystemTime.from_unix_nanos(secs * NANOS_PER_SECOND + (nanos as i64))
+    }
+
+    /// Converts the same instant to a different `UtcOffset`.
+    fn to_offset(self, new_offset: UtcOffset): OffsetDateTime {
+        let (secs, nanos) = self.to_unix_timestamp()
+        let dt = DateTime.from_unix_timestamp(secs + (new_offset.seconds as i64), nanos).unwrap()
+        OffsetDateTime { datetime: dt, offset: new_offset }
+    }
+
+    /// Converts the same instant to UTC (`Z`).
+    fn to_utc(self): OffsetDateTime {
+        self.to_offset(UtcOffset.utc())
+    }
+
+    /// Converts the same instant into a `ZonedDateTime` in `tz`.
+    fn in_tz(self, tz: TimeZone): ZonedDateTime {
+        ZonedDateTime.from_offset(self, tz)
+    }
+
+    /// Adds an exact `TimeDelta`, preserving the current `UtcOffset`.
+    fn add_delta(self, delta: TimeDelta): Result<OffsetDateTime, DateTimeError> {
+        let dt = self.datetime.add_delta(delta)?
+        Result.Ok(OffsetDateTime { datetime: dt, offset: self.offset })
+    }
+
+    /// Exact elapsed `TimeDelta` (`self - other`).
+    fn sub_offset(self, other: OffsetDateTime): TimeDelta {
+        let (s1, n1) = self.to_unix_timestamp()
+        let (s2, n2) = other.to_unix_timestamp()
+        TimeDelta.new(s1 - s2, (n1 as i64) - (n2 as i64))
+    }
+
+    /// Formats as RFC 3339 (e.g. `2026-12-10T18:15:24+01:00` or `...Z`).
+    fn to_rfc3339(self): String {
+        format_rfc3339(self)
+    }
+
+    /// Formats as RFC 2822 (e.g. `Thu, 10 Dec 2026 18:15:24 +0100`).
+    fn to_rfc2822(self): String {
+        format_rfc2822(self)
+    }
+
+    /// Formats using a `strftime`-like format string.
+    fn format_with(self, fmt_str: str): Result<String, DateTimeError> {
+        strftime_offset(self, fmt_str)
+    }
+
+    /// Parses an RFC 3339 / ISO 8601 offset date-time string.
+    fn parse(s: str): Result<OffsetDateTime, DateTimeError> {
+        parse_rfc3339(s)
+    }
+}
+
+OffsetDateTime : Ord {
+    fn lt(&self, other: &OffsetDateTime): bool {
+        self.cmp(other) == Ordering.Less
+    }
+
+    fn cmp(&self, other: &OffsetDateTime): Ordering {
+        let (s1, n1) = self.to_unix_timestamp()
+        let (s2, n2) = other.to_unix_timestamp()
+        if s1 < s2 {
+            Ordering.Less
+        } else if s1 > s2 {
+            Ordering.Greater
+        } else if n1 < n2 {
+            Ordering.Less
+        } else if n1 > n2 {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+}
+
+OffsetDateTime : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(format_rfc3339(*self).as_str())
+    }
+}
+
+OffsetDateTime : Serialize {
+    fn serialize<S: Serializer>(&self, s: &mut S): Result<(), DeError> {
+        let text = format_rfc3339(*self)
+        s.serialize_str(text.as_str())
+    }
+}
+
+OffsetDateTime : Deserialize {
+    fn deserialize<D: Deserializer>(d: &mut D): Result<OffsetDateTime, DeError> {
+        let text = d.deserialize_str()?
+        match parse_iso_offset_datetime(text.as_str()) {
+            Result.Ok(v) => Result.Ok(v),
+            Result.Err(e) => Result.Err(DeError { message: format("{}", e), path: String.new() }),
+        }
+    }
+}
+
+/// Strategy for resolving ambiguous (DST fold) or non-existent (DST gap) local times.
+enum Disambiguation : Copy, Clone, Eq, Debug {
+    /// Temporal / PEP 495 default: for a fold, pick the earlier (pre-transition) offset;
+    /// for a gap, push the wall clock forward by the transition delta.
+    Compatible,
+    /// For a fold, pick the earlier (pre-transition) offset; for a gap, use the pre-transition offset.
+    Earlier,
+    /// For a fold, pick the later (post-transition) offset; for a gap, use the post-transition offset.
+    Later,
+    /// Return `DateTimeError.AmbiguousTime` on a fold or `DateTimeError.NonExistentTime` on a gap.
+    Reject,
+}
+
+/// An instant in time paired with an IANA `TimeZone`, its active `UtcOffset`, and civil `DateTime`.
+struct ZonedDateTime : Clone, Eq, Debug {
+    datetime: DateTime,
+    offset: UtcOffset,
+    zone: TimeZone,
+}
+
+ZonedDateTime {
+    /// Creates a `ZonedDateTime` from a Unix timestamp `(secs, nanos)` in `zone`.
+    fn from_unix_timestamp(secs: i64, nanos: u32, zone: TimeZone): Result<ZonedDateTime, DateTimeError> {
+        if nanos >= 1_000_000_000 {
+            return Result.Err(DateTimeError.OutOfRange { detail: String.from("nanoseconds >= 1_000_000_000") })
+        }
+        let info = zone.offset_at(secs)
+        let offset = UtcOffset.from_seconds(info.offset_secs)?
+        let dt = DateTime.from_unix_timestamp(secs + (info.offset_secs as i64), nanos)?
+        Result.Ok(ZonedDateTime { datetime: dt, offset, zone })
+    }
+
+    /// Creates a `ZonedDateTime` from an `OffsetDateTime` by converting its instant into `zone`.
+    fn from_offset(odt: OffsetDateTime, zone: TimeZone): ZonedDateTime {
+        let (secs, nanos) = odt.to_unix_timestamp()
+        ZonedDateTime.from_unix_timestamp(secs, nanos, zone).unwrap()
+    }
+
+    /// Current time in `zone`.
+    fn now(zone: TimeZone): ZonedDateTime {
+        ZonedDateTime.from_offset(OffsetDateTime.now_utc(), zone)
+    }
+
+    /// Resolves a civil `DateTime` in `zone` using `disambig` for DST transitions.
+    fn from_local(dt: DateTime, zone: TimeZone, disambig: Disambiguation): Result<ZonedDateTime, DateTimeError> {
+        let (local_secs, nanos) = dt.to_unix_timestamp()
+        let resolved_utc = zone.resolve_local(local_secs, disambig)?
+        ZonedDateTime.from_unix_timestamp(resolved_utc, nanos, zone)
+    }
+
+    /// Returns the `OffsetDateTime` representation of this zoned instant.
+    fn to_offset_datetime(&self): OffsetDateTime {
+        OffsetDateTime { datetime: self.datetime, offset: self.offset }
+    }
+
+    /// Returns the UTC `OffsetDateTime` for this instant.
+    fn to_utc(&self): OffsetDateTime {
+        self.to_offset_datetime().to_utc()
+    }
+
+    /// Returns `(secs, nanos)` since 1970-01-01T00:00:00Z.
+    fn to_unix_timestamp(&self): (i64, u32) {
+        self.to_offset_datetime().to_unix_timestamp()
+    }
+
+    /// Converts the same instant into another `TimeZone`.
+    fn with_zone(&self, new_zone: TimeZone): ZonedDateTime {
+        ZonedDateTime.from_offset(self.to_offset_datetime(), new_zone)
+    }
+
+    /// Adds an exact `TimeDelta` to this instant (crossing DST boundaries accurately).
+    fn add_delta(&self, delta: TimeDelta): Result<ZonedDateTime, DateTimeError> {
+        let (secs, nanos) = self.to_unix_timestamp()
+        let total_nanos = (nanos as i64) + (delta.nanos as i64)
+        let extra_secs = div_floor(total_nanos, NANOS_PER_SECOND)
+        let final_nanos = rem_floor(total_nanos, NANOS_PER_SECOND) as u32
+        ZonedDateTime.from_unix_timestamp(secs + delta.secs + extra_secs, final_nanos, self.zone.clone())
+    }
+
+    /// Adds a `CalendarDuration`: adds calendar date units (years, months, weeks, days) in
+    /// wall-clock time, resolves any DST gap/fold with `disambig`, and then adds the exact
+    /// time units (hours, minutes, seconds, nanoseconds).
+    fn add_calendar(&self, cal: CalendarDuration, disambig: Disambiguation): Result<ZonedDateTime, DateTimeError> {
+        let has_date_part = cal.years != 0 || cal.months != 0 || cal.weeks != 0 || cal.days != 0
+        let base = if has_date_part {
+            let new_date = self.datetime.date.add_calendar(cal)?
+            let new_local = DateTime { date: new_date, time: self.datetime.time }
+            ZonedDateTime.from_local(new_local, self.zone.clone(), disambig)?
+        } else {
+            (*self).clone()
+        }
+        let td = cal.time_delta()
+        if td.is_zero() {
+            Result.Ok(base)
+        } else {
+            base.add_delta(td)
+        }
+    }
+
+    /// Exact elapsed `TimeDelta` (`self - other`).
+    fn sub_zoned(&self, other: &ZonedDateTime): TimeDelta {
+        self.to_offset_datetime().sub_offset(other.to_offset_datetime())
+    }
+
+    /// The IANA or custom name of this time zone.
+    fn zone_name(&self): str {
+        self.zone.name()
+    }
+
+    /// Whether Daylight Saving Time is active at this instant.
+    fn is_dst(&self): bool {
+        let (secs, _) = self.to_unix_timestamp()
+        self.zone.offset_at(secs).is_dst
+    }
+
+    /// The time zone abbreviation at this instant (e.g. `EST`, `EDT`, `CET`, `UTC`).
+    fn abbreviation(&self): String {
+        let (secs, _) = self.to_unix_timestamp()
+        self.zone.offset_at(secs).abbrev
+    }
+
+    /// Formats using a `strftime`-like format string.
+    fn format_with(&self, fmt_str: str): Result<String, DateTimeError> {
+        strftime_zoned(self, fmt_str)
+    }
+
+    /// Parses an RFC 9557 / IXDTF zoned date-time string (e.g. `2026-03-08T03:30:00-04:00[America/New_York]`).
+    fn parse(s: str): Result<ZonedDateTime, DateTimeError> {
+        parse_iso_zoned_datetime(s)
+    }
+}
+
+ZonedDateTime : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        let rfc = format_rfc3339(self.to_offset_datetime())
+        f.write_str(format("{rfc}[{}]", self.zone.name()).as_str())
+    }
+}
+
+ZonedDateTime : Serialize {
+    fn serialize<S: Serializer>(&self, s: &mut S): Result<(), DeError> {
+        let text = format("{}", self)
+        s.serialize_str(text.as_str())
+    }
+}
+
+ZonedDateTime : Deserialize {
+    fn deserialize<D: Deserializer>(d: &mut D): Result<ZonedDateTime, DeError> {
+        let text = d.deserialize_str()?
+        match parse_iso_zoned_datetime(text.as_str()) {
+            Result.Ok(v) => Result.Ok(v),
+            Result.Err(e) => Result.Err(DeError { message: format("{}", e), path: String.new() }),
+        }
+    }
+}

@@ -444,6 +444,10 @@ jobs:
       - name: Check the charset package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_charset.py
+      # The `datetime` official package (issue #566): dates, times, IANA TZif/POSIX zones, DST, RFC/ISO/strftime, and serde.
+      - name: Check the datetime package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_datetime.py
       # The `rand` official package (issue #570): PCG32, Xoshiro256**, ChaCha8/12/20, OsRng, distributions, and sampling.
       - name: Check the rand package
         if: matrix.part == 'tools-pkg'
@@ -1033,6 +1037,10 @@ jobs:
       - name: Check the charset package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_charset.py
+      # The `datetime` official package (issue #566): dates, times, IANA TZif/POSIX zones, DST, RFC/ISO/strftime, and serde.
+      - name: Check the datetime package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_datetime.py
       # The `rand` official package (issue #570): PCG32, Xoshiro256**, ChaCha8/12/20, OsRng, distributions, and sampling.
       - name: Check the rand package
         if: matrix.part == 'tools-pkg'
@@ -1689,6 +1697,10 @@ jobs:
       - name: Check the charset package
         if: matrix.part == 'tools-pkg'
         run: python tests/check_charset.py
+      # The `datetime` official package (issue #566): dates, times, IANA TZif/POSIX zones, DST, RFC/ISO/strftime, and serde.
+      - name: Check the datetime package
+        if: matrix.part == 'tools-pkg'
+        run: python tests/check_datetime.py
       # The `rand` official package (issue #570): PCG32, Xoshiro256**, ChaCha8/12/20, OsRng, distributions, and sampling.
       - name: Check the rand package
         if: matrix.part == 'tools-pkg'
