@@ -1,0 +1,356 @@
+// Serialization framework Deserializer for INI documents.
+
+priv enum IniVal : Clone {
+    Scalar(String),
+    Table(List<(String, IniVal)>),
+}
+
+priv enum DeFrame {
+    Table { entries: List<(String, IniVal)>, index: usize },
+    Seq { items: List<String>, index: usize },
+    EnumOption { is_some: bool, val: IniVal },
+}
+
+priv struct IniDeserializer {
+    current: Option<IniVal>,
+    stack: List<DeFrame>,
+}
+
+IniDeserializer {
+    priv fn new(root: IniVal): IniDeserializer {
+        IniDeserializer { current: Option.Some(root), stack: List<DeFrame>.new() }
+    }
+
+    priv fn take_current(&mut self): Result<IniVal, DeError> {
+        let cur = match self.current {
+            Option.Some(v) => Option.Some(v.clone()),
+            Option.None => Option.None,
+        }
+        self.current = Option.None
+        match cur {
+            Option.Some(v) => Result.Ok(v),
+            Option.None => Result.Err(DeError.new(String.from("unexpected end of INI value"))),
+        }
+    }
+
+    priv fn take_scalar(&mut self): Result<String, DeError> {
+        match self.take_current()? {
+            IniVal.Scalar(s) => Result.Ok(s),
+            IniVal.Table(_) => Result.Err(DeError.new(String.from("expected scalar value, found INI section"))),
+        }
+    }
+}
+
+priv fn parse_bool_str(s: str): Result<bool, DeError> {
+    let lower = s.trim().to_lowercase()
+    let t = lower.as_str()
+    if t == "true" || t == "yes" || t == "on" || t == "1" {
+        Result.Ok(true)
+    } else if t == "false" || t == "no" || t == "off" || t == "0" {
+        Result.Ok(false)
+    } else {
+        Result.Err(DeError.new(format("invalid boolean value '{s}'")))
+    }
+}
+
+priv fn parse_i64_str(s: str): Result<i64, DeError> {
+    let t = s.trim()
+    match i64.parse(t) {
+        Result.Ok(v) => Result.Ok(v),
+        Result.Err(_) => Result.Err(DeError.new(format("invalid integer value '{s}'"))),
+    }
+}
+
+priv fn parse_u64_str(s: str): Result<u64, DeError> {
+    let t = s.trim()
+    match u64.parse(t) {
+        Result.Ok(v) => Result.Ok(v),
+        Result.Err(_) => Result.Err(DeError.new(format("invalid unsigned integer value '{s}'"))),
+    }
+}
+
+priv fn parse_f64_str(s: str): Result<f64, DeError> {
+    let t = s.trim()
+    match f64.parse(t) {
+        Result.Ok(v) => Result.Ok(v),
+        Result.Err(_) => Result.Err(DeError.new(format("invalid float value '{s}'"))),
+    }
+}
+
+IniDeserializer : Deserializer {
+    fn deserialize_unit(&mut self): Result<(), DeError> {
+        let _ = self.take_scalar()?
+        Result.Ok(())
+    }
+
+    fn deserialize_bool(&mut self): Result<bool, DeError> {
+        let s = self.take_scalar()?
+        parse_bool_str(s.as_str())
+    }
+
+    fn deserialize_i8(&mut self): Result<i8, DeError> {
+        let s = self.take_scalar()?
+        let v = parse_i64_str(s.as_str())?
+        if v < -128 || v > 127 {
+            return Result.Err(DeError.new(format("i8 out of range: {s}")))
+        }
+        Result.Ok(v as i8)
+    }
+
+    fn deserialize_i16(&mut self): Result<i16, DeError> {
+        let s = self.take_scalar()?
+        let v = parse_i64_str(s.as_str())?
+        if v < -32768 || v > 32767 {
+            return Result.Err(DeError.new(format("i16 out of range: {s}")))
+        }
+        Result.Ok(v as i16)
+    }
+
+    fn deserialize_i32(&mut self): Result<i32, DeError> {
+        let s = self.take_scalar()?
+        let v = parse_i64_str(s.as_str())?
+        if v < -2147483648 || v > 2147483647 {
+            return Result.Err(DeError.new(format("i32 out of range: {s}")))
+        }
+        Result.Ok(v as i32)
+    }
+
+    fn deserialize_i64(&mut self): Result<i64, DeError> {
+        let s = self.take_scalar()?
+        parse_i64_str(s.as_str())
+    }
+
+    fn deserialize_isize(&mut self): Result<isize, DeError> {
+        let s = self.take_scalar()?
+        let v = parse_i64_str(s.as_str())?
+        Result.Ok(v as isize)
+    }
+
+    fn deserialize_u8(&mut self): Result<u8, DeError> {
+        let s = self.take_scalar()?
+        let v = parse_u64_str(s.as_str())?
+        if v > 255 {
+            return Result.Err(DeError.new(format("u8 out of range: {s}")))
+        }
+        Result.Ok(v as u8)
+    }
+
+    fn deserialize_u16(&mut self): Result<u16, DeError> {
+        let s = self.take_scalar()?
+        let v = parse_u64_str(s.as_str())?
+        if v > 65535 {
+            return Result.Err(DeError.new(format("u16 out of range: {s}")))
+        }
+        Result.Ok(v as u16)
+    }
+
+    fn deserialize_u32(&mut self): Result<u32, DeError> {
+        let s = self.take_scalar()?
+        let v = parse_u64_str(s.as_str())?
+        if v > 4294967295 {
+            return Result.Err(DeError.new(format("u32 out of range: {s}")))
+        }
+        Result.Ok(v as u32)
+    }
+
+    fn deserialize_u64(&mut self): Result<u64, DeError> {
+        let s = self.take_scalar()?
+        parse_u64_str(s.as_str())
+    }
+
+    fn deserialize_usize(&mut self): Result<usize, DeError> {
+        let s = self.take_scalar()?
+        let v = parse_u64_str(s.as_str())?
+        Result.Ok(v as usize)
+    }
+
+    fn deserialize_f32(&mut self): Result<f32, DeError> {
+        let s = self.take_scalar()?
+        let v = parse_f64_str(s.as_str())?
+        Result.Ok(v as f32)
+    }
+
+    fn deserialize_f64(&mut self): Result<f64, DeError> {
+        let s = self.take_scalar()?
+        parse_f64_str(s.as_str())
+    }
+
+    fn deserialize_char(&mut self): Result<char, DeError> {
+        let s = self.take_scalar()?
+        let mut chars = s.chars()
+        match chars.next() {
+            Option.Some(c) => {
+                if chars.next().is_some() {
+                    Result.Err(DeError.new(format("expected single char, got '{s}'")))
+                } else {
+                    Result.Ok(c)
+                }
+            }
+            Option.None => Result.Err(DeError.new(String.from("expected single char, got empty string"))),
+        }
+    }
+
+    fn deserialize_str(&mut self): Result<String, DeError> {
+        self.take_scalar()
+    }
+
+    fn deserialize_bytes(&mut self): Result<List<u8>, DeError> {
+        let s = self.take_scalar()?
+        let mut out = List<u8>.new()
+        let raw = s.as_bytes()
+        let mut i: usize = 0
+        while i < raw.len() {
+            out.push(raw[i])
+            i = i + 1
+        }
+        Result.Ok(out)
+    }
+
+    fn begin_seq(&mut self): Result<(), DeError> {
+        let s = self.take_scalar()?
+        let mut items = List<String>.new()
+        let trimmed = s.trim()
+        if trimmed.len() > 0 {
+            for part in trimmed.split(",") {
+                items.push(part.trim().to_string())
+            }
+        }
+        self.stack.push(DeFrame.Seq { items: items, index: 0 })
+        Result.Ok(())
+    }
+
+    fn has_next_seq_element(&mut self): Result<bool, DeError> {
+        match self.stack.pop() {
+            Option.Some(DeFrame.Seq { items, index }) => {
+                if index < items.len() {
+                    let item = items[index].clone()
+                    self.current = Option.Some(IniVal.Scalar(item))
+                    self.stack.push(DeFrame.Seq { items: items, index: index + 1 })
+                    Result.Ok(true)
+                } else {
+                    self.stack.push(DeFrame.Seq { items: items, index: index })
+                    Result.Ok(false)
+                }
+            }
+            _ => Result.Err(DeError.new(String.from("expected sequence frame"))),
+        }
+    }
+
+    fn end_seq(&mut self): Result<(), DeError> {
+        let _ = self.stack.pop()
+        Result.Ok(())
+    }
+
+    fn begin_map(&mut self): Result<(), DeError> {
+        match self.take_current()? {
+            IniVal.Table(entries) => {
+                self.stack.push(DeFrame.Table { entries: entries, index: 0 })
+                Result.Ok(())
+            }
+            IniVal.Scalar(_) => Result.Err(DeError.new(String.from("expected INI section/table for map"))),
+        }
+    }
+
+    fn has_next_map_entry(&mut self): Result<bool, DeError> {
+        self.has_next_field()
+    }
+
+    fn map_key(&mut self): Result<String, DeError> {
+        self.field_name()
+    }
+
+    fn end_map(&mut self): Result<(), DeError> {
+        self.end_struct()
+    }
+
+    fn begin_struct(&mut self, _name: str): Result<(), DeError> {
+        self.begin_map()
+    }
+
+    fn has_next_field(&mut self): Result<bool, DeError> {
+        match self.stack.pop() {
+            Option.Some(DeFrame.Table { entries, index }) => {
+                let has = index < entries.len()
+                self.stack.push(DeFrame.Table { entries: entries, index: index })
+                Result.Ok(has)
+            }
+            _ => Result.Err(DeError.new(String.from("expected table frame"))),
+        }
+    }
+
+    fn field_name(&mut self): Result<String, DeError> {
+        match self.stack.pop() {
+            Option.Some(DeFrame.Table { entries, index }) => {
+                if index < entries.len() {
+                    let (k, v) = entries[index].clone()
+                    self.stack.push(DeFrame.Table { entries: entries, index: index + 1 })
+                    self.current = Option.Some(v)
+                    Result.Ok(k)
+                } else {
+                    self.stack.push(DeFrame.Table { entries: entries, index: index })
+                    Result.Err(DeError.new(String.from("no more fields in INI table")))
+                }
+            }
+            _ => Result.Err(DeError.new(String.from("expected table frame"))),
+        }
+    }
+
+    fn end_struct(&mut self): Result<(), DeError> {
+        let _ = self.stack.pop()
+        Result.Ok(())
+    }
+
+    fn begin_enum(&mut self, name: str): Result<(), DeError> {
+        let v = self.take_current()?
+        if name == "Option" {
+            let is_some = match v.clone() {
+                IniVal.Scalar(s) => s.len() > 0,
+                IniVal.Table(_) => true,
+            }
+            self.stack.push(DeFrame.EnumOption { is_some: is_some, val: v })
+            Result.Ok(())
+        } else {
+            self.stack.push(DeFrame.EnumOption { is_some: false, val: v })
+            Result.Ok(())
+        }
+    }
+
+    fn variant_name(&mut self): Result<String, DeError> {
+        match self.stack.pop() {
+            Option.Some(DeFrame.EnumOption { is_some, val }) => {
+                if is_some {
+                    self.current = Option.Some(val.clone())
+                    self.stack.push(DeFrame.EnumOption { is_some: is_some, val: val })
+                    Result.Ok(String.from("Some"))
+                } else {
+                    let res: Result<String, DeError> = match val.clone() {
+                        IniVal.Scalar(s) => {
+                            if s.len() == 0 {
+                                Result.Ok(String.from("None"))
+                            } else {
+                                Result.Ok(s)
+                            }
+                        }
+                        IniVal.Table(_) => Result.Err(DeError.new(String.from("cannot deserialize section as enum"))),
+                    }
+                    self.stack.push(DeFrame.EnumOption { is_some: is_some, val: val })
+                    res
+                }
+            }
+            _ => Result.Err(DeError.new(String.from("expected enum frame"))),
+        }
+    }
+
+    fn begin_variant_payload(&mut self, _arity: usize): Result<(), DeError> {
+        Result.Ok(())
+    }
+
+    fn variant_payload_field(&mut self, _index: usize): Result<(), DeError> {
+        Result.Ok(())
+    }
+
+    fn end_variant_payload(&mut self, _arity: usize): Result<(), DeError> {
+        let _ = self.stack.pop()
+        Result.Ok(())
+    }
+}
