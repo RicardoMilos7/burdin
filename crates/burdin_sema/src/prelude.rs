@@ -187,9 +187,12 @@ impl Sema<'_> {
                 .filter(|name| !self.globals.modules[src].extension_priv.get(*name).copied().unwrap_or(false))
                 .filter_map(|name| self.globals.exported_extension(src, name).map(|e| (name.clone(), e)))
                 .collect();
+            let annotations_qualified_only =
+                matches!(self.globals.modules[src].path.as_slice(), [m] if m == "serialize");
             let annotations = self.globals.modules[src]
                 .annotations
                 .iter()
+                .filter(|_| !annotations_qualified_only)
                 .filter(|(name, _)| !self.globals.modules[src].annotation_priv.get(*name).copied().unwrap_or(false))
                 .map(|(name, &id)| (name.clone(), id))
                 .collect();

@@ -703,96 +703,351 @@ interface Deserialize {
 }
 
 /// Overrides the serialized and deserialized name of a struct, enum, field, or variant (spec/serialization.md, SER17).
-annotation rename on struct, enum, field, variant { name: str }
+///
+/// ```burdin,ignore
+/// #[rename("Person")]
+/// struct User : Serialize, Deserialize {
+///     #[rename("full_name")] name: String,
+/// }
+/// ```
+annotation rename on struct, enum, field, variant {
+    name: str,
+}
 
 /// Overrides the serialized name of a struct, enum, field, or variant (spec/serialization.md, SER17).
-annotation rename_serialize on struct, enum, field, variant { name: str }
+///
+/// ```burdin,ignore
+/// struct User : Serialize, Deserialize {
+///     #[rename_serialize("years")] age: i32,
+/// }
+/// ```
+annotation rename_serialize on struct, enum, field, variant {
+    name: str,
+}
 
 /// Overrides the deserialized name of a struct, enum, field, or variant (spec/serialization.md, SER17).
-annotation rename_deserialize on struct, enum, field, variant { name: str }
+///
+/// ```burdin,ignore
+/// struct User : Serialize, Deserialize {
+///     #[rename_deserialize("age_years")] age: i32,
+/// }
+/// ```
+annotation rename_deserialize on struct, enum, field, variant {
+    name: str,
+}
 
 /// Applies a case convention to every field of a struct or every variant of an enum (spec/serialization.md, SER17).
-annotation rename_all on struct, enum, variant { style: str }
+///
+/// ```burdin,ignore
+/// #[rename_all("camelCase")]
+/// struct Config : Serialize, Deserialize {
+///     max_retries: i32,
+/// }
+/// ```
+annotation rename_all on struct, enum, variant {
+    style: str,
+}
 
 /// Applies a case convention to every struct variant's field names on an enum (spec/serialization.md, SER17).
-annotation rename_all_fields on enum { style: str }
+///
+/// ```burdin,ignore
+/// #[tag("type"), rename_all_fields("camelCase")]
+/// enum Event : Serialize, Deserialize {
+///     Move { delta_x: i32 },
+/// }
+/// ```
+annotation rename_all_fields on enum {
+    style: str,
+}
 
 /// Rejects unknown fields when deserializing a struct or enum (spec/serialization.md, SER17).
+///
+/// ```burdin,ignore
+/// #[deny_unknown_fields]
+/// struct Strict : Serialize, Deserialize {
+///     id: i32,
+/// }
+/// ```
 annotation deny_unknown_fields on struct, enum
 
 /// Supplies a default value for a missing field on deserialize, from `Default.default()` or a named function (spec/serialization.md, SER17).
-annotation default on struct, field { path: Option<str> = Option.None }
+///
+/// ```burdin,ignore
+/// struct Server : Serialize, Deserialize {
+///     #[default] tls: bool,
+/// }
+/// ```
+annotation default on struct, field {
+    path: Option<str> = Option.None,
+}
 
 /// Uses an internally tagged representation for an enum, storing the variant name under `name` (spec/serialization.md, SER17).
-annotation tag on enum { name: str }
+///
+/// ```burdin,ignore
+/// #[tag("type")]
+/// enum Event : Serialize, Deserialize {
+///     Ping,
+/// }
+/// ```
+annotation tag on enum {
+    name: str,
+}
 
 /// Uses an adjacently tagged representation for an enum, storing the variant payload under `name` (spec/serialization.md, SER17).
-annotation content on enum requires tag { name: str }
+///
+/// ```burdin,ignore
+/// #[tag("t"), content("c")]
+/// enum Msg : Serialize, Deserialize {
+///     Text(String),
+/// }
+/// ```
+annotation content on enum requires tag {
+    name: str,
+}
 
 /// Uses an untagged representation for an enum or variant (spec/serialization.md, SER17).
+///
+/// ```burdin,ignore
+/// #[untagged]
+/// enum IntOrStr : Serialize, Deserialize {
+///     Int(i32),
+///     Str(String),
+/// }
+/// ```
 annotation untagged on enum, variant conflicts tag
 
 /// Serializes and deserializes a single-field struct directly as its inner field's type (spec/serialization.md, SER17).
+///
+/// ```burdin,ignore
+/// #[transparent]
+/// struct UserId : Serialize, Deserialize {
+///     raw: i32,
+/// }
+/// ```
 annotation transparent on struct
 
 /// Deserializes through another type and converts with `Self.from(value)` (spec/serialization.md, SER17).
-annotation from on struct, enum { ty: str }
+///
+/// ```burdin,ignore
+/// #[from("i32")]
+/// struct Wrapper : Deserialize {
+///     n: i32,
+/// }
+/// ```
+annotation from on struct, enum {
+    ty: str,
+}
 
 /// Deserializes through another type and converts with `Self.try_from(value)` (spec/serialization.md, SER17).
-annotation try_from on struct, enum { ty: str }
+///
+/// ```burdin,ignore
+/// #[try_from("i32")]
+/// struct Positive : Deserialize {
+///     n: i32,
+/// }
+/// ```
+annotation try_from on struct, enum {
+    ty: str,
+}
 
 /// Converts via `Target.from(self)` before serializing (spec/serialization.md, SER17).
-annotation into on struct, enum { ty: str }
+///
+/// ```burdin,ignore
+/// #[into("Raw")]
+/// struct Positive : Serialize {
+///     n: i32,
+/// }
+/// ```
+annotation into on struct, enum {
+    ty: str,
+}
 
 /// Custom expecting message used when deserialization fails (spec/serialization.md, SER17).
-annotation expecting on struct, enum { message: str }
+///
+/// ```burdin,ignore
+/// #[untagged, expecting("an integer or a string")]
+/// enum IntOrStr : Serialize, Deserialize {
+///     Int(i32),
+///     Str(String),
+/// }
+/// ```
+annotation expecting on struct, enum {
+    message: str,
+}
 
 /// Overrides the generated `where` bounds on derived `Serialize` and `Deserialize` impls (spec/serialization.md, SER17).
-annotation bound on struct, enum, field { clause: str }
+///
+/// ```burdin,ignore
+/// #[bound("T: Serialize + Deserialize")]
+/// struct Boxed<T> : Serialize, Deserialize {
+///     value: T,
+/// }
+/// ```
+annotation bound on struct, enum, field {
+    clause: str,
+}
 
 /// Overrides the generated `where` bounds on a derived `Serialize` impl (spec/serialization.md, SER17).
-annotation bound_serialize on struct, enum, field { clause: str }
+///
+/// ```burdin,ignore
+/// #[bound_serialize("T: Serialize")]
+/// struct Boxed<T> : Serialize {
+///     value: T,
+/// }
+/// ```
+annotation bound_serialize on struct, enum, field {
+    clause: str,
+}
 
 /// Overrides the generated `where` bounds on a derived `Deserialize` impl (spec/serialization.md, SER17).
-annotation bound_deserialize on struct, enum, field { clause: str }
+///
+/// ```burdin,ignore
+/// #[bound_deserialize("T: Deserialize")]
+/// struct Boxed<T> : Deserialize {
+///     value: T,
+/// }
+/// ```
+annotation bound_deserialize on struct, enum, field {
+    clause: str,
+}
 
 /// Deserializes an enum's variant name directly from a string (spec/serialization.md, SER17).
+///
+/// ```burdin,ignore
+/// #[variant_identifier]
+/// enum Kind : Deserialize {
+///     Alpha,
+///     Beta,
+/// }
+/// ```
 annotation variant_identifier on enum
 
 /// Deserializes an enum's field name directly from a string (spec/serialization.md, SER17).
+///
+/// ```burdin,ignore
+/// #[field_identifier]
+/// enum FieldName : Deserialize {
+///     Id,
+///     Name,
+/// }
+/// ```
 annotation field_identifier on enum
 
 /// Adds an extra name accepted when deserializing a field or variant (spec/serialization.md, SER17).
-annotation alias repeatable on field, variant { name: str }
+///
+/// ```burdin,ignore
+/// struct Item : Serialize, Deserialize {
+///     #[alias("n")] count: i32,
+/// }
+/// ```
+annotation alias repeatable on field, variant {
+    name: str,
+}
 
 /// Skips a field or variant when both serializing and deserializing (spec/serialization.md, SER17).
+///
+/// ```burdin,ignore
+/// struct Record : Serialize, Deserialize {
+///     id: i32,
+///     #[skip] secret: i32,
+/// }
+/// ```
 annotation skip on field, variant conflicts skip_serializing, skip_deserializing
 
 /// Skips a field or variant when serializing only (spec/serialization.md, SER17).
+///
+/// ```burdin,ignore
+/// struct Record : Serialize, Deserialize {
+///     id: i32,
+///     #[skip_serializing] token: String,
+/// }
+/// ```
 annotation skip_serializing on field, variant conflicts skip
 
 /// Skips a field or variant when deserializing only (spec/serialization.md, SER17).
+///
+/// ```burdin,ignore
+/// struct Record : Serialize, Deserialize {
+///     id: i32,
+///     #[skip_deserializing] computed: i32,
+/// }
+/// ```
 annotation skip_deserializing on field, variant conflicts skip
 
 /// Skips serializing a field when the named predicate returns `true` (spec/serialization.md, SER17).
-annotation skip_serializing_if on field { path: str }
+///
+/// ```burdin,ignore
+/// struct Record : Serialize, Deserialize {
+///     #[skip_serializing_if("is_zero")] score: i32,
+/// }
+/// ```
+annotation skip_serializing_if on field {
+    path: str,
+}
 
 /// Flattens a struct or map field's entries inline into the parent struct (spec/serialization.md, SER17).
+///
+/// ```burdin,ignore
+/// struct Envelope : Serialize, Deserialize {
+///     id: i32,
+///     #[flatten] extra: Map<String, i32>,
+/// }
+/// ```
 annotation flatten on field
 
 /// Serializes a field or variant using a named function (spec/serialization.md, SER17).
-annotation serialize_with on field, variant { path: str }
+///
+/// ```burdin,ignore
+/// struct Boxed : Serialize {
+///     #[serialize_with("write_doubled")] value: i32,
+/// }
+/// ```
+annotation serialize_with on field, variant {
+    path: str,
+}
 
 /// Deserializes a field or variant using a named function (spec/serialization.md, SER17).
-annotation deserialize_with on field, variant { path: str }
+///
+/// ```burdin,ignore
+/// struct Boxed : Deserialize {
+///     #[deserialize_with("read_halved")] value: i32,
+/// }
+/// ```
+annotation deserialize_with on field, variant {
+    path: str,
+}
 
 /// Uses `path.serialize` and `path.deserialize` for a field or variant (spec/serialization.md, SER17).
-annotation with on field, variant { path: str }
+///
+/// ```burdin,ignore
+/// struct Boxed : Serialize, Deserialize {
+///     #[with("custom_codec")] value: i32,
+/// }
+/// ```
+annotation with on field, variant {
+    path: str,
+}
 
 /// Serializes a field by calling a named getter function on `self` (spec/serialization.md, SER17).
-annotation getter on field { path: str }
+///
+/// ```burdin,ignore
+/// struct Boxed : Serialize {
+///     #[getter("get_value")] value: i32,
+/// }
+/// ```
+annotation getter on field {
+    path: str,
+}
 
 /// Marks a catch-all variant that absorbs any unknown variant name on deserialize (spec/serialization.md, SER17).
+///
+/// ```burdin,ignore
+/// #[tag("type")]
+/// enum Event : Serialize, Deserialize {
+///     Ping,
+///     #[other] Unknown,
+/// }
+/// ```
 annotation other on variant
 
 /// What a format or a reader reports when a value cannot be written or read (spec/serialization.md, SER9 and SER10).
