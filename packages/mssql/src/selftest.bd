@@ -1,4 +1,4 @@
-use db.{Connection, DbError, Value}
+use db.{DbError, Value}
 use dbnet.{Reader, Writer}
 
 // The client against a scripted TDS server on 127.0.0.1, and the value decodings against bytes SQL Server sends
