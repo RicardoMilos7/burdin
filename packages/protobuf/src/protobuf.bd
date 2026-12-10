@@ -118,8 +118,7 @@ fn encode_par<T: Sync, F: Fn(&T): List<u8> + Send + Sync>(
                     chunk.push(encode_one(&values[i]))
                     i = i + 1
                 }
-                let ok: Result<List<List<u8>>, ProtoError> = Result.Ok(chunk)
-                ok
+                Result<List<List<u8>>, ProtoError>.Ok(chunk)
             }
         ),
     )
@@ -142,8 +141,7 @@ fn decode_par<T: Send, F: Fn([u8]): Result<T, ProtoError> + Send + Sync>(
                     chunk.push(decode_one(inputs[i].as_slice())?)
                     i = i + 1
                 }
-                let ok: Result<List<T>, ProtoError> = Result.Ok(chunk)
-                ok
+                Result<List<T>, ProtoError>.Ok(chunk)
             }
         ),
     )
@@ -190,8 +188,7 @@ fn decode_delimited_par<T: Send, F: Fn([u8]): Result<T, ProtoError> + Send + Syn
                     chunk.push(decode_one(data[start..end])?)
                     i = i + 1
                 }
-                let ok: Result<List<T>, ProtoError> = Result.Ok(chunk)
-                ok
+                Result<List<T>, ProtoError>.Ok(chunk)
             }
         ),
     )

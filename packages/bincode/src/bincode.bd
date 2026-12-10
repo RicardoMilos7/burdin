@@ -304,8 +304,7 @@ fn to_bytes_par_with<T: Serialize + Sync>(values: &List<T>, config: Config): Res
                     chunk.push(to_bytes_with(&values[i], config)?)
                     i = i + 1
                 }
-                let ok: Result<List<List<u8>>, DeError> = Result.Ok(chunk)
-                ok
+                Result<List<List<u8>>, DeError>.Ok(chunk)
             }
         ),
     )
@@ -330,8 +329,7 @@ fn from_bytes_par_with<T: Deserialize + Send>(inputs: &List<List<u8>>, config: C
                     chunk.push(from_bytes_with<T>(inputs[i].as_slice(), config)?)
                     i = i + 1
                 }
-                let ok: Result<List<T>, DeError> = Result.Ok(chunk)
-                ok
+                Result<List<T>, DeError>.Ok(chunk)
             }
         ),
     )
@@ -405,8 +403,7 @@ fn from_framed_bytes_par_with<T: Deserialize + Send>(bytes: [u8], config: Config
                     chunk.push(from_bytes_with<T>(bytes[start..end], config)?)
                     i = i + 1
                 }
-                let ok: Result<List<T>, DeError> = Result.Ok(chunk)
-                ok
+                Result<List<T>, DeError>.Ok(chunk)
             }
         ),
     )

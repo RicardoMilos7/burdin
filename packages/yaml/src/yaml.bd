@@ -2208,8 +2208,7 @@ fn to_string_par<T: Serialize + Sync>(values: &List<T>): Result<List<String>, De
                     chunk.push(to_string(&values[i])?)
                     i = i + 1
                 }
-                let ok: Result<List<String>, DeError> = Result.Ok(chunk)
-                ok
+                Result<List<String>, DeError>.Ok(chunk)
             }
         ),
     )
@@ -2227,8 +2226,7 @@ fn from_str_par<T: Deserialize + Send>(inputs: &List<String>): Result<List<T>, D
                     chunk.push(from_str<T>(inputs[i].as_str())?)
                     i = i + 1
                 }
-                let ok: Result<List<T>, DeError> = Result.Ok(chunk)
-                ok
+                Result<List<T>, DeError>.Ok(chunk)
             }
         ),
     )
