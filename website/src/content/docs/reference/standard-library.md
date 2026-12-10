@@ -171,7 +171,7 @@ to a C function is `unsafe`. See [coming from C and C++](/coming-from/c-and-cpp/
 ## Official packages
 
 Some libraries ship with the compiler. A `use` line loads one, with no entry in `burdin.toml`: `use json`. The official
-packages are `json`, `bincode`, `toml`, `csv`, `yaml`, `xml`, `ini`, `dotenv`, `charset`, `config`, `msgpack`, `cbor`, `protobuf`, `http`, `tls`, `regex`, `crypto`, `x509`, `args`, `math`, `compress`, `archive`, and the database packages `db`, `sqlite`, `postgres`, `mysql`, `mssql`, `redis`, and `mongodb`. Their specifications are in the repository:
+packages are `json`, `bincode`, `toml`, `csv`, `yaml`, `xml`, `ini`, `dotenv`, `charset`, `config`, `msgpack`, `cbor`, `protobuf`, `http`, `tls`, `regex`, `crypto`, `x509`, `args`, `math`, `rand`, `compress`, `archive`, and the database packages `db`, `sqlite`, `postgres`, `mysql`, `mssql`, `redis`, and `mongodb`. Their specifications are in the repository:
 [packages](https://github.com/RicardoMilos7/burdin/blob/main/spec/packages.md),
 [http](https://github.com/RicardoMilos7/burdin/blob/main/spec/http-client.md),
 [crypto](https://github.com/RicardoMilos7/burdin/blob/main/spec/crypto.md),

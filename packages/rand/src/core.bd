@@ -1,0 +1,180 @@
+// Core random number generator interface, error type, and unbiased range primitives.
+
+use std.random.random_seed
+
+/// Errors returned when constructing or sampling from a distribution with invalid parameters.
+enum RandError : Clone, Eq, Debug {
+    /// A range had `low >= high` (or `low > high` for inclusive ranges).
+    EmptyRange,
+    /// A distribution parameter was out of its valid domain (e.g. negative standard deviation,
+    /// non-positive rate/shape/scale, probability outside `[0.0, 1.0]`, or NaN/infinity).
+    InvalidParameter(String),
+    /// A weight list was empty, had a negative/non-finite weight, or summed to zero.
+    InvalidWeights(String),
+    /// A weighted choice was given mismatched item and weight lengths.
+    LengthMismatch(usize, usize),
+}
+
+RandError : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        match *self {
+            RandError.EmptyRange => f.write_str("empty random range"),
+            RandError.InvalidParameter(msg) => {
+                f.write_str("invalid distribution parameter: ")
+                f.write_str(msg.as_str())
+            }
+            RandError.InvalidWeights(msg) => {
+                f.write_str("invalid weights: ")
+                f.write_str(msg.as_str())
+            }
+            RandError.LengthMismatch(items, weights) => {
+                f.write_str("length mismatch: ")
+                f.write_str(format("{} items vs {} weights", items, weights).as_str())
+            }
+        }
+    }
+}
+
+RandError : Error {}
+
+/// Core interface implemented by all random number generators in `rand`.
+///
+/// Implementing `RngCore` for a custom generator automatically makes it usable with
+/// `Rng<G>`, every distribution in `rand`, and all shuffling and sampling helpers.
+interface RngCore {
+    /// Return the next 32 random bits.
+    fn next_u32(&mut self): u32
+
+    /// Return the next 64 random bits.
+    fn next_u64(&mut self): u64
+
+    /// Fill `dest` with random bytes (overwriting `dest[0..dest.len()]`).
+    fn fill_bytes(&mut self, dest: &mut List<u8>)
+}
+
+/// Default `fill_bytes` helper for generators whose native output is 64-bit words.
+fn fill_bytes_from_u64<R: RngCore>(rng: &mut R, dest: &mut List<u8>) {
+    let mut i: usize = 0
+    let len = dest.len()
+    while i + 8 <= len {
+        let mut word = rng.next_u64()
+        dest[i] = word as u8
+        word = word >> 8
+        dest[i + 1] = word as u8
+        word = word >> 8
+        dest[i + 2] = word as u8
+        word = word >> 8
+        dest[i + 3] = word as u8
+        word = word >> 8
+        dest[i + 4] = word as u8
+        word = word >> 8
+        dest[i + 5] = word as u8
+        word = word >> 8
+        dest[i + 6] = word as u8
+        word = word >> 8
+        dest[i + 7] = word as u8
+        i = i + 8
+    }
+    if i < len {
+        let mut word = rng.next_u64()
+        while i < len {
+            dest[i] = word as u8
+            word = word >> 8
+            i = i + 1
+        }
+    }
+}
+
+/// Default `fill_bytes` helper for generators whose native output is 32-bit words.
+fn fill_bytes_from_u32<R: RngCore>(rng: &mut R, dest: &mut List<u8>) {
+    let mut i: usize = 0
+    let len = dest.len()
+    while i + 4 <= len {
+        let mut word = rng.next_u32()
+        dest[i] = word as u8
+        word = word >> 8
+        dest[i + 1] = word as u8
+        word = word >> 8
+        dest[i + 2] = word as u8
+        word = word >> 8
+        dest[i + 3] = word as u8
+        i = i + 4
+    }
+    if i < len {
+        let mut word = rng.next_u32()
+        while i < len {
+            dest[i] = word as u8
+            word = word >> 8
+            i = i + 1
+        }
+    }
+}
+
+/// SplitMix64 step used to expand a 64-bit seed into larger generator states.
+///
+/// This is the standard Steele/Lea/Flood SplitMix64 mixer; its output is fixed as part of
+/// the stability guarantee for `from_seed` / `from_u64`.
+fn splitmix64_next(state: &mut u64): u64 {
+    *state = state.wrapping_add(0x9E3779B97F4A7C15)
+    let mut z = *state
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9)
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB)
+    z ^ (z >> 31)
+}
+
+/// Draw a fresh 64-bit seed from the operating system's entropy source.
+fn os_seed_u64(): u64 {
+    random_seed()
+}
+
+/// Draw a uniform `f64` in `[0.0, 1.0)` with 53 bits of precision.
+fn next_unit_f64<R: RngCore>(rng: &mut R): f64 {
+    // 2^-53 = 1.0 / 9007199254740992.0
+    ((rng.next_u64() >> 11) as f64) * (1.0 / 9007199254740992.0)
+}
+
+/// Draw a uniform `f64` in `(0.0, 1.0)` (strictly positive, never 0.0 or 1.0).
+fn next_open01_f64<R: RngCore>(rng: &mut R): f64 {
+    (((rng.next_u64() >> 11) as f64) + 0.5) * (1.0 / 9007199254740992.0)
+}
+
+/// Draw a uniform `u64` in `[0, bound)` without modulo bias using rejection sampling.
+///
+/// Panics if `bound == 0`.
+fn uniform_below_u64<R: RngCore>(rng: &mut R, bound: u64): u64 {
+    assert(bound > 0)
+    if bound == 1 {
+        return 0
+    }
+    let threshold = (0 as u64).wrapping_sub(bound) % bound
+    loop {
+        let r = rng.next_u64()
+        if r >= threshold {
+            return r % bound
+        }
+    }
+}
+
+/// Draw a uniform `u32` in `[0, bound)` without modulo bias using rejection sampling.
+///
+/// Panics if `bound == 0`.
+fn uniform_below_u32<R: RngCore>(rng: &mut R, bound: u32): u32 {
+    assert(bound > 0)
+    if bound == 1 {
+        return 0
+    }
+    let threshold = (0 as u32).wrapping_sub(bound) % bound
+    loop {
+        let r = rng.next_u32()
+        if r >= threshold {
+            return r % bound
+        }
+    }
+}
+
+/// Draw a uniform `usize` in `[0, bound)` without modulo bias.
+///
+/// Panics if `bound == 0`.
+fn uniform_below_usize<R: RngCore>(rng: &mut R, bound: usize): usize {
+    uniform_below_u64(rng, bound as u64) as usize
+}

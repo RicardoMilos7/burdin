@@ -444,6 +444,10 @@ jobs:
       - name: Check the charset package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_charset.py
+      # The `rand` official package (issue #570): PCG32, Xoshiro256**, ChaCha8/12/20, OsRng, distributions, and sampling.
+      - name: Check the rand package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_rand.py
         
       # The `config` official package (issue #542): declarative derive, layered sources, provenance errors, and reload.
       - name: Check the config package
@@ -1029,6 +1033,10 @@ jobs:
       - name: Check the charset package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_charset.py
+      # The `rand` official package (issue #570): PCG32, Xoshiro256**, ChaCha8/12/20, OsRng, distributions, and sampling.
+      - name: Check the rand package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_rand.py
       # The `config` official package (issue #542): declarative derive, layered sources, provenance errors, and reload.
       - name: Check the config package
         if: matrix.part == 'tools-pkg'
@@ -1681,6 +1689,10 @@ jobs:
       - name: Check the charset package
         if: matrix.part == 'tools-pkg'
         run: python tests/check_charset.py
+      # The `rand` official package (issue #570): PCG32, Xoshiro256**, ChaCha8/12/20, OsRng, distributions, and sampling.
+      - name: Check the rand package
+        if: matrix.part == 'tools-pkg'
+        run: python tests/check_rand.py
       # The `config` official package (issue #542): declarative derive, layered sources, provenance errors, and reload.
       - name: Check the config package
         if: matrix.part == 'tools-pkg'

@@ -1,0 +1,34 @@
+// Operating-system entropy CSPRNG.
+//
+// Draws directly from the operating system's cryptographic entropy source on every call
+// (`getrandom` on Linux, `arc4random_buf` on macOS, `BCryptGenRandom` on Windows, via
+// `std.random.random_seed`).
+
+use core.{RngCore, fill_bytes_from_u64, os_seed_u64}
+
+/// Cryptographically secure random number generator backed directly by the operating system.
+///
+/// `OsRng` is stateless and unbuffered: every draw reads fresh entropy from the OS.
+/// For high-throughput cryptographic randomness, seed a `ChaCha20Rng.from_entropy()` instead.
+struct OsRng : Copy, Clone, Eq, Debug {}
+
+OsRng {
+    /// Construct an `OsRng` handle.
+    fn new(): OsRng {
+        OsRng {}
+    }
+}
+
+OsRng : RngCore {
+    fn next_u32(&mut self): u32 {
+        (os_seed_u64() >> 32) as u32
+    }
+
+    fn next_u64(&mut self): u64 {
+        os_seed_u64()
+    }
+
+    fn fill_bytes(&mut self, dest: &mut List<u8>) {
+        fill_bytes_from_u64(self, dest)
+    }
+}

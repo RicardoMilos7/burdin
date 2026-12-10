@@ -1,0 +1,348 @@
+// ChaCha8, ChaCha12, and ChaCha20 cryptographically strong pseudo-random number generators.
+//
+// Uses the standard ChaCha quarter-round (D. J. Bernstein / RFC 8439) with a 256-bit key,
+// 64-bit block counter (words 12..13), and 64-bit stream/nonce (words 14..15).
+//
+// Stability guarantee: `from_seed([u8; 32])` and `from_u64(u64)` produce fixed,
+// platform-independent sequences for ChaCha8Rng, ChaCha12Rng, and ChaCha20Rng.
+
+use core.{RngCore, fill_bytes_from_u32, os_seed_u64, splitmix64_next}
+
+priv const CHACHA_SIGMA: [u32; 4] = [0x61707865, 0x3320646E, 0x79622D32, 0x6B206574]
+
+priv fn le32(bytes: [u8; 32], offset: usize): u32 {
+    let b0 = bytes[offset] as u32
+    let b1 = (bytes[offset + 1] as u32) << 8
+    let b2 = (bytes[offset + 2] as u32) << 16
+    let b3 = (bytes[offset + 3] as u32) << 24
+    b0 | b1 | b2 | b3
+}
+
+priv fn seed_from_u64(seed: u64): [u8; 32] {
+    let mut sm = seed
+    let mut out: [u8; 32] = [0; 32]
+    let mut i: usize = 0
+    while i < 4 {
+        let mut word = splitmix64_next(&mut sm)
+        let mut b: usize = 0
+        while b < 8 {
+            out[i * 8 + b] = word as u8
+            word = word >> 8
+            b = b + 1
+        }
+        i = i + 1
+    }
+    out
+}
+
+priv fn seed_from_entropy(): [u8; 32] {
+    let mut out: [u8; 32] = [0; 32]
+    let mut i: usize = 0
+    while i < 4 {
+        let mut word = os_seed_u64()
+        let mut b: usize = 0
+        while b < 8 {
+            out[i * 8 + b] = word as u8
+            word = word >> 8
+            b = b + 1
+        }
+        i = i + 1
+    }
+    out
+}
+
+priv fn quarter_round(x: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
+    x[a] = x[a].wrapping_add(x[b])
+    x[d] = (x[d] ^ x[a]).rotate_left(16)
+    x[c] = x[c].wrapping_add(x[d])
+    x[b] = (x[b] ^ x[c]).rotate_left(12)
+    x[a] = x[a].wrapping_add(x[b])
+    x[d] = (x[d] ^ x[a]).rotate_left(8)
+    x[c] = x[c].wrapping_add(x[d])
+    x[b] = (x[b] ^ x[c]).rotate_left(7)
+}
+
+priv struct ChaChaCore : Copy, Clone, Eq {
+    key: [u32; 8],
+    counter: u64,
+    stream: u64,
+    buf: [u32; 16],
+    index: usize,
+    double_rounds: usize,
+}
+
+ChaChaCore {
+    priv fn new(seed: [u8; 32], double_rounds: usize): ChaChaCore {
+        let mut key: [u32; 8] = [0; 8]
+        let mut i: usize = 0
+        while i < 8 {
+            key[i] = le32(seed, i * 4)
+            i = i + 1
+        }
+        ChaChaCore {
+            key: key,
+            counter: 0,
+            stream: 0,
+            buf: [0; 16],
+            index: 16,
+            double_rounds: double_rounds,
+        }
+    }
+
+    priv fn refill(&mut self) {
+        let mut initial: [u32; 16] = [0; 16]
+        initial[0] = CHACHA_SIGMA[0]
+        initial[1] = CHACHA_SIGMA[1]
+        initial[2] = CHACHA_SIGMA[2]
+        initial[3] = CHACHA_SIGMA[3]
+        let mut i: usize = 0
+        while i < 8 {
+            initial[4 + i] = self.key[i]
+            i = i + 1
+        }
+        initial[12] = self.counter as u32
+        initial[13] = (self.counter >> 32) as u32
+        initial[14] = self.stream as u32
+        initial[15] = (self.stream >> 32) as u32
+
+        let mut x = initial
+        let mut r: usize = 0
+        while r < self.double_rounds {
+            quarter_round(&mut x, 0, 4, 8, 12)
+            quarter_round(&mut x, 1, 5, 9, 13)
+            quarter_round(&mut x, 2, 6, 10, 14)
+            quarter_round(&mut x, 3, 7, 11, 15)
+            quarter_round(&mut x, 0, 5, 10, 15)
+            quarter_round(&mut x, 1, 6, 11, 12)
+            quarter_round(&mut x, 2, 7, 8, 13)
+            quarter_round(&mut x, 3, 4, 9, 14)
+            r = r + 1
+        }
+        i = 0
+        while i < 16 {
+            self.buf[i] = x[i].wrapping_add(initial[i])
+            i = i + 1
+        }
+        self.counter = self.counter.wrapping_add(1)
+        self.index = 0
+    }
+
+    priv fn next_u32(&mut self): u32 {
+        if self.index >= 16 {
+            self.refill()
+        }
+        let val = self.buf[self.index]
+        self.index = self.index + 1
+        val
+    }
+
+    priv fn next_u64(&mut self): u64 {
+        let lo = self.next_u32() as u64
+        let hi = self.next_u32() as u64
+        (hi << 32) | lo
+    }
+
+    priv fn set_stream(&mut self, stream: u64) {
+        self.stream = stream
+        self.index = 16
+    }
+
+    priv fn get_stream(&self): u64 {
+        self.stream
+    }
+
+    priv fn word_pos(&self): u64 {
+        if self.index >= 16 {
+            self.counter.wrapping_mul(16)
+        } else {
+            self.counter.wrapping_sub(1).wrapping_mul(16).wrapping_add(self.index as u64)
+        }
+    }
+
+    priv fn set_word_pos(&mut self, pos: u64) {
+        let block = pos / 16
+        let offset = (pos % 16) as usize
+        self.counter = block
+        if offset == 0 {
+            self.index = 16
+        } else {
+            self.refill()
+            self.index = offset
+        }
+    }
+}
+
+/// ChaCha8 random number generator (8 rounds, 4 double-rounds).
+///
+/// Fast, seekable, and supports $2^{64}$ independent streams via `set_stream`.
+struct ChaCha8Rng : Copy, Clone, Eq {
+    priv core: ChaChaCore,
+}
+
+ChaCha8Rng {
+    /// Create a `ChaCha8Rng` from a 32-byte (256-bit) seed.
+    fn from_seed(seed: [u8; 32]): ChaCha8Rng {
+        ChaCha8Rng { core: ChaChaCore.new(seed, 4) }
+    }
+
+    /// Create a `ChaCha8Rng` from a 64-bit seed expanded via SplitMix64.
+    fn from_u64(seed: u64): ChaCha8Rng {
+        ChaCha8Rng.from_seed(seed_from_u64(seed))
+    }
+
+    /// Create a `ChaCha8Rng` seeded with 256 bits from the OS entropy source.
+    fn from_entropy(): ChaCha8Rng {
+        ChaCha8Rng.from_seed(seed_from_entropy())
+    }
+
+    /// Select a 64-bit stream (nonce) without changing the key.
+    fn set_stream(&mut self, stream: u64) {
+        self.core.set_stream(stream)
+    }
+
+    /// Return the current 64-bit stream (nonce).
+    fn stream(&self): u64 {
+        self.core.get_stream()
+    }
+
+    /// Return the current 32-bit word position in the stream.
+    fn word_pos(&self): u64 {
+        self.core.word_pos()
+    }
+
+    /// Seek to an arbitrary 32-bit word position in the stream in $O(1)$ time.
+    fn set_word_pos(&mut self, pos: u64) {
+        self.core.set_word_pos(pos)
+    }
+}
+
+ChaCha8Rng : RngCore {
+    fn next_u32(&mut self): u32 {
+        self.core.next_u32()
+    }
+
+    fn next_u64(&mut self): u64 {
+        self.core.next_u64()
+    }
+
+    fn fill_bytes(&mut self, dest: &mut List<u8>) {
+        fill_bytes_from_u32(self, dest)
+    }
+}
+
+/// ChaCha12 random number generator (12 rounds, 6 double-rounds).
+///
+/// Balances speed and cryptographic margin; seekable with $2^{64}$ streams.
+struct ChaCha12Rng : Copy, Clone, Eq {
+    priv core: ChaChaCore,
+}
+
+ChaCha12Rng {
+    /// Create a `ChaCha12Rng` from a 32-byte (256-bit) seed.
+    fn from_seed(seed: [u8; 32]): ChaCha12Rng {
+        ChaCha12Rng { core: ChaChaCore.new(seed, 6) }
+    }
+
+    /// Create a `ChaCha12Rng` from a 64-bit seed expanded via SplitMix64.
+    fn from_u64(seed: u64): ChaCha12Rng {
+        ChaCha12Rng.from_seed(seed_from_u64(seed))
+    }
+
+    /// Create a `ChaCha12Rng` seeded with 256 bits from the OS entropy source.
+    fn from_entropy(): ChaCha12Rng {
+        ChaCha12Rng.from_seed(seed_from_entropy())
+    }
+
+    /// Select a 64-bit stream (nonce) without changing the key.
+    fn set_stream(&mut self, stream: u64) {
+        self.core.set_stream(stream)
+    }
+
+    /// Return the current 64-bit stream (nonce).
+    fn stream(&self): u64 {
+        self.core.get_stream()
+    }
+
+    /// Return the current 32-bit word position in the stream.
+    fn word_pos(&self): u64 {
+        self.core.word_pos()
+    }
+
+    /// Seek to an arbitrary 32-bit word position in the stream in $O(1)$ time.
+    fn set_word_pos(&mut self, pos: u64) {
+        self.core.set_word_pos(pos)
+    }
+}
+
+ChaCha12Rng : RngCore {
+    fn next_u32(&mut self): u32 {
+        self.core.next_u32()
+    }
+
+    fn next_u64(&mut self): u64 {
+        self.core.next_u64()
+    }
+
+    fn fill_bytes(&mut self, dest: &mut List<u8>) {
+        fill_bytes_from_u32(self, dest)
+    }
+}
+
+/// ChaCha20 cryptographically strong random number generator (20 rounds, 10 double-rounds).
+///
+/// Recommended for tokens, nonces, and security-sensitive random generation when seeded
+/// via `ChaCha20Rng.from_entropy()`. Seekable with $2^{64}$ streams.
+struct ChaCha20Rng : Copy, Clone, Eq {
+    priv core: ChaChaCore,
+}
+
+ChaCha20Rng {
+    /// Create a `ChaCha20Rng` from a 32-byte (256-bit) seed.
+    fn from_seed(seed: [u8; 32]): ChaCha20Rng {
+        ChaCha20Rng { core: ChaChaCore.new(seed, 10) }
+    }
+
+    /// Create a `ChaCha20Rng` from a 64-bit seed expanded via SplitMix64.
+    fn from_u64(seed: u64): ChaCha20Rng {
+        ChaCha20Rng.from_seed(seed_from_u64(seed))
+    }
+
+    /// Create a `ChaCha20Rng` seeded with 256 bits from the OS entropy source.
+    fn from_entropy(): ChaCha20Rng {
+        ChaCha20Rng.from_seed(seed_from_entropy())
+    }
+
+    /// Select a 64-bit stream (nonce) without changing the key.
+    fn set_stream(&mut self, stream: u64) {
+        self.core.set_stream(stream)
+    }
+
+    /// Return the current 64-bit stream (nonce).
+    fn stream(&self): u64 {
+        self.core.get_stream()
+    }
+
+    /// Return the current 32-bit word position in the stream.
+    fn word_pos(&self): u64 {
+        self.core.word_pos()
+    }
+
+    /// Seek to an arbitrary 32-bit word position in the stream in $O(1)$ time.
+    fn set_word_pos(&mut self, pos: u64) {
+        self.core.set_word_pos(pos)
+    }
+}
+
+ChaCha20Rng : RngCore {
+    fn next_u32(&mut self): u32 {
+        self.core.next_u32()
+    }
+
+    fn next_u64(&mut self): u64 {
+        self.core.next_u64()
+    }
+
+    fn fill_bytes(&mut self, dest: &mut List<u8>) {
+        fill_bytes_from_u32(self, dest)
+    }
+}

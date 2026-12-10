@@ -1,0 +1,120 @@
+// Shuffling and sampling for `List<T>` and slices `[T]`.
+
+use core.{RandError, RngCore, uniform_below_usize}
+use dist.WeightedIndex
+
+/// Shuffle `list` in place using the Fisher-Yates algorithm.
+///
+/// Every permutation is equally likely (modulo-bias free).
+fn shuffle<T, R: RngCore>(list: &mut List<T>, rng: &mut R) {
+    let n = list.len()
+    if n <= 1 {
+        return
+    }
+    let mut i = n - 1
+    while i > 0 {
+        let j = uniform_below_usize(rng, i + 1)
+        list.swap(i, j)
+        i = i - 1
+    }
+}
+
+/// Partially shuffle `list` in place so that the first `min(amount, list.len())` elements
+/// are a uniformly random selection in random order.
+///
+/// Returns the number of elements shuffled into the prefix.
+fn partial_shuffle<T, R: RngCore>(list: &mut List<T>, amount: usize, rng: &mut R): usize {
+    let n = list.len()
+    let k = if amount < n { amount } else { n }
+    let mut i: usize = 0
+    while i < k {
+        let j = i + uniform_below_usize(rng, n - i)
+        list.swap(i, j)
+        i = i + 1
+    }
+    k
+}
+
+/// Choose a uniformly random index in `0..len`, or `Option.None` if `len == 0`.
+fn choose_index<R: RngCore>(len: usize, rng: &mut R): Option<usize> {
+    if len == 0 {
+        return Option.None
+    }
+    Option.Some(uniform_below_usize(rng, len))
+}
+
+/// Choose a uniformly random element (cloned) from `items`, or `Option.None` if empty.
+fn choose<T: Clone, R: RngCore>(items: [T], rng: &mut R): Option<T> {
+    if items.len() == 0 {
+        return Option.None
+    }
+    let idx = uniform_below_usize(rng, items.len())
+    Option.Some(items[idx].clone())
+}
+
+/// Choose an element from `items` according to `weights`.
+///
+/// Returns `RandError.LengthMismatch` if `items.len() != weights.len()`, or
+/// `RandError.InvalidWeights` if the weights are invalid.
+fn choose_weighted<T: Clone, R: RngCore>(items: [T], weights: [f64], rng: &mut R): Result<T, RandError> {
+    if items.len() != weights.len() {
+        return Result.Err(RandError.LengthMismatch(items.len(), weights.len()))
+    }
+    let dist = WeightedIndex.new(weights)?
+    let idx = dist.sample(rng)
+    Result.Ok(items[idx].clone())
+}
+
+/// Sample `min(k, len)` distinct indices from `0..len` without replacement, in random order.
+///
+/// Uses reservoir sampling (Algorithm R) followed by a Fisher-Yates shuffle of the result.
+fn sample_indices<R: RngCore>(len: usize, k: usize, rng: &mut R): List<usize> {
+    let count = if k < len { k } else { len }
+    let mut out = List<usize>.new()
+    if count == 0 {
+        return out
+    }
+    let mut i: usize = 0
+    while i < count {
+        out.push(i)
+        i = i + 1
+    }
+    while i < len {
+        let j = uniform_below_usize(rng, i + 1)
+        if j < count {
+            out[j] = i
+        }
+        i = i + 1
+    }
+    shuffle(&mut out, rng)
+    out
+}
+
+/// Sample `min(k, items.len())` distinct elements (cloned) from `items` without replacement,
+/// in random order.
+fn sample<T: Clone, R: RngCore>(items: [T], k: usize, rng: &mut R): List<T> {
+    let indices = sample_indices(items.len(), k, rng)
+    let mut out = List<T>.new()
+    for idx in indices.iter() {
+        out.push(items[idx].clone())
+    }
+    out
+}
+
+/// Sample `k` elements (cloned) from `items` with replacement.
+///
+/// Returns an empty list if `items` is empty or `k == 0`.
+fn sample_with_replacement<T: Clone, R: RngCore>(items: [T], k: usize, rng: &mut R): List<T> {
+    let mut out = List<T>.new()
+    let n = items.len()
+    if n == 0 || k == 0 {
+        return out
+    }
+    let mut i: usize = 0
+    while i < k {
+        let idx = uniform_below_usize(rng, n)
+        out.push(items[idx].clone())
+        i = i + 1
+    }
+    out
+}
