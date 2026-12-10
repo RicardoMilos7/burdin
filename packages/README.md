@@ -91,6 +91,10 @@ Official packages today:
   modular exponentiation and inverse, gcd, roots, radix 2 to 36), exact fractions (`Rational`, always in lowest terms),
   a fixed 128-bit decimal (`Decimal`) and an arbitrary-precision one (`BigDecimal`) with explicit rounding modes, and
   parsing and `Display` with the format specifiers (issue #568; `spec/bignum.md`, `packages/bignum/README.md`).
+- `log` — structured logging and tracing with `Level`, targets, `Display`/`Debug` key-value `Field`s,
+  `BURDIN_LOG` `EnvFilter` with longest-prefix matching, task-propagating `Span`s (`Span.spawn`), sinks
+  (`PrettySink`, `CompactSink`, `JsonSink`, `RollingFileSink`, `NonBlockingSink`, `MultiSink`, `MemorySink`), and
+  compile-time level filtering (`level_enabled`) (issue #563; `packages/log/README.md`).
 
 The database packages (issue #269; `spec/databases.md`):
 
