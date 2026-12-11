@@ -1,6 +1,7 @@
 # `mmap`
 
-Memory-mapped files (issue #594). The behavior is [`spec/mmap.md`](../../spec/mmap.md).
+Memory-mapped files (issue #594). It is an official package: use it with `use mmap`; no `burdin.toml` entry is
+needed. The behavior is `spec/mmap.md`.
 
 ## Usage
 

@@ -1,6 +1,7 @@
 # `tempfile`
 
-Secure temporary files and directories (issue #594). The behavior is [`spec/tempfile.md`](../../spec/tempfile.md).
+Secure temporary files and directories (issue #594). It is an official package: use it with `use tempfile`; no
+`burdin.toml` entry is needed. The behavior is `spec/tempfile.md`.
 
 ## Usage
 
