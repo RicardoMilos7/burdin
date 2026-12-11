@@ -410,7 +410,7 @@ fn run_kqueue_loop(
                                         &mut pairer,
                                         &mut debouncer,
                                         &events,
-                                        RawEvent.new(RawEventKind.Metadata, epath.clone(), now),
+                                        RawEvent.new(RawEventKind.Metadata, epath, now),
                                     )
                                 }
                             }
