@@ -1,0 +1,15 @@
+use collections.RingBuffer
+
+fn main() {
+    let mut ring = RingBuffer<i32>.new(3)
+    assert(ring.try_push(10).is_ok())
+    assert(ring.try_push(20).is_ok())
+    assert(ring.try_push(30).is_ok())
+    // Buffer is full: try_push returns Err(40) without overwriting.
+    assert(ring.try_push(40).is_err())
+
+    // push_overwrite evicts the oldest element (10) and inserts 40.
+    let evicted = ring.push_overwrite(40)
+    println("evicted={:?} contents={:?}", evicted, ring.to_list())
+    println("front={} back={}", *ring.front().unwrap(), *ring.back().unwrap())
+}

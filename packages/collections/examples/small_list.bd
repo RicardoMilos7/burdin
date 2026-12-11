@@ -1,0 +1,16 @@
+use collections.SmallList
+
+fn main() {
+    let mut items = SmallList<i32, 4>.new()
+    items.push(10)
+    items.push(20)
+    items.push(30)
+    println("len={} spilled={} items={:?}", items.len(), items.spilled(), items.to_list())
+
+    items.push(40)
+    println("at inline cap: spilled={}", items.spilled())
+
+    // Pushing a 5th element spills seamlessly to the heap.
+    items.push(50)
+    println("after spill: len={} spilled={} items={:?}", items.len(), items.spilled(), items.to_list())
+}

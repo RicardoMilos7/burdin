@@ -1,0 +1,170 @@
+// Sparse slot map with generational keys (`SlotMap<V>`, `SlotKey`).
+//
+// Uses a dense backing array of live values paired with a sparse slot directory
+// tracking generation counters, giving O(1) insert/get/remove, zero `unsafe`,
+// and stale-key detection after removal.
+
+/// A generational key into a `SlotMap`.
+struct SlotKey : Copy, Clone, Eq, Ord, Hash, Debug {
+    index: u32,
+    generation: u32,
+}
+
+SlotKey {
+    /// Returns the raw slot index of this key.
+    fn slot_index(self): usize {
+        self.index as usize
+    }
+
+    /// Returns the generation counter of this key.
+    fn gen(self): u32 {
+        self.generation
+    }
+}
+
+priv struct SlotMeta : Copy, Clone {
+    generation: u32,
+    dense_index: Option<usize>,
+}
+
+/// A sparse associative container with O(1) insert, lookup, and removal using
+/// generational keys (`SlotKey`) that detect use-after-remove.
+struct SlotMap<V> : Clone {
+    priv slots: List<SlotMeta>,
+    priv free: List<u32>,
+    priv values: List<V>,
+    priv dense_keys: List<SlotKey>,
+}
+
+SlotMap<V> {
+    /// Creates an empty `SlotMap`.
+    fn new(): SlotMap<V> {
+        SlotMap {
+            slots: List<SlotMeta>.new(),
+            free: List<u32>.new(),
+            values: List<V>.new(),
+            dense_keys: List<SlotKey>.new(),
+        }
+    }
+
+    /// Returns the number of live values in the map.
+    fn len(&self): usize {
+        self.values.len()
+    }
+
+    /// Returns `true` if there are no live values.
+    fn is_empty(&self): bool {
+        self.values.is_empty()
+    }
+
+    /// Inserts `value` and returns its unique generational `SlotKey`.
+    fn insert(&mut self, value: V): SlotKey {
+        let dense_idx = self.values.len()
+        let key = match self.free.pop() {
+            Option.Some(idx) => {
+                self.slots[idx as usize].dense_index = Option.Some(dense_idx)
+                SlotKey {
+                    index: idx,
+                    generation: self.slots[idx as usize].generation,
+                }
+            }
+            Option.None => {
+                let idx = self.slots.len() as u32
+                self.slots.push(SlotMeta {
+                    generation: 1,
+                    dense_index: Option.Some(dense_idx),
+                })
+                SlotKey {
+                    index: idx,
+                    generation: 1,
+                }
+            }
+        }
+        self.values.push(value)
+        self.dense_keys.push(key)
+        key
+    }
+
+    priv fn resolve(&self, key: SlotKey): Option<usize> {
+        let idx = key.index as usize
+        if idx >= self.slots.len() {
+            return Option.None
+        }
+        let meta = self.slots[idx]
+        if meta.generation != key.generation {
+            return Option.None
+        }
+        meta.dense_index
+    }
+
+    /// Returns `true` if `key` refers to a currently live value.
+    fn contains_key(&self, key: SlotKey): bool {
+        self.resolve(key).is_some()
+    }
+
+    /// Returns a reference to the value for `key`, or `None` if stale or missing.
+    fn get(&self, key: SlotKey): Option<&V> {
+        match self.resolve(key) {
+            Option.Some(dense_idx) => Option.Some(&self.values[dense_idx]),
+            Option.None => Option.None,
+        }
+    }
+
+    /// Returns a mutable reference to the value for `key`, or `None` if stale or missing.
+    fn get_mut(&mut self, key: SlotKey): Option<&mut V> {
+        match self.resolve(key) {
+            Option.Some(dense_idx) => Option.Some(&mut self.values[dense_idx]),
+            Option.None => Option.None,
+        }
+    }
+
+    /// Removes the value for `key` and increments the slot's generation so `key`
+    /// becomes permanently stale. Returns `None` if `key` is already stale.
+    fn remove(&mut self, key: SlotKey): Option<V> {
+        let dense_idx = match self.resolve(key) {
+            Option.Some(d) => d,
+            Option.None => return Option.None,
+        }
+        let slot_idx = key.index as usize
+        self.slots[slot_idx].dense_index = Option.None
+        self.slots[slot_idx].generation = self.slots[slot_idx].generation + 1
+        self.free.push(key.index)
+
+        let last_dense = self.values.len() - 1
+        if dense_idx == last_dense {
+            let _ = self.dense_keys.pop()
+            return self.values.pop()
+        }
+        let moved_val = self.values.pop().unwrap()
+        let moved_key = self.dense_keys.pop().unwrap()
+        let mut slot_val = moved_val
+        std.mem.swap(&mut self.values[dense_idx], &mut slot_val)
+        self.dense_keys[dense_idx] = moved_key
+        self.slots[moved_key.index as usize].dense_index = Option.Some(dense_idx)
+        Option.Some(slot_val)
+    }
+
+    /// Removes all live values, invalidating all previously issued keys.
+    fn clear(&mut self) {
+        for i in 0..self.dense_keys.len() {
+            let k = self.dense_keys[i]
+            let s = k.index as usize
+            self.slots[s].dense_index = Option.None
+            self.slots[s].generation = self.slots[s].generation + 1
+            self.free.push(k.index)
+        }
+        self.values.clear()
+        self.dense_keys.clear()
+    }
+}
+
+SlotMap<V> where V: Clone {
+    /// Returns all currently live `(SlotKey, V)` pairs by cloning values.
+    fn entries(&self): List<(SlotKey, V)> {
+        let mut out = List<(SlotKey, V)>.new()
+        for i in 0..self.values.len() {
+            out.push((self.dense_keys[i], self.values[i].clone()))
+        }
+        out
+    }
+}

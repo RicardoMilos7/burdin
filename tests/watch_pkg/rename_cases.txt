@@ -1,0 +1,6 @@
+# RenamePairer fixture cases:
+# <from_path>|<from_cookie>|<to_path>|<to_cookie>|<expected_kind>|<expected_path>|<expected_from>
+/dir/a.txt|10|/dir/b.txt|10|rename|/dir/b.txt|/dir/a.txt
+/dir/x.txt|0|/dir/y.txt|0|rename|/dir/y.txt|/dir/x.txt
+/dir/only_from.txt|77||0|remove|/dir/only_from.txt|
+||/dir/only_to.txt|88|create|/dir/only_to.txt|

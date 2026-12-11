@@ -1,0 +1,875 @@
+//! UUIDs (RFC 9562): versions 1, 3, 4, 5, 6, 7, and 8, the nil and max UUIDs, parsing and formatting, the
+//! time-based and name-based generators, and `Serialize`/`Deserialize` support (issue #573).
+//!
+//! A `Uuid` is 128 bits held as its high and low `u64` halves, so equality, hashing, and ordering follow the RFC's
+//! byte order exactly. The generators are:
+//!
+//! - `Uuid.v4()` and `Uuid.v7()` draw random bits from the operating system's CSPRNG (`rand.os_rng`);
+//! - `Uuid.v3(namespace, name)` and `Uuid.v5(namespace, name)` hash a namespace and a name with MD5 and SHA-1
+//!   (`crypto`), so the same inputs always give the same UUID;
+//! - `UuidGen` makes the time-based versions (1, 6, and 7) monotonic: its clock and node state keep a later UUID from
+//!   the same generator sorting after an earlier one. `Uuid.v1_from_parts` and the other `*_from_parts` functions build
+//!   a UUID from explicit fields, for tests and for custom generators.
+//!
+//! `Ulid` (`ulid.bd`) is the other 128-bit identifier this package provides.
+
+use std.fmt.{Debug, Display, Formatter}
+use std.serialize.{DeError, Deserialize, Deserializer, Serialize, Serializer}
+use std.time.SystemTime
+
+use crypto
+use rand
+
+use gen.{UuidGen}
+use ulid.{Ulid, UlidBytes, UlidError, UlidGen}
+
+/// The offset, in 100-nanosecond ticks, from the Gregorian epoch (1582-10-15) to the Unix epoch (1970-01-01).
+priv const GREGORIAN_TO_UNIX: u64 = 0x01b21dd213814000
+
+/// The lowercase prefix of the URN form, `urn:uuid:`.
+priv const URN_PREFIX: str = "urn:uuid:"
+
+/// The hyphen byte, `-`.
+priv const HYPHEN: u8 = 45
+
+/// The family an RFC 9562 UUID belongs to, read from its top bits (section 4.1).
+///
+/// ```burdin
+/// use uuid.{Uuid, Variant}
+///
+/// fn main() {
+///     assert_eq(Uuid.v4().variant(), Variant.Rfc9562)
+/// }
+/// ```
+enum Variant : Copy, Clone, Eq, Debug {
+    /// The reserved NCS backward-compatibility variant (top bit `0`).
+    Ncs,
+    /// The variant of RFC 9562 and RFC 4122 (`10`); every UUID this package generates has it.
+    Rfc9562,
+    /// The reserved Microsoft backward-compatibility variant (`110`).
+    Microsoft,
+    /// Reserved for future definition (`111`).
+    Future,
+}
+
+/// The text forms of a UUID.
+///
+/// ```burdin
+/// use uuid.{Uuid, UuidFormat}
+///
+/// fn main() {
+///     let braced = Uuid.nil().format_as(UuidFormat.Braced, false)
+///     assert_eq(braced.len(), 38)
+/// }
+/// ```
+enum UuidFormat : Copy, Clone, Eq, Debug {
+    /// `67e55044-10b1-426f-9247-bb680e5fe0c8`: 32 hex digits in five groups.
+    Hyphenated,
+    /// `67e5504410b1426f9247bb680e5fe0c8`: 32 hex digits with no hyphens.
+    Simple,
+    /// `urn:uuid:67e55044-10b1-426f-9247-bb680e5fe0c8`: the hyphenated form with the RFC 8141 prefix.
+    Urn,
+    /// `{67e55044-10b1-426f-9247-bb680e5fe0c8}`: the hyphenated form in braces.
+    Braced,
+}
+
+/// An error from parsing or building a UUID.
+///
+/// ```burdin
+/// use uuid.{Uuid}
+///
+/// fn main() {
+///     assert(Uuid.parse("not a uuid").is_err())
+/// }
+/// ```
+error enum UuidError : Clone, Eq, Debug {
+    InvalidLength { len: usize } "invalid UUID length {len}: expected 32, 36, 38, or 45 characters",
+    InvalidCharacter { index: usize, found: char } "invalid character '{found}' at index {index}",
+    InvalidHyphen { index: usize } "expected '-' at index {index}",
+    InvalidFormat { detail: String } "invalid UUID format: {detail}",
+    InvalidByteLength { len: usize } "a UUID is 16 bytes, not {len}",
+}
+
+/// A 128-bit UUID (RFC 9562).
+///
+/// The default value is the nil UUID. Ordering, hashing, and equality follow the big-endian bytes, so sorting a list
+/// of version-7 UUIDs sorts them by creation time.
+///
+/// ```burdin
+/// use uuid.{Uuid}
+///
+/// fn main() {
+///     let id = Uuid.parse("67e55044-10b1-426f-9247-bb680e5fe0c8").unwrap()
+///     println("{}", id)
+///     println("version {}", id.version())
+/// }
+/// ```
+struct Uuid : Copy, Clone, Eq, Ord, Hash, Default {
+    hi: u64,
+    lo: u64,
+}
+
+Uuid {
+    /// The nil UUID, `00000000-0000-0000-0000-000000000000`.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     assert(Uuid.nil().is_nil())
+    /// }
+    /// ```
+    fn nil(): Uuid {
+        Uuid { hi: 0, lo: 0 }
+    }
+
+    /// The max UUID, `ffffffff-ffff-ffff-ffff-ffffffffffff`.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     assert(Uuid.max().is_max())
+    /// }
+    /// ```
+    fn max(): Uuid {
+        Uuid { hi: 0xffffffffffffffff, lo: 0xffffffffffffffff }
+    }
+
+    /// A UUID from its high and low 64 bits. No version or variant bits are changed, so any 128 bits are accepted.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     let id = Uuid.from_u64_pair(0x6ba7b8109dad11d1, 0x80b400c04fd430c8)
+    ///     assert_eq(id.to_string().as_str(), "6ba7b810-9dad-11d1-80b4-00c04fd430c8")
+    /// }
+    /// ```
+    fn from_u64_pair(hi: u64, lo: u64): Uuid {
+        Uuid { hi, lo }
+    }
+
+    /// A UUID from its 16 big-endian bytes. Fails with `InvalidByteLength` when `bytes` is not 16 bytes long.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     let bytes = Uuid.max().to_bytes()
+    ///     assert_eq(Uuid.from_bytes(bytes.as_slice()).unwrap(), Uuid.max())
+    /// }
+    /// ```
+    fn from_bytes(bytes: [u8]): Result<Uuid, UuidError> {
+        if bytes.len() != 16 {
+            return Result.Err(UuidError.InvalidByteLength { len: bytes.len() })
+        }
+        Result.Ok(Uuid { hi: read_be(bytes, 0), lo: read_be(bytes, 8) })
+    }
+
+    /// The 16 big-endian bytes of this UUID.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     assert_eq(Uuid.nil().to_bytes().len(), 16)
+    /// }
+    /// ```
+    fn to_bytes(self): List<u8> {
+        let mut out = List<u8>.new()
+        push_be(&mut out, self.hi)
+        push_be(&mut out, self.lo)
+        out
+    }
+
+    /// Parses a UUID in any of the four forms: 32 hex digits (`simple`), the hyphenated 36-character form, the
+    /// `urn:uuid:` form, or the braced 38-character form. Hex digits and the `urn:uuid:` prefix are case-insensitive.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     let a = Uuid.parse("67E5504410B1426F9247BB680E5FE0C8").unwrap()
+    ///     let b = Uuid.parse("urn:uuid:67e55044-10b1-426f-9247-bb680e5fe0c8").unwrap()
+    ///     assert_eq(a, b)
+    /// }
+    /// ```
+    fn parse(text: str): Result<Uuid, UuidError> {
+        parse_text(text)
+    }
+
+    /// The UUID's version: the high nibble of byte 6. The nil UUID reads as `0`, and the max UUID as `15`.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     assert_eq(Uuid.v4().version(), 4)
+    /// }
+    /// ```
+    fn version(self): u8 {
+        ((self.hi >> 12) & 0xf) as u8
+    }
+
+    /// The UUID's variant, read from the top bits of byte 8.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid, Variant}
+    ///
+    /// fn main() {
+    ///     assert_eq(Uuid.v4().variant(), Variant.Rfc9562)
+    /// }
+    /// ```
+    fn variant(self): Variant {
+        let top = self.lo >> 61
+        if top < 4 {
+            Variant.Ncs
+        } else if top < 6 {
+            Variant.Rfc9562
+        } else if top == 6 {
+            Variant.Microsoft
+        } else {
+            Variant.Future
+        }
+    }
+
+    /// Whether this is the nil UUID.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     assert(!Uuid.v4().is_nil())
+    /// }
+    /// ```
+    fn is_nil(self): bool {
+        self.hi == 0 && self.lo == 0
+    }
+
+    /// Whether this is the max UUID.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     assert(Uuid.max().is_max())
+    /// }
+    /// ```
+    fn is_max(self): bool {
+        self.hi == 0xffffffffffffffff && self.lo == 0xffffffffffffffff
+    }
+
+    /// The lowercase hyphenated form, `67e55044-10b1-426f-9247-bb680e5fe0c8`. `Display` writes the same text.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     assert_eq(Uuid.nil().to_hyphenated().as_str(), "00000000-0000-0000-0000-000000000000")
+    /// }
+    /// ```
+    fn to_hyphenated(self): String {
+        format_text(self, UuidFormat.Hyphenated, false)
+    }
+
+    /// The lowercase form with no hyphens: 32 hex digits.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     assert_eq(Uuid.nil().to_simple().len(), 32)
+    /// }
+    /// ```
+    fn to_simple(self): String {
+        format_text(self, UuidFormat.Simple, false)
+    }
+
+    /// The lowercase URN form, `urn:uuid:` followed by the hyphenated form.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     assert(Uuid.nil().to_urn().starts_with("urn:uuid:"))
+    /// }
+    /// ```
+    fn to_urn(self): String {
+        format_text(self, UuidFormat.Urn, false)
+    }
+
+    /// The lowercase braced form, `{` and `}` around the hyphenated form.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     assert_eq(Uuid.nil().to_braced().len(), 38)
+    /// }
+    /// ```
+    fn to_braced(self): String {
+        format_text(self, UuidFormat.Braced, false)
+    }
+
+    /// The text in form `form`, with uppercase hex digits when `upper` is true.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid, UuidFormat}
+    ///
+    /// fn main() {
+    ///     let id = Uuid.parse("67e55044-10b1-426f-9247-bb680e5fe0c8").unwrap()
+    ///     assert_eq(id.format_as(UuidFormat.Simple, true).as_str(), "67E5504410B1426F9247BB680E5FE0C8")
+    /// }
+    /// ```
+    fn format_as(self, form: UuidFormat, upper: bool): String {
+        format_text(self, form, upper)
+    }
+
+    /// The millisecond Unix timestamp of a version 1, 6, or 7 UUID. `None` for the other versions and for a version 1
+    /// or 6 UUID dated before 1970.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     let id = Uuid.v7_from_parts(1645557742000, 0, 0)
+    ///     assert_eq(id.unix_millis(), Option.Some(1645557742000))
+    /// }
+    /// ```
+    fn unix_millis(self): Option<u64> {
+        let version = self.version()
+        if version == 7 {
+            return Option.Some(self.hi >> 16)
+        }
+        match self.gregorian_ticks() {
+            Option.Some(ticks) => {
+                if ticks >= GREGORIAN_TO_UNIX {
+                    Option.Some((ticks - GREGORIAN_TO_UNIX) / 10000)
+                } else {
+                    Option.None
+                }
+            }
+            Option.None => Option.None,
+        }
+    }
+
+    /// The 60-bit count of 100-nanosecond ticks since 1582-10-15 of a version 1 or 6 UUID, or `None` for other
+    /// versions. The ticks are the value the RFC's timestamp fields spell.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     let id = Uuid.v1_from_parts(0x1ec_9414c232ab00, 0, 0)
+    ///     assert_eq(id.gregorian_ticks(), Option.Some(0x1ec_9414c232ab00))
+    /// }
+    /// ```
+    fn gregorian_ticks(self): Option<u64> {
+        let version = self.version()
+        if version == 1 {
+            Option.Some(((self.hi & 0xfff) << 48) | (((self.hi >> 16) & 0xffff) << 32) | (self.hi >> 32))
+        } else if version == 6 {
+            Option.Some(((self.hi >> 32) << 28) | (((self.hi >> 16) & 0xffff) << 12) | (self.hi & 0xfff))
+        } else {
+            Option.None
+        }
+    }
+
+    /// The 48-bit node identifier of a version 1 or 6 UUID (a MAC address or random bits), or `None` for other
+    /// versions.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     let id = Uuid.v1_from_parts(0, 0, 0x9f6bdeced846)
+    ///     assert_eq(id.node_id(), Option.Some(0x9f6bdeced846))
+    /// }
+    /// ```
+    fn node_id(self): Option<u64> {
+        let version = self.version()
+        if version == 1 || version == 6 {
+            Option.Some(self.lo & 0xffffffffffff)
+        } else {
+            Option.None
+        }
+    }
+
+    /// The 14-bit clock sequence of a version 1 or 6 UUID, or `None` for other versions.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     let id = Uuid.v6_from_parts(0, 0x33c8, 0)
+    ///     assert_eq(id.clock_seq(), Option.Some(0x33c8))
+    /// }
+    /// ```
+    fn clock_seq(self): Option<u16> {
+        let version = self.version()
+        if version == 1 || version == 6 {
+            Option.Some(((self.lo >> 48) & 0x3fff) as u16)
+        } else {
+            Option.None
+        }
+    }
+
+    /// A version 1 UUID from its fields: the 60-bit timestamp (`ticks`, see `gregorian_ticks`), the 14-bit clock
+    /// sequence, and the 48-bit node. Bits beyond each field's width are dropped.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     let id = Uuid.v1_from_parts(0x1ec_9414c232ab00, 0x33c8, 0x9f6bdeced846)
+    ///     assert_eq(id.to_hyphenated().as_str(), "c232ab00-9414-11ec-b3c8-9f6bdeced846")
+    /// }
+    /// ```
+    fn v1_from_parts(ticks: u64, clock_seq: u16, node: u64): Uuid {
+        let hi = ((ticks & 0xffffffff) << 32) | (((ticks >> 32) & 0xffff) << 16) | ((ticks >> 48) & 0xfff)
+        let lo = (((clock_seq as u64) & 0x3fff) << 48) | (node & 0xffffffffffff)
+        set_version_variant(hi, lo, 1)
+    }
+
+    /// A version 6 UUID from its fields: the 60-bit timestamp, the 14-bit clock sequence, and the 48-bit node. Version
+    /// 6 is version 1 with the timestamp fields reordered so that the UUID sorts by time.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     let id = Uuid.v6_from_parts(0x1ec_9414c232ab00, 0x33c8, 0x9f6bdeced846)
+    ///     assert_eq(id.to_hyphenated().as_str(), "1ec9414c-232a-6b00-b3c8-9f6bdeced846")
+    /// }
+    /// ```
+    fn v6_from_parts(ticks: u64, clock_seq: u16, node: u64): Uuid {
+        let hi = (((ticks >> 28) & 0xffffffff) << 32) | (((ticks >> 12) & 0xffff) << 16) | (ticks & 0xfff)
+        let lo = (((clock_seq as u64) & 0x3fff) << 48) | (node & 0xffffffffffff)
+        set_version_variant(hi, lo, 6)
+    }
+
+    /// A version 7 UUID from a millisecond Unix timestamp (48 bits), 12 random bits `rand_a`, and 62 random bits
+    /// `rand_b`. Version 7 sorts by time; the random bits break ties. `UuidGen.v7` keeps them monotonic.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     let id = Uuid.v7_from_parts(1645557742000, 0xcc3, 0x18c4dc0c0c07398f)
+    ///     assert_eq(id.to_hyphenated().as_str(), "017f22e2-79b0-7cc3-98c4-dc0c0c07398f")
+    /// }
+    /// ```
+    fn v7_from_parts(unix_millis: u64, rand_a: u16, rand_b: u64): Uuid {
+        let hi = ((unix_millis & 0xffffffffffff) << 16) | ((rand_a as u64) & 0xfff)
+        set_version_variant(hi, rand_b, 7)
+    }
+
+    /// A version 4 UUID from 128 random bits: the version and variant bits are set and the rest is kept.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid, Variant}
+    ///
+    /// fn main() {
+    ///     let id = Uuid.v4_from_parts(0x6ba7b8109dad11d1, 0x80b400c04fd430c8)
+    ///     assert_eq(id.version(), 4)
+    ///     assert_eq(id.variant(), Variant.Rfc9562)
+    /// }
+    /// ```
+    fn v4_from_parts(random_hi: u64, random_lo: u64): Uuid {
+        set_version_variant(random_hi, random_lo, 4)
+    }
+
+    /// A random version 4 UUID from the operating system's CSPRNG (`rand.os_rng`).
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     let id = Uuid.v4()
+    ///     assert_eq(id.version(), 4)
+    ///     assert(!id.is_nil())
+    /// }
+    /// ```
+    fn v4(): Uuid {
+        let mut rng = rand.os_rng()
+        let hi = rng.u64()
+        let lo = rng.u64()
+        Uuid.v4_from_parts(hi, lo)
+    }
+
+    /// A version 7 UUID for the current time with random bits from the operating system. It is not monotonic within
+    /// one millisecond: use `UuidGen.v7` for that.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     let id = Uuid.v7()
+    ///     assert_eq(id.version(), 7)
+    ///     assert(id.unix_millis().is_some())
+    /// }
+    /// ```
+    fn v7(): Uuid {
+        let mut rng = rand.os_rng()
+        let rand_a = (rng.u64() & 0xfff) as u16
+        let rand_b = rng.u64()
+        Uuid.v7_from_parts(now_millis(), rand_a, rand_b)
+    }
+
+    /// A version 3 UUID: the MD5 hash of `namespace` followed by `name`, with the version and variant bits set. The
+    /// same namespace and name always give the same UUID. MD5 is broken for collision resistance; use `v5` for new
+    /// data.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     let id = Uuid.v3(Uuid.namespace_dns(), "www.example.com".as_bytes())
+    ///     assert_eq(id.to_hyphenated().as_str(), "5df41881-3aed-3515-88a7-2f4a814cf09e")
+    /// }
+    /// ```
+    fn v3(namespace: Uuid, name: [u8]): Uuid {
+        let digest = crypto.md5(name_input(namespace, name).as_slice())
+        from_digest(digest.as_slice(), 3)
+    }
+
+    /// A version 5 UUID: the SHA-1 hash of `namespace` followed by `name`, truncated to 128 bits, with the version and
+    /// variant bits set. The same namespace and name always give the same UUID.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     let id = Uuid.v5(Uuid.namespace_dns(), "www.example.com".as_bytes())
+    ///     assert_eq(id.to_hyphenated().as_str(), "2ed6657d-e927-568b-95e1-2665a8aea6a2")
+    /// }
+    /// ```
+    fn v5(namespace: Uuid, name: [u8]): Uuid {
+        let digest = crypto.sha1(name_input(namespace, name).as_slice())
+        from_digest(digest.as_slice(), 5)
+    }
+
+    /// A version 8 UUID from 16 bytes chosen by the caller. Only the version and variant bits are changed. Fails with
+    /// `InvalidByteLength` when `custom` is not 16 bytes.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     let id = Uuid.v8(Uuid.max().to_bytes().as_slice()).unwrap()
+    ///     assert_eq(id.version(), 8)
+    /// }
+    /// ```
+    fn v8(custom: [u8]): Result<Uuid, UuidError> {
+        if custom.len() != 16 {
+            return Result.Err(UuidError.InvalidByteLength { len: custom.len() })
+        }
+        Result.Ok(set_version_variant(read_be(custom, 0), read_be(custom, 8), 8))
+    }
+
+    /// A version 8 UUID from 128 caller-chosen bits. Only the version and variant bits are changed.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     assert_eq(Uuid.v8_from_parts(0, 0).version(), 8)
+    /// }
+    /// ```
+    fn v8_from_parts(hi: u64, lo: u64): Uuid {
+        set_version_variant(hi, lo, 8)
+    }
+
+    /// The DNS namespace of RFC 9562 Appendix C, `6ba7b810-9dad-11d1-80b4-00c04fd430c8`.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     assert_eq(Uuid.namespace_dns().version(), 1)
+    /// }
+    /// ```
+    fn namespace_dns(): Uuid {
+        Uuid { hi: 0x6ba7b8109dad11d1, lo: 0x80b400c04fd430c8 }
+    }
+
+    /// The URL namespace of RFC 9562 Appendix C, `6ba7b811-9dad-11d1-80b4-00c04fd430c8`.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     assert_ne(Uuid.namespace_url(), Uuid.namespace_dns())
+    /// }
+    /// ```
+    fn namespace_url(): Uuid {
+        Uuid { hi: 0x6ba7b8119dad11d1, lo: 0x80b400c04fd430c8 }
+    }
+
+    /// The ISO OID namespace of RFC 9562 Appendix C, `6ba7b812-9dad-11d1-80b4-00c04fd430c8`.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     assert_ne(Uuid.namespace_oid(), Uuid.namespace_url())
+    /// }
+    /// ```
+    fn namespace_oid(): Uuid {
+        Uuid { hi: 0x6ba7b8129dad11d1, lo: 0x80b400c04fd430c8 }
+    }
+
+    /// The X.500 DN namespace of RFC 9562 Appendix C, `6ba7b814-9dad-11d1-80b4-00c04fd430c8`.
+    ///
+    /// ```burdin
+    /// use uuid.{Uuid}
+    ///
+    /// fn main() {
+    ///     assert_ne(Uuid.namespace_x500(), Uuid.namespace_oid())
+    /// }
+    /// ```
+    fn namespace_x500(): Uuid {
+        Uuid { hi: 0x6ba7b8149dad11d1, lo: 0x80b400c04fd430c8 }
+    }
+}
+
+Uuid : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(format_text(*self, UuidFormat.Hyphenated, false).as_str())
+    }
+}
+
+Uuid : Debug {
+    fn debug(&self, f: &mut Formatter) {
+        f.write_str(format("Uuid({})", format_text(*self, UuidFormat.Hyphenated, false)).as_str())
+    }
+}
+
+Uuid : Serialize {
+    fn serialize<S: Serializer>(&self, s: &mut S): Result<(), DeError> {
+        let text = format_text(*self, UuidFormat.Hyphenated, false)
+        s.serialize_str(text.as_str())
+    }
+}
+
+Uuid : Deserialize {
+    fn deserialize<D: Deserializer>(d: &mut D): Result<Uuid, DeError> {
+        let text = d.deserialize_str()?
+        match parse_text(text.as_str()) {
+            Result.Ok(v) => Result.Ok(v),
+            Result.Err(e) => Result.Err(DeError { message: format("{}", e), path: String.new() }),
+        }
+    }
+}
+
+/// A UUID that serializes as its 16 bytes (`serialize_bytes`) instead of its 36-character text.
+///
+/// ```burdin
+/// use uuid.{Uuid, UuidBytes}
+///
+/// fn main() {
+///     let wrapped = UuidBytes { value: Uuid.nil() }
+///     assert_eq(wrapped.value.to_bytes().len(), 16)
+/// }
+/// ```
+struct UuidBytes : Copy, Clone, Eq, Ord, Hash, Debug {
+    value: Uuid,
+}
+
+UuidBytes : Serialize {
+    fn serialize<S: Serializer>(&self, s: &mut S): Result<(), DeError> {
+        let bytes = self.value.to_bytes()
+        s.serialize_bytes(bytes.as_slice())
+    }
+}
+
+UuidBytes : Deserialize {
+    fn deserialize<D: Deserializer>(d: &mut D): Result<UuidBytes, DeError> {
+        let bytes = d.deserialize_bytes()?
+        match Uuid.from_bytes(bytes.as_slice()) {
+            Result.Ok(v) => Result.Ok(UuidBytes { value: v }),
+            Result.Err(e) => Result.Err(DeError { message: format("{}", e), path: String.new() }),
+        }
+    }
+}
+
+/// Parses any of the four text forms. The length picks the form; `urn:uuid:` and braces must match their length.
+priv fn parse_text(text: str): Result<Uuid, UuidError> {
+    let data = text.as_bytes()
+    let total = data.len()
+    let mut start: usize = 0
+    if total == 45 {
+        if !has_prefix_ignore_case(data, URN_PREFIX) {
+            return Result.Err(
+                UuidError.InvalidFormat { detail: String.from("a 45-character UUID must start with `urn:uuid:`") },
+            )
+        }
+        start = 9
+        parse_hex(data, start, true)
+    } else if total == 38 {
+        if data[0] != 123 || data[37] != 125 {
+            return Result.Err(
+                UuidError.InvalidFormat { detail: String.from("a 38-character UUID must be wrapped in braces") },
+            )
+        }
+        parse_hex(data, 1, true)
+    } else if total == 36 {
+        parse_hex(data, 0, true)
+    } else if total == 32 {
+        parse_hex(data, 0, false)
+    } else {
+        Result.Err(UuidError.InvalidLength { len: total })
+    }
+}
+
+/// Reads 32 hex digits from `data` starting at `start`, skipping the four hyphens when `hyphenated` is true.
+priv fn parse_hex(data: [u8], start: usize, hyphenated: bool): Result<Uuid, UuidError> {
+    let width: usize = if hyphenated { 36 } else { 32 }
+    let mut hi: u64 = 0
+    let mut lo: u64 = 0
+    let mut count: usize = 0
+    let mut i: usize = 0
+    while i < width {
+        let at = start + i
+        if hyphenated && (i == 8 || i == 13 || i == 18 || i == 23) {
+            if data[at] != HYPHEN {
+                return Result.Err(UuidError.InvalidHyphen { index: at })
+            }
+        } else {
+            match hex_value(data[at]) {
+                Option.Some(v) => {
+                    if count < 16 {
+                        hi = (hi << 4) | v
+                    } else {
+                        lo = (lo << 4) | v
+                    }
+                    count += 1
+                }
+                Option.None => { return Result.Err(UuidError.InvalidCharacter { index: at, found: data[at] as char }) }
+            }
+        }
+        i += 1
+    }
+    Result.Ok(Uuid { hi, lo })
+}
+
+/// The value of one hex digit, in either case.
+priv fn hex_value(c: u8): Option<u64> {
+    if c >= 48 && c <= 57 {
+        Option.Some((c - 48) as u64)
+    } else if c >= 97 && c <= 102 {
+        Option.Some((c - 87) as u64)
+    } else if c >= 65 && c <= 70 {
+        Option.Some((c - 55) as u64)
+    } else {
+        Option.None
+    }
+}
+
+/// Whether `data` starts with `prefix`, comparing ASCII letters case-insensitively.
+priv fn has_prefix_ignore_case(data: [u8], prefix: str): bool {
+    let p = prefix.as_bytes()
+    let mut i: usize = 0
+    while i < p.len() {
+        let mut c = data[i]
+        if c >= 65 && c <= 90 {
+            c = c + 32
+        }
+        if c != p[i] {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// The text of `id` in `form`. Hex digits are uppercase when `upper` is true.
+priv fn format_text(id: Uuid, form: UuidFormat, upper: bool): String {
+    let mut out = String.new()
+    if form == UuidFormat.Braced {
+        out.push('{')
+    } else if form == UuidFormat.Urn {
+        out.push_str(URN_PREFIX)
+    }
+    let bytes = id.to_bytes()
+    let hyphens = form != UuidFormat.Simple
+    let mut i: usize = 0
+    while i < 16 {
+        if hyphens && (i == 4 || i == 6 || i == 8 || i == 10) {
+            out.push('-')
+        }
+        push_hex(&mut out, bytes[i], upper)
+        i += 1
+    }
+    if form == UuidFormat.Braced {
+        out.push('}')
+    }
+    out
+}
+
+/// Appends the two hex digits of `b`.
+priv fn push_hex(out: &mut String, b: u8, upper: bool) {
+    out.push(hex_digit(b >> 4, upper))
+    out.push(hex_digit(b & 0xf, upper))
+}
+
+/// The hex digit for a nibble.
+priv fn hex_digit(n: u8, upper: bool): char {
+    let code = if n < 10 { 48 + n } else if upper { 55 + n } else { 87 + n }
+    code as char
+}
+
+/// Sets the version nibble and the RFC 9562 variant bits of a UUID given as its two halves.
+priv fn set_version_variant(hi: u64, lo: u64, version: u64): Uuid {
+    Uuid {
+        hi: (hi & 0xffffffffffff0fff) | (version << 12),
+        lo: (lo & 0x3fffffffffffffff) | 0x8000000000000000,
+    }
+}
+
+/// A name-based UUID from the first 16 bytes of a digest.
+priv fn from_digest(digest: [u8], version: u64): Uuid {
+    set_version_variant(read_be(digest, 0), read_be(digest, 8), version)
+}
+
+/// The namespace's 16 bytes followed by the name: the input of `v3` and `v5`.
+priv fn name_input(namespace: Uuid, name: [u8]): List<u8> {
+    let mut data = namespace.to_bytes()
+    let mut i: usize = 0
+    while i < name.len() {
+        data.push(name[i])
+        i += 1
+    }
+    data
+}
+
+/// The current time in milliseconds since the Unix epoch, or 0 before it.
+priv fn now_millis(): u64 {
+    let ns = SystemTime.now().unix_nanos()
+    if ns < 0 {
+        0
+    } else {
+        (ns / 1000000) as u64
+    }
+}
+
+/// Reads eight big-endian bytes of `bytes` starting at `at`.
+priv fn read_be(bytes: [u8], at: usize): u64 {
+    let mut v: u64 = 0
+    let mut i: usize = 0
+    while i < 8 {
+        v = (v << 8) | (bytes[at + i] as u64)
+        i += 1
+    }
+    v
+}
+
+/// Appends the eight big-endian bytes of `v`.
+priv fn push_be(out: &mut List<u8>, v: u64) {
+    let mut i: usize = 0
+    while i < 8 {
+        out.push(((v >> (((7 - i) * 8) as u64)) & 0xff) as u8)
+        i += 1
+    }
+}
