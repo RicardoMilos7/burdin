@@ -1,0 +1,11 @@
+/// Raw Linux (POSIX and Linux-specific) C ABI bindings generated with `burdin bindgen`.
+///
+/// Import submodules such as `linux.files`, `linux.sockets`, `linux.signals`,
+/// `linux.memory`, `linux.threads`, and `linux.errno`.
+///
+/// ```burdin
+/// use linux.files.{O_RDONLY, pollfd}
+/// assert(O_RDONLY == 0)
+/// assert(pollfd.size() == 8)
+/// ```
+const LINUX_BINDINGS_VERSION: str = "0.1.0"

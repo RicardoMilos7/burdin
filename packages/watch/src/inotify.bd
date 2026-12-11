@@ -7,23 +7,33 @@ use std.time.Instant
 
 // Linux inotify backend for file watching.
 
+use linux.files.{
+    IN_ATTRIB,
+    IN_CLOEXEC,
+    IN_CLOSE_WRITE,
+    IN_CREATE,
+    IN_DELETE,
+    IN_DELETE_SELF,
+    IN_ISDIR,
+    IN_MODIFY,
+    IN_MOVED_FROM,
+    IN_MOVED_TO,
+    IN_MOVE_SELF,
+    IN_NONBLOCK,
+    POLLIN,
+    close,
+    inotify_add_watch,
+    inotify_event,
+    inotify_init1,
+    inotify_rm_watch,
+    poll,
+    pollfd,
+    read,
+}
+
 use debounce.{Debouncer, RawEvent, RawEventKind, RenamePairer}
 use poll.{emit_raw, flush_pipelines}
 use watch.{Config, Event, WatchCmd, WatchError, WatchMode}
-
-priv const IN_CLOEXEC: i32 = 0x80000
-priv const IN_NONBLOCK: i32 = 0x800
-
-priv const IN_MODIFY: u32 = 0x00000002
-priv const IN_ATTRIB: u32 = 0x00000004
-priv const IN_CLOSE_WRITE: u32 = 0x00000008
-priv const IN_MOVED_FROM: u32 = 0x00000040
-priv const IN_MOVED_TO: u32 = 0x00000080
-priv const IN_CREATE: u32 = 0x00000100
-priv const IN_DELETE: u32 = 0x00000200
-priv const IN_DELETE_SELF: u32 = 0x00000400
-priv const IN_MOVE_SELF: u32 = 0x00000800
-priv const IN_ISDIR: u32 = 0x40000000
 
 priv const IN_WATCH_MASK: u32 =
     IN_MODIFY |
@@ -35,31 +45,6 @@ priv const IN_WATCH_MASK: u32 =
     IN_DELETE |
     IN_DELETE_SELF |
     IN_MOVE_SELF
-
-priv const POLLIN: i16 = 0x0001
-
-priv struct PollFd repr(C) {
-    fd: i32,
-    events: i16,
-    revents: i16,
-}
-
-priv struct InotifyEventHeader : Copy repr(C) {
-    wd: i32,
-    mask: u32,
-    cookie: u32,
-    len: u32,
-}
-
-extern "C" {
-    fn inotify_init1(flags: i32): i32
-    fn inotify_add_watch(fd: i32, pathname: CPtr<u8>, mask: u32): i32
-    fn inotify_rm_watch(fd: i32, wd: i32): i32
-    // The standard library declares `poll` with a byte pointer, and a C symbol has one declaration per program.
-    fn poll(fds: CPtr<u8>, nfds: usize, timeout: i32): i32
-    fn read(fd: i32, buf: CPtr<u8>, count: usize): isize
-    fn close(fd: i32): i32
-}
 
 priv struct InotifyEntry {
     path: String,
@@ -85,7 +70,7 @@ priv fn inotify_add_one(
     path_to_wd: &mut Map<String, i32>,
 ): Result<(), WatchError> {
     let cpath = c_string_bytes(path)
-    let wd = unsafe { inotify_add_watch(fd, (&cpath[0]) as CPtr<u8>, IN_WATCH_MASK) }
+    let wd = unsafe { inotify_add_watch(fd, (&cpath[0]) as CPtr<CChar>, IN_WATCH_MASK) }
     if wd < 0 {
         let no_code: Option<i32> = Option.None
         return Result.Err(WatchError.System {
@@ -255,18 +240,18 @@ fn run_inotify_loop(
                 break
             }
 
-            let mut pfd = PollFd { fd: fd, events: POLLIN, revents: 0 }
-            let ready = unsafe { poll((&mut pfd as CPtr<PollFd>) as CPtr<u8>, 1, 20) }
+            let mut pfd = pollfd { fd: fd, events: POLLIN as i16, revents: 0 }
+            let ready = unsafe { poll(&mut pfd as CPtr<pollfd>, 1, 20) }
             let now = Instant.now()
 
-            if ready > 0 && (pfd.revents & POLLIN) != 0 {
-                let n = unsafe { read(fd, (&mut buf[0]) as CPtr<u8>, buf.len()) }
+            if ready > 0 && (pfd.revents & (POLLIN as i16)) != 0 {
+                let n = unsafe { read(fd, (&mut buf[0]) as CPtr<CVoid>, buf.len()) }
                 if n > 0 {
                     let total = n as usize
                     let mut offset: usize = 0
-                    let hdr_size = InotifyEventHeader.size()
+                    let hdr_size = inotify_event.size()
                     while offset + hdr_size <= total {
-                        let hdr = unsafe { *(((&buf[0]) as CPtr<u8> + offset) as CPtr<InotifyEventHeader>) }
+                        let hdr = unsafe { *(((&buf[0]) as CPtr<u8> + offset) as CPtr<inotify_event>) }
                         let name_len = hdr.len as usize
                         let name_start = offset + hdr_size
                         offset = name_start + name_len

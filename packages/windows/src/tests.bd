@@ -1,0 +1,69 @@
+use fs.{
+    FILETIME,
+    FILE_ACTION_ADDED,
+    FILE_FLAG_OVERLAPPED,
+    FILE_NOTIFY_INFORMATION,
+    OPEN_EXISTING,
+    OVERLAPPED,
+    SECURITY_ATTRIBUTES,
+    WAIT_OBJECT_0,
+    WIN32_FIND_DATAW,
+}
+use std.target.{Os, os}
+
+use com.{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, GUID}
+use console.{CONSOLE_SCREEN_BUFFER_INFO, COORD, CP_UTF8, SMALL_RECT, STD_OUTPUT_HANDLE}
+use registry.{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_SZ}
+use sockets.{ADDRINFOA, AF_INET, AF_INET6, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6, SOCKADDR_STORAGE, WSADATA, WSAPOLLFD}
+use types.{ERROR_IO_PENDING, ERROR_SUCCESS, GetCurrentProcessId, GetCurrentThreadId, INVALID_HANDLE_VALUE, S_OK}
+
+test "windows struct layouts" {
+    assert(FILETIME.size() == 8)?
+    assert(SECURITY_ATTRIBUTES.size() == 24)?
+    assert(OVERLAPPED.size() == 32)?
+    assert(OVERLAPPED.align() == 8)?
+    assert(FILE_NOTIFY_INFORMATION.size() == 12)?
+    assert(WIN32_FIND_DATAW.size() == 592)?
+    assert(COORD.size() == 4)?
+    assert(SMALL_RECT.size() == 8)?
+    assert(CONSOLE_SCREEN_BUFFER_INFO.size() == 22)?
+    assert(WSADATA.size() == 408)?
+    assert(SOCKADDR.size() == 16)?
+    assert(SOCKADDR_IN.size() == 16)?
+    assert(SOCKADDR_IN6.size() == 28)?
+    assert(SOCKADDR_STORAGE.size() == 128)?
+    assert(ADDRINFOA.size() == 48)?
+    assert(WSAPOLLFD.size() == 16)?
+    assert(GUID.size() == 16)?
+}
+
+test "windows constants" {
+    assert(INVALID_HANDLE_VALUE == -1)?
+    assert(S_OK == 0)?
+    assert(ERROR_SUCCESS == 0)?
+    assert(ERROR_IO_PENDING == 997)?
+    assert(OPEN_EXISTING == 3)?
+    assert(FILE_FLAG_OVERLAPPED == 0x40000000)?
+    assert(FILE_ACTION_ADDED == 1)?
+    assert(WAIT_OBJECT_0 == 0)?
+    assert(STD_OUTPUT_HANDLE == 0xFFFFFFF5)?
+    assert(CP_UTF8 == 65001)?
+    assert(HKEY_CURRENT_USER == 0x80000001)?
+    assert(HKEY_LOCAL_MACHINE == 0x80000002)?
+    assert(KEY_READ == 0x20019)?
+    assert(REG_SZ == 1)?
+    assert(REG_DWORD == 4)?
+    assert(AF_INET == 2)?
+    assert(AF_INET6 == 23)?
+    assert(COINIT_MULTITHREADED == 0)?
+    assert(CLSCTX_INPROC_SERVER == 1)?
+}
+
+test "windows live calls" {
+    if os == Os.Windows {
+        let pid = unsafe { GetCurrentProcessId() }
+        let tid = unsafe { GetCurrentThreadId() }
+        assert(pid > 0)?
+        assert(tid > 0)?
+    }
+}

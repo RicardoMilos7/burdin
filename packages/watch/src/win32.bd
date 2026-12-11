@@ -5,21 +5,39 @@ use std.time.{Duration, Instant, sleep}
 
 // Windows ReadDirectoryChangesW backend for file watching.
 
+use windows.fs.{
+    CancelIoEx,
+    CreateEventW,
+    CreateFileW,
+    FILE_ACTION_ADDED,
+    FILE_ACTION_MODIFIED,
+    FILE_ACTION_REMOVED,
+    FILE_ACTION_RENAMED_NEW_NAME,
+    FILE_ACTION_RENAMED_OLD_NAME,
+    FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OVERLAPPED,
+    FILE_LIST_DIRECTORY,
+    FILE_NOTIFY_CHANGE_ATTRIBUTES,
+    FILE_NOTIFY_CHANGE_DIR_NAME,
+    FILE_NOTIFY_CHANGE_FILE_NAME,
+    FILE_NOTIFY_CHANGE_LAST_WRITE,
+    FILE_NOTIFY_CHANGE_SIZE,
+    FILE_NOTIFY_INFORMATION,
+    FILE_SHARE_ALL,
+    GetOverlappedResult,
+    OPEN_EXISTING,
+    OVERLAPPED,
+    ReadDirectoryChangesW,
+    ResetEvent,
+    SECURITY_ATTRIBUTES,
+    WAIT_OBJECT_0,
+    WaitForSingleObject,
+}
+use windows.types.CloseHandle
+
 use debounce.{Debouncer, RawEvent, RawEventKind, RenamePairer}
 use poll.{emit_raw, flush_pipelines}
 use watch.{Config, Event, WatchCmd, WatchError, WatchMode}
-
-priv const FILE_LIST_DIRECTORY: u32 = 0x0001
-priv const FILE_SHARE_ALL: u32 = 0x00000007
-priv const OPEN_EXISTING: u32 = 3
-priv const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x02000000
-priv const FILE_FLAG_OVERLAPPED: u32 = 0x40000000
-
-priv const FILE_NOTIFY_CHANGE_FILE_NAME: u32 = 0x00000001
-priv const FILE_NOTIFY_CHANGE_DIR_NAME: u32 = 0x00000002
-priv const FILE_NOTIFY_CHANGE_ATTRIBUTES: u32 = 0x00000004
-priv const FILE_NOTIFY_CHANGE_SIZE: u32 = 0x00000008
-priv const FILE_NOTIFY_CHANGE_LAST_WRITE: u32 = 0x00000010
 
 priv const WIN_NOTIFY_FILTER: u32 =
     FILE_NOTIFY_CHANGE_FILE_NAME |
@@ -27,66 +45,6 @@ priv const WIN_NOTIFY_FILTER: u32 =
     FILE_NOTIFY_CHANGE_ATTRIBUTES |
     FILE_NOTIFY_CHANGE_SIZE |
     FILE_NOTIFY_CHANGE_LAST_WRITE
-
-priv const FILE_ACTION_ADDED: u32 = 1
-priv const FILE_ACTION_REMOVED: u32 = 2
-priv const FILE_ACTION_MODIFIED: u32 = 3
-priv const FILE_ACTION_RENAMED_OLD_NAME: u32 = 4
-priv const FILE_ACTION_RENAMED_NEW_NAME: u32 = 5
-
-priv const WAIT_OBJECT_0: u32 = 0
-
-priv struct Overlapped repr(C) {
-    internal: usize,
-    internal_high: usize,
-    offset: u32,
-    offset_high: u32,
-    h_event: i64,
-}
-
-priv struct FileNotifyInfoHeader : Copy repr(C) {
-    next_entry_offset: u32,
-    action: u32,
-    file_name_length: u32,
-}
-
-extern "C" {
-    fn CreateFileW(
-        lp_file_name: CPtr<u16>,
-        dw_desired_access: u32,
-        dw_share_mode: u32,
-        lp_security_attributes: CPtr<u8>,
-        dw_creation_disposition: u32,
-        dw_flags_and_attributes: u32,
-        h_template_file: i64,
-    ): i64
-    fn CreateEventW(
-        lp_event_attributes: CPtr<u8>,
-        b_manual_reset: i32,
-        b_initial_state: i32,
-        lp_name: CPtr<u16>,
-    ): i64
-    fn ReadDirectoryChangesW(
-        h_directory: i64,
-        lp_buffer: CPtr<u8>,
-        n_buffer_length: u32,
-        b_watch_subtree: i32,
-        dw_notify_filter: u32,
-        lp_bytes_returned: CPtr<u32>,
-        lp_overlapped: CPtr<Overlapped>,
-        lp_completion_routine: CPtr<u8>,
-    ): i32
-    fn WaitForSingleObject(h_handle: i64, dw_milliseconds: u32): u32
-    fn GetOverlappedResult(
-        h_file: i64,
-        lp_overlapped: CPtr<Overlapped>,
-        lp_number_of_bytes_transferred: CPtr<u32>,
-        b_wait: i32,
-    ): i32
-    fn CancelIoEx(h_file: i64, lp_overlapped: CPtr<Overlapped>): i32
-    fn ResetEvent(h_event: i64): i32
-    fn CloseHandle(h_object: i64): i32
-}
 
 priv fn utf16_z(s: str): List<u16> {
     let mut out = List<u16>.new()
@@ -139,7 +97,7 @@ priv struct WinWatch {
     recursive: bool,
     dir_handle: i64,
     event_handle: i64,
-    ov: CPtr<Overlapped>,
+    ov: CPtr<OVERLAPPED>,
     buf: CPtr<u8>,
     buf_len: u32,
 }
@@ -147,21 +105,21 @@ priv struct WinWatch {
 priv fn win_issue_read(w: &WinWatch): bool {
     unsafe {
         let _ = ResetEvent(w.event_handle)
-        (*w.ov).internal = 0
-        (*w.ov).internal_high = 0
-        (*w.ov).offset = 0
-        (*w.ov).offset_high = 0
-        (*w.ov).h_event = w.event_handle
+        (*w.ov).Internal = 0
+        (*w.ov).InternalHigh = 0
+        (*w.ov).Offset = 0
+        (*w.ov).OffsetHigh = 0
+        (*w.ov).hEvent = w.event_handle
         let mut returned: u32 = 0
         let ok = ReadDirectoryChangesW(
             w.dir_handle,
-            w.buf,
+            w.buf as CPtr<CVoid>,
             w.buf_len,
             if w.recursive { 1 } else { 0 },
             WIN_NOTIFY_FILTER,
             &mut returned as CPtr<u32>,
             w.ov,
-            CPtr<u8>.null(),
+            CPtr<CVoid>.null(),
         )
         ok != 0
     }
@@ -199,7 +157,7 @@ fn run_windows_loop(
                                     (&wpath[0]) as CPtr<u16>,
                                     FILE_LIST_DIRECTORY,
                                     FILE_SHARE_ALL,
-                                    CPtr<u8>.null(),
+                                    CPtr<SECURITY_ATTRIBUTES>.null(),
                                     OPEN_EXISTING,
                                     FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
                                     0,
@@ -211,8 +169,8 @@ fn run_windows_loop(
                                         os_code: no_code,
                                     })
                                 } else {
-                                    let h_ev = CreateEventW(CPtr<u8>.null(), 1, 0, CPtr<u16>.null())
-                                    let ov = __alloc(Overlapped.size(), 8) as CPtr<Overlapped>
+                                    let h_ev = CreateEventW(CPtr<SECURITY_ATTRIBUTES>.null(), 1, 0, CPtr<u16>.null())
+                                    let ov = __alloc(OVERLAPPED.size(), 8) as CPtr<OVERLAPPED>
                                     let buf_len: u32 = 16384
                                     let buf = __alloc(buf_len as usize, 8)
                                     let w = WinWatch {
@@ -284,24 +242,24 @@ fn run_windows_loop(
                     if ok != 0 && transferred > 0 {
                         let base = Path.new(w.path.as_str())
                         let mut offset: usize = 0
-                        let hdr_size = FileNotifyInfoHeader.size()
+                        let hdr_size = FILE_NOTIFY_INFORMATION.size()
                         loop {
-                            let hdr = unsafe { *((w.buf + offset) as CPtr<FileNotifyInfoHeader>) }
+                            let hdr = unsafe { *((w.buf + offset) as CPtr<FILE_NOTIFY_INFORMATION>) }
                             let rel_name = unsafe {
                                 let name_ptr = w.buf + offset + hdr_size
-                                decode_utf16_le(name_ptr, hdr.file_name_length as usize)
+                                decode_utf16_le(name_ptr, hdr.FileNameLength as usize)
                             }
                             let full_path = base.join(rel_name.as_str()).as_str().to_string()
 
-                            let rk = if hdr.action == FILE_ACTION_ADDED {
+                            let rk = if hdr.Action == FILE_ACTION_ADDED {
                                 RawEventKind.Create
-                            } else if hdr.action == FILE_ACTION_REMOVED {
+                            } else if hdr.Action == FILE_ACTION_REMOVED {
                                 RawEventKind.Remove
-                            } else if hdr.action == FILE_ACTION_MODIFIED {
+                            } else if hdr.Action == FILE_ACTION_MODIFIED {
                                 RawEventKind.Modify
-                            } else if hdr.action == FILE_ACTION_RENAMED_OLD_NAME {
+                            } else if hdr.Action == FILE_ACTION_RENAMED_OLD_NAME {
                                 RawEventKind.RenameFrom
-                            } else if hdr.action == FILE_ACTION_RENAMED_NEW_NAME {
+                            } else if hdr.Action == FILE_ACTION_RENAMED_NEW_NAME {
                                 RawEventKind.RenameTo
                             } else {
                                 RawEventKind.Other
@@ -309,10 +267,10 @@ fn run_windows_loop(
 
                             emit_raw(&mut pairer, &mut debouncer, &events, RawEvent.new(rk, full_path, now))
 
-                            if hdr.next_entry_offset == 0 {
+                            if hdr.NextEntryOffset == 0 {
                                 break
                             }
-                            offset = offset + (hdr.next_entry_offset as usize)
+                            offset = offset + (hdr.NextEntryOffset as usize)
                         }
                     }
                     let _ = win_issue_read(w)

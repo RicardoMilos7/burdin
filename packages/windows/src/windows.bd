@@ -1,0 +1,11 @@
+/// Raw Win32 API C ABI bindings generated with `burdin bindgen`.
+///
+/// Import submodules such as `windows.types`, `windows.fs`, `windows.console`,
+/// `windows.registry`, `windows.sockets`, and `windows.com`.
+///
+/// ```burdin
+/// use windows.fs.{OPEN_EXISTING, OVERLAPPED}
+/// assert(OPEN_EXISTING == 3)
+/// assert(OVERLAPPED.size() == 32)
+/// ```
+const WINDOWS_BINDINGS_VERSION: str = "0.1.0"

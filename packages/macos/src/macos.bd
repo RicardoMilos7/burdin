@@ -1,0 +1,11 @@
+/// Raw macOS (Darwin / BSD POSIX and kqueue) C ABI bindings generated with `burdin bindgen`.
+///
+/// Import submodules such as `macos.files`, `macos.sockets`, `macos.signals`,
+/// `macos.memory`, `macos.threads`, and `macos.errno`.
+///
+/// ```burdin
+/// use macos.files.{AT_FDCWD, kevent_t}
+/// assert(AT_FDCWD == -2)
+/// assert(kevent_t.size() == 32)
+/// ```
+const MACOS_BINDINGS_VERSION: str = "0.1.0"

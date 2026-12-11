@@ -9,10 +9,10 @@
 // Supports recursive directory watches, event debouncing, and rename pairing.
 
 use debounce.{Debouncer, RawEvent, RawEventKind, RenamePairer}
-priv use linux.run_inotify_loop
-priv use macos.run_kqueue_loop
+priv use inotify.run_inotify_loop
+priv use kqueue.run_kqueue_loop
 priv use poll.run_poll_loop
-priv use windows.run_windows_loop
+priv use win32.run_windows_loop
 use std.channel.Channel
 use std.fs.{canonicalize, metadata}
 use std.io.IoErrorKind
