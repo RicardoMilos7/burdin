@@ -976,23 +976,36 @@ test "wait ready on an idle socket is writable at once" {
     assert_eq(both, Ready { readable: false, writable: true })?
 }
 
+/// Sends zero bytes on `fd` until the system refuses more (`EAGAIN`): the send buffer is full for now.
+priv fn fill_send_buffer(fd: RawFd) {
+    let chunk = zeros(65536)
+    let mut filled = false
+    while !filled {
+        filled = raw_send_bytes(fd, chunk[0..chunk.len()]) < 0
+    }
+}
+
 // `Interest.Both` returns as soon as either side is ready. The client's send buffer is filled first, so neither side
-// is ready and the wait parks; on macOS it waits in `poll` on a helper thread (IO9).
+// is ready and the wait parks; on macOS it waits in `poll` on a helper thread (IO9). A full buffer can become writable
+// again before the data arrives (macOS moves loopback data on to the peer's receive buffer as it has room), and that
+// wake is correct, so the waiter fills the buffer again and waits until it sees the data. The peer never reads, so the
+// buffers stay full after a few rounds.
 
 test "wait ready for both parks until data arrives" {
     task.set_workers(1)
     let (client, server) = socket_pair()
     let waiter_fd = client.as_raw_fd()
     let writer_fd = server.as_raw_fd()
-    let chunk = zeros(65536)
-    let mut filled = false
-    while !filled {
-        let n = raw_send_bytes(waiter_fd, chunk[0..chunk.len()])
-        filled = n < 0
-    }
     let mut ready = Ready { readable: false, writable: false }
     task.scope(|s| {
-        s.spawn(|| { ready = wait_ready(waiter_fd, Interest.Both, Option.Some(Duration.from_secs(5))).unwrap() })
+        s.spawn(|| {
+            let mut rounds = 0
+            while !ready.readable && rounds < 1000 {
+                fill_send_buffer(waiter_fd)
+                ready = wait_ready(waiter_fd, Interest.Both, Option.Some(Duration.from_secs(5))).unwrap()
+                rounds = rounds + 1
+            }
+        })
         s.spawn(|| {
             time.sleep(Duration.from_millis(20))
             let _ = raw_send(writer_fd, "x")
