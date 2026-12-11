@@ -86,15 +86,24 @@ record:
   %depth_ptr = getelementptr i64, ptr %slot, i64 1
   store i64 0, ptr %depth_ptr, align 8
 
-  %use_uc = icmp ne i32 @USE_UCONTEXT@, 0
   %uc_ok = icmp ne ptr %uctx, null
-  %both = and i1 %use_uc, %uc_ok
-  br i1 %both, label %from_uctx, label %from_fa
+  br i1 %uc_ok, label %check_mctx, label %from_fa
+
+check_mctx:
+  %has_ind = icmp ne i32 @MCTX_OFF@, 0
+  br i1 %has_ind, label %load_mctx, label %from_uctx
+
+load_mctx:
+  %mctx_pp = getelementptr i8, ptr %uctx, i64 @MCTX_OFF@
+  %mctx_p = load ptr, ptr %mctx_pp, align 8
+  %mctx_ok = icmp ne ptr %mctx_p, null
+  br i1 %mctx_ok, label %from_uctx, label %from_fa
 
 from_uctx:
-  %pc_p = getelementptr i8, ptr %uctx, i64 @PC_OFF@
+  %base_ctx = phi ptr [ %uctx, %check_mctx ], [ %mctx_p, %load_mctx ]
+  %pc_p = getelementptr i8, ptr %base_ctx, i64 @PC_OFF@
   %pc0 = load i64, ptr %pc_p, align 8
-  %fp_p = getelementptr i8, ptr %uctx, i64 @FP_OFF@
+  %fp_p = getelementptr i8, ptr %base_ctx, i64 @FP_OFF@
   %fp0 = load i64, ptr %fp_p, align 8
   %slot_pc0 = getelementptr i64, ptr %slot, i64 2
   store i64 %pc0, ptr %slot_pc0, align 8

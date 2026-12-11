@@ -31,17 +31,23 @@ pub(crate) fn link<'ctx>(cx: &'ctx Context, module: &Module<'ctx>, triple: &str)
             .replace("@PC_OFF@", &pc_off.to_string())
             .replace("@FP_OFF@", &fp_off.to_string())
     } else {
-        let (sa_size, sa_flags_off, sa_flags, is_linux, sys_perf, pc_off, fp_off, use_ucontext) = if darwin {
-            // macOS: sizeof(sigaction)=16, sa_flags at 12, SA_SIGINFO|SA_RESTART = 0x42
-            (16u32, 12u32, 0x42u32, 0u32, 0u32, 0u32, 0u32, 0u32)
+        let (sa_size, sa_flags_off, sa_flags, is_linux, sys_perf, mctx_off, pc_off, fp_off) = if darwin {
+            if aarch64 {
+                // macOS arm64: sizeof(sigaction)=16, sa_flags at 12, SA_SIGINFO|SA_RESTART = 0x42
+                // ucontext->uc_mcontext at offset 48; inside mcontext: __fp (x29) at 248, __pc at 272
+                (16u32, 12u32, 0x42u32, 0u32, 0u32, 48u32, 272u32, 248u32)
+            } else {
+                // macOS x86_64: ucontext->uc_mcontext at offset 48; inside mcontext: rbp at 64, rip at 144
+                (16u32, 12u32, 0x42u32, 0u32, 0u32, 48u32, 144u32, 64u32)
+            }
         } else if aarch64 {
             // Linux aarch64: sizeof(sigaction)=152, sa_flags at 136, SA_SIGINFO|SA_RESTART = 0x10000004
-            // SYS_perf_event_open = 241, ucontext pc=440, fp=416
-            (152u32, 136u32, 0x1000_0004u32, 1u32, 241u32, 440u32, 416u32, 1u32)
+            // SYS_perf_event_open = 241, ucontext pc=440, fp=416 (inline in ucontext, mctx_off=0)
+            (152u32, 136u32, 0x1000_0004u32, 1u32, 241u32, 0u32, 440u32, 416u32)
         } else {
             // Linux x86_64: sizeof(sigaction)=152, sa_flags at 136, SA_SIGINFO|SA_RESTART = 0x10000004
-            // SYS_perf_event_open = 298, ucontext RIP=168, RBP=120
-            (152u32, 136u32, 0x1000_0004u32, 1u32, 298u32, 168u32, 120u32, 1u32)
+            // SYS_perf_event_open = 298, ucontext RIP=168, RBP=120 (inline in ucontext, mctx_off=0)
+            (152u32, 136u32, 0x1000_0004u32, 1u32, 298u32, 0u32, 168u32, 120u32)
         };
         UNIX_IR
             .replace("@SA_SIZE@", &sa_size.to_string())
@@ -49,9 +55,9 @@ pub(crate) fn link<'ctx>(cx: &'ctx Context, module: &Module<'ctx>, triple: &str)
             .replace("@SA_FLAGS@", &sa_flags.to_string())
             .replace("@IS_LINUX@", &is_linux.to_string())
             .replace("@SYS_PERF_EVENT_OPEN@", &sys_perf.to_string())
+            .replace("@MCTX_OFF@", &mctx_off.to_string())
             .replace("@PC_OFF@", &pc_off.to_string())
             .replace("@FP_OFF@", &fp_off.to_string())
-            .replace("@USE_UCONTEXT@", &use_ucontext.to_string())
     };
 
     let buffer = MemoryBuffer::create_from_memory_range_copy(text.as_bytes(), "burdin_profrt");

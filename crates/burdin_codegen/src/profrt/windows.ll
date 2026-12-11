@@ -9,10 +9,12 @@ declare void @free(ptr)
 declare ptr @fopen(ptr, ptr)
 declare i64 @fwrite(ptr, i64, i64, ptr)
 declare i32 @fclose(ptr)
-declare ptr @GetCurrentProcess()
-declare ptr @GetCurrentThread()
+declare i32 @GetCurrentProcessId()
 declare i32 @GetCurrentThreadId()
-declare i32 @DuplicateHandle(ptr, ptr, ptr, ptr, i32, i32, i32)
+declare ptr @CreateToolhelp32Snapshot(i32, i32)
+declare i32 @Thread32First(ptr, ptr)
+declare i32 @Thread32Next(ptr, ptr)
+declare ptr @OpenThread(i32, i32, i32)
 declare ptr @CreateThread(ptr, i64, ptr, ptr, i32, ptr)
 declare void @Sleep(i32)
 declare i32 @SuspendThread(ptr)
@@ -33,9 +35,8 @@ declare void @llvm.memset.p0.i64(ptr nocapture writeonly, i8, i64, i1 immarg)
 @prof_count = internal global i64 0, align 8
 @prof_buf = internal global ptr null, align 8
 @prof_out_path = internal global ptr null, align 8
-@prof_target_handle = internal global ptr null, align 8
-@prof_target_tid = internal global i64 0, align 8
 @prof_sampler_thread = internal global ptr null, align 8
+@prof_pid = internal global i32 0, align 4
 
 define internal void @burdin_rt_cpu_prof_w8(ptr %fp, i8 %v) {
   %a = alloca i8, align 1
@@ -61,6 +62,9 @@ define internal void @burdin_rt_cpu_prof_w64(ptr %fp, i64 %v) {
 define internal i32 @burdin_rt_cpu_prof_thread(ptr %arg) {
 entry:
   %ctx = alloca [@CTX_SIZE@ x i8], align 16
+  %te = alloca [28 x i8], align 4
+  %my_tid = call i32 @GetCurrentThreadId()
+  %my_pid = load i32, ptr @prof_pid, align 4
   %freq = load i32, ptr @prof_freq, align 4
   %ms0 = udiv i32 1000, %freq
   %ms_z = icmp eq i32 %ms0, 0
@@ -76,13 +80,40 @@ sample:
   call void @Sleep(i32 %ms)
   %act2 = load atomic i32, ptr @prof_active acquire, align 4
   %on2 = icmp ne i32 %act2, 0
-  br i1 %on2, label %do_suspend, label %exit
+  br i1 %on2, label %snap_threads, label %exit
+
+snap_threads:
+  ; TH32CS_SNAPTHREAD = 4
+  %snap = call ptr @CreateToolhelp32Snapshot(i32 4, i32 0)
+  %snap_bad = icmp eq ptr %snap, inttoptr (i64 -1 to ptr)
+  br i1 %snap_bad, label %loop, label %first_thread
+
+first_thread:
+  store i32 28, ptr %te, align 4
+  %has_first = call i32 @Thread32First(ptr %snap, ptr %te)
+  %ok_first = icmp ne i32 %has_first, 0
+  br i1 %ok_first, label %check_thread, label %close_snap
+
+check_thread:
+  %pid_p = getelementptr i8, ptr %te, i64 12
+  %tpid = load i32, ptr %pid_p, align 4
+  %same_pid = icmp eq i32 %tpid, %my_pid
+  %tid_p = getelementptr i8, ptr %te, i64 8
+  %ttid = load i32, ptr %tid_p, align 4
+  %not_self = icmp ne i32 %ttid, %my_tid
+  %want = and i1 %same_pid, %not_self
+  br i1 %want, label %open_th, label %next_thread
+
+open_th:
+  ; THREAD_SUSPEND_RESUME (0x2) | THREAD_GET_CONTEXT (0x8) = 10
+  %th = call ptr @OpenThread(i32 10, i32 0, i32 %ttid)
+  %th_ok = icmp ne ptr %th, null
+  br i1 %th_ok, label %do_suspend, label %next_thread
 
 do_suspend:
-  %th = load ptr, ptr @prof_target_handle, align 8
   %sres = call i32 @SuspendThread(ptr %th)
   %sok = icmp ne i32 %sres, -1
-  br i1 %sok, label %get_ctx, label %loop
+  br i1 %sok, label %get_ctx, label %close_th
 
 get_ctx:
   call void @llvm.memset.p0.i64(ptr %ctx, i8 0, i64 @CTX_SIZE@, i1 false)
@@ -103,8 +134,8 @@ walk_init:
   %buf = load ptr, ptr @prof_buf, align 8
   %off = mul i64 %idx, 66
   %slot = getelementptr i64, ptr %buf, i64 %off
-  %tid = load i64, ptr @prof_target_tid, align 8
-  store i64 %tid, ptr %slot, align 8
+  %tid64 = zext i32 %ttid to i64
+  store i64 %tid64, ptr %slot, align 8
   %depth_ptr = getelementptr i64, ptr %slot, i64 1
   %pc_p = getelementptr i8, ptr %ctx, i64 @PC_OFF@
   %pc0 = load i64, ptr %pc_p, align 8
@@ -159,6 +190,20 @@ walk_done:
 
 resume:
   call i32 @ResumeThread(ptr %th)
+  br label %close_th
+
+close_th:
+  call i32 @CloseHandle(ptr %th)
+  br label %next_thread
+
+next_thread:
+  store i32 28, ptr %te, align 4
+  %has_next = call i32 @Thread32Next(ptr %snap, ptr %te)
+  %ok_next = icmp ne i32 %has_next, 0
+  br i1 %ok_next, label %check_thread, label %close_snap
+
+close_snap:
+  call i32 @CloseHandle(ptr %snap)
   br label %loop
 
 exit:
@@ -202,13 +247,8 @@ set_f:
   br i1 %buf_ok, label %spawn, label %ret
 
 spawn:
-  %proc = call ptr @GetCurrentProcess()
-  %cur = call ptr @GetCurrentThread()
-  %tid32 = call i32 @GetCurrentThreadId()
-  %tid64 = zext i32 %tid32 to i64
-  store i64 %tid64, ptr @prof_target_tid, align 8
-  ; DUPLICATE_SAME_ACCESS = 2
-  call i32 @DuplicateHandle(ptr %proc, ptr %cur, ptr %proc, ptr @prof_target_handle, i32 0, i32 0, i32 2)
+  %pid = call i32 @GetCurrentProcessId()
+  store i32 %pid, ptr @prof_pid, align 4
   store atomic i32 1, ptr @prof_active release, align 4
   %st = call ptr @CreateThread(ptr null, i64 0, ptr @burdin_rt_cpu_prof_thread, ptr null, i32 0, ptr null)
   store ptr %st, ptr @prof_sampler_thread, align 8
@@ -232,8 +272,6 @@ join:
 wait_st:
   call i32 @WaitForSingleObject(ptr %st, i32 5000)
   call i32 @CloseHandle(ptr %st)
-  %th = load ptr, ptr @prof_target_handle, align 8
-  call i32 @CloseHandle(ptr %th)
   br label %open_file
 
 open_file:

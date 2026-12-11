@@ -184,7 +184,8 @@ fn main() {
 """
     )
     folded_path = tmp / "tasks.folded"
-    res = run_profile([str(src), "-O0", "--format", "folded", "-o", str(folded_path)], cwd=tmp)
+    env = {"BURDIN_PROFILE_BACKEND": "sigprof"} if sys.platform.startswith("linux") else None
+    res = run_profile([str(src), "-O0", "--format", "folded", "-o", str(folded_path)], cwd=tmp, env=env)
     assert res.returncode == 0, f"tasks profile failed:\n{res.stderr}"
     text = folded_path.read_text()
     assert "burdin_rt_ctx_entry" not in text, f"scheduler frame leaked into task stack:\n{text}"
