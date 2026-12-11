@@ -1,0 +1,28 @@
+//@ run
+//@ keep-run: multi-package dependency test for cross-package extern "C" declarations
+//> ok
+
+// Different packages may declare the same C symbol with different signatures
+// (for example platform-specific binding packages with distinct repr(C) structs
+// or integer widths) without triggering E0163 (#1364).
+
+use std.target.{Os, os}
+
+use pkg_a
+use pkg_b
+
+fn main() {
+    if os == Os.Linux {
+        let rc = unsafe { pkg_a.poll(CPtr.null(), 0, 0) }
+        if rc == 0 {
+            println("ok")
+        }
+    } else if os == Os.MacOs {
+        let rc = unsafe { pkg_b.poll(CPtr.null(), 0, 0) }
+        if rc == 0 {
+            println("ok")
+        }
+    } else {
+        println("ok")
+    }
+}

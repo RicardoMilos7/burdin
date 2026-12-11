@@ -26,19 +26,15 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 Some(t) => t.fn_type(&params, e.vararg),
                 None => self.cx.void_type().fn_type(&params, e.vararg),
             };
-            // The runtime already declares some libc functions (`free`, `malloc`, ...). Reuse the declaration when
-            // it has the same type; a different one would silently link to the wrong ABI.
+            // The runtime or another package's platform bindings may already declare the same C symbol with a
+            // different LLVM signature (e.g. POSIX `bind(i32, ...)` vs runtime `bind(i64, ...)` or Linux vs macOS
+            // `poll`). Reuse the module's symbol declaration and record this extern's own `fn_ty` so each call site
+            // invokes it with its declared ABI.
             let value = match self.module.get_function(&e.symbol) {
-                Some(existing) if existing.get_type() == fn_ty => existing,
-                Some(_) => {
-                    return Err(format!(
-                        "extern function `{}` conflicts with a runtime declaration of the same symbol",
-                        e.symbol
-                    ));
-                }
+                Some(existing) => existing,
                 None => self.module.add_function(&e.symbol, fn_ty, Some(Linkage::External)),
             };
-            self.externs.push(value);
+            self.externs.push((value, fn_ty));
         }
         for f in &program.functions {
             let ptr_ty = self.cx.ptr_type(AddressSpace::default());

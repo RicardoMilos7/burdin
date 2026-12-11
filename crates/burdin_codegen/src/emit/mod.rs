@@ -159,8 +159,10 @@ pub(crate) struct Codegen<'ctx, 'a> {
     closure_funcs: Vec<FunctionValue<'ctx>>,
     /// The capture-record destructor of each closure, in the same order.
     closure_drops: Vec<FunctionValue<'ctx>>,
-    /// The declarations of `Program::externs`, in the same order.
-    externs: Vec<FunctionValue<'ctx>>,
+    /// The declarations of `Program::externs`, in the same order, paired with each declaration's own LLVM function
+    /// type so calls to a symbol declared with a different type (e.g. a runtime libc declaration or another package's
+    /// platform binding) invoke it with the caller's ABI.
+    externs: Vec<(FunctionValue<'ctx>, inkwell::types::FunctionType<'ctx>)>,
     /// The thunk of each `blocking` extern that has been called, created on first use (`spec/io.md`, IO4).
     blocking_thunks: Vec<Option<FunctionValue<'ctx>>>,
     /// The private constant vtable of each `Program::any_vtables` entry, created on first use.
