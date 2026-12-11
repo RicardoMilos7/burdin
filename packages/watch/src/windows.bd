@@ -1,0 +1,345 @@
+use std.channel.{Channel, TryRecv}
+use std.path.Path
+use std.target.{Os, os}
+use std.time.{Duration, Instant, sleep}
+
+// Windows ReadDirectoryChangesW backend for file watching.
+
+use debounce.{Debouncer, RawEvent, RawEventKind, RenamePairer}
+use poll.{emit_raw, flush_pipelines}
+use watch.{Config, Event, WatchCmd, WatchError, WatchMode}
+
+priv const FILE_LIST_DIRECTORY: u32 = 0x0001
+priv const FILE_SHARE_ALL: u32 = 0x00000007
+priv const OPEN_EXISTING: u32 = 3
+priv const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x02000000
+priv const FILE_FLAG_OVERLAPPED: u32 = 0x40000000
+
+priv const FILE_NOTIFY_CHANGE_FILE_NAME: u32 = 0x00000001
+priv const FILE_NOTIFY_CHANGE_DIR_NAME: u32 = 0x00000002
+priv const FILE_NOTIFY_CHANGE_ATTRIBUTES: u32 = 0x00000004
+priv const FILE_NOTIFY_CHANGE_SIZE: u32 = 0x00000008
+priv const FILE_NOTIFY_CHANGE_LAST_WRITE: u32 = 0x00000010
+
+priv const WIN_NOTIFY_FILTER: u32 =
+    FILE_NOTIFY_CHANGE_FILE_NAME |
+    FILE_NOTIFY_CHANGE_DIR_NAME |
+    FILE_NOTIFY_CHANGE_ATTRIBUTES |
+    FILE_NOTIFY_CHANGE_SIZE |
+    FILE_NOTIFY_CHANGE_LAST_WRITE
+
+priv const FILE_ACTION_ADDED: u32 = 1
+priv const FILE_ACTION_REMOVED: u32 = 2
+priv const FILE_ACTION_MODIFIED: u32 = 3
+priv const FILE_ACTION_RENAMED_OLD_NAME: u32 = 4
+priv const FILE_ACTION_RENAMED_NEW_NAME: u32 = 5
+
+priv const WAIT_OBJECT_0: u32 = 0
+
+priv struct Overlapped repr(C) {
+    internal: usize,
+    internal_high: usize,
+    offset: u32,
+    offset_high: u32,
+    h_event: i64,
+}
+
+priv struct FileNotifyInfoHeader : Copy repr(C) {
+    next_entry_offset: u32,
+    action: u32,
+    file_name_length: u32,
+}
+
+extern "C" {
+    fn CreateFileW(
+        lp_file_name: CPtr<u16>,
+        dw_desired_access: u32,
+        dw_share_mode: u32,
+        lp_security_attributes: CPtr<u8>,
+        dw_creation_disposition: u32,
+        dw_flags_and_attributes: u32,
+        h_template_file: i64,
+    ): i64
+    fn CreateEventW(
+        lp_event_attributes: CPtr<u8>,
+        b_manual_reset: i32,
+        b_initial_state: i32,
+        lp_name: CPtr<u16>,
+    ): i64
+    fn ReadDirectoryChangesW(
+        h_directory: i64,
+        lp_buffer: CPtr<u8>,
+        n_buffer_length: u32,
+        b_watch_subtree: i32,
+        dw_notify_filter: u32,
+        lp_bytes_returned: CPtr<u32>,
+        lp_overlapped: CPtr<Overlapped>,
+        lp_completion_routine: CPtr<u8>,
+    ): i32
+    fn WaitForSingleObject(h_handle: i64, dw_milliseconds: u32): u32
+    fn GetOverlappedResult(
+        h_file: i64,
+        lp_overlapped: CPtr<Overlapped>,
+        lp_number_of_bytes_transferred: CPtr<u32>,
+        b_wait: i32,
+    ): i32
+    fn CancelIoEx(h_file: i64, lp_overlapped: CPtr<Overlapped>): i32
+    fn ResetEvent(h_event: i64): i32
+    fn CloseHandle(h_object: i64): i32
+}
+
+priv fn utf16_z(s: str): List<u16> {
+    let mut out = List<u16>.new()
+    for ch in s.chars() {
+        let cp = ch as u32
+        if cp <= 0xFFFF {
+            out.push(cp as u16)
+        } else {
+            let adj = cp - 0x10000
+            out.push((0xD800 + (adj >> 10)) as u16)
+            out.push((0xDC00 + (adj & 0x3FF)) as u16)
+        }
+    }
+    out.push(0)
+    out
+}
+
+priv fn decode_utf16_le(ptr: CPtr<u8>, byte_len: usize): String {
+    let mut out = String.new()
+    let mut i: usize = 0
+    while i + 1 < byte_len {
+        let lo = unsafe { *(ptr + i) } as u32
+        let hi = unsafe { *(ptr + i + 1) } as u32
+        let unit = lo | (hi << 8)
+        i = i + 2
+        if unit >= 0xD800 && unit <= 0xDBFF && i + 1 < byte_len {
+            let lo2 = unsafe { *(ptr + i) } as u32
+            let hi2 = unsafe { *(ptr + i + 1) } as u32
+            let unit2 = lo2 | (hi2 << 8)
+            if unit2 >= 0xDC00 && unit2 <= 0xDFFF {
+                i = i + 2
+                let cp = 0x10000 + (((unit - 0xD800) << 10) | (unit2 - 0xDC00))
+                match cp.to_char() {
+                    Option.Some(c) => out.push(c),
+                    Option.None => {}
+                }
+                continue
+            }
+        }
+        match unit.to_char() {
+            Option.Some(c) => out.push(c),
+            Option.None => {}
+        }
+    }
+    out
+}
+
+priv struct WinWatch {
+    path: String,
+    recursive: bool,
+    dir_handle: i64,
+    event_handle: i64,
+    ov: CPtr<Overlapped>,
+    buf: CPtr<u8>,
+    buf_len: u32,
+}
+
+priv fn win_issue_read(w: &WinWatch): bool {
+    unsafe {
+        let _ = ResetEvent(w.event_handle)
+        (*w.ov).internal = 0
+        (*w.ov).internal_high = 0
+        (*w.ov).offset = 0
+        (*w.ov).offset_high = 0
+        (*w.ov).h_event = w.event_handle
+        let mut returned: u32 = 0
+        let ok = ReadDirectoryChangesW(
+            w.dir_handle,
+            w.buf,
+            w.buf_len,
+            if w.recursive { 1 } else { 0 },
+            WIN_NOTIFY_FILTER,
+            &mut returned as CPtr<u32>,
+            w.ov,
+            CPtr<u8>.null(),
+        )
+        ok != 0
+    }
+}
+
+priv fn win_close_watch(w: &WinWatch) {
+    unsafe {
+        let _ = CancelIoEx(w.dir_handle, w.ov)
+        let _ = CloseHandle(w.event_handle)
+        let _ = CloseHandle(w.dir_handle)
+        __dealloc(w.ov as CPtr<u8>, 0, 8)
+        __dealloc(w.buf, 0, 8)
+    }
+}
+
+fn run_windows_loop(
+    cmds: Channel<WatchCmd>,
+    events: Channel<Event>,
+    config: Config,
+) {
+    if os == Os.Windows {
+        let mut watches = List<WinWatch>.new()
+        let mut pairer = RenamePairer.new(config.rename_window)
+        let mut debouncer = Debouncer.new(config.debounce)
+        let mut running = true
+
+        while running {
+            loop {
+                match cmds.try_recv() {
+                    TryRecv.Value(cmd) => match cmd {
+                        WatchCmd.Add { path, mode, reply } => {
+                            let wpath = utf16_z(path.as_str())
+                            let add_res: Result<(), WatchError> = unsafe {
+                                let h_dir = CreateFileW(
+                                    (&wpath[0]) as CPtr<u16>,
+                                    FILE_LIST_DIRECTORY,
+                                    FILE_SHARE_ALL,
+                                    CPtr<u8>.null(),
+                                    OPEN_EXISTING,
+                                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
+                                    0,
+                                )
+                                if h_dir == -1 || h_dir == 0 {
+                                    let no_code: Option<i32> = Option.None
+                                    Result.Err(WatchError.System {
+                                        message: format("CreateFileW failed for {}", path),
+                                        os_code: no_code,
+                                    })
+                                } else {
+                                    let h_ev = CreateEventW(CPtr<u8>.null(), 1, 0, CPtr<u16>.null())
+                                    let ov = __alloc(Overlapped.size(), 8) as CPtr<Overlapped>
+                                    let buf_len: u32 = 16384
+                                    let buf = __alloc(buf_len as usize, 8)
+                                    let w = WinWatch {
+                                        path: path,
+                                        recursive: mode == WatchMode.Recursive,
+                                        dir_handle: h_dir,
+                                        event_handle: h_ev,
+                                        ov: ov,
+                                        buf: buf,
+                                        buf_len: buf_len,
+                                    }
+                                    let _ = win_issue_read(&w)
+                                    watches.push(w)
+                                    Result.Ok(())
+                                }
+                            }
+                            let _ = reply.send(add_res)
+                        }
+                        WatchCmd.Remove { path, reply } => {
+                            let mut idx: Option<usize> = Option.None
+                            let mut i: usize = 0
+                            while i < watches.len() {
+                                if watches[i].path == path {
+                                    idx = Option.Some(i)
+                                    break
+                                }
+                                i = i + 1
+                            }
+                            match idx {
+                                Option.Some(i) => {
+                                    let w = watches.remove(i)
+                                    win_close_watch(&w)
+                                    let ok: Result<(), WatchError> = Result.Ok(())
+                                    let _ = reply.send(ok)
+                                }
+                                Option.None => {
+                                    let err: Result<(), WatchError> = Result.Err(WatchError.NotFound { path: path })
+                                    let _ = reply.send(err)
+                                }
+                            }
+                        }
+                        WatchCmd.Stop => {
+                            running = false
+                            break
+                        }
+                    }
+                    TryRecv.Empty => break,
+                    TryRecv.Closed => {
+                        running = false
+                        break
+                    }
+                }
+            }
+
+            if !running {
+                break
+            }
+
+            let now = Instant.now()
+            let mut any_ready = false
+            let mut wi: usize = 0
+            while wi < watches.len() {
+                let w = &watches[wi]
+                let wait = unsafe { WaitForSingleObject(w.event_handle, 0) }
+                if wait == WAIT_OBJECT_0 {
+                    any_ready = true
+                    let mut transferred: u32 = 0
+                    let ok = unsafe { GetOverlappedResult(w.dir_handle, w.ov, &mut transferred as CPtr<u32>, 0) }
+                    if ok != 0 && transferred > 0 {
+                        let base = Path.new(w.path.as_str())
+                        let mut offset: usize = 0
+                        let hdr_size = FileNotifyInfoHeader.size()
+                        loop {
+                            let hdr = unsafe { *((w.buf + offset) as CPtr<FileNotifyInfoHeader>) }
+                            let rel_name = unsafe {
+                                let name_ptr = w.buf + offset + hdr_size
+                                decode_utf16_le(name_ptr, hdr.file_name_length as usize)
+                            }
+                            let full_path = base.join(rel_name.as_str()).as_str().to_string()
+
+                            let rk = if hdr.action == FILE_ACTION_ADDED {
+                                RawEventKind.Create
+                            } else if hdr.action == FILE_ACTION_REMOVED {
+                                RawEventKind.Remove
+                            } else if hdr.action == FILE_ACTION_MODIFIED {
+                                RawEventKind.Modify
+                            } else if hdr.action == FILE_ACTION_RENAMED_OLD_NAME {
+                                RawEventKind.RenameFrom
+                            } else if hdr.action == FILE_ACTION_RENAMED_NEW_NAME {
+                                RawEventKind.RenameTo
+                            } else {
+                                RawEventKind.Other
+                            }
+
+                            emit_raw(&mut pairer, &mut debouncer, &events, RawEvent.new(rk, full_path, now))
+
+                            if hdr.next_entry_offset == 0 {
+                                break
+                            }
+                            offset = offset + (hdr.next_entry_offset as usize)
+                        }
+                    }
+                    let _ = win_issue_read(w)
+                }
+                wi = wi + 1
+            }
+
+            flush_pipelines(&mut pairer, &mut debouncer, &events, now)
+            if !any_ready {
+                sleep(Duration.from_millis(15))
+            }
+        }
+
+        for ev in pairer.flush_all().into_iter() {
+            let ready = debouncer.push(ev, Instant.now())
+            for r in ready.into_iter() {
+                let _ = events.send(r)
+            }
+        }
+        for ev in debouncer.flush_all().into_iter() {
+            let _ = events.send(ev)
+        }
+        for w in watches.iter() {
+            win_close_watch(&w)
+        }
+        events.close()
+    } else {
+        events.close()
+    }
+}

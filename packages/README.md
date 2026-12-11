@@ -87,6 +87,9 @@ Official packages today:
   (`OsRng`), unbiased ranges, statistical distributions (normal, log-normal, exponential, Poisson, binomial, gamma,
   beta, Bernoulli), $O(1)$ weighted choice (`WeightedIndex` via Vose's Alias Method), and shuffling/sampling for
   `List<T>`, with reproducible seeded streams (issue #570; `packages/rand/README.md`).
+- `watch` — cross-platform file and directory watching (`inotify` on Linux, `kqueue` on macOS,
+  `ReadDirectoryChangesW` on Windows, and a polling fallback) with recursive watches, event debouncing, rename pairing,
+  and `std.channel.Channel<Event>` delivery (issue #592; `packages/watch/README.md`).
 - `collections` — extra data structures beyond `std`: `BTreeMap`/`BTreeSet`, `IndexMap`/`IndexSet`, `SmallList<T, N>`,
   `BitSet`/`BitVec`, `RingBuffer<T>`, generational `SlotMap<V>`/`SlotKey`, `TypedArena<T>` and `StringInterner` on
   `std.alloc.Arena`, and count-/weight-bounded `LruCache`/`LfuCache` (issue #577; `packages/collections/README.md`).

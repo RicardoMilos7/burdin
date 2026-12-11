@@ -1,0 +1,238 @@
+use std.channel.{Channel, TryRecv}
+use std.fs.{create_dir, create_dir_all, remove_file, rename, write}
+use std.target.{Os, os}
+use std.time.{Duration, Instant, sleep}
+
+// Unit and integration tests for the `watch` official package.
+
+use debounce.{Debouncer, RawEvent, RawEventKind, RenamePairer}
+use watch.{Backend, Config, Event, EventKind, WatchError, WatchMode, Watcher, resolve_backend, watch_with}
+
+priv fn wait_for_event<F: Fn(&Event): bool>(
+    ch: &Channel<Event>,
+    timeout: Duration,
+    pred: F,
+): Option<Event> {
+    let start = Instant.now()
+    while start.elapsed() < timeout {
+        match ch.try_recv() {
+            TryRecv.Value(ev) => {
+                let matched = pred(&ev)
+                if matched {
+                    return Option.Some(ev)
+                }
+            }
+            TryRecv.Empty => { sleep(Duration.from_millis(10)) }
+            TryRecv.Closed => return Option.None,
+        }
+    }
+    Option.None
+}
+
+test "debouncer coalesces create modify remove and atomic replace" {
+    let t0 = Instant.now()
+    let t1 = t0.checked_add(Duration.from_millis(10)).unwrap()
+    let t2 = t0.checked_add(Duration.from_millis(100)).unwrap()
+
+    let mut d = Debouncer.new(Duration.from_millis(50))
+
+    // Create + Modify -> Create
+    let _ = d.push(Event { kind: EventKind.Create, path: String.from("/a"), from: Option.None }, t0)
+    let _ = d.push(Event { kind: EventKind.Modify, path: String.from("/a"), from: Option.None }, t1)
+
+    // Create + Remove -> cancelled
+    let _ = d.push(Event { kind: EventKind.Create, path: String.from("/ephemeral"), from: Option.None }, t0)
+    let _ = d.push(Event { kind: EventKind.Remove, path: String.from("/ephemeral"), from: Option.None }, t1)
+
+    // Remove + Create -> Modify (atomic save)
+    let _ = d.push(Event { kind: EventKind.Remove, path: String.from("/atomic"), from: Option.None }, t0)
+    let _ = d.push(Event { kind: EventKind.Create, path: String.from("/atomic"), from: Option.None }, t1)
+
+    // Modify + Remove -> Remove
+    let _ = d.push(Event { kind: EventKind.Modify, path: String.from("/gone"), from: Option.None }, t0)
+    let _ = d.push(Event { kind: EventKind.Remove, path: String.from("/gone"), from: Option.None }, t1)
+
+    // Not ready yet at t1.
+    assert_eq(d.flush_ready(t1).len(), 0)?
+
+    // Ready at t2.
+    let ready = d.flush_ready(t2)
+    assert_eq(ready.len(), 3)?
+    assert_eq(ready[0].kind, EventKind.Create)?
+    assert_eq(ready[0].path, String.from("/a"))?
+    assert_eq(ready[1].kind, EventKind.Modify)?
+    assert_eq(ready[1].path, String.from("/atomic"))?
+    assert_eq(ready[2].kind, EventKind.Remove)?
+    assert_eq(ready[2].path, String.from("/gone"))?
+    assert(d.is_empty())?
+}
+
+test "debouncer with zero window emits immediately" {
+    let t0 = Instant.now()
+    let mut d = Debouncer.new(Duration.zero())
+    let out = d.push(Event { kind: EventKind.Modify, path: String.from("/x"), from: Option.None }, t0)
+    assert_eq(out.len(), 1)?
+    assert_eq(out[0].kind, EventKind.Modify)?
+}
+
+test "rename pairer matches by cookie and expires unmatched halves" {
+    let t0 = Instant.now()
+    let t1 = t0.checked_add(Duration.from_millis(10)).unwrap()
+    let t2 = t0.checked_add(Duration.from_millis(100)).unwrap()
+
+    let mut pairer = RenamePairer.new(Duration.from_millis(50))
+
+    // Cookie-paired rename.
+    let r1 = pairer.push(RawEvent.with_cookie(RawEventKind.RenameFrom, String.from("/old.txt"), 42, t0))
+    assert(r1.is_none())?
+    let r2 = pairer.push(RawEvent.with_cookie(RawEventKind.RenameTo, String.from("/new.txt"), 42, t1))
+    assert(r2.is_some())?
+    let ev = r2.unwrap()
+    assert_eq(ev.kind, EventKind.Rename)?
+    assert_eq(ev.path, String.from("/new.txt"))?
+    assert_eq(ev.from, Option.Some(String.from("/old.txt")))?
+
+    // Unmatched RenameFrom -> Remove on expiry; unmatched RenameTo -> Create on expiry.
+    let _ = pairer.push(RawEvent.with_cookie(RawEventKind.RenameFrom, String.from("/moved_out.txt"), 99, t0))
+    let _ = pairer.push(RawEvent.with_cookie(RawEventKind.RenameTo, String.from("/moved_in.txt"), 100, t0))
+    assert_eq(pairer.flush_expired(t1).len(), 0)?
+    let expired = pairer.flush_expired(t2)
+    assert_eq(expired.len(), 2)?
+    assert_eq(expired[0].kind, EventKind.Remove)?
+    assert_eq(expired[0].path, String.from("/moved_out.txt"))?
+    assert_eq(expired[1].kind, EventKind.Create)?
+    assert_eq(expired[1].path, String.from("/moved_in.txt"))?
+}
+
+test "resolve_backend matches host OS" {
+    let auto = resolve_backend(Backend.Auto).unwrap()
+    if os == Os.Linux {
+        assert_eq(auto, Backend.Inotify)?
+        assert(resolve_backend(Backend.Kqueue).is_err())?
+        assert(resolve_backend(Backend.ReadDirectoryChanges).is_err())?
+    } else if os == Os.MacOs {
+        assert_eq(auto, Backend.Kqueue)?
+        assert(resolve_backend(Backend.Inotify).is_err())?
+        assert(resolve_backend(Backend.ReadDirectoryChanges).is_err())?
+    } else if os == Os.Windows {
+        assert_eq(auto, Backend.ReadDirectoryChanges)?
+        assert(resolve_backend(Backend.Inotify).is_err())?
+        assert(resolve_backend(Backend.Kqueue).is_err())?
+    }
+    assert_eq(resolve_backend(Backend.Poll).unwrap(), Backend.Poll)?
+}
+
+test "poll backend detects create modify rename remove and recursive subdir" {
+    create_dir("poll_dir").unwrap()
+    let cfg = Config
+        .default()
+        .with_backend(Backend.Poll)
+        .with_poll_interval(Duration.from_millis(25))
+        .with_debounce(Duration.from_millis(20))
+    let mut watcher = watch_with("poll_dir", WatchMode.Recursive, cfg).unwrap()
+    assert_eq(watcher.backend(), Backend.Poll)?
+    let ch = watcher.events()
+
+    // Create
+    write("poll_dir/a.txt", "hello".as_bytes()).unwrap()
+    let created = wait_for_event(&ch, Duration.from_secs(2), |e: &Event|: bool {
+        e.kind == EventKind.Create && e.path.ends_with("a.txt")
+    })
+    assert(created.is_some())?
+
+    // Modify
+    write("poll_dir/a.txt", "hello world!".as_bytes()).unwrap()
+    let modified = wait_for_event(&ch, Duration.from_secs(2), |e: &Event|: bool {
+        e.kind == EventKind.Modify && e.path.ends_with("a.txt")
+    })
+    assert(modified.is_some())?
+
+    // Rename
+    rename("poll_dir/a.txt", "poll_dir/b.txt").unwrap()
+    let renamed = wait_for_event(&ch, Duration.from_secs(2), |e: &Event|: bool {
+        e.kind == EventKind.Rename && e.path.ends_with("b.txt")
+    })
+    assert(renamed.is_some())?
+
+    // Recursive nested file
+    create_dir_all("poll_dir/sub/deep").unwrap()
+    write("poll_dir/sub/deep/c.txt", "nested".as_bytes()).unwrap()
+    let nested = wait_for_event(&ch, Duration.from_secs(2), |e: &Event|: bool {
+        e.kind == EventKind.Create && e.path.ends_with("c.txt")
+    })
+    assert(nested.is_some())?
+
+    // Remove
+    remove_file("poll_dir/b.txt").unwrap()
+    let removed = wait_for_event(&ch, Duration.from_secs(2), |e: &Event|: bool {
+        e.kind == EventKind.Remove && e.path.ends_with("b.txt")
+    })
+    assert(removed.is_some())?
+
+    watcher.unwatch("poll_dir").unwrap()
+    watcher.close()
+    assert(ch.is_closed())?
+}
+
+test "native backend detects create modify rename remove and recursive subdir" {
+    create_dir("native_dir").unwrap()
+    let cfg = Config
+        .default()
+        .with_backend(Backend.Auto)
+        .with_debounce(Duration.from_millis(25))
+        .with_rename_window(Duration.from_millis(50))
+    let mut watcher = watch_with("native_dir", WatchMode.Recursive, cfg).unwrap()
+    let ch = watcher.events()
+
+    // Create
+    write("native_dir/hello.txt", "v1".as_bytes()).unwrap()
+    let created = wait_for_event(&ch, Duration.from_secs(2), |e: &Event|: bool {
+        e.kind == EventKind.Create && e.path.ends_with("hello.txt")
+    })
+    assert(created.is_some())?
+
+    // Wait past debounce window before modifying.
+    sleep(Duration.from_millis(60))
+    write("native_dir/hello.txt", "v2 updated".as_bytes()).unwrap()
+    let modified = wait_for_event(&ch, Duration.from_secs(2), |e: &Event|: bool {
+        e.kind == EventKind.Modify && e.path.ends_with("hello.txt")
+    })
+    assert(modified.is_some())?
+
+    // Rename
+    sleep(Duration.from_millis(60))
+    rename("native_dir/hello.txt", "native_dir/renamed.txt").unwrap()
+    let renamed = wait_for_event(&ch, Duration.from_secs(2), |e: &Event|: bool {
+        e.kind == EventKind.Rename && e.path.ends_with("renamed.txt")
+    })
+    assert(renamed.is_some())?
+
+    // Recursive newly created subdirectory
+    create_dir("native_dir/nested").unwrap()
+    sleep(Duration.from_millis(50))
+    write("native_dir/nested/inner.txt", "inside".as_bytes()).unwrap()
+    let nested = wait_for_event(&ch, Duration.from_secs(2), |e: &Event|: bool {
+        (e.kind == EventKind.Create || e.kind == EventKind.Modify) && e.path.ends_with("inner.txt")
+    })
+    assert(nested.is_some())?
+
+    // Remove
+    sleep(Duration.from_millis(60))
+    remove_file("native_dir/renamed.txt").unwrap()
+    let removed = wait_for_event(&ch, Duration.from_secs(2), |e: &Event|: bool {
+        e.kind == EventKind.Remove && e.path.ends_with("renamed.txt")
+    })
+    assert(removed.is_some())?
+
+    watcher.close()
+}
+
+test "watching nonexistent path returns NotFound" {
+    let watcher = Watcher.new().unwrap()
+    let res = watcher.watch("does_not_exist_12345", WatchMode.NonRecursive)
+    assert(res.is_err())?
+    match res {
+        Result.Err(WatchError.NotFound { path: _ }) => assert(true)?,
+        _ => assert(false)?,
+    }
+}
