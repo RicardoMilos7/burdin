@@ -335,7 +335,7 @@ pub(crate) struct Globals {
     pub(crate) fn_instances: HashMap<(usize, Vec<Ty>), FuncId>,
     /// `extern "C"` declarations, by symbol (a symbol is declared once).
     pub(crate) externs: Vec<ExternInfo>,
-    pub(crate) extern_symbols: HashMap<String, usize>,
+    pub(crate) extern_symbols: HashMap<(usize, String), usize>,
     /// `Type: From<Source>` conversions, for `?` and `Type.from(v)`.
     pub(crate) from_impls: Vec<FromImpl>,
     /// `Type: TryFrom<Source>` conversions, for `Type.try_from(v)`.

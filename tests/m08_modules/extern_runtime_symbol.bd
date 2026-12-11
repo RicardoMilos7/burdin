@@ -1,0 +1,29 @@
+//@ run
+//@ keep-run: standalone extern "C" declarations colliding with runtime libc symbols
+//> ok
+
+// User extern "C" declarations may share a C symbol name with an internal
+// runtime libc declaration even when the LLVM signature differs (#1364).
+
+use std.target.{Os, os}
+
+extern "C" {
+    fn open(path: CPtr<u8>, flags: i32, mode: u32): i32
+    fn fcntl(fd: i32, cmd: i32, arg: i32): i32
+    fn bind(sockfd: i32, addr: CPtr<u8>, addrlen: u32): i32
+    fn connect(sockfd: i32, addr: CPtr<u8>, addrlen: u32): i32
+    fn socket(domain: i32, ty: i32, protocol: i32): i32
+}
+
+fn main() {
+    if os == Os.Linux || os == Os.MacOs {
+        // Calling `bind` with an invalid fd exercises the indirect-typed call
+        // against the runtime's own `bind` declaration.
+        let rc = unsafe { bind(-1, CPtr.null(), 0) }
+        if rc == -1 {
+            println("ok")
+        }
+    } else {
+        println("ok")
+    }
+}

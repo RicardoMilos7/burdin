@@ -1,0 +1,9 @@
+struct PollFd repr(C) {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+
+extern "C" {
+    fn poll(fds: CPtr<PollFd>, nfds: u32, timeout: i32): i32
+}

@@ -1030,7 +1030,8 @@ impl<'t> Sema<'t> {
                 diags.error(Code::INVALID_EXTERN, decl.name.span, "an `extern` function cannot be generic");
                 continue;
             }
-            let id = match self.globals.extern_symbols.get(&symbol).copied() {
+            let pkg = self.globals.package_of(module);
+            let id = match self.globals.extern_symbols.get(&(pkg, symbol.clone())).copied() {
                 Some(id) => id,
                 None => {
                     let id = self.globals.externs.len();
@@ -1040,7 +1041,7 @@ impl<'t> Sema<'t> {
                         vararg: decl.is_vararg,
                         blocking: decl.is_blocking,
                     });
-                    self.globals.extern_symbols.insert(symbol.clone(), id);
+                    self.globals.extern_symbols.insert((pkg, symbol.clone()), id);
                     id
                 }
             };

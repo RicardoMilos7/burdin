@@ -94,7 +94,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         }
         let params = self.program.externs[id].params.clone();
         let ret = self.program.externs[id].ret.clone();
-        let declaration = self.externs[id];
+        let (declaration, fn_ty) = self.externs[id];
         let ptr_ty = self.cx.ptr_type(AddressSpace::default());
         let void = self.cx.void_type();
         let thunk_ty = void.fn_type(&[ptr_ty.into(), self.cx.bool_type().into()], false);
@@ -113,7 +113,12 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             let value = builder.build_load(llvm_ty, slot, "arg").map_err(llvm_err)?;
             values.push(value.into());
         }
-        let call = builder.build_call(declaration, &values, "").map_err(llvm_err)?;
+        let call = if declaration.get_type() == fn_ty {
+            builder.build_call(declaration, &values, "")
+        } else {
+            builder.build_indirect_call(fn_ty, declaration.as_global_value().as_pointer_value(), &values, "")
+        }
+        .map_err(llvm_err)?;
         let has_result = self.llvm_ty(&ret).is_some();
         if has_result && let Some(result) = call.try_as_basic_value().basic() {
             let offset = self.cx.i64_type().const_int((params.len() as u64) * 8, false);
@@ -224,7 +229,18 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                         values.push(self.need(v, ty).into());
                     }
                 }
-                let call = self.builder.build_call(self.externs[*id], &values, "").map_err(llvm_err)?;
+                let (declaration, fn_ty) = self.externs[*id];
+                let call = if declaration.get_type() == fn_ty {
+                    self.builder.build_call(declaration, &values, "")
+                } else {
+                    self.builder.build_indirect_call(
+                        fn_ty,
+                        declaration.as_global_value().as_pointer_value(),
+                        &values,
+                        "",
+                    )
+                }
+                .map_err(llvm_err)?;
                 match self.llvm_ty(&e.ty) {
                     Some(_) => call.try_as_basic_value().basic(),
                     None => None,
