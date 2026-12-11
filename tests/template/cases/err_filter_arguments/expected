@@ -1,0 +1,1 @@
+error: main.txt:1:7: the filter `upper` takes 0 to 0 arguments, got 1

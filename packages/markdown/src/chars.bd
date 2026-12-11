@@ -1,0 +1,975 @@
+// Characters and strings for Markdown (issue #545; spec/markdown.md): the Unicode classes the emphasis rules and
+// link labels need, the backslash and entity rules, and URL normalization.
+
+use html
+
+/// The Unicode punctuation and symbol ranges above ASCII (general categories P and S, Unicode 17.0.0).
+priv const PUNCT_START: [u32; 351] = [
+    0xa1,
+    0xab,
+    0xae,
+    0xb4,
+    0xb6,
+    0xbb,
+    0xbf,
+    0xd7,
+    0xf7,
+    0x2c2,
+    0x2d2,
+    0x2e5,
+    0x2ed,
+    0x2ef,
+    0x375,
+    0x37e,
+    0x384,
+    0x387,
+    0x3f6,
+    0x482,
+    0x55a,
+    0x589,
+    0x58d,
+    0x5be,
+    0x5c0,
+    0x5c3,
+    0x5c6,
+    0x5f3,
+    0x606,
+    0x61b,
+    0x61d,
+    0x66a,
+    0x6d4,
+    0x6de,
+    0x6e9,
+    0x6fd,
+    0x700,
+    0x7f6,
+    0x7fe,
+    0x830,
+    0x85e,
+    0x888,
+    0x964,
+    0x970,
+    0x9f2,
+    0x9fa,
+    0x9fd,
+    0xa76,
+    0xaf0,
+    0xb70,
+    0xbf3,
+    0xc77,
+    0xc7f,
+    0xc84,
+    0xd4f,
+    0xd79,
+    0xdf4,
+    0xe3f,
+    0xe4f,
+    0xe5a,
+    0xf01,
+    0xf1a,
+    0xf34,
+    0xf36,
+    0xf38,
+    0xf3a,
+    0xf85,
+    0xfbe,
+    0xfc7,
+    0xfce,
+    0x104a,
+    0x109e,
+    0x10fb,
+    0x1360,
+    0x1390,
+    0x1400,
+    0x166d,
+    0x169b,
+    0x16eb,
+    0x1735,
+    0x17d4,
+    0x17d8,
+    0x1800,
+    0x1940,
+    0x1944,
+    0x19de,
+    0x1a1e,
+    0x1aa0,
+    0x1aa8,
+    0x1b4e,
+    0x1b5a,
+    0x1b74,
+    0x1bfc,
+    0x1c3b,
+    0x1c7e,
+    0x1cc0,
+    0x1cd3,
+    0x1fbd,
+    0x1fbf,
+    0x1fcd,
+    0x1fdd,
+    0x1fed,
+    0x1ffd,
+    0x2010,
+    0x2030,
+    0x207a,
+    0x208a,
+    0x20a0,
+    0x2100,
+    0x2103,
+    0x2108,
+    0x2114,
+    0x2116,
+    0x211e,
+    0x2125,
+    0x2127,
+    0x2129,
+    0x212e,
+    0x213a,
+    0x2140,
+    0x214a,
+    0x214f,
+    0x218a,
+    0x2190,
+    0x2440,
+    0x249c,
+    0x2500,
+    0x2794,
+    0x2b76,
+    0x2ce5,
+    0x2cf9,
+    0x2cfe,
+    0x2d70,
+    0x2e00,
+    0x2e30,
+    0x2e80,
+    0x2e9b,
+    0x2f00,
+    0x2ff0,
+    0x3001,
+    0x3008,
+    0x3030,
+    0x3036,
+    0x303d,
+    0x309b,
+    0x30a0,
+    0x30fb,
+    0x3190,
+    0x3196,
+    0x31c0,
+    0x31ef,
+    0x3200,
+    0x322a,
+    0x3250,
+    0x3260,
+    0x328a,
+    0x32c0,
+    0x4dc0,
+    0xa490,
+    0xa4fe,
+    0xa60d,
+    0xa673,
+    0xa67e,
+    0xa6f2,
+    0xa700,
+    0xa720,
+    0xa789,
+    0xa828,
+    0xa836,
+    0xa874,
+    0xa8ce,
+    0xa8f8,
+    0xa8fc,
+    0xa92e,
+    0xa95f,
+    0xa9c1,
+    0xa9de,
+    0xaa5c,
+    0xaa77,
+    0xaade,
+    0xaaf0,
+    0xab5b,
+    0xab6a,
+    0xabeb,
+    0xfb29,
+    0xfbb2,
+    0xfd3e,
+    0xfd90,
+    0xfdc8,
+    0xfdfc,
+    0xfe10,
+    0xfe30,
+    0xfe54,
+    0xfe68,
+    0xff01,
+    0xff1a,
+    0xff3b,
+    0xff5b,
+    0xffe0,
+    0xffe8,
+    0xfffc,
+    0x10100,
+    0x10137,
+    0x10179,
+    0x1018c,
+    0x10190,
+    0x101a0,
+    0x101d0,
+    0x1039f,
+    0x103d0,
+    0x1056f,
+    0x10857,
+    0x10877,
+    0x1091f,
+    0x1093f,
+    0x10a50,
+    0x10a7f,
+    0x10ac8,
+    0x10af0,
+    0x10b39,
+    0x10b99,
+    0x10d6e,
+    0x10d8e,
+    0x10ead,
+    0x10ed0,
+    0x10f55,
+    0x10f86,
+    0x11047,
+    0x110bb,
+    0x110be,
+    0x11140,
+    0x11174,
+    0x111c5,
+    0x111cd,
+    0x111db,
+    0x111dd,
+    0x11238,
+    0x112a9,
+    0x113d4,
+    0x113d7,
+    0x1144b,
+    0x1145a,
+    0x1145d,
+    0x114c6,
+    0x115c1,
+    0x11641,
+    0x11660,
+    0x116b9,
+    0x1173c,
+    0x1183b,
+    0x11944,
+    0x119e2,
+    0x11a3f,
+    0x11a9a,
+    0x11a9e,
+    0x11b00,
+    0x11be1,
+    0x11c41,
+    0x11c70,
+    0x11ef7,
+    0x11f43,
+    0x11fd5,
+    0x11fff,
+    0x12470,
+    0x12ff1,
+    0x16a6e,
+    0x16af5,
+    0x16b37,
+    0x16b44,
+    0x16d6d,
+    0x16e97,
+    0x16fe2,
+    0x1bc9c,
+    0x1bc9f,
+    0x1cc00,
+    0x1ccfa,
+    0x1cd00,
+    0x1ceba,
+    0x1cee0,
+    0x1cf50,
+    0x1d000,
+    0x1d100,
+    0x1d129,
+    0x1d16a,
+    0x1d183,
+    0x1d18c,
+    0x1d1ae,
+    0x1d200,
+    0x1d245,
+    0x1d300,
+    0x1d6c1,
+    0x1d6db,
+    0x1d6fb,
+    0x1d715,
+    0x1d735,
+    0x1d74f,
+    0x1d76f,
+    0x1d789,
+    0x1d7a9,
+    0x1d7c3,
+    0x1d800,
+    0x1da37,
+    0x1da6d,
+    0x1da76,
+    0x1da85,
+    0x1e14f,
+    0x1e2ff,
+    0x1e5ff,
+    0x1e95e,
+    0x1ecac,
+    0x1ecb0,
+    0x1ed2e,
+    0x1eef0,
+    0x1f000,
+    0x1f030,
+    0x1f0a0,
+    0x1f0b1,
+    0x1f0c1,
+    0x1f0d1,
+    0x1f10d,
+    0x1f1e6,
+    0x1f210,
+    0x1f240,
+    0x1f250,
+    0x1f260,
+    0x1f300,
+    0x1f6dc,
+    0x1f6f0,
+    0x1f700,
+    0x1f7e0,
+    0x1f7f0,
+    0x1f800,
+    0x1f810,
+    0x1f850,
+    0x1f860,
+    0x1f890,
+    0x1f8b0,
+    0x1f8c0,
+    0x1f8d0,
+    0x1f900,
+    0x1fa60,
+    0x1fa70,
+    0x1fa80,
+    0x1fa8e,
+    0x1fac8,
+    0x1facd,
+    0x1fadf,
+    0x1faef,
+    0x1fb00,
+    0x1fb94,
+    0x1fbfa,
+]
+
+priv const PUNCT_END: [u32; 351] = [
+    0xa9,
+    0xac,
+    0xb1,
+    0xb4,
+    0xb8,
+    0xbb,
+    0xbf,
+    0xd7,
+    0xf7,
+    0x2c5,
+    0x2df,
+    0x2eb,
+    0x2ed,
+    0x2ff,
+    0x375,
+    0x37e,
+    0x385,
+    0x387,
+    0x3f6,
+    0x482,
+    0x55f,
+    0x58a,
+    0x58f,
+    0x5be,
+    0x5c0,
+    0x5c3,
+    0x5c6,
+    0x5f4,
+    0x60f,
+    0x61b,
+    0x61f,
+    0x66d,
+    0x6d4,
+    0x6de,
+    0x6e9,
+    0x6fe,
+    0x70d,
+    0x7f9,
+    0x7ff,
+    0x83e,
+    0x85e,
+    0x888,
+    0x965,
+    0x970,
+    0x9f3,
+    0x9fb,
+    0x9fd,
+    0xa76,
+    0xaf1,
+    0xb70,
+    0xbfa,
+    0xc77,
+    0xc7f,
+    0xc84,
+    0xd4f,
+    0xd79,
+    0xdf4,
+    0xe3f,
+    0xe4f,
+    0xe5b,
+    0xf17,
+    0xf1f,
+    0xf34,
+    0xf36,
+    0xf38,
+    0xf3d,
+    0xf85,
+    0xfc5,
+    0xfcc,
+    0xfda,
+    0x104f,
+    0x109f,
+    0x10fb,
+    0x1368,
+    0x1399,
+    0x1400,
+    0x166e,
+    0x169c,
+    0x16ed,
+    0x1736,
+    0x17d6,
+    0x17db,
+    0x180a,
+    0x1940,
+    0x1945,
+    0x19ff,
+    0x1a1f,
+    0x1aa6,
+    0x1aad,
+    0x1b4f,
+    0x1b6a,
+    0x1b7f,
+    0x1bff,
+    0x1c3f,
+    0x1c7f,
+    0x1cc7,
+    0x1cd3,
+    0x1fbd,
+    0x1fc1,
+    0x1fcf,
+    0x1fdf,
+    0x1fef,
+    0x1ffe,
+    0x2027,
+    0x205e,
+    0x207e,
+    0x208e,
+    0x20c1,
+    0x2101,
+    0x2106,
+    0x2109,
+    0x2114,
+    0x2118,
+    0x2123,
+    0x2125,
+    0x2127,
+    0x2129,
+    0x212e,
+    0x213b,
+    0x2144,
+    0x214d,
+    0x214f,
+    0x218b,
+    0x2429,
+    0x244a,
+    0x24e9,
+    0x2775,
+    0x2b73,
+    0x2bff,
+    0x2cea,
+    0x2cfc,
+    0x2cff,
+    0x2d70,
+    0x2e2e,
+    0x2e5d,
+    0x2e99,
+    0x2ef3,
+    0x2fd5,
+    0x2fff,
+    0x3004,
+    0x3020,
+    0x3030,
+    0x3037,
+    0x303f,
+    0x309c,
+    0x30a0,
+    0x30fb,
+    0x3191,
+    0x319f,
+    0x31e5,
+    0x31ef,
+    0x321e,
+    0x3247,
+    0x3250,
+    0x327f,
+    0x32b0,
+    0x33ff,
+    0x4dff,
+    0xa4c6,
+    0xa4ff,
+    0xa60f,
+    0xa673,
+    0xa67e,
+    0xa6f7,
+    0xa716,
+    0xa721,
+    0xa78a,
+    0xa82b,
+    0xa839,
+    0xa877,
+    0xa8cf,
+    0xa8fa,
+    0xa8fc,
+    0xa92f,
+    0xa95f,
+    0xa9cd,
+    0xa9df,
+    0xaa5f,
+    0xaa79,
+    0xaadf,
+    0xaaf1,
+    0xab5b,
+    0xab6b,
+    0xabeb,
+    0xfb29,
+    0xfbd2,
+    0xfd4f,
+    0xfd91,
+    0xfdcf,
+    0xfdff,
+    0xfe19,
+    0xfe52,
+    0xfe66,
+    0xfe6b,
+    0xff0f,
+    0xff20,
+    0xff40,
+    0xff65,
+    0xffe6,
+    0xffee,
+    0xfffd,
+    0x10102,
+    0x1013f,
+    0x10189,
+    0x1018e,
+    0x1019c,
+    0x101a0,
+    0x101fc,
+    0x1039f,
+    0x103d0,
+    0x1056f,
+    0x10857,
+    0x10878,
+    0x1091f,
+    0x1093f,
+    0x10a58,
+    0x10a7f,
+    0x10ac8,
+    0x10af6,
+    0x10b3f,
+    0x10b9c,
+    0x10d6e,
+    0x10d8f,
+    0x10ead,
+    0x10ed8,
+    0x10f59,
+    0x10f89,
+    0x1104d,
+    0x110bc,
+    0x110c1,
+    0x11143,
+    0x11175,
+    0x111c8,
+    0x111cd,
+    0x111db,
+    0x111df,
+    0x1123d,
+    0x112a9,
+    0x113d5,
+    0x113d8,
+    0x1144f,
+    0x1145b,
+    0x1145d,
+    0x114c6,
+    0x115d7,
+    0x11643,
+    0x1166c,
+    0x116b9,
+    0x1173f,
+    0x1183b,
+    0x11946,
+    0x119e2,
+    0x11a46,
+    0x11a9c,
+    0x11aa2,
+    0x11b09,
+    0x11be1,
+    0x11c45,
+    0x11c71,
+    0x11ef8,
+    0x11f4f,
+    0x11ff1,
+    0x11fff,
+    0x12474,
+    0x12ff2,
+    0x16a6f,
+    0x16af5,
+    0x16b3f,
+    0x16b45,
+    0x16d6f,
+    0x16e9a,
+    0x16fe2,
+    0x1bc9c,
+    0x1bc9f,
+    0x1ccef,
+    0x1ccfc,
+    0x1ceb3,
+    0x1ced0,
+    0x1cef0,
+    0x1cfc3,
+    0x1d0f5,
+    0x1d126,
+    0x1d164,
+    0x1d16c,
+    0x1d184,
+    0x1d1a9,
+    0x1d1ea,
+    0x1d241,
+    0x1d245,
+    0x1d356,
+    0x1d6c1,
+    0x1d6db,
+    0x1d6fb,
+    0x1d715,
+    0x1d735,
+    0x1d74f,
+    0x1d76f,
+    0x1d789,
+    0x1d7a9,
+    0x1d7c3,
+    0x1d9ff,
+    0x1da3a,
+    0x1da74,
+    0x1da83,
+    0x1da8b,
+    0x1e14f,
+    0x1e2ff,
+    0x1e5ff,
+    0x1e95f,
+    0x1ecac,
+    0x1ecb0,
+    0x1ed2e,
+    0x1eef1,
+    0x1f02b,
+    0x1f093,
+    0x1f0ae,
+    0x1f0bf,
+    0x1f0cf,
+    0x1f0f5,
+    0x1f1ad,
+    0x1f202,
+    0x1f23b,
+    0x1f248,
+    0x1f251,
+    0x1f265,
+    0x1f6d8,
+    0x1f6ec,
+    0x1f6fc,
+    0x1f7d9,
+    0x1f7eb,
+    0x1f7f0,
+    0x1f80b,
+    0x1f847,
+    0x1f859,
+    0x1f887,
+    0x1f8ad,
+    0x1f8bb,
+    0x1f8c1,
+    0x1f8d8,
+    0x1fa57,
+    0x1fa6d,
+    0x1fa7c,
+    0x1fa8a,
+    0x1fac6,
+    0x1fac8,
+    0x1fadc,
+    0x1faea,
+    0x1faf8,
+    0x1fb92,
+    0x1fbef,
+    0x1fbfa,
+]
+
+/// Whether an ASCII byte is punctuation: `!` through `/`, `:` through `@`, `[` through a backtick, `{` through `~`.
+fn is_ascii_punct(b: u8): bool {
+    (b >= 33 && b <= 47) || (b >= 58 && b <= 64) || (b >= 91 && b <= 96) || (b >= 123 && b <= 126)
+}
+
+/// Whether a code point is Unicode punctuation in the CommonMark sense: ASCII punctuation, or a character in a Unicode
+/// category P or S.
+fn is_punct(code: u32): bool {
+    if code < 128 {
+        return is_ascii_punct(code as u8)
+    }
+    let mut low: usize = 0
+    let mut high: usize = PUNCT_START.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if code < PUNCT_START[mid] {
+            high = mid
+        } else if code > PUNCT_END[mid] {
+            low = mid + 1
+        } else {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether a code point is Unicode whitespace in the CommonMark sense: a space separator (Zs), tab, line feed, form
+/// feed, or carriage return.
+fn is_unicode_space(code: u32): bool {
+    code == 32
+        || code == 9
+        || code == 10
+        || code == 12
+        || code == 13
+        || code == 0xA0
+        || code == 0x1680
+        || (code >= 0x2000 && code <= 0x200A)
+        || code == 0x202F
+        || code == 0x205F
+        || code == 0x3000
+}
+
+/// The code point that starts at byte `at` of valid UTF-8, and its length in bytes.
+fn decode_at(bytes: [u8], at: usize): (u32, usize) {
+    let first = bytes[at] as u32
+    if first < 0x80 {
+        return (first, 1)
+    }
+    if first < 0xE0 {
+        return (((first & 0x1F) << 6) | (bytes[at + 1] as u32 & 0x3F), 2)
+    }
+    if first < 0xF0 {
+        return (((first & 0x0F) << 12) | ((bytes[at + 1] as u32 & 0x3F) << 6) | (bytes[at + 2] as u32 & 0x3F), 3)
+    }
+    (
+        ((first & 0x07) << 18) |
+            ((bytes[at + 1] as u32 & 0x3F) << 12) |
+            ((bytes[at + 2] as u32 & 0x3F) << 6) |
+            (bytes[at + 3] as u32 & 0x3F),
+        4,
+    )
+}
+
+/// The code point that ends just before byte `at`, or `None` at the start.
+fn char_before(bytes: [u8], at: usize): Option<u32> {
+    if at == 0 {
+        return Option.None
+    }
+    let mut start = at - 1
+    while start > 0 && (bytes[start] & 0xC0) == 0x80 {
+        start -= 1
+    }
+    Option.Some(decode_at(bytes, start).0)
+}
+
+/// The character that starts at byte `at`, if there is one.
+fn char_at(bytes: [u8], at: usize): Option<u32> {
+    if at >= bytes.len() {
+        return Option.None
+    }
+    Option.Some(decode_at(bytes, at).0)
+}
+
+/// Whether a byte is a space or a tab.
+fn is_space_or_tab(b: u8): bool {
+    b == 32 || b == 9
+}
+
+/// Whether a byte is ASCII whitespace: space, tab, line feed, form feed, or carriage return.
+fn is_ascii_space(b: u8): bool {
+    b == 32 || b == 9 || b == 10 || b == 12 || b == 13
+}
+
+/// Whether a byte is an ASCII letter.
+fn is_ascii_alpha(b: u8): bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+/// Whether a byte is an ASCII letter or digit.
+fn is_ascii_alnum(b: u8): bool {
+    is_ascii_alpha(b) || (b >= 48 && b <= 57)
+}
+
+/// Whether a byte is an ASCII hexadecimal digit.
+fn is_hex(b: u8): bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+}
+
+/// Normalizes a link label for matching: leading and trailing whitespace removed, inner whitespace runs collapsed to one
+/// space, and case folded.
+fn normalize_label(label: str): String {
+    let mut out = String.new()
+    let mut pending_space = false
+    for c in label.chars() {
+        let code = c as u32
+        if is_unicode_space(code) {
+            pending_space = out.len() > 0
+        } else {
+            if pending_space {
+                out.push(' ')
+                pending_space = false
+            }
+            out.push(c)
+        }
+    }
+    out.replace("ẞ", "ss").to_lowercase().replace("ß", "ss")
+}
+
+/// The character a decimal or hexadecimal numeric reference stands for, with U+FFFD for what is not a scalar value.
+priv fn numeric_char(value: u32): char {
+    let replacement = (0xFFFD as u32).to_char().unwrap()
+    if value == 0 || value > 0x10FFFF || (value >= 0xD800 && value <= 0xDFFF) {
+        return replacement
+    }
+    match value.to_char() {
+        Option.Some(c) => c,
+        Option.None => replacement,
+    }
+}
+
+/// An entity or numeric character reference that starts at the `&` at `at`: what it stands for and the index after its
+/// semicolon, or `None` when it is not one.
+fn entity_at(text: str, at: usize): Option<(String, usize)> {
+    let bytes = text.as_bytes()
+    let n = bytes.len()
+    if at + 2 >= n || bytes[at] != 38 {
+        return Option.None
+    }
+    if bytes[at + 1] == 35 {
+        let mut i = at + 2
+        let hex = bytes[i] == 120 || bytes[i] == 88
+        if hex {
+            i += 1
+        }
+        let start = i
+        let mut value: u32 = 0
+        while i < n && (if hex { is_hex(bytes[i]) } else { bytes[i] >= 48 && bytes[i] <= 57 }) {
+            let b = bytes[i]
+            let digit: u32 = if b <= 57 {
+                (b - 48) as u32
+            } else if b >= 97 {
+                (b - 97 + 10) as u32
+            } else {
+                (b - 65 + 10) as u32
+            }
+            value = value * (if hex { 16 } else { 10 }) + digit
+            i += 1
+            if i - start > 7 {
+                return Option.None
+            }
+        }
+        let digits = i - start
+        if digits == 0 || digits > (if hex { 6 } else { 7 }) || i >= n || bytes[i] != 59 {
+            return Option.None
+        }
+        let mut out = String.new()
+        out.push(numeric_char(value))
+        return Option.Some((out, i + 1))
+    }
+    if !is_ascii_alpha(bytes[at + 1]) {
+        return Option.None
+    }
+    let mut i = at + 1
+    while i < n && is_ascii_alnum(bytes[i]) && i - at <= 32 {
+        i += 1
+    }
+    if i >= n || bytes[i] != 59 {
+        return Option.None
+    }
+    match html.entity(text[at + 1..i + 1]) {
+        Option.Some(value) => Option.Some((value, i + 1)),
+        Option.None => Option.None,
+    }
+}
+
+/// Resolves backslash escapes and entity references in a string (a link destination, a title, an info string).
+fn unescape(text: str): String {
+    let bytes = text.as_bytes()
+    let mut out = String.new()
+    let mut start: usize = 0
+    let mut i: usize = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == 92 && i + 1 < bytes.len() && is_ascii_punct(bytes[i + 1]) {
+            out.push_str(text[start..i])
+            start = i + 1
+            i += 2
+        } else if b == 38 {
+            match entity_at(text, i) {
+                Option.Some((value, next)) => {
+                    out.push_str(text[start..i])
+                    out.push_str(value.as_str())
+                    start = next
+                    i = next
+                }
+                Option.None => i += 1,
+            }
+        } else {
+            i += 1
+        }
+    }
+    out.push_str(text[start..text.len()])
+    out
+}
+
+/// Percent-encodes what a URL cannot hold: every byte that is not an unreserved or reserved ASCII character is written
+/// as `%XX`, and a `%` that does not start a valid escape becomes `%25`.
+fn normalize_uri(uri: str): String {
+    let bytes = uri.as_bytes()
+    let mut out = String.new()
+    let hex = "0123456789ABCDEF".as_bytes()
+    let mut start: usize = 0
+    let mut i: usize = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        let keep = is_ascii_alnum(b) || is_uri_reserved(b)
+        let escape = b == 37 && i + 2 < bytes.len() && is_hex(bytes[i + 1]) && is_hex(bytes[i + 2])
+        if keep || escape {
+            i += 1
+        } else {
+            if i > start {
+                out.push_str(uri[start..i])
+            }
+            out.push('%')
+            out.push((hex[(b >> 4) as usize] as u32).to_char().unwrap())
+            out.push((hex[(b & 15) as usize] as u32).to_char().unwrap())
+            i += 1
+            start = i
+        }
+    }
+    out.push_str(uri[start..uri.len()])
+    out
+}
+
+// The ASCII characters a URL keeps as they are, besides letters and digits: `;/?:@&=+$,-_.!~*'()#`.
+priv fn is_uri_reserved(b: u8): bool {
+    match b {
+        59 | 47 | 63 | 58 | 64 | 38 | 61 | 43 | 36 | 44 | 45 | 95 | 46 | 33 | 126 | 42 | 39 | 40 | 41 | 35 => true,
+        _ => false,
+    }
+}

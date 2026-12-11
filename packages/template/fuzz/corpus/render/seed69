@@ -1,0 +1,2 @@
+<!doctype html><title>{% block title %}Base{% endblock %}</title>
+<body>{% block content %}base content{% endblock %}|{% block footer %}(c){% endblock %}</body>

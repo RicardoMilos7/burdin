@@ -1,0 +1,157 @@
+//! Unit tests for the `markdown` package (spec/markdown.md). The conformance suites are run by `tests/check_markdown.py`.
+
+use markdown
+use markdown.{NodeKind, Options, RawHtml}
+
+priv fn render(text: str, options: &Options): String {
+    markdown.to_html_with(text, options)
+}
+
+test "the default options omit raw HTML" {
+    assert_eq(
+        markdown.to_html("a <b>x</b>").as_str(),
+        "<p>a <!-- raw HTML omitted -->x<!-- raw HTML omitted --></p>\n",
+    )?
+}
+
+test "escape mode writes raw HTML as text" {
+    let mut options = Options.new()
+    options.raw_html = RawHtml.Escape
+    assert_eq(render("<b>x</b>", &options).as_str(), "<p>&lt;b&gt;x&lt;/b&gt;</p>\n")?
+}
+
+test "sanitize mode keeps safe markup and drops scripts and handlers" {
+    let mut options = Options.new()
+    options.raw_html = RawHtml.Sanitize
+    let out = render("<b onclick=\"x()\">bold</b><script>alert(1)</script>", &options)
+    assert_eq(out.as_str(), "<p><b>bold</b></p>")?
+}
+
+test "allow mode writes raw HTML and the tag filter neutralizes scripts" {
+    let mut options = Options.new()
+    options.raw_html = RawHtml.Allow
+    assert_eq(render("<b>x</b>", &options).as_str(), "<p><b>x</b></p>\n")?
+    options.tag_filter = true
+    assert_eq(render("<script>x</script>", &options).as_str(), "&lt;script>x&lt;/script>\n")?
+}
+
+test "unsafe URL schemes lose their destination" {
+    assert_eq(markdown.to_html("[a](javascript:alert(1))").as_str(), "<p><a>a</a></p>\n")?
+    assert_eq(markdown.to_html("[a](VBScript:x)").as_str(), "<p><a>a</a></p>\n")?
+    assert_eq(markdown.to_html("![i](data:text/html;base64,AA)").as_str(), "<p><img src=\"\" alt=\"i\" /></p>\n")?
+    assert_eq(markdown.to_html("[a](https://e.com/x)").as_str(), "<p><a href=\"https://e.com/x\">a</a></p>\n")?
+    assert_eq(markdown.to_html("[a](/rel?x=1)").as_str(), "<p><a href=\"/rel?x=1\">a</a></p>\n")?
+}
+
+test "allowed schemes can be extended and unsafe_urls keeps everything" {
+    let mut options = Options.new()
+    options.allowed_schemes.push(String.from("gopher"))
+    assert_eq(render("[a](gopher://x)", &options).as_str(), "<p><a href=\"gopher://x\">a</a></p>\n")?
+    let mut trusted = Options.new()
+    trusted.trusted()
+    assert_eq(render("[a](javascript:x)", &trusted).as_str(), "<p><a href=\"javascript:x\">a</a></p>\n")?
+}
+
+test "hard_breaks turns soft breaks into <br />" {
+    let mut options = Options.new()
+    options.hard_breaks = true
+    assert_eq(render("a\nb", &options).as_str(), "<p>a<br />\nb</p>\n")?
+}
+
+test "CRLF and CR line endings are lines" {
+    assert_eq(markdown.to_html("a\r\nb\r\n\r\nc").as_str(), "<p>a\nb</p>\n<p>c</p>\n")?
+}
+
+test "tables, strikethrough, task lists, and autolinks" {
+    let table = markdown.to_html("| a | b |\n|:--|--:|\n| 1 | 2 |\n")
+    assert(table.contains("<th align=\"left\">a</th>"))?
+    assert(table.contains("<td align=\"right\">2</td>"))?
+    assert_eq(markdown.to_html("~~x~~").as_str(), "<p><del>x</del></p>\n")?
+    assert(markdown.to_html("- [x] done\n- [ ] todo").contains("checked=\"\""))?
+    assert(
+        markdown.to_html("see www.example.com.").contains("<a href=\"http://www.example.com\">www.example.com</a>."),
+    )?
+}
+
+test "extensions can be turned off" {
+    let options = Options.commonmark()
+    assert_eq(render("~~x~~", &options).as_str(), "<p>~~x~~</p>\n")?
+    assert(!render("| a |\n|---|\n| b |", &options).contains("<table"))?
+}
+
+test "footnotes number by first reference" {
+    let out = markdown.to_html("a[^n] b[^m]\n\n[^m]: M\n[^n]: N\n")
+    assert(out.contains("href=\"#fn-1\""))?
+    assert(out.contains("<section"))?
+}
+
+test "the tree has kinds, spans, and positions" {
+    let doc = markdown.parse("# Title\n\ntext *em*\n")
+    let top = doc.children(doc.root())
+    assert_eq(top.len(), 2)?
+    assert_eq(doc.kind(top[0]), NodeKind.Heading)?
+    assert_eq(doc.heading_level(top[0]), 1)?
+    assert_eq(doc.source_text(top[0]).as_str(), "# Title")?
+    let (line, column) = doc.line_column(doc.span(top[1]).start)
+    assert_eq(line, 3)?
+    assert_eq(column, 1)?
+    assert_eq(doc.plain_text(top[1]).as_str(), "text em")?
+}
+
+test "events enter and leave every node in order" {
+    let doc = markdown.parse("*a*")
+    let events = doc.events()
+    let mut depth: i32 = 0
+    for e in events.iter() {
+        if e.entering {
+            depth += 1
+        } else {
+            depth -= 1
+        }
+        assert(depth >= 0)?
+    }
+    assert_eq(depth, 0)?
+    assert_eq(events.len(), 8)?
+}
+
+test "links expose destination and title" {
+    let doc = markdown.parse("[x](/u \"t\")")
+    let para = doc.children(doc.root())[0]
+    let link = doc.children(para)[0]
+    assert_eq(doc.kind(link), NodeKind.Link)?
+    assert_eq(doc.destination(link).as_str(), "/u")?
+    assert_eq(doc.title(link).as_str(), "t")?
+}
+
+test "malformed and hostile input does not panic" {
+    for text in [
+        "",
+        "\0",
+        "[[[[[[",
+        "*****_____",
+        "<<<<<>>>>>",
+        "```",
+        "> > > > >",
+        "- - - - -",
+        "|a|\n|-|",
+        "[^",
+        "&#x110000;",
+        "é",
+    ] {
+        let _ = markdown.to_html(text)
+    }
+    let mut deep = String.new()
+    for _ in 0..3000 {
+        deep.push_str(">")
+    }
+    let _ = markdown.to_html(deep.as_str())
+}
+
+fuzz render(data: [u8]) {
+    let text = String.from_utf8_lossy(data)
+    let mut options = Options.new()
+    options.raw_html = RawHtml.Sanitize
+    let _ = markdown.to_html_with(text.as_str(), &options)
+    let doc = markdown.parse(text.as_str())
+    let _ = doc.dump()
+}

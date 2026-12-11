@@ -1,0 +1,45 @@
+//! CommonMark with GitHub-flavored extensions, parsed to a tree with source spans and rendered to safe HTML (issue #545;
+//! spec/markdown.md).
+//!
+//! `to_html` turns Markdown into HTML with the safe defaults: raw HTML omitted and URLs filtered. `parse` gives the
+//! document tree (`Document`), whose nodes carry source spans and whose `events` a custom renderer can walk;
+//! `render_html` writes a tree as HTML. `Options` chooses the extensions and the safety settings.
+
+use ast.{Alignment, Document, Event, NONE, NodeKind, Options, RawHtml, Span}
+use blocks.parse_document
+use render.{escape, render_html}
+
+/// Parses Markdown with the default options (`Options.new()`).
+///
+/// ```
+/// # use markdown
+/// let doc = markdown.parse("# Hi\n")
+/// assert_eq(doc.kind(doc.children(doc.root())[0]), markdown.NodeKind.Heading)
+/// ```
+fn parse(text: str): Document {
+    parse_document(text, Options.new())
+}
+
+/// Parses Markdown with the given options.
+fn parse_with(text: str, options: &Options): Document {
+    parse_document(text, (*options).clone())
+}
+
+/// Renders Markdown to HTML with the safe default options: CommonMark and the GFM extensions, raw HTML omitted, and a
+/// URL whose scheme is not `http`, `https`, `mailto`, `tel`, `ftp`, or `ftps` removed from its link or image.
+///
+/// ```
+/// # use markdown
+/// assert_eq(markdown.to_html("*hi* <b>x</b> [a](javascript:alert(1))").as_str(),
+///     "<p><em>hi</em> <!-- raw HTML omitted -->x<!-- raw HTML omitted --> <a>a</a></p>\n")
+/// ```
+fn to_html(text: str): String {
+    let options = Options.new()
+    to_html_with(text, &options)
+}
+
+/// Renders Markdown to HTML with the given options.
+fn to_html_with(text: str, options: &Options): String {
+    let doc = parse_document(text, (*options).clone())
+    render_html(&doc, options)
+}

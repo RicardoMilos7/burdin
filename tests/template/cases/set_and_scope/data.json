@@ -1,0 +1,17 @@
+{
+ "name": "Ada",
+ "nums": [
+  1,
+  2,
+  3
+ ],
+ "first": "Ada",
+ "last": "Lovelace",
+ "items": [
+  "p",
+  "q"
+ ],
+ "map": {
+  "k": "v"
+ }
+}

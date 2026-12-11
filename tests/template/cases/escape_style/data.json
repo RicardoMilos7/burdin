@@ -1,0 +1,5 @@
+{
+ "color": "#ff0000",
+ "width": "10px",
+ "bad": "red; background: url(javascript:alert(1))"
+}

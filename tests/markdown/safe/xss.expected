@@ -1,0 +1,21 @@
+<!-- raw HTML omitted -->
+<p>[click](javascript:alert(document.cookie &quot;x&quot;))</p>
+<p><a>a</a> <a>b</a> <a>c</a> <a>d</a></p>
+<p><code>&lt;script&gt;alert(1)&lt;/script&gt;</code></p>
+<pre><code>&lt;script&gt;alert(1)&lt;/script&gt;
+</code></pre>
+<!-- raw HTML omitted -->
+<p><em><strong>a</strong><!-- raw HTML omitted -->x<!-- raw HTML omitted --></em></p>
+<p><!-- raw HTML omitted -->raw anchor<!-- raw HTML omitted --></p>
+<table>
+<thead>
+<tr>
+<th>h</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><!-- raw HTML omitted -->alert(1)<!-- raw HTML omitted --></td>
+</tr>
+</tbody>
+</table>

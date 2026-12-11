@@ -1,0 +1,160 @@
+// The shapes of raw HTML CommonMark names (issue #545; spec/markdown.md): open and closing tags, comments, processing
+// instructions, declarations, and CDATA sections, each as a function from a position to the position just after it.
+// Inline raw HTML and the seventh kind of HTML block share them.
+
+use chars.{is_ascii_alnum, is_ascii_alpha, is_ascii_space}
+
+/// Where the open tag that starts at `at` (a `<`) ends (the index after its `>`), or `None` when it is not one.
+fn open_tag_end(b: [u8], at: usize): Option<usize> {
+    let n = b.len()
+    if at + 1 >= n || b[at] != 60 || !is_ascii_alpha(b[at + 1]) {
+        return Option.None
+    }
+    let mut i = at + 2
+    while i < n && (is_ascii_alnum(b[i]) || b[i] == 45) {
+        i += 1
+    }
+    loop {
+        let before_space = i
+        while i < n && is_ascii_space(b[i]) {
+            i += 1
+        }
+        if i >= n {
+            return Option.None
+        }
+        if b[i] == 62 {
+            return Option.Some(i + 1)
+        }
+        if b[i] == 47 {
+            if i + 1 < n && b[i + 1] == 62 {
+                return Option.Some(i + 2)
+            }
+            return Option.None
+        }
+        // An attribute needs whitespace before it.
+        if i == before_space || !is_attribute_start(b[i]) {
+            return Option.None
+        }
+        i += 1
+        while i < n && (is_ascii_alnum(b[i]) || b[i] == 95 || b[i] == 46 || b[i] == 58 || b[i] == 45) {
+            i += 1
+        }
+        // An optional value: spaces, `=`, spaces, and a quoted or unquoted value.
+        let mut j = i
+        while j < n && is_ascii_space(b[j]) {
+            j += 1
+        }
+        if j < n && b[j] == 61 {
+            j += 1
+            while j < n && is_ascii_space(b[j]) {
+                j += 1
+            }
+            if j >= n {
+                return Option.None
+            }
+            let q = b[j]
+            if q == 34 || q == 39 {
+                j += 1
+                while j < n && b[j] != q {
+                    j += 1
+                }
+                if j >= n {
+                    return Option.None
+                }
+                j += 1
+            } else {
+                let value_start = j
+                while j < n
+                    && !is_ascii_space(b[j])
+                    && b[j] != 34
+                    && b[j] != 39
+                    && b[j] != 61
+                    && b[j] != 60
+                    && b[j] != 62
+                    && b[j] != 96 {
+                    j += 1
+                }
+                if j == value_start {
+                    return Option.None
+                }
+            }
+            i = j
+        }
+    }
+}
+
+priv fn is_attribute_start(c: u8): bool {
+    is_ascii_alpha(c) || c == 95 || c == 58
+}
+
+/// Where the closing tag that starts at `at` (`</`) ends, or `None`.
+fn close_tag_end(b: [u8], at: usize): Option<usize> {
+    let n = b.len()
+    if at + 2 >= n || b[at] != 60 || b[at + 1] != 47 || !is_ascii_alpha(b[at + 2]) {
+        return Option.None
+    }
+    let mut i = at + 3
+    while i < n && (is_ascii_alnum(b[i]) || b[i] == 45) {
+        i += 1
+    }
+    while i < n && is_ascii_space(b[i]) {
+        i += 1
+    }
+    if i < n && b[i] == 62 {
+        return Option.Some(i + 1)
+    }
+    Option.None
+}
+
+/// Where the HTML construct that starts at `at` ends, for every inline kind: an open or closing tag, a comment, a
+/// processing instruction, a declaration, or a CDATA section.
+fn inline_html_end(text: str, at: usize): Option<usize> {
+    let b = text.as_bytes()
+    let n = b.len()
+    if at + 1 >= n || b[at] != 60 {
+        return Option.None
+    }
+    let c = b[at + 1]
+    if is_ascii_alpha(c) {
+        return open_tag_end(b, at)
+    }
+    if c == 47 {
+        return close_tag_end(b, at)
+    }
+    if c == 33 {
+        if text[at..n].starts_with("<!--") {
+            // `<!-->` and `<!--->` are comments; otherwise the comment runs to the first `-->`.
+            if text[at..n].starts_with("<!-->") {
+                return Option.Some(at + 5)
+            }
+            if text[at..n].starts_with("<!--->") {
+                return Option.Some(at + 6)
+            }
+            return match text[at + 4..n].find_str("-->") {
+                Option.Some(offset) => Option.Some(at + 4 + offset + 3),
+                Option.None => Option.None,
+            }
+        }
+        if text[at..n].starts_with("<![CDATA[") {
+            return match text[at + 9..n].find_str("]]>") {
+                Option.Some(offset) => Option.Some(at + 9 + offset + 3),
+                Option.None => Option.None,
+            }
+        }
+        // A declaration: `<!` a letter, then anything up to `>`.
+        if at + 2 < n && is_ascii_alpha(b[at + 2]) {
+            return match text[at + 2..n].find('>') {
+                Option.Some(offset) => Option.Some(at + 2 + offset + 1),
+                Option.None => Option.None,
+            }
+        }
+        return Option.None
+    }
+    if c == 63 {
+        return match text[at + 2..n].find_str("?>") {
+            Option.Some(offset) => Option.Some(at + 2 + offset + 2),
+            Option.None => Option.None,
+        }
+    }
+    Option.None
+}

@@ -1,0 +1,26 @@
+Document 0..149
+  Heading 0..13 level=1
+    Text 0..6 "Setext"
+  Heading 15..30 level=1
+    Text 17..28 "ATX heading"
+  BlockQuote 32..50
+    Paragraph 34..39
+      Text 34..39 "quote"
+    BlockQuote 42..50
+      Paragraph 44..50
+        Text 44..50 "nested"
+  List 52..77 ordered start=1 tight
+    Item 52..58
+      Paragraph 55..58
+        Text 55..58 "one"
+    Item 59..77
+      Paragraph 62..65
+        Text 62..65 "two"
+      List 69..77 bullet tight
+        Item 69..77
+          Paragraph 71..76
+            Text 71..76 "inner"
+  CodeBlock 78..112 info="rust title=\"x\"" "fn main() {}\n"
+  CodeBlock 118..127 info="" "indented\n"
+  ThematicBreak 128..131
+  HtmlBlock 133..149 "<div>\nraw\n</div>"

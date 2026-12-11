@@ -1,0 +1,313 @@
+// The sanitizer (issue #1309; spec/html.md, HTML8-HTML12). It is default-deny: it parses the input, builds a new tree
+// that holds only what an allowlist names, and writes that tree, so the output is well formed and nothing in it was
+// not named. Neither a script, an event handler, nor a `javascript:` URL can be allowed.
+
+use dom.{Document, NodeKind, ROOT}
+use parser.parse
+
+/// Tags no allowlist can contain: they run code, load documents, or change how the page around the output reads.
+priv const NEVER_TAGS: str = "script,style,iframe,frame,frameset,object,embed,applet,noscript,template,base,meta,link,svg,math,noembed,noframes,xmp,plaintext,head"
+
+/// Tags removed together with everything inside them (their content is code or markup, not prose).
+priv const DROP_WITH_CONTENT: str = "script,style,iframe,frame,frameset,object,embed,applet,noscript,template,noembed,noframes,xmp,plaintext,head,title,svg,math"
+
+/// The attributes that hold a URL; whatever is allowed, their value is checked against the allowed schemes.
+priv const URL_ATTRIBUTES: str = "href,src,cite,action,formaction,poster,background,data,longdesc,usemap,ping"
+
+/// An allowlist sanitizer. A new one holds a conservative default: text formatting, lists, links, images, quotes,
+/// code, and tables, with a few harmless attributes, and the schemes `http`, `https`, and `mailto`.
+///
+/// ```
+/// # use html
+/// let clean = html.sanitize("<p onclick=\"x()\">hi<script>alert(1)</script></p>")
+/// assert_eq(clean.as_str(), "<p>hi</p>")
+/// ```
+struct Sanitizer {
+    tags: List<String>,
+    global_attributes: List<String>,
+    tag_attributes: List<(String, String)>,
+    schemes: List<String>,
+    relative_urls: bool,
+    link_rel: Option<String>,
+}
+
+Sanitizer {
+    /// The default allowlist.
+    fn new(): Sanitizer {
+        let mut s = Sanitizer.none()
+        for tag in DEFAULT_TAGS.split(",") {
+            s.tags.push(tag.to_string())
+        }
+        for attribute in ["lang", "title", "dir"] {
+            s.global_attributes.push(attribute.to_string())
+        }
+        for pair in [
+            ("a", "href"),
+            ("img", "src"),
+            ("img", "alt"),
+            ("img", "width"),
+            ("img", "height"),
+            ("td", "colspan"),
+            ("td", "rowspan"),
+            ("th", "colspan"),
+            ("th", "rowspan"),
+            ("th", "scope"),
+            ("ol", "start"),
+            ("time", "datetime"),
+            ("blockquote", "cite"),
+            ("q", "cite"),
+            ("li", "value"),
+            ("col", "span"),
+            ("colgroup", "span"),
+            ("del", "datetime"),
+            ("ins", "datetime"),
+        ] {
+            s.tag_attributes.push((pair.0.to_string(), pair.1.to_string()))
+        }
+        s.schemes.push(String.from("http"))
+        s.schemes.push(String.from("https"))
+        s.schemes.push(String.from("mailto"))
+        s.link_rel = Option.Some(String.from("noopener noreferrer"))
+        s
+    }
+
+    /// A sanitizer that allows nothing: every tag is removed and its text kept, so the result is plain text, escaped.
+    ///
+    /// ```
+    /// # use html
+    /// let s = html.Sanitizer.none()
+    /// assert_eq(s.clean("<b>bold</b> & <i>more</i>").as_str(), "bold &amp; more")
+    /// ```
+    fn none(): Sanitizer {
+        Sanitizer {
+            tags: List.new(),
+            global_attributes: List.new(),
+            tag_attributes: List.new(),
+            schemes: List.new(),
+            relative_urls: true,
+            link_rel: Option.None,
+        }
+    }
+
+    /// Allows a tag (lowercase). Returns `false`, and changes nothing, for a tag no allowlist may contain
+    /// (`script`, `style`, `iframe`, `object`, `embed`, `svg`, `math`, `base`, `meta`, `link`, `template`, and the
+    /// other tags that run code or change the page around the output).
+    ///
+    /// ```
+    /// # use html
+    /// let mut s = html.Sanitizer.new()
+    /// assert(s.allow_tag("details"))
+    /// assert(!s.allow_tag("script"))
+    /// ```
+    fn allow_tag(&mut self, name: str): bool {
+        let lower = name.to_lowercase()
+        if in_list(NEVER_TAGS, lower.as_str()) {
+            return false
+        }
+        if !self.tags.contains(&lower) {
+            self.tags.push(lower)
+        }
+        true
+    }
+
+    /// Allows an attribute on a tag; the tag `"*"` allows it on every allowed tag. Returns `false`, and changes
+    /// nothing, for an event handler (`on...`), `style`, `srcdoc`, and a name with a colon.
+    ///
+    /// ```
+    /// # use html
+    /// let mut s = html.Sanitizer.new()
+    /// assert(s.allow_attr("*", "id"))
+    /// assert(s.allow_attr("a", "name"))
+    /// assert(!s.allow_attr("a", "onclick"))
+    /// assert(!s.allow_attr("*", "style"))
+    /// ```
+    fn allow_attr(&mut self, tag: str, attribute: str): bool {
+        let lower = attribute.to_lowercase()
+        if lower.starts_with("on") || lower.as_str() == "style" || lower.as_str() == "srcdoc" || lower.contains(":") {
+            return false
+        }
+        if tag == "*" {
+            if !self.global_attributes.contains(&lower) {
+                self.global_attributes.push(lower)
+            }
+        } else {
+            self.tag_attributes.push((tag.to_lowercase(), lower))
+        }
+        true
+    }
+
+    /// Allows URLs with this scheme in the URL attributes (`href`, `src`, ...). `javascript`, `data`, and `vbscript`
+    /// are refused: the call returns `false`.
+    fn allow_scheme(&mut self, scheme: str): bool {
+        let lower = scheme.to_lowercase()
+        if lower.as_str() == "javascript" || lower.as_str() == "data" || lower.as_str() == "vbscript" {
+            return false
+        }
+        if !self.schemes.contains(&lower) {
+            self.schemes.push(lower)
+        }
+        true
+    }
+
+    /// Whether a URL with no scheme (`/path`, `page.html`, `#top`, `//host/path`) is kept. The default is `true`.
+    fn allow_relative_urls(&mut self, allowed: bool) {
+        self.relative_urls = allowed
+    }
+
+    /// The `rel` value set on every kept link that has an `href`, or `None` to leave `rel` alone. The default is
+    /// `noopener noreferrer`.
+    fn set_link_rel(&mut self, rel: Option<String>) {
+        self.link_rel = rel
+    }
+
+    /// Parses `text` as HTML, keeps what the allowlist names, and writes the result.
+    fn clean(&self, text: str): String {
+        let doc = parse(text)
+        self.clean_document(&doc).to_html()
+    }
+
+    /// The same cleaning on a tree: a new tree that holds only the allowed tags, the allowed attributes, and text.
+    /// Comments and doctypes are dropped; a tag that is not allowed is removed and its children kept, except the tags
+    /// whose content is code or markup, which go with their content.
+    fn clean_document(&self, doc: &Document): Document {
+        let mut out = Document.new()
+        let mut stack = List<(usize, usize)>.new()
+        let mut i = doc.children(ROOT).len()
+        let top = doc.children(ROOT)
+        while i > 0 {
+            i -= 1
+            stack.push((top[i], ROOT))
+        }
+        while !stack.is_empty() {
+            let (current, target) = stack.pop().unwrap()
+            let mut next_target = target
+            match doc.kind(current) {
+                NodeKind.Text => {
+                    out.append_text(target, doc.text(current).as_str())
+                    continue
+                }
+                NodeKind.Element => {
+                    let name = doc.name(current)
+                    if in_list(DROP_WITH_CONTENT, name.as_str()) {
+                        continue
+                    }
+                    if self.tags.contains(&name) {
+                        let id = out.append_element(target, name.as_str())
+                        self.copy_attributes(doc, current, &mut out, id)
+                        next_target = id
+                    }
+                }
+                _ => continue,
+            }
+            let children = doc.children(current)
+            let mut j = children.len()
+            while j > 0 {
+                j -= 1
+                stack.push((children[j], next_target))
+            }
+        }
+        out
+    }
+
+    priv fn copy_attributes(&self, doc: &Document, from: usize, out: &mut Document, to: usize) {
+        let name = doc.name(from)
+        for attribute in doc.attributes(from).iter() {
+            if !self.attribute_allowed(name.as_str(), attribute.name.as_str()) {
+                continue
+            }
+            if in_list(URL_ATTRIBUTES, attribute.name.as_str()) && !self.url_allowed(attribute.value.as_str()) {
+                continue
+            }
+            out.set_attr(to, attribute.name.as_str(), attribute.value.as_str())
+        }
+        if name.as_str() == "a" && out.has_attr(to, "href") {
+            match self.link_rel.clone() {
+                Option.Some(rel) => out.set_attr(to, "rel", rel.as_str()),
+                Option.None => {}
+            }
+        }
+    }
+
+    priv fn attribute_allowed(&self, tag: str, attribute: str): bool {
+        if attribute.starts_with("on") || attribute == "style" || attribute == "srcdoc" || attribute.contains(":") {
+            return false
+        }
+        for global in self.global_attributes.iter() {
+            if global.as_str() == attribute {
+                return true
+            }
+        }
+        for pair in self.tag_attributes.iter() {
+            if pair.0.as_str() == tag && pair.1.as_str() == attribute {
+                return true
+            }
+        }
+        false
+    }
+
+    /// Whether a URL attribute value is kept: it has an allowed scheme, or no scheme and relative URLs are allowed.
+    /// The check reads the URL the way a browser does: leading and trailing control characters and spaces are
+    /// ignored, and tabs and line breaks inside it are removed, so `java\nscript:` is still `javascript:`.
+    fn url_allowed(&self, url: str): bool {
+        match url_scheme(url) {
+            Option.Some(scheme) => self.schemes.contains(&scheme),
+            Option.None => self.relative_urls,
+        }
+    }
+}
+
+priv const DEFAULT_TAGS: str = "a,abbr,b,blockquote,br,caption,cite,code,col,colgroup,dd,del,details,dfn,div,dl,dt,em,figcaption,figure,h1,h2,h3,h4,h5,h6,hr,i,img,ins,kbd,li,mark,ol,p,pre,q,s,samp,small,span,strong,sub,summary,sup,table,tbody,td,tfoot,th,thead,time,tr,u,ul,var"
+
+/// The scheme of a URL, lowercased, or `None` when it has none (a relative URL). A scheme is what comes before the first
+/// `:` when no `/`, `?`, or `#` comes first, after the browser's clean-up of the text (see `Sanitizer.url_allowed`).
+fn url_scheme(url: str): Option<String> {
+    let mut cleaned = String.new()
+    let mut started = false
+    for c in url.chars() {
+        let code = c as u32
+        if code == 9 || code == 10 || code == 13 {
+            continue
+        }
+        if !started && code <= 32 {
+            continue
+        }
+        started = true
+        cleaned.push(c)
+    }
+    let mut end = cleaned.len()
+    while end > 0 && cleaned.as_bytes()[end - 1] <= 32 {
+        end -= 1
+    }
+    let trimmed = cleaned[0..end]
+    for c in trimmed.chars() {
+        if c == ':' {
+            let at = trimmed.find(':').unwrap()
+            return Option.Some(trimmed[0..at].to_lowercase())
+        }
+        if c == '/' || c == '?' || c == '#' {
+            return Option.None
+        }
+    }
+    Option.None
+}
+
+priv fn in_list(list: str, name: str): bool {
+    for item in list.split(",") {
+        if item == name {
+            return true
+        }
+    }
+    false
+}
+
+/// Sanitizes untrusted HTML with the default allowlist (`Sanitizer.new()`): the result holds only allowed tags and
+/// attributes, no script, no event handler, and no URL whose scheme is not `http`, `https`, or `mailto`.
+///
+/// ```
+/// # use html
+/// let dirty = "<a href=\"javascript:steal()\" onclick=\"x()\">go</a><img src=x onerror=y()>"
+/// assert_eq(html.sanitize(dirty).as_str(), "<a>go</a><img src=\"x\">")
+/// ```
+fn sanitize(text: str): String {
+    Sanitizer.new().clean(text)
+}

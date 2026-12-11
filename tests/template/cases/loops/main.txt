@@ -1,0 +1,8 @@
+{% for x in items %}{{ loop.index }}/{{ loop.length }}:{{ x }}{% if not loop.last %},{% endif %}{% endfor %}
+{% for x in empty %}never{% else %}nothing to list{% endfor %}
+{% for k, v in map %}{{ k }}={{ v }};{% endfor %}
+{% for k in map %}[{{ k }}]{% endfor %}
+{% for pair in pairs %}{{ pair.0 }}-{{ pair.1 }} {% endfor %}
+{% for a, b in pairs %}{{ a }}+{{ b }} {% endfor %}
+{% for row in grid %}{% for cell in row %}{{ cell }}{% if loop.first %}<{% endif %}{% endfor %}/{% endfor %}
+{% for c in "abc" %}{{ c }}{{ loop.index0 }}{{ loop.revindex }}{{ loop.first }} {% endfor %}

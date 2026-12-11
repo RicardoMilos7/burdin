@@ -1,0 +1,40 @@
+| <table>
+|   "
+"
+|   <caption>
+|     "Cap
+"
+|   <colgroup>
+|     <col>
+|       span="2"
+|     "
+"
+|   <thead>
+|     <tr>
+|       <th>
+|         "A"
+|       <th>
+|         "B
+"
+|   <tbody>
+|     <tr>
+|       <td>
+|         "1"
+|       <td>
+|         "2
+"
+|     <tr>
+|       <td>
+|         "3"
+|       <td>
+|         "4
+"
+|   <tfoot>
+|     <tr>
+|       <td>
+|         colspan="2"
+|         "sum
+"
+| <p>
+|   "after
+"

@@ -1,0 +1,579 @@
+// The renderer: walks a parsed template and writes the output, escaping each interpolation for where it lands
+// (issue #546; spec/template.md, TP5-TP9).
+
+use context.HtmlState
+use environment.Environment
+use errors.TemplateError
+use filters
+use syntax.{ExKind, NodeKind}
+use value.{Context, Value}
+
+priv struct Run {
+    out: String,
+    state: HtmlState,
+    vars: List<(String, Value)>,
+    chain: List<usize>,
+    html: bool,
+    strict: bool,
+    depth: u32,
+}
+
+/// Renders the template at index `index` of `env` with `ctx`.
+fn run(env: &Environment, index: usize, ctx: &Context): Result<String, TemplateError> {
+    let mut r = Run {
+        out: String.new(),
+        state: HtmlState.new(),
+        vars: ctx.vars.clone(),
+        chain: List<usize>.new(),
+        html: env.html,
+        strict: env.strict,
+        depth: 0,
+    }
+    r.template(env, index)?
+    Result.Ok(r.out)
+}
+
+Run {
+    priv fn fail(&self, env: &Environment, tid: usize, pos: usize, message: str): TemplateError {
+        env.templates[tid].error(pos, message)
+    }
+
+    // Renders one template, through its `extends` chain.
+    priv fn template(&mut self, env: &Environment, index: usize): Result<(), TemplateError> {
+        if self.depth > 32 {
+            return Result.Err(
+                self.fail(env, index, 0, "templates are nested too deeply: is there an include or extends cycle?"),
+            )
+        }
+        let saved = self.chain.clone()
+        let mut chain = List<usize>.new()
+        chain.push(index)
+        loop {
+            let last = chain[chain.len() - 1]
+            match env.templates[last].parent.clone() {
+                Option.Some(name) => {
+                    match env.index(name.as_str()) {
+                        Option.Some(p) => {
+                            if chain.len() > 32 {
+                                return Result.Err(
+                                    self.fail(
+                                        env,
+                                        index,
+                                        0,
+                                        "`extends` goes through more than 32 templates: is there a cycle?",
+                                    ),
+                                )
+                            }
+                            chain.push(p)
+                        }
+                        Option.None => return Result.Err(
+                            self.fail(env, last, 0, "the template `{name}` is not defined"),
+                        ),
+                    }
+                }
+                Option.None => break,
+            }
+        }
+        let root = chain[chain.len() - 1]
+        self.chain = chain
+        self.depth += 1
+        let nodes = env.templates[root].root.clone()
+        let result = self.nodes(env, root, &nodes)
+        self.depth -= 1
+        self.chain = saved
+        result
+    }
+
+    priv fn nodes(&mut self, env: &Environment, tid: usize, ids: &List<usize>): Result<(), TemplateError> {
+        let mark = self.vars.len()
+        for id in ids.iter() {
+            self.node(env, tid, id)?
+        }
+        self.vars.truncate(mark)
+        Result.Ok(())
+    }
+
+    priv fn node(&mut self, env: &Environment, tid: usize, id: usize): Result<(), TemplateError> {
+        let node = env.templates[tid].nodes[id].clone()
+        if node.kind == NodeKind.Text {
+            self.out.push_str(node.text.as_str())
+            if self.html {
+                self.state.advance(node.text.as_str())
+            }
+        } else if node.kind == NodeKind.Print {
+            let v = self.value(env, tid, node.expr)?
+            if self.html {
+                match self.state.escape(&v) {
+                    Result.Ok(text) => self.out.push_str(text.as_str()),
+                    Result.Err(message) => return Result.Err(self.fail(env, tid, node.pos, message.as_str())),
+                }
+            } else {
+                self.out.push_str(v.text().as_str())
+            }
+        } else if node.kind == NodeKind.If {
+            let cond = self.value(env, tid, node.expr)?
+            if cond.truthy() {
+                self.nodes(env, tid, &node.body)?
+            } else {
+                self.nodes(env, tid, &node.other)?
+            }
+        } else if node.kind == NodeKind.For {
+            self.for_loop(env, tid, id)?
+        } else if node.kind == NodeKind.Set {
+            let v = self.value(env, tid, node.expr)?
+            self.vars.push((node.name.clone(), v))
+        } else if node.kind == NodeKind.Include {
+            match env.index(node.name.as_str()) {
+                Option.Some(index) => self.template(env, index)?,
+                Option.None => return Result.Err(
+                    self.fail(env, tid, node.pos, "the template `{node.name}` is not defined"),
+                ),
+            }
+        } else if node.kind == NodeKind.Block {
+            // The block of the most derived template that defines it.
+            let mut owner = tid
+            let mut block = id
+            for t in self.chain.iter() {
+                match env.templates[t].block(node.name.as_str()) {
+                    Option.Some(b) => {
+                        owner = t
+                        block = b
+                        break
+                    }
+                    Option.None => {}
+                }
+            }
+            let body = env.templates[owner].nodes[block].body.clone()
+            self.nodes(env, owner, &body)?
+        }
+        Result.Ok(())
+    }
+
+    priv fn for_loop(&mut self, env: &Environment, tid: usize, id: usize): Result<(), TemplateError> {
+        let node = env.templates[tid].nodes[id].clone()
+        let items = self.value(env, tid, node.expr)?
+        let mut rows = List<(Value, Value)>.new()
+        let two = node.name2.len() > 0
+        match items {
+            Value.List(list) => {
+                for item in list.iter() {
+                    if two {
+                        match item {
+                            Value.List(parts) => {
+                                if parts.len() != 2 {
+                                    return Result.Err(
+                                        self.fail(
+                                            env,
+                                            tid,
+                                            node.pos,
+                                            "cannot unpack a list of {parts.len()} into two names",
+                                        ),
+                                    )
+                                }
+                                rows.push((parts[0].clone(), parts[1].clone()))
+                            }
+                            _ => return Result.Err(
+                                self.fail(env, tid, node.pos, "cannot unpack a value into two names"),
+                            ),
+                        }
+                    } else {
+                        rows.push((item.clone(), Value.None))
+                    }
+                }
+            }
+            Value.Map(pairs) => {
+                for pair in pairs.iter() {
+                    rows.push((Value.Str(pair.0.clone()), pair.1.clone()))
+                }
+            }
+            Value.Str(text) => {
+                for c in text.chars() {
+                    rows.push((Value.Str(c.to_string()), Value.None))
+                }
+            }
+            Value.None => {}
+            _ => return Result.Err(
+                self.fail(env, tid, node.pos, "cannot loop over this value: it is not a list, map, or string"),
+            ),
+        }
+        if rows.len() == 0 {
+            return self.nodes(env, tid, &node.other)
+        }
+        let length = rows.len()
+        let mut index: usize = 0
+        while index < length {
+            let mark = self.vars.len()
+            let mut info = List<(String, Value)>.new()
+            info.push((String.from("index"), Value.Int(index as i64 + 1)))
+            info.push((String.from("index0"), Value.Int(index as i64)))
+            info.push((String.from("first"), Value.Bool(index == 0)))
+            info.push((String.from("last"), Value.Bool(index + 1 == length)))
+            info.push((String.from("length"), Value.Int(length as i64)))
+            info.push((String.from("revindex"), Value.Int((length - index) as i64)))
+            self.vars.push((String.from("loop"), Value.Map(info)))
+            self.vars.push((node.name.clone(), rows[index].0.clone()))
+            if two {
+                self.vars.push((node.name2.clone(), rows[index].1.clone()))
+            }
+            let result = self.nodes(env, tid, &node.body)
+            self.vars.truncate(mark)
+            result?
+            index += 1
+        }
+        Result.Ok(())
+    }
+
+    // ---- expressions ----
+
+    // The value of an expression, an error if it is undefined and the environment is strict.
+    priv fn value(&mut self, env: &Environment, tid: usize, id: usize): Result<Value, TemplateError> {
+        let v = self.eval(env, tid, id)?
+        self.need(env, tid, id, v)
+    }
+
+    priv fn need(&self, env: &Environment, tid: usize, id: usize, v: Value): Result<Value, TemplateError> {
+        match v {
+            Value.Undefined(path) => {
+                if self.strict {
+                    return Result.Err(
+                        self.fail(env, tid, env.templates[tid].exprs[id].pos, "undefined variable `{path}`"),
+                    )
+                }
+                Result.Ok(Value.None)
+            }
+            other => Result.Ok(other),
+        }
+    }
+
+    priv fn describe(&self, env: &Environment, tid: usize, id: usize): String {
+        let ex = env.templates[tid].exprs[id].clone()
+        if ex.kind == ExKind.Var {
+            ex.name
+        } else if ex.kind == ExKind.Attr {
+            "{self.describe(env, tid, ex.a)}.{ex.name}"
+        } else if ex.kind == ExKind.Index {
+            "{self.describe(env, tid, ex.a)}[{self.describe(env, tid, ex.b)}]"
+        } else if ex.kind == ExKind.Lit {
+            ex.value.text()
+        } else {
+            String.from("expression")
+        }
+    }
+
+    priv fn lookup(&self, name: str): Option<Value> {
+        let mut i = self.vars.len()
+        while i > 0 {
+            i -= 1
+            if self.vars[i].0.as_str() == name {
+                return Option.Some(self.vars[i].1.clone())
+            }
+        }
+        Option.None
+    }
+
+    priv fn eval(&mut self, env: &Environment, tid: usize, id: usize): Result<Value, TemplateError> {
+        let ex = env.templates[tid].exprs[id].clone()
+        let pos = ex.pos
+        let kind = ex.kind
+        if kind == ExKind.Lit {
+            return Result.Ok(ex.value)
+        }
+        if kind == ExKind.Var {
+            return Result.Ok(
+                match self.lookup(ex.name.as_str()) {
+                    Option.Some(v) => v,
+                    Option.None => Value.Undefined(ex.name),
+                },
+            )
+        }
+        if kind == ExKind.Attr {
+            let base = self.eval(env, tid, ex.a)?
+            return Result.Ok(
+                match base {
+                    Value.Map(_) => match base.get(ex.name.as_str()) {
+                        Option.Some(v) => v,
+                        Option.None => Value.Undefined(self.describe(env, tid, id)),
+                    }
+                    _ => Value.Undefined(self.describe(env, tid, id)),
+                },
+            )
+        }
+        if kind == ExKind.Index {
+            let base = self.eval(env, tid, ex.a)?
+            let index = self.value(env, tid, ex.b)?
+            let missing = Value.Undefined(self.describe(env, tid, id))
+            return Result.Ok(
+                match (base, index) {
+                    (Value.Map(pairs), Value.Str(key)) => {
+                        let m = Value.Map(pairs)
+                        match m.get(key.as_str()) {
+                            Option.Some(v) => v,
+                            Option.None => missing,
+                        }
+                    }
+                    (Value.List(items), Value.Int(n)) => {
+                        let len = items.len() as i64
+                        let at = if n < 0 { len + n } else { n }
+                        if at >= 0 && at < len {
+                            items[at as usize].clone()
+                        } else {
+                            missing
+                        }
+                    }
+                    (Value.Str(text), Value.Int(n)) => {
+                        let len = text.char_count() as i64
+                        let at = if n < 0 { len + n } else { n }
+                        if at >= 0 && at < len {
+                            Value.Str(text.slice_chars(at as usize, at as usize + 1))
+                        } else {
+                            missing
+                        }
+                    }
+                    _ => missing,
+                },
+            )
+        }
+        if kind == ExKind.Not {
+            let v = self.value(env, tid, ex.a)?
+            return Result.Ok(Value.Bool(!v.truthy()))
+        }
+        if kind == ExKind.Neg {
+            let v = self.value(env, tid, ex.a)?
+            return match v {
+                Value.Int(n) => Result.Ok(Value.Int(0 - n)),
+                Value.Float(x) => Result.Ok(Value.Float(0.0 - x)),
+                _ => Result.Err(self.fail(env, tid, pos, "cannot negate this value: it is not a number")),
+            }
+        }
+        if kind == ExKind.And || kind == ExKind.Or {
+            let left = self.value(env, tid, ex.a)?
+            if (kind == ExKind.And) == left.truthy() {
+                return self.value(env, tid, ex.b)
+            }
+            return Result.Ok(left)
+        }
+        if kind == ExKind.ListLit {
+            let mut items = List<Value>.new()
+            for arg in ex.args.iter() {
+                items.push(self.value(env, tid, arg)?)
+            }
+            return Result.Ok(Value.List(items))
+        }
+        if kind == ExKind.Test {
+            return self.test(env, tid, id)
+        }
+        if kind == ExKind.Filter {
+            let base = self.eval(env, tid, ex.a)?
+            let mut args = List<Value>.new()
+            for arg in ex.args.iter() {
+                args.push(self.value(env, tid, arg)?)
+            }
+            return match filters.apply(ex.name.as_str(), base, &args) {
+                Result.Ok(v) => Result.Ok(v),
+                Result.Err(message) => Result.Err(self.fail(env, tid, pos, message.as_str())),
+            }
+        }
+        // The binary operators.
+        let left = self.value(env, tid, ex.a)?
+        let right = self.value(env, tid, ex.b)?
+        if kind == ExKind.Equal {
+            return Result.Ok(Value.Bool(left.equals(&right)))
+        }
+        if kind == ExKind.NotEqual {
+            return Result.Ok(Value.Bool(!left.equals(&right)))
+        }
+        if kind == ExKind.Less || kind == ExKind.LessEqual || kind == ExKind.Greater || kind == ExKind.GreaterEqual {
+            let order = match filters.compare(&left, &right) {
+                Result.Ok(o) => o,
+                Result.Err(message) => return Result.Err(self.fail(env, tid, pos, message.as_str())),
+            }
+            return Result.Ok(
+                Value.Bool(
+                    if kind == ExKind.Less {
+                        order < 0
+                    } else if kind == ExKind.LessEqual {
+                        order <= 0
+                    } else if kind == ExKind.Greater {
+                        order > 0
+                    } else {
+                        order >= 0
+                    },
+                ),
+            )
+        }
+        if kind == ExKind.In || kind == ExKind.NotIn {
+            let found = match right {
+                Value.List(items) => {
+                    let mut f = false
+                    for item in items.iter() {
+                        if item.equals(&left) {
+                            f = true
+                        }
+                    }
+                    f
+                }
+                Value.Map(_) => right.get(left.text().as_str()).is_some(),
+                Value.Str(s) => s.contains(left.text().as_str()),
+                Value.Safe(s) => s.contains(left.text().as_str()),
+                _ => return Result.Err(self.fail(env, tid, pos, "`in` needs a list, map, or string on the right")),
+            }
+            return Result.Ok(Value.Bool(found == (kind == ExKind.In)))
+        }
+        if kind == ExKind.Concat {
+            let mut text = left.text()
+            text.push_str(right.text().as_str())
+            let both_safe = match (left.clone(), right.clone()) {
+                (Value.Safe(_), Value.Safe(_)) => true,
+                _ => false,
+            }
+            return Result.Ok(if both_safe { Value.Safe(text) } else { Value.Str(text) })
+        }
+        self.arithmetic(env, tid, pos, kind, left, right)
+    }
+
+    priv fn arithmetic(
+        &self,
+        env: &Environment,
+        tid: usize,
+        pos: usize,
+        kind: ExKind,
+        left: Value,
+        right: Value,
+    ): Result<Value, TemplateError> {
+        let bad = self.fail(env, tid, pos, "these values cannot be used with this operator")
+        match (left, right) {
+            (Value.Int(a), Value.Int(b)) => {
+                if kind == ExKind.Add {
+                    match a.checked_add(b) {
+                        Option.Some(n) => Result.Ok(Value.Int(n)),
+                        Option.None => Result.Err(self.fail(env, tid, pos, "the integer overflowed")),
+                    }
+                } else if kind == ExKind.Sub {
+                    match a.checked_sub(b) {
+                        Option.Some(n) => Result.Ok(Value.Int(n)),
+                        Option.None => Result.Err(self.fail(env, tid, pos, "the integer overflowed")),
+                    }
+                } else if kind == ExKind.Mul {
+                    match a.checked_mul(b) {
+                        Option.Some(n) => Result.Ok(Value.Int(n)),
+                        Option.None => Result.Err(self.fail(env, tid, pos, "the integer overflowed")),
+                    }
+                } else if b == 0 {
+                    Result.Err(self.fail(env, tid, pos, "division by zero"))
+                } else if kind == ExKind.Div {
+                    Result.Ok(Value.Float(a as f64 / b as f64))
+                } else {
+                    Result.Ok(Value.Int(a % b))
+                }
+            }
+            (Value.Float(a), Value.Float(b)) => self.float_op(env, tid, pos, kind, a, b),
+            (Value.Int(a), Value.Float(b)) => self.float_op(env, tid, pos, kind, a as f64, b),
+            (Value.Float(a), Value.Int(b)) => self.float_op(env, tid, pos, kind, a, b as f64),
+            (Value.Str(a), Value.Str(b)) => {
+                if kind == ExKind.Add {
+                    let mut t = a
+                    t.push_str(b.as_str())
+                    Result.Ok(Value.Str(t))
+                } else {
+                    Result.Err(bad)
+                }
+            }
+            (Value.List(a), Value.List(b)) => {
+                if kind == ExKind.Add {
+                    let mut items = a.clone()
+                    for item in b.iter() {
+                        items.push(item.clone())
+                    }
+                    Result.Ok(Value.List(items))
+                } else {
+                    Result.Err(bad)
+                }
+            }
+            _ => Result.Err(bad),
+        }
+    }
+
+    priv fn float_op(&self, env: &Environment, tid: usize, pos: usize, kind: ExKind, a: f64, b: f64): Result<
+        Value,
+        TemplateError,
+    > {
+        if kind == ExKind.Add {
+            Result.Ok(Value.Float(a + b))
+        } else if kind == ExKind.Sub {
+            Result.Ok(Value.Float(a - b))
+        } else if kind == ExKind.Mul {
+            Result.Ok(Value.Float(a * b))
+        } else if b == 0.0 {
+            Result.Err(self.fail(env, tid, pos, "division by zero"))
+        } else if kind == ExKind.Div {
+            Result.Ok(Value.Float(a / b))
+        } else {
+            Result.Err(self.fail(env, tid, pos, "`%` needs whole numbers"))
+        }
+    }
+
+    priv fn test(&mut self, env: &Environment, tid: usize, id: usize): Result<Value, TemplateError> {
+        let ex = env.templates[tid].exprs[id].clone()
+        let v = self.eval(env, tid, ex.a)?
+        let name = ex.name.as_str()
+        let result = if name == "defined" {
+            match v {
+                Value.Undefined(_) => false,
+                _ => true,
+            }
+        } else if name == "undefined" {
+            match v {
+                Value.Undefined(_) => true,
+                _ => false,
+            }
+        } else {
+            let v = self.need(env, tid, ex.a, v)?
+            if name == "none" {
+                match v {
+                    Value.None => true,
+                    _ => false,
+                }
+            } else if name == "string" {
+                match v {
+                    Value.Str(_) => true,
+                    Value.Safe(_) => true,
+                    _ => false,
+                }
+            } else if name == "number" {
+                match v {
+                    Value.Int(_) => true,
+                    Value.Float(_) => true,
+                    _ => false,
+                }
+            } else if name == "list" {
+                match v {
+                    Value.List(_) => true,
+                    _ => false,
+                }
+            } else if name == "map" {
+                match v {
+                    Value.Map(_) => true,
+                    _ => false,
+                }
+            } else if name == "empty" {
+                !v.truthy()
+            } else if name == "true" {
+                match v {
+                    Value.Bool(b) => b,
+                    _ => false,
+                }
+            } else if name == "false" {
+                match v {
+                    Value.Bool(b) => !b,
+                    _ => false,
+                }
+            } else {
+                match v {
+                    Value.Int(n) => (n % 2 == 0) == (name == "even"),
+                    _ => return Result.Err(self.fail(env, tid, ex.pos, "`{name}` needs a whole number")),
+                }
+            }
+        }
+        Result.Ok(Value.Bool(result != ex.negated))
+    }
+}

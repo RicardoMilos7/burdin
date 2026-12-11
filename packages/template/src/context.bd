@@ -1,0 +1,407 @@
+// Contextual auto-escaping (issue #546; spec/template.md, TP8): a small HTML state machine that follows the output
+// being written, so each interpolation is escaped for the place it lands: text, an attribute value, a URL, a script, or
+// a style. The state reads what has been written, not the template, so it is right for the output that was produced.
+
+use html
+
+use value.{Value, write_escaped, write_json}
+
+/// Where the output is in the HTML grammar: the state of the escaper.
+enum Mode : Copy, Clone, Eq, Debug {
+    Text,
+    TagOpen,
+    TagName,
+    CloseTag,
+    InTag,
+    AttrName,
+    AfterName,
+    BeforeValue,
+    Value,
+    Bang,
+    Comment,
+    Script,
+    Style,
+    RcData,
+}
+
+/// Where the output is, in HTML terms.
+struct HtmlState : Clone {
+    mode: Mode,
+    tag: String,
+    attr: String,
+    quote: u8,
+    value_len: usize,
+    dashes: u32,
+    raw: String,
+    js_quote: u8,
+    js_escaped: bool,
+}
+
+HtmlState {
+    /// The state at the start of a document.
+    fn new(): HtmlState {
+        HtmlState {
+            mode: Mode.Text,
+            tag: String.new(),
+            attr: String.new(),
+            quote: 0,
+            value_len: 0,
+            dashes: 0,
+            raw: String.new(),
+            js_quote: 0,
+            js_escaped: false,
+        }
+    }
+
+    /// Follows `text`, written to the output as it is.
+    fn advance(&mut self, text: str) {
+        let b = text.as_bytes()
+        let mut i: usize = 0
+        while i < b.len() {
+            self.step(b[i])
+            i += 1
+        }
+    }
+
+    priv fn end_tag(&mut self) {
+        let tag = self.tag.clone()
+        self.mode = if tag.as_str() == "script" {
+            Mode.Script
+        } else if tag.as_str() == "style" {
+            Mode.Style
+        } else if tag.as_str() == "textarea" || tag.as_str() == "title" {
+            Mode.RcData
+        } else {
+            Mode.Text
+        }
+        self.raw.clear()
+        self.js_quote = 0
+        self.js_escaped = false
+    }
+
+    priv fn step(&mut self, c: u8) {
+        let space = c == 32 || c == 9 || c == 10 || c == 13 || c == 12
+        let lower = if c >= 65 && c <= 90 { c + 32 } else { c }
+        if self.mode == Mode.Text {
+            if c == 60 {
+                self.mode = Mode.TagOpen
+            }
+        } else if self.mode == Mode.TagOpen {
+            if is_alpha(c) {
+                self.mode = Mode.TagName
+                self.tag = String.new()
+                self.tag.push_str(byte_text(lower).as_str())
+            } else if c == 47 {
+                self.mode = Mode.CloseTag
+            } else if c == 33 {
+                self.mode = Mode.Bang
+                self.dashes = 0
+            } else if c == 60 {
+                self.mode = Mode.TagOpen
+            } else {
+                self.mode = Mode.Text
+            }
+        } else if self.mode == Mode.TagName {
+            if space || c == 47 {
+                self.mode = Mode.InTag
+            } else if c == 62 {
+                self.end_tag()
+            } else {
+                self.tag.push_str(byte_text(lower).as_str())
+            }
+        } else if self.mode == Mode.CloseTag {
+            if c == 62 {
+                self.mode = Mode.Text
+            }
+        } else if self.mode == Mode.InTag {
+            if c == 62 {
+                self.end_tag()
+            } else if !space && c != 47 {
+                self.mode = Mode.AttrName
+                self.attr = byte_text(lower)
+            }
+        } else if self.mode == Mode.AttrName {
+            if c == 61 {
+                self.mode = Mode.BeforeValue
+                self.quote = 0
+            } else if space {
+                self.mode = Mode.AfterName
+            } else if c == 62 {
+                self.end_tag()
+            } else if c == 47 {
+                self.mode = Mode.InTag
+            } else {
+                self.attr.push_str(byte_text(lower).as_str())
+            }
+        } else if self.mode == Mode.AfterName {
+            if c == 61 {
+                self.mode = Mode.BeforeValue
+                self.quote = 0
+            } else if c == 62 {
+                self.end_tag()
+            } else if !space {
+                self.mode = Mode.AttrName
+                self.attr = byte_text(lower)
+            }
+        } else if self.mode == Mode.BeforeValue {
+            if c == 34 || c == 39 {
+                self.mode = Mode.Value
+                self.quote = c
+                self.value_len = 0
+            } else if c == 62 {
+                self.end_tag()
+            } else if !space {
+                self.mode = Mode.Value
+                self.quote = 0
+                self.value_len = 1
+            }
+        } else if self.mode == Mode.Value {
+            if self.quote != 0 {
+                if c == self.quote {
+                    self.mode = Mode.InTag
+                } else {
+                    self.value_len += 1
+                }
+            } else if space {
+                self.mode = Mode.InTag
+            } else if c == 62 {
+                self.end_tag()
+            } else {
+                self.value_len += 1
+            }
+        } else if self.mode == Mode.Bang {
+            if c == 45 {
+                self.dashes += 1
+                if self.dashes == 2 {
+                    self.mode = Mode.Comment
+                    self.dashes = 0
+                }
+            } else if c == 62 {
+                self.mode = Mode.Text
+            }
+        } else if self.mode == Mode.Comment {
+            if c == 45 {
+                self.dashes += 1
+            } else if c == 62 && self.dashes >= 2 {
+                self.mode = Mode.Text
+                self.dashes = 0
+            } else {
+                self.dashes = 0
+            }
+        } else {
+            // Script, Style, and RcData end at `</tag`.
+            let name = if self.mode == Mode.Script {
+                "</script"
+            } else if self.mode == Mode.Style {
+                "</style"
+            } else if self.tag.as_str() == "title" {
+                "</title"
+            } else {
+                "</textarea"
+            }
+            if self.raw.len() > 0 || c == 60 {
+                self.raw.push_str(byte_text(lower).as_str())
+                let raw = self.raw.clone()
+                if raw.as_str() == name {
+                    self.mode = Mode.CloseTag
+                    self.raw.clear()
+                    return
+                }
+                if !name.starts_with(raw.as_str()) {
+                    self.raw.clear()
+                    if c == 60 {
+                        self.raw.push_str("<")
+                    }
+                }
+            }
+            if self.mode == Mode.Script && self.raw.len() == 0 {
+                // Follow JavaScript string literals, to know whether a value lands inside one.
+                if self.js_quote != 0 {
+                    if self.js_escaped {
+                        self.js_escaped = false
+                    } else if c == 92 {
+                        self.js_escaped = true
+                    } else if c == self.js_quote {
+                        self.js_quote = 0
+                    }
+                } else if c == 34 || c == 39 || c == 96 {
+                    self.js_quote = c
+                }
+            }
+        }
+    }
+
+    /// Notes that a value of `len` bytes was written by an interpolation.
+    fn wrote(&mut self, len: usize) {
+        if self.mode == Mode.BeforeValue {
+            self.mode = Mode.Value
+            self.quote = 0
+            self.value_len = len
+        } else if self.mode == Mode.Value {
+            self.value_len += len
+        }
+    }
+
+    /// The text of `value` made safe for the place the output is in, or why it cannot go there.
+    fn escape(&mut self, value: &Value): Result<String, String> {
+        let text = value.text()
+        let safe = match *value {
+            Value.Safe(_) => true,
+            _ => false,
+        }
+        let mode = self.mode
+        let out = if safe {
+            text
+        } else if mode == Mode.Text || mode == Mode.RcData {
+            html.escape_text(text.as_str())
+        } else if mode == Mode.Value || mode == Mode.BeforeValue {
+            self.attribute(value, text.as_str())?
+        } else if mode == Mode.Script {
+            let mut out = String.new()
+            if self.js_quote != 0 {
+                write_escaped(text.as_str(), true, &mut out)
+            } else {
+                out.push_str(" ")
+                write_json(value, true, &mut out)
+                out.push_str(" ")
+            }
+            out
+        } else if mode == Mode.Style {
+            css_value(text.as_str())
+        } else {
+            return Result.Err(
+                String.from(
+                    "cannot write a value here: the output is inside a tag name, an attribute name, or a comment",
+                ),
+            )
+        }
+        self.wrote(out.len())
+        Result.Ok(out)
+    }
+
+    priv fn attribute(&self, value: &Value, text: str): Result<String, String> {
+        let attr = self.attr.clone()
+        let name = attr.as_str()
+        if name.starts_with("on") {
+            return Result.Err(
+                "cannot write a value in the event handler attribute `{name}`; build the handler with `safe` if it is trusted",
+            )
+        }
+        let at_start = self.mode == Mode.BeforeValue || self.value_len == 0
+        let mut out = String.new()
+        if name == "style" {
+            out.push_str(css_value(text).as_str())
+        } else if is_url_attribute(name) {
+            if at_start {
+                // The scheme decides what a URL does, so only a known-safe one is written.
+                let scheme = html.url_scheme(text)
+                let ok = match scheme {
+                    Option.None => true,
+                    Option.Some(s) =>
+                        s.as_str() == "http"
+                        || s.as_str() == "https"
+                        || s.as_str() == "mailto"
+                        || s.as_str() == "tel"
+                        || s.as_str() == "ftp",
+                }
+                if ok {
+                    out.push_str(html.escape_attr(text).as_str())
+                } else {
+                    out.push_str("#ZburdinZ")
+                }
+            } else {
+                out.push_str(percent_encode(text).as_str())
+            }
+        } else {
+            out.push_str(html.escape_attr(text).as_str())
+        }
+        if self.mode == Mode.BeforeValue || self.quote == 0 {
+            // Unquoted: a space, `=`, or backtick would end the value or start something else.
+            let mut safe = String.new()
+            for c in out.chars() {
+                if c == ' ' || c == '=' || c == '`' || c == '\t' || c == '\n' || c == '\r' {
+                    safe.push_str("&#{c as u32};")
+                } else {
+                    safe.push(c)
+                }
+            }
+            return Result.Ok(safe)
+        }
+        let _ = value
+        Result.Ok(out)
+    }
+}
+
+priv fn is_url_attribute(name: str): bool {
+    for known in [
+        "href",
+        "src",
+        "action",
+        "formaction",
+        "poster",
+        "cite",
+        "background",
+        "data",
+        "longdesc",
+        "manifest",
+        "ping",
+        "xlink:href",
+    ] {
+        if name == known {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_alpha(c: u8): bool {
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+priv fn byte_text(c: u8): String {
+    let mut out = String.new()
+    out.push((c as u32).to_char().unwrap())
+    out
+}
+
+/// Percent-encodes everything but the unreserved characters, as for a URL component.
+fn percent_encode(text: str): String {
+    let digits = "0123456789ABCDEF"
+    let mut out = String.new()
+    for c in text.as_bytes().iter() {
+        if (c >= 48 && c <= 57)
+            || (c >= 65 && c <= 90)
+            || (c >= 97 && c <= 122)
+            || c == 45
+            || c == 46
+            || c == 95
+            || c == 126 {
+            out.push((c as u32).to_char().unwrap())
+        } else {
+            out.push_str("%")
+            out.push_str(digits[((c >> 4) & 15) as usize..((c >> 4) & 15) as usize + 1])
+            out.push_str(digits[(c & 15) as usize..(c & 15) as usize + 1])
+        }
+    }
+    out
+}
+
+// A CSS value: letters, digits, and a few harmless characters pass; anything else makes the whole value harmless.
+priv fn css_value(text: str): String {
+    for c in text.as_bytes().iter() {
+        let ok =
+            (c >= 48 && c <= 57)
+            || (c >= 65 && c <= 90)
+            || (c >= 97 && c <= 122)
+            || c == 32
+            || c == 35
+            || c == 37
+            || c == 44
+            || c == 45
+            || c == 46
+        if !ok {
+            return String.from("ZburdinZ")
+        }
+    }
+    text.to_string()
+}

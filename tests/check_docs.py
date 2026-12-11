@@ -56,6 +56,8 @@ def check_links() -> None:
         # `website/` is the published site: its links are addresses in the built site (`/guide/ownership/`), which
         # `website/scripts/check-links.mjs` checks against the build, not files in the tree.
         if ".git" not in path.parts and "target" not in path.parts and "website" not in path.parts
+        # `tests/markdown` holds the Markdown package's inputs: hostile and malformed links are the point of them.
+        and path.relative_to(harness.ROOT).parts[:2] != ("tests", "markdown")
     ]
     for path in files:
         directory = path.parent

@@ -1,0 +1,546 @@
+use html
+
+// The HTML renderer (issue #545; spec/markdown.md, MD7-MD9). It walks the events of a document and writes HTML in the
+// form the CommonMark specification's examples use: a newline after each block, `<br />`, `<hr />`, and `<img ... />`.
+// Raw HTML and URLs go through the safety options before they are written.
+
+use ast.{Alignment, Document, NodeKind, Options, RawHtml}
+
+priv struct Writer {
+    out: String,
+    // While an image's description is written, tags are not: only its text is.
+    disable_tags: usize,
+}
+
+Writer {
+    priv fn lit(&mut self, text: str) {
+        self.out.push_str(text)
+    }
+
+    priv fn cr(&mut self) {
+        if self.out.len() > 0 && !self.out.ends_with("\n") {
+            self.out.push('\n')
+        }
+    }
+
+    priv fn tag(&mut self, text: str) {
+        if self.disable_tags == 0 {
+            self.out.push_str(text)
+        }
+    }
+}
+
+/// Writes a document as HTML. With `RawHtml.Sanitize` the whole page is written with its raw HTML in place and then
+/// passed through an `html.Sanitizer` that allows what the renderer itself writes, so raw HTML can be neither dangerous
+/// nor unbalanced; the result is the sanitizer's HTML5 form (`<br>`, `<hr>`, no whitespace between top-level blocks).
+fn render_html(doc: &Document, options: &Options): String {
+    if options.raw_html == RawHtml.Sanitize {
+        let mut inner = (*options).clone()
+        inner.raw_html = RawHtml.Allow
+        inner.tag_filter = false
+        let page = render_plain(doc, &inner)
+        return page_sanitizer(options).clean(page.as_str())
+    }
+    render_plain(doc, options)
+}
+
+// The sanitizer for `RawHtml.Sanitize`: the default allowlist plus what the renderer writes for tables, task lists,
+// footnotes, and fenced code, and the URL schemes of the options.
+priv fn page_sanitizer(options: &Options): html.Sanitizer {
+    let mut s = html.Sanitizer.new()
+    for tag in ["section", "sup", "input", "thead", "tbody"] {
+        let _ = s.allow_tag(tag)
+    }
+    for pair in [
+        ("input", "type"),
+        ("input", "checked"),
+        ("input", "disabled"),
+        ("th", "align"),
+        ("td", "align"),
+        ("code", "class"),
+        ("section", "class"),
+        ("section", "data-footnotes"),
+        ("sup", "class"),
+        ("li", "id"),
+        ("a", "id"),
+        ("a", "class"),
+        ("a", "data-footnote-ref"),
+        ("a", "data-footnote-backref"),
+        ("a", "data-footnote-backref-idx"),
+        ("a", "aria-label"),
+        ("ol", "start"),
+    ] {
+        let _ = s.allow_attr(pair.0, pair.1)
+    }
+    s.set_link_rel(Option.None)
+    for scheme in options.allowed_schemes.iter() {
+        let _ = s.allow_scheme(scheme.as_str())
+    }
+    s
+}
+
+priv fn render_plain(doc: &Document, options: &Options): String {
+    let mut w = Writer { out: String.new(), disable_tags: 0 }
+    let events = doc.events()
+    let mut skip: usize = 0
+    for event in events.iter() {
+        let id = event.node
+        let kind = doc.kind(id)
+        // Footnote definitions are written at the end, in the order they are referenced.
+        if kind == NodeKind.FootnoteDefinition {
+            if event.entering {
+                skip += 1
+            } else {
+                skip -= 1
+            }
+            continue
+        }
+        if skip > 0 {
+            continue
+        }
+        render_node(doc, options, &mut w, id, event.entering)
+    }
+    if doc.footnotes.len() > 0 {
+        render_footnotes(doc, options, &mut w)
+    }
+    w.out
+}
+
+priv fn render_node(doc: &Document, options: &Options, w: &mut Writer, id: usize, entering: bool) {
+    let node = &doc.nodes[id]
+    match node.kind {
+        NodeKind.Document => {}
+        NodeKind.Text => {
+            if entering {
+                w.lit(escape(node.literal.as_str()).as_str())
+            }
+        }
+        NodeKind.SoftBreak => {
+            if entering {
+                if options.hard_breaks {
+                    w.tag("<br />")
+                }
+                w.lit("\n")
+            }
+        }
+        NodeKind.HardBreak => {
+            if entering {
+                w.tag("<br />")
+                w.cr()
+                if w.disable_tags > 0 {
+                    w.lit("\n")
+                }
+            }
+        }
+        NodeKind.Code => {
+            if entering {
+                w.tag("<code>")
+                w.lit(escape(node.literal.as_str()).as_str())
+                w.tag("</code>")
+            }
+        }
+        NodeKind.HtmlInline => {
+            if entering {
+                let text = raw_html(options, node.literal.as_str(), false)
+                if w.disable_tags == 0 {
+                    w.lit(text.as_str())
+                }
+            }
+        }
+        NodeKind.HtmlBlock => {
+            if entering {
+                w.cr()
+                w.lit(raw_html(options, node.literal.as_str(), true).as_str())
+                w.cr()
+            }
+        }
+        NodeKind.Emphasis => w.tag(if entering { "<em>" } else { "</em>" }),
+        NodeKind.Strong => w.tag(if entering { "<strong>" } else { "</strong>" }),
+        NodeKind.Strikethrough => w.tag(if entering { "<del>" } else { "</del>" }),
+        NodeKind.Link => {
+            if entering {
+                let mut tag = String.new()
+                tag.push_str("<a")
+                if url_allowed(options, node.destination.as_str()) {
+                    tag.push_str(" href=\"")
+                    tag.push_str(escape(node.destination.as_str()).as_str())
+                    tag.push('"')
+                }
+                if node.title.len() > 0 {
+                    tag.push_str(" title=\"")
+                    tag.push_str(escape(node.title.as_str()).as_str())
+                    tag.push('"')
+                }
+                tag.push('>')
+                w.tag(tag.as_str())
+            } else {
+                w.tag("</a>")
+            }
+        }
+        NodeKind.Image => {
+            if entering {
+                if w.disable_tags == 0 {
+                    let mut tag = String.new()
+                    tag.push_str("<img src=\"")
+                    if url_allowed(options, node.destination.as_str()) {
+                        tag.push_str(escape(node.destination.as_str()).as_str())
+                    }
+                    tag.push_str("\" alt=\"")
+                    w.lit(tag.as_str())
+                }
+                w.disable_tags += 1
+            } else {
+                w.disable_tags -= 1
+                if w.disable_tags == 0 {
+                    if node.title.len() > 0 {
+                        w.lit("\" title=\"")
+                        w.lit(escape(node.title.as_str()).as_str())
+                    }
+                    w.lit("\" />")
+                }
+            }
+        }
+        NodeKind.Paragraph => {
+            let parent = node.parent
+            let tight = parent != ast_none() && doc.nodes[parent].parent != ast_none() && in_tight_list(doc, parent)
+            if tight {
+                return
+            }
+            if entering {
+                w.cr()
+                w.tag("<p>")
+            } else {
+                w.tag("</p>")
+                w.cr()
+            }
+        }
+        NodeKind.Heading => {
+            let level = node.number
+            if entering {
+                w.cr()
+                w.tag("<h{level}>")
+            } else {
+                w.tag("</h{level}>")
+                w.cr()
+            }
+        }
+        NodeKind.CodeBlock => {
+            if entering {
+                w.cr()
+                let mut tag = String.new()
+                tag.push_str("<pre><code")
+                let word = first_word(node.info.as_str())
+                if word.len() > 0 {
+                    tag.push_str(" class=\"language-")
+                    tag.push_str(escape(word.as_str()).as_str())
+                    tag.push('"')
+                }
+                tag.push('>')
+                w.lit(tag.as_str())
+                w.lit(escape(node.literal.as_str()).as_str())
+                w.lit("</code></pre>")
+                w.cr()
+            }
+        }
+        NodeKind.ThematicBreak => {
+            if entering {
+                w.cr()
+                w.lit("<hr />")
+                w.cr()
+            }
+        }
+        NodeKind.BlockQuote => {
+            if entering {
+                w.cr()
+                w.lit("<blockquote>")
+                w.cr()
+            } else {
+                w.cr()
+                w.lit("</blockquote>")
+                w.cr()
+            }
+        }
+        NodeKind.List => {
+            let name = if node.ordered { "ol" } else { "ul" }
+            if entering {
+                w.cr()
+                if node.ordered && node.number != 1 {
+                    let first = node.number
+                    w.lit("<ol start=\"{first}\">")
+                } else {
+                    w.lit("<{name}>")
+                }
+                w.cr()
+            } else {
+                w.cr()
+                w.lit("</{name}>")
+                w.cr()
+            }
+        }
+        NodeKind.Item => {
+            if entering {
+                w.cr()
+                w.lit("<li>")
+            } else {
+                w.lit("</li>")
+                w.cr()
+            }
+        }
+        NodeKind.TaskMarker => {
+            if entering {
+                if node.checked {
+                    w.lit("<input checked=\"\" disabled=\"\" type=\"checkbox\"> ")
+                } else {
+                    w.lit("<input disabled=\"\" type=\"checkbox\"> ")
+                }
+            }
+        }
+        NodeKind.Table => {
+            if entering {
+                w.cr()
+                w.lit("<table>")
+                w.cr()
+            } else {
+                if doc.nodes[id].first_child != doc.nodes[id].last_child {
+                    w.lit("</tbody>")
+                    w.cr()
+                }
+                w.lit("</table>")
+                w.cr()
+            }
+        }
+        NodeKind.TableRow => {
+            if entering {
+                if node.header {
+                    w.lit("<thead>")
+                    w.cr()
+                } else if doc.nodes[node.parent].first_child != id
+                    && doc.nodes[doc.nodes[node.parent].first_child].next == id {
+                    w.lit("<tbody>")
+                    w.cr()
+                }
+                w.lit("<tr>")
+                w.cr()
+            } else {
+                w.lit("</tr>")
+                w.cr()
+                if node.header {
+                    w.lit("</thead>")
+                    w.cr()
+                }
+            }
+        }
+        NodeKind.TableCell => {
+            let name = if node.header { "th" } else { "td" }
+            if entering {
+                let align = match node.alignment {
+                    Alignment.Left => " align=\"left\"",
+                    Alignment.Center => " align=\"center\"",
+                    Alignment.Right => " align=\"right\"",
+                    Alignment.None => "",
+                }
+                w.lit("<{name}{align}>")
+            } else {
+                w.lit("</{name}>")
+                w.cr()
+            }
+        }
+        NodeKind.FootnoteReference => {
+            if entering {
+                let number = node.number
+                let uses = node.padding
+                let reference = if uses > 1 { "{number}-{uses}" } else { "{number}" }
+                w.lit(
+                    "<sup class=\"footnote-ref\"><a href=\"#fn-{number}\" id=\"fnref-{reference}\" data-footnote-ref>{number}</a></sup>",
+                )
+            }
+        }
+        NodeKind.FootnoteDefinition => {}
+    }
+}
+
+priv fn ast_none(): usize {
+    18446744073709551615
+}
+
+// Whether the paragraph's parent is an item of a tight list.
+priv fn in_tight_list(doc: &Document, item: usize): bool {
+    let list = doc.nodes[item].parent
+    doc.nodes[item].kind == NodeKind.Item
+        && list != ast_none()
+        && doc.nodes[list].kind == NodeKind.List
+        && doc.nodes[list].tight
+}
+
+// The footnotes section: each referenced definition, in the order of first reference, with links back to its references.
+priv fn render_footnotes(doc: &Document, options: &Options, w: &mut Writer) {
+    w.cr()
+    w.lit("<section class=\"footnotes\" data-footnotes>")
+    w.cr()
+    w.lit("<ol>")
+    w.cr()
+    let mut index: usize = 0
+    while index < doc.footnotes.len() {
+        let definition = doc.footnotes[index]
+        let number = index + 1
+        w.lit("<li id=\"fn-{number}\">")
+        w.cr()
+        let mut inner = Writer { out: String.new(), disable_tags: 0 }
+        let mut child = doc.nodes[definition].first_child
+        while child != ast_none() {
+            render_subtree(doc, options, &mut inner, child)
+            child = doc.nodes[child].next
+        }
+        let mut backrefs = String.new()
+        let uses = doc.footnote_uses[index] as usize
+        let mut use_index: usize = 1
+        while use_index <= uses {
+            let reference = if use_index > 1 { "{number}-{use_index}" } else { "{number}" }
+            let label = if use_index > 1 { "{number}-{use_index}" } else { "{number}" }
+            let mut marker = String.new()
+            if use_index > 1 {
+                marker = "<sup class=\"footnote-ref\">{use_index}</sup>"
+            }
+            let link = " <a href=\"#fnref-{reference}\" class=\"footnote-backref\" data-footnote-backref data-footnote-backref-idx=\"{label}\" aria-label=\"Back to reference {label}\">↩{marker}</a>"
+            backrefs.push_str(link.as_str())
+            use_index += 1
+        }
+        if inner.out.ends_with("</p>\n") {
+            let cut = inner.out.len() - 5
+            let body = inner.out[0..cut].to_string()
+            w.lit(body.as_str())
+            w.lit(backrefs.as_str())
+            w.lit("</p>\n")
+        } else {
+            w.lit(inner.out.as_str())
+            let only = backrefs.trim().to_string()
+            w.lit("<p>{only}</p>\n")
+        }
+        w.lit("</li>")
+        w.cr()
+        index += 1
+    }
+    w.lit("</ol>")
+    w.cr()
+    w.lit("</section>")
+    w.cr()
+}
+
+// Renders `id` and everything under it.
+priv fn render_subtree(doc: &Document, options: &Options, w: &mut Writer, id: usize) {
+    let mut stack = List<(usize, bool)>.new()
+    stack.push((id, true))
+    while !stack.is_empty() {
+        let (current, entering) = stack.pop().unwrap()
+        render_node(doc, options, w, current, entering)
+        if entering {
+            stack.push((current, false))
+            let mut child = doc.nodes[current].last_child
+            while child != ast_none() {
+                stack.push((child, true))
+                child = doc.nodes[child].previous
+            }
+        }
+    }
+}
+
+/// Escapes text for HTML: `&`, `<`, `>`, and `"`.
+fn escape(text: str): String {
+    let bytes = text.as_bytes()
+    let mut out = String.new()
+    let mut start: usize = 0
+    let mut i: usize = 0
+    while i < bytes.len() {
+        let replacement = match bytes[i] {
+            38 => "&amp;",
+            60 => "&lt;",
+            62 => "&gt;",
+            34 => "&quot;",
+            _ => "",
+        }
+        if replacement.len() > 0 {
+            out.push_str(text[start..i])
+            out.push_str(replacement)
+            start = i + 1
+        }
+        i += 1
+    }
+    out.push_str(text[start..text.len()])
+    out
+}
+
+// The first word of an info string, which names the language.
+priv fn first_word(info: str): String {
+    let mut out = String.new()
+    for c in info.chars() {
+        if c == ' ' || c == '\t' {
+            break
+        }
+        out.push(c)
+    }
+    out
+}
+
+// Whether a URL is kept: any URL when unsafe URLs are allowed, otherwise one with no scheme or an allowed one.
+priv fn url_allowed(options: &Options, url: str): bool {
+    if options.unsafe_urls {
+        return true
+    }
+    match html.url_scheme(url) {
+        Option.Some(scheme) => options.allowed_schemes.contains(&scheme),
+        Option.None => true,
+    }
+}
+
+// Raw HTML as the options say: omitted, escaped, sanitized, or as it is (with the GFM tag filter if asked).
+priv fn raw_html(options: &Options, text: str, _block: bool): String {
+    match options.raw_html {
+        RawHtml.Omit => String.from("<!-- raw HTML omitted -->"),
+        RawHtml.Escape => escape(text),
+        RawHtml.Sanitize => text.to_string(),
+        RawHtml.Allow => if options.tag_filter { tag_filter(text) } else { text.to_string() }
+    }
+}
+
+// The GFM tag filter: the `<` of a disallowed tag is written `&lt;`.
+priv fn tag_filter(text: str): String {
+    let bytes = text.as_bytes()
+    let mut out = String.new()
+    let mut start: usize = 0
+    let mut i: usize = 0
+    while i < bytes.len() {
+        if bytes[i] == 60 {
+            let mut j = i + 1
+            if j < bytes.len() && bytes[j] == 47 {
+                j += 1
+            }
+            let name_start = j
+            while j < bytes.len() && ((bytes[j] >= 65 && bytes[j] <= 90) || (bytes[j] >= 97 && bytes[j] <= 122)) {
+                j += 1
+            }
+            let name = text[name_start..j].to_lowercase()
+            let ends =
+                j >= bytes.len()
+                || bytes[j] == 62
+                || bytes[j] == 47
+                || bytes[j] == 32
+                || bytes[j] == 9
+                || bytes[j] == 10
+            if ends && is_filtered(name.as_str()) {
+                out.push_str(text[start..i])
+                out.push_str("&lt;")
+                start = i + 1
+            }
+        }
+        i += 1
+    }
+    out.push_str(text[start..text.len()])
+    out
+}
+
+priv fn is_filtered(name: str): bool {
+    match name {
+        "title" | "textarea" | "style" | "xmp" | "iframe" | "noembed" | "noframes" | "script" | "plaintext" => true,
+        _ => false,
+    }
+}

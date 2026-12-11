@@ -1,0 +1,2 @@
+<div>{{ html|safe }}</div><div>{{ html }}</div><div>{{ html|e }}</div><div>{{ html|e|safe }}</div><div>{{ ("<b>" ~ name)|e }}</div><div>{{ name|e|upper }}</div>
+<{{ tag|safe }} class="x">z</{{ tag|safe }}>

@@ -1,0 +1,6 @@
+{{ "hello world"|upper }}|{{ "Hello"|lower }}|{{ "hello WORLD"|capitalize }}|{{ "the quick fox"|title }}
+{{ "  padded  "|trim }}|{{ items|length }}|{{ "héllo"|length }}|{{ items|join(", ") }}|{{ items|join }}
+{{ items|first }}|{{ items|last }}|{{ items|reverse|join("") }}|{{ nums|sort|join(",") }}|{{ words|sort|join(",") }}
+{{ "a-b-c"|replace("-", "+") }}|{{ "abcdefghij"|truncate(5) }}|{{ "abcdefghij"|truncate(5, "!") }}|{{ "short"|truncate(10) }}
+{{ "a b&c"|urlencode }}|{{ map|json }}|{{ (-5)|abs }}|{{ "42"|int + 1 }}|{{ "2.5"|float }}|{{ 2.5|round }}|{{ map|keys|join(",") }}
+{{ missing|default("fallback") }}|{{ none_value|default("was none") }}|{{ "" |default("empty", true) }}|{{ 7|string }}

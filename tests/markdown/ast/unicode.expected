@@ -1,0 +1,11 @@
+Document 0..51
+  Heading 0..11 level=1
+    Text 2..11 "Café ☃"
+  Paragraph 13..51
+    Emphasis 13..21
+      Text 14..20 "héllo"
+    Text 21..34 " wörld 😀 "
+    Code 34..38 "ñ"
+    Text 38..39 " "
+    Link 39..51 dest="/%C3%BC" title=""
+      Text 40..45 "lïnk"

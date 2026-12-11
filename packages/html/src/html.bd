@@ -1,0 +1,25 @@
+//! HTML parsing, querying, escaping, and sanitizing (issue #1309; spec/html.md).
+//!
+//! `parse` reads HTML into a `Document`, a tree of elements, text, comments, and a doctype kept in one list and
+//! addressed by `usize` ids. The tree is queried by tag, id, class, and attribute, and written back with `to_html`.
+//! `escape_text` and `escape_attr` make text safe to put in a page; `Sanitizer` and `sanitize` make untrusted HTML safe
+//! to show, by keeping only what an allowlist names.
+
+use dom.{Attribute, Document, NodeKind, ROOT, is_raw_text, is_void}
+use entities
+use escape.{decode, escape_attr, escape_text, reference, unescape}
+use parser.parse
+use sanitize.{Sanitizer, sanitize, url_scheme}
+
+/// The characters a named character reference stands for. `name` is the reference's name with its closing semicolon, as
+/// in `"amp;"` or `"NotEqualTilde;"`; the result is `None` for a name the HTML Standard does not define. Some names
+/// stand for two code points.
+///
+/// ```
+/// # use html
+/// assert_eq(html.entity("copy;"), Option.Some(String.from("©")))
+/// assert_eq(html.entity("nonesuch;"), Option.None)
+/// ```
+fn entity(name: str): Option<String> {
+    entities.lookup(name)
+}

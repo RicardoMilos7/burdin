@@ -1,0 +1,5 @@
+<p><a href="http://a.test">http</a> <a href="https://a.test">https</a> <a href="mailto:a@b.test">mail</a> <a href="/path">rel</a> <a href="#top">anchor</a></p>
+<p><a>js</a> <a>JS</a> <a>vb</a> <a>data</a> <a>file</a></p>
+<p><img src="https://a.test/i.png" alt="ok" /> <img src="" alt="bad" /> <img src="" alt="data" /></p>
+<p><a>javascript:alert(1)</a> <a href="https://ok.test">https://ok.test</a></p>
+<p><a href="https://ok.test/ref">ref</a> <a>bad ref</a></p>

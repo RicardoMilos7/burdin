@@ -1,0 +1,15 @@
+Document 0..60
+  Paragraph 0..17
+    Text 0..4 "Text"
+    FootnoteReference 4..8 label="a" number=1
+    Text 8..12 " and"
+    FootnoteReference 12..16 label="b" number=2
+    Text 16..17 "."
+  FootnoteDefinition 19..32 label="a"
+    Paragraph 25..32
+      Text 25..32 "Note A."
+  FootnoteDefinition 33..60 label="b"
+    Paragraph 39..60
+      Text 39..45 "Note B"
+      SoftBreak 45..46
+      Text 50..60 "continued."

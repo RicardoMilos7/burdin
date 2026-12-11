@@ -80,7 +80,10 @@ not updated and may disagree with the repository.
    volumes, unpacking and its path rule, links, and the errors, `spec/tempfile.md` is the `tempfile` package: temporary files and
    directories, their names and permissions, and persisting by atomic rename, `spec/mmap.md` is the `mmap` package: memory
    maps, their views, and what a truncated mapped file does, `spec/filelock.md` is the `filelock` package: advisory
-   file locks, `spec/x509.md`
+   file locks, `spec/html.md` is the `html` package: the tolerant parser (a subset of WHATWG), queries, escaping, and the
+   default-deny sanitizer, `spec/markdown.md` is the `markdown` package: CommonMark 0.31.2 and GFM, source spans, and
+   safe HTML, `spec/template.md` is the `template` package: the Jinja-like syntax, contextual auto-escaping, and
+   errors with a place, `spec/x509.md`
    is the `x509` package: DER, `derive Asn1`, PEM, keys, certificates, CRLs, CSRs, PKCS#12 import, RFC 5280 path
    validation, and certificate generation, and why it is an experiment, not a security claim, `spec/args.md` is the `args`
    package: the `Command`/`Arg` builder, the parsing rules, environment fallbacks, the help and error texts, `derive Args`,
@@ -177,6 +180,9 @@ python3 tests/check_archive.py           check the `archive` official package: ~
 python3 tests/check_tempfile.py          check the `tempfile` official package: the persisted fixture (tests/tempfile), owner-only modes, removal on drop, and its official pin
 python3 tests/check_mmap.py              check the `mmap` official package: the mapped fixture's hash (tests/mmap), writable maps, truncation, the view-lifetime errors, and its official pin
 python3 tests/check_filelock.py          check the `filelock` official package: a holder, `try_lock`, and a waiting `lock` in three processes, and its official pin
+python3 tests/check_html.py              check the `html` official package: the golden trees (tests/html/tree), the sanitizer fixtures (tests/html/sanitize), and its official pin
+python3 tests/check_markdown.py          check the `markdown` official package: the 652 CommonMark and the GFM examples (tests/markdown), spans, golden trees, the safe modes, the XSS corpus, and its official pin
+python3 tests/check_template.py          check the `template` official package: the cases in tests/template/cases, the escaping corpus, the implicit `use template` load, and its official pin
 python3 tests/check_x509.py              check the `x509` official package: ~160 OpenSSL-made fixtures (tests/x509), generated objects read back by OpenSSL, the implicit `use x509` load, and its official pin
 python3 tests/check_args.py              check the `args` official package: the parse, derive, help, completion, and man-page fixtures (tests/args), exit statuses, shell syntax checks, the implicit `use args` load, and its official pin
 python3 tests/check_link.py              check the `[link]` manifest table: a dependency's libraries reach the link by name, target tables, and the manifest errors (needs a built driver)

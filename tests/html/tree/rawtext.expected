@@ -1,0 +1,17 @@
+| <script>
+|   "if (a < b && c > d) { document.write("<p>hi</p>") }"
+| <style>
+|   "a > b { }"
+| <script>
+|   type="x"
+|   "one"
+| "two
+"
+| <textarea>
+|   "<b>not bold</b> &"
+| <title>
+|   "t < u"
+| <xmp>
+|   "<b>raw"
+| <script>
+|   "unterminated"

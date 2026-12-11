@@ -1,0 +1,49 @@
+//! A text and HTML template engine (issue #546; spec/template.md).
+//!
+//! A template is text with `{{ expression }}` interpolations, `{% if %}`, `{% for %}`, `{% set %}`, `{% include %}`,
+//! `{% extends %}` and `{% block %}` statements, `{# comments #}`, and filters (`{{ name | upper }}`). The syntax is
+//! Jinja-like (decision TP1).
+//!
+//! In an `Environment.html()` every interpolation is escaped for the place it lands in the page: text, an attribute
+//! value, a URL, a script, or a style. A missing variable is an error, and every error names the template, the line,
+//! and the column. Templates are read at run time (`Environment.add`, or from a directory with `set_dir`); a template
+//! compiled into the program with `embed` is added from its constant, and `Environment.missing` finds the variables a
+//! context lacks before anything is rendered.
+//!
+//! ```
+//! # use template
+//! let ctx = template.Context.from_json("{{\"items\": [\"a<b\", \"c\"]}}").unwrap()
+//! let page = template.render_html("<ul>{{% for i in items %}}<li>{{{{ i }}}}</li>{{% endfor %}}</ul>", &ctx).unwrap()
+//! assert_eq(page, String.from("<ul><li>a&lt;b</li><li>c</li></ul>"))
+//! ```
+
+use context.{HtmlState, percent_encode}
+use environment.Environment
+use errors.TemplateError
+use syntax.Template
+use value.{Context, Value}
+
+/// Renders template text as plain text, with nothing escaped.
+///
+/// ```
+/// # use template
+/// let ctx = template.Context.new().with("name", template.Value.str("Ada"))
+/// assert_eq(template.render("Hello, {{{{ name | upper }}}}!", &ctx).unwrap(), String.from("Hello, ADA!"))
+/// ```
+fn render(source: str, ctx: &Context): Result<String, TemplateError> {
+    let mut env = Environment.text()
+    env.render_str(source, ctx)
+}
+
+/// Renders template text as HTML, escaping each interpolation for the context it is in.
+///
+/// ```
+/// # use template
+/// let ctx = template.Context.new().with("q", template.Value.str("\" onmouseover=\"x"))
+/// assert_eq(template.render_html("<input value=\"{{{{ q }}}}\">", &ctx).unwrap(),
+///     String.from("<input value=\"&quot; onmouseover=&quot;x\">"))
+/// ```
+fn render_html(source: str, ctx: &Context): Result<String, TemplateError> {
+    let mut env = Environment.html()
+    env.render_str(source, ctx)
+}

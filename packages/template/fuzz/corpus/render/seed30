@@ -1,0 +1,9 @@
+<a href="{{ safe }}">1</a>
+<a href="{{ js }}">2</a>
+<a href="{{ JS }}">3</a>
+<a href="{{ data }}">4</a>
+<a href="{{ rel }}">5</a>
+<a href="/search?q={{ q }}&amp;page={{ n }}">6</a>
+<a href='{{ mail }}'>7</a>
+<a href=" jav&#x61;script:alert(1)">8</a>
+<img src="{{ js }}"><form action="{{ js }}"><iframe src="{{ js }}"></iframe></form>

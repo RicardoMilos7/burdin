@@ -1,0 +1,3 @@
+{% set greeting = "Hello" %}{{ greeting }}, {{ name }}!
+{% set total = 0 %}{% for n in nums %}{% set total = total + n %}{{ total }} {% endfor %}| after loop: {{ total }}
+{% set full = first ~ " " ~ last %}{{ full }}|{{ 2 + 3 * 4 }}|{{ (2 + 3) * 4 }}|{{ 10 - 4 - 3 }}|{{ 7 % 4 }}|{{ 7 / 2 }}|{{ -2 * -3 }}|{{ "a" + "b" }}|{{ [1, 2] + [3] }}|{{ items[0] }}|{{ items[-1] }}|{{ map["k"] }}|{{ map.k }}

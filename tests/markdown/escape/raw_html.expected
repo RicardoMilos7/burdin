@@ -1,0 +1,6 @@
+<p>Inline &lt;b&gt;bold&lt;/b&gt; and &lt;script&gt;alert(1)&lt;/script&gt; here.</p>
+&lt;div onclick=&quot;x()&quot;&gt;
+block &lt;script&gt;alert(2)&lt;/script&gt;
+&lt;/div&gt;
+&lt;!-- a comment --&gt;
+<p>text &lt;!-- inline comment --&gt; text</p>

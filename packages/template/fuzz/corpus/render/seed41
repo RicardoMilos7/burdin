@@ -1,0 +1,4 @@
+{% if a %}a{% endif %}|{% if b %}b{% else %}not b{% endif %}|{% if c == 1 %}one{% elif c == 2 %}two{% elif c == 3 %}three{% else %}many{% endif %}
+{% if a and not b %}and-not{% endif %}|{% if b or a %}or{% endif %}|{% if items %}has{% endif %}|{% if empty %}no{% else %}empty-false{% endif %}
+{{ a and "yes" }}|{{ b or "fallback" }}|{{ 1 < 2 }}|{{ "a" < "b" }}|{{ 3 >= 3 }}|{{ 1 != 2 }}|{{ 2 in items }}|{{ 9 not in items }}|{{ "ell" in "hello" }}|{{ "k" in map }}
+{% if a is defined %}def{% endif %}|{% if zz is not defined %}undef{% endif %}|{% if none is none %}none{% endif %}|{% if 4 is even %}even{% endif %}|{% if 3 is odd %}odd{% endif %}|{% if "s" is string %}str{% endif %}|{% if items is list %}list{% endif %}|{% if map is map %}map{% endif %}|{% if 1 is number %}num{% endif %}|{% if empty is empty %}isempty{% endif %}

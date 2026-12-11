@@ -1,0 +1,334 @@
+//! Unit tests for the `html` package (spec/html.md).
+
+use html
+use html.{NodeKind, Sanitizer}
+
+test "elements, attributes, text, comments, and the doctype" {
+    let doc = html.parse("<!DOCTYPE HTML><div id=a class='x y' data-k=\"v&amp;w\" hidden>t<!--c--></div>")
+    let div = doc.find("div").unwrap()
+    assert_eq(doc.attr(div, "id"), Option.Some(String.from("a")))?
+    assert_eq(doc.attr(div, "data-k"), Option.Some(String.from("v&w")))?
+    assert_eq(doc.attr(div, "hidden"), Option.Some(String.from("")))?
+    assert(doc.has_class(div, "y"))?
+    assert(!doc.has_class(div, "z"))?
+    assert_eq(doc.kind(doc.children(doc.root())[0]), NodeKind.Doctype)?
+    assert_eq(doc.name(doc.children(doc.root())[0]).as_str(), "html")?
+    let kids = doc.children(div)
+    assert_eq(kids.len(), 2)?
+    assert_eq(doc.kind(kids[1]), NodeKind.Comment)?
+    assert_eq(doc.text(kids[1]).as_str(), "c")?
+}
+
+test "tag and attribute names are lowercased and the first duplicate attribute wins" {
+    let doc = html.parse("<DIV ID=one id=two Class=K>")
+    let div = doc.find("div").unwrap()
+    assert_eq(doc.attr(div, "id"), Option.Some(String.from("one")))?
+    assert_eq(doc.attr(div, "class"), Option.Some(String.from("K")))?
+    assert_eq(doc.attributes(div).len(), 2)?
+}
+
+test "void elements have no children and no end tag" {
+    let doc = html.parse("<p>a<br>b<img src=x>c<hr>d</p>")
+    assert_eq(doc.to_html().as_str(), "<p>a<br>b<img src=\"x\">c</p><hr>d<p></p>")?
+    let p = doc.find("p").unwrap()
+    assert_eq(doc.children(p).len(), 5)?
+}
+
+test "implied end tags close paragraphs, list items, definitions, and options" {
+    assert_eq(html.parse("<p>a<p>b<div>c</div>").to_html().as_str(), "<p>a</p><p>b</p><div>c</div>")?
+    assert_eq(html.parse("<ul><li>a<li>b</ul>").to_html().as_str(), "<ul><li>a</li><li>b</li></ul>")?
+    assert_eq(html.parse("<dl><dt>t<dd>d<dt>u</dl>").to_html().as_str(), "<dl><dt>t</dt><dd>d</dd><dt>u</dt></dl>")?
+    assert_eq(
+        html.parse("<select><option>a<option>b<optgroup><option>c</select>").to_html().as_str(),
+        "<select><option>a</option><option>b</option><optgroup><option>c</option></optgroup></select>",
+    )?
+    assert_eq(html.parse("<h1>a<h2>b").to_html().as_str(), "<h1>a</h1><h2>b</h2>")?
+}
+
+test "nested lists stay nested" {
+    let doc = html.parse("<ul><li>a<ul><li>b</ul><li>c</ul>")
+    assert_eq(doc.to_html().as_str(), "<ul><li>a<ul><li>b</li></ul></li><li>c</li></ul>")?
+}
+
+test "table rows and cells close each other" {
+    let doc = html.parse("<table><tr><td>1<td>2<tr><th>3</table>x")
+    assert_eq(doc.to_html().as_str(), "<table><tr><td>1</td><td>2</td></tr><tr><th>3</th></tr></table>x")?
+}
+
+test "an end tag does not close across a block" {
+    assert_eq(html.parse("<span><div>a</span>b</div>").to_html().as_str(), "<span><div>ab</div></span>")?
+    assert_eq(html.parse("</p>").to_html().as_str(), "<p></p>")?
+    assert_eq(html.parse("a</br>b").to_html().as_str(), "a<br>b")?
+    assert_eq(html.parse("</div>text").to_html().as_str(), "text")?
+}
+
+test "script and style hold raw text; textarea and title hold text with references" {
+    let doc = html.parse("<script>if (a < b && c) {{ x = \"</p>\" }}</script><style>p > a {{}}</style>")
+    assert_eq(doc.find_all("script").len(), 1)?
+    let script = doc.find("script").unwrap()
+    assert_eq(doc.children(script).len(), 1)?
+    assert_eq(doc.text(doc.children(script)[0]).as_str(), "if (a < b && c) {{ x = \"</p>\" }}")?
+    assert_eq(doc.text_content(doc.root()).as_str(), "")?
+    let areas = html.parse("<textarea>\n<b>&amp;</b></textarea><title>&lt;t&gt;</title>")
+    let area = areas.find("textarea").unwrap()
+    assert_eq(areas.text_content(area).as_str(), "<b>&</b>")?
+    assert_eq(areas.text_content(areas.find("title").unwrap()).as_str(), "<t>")?
+    assert_eq(areas.find_all("b").len(), 0)?
+}
+
+test "an unterminated raw text element runs to the end of the input" {
+    let doc = html.parse("<script>alert(1)")
+    assert_eq(doc.to_html().as_str(), "<script>alert(1)</script>")?
+}
+
+test "a script end tag in any case, with attributes, closes the element" {
+    let doc = html.parse("<SCRIPT>a</ScRiPt foo>b")
+    assert_eq(doc.to_html().as_str(), "<script>a</script>b")?
+}
+
+test "pre drops one leading newline" {
+    let doc = html.parse("<pre>\n\nx</pre>")
+    assert_eq(doc.text_content(doc.root()).as_str(), "\nx")?
+}
+
+test "character references" {
+    assert_eq(html.unescape("&amp;&lt;&gt;&quot;&apos;&nbsp;").as_str(), "&<>\"' ")?
+    assert_eq(html.unescape("&#65;&#x42;&#X43;&#128512;").as_str(), "ABC😀")?
+    assert_eq(html.unescape("&#0;&#xD800;&#x110000;").as_str(), "���")?
+    assert_eq(html.unescape("&#128;&#x9F;").as_str(), "€Ÿ")?
+    assert_eq(html.unescape("&copy &copy; &COPY &unknown; &").as_str(), "© © © &unknown; &")?
+    assert_eq(html.unescape("&notit; &not;").as_str(), "¬it; ¬")?
+    assert_eq(html.unescape("&nonexistent;&#; &#x;").as_str(), "&nonexistent;&#; &#x;")?
+    assert_eq(html.unescape("&fjlig; &NotEqualTilde;").as_str(), "fj ≂̸")?
+}
+
+test "in an attribute a reference without a semicolon is left alone before = or a letter" {
+    let doc = html.parse("<a href=\"?a=1&copy=2&amp=3&lt;x\">")
+    let a = doc.find("a").unwrap()
+    assert_eq(doc.attr(a, "href"), Option.Some(String.from("?a=1&copy=2&amp=3<x")))?
+}
+
+test "broken markup never fails" {
+    assert_eq(html.parse("a < b").to_html().as_str(), "a &lt; b")?
+    assert_eq(html.parse("<").to_html().as_str(), "&lt;")?
+    assert_eq(html.parse("<div").to_html().as_str(), "")?
+    assert_eq(html.parse("<div class=\"x").to_html().as_str(), "")?
+    assert_eq(html.parse("<!-- open").to_html().as_str(), "<!-- open-->")?
+    assert_eq(html.parse("<!--->x").to_html().as_str(), "<!---->x")?
+    assert_eq(html.parse("<!---x--!>y").to_html().as_str(), "<!---x-->y")?
+    assert_eq(html.parse("<?php echo 1 ?>").to_html().as_str(), "<!--?php echo 1 ?-->")?
+    assert_eq(html.parse("<![CDATA[x]]>").to_html().as_str(), "<!--[CDATA[x]]-->")?
+    assert_eq(html.parse("<div/>a").to_html().as_str(), "<div>a</div>")?
+    assert_eq(html.parse("<a href=x/>").to_html().as_str(), "<a href=\"x/\"></a>")?
+}
+
+test "line ends are normalized and a NUL becomes the replacement character" {
+    let doc = html.parse("a\r\nb\rc\0")
+    assert_eq(doc.text_content(doc.root()).as_str(), "a\nb\nc�")?
+}
+
+test "nesting deeper than the limit is flattened, not rejected" {
+    let mut text = String.new()
+    let mut i = 0
+    while i < 3000 {
+        text.push_str("<div>")
+        i += 1
+    }
+    text.push_str("deep")
+    let doc = html.parse(text.as_str())
+    assert_eq(doc.find_all("div").len(), 3000)?
+    assert_eq(doc.text_content(doc.root()).as_str(), "deep")?
+    assert(doc.to_html().len() > 15000)?
+}
+
+test "queries by tag, id, class, and attribute" {
+    let doc = html.parse("<div id=main class='a b'><p class=a>1</p><p>2</p><a href=/x>3</a><a>4</a></div>")
+    assert_eq(doc.find_all("p").len(), 2)?
+    assert_eq(doc.find_all("*").len(), 5)?
+    assert_eq(doc.by_class("a").len(), 2)?
+    assert_eq(doc.by_attr("href", Option.None).len(), 1)?
+    assert_eq(doc.by_attr("href", Option.Some(String.from("/y"))).len(), 0)?
+    let main = doc.by_id("main").unwrap()
+    assert_eq(doc.find_in(main, "a").len(), 2)?
+    assert_eq(doc.text_content(main).as_str(), "1234")?
+    assert_eq(doc.parent(main), Option.Some(doc.root()))?
+    assert_eq(doc.element_children(main).len(), 4)?
+    assert(doc.by_id("nope").is_none())?
+}
+
+test "a tree built by hand writes escaped HTML" {
+    let mut doc = html.Document.new()
+    let root = doc.root()
+    let p = doc.append_element(root, "P")
+    doc.set_attr(p, "Title", "a\"b & <c>")
+    let _ = doc.append_text(p, "1 < 2 & 3 > 2")
+    let _ = doc.append_text(p, "!")
+    assert_eq(doc.to_html().as_str(), "<p title=\"a&quot;b &amp; &lt;c&gt;\">1 &lt; 2 &amp; 3 &gt; 2!</p>")?
+    assert_eq(doc.outer_html(p).as_str(), doc.to_html().as_str())?
+    assert_eq(doc.inner_html(p).as_str(), "1 &lt; 2 &amp; 3 &gt; 2!")?
+}
+
+test "escape_text and escape_attr" {
+    assert_eq(html.escape_text("<a href=\"x\">&'</a>").as_str(), "&lt;a href=\"x\"&gt;&amp;'&lt;/a&gt;")?
+    assert_eq(html.escape_attr("<a href=\"x\">&'</a>").as_str(), "&lt;a href=&quot;x&quot;&gt;&amp;&#39;&lt;/a&gt;")?
+    assert_eq(html.escape_text("é ü").as_str(), "é&nbsp;ü")?
+    assert_eq(html.unescape(html.escape_text("a<b>&c").as_str()).as_str(), "a<b>&c")?
+}
+
+test "writing a parsed tree and parsing it again gives the same tree" {
+    let inputs = [
+        "<p class=a>one<br>two</p>",
+        "<table><tr><td>1<td>2</table>",
+        "<ul><li>a<li>b<ul><li>c</ul></ul>",
+        "<!--x--><div title='\"'>&lt;&amp;</div>",
+        "<script>a<b</script><textarea>&lt;</textarea>",
+    ]
+    for input in inputs {
+        let first = html.parse(input)
+        let again = html.parse(first.to_html().as_str())
+        assert_eq(first.dump().as_str(), again.dump().as_str())?
+    }
+}
+
+// ----- the sanitizer ---------------------------------------------------------------------------------------------------
+
+test "a script tag is removed with its content" {
+    assert_eq(html.sanitize("a<script>alert(1)</script>b").as_str(), "ab")?
+    assert_eq(html.sanitize("<SCRIPT SRC=//evil/x.js></SCRIPT>ok").as_str(), "ok")?
+    assert_eq(html.sanitize("<p>x<script>alert(1)").as_str(), "<p>x</p>")?
+    assert_eq(html.sanitize("<style>p{{}}</style><iframe src=x>t</iframe><object>o</object>y").as_str(), "y")?
+}
+
+test "an inline event handler is removed" {
+    assert_eq(html.sanitize("<p onclick=\"x()\" onmouseover=y()>t</p>").as_str(), "<p>t</p>")?
+    assert_eq(html.sanitize("<img src=a.png onerror=alert(1) ONLOAD=z()>").as_str(), "<img src=\"a.png\">")?
+    assert_eq(html.sanitize("<a href=/x ONCLICK=1>t</a>").as_str(), "<a href=\"/x\" rel=\"noopener noreferrer\">t</a>")?
+}
+
+test "a javascript URL is removed, however it is spelled" {
+    let urls = [
+        "javascript:alert(1)",
+        "JaVaScRiPt:alert(1)",
+        "  javascript:alert(1)",
+        "java\tscript:alert(1)",
+        "java&#10;script:alert(1)",
+        "&#x6A;avascript:alert(1)",
+        "javascript&colon;alert(1)",
+        "vbscript:x",
+        "data:text/html,<script>alert(1)</script>",
+    ]
+    for url in urls {
+        let text = "<a href=\"{url}\">x</a>"
+        let clean = html.sanitize(text.as_str())
+        assert_eq(clean.as_str(), "<a>x</a>")?
+        let image = html.sanitize("<img src=\"{url}\">")
+        assert_eq(image.as_str(), "<img>")?
+    }
+}
+
+test "control characters before the scheme do not hide it" {
+    let mut url = String.new()
+    url.push((1 as u32).to_char().unwrap())
+    url.push_str("javascript:alert(1)")
+    let clean = html.sanitize("<a href=\"{url}\">x</a>")
+    assert_eq(clean.as_str(), "<a>x</a>")?
+}
+
+test "safe URLs are kept" {
+    assert_eq(
+        html.sanitize("<a href=\"https://x.test/a?b=1#c\">l</a>").as_str(),
+        "<a href=\"https://x.test/a?b=1#c\" rel=\"noopener noreferrer\">l</a>",
+    )?
+    assert_eq(
+        html.sanitize("<a href=\"mailto:a@b.test\">l</a>").as_str(),
+        "<a href=\"mailto:a@b.test\" rel=\"noopener noreferrer\">l</a>",
+    )?
+    assert_eq(
+        html.sanitize("<a href=\"/rel/path\">l</a>").as_str(),
+        "<a href=\"/rel/path\" rel=\"noopener noreferrer\">l</a>",
+    )?
+    assert_eq(
+        html.sanitize("<a href=\"page.html?x=a:b\">l</a>").as_str(),
+        "<a href=\"page.html?x=a:b\" rel=\"noopener noreferrer\">l</a>",
+    )?
+}
+
+test "an unknown tag is unwrapped and its text kept; unknown attributes are dropped" {
+    assert_eq(html.sanitize("<blink>x</blink><custom-el style=\"color:red\">y</custom-el>").as_str(), "xy")?
+    assert_eq(html.sanitize("<p style=\"x\" class=c id=i title=t>z</p>").as_str(), "<p title=\"t\">z</p>")?
+    assert_eq(html.sanitize("<form action=/x><input name=a><button>go</button></form>").as_str(), "go")?
+}
+
+test "comments and the doctype are dropped, and the output is well formed" {
+    assert_eq(html.sanitize("<!DOCTYPE html><!-- hi --><b>x<i>y</b>z</i>").as_str(), "<b>x<i>y</i></b>z")?
+    assert_eq(html.sanitize("1 < 2 > 1 & <3").as_str(), "1 &lt; 2 &gt; 1 &amp; &lt;3")?
+}
+
+test "svg and math content is removed" {
+    assert_eq(html.sanitize("<svg onload=alert(1)><script>x</script></svg>k").as_str(), "k")?
+    assert_eq(html.sanitize("<math><mi xlink:href=\"javascript:x\">i</mi></math>k").as_str(), "k")?
+}
+
+test "a sanitizer that allows nothing returns escaped text" {
+    let none = Sanitizer.none()
+    assert_eq(none.clean("<b>a</b><script>x</script><i>b & c</i>").as_str(), "ab &amp; c")?
+}
+
+test "an allowlist is extended through allow_tag and allow_attr, and the dangerous ones are refused" {
+    let mut s = Sanitizer.none()
+    assert(s.allow_tag("p"))?
+    assert(s.allow_attr("p", "id"))?
+    assert(s.allow_attr("*", "lang"))?
+    assert(!s.allow_tag("script"))?
+    assert(!s.allow_tag("SVG"))?
+    assert(!s.allow_attr("p", "onclick"))?
+    assert(!s.allow_attr("*", "style"))?
+    assert(!s.allow_scheme("javascript"))?
+    assert(!s.allow_scheme("data"))?
+    assert_eq(s.clean("<p id=a lang=en class=z onclick=x>t</p><b>u</b>").as_str(), "<p id=\"a\" lang=\"en\">t</p>u")?
+}
+
+test "schemes and relative URLs are configurable" {
+    let mut s = Sanitizer.new()
+    assert(s.allow_scheme("ftp"))?
+    s.allow_relative_urls(false)
+    s.set_link_rel(Option.None)
+    assert_eq(
+        s.clean("<a href=\"ftp://x/y\">a</a><a href=\"/y\">b</a>").as_str(),
+        "<a href=\"ftp://x/y\">a</a><a>b</a>",
+    )?
+}
+
+test "the sanitizer's output is a fixed point" {
+    let dirty = "<p>a<b>b<i>c</p><script>x</script><a href=\"javascript:1\">d</a><ul><li>e<li>f</ul>"
+    let once = html.sanitize(dirty)
+    assert_eq(html.sanitize(once.as_str()).as_str(), once.as_str())?
+}
+
+test "text that looks like markup after cleaning is escaped, so it cannot become a tag" {
+    let clean = html.sanitize("&lt;script&gt;alert(1)&lt;/script&gt;")
+    assert_eq(clean.as_str(), "&lt;script&gt;alert(1)&lt;/script&gt;")?
+    assert(!clean.contains("<script"))?
+}
+
+/// The parser and the sanitizer on arbitrary bytes: neither panics, and no sanitized output holds a script tag or an
+/// event handler.
+fuzz parse(data: [u8]) {
+    match String.from_utf8(data.to_list()) {
+        Result.Ok(text) => {
+            let doc = html.parse(text.as_str())
+            let written = doc.to_html()
+            let again = html.parse(written.as_str())
+            let _ = again.dump()
+            let clean = html.sanitize(text.as_str()).to_lowercase()
+            assert(!clean.contains("<script"))
+            assert(!clean.contains("javascript:"))
+        }
+        Result.Err(_) => {}
+    }
+}
+
+test "a leading newline in pre, textarea, and listing survives writing" {
+    let doc = html.parse("<pre>\n\nx</pre><textarea>\n\ny</textarea>")
+    assert_eq(doc.to_html().as_str(), "<pre>\n\nx</pre><textarea>\n\ny</textarea>")?
+}

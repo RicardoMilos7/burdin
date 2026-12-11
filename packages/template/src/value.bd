@@ -1,0 +1,593 @@
+// Template values and contexts (issue #546; spec/template.md, TP1-TP3).
+
+use json
+
+use errors.TemplateError
+
+/// A value a template reads: what a `Context` holds and what an expression evaluates to.
+///
+/// `Safe` is text that is already escaped for HTML; the `safe` filter makes one, and auto-escaping leaves it alone.
+/// `Undefined` is a name or field that does not exist; it carries the path that was looked up.
+enum Value : Clone, Debug {
+    None,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Safe(String),
+    List(List<Value>),
+    Map(List<(String, Value)>),
+    Undefined(String),
+}
+
+Value {
+    /// A string value.
+    ///
+    /// ```
+    /// # use template
+    /// let ctx = template.Context.new().with("name", template.Value.str("Ada"))
+    /// assert_eq(template.render("hi {{{{ name }}}}", &ctx).unwrap(), String.from("hi Ada"))
+    /// ```
+    fn str(text: str): Value {
+        Value.Str(text.to_string())
+    }
+
+    /// An integer value.
+    fn int(n: i64): Value {
+        Value.Int(n)
+    }
+
+    /// A list value.
+    fn list(items: List<Value>): Value {
+        Value.List(items)
+    }
+
+    /// A map value from pairs, in the order given.
+    fn map(pairs: List<(String, Value)>): Value {
+        Value.Map(pairs)
+    }
+
+    /// The field `key` of a map, or `None`.
+    fn get(&self, key: str): Option<Value> {
+        match (*self).clone() {
+            Value.Map(pairs) => {
+                for pair in pairs.iter() {
+                    if pair.0.as_str() == key {
+                        return Option.Some(pair.1.clone())
+                    }
+                }
+                Option.None
+            }
+            _ => Option.None,
+        }
+    }
+
+    /// Whether a condition treats the value as true: not `None`, `false`, zero, an empty string, list, or map.
+    fn truthy(&self): bool {
+        match (*self).clone() {
+            Value.None => false,
+            Value.Bool(b) => b,
+            Value.Int(n) => n != 0,
+            Value.Float(x) => x != 0.0,
+            Value.Str(s) => s.len() > 0,
+            Value.Safe(s) => s.len() > 0,
+            Value.List(items) => items.len() > 0,
+            Value.Map(pairs) => pairs.len() > 0,
+            Value.Undefined(_) => false,
+        }
+    }
+
+    /// The text a value prints as: `None` is empty, a list is `[a, b]`, a map is `{k: v}`.
+    fn text(&self): String {
+        match (*self).clone() {
+            Value.None => String.new(),
+            Value.Bool(b) => if b { String.from("true") } else { String.from("false") }
+            Value.Int(n) => "{n}",
+            Value.Float(x) => "{x}",
+            Value.Str(s) => s,
+            Value.Safe(s) => s,
+            Value.List(items) => {
+                let mut out = String.from("[")
+                let mut first = true
+                for item in items.iter() {
+                    if !first {
+                        out.push_str(", ")
+                    }
+                    first = false
+                    out.push_str(item.text().as_str())
+                }
+                out.push_str("]")
+                out
+            }
+            Value.Map(pairs) => {
+                let mut out = String.from("{{")
+                let mut first = true
+                for pair in pairs.iter() {
+                    if !first {
+                        out.push_str(", ")
+                    }
+                    first = false
+                    out.push_str(pair.0.as_str())
+                    out.push_str(": ")
+                    out.push_str(pair.1.text().as_str())
+                }
+                out.push_str("}}")
+                out
+            }
+            Value.Undefined(_) => String.new(),
+        }
+    }
+
+    /// The value as JSON text.
+    fn to_json(&self): String {
+        let mut out = String.new()
+        write_json(self, false, &mut out)
+        out
+    }
+
+    /// Equality as the `==` operator sees it: integers and floats compare by number, strings by text, lists and maps
+    /// element by element.
+    fn equals(&self, other: &Value): bool {
+        match ((*self).clone(), (*other).clone()) {
+            (Value.None, Value.None) => true,
+            (Value.Bool(a), Value.Bool(b)) => a == b,
+            (Value.Int(a), Value.Int(b)) => a == b,
+            (Value.Int(a), Value.Float(b)) => (a as f64) == b,
+            (Value.Float(a), Value.Int(b)) => a == (b as f64),
+            (Value.Float(a), Value.Float(b)) => a == b,
+            (Value.Str(a), Value.Str(b)) => a.as_str() == b.as_str(),
+            (Value.Str(a), Value.Safe(b)) => a.as_str() == b.as_str(),
+            (Value.Safe(a), Value.Str(b)) => a.as_str() == b.as_str(),
+            (Value.Safe(a), Value.Safe(b)) => a.as_str() == b.as_str(),
+            (Value.List(a), Value.List(b)) => {
+                if a.len() != b.len() {
+                    return false
+                }
+                let mut i: usize = 0
+                while i < a.len() {
+                    if !a[i].equals(&b[i]) {
+                        return false
+                    }
+                    i += 1
+                }
+                true
+            }
+            (Value.Map(a), Value.Map(b)) => {
+                if a.len() != b.len() {
+                    return false
+                }
+                for pair in a.iter() {
+                    match other.get(pair.0.as_str()) {
+                        Option.Some(v) => {
+                            if !pair.1.equals(&v) {
+                                return false
+                            }
+                        }
+                        Option.None => return false,
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Parses JSON text into a value: objects become maps, arrays lists, `null` becomes `None`.
+    ///
+    /// ```
+    /// # use template
+    /// let v = template.Value.from_json("{{\"a\": [1, 2]}}").unwrap()
+    /// assert_eq(v.to_json(), String.from("{{\"a\":[1,2]}}"))
+    /// ```
+    fn from_json(text: str): Result<Value, String> {
+        let mut p = JsonParser { text: text.to_string(), bytes: text.to_string().into_bytes(), at: 0 }
+        p.skip()
+        let value = p.value(0)?
+        p.skip()
+        if p.at < p.text.len() {
+            return Result.Err("unexpected text after the JSON value at byte {p.at}")
+        }
+        Result.Ok(value)
+    }
+}
+
+// JSON writer: `script` escapes `<`, `>`, `&`, and the line separators too, so the text can sit in a `<script>`.
+priv fn write_json(value: &Value, script: bool, out: &mut String) {
+    match (*value).clone() {
+        Value.None => out.push_str("null"),
+        Value.Undefined(_) => out.push_str("null"),
+        Value.Bool(b) => out.push_str(if b { "true" } else { "false" }),
+        Value.Int(n) => out.push_str("{n}"),
+        Value.Float(x) => out.push_str("{x}"),
+        Value.Str(s) => write_json_string(s.as_str(), script, out),
+        Value.Safe(s) => write_json_string(s.as_str(), script, out),
+        Value.List(items) => {
+            out.push_str("[")
+            let mut first = true
+            for item in items.iter() {
+                if !first {
+                    out.push_str(",")
+                }
+                first = false
+                write_json(&item, script, out)
+            }
+            out.push_str("]")
+        }
+        Value.Map(pairs) => {
+            out.push_str("{{")
+            let mut first = true
+            for pair in pairs.iter() {
+                if !first {
+                    out.push_str(",")
+                }
+                first = false
+                write_json_string(pair.0.as_str(), script, out)
+                out.push_str(":")
+                write_json(&pair.1, script, out)
+            }
+            out.push_str("}}")
+        }
+    }
+}
+
+/// Writes `text` as a JSON string literal; with `script` set, `<`, `>`, `&`, U+2028, and U+2029 are written as `\u`
+/// escapes.
+fn write_json_string(text: str, script: bool, out: &mut String) {
+    out.push_str("\"")
+    write_escaped(text, script, out)
+    out.push_str("\"")
+}
+
+/// Writes the characters of `text` escaped as the inside of a JavaScript or JSON string literal (no quotes around it).
+fn write_escaped(text: str, script: bool, out: &mut String) {
+    let b = text.as_bytes()
+    let mut run: usize = 0
+    let mut i: usize = 0
+    while i < b.len() {
+        let c = b[i]
+        let mut escape: Option<String> = Option.None
+        if c == 34 {
+            escape = Option.Some(String.from("\\\""))
+        } else if c == 39 {
+            escape = Option.Some(String.from("\\u0027"))
+        } else if c == 92 {
+            escape = Option.Some(String.from("\\\\"))
+        } else if c == 10 {
+            escape = Option.Some(String.from("\\n"))
+        } else if c == 13 {
+            escape = Option.Some(String.from("\\r"))
+        } else if c == 9 {
+            escape = Option.Some(String.from("\\t"))
+        } else if c < 32 {
+            escape = Option.Some(hex_escape(c as u32))
+        } else if script && (c == 60 || c == 62 || c == 38 || c == 96) {
+            escape = Option.Some(hex_escape(c as u32))
+        } else if script && c == 226 && i + 2 < b.len() && b[i + 1] == 128 && (b[i + 2] == 168 || b[i + 2] == 169) {
+            // U+2028 and U+2029 end a line in JavaScript.
+            if i > run {
+                out.push_str(text[run..i])
+            }
+            out.push_str(if b[i + 2] == 168 { "\\u2028" } else { "\\u2029" })
+            i += 3
+            run = i
+            continue
+        }
+        match escape {
+            Option.Some(e) => {
+                if i > run {
+                    out.push_str(text[run..i])
+                }
+                out.push_str(e.as_str())
+                run = i + 1
+            }
+            Option.None => {}
+        }
+        i += 1
+    }
+    if run < b.len() {
+        out.push_str(text[run..b.len()])
+    }
+}
+
+priv fn hex_escape(c: u32): String {
+    let digits = "0123456789abcdef"
+    let hi = ((c >> 4) & 15) as usize
+    let lo = (c & 15) as usize
+    let mut out = String.from("\\u00")
+    out.push_str(digits[hi..hi + 1])
+    out.push_str(digits[lo..lo + 1])
+    out
+}
+
+// A small JSON reader: the data a `Serialize` value becomes through `json.to_string`.
+priv struct JsonParser {
+    text: String,
+    bytes: List<u8>,
+    at: usize,
+}
+
+JsonParser {
+    priv fn skip(&mut self) {
+        while self.at < self.bytes.len()
+            && (
+                self.bytes[self.at] == 32
+                    || self.bytes[self.at] == 9
+                    || self.bytes[self.at] == 10
+                    || self.bytes[self.at] == 13
+            ) {
+            self.at += 1
+        }
+    }
+
+    priv fn value(&mut self, depth: u32): Result<Value, String> {
+        if depth > 200 {
+            return Result.Err(String.from("JSON nested too deeply"))
+        }
+        self.skip()
+        if self.at >= self.bytes.len() {
+            return Result.Err(String.from("unexpected end of the JSON text"))
+        }
+        let c = self.bytes[self.at]
+        if c == 123 {
+            self.at += 1
+            let mut pairs = List<(String, Value)>.new()
+            self.skip()
+            if self.at < self.bytes.len() && self.bytes[self.at] == 125 {
+                self.at += 1
+                return Result.Ok(Value.Map(pairs))
+            }
+            loop {
+                self.skip()
+                let key = self.string()?
+                self.skip()
+                if self.at >= self.bytes.len() || self.bytes[self.at] != 58 {
+                    return Result.Err("expected `:` at byte {self.at}")
+                }
+                self.at += 1
+                let v = self.value(depth + 1)?
+                pairs.push((key, v))
+                self.skip()
+                if self.at < self.bytes.len() && self.bytes[self.at] == 44 {
+                    self.at += 1
+                    continue
+                }
+                if self.at < self.bytes.len() && self.bytes[self.at] == 125 {
+                    self.at += 1
+                    return Result.Ok(Value.Map(pairs))
+                }
+                return Result.Err("expected `,` or `}}` at byte {self.at}")
+            }
+        }
+        if c == 91 {
+            self.at += 1
+            let mut items = List<Value>.new()
+            self.skip()
+            if self.at < self.bytes.len() && self.bytes[self.at] == 93 {
+                self.at += 1
+                return Result.Ok(Value.List(items))
+            }
+            loop {
+                let v = self.value(depth + 1)?
+                items.push(v)
+                self.skip()
+                if self.at < self.bytes.len() && self.bytes[self.at] == 44 {
+                    self.at += 1
+                    continue
+                }
+                if self.at < self.bytes.len() && self.bytes[self.at] == 93 {
+                    self.at += 1
+                    return Result.Ok(Value.List(items))
+                }
+                return Result.Err("expected `,` or `]` at byte {self.at}")
+            }
+        }
+        if c == 34 {
+            let s = self.string()?
+            return Result.Ok(Value.Str(s))
+        }
+        if self.word("true") {
+            return Result.Ok(Value.Bool(true))
+        }
+        if self.word("false") {
+            return Result.Ok(Value.Bool(false))
+        }
+        if self.word("null") {
+            return Result.Ok(Value.None)
+        }
+        let start = self.at
+        let mut is_float = false
+        while self.at < self.bytes.len()
+            && (
+                self.bytes[self.at] == 45
+                    || self.bytes[self.at] == 43
+                    || self.bytes[self.at] == 46
+                    || self.bytes[self.at] == 101
+                    || self.bytes[self.at] == 69
+                    || (self.bytes[self.at] >= 48 && self.bytes[self.at] <= 57)
+            ) {
+            if self.bytes[self.at] == 46 || self.bytes[self.at] == 101 || self.bytes[self.at] == 69 {
+                is_float = true
+            }
+            self.at += 1
+        }
+        if self.at == start {
+            return Result.Err("unexpected character at byte {start}")
+        }
+        let number = self.text[start..self.at].to_string()
+        if !is_float {
+            match i64.parse(number.as_str()) {
+                Result.Ok(n) => return Result.Ok(Value.Int(n)),
+                Result.Err(_) => {}
+            }
+        }
+        match f64.parse(number.as_str()) {
+            Result.Ok(x) => Result.Ok(Value.Float(x)),
+            Result.Err(_) => Result.Err("invalid number at byte {start}"),
+        }
+    }
+
+    priv fn word(&mut self, word: str): bool {
+        let end = self.at + word.len()
+        if end > self.bytes.len() {
+            return false
+        }
+        let w = word.as_bytes()
+        let mut k: usize = 0
+        while k < w.len() {
+            if self.bytes[self.at + k] != w[k] {
+                return false
+            }
+            k += 1
+        }
+        self.at = end
+        true
+    }
+
+    priv fn string(&mut self): Result<String, String> {
+        if self.at >= self.bytes.len() || self.bytes[self.at] != 34 {
+            return Result.Err("expected a string at byte {self.at}")
+        }
+        self.at += 1
+        let mut out = List<u8>.new()
+        while self.at < self.bytes.len() {
+            let c = self.bytes[self.at]
+            if c == 34 {
+                self.at += 1
+                return match String.from_utf8(out) {
+                    Result.Ok(s) => Result.Ok(s),
+                    Result.Err(_) => Result.Err(String.from("invalid UTF-8 in a JSON string")),
+                }
+            }
+            if c == 92 && self.at + 1 < self.bytes.len() {
+                let e = self.bytes[self.at + 1]
+                self.at += 2
+                if e == 110 {
+                    out.push(10)
+                } else if e == 116 {
+                    out.push(9)
+                } else if e == 114 {
+                    out.push(13)
+                } else if e == 98 {
+                    out.push(8)
+                } else if e == 102 {
+                    out.push(12)
+                } else if e == 117 {
+                    let mut code: u32 = 0
+                    let mut n: usize = 0
+                    while n < 4 && self.at < self.bytes.len() {
+                        let h = self.bytes[self.at]
+                        let d = if h >= 48 && h <= 57 {
+                            (h - 48) as u32
+                        } else if h >= 97 && h <= 102 {
+                            (h - 87) as u32
+                        } else if h >= 65 && h <= 70 {
+                            (h - 55) as u32
+                        } else {
+                            0
+                        }
+                        code = code * 16 + d
+                        self.at += 1
+                        n += 1
+                    }
+                    let ch = code.to_char().unwrap_or('?')
+                    let mut piece = String.new()
+                    piece.push(ch)
+                    for byte in piece.as_bytes().iter() {
+                        out.push(byte)
+                    }
+                } else {
+                    out.push(e)
+                }
+                continue
+            }
+            out.push(c)
+            self.at += 1
+        }
+        Result.Err(String.from("unterminated string"))
+    }
+}
+
+/// The variables a template reads: names with values, in the order they were set. A later `set` of the same name
+/// replaces the earlier value.
+///
+/// ```
+/// # use template
+/// let mut ctx = template.Context.new()
+/// ctx.set("n", template.Value.int(3))
+/// assert_eq(template.render("{{{{ n }}}} items", &ctx).unwrap(), String.from("3 items"))
+/// ```
+struct Context : Clone {
+    vars: List<(String, Value)>,
+}
+
+Context {
+    /// An empty context.
+    fn new(): Context {
+        Context { vars: List<(String, Value)>.new() }
+    }
+
+    /// Sets a variable.
+    fn set(&mut self, name: str, value: Value) {
+        let mut i: usize = 0
+        while i < self.vars.len() {
+            let same = self.vars[i].0.as_str() == name
+            if same {
+                self.vars[i].1 = value
+                return
+            }
+            i += 1
+        }
+        self.vars.push((name.to_string(), value))
+    }
+
+    /// `set` for a chain.
+    fn with(self, name: str, value: Value): Context {
+        let mut ctx = self
+        ctx.set(name, value)
+        ctx
+    }
+
+    /// The variable `name`, or `None`.
+    fn get(&self, name: str): Option<Value> {
+        for pair in self.vars.iter() {
+            if pair.0.as_str() == name {
+                return Option.Some(pair.1.clone())
+            }
+        }
+        Option.None
+    }
+
+    /// A context from a JSON object: each key becomes a variable.
+    ///
+    /// ```
+    /// # use template
+    /// let ctx = template.Context.from_json("{{\"user\": {{\"name\": \"Ada\"}}}}").unwrap()
+    /// assert_eq(template.render("{{{{ user.name }}}}", &ctx).unwrap(), String.from("Ada"))
+    /// ```
+    fn from_json(text: str): Result<Context, TemplateError> {
+        match Value.from_json(text) {
+            Result.Ok(Value.Map(pairs)) => Result.Ok(Context { vars: pairs }),
+            Result.Ok(_) => Result.Err(TemplateError.new("<context>", 1, 1, "a context must be a JSON object")),
+            Result.Err(message) => Result.Err(TemplateError.new("<context>", 1, 1, message.as_str())),
+        }
+    }
+
+    /// A context from any value that implements `Serialize`: a struct becomes its fields, a map its entries.
+    ///
+    /// ```
+    /// # use template
+    /// # use json
+    /// struct User: Serialize {
+    ///     name: String,
+    ///     admin: bool,
+    /// }
+    /// let ctx = template.Context.from_value(&User { name: String.from("Ada"), admin: true }).unwrap()
+    /// assert_eq(template.render("{{{{ name }}}} {{{{ admin }}}}", &ctx).unwrap(), String.from("Ada true"))
+    /// ```
+    fn from_value<T: Serialize>(data: &T): Result<Context, TemplateError> {
+        match json.to_string(data) {
+            Result.Ok(text) => Context.from_json(text.as_str()),
+            Result.Err(e) => Result.Err(TemplateError.new("<context>", 1, 1, "{e}")),
+        }
+    }
+}

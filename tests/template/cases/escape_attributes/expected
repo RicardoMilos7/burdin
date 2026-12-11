@@ -1,0 +1,4 @@
+<a title="&quot; onmouseover=&quot;alert(1)&quot; x=&#39;" class='&quot; onmouseover=&quot;alert(1)&quot; x=&#39;' data-x=a&#32;b&#61;c&#96;d id="x">" onmouseover="alert(1)" x='</a>
+<input value="&quot; onmouseover=&quot;alert(1)&quot; x=&#39;" disabled placeholder='&quot; onmouseover=&quot;alert(1)&quot; x=&#39;' name=my&#32;file&amp;x>
+<img alt="" src="/img/my%20file%26x.png">
+<p title="before &quot; onmouseover=&quot;alert(1)&quot; x=&#39; after">x</p>

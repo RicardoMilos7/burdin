@@ -1,0 +1,25 @@
+{
+ "items": [
+  "x",
+  "y",
+  "z"
+ ],
+ "nums": [
+  3,
+  1,
+  2
+ ],
+ "words": [
+  "pear",
+  "apple",
+  "fig"
+ ],
+ "map": {
+  "a": 1,
+  "b": [
+   true,
+   null
+  ]
+ },
+ "none_value": null
+}

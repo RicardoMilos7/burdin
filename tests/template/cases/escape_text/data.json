@@ -1,0 +1,11 @@
+{
+ "a": "<script>alert(1)</script> & \"q\" 's'",
+ "b": "plain",
+ "n": 3,
+ "ok": true,
+ "nothing": null,
+ "list": [
+  "<x>",
+  "y"
+ ]
+}

@@ -1,0 +1,25 @@
+| <b>
+|   "bold "
+|   <i>
+|     "both"
+| " italic?"
+| <a>
+|   href="1"
+|   "one"
+| <a>
+|   href="2"
+|   "two"
+| "three"
+| <span>
+|   <div>
+|     "block in spanafter"
+|   "
+"
+| <p>
+| <br>
+| "stray
+"
+| <button>
+|   "a"
+| <button>
+|   "b"

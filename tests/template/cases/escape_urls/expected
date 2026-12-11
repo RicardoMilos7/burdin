@@ -1,0 +1,9 @@
+<a href="https://example.com/a?b=1&amp;c=2">1</a>
+<a href="#ZburdinZ">2</a>
+<a href="#ZburdinZ">3</a>
+<a href="#ZburdinZ">4</a>
+<a href="../up/page.html#frag">5</a>
+<a href="/search?q=a%20b%26c%3Dd%2F%C3%A9&amp;page=2">6</a>
+<a href='mailto:ada@example.com'>7</a>
+<a href=" jav&#x61;script:alert(1)">8</a>
+<img src="#ZburdinZ"><form action="#ZburdinZ"><iframe src="#ZburdinZ"></iframe></form>

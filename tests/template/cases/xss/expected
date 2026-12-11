@@ -1,0 +1,11 @@
+<div>&lt;script&gt;alert(1)&lt;/script&gt;</div>
+<a href="&lt;script&gt;alert(1)&lt;/script&gt;">l</a>
+<a href="/x?q=%3Cscript%3Ealert%281%29%3C%2Fscript%3E">l</a>
+<input value="&lt;script&gt;alert(1)&lt;/script&gt;">
+<input value='&lt;script&gt;alert(1)&lt;/script&gt;'>
+<input value=&lt;script&gt;alert(1)&lt;/script&gt;>
+<p title="&lt;script&gt;alert(1)&lt;/script&gt;">t</p>
+<textarea>&lt;script&gt;alert(1)&lt;/script&gt;</textarea>
+<title>&lt;script&gt;alert(1)&lt;/script&gt;</title>
+<script>var s = "\u003cscript\u003ealert(1)\u003c/script\u003e"; var t = '\u003cscript\u003ealert(1)\u003c/script\u003e'; var v =  "\u003cscript\u003ealert(1)\u003c/script\u003e" ;</script>
+<style>p { color: ZburdinZ }</style>

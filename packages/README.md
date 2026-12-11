@@ -93,6 +93,14 @@ Official packages today:
   anonymous maps (issue #594; `spec/mmap.md`, `packages/mmap/README.md`).
 - `filelock` — shared and exclusive advisory file locks (`flock`, `LockFileEx`), released on drop (issue #594;
   `spec/filelock.md`, `packages/filelock/README.md`).
+- `html` — a tolerant HTML parser with queries by tag, id, class, and attribute, text extraction, escaping, and a
+  default-deny sanitizer (issue #1309; `spec/html.md`, `packages/html/README.md`).
+- `markdown` — CommonMark 0.31.2 and GitHub Flavored Markdown (tables, task lists, strikethrough, autolinks,
+  footnotes) to a tree with source spans and to safe HTML (issue #545; `spec/markdown.md`,
+  `packages/markdown/README.md`).
+- `template` — a text and HTML template engine: interpolation, conditionals, loops, includes, inheritance, filters,
+  contextual auto-escaping, and errors with the template name, line, and column (issue #546; `spec/template.md`,
+  `packages/template/README.md`).
 - `watch` — cross-platform file and directory watching (`inotify` on Linux, `kqueue` on macOS,
   `ReadDirectoryChangesW` on Windows, and a polling fallback) with recursive watches, event debouncing, rename pairing,
   and `std.channel.Channel<Event>` delivery (issue #592; `packages/watch/README.md`).
