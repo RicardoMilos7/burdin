@@ -109,7 +109,7 @@ $ burdin test --list .
 | `search` | Search the package registry (`--limit`, `--registry`). |
 | `install` | Build and install a package's binary targets into `<root>/bin` and add `<root>/bin` to `PATH`. |
 | `package` | Write the package's reproducible archive to `target/package`. |
-| `bindgen` | Generate a Burdin module from a C header or a Rust crate, or a C header from a package. |
+| `bindgen` | Generate a Burdin module from a C header (`--include-header`, `-I`, `-D`, `--wrappers`) or a Rust crate, or a C header from a package (`--export`). |
 
 ## Documentation and inspection
 

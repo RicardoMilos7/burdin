@@ -396,6 +396,79 @@ fn main() {
             "the skipped `__int128` function is not reported in the module",
         )
 
+    # --- System-header ergonomics (#1363): --include-header, include guards, FAM prefix, Copy, lint-clean ------
+    ergo_dir = work / "ergo"
+    (ergo_dir / "bits").mkdir(parents=True)
+    harness.write_text(
+        ergo_dir / "bits" / "sub.h",
+        "#ifndef _BITS_SUB_H\n"
+        "#define _BITS_SUB_H 1\n"
+        "#define SUB_FLAG 42\n"
+        "#endif\n",
+    )
+    harness.write_text(
+        ergo_dir / "umbrella.h",
+        "/* License header */\n"
+        "#ifndef _UMBRELLA_H\n"
+        "#define _UMBRELLA_H 1\n"
+        "#include <stdint.h>\n"
+        "#include \"bits/sub.h\"\n"
+        "struct my_event {\n"
+        "    int wd;\n"
+        "    uint32_t len;\n"
+        "    char name[];\n"
+        "};\n"
+        "#endif\n",
+    )
+    without_inc = ergo_dir / "without.bd"
+    res = bindgen(str(ergo_dir / "umbrella.h"), "--out", str(without_inc), "-I", str(ergo_dir))
+    check(res.returncode == 0, f"bindgen umbrella.h exited {res.returncode}: {output(res).strip()}")
+    if without_inc.is_file():
+        text = harness.read_text(without_inc)
+        check("const SUB_FLAG" not in text, "SUB_FLAG should not be emitted without --include-header")
+        check("_UMBRELLA_H" not in text, "include guard _UMBRELLA_H should not be emitted")
+        check("struct my_event: Copy repr(C)" in text, "my_event should be marked : Copy repr(C)")
+        check("    wd: i32\n    len: u32\n" in text, "my_event should emit its fixed prefix fields")
+
+    with_inc = ergo_dir / "with.bd"
+    res = bindgen(
+        str(ergo_dir / "umbrella.h"),
+        "--out",
+        str(with_inc),
+        "-I",
+        str(ergo_dir),
+        "--include-header",
+        "bits/sub.h",
+    )
+    check(res.returncode == 0, f"bindgen umbrella.h --include-header exited {res.returncode}: {output(res).strip()}")
+    if with_inc.is_file():
+        text = harness.read_text(with_inc)
+        check("const SUB_FLAG: i32 = 42" in text, "SUB_FLAG should be emitted with --include-header bits/sub.h")
+        check("_BITS_SUB_H" not in text, "included header guard _BITS_SUB_H should not be emitted")
+        # Compile, run (verifying Copy + FAM field access + included macro), and lint-check the generated module.
+        ergo_pkg = work / "ergo_pkg"
+        write_package(
+            ergo_pkg,
+            {"sys": text},
+            "use sys\n\n"
+            "fn main() {\n"
+            "    let a = sys.my_event { wd: 7, len: 16 }\n"
+            "    let b = a\n"
+            "    println(\"{a.wd} {b.len} {sys.SUB_FLAG}\")\n"
+            "}\n",
+        )
+        ran = run_package(ergo_pkg)
+        check(ran.returncode == 0, f"ergo package exited {ran.returncode}: {output(ran).strip()}")
+        check(
+            harness.text(ran.stdout) == "7 16 42\n",
+            f"ergo package printed {harness.text(ran.stdout)!r}, expected '7 16 42\\n'",
+        )
+        linted = harness.run([burdin, "lint", str(ergo_pkg)], cwd=ergo_pkg)
+        check(
+            linted.returncode == 0 and "no warnings" in output(linted),
+            f"generated module was not lint-clean: {output(linted).strip()}",
+        )
+
 print(f"Checked `burdin bindgen` and `burdin bindgen --export` ({checks} checks)")
 
 if harness.report_problems(problems):

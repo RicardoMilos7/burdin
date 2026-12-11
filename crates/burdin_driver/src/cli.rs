@@ -1552,6 +1552,12 @@ fn bindgen() -> Command {
                         .action(ArgAction::Append)
                         .help("Define a preprocessor macro; may repeat"),
                     option("clang-arg", "arg", "Pass an argument to clang; may repeat").action(ArgAction::Append),
+                    option(
+                        "include-header",
+                        "pattern",
+                        "Also emit declarations from included headers matching this path, suffix, or directory prefix; may repeat",
+                    )
+                    .action(ArgAction::Append),
                     option("wrappers", "file.c", "Write C wrappers for the functions that need them to this file"),
                     option("wrapper-include", "text", "The #include line the wrapper file starts with"),
                 ]
