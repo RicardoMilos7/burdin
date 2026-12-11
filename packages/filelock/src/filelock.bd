@@ -1,0 +1,185 @@
+//! Advisory file locks (issue #594; spec/filelock.md): `flock` on Linux and macOS, `LockFileEx` on Windows. A lock
+//! is held by an open descriptor of the lock file and released when the descriptor closes, so dropping the
+//! `FileLock` releases it, and so does the end of the process.
+//!
+//! Every attempt is non-blocking (`LOCK_NB`, `LOCKFILE_FAIL_IMMEDIATELY`), made on the calling thread so its error code
+//! can be read. `FileLock.lock` waits by retrying after a `std.time.sleep`, which parks a task instead of holding its
+//! worker (FL2): a task that waits for a lock another task of the same process holds cannot starve that task.
+
+use std.io.IoError
+use std.target.{Os, os}
+use std.time.{Duration, sleep}
+
+use sys.{file_error, last_os_error, os_error, os_handle}
+
+extern "C" {
+    // POSIX (BSD) whole-file locks.
+    priv fn flock(fd: i32, operation: i32): i32
+    // Windows (kernel32). The `OVERLAPPED` is 32 bytes on 64-bit Windows; a zeroed one locks from offset 0.
+    priv fn LockFileEx(
+        file: CPtr<u8>,
+        flags: u32,
+        reserved: u32,
+        len_low: u32,
+        len_high: u32,
+        overlapped: CPtr<u8>,
+    ): i32
+    priv fn calloc(count: usize, size: usize): CPtr<u8>
+    priv fn free(ptr: CPtr<u8>)
+}
+
+priv const LOCK_SH: i32 = 1
+priv const LOCK_EX: i32 = 2
+priv const LOCK_NB: i32 = 4
+/// `EWOULDBLOCK` on Linux and on macOS, and `EINTR`.
+priv const LINUX_EWOULDBLOCK: i32 = 11
+priv const MACOS_EWOULDBLOCK: i32 = 35
+priv const EINTR: i32 = 4
+priv const LOCKFILE_FAIL_IMMEDIATELY: u32 = 1
+priv const LOCKFILE_EXCLUSIVE_LOCK: u32 = 2
+/// `ERROR_LOCK_VIOLATION`: another handle holds a conflicting lock.
+priv const ERROR_LOCK_VIOLATION: i32 = 33
+/// The first and the longest pause between two attempts of `FileLock.lock`, in milliseconds.
+priv const FIRST_PAUSE_MS: u64 = 1
+priv const LONGEST_PAUSE_MS: u64 = 50
+
+/// Which lock to take (FL1): any number of shared locks may be held at once, and an exclusive lock only when no
+/// other lock is.
+enum LockMode : Copy, Clone, Eq, Debug {
+    Shared,
+    Exclusive,
+}
+
+/// An advisory lock on a file (FL1). Every holder must lock the same path: the lock keeps out other `FileLock`s
+/// (in this process or another), not plain reads and writes. Dropping it releases the lock.
+///
+/// ```
+/// use filelock.{FileLock, LockMode}
+///
+/// let held = FileLock.lock("app.lock", LockMode.Exclusive).unwrap()
+/// assert(FileLock.try_lock("app.lock", LockMode.Shared).unwrap().is_none())
+/// drop(held)
+/// assert(FileLock.try_lock("app.lock", LockMode.Shared).unwrap().is_some())
+/// ```
+struct FileLock {
+    priv fd: i32,
+    priv path: String,
+    priv mode: LockMode,
+}
+
+FileLock {
+    /// Locks the file at `path`, creating it when it is missing, and waits until the lock is granted (FL2). The
+    /// wait retries with pauses from 1 ms growing to 50 ms; in a task each pause parks the task.
+    fn lock(path: str, mode: LockMode): Result<FileLock, IoError> {
+        let fd = open_lock_file(path)?
+        let mut pause = FIRST_PAUSE_MS
+        loop {
+            match try_lock_fd(fd, mode) {
+                Result.Ok(true) => return Result.Ok(FileLock { fd: fd, path: path.to_string(), mode: mode }),
+                Result.Ok(false) => {
+                    sleep(Duration.from_millis(pause))
+                    if pause < LONGEST_PAUSE_MS {
+                        pause = pause * 2
+                    }
+                }
+                Result.Err(code) => {
+                    let _ = __file_close(fd)
+                    return Result.Err(os_error(path, code, true))
+                }
+            }
+        }
+    }
+
+    /// Locks the file at `path` when that is possible without waiting, creating it when it is missing. `None` when
+    /// another holder's lock conflicts (FL2).
+    fn try_lock(path: str, mode: LockMode): Result<Option<FileLock>, IoError> {
+        let fd = open_lock_file(path)?
+        match try_lock_fd(fd, mode) {
+            Result.Ok(true) => Result.Ok(Option.Some(FileLock { fd: fd, path: path.to_string(), mode: mode })),
+            Result.Ok(false) => {
+                let _ = __file_close(fd)
+                Result.Ok(Option.None)
+            }
+            Result.Err(code) => {
+                let _ = __file_close(fd)
+                Result.Err(os_error(path, code, true))
+            }
+        }
+    }
+
+    /// The locked file's path.
+    fn path(&self): str {
+        self.path.as_str()
+    }
+
+    /// The kind of lock held.
+    fn mode(&self): LockMode {
+        self.mode
+    }
+
+    /// Releases the lock, reporting the failure to close the lock file that the drop would discard.
+    fn unlock(self): Result<(), IoError> {
+        let mut me = self
+        let fd = me.fd
+        me.fd = -1
+        match __file_close(fd) {
+            Result.Ok(()) => Result.Ok(()),
+            Result.Err(_) => Result.Err(file_error(me.path.as_str(), true)),
+        }
+    }
+}
+
+FileLock : Drop {
+    fn drop(&mut self) {
+        if self.fd >= 0 {
+            let _ = __file_close(self.fd)
+            self.fd = -1
+        }
+    }
+}
+
+/// Opens the lock file for reading, creating it when it is missing.
+priv fn open_lock_file(path: str): Result<i32, IoError> {
+    match __file_open(path, true, false, false, false, true, false) {
+        Result.Ok(fd) => Result.Ok(fd),
+        Result.Err(_) => Result.Err(file_error(path, true)),
+    }
+}
+
+/// One attempt to take the lock on `fd` without waiting: `Ok(true)` when it is held, `Ok(false)` when another lock
+/// conflicts, and the OS code otherwise.
+priv fn try_lock_fd(fd: i32, mode: LockMode): Result<bool, i32> {
+    if os == Os.Windows {
+        let mut flags = LOCKFILE_FAIL_IMMEDIATELY
+        if mode == LockMode.Exclusive {
+            flags = flags | LOCKFILE_EXCLUSIVE_LOCK
+        }
+        let handle = os_handle(fd)
+        let overlapped = unsafe { calloc(1, 32) }
+        let ok = unsafe { LockFileEx(handle as CPtr<u8>, flags, 0, 4294967295, 4294967295, overlapped) }
+        let code = last_os_error()
+        unsafe { free(overlapped) }
+        if ok != 0 {
+            return Result.Ok(true)
+        }
+        if code == ERROR_LOCK_VIOLATION {
+            return Result.Ok(false)
+        }
+        return Result.Err(code)
+    }
+    let operation = if mode == LockMode.Exclusive { LOCK_EX | LOCK_NB } else { LOCK_SH | LOCK_NB }
+    let would_block = if os == Os.MacOs { MACOS_EWOULDBLOCK } else { LINUX_EWOULDBLOCK }
+    loop {
+        if unsafe { flock(fd, operation) } == 0 {
+            return Result.Ok(true)
+        }
+        let code = last_os_error()
+        if code == EINTR {
+            continue
+        }
+        if code == would_block {
+            return Result.Ok(false)
+        }
+        return Result.Err(code)
+    }
+}

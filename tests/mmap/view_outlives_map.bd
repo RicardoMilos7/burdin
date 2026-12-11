@@ -1,0 +1,12 @@
+// expect: E0122
+// A view of a map cannot be returned past the map's drop (spec/mmap.md, MM3).
+use mmap.Mmap
+
+fn first_bytes(path: str): [u8] {
+    let map = Mmap.open(path).unwrap()
+    map.as_slice()
+}
+
+fn main() {
+    println("{}", first_bytes("data.bin").len())
+}

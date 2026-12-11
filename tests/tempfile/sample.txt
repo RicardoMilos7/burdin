@@ -1,0 +1,3 @@
+Temporary files, memory maps, and locks (issue #594).
+This text is written through a TempFile and persisted by an atomic rename.
+Línea con UTF-8: ñ, ü, €.

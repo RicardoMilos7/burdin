@@ -1,0 +1,10 @@
+// expect: E0111
+// A writable map cannot change while a read view of it is live (spec/mmap.md, MM3).
+use mmap.MmapMut
+
+fn main() {
+    let mut map = MmapMut.anonymous(8).unwrap()
+    let view = map.as_slice()
+    map[0] = 1
+    println("{}", view[0])
+}

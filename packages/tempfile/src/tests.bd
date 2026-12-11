@@ -1,0 +1,159 @@
+//! Unit tests for the `tempfile` package (spec/tempfile.md).
+
+use std.fs
+use std.io.{IoError, IoErrorKind, read_to_string}
+use std.path.Path
+use std.rw.SeekFrom
+
+use tempfile.{TempDir, TempFile, TempOptions, temp_dir}
+
+/// The final component of `path`.
+priv fn name_of(path: str): String {
+    Path.new(path).file_name().unwrap()
+}
+
+test "temp_dir is a directory" {
+    assert(fs.metadata(temp_dir().as_str()).unwrap().is_dir())?
+}
+
+test "a temp file round-trips its bytes and is removed on drop" {
+    let mut file = TempFile.new().unwrap()
+    let path = file.path().to_string()
+    assert(path.starts_with(temp_dir().as_str()))?
+    assert(name_of(path.as_str()).starts_with(".tmp"))?
+    file.write("hello, temp".as_bytes()).unwrap()
+    file.seek(SeekFrom.Start(7)).unwrap()
+    let mut buf = List<u8>.new()
+    let n = file.read(&mut buf, 64).unwrap()
+    assert_eq(n, 4)?
+    assert_eq(buf.to_text(), Result.Ok(String.from("temp")))?
+    assert(fs.exists(path.as_str()))?
+    drop(file)
+    assert(!fs.exists(path.as_str()))?
+}
+
+test "temp names are unique and follow the options" {
+    let dir = TempDir.new().unwrap()
+    let mut options = TempOptions.new()
+    options.prefix("log-")
+    options.suffix(".txt")
+    options.random_len(8)
+    let mut names = List<String>.new()
+    let mut files = List<TempFile>.new()
+    let mut i = 0
+    while i < 20 {
+        let file = options.file_in(dir.path()).unwrap()
+        let name = name_of(file.path())
+        assert(name.starts_with("log-"))?
+        assert(name.ends_with(".txt"))?
+        assert_eq(name.len(), 4 + 8 + 4)?
+        assert(!names.contains(&name))?
+        names.push(name)
+        files.push(file)
+        i = i + 1
+    }
+    assert_eq(fs.read_dir(dir.path()).unwrap().len(), 20)?
+}
+
+test "bad options are invalid input" {
+    let mut options = TempOptions.new()
+    options.prefix("a/b")
+    assert_eq(options.file().err().unwrap(), IoError.InvalidInput)?
+    let mut short = TempOptions.new()
+    short.random_len(3)
+    assert_eq(short.dir().err().unwrap(), IoError.InvalidInput)?
+    let mut sep = TempOptions.new()
+    sep.suffix("x\\y")
+    assert_eq(sep.file().err().unwrap(), IoError.InvalidInput)?
+}
+
+test "a temp file in a missing directory is not found" {
+    let dir = TempDir.new().unwrap()
+    let missing = dir.join("missing")
+    let failed = TempFile.new_in(missing.as_str()).err().unwrap()
+    assert_eq(failed.kind(), IoErrorKind.NotFound)?
+}
+
+test "keep leaves the file and close removes it" {
+    let dir = TempDir.new().unwrap()
+    let mut kept = TempFile.new_in(dir.path()).unwrap()
+    kept.write("stay".as_bytes()).unwrap()
+    let path = kept.keep()
+    assert_eq(read_to_string(path.as_str()).unwrap(), String.from("stay"))?
+
+    let closed = TempFile.new_in(dir.path()).unwrap()
+    let closed_path = closed.path().to_string()
+    closed.close().unwrap()
+    assert(!fs.exists(closed_path.as_str()))?
+}
+
+test "persist renames atomically and keeps the handle open" {
+    let dir = TempDir.new().unwrap()
+    let target = dir.join("settings.json")
+    fs.write(target.as_str(), "old".as_bytes()).unwrap()
+    let mut file = TempFile.new_in(dir.path()).unwrap()
+    let temp_path = file.path().to_string()
+    file.write("new contents".as_bytes()).unwrap()
+    file.sync_all().unwrap()
+    file.persist(target.as_str()).unwrap()
+    assert_eq(file.path(), target.as_str())?
+    assert(!fs.exists(temp_path.as_str()))?
+    // The handle is still open, at the same position.
+    file.write("!".as_bytes()).unwrap()
+    drop(file)
+    assert_eq(read_to_string(target.as_str()).unwrap(), String.from("new contents!"))?
+}
+
+test "persist_noclobber refuses an existing name" {
+    let dir = TempDir.new().unwrap()
+    let target = dir.join("taken.txt")
+    fs.write(target.as_str(), "first".as_bytes()).unwrap()
+    let mut file = TempFile.new_in(dir.path()).unwrap()
+    let temp_path = file.path().to_string()
+    file.write("second".as_bytes()).unwrap()
+    let refused = file.persist_noclobber(target.as_str()).err().unwrap()
+    assert_eq(refused.kind(), IoErrorKind.AlreadyExists)?
+    assert_eq(file.path(), temp_path.as_str())?
+    assert_eq(read_to_string(target.as_str()).unwrap(), String.from("first"))?
+
+    let fresh = dir.join("fresh.txt")
+    file.persist_noclobber(fresh.as_str()).unwrap()
+    drop(file)
+    assert(!fs.exists(temp_path.as_str()))?
+    assert_eq(read_to_string(fresh.as_str()).unwrap(), String.from("second"))?
+}
+
+test "set_len truncates and extends" {
+    let mut file = TempFile.new().unwrap()
+    file.write("abcdef".as_bytes()).unwrap()
+    file.set_len(3).unwrap()
+    assert_eq(fs.metadata(file.path()).unwrap().size, 3)?
+    file.set_len(5).unwrap()
+    let bytes = fs.read(file.path()).unwrap()
+    assert_eq(bytes.len(), 5)?
+    assert_eq(bytes[2], 99)?
+    assert_eq(bytes[3], 0)?
+    assert_eq(bytes[4], 0)?
+}
+
+test "a temp dir and its contents are removed on drop" {
+    let dir = TempDir.new().unwrap()
+    let path = dir.path().to_string()
+    assert(fs.metadata(path.as_str()).unwrap().is_dir())?
+    fs.create_dir(dir.join("sub").as_str()).unwrap()
+    fs.write(Path.new(dir.join("sub").as_str()).join("f.txt").as_str(), "x".as_bytes()).unwrap()
+    drop(dir)
+    assert(!fs.exists(path.as_str()))?
+}
+
+test "temp dir keep and close" {
+    let kept = TempDir.new().unwrap()
+    let path = kept.keep()
+    assert(fs.exists(path.as_str()))?
+    fs.remove_dir(path.as_str()).unwrap()
+
+    let closed = TempDir.new().unwrap()
+    let closed_path = closed.path().to_string()
+    closed.close().unwrap()
+    assert(!fs.exists(closed_path.as_str()))?
+}

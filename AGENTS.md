@@ -71,6 +71,9 @@ python3 tests/check_math.py              check the `math` official package: know
 python3 tests/check_encoding.py          check std's encodings: the tests/encoding fixtures (RFC 4648, base58, percent sets, errors) and random vectors against Python
 python3 tests/check_compress.py          check the `compress` official package: reference vectors and checksums (tests/compress), round trips read by reference decoders, the implicit `use compress` load, and its official pin
 python3 tests/check_archive.py           check the `archive` official package: archives from Info-ZIP, 7-Zip, GNU tar, Python, and RAR (tests/archive), the writers read by Python, the implicit `use archive` load, and its official pin
+python3 tests/check_tempfile.py          check the `tempfile` official package: the persisted fixture, owner-only modes, removal on drop, and its official pin
+python3 tests/check_mmap.py              check the `mmap` official package: the mapped fixture's hash, writable maps, truncation, and the view-lifetime errors
+python3 tests/check_filelock.py          check the `filelock` official package: a holder, `try_lock`, and a waiting `lock` in three processes
 python3 tests/check_x509.py              check the `x509` official package: OpenSSL-made fixtures (tests/x509), generated objects read back by OpenSSL, the implicit `use x509` load, and its official pin
 python3 tests/check_args.py              check the `args` official package: parse, derive, help, completion, and man-page fixtures (tests/args), exit statuses, shell syntax checks, the implicit `use args` load, and its official pin
 python3 tests/check_link.py              check the `[link]` manifest table: a dependency's libraries reach the link by name, target tables, and the manifest errors

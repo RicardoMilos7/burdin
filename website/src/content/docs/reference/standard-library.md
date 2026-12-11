@@ -171,7 +171,7 @@ to a C function is `unsafe`. See [coming from C and C++](/coming-from/c-and-cpp/
 ## Official packages
 
 Some libraries ship with the compiler. A `use` line loads one, with no entry in `burdin.toml`: `use json`. The official
-packages are `json`, `bincode`, `toml`, `csv`, `yaml`, `xml`, `ini`, `dotenv`, `charset`, `config`, `datetime`, `msgpack`, `cbor`, `protobuf`, `http`, `tls`, `regex`, `crypto`, `x509`, `args`, `math`, `rand`, `compress`, `archive`, and the database packages `db`, `sqlite`, `postgres`, `mysql`, `mssql`, `redis`, and `mongodb`. Their specifications are in the repository:
+packages are `json`, `bincode`, `toml`, `csv`, `yaml`, `xml`, `ini`, `dotenv`, `charset`, `config`, `datetime`, `msgpack`, `cbor`, `protobuf`, `http`, `tls`, `regex`, `crypto`, `x509`, `args`, `math`, `rand`, `compress`, `archive`, `tempfile`, `mmap`, `filelock`, and the database packages `db`, `sqlite`, `postgres`, `mysql`, `mssql`, `redis`, and `mongodb`. Their specifications are in the repository:
 [packages](https://github.com/RicardoMilos7/burdin/blob/main/spec/packages.md),
 [http](https://github.com/RicardoMilos7/burdin/blob/main/spec/http-client.md),
 [crypto](https://github.com/RicardoMilos7/burdin/blob/main/spec/crypto.md),
@@ -180,5 +180,8 @@ packages are `json`, `bincode`, `toml`, `csv`, `yaml`, `xml`, `ini`, `dotenv`, `
 [math](https://github.com/RicardoMilos7/burdin/blob/main/spec/math.md),
 [compress](https://github.com/RicardoMilos7/burdin/blob/main/spec/compress.md),
 [archive](https://github.com/RicardoMilos7/burdin/blob/main/spec/archive.md),
+[tempfile](https://github.com/RicardoMilos7/burdin/blob/main/spec/tempfile.md),
+[mmap](https://github.com/RicardoMilos7/burdin/blob/main/spec/mmap.md),
+[filelock](https://github.com/RicardoMilos7/burdin/blob/main/spec/filelock.md),
 [databases](https://github.com/RicardoMilos7/burdin/blob/main/spec/databases.md), and
 [tls](https://github.com/RicardoMilos7/burdin/blob/main/spec/tls.md).
