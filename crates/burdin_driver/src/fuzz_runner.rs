@@ -66,6 +66,7 @@ pub(crate) fn run(args: &Args) -> ExitCode {
         profile: args.profile.clone(),
         debug: args.debug,
         profile_alloc: false,
+        profile_cpu: false,
         strip: false,
         lto: false,
         pgo_generate: false,

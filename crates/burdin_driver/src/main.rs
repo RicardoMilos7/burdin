@@ -16,6 +16,7 @@ mod check;
 mod clean;
 mod cli;
 mod completions;
+mod cpu_profile;
 mod debug;
 mod doc;
 mod emit;
@@ -981,6 +982,10 @@ fn driver_main() -> ExitCode {
             set_one_shot(true);
             return debug::run(rest);
         }
+        "profile" => {
+            set_one_shot(true);
+            return cpu_profile::run(rest);
+        }
         "new" => return new::run(rest),
         "init" => return new::run_init(rest),
         "add" => return add::run(rest),
@@ -1046,6 +1051,7 @@ fn driver_main() -> ExitCode {
         profile: args.profile.clone(),
         debug: args.debug || args.profile_alloc,
         profile_alloc: args.profile_alloc,
+        profile_cpu: false,
         strip: args.strip,
         lto: args.lto,
         pgo_generate: args.pgo_generate,
@@ -1403,6 +1409,7 @@ pub(crate) struct CompileOptions<'a> {
     pub(crate) debug: bool,
     /// Install the allocation-profiling tracking allocator (`burdin run --profile-alloc`).
     pub(crate) profile_alloc: bool,
+    pub(crate) profile_cpu: bool,
     /// Strip the executable.
     pub(crate) strip: bool,
     /// Emit bitcode and link with `-flto`.
@@ -2145,6 +2152,7 @@ fn emit_program_cached(
         object_cache,
         library: matches!(product, Product::Library(_)),
         profile_alloc: options.profile_alloc,
+        profile_cpu: options.profile_cpu,
     };
     // A large program is split into codegen units compiled on several threads, one object each (issue #334).
     let started = std::time::Instant::now();

@@ -314,6 +314,7 @@ pub(crate) fn run(words: &[String]) -> ExitCode {
         profile,
         debug: true,
         profile_alloc: false,
+        profile_cpu: false,
         strip: false,
         lto: false,
         pgo_generate: false,

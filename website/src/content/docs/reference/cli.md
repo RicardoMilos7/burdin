@@ -23,6 +23,7 @@ order.
 | `check` | Type-check a program and run the memory checks, without generating code. It is the fastest way to see errors. |
 | `clean` | Remove a package's build output. With `--cache`, also remove its caches. |
 | `debug` | Build a program with debug information and start a debugger on it. |
+| `profile` | Sample a program's CPU time and write an interactive SVG flame graph, folded stacks, Speedscope JSON, or pprof protobuf (`spec/profile.md`). |
 | `watch` | Rerun `check`, `build`, `test`, or `run` whenever the sources change. |
 | `repl` | Start an interactive session that checks and runs what you type. |
 

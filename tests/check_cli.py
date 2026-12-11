@@ -53,6 +53,7 @@ COMMANDS = [
     "watch",
     "repl",
     "debug",
+    "profile",
     "fuzz",
     "clean",
     "ssr",
@@ -110,6 +111,7 @@ Commands:
   watch        Rerun check, build, test, or run whenever the sources change [alias: w]
   repl         Start an interactive session [alias: rp]
   debug        Build a program with debug info and start a debugger on it [alias: dbg]
+  profile      Sample a program's CPU time and write a flame graph or profile
   fuzz         Build a `fuzz` target with libFuzzer and AddressSanitizer, and fuzz it [alias: fz]
   clean        Remove a package's build output, and with --cache its caches [alias: cl]
   ssr          Structural search and replace: match a pattern written as Burdin code across a package [alias: s]

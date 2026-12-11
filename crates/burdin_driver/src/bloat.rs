@@ -91,6 +91,7 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
         profile: if args.debug_profile { Profile::dev() } else { Profile::release() },
         debug: false,
         profile_alloc: false,
+        profile_cpu: false,
         strip: false,
         lto: false,
         pgo_generate: false,

@@ -152,7 +152,7 @@ environment adds `BURDIN`, `BURDIN_MANIFEST_DIR`, `BURDIN_OUT_DIR`, and `BURDIN_
 | 0 | success |
 | 1 | a compile, check, test, lint, doc, or package error; a dependency that cannot be resolved; a manifest or profile error |
 | 2 | a usage error, an invalid option value, an unreadable build output directory, or a refused operation such as `burdin new` on an existing path |
-| the program's | `burdin run` and `burdin debug` pass the program's exit status through; a signal is `128 + signal` on Unix |
+| the program's | `burdin run`, `burdin debug`, and `burdin profile` pass the program's exit status through; a signal is `128 + signal` on Unix |
 | 101 | the compiler itself panicked (a bug) |
 
 ## BT7. One flow through the build commands

@@ -600,6 +600,7 @@ fn build_one(
         profile: options.profile.clone(),
         debug: options.debug,
         profile_alloc: false,
+        profile_cpu: false,
         strip: options.strip,
         lto: options.lto,
         pgo_generate: options.pgo_generate,

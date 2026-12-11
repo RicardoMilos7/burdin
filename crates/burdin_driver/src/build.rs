@@ -268,6 +268,7 @@ fn run_script(
         profile: profile.clone(),
         debug: false,
         profile_alloc: false,
+        profile_cpu: false,
         strip: false,
         lto: false,
         pgo_generate: false,

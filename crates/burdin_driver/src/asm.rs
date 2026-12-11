@@ -140,6 +140,7 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
         // The line table is what the source lines come from; the IR is clearer without the metadata.
         debug: !args.llvm,
         profile_alloc: false,
+        profile_cpu: false,
         strip: false,
         lto: false,
         pgo_generate: false,
