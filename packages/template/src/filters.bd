@@ -1,0 +1,304 @@
+use html
+
+// The built-in filters (issue #546; spec/template.md, TP6).
+
+use context.percent_encode
+use value.Value
+
+/// Applies the filter `name` to `v` with `args`. The error is the message for the template error the caller builds.
+fn apply(name: str, v: Value, args: &List<Value>): Result<Value, String> {
+    if name == "default" || name == "d" {
+        need_args(name, args, 1, 2)?
+        let mut missing = false
+        match v {
+            Value.Undefined(_) => missing = true,
+            Value.None => missing = true,
+            _ => {}
+        }
+        if args.len() > 1 && args[1].truthy() && !v.truthy() {
+            missing = true
+        }
+        return Result.Ok(if missing { args[0].clone() } else { v })
+    }
+    match v {
+        Value.Undefined(path) => return Result.Err("undefined variable `{path}`"),
+        _ => {}
+    }
+    if name == "upper" {
+        need_args(name, args, 0, 0)?
+        return Result.Ok(like(&v, v.text().to_uppercase()))
+    }
+    if name == "lower" {
+        need_args(name, args, 0, 0)?
+        return Result.Ok(like(&v, v.text().to_lowercase()))
+    }
+    if name == "trim" {
+        need_args(name, args, 0, 0)?
+        return Result.Ok(like(&v, v.text().trim().to_string()))
+    }
+    if name == "capitalize" {
+        need_args(name, args, 0, 0)?
+        let text = v.text()
+        let mut out = String.new()
+        let mut first = true
+        for c in text.chars() {
+            if first {
+                out.push_str(c.to_string().to_uppercase().as_str())
+                first = false
+            } else {
+                out.push_str(c.to_string().to_lowercase().as_str())
+            }
+        }
+        return Result.Ok(like(&v, out))
+    }
+    if name == "title" {
+        need_args(name, args, 0, 0)?
+        let text = v.text()
+        let mut out = String.new()
+        let mut start = true
+        for c in text.chars() {
+            let part = c.to_string()
+            if start {
+                out.push_str(part.to_uppercase().as_str())
+            } else {
+                out.push_str(part.to_lowercase().as_str())
+            }
+            start = c == ' ' || c == '-' || c == '\t' || c == '\n'
+        }
+        return Result.Ok(like(&v, out))
+    }
+    if name == "length" || name == "count" {
+        need_args(name, args, 0, 0)?
+        return match v {
+            Value.Str(s) => Result.Ok(Value.Int(s.char_count() as i64)),
+            Value.Safe(s) => Result.Ok(Value.Int(s.char_count() as i64)),
+            Value.List(items) => Result.Ok(Value.Int(items.len() as i64)),
+            Value.Map(pairs) => Result.Ok(Value.Int(pairs.len() as i64)),
+            _ => Result.Err(String.from("`length` needs a string, list, or map")),
+        }
+    }
+    if name == "escape" || name == "e" {
+        need_args(name, args, 0, 0)?
+        return match v {
+            Value.Safe(_) => Result.Ok(v),
+            _ => Result.Ok(Value.Safe(html.escape_attr(v.text().as_str()))),
+        }
+    }
+    if name == "safe" {
+        need_args(name, args, 0, 0)?
+        return Result.Ok(Value.Safe(v.text()))
+    }
+    if name == "join" {
+        need_args(name, args, 0, 1)?
+        let sep = if args.len() > 0 { args[0].text() } else { String.new() }
+        return match v {
+            Value.List(items) => {
+                let mut out = String.new()
+                let mut first = true
+                for item in items.iter() {
+                    if !first {
+                        out.push_str(sep.as_str())
+                    }
+                    first = false
+                    out.push_str(item.text().as_str())
+                }
+                Result.Ok(Value.Str(out))
+            }
+            _ => Result.Err(String.from("`join` needs a list")),
+        }
+    }
+    if name == "first" || name == "last" {
+        need_args(name, args, 0, 0)?
+        let first = name == "first"
+        return match v {
+            Value.List(items) => {
+                if items.len() == 0 {
+                    Result.Ok(Value.None)
+                } else if first {
+                    Result.Ok(items[0].clone())
+                } else {
+                    Result.Ok(items[items.len() - 1].clone())
+                }
+            }
+            Value.Str(s) => {
+                let chars = s.to_char_list()
+                if chars.len() == 0 {
+                    Result.Ok(Value.None)
+                } else {
+                    let c = if first { chars[0] } else { chars[chars.len() - 1] }
+                    Result.Ok(Value.Str(c.to_string()))
+                }
+            }
+            _ => Result.Err("`{name}` needs a list or a string"),
+        }
+    }
+    if name == "reverse" {
+        need_args(name, args, 0, 0)?
+        return match v {
+            Value.List(items) => {
+                let mut out = List<Value>.new()
+                let mut i = items.len()
+                while i > 0 {
+                    i -= 1
+                    out.push(items[i].clone())
+                }
+                Result.Ok(Value.List(out))
+            }
+            Value.Str(s) => Result.Ok(Value.Str(s.reverse_chars())),
+            _ => Result.Err(String.from("`reverse` needs a list or a string")),
+        }
+    }
+    if name == "sort" {
+        need_args(name, args, 0, 0)?
+        return match v {
+            Value.List(items) => {
+                let mut out = items.clone()
+                let mut i: usize = 1
+                while i < out.len() {
+                    let mut j = i
+                    while j > 0 {
+                        let order = compare(&out[j - 1], &out[j])?
+                        if order > 0 {
+                            let tmp = out[j - 1].clone()
+                            out[j - 1] = out[j].clone()
+                            out[j] = tmp
+                            j -= 1
+                        } else {
+                            break
+                        }
+                    }
+                    i += 1
+                }
+                Result.Ok(Value.List(out))
+            }
+            _ => Result.Err(String.from("`sort` needs a list")),
+        }
+    }
+    if name == "replace" {
+        need_args(name, args, 2, 2)?
+        let text = v.text()
+        return Result.Ok(like(&v, text.replace(args[0].text().as_str(), args[1].text().as_str())))
+    }
+    if name == "truncate" {
+        need_args(name, args, 1, 2)?
+        let limit = match args[0] {
+            Value.Int(n) => n,
+            _ => return Result.Err(String.from("`truncate` takes a length")),
+        }
+        let end = if args.len() > 1 { args[1].text() } else { String.from("...") }
+        let text = v.text()
+        if limit < 0 || (text.char_count() as i64) <= limit {
+            return Result.Ok(like(&v, text))
+        }
+        let mut cut = text.slice_chars(0, limit as usize)
+        cut.push_str(end.as_str())
+        return Result.Ok(like(&v, cut))
+    }
+    if name == "urlencode" {
+        need_args(name, args, 0, 0)?
+        return Result.Ok(Value.Str(percent_encode(v.text().as_str())))
+    }
+    if name == "json" {
+        need_args(name, args, 0, 0)?
+        return Result.Ok(Value.Str(v.to_json()))
+    }
+    if name == "string" {
+        need_args(name, args, 0, 0)?
+        return Result.Ok(Value.Str(v.text()))
+    }
+    if name == "keys" {
+        need_args(name, args, 0, 0)?
+        return match v {
+            Value.Map(pairs) => {
+                let mut out = List<Value>.new()
+                for pair in pairs.iter() {
+                    out.push(Value.Str(pair.0.clone()))
+                }
+                Result.Ok(Value.List(out))
+            }
+            _ => Result.Err(String.from("`keys` needs a map")),
+        }
+    }
+    if name == "abs" {
+        need_args(name, args, 0, 0)?
+        return match v {
+            Value.Int(n) => Result.Ok(Value.Int(if n < 0 { 0 - n } else { n })),
+            Value.Float(x) => Result.Ok(Value.Float(if x < 0.0 { 0.0 - x } else { x })),
+            _ => Result.Err(String.from("`abs` needs a number")),
+        }
+    }
+    if name == "int" {
+        need_args(name, args, 0, 0)?
+        return match v {
+            Value.Int(n) => Result.Ok(Value.Int(n)),
+            Value.Float(x) => Result.Ok(Value.Int(x as i64)),
+            Value.Bool(b) => Result.Ok(Value.Int(if b { 1 } else { 0 })),
+            Value.Str(s) => match i64.parse(s.trim()) {
+                Result.Ok(n) => Result.Ok(Value.Int(n)),
+                Result.Err(_) => Result.Err("`int` cannot read `{s}` as a whole number"),
+            }
+            _ => Result.Err(String.from("`int` needs a number or a string")),
+        }
+    }
+    if name == "float" {
+        need_args(name, args, 0, 0)?
+        return match v {
+            Value.Int(n) => Result.Ok(Value.Float(n as f64)),
+            Value.Float(x) => Result.Ok(Value.Float(x)),
+            Value.Str(s) => match f64.parse(s.trim()) {
+                Result.Ok(x) => Result.Ok(Value.Float(x)),
+                Result.Err(_) => Result.Err("`float` cannot read `{s}` as a number"),
+            }
+            _ => Result.Err(String.from("`float` needs a number or a string")),
+        }
+    }
+    if name == "round" {
+        need_args(name, args, 0, 0)?
+        return match v {
+            Value.Int(n) => Result.Ok(Value.Int(n)),
+            Value.Float(x) => Result.Ok(Value.Int((x + if x < 0.0 { 0.0 - 0.5 } else { 0.5 }) as i64)),
+            _ => Result.Err(String.from("`round` needs a number")),
+        }
+    }
+    Result.Err("unknown filter `{name}`")
+}
+
+priv fn need_args(name: str, args: &List<Value>, least: usize, most: usize): Result<(), String> {
+    if args.len() < least || args.len() > most {
+        return Result.Err("the filter `{name}` takes {least} to {most} arguments, got {args.len()}")
+    }
+    Result.Ok(())
+}
+
+// A string filter gives plain text: the result of `upper` on escaped text is not escaped text, so it is escaped again
+// where it is written. Only `safe` and `escape` make `Safe` values.
+priv fn like(_original: &Value, text: String): Value {
+    Value.Str(text)
+}
+
+/// Orders two numbers or two strings: negative, zero, or positive.
+fn compare(a: &Value, b: &Value): Result<i32, String> {
+    match ((*a).clone(), (*b).clone()) {
+        (Value.Int(x), Value.Int(y)) => Result.Ok(if x < y { 0 - 1 } else if x > y { 1 } else { 0 }),
+        (Value.Int(x), Value.Float(y)) => compare_floats(x as f64, y),
+        (Value.Float(x), Value.Int(y)) => compare_floats(x, y as f64),
+        (Value.Float(x), Value.Float(y)) => compare_floats(x, y),
+        (Value.Str(x), Value.Str(y)) => Result.Ok(order_text(x.as_str(), y.as_str())),
+        (Value.Safe(x), Value.Str(y)) => Result.Ok(order_text(x.as_str(), y.as_str())),
+        (Value.Str(x), Value.Safe(y)) => Result.Ok(order_text(x.as_str(), y.as_str())),
+        (Value.Safe(x), Value.Safe(y)) => Result.Ok(order_text(x.as_str(), y.as_str())),
+        _ => Result.Err(String.from("cannot order these values: both must be numbers or both strings")),
+    }
+}
+
+priv fn compare_floats(x: f64, y: f64): Result<i32, String> {
+    Result.Ok(if x < y { 0 - 1 } else if x > y { 1 } else { 0 })
+}
+
+priv fn order_text(x: str, y: str): i32 {
+    match x.cmp(&y) {
+        Ordering.Less => 0 - 1,
+        Ordering.Equal => 0,
+        Ordering.Greater => 1,
+    }
+}

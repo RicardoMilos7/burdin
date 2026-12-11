@@ -1,0 +1,1 @@
+error: main.txt:1:1: cannot loop over this value: it is not a list, map, or string

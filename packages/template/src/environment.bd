@@ -1,0 +1,187 @@
+use std.io
+
+// The environment: the templates by name, the escaping mode, and loading from disk (issue #546; spec/template.md,
+// TP9, TP11).
+
+use errors.TemplateError
+use render
+use syntax.Template
+use value.Context
+
+/// A set of named templates and the settings they are rendered with.
+///
+/// ```
+/// # use template
+/// let mut env = template.Environment.html()
+/// env.add("base", "<title>{{% block title %}}Site{{% endblock %}}</title>").unwrap()
+/// env.add("page", "{{% extends \"base\" %}}{{% block title %}}Home{{% endblock %}}").unwrap()
+/// assert_eq(env.render("page", &template.Context.new()).unwrap(), String.from("<title>Home</title>"))
+/// ```
+struct Environment {
+    templates: List<Template>,
+    /// Escape interpolations for the HTML context they land in.
+    html: bool,
+    /// An undefined variable is an error (the default); when off it prints as nothing.
+    strict: bool,
+    /// A directory to read a template from when its name is not added: `dir/name`.
+    dir: Option<String>,
+}
+
+Environment {
+    /// An environment for HTML: every interpolation is escaped for its context (`spec/template.md`, TP8).
+    fn html(): Environment {
+        Environment { templates: List<Template>.new(), html: true, strict: true, dir: Option.None }
+    }
+
+    /// An environment for plain text: nothing is escaped.
+    fn text(): Environment {
+        Environment { templates: List<Template>.new(), html: false, strict: true, dir: Option.None }
+    }
+
+    /// Chooses whether an undefined variable is an error.
+    fn set_strict(&mut self, strict: bool) {
+        self.strict = strict
+    }
+
+    /// Reads templates that are not added from files under `dir`: the template `a/b.html` is the file `dir/a/b.html`.
+    /// A name with `..` or an absolute path is refused.
+    fn set_dir(&mut self, dir: str) {
+        self.dir = Option.Some(dir.to_string())
+    }
+
+    /// The index of a template by name.
+    fn index(&self, name: str): Option<usize> {
+        let mut i: usize = 0
+        while i < self.templates.len() {
+            if self.templates[i].name.as_str() == name {
+                return Option.Some(i)
+            }
+            i += 1
+        }
+        Option.None
+    }
+
+    /// Parses `source` and adds it as `name`, replacing a template of that name.
+    fn add(&mut self, name: str, source: str): Result<(), TemplateError> {
+        let parsed = Template.parse(name, source)?
+        match self.index(name) {
+            Option.Some(i) => self.templates[i] = parsed,
+            Option.None => self.templates.push(parsed),
+        }
+        Result.Ok(())
+    }
+
+    // Loads `name` and the templates it extends and includes, from `dir` when they are not added yet.
+    priv fn load(&mut self, name: str, depth: u32): Result<(), TemplateError> {
+        if depth > 32 {
+            return Result.Err(TemplateError.new(name, 1, 1, "templates are nested too deeply"))
+        }
+        if self.index(name).is_none() {
+            let dir = match self.dir.clone() {
+                Option.Some(d) => d,
+                Option.None => return Result.Err(TemplateError.new(name, 1, 1, "the template `{name}` is not defined")),
+            }
+            if name.contains("..") || name.starts_with("/") || name.contains("\\") || name.len() == 0 {
+                return Result.Err(TemplateError.new(name, 1, 1, "the template name `{name}` is not allowed"))
+            }
+            let path = "{dir}/{name}"
+            let source = match io.read_to_string(path.as_str()) {
+                Result.Ok(s) => s,
+                Result.Err(_) => return Result.Err(
+                    TemplateError.new(
+                        name,
+                        1,
+                        1,
+                        "the template `{name}` is not defined and has no file in the template directory",
+                    ),
+                ),
+            }
+            self.add(name, source.as_str())?
+        }
+        let i = self.index(name).unwrap()
+        let mut wanted = self.templates[i].includes.clone()
+        match self.templates[i].parent.clone() {
+            Option.Some(p) => wanted.push(p),
+            Option.None => {}
+        }
+        for other in wanted.iter() {
+            if self.index(other.as_str()).is_none() {
+                self.load(other.as_str(), depth + 1)?
+            }
+        }
+        Result.Ok(())
+    }
+
+    /// Renders the template `name` with `ctx`.
+    fn render(&mut self, name: str, ctx: &Context): Result<String, TemplateError> {
+        self.load(name, 0)?
+        let index = self.index(name).unwrap()
+        let shared = &*self
+        render.run(shared, index, ctx)
+    }
+
+    /// Renders the template `name` with the fields of `data` (a type that implements `Serialize`) as variables.
+    fn render_value<T: Serialize>(&mut self, name: str, data: &T): Result<String, TemplateError> {
+        let ctx = Context.from_value(data)?
+        self.render(name, &ctx)
+    }
+
+    /// Renders template text that has no name (`<string>` in its errors).
+    fn render_str(&mut self, source: str, ctx: &Context): Result<String, TemplateError> {
+        self.add("<string>", source)?
+        self.render("<string>", ctx)
+    }
+
+    /// The variables the template `name` reads that `ctx` does not define: what a strict render would fail on, found
+    /// without rendering. Names the templates it extends and includes read are included.
+    ///
+    /// ```
+    /// # use template
+    /// let mut env = template.Environment.text()
+    /// env.add("t", "{{{{ a }}}} {{{{ b }}}}").unwrap()
+    /// let ctx = template.Context.new().with("a", template.Value.int(1))
+    /// assert_eq(env.missing("t", &ctx).unwrap(), ["b"].iter().map(|s: str|: String { s.to_string() }).collect())
+    /// ```
+    fn missing(&mut self, name: str, ctx: &Context): Result<List<String>, TemplateError> {
+        self.load(name, 0)?
+        let mut seen = List<String>.new()
+        let mut todo = List<String>.new()
+        todo.push(name.to_string())
+        let mut out = List<String>.new()
+        while !todo.is_empty() {
+            let current = todo.pop().unwrap()
+            let mut done = false
+            for s in seen.iter() {
+                if s.as_str() == current.as_str() {
+                    done = true
+                }
+            }
+            if done {
+                continue
+            }
+            seen.push(current.clone())
+            let i = self.index(current.as_str()).unwrap()
+            for v in self.templates[i].variables().iter() {
+                if ctx.get(v.as_str()).is_none() {
+                    let mut dup = false
+                    for o in out.iter() {
+                        if o.as_str() == v.as_str() {
+                            dup = true
+                        }
+                    }
+                    if !dup {
+                        out.push(v.clone())
+                    }
+                }
+            }
+            for inc in self.templates[i].includes.iter() {
+                todo.push(inc.clone())
+            }
+            match self.templates[i].parent.clone() {
+                Option.Some(p) => todo.push(p),
+                Option.None => {}
+            }
+        }
+        Result.Ok(out)
+    }
+}

@@ -1,0 +1,2 @@
+Header
+{% include "part.txt" %}{% for i in items %}{% include "item.txt" %}{% endfor %}Footer {{ title }}

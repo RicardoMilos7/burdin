@@ -1,0 +1,6 @@
+HELLO WORLD|hello|Hello world|The Quick Fox
+padded|3|5|x, y, z|xyz
+x|z|zyx|1,2,3|apple,fig,pear
+a+b+c|abcde...|abcde!|short
+a%20b%26c|{"a":1,"b":[true,null]}|5|43|2.5|3|a,b
+fallback|was none|empty|7

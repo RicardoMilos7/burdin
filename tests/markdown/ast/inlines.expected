@@ -1,0 +1,37 @@
+Document 0..154
+  Paragraph 0..154
+    Emphasis 0..6
+      Text 1..5 "emph"
+    Text 6..7 " "
+    Strong 7..17
+      Text 9..15 "strong"
+    Text 17..18 " "
+    Emphasis 18..28
+      Strong 19..27
+        Text 21..25 "both"
+    Text 28..29 " "
+    Code 29..35 "code"
+    Text 35..36 " "
+    Link 36..50 dest="/u" title="t"
+      Text 37..41 "link"
+    Text 50..51 " "
+    Image 51..65 dest="/i.png" title=""
+      Text 53..56 "img"
+    Text 65..66 " "
+    Link 66..82 dest="https://a.test" title=""
+      Text 67..81 "https://a.test"
+    Text 82..83 " "
+    Link 83..93 dest="mailto:a@b.test" title=""
+      Text 84..92 "a@b.test"
+    SoftBreak 93..94
+    Text 94..98 "hard"
+    HardBreak 98..101
+    Text 101..115 "break and soft"
+    SoftBreak 115..116
+    Text 116..138 "break & * entity "
+    HtmlInline 138..141 "<b>"
+    Text 141..142 "x"
+    HtmlInline 142..146 "</b>"
+    Text 146..147 " "
+    Strikethrough 147..154
+      Text 149..152 "del"

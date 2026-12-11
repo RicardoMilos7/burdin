@@ -1,0 +1,54 @@
+| <!DOCTYPE html>
+| <html>
+|   lang="en"
+|   "
+"
+|   <head>
+|     "
+"
+|     <meta>
+|       charset="utf-8"
+|     "
+"
+|     <title>
+|       "Café & more"
+|     "
+"
+|     <link>
+|       rel="stylesheet"
+|       href="a.css"
+|     "
+"
+|     <style>
+|       "body > p { color: red }"
+|     "
+"
+|   "
+"
+|   <body>
+|     class="home page"
+|     data-x="1"
+|     "
+"
+|     <h1>
+|       id="top"
+|       "Title"
+|     "
+"
+|     <p>
+|       "First paragraph with "
+|       <em>
+|         "emphasis"
+|       " and "
+|       <a>
+|         href="/a?b=1&c=2"
+|         "a link"
+|       ".
+"
+|     <p>
+|       "Second paragraph."
+|       <br>
+|       "Line two.
+
+
+"

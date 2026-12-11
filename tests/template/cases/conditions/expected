@@ -1,0 +1,4 @@
+a|not b|three
+and-not|or|has|empty-false
+yes|fallback|true|true|true|true|true|true|true|true
+def|undef|none|even|odd|str|list|map|num|isempty

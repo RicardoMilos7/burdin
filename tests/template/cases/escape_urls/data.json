@@ -1,0 +1,10 @@
+{
+ "safe": "https://example.com/a?b=1&c=2",
+ "js": "javascript:alert(1)",
+ "JS": " JaVaScRiPt:alert(1)",
+ "data": "data:text/html,<script>alert(1)</script>",
+ "rel": "../up/page.html#frag",
+ "q": "a b&c=d/é",
+ "n": 2,
+ "mail": "mailto:ada@example.com"
+}

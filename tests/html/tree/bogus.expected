@@ -1,0 +1,5 @@
+| <!-- ?xml version="1.0"? -->
+| <!-- [CDATA[ not cdata ]] -->
+| <!-- bogus decl -->
+| <!DOCTYPE html>
+| "after"

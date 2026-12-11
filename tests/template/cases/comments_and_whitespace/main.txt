@@ -1,0 +1,6 @@
+start {# a comment
+spanning lines #}end
+  {%- if true -%}   trimmed   {%- endif -%}
+tail {{- " glued" -}}   !
+{% raw %}{{ not rendered }} {% if %}{% endraw %}
+line {{ 1 }}

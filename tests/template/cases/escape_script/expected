@@ -1,0 +1,4 @@
+<script>var data =  {"a":[1,2,{"b":null}],"c":true} ; var name =  "\u003c/script\u003e\u003cscript\u003ealert(\"x\")\u003c/script\u003e\u2028\u0027\"" ; var n =  1.5 ;</script>
+<script>var s = "hi \u003c/script\u003e\u003cscript\u003ealert(\"x\")\u003c/script\u003e\u2028\u0027\""; var t = 'it \u003c/script\u003e\u003cscript\u003ealert(\"x\")\u003c/script\u003e\u2028\u0027\"'; var u = `tpl \u003c/script\u003e\u003cscript\u003ealert(\"x\")\u003c/script\u003e\u2028\u0027\"`;</script>
+<script>var nested =  [{"k":"v\u003cw\u003e"}] ; var close =  "\u003c/SCRIPT\u003e" ;</script>
+<p>&lt;/script&gt;&lt;script&gt;alert("x")&lt;/script&gt; '"</p>

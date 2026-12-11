@@ -1,0 +1,15 @@
+| <form>
+|   <input>
+|     name="a"
+|   <button>
+|     "go"
+| <pre>
+|   "first line
+  second"
+| <pre>
+|   "x"
+| <listing>
+|   "
+listing"
+| <p>
+|   "café ☃ 😀  end"

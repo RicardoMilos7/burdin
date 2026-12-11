@@ -1,0 +1,20 @@
+{
+ "data": {
+  "a": [
+   1,
+   2,
+   {
+    "b": null
+   }
+  ],
+  "c": true
+ },
+ "name": "</script><script>alert(\"x\")</script> '\"",
+ "n": 1.5,
+ "nested": [
+  {
+   "k": "v<w>"
+  }
+ ],
+ "close": "</SCRIPT>"
+}

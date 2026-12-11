@@ -1,0 +1,623 @@
+// The Markdown document tree (issue #545; spec/markdown.md). Nodes live in one list and refer to each other by index; a node
+// links to its parent, its first and last child, and its previous and next sibling, the shape the parsing algorithm
+// works on. Every node carries a source span: byte offsets into the text that was parsed.
+
+/// The sentinel for "no node": the parent of the root, the child of a leaf, the sibling past the end.
+const NONE: usize = 18446744073709551615
+
+/// What a node is. Blocks come first, then the inline nodes.
+enum NodeKind : Copy, Clone, Eq, Debug {
+    /// The root: its children are the top-level blocks.
+    Document,
+    /// `> quoted`.
+    BlockQuote,
+    /// A bullet or ordered list: its children are `Item`s.
+    List,
+    /// A list item.
+    Item,
+    /// A paragraph of inline content.
+    Paragraph,
+    /// An ATX (`# x`) or setext (`x` over `===`) heading; `level` is 1 to 6.
+    Heading,
+    /// An indented or fenced code block; `literal` is its text and `info` the fence's info string.
+    CodeBlock,
+    /// A block of raw HTML; `literal` is its text.
+    HtmlBlock,
+    /// `---`, `***`, or `___`.
+    ThematicBreak,
+    /// A GFM table: its children are rows, the first one the header row.
+    Table,
+    /// A table row.
+    TableRow,
+    /// A table cell: its children are inline nodes; `alignment` says how it is aligned.
+    TableCell,
+    /// A footnote definition `[^label]: text`; `literal` is its label.
+    FootnoteDefinition,
+    /// Plain text; `literal` is the text, with escapes and entities already resolved.
+    Text,
+    /// A line ending inside a paragraph.
+    SoftBreak,
+    /// A hard line break: two spaces or a backslash before the line ending.
+    HardBreak,
+    /// A code span; `literal` is its text.
+    Code,
+    /// `*emphasis*` or `_emphasis_`.
+    Emphasis,
+    /// `**strong**` or `__strong__`.
+    Strong,
+    /// `~~strikethrough~~`.
+    Strikethrough,
+    /// A link: `destination` and `title`; the children are the link text.
+    Link,
+    /// An image: `destination` and `title`; the children are the description.
+    Image,
+    /// Raw inline HTML; `literal` is its text.
+    HtmlInline,
+    /// A reference to a footnote; `literal` is its label and `number` its number.
+    FootnoteReference,
+    /// A task list marker at the start of a list item's first paragraph; `checked` says whether it is checked.
+    TaskMarker,
+}
+
+/// How a table column is aligned.
+enum Alignment : Copy, Clone, Eq, Debug {
+    /// No alignment was given.
+    None,
+    /// `:---`.
+    Left,
+    /// `:---:`.
+    Center,
+    /// `---:`.
+    Right,
+}
+
+/// What to do with raw HTML in the input (HTML blocks and inline HTML).
+enum RawHtml : Copy, Clone, Eq, Debug {
+    /// Replace it with the comment `<!-- raw HTML omitted -->`. The default.
+    Omit,
+    /// Write it as text, escaped.
+    Escape,
+    /// Pass it through `html.sanitize`: only the allowlisted tags and attributes remain.
+    Sanitize,
+    /// Write it as it is. Only for input you trust.
+    Allow,
+}
+
+/// A source span: the byte offsets of a node in the text that was parsed, `start` inclusive and `end` exclusive.
+struct Span : Copy, Clone, Eq, Debug {
+    start: usize,
+    end: usize,
+}
+
+/// What a parse and a render do. `Options.new()` is the safe default: CommonMark with the GFM extensions, raw HTML
+/// omitted, and URLs whose scheme is not allowed removed.
+///
+/// ```
+/// # use markdown
+/// let mut options = markdown.Options.new()
+/// options.hard_breaks = true
+/// assert_eq(markdown.to_html_with("a\nb", &options).as_str(), "<p>a<br />\nb</p>\n")
+/// ```
+struct Options : Clone {
+    /// GFM tables.
+    tables: bool,
+    /// GFM task list items.
+    task_lists: bool,
+    /// GFM `~~strikethrough~~`.
+    strikethrough: bool,
+    /// GFM extended autolinks: `www.example.com`, `https://example.com`, and email addresses in text.
+    autolinks: bool,
+    /// Footnotes: `[^label]` and `[^label]: text`.
+    footnotes: bool,
+    /// What to do with raw HTML.
+    raw_html: RawHtml,
+    /// With `raw_html` set to `Allow`: the GFM tag filter, which writes `<title>`, `<textarea>`, `<style>`, `<xmp>`,
+    /// `<iframe>`, `<noembed>`, `<noframes>`, `<script>`, and `<plaintext>` as text.
+    tag_filter: bool,
+    /// Keep every URL. When `false`, a link or image whose URL has a scheme not in `allowed_schemes` loses its URL.
+    unsafe_urls: bool,
+    /// The schemes a URL may have when `unsafe_urls` is `false`; a URL with no scheme is always kept.
+    allowed_schemes: List<String>,
+    /// Write every soft line break as a hard one (`<br />`).
+    hard_breaks: bool,
+}
+
+Options {
+    /// The safe defaults: every extension on, raw HTML omitted, URLs filtered to `http`, `https`, `mailto`, `tel`,
+    /// `ftp`, and `ftps`.
+    fn new(): Options {
+        let mut schemes = List<String>.new()
+        for scheme in ["http", "https", "mailto", "tel", "ftp", "ftps"] {
+            schemes.push(scheme.to_string())
+        }
+        Options {
+            tables: true,
+            task_lists: true,
+            strikethrough: true,
+            autolinks: true,
+            footnotes: true,
+            raw_html: RawHtml.Omit,
+            tag_filter: false,
+            unsafe_urls: false,
+            allowed_schemes: schemes,
+            hard_breaks: false,
+        }
+    }
+
+    /// Plain CommonMark: no extension, with the same safety defaults.
+    ///
+    /// ```
+    /// # use markdown
+    /// let options = markdown.Options.commonmark()
+    /// assert_eq(markdown.to_html_with("~~a~~", &options).as_str(), "<p>~~a~~</p>\n")
+    /// ```
+    fn commonmark(): Options {
+        let mut options = Options.new()
+        options.tables = false
+        options.task_lists = false
+        options.strikethrough = false
+        options.autolinks = false
+        options.footnotes = false
+        options
+    }
+
+    /// Every URL kept and raw HTML written as it is: for trusted input only, and what the conformance suites use.
+    fn trusted(&mut self) {
+        self.raw_html = RawHtml.Allow
+        self.unsafe_urls = true
+    }
+}
+
+/// One node. Read it through `Document`'s methods, which take its id.
+struct Node {
+    kind: NodeKind,
+    parent: usize,
+    first_child: usize,
+    last_child: usize,
+    previous: usize,
+    next: usize,
+    start: usize,
+    end: usize,
+    // The text of a leaf, and what a block has collected while it is open.
+    literal: String,
+    info: String,
+    destination: String,
+    title: String,
+    // The heading level, the first number of an ordered list, or a footnote's number.
+    number: u32,
+    ordered: bool,
+    tight: bool,
+    checked: bool,
+    alignment: Alignment,
+    header: bool,
+    // The columns of a table, on its rows.
+    columns: List<Alignment>,
+    // Parser state for blocks.
+    open: bool,
+    last_line_blank: bool,
+    last_line_checked: bool,
+    fenced: bool,
+    fence_char: u8,
+    fence_length: usize,
+    fence_offset: usize,
+    list_delimiter: u8,
+    list_bullet: u8,
+    marker_offset: usize,
+    padding: usize,
+    html_type: u8,
+    first_line: usize,
+    // Where each line of `literal` came from while a block is open: (offset in `literal`, offset in the source).
+    line_map: List<(usize, usize)>,
+}
+
+Node {
+    /// A node of this kind with every field empty.
+    fn new(kind: NodeKind, start: usize): Node {
+        Node {
+            kind: kind,
+            parent: NONE,
+            first_child: NONE,
+            last_child: NONE,
+            previous: NONE,
+            next: NONE,
+            start: start,
+            end: start,
+            literal: String.new(),
+            info: String.new(),
+            destination: String.new(),
+            title: String.new(),
+            number: 0,
+            ordered: false,
+            tight: true,
+            checked: false,
+            alignment: Alignment.None,
+            header: false,
+            columns: List.new(),
+            open: true,
+            last_line_blank: false,
+            last_line_checked: false,
+            fenced: false,
+            fence_char: 0,
+            fence_length: 0,
+            fence_offset: 0,
+            list_delimiter: 0,
+            list_bullet: 0,
+            marker_offset: 0,
+            padding: 0,
+            html_type: 0,
+            first_line: 0,
+            line_map: List.new(),
+        }
+    }
+}
+
+/// A parsed Markdown document: the tree, the text it came from, and the footnotes that are referenced.
+///
+/// ```
+/// # use markdown
+/// let doc = markdown.parse("# Title\n\ntext *here*\n")
+/// let root = doc.root()
+/// assert_eq(doc.children(root).len(), 2)
+/// assert_eq(doc.kind(doc.children(root)[0]), markdown.NodeKind.Heading)
+/// assert_eq(doc.heading_level(doc.children(root)[0]), 1)
+/// ```
+struct Document {
+    nodes: List<Node>,
+    source: String,
+    // The footnote definitions in the order they are first referenced.
+    footnotes: List<usize>,
+    // How many times each footnote (by position in `footnotes`) is referenced.
+    footnote_uses: List<u32>,
+}
+
+Document {
+    /// A document with only its root.
+    fn new(source: str): Document {
+        let mut nodes = List<Node>.new()
+        nodes.push(Node.new(NodeKind.Document, 0))
+        Document { nodes: nodes, source: source.to_string(), footnotes: List.new(), footnote_uses: List.new() }
+    }
+
+    /// The root node's id, `0`.
+    fn root(&self): usize {
+        0
+    }
+
+    /// The text that was parsed.
+    fn source(&self): String {
+        self.source.clone()
+    }
+
+    /// How many nodes there are, the root included.
+    fn len(&self): usize {
+        self.nodes.len()
+    }
+
+    /// What kind of node `id` is.
+    fn kind(&self, id: usize): NodeKind {
+        self.nodes[id].kind
+    }
+
+    /// The source span of `id`.
+    ///
+    /// ```
+    /// # use markdown
+    /// let doc = markdown.parse("ab\n\n*cd*\n")
+    /// let second = doc.children(doc.root())[1]
+    /// let emphasis = doc.children(second)[0]
+    /// assert_eq(doc.span(emphasis), markdown.Span { start: 4, end: 8 })
+    /// ```
+    fn span(&self, id: usize): Span {
+        Span { start: self.nodes[id].start, end: self.nodes[id].end }
+    }
+
+    /// The text of the source that `id` covers.
+    fn source_text(&self, id: usize): String {
+        self.source[self.nodes[id].start..self.nodes[id].end].to_string()
+    }
+
+    /// The line (from 1) and column (from 1, in bytes) of a byte offset in the source.
+    ///
+    /// ```
+    /// # use markdown
+    /// let doc = markdown.parse("ab\ncd\n")
+    /// assert_eq(doc.line_column(4), (2, 2))
+    /// ```
+    fn line_column(&self, offset: usize): (usize, usize) {
+        let bytes = self.source.as_bytes()
+        let mut line: usize = 1
+        let mut line_start: usize = 0
+        let mut i: usize = 0
+        while i < offset && i < bytes.len() {
+            if bytes[i] == 10 || (bytes[i] == 13 && (i + 1 >= bytes.len() || bytes[i + 1] != 10)) {
+                line += 1
+                line_start = i + 1
+            }
+            i += 1
+        }
+        (line, offset - line_start + 1)
+    }
+
+    /// The parent of `id`, or `None` for the root.
+    fn parent(&self, id: usize): Option<usize> {
+        let parent = self.nodes[id].parent
+        if parent == NONE {
+            Option.None
+        } else {
+            Option.Some(parent)
+        }
+    }
+
+    /// The children of `id`, in order.
+    fn children(&self, id: usize): List<usize> {
+        let mut out = List<usize>.new()
+        let mut child = self.nodes[id].first_child
+        while child != NONE {
+            out.push(child)
+            child = self.nodes[child].next
+        }
+        out
+    }
+
+    /// The text of a leaf: the characters of `Text`, `Code`, `CodeBlock`, `HtmlBlock`, and `HtmlInline` nodes, and the
+    /// label of a footnote definition or reference. Empty for the others.
+    fn literal(&self, id: usize): String {
+        self.nodes[id].literal.clone()
+    }
+
+    /// The level (1 to 6) of a heading.
+    fn heading_level(&self, id: usize): u32 {
+        self.nodes[id].number
+    }
+
+    /// The info string of a fenced code block (the text after the opening fence), and an empty string otherwise.
+    fn info(&self, id: usize): String {
+        self.nodes[id].info.clone()
+    }
+
+    /// The destination of a link or image, as written (not yet percent-encoded).
+    fn destination(&self, id: usize): String {
+        self.nodes[id].destination.clone()
+    }
+
+    /// The title of a link or image, or an empty string.
+    fn title(&self, id: usize): String {
+        self.nodes[id].title.clone()
+    }
+
+    /// Whether a list is ordered.
+    fn is_ordered(&self, id: usize): bool {
+        self.nodes[id].ordered
+    }
+
+    /// The number an ordered list starts at.
+    fn list_start(&self, id: usize): u32 {
+        self.nodes[id].number
+    }
+
+    /// Whether a list is tight (no blank line between its items or between blocks inside an item).
+    fn is_tight(&self, id: usize): bool {
+        self.nodes[id].tight
+    }
+
+    /// Whether a task marker is checked.
+    fn is_checked(&self, id: usize): bool {
+        self.nodes[id].checked
+    }
+
+    /// The alignment of a table cell.
+    fn alignment(&self, id: usize): Alignment {
+        self.nodes[id].alignment
+    }
+
+    /// Whether a table row is the header row, or a cell is in it.
+    fn is_header(&self, id: usize): bool {
+        self.nodes[id].header
+    }
+
+    /// The number of a footnote reference (from 1, in order of first reference).
+    fn footnote_number(&self, id: usize): u32 {
+        self.nodes[id].number
+    }
+
+    // ----- the links of the tree -------------------------------------------------------------------------------------
+
+    priv fn add(&mut self, node: Node): usize {
+        let id = self.nodes.len()
+        self.nodes.push(node)
+        id
+    }
+
+    /// Appends `child` as the last child of `parent`.
+    priv fn append_child(&mut self, parent: usize, child: usize) {
+        self.unlink(child)
+        self.nodes[child].parent = parent
+        let last = self.nodes[parent].last_child
+        if last == NONE {
+            self.nodes[parent].first_child = child
+        } else {
+            self.nodes[last].next = child
+            self.nodes[child].previous = last
+        }
+        self.nodes[parent].last_child = child
+    }
+
+    /// Detaches a node from its parent and siblings.
+    priv fn unlink(&mut self, id: usize) {
+        let parent = self.nodes[id].parent
+        let previous = self.nodes[id].previous
+        let next = self.nodes[id].next
+        if previous != NONE {
+            self.nodes[previous].next = next
+        } else if parent != NONE {
+            self.nodes[parent].first_child = next
+        }
+        if next != NONE {
+            self.nodes[next].previous = previous
+        } else if parent != NONE {
+            self.nodes[parent].last_child = previous
+        }
+        self.nodes[id].parent = NONE
+        self.nodes[id].previous = NONE
+        self.nodes[id].next = NONE
+    }
+
+    /// Inserts `node` right after `anchor`, under the same parent.
+    priv fn insert_after(&mut self, anchor: usize, node: usize) {
+        self.unlink(node)
+        let parent = self.nodes[anchor].parent
+        let next = self.nodes[anchor].next
+        self.nodes[node].parent = parent
+        self.nodes[node].previous = anchor
+        self.nodes[node].next = next
+        self.nodes[anchor].next = node
+        if next != NONE {
+            self.nodes[next].previous = node
+        } else if parent != NONE {
+            self.nodes[parent].last_child = node
+        }
+    }
+
+    /// Inserts `node` right before `anchor`, under the same parent.
+    priv fn insert_before(&mut self, anchor: usize, node: usize) {
+        self.unlink(node)
+        let parent = self.nodes[anchor].parent
+        let previous = self.nodes[anchor].previous
+        self.nodes[node].parent = parent
+        self.nodes[node].next = anchor
+        self.nodes[node].previous = previous
+        self.nodes[anchor].previous = node
+        if previous != NONE {
+            self.nodes[previous].next = node
+        } else if parent != NONE {
+            self.nodes[parent].first_child = node
+        }
+    }
+
+    // ----- walking ---------------------------------------------------------------------------------------------------
+
+    /// The tree as a list of events: every node's `Enter` before its children and `Exit` after them, in document order.
+    /// A leaf has both, one after the other. A custom renderer walks this list and reads each node through the
+    /// accessors above.
+    ///
+    /// ```
+    /// # use markdown
+    /// let doc = markdown.parse("*a*")
+    /// let kinds: List<markdown.NodeKind> = doc.events().iter().map(|e: markdown.Event|: markdown.NodeKind { doc.kind(e.node) }).collect()
+    /// assert_eq(kinds.len(), 8)
+    /// ```
+    fn events(&self): List<Event> {
+        let mut out = List<Event>.new()
+        let mut stack = List<(usize, bool)>.new()
+        stack.push((0, true))
+        while !stack.is_empty() {
+            let (id, entering) = stack.pop().unwrap()
+            out.push(Event { node: id, entering: entering })
+            if entering {
+                stack.push((id, false))
+                let mut child = self.nodes[id].last_child
+                while child != NONE {
+                    stack.push((child, true))
+                    child = self.nodes[child].previous
+                }
+            }
+        }
+        out
+    }
+
+    /// The tree as indented text, one node per line: its kind, its span as `start..end` (byte offsets), and what the
+    /// node holds (text in quotes, a heading's level, a link's destination, and so on). The golden tests compare it.
+    ///
+    /// ```
+    /// # use markdown
+    /// let doc = markdown.parse("*a*\n")
+    /// assert_eq(doc.dump().as_str(), "Document 0..3\n  Paragraph 0..3\n    Emphasis 0..3\n      Text 1..2 \"a\"\n")
+    /// ```
+    fn dump(&self): String {
+        let mut out = String.new()
+        let mut stack = List<(usize, usize)>.new()
+        stack.push((0, 0))
+        while !stack.is_empty() {
+            let (id, depth) = stack.pop().unwrap()
+            let node = &self.nodes[id]
+            out.push_str(" ".repeat(depth * 2).as_str())
+            out.push_str("{node.kind:?} {node.start}..{node.end}")
+            match node.kind {
+                NodeKind.Heading => out.push_str(" level={node.number}"),
+                NodeKind.List => {
+                    if node.ordered {
+                        out.push_str(" ordered start={node.number}")
+                    } else {
+                        out.push_str(" bullet")
+                    }
+                    out.push_str(if node.tight { " tight" } else { " loose" })
+                }
+                NodeKind.CodeBlock => out.push_str(" info={node.info:?} {node.literal:?}"),
+                NodeKind.HtmlBlock | NodeKind.HtmlInline | NodeKind.Text | NodeKind.Code => out.push_str(
+                    " {node.literal:?}",
+                ),
+                NodeKind.Link | NodeKind.Image => out.push_str(" dest={node.destination:?} title={node.title:?}"),
+                NodeKind.TaskMarker => out.push_str(if node.checked { " checked" } else { " unchecked" }),
+                NodeKind.FootnoteReference => out.push_str(" label={node.literal:?} number={node.number}"),
+                NodeKind.FootnoteDefinition => out.push_str(" label={node.literal:?}"),
+                NodeKind.TableCell => out.push_str(" {node.alignment:?}"),
+                NodeKind.TableRow => out.push_str(if node.header { " header" } else { "" }),
+                _ => {}
+            }
+            out.push('\n')
+            let mut child = node.last_child
+            while child != NONE {
+                stack.push((child, depth + 1))
+                child = self.nodes[child].previous
+            }
+        }
+        out
+    }
+
+    /// The text of the inline content under `id`: text, code, and the text inside emphasis, links, and the like, with
+    /// line breaks as spaces. It is what an image's `alt` text is made of.
+    fn plain_text(&self, id: usize): String {
+        let mut out = String.new()
+        for event in self.events_under(id).iter() {
+            if !event.entering {
+                continue
+            }
+            let node = &self.nodes[event.node]
+            match node.kind {
+                NodeKind.Text | NodeKind.Code | NodeKind.HtmlInline => out.push_str(node.literal.as_str()),
+                NodeKind.SoftBreak | NodeKind.HardBreak => out.push(' '),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    priv fn events_under(&self, id: usize): List<Event> {
+        let mut out = List<Event>.new()
+        let mut stack = List<(usize, bool)>.new()
+        let mut child = self.nodes[id].last_child
+        while child != NONE {
+            stack.push((child, true))
+            child = self.nodes[child].previous
+        }
+        while !stack.is_empty() {
+            let (current, entering) = stack.pop().unwrap()
+            out.push(Event { node: current, entering: entering })
+            if entering {
+                stack.push((current, false))
+                let mut inner = self.nodes[current].last_child
+                while inner != NONE {
+                    stack.push((inner, true))
+                    inner = self.nodes[inner].previous
+                }
+            }
+        }
+        out
+    }
+}
+
+/// One step of a walk over the tree: entering a node, or leaving it.
+struct Event : Copy, Clone, Eq, Debug {
+    node: usize,
+    entering: bool,
+}

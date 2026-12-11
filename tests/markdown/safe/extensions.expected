@@ -1,0 +1,5 @@
+<p><del>strike</del> <del>one</del> ~~~three~~~</p>
+<p><a href="http://www.example.com">www.example.com</a> and <a href="https://example.com/a_(b)">https://example.com/a_(b)</a>. and <a href="mailto:foo@bar.baz">foo@bar.baz</a></p>
+<ul>
+<li><input disabled="" type="checkbox"> task</li>
+</ul>

@@ -1,0 +1,11 @@
+<div>{{ p }}</div>
+<a href="{{ p }}">l</a>
+<a href="/x?q={{ p }}">l</a>
+<input value="{{ p }}">
+<input value='{{ p }}'>
+<input value={{ p }}>
+<p title="{{ p }}">t</p>
+<textarea>{{ p }}</textarea>
+<title>{{ p }}</title>
+<script>var s = "{{ p }}"; var t = '{{ p }}'; var v = {{ p }};</script>
+<style>p { color: {{ p }} }</style>

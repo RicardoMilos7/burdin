@@ -1,0 +1,1 @@
+error: main.html:1:4: cannot write a value here: the output is inside a tag name, an attribute name, or a comment

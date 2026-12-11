@@ -1,0 +1,255 @@
+// Escaping and unescaping (issue #1309; spec/html.md, HTML5-HTML7), and the decoding of one character reference, which
+// the parser shares.
+
+use entities
+
+/// Escapes text for the content of an element: `&` becomes `&amp;`, `<` becomes `&lt;`, `>` becomes `&gt;`, and the
+/// no-break space becomes `&nbsp;`.
+///
+/// ```
+/// # use html
+/// assert_eq(html.escape_text("a < b & c").as_str(), "a &lt; b &amp; c")
+/// ```
+fn escape_text(text: str): String {
+    escape(text, false)
+}
+
+/// Escapes text for a double-quoted attribute value: `&` becomes `&amp;`, `"` becomes `&quot;`, `<` and `>` become `&lt;`
+/// and `&gt;`, and the no-break space becomes `&nbsp;`. The result is also safe in a single-quoted value, because `'`
+/// is escaped too (`&#39;`).
+///
+/// ```
+/// # use html
+/// assert_eq(html.escape_attr("say \"hi\"").as_str(), "say &quot;hi&quot;")
+/// ```
+fn escape_attr(text: str): String {
+    escape(text, true)
+}
+
+priv fn escape(text: str, attribute: bool): String {
+    let bytes = text.as_bytes()
+    let mut out = String.new()
+    let mut start: usize = 0
+    let mut i: usize = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        let mut replacement = ""
+        let mut width: usize = 1
+        if b == 38 {
+            replacement = "&amp;"
+        } else if b == 60 {
+            replacement = "&lt;"
+        } else if b == 62 {
+            replacement = "&gt;"
+        } else if b == 34 && attribute {
+            replacement = "&quot;"
+        } else if b == 39 && attribute {
+            replacement = "&#39;"
+        } else if b == 194 && i + 1 < bytes.len() && bytes[i + 1] == 160 {
+            replacement = "&nbsp;"
+            width = 2
+        }
+        if replacement.len() > 0 {
+            out.push_str(text[start..i])
+            out.push_str(replacement)
+            start = i + width
+            i += width
+        } else {
+            i += 1
+        }
+    }
+    out.push_str(text[start..text.len()])
+    out
+}
+
+/// Decodes the character references in `text`, the way a browser reads text content: named references (`&amp;`,
+/// `&copy;`, all 2,231 names of the HTML Standard, a few of them without the semicolon), decimal and hexadecimal
+/// numeric references, with the Standard's replacements for the C1 controls, surrogates, and out-of-range values.
+/// Anything that is not a reference stays as written.
+///
+/// ```
+/// # use html
+/// assert_eq(html.unescape("&lt;b&gt; &#x41;&#66; &copy").as_str(), "<b> AB ©")
+/// ```
+fn unescape(text: str): String {
+    let mut out = String.new()
+    decode(text, false, &mut out)
+    out
+}
+
+/// Appends `text` to `out` with its character references decoded. In an attribute value, a reference without a
+/// semicolon is left alone when the next character is `=` or a letter or digit (HTML Standard, 13.2.5.72).
+fn decode(text: str, attribute: bool, out: &mut String) {
+    let bytes = text.as_bytes()
+    let mut start: usize = 0
+    let mut i: usize = 0
+    while i < bytes.len() {
+        if bytes[i] == 38 {
+            out.push_str(text[start..i])
+            let next = reference(text, i, attribute, out)
+            start = next
+            i = next
+        } else {
+            i += 1
+        }
+    }
+    out.push_str(text[start..text.len()])
+}
+
+/// Reads the character reference that starts with the `&` at `at`: appends what it stands for (or the `&` itself when
+/// it is not a reference) to `out`, and returns the index just after what it consumed.
+fn reference(text: str, at: usize, attribute: bool, out: &mut String): usize {
+    let bytes = text.as_bytes()
+    let n = bytes.len()
+    if at + 1 >= n {
+        out.push('&')
+        return at + 1
+    }
+    let first = bytes[at + 1]
+    if first == 35 {
+        return numeric(text, at, out)
+    }
+    if !is_alnum(first) {
+        out.push('&')
+        return at + 1
+    }
+    // The longest run of letters and digits, at most 32 (the longest name is 31 characters).
+    let mut end = at + 1
+    while end < n && end - at <= 32 && is_alnum(bytes[end]) {
+        end += 1
+    }
+    if end < n && bytes[end] == 59 {
+        let key = text[at + 1..end + 1]
+        match entities.lookup(key) {
+            Option.Some(value) => {
+                out.push_str(value.as_str())
+                return end + 1
+            }
+            Option.None => {}
+        }
+    }
+    // Legacy names work with no semicolon: the longest one that starts the run.
+    let mut length = end - (at + 1)
+    while length > 1 {
+        let name = text[at + 1..at + 1 + length]
+        if entities.is_legacy(name) {
+            let after = at + 1 + length
+            let blocked = attribute && after < n && (bytes[after] == 61 || is_alnum(bytes[after]))
+            if !blocked {
+                match entities.lookup("{name};") {
+                    Option.Some(value) => {
+                        out.push_str(value.as_str())
+                        return after
+                    }
+                    Option.None => {}
+                }
+            }
+            break
+        }
+        length -= 1
+    }
+    out.push('&')
+    at + 1
+}
+
+// A numeric reference: `&#65;` or `&#x41;`, the semicolon optional.
+priv fn numeric(text: str, at: usize, out: &mut String): usize {
+    let bytes = text.as_bytes()
+    let n = bytes.len()
+    let mut i = at + 2
+    let mut hex = false
+    if i < n && (bytes[i] == 120 || bytes[i] == 88) {
+        hex = true
+        i += 1
+    }
+    let digits_start = i
+    let mut value: u32 = 0
+    while i < n {
+        let b = bytes[i]
+        let digit: u32 = if b >= 48 && b <= 57 {
+            (b - 48) as u32
+        } else if hex && b >= 97 && b <= 102 {
+            (b - 97 + 10) as u32
+        } else if hex && b >= 65 && b <= 70 {
+            (b - 65 + 10) as u32
+        } else {
+            break
+        }
+        let base: u32 = if hex { 16 } else { 10 }
+        // Past the largest scalar value the exact number no longer matters.
+        if value < 0x110000 {
+            value = value * base + digit
+        }
+        i += 1
+    }
+    if i == digits_start {
+        // `&#` or `&#x` with no digits is not a reference.
+        out.push_str(text[at..i])
+        return i
+    }
+    if i < n && bytes[i] == 59 {
+        i += 1
+    }
+    out.push(numeric_char(value))
+    i
+}
+
+// The character a numeric reference stands for (HTML Standard, 13.2.5.80).
+priv fn numeric_char(value: u32): char {
+    let replacement = (0xFFFD as u32).to_char().unwrap()
+    if value == 0 || value > 0x10FFFF || (value >= 0xD800 && value <= 0xDFFF) {
+        return replacement
+    }
+    let mut code = value
+    if value >= 0x80 && value <= 0x9F {
+        code = windows_1252(value)
+    }
+    match code.to_char() {
+        Option.Some(c) => c,
+        Option.None => replacement,
+    }
+}
+
+// The C1 range read as windows-1252.
+priv const CP1252: [u32; 32] = [
+    0x20AC,
+    0x81,
+    0x201A,
+    0x0192,
+    0x201E,
+    0x2026,
+    0x2020,
+    0x2021,
+    0x02C6,
+    0x2030,
+    0x0160,
+    0x2039,
+    0x0152,
+    0x8D,
+    0x017D,
+    0x8F,
+    0x90,
+    0x2018,
+    0x2019,
+    0x201C,
+    0x201D,
+    0x2022,
+    0x2013,
+    0x2014,
+    0x02DC,
+    0x2122,
+    0x0161,
+    0x203A,
+    0x0153,
+    0x9D,
+    0x017E,
+    0x0178,
+]
+
+priv fn windows_1252(value: u32): u32 {
+    CP1252[(value - 0x80) as usize]
+}
+
+priv fn is_alnum(b: u8): bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}

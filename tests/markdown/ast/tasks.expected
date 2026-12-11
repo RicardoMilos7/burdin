@@ -1,0 +1,21 @@
+Document 0..60
+  List 0..60 bullet loose
+    Item 0..10
+      Paragraph 2..10
+        TaskMarker 2..5 unchecked
+        Text 6..10 "open"
+    Item 11..37
+      Paragraph 13..21
+        TaskMarker 13..16 checked
+        Text 17..21 "done"
+      List 24..37 bullet tight
+        Item 24..37
+          Paragraph 26..36
+            TaskMarker 26..29 checked
+            Text 30..36 "nested"
+    Item 38..43
+      Paragraph 40..43
+        Text 40..43 "[ ]"
+    Item 44..60
+      Paragraph 46..60
+        Text 46..60 "[y] not a task"

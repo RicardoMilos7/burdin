@@ -75,6 +75,9 @@ python3 tests/check_archive.py           check the `archive` official package: a
 python3 tests/check_tempfile.py          check the `tempfile` official package: the persisted fixture, owner-only modes, removal on drop, and its official pin
 python3 tests/check_mmap.py              check the `mmap` official package: the mapped fixture's hash, writable maps, truncation, and the view-lifetime errors
 python3 tests/check_filelock.py          check the `filelock` official package: a holder, `try_lock`, and a waiting `lock` in three processes
+python3 tests/check_html.py              check the `html` official package: the golden trees (tests/html/tree), the sanitizer fixtures, and its official pin
+python3 tests/check_markdown.py          check the `markdown` official package: the CommonMark and GFM examples (tests/markdown), spans, goldens, the safe modes, and its official pin
+python3 tests/check_template.py          check the `template` official package: the cases in tests/template, the escaping corpus, and its official pin
 python3 tests/check_x509.py              check the `x509` official package: OpenSSL-made fixtures (tests/x509), generated objects read back by OpenSSL, the implicit `use x509` load, and its official pin
 python3 tests/check_args.py              check the `args` official package: parse, derive, help, completion, and man-page fixtures (tests/args), exit statuses, shell syntax checks, the implicit `use args` load, and its official pin
 python3 tests/check_link.py              check the `[link]` manifest table: a dependency's libraries reach the link by name, target tables, and the manifest errors

@@ -1,0 +1,1164 @@
+// The inline parser (issue #545; spec/markdown.md, MD4-MD6): code spans, emphasis and strong emphasis with the delimiter
+// stack of the specification, links and images (inline and by reference), autolinks, raw HTML, entities, backslash
+// escapes, and line breaks, plus the GFM extensions: strikethrough, footnote references, task list markers, and extended
+// autolinks. Link reference definitions are read here too, since they sit at the start of a paragraph.
+
+use ast.{Document, NONE, Node, NodeKind, Options}
+use autolink.extend_autolinks
+use chars.{
+    char_at,
+    char_before,
+    entity_at,
+    is_ascii_alnum,
+    is_ascii_alpha,
+    is_ascii_punct,
+    is_ascii_space,
+    is_punct,
+    is_unicode_space,
+    normalize_label,
+    normalize_uri,
+    unescape,
+}
+use htmlscan.inline_html_end
+
+/// A link reference definition: where `[label]` points.
+struct LinkRef {
+    destination: String,
+    title: String,
+}
+
+priv struct Delim {
+    cc: u8,
+    count: usize,
+    original: usize,
+    node: usize,
+    can_open: bool,
+    can_close: bool,
+    previous: usize,
+    next: usize,
+}
+
+priv struct Bracket {
+    node: usize,
+    previous_delimiter: usize,
+    index: usize,
+    image: bool,
+    active: bool,
+    bracket_after: bool,
+}
+
+priv struct Inline {
+    subject: String,
+    pos: usize,
+    delims: List<Delim>,
+    top: usize,
+    brackets: List<Bracket>,
+    footnote_numbers: bool,
+}
+
+// ----- link reference definitions and the pieces of links --------------------------------------------------------------
+
+/// The length of the link label that starts at `pos` (a `[`), brackets included, or 0 when there is none: a label has no
+/// unescaped bracket, at most 999 characters, and at least one character that is not whitespace is checked by the caller.
+fn scan_link_label(text: str, pos: usize): usize {
+    let b = text.as_bytes()
+    if pos >= b.len() || b[pos] != 91 {
+        return 0
+    }
+    let mut i = pos + 1
+    while i < b.len() {
+        let c = b[i]
+        if c == 92 {
+            i += 2
+        } else if c == 93 {
+            return i + 1 - pos
+        } else if c == 91 {
+            return 0
+        } else {
+            i += 1
+        }
+        if i - pos > 1001 {
+            return 0
+        }
+    }
+    0
+}
+
+// Skips spaces and at most one line ending (with the spaces after it).
+priv fn skip_spnl(text: str, pos: usize): usize {
+    let b = text.as_bytes()
+    let mut i = pos
+    while i < b.len() && b[i] == 32 {
+        i += 1
+    }
+    if i < b.len() && b[i] == 10 {
+        i += 1
+        while i < b.len() && b[i] == 32 {
+            i += 1
+        }
+    }
+    i
+}
+
+/// A link destination that starts at `pos`: the destination with escapes resolved and percent-encoding applied, and the
+/// index after it.
+fn scan_link_destination(text: str, pos: usize): Option<(String, usize)> {
+    let b = text.as_bytes()
+    let n = b.len()
+    if pos < n && b[pos] == 60 {
+        // <...>: no line ending, no unescaped angle bracket.
+        let mut i = pos + 1
+        while i < n {
+            let c = b[i]
+            if c == 92 && i + 1 < n {
+                i += 2
+            } else if c == 62 {
+                let inner = text[pos + 1..i].to_string()
+                return Option.Some((normalize_uri(unescape(inner.as_str()).as_str()), i + 1))
+            } else if c == 60 || c == 10 || c == 0 {
+                return Option.None
+            } else {
+                i += 1
+            }
+        }
+        return Option.None
+    }
+    let mut i = pos
+    let mut open: usize = 0
+    while i < n {
+        let c = b[i]
+        if c == 92 && i + 1 < n && is_ascii_punct(b[i + 1]) {
+            i += 2
+        } else if c == 40 {
+            open += 1
+            i += 1
+        } else if c == 41 {
+            if open < 1 {
+                break
+            }
+            open -= 1
+            i += 1
+        } else if c <= 32 || c == 127 {
+            break
+        } else {
+            i += 1
+        }
+    }
+    if i == pos && !(i < n && b[i] == 41) {
+        return Option.None
+    }
+    if open != 0 {
+        return Option.None
+    }
+    Option.Some((normalize_uri(unescape(text[pos..i]).as_str()), i))
+}
+
+/// A link title that starts at `pos`: quoted with `"`, `'`, or `(`...`)`. The title with escapes resolved, and the index
+/// after the closing delimiter.
+fn scan_link_title(text: str, pos: usize): Option<(String, usize)> {
+    let b = text.as_bytes()
+    let n = b.len()
+    if pos >= n {
+        return Option.None
+    }
+    let open = b[pos]
+    let close: u8 = if open == 40 { 41 } else { open }
+    if open != 34 && open != 39 && open != 40 {
+        return Option.None
+    }
+    let mut i = pos + 1
+    while i < n {
+        let c = b[i]
+        if c == 92 && i + 1 < n {
+            i += 2
+        } else if c == close {
+            return Option.Some((unescape(text[pos + 1..i]), i + 1))
+        } else if open == 40 && c == 40 {
+            return Option.None
+        } else {
+            i += 1
+        }
+    }
+    Option.None
+}
+
+/// Reads link reference definitions from the start of a paragraph's text and returns how many bytes they take, or 0.
+fn parse_reference(text: str, refs: &mut Map<String, LinkRef>): usize {
+    let b = text.as_bytes()
+    let label_length = scan_link_label(text, 0)
+    if label_length == 0 || label_length >= b.len() || b[label_length] != 58 {
+        return 0
+    }
+    let _label = text[0..label_length].to_string()
+    let mut pos = skip_spnl(text, label_length + 1)
+    let (destination, after_destination) = match scan_link_destination(text, pos) {
+        Option.Some(found) => found,
+        Option.None => return 0,
+    }
+    pos = after_destination
+    let before_title = pos
+    let titled = skip_spnl(text, pos)
+    let mut title = String.new()
+    let mut has_title = false
+    if titled != before_title {
+        match scan_link_title(text, titled) {
+            Option.Some((found, after)) => {
+                title = found
+                has_title = true
+                pos = after
+            }
+            Option.None => {}
+        }
+    }
+    // Only spaces may follow on the line.
+    let mut at_line_end = line_end_after(text, pos)
+    if at_line_end.is_none() {
+        if !has_title {
+            return 0
+        }
+        // The title is not at the end of its line: a definition without it may still be one.
+        title = String.new()
+        pos = before_title
+        at_line_end = line_end_after(text, pos)
+        if at_line_end.is_none() {
+            return 0
+        }
+    }
+    let end = at_line_end.unwrap()
+    let normalized = normalize_label(text[1..label_length - 1])
+    if normalized.len() == 0 {
+        return 0
+    }
+    if !refs.contains_key(&normalized) {
+        refs.insert(normalized, LinkRef { destination: destination, title: title })
+    }
+    end
+}
+
+// Spaces up to a line ending or the end of the text: the index after the line ending, or `None`.
+priv fn line_end_after(text: str, pos: usize): Option<usize> {
+    let b = text.as_bytes()
+    let mut i = pos
+    while i < b.len() && b[i] == 32 {
+        i += 1
+    }
+    if i >= b.len() {
+        return Option.Some(i)
+    }
+    if b[i] == 10 {
+        return Option.Some(i + 1)
+    }
+    Option.None
+}
+
+// ----- the inline parser -------------------------------------------------------------------------------------------------
+
+/// Parses the inline content of the block `block` (a paragraph, a heading, or a table cell) and adds the nodes as its
+/// children.
+fn parse_inlines(
+    doc: &mut Document,
+    block: usize,
+    refs: &Map<String, LinkRef>,
+    footnotes: &Map<String, usize>,
+    options: &Options,
+) {
+    let mut content = doc.nodes[block].literal.clone()
+    let mut map = doc.nodes[block].line_map.clone()
+    let mut checkbox: Option<bool> = Option.None
+    let mut marker_start: usize = 0
+    if options.task_lists && doc.nodes[block].kind == NodeKind.Paragraph {
+        let parent = doc.nodes[block].parent
+        if parent != NONE && doc.nodes[parent].kind == NodeKind.Item && doc.nodes[parent].first_child == block {
+            match task_marker(content.as_str()) {
+                Option.Some((checked, length, bracket)) => {
+                    checkbox = Option.Some(checked)
+                    marker_start = source_of(&map, bracket)
+                    let first_source = source_of(&map, length)
+                    let mut shifted = List<(usize, usize)>.new()
+                    shifted.push((0, first_source))
+                    for entry in map.iter() {
+                        if entry.0 > length {
+                            shifted.push((entry.0 - length, entry.1))
+                        }
+                    }
+                    map = shifted
+                    let rest = content[length..content.len()].to_string()
+                    content = rest
+                }
+                Option.None => {}
+            }
+        }
+    }
+    let trimmed = content.trim_end().to_string()
+    let mut parser = Inline {
+        subject: trimmed,
+        pos: 0,
+        delims: List.new(),
+        top: NONE,
+        brackets: List.new(),
+        footnote_numbers: options.footnotes,
+    }
+    match checkbox {
+        Option.Some(checked) => {
+            let mut marker = Node.new(NodeKind.TaskMarker, 0)
+            marker.checked = checked
+            marker.open = false
+            let id = doc.add(marker)
+            doc.append_child(block, id)
+        }
+        Option.None => {}
+    }
+    while parser.pos < parser.subject.len() {
+        parser.parse_inline(doc, block, refs, footnotes, options)
+    }
+    parser.process_emphasis(doc, NONE)
+    merge_text(doc, block)
+    if options.autolinks {
+        extend_autolinks(doc, block)
+        merge_text(doc, block)
+    }
+    convert_spans(doc, block, &map)
+    // A task marker has no text of its own: it covers the brackets.
+    if checkbox.is_some() {
+        let first = doc.nodes[block].first_child
+        doc.nodes[first].start = marker_start
+        doc.nodes[first].end = marker_start + 3
+    }
+}
+
+// A task marker at the start of a paragraph's text: `[ ]`, `[x]`, or `[X]` and the whitespace after it. Returns whether
+// it is checked and how many bytes it takes.
+priv fn task_marker(text: str): Option<(bool, usize, usize)> {
+    let b = text.as_bytes()
+    let mut i: usize = 0
+    while i < b.len() && (b[i] == 32 || b[i] == 9) {
+        i += 1
+    }
+    if i + 3 > b.len() || b[i] != 91 || b[i + 2] != 93 {
+        return Option.None
+    }
+    let mark = b[i + 1]
+    if mark != 32 && mark != 120 && mark != 88 {
+        return Option.None
+    }
+    let after = i + 3
+    if after >= b.len() || !(b[after] == 32 || b[after] == 9 || b[after] == 10) {
+        return Option.None
+    }
+    let mut end = after
+    while end < b.len() && (b[end] == 32 || b[end] == 9) {
+        end += 1
+    }
+    // The marker must be followed by something.
+    if text[end..b.len()].trim().len() == 0 {
+        return Option.None
+    }
+    Option.Some((mark != 32, end, i))
+}
+
+// The source offset of a content offset, through the block's line map.
+priv fn source_of(map: &List<(usize, usize)>, pos: usize): usize {
+    if map.len() == 0 {
+        return pos
+    }
+    let mut best: usize = 0
+    let mut i: usize = 0
+    while i < map.len() {
+        if map[i].0 <= pos {
+            best = i
+        }
+        i += 1
+    }
+    map[best].1 + (pos - map[best].0)
+}
+
+// Replaces the content offsets in `start` and `end` of every inline node under `block` with source offsets.
+priv fn convert_spans(doc: &mut Document, block: usize, map: &List<(usize, usize)>) {
+    let mut stack = List<usize>.new()
+    let mut child = doc.nodes[block].last_child
+    while child != NONE {
+        stack.push(child)
+        child = doc.nodes[child].previous
+    }
+    while !stack.is_empty() {
+        let id = stack.pop().unwrap()
+        let start = doc.nodes[id].start
+        let end = doc.nodes[id].end
+        let new_start = source_of(map, start)
+        let new_end = if end > start { source_of(map, end - 1) + 1 } else { new_start }
+        doc.nodes[id].start = new_start
+        doc.nodes[id].end = new_end
+        let mut inner = doc.nodes[id].last_child
+        while inner != NONE {
+            stack.push(inner)
+            inner = doc.nodes[inner].previous
+        }
+    }
+}
+
+/// Joins adjacent text nodes under `block` into one.
+fn merge_text(doc: &mut Document, block: usize) {
+    let mut stack = List<usize>.new()
+    stack.push(block)
+    while !stack.is_empty() {
+        let parent = stack.pop().unwrap()
+        let mut child = doc.nodes[parent].first_child
+        while child != NONE {
+            if doc.nodes[child].kind == NodeKind.Text {
+                let mut next = doc.nodes[child].next
+                while next != NONE && doc.nodes[next].kind == NodeKind.Text {
+                    let more = doc.nodes[next].literal.clone()
+                    doc.nodes[child].literal.push_str(more.as_str())
+                    doc.nodes[child].end = doc.nodes[next].end
+                    let after = doc.nodes[next].next
+                    doc.unlink(next)
+                    next = after
+                }
+                child = doc.nodes[child].next
+            } else {
+                stack.push(child)
+                child = doc.nodes[child].next
+            }
+        }
+    }
+}
+
+priv fn new_text(doc: &mut Document, text: str, start: usize, end: usize): usize {
+    let mut node = Node.new(NodeKind.Text, start)
+    node.end = end
+    node.open = false
+    node.literal = text.to_string()
+    doc.add(node)
+}
+
+priv fn new_node(doc: &mut Document, kind: NodeKind, start: usize, end: usize): usize {
+    let mut node = Node.new(kind, start)
+    node.end = end
+    node.open = false
+    doc.add(node)
+}
+
+Inline {
+    priv fn peek(&self): u8 {
+        if self.pos < self.subject.len() {
+            self.subject.as_bytes()[self.pos]
+        } else {
+            0
+        }
+    }
+
+    priv fn parse_inline(
+        &mut self,
+        doc: &mut Document,
+        block: usize,
+        refs: &Map<String, LinkRef>,
+        footnotes: &Map<String, usize>,
+        options: &Options,
+    ) {
+        let c = self.peek()
+        let handled = match c {
+            10 => self.parse_newline(doc, block),
+            92 => self.parse_backslash(doc, block),
+            96 => self.parse_backticks(doc, block),
+            42 | 95 => self.handle_delim(doc, block, c),
+            126 => if options.strikethrough { self.handle_delim(doc, block, c) } else { false }
+            91 => self.parse_open_bracket(doc, block),
+            33 => self.parse_bang(doc, block),
+            93 => self.parse_close_bracket(doc, block, refs, footnotes, options),
+            60 => self.parse_autolink(doc, block) || self.parse_html_tag(doc, block),
+            38 => self.parse_entity(doc, block),
+            _ => self.parse_string(doc, block, options),
+        }
+        if !handled {
+            // One byte (or one character) that nothing claimed.
+            let start = self.pos
+            let (_, width) = chars_width(self.subject.as_bytes(), self.pos)
+            self.pos += width
+            let text = self.subject[start..self.pos].to_string()
+            let node = new_text(doc, text.as_str(), start, self.pos)
+            doc.append_child(block, node)
+        }
+    }
+
+    priv fn parse_string(&mut self, doc: &mut Document, block: usize, options: &Options): bool {
+        let start = self.pos
+        let b = self.subject.as_bytes()
+        let mut i = self.pos
+        while i < b.len() && !is_special(b[i], options.strikethrough) {
+            i += 1
+        }
+        if i == start {
+            return false
+        }
+        self.pos = i
+        let text = self.subject[start..i].to_string()
+        let node = new_text(doc, text.as_str(), start, i)
+        doc.append_child(block, node)
+        true
+    }
+
+    priv fn parse_newline(&mut self, doc: &mut Document, block: usize): bool {
+        let start = self.pos
+        self.pos += 1
+        let last = doc.nodes[block].last_child
+        let mut hard = false
+        let mut soft_start = start
+        if last != NONE && doc.nodes[last].kind == NodeKind.Text && doc.nodes[last].literal.ends_with(" ") {
+            let literal = doc.nodes[last].literal.clone()
+            hard = literal.ends_with("  ")
+            let mut keep = literal.len()
+            while keep > 0 && literal.as_bytes()[keep - 1] == 32 {
+                keep -= 1
+            }
+            let removed = literal.len() - keep
+            doc.nodes[last].literal = literal[0..keep].to_string()
+            doc.nodes[last].end -= removed
+            soft_start = start - removed
+        }
+        let kind = if hard { NodeKind.HardBreak } else { NodeKind.SoftBreak }
+        // Spaces at the start of the next line are not content.
+        let b = self.subject.as_bytes()
+        while self.pos < b.len() && b[self.pos] == 32 {
+            self.pos += 1
+        }
+        let node = new_node(doc, kind, soft_start, start + 1)
+        doc.append_child(block, node)
+        true
+    }
+
+    priv fn parse_backslash(&mut self, doc: &mut Document, block: usize): bool {
+        let start = self.pos
+        self.pos += 1
+        let b = self.subject.as_bytes()
+        if self.pos < b.len() && b[self.pos] == 10 {
+            self.pos += 1
+            let node = new_node(doc, NodeKind.HardBreak, start, self.pos)
+            doc.append_child(block, node)
+            while self.pos < b.len() && b[self.pos] == 32 {
+                self.pos += 1
+            }
+        } else if self.pos < b.len() && is_ascii_punct(b[self.pos]) {
+            let text = self.subject[self.pos..self.pos + 1].to_string()
+            self.pos += 1
+            let node = new_text(doc, text.as_str(), start, self.pos)
+            doc.append_child(block, node)
+        } else {
+            let node = new_text(doc, "\\", start, self.pos)
+            doc.append_child(block, node)
+        }
+        true
+    }
+
+    priv fn parse_backticks(&mut self, doc: &mut Document, block: usize): bool {
+        let b = self.subject.as_bytes()
+        let start = self.pos
+        let mut i = self.pos
+        while i < b.len() && b[i] == 96 {
+            i += 1
+        }
+        let ticks = i - start
+        if ticks == 0 {
+            return false
+        }
+        let after_open = i
+        let mut j = i
+        while j < b.len() {
+            if b[j] == 96 {
+                let run_start = j
+                while j < b.len() && b[j] == 96 {
+                    j += 1
+                }
+                if j - run_start == ticks {
+                    let raw = self.subject[after_open..run_start].replace("\n", " ")
+                    let contents = strip_code_span(raw)
+                    let node = new_node(doc, NodeKind.Code, start, j)
+                    doc.nodes[node].literal = contents
+                    doc.append_child(block, node)
+                    self.pos = j
+                    return true
+                }
+            } else {
+                j += 1
+            }
+        }
+        // No closing run: the opening ticks are text.
+        self.pos = after_open
+        let text = self.subject[start..after_open].to_string()
+        let node = new_text(doc, text.as_str(), start, after_open)
+        doc.append_child(block, node)
+        true
+    }
+
+    priv fn handle_delim(&mut self, doc: &mut Document, block: usize, cc: u8): bool {
+        let start = self.pos
+        let b = self.subject.as_bytes()
+        let mut i = start
+        while i < b.len() && b[i] == cc {
+            i += 1
+        }
+        let count = i - start
+        if count == 0 {
+            return false
+        }
+        let before = char_before(b, start).unwrap_or(10)
+        let after = char_at(b, i).unwrap_or(10)
+        let after_space = is_unicode_space(after)
+        let after_punct = is_punct(after)
+        let before_space = is_unicode_space(before)
+        let before_punct = is_punct(before)
+        let left = !after_space && (!after_punct || before_space || before_punct)
+        let right = !before_space && (!before_punct || after_space || after_punct)
+        let mut can_open = left
+        let mut can_close = right
+        if cc == 95 {
+            can_open = left && (!right || before_punct)
+            can_close = right && (!left || after_punct)
+        }
+        self.pos = i
+        let text = self.subject[start..i].to_string()
+        let node = new_text(doc, text.as_str(), start, i)
+        doc.append_child(block, node)
+        // Runs of three or more tildes are not strikethrough.
+        let usable = cc != 126 || count <= 2
+        if (can_open || can_close) && usable {
+            let index = self.delims.len()
+            self.delims.push(Delim {
+                cc: cc,
+                count: count,
+                original: count,
+                node: node,
+                can_open: can_open,
+                can_close: can_close,
+                previous: self.top,
+                next: NONE,
+            })
+            if self.top != NONE {
+                let top = self.top
+                self.delims[top].next = index
+            }
+            self.top = index
+        }
+        true
+    }
+
+    priv fn remove_delimiter(&mut self, index: usize) {
+        let previous = self.delims[index].previous
+        let next = self.delims[index].next
+        if previous != NONE {
+            self.delims[previous].next = next
+        }
+        if next == NONE {
+            self.top = previous
+        } else {
+            self.delims[next].previous = previous
+        }
+    }
+
+    // The emphasis algorithm of the specification, over the delimiters above `stack_bottom`.
+    priv fn process_emphasis(&mut self, doc: &mut Document, stack_bottom: usize) {
+        let mut openers_bottom = List<usize>.new()
+        let mut k: usize = 0
+        while k < 18 {
+            openers_bottom.push(stack_bottom)
+            k += 1
+        }
+        let mut closer = self.top
+        while closer != NONE && self.delims[closer].previous != stack_bottom {
+            closer = self.delims[closer].previous
+        }
+        while closer != NONE {
+            let cc = self.delims[closer].cc
+            if !self.delims[closer].can_close {
+                closer = self.delims[closer].next
+                continue
+            }
+            let group: usize = if cc == 42 { 0 } else if cc == 95 { 1 } else { 2 }
+            let open_part: usize = if self.delims[closer].can_open { 3 } else { 0 }
+            let index = group * 6 + open_part + self.delims[closer].original % 3
+            let mut opener = self.delims[closer].previous
+            let mut found = false
+            while opener != NONE && opener != stack_bottom && opener != openers_bottom[index] {
+                if self.delims[opener].cc == cc && self.delims[opener].can_open {
+                    if cc == 126 {
+                        if self.delims[opener].count == self.delims[closer].count {
+                            found = true
+                            break
+                        }
+                    } else {
+                        let odd_match =
+                            (self.delims[closer].can_open || self.delims[opener].can_close)
+                            && self.delims[closer].original % 3 != 0
+                            && (self.delims[opener].original + self.delims[closer].original) % 3 == 0
+                        if !odd_match {
+                            found = true
+                            break
+                        }
+                    }
+                }
+                opener = self.delims[opener].previous
+            }
+            let old_closer = closer
+            if !found {
+                closer = self.delims[closer].next
+            } else {
+                let use_delims: usize = if cc == 126 {
+                    self.delims[closer].count
+                } else if self.delims[closer].count >= 2 && self.delims[opener].count >= 2 {
+                    2
+                } else {
+                    1
+                }
+                let opener_node = self.delims[opener].node
+                let closer_node = self.delims[closer].node
+                self.delims[opener].count -= use_delims
+                self.delims[closer].count -= use_delims
+                let opener_end = doc.nodes[opener_node].end
+                let closer_start = doc.nodes[closer_node].start
+                let literal_length = doc.nodes[opener_node].literal.len()
+                let opener_text = doc.nodes[opener_node].literal[0..literal_length - use_delims].to_string()
+                doc.nodes[opener_node].literal = opener_text
+                let closer_length = doc.nodes[closer_node].literal.len()
+                let closer_text = doc.nodes[closer_node].literal[0..closer_length - use_delims].to_string()
+                doc.nodes[closer_node].literal = closer_text
+                doc.nodes[opener_node].end = opener_end - use_delims
+                doc.nodes[closer_node].start = closer_start + use_delims
+                let kind = if cc == 126 {
+                    NodeKind.Strikethrough
+                } else if use_delims == 1 {
+                    NodeKind.Emphasis
+                } else {
+                    NodeKind.Strong
+                }
+                let emphasis = new_node(doc, kind, opener_end - use_delims, closer_start + use_delims)
+                let mut between = doc.nodes[opener_node].next
+                while between != NONE && between != closer_node {
+                    let next = doc.nodes[between].next
+                    doc.unlink(between)
+                    doc.append_child(emphasis, between)
+                    between = next
+                }
+                doc.insert_after(opener_node, emphasis)
+                // The delimiters between the two are gone.
+                if self.delims[opener].next != closer {
+                    self.delims[opener].next = closer
+                    self.delims[closer].previous = opener
+                }
+                if self.delims[opener].count == 0 {
+                    doc.unlink(opener_node)
+                    self.remove_delimiter(opener)
+                }
+                if self.delims[closer].count == 0 {
+                    doc.unlink(closer_node)
+                    let after = self.delims[closer].next
+                    self.remove_delimiter(closer)
+                    closer = after
+                }
+            }
+            if !found {
+                openers_bottom[index] = self.delims[old_closer].previous
+                if !self.delims[old_closer].can_open {
+                    self.remove_delimiter(old_closer)
+                }
+            }
+        }
+        while self.top != NONE && self.top != stack_bottom {
+            let top = self.top
+            self.remove_delimiter(top)
+        }
+    }
+
+    priv fn add_bracket(&mut self, node: usize, index: usize, image: bool) {
+        let count = self.brackets.len()
+        if count > 0 {
+            self.brackets[count - 1].bracket_after = true
+        }
+        self.brackets.push(Bracket {
+            node: node,
+            previous_delimiter: self.top,
+            index: index,
+            image: image,
+            active: true,
+            bracket_after: false,
+        })
+    }
+
+    priv fn parse_open_bracket(&mut self, doc: &mut Document, block: usize): bool {
+        let start = self.pos
+        self.pos += 1
+        let node = new_text(doc, "[", start, self.pos)
+        doc.append_child(block, node)
+        self.add_bracket(node, start, false)
+        true
+    }
+
+    priv fn parse_bang(&mut self, doc: &mut Document, block: usize): bool {
+        let start = self.pos
+        self.pos += 1
+        if self.peek() == 91 {
+            self.pos += 1
+            let node = new_text(doc, "![", start, self.pos)
+            doc.append_child(block, node)
+            self.add_bracket(node, start + 1, true)
+        } else {
+            let node = new_text(doc, "!", start, self.pos)
+            doc.append_child(block, node)
+        }
+        true
+    }
+
+    priv fn parse_close_bracket(
+        &mut self,
+        doc: &mut Document,
+        block: usize,
+        refs: &Map<String, LinkRef>,
+        footnotes: &Map<String, usize>,
+        options: &Options,
+    ): bool {
+        self.pos += 1
+        let start_pos = self.pos
+        let close_start = start_pos - 1
+        if self.brackets.len() == 0 {
+            let node = new_text(doc, "]", close_start, start_pos)
+            doc.append_child(block, node)
+            return true
+        }
+        let top = self.brackets.len() - 1
+        if !self.brackets[top].active {
+            let node = new_text(doc, "]", close_start, start_pos)
+            doc.append_child(block, node)
+            let _ = self.brackets.pop()
+            return true
+        }
+        let opener_index = self.brackets[top].index
+        let opener_node = self.brackets[top].node
+        let is_image = self.brackets[top].image
+        let previous_delimiter = self.brackets[top].previous_delimiter
+        let bracket_after = self.brackets[top].bracket_after
+        // A footnote reference: [^label] with a definition.
+        if !is_image && options.footnotes && !bracket_after && close_start > opener_index + 1 {
+            let inner = self.subject[opener_index + 1..close_start].to_string()
+            if inner.starts_with("^") && inner.len() > 1 {
+                let key = normalize_label(inner[1..inner.len()].to_string().as_str())
+                if footnotes.contains_key(&key) {
+                    let definition = *footnotes.get(&key).unwrap()
+                    let reference = self.footnote_reference(
+                        doc,
+                        definition,
+                        inner[1..inner.len()].to_string().as_str(),
+                        opener_index,
+                        start_pos,
+                    )
+                    // The label's text nodes and the opening bracket are replaced by the reference.
+                    let mut next = doc.nodes[opener_node].next
+                    while next != NONE {
+                        let after = doc.nodes[next].next
+                        doc.unlink(next)
+                        next = after
+                    }
+                    doc.unlink(opener_node)
+                    doc.append_child(block, reference)
+                    self.process_emphasis(doc, previous_delimiter)
+                    let _ = self.brackets.pop()
+                    return true
+                }
+            }
+        }
+        let mut matched = false
+        let mut destination = String.new()
+        let mut title = String.new()
+        let mut end_pos = start_pos
+        if self.peek() == 40 {
+            let (ok, dest, ttl, after) = self.scan_inline_link(start_pos + 1)
+            if ok {
+                matched = true
+                destination = dest
+                title = ttl
+                end_pos = after
+            }
+        }
+        if !matched {
+            let before_label = self.pos
+            let label_length = scan_link_label(self.subject.as_str(), before_label)
+            let mut label = String.new()
+            let mut has_label = false
+            if label_length > 2 {
+                label = self.subject[before_label..before_label + label_length].to_string()
+                has_label = true
+            } else if !bracket_after {
+                label = self.subject[opener_index..start_pos].to_string()
+                has_label = true
+            }
+            if has_label {
+                let key = normalize_label(label[1..label.len() - 1].to_string().as_str())
+                if key.len() > 0 {
+                    match refs.get(&key) {
+                        Option.Some(found) => {
+                            destination = found.destination.clone()
+                            title = found.title.clone()
+                            matched = true
+                            end_pos = if label_length > 2 {
+                                before_label + label_length
+                            } else if label_length == 2 {
+                                before_label + 2
+                            } else {
+                                start_pos
+                            }
+                        }
+                        Option.None => {}
+                    }
+                }
+            }
+        }
+        if matched {
+            let link_start = if is_image { opener_index - 1 } else { opener_index }
+            let kind = if is_image { NodeKind.Image } else { NodeKind.Link }
+            let node = new_node(doc, kind, link_start, end_pos)
+            doc.nodes[node].destination = destination
+            doc.nodes[node].title = title
+            let mut inner = doc.nodes[opener_node].next
+            while inner != NONE {
+                let next = doc.nodes[inner].next
+                doc.unlink(inner)
+                doc.append_child(node, inner)
+                inner = next
+            }
+            doc.append_child(block, node)
+            self.process_emphasis(doc, previous_delimiter)
+            let _ = self.brackets.pop()
+            doc.unlink(opener_node)
+            self.pos = end_pos
+            if !is_image {
+                let mut i: usize = 0
+                while i < self.brackets.len() {
+                    if !self.brackets[i].image {
+                        self.brackets[i].active = false
+                    }
+                    i += 1
+                }
+            }
+            return true
+        }
+        let _ = self.brackets.pop()
+        self.pos = start_pos
+        let node = new_text(doc, "]", close_start, start_pos)
+        doc.append_child(block, node)
+        true
+    }
+
+    // An inline link's `(destination "title")` that starts after the `(` at `pos`: whether it matched, the destination,
+    // the title, and the index after the `)`.
+    priv fn scan_inline_link(&self, pos: usize): (bool, String, String, usize) {
+        let text = self.subject.as_str()
+        let b = text.as_bytes()
+        let mut i = skip_spnl(text, pos)
+        let none = (false, String.new(), String.new(), 0 as usize)
+        let (destination, after_destination) = match scan_link_destination(text, i) {
+            Option.Some(found) => found,
+            Option.None => return none,
+        }
+        i = after_destination
+        let before_title = i
+        i = skip_spnl(text, i)
+        let mut title = String.new()
+        // A title needs whitespace before it.
+        if i > before_title || (i > 0 && is_ascii_space(b[i - 1])) {
+            if i > before_title {
+                match scan_link_title(text, i) {
+                    Option.Some((found, after)) => {
+                        title = found
+                        i = after
+                    }
+                    Option.None => { i = before_title }
+                }
+            }
+        } else {
+            i = before_title
+        }
+        i = skip_spnl(text, i)
+        if i < b.len() && b[i] == 41 {
+            return (true, destination, title, i + 1)
+        }
+        none
+    }
+
+    priv fn footnote_reference(
+        &mut self,
+        doc: &mut Document,
+        definition: usize,
+        label: str,
+        start: usize,
+        end: usize,
+    ): usize {
+        let position = self.footnote_position(doc, definition)
+        let node = new_node(doc, NodeKind.FootnoteReference, start, end)
+        doc.nodes[node].literal = label.to_string()
+        doc.nodes[node].number = (position + 1) as u32
+        doc.footnote_uses[position] += 1
+        doc.nodes[node].padding = doc.footnote_uses[position] as usize
+        node
+    }
+
+    // The place of a footnote definition among the referenced ones; it is added at the end the first time it is used.
+    priv fn footnote_position(&mut self, doc: &mut Document, definition: usize): usize {
+        let mut i: usize = 0
+        while i < doc.footnotes.len() {
+            if doc.footnotes[i] == definition {
+                return i
+            }
+            i += 1
+        }
+        doc.footnotes.push(definition)
+        doc.footnote_uses.push(0)
+        doc.footnotes.len() - 1
+    }
+
+    priv fn parse_autolink(&mut self, doc: &mut Document, block: usize): bool {
+        let start = self.pos
+        match scan_autolink(self.subject.as_str(), start) {
+            Option.Some((text, destination, end)) => {
+                self.add_autolink(doc, block, text.as_str(), destination, start, end)
+                true
+            }
+            Option.None => false,
+        }
+    }
+
+    priv fn add_autolink(
+        &mut self,
+        doc: &mut Document,
+        block: usize,
+        text: str,
+        destination: String,
+        start: usize,
+        end: usize,
+    ) {
+        let link = new_node(doc, NodeKind.Link, start, end)
+        doc.nodes[link].destination = destination
+        let child = new_text(doc, text, start + 1, end - 1)
+        doc.append_child(link, child)
+        doc.append_child(block, link)
+        self.pos = end
+    }
+
+    priv fn parse_html_tag(&mut self, doc: &mut Document, block: usize): bool {
+        let start = self.pos
+        match inline_html_end(self.subject.as_str(), start) {
+            Option.Some(end) => {
+                let node = new_node(doc, NodeKind.HtmlInline, start, end)
+                doc.nodes[node].literal = self.subject[start..end].to_string()
+                doc.append_child(block, node)
+                self.pos = end
+                true
+            }
+            Option.None => false,
+        }
+    }
+
+    priv fn parse_entity(&mut self, doc: &mut Document, block: usize): bool {
+        let start = self.pos
+        match entity_at(self.subject.as_str(), start) {
+            Option.Some((value, end)) => {
+                let node = new_text(doc, value.as_str(), start, end)
+                doc.append_child(block, node)
+                self.pos = end
+                true
+            }
+            Option.None => false,
+        }
+    }
+}
+
+// A code span's text: one space is removed from each end when both ends have one and the text is not all spaces.
+priv fn strip_code_span(contents: String): String {
+    let bytes = contents.as_bytes()
+    let mut has_non_space = false
+    for c in bytes {
+        if c != 32 {
+            has_non_space = true
+        }
+    }
+    if bytes.len() >= 2 && has_non_space && bytes[0] == 32 && bytes[bytes.len() - 1] == 32 {
+        return contents[1..contents.len() - 1].to_string()
+    }
+    contents
+}
+
+// The autolink `<scheme:...>` or `<email>` that starts at `start`: the link text, the destination, and the index after it.
+priv fn scan_autolink(subject: str, start: usize): Option<(String, String, usize)> {
+    let b = subject.as_bytes()
+    let n = b.len()
+    if start + 1 < n && is_ascii_alpha(b[start + 1]) {
+        let mut i = start + 2
+        while i < n && (is_ascii_alnum(b[i]) || b[i] == 43 || b[i] == 46 || b[i] == 45) {
+            i += 1
+        }
+        let scheme_length = i - (start + 1)
+        if scheme_length >= 2 && scheme_length <= 32 && i < n && b[i] == 58 {
+            let mut j = i + 1
+            while j < n && b[j] > 32 && b[j] != 60 && b[j] != 62 && b[j] != 127 {
+                j += 1
+            }
+            if j < n && b[j] == 62 {
+                let target = subject[start + 1..j].to_string()
+                return Option.Some((target.clone(), normalize_uri(target.as_str()), j + 1))
+            }
+        }
+    }
+    let mut i = start + 1
+    while i < n && is_email_local(b[i]) {
+        i += 1
+    }
+    if i > start + 1 && i < n && b[i] == 64 {
+        let mut j = i + 1
+        let mut label_start = j
+        while j < n && b[j] != 62 {
+            let c = b[j]
+            if c == 46 {
+                if j == label_start || b[j - 1] == 45 {
+                    return Option.None
+                }
+                label_start = j + 1
+            } else if !(is_ascii_alnum(c) || c == 45) {
+                return Option.None
+            } else if c == 45 && j == label_start {
+                return Option.None
+            }
+            if j + 1 - label_start > 63 {
+                return Option.None
+            }
+            j += 1
+        }
+        if j < n && b[j] == 62 && j > label_start && b[j - 1] != 45 && j > i + 1 {
+            let address = subject[start + 1..j].to_string()
+            let destination = "mailto:{address}"
+            return Option.Some((address, destination, j + 1))
+        }
+    }
+    Option.None
+}
+
+priv fn chars_width(b: [u8], at: usize): (u32, usize) {
+    let first = b[at]
+    if first < 0x80 {
+        (first as u32, 1)
+    } else if first < 0xE0 {
+        (0, 2)
+    } else if first < 0xF0 {
+        (0, 3)
+    } else {
+        (0, 4)
+    }
+}
+
+// The bytes that end a plain run of text.
+priv fn is_special(c: u8, strikethrough: bool): bool {
+    match c {
+        10 | 96 | 91 | 93 | 92 | 33 | 60 | 38 | 42 | 95 => true,
+        126 => strikethrough,
+        _ => false,
+    }
+}
+
+priv fn is_email_local(c: u8): bool {
+    is_ascii_alnum(c) || ".!#$%&'*+/=?^_`{{|}}~-".as_bytes().contains(&c)
+}

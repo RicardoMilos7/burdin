@@ -1,0 +1,1079 @@
+// The template syntax: the lexer for `{{ }}`, `{% %}`, and `{# #}` and the parser for statements and expressions
+// (issue #546; spec/template.md, TP4-TP7). A parsed `Template` is two arenas, expressions and nodes, addressed by `usize`.
+
+use errors.TemplateError
+use value.Value
+
+/// What an expression node is.
+enum ExKind : Copy, Clone, Eq, Debug {
+    Lit,
+    Var,
+    Attr,
+    Index,
+    Not,
+    Neg,
+    And,
+    Or,
+    Equal,
+    NotEqual,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+    In,
+    NotIn,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Concat,
+    Filter,
+    ListLit,
+    Test,
+}
+
+/// One expression node. `a` and `b` are operand ids, `name` is a variable, field, filter, or test name, `args` are the
+/// filter's arguments or a list literal's items, and `value` is a literal.
+struct Ex : Clone {
+    kind: ExKind,
+    pos: usize,
+    a: usize,
+    b: usize,
+    name: String,
+    args: List<usize>,
+    value: Value,
+    negated: bool,
+    /// The height of the expression tree under this node, which bounds how deep the renderer recurses.
+    depth: usize,
+}
+
+/// What a statement node is.
+enum NodeKind : Copy, Clone, Eq, Debug {
+    Text,
+    Print,
+    If,
+    For,
+    Set,
+    Include,
+    Block,
+}
+
+/// One statement node.
+struct Node : Clone {
+    kind: NodeKind,
+    pos: usize,
+    text: String,
+    expr: usize,
+    name: String,
+    name2: String,
+    body: List<usize>,
+    other: List<usize>,
+}
+
+/// A parsed template.
+struct Template : Clone {
+    name: String,
+    source: String,
+    exprs: List<Ex>,
+    nodes: List<Node>,
+    root: List<usize>,
+    /// The template named by `{% extends %}`.
+    parent: Option<String>,
+    /// Every `{% block %}`: its name and node id.
+    blocks: List<(String, usize)>,
+    /// The names of the templates `{% include %}` reads.
+    includes: List<String>,
+}
+
+Template {
+    /// Parses `source`; `name` is what errors call the template.
+    ///
+    /// ```
+    /// # use template
+    /// let t = template.Template.parse("page", "{{{{ x }}}}").unwrap()
+    /// assert_eq(t.variables(), ["x"].iter().map(|s: str|: String { s.to_string() }).collect())
+    /// ```
+    fn parse(name: str, source: str): Result<Template, TemplateError> {
+        let mut parser = Parser {
+            tpl: Template {
+                name: name.to_string(),
+                source: source.to_string(),
+                exprs: List<Ex>.new(),
+                nodes: List<Node>.new(),
+                root: List<usize>.new(),
+                parent: Option.None,
+                blocks: List<(String, usize)>.new(),
+                includes: List<String>.new(),
+            },
+            frames: List<Frame>.new(),
+        }
+        parser.run()?
+        Result.Ok(parser.tpl)
+    }
+
+    /// The block with this name, as a node id.
+    fn block(&self, name: str): Option<usize> {
+        for pair in self.blocks.iter() {
+            if pair.0.as_str() == name {
+                return Option.Some(pair.1)
+            }
+        }
+        Option.None
+    }
+
+    /// The variables the template reads without defining them: names used in expressions that no `for` or `set`
+    /// binds, and not `loop`. Each name appears once, in order of first use. It is what a build-time check compares
+    /// with the context a page is given.
+    fn variables(&self): List<String> {
+        let mut bound = List<String>.new()
+        bound.push(String.from("loop"))
+        for node in self.nodes.iter() {
+            if node.kind == NodeKind.For || node.kind == NodeKind.Set {
+                bound.push(node.name.clone())
+                if node.name2.len() > 0 {
+                    bound.push(node.name2.clone())
+                }
+            }
+        }
+        let mut out = List<String>.new()
+        for ex in self.exprs.iter() {
+            if ex.kind == ExKind.Var {
+                let mut known = false
+                for b in bound.iter() {
+                    if b.as_str() == ex.name.as_str() {
+                        known = true
+                    }
+                }
+                for o in out.iter() {
+                    if o.as_str() == ex.name.as_str() {
+                        known = true
+                    }
+                }
+                if !known {
+                    out.push(ex.name.clone())
+                }
+            }
+        }
+        out
+    }
+
+    /// The error for a problem at a byte offset of this template's source.
+    fn error(&self, offset: usize, message: str): TemplateError {
+        TemplateError.at(self.name.as_str(), self.source.as_str(), offset, message)
+    }
+}
+
+/// The statements that hold a body while the template is parsed.
+enum FrameKind : Copy, Eq {
+    If,
+    For,
+    Block,
+}
+
+priv struct Frame {
+    kind: FrameKind,
+    pos: usize,
+    expr: usize,
+    name: String,
+    name2: String,
+    body: List<usize>,
+    branches: List<(usize, List<usize>)>,
+    other: List<usize>,
+    in_else: bool,
+}
+
+/// What an expression token is.
+enum Tk : Copy, Eq {
+    Name,
+    Int,
+    Float,
+    Str,
+    Op,
+    End,
+}
+
+priv struct Tok {
+    kind: Tk,
+    text: String,
+    pos: usize,
+}
+
+priv struct Parser {
+    tpl: Template,
+    frames: List<Frame>,
+}
+
+Parser {
+    priv fn run(&mut self): Result<(), TemplateError> {
+        let source = self.tpl.source.clone()
+        let b = source.as_bytes()
+        let n = b.len()
+        let mut at: usize = 0
+        let mut trim_next = false
+        self.frames.push(Frame {
+            kind: FrameKind.Block,
+            pos: 0,
+            expr: 0,
+            name: String.new(),
+            name2: String.new(),
+            body: List<usize>.new(),
+            branches: List<(usize, List<usize>)>.new(),
+            other: List<usize>.new(),
+            in_else: false,
+        })
+        while at < n {
+            // The next opening delimiter.
+            let mut open = n
+            let mut i = at
+            while i + 1 < n {
+                if b[i] == 123 && (b[i + 1] == 123 || b[i + 1] == 37 || b[i + 1] == 35) {
+                    open = i
+                    break
+                }
+                i += 1
+            }
+            let mut text_start = at
+            let mut text_end = open
+            if trim_next {
+                while text_start < text_end && is_space(b[text_start]) {
+                    text_start += 1
+                }
+            }
+            let kind = if open < n { b[open + 1] } else { 0 }
+            let strip_before = open + 2 < n && b[open + 2] == 45
+            if strip_before {
+                while text_end > text_start && is_space(b[text_end - 1]) {
+                    text_end -= 1
+                }
+            }
+            if text_end > text_start {
+                self.add_text(source[text_start..text_end].to_string(), text_start)
+            }
+            if open >= n {
+                break
+            }
+            let close_pat = if kind == 123 { "}}}}" } else if kind == 37 { "%}}" } else { "#}}" }
+            let content_start = if strip_before { open + 3 } else { open + 2 }
+            let close = match find_close(b, content_start, close_pat, kind != 35) {
+                Option.Some(c) => c,
+                Option.None => return Result.Err(self.tpl.error(open, "unclosed `{open_text(kind)}`")),
+            }
+            let strip_after = close > content_start && b[close - 1] == 45
+            let content_end = if strip_after { close - 1 } else { close }
+            trim_next = strip_after
+            at = close + 2
+            if kind == 35 {
+                continue
+            }
+            if kind == 123 {
+                let toks = self.tokens(content_start, content_end)?
+                let mut ti: usize = 0
+                if toks[0].kind == Tk.End {
+                    return Result.Err(self.tpl.error(open, "empty `{{{{ }}}}`"))
+                }
+                let e = self.expression(&toks, &mut ti)?
+                if toks[ti].kind != Tk.End {
+                    return Result.Err(self.tpl.error(toks[ti].pos, "unexpected `{toks[ti].text}` in the expression"))
+                }
+                let id = self.add_node(NodeKind.Print, open)
+                self.tpl.nodes[id].expr = e
+                self.push(id)
+                continue
+            }
+            // A statement.
+            let toks = self.tokens(content_start, content_end)?
+            if toks[0].kind != Tk.Name {
+                return Result.Err(self.tpl.error(open, "a statement starts with a keyword"))
+            }
+            let word = toks[0].text.clone()
+            let mut ti: usize = 1
+            if word.as_str() == "raw" {
+                let end_marker = find_endraw(b, at)
+                match end_marker {
+                    Option.Some((raw_end, after)) => {
+                        if raw_end > at {
+                            self.add_text(source[at..raw_end].to_string(), at)
+                        }
+                        at = after
+                        trim_next = false
+                    }
+                    Option.None => return Result.Err(self.tpl.error(open, "`raw` is never closed by `endraw`")),
+                }
+            } else if word.as_str() == "if" {
+                let cond = self.expression(&toks, &mut ti)?
+                self.finish(&toks, ti)?
+                self.open_frame(FrameKind.If, open, cond, "", "")?
+            } else if word.as_str() == "elif" || word.as_str() == "else" {
+                self.branch(&toks, &mut ti, word.as_str(), open)?
+            } else if word.as_str() == "endif" {
+                self.finish(&toks, ti)?
+                self.end_if(open)?
+            } else if word.as_str() == "for" {
+                let first = self.name(&toks, &mut ti)?
+                let mut second = String.new()
+                if toks[ti].kind == Tk.Op && toks[ti].text.as_str() == "," {
+                    ti += 1
+                    second = self.name(&toks, &mut ti)?
+                }
+                if toks[ti].kind != Tk.Name || toks[ti].text.as_str() != "in" {
+                    return Result.Err(self.tpl.error(toks[ti].pos, "expected `in` in the `for`"))
+                }
+                ti += 1
+                let items = self.expression(&toks, &mut ti)?
+                self.finish(&toks, ti)?
+                self.open_frame(FrameKind.For, open, items, first.as_str(), second.as_str())?
+            } else if word.as_str() == "endfor" {
+                self.finish(&toks, ti)?
+                self.end_for(open)?
+            } else if word.as_str() == "set" {
+                let name = self.name(&toks, &mut ti)?
+                if toks[ti].kind != Tk.Op || toks[ti].text.as_str() != "=" {
+                    return Result.Err(self.tpl.error(toks[ti].pos, "expected `=` in the `set`"))
+                }
+                ti += 1
+                let value = self.expression(&toks, &mut ti)?
+                self.finish(&toks, ti)?
+                let id = self.add_node(NodeKind.Set, open)
+                self.tpl.nodes[id].name = name
+                self.tpl.nodes[id].expr = value
+                self.push(id)
+            } else if word.as_str() == "include" || word.as_str() == "extends" {
+                if toks[ti].kind != Tk.Str {
+                    return Result.Err(self.tpl.error(toks[ti].pos, "`{word}` takes a template name in quotes"))
+                }
+                let target = toks[ti].text.clone()
+                ti += 1
+                self.finish(&toks, ti)?
+                if word.as_str() == "extends" {
+                    if self.tpl.parent.is_some() {
+                        return Result.Err(self.tpl.error(open, "a template extends one template"))
+                    }
+                    self.tpl.parent = Option.Some(target)
+                } else {
+                    let id = self.add_node(NodeKind.Include, open)
+                    self.tpl.nodes[id].name = target.clone()
+                    self.tpl.includes.push(target)
+                    self.push(id)
+                }
+            } else if word.as_str() == "block" {
+                let name = self.name(&toks, &mut ti)?
+                self.finish(&toks, ti)?
+                if self.tpl.block(name.as_str()).is_some() {
+                    return Result.Err(self.tpl.error(open, "the block `{name}` is defined twice"))
+                }
+                self.open_frame(FrameKind.Block, open, 0, name.as_str(), "")?
+            } else if word.as_str() == "endblock" {
+                if toks[ti].kind == Tk.Name {
+                    ti += 1
+                }
+                self.finish(&toks, ti)?
+                self.end_block(open)?
+            } else {
+                return Result.Err(self.tpl.error(toks[0].pos, "unknown statement `{word}`"))
+            }
+        }
+        if self.frames.len() > 1 {
+            let top = self.frames.len() - 1
+            let word = match self.frames[top].kind {
+                FrameKind.If => "if",
+                FrameKind.For => "for",
+                FrameKind.Block => "block",
+            }
+            return Result.Err(self.tpl.error(self.frames[top].pos, "`{word}` is never closed"))
+        }
+        let mut frame = self.frames.pop().unwrap()
+        self.tpl.root = frame.body.clone()
+        frame.body.clear()
+        Result.Ok(())
+    }
+
+    priv fn add_text(&mut self, text: String, pos: usize) {
+        let id = self.add_node(NodeKind.Text, pos)
+        self.tpl.nodes[id].text = text
+        self.push(id)
+    }
+
+    priv fn add_node(&mut self, kind: NodeKind, pos: usize): usize {
+        self.tpl.nodes.push(Node {
+            kind: kind,
+            pos: pos,
+            text: String.new(),
+            expr: 0,
+            name: String.new(),
+            name2: String.new(),
+            body: List<usize>.new(),
+            other: List<usize>.new(),
+        })
+        self.tpl.nodes.len() - 1
+    }
+
+    priv fn push(&mut self, id: usize) {
+        let top = self.frames.len() - 1
+        self.frames[top].body.push(id)
+    }
+
+    priv fn open_frame(&mut self, kind: FrameKind, pos: usize, expr: usize, name: str, name2: str): Result<
+        (),
+        TemplateError,
+    > {
+        if self.frames.len() > 100 {
+            return Result.Err(self.tpl.error(pos, "statements are nested too deeply"))
+        }
+        self.frames.push(Frame {
+            kind: kind,
+            pos: pos,
+            expr: expr,
+            name: name.to_string(),
+            name2: name2.to_string(),
+            body: List<usize>.new(),
+            branches: List<(usize, List<usize>)>.new(),
+            other: List<usize>.new(),
+            in_else: false,
+        })
+        Result.Ok(())
+    }
+
+    priv fn finish(&self, toks: &List<Tok>, ti: usize): Result<(), TemplateError> {
+        if toks[ti].kind != Tk.End {
+            return Result.Err(self.tpl.error(toks[ti].pos, "unexpected `{toks[ti].text}`"))
+        }
+        Result.Ok(())
+    }
+
+    priv fn name(&self, toks: &List<Tok>, ti: &mut usize): Result<String, TemplateError> {
+        if toks[*ti].kind != Tk.Name {
+            return Result.Err(self.tpl.error(toks[*ti].pos, "expected a name"))
+        }
+        let name = toks[*ti].text.clone()
+        *ti += 1
+        Result.Ok(name)
+    }
+
+    // `elif` and `else` of an `if`, and `else` of a `for`.
+    priv fn branch(&mut self, toks: &List<Tok>, ti: &mut usize, word: str, pos: usize): Result<(), TemplateError> {
+        let top = self.frames.len() - 1
+        let kind = self.frames[top].kind
+        if kind == FrameKind.Block || self.frames[top].in_else {
+            return Result.Err(self.tpl.error(pos, "`{word}` is not inside an `if` or `for` that can take it"))
+        }
+        if kind == FrameKind.For && word == "elif" {
+            return Result.Err(self.tpl.error(pos, "`elif` is not allowed in a `for`"))
+        }
+        let mut cond: usize = 0
+        if word == "elif" {
+            cond = self.expression(toks, ti)?
+        }
+        self.finish(toks, *ti)?
+        let body = self.frames[top].body.clone()
+        self.frames[top].body.clear()
+        if kind == FrameKind.If {
+            let previous = self.frames[top].expr
+            self.frames[top].branches.push((previous, body))
+            if word == "elif" {
+                self.frames[top].expr = cond
+            } else {
+                self.frames[top].in_else = true
+            }
+        } else {
+            self.frames[top].other = body
+            self.frames[top].in_else = true
+        }
+        Result.Ok(())
+    }
+
+    priv fn end_if(&mut self, pos: usize): Result<(), TemplateError> {
+        let top = self.frames.len() - 1
+        if self.frames[top].kind != FrameKind.If {
+            return Result.Err(self.tpl.error(pos, "`endif` without a matching `if`"))
+        }
+        let frame = self.frames.pop().unwrap()
+        let mut branches = frame.branches.clone()
+        let mut tail = List<usize>.new()
+        if frame.in_else {
+            tail = frame.body.clone()
+        } else {
+            branches.push((frame.expr, frame.body.clone()))
+        }
+        // Chain the branches from the last one: each `elif` is an `if` in the previous one's else part.
+        let mut index = branches.len()
+        while index > 0 {
+            index -= 1
+            let id = self.add_node(NodeKind.If, frame.pos)
+            self.tpl.nodes[id].expr = branches[index].0
+            self.tpl.nodes[id].body = branches[index].1.clone()
+            self.tpl.nodes[id].other = tail
+            tail = List<usize>.new()
+            tail.push(id)
+        }
+        let top = self.frames.len() - 1
+        self.frames[top].body.push(tail[0])
+        Result.Ok(())
+    }
+
+    priv fn end_for(&mut self, pos: usize): Result<(), TemplateError> {
+        let top = self.frames.len() - 1
+        if self.frames[top].kind != FrameKind.For {
+            return Result.Err(self.tpl.error(pos, "`endfor` without a matching `for`"))
+        }
+        let frame = self.frames.pop().unwrap()
+        let id = self.add_node(NodeKind.For, frame.pos)
+        self.tpl.nodes[id].expr = frame.expr
+        self.tpl.nodes[id].name = frame.name.clone()
+        self.tpl.nodes[id].name2 = frame.name2.clone()
+        if frame.in_else {
+            self.tpl.nodes[id].body = frame.other.clone()
+            self.tpl.nodes[id].other = frame.body.clone()
+        } else {
+            self.tpl.nodes[id].body = frame.body.clone()
+        }
+        self.push(id)
+        Result.Ok(())
+    }
+
+    priv fn end_block(&mut self, pos: usize): Result<(), TemplateError> {
+        let top = self.frames.len() - 1
+        if self.frames[top].kind != FrameKind.Block || top == 0 {
+            return Result.Err(self.tpl.error(pos, "`endblock` without a matching `block`"))
+        }
+        let frame = self.frames.pop().unwrap()
+        let id = self.add_node(NodeKind.Block, frame.pos)
+        self.tpl.nodes[id].name = frame.name.clone()
+        self.tpl.nodes[id].body = frame.body.clone()
+        self.tpl.blocks.push((frame.name.clone(), id))
+        self.push(id)
+        Result.Ok(())
+    }
+
+    // ---- expressions ----
+
+    priv fn tokens(&self, start: usize, end: usize): Result<List<Tok>, TemplateError> {
+        let b = self.tpl.source.as_bytes()
+        let mut out = List<Tok>.new()
+        let mut i = start
+        while i < end {
+            let c = b[i]
+            if is_space(c) {
+                i += 1
+                continue
+            }
+            if is_alpha(c) || c == 95 {
+                let s = i
+                while i < end && (is_alpha(b[i]) || is_digit(b[i]) || b[i] == 95) {
+                    i += 1
+                }
+                out.push(Tok { kind: Tk.Name, text: self.tpl.source[s..i].to_string(), pos: s })
+            } else if is_digit(c) {
+                let s = i
+                let mut is_float = false
+                while i < end && is_digit(b[i]) {
+                    i += 1
+                }
+                if i + 1 < end && b[i] == 46 && is_digit(b[i + 1]) {
+                    is_float = true
+                    i += 1
+                    while i < end && is_digit(b[i]) {
+                        i += 1
+                    }
+                }
+                out.push(Tok {
+                    kind: if is_float { Tk.Float } else { Tk.Int },
+                    text: self.tpl.source[s..i].to_string(),
+                    pos: s,
+                })
+            } else if c == 34 || c == 39 {
+                let s = i
+                i += 1
+                let mut bytes = List<u8>.new()
+                let mut closed = false
+                while i < end {
+                    if b[i] == c {
+                        closed = true
+                        i += 1
+                        break
+                    }
+                    if b[i] == 92 && i + 1 < end {
+                        let e = b[i + 1]
+                        bytes.push(if e == 110 { 10 } else if e == 116 { 9 } else if e == 114 { 13 } else { e })
+                        i += 2
+                        continue
+                    }
+                    bytes.push(b[i])
+                    i += 1
+                }
+                if !closed {
+                    return Result.Err(self.tpl.error(s, "unterminated string"))
+                }
+                match String.from_utf8(bytes) {
+                    Result.Ok(text) => out.push(Tok { kind: Tk.Str, text: text, pos: s }),
+                    Result.Err(_) => return Result.Err(self.tpl.error(s, "invalid UTF-8 in a string")),
+                }
+            } else {
+                let s = i
+                let two = if i + 1 < end { self.tpl.source[i..i + 2].to_string() } else { String.new() }
+                let is_two =
+                    two.as_str() == "==" || two.as_str() == "!=" || two.as_str() == "<=" || two.as_str() == ">="
+                if is_two {
+                    out.push(Tok { kind: Tk.Op, text: two, pos: s })
+                    i += 2
+                } else if "+-*/%~()[].,|=<>:".as_bytes().contains(&c) {
+                    out.push(Tok { kind: Tk.Op, text: self.tpl.source[i..i + 1].to_string(), pos: s })
+                    i += 1
+                } else {
+                    return Result.Err(self.tpl.error(s, "unexpected character"))
+                }
+            }
+        }
+        out.push(Tok { kind: Tk.End, text: String.from("the end"), pos: end })
+        Result.Ok(out)
+    }
+
+    priv fn expression(&mut self, toks: &List<Tok>, ti: &mut usize): Result<usize, TemplateError> {
+        let e = self.or_expr(toks, ti, 0)?
+        if self.tpl.exprs[e].depth > 1000 {
+            return Result.Err(self.tpl.error(toks[0].pos, "the expression is nested too deeply"))
+        }
+        Result.Ok(e)
+    }
+
+    priv fn make(&mut self, kind: ExKind, pos: usize, a: usize, b: usize): usize {
+        self.tpl.exprs.push(Ex {
+            kind: kind,
+            pos: pos,
+            a: a,
+            b: b,
+            name: String.new(),
+            args: List<usize>.new(),
+            value: Value.None,
+            negated: false,
+            depth: 1,
+        })
+        let id = self.tpl.exprs.len() - 1
+        let leaf = kind == ExKind.Lit || kind == ExKind.Var || kind == ExKind.ListLit
+        if !leaf {
+            let mut below = self.tpl.exprs[a].depth
+            let binary =
+                kind != ExKind.Attr
+                && kind != ExKind.Not
+                && kind != ExKind.Neg
+                && kind != ExKind.Test
+                && kind != ExKind.Filter
+            if binary && self.tpl.exprs[b].depth > below {
+                below = self.tpl.exprs[b].depth
+            }
+            self.tpl.exprs[id].depth = below + 1
+        }
+        id
+    }
+
+    priv fn raise(&mut self, id: usize, child: usize) {
+        let d = self.tpl.exprs[child].depth + 1
+        if d > self.tpl.exprs[id].depth {
+            self.tpl.exprs[id].depth = d
+        }
+    }
+
+    priv fn is_word(&self, toks: &List<Tok>, ti: usize, word: str): bool {
+        toks[ti].kind == Tk.Name && toks[ti].text.as_str() == word
+    }
+
+    priv fn is_op(&self, toks: &List<Tok>, ti: usize, op: str): bool {
+        toks[ti].kind == Tk.Op && toks[ti].text.as_str() == op
+    }
+
+    priv fn or_expr(&mut self, toks: &List<Tok>, ti: &mut usize, depth: u32): Result<usize, TemplateError> {
+        if depth > 100 {
+            return Result.Err(self.tpl.error(toks[*ti].pos, "the expression is nested too deeply"))
+        }
+        let mut left = self.and_expr(toks, ti, depth)?
+        while self.is_word(toks, *ti, "or") {
+            let pos = toks[*ti].pos
+            *ti += 1
+            let right = self.and_expr(toks, ti, depth)?
+            left = self.make(ExKind.Or, pos, left, right)
+        }
+        Result.Ok(left)
+    }
+
+    priv fn and_expr(&mut self, toks: &List<Tok>, ti: &mut usize, depth: u32): Result<usize, TemplateError> {
+        let mut left = self.not_expr(toks, ti, depth)?
+        while self.is_word(toks, *ti, "and") {
+            let pos = toks[*ti].pos
+            *ti += 1
+            let right = self.not_expr(toks, ti, depth)?
+            left = self.make(ExKind.And, pos, left, right)
+        }
+        Result.Ok(left)
+    }
+
+    priv fn not_expr(&mut self, toks: &List<Tok>, ti: &mut usize, depth: u32): Result<usize, TemplateError> {
+        if self.is_word(toks, *ti, "not") {
+            let pos = toks[*ti].pos
+            *ti += 1
+            if depth > 100 {
+                return Result.Err(self.tpl.error(pos, "the expression is nested too deeply"))
+            }
+            let operand = self.not_expr(toks, ti, depth + 1)?
+            return Result.Ok(self.make(ExKind.Not, pos, operand, 0))
+        }
+        self.compare(toks, ti, depth)
+    }
+
+    priv fn compare(&mut self, toks: &List<Tok>, ti: &mut usize, depth: u32): Result<usize, TemplateError> {
+        let mut left = self.additive(toks, ti, depth)?
+        loop {
+            let pos = toks[*ti].pos
+            let mut kind: Option<ExKind> = Option.None
+            if toks[*ti].kind == Tk.Op {
+                let op = toks[*ti].text.clone()
+                if op.as_str() == "==" {
+                    kind = Option.Some(ExKind.Equal)
+                } else if op.as_str() == "!=" {
+                    kind = Option.Some(ExKind.NotEqual)
+                } else if op.as_str() == "<" {
+                    kind = Option.Some(ExKind.Less)
+                } else if op.as_str() == "<=" {
+                    kind = Option.Some(ExKind.LessEqual)
+                } else if op.as_str() == ">" {
+                    kind = Option.Some(ExKind.Greater)
+                } else if op.as_str() == ">=" {
+                    kind = Option.Some(ExKind.GreaterEqual)
+                }
+                match kind {
+                    Option.Some(k) => {
+                        *ti += 1
+                        let right = self.additive(toks, ti, depth)?
+                        left = self.make(k, pos, left, right)
+                        continue
+                    }
+                    Option.None => {}
+                }
+            }
+            if self.is_word(toks, *ti, "in") {
+                *ti += 1
+                let right = self.additive(toks, ti, depth)?
+                left = self.make(ExKind.In, pos, left, right)
+                continue
+            }
+            if self.is_word(toks, *ti, "not") && self.is_word(toks, *ti + 1, "in") {
+                *ti += 2
+                let right = self.additive(toks, ti, depth)?
+                left = self.make(ExKind.NotIn, pos, left, right)
+                continue
+            }
+            if self.is_word(toks, *ti, "is") {
+                *ti += 1
+                let mut negated = false
+                if self.is_word(toks, *ti, "not") {
+                    negated = true
+                    *ti += 1
+                }
+                if toks[*ti].kind != Tk.Name {
+                    return Result.Err(self.tpl.error(toks[*ti].pos, "expected the name of a test after `is`"))
+                }
+                let test = toks[*ti].text.clone()
+                let known = [
+                    "defined",
+                    "undefined",
+                    "none",
+                    "string",
+                    "number",
+                    "list",
+                    "map",
+                    "empty",
+                    "even",
+                    "odd",
+                    "true",
+                    "false",
+                ]
+                if !known.contains(&test.as_str()) {
+                    return Result.Err(self.tpl.error(toks[*ti].pos, "unknown test `{test}`"))
+                }
+                *ti += 1
+                let id = self.make(ExKind.Test, pos, left, 0)
+                self.tpl.exprs[id].name = test
+                self.tpl.exprs[id].negated = negated
+                left = id
+                continue
+            }
+            break
+        }
+        Result.Ok(left)
+    }
+
+    priv fn additive(&mut self, toks: &List<Tok>, ti: &mut usize, depth: u32): Result<usize, TemplateError> {
+        let mut left = self.multiplicative(toks, ti, depth)?
+        loop {
+            let pos = toks[*ti].pos
+            let kind = if self.is_op(toks, *ti, "+") {
+                ExKind.Add
+            } else if self.is_op(toks, *ti, "-") {
+                ExKind.Sub
+            } else if self.is_op(toks, *ti, "~") {
+                ExKind.Concat
+            } else {
+                break
+            }
+            *ti += 1
+            let right = self.multiplicative(toks, ti, depth)?
+            left = self.make(kind, pos, left, right)
+        }
+        Result.Ok(left)
+    }
+
+    priv fn multiplicative(&mut self, toks: &List<Tok>, ti: &mut usize, depth: u32): Result<usize, TemplateError> {
+        let mut left = self.unary(toks, ti, depth)?
+        loop {
+            let pos = toks[*ti].pos
+            let kind = if self.is_op(toks, *ti, "*") {
+                ExKind.Mul
+            } else if self.is_op(toks, *ti, "/") {
+                ExKind.Div
+            } else if self.is_op(toks, *ti, "%") {
+                ExKind.Mod
+            } else {
+                break
+            }
+            *ti += 1
+            let right = self.unary(toks, ti, depth)?
+            left = self.make(kind, pos, left, right)
+        }
+        Result.Ok(left)
+    }
+
+    priv fn unary(&mut self, toks: &List<Tok>, ti: &mut usize, depth: u32): Result<usize, TemplateError> {
+        if self.is_op(toks, *ti, "-") {
+            let pos = toks[*ti].pos
+            *ti += 1
+            if depth > 100 {
+                return Result.Err(self.tpl.error(pos, "the expression is nested too deeply"))
+            }
+            let operand = self.unary(toks, ti, depth + 1)?
+            return Result.Ok(self.make(ExKind.Neg, pos, operand, 0))
+        }
+        self.postfix(toks, ti, depth)
+    }
+
+    priv fn postfix(&mut self, toks: &List<Tok>, ti: &mut usize, depth: u32): Result<usize, TemplateError> {
+        let mut left = self.primary(toks, ti, depth)?
+        loop {
+            let pos = toks[*ti].pos
+            if self.is_op(toks, *ti, ".") {
+                *ti += 1
+                if toks[*ti].kind == Tk.Name {
+                    let id = self.make(ExKind.Attr, pos, left, 0)
+                    self.tpl.exprs[id].name = toks[*ti].text.clone()
+                    *ti += 1
+                    left = id
+                } else if toks[*ti].kind == Tk.Int {
+                    let index = self.make(ExKind.Lit, pos, 0, 0)
+                    match i64.parse(toks[*ti].text.as_str()) {
+                        Result.Ok(n) => self.tpl.exprs[index].value = Value.Int(n),
+                        Result.Err(_) => return Result.Err(self.tpl.error(pos, "the number is too large")),
+                    }
+                    *ti += 1
+                    left = self.make(ExKind.Index, pos, left, index)
+                } else {
+                    return Result.Err(self.tpl.error(toks[*ti].pos, "expected a field name after `.`"))
+                }
+            } else if self.is_op(toks, *ti, "[") {
+                *ti += 1
+                let index = self.or_expr(toks, ti, depth + 1)?
+                if !self.is_op(toks, *ti, "]") {
+                    return Result.Err(self.tpl.error(toks[*ti].pos, "expected `]`"))
+                }
+                *ti += 1
+                left = self.make(ExKind.Index, pos, left, index)
+            } else if self.is_op(toks, *ti, "|") {
+                *ti += 1
+                if toks[*ti].kind != Tk.Name {
+                    return Result.Err(self.tpl.error(toks[*ti].pos, "expected a filter name after `|`"))
+                }
+                let id = self.make(ExKind.Filter, pos, left, 0)
+                self.tpl.exprs[id].name = toks[*ti].text.clone()
+                *ti += 1
+                if self.is_op(toks, *ti, "(") {
+                    *ti += 1
+                    if !self.is_op(toks, *ti, ")") {
+                        loop {
+                            let arg = self.or_expr(toks, ti, depth + 1)?
+                            self.tpl.exprs[id].args.push(arg)
+                            self.raise(id, arg)
+                            if self.is_op(toks, *ti, ",") {
+                                *ti += 1
+                                continue
+                            }
+                            break
+                        }
+                    }
+                    if !self.is_op(toks, *ti, ")") {
+                        return Result.Err(self.tpl.error(toks[*ti].pos, "expected `)`"))
+                    }
+                    *ti += 1
+                }
+                left = id
+            } else {
+                break
+            }
+        }
+        Result.Ok(left)
+    }
+
+    priv fn primary(&mut self, toks: &List<Tok>, ti: &mut usize, depth: u32): Result<usize, TemplateError> {
+        let pos = toks[*ti].pos
+        let kind = toks[*ti].kind
+        if kind == Tk.Int {
+            let id = self.make(ExKind.Lit, pos, 0, 0)
+            match i64.parse(toks[*ti].text.as_str()) {
+                Result.Ok(n) => self.tpl.exprs[id].value = Value.Int(n),
+                Result.Err(_) => return Result.Err(self.tpl.error(pos, "the number is too large")),
+            }
+            *ti += 1
+            return Result.Ok(id)
+        }
+        if kind == Tk.Float {
+            let id = self.make(ExKind.Lit, pos, 0, 0)
+            match f64.parse(toks[*ti].text.as_str()) {
+                Result.Ok(x) => self.tpl.exprs[id].value = Value.Float(x),
+                Result.Err(_) => return Result.Err(self.tpl.error(pos, "invalid number")),
+            }
+            *ti += 1
+            return Result.Ok(id)
+        }
+        if kind == Tk.Str {
+            let id = self.make(ExKind.Lit, pos, 0, 0)
+            self.tpl.exprs[id].value = Value.Str(toks[*ti].text.clone())
+            *ti += 1
+            return Result.Ok(id)
+        }
+        if kind == Tk.Name {
+            let word = toks[*ti].text.clone()
+            *ti += 1
+            let id = self.make(ExKind.Lit, pos, 0, 0)
+            let is_true = word.as_str() == "true" || word.as_str() == "True"
+            let is_false = word.as_str() == "false" || word.as_str() == "False"
+            let is_none = word.as_str() == "none" || word.as_str() == "None"
+            if is_true {
+                self.tpl.exprs[id].value = Value.Bool(true)
+            } else if is_false {
+                self.tpl.exprs[id].value = Value.Bool(false)
+            } else if is_none {
+                self.tpl.exprs[id].value = Value.None
+            } else {
+                self.tpl.exprs[id].kind = ExKind.Var
+                self.tpl.exprs[id].name = word
+            }
+            return Result.Ok(id)
+        }
+        if self.is_op(toks, *ti, "(") {
+            *ti += 1
+            let inner = self.or_expr(toks, ti, depth + 1)?
+            if !self.is_op(toks, *ti, ")") {
+                return Result.Err(self.tpl.error(toks[*ti].pos, "expected `)`"))
+            }
+            *ti += 1
+            return Result.Ok(inner)
+        }
+        if self.is_op(toks, *ti, "[") {
+            *ti += 1
+            let id = self.make(ExKind.ListLit, pos, 0, 0)
+            if !self.is_op(toks, *ti, "]") {
+                loop {
+                    let item = self.or_expr(toks, ti, depth + 1)?
+                    self.tpl.exprs[id].args.push(item)
+                    self.raise(id, item)
+                    if self.is_op(toks, *ti, ",") {
+                        *ti += 1
+                        continue
+                    }
+                    break
+                }
+            }
+            if !self.is_op(toks, *ti, "]") {
+                return Result.Err(self.tpl.error(toks[*ti].pos, "expected `]`"))
+            }
+            *ti += 1
+            return Result.Ok(id)
+        }
+        Result.Err(self.tpl.error(pos, "expected a value, found `{toks[*ti].text}`"))
+    }
+}
+
+priv fn open_text(kind: u8): String {
+    if kind == 123 {
+        String.from("{{{{")
+    } else if kind == 37 {
+        String.from("{{%")
+    } else {
+        String.from("{{#")
+    }
+}
+
+// Where the closing delimiter `pat` is at or after `from`; a quoted string inside an expression may hold it.
+priv fn find_close(b: [u8], from: usize, pat: str, quotes: bool): Option<usize> {
+    let p = pat.as_bytes()
+    let mut i = from
+    let mut quote: u8 = 0
+    while i + 1 < b.len() {
+        let c = b[i]
+        if quote != 0 {
+            if c == 92 {
+                i += 2
+                continue
+            }
+            if c == quote {
+                quote = 0
+            }
+        } else if quotes && (c == 34 || c == 39) {
+            quote = c
+        } else if c == p[0] && b[i + 1] == p[1] {
+            return Option.Some(i)
+        }
+        i += 1
+    }
+    Option.None
+}
+
+// The end of the raw text that starts at `from`: where `{% endraw %}` begins, and the offset after it.
+priv fn find_endraw(b: [u8], from: usize): Option<(usize, usize)> {
+    let mut i = from
+    while i + 1 < b.len() {
+        if b[i] == 123 && b[i + 1] == 37 {
+            let mut j = i + 2
+            if j < b.len() && b[j] == 45 {
+                j += 1
+            }
+            while j < b.len() && is_space(b[j]) {
+                j += 1
+            }
+            let word = "endraw".as_bytes()
+            let mut k: usize = 0
+            while k < word.len() && j + k < b.len() && b[j + k] == word[k] {
+                k += 1
+            }
+            if k == word.len() {
+                j += k
+                while j < b.len() && (is_space(b[j]) || b[j] == 45) {
+                    j += 1
+                }
+                if j + 1 < b.len() && b[j] == 37 && b[j + 1] == 125 {
+                    return Option.Some((i, j + 2))
+                }
+            }
+        }
+        i += 1
+    }
+    Option.None
+}
+
+priv fn is_space(c: u8): bool {
+    c == 32 || c == 9 || c == 10 || c == 13
+}
+
+priv fn is_alpha(c: u8): bool {
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+priv fn is_digit(c: u8): bool {
+    c >= 48 && c <= 57
+}

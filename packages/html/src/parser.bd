@@ -1,0 +1,882 @@
+// The tolerant HTML parser (issue #1309; spec/html.md, HTML1-HTML4). It tokenizes the way the HTML Standard does for the
+// common cases (tags, attributes in three forms, comments, doctypes, bogus comments, raw text and RCDATA elements,
+// character references) and builds the tree with the Standard's rules for implied end tags, void elements, lists,
+// tables, headings, and paragraphs. What it leaves out, and why, is listed in spec/html.md. It never fails: every
+// input, however broken, gives a tree.
+
+use dom.{Attribute, Document, ROOT, is_void}
+use escape.{decode, reference}
+
+/// The deepest nesting the parser builds. An element past it is kept as text-free flat content: it is inserted but not
+/// entered, so a hostile `<div><div><div>...` cannot make a tree deeper than this.
+const MAX_DEPTH: usize = 512
+
+/// Parses HTML text into a `Document`. Parsing never fails and never panics: a broken document gives the tree a
+/// browser would build for the common cases (see spec/html.md for the ones this parser does not follow).
+///
+/// ```
+/// # use html
+/// let doc = html.parse("<ul><li>one<li>two</ul>")
+/// assert_eq(doc.find_all("li").len(), 2)
+/// assert_eq(doc.to_html().as_str(), "<ul><li>one</li><li>two</li></ul>")
+/// ```
+fn parse(text: str): Document {
+    let source = normalize(text)
+    parse_normalized(source.as_str())
+}
+
+// Line ends become `\n` and a NUL becomes U+FFFD, before anything else reads the text.
+priv fn normalize(text: str): String {
+    let bytes = text.as_bytes()
+    let mut out = String.new()
+    let mut start: usize = 0
+    let mut i: usize = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == 13 {
+            out.push_str(text[start..i])
+            out.push('\n')
+            if i + 1 < bytes.len() && bytes[i + 1] == 10 {
+                i += 1
+            }
+            start = i + 1
+        } else if b == 0 {
+            out.push_str(text[start..i])
+            out.push((0xFFFD as u32).to_char().unwrap())
+            start = i + 1
+        }
+        i += 1
+    }
+    out.push_str(text[start..text.len()])
+    out
+}
+
+/// A start tag as the tokenizer reads it.
+priv struct Tag {
+    name: String,
+    attributes: List<Attribute>,
+    self_closing: bool,
+    end: usize,
+}
+
+priv fn parse_normalized(text: str): Document {
+    let bytes = text.as_bytes()
+    let n = bytes.len()
+    let mut builder = Builder.new()
+    let mut pending = String.new()
+    let mut i: usize = 0
+    let mut run_start: usize = 0
+    while i < n {
+        let b = bytes[i]
+        if b == 38 {
+            pending.push_str(text[run_start..i])
+            i = reference(text, i, false, &mut pending)
+            run_start = i
+        } else if b != 60 {
+            i += 1
+        } else {
+            // A `<`: what follows decides whether it is markup.
+            let next: u8 = if i + 1 < n { bytes[i + 1] } else { 0 }
+            if is_alpha(next) {
+                pending.push_str(text[run_start..i])
+                match read_tag(text, i) {
+                    Option.Some(tag) => {
+                        builder.flush(&mut pending)
+                        i = tag.end
+                        let name = tag.name.clone()
+                        let void = is_void(name.as_str())
+                        builder.start(tag)
+                        let mode = content_mode(name.as_str())
+                        if mode != 0 && !void {
+                            i = raw_content(text, i, name.as_str(), mode, &mut builder)
+                        } else if name.as_str() == "pre" || name.as_str() == "listing" {
+                            if i < n && bytes[i] == 10 {
+                                i += 1
+                            }
+                        }
+                    }
+                    Option.None => {
+                        // The input ends inside the tag: the Standard drops it.
+                        i = n
+                    }
+                }
+                run_start = i
+            } else if next == 47 {
+                pending.push_str(text[run_start..i])
+                if i + 2 < n && is_alpha(bytes[i + 2]) {
+                    builder.flush(&mut pending)
+                    let mut j = i + 2
+                    while j < n && !is_space(bytes[j]) && bytes[j] != 47 && bytes[j] != 62 {
+                        j += 1
+                    }
+                    let name = text[i + 2..j].to_lowercase()
+                    let close = text[j..n].find('>')
+                    i = match close {
+                        Option.Some(at) => j + at + 1,
+                        Option.None => n,
+                    }
+                    builder.end(name.as_str())
+                } else if i + 2 < n && bytes[i + 2] == 62 {
+                    // `</>` is dropped.
+                    i += 3
+                } else if i + 2 >= n {
+                    // `</` at the end of the input is text.
+                    pending.push_str("</")
+                    i = n
+                } else {
+                    builder.flush(&mut pending)
+                    i = bogus_comment(text, i + 2, &mut builder)
+                }
+                run_start = i
+            } else if next == 33 {
+                pending.push_str(text[run_start..i])
+                builder.flush(&mut pending)
+                if text[i..n].starts_with("<!--") {
+                    i = comment(text, i + 4, &mut builder)
+                } else if starts_with_ci(bytes, i + 2, "doctype") {
+                    i = doctype(text, i + 9, &mut builder)
+                } else {
+                    i = bogus_comment(text, i + 2, &mut builder)
+                }
+                run_start = i
+            } else if next == 63 {
+                pending.push_str(text[run_start..i])
+                builder.flush(&mut pending)
+                i = bogus_comment(text, i + 1, &mut builder)
+                run_start = i
+            } else {
+                // A `<` that starts nothing is text.
+                i += 1
+            }
+        }
+    }
+    pending.push_str(text[run_start..n])
+    builder.flush(&mut pending)
+    builder.doc
+}
+
+// 0: ordinary content, 1: RCDATA (text with references), 2: raw text, 3: everything up to the end of the input.
+priv fn content_mode(name: str): u8 {
+    match name {
+        "textarea" | "title" => 1,
+        "script" | "style" | "xmp" | "iframe" | "noembed" | "noframes" => 2,
+        "plaintext" => 3,
+        _ => 0,
+    }
+}
+
+// Reads the content of a raw text or RCDATA element that starts at `at`, up to its end tag, and returns where
+// parsing goes on.
+priv fn raw_content(text: str, at: usize, name: str, mode: u8, builder: &mut Builder): usize {
+    let bytes = text.as_bytes()
+    let n = bytes.len()
+    let mut start = at
+    if name == "textarea" && start < n && bytes[start] == 10 {
+        start += 1
+    }
+    let mut content_end = n
+    let mut after = n
+    if mode != 3 {
+        let mut search = start
+        while search + 1 < n {
+            match text[search..n].find_str("</") {
+                Option.Some(offset) => {
+                    let p = search + offset
+                    if starts_with_ci(bytes, p + 2, name) {
+                        let q = p + 2 + name.len()
+                        if q >= n || is_space(bytes[q]) || bytes[q] == 47 || bytes[q] == 62 {
+                            content_end = p
+                            after = match text[q..n].find('>') {
+                                Option.Some(gt) => q + gt + 1,
+                                Option.None => n,
+                            }
+                            break
+                        }
+                    }
+                    search = p + 2
+                }
+                Option.None => break,
+            }
+        }
+    }
+    let content = text[start..content_end]
+    if content.len() > 0 {
+        if mode == 1 {
+            let mut decoded = String.new()
+            decode(content, false, &mut decoded)
+            builder.insert_text(decoded.as_str())
+        } else {
+            builder.insert_text(content)
+        }
+    }
+    if mode != 3 {
+        builder.end(name)
+    }
+    after
+}
+
+// `<!--` has been read; `at` is the first character of the comment. Returns the index after the comment.
+priv fn comment(text: str, at: usize, builder: &mut Builder): usize {
+    let n = text.len()
+    if at < n && text.as_bytes()[at] == 62 {
+        builder.insert_comment("")
+        return at + 1
+    }
+    if text[at..n].starts_with("->") {
+        builder.insert_comment("")
+        return at + 2
+    }
+    let mut search = at
+    while search < n {
+        match text[search..n].find_str("--") {
+            Option.Some(offset) => {
+                let p = search + offset
+                if text[p + 2..n].starts_with(">") {
+                    builder.insert_comment(text[at..p])
+                    return p + 3
+                }
+                if text[p + 2..n].starts_with("!>") {
+                    builder.insert_comment(text[at..p])
+                    return p + 4
+                }
+                search = p + 1
+            }
+            Option.None => break,
+        }
+    }
+    builder.insert_comment(text[at..n])
+    n
+}
+
+// A comment that starts with `<!` or `<?` or `</` and is not what it looks like: everything up to the first `>`.
+priv fn bogus_comment(text: str, at: usize, builder: &mut Builder): usize {
+    let n = text.len()
+    match text[at..n].find('>') {
+        Option.Some(offset) => {
+            builder.insert_comment(text[at..at + offset])
+            at + offset + 1
+        }
+        Option.None => {
+            builder.insert_comment(text[at..n])
+            n
+        }
+    }
+}
+
+// `<!DOCTYPE` has been read; `at` follows it. The name is lowercased; the public and system identifiers are dropped.
+priv fn doctype(text: str, at: usize, builder: &mut Builder): usize {
+    let bytes = text.as_bytes()
+    let n = bytes.len()
+    let mut i = at
+    while i < n && is_space(bytes[i]) {
+        i += 1
+    }
+    let name_start = i
+    while i < n && !is_space(bytes[i]) && bytes[i] != 62 {
+        i += 1
+    }
+    builder.insert_doctype(text[name_start..i].to_lowercase().as_str())
+    match text[i..n].find('>') {
+        Option.Some(offset) => i + offset + 1,
+        Option.None => n,
+    }
+}
+
+// Reads a start tag whose `<` is at `at`. `None` when the input ends inside the tag.
+priv fn read_tag(text: str, at: usize): Option<Tag> {
+    let bytes = text.as_bytes()
+    let n = bytes.len()
+    let mut i = at + 1
+    while i < n && !is_space(bytes[i]) && bytes[i] != 47 && bytes[i] != 62 {
+        i += 1
+    }
+    let name = text[at + 1..i].to_lowercase()
+    let mut attributes = List<Attribute>.new()
+    let mut self_closing = false
+    loop {
+        // Between attributes: spaces and stray slashes.
+        while i < n && (is_space(bytes[i]) || bytes[i] == 47) {
+            self_closing = bytes[i] == 47
+            i += 1
+        }
+        if i >= n {
+            return Option.None
+        }
+        if bytes[i] == 62 {
+            i += 1
+            break
+        }
+        self_closing = false
+        // An attribute name runs to a space, `/`, `>`, or `=` (a leading `=` is part of the name).
+        let name_start = i
+        i += 1
+        while i < n && !is_space(bytes[i]) && bytes[i] != 47 && bytes[i] != 62 && bytes[i] != 61 {
+            i += 1
+        }
+        let attribute_name = text[name_start..i].to_lowercase()
+        while i < n && is_space(bytes[i]) {
+            i += 1
+        }
+        let mut value = String.new()
+        if i < n && bytes[i] == 61 {
+            i += 1
+            while i < n && is_space(bytes[i]) {
+                i += 1
+            }
+            if i >= n {
+                return Option.None
+            }
+            let quote = bytes[i]
+            if quote == 34 || quote == 39 {
+                i += 1
+                let value_start = i
+                while i < n && bytes[i] != quote {
+                    i += 1
+                }
+                if i >= n {
+                    return Option.None
+                }
+                decode(text[value_start..i], true, &mut value)
+                i += 1
+            } else {
+                let value_start = i
+                while i < n && !is_space(bytes[i]) && bytes[i] != 62 {
+                    i += 1
+                }
+                decode(text[value_start..i], true, &mut value)
+            }
+        }
+        // The first of two attributes with one name wins.
+        let mut seen = false
+        for existing in attributes.iter() {
+            if existing.name.as_str() == attribute_name.as_str() {
+                seen = true
+            }
+        }
+        if !seen {
+            attributes.push(Attribute { name: attribute_name, value: value })
+        }
+    }
+    Option.Some(Tag { name: name, attributes: attributes, self_closing: self_closing, end: i })
+}
+
+// ----- tree construction -----------------------------------------------------------------------------------------------
+
+priv struct Builder {
+    doc: Document,
+    open: List<usize>,
+    seen_html: bool,
+    seen_head: bool,
+    seen_body: bool,
+}
+
+Builder {
+    priv fn new(): Builder {
+        Builder { doc: Document.new(), open: List.new(), seen_html: false, seen_head: false, seen_body: false }
+    }
+
+    priv fn current(&self): usize {
+        match self.open.last() {
+            Option.Some(id) => *id,
+            Option.None => ROOT,
+        }
+    }
+
+    priv fn name_at(&self, index: usize): String {
+        self.doc.name(self.open[index])
+    }
+
+    // Text is held back so that the pieces of one run (text and references) become one node.
+    priv fn flush(&mut self, pending: &mut String) {
+        if pending.len() == 0 {
+            return
+        }
+        // Whitespace between top-level nodes carries no information; a browser drops it.
+        let current = self.current()
+        if current != ROOT || !is_blank(pending.as_str()) {
+            self.doc.append_text(current, pending.as_str())
+        }
+        *pending = String.new()
+    }
+
+    priv fn insert_text(&mut self, text: str) {
+        let current = self.current()
+        let _ = self.doc.append_text(current, text)
+    }
+
+    priv fn insert_comment(&mut self, text: str) {
+        let current = self.current()
+        let _ = self.doc.append_comment(current, text)
+    }
+
+    priv fn insert_doctype(&mut self, name: str) {
+        let _ = self.doc.append_doctype(ROOT, name)
+    }
+
+    // Whether an element named `target` is open and no boundary of `scope` is between it and the current node.
+    // Scopes: 0 default, 1 button, 2 list item, 3 table.
+    priv fn in_scope(&self, target: str, scope: u8): bool {
+        let mut i = self.open.len()
+        while i > 0 {
+            i -= 1
+            let name = self.name_at(i)
+            if name.as_str() == target {
+                return true
+            }
+            if is_boundary(name.as_str(), scope) {
+                return false
+            }
+        }
+        false
+    }
+
+    // Pops the open elements through the nearest one named `name`.
+    priv fn pop_through(&mut self, name: str) {
+        let mut i = self.open.len()
+        while i > 0 {
+            i -= 1
+            if self.name_at(i).as_str() == name {
+                self.open.truncate(i)
+                return
+            }
+        }
+    }
+
+    priv fn close_p(&mut self) {
+        if self.in_scope("p", 1) {
+            self.pop_through("p")
+        }
+    }
+
+    // Pops through the nearest open element whose name is in `names`, looking no further down than the nearest `table`.
+    priv fn pop_in_table(&mut self, names: str) {
+        let mut i = self.open.len()
+        while i > 0 {
+            i -= 1
+            let name = self.name_at(i)
+            if name.as_str() == "table" || name.as_str() == "html" || name.as_str() == "template" {
+                return
+            }
+            if in_names(names, name.as_str()) {
+                self.open.truncate(i)
+                return
+            }
+        }
+    }
+
+    // The list-item rule for `<li>`, `<dd>`, and `<dt>`: close an open item of the same family, looking through
+    // elements that are not special (or are `address`, `div`, or `p`).
+    priv fn close_item(&mut self, names: str) {
+        let mut i = self.open.len()
+        while i > 0 {
+            i -= 1
+            let name = self.name_at(i)
+            if in_names(names, name.as_str()) {
+                self.open.truncate(i)
+                return
+            }
+            let plain = name.as_str() == "address" || name.as_str() == "div" || name.as_str() == "p"
+            if is_special(name.as_str()) && !plain {
+                return
+            }
+        }
+    }
+
+    priv fn merge_attributes(&mut self, name: str, attributes: &List<Attribute>) {
+        let found = self.doc.find_all(name)
+        match found.get(0) {
+            Option.Some(id) => {
+                for attribute in attributes.iter() {
+                    if !self.doc.has_attr(*id, attribute.name.as_str()) {
+                        self.doc.set_attr(*id, attribute.name.as_str(), attribute.value.as_str())
+                    }
+                }
+            }
+            Option.None => {}
+        }
+    }
+
+    priv fn start(&mut self, tag: Tag) {
+        let image = tag.name.as_str() == "image"
+        let name = if image { String.from("img") } else { tag.name.clone() }
+        let n = name.as_str()
+        match n {
+            "html" => {
+                if self.seen_html {
+                    self.merge_attributes("html", &tag.attributes)
+                    return
+                }
+                self.seen_html = true
+            }
+            "head" => {
+                if self.seen_head {
+                    self.merge_attributes("head", &tag.attributes)
+                    return
+                }
+                self.seen_head = true
+            }
+            "body" => {
+                if self.seen_body {
+                    self.merge_attributes("body", &tag.attributes)
+                    return
+                }
+                self.seen_body = true
+                // `<body>` ends an open `<head>`.
+                if self.in_scope("head", 3) {
+                    self.pop_through("head")
+                }
+            }
+            "address"
+                | "article"
+                | "aside"
+                | "blockquote"
+                | "center"
+                | "details"
+                | "dialog"
+                | "dir"
+                | "div"
+                | "dl"
+                | "fieldset"
+                | "figcaption"
+                | "figure"
+                | "footer"
+                | "header"
+                | "hgroup"
+                | "main"
+                | "menu"
+                | "nav"
+                | "ol"
+                | "p"
+                | "search"
+                | "section"
+                | "summary"
+                | "ul"
+                | "form"
+                | "hr"
+                | "table"
+                | "pre"
+                | "listing"
+                | "plaintext"
+                | "xmp" => { self.close_p() }
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                self.close_p()
+                if self.open.len() > 0 && is_heading(self.name_at(self.open.len() - 1).as_str()) {
+                    let _ = self.open.pop()
+                }
+            }
+            "li" => {
+                self.close_item("li")
+                self.close_p()
+            }
+            "dd" | "dt" => {
+                self.close_item("dd,dt")
+                self.close_p()
+            }
+            "button" => {
+                if self.in_scope("button", 0) {
+                    self.pop_through("button")
+                }
+            }
+            "a" => {
+                if self.in_scope("a", 0) {
+                    self.pop_through("a")
+                }
+            }
+            "option" => {
+                if self.open.len() > 0 && self.name_at(self.open.len() - 1).as_str() == "option" {
+                    let _ = self.open.pop()
+                }
+            }
+            "optgroup" => {
+                if self.open.len() > 0 && self.name_at(self.open.len() - 1).as_str() == "option" {
+                    let _ = self.open.pop()
+                }
+                if self.open.len() > 0 && self.name_at(self.open.len() - 1).as_str() == "optgroup" {
+                    let _ = self.open.pop()
+                }
+            }
+            "caption" | "col" | "colgroup" | "tbody" | "thead" | "tfoot" | "tr" | "td" | "th" if !self.in_scope(
+                "table",
+                3,
+            ) => {
+                // Outside a table these tags mean nothing; the Standard ignores them.
+                return
+            }
+            "caption" | "colgroup" | "tbody" | "thead" | "tfoot" => {
+                self.pop_in_table("caption,colgroup,tbody,thead,tfoot")
+            }
+            "tr" => { self.pop_in_table("tr") }
+            "td" | "th" => { self.pop_in_table("td,th") }
+            _ => {}
+        }
+        let current = self.current()
+        let id = self.doc.append_element(current, n)
+        for attribute in tag.attributes.iter() {
+            self.doc.set_attr(id, attribute.name.as_str(), attribute.value.as_str())
+        }
+        let foreign = self.in_foreign() || n == "svg" || n == "math"
+        let leaf = is_void(n) || (tag.self_closing && foreign)
+        if !leaf && self.open.len() < MAX_DEPTH {
+            self.open.push(id)
+        }
+    }
+
+    priv fn in_foreign(&self): bool {
+        let mut i = self.open.len()
+        while i > 0 {
+            i -= 1
+            let name = self.name_at(i)
+            if name.as_str() == "svg" || name.as_str() == "math" {
+                return true
+            }
+        }
+        false
+    }
+
+    priv fn end(&mut self, name: str) {
+        match name {
+            "html" | "body" => {}
+            "head" => {
+                if self.in_scope("head", 3) {
+                    self.pop_through("head")
+                }
+            }
+            "p" => {
+                if self.in_scope("p", 1) {
+                    self.pop_through("p")
+                } else {
+                    let current = self.current()
+                    let _ = self.doc.append_element(current, "p")
+                }
+            }
+            "br" => {
+                let current = self.current()
+                let _ = self.doc.append_element(current, "br")
+            }
+            "li" => {
+                if self.in_scope("li", 2) {
+                    self.pop_through("li")
+                }
+            }
+            "dd" | "dt" => {
+                if self.in_scope(name, 0) {
+                    self.pop_through(name)
+                }
+            }
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                // Any heading closes any open heading.
+                let mut i = self.open.len()
+                while i > 0 {
+                    i -= 1
+                    let open_name = self.name_at(i)
+                    if is_heading(open_name.as_str()) {
+                        self.open.truncate(i)
+                        return
+                    }
+                    if is_boundary(open_name.as_str(), 0) {
+                        return
+                    }
+                }
+            }
+            "address"
+                | "article"
+                | "aside"
+                | "blockquote"
+                | "button"
+                | "center"
+                | "details"
+                | "dialog"
+                | "dir"
+                | "div"
+                | "dl"
+                | "fieldset"
+                | "figcaption"
+                | "figure"
+                | "footer"
+                | "form"
+                | "header"
+                | "hgroup"
+                | "listing"
+                | "main"
+                | "menu"
+                | "nav"
+                | "ol"
+                | "pre"
+                | "search"
+                | "section"
+                | "summary"
+                | "ul" => {
+                if self.in_scope(name, 0) {
+                    self.pop_through(name)
+                }
+            }
+            "table" => { self.pop_through("table") }
+            "caption" | "colgroup" | "tbody" | "thead" | "tfoot" | "tr" | "td" | "th" => { self.pop_in_table(name) }
+            _ => {
+                // Any other end tag closes the nearest open element of that name, unless a special element (a
+                // block the tag could not belong to) is in the way, in which case it is ignored.
+                let mut i = self.open.len()
+                while i > 0 {
+                    i -= 1
+                    let open_name = self.name_at(i)
+                    if open_name.as_str() == name {
+                        self.open.truncate(i)
+                        return
+                    }
+                    if is_special(open_name.as_str()) {
+                        return
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn is_boundary(name: str, scope: u8): bool {
+    let base = match name {
+        "applet" | "caption" | "html" | "table" | "td" | "th" | "marquee" | "object" | "template" => true,
+        _ => false,
+    }
+    if scope == 3 {
+        return name == "table" || name == "html" || name == "template"
+    }
+    base || (scope == 1 && name == "button") || (scope == 2 && (name == "ol" || name == "ul"))
+}
+
+priv fn is_heading(name: str): bool {
+    name.len() == 2 && name.starts_with("h") && name.as_bytes()[1] >= 49 && name.as_bytes()[1] <= 54
+}
+
+// The "special" elements of the HTML Standard (13.2.4.2).
+priv fn is_special(name: str): bool {
+    if is_heading(name) {
+        return true
+    }
+    match name {
+        "address"
+            | "applet"
+            | "area"
+            | "article"
+            | "aside"
+            | "base"
+            | "basefont"
+            | "bgsound"
+            | "blockquote"
+            | "body"
+            | "br"
+            | "button"
+            | "caption"
+            | "center"
+            | "col"
+            | "colgroup"
+            | "dd"
+            | "details"
+            | "dir"
+            | "div"
+            | "dl"
+            | "dt"
+            | "embed"
+            | "fieldset"
+            | "figcaption"
+            | "figure"
+            | "footer"
+            | "form"
+            | "frame"
+            | "frameset"
+            | "head"
+            | "header"
+            | "hgroup"
+            | "hr"
+            | "html"
+            | "iframe"
+            | "img"
+            | "input"
+            | "keygen"
+            | "li"
+            | "link"
+            | "listing"
+            | "main"
+            | "marquee"
+            | "menu"
+            | "meta"
+            | "nav"
+            | "noembed"
+            | "noframes"
+            | "noscript"
+            | "object"
+            | "ol"
+            | "p"
+            | "param"
+            | "plaintext"
+            | "pre"
+            | "script"
+            | "search"
+            | "section"
+            | "select"
+            | "source"
+            | "style"
+            | "summary"
+            | "table"
+            | "tbody"
+            | "td"
+            | "template"
+            | "textarea"
+            | "tfoot"
+            | "th"
+            | "thead"
+            | "title"
+            | "tr"
+            | "track"
+            | "ul"
+            | "wbr"
+            | "xmp" => true,
+        _ => false,
+    }
+}
+
+priv fn is_alpha(b: u8): bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+priv fn is_space(b: u8): bool {
+    b == 32 || b == 9 || b == 10 || b == 12
+}
+
+priv fn is_blank(text: str): bool {
+    for b in text.as_bytes() {
+        if !is_space(b) {
+            return false
+        }
+    }
+    true
+}
+
+// Whether the bytes at `at` spell `word` (given in lowercase ASCII), ignoring case.
+priv fn starts_with_ci(bytes: [u8], at: usize, word: str): bool {
+    let w = word.as_bytes()
+    if at + w.len() > bytes.len() {
+        return false
+    }
+    let mut i: usize = 0
+    while i < w.len() {
+        let mut b = bytes[at + i]
+        if b >= 65 && b <= 90 {
+            b += 32
+        }
+        if b != w[i] {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+// Whether `name` is one of the comma-separated `names`.
+priv fn in_names(names: str, name: str): bool {
+    for item in names.split(",") {
+        if item == name {
+            return true
+        }
+    }
+    false
+}

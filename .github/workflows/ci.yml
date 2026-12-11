@@ -467,6 +467,17 @@ jobs:
       - name: Check the filelock package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_filelock.py
+      # The `html`, `markdown`, and `template` official packages (issues #1309, #545, #546): the HTML parser and
+      # sanitizer, CommonMark and GFM, and the template engine with contextual escaping.
+      - name: Check the html package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_html.py
+      - name: Check the markdown package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_markdown.py
+      - name: Check the template package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_template.py
       # The `watch` official package (issue #592): inotify, kqueue, ReadDirectoryChangesW, polling, debouncing, and rename pairing.
       - name: Check the watch package
         if: matrix.part == 'tools-pkg'
@@ -1090,6 +1101,17 @@ jobs:
       - name: Check the filelock package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_filelock.py
+      # The `html`, `markdown`, and `template` official packages (issues #1309, #545, #546): the HTML parser and
+      # sanitizer, CommonMark and GFM, and the template engine with contextual escaping.
+      - name: Check the html package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_html.py
+      - name: Check the markdown package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_markdown.py
+      - name: Check the template package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_template.py
       # The `watch` official package (issue #592): inotify, kqueue, ReadDirectoryChangesW, polling, debouncing, and rename pairing.
       - name: Check the watch package
         if: matrix.part == 'tools-pkg'
@@ -1780,6 +1802,17 @@ jobs:
       - name: Check the filelock package
         if: matrix.part == 'tools-pkg'
         run: python tests/check_filelock.py
+      # The `html`, `markdown`, and `template` official packages (issues #1309, #545, #546): the HTML parser and
+      # sanitizer, CommonMark and GFM, and the template engine with contextual escaping.
+      - name: Check the html package
+        if: matrix.part == 'tools-pkg'
+        run: python tests/check_html.py
+      - name: Check the markdown package
+        if: matrix.part == 'tools-pkg'
+        run: python tests/check_markdown.py
+      - name: Check the template package
+        if: matrix.part == 'tools-pkg'
+        run: python tests/check_template.py
       # The `watch` official package (issue #592): inotify, kqueue, ReadDirectoryChangesW, polling, debouncing, and rename pairing.
       - name: Check the watch package
         if: matrix.part == 'tools-pkg'

@@ -1,0 +1,4 @@
+<script>var data = {{ data }}; var name = {{ name }}; var n = {{ n }};</script>
+<script>var s = "hi {{ name }}"; var t = 'it {{ name }}'; var u = `tpl {{ name }}`;</script>
+<script>var nested = {{ nested }}; var close = {{ close }};</script>
+<p>{{ name }}</p>

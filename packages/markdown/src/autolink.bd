@@ -1,0 +1,319 @@
+// GFM extended autolinks (issue #545; spec/markdown.md, MD11): `www.` addresses, `http://`, `https://`, and `ftp://`
+// URLs, and email addresses found in plain text, with the specification's rules for where a link ends.
+
+use ast.{Document, NONE, Node, NodeKind}
+use chars.{is_ascii_alnum, is_ascii_alpha}
+
+/// Finds extended autolinks in the text nodes under `block` and replaces each with text and `Link` nodes. Text inside
+/// a link or an image is left alone.
+fn extend_autolinks(doc: &mut Document, block: usize) {
+    let mut texts = List<usize>.new()
+    let mut stack = List<usize>.new()
+    let mut child = doc.nodes[block].last_child
+    while child != NONE {
+        stack.push(child)
+        child = doc.nodes[child].previous
+    }
+    while !stack.is_empty() {
+        let id = stack.pop().unwrap()
+        let kind = doc.nodes[id].kind
+        if kind == NodeKind.Text {
+            texts.push(id)
+        } else if kind != NodeKind.Link && kind != NodeKind.Image {
+            let mut inner = doc.nodes[id].last_child
+            while inner != NONE {
+                stack.push(inner)
+                inner = doc.nodes[inner].previous
+            }
+        }
+    }
+    for id in texts.iter() {
+        let literal = doc.nodes[id].literal.clone()
+        let found = find_links(literal.as_str())
+        if found.len() == 0 {
+            continue
+        }
+        let base = doc.nodes[id].start
+        let limit = doc.nodes[id].end
+        let mut at: usize = 0
+        for link in found.iter() {
+            if link.0 > at {
+                let piece = new_text(
+                    doc,
+                    literal[at..link.0].to_string().as_str(),
+                    clamp(base + at, limit),
+                    clamp(base + link.0, limit),
+                )
+                doc.insert_before(id, piece)
+            }
+            let node = new_node(doc, NodeKind.Link, clamp(base + link.0, limit), clamp(base + link.1, limit))
+            doc.nodes[node].destination = link.2.clone()
+            let inner = new_text(
+                doc,
+                literal[link.0..link.1].to_string().as_str(),
+                clamp(base + link.0, limit),
+                clamp(base + link.1, limit),
+            )
+            doc.append_child(node, inner)
+            doc.insert_before(id, node)
+            at = link.1
+        }
+        if at < literal.len() {
+            let piece = new_text(doc, literal[at..literal.len()].to_string().as_str(), clamp(base + at, limit), limit)
+            doc.insert_before(id, piece)
+        }
+        doc.unlink(id)
+    }
+}
+
+priv fn clamp(value: usize, limit: usize): usize {
+    if value > limit {
+        limit
+    } else {
+        value
+    }
+}
+
+priv fn new_text(doc: &mut Document, text: str, start: usize, end: usize): usize {
+    let mut node = Node.new(NodeKind.Text, start)
+    node.end = end
+    node.open = false
+    node.literal = text.to_string()
+    doc.add(node)
+}
+
+priv fn new_node(doc: &mut Document, kind: NodeKind, start: usize, end: usize): usize {
+    let mut node = Node.new(kind, start)
+    node.end = end
+    node.open = false
+    doc.add(node)
+}
+
+// The links in a text, as (start, end, destination) in order.
+priv fn find_links(text: str): List<(usize, usize, String)> {
+    let b = text.as_bytes()
+    let n = b.len()
+    let mut out = List<(usize, usize, String)>.new()
+    let mut last_end: usize = 0
+    let mut i: usize = 0
+    while i < n {
+        if i >= last_end {
+            let c = b[i]
+            if c == 119 && starts_with_at(b, i, "www.") && boundary_before(b, i) {
+                match url_end(text, i, i) {
+                    Option.Some(end) => {
+                        let address = text[i..end].to_string()
+                        out.push((i, end, "http://{address}"))
+                        last_end = end
+                        i = end
+                        continue
+                    }
+                    Option.None => {}
+                }
+            }
+            let scheme = scheme_length(b, i)
+            if scheme > 0 && !(i > 0 && is_ascii_alnum(b[i - 1])) {
+                match url_end(text, i, i + scheme) {
+                    Option.Some(end) => {
+                        out.push((i, end, text[i..end].to_string()))
+                        last_end = end
+                        i = end
+                        continue
+                    }
+                    Option.None => {}
+                }
+            }
+            if c == 64 && i > last_end {
+                match email_around(text, i, last_end) {
+                    Option.Some((start, end)) => {
+                        let address = text[start..end].to_string()
+                        out.push((start, end, "mailto:{address}"))
+                        last_end = end
+                        i = end
+                        continue
+                    }
+                    Option.None => {}
+                }
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+// The length of `http://`, `https://`, or `ftp://` at `at` (case-insensitive), or 0.
+priv fn scheme_length(b: [u8], at: usize): usize {
+    for scheme in ["https://", "http://", "ftp://"] {
+        if starts_with_ci(b, at, scheme) {
+            return scheme.len()
+        }
+    }
+    0
+}
+
+priv fn starts_with_at(b: [u8], at: usize, word: str): bool {
+    let w = word.as_bytes()
+    if at + w.len() > b.len() {
+        return false
+    }
+    let mut i: usize = 0
+    while i < w.len() {
+        if b[at + i] != w[i] {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn starts_with_ci(b: [u8], at: usize, word: str): bool {
+    let w = word.as_bytes()
+    if at + w.len() > b.len() {
+        return false
+    }
+    let mut i: usize = 0
+    while i < w.len() {
+        let mut c = b[at + i]
+        if c >= 65 && c <= 90 {
+            c += 32
+        }
+        if c != w[i] {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+// `www.` must start the text or follow whitespace or one of `*`, `_`, `~`, `(`.
+priv fn boundary_before(b: [u8], at: usize): bool {
+    if at == 0 {
+        return true
+    }
+    let c = b[at - 1]
+    c == 32 || c == 9 || c == 10 || c == 42 || c == 95 || c == 126 || c == 40
+}
+
+// Where the link that starts at `start`, whose domain starts at `domain_start`, ends: the valid domain and the path
+// after it, with trailing punctuation removed. `None` when the domain is not valid.
+priv fn url_end(text: str, start: usize, domain_start: usize): Option<usize> {
+    let b = text.as_bytes()
+    let n = b.len()
+    let mut i = domain_start
+    while i < n && (is_ascii_alnum(b[i]) || b[i] == 95 || b[i] == 45 || b[i] == 46) {
+        i += 1
+    }
+    let domain = text[domain_start..i].to_string()
+    if !valid_domain(domain.as_str()) {
+        return Option.None
+    }
+    // The path runs to whitespace or `<`.
+    while i < n && b[i] != 32 && b[i] != 9 && b[i] != 10 && b[i] != 60 {
+        i += 1
+    }
+    let end = trim_trailing(text, start, i)
+    if end <= domain_start {
+        return Option.None
+    }
+    Option.Some(end)
+}
+
+// At least one period, and no underscore in the last two segments.
+priv fn valid_domain(domain: str): bool {
+    let segments: List<String> = domain.split(".").map(|s: str|: String { s.to_string() }).collect()
+    if segments.len() < 2 {
+        return false
+    }
+    let count = segments.len()
+    let mut index: usize = 0
+    while index < count {
+        if segments[index].len() == 0 && index != count - 1 {
+            return false
+        }
+        if index + 2 >= count && segments[index].contains("_") {
+            return false
+        }
+        index += 1
+    }
+    segments[0].len() > 0
+}
+
+// Removes trailing punctuation, an unbalanced `)`, and a trailing entity-like `&name;` from a link that ends at `end`.
+priv fn trim_trailing(text: str, start: usize, end: usize): usize {
+    let b = text.as_bytes()
+    let mut end = end
+    while end > start {
+        let c = b[end - 1]
+        if c == 63 || c == 33 || c == 46 || c == 44 || c == 58 || c == 42 || c == 95 || c == 126 || c == 39 || c == 34 {
+            end -= 1
+        } else if c == 41 {
+            let mut open: usize = 0
+            let mut close: usize = 0
+            let mut j = start
+            while j < end {
+                if b[j] == 40 {
+                    open += 1
+                } else if b[j] == 41 {
+                    close += 1
+                }
+                j += 1
+            }
+            if close > open {
+                end -= 1
+            } else {
+                break
+            }
+        } else if c == 59 {
+            let mut j = end - 1
+            while j > start && is_ascii_alpha(b[j - 1]) {
+                j -= 1
+            }
+            if j < end - 1 && j > start && b[j - 1] == 38 {
+                end = j - 1
+            } else {
+                end -= 1
+            }
+        } else {
+            break
+        }
+    }
+    end
+}
+
+// The email address around the `@` at `at`, not reaching before `floor`: its start and end.
+priv fn email_around(text: str, at: usize, floor: usize): Option<(usize, usize)> {
+    let b = text.as_bytes()
+    let n = b.len()
+    let mut start = at
+    while start > floor && is_local(b[start - 1]) {
+        start -= 1
+    }
+    if start == at {
+        return Option.None
+    }
+    let mut end = at + 1
+    while end < n && (is_ascii_alnum(b[end]) || b[end] == 45 || b[end] == 95 || b[end] == 46) {
+        end += 1
+    }
+    // A trailing period is not part of the address.
+    while end > at + 1 && b[end - 1] == 46 {
+        end -= 1
+    }
+    if end <= at + 1 || b[end - 1] == 45 || b[end - 1] == 95 {
+        return Option.None
+    }
+    let domain = text[at + 1..end].to_string()
+    if !domain.contains(".") {
+        return Option.None
+    }
+    for part in domain.split(".") {
+        if part.len() == 0 {
+            return Option.None
+        }
+    }
+    Option.Some((start, end))
+}
+
+priv fn is_local(c: u8): bool {
+    is_ascii_alnum(c) || ".!#$%&'*+/=?^_`{{|}}~-".as_bytes().contains(&c)
+}

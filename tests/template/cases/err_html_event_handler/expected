@@ -1,0 +1,1 @@
+error: main.html:1:21: cannot write a value in the event handler attribute `onclick`; build the handler with `safe` if it is trusted

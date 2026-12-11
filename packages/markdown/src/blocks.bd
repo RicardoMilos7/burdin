@@ -1,0 +1,1429 @@
+// The block structure parser (issue #545; spec/markdown.md, MD1-MD3). It reads the text one line at a time, the way the
+// CommonMark specification describes: each line first matches the open containers, then starts new blocks, and what
+// is left is added to the innermost open block. Tables, task lists, and footnote definitions are GFM additions on
+// the same loop. The inline content of paragraphs, headings, and table cells is parsed afterwards.
+
+use ast.{Alignment, Document, NONE, Node, NodeKind, Options}
+use chars.{is_ascii_alnum, is_ascii_alpha, is_ascii_space, is_space_or_tab, normalize_label, unescape}
+use htmlscan.{close_tag_end, open_tag_end}
+use inlines.{LinkRef, parse_inlines, parse_reference}
+
+priv const CODE_INDENT: usize = 4
+
+/// The data of a list marker while it is being read.
+priv struct ListData {
+    ordered: bool,
+    start: u32,
+    bullet: u8,
+    delimiter: u8,
+    padding: usize,
+    marker_offset: usize,
+}
+
+priv struct Parser {
+    doc: Document,
+    options: Options,
+    tip: usize,
+    old_tip: usize,
+    last_matched: usize,
+    line: String,
+    line_start: usize,
+    line_number: usize,
+    line_ends: List<usize>,
+    offset: usize,
+    column: usize,
+    next_nonspace: usize,
+    next_nonspace_column: usize,
+    indent: usize,
+    indented: bool,
+    blank: bool,
+    partially_consumed_tab: bool,
+    all_closed: bool,
+    refs: Map<String, LinkRef>,
+    footnote_defs: Map<String, usize>,
+}
+
+/// Parses `text` into a document: the block structure and then the inline content.
+fn parse_document(text: str, options: Options): Document {
+    let mut parser = Parser {
+        doc: Document.new(text),
+        options: options,
+        tip: 0,
+        old_tip: 0,
+        last_matched: 0,
+        line: String.new(),
+        line_start: 0,
+        line_number: 0,
+        line_ends: List.new(),
+        offset: 0,
+        column: 0,
+        next_nonspace: 0,
+        next_nonspace_column: 0,
+        indent: 0,
+        indented: false,
+        blank: false,
+        partially_consumed_tab: false,
+        all_closed: true,
+        refs: Map.new(),
+        footnote_defs: Map.new(),
+    }
+    let bytes = text.as_bytes()
+    let n = bytes.len()
+    let mut start: usize = 0
+    let mut i: usize = 0
+    let mut lines: usize = 0
+    while start < n {
+        i = start
+        while i < n && bytes[i] != 10 && bytes[i] != 13 {
+            i += 1
+        }
+        let line = text[start..i]
+        let mut next = i
+        if i < n {
+            if bytes[i] == 13 && i + 1 < n && bytes[i + 1] == 10 {
+                next = i + 2
+            } else {
+                next = i + 1
+            }
+        }
+        parser.line_ends.push(i)
+        parser.incorporate_line(line, start)
+        lines += 1
+        start = next
+    }
+    while parser.tip != NONE {
+        let finalize_block = parser.tip
+        let finalize_line = lines
+        parser.finalize(finalize_block, finalize_line)
+    }
+    parser.process_inlines()
+    parser.doc
+}
+
+Parser {
+    priv fn peek(&self, at: usize): u8 {
+        if at < self.line.len() {
+            self.line.as_bytes()[at]
+        } else {
+            0
+        }
+    }
+
+    priv fn kind(&self, id: usize): NodeKind {
+        self.doc.nodes[id].kind
+    }
+
+    priv fn find_next_nonspace(&mut self) {
+        let mut i = self.offset
+        let mut cols = self.column
+        let n = self.line.len()
+        while i < n {
+            let c = self.line.as_bytes()[i]
+            if c == 32 {
+                i += 1
+                cols += 1
+            } else if c == 9 {
+                i += 1
+                cols += 4 - (cols % 4)
+            } else {
+                break
+            }
+        }
+        self.blank = i >= n
+        self.next_nonspace = i
+        self.next_nonspace_column = cols
+        self.indent = cols - self.column
+        self.indented = self.indent >= CODE_INDENT
+    }
+
+    priv fn advance_next_nonspace(&mut self) {
+        self.offset = self.next_nonspace
+        self.column = self.next_nonspace_column
+        self.partially_consumed_tab = false
+    }
+
+    priv fn advance_offset(&mut self, count: usize, columns: bool) {
+        let mut count = count
+        let n = self.line.len()
+        while count > 0 && self.offset < n {
+            let c = self.line.as_bytes()[self.offset]
+            if c == 9 {
+                let chars_to_tab = 4 - (self.column % 4)
+                if columns {
+                    self.partially_consumed_tab = chars_to_tab > count
+                    let advance = if chars_to_tab > count { count } else { chars_to_tab }
+                    self.column += advance
+                    if !self.partially_consumed_tab {
+                        self.offset += 1
+                    }
+                    count -= advance
+                } else {
+                    self.partially_consumed_tab = false
+                    self.column += chars_to_tab
+                    self.offset += 1
+                    count -= 1
+                }
+            } else {
+                self.partially_consumed_tab = false
+                self.offset += 1
+                self.column += 1
+                count -= 1
+            }
+        }
+    }
+
+    // The end of the source line `number` (from 1), for a block's span.
+    priv fn line_end(&self, number: usize, fallback: usize): usize {
+        if number == 0 || self.line_ends.len() == 0 {
+            return fallback
+        }
+        let index = if number > self.line_ends.len() { self.line_ends.len() - 1 } else { number - 1 }
+        self.line_ends[index]
+    }
+
+    priv fn can_contain(&self, parent: NodeKind, child: NodeKind): bool {
+        match parent {
+            NodeKind.Document | NodeKind.BlockQuote | NodeKind.Item | NodeKind.FootnoteDefinition => {
+                child != NodeKind.Item && child != NodeKind.TableRow && child != NodeKind.TableCell
+            }
+            NodeKind.List => child == NodeKind.Item,
+            NodeKind.Table => child == NodeKind.TableRow,
+            NodeKind.TableRow => child == NodeKind.TableCell,
+            _ => false,
+        }
+    }
+
+    priv fn accepts_lines(&self, kind: NodeKind): bool {
+        kind == NodeKind.Paragraph || kind == NodeKind.CodeBlock || kind == NodeKind.HtmlBlock
+    }
+
+    // Adds a new block as a child of the tip (closing the tip while it cannot contain the new block).
+    priv fn add_child(&mut self, kind: NodeKind, offset: usize): usize {
+        while !self.can_contain(self.kind(self.tip), kind) {
+            let finalize_block = self.tip
+            let finalize_line = self.line_number - 1
+            self.finalize(finalize_block, finalize_line)
+        }
+        let mut node = Node.new(kind, self.line_start + offset)
+        node.first_line = self.line_number
+        let id = self.doc.add(node)
+        let tip = self.tip
+        self.doc.append_child(tip, id)
+        self.tip = id
+        id
+    }
+
+    priv fn add_line(&mut self) {
+        let tip = self.tip
+        let content_len = self.doc.nodes[tip].literal.len()
+        if self.partially_consumed_tab {
+            self.offset += 1
+            let chars_to_tab = 4 - (self.column % 4)
+            let source = self.line_start + self.offset
+            self.doc.nodes[tip].line_map.push((content_len, source))
+            self.doc.nodes[tip].literal.push_str(" ".repeat(chars_to_tab).as_str())
+        } else {
+            let source = self.line_start + self.offset
+            self.doc.nodes[tip].line_map.push((content_len, source))
+        }
+        let rest = self.line[self.offset..self.line.len()].to_string()
+        self.doc.nodes[tip].literal.push_str(rest.as_str())
+        self.doc.nodes[tip].literal.push('\n')
+    }
+
+    priv fn close_unmatched_blocks(&mut self) {
+        if !self.all_closed {
+            while self.old_tip != self.last_matched {
+                let parent = self.doc.nodes[self.old_tip].parent
+                let finalize_block = self.old_tip
+                let finalize_line = self.line_number - 1
+                self.finalize(finalize_block, finalize_line)
+                self.old_tip = parent
+            }
+            self.all_closed = true
+        }
+    }
+
+    // Whether a block continues on this line: 0 it does, 1 it does not, 2 the line was its closing fence.
+    priv fn continue_block(&mut self, container: usize): u8 {
+        match self.kind(container) {
+            NodeKind.BlockQuote => {
+                if !self.indented && self.peek(self.next_nonspace) == 62 {
+                    self.advance_next_nonspace()
+                    self.advance_offset(1, false)
+                    if is_space_or_tab(self.peek(self.offset)) {
+                        self.advance_offset(1, true)
+                    }
+                    0
+                } else {
+                    1
+                }
+            }
+            NodeKind.Item => {
+                let needed = self.doc.nodes[container].marker_offset + self.doc.nodes[container].padding
+                if self.blank {
+                    if self.doc.nodes[container].first_child == NONE {
+                        return 1
+                    }
+                    self.advance_next_nonspace()
+                } else if self.indent >= needed {
+                    self.advance_offset(needed, true)
+                } else {
+                    return 1
+                }
+                0
+            }
+            NodeKind.FootnoteDefinition => {
+                if self.blank {
+                    if self.doc.nodes[container].first_child == NONE {
+                        return 1
+                    }
+                    self.advance_next_nonspace()
+                } else if self.indent >= CODE_INDENT {
+                    self.advance_offset(CODE_INDENT, true)
+                } else {
+                    return 1
+                }
+                0
+            }
+            NodeKind.Heading | NodeKind.ThematicBreak => 1,
+            NodeKind.CodeBlock => {
+                let indent = self.indent
+                if self.doc.nodes[container].fenced {
+                    let fence_char = self.doc.nodes[container].fence_char
+                    if indent <= 3 && self.peek(self.next_nonspace) == fence_char {
+                        let length = self.closing_fence_length(fence_char)
+                        if length >= self.doc.nodes[container].fence_length && length > 0 {
+                            let finalize_block = container
+                            let finalize_line = self.line_number
+                            self.finalize(finalize_block, finalize_line)
+                            return 2
+                        }
+                    }
+                    let mut i = self.doc.nodes[container].fence_offset
+                    while i > 0 && is_space_or_tab(self.peek(self.offset)) {
+                        self.advance_offset(1, true)
+                        i -= 1
+                    }
+                } else if indent >= CODE_INDENT {
+                    self.advance_offset(CODE_INDENT, true)
+                } else if self.blank {
+                    self.advance_next_nonspace()
+                } else {
+                    return 1
+                }
+                0
+            }
+            NodeKind.HtmlBlock => {
+                let t = self.doc.nodes[container].html_type
+                if self.blank && (t == 6 || t == 7) {
+                    1
+                } else {
+                    0
+                }
+            }
+            NodeKind.Paragraph => if self.blank { 1 } else { 0 }
+            NodeKind.Table => if self.blank { 1 } else { 0 }
+            _ => 0,
+        }
+    }
+
+    // The length of a closing fence at the next non-space position (a run of the fence character followed only by
+    // spaces and tabs), or 0.
+    priv fn closing_fence_length(&self, fence_char: u8): usize {
+        let mut i = self.next_nonspace
+        while self.peek(i) == fence_char {
+            i += 1
+        }
+        let length = i - self.next_nonspace
+        if length < 3 {
+            return 0
+        }
+        while is_space_or_tab(self.peek(i)) {
+            i += 1
+        }
+        if i < self.line.len() {
+            0
+        } else {
+            length
+        }
+    }
+
+    priv fn incorporate_line(&mut self, text: str, line_start: usize) {
+        self.old_tip = self.tip
+        self.offset = 0
+        self.column = 0
+        self.blank = false
+        self.partially_consumed_tab = false
+        self.line_number += 1
+        self.line_start = line_start
+        let mut line = text.to_string()
+        if line.contains("\0") {
+            line = line.replace("\0", "�")
+        }
+        self.line = line
+        let mut all_matched = true
+        let mut container: usize = 0
+        loop {
+            let last = self.doc.nodes[container].last_child
+            if last == NONE || !self.doc.nodes[last].open {
+                break
+            }
+            container = last
+            self.find_next_nonspace()
+            let result = self.continue_block(container)
+            if result == 1 {
+                all_matched = false
+            } else if result == 2 {
+                return
+            }
+            if !all_matched {
+                container = self.doc.nodes[container].parent
+                break
+            }
+        }
+        self.all_closed = container == self.old_tip
+        self.last_matched = container
+        let mut matched_leaf = self.kind(container) != NodeKind.Paragraph && self.accepts_lines(self.kind(container))
+        while !matched_leaf {
+            self.find_next_nonspace()
+            if !self.indented && !self.maybe_special(self.next_nonspace) {
+                self.advance_next_nonspace()
+                break
+            }
+            let result = self.try_block_starts(container)
+            if result == 1 {
+                container = self.tip
+            } else if result == 2 {
+                container = self.tip
+                matched_leaf = true
+            } else {
+                self.advance_next_nonspace()
+                break
+            }
+        }
+        // What remains at the offset is a text line: a lazy continuation, or content for the innermost block.
+        if !self.all_closed && !self.blank && self.kind(self.tip) == NodeKind.Paragraph {
+            self.add_line()
+        } else {
+            self.close_unmatched_blocks()
+            let t = self.kind(container)
+            if self.blank && self.doc.nodes[container].last_child != NONE {
+                let last = self.doc.nodes[container].last_child
+                self.doc.nodes[last].last_line_blank = true
+            }
+            let last_line_blank =
+                self.blank
+                && !(
+                    t == NodeKind.BlockQuote
+                        || (t == NodeKind.CodeBlock && self.doc.nodes[container].fenced)
+                        || (
+                            t == NodeKind.Item
+                                && self.doc.nodes[container].first_child == NONE
+                                && self.doc.nodes[container].first_line == self.line_number
+                        )
+                )
+            let mut cont = container
+            while cont != NONE {
+                self.doc.nodes[cont].last_line_blank = last_line_blank
+                cont = self.doc.nodes[cont].parent
+            }
+            if self.accepts_lines(t) {
+                self.add_line()
+                if t == NodeKind.HtmlBlock {
+                    let kind = self.doc.nodes[container].html_type
+                    if kind >= 1 && kind <= 5 && self.html_block_ends(kind, self.offset) {
+                        let finalize_block = container
+                        let finalize_line = self.line_number
+                        self.finalize(finalize_block, finalize_line)
+                    }
+                }
+            } else if t == NodeKind.Table && !self.blank && self.offset < self.line.len() {
+                self.add_table_row(container)
+            } else if self.offset < self.line.len() && !self.blank {
+                let offset = self.offset
+                self.add_child(NodeKind.Paragraph, offset)
+                self.advance_next_nonspace()
+                self.add_line()
+            }
+        }
+    }
+
+    // A cheap test for whether a block start can begin with the byte at `at`.
+    priv fn maybe_special(&self, at: usize): bool {
+        let c = self.peek(at)
+        match c {
+            35 | 96 | 126 | 42 | 43 | 95 | 61 | 60 | 62 | 45 | 91 | 124 => true,
+            _ => (c >= 48 && c <= 57) || self.options.tables && c != 0,
+        }
+    }
+
+    // The block starts, in order. 0: none matched, 1: a container started, 2: a leaf started.
+    priv fn try_block_starts(&mut self, container: usize): u8 {
+        let result = self.start_block_quote()
+        if result != 0 {
+            return result
+        }
+        let result = self.start_atx_heading()
+        if result != 0 {
+            return result
+        }
+        let result = self.start_fenced_code()
+        if result != 0 {
+            return result
+        }
+        let result = self.start_html_block(container)
+        if result != 0 {
+            return result
+        }
+        if self.options.tables {
+            let result = self.start_table(container)
+            if result != 0 {
+                return result
+            }
+        }
+        let result = self.start_setext_heading(container)
+        if result != 0 {
+            return result
+        }
+        let result = self.start_thematic_break()
+        if result != 0 {
+            return result
+        }
+        if self.options.footnotes {
+            let result = self.start_footnote_definition(container)
+            if result != 0 {
+                return result
+            }
+        }
+        let result = self.start_list_item(container)
+        if result != 0 {
+            return result
+        }
+        self.start_indented_code()
+    }
+
+    priv fn start_block_quote(&mut self): u8 {
+        if !self.indented && self.peek(self.next_nonspace) == 62 {
+            self.advance_next_nonspace()
+            self.advance_offset(1, false)
+            if is_space_or_tab(self.peek(self.offset)) {
+                self.advance_offset(1, true)
+            }
+            self.close_unmatched_blocks()
+            let at = self.next_nonspace
+            self.add_child(NodeKind.BlockQuote, at)
+            return 1
+        }
+        0
+    }
+
+    priv fn start_atx_heading(&mut self): u8 {
+        if self.indented || self.peek(self.next_nonspace) != 35 {
+            return 0
+        }
+        let mut i = self.next_nonspace
+        while self.peek(i) == 35 {
+            i += 1
+        }
+        let level = i - self.next_nonspace
+        if level > 6 {
+            return 0
+        }
+        // The marker must be followed by a space, a tab, or the end of the line.
+        if self.peek(i) != 0 && !is_space_or_tab(self.peek(i)) {
+            return 0
+        }
+        while is_space_or_tab(self.peek(i)) {
+            i += 1
+        }
+        let marker_length = i - self.next_nonspace
+        self.advance_next_nonspace()
+        self.advance_offset(marker_length, false)
+        self.close_unmatched_blocks()
+        let at = self.next_nonspace
+        let heading = self.add_child(NodeKind.Heading, at)
+        self.doc.nodes[heading].number = level as u32
+        let rest = self.line[self.offset..self.line.len()].to_string()
+        let content_offset = self.offset
+        let stripped = strip_closing_hashes(rest.as_str())
+        self.doc.nodes[heading].literal = stripped
+        let source = self.line_start + content_offset
+        self.doc.nodes[heading].line_map.push((0, source))
+        let remaining = self.line.len() - self.offset
+        self.advance_offset(remaining, false)
+        2
+    }
+
+    priv fn start_fenced_code(&mut self): u8 {
+        if self.indented {
+            return 0
+        }
+        let c = self.peek(self.next_nonspace)
+        if c != 96 && c != 126 {
+            return 0
+        }
+        let mut i = self.next_nonspace
+        while self.peek(i) == c {
+            i += 1
+        }
+        let length = i - self.next_nonspace
+        if length < 3 {
+            return 0
+        }
+        // An info string after backticks cannot hold a backtick.
+        if c == 96 {
+            let mut j = i
+            while self.peek(j) != 0 {
+                if self.peek(j) == 96 {
+                    return 0
+                }
+                j += 1
+            }
+        }
+        self.close_unmatched_blocks()
+        let at = self.next_nonspace
+        let block = self.add_child(NodeKind.CodeBlock, at)
+        self.doc.nodes[block].fenced = true
+        self.doc.nodes[block].fence_length = length
+        self.doc.nodes[block].fence_char = c
+        self.doc.nodes[block].fence_offset = self.indent
+        self.advance_next_nonspace()
+        self.advance_offset(length, false)
+        2
+    }
+
+    priv fn start_html_block(&mut self, container: usize): u8 {
+        if self.indented || self.peek(self.next_nonspace) != 60 {
+            return 0
+        }
+        let rest = self.line[self.next_nonspace..self.line.len()].to_string()
+        let mut kind: u8 = 1
+        while kind <= 7 {
+            if html_block_opens(rest.as_str(), kind) {
+                let interrupts =
+                    kind < 7
+                    || (
+                        self.kind(container) != NodeKind.Paragraph
+                            && !(!self.all_closed && !self.blank && self.kind(self.tip) == NodeKind.Paragraph)
+                    )
+                if interrupts {
+                    self.close_unmatched_blocks()
+                    let at = self.offset
+                    let block = self.add_child(NodeKind.HtmlBlock, at)
+                    self.doc.nodes[block].html_type = kind
+                    return 2
+                }
+            }
+            kind += 1
+        }
+        0
+    }
+
+    priv fn start_setext_heading(&mut self, container: usize): u8 {
+        if self.indented || self.kind(container) != NodeKind.Paragraph {
+            return 0
+        }
+        let c = self.peek(self.next_nonspace)
+        if c != 61 && c != 45 {
+            return 0
+        }
+        let mut i = self.next_nonspace
+        while self.peek(i) == c {
+            i += 1
+        }
+        while is_space_or_tab(self.peek(i)) {
+            i += 1
+        }
+        if self.peek(i) != 0 {
+            return 0
+        }
+        self.close_unmatched_blocks()
+        // Link reference definitions come first in the paragraph.
+        let mut content = self.doc.nodes[container].literal.clone()
+        let mut consumed: usize = 0
+        loop {
+            let first_byte: u8 = if content.len() > 0 { content.as_bytes()[0] } else { 0 }
+            if first_byte != 91 {
+                break
+            }
+            let used = parse_reference(content.as_str(), &mut self.refs)
+            if used == 0 {
+                break
+            }
+            consumed += used
+            let rest = content[used..content.len()].to_string()
+            content = rest
+        }
+        if content.len() == 0 {
+            return 0
+        }
+        let start = self.doc.nodes[container].start
+        let mut heading = Node.new(NodeKind.Heading, start)
+        heading.number = if c == 61 { 1 } else { 2 }
+        heading.first_line = self.doc.nodes[container].first_line
+        heading.literal = content
+        let map = self.doc.nodes[container].line_map.clone()
+        let mut adjusted = List<(usize, usize)>.new()
+        for entry in map.iter() {
+            if entry.0 >= consumed {
+                adjusted.push((entry.0 - consumed, entry.1))
+            }
+        }
+        if adjusted.len() > 0 {
+            heading.start = adjusted[0].1
+        }
+        heading.line_map = adjusted
+        let id = self.doc.add(heading)
+        self.doc.insert_after(container, id)
+        self.doc.unlink(container)
+        self.tip = id
+        let remaining = self.line.len() - self.offset
+        self.advance_offset(remaining, false)
+        2
+    }
+
+    priv fn start_thematic_break(&mut self): u8 {
+        if self.indented {
+            return 0
+        }
+        let c = self.peek(self.next_nonspace)
+        if c != 42 && c != 95 && c != 45 {
+            return 0
+        }
+        let mut count: usize = 0
+        let mut i = self.next_nonspace
+        while self.peek(i) != 0 {
+            let d = self.peek(i)
+            if d == c {
+                count += 1
+            } else if !is_space_or_tab(d) {
+                return 0
+            }
+            i += 1
+        }
+        if count < 3 {
+            return 0
+        }
+        self.close_unmatched_blocks()
+        let at = self.next_nonspace
+        self.add_child(NodeKind.ThematicBreak, at)
+        let remaining = self.line.len() - self.offset
+        self.advance_offset(remaining, false)
+        2
+    }
+
+    priv fn start_indented_code(&mut self): u8 {
+        if self.indented && self.kind(self.tip) != NodeKind.Paragraph && !self.blank {
+            self.advance_offset(CODE_INDENT, true)
+            self.close_unmatched_blocks()
+            let at = self.offset
+            self.add_child(NodeKind.CodeBlock, at)
+            return 2
+        }
+        0
+    }
+
+    priv fn start_footnote_definition(&mut self, container: usize): u8 {
+        if self.indented || self.kind(container) == NodeKind.Paragraph {
+            return 0
+        }
+        let start = self.next_nonspace
+        if self.peek(start) != 91 || self.peek(start + 1) != 94 {
+            return 0
+        }
+        let mut i = start + 2
+        while self.peek(i) != 0 && self.peek(i) != 93 && !is_ascii_space(self.peek(i)) {
+            i += 1
+        }
+        if i == start + 2 || self.peek(i) != 93 || self.peek(i + 1) != 58 {
+            return 0
+        }
+        let label = self.line[start + 2..i].to_string()
+        self.close_unmatched_blocks()
+        self.advance_next_nonspace()
+        self.advance_offset(i + 2 - start, false)
+        // Spaces after the colon are not content.
+        while is_space_or_tab(self.peek(self.offset)) {
+            self.advance_offset(1, true)
+        }
+        let block = self.add_child(NodeKind.FootnoteDefinition, start)
+        let key = normalize_label(label.as_str())
+        self.doc.nodes[block].literal = label
+        self.doc.nodes[block].info = key.clone()
+        if !self.footnote_defs.contains_key(&key) {
+            self.footnote_defs.insert(key, block)
+        }
+        1
+    }
+
+    priv fn start_list_item(&mut self, container: usize): u8 {
+        if self.indented && self.kind(container) != NodeKind.List {
+            return 0
+        }
+        let data = match self.parse_list_marker(container) {
+            Option.Some(data) => data,
+            Option.None => return 0,
+        }
+        self.close_unmatched_blocks()
+        let mut need_list = self.kind(self.tip) != NodeKind.List
+        if !need_list {
+            let tip = self.tip
+            need_list = !lists_match(&self.doc.nodes[tip], &data)
+        }
+        if need_list {
+            let at = self.next_nonspace
+            let list = self.add_child(NodeKind.List, at)
+            self.doc.nodes[list].ordered = data.ordered
+            self.doc.nodes[list].number = data.start
+            self.doc.nodes[list].list_bullet = data.bullet
+            self.doc.nodes[list].list_delimiter = data.delimiter
+        }
+        let at = self.next_nonspace
+        let item = self.add_child(NodeKind.Item, at)
+        self.doc.nodes[item].ordered = data.ordered
+        self.doc.nodes[item].number = data.start
+        self.doc.nodes[item].list_bullet = data.bullet
+        self.doc.nodes[item].list_delimiter = data.delimiter
+        self.doc.nodes[item].padding = data.padding
+        self.doc.nodes[item].marker_offset = data.marker_offset
+        1
+    }
+
+    // Reads a list marker at the next non-space position. On a match it advances past the marker and its spaces.
+    priv fn parse_list_marker(&mut self, container: usize): Option<ListData> {
+        if self.indent >= 4 {
+            return Option.None
+        }
+        let first = self.peek(self.next_nonspace)
+        let mut data = ListData {
+            ordered: false,
+            start: 0,
+            bullet: 0,
+            delimiter: 0,
+            padding: 0,
+            marker_offset: self.indent,
+        }
+        let mut marker_length: usize = 0
+        if first == 42 || first == 43 || first == 45 {
+            data.bullet = first
+            marker_length = 1
+        } else if first >= 48 && first <= 57 {
+            let mut i = self.next_nonspace
+            let mut value: u32 = 0
+            while self.peek(i) >= 48 && self.peek(i) <= 57 && i - self.next_nonspace < 10 {
+                value = value * 10 + (self.peek(i) - 48) as u32
+                i += 1
+            }
+            let digits = i - self.next_nonspace
+            let delimiter = self.peek(i)
+            if digits > 9 || (delimiter != 46 && delimiter != 41) {
+                return Option.None
+            }
+            if self.kind(container) == NodeKind.Paragraph && value != 1 {
+                return Option.None
+            }
+            data.ordered = true
+            data.start = value
+            data.delimiter = delimiter
+            marker_length = digits + 1
+        } else {
+            return Option.None
+        }
+        // The marker needs a space, a tab, or the end of the line after it.
+        let after = self.peek(self.next_nonspace + marker_length)
+        if after != 0 && !is_space_or_tab(after) {
+            return Option.None
+        }
+        // A marker that interrupts a paragraph must have content on its line.
+        if self.kind(container) == NodeKind.Paragraph {
+            let mut i = self.next_nonspace + marker_length
+            let mut content = false
+            while self.peek(i) != 0 {
+                if !is_ascii_space(self.peek(i)) {
+                    content = true
+                }
+                i += 1
+            }
+            if !content {
+                return Option.None
+            }
+        }
+        self.advance_next_nonspace()
+        self.advance_offset(marker_length, true)
+        let spaces_start_column = self.column
+        let spaces_start_offset = self.offset
+        loop {
+            self.advance_offset(1, true)
+            if !(self.column - spaces_start_column < 5 && is_space_or_tab(self.peek(self.offset))) {
+                break
+            }
+        }
+        let blank_item = self.peek(self.offset) == 0
+        let spaces_after_marker = self.column - spaces_start_column
+        if spaces_after_marker >= 5 || spaces_after_marker < 1 || blank_item {
+            data.padding = marker_length + 1
+            self.column = spaces_start_column
+            self.offset = spaces_start_offset
+            if is_space_or_tab(self.peek(self.offset)) {
+                self.advance_offset(1, true)
+            }
+        } else {
+            data.padding = marker_length + spaces_after_marker
+        }
+        Option.Some(data)
+    }
+
+    // ----- finishing blocks --------------------------------------------------------------------------------------------
+
+    priv fn finalize(&mut self, block: usize, line_number: usize) {
+        let above = self.doc.nodes[block].parent
+        self.doc.nodes[block].open = false
+        let fallback = self.doc.nodes[block].start
+        let end = self.line_end(line_number, fallback)
+        self.doc.nodes[block].end = if end < fallback { fallback } else { end }
+        match self.kind(block) {
+            NodeKind.Paragraph => {
+                let mut has_definitions = false
+                loop {
+                    let content = self.doc.nodes[block].literal.clone()
+                    if content.len() == 0 || content.as_bytes()[0] != 91 {
+                        break
+                    }
+                    let used = parse_reference(content.as_str(), &mut self.refs)
+                    if used == 0 {
+                        break
+                    }
+                    self.doc.nodes[block].literal = content[used..content.len()].to_string()
+                    self.drop_mapped(block, used)
+                    has_definitions = true
+                }
+                if has_definitions && is_blank_text(self.doc.nodes[block].literal.as_str()) {
+                    self.doc.unlink(block)
+                }
+            }
+            NodeKind.CodeBlock => {
+                let content = self.doc.nodes[block].literal.clone()
+                if self.doc.nodes[block].fenced {
+                    let newline = content.find('\n').unwrap_or(content.len())
+                    let first_line = content[0..newline].trim().to_string()
+                    self.doc.nodes[block].info = unescape(first_line.as_str())
+                    self.doc.nodes[block].literal = if newline + 1 <= content.len() {
+                        content[newline + 1..content.len()].to_string()
+                    } else {
+                        String.new()
+                    }
+                } else {
+                    let end = trailing_blank_lines_start(content.as_str())
+                    if end < content.len() {
+                        let kept = content[0..end].to_string()
+                        self.doc.nodes[block].literal = "{kept}\n"
+                    }
+                }
+                self.doc.nodes[block].line_map = List.new()
+            }
+            NodeKind.HtmlBlock => {
+                let content = self.doc.nodes[block].literal.clone()
+                let end = trailing_blank_lines_start(content.as_str())
+                self.doc.nodes[block].literal = content[0..end].to_string()
+                self.doc.nodes[block].line_map = List.new()
+            }
+            NodeKind.List => { self.finalize_list(block) }
+            _ => {}
+        }
+        self.tip = above
+    }
+
+    // After link reference definitions were cut from the start of a paragraph, its line map starts `used` bytes later.
+    priv fn drop_mapped(&mut self, block: usize, used: usize) {
+        let map = self.doc.nodes[block].line_map.clone()
+        let mut adjusted = List<(usize, usize)>.new()
+        let mut first = true
+        for entry in map.iter() {
+            if entry.0 >= used {
+                adjusted.push((entry.0 - used, entry.1))
+            } else if entry.0 < used {
+                // The line in which the cut falls: keep its tail.
+                first = false
+            }
+        }
+        if first || adjusted.len() > 0 {
+            self.doc.nodes[block].line_map = adjusted
+        } else {
+            self.doc.nodes[block].line_map = List.new()
+        }
+        if self.doc.nodes[block].line_map.len() > 0 && self.doc.nodes[block].line_map[0].0 == 0 {
+            self.doc.nodes[block].start = self.doc.nodes[block].line_map[0].1
+        }
+    }
+
+    priv fn finalize_list(&mut self, list: usize) {
+        let mut item = self.doc.nodes[list].first_child
+        while item != NONE {
+            if self.ends_with_blank_line(item) && self.doc.nodes[item].next != NONE {
+                self.doc.nodes[list].tight = false
+                break
+            }
+            let mut sub = self.doc.nodes[item].first_child
+            while sub != NONE {
+                if self.ends_with_blank_line(sub)
+                    && (self.doc.nodes[item].next != NONE || self.doc.nodes[sub].next != NONE) {
+                    self.doc.nodes[list].tight = false
+                    break
+                }
+                sub = self.doc.nodes[sub].next
+            }
+            if !self.doc.nodes[list].tight {
+                break
+            }
+            item = self.doc.nodes[item].next
+        }
+    }
+
+    priv fn ends_with_blank_line(&mut self, block: usize): bool {
+        let mut current = block
+        while current != NONE {
+            if self.doc.nodes[current].last_line_blank {
+                return true
+            }
+            let kind = self.kind(current)
+            if !self.doc.nodes[current].last_line_checked && (kind == NodeKind.List || kind == NodeKind.Item) {
+                self.doc.nodes[current].last_line_checked = true
+                current = self.doc.nodes[current].last_child
+            } else {
+                self.doc.nodes[current].last_line_checked = true
+                break
+            }
+        }
+        false
+    }
+
+    // Whether the rest of the current line, from `from`, holds the end condition of an HTML block of type 1 to 5.
+    priv fn html_block_ends(&self, kind: u8, from: usize): bool {
+        let rest = self.line[from..self.line.len()].to_lowercase()
+        match kind {
+            1 =>
+                rest.contains("</script>")
+                || rest.contains("</pre>")
+                || rest.contains("</textarea>")
+                || rest.contains("</style>"),
+            2 => rest.contains("-->"),
+            3 => rest.contains("?>"),
+            4 => rest.contains(">"),
+            5 => rest.contains("]]>"),
+            _ => false,
+        }
+    }
+
+    // ----- tables ----------------------------------------------------------------------------------------------------
+
+    priv fn start_table(&mut self, container: usize): u8 {
+        if self.indented || self.kind(container) != NodeKind.Paragraph {
+            return 0
+        }
+        let rest = self.line[self.next_nonspace..self.line.len()].to_string()
+        let alignments = match parse_delimiter_row(rest.as_str()) {
+            Option.Some(alignments) => alignments,
+            Option.None => return 0,
+        }
+        let content = self.doc.nodes[container].literal.clone()
+        let without_end = content[0..content.len() - 1].to_string()
+        let split = match without_end.rfind('\n') {
+            Option.Some(at) => at + 1,
+            Option.None => 0,
+        }
+        let header_text = without_end[split..without_end.len()].to_string()
+        let cells = split_row(header_text.as_str())
+        if cells.len() != alignments.len() || !header_text.contains("|") && alignments.len() > 1 {
+            return 0
+        }
+        let map = self.doc.nodes[container].line_map.clone()
+        let header_source = if map.len() > 0 { map[map.len() - 1].1 } else { self.doc.nodes[container].start }
+        self.close_unmatched_blocks()
+        if split > 0 {
+            self.doc.nodes[container].literal = content[0..split].to_string()
+            let mut kept = List<(usize, usize)>.new()
+            for entry in map.iter() {
+                if entry.0 < split {
+                    kept.push(entry)
+                }
+            }
+            self.doc.nodes[container].line_map = kept
+        } else {
+            let parent = self.doc.nodes[container].parent
+            self.doc.unlink(container)
+            self.tip = parent
+        }
+        let table = self.add_child(NodeKind.Table, 0)
+        self.doc.nodes[table].start = header_source
+        self.doc.nodes[table].columns = alignments
+        self.add_row(table, cells, header_source, header_source + header_text.len(), true)
+        let remaining = self.line.len() - self.offset
+        self.advance_offset(remaining, false)
+        2
+    }
+
+    priv fn add_table_row(&mut self, table: usize) {
+        let rest = self.line[self.offset..self.line.len()].to_string()
+        let cells = split_row(rest.as_str())
+        let source = self.line_start + self.offset
+        let row_end = self.line_start + self.line.len()
+        self.add_row(table, cells, source, row_end, false)
+    }
+
+    // Adds a row of cells, as many as the table has columns: extra cells are ignored and missing ones are empty.
+    priv fn add_row(
+        &mut self,
+        table: usize,
+        cells: List<(usize, usize, String)>,
+        source: usize,
+        row_end: usize,
+        header: bool,
+    ) {
+        let columns = self.doc.nodes[table].columns.clone()
+        let mut row = Node.new(NodeKind.TableRow, source)
+        row.header = header
+        row.open = false
+        let row_id = self.doc.add(row)
+        self.doc.append_child(table, row_id)
+        let mut index: usize = 0
+        while index < columns.len() {
+            let mut cell = Node.new(NodeKind.TableCell, source)
+            cell.open = false
+            cell.alignment = columns[index]
+            cell.header = header
+            if index < cells.len() {
+                let (from, to, text) = cells[index].clone()
+                cell.start = source + from
+                cell.end = source + to
+                cell.line_map.push((0, source + from))
+                cell.literal = text
+            }
+            let cell_id = self.doc.add(cell)
+            self.doc.append_child(row_id, cell_id)
+            index += 1
+        }
+        self.doc.nodes[row_id].end = row_end
+        self.doc.nodes[table].end = row_end
+        self.doc.nodes[row_id].start = source
+    }
+
+    // ----- inline content ----------------------------------------------------------------------------------------------
+
+    priv fn process_inlines(&mut self) {
+        // Number the footnotes that are referenced as the inlines are parsed.
+        let mut ids = List<usize>.new()
+        let mut stack = List<usize>.new()
+        stack.push(0)
+        while !stack.is_empty() {
+            let id = stack.pop().unwrap()
+            ids.push(id)
+            let mut child = self.doc.nodes[id].last_child
+            while child != NONE {
+                stack.push(child)
+                child = self.doc.nodes[child].previous
+            }
+        }
+        for id in ids.iter() {
+            let kind = self.kind(id)
+            if kind == NodeKind.Paragraph || kind == NodeKind.Heading || kind == NodeKind.TableCell {
+                parse_inlines(&mut self.doc, id, &self.refs, &self.footnote_defs, &self.options)
+            }
+        }
+    }
+}
+
+priv fn lists_match(list: &Node, data: &ListData): bool {
+    list.kind == NodeKind.List
+        && list.ordered == data.ordered
+        && list.list_delimiter == data.delimiter
+        && list.list_bullet == data.bullet
+}
+
+priv fn is_blank_text(text: str): bool {
+    for b in text.as_bytes() {
+        if !is_ascii_space(b) {
+            return false
+        }
+    }
+    true
+}
+
+// Where the trailing blank lines of a block's text start: the index after the last non-blank line's content (its line
+// ending is not included), so the caller can add back one line ending.
+priv fn trailing_blank_lines_start(text: str): usize {
+    let b = text.as_bytes()
+    let mut end = b.len()
+    loop {
+        let mut p = end
+        while p > 0 && b[p - 1] == 32 {
+            p -= 1
+        }
+        if p > 0 && b[p - 1] == 10 {
+            end = p - 1
+        } else {
+            break
+        }
+    }
+    end
+}
+
+// An ATX heading's content: the closing sequence of `#`s, and the spaces around it, removed.
+priv fn strip_closing_hashes(text: str): String {
+    let b = text.as_bytes()
+    let mut end = b.len()
+    while end > 0 && is_space_or_tab(b[end - 1]) {
+        end -= 1
+    }
+    // The content is only a closing sequence.
+    let mut start: usize = 0
+    while start < end && is_space_or_tab(b[start]) {
+        start += 1
+    }
+    let mut all_hashes = start < end
+    let mut i = start
+    while i < end {
+        if b[i] != 35 {
+            all_hashes = false
+        }
+        i += 1
+    }
+    if all_hashes {
+        return String.new()
+    }
+    let mut hashes = end
+    while hashes > 0 && b[hashes - 1] == 35 {
+        hashes -= 1
+    }
+    if hashes < end && hashes > 0 && is_space_or_tab(b[hashes - 1]) {
+        end = hashes
+        while end > 0 && is_space_or_tab(b[end - 1]) {
+            end -= 1
+        }
+    }
+    text[0..end].to_string()
+}
+
+// Whether `text` (which starts with `<`) starts an HTML block of the given type (1 to 7).
+priv fn html_block_opens(text: str, kind: u8): bool {
+    let b = text.as_bytes()
+    let n = b.len()
+    match kind {
+        1 => {
+            let name = tag_name_at(b, 1)
+            let end = 1 + name.len()
+            (name == "script" || name == "pre" || name == "textarea" || name == "style")
+                && (end >= n || is_ascii_space(b[end]) || b[end] == 62)
+        }
+        2 => text.starts_with("<!--"),
+        3 => text.starts_with("<?"),
+        4 => n > 2 && b[1] == 33 && is_ascii_alpha(b[2]),
+        5 => text.starts_with("<![CDATA["),
+        6 => {
+            let slash: usize = if n > 1 && b[1] == 47 { 1 } else { 0 }
+            let name = tag_name_at(b, 1 + slash)
+            let end = 1 + slash + name.len()
+            is_block_tag(name.as_str())
+                && (
+                    end >= n
+                        || is_ascii_space(b[end])
+                        || b[end] == 62
+                        || (b[end] == 47 && end + 1 < n && b[end + 1] == 62)
+                )
+        }
+        _ => {
+            let end = match open_tag_end(b, 0) {
+                Option.Some(end) => Option.Some(end),
+                Option.None => close_tag_end(b, 0),
+            }
+            match end {
+                Option.Some(end) => {
+                    let mut i = end
+                    while i < n && is_space_or_tab(b[i]) {
+                        i += 1
+                    }
+                    i >= n
+                }
+                Option.None => false,
+            }
+        }
+    }
+}
+
+// The lowercased run of letters and digits that starts at `at`.
+priv fn tag_name_at(b: [u8], at: usize): String {
+    let mut i = at
+    let mut name = String.new()
+    while i < b.len() && is_ascii_alnum(b[i]) {
+        let c = if b[i] >= 65 && b[i] <= 90 { b[i] + 32 } else { b[i] }
+        name.push((c as u32).to_char().unwrap())
+        i += 1
+    }
+    name
+}
+
+priv fn is_block_tag(name: str): bool {
+    match name {
+        "address"
+            | "article"
+            | "aside"
+            | "base"
+            | "basefont"
+            | "blockquote"
+            | "body"
+            | "caption"
+            | "center"
+            | "col"
+            | "colgroup"
+            | "dd"
+            | "details"
+            | "dialog"
+            | "dir"
+            | "div"
+            | "dl"
+            | "dt"
+            | "fieldset"
+            | "figcaption"
+            | "figure"
+            | "footer"
+            | "form"
+            | "frame"
+            | "frameset"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "head"
+            | "header"
+            | "hr"
+            | "html"
+            | "iframe"
+            | "legend"
+            | "li"
+            | "link"
+            | "main"
+            | "menu"
+            | "menuitem"
+            | "nav"
+            | "noframes"
+            | "ol"
+            | "optgroup"
+            | "option"
+            | "p"
+            | "param"
+            | "search"
+            | "section"
+            | "summary"
+            | "table"
+            | "tbody"
+            | "td"
+            | "tfoot"
+            | "th"
+            | "thead"
+            | "title"
+            | "tr"
+            | "track"
+            | "ul" => true,
+        _ => false,
+    }
+}
+
+// The cells of a table row as (start, end, text): the offsets are relative to `row`, the text is trimmed and has `\|`
+// turned into `|`. A leading and a trailing pipe are optional.
+priv fn split_row(row: str): List<(usize, usize, String)> {
+    let b = row.as_bytes()
+    let mut cells = List<(usize, usize, String)>.new()
+    let mut start: usize = 0
+    while start < b.len() && is_space_or_tab(b[start]) {
+        start += 1
+    }
+    let mut end = b.len()
+    while end > start && is_space_or_tab(b[end - 1]) {
+        end -= 1
+    }
+    if start < end && b[start] == 124 {
+        start += 1
+    }
+    // A trailing pipe closes the row, unless a backslash escapes it.
+    if end > start && b[end - 1] == 124 {
+        let mut slashes: usize = 0
+        let mut j = end - 1
+        while j > start && b[j - 1] == 92 {
+            slashes += 1
+            j -= 1
+        }
+        if slashes % 2 == 0 {
+            end -= 1
+        }
+    }
+    let mut cell_start = start
+    let mut i = start
+    loop {
+        if i >= end || (b[i] == 124) {
+            let mut from = cell_start
+            let mut to = i
+            while from < to && is_space_or_tab(b[from]) {
+                from += 1
+            }
+            while to > from && is_space_or_tab(b[to - 1]) {
+                to -= 1
+            }
+            cells.push((from, to, row[from..to].replace("\\|", "|")))
+            if i >= end {
+                break
+            }
+            cell_start = i + 1
+        } else if b[i] == 92 && i + 1 < end {
+            // A backslash escapes the next character, including a pipe.
+            i += 1
+        }
+        i += 1
+    }
+    cells
+}
+
+// A table's delimiter row: cells of hyphens with optional colons. `None` when the text is not one.
+priv fn parse_delimiter_row(row: str): Option<List<Alignment>> {
+    if !row.contains("|") {
+        return Option.None
+    }
+    let cells = split_row(row)
+    let mut out = List<Alignment>.new()
+    for cell in cells.iter() {
+        let text = cell.2.as_bytes()
+        if text.len() == 0 {
+            return Option.None
+        }
+        let left = text[0] == 58
+        let right = text.len() > 1 && text[text.len() - 1] == 58
+        let mut from: usize = if left { 1 } else { 0 }
+        let to = if right { text.len() - 1 } else { text.len() }
+        if from >= to {
+            return Option.None
+        }
+        while from < to {
+            if text[from] != 45 {
+                return Option.None
+            }
+            from += 1
+        }
+        out.push(
+            if left && right {
+                Alignment.Center
+            } else if left {
+                Alignment.Left
+            } else if right {
+                Alignment.Right
+            } else {
+                Alignment.None
+            },
+        )
+    }
+    if out.len() == 0 {
+        Option.None
+    } else {
+        Option.Some(out)
+    }
+}

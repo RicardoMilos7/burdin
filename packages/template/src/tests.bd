@@ -1,0 +1,202 @@
+//! Unit tests for the `template` package (spec/template.md). `tests/check_template.py` runs the fixture cases.
+
+use template
+use template.{Context, Environment, Value}
+
+// A template compiled into the program with `embed` (TP11).
+priv const LETTER: str = embed("letter.txt")
+
+priv struct Post : Serialize {
+    title: String,
+    tags: List<String>,
+    draft: bool,
+}
+
+priv fn ctx_with(name: str, value: Value): Context {
+    Context.new().with(name, value)
+}
+
+test "text and variables" {
+    let ctx = ctx_with("name", Value.str("Ada"))
+    assert_eq(template.render("Hi {{{{ name }}}}!", &ctx).unwrap(), String.from("Hi Ada!"))?
+    assert_eq(template.render("no markup", &ctx).unwrap(), String.from("no markup"))?
+    assert_eq(template.render("", &ctx).unwrap(), String.new())?
+}
+
+test "html mode escapes by context" {
+    let ctx = ctx_with("v", Value.str("<b>\"x\"</b>"))
+    assert_eq(
+        template.render_html("<p>{{{{ v }}}}</p>", &ctx).unwrap(),
+        String.from("<p>&lt;b&gt;\"x\"&lt;/b&gt;</p>"),
+    )?
+    assert_eq(
+        template.render_html("<p title=\"{{{{ v }}}}\">", &ctx).unwrap(),
+        String.from("<p title=\"&lt;b&gt;&quot;x&quot;&lt;/b&gt;\">"),
+    )?
+    assert_eq(template.render("{{{{ v }}}}", &ctx).unwrap(), String.from("<b>\"x\"</b>"))?
+}
+
+test "javascript URLs are neutralized" {
+    let ctx = ctx_with("u", Value.str("javascript:alert(1)"))
+    assert_eq(
+        template.render_html("<a href=\"{{{{ u }}}}\">x</a>", &ctx).unwrap(),
+        String.from("<a href=\"#ZburdinZ\">x</a>"),
+    )?
+}
+
+test "a script gets a JSON literal that cannot close the element" {
+    let ctx = ctx_with("v", Value.str("</script>"))
+    let out = template.render_html("<script>var v = {{{{ v }}}};</script>", &ctx).unwrap()
+    assert_eq(out, String.from("<script>var v =  \"\\u003c/script\\u003e\" ;</script>"))?
+}
+
+test "errors carry the template name, line, and column" {
+    let mut env = Environment.text()
+    env.add("page.txt", "one\ntwo {{{{ nope }}}}\n").unwrap()
+    let err = env.render("page.txt", &Context.new()).unwrap_err()
+    assert_eq(err.name.as_str(), "page.txt")?
+    assert_eq(err.line, 2)?
+    assert_eq(err.column, 8)?
+    assert_eq(format("{err}"), String.from("page.txt:2:8: undefined variable `nope`"))?
+}
+
+test "syntax errors are found when the template is added" {
+    let mut env = Environment.text()
+    let err = env.add("bad", "{{% if x %}}never closed").unwrap_err()
+    assert_eq(err.line, 1)?
+    assert(err.message.contains("never closed"))?
+    assert(env.add("bad2", "{{{{ 1 + }}}}").is_err())?
+    assert(env.add("bad3", "{{{{ x | }}}}").is_err())?
+}
+
+test "lenient mode prints undefined values as nothing" {
+    let mut env = Environment.text()
+    env.set_strict(false)
+    assert_eq(env.render_str("[{{{{ nope }}}}] [{{{{ a.b.c }}}}]", &Context.new()).unwrap(), String.from("[] []"))?
+}
+
+test "a Serialize value becomes the context" {
+    let post = Post {
+        title: String.from("A & B"),
+        tags: ["x", "y"].iter().map(|s: str|: String { s.to_string() }).collect(),
+        draft: false,
+    }
+    let mut env = Environment.html()
+    env
+        .add(
+            "t",
+            "<h1>{{{{ title }}}}</h1>{{% for t in tags %}}#{{{{ t }}}} {{% endfor %}}{{% if draft %}}draft{{% else %}}live{{% endif %}}",
+        )
+        .unwrap()
+    assert_eq(env.render_value("t", &post).unwrap(), String.from("<h1>A &amp; B</h1>#x #y live"))?
+}
+
+test "JSON contexts" {
+    let ctx = Context.from_json("{{\"a\": {{\"b\": [1, 2.5, \"s\", null, true]}}}}").unwrap()
+    assert_eq(template.render("{{{{ a.b|join(\"|\") }}}}", &ctx).unwrap(), String.from("1|2.5|s||true"))?
+    assert(Context.from_json("[1]").is_err())?
+    assert(Context.from_json("{{").is_err())?
+    assert(Context.from_json("{{\"a\": }}").is_err())?
+}
+
+test "embed brings a template into the program" {
+    let ctx = Context.from_json("{{\"name\": \"Ada\", \"items\": [\"x\", \"y\"]}}").unwrap()
+    assert_eq(template.render(LETTER, &ctx).unwrap(), String.from("Dear Ada,\n- x\n- y\n"))?
+}
+
+test "missing finds the variables a context lacks, through includes and extends" {
+    let mut env = Environment.text()
+    env.add("base", "{{{{ site }}}} {{% block b %}}{{% endblock %}}").unwrap()
+    env.add("part", "{{{{ part_var }}}}").unwrap()
+    env
+        .add(
+            "page",
+            "{{% extends \"base\" %}}{{% block b %}}{{% include \"part\" %}} {{{{ title }}}}{{% for x in xs %}}{{{{ x }}}}{{% endfor %}}{{% endblock %}}",
+        )
+        .unwrap()
+    let ctx = Context.new().with("site", Value.str("s"))
+    let missing = env.missing("page", &ctx).unwrap()
+    assert_eq(missing.join(","), String.from("title,xs,part_var"))?
+}
+
+test "a block of a child replaces the parent's and a parent's other blocks stay" {
+    let mut env = Environment.text()
+    env.add("base", "[{{% block a %}}A{{% endblock %}}|{{% block b %}}B{{% endblock %}}]").unwrap()
+    env.add("child", "{{% extends \"base\" %}}{{% block a %}}a{{% endblock %}}").unwrap()
+    assert_eq(env.render("child", &Context.new()).unwrap(), String.from("[a|B]"))?
+}
+
+test "extends and include cycles are errors" {
+    let mut env = Environment.text()
+    env.add("a", "{{% extends \"b\" %}}").unwrap()
+    env.add("b", "{{% extends \"a\" %}}").unwrap()
+    assert(env.render("a", &Context.new()).is_err())?
+    let mut env2 = Environment.text()
+    env2.add("loop", "{{% include \"loop\" %}}").unwrap()
+    assert(env2.render("loop", &Context.new()).is_err())?
+}
+
+test "values: equality, truthiness, and text" {
+    assert(Value.int(1).equals(&Value.Float(1.0)))?
+    assert(!Value.str("a").equals(&Value.int(1)))?
+    assert(!Value.None.truthy())?
+    assert(!Value.str("").truthy())?
+    assert(Value.List([Value.int(0)].into_iter().collect()).truthy())?
+    assert_eq(Value.from_json("[1, \"a\"]").unwrap().text(), String.from("[1, a]"))?
+}
+
+test "hostile input does not panic" {
+    let ctx = Context.new()
+    for text in [
+        "{{{{",
+        "{{{{ }}}}",
+        "{{%",
+        "{{% for %}}",
+        "{{% if x %}}{{% else %}}{{% else %}}{{% endif %}}",
+        "{{# unclosed",
+        "{{{{ ((((((((((",
+        "{{{{ 'unterminated }}}}",
+        "{{% raw %}}",
+        "}}}}{{% endif %}}",
+        "{{{{ x[ }}}}",
+        "{{{{ 99999999999999999999999 }}}}",
+        "é{{{{ é }}}}",
+    ] {
+        let _ = template.render(text, &ctx)
+        let _ = template.render_html(text, &ctx)
+    }
+}
+
+test "deep nesting is an error, not a crash" {
+    let ctx = Context.new().with("x", Value.int(1))
+    let mut nots = String.from("{{{{ ")
+    for _ in 0..50000 {
+        nots.push_str("not ")
+    }
+    nots.push_str("x }}}}")
+    assert(template.render(nots.as_str(), &ctx).is_err())?
+    let mut ifs = String.new()
+    for _ in 0..50000 {
+        ifs.push_str("{{% if x %}}")
+    }
+    assert(template.render(ifs.as_str(), &ctx).is_err())?
+    let mut chain = String.from("{{{{ x")
+    for _ in 0..50000 {
+        chain.push_str(" + x")
+    }
+    chain.push_str(" }}}}")
+    assert(template.render(chain.as_str(), &ctx).is_err())?
+    let mut parens = String.from("{{{{ ")
+    for _ in 0..50000 {
+        parens.push_str("(")
+    }
+    parens.push_str("x")
+    assert(template.render(parens.as_str(), &ctx).is_err())?
+}
+
+fuzz render(data: [u8]) {
+    let text = String.from_utf8_lossy(data)
+    let ctx = Context.new().with("x", Value.str("v")).with("n", Value.int(2))
+    let _ = template.render(text.as_str(), &ctx)
+    let _ = template.render_html(text.as_str(), &ctx)
+}

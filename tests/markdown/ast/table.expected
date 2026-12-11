@@ -1,0 +1,22 @@
+Document 0..77
+  Table 0..77
+    TableRow 0..25 header
+      TableCell 2..6 Left
+        Text 2..6 "left"
+      TableCell 9..15 Center
+        Text 9..15 "center"
+      TableCell 18..23 Right
+        Text 18..23 "right"
+    TableRow 52..71
+      TableCell 54..55 Left
+        Text 54..55 "a"
+      TableCell 58..63 Center
+        Strong 58..63
+          Text 60..61 "b"
+      TableCell 66..69 Right
+        Code 66..69 "c"
+    TableRow 72..77
+      TableCell 74..75 Left
+        Text 74..75 "1"
+      TableCell 72..72 Center
+      TableCell 72..72 Right

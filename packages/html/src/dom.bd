@@ -1,0 +1,588 @@
+// The document tree (issue #1309; spec/html.md). Nodes live in one list and refer to each other by index, so a tree has
+// no recursive type, a parent and its children never fight over ownership, and a query returns plain `usize` ids.
+
+use escape.{escape_attr, escape_text}
+
+/// The id of the node that holds a document's top-level nodes. It is always `0`.
+const ROOT: usize = 0
+
+/// The parent of the root node, and of a node that has not been attached yet.
+const NO_NODE: usize = 18446744073709551615
+
+/// What a node is.
+enum NodeKind : Copy, Eq, Debug {
+    /// The root node of a document; it has children and no name.
+    Document,
+    /// `<!DOCTYPE name>`; the name is the node's `name`.
+    Doctype,
+    /// An element: `name` is the lowercase tag name, with attributes and children.
+    Element,
+    /// Text, already decoded: the node's `text` holds the characters.
+    Text,
+    /// A comment: the node's `text` holds what is between `<!--` and `-->`.
+    Comment,
+}
+
+/// An attribute. `name` is lowercase; `value` is decoded (no character references remain).
+///
+/// ```
+/// # use html
+/// let attribute = html.Attribute.new("class", "note")
+/// assert_eq(attribute.name.as_str(), "class")
+/// ```
+struct Attribute : Clone, Eq, Debug {
+    name: String,
+    value: String,
+}
+
+Attribute {
+    /// An attribute with the given name and value.
+    fn new(name: str, value: str): Attribute {
+        Attribute { name: name.to_string(), value: value.to_string() }
+    }
+}
+
+/// One node of a tree: read it through `Document`'s methods, which take its id.
+struct Node {
+    kind: NodeKind,
+    name: String,
+    text: String,
+    attributes: List<Attribute>,
+    parent: usize,
+    children: List<usize>,
+}
+
+Node {
+    priv fn make(kind: NodeKind, name: str, text: str): Node {
+        Node {
+            kind: kind,
+            name: name.to_string(),
+            text: text.to_string(),
+            attributes: List.new(),
+            parent: NO_NODE,
+            children: List.new(),
+        }
+    }
+}
+
+/// A parsed HTML document, or a tree built by hand: a list of nodes with one root, `ROOT`.
+///
+/// ```
+/// # use html
+/// let doc = html.parse("<p class=\"a b\">one <b>two</b></p>")
+/// let p = doc.find("p").unwrap()
+/// assert_eq(doc.text_content(p).as_str(), "one two")
+/// assert(doc.has_class(p, "b"))
+/// ```
+struct Document {
+    nodes: List<Node>,
+}
+
+Document {
+    /// An empty document: the root node and nothing else.
+    fn new(): Document {
+        let mut nodes = List<Node>.new()
+        nodes.push(Node.make(NodeKind.Document, "", ""))
+        Document { nodes: nodes }
+    }
+
+    /// The root node's id, `0`.
+    fn root(&self): usize {
+        ROOT
+    }
+
+    /// How many nodes the document has, the root included.
+    fn len(&self): usize {
+        self.nodes.len()
+    }
+
+    /// What kind of node `id` is.
+    fn kind(&self, id: usize): NodeKind {
+        self.nodes[id].kind
+    }
+
+    /// Whether `id` is an element.
+    fn is_element(&self, id: usize): bool {
+        self.nodes[id].kind == NodeKind.Element
+    }
+
+    /// The lowercase tag name of an element, the name of a doctype, and an empty string for the others.
+    fn name(&self, id: usize): String {
+        self.nodes[id].name.clone()
+    }
+
+    /// Whether `id` is an element with this (lowercase) tag name.
+    fn is_tag(&self, id: usize, name: str): bool {
+        self.nodes[id].kind == NodeKind.Element && self.nodes[id].name.as_str() == name
+    }
+
+    /// The characters of a text or comment node, and an empty string for the others.
+    fn text(&self, id: usize): String {
+        self.nodes[id].text.clone()
+    }
+
+    /// The parent of `id`, or `None` for the root and for a node that is not attached.
+    fn parent(&self, id: usize): Option<usize> {
+        let parent = self.nodes[id].parent
+        if parent == NO_NODE {
+            Option.None
+        } else {
+            Option.Some(parent)
+        }
+    }
+
+    /// The children of `id`, in document order.
+    fn children(&self, id: usize): List<usize> {
+        self.nodes[id].children.clone()
+    }
+
+    /// The element children of `id`, in document order.
+    fn element_children(&self, id: usize): List<usize> {
+        let mut out = List<usize>.new()
+        for child in self.nodes[id].children.iter() {
+            if self.nodes[child].kind == NodeKind.Element {
+                out.push(child)
+            }
+        }
+        out
+    }
+
+    /// The attributes of an element, in source order, with duplicates already dropped (the first one wins).
+    fn attributes(&self, id: usize): List<Attribute> {
+        self.nodes[id].attributes.clone()
+    }
+
+    /// The value of an attribute (`name` is lowercase), or `None`.
+    ///
+    /// ```
+    /// # use html
+    /// let doc = html.parse("<a HREF=/x title>")
+    /// let a = doc.find("a").unwrap()
+    /// assert_eq(doc.attr(a, "href"), Option.Some(String.from("/x")))
+    /// assert_eq(doc.attr(a, "title"), Option.Some(String.from("")))
+    /// assert_eq(doc.attr(a, "id"), Option.None)
+    /// ```
+    fn attr(&self, id: usize, name: str): Option<String> {
+        for attribute in self.nodes[id].attributes.iter() {
+            if attribute.name.as_str() == name {
+                return Option.Some(attribute.value.clone())
+            }
+        }
+        Option.None
+    }
+
+    /// Whether an element has the attribute.
+    fn has_attr(&self, id: usize, name: str): bool {
+        for attribute in self.nodes[id].attributes.iter() {
+            if attribute.name.as_str() == name {
+                return true
+            }
+        }
+        false
+    }
+
+    /// Whether the element's `class` attribute lists `class` (a whitespace-separated token, case-sensitive).
+    fn has_class(&self, id: usize, class: str): bool {
+        match self.attr(id, "class") {
+            Option.Some(value) => {
+                for token in value.split_whitespace() {
+                    if token == class {
+                        return true
+                    }
+                }
+                false
+            }
+            Option.None => false,
+        }
+    }
+
+    // ----- building ------------------------------------------------------------------------------------------------
+
+    /// Appends a new element as the last child of `parent` and returns its id. `name` is lowercased.
+    fn append_element(&mut self, parent: usize, name: str): usize {
+        self.append(parent, Node.make(NodeKind.Element, name.to_lowercase().as_str(), ""))
+    }
+
+    /// Appends text as the last child of `parent`. Text next to text is merged into one node.
+    fn append_text(&mut self, parent: usize, text: str): usize {
+        let count = self.nodes[parent].children.len()
+        if count > 0 {
+            let previous = self.nodes[parent].children[count - 1]
+            if self.nodes[previous].kind == NodeKind.Text {
+                self.nodes[previous].text.push_str(text)
+                return previous
+            }
+        }
+        self.append(parent, Node.make(NodeKind.Text, "", text))
+    }
+
+    /// Appends a comment as the last child of `parent`.
+    fn append_comment(&mut self, parent: usize, text: str): usize {
+        self.append(parent, Node.make(NodeKind.Comment, "", text))
+    }
+
+    /// Appends a doctype as the last child of `parent`.
+    fn append_doctype(&mut self, parent: usize, name: str): usize {
+        self.append(parent, Node.make(NodeKind.Doctype, name, ""))
+    }
+
+    /// Sets an attribute (`name` is lowercased), replacing an earlier one of the same name.
+    fn set_attr(&mut self, id: usize, name: str, value: str) {
+        let lower = name.to_lowercase()
+        let mut found = self.nodes[id].attributes.len()
+        let mut index: usize = 0
+        while index < self.nodes[id].attributes.len() {
+            if self.nodes[id].attributes[index].name.as_str() == lower.as_str() {
+                found = index
+            }
+            index += 1
+        }
+        if found < self.nodes[id].attributes.len() {
+            self.nodes[id].attributes[found].value = value.to_string()
+            return
+        }
+        self.nodes[id].attributes.push(Attribute { name: lower, value: value.to_string() })
+    }
+
+    priv fn append(&mut self, parent: usize, node: Node): usize {
+        let id = self.nodes.len()
+        let mut node = node
+        node.parent = parent
+        self.nodes.push(node)
+        self.nodes[parent].children.push(id)
+        id
+    }
+
+    // ----- queries -------------------------------------------------------------------------------------------------
+
+    /// Every node under `id` (not `id` itself), in document order.
+    fn descendants(&self, id: usize): List<usize> {
+        let mut out = List<usize>.new()
+        let mut stack = List<usize>.new()
+        let mut i = self.nodes[id].children.len()
+        while i > 0 {
+            i -= 1
+            stack.push(self.nodes[id].children[i])
+        }
+        while !stack.is_empty() {
+            let current = stack.pop().unwrap()
+            out.push(current)
+            let mut j = self.nodes[current].children.len()
+            while j > 0 {
+                j -= 1
+                stack.push(self.nodes[current].children[j])
+            }
+        }
+        out
+    }
+
+    /// Every element in the document whose tag name is `name` (lowercase), in document order. `"*"` matches every
+    /// element.
+    fn find_all(&self, name: str): List<usize> {
+        self.find_in(ROOT, name)
+    }
+
+    /// Every element under `id` whose tag name is `name`, in document order.
+    fn find_in(&self, id: usize, name: str): List<usize> {
+        let mut out = List<usize>.new()
+        for node in self.descendants(id).iter() {
+            if self.nodes[node].kind == NodeKind.Element && (name == "*" || self.nodes[node].name.as_str() == name) {
+                out.push(node)
+            }
+        }
+        out
+    }
+
+    /// The first element in the document whose tag name is `name`, or `None`.
+    fn find(&self, name: str): Option<usize> {
+        for node in self.descendants(ROOT).iter() {
+            if self.nodes[node].kind == NodeKind.Element && (name == "*" || self.nodes[node].name.as_str() == name) {
+                return Option.Some(node)
+            }
+        }
+        Option.None
+    }
+
+    /// The first element with this `id` attribute, or `None`.
+    fn by_id(&self, value: str): Option<usize> {
+        for node in self.descendants(ROOT).iter() {
+            if self.nodes[node].kind == NodeKind.Element {
+                match self.attr(node, "id") {
+                    Option.Some(found) => {
+                        if found.as_str() == value {
+                            return Option.Some(node)
+                        }
+                    }
+                    Option.None => {}
+                }
+            }
+        }
+        Option.None
+    }
+
+    /// Every element whose `class` attribute lists `class`, in document order.
+    fn by_class(&self, class: str): List<usize> {
+        let mut out = List<usize>.new()
+        for node in self.descendants(ROOT).iter() {
+            if self.nodes[node].kind == NodeKind.Element && self.has_class(node, class) {
+                out.push(node)
+            }
+        }
+        out
+    }
+
+    /// Every element that has the attribute `name`; with `Some(value)`, only those whose value is exactly that.
+    fn by_attr(&self, name: str, value: Option<String>): List<usize> {
+        let mut out = List<usize>.new()
+        let (check, wanted) = match value {
+            Option.Some(text) => (true, text),
+            Option.None => (false, String.new()),
+        }
+        for node in self.descendants(ROOT).iter() {
+            if self.nodes[node].kind != NodeKind.Element {
+                continue
+            }
+            match self.attr(node, name) {
+                Option.Some(found) => {
+                    if !check || found.as_str() == wanted.as_str() {
+                        out.push(node)
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        out
+    }
+
+    /// The text under `id`: every text node, in document order, with no tags. The contents of `script`, `style`, and
+    /// comments are not text and are skipped. For a text node, its own text.
+    ///
+    /// ```
+    /// # use html
+    /// let doc = html.parse("<p>a<script>x()</script><!-- c -->b</p>")
+    /// assert_eq(doc.text_content(doc.root()).as_str(), "ab")
+    /// ```
+    fn text_content(&self, id: usize): String {
+        if self.nodes[id].kind == NodeKind.Text {
+            return self.nodes[id].text.clone()
+        }
+        let mut out = String.new()
+        for node in self.descendants(id).iter() {
+            if self.nodes[node].kind == NodeKind.Text && !self.in_raw_text(node) {
+                out.push_str(self.nodes[node].text.as_str())
+            }
+        }
+        out
+    }
+
+    priv fn in_raw_text(&self, id: usize): bool {
+        let parent = self.nodes[id].parent
+        parent != NO_NODE
+            && self.nodes[parent].kind == NodeKind.Element
+            && is_script_or_style(self.nodes[parent].name.as_str())
+    }
+
+    // ----- output --------------------------------------------------------------------------------------------------
+
+    /// The whole document as HTML text: text and attribute values escaped, void elements with no end tag, the
+    /// contents of `script` and `style` as written.
+    ///
+    /// ```
+    /// # use html
+    /// let doc = html.parse("<p title='a\"b'>x &amp; y<br></p>")
+    /// assert_eq(doc.to_html().as_str(), "<p title=\"a&quot;b\">x &amp; y<br></p>")
+    /// ```
+    fn to_html(&self): String {
+        self.inner_html(ROOT)
+    }
+
+    /// The HTML of the children of `id`.
+    fn inner_html(&self, id: usize): String {
+        let mut out = String.new()
+        for child in self.nodes[id].children.iter() {
+            self.write_node(child, &mut out)
+        }
+        out
+    }
+
+    /// The HTML of `id` itself, its start tag, children, and end tag.
+    fn outer_html(&self, id: usize): String {
+        let mut out = String.new()
+        self.write_node(id, &mut out)
+        out
+    }
+
+    // Writes one node and its subtree. Iterative: a stack of (node, whether its end tag is next).
+    priv fn write_node(&self, id: usize, out: &mut String) {
+        let mut stack = List<(usize, bool)>.new()
+        stack.push((id, false))
+        while !stack.is_empty() {
+            let (current, closing) = stack.pop().unwrap()
+            let node = &self.nodes[current]
+            if closing {
+                out.push_str("</")
+                out.push_str(node.name.as_str())
+                out.push('>')
+                continue
+            }
+            match node.kind {
+                NodeKind.Document => {
+                    let mut i = node.children.len()
+                    while i > 0 {
+                        i -= 1
+                        stack.push((node.children[i], false))
+                    }
+                }
+                NodeKind.Doctype => {
+                    out.push_str("<!DOCTYPE ")
+                    out.push_str(node.name.as_str())
+                    out.push('>')
+                }
+                NodeKind.Comment => {
+                    out.push_str("<!--")
+                    out.push_str(node.text.as_str())
+                    out.push_str("-->")
+                }
+                NodeKind.Text => {
+                    let parent = node.parent
+                    if parent != NO_NODE
+                        && self.nodes[parent].kind == NodeKind.Element
+                        && is_raw_text(self.nodes[parent].name.as_str()) {
+                        out.push_str(node.text.as_str())
+                    } else {
+                        out.push_str(escape_text(node.text.as_str()).as_str())
+                    }
+                }
+                NodeKind.Element => {
+                    out.push('<')
+                    out.push_str(node.name.as_str())
+                    for attribute in node.attributes.iter() {
+                        out.push(' ')
+                        out.push_str(attribute.name.as_str())
+                        out.push_str("=\"")
+                        out.push_str(escape_attr(attribute.value.as_str()).as_str())
+                        out.push('"')
+                    }
+                    out.push('>')
+                    // A newline right after these start tags is dropped by the parser, so a text that starts with one
+                    // gets a second one.
+                    let name = node.name.as_str()
+                    if (name == "pre" || name == "textarea" || name == "listing") && node.children.len() > 0 {
+                        let first = &self.nodes[node.children[0]]
+                        if first.kind == NodeKind.Text && first.text.starts_with("\n") {
+                            out.push('\n')
+                        }
+                    }
+                    if !is_void(node.name.as_str()) {
+                        stack.push((current, true))
+                        let mut i = node.children.len()
+                        while i > 0 {
+                            i -= 1
+                            stack.push((node.children[i], false))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The tree in the indented form of the html5lib tree-construction tests: one node per line, `| ` and two spaces per
+    /// level, elements as `<name>` with their attributes (`name="value"`) one level deeper, text in quotes, comments as
+    /// `<!-- text -->`, and a doctype as `<!DOCTYPE name>`. The golden tests compare it.
+    ///
+    /// ```
+    /// # use html
+    /// let doc = html.parse("<p id=a>hi")
+    /// assert_eq(doc.dump().as_str(), "| <p>\n|   id=\"a\"\n|   \"hi\"\n")
+    /// ```
+    fn dump(&self): String {
+        let mut out = String.new()
+        let mut stack = List<(usize, usize)>.new()
+        let mut i = self.nodes[ROOT].children.len()
+        while i > 0 {
+            i -= 1
+            stack.push((self.nodes[ROOT].children[i], 0))
+        }
+        while !stack.is_empty() {
+            let (current, depth) = stack.pop().unwrap()
+            let node = &self.nodes[current]
+            out.push_str("| ")
+            out.push_str(" ".repeat(depth * 2).as_str())
+            match node.kind {
+                NodeKind.Document => {}
+                NodeKind.Doctype => {
+                    out.push_str("<!DOCTYPE ")
+                    out.push_str(node.name.as_str())
+                    out.push_str(">\n")
+                }
+                NodeKind.Comment => {
+                    out.push_str("<!-- ")
+                    out.push_str(node.text.as_str())
+                    out.push_str(" -->\n")
+                }
+                NodeKind.Text => {
+                    out.push('"')
+                    out.push_str(node.text.as_str())
+                    out.push_str("\"\n")
+                }
+                NodeKind.Element => {
+                    out.push('<')
+                    out.push_str(node.name.as_str())
+                    out.push_str(">\n")
+                    for attribute in node.attributes.iter() {
+                        out.push_str("| ")
+                        out.push_str(" ".repeat(depth * 2 + 2).as_str())
+                        out.push_str(attribute.name.as_str())
+                        out.push_str("=\"")
+                        out.push_str(attribute.value.as_str())
+                        out.push_str("\"\n")
+                    }
+                    let mut j = node.children.len()
+                    while j > 0 {
+                        j -= 1
+                        stack.push((node.children[j], depth + 1))
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Whether an element of this tag name has no content and no end tag: `area`, `base`, `br`, `col`, `embed`, `hr`,
+/// `img`, `input`, `link`, `meta`, `source`, `track`, `wbr`, and the obsolete ones the parser still treats the same way.
+fn is_void(name: str): bool {
+    match name {
+        "area"
+            | "base"
+            | "basefont"
+            | "bgsound"
+            | "br"
+            | "col"
+            | "embed"
+            | "frame"
+            | "hr"
+            | "img"
+            | "input"
+            | "keygen"
+            | "link"
+            | "meta"
+            | "param"
+            | "source"
+            | "track"
+            | "wbr" => true,
+        _ => false,
+    }
+}
+
+/// Whether the content of an element of this tag name is written and read as raw text, with no tags and no escapes.
+fn is_raw_text(name: str): bool {
+    match name {
+        "script" | "style" | "xmp" | "iframe" | "noembed" | "noframes" | "plaintext" => true,
+        _ => false,
+    }
+}
+
+priv fn is_script_or_style(name: str): bool {
+    name == "script" || name == "style"
+}

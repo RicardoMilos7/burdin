@@ -1,0 +1,21 @@
+&lt;img src=x onerror=alert(1)&gt;
+<p>[click](javascript:alert(document.cookie &quot;x&quot;))</p>
+<p><a>a</a> <a>b</a> <a>c</a> <a>d</a></p>
+<p><code>&lt;script&gt;alert(1)&lt;/script&gt;</code></p>
+<pre><code>&lt;script&gt;alert(1)&lt;/script&gt;
+</code></pre>
+&lt;svg onload=alert(1)&gt;
+<p><em><strong>a</strong>&lt;script&gt;x&lt;/script&gt;</em></p>
+<p>&lt;a href=&quot;javascript:alert(1)&quot;&gt;raw anchor&lt;/a&gt;</p>
+<table>
+<thead>
+<tr>
+<th>h</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>&lt;script&gt;alert(1)&lt;/script&gt;</td>
+</tr>
+</tbody>
+</table>
