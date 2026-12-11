@@ -1,0 +1,12 @@
+info|app|info|true
+info|app|debug|false
+info,http=debug|http|debug|true
+info,http=debug|http.server|debug|true
+info,http=debug|http.server|trace|false
+info,http=debug|http2|debug|false
+warn,http=debug,http.client=trace|http.client.pool|trace|true
+warn,http=debug,http.client=trace|http.server|trace|false
+info,db=off|db|error|false
+info,db=off|db.postgres|error|false
+off|app|error|false
+trace|app|trace|true

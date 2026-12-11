@@ -1,0 +1,23 @@
+use collections.{IndexMap, IndexSet}
+
+fn main() {
+    let mut headers = IndexMap<String, String>.new()
+    let _ = headers.insert(String.from("Host"), String.from("example.com"))
+    let _ = headers.insert(String.from("Accept"), String.from("application/json"))
+    let _ = headers.insert(String.from("User-Agent"), String.from("burdin/0.6"))
+    // Updating an existing key keeps its original position.
+    let _ = headers.insert(String.from("Accept"), String.from("text/plain"))
+
+    println("insertion order: {:?}", headers.keys())
+    let accept_key = String.from("Accept")
+    println("Accept index: {:?}", headers.get_index_of(&accept_key))
+
+    let _ = headers.shift_remove(&accept_key)
+    println("after shift_remove: {:?}", headers.keys())
+
+    let mut tags = IndexSet<String>.new()
+    let _ = tags.insert(String.from("fast"))
+    let _ = tags.insert(String.from("safe"))
+    let _ = tags.insert(String.from("native"))
+    println("tags: {:?}", tags.to_list())
+}

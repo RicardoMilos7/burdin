@@ -1,0 +1,17 @@
+use collections.SlotMap
+
+fn main() {
+    let mut entities = SlotMap<String>.new()
+    let player = entities.insert(String.from("Player"))
+    let goblin = entities.insert(String.from("Goblin"))
+
+    println("player={} goblin={}", *entities.get(player).unwrap(), *entities.get(goblin).unwrap())
+
+    // Removing `goblin` frees its slot and bumps its generation.
+    let _ = entities.remove(goblin)
+    let dragon = entities.insert(String.from("Dragon"))
+
+    // The stale `goblin` key no longer resolves, even though `dragon` reused the slot.
+    println("goblin live? {}", entities.contains_key(goblin))
+    println("dragon={} (slot {} gen {})", *entities.get(dragon).unwrap(), dragon.slot_index(), dragon.gen())
+}

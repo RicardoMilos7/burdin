@@ -1,0 +1,391 @@
+use text.{parse_scientific, point_string}
+
+use bigint.BigInt
+// Exact fractions (spec/bignum.md, BN5): a `BigInt` numerator over a positive `BigUint` denominator with no common
+// factor, so every value has one representation and the derived `Eq` and `Hash` are the value's.
+
+use biguint.BigUint
+use errors.BigNumError
+use round.RoundingMode
+
+/// A rational number of any size, always in lowest terms with a positive denominator.
+///
+/// `+`, `-`, `*`, `/`, `%`, unary `-`, and the comparisons are operators; `/` panics on a zero divisor (use
+/// `checked_div`). `{}` prints `n/d`, or `n` for an integer; a precision prints the decimal expansion rounded half
+/// to even (`{:.3}` of 2/3 is `0.667`).
+///
+/// ```
+/// # use bignum.Rational
+/// let a = Rational.from_ratio_i64(1, 3).unwrap()
+/// let b = Rational.from_ratio_i64(1, 6).unwrap()
+/// assert_eq((a + b).to_string().as_str(), "1/2")
+/// assert_eq(format("{:.4}", a).as_str(), "0.3333")
+/// assert(Rational.parse("0.125").unwrap() == Rational.from_ratio_i64(1, 8).unwrap())
+/// ```
+struct Rational : Clone, Eq, Hash {
+    priv num: BigInt,
+    priv den: BigUint,
+}
+
+Rational {
+    /// Zero.
+    fn zero(): Rational {
+        Rational { num: BigInt.zero(), den: BigUint.one() }
+    }
+
+    /// One.
+    fn one(): Rational {
+        Rational.from_integer(BigInt.one())
+    }
+
+    /// `numerator / denominator` in lowest terms, or `None` when the denominator is zero.
+    fn new(numerator: BigInt, denominator: BigInt): Option<Rational> {
+        if denominator.is_zero() {
+            return Option.None
+        }
+        let negative = numerator.is_negative() != denominator.is_negative()
+        Option.Some(reduced(BigInt.from_sign_magnitude(negative, numerator.magnitude()), denominator.magnitude()))
+    }
+
+    /// `numerator / denominator`, or `None` when the denominator is zero.
+    fn from_ratio_i64(numerator: i64, denominator: i64): Option<Rational> {
+        Rational.new(BigInt.from_i64(numerator), BigInt.from_i64(denominator))
+    }
+
+    /// The integer `v`.
+    fn from_integer(v: BigInt): Rational {
+        Rational { num: v, den: BigUint.one() }
+    }
+
+    /// The integer `v`.
+    fn from_i64(v: i64): Rational {
+        Rational.from_integer(BigInt.from_i64(v))
+    }
+
+    /// The exact value of a finite `x` (every finite float is a fraction with a power-of-two denominator), or `None`
+    /// for NaN and the infinities.
+    ///
+    /// ```
+    /// # use bignum.Rational
+    /// assert_eq(Rational.from_f64(0.375).unwrap().to_string().as_str(), "3/8")
+    /// assert_eq(Rational.from_f64(0.1).unwrap().to_string().as_str(), "3602879701896397/36028797018963968")
+    /// ```
+    fn from_f64(x: f64): Option<Rational> {
+        if !x.is_finite() {
+            return Option.None
+        }
+        if x == 0.0 {
+            return Option.Some(Rational.zero())
+        }
+        let raw = x.to_bits()
+        let biased = ((raw >> 52) & 0x7ff) as i64
+        let fraction = raw & 0x000f_ffff_ffff_ffff
+        let (mantissa, exp) = if biased == 0 {
+            (fraction, -1074 as i64)
+        } else {
+            (fraction | 0x0010_0000_0000_0000, biased - 1075)
+        }
+        let m = BigInt.from_sign_magnitude(x < 0.0, BigUint.from_u64(mantissa))
+        if exp >= 0 {
+            Option.Some(Rational.from_integer(m.shl(exp as usize)))
+        } else {
+            Option.Some(reduced(m, BigUint.one().shl((-exp) as usize)))
+        }
+    }
+
+    /// The numerator (it carries the sign).
+    fn numerator(&self): BigInt {
+        self.num.clone()
+    }
+
+    /// The denominator (always positive).
+    fn denominator(&self): BigUint {
+        self.den.clone()
+    }
+
+    /// Whether this is an integer.
+    fn is_integer(&self): bool {
+        self.den.is_one()
+    }
+
+    /// Whether this is zero.
+    fn is_zero(&self): bool {
+        self.num.is_zero()
+    }
+
+    /// Whether this is below zero.
+    fn is_negative(&self): bool {
+        self.num.is_negative()
+    }
+
+    /// -1, 0, or 1.
+    fn signum(&self): i32 {
+        self.num.signum()
+    }
+
+    /// The absolute value.
+    fn abs(&self): Rational {
+        Rational { num: self.num.abs(), den: self.den.clone() }
+    }
+
+    /// `1 / self`, or `None` for zero.
+    fn recip(&self): Option<Rational> {
+        if self.num.is_zero() {
+            return Option.None
+        }
+        let num = BigInt.from_sign_magnitude(self.num.is_negative(), self.den.clone())
+        Option.Some(Rational { num: num, den: self.num.magnitude() })
+    }
+
+    /// `self / other`, or `None` when `other` is zero.
+    fn checked_div(&self, other: &Rational): Option<Rational> {
+        match other.recip() {
+            Option.Some(r) => Option.Some(*self * r),
+            Option.None => Option.None,
+        }
+    }
+
+    /// `self` raised to `exp`; a negative power of zero panics (use `recip` first to check).
+    fn pow(&self, exp: i32): Rational {
+        let e = if exp < 0 { (-(exp as i64)) as u32 } else { exp as u32 }
+        let r = Rational { num: self.num.pow(e), den: self.den.pow(e) }
+        if exp < 0 {
+            match r.recip() {
+                Option.Some(inv) => inv,
+                Option.None => panic("Rational.pow: a negative power of zero"),
+            }
+        } else {
+            r
+        }
+    }
+
+    /// The largest integer not above the value.
+    fn floor(&self): BigInt {
+        self.round_with(RoundingMode.Floor)
+    }
+
+    /// The smallest integer not below the value.
+    fn ceil(&self): BigInt {
+        self.round_with(RoundingMode.Ceiling)
+    }
+
+    /// The integer part (toward zero).
+    fn trunc(&self): BigInt {
+        self.round_with(RoundingMode.Down)
+    }
+
+    /// The nearest integer, a tie away from zero.
+    fn round(&self): BigInt {
+        self.round_with(RoundingMode.HalfUp)
+    }
+
+    /// The value rounded to an integer with `mode`.
+    fn round_with(&self, mode: RoundingMode): BigInt {
+        self.num.div_round(&BigInt.from_biguint(self.den.clone()), mode)
+    }
+
+    /// `self - self.trunc()`, with the sign of `self`.
+    fn fract(&self): Rational {
+        *self - Rational.from_integer(self.trunc())
+    }
+
+    /// The nearest `f64` (ties to even) for a value in the normal range; a value far below `f64.MIN_POSITIVE` may
+    /// be rounded twice.
+    fn to_f64(&self): f64 {
+        if self.num.is_zero() {
+            return 0.0
+        }
+        // Scale the quotient to at least 66 significant bits and fold a non-zero remainder into its lowest bit, so
+        // it rounds like the exact value.
+        let nb = self.num.bits() as i64
+        let db = self.den.bits() as i64
+        let shift = 66 - (nb - db)
+        let n = self.num.magnitude()
+        let (q, r) = if shift >= 0 {
+            n.shl(shift as usize).div_rem(&self.den)
+        } else {
+            n.div_rem(&self.den.shl((-shift) as usize))
+        }
+        let mut sticky = q
+        if !r.is_zero() {
+            sticky.set_bit(0, true)
+        }
+        let v = scale_down(sticky.to_f64(), shift)
+        if self.num.is_negative() {
+            -v
+        } else {
+            v
+        }
+    }
+
+    /// The decimal expansion rounded to `dp` places with `mode`, with exactly `dp` digits after the point.
+    ///
+    /// ```
+    /// # use bignum.{Rational, RoundingMode}
+    /// let x = Rational.from_ratio_i64(-5, 8).unwrap()
+    /// assert_eq(x.to_decimal_string(2, RoundingMode.HalfEven).as_str(), "-0.62")
+    /// assert_eq(x.to_decimal_string(2, RoundingMode.HalfUp).as_str(), "-0.63")
+    /// assert_eq(x.to_decimal_string(0, RoundingMode.Floor).as_str(), "-1")
+    /// ```
+    fn to_decimal_string(&self, dp: u32, mode: RoundingMode): String {
+        let scaled = self.num * BigInt.from_biguint(BigUint.from_u64(10).pow(dp))
+        let q = scaled.div_round(&BigInt.from_biguint(self.den.clone()), mode)
+        point_string(&q, dp as usize)
+    }
+
+    /// Parses `n`, `n/d`, or a decimal `[sign]digits[.digits][e[sign]digits]` (such as `-1.25e-3`).
+    ///
+    /// ```
+    /// # use bignum.Rational
+    /// assert_eq(Rational.parse("-6/4").unwrap().to_string().as_str(), "-3/2")
+    /// assert_eq(Rational.parse("1.5e-2").unwrap().to_string().as_str(), "3/200")
+    /// assert(Rational.parse("1/0").is_err())
+    /// ```
+    fn parse(text: str): Result<Rational, BigNumError> {
+        let bytes = text.as_bytes()
+        let mut slash: Option<usize> = Option.None
+        for i in 0..bytes.len() {
+            if bytes[i] == 47 {
+                slash = Option.Some(i)
+                break
+            }
+        }
+        match slash {
+            Option.Some(i) => {
+                if i == 0 {
+                    return Result.Err(BigNumError.InvalidDigit { position: 0 })
+                }
+                let n = BigInt.parse(text[0..i])?
+                let d = match BigInt.parse(text[i + 1..text.len()]) {
+                    Result.Ok(v) => v,
+                    Result.Err(BigNumError.InvalidDigit { position }) => {
+                        return Result.Err(BigNumError.InvalidDigit { position: position + i + 1 })
+                    }
+                    Result.Err(BigNumError.Empty) => return Result.Err(BigNumError.InvalidDigit { position: i + 1 }),
+                    Result.Err(e) => return Result.Err(e),
+                }
+                match Rational.new(n, d) {
+                    Option.Some(r) => Result.Ok(r),
+                    Option.None => Result.Err(BigNumError.ZeroDenominator),
+                }
+            }
+            Option.None => {
+                let (coeff, exp) = parse_scientific(text)?
+                Result.Ok(rational_from_scientific(coeff, exp))
+            }
+        }
+    }
+}
+
+/// `num / den` in lowest terms, for a positive `den`.
+priv fn reduced(num: BigInt, den: BigUint): Rational {
+    let g = num.magnitude().gcd(&den)
+    if g.is_one() {
+        return Rational { num: num, den: den }
+    }
+    let n = BigInt.from_sign_magnitude(num.is_negative(), num.magnitude() / g)
+    Rational { num: n, den: den / g }
+}
+
+/// `coeff * 10^exp`.
+priv fn rational_from_scientific(coeff: BigInt, exp: i64): Rational {
+    if exp >= 0 {
+        Rational.from_integer(coeff * BigInt.from_biguint(BigUint.from_u64(10).pow(exp as u32)))
+    } else {
+        reduced(coeff, BigUint.from_u64(10).pow((-exp) as u32))
+    }
+}
+
+/// `x * 2^-e`, in steps that do not overflow or underflow the power of two.
+priv fn scale_down(x: f64, e: i64): f64 {
+    let mut v = x
+    let mut rest = e
+    while rest > 1000 {
+        v = v * 2.0.powi(-1000)
+        rest = rest - 1000
+    }
+    while rest < -1000 {
+        v = v * 2.0.powi(1000)
+        rest = rest + 1000
+    }
+    v * 2.0.powi(-(rest as i32))
+}
+
+Rational : Ord {
+    fn lt(&self, other: &Rational): bool {
+        self.num * BigInt.from_biguint(other.den.clone()) < other.num * BigInt.from_biguint(self.den.clone())
+    }
+}
+
+Rational : Add {
+    fn add(&self, other: &Rational): Rational {
+        let n = self.num * BigInt.from_biguint(other.den.clone()) + other.num * BigInt.from_biguint(self.den.clone())
+        reduced(n, self.den * other.den)
+    }
+}
+
+Rational : Sub {
+    fn sub(&self, other: &Rational): Rational {
+        *self + (-*other)
+    }
+}
+
+Rational : Mul {
+    fn mul(&self, other: &Rational): Rational {
+        reduced(self.num * other.num, self.den * other.den)
+    }
+}
+
+Rational : Div {
+    /// `self / other`; it panics when `other` is zero.
+    fn div(&self, other: &Rational): Rational {
+        match self.checked_div(other) {
+            Option.Some(q) => q,
+            Option.None => panic("Rational: division by zero"),
+        }
+    }
+}
+
+Rational : Rem {
+    /// `self - other * trunc(self / other)`, with the sign of `self`; it panics when `other` is zero.
+    fn rem(&self, other: &Rational): Rational {
+        let q = (*self / *other).trunc()
+        *self - *other * Rational.from_integer(q)
+    }
+}
+
+Rational : Neg {
+    fn neg(&self): Rational {
+        Rational { num: -self.num, den: self.den.clone() }
+    }
+}
+
+/// `n/d`, or `n` for an integer; with a precision, the decimal expansion rounded half to even. The width, fill,
+/// alignment, `+`, and `0` of the placeholder apply.
+Rational : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        let body = match f.precision() {
+            Option.Some(p) => self.abs().to_decimal_string(p as u32, RoundingMode.HalfEven),
+            Option.None => if self.den.is_one() {
+                self.num.magnitude().to_str_radix(10)
+            } else {
+                format("{}/{}", self.num.magnitude(), self.den)
+            }
+        }
+        // A negative value keeps its `-` even when it rounds to zero, as a float's does (`-0.00`).
+        let negative = self.num.is_negative()
+        let sign = if negative { "-" } else if f.sign_plus() { "+" } else { "" }
+        f.pad_number(sign, "", body.as_str())
+    }
+}
+
+/// The same text as `Display` without a specifier.
+Rational : Debug {
+    fn debug(&self, f: &mut Formatter) {
+        if self.den.is_one() {
+            f.write_str(format("{}", self.num).as_str())
+        } else {
+            f.write_str(format("{}/{}", self.num, self.den).as_str())
+        }
+    }
+}

@@ -1,0 +1,99 @@
+// Fixed-capacity circular ring buffer (`RingBuffer<T>`).
+//
+// Supports both non-overwriting `try_push` (returns `Err(value)` when full)
+// and overwriting `push_overwrite` (returns `Some(evicted)` when full).
+
+use std.deque.Deque
+
+/// A fixed-capacity FIFO ring buffer.
+struct RingBuffer<T> : Clone {
+    priv inner: Deque<T>,
+    priv cap: usize,
+}
+
+RingBuffer<T> {
+    /// Creates a new `RingBuffer` with the given fixed `capacity`.
+    fn new(capacity: usize): RingBuffer<T> {
+        RingBuffer {
+            inner: Deque<T>.new(),
+            cap: capacity,
+        }
+    }
+
+    /// Returns the fixed capacity of the ring buffer.
+    fn capacity(&self): usize {
+        self.cap
+    }
+
+    /// Returns the current number of elements in the ring buffer.
+    fn len(&self): usize {
+        self.inner.len()
+    }
+
+    /// Returns `true` if the ring buffer is empty.
+    fn is_empty(&self): bool {
+        self.inner.is_empty()
+    }
+
+    /// Returns `true` if the ring buffer is at full capacity.
+    fn is_full(&self): bool {
+        self.inner.len() == self.cap
+    }
+
+    /// Removes all elements from the ring buffer.
+    fn clear(&mut self) {
+        self.inner.clear()
+    }
+
+    /// Pushes `value` if there is room, returning `Result.Ok(())` on success or
+    /// `Result.Err(value)` if the buffer is full.
+    fn try_push(&mut self, value: T): Result<(), T> {
+        if self.inner.len() == self.cap {
+            return Result.Err(value)
+        }
+        self.inner.push_back(value)
+        Result.Ok(())
+    }
+
+    /// Pushes `value` onto the back of the buffer. If full, overwrites and returns
+    /// the oldest element (`Some(evicted)`). If capacity is 0, returns `Some(value)`.
+    fn push_overwrite(&mut self, value: T): Option<T> {
+        if self.cap == 0 {
+            return Option.Some(value)
+        }
+        let evicted = if self.inner.len() == self.cap { self.inner.pop_front() } else { Option.None }
+        self.inner.push_back(value)
+        evicted
+    }
+
+    /// Removes and returns the oldest element, or `None` if empty.
+    fn pop(&mut self): Option<T> {
+        self.inner.pop_front()
+    }
+
+    /// Returns a reference to the oldest element without removing it.
+    fn front(&self): Option<&T> {
+        self.inner.front()
+    }
+
+    /// Returns a reference to the newest element without removing it.
+    fn back(&self): Option<&T> {
+        self.inner.back()
+    }
+
+    /// Returns a reference to the element at logical offset `index` from the front.
+    fn get(&self, index: usize): Option<&T> {
+        self.inner.get(index)
+    }
+}
+
+RingBuffer<T> where T: Clone {
+    /// Returns all elements in FIFO order by cloning.
+    fn to_list(&self): List<T> {
+        let mut out = List<T>.new()
+        for i in 0..self.inner.len() {
+            out.push(self.inner[i].clone())
+        }
+        out
+    }
+}

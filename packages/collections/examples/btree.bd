@@ -1,0 +1,23 @@
+use collections.{BTreeMap, BTreeSet}
+
+fn main() {
+    let mut scores = BTreeMap<String, i32>.new()
+    let _ = scores.insert(String.from("charlie"), 85)
+    let _ = scores.insert(String.from("alice"), 98)
+    let _ = scores.insert(String.from("bob"), 91)
+    let _ = scores.insert(String.from("diana"), 94)
+
+    println("sorted keys: {:?}", scores.keys())
+    println("first: {}, last: {}", *scores.first_key().unwrap(), *scores.last_key().unwrap())
+
+    let lo = String.from("bob")
+    let hi = String.from("diana")
+    println("range [bob..=diana]: {:?}", scores.range(&lo, &hi))
+
+    let mut ids = BTreeSet<i32>.new()
+    let _ = ids.insert(42)
+    let _ = ids.insert(7)
+    let _ = ids.insert(19)
+    let _ = ids.insert(7)
+    println("sorted set: {:?}", ids.to_list())
+}

@@ -1,0 +1,15 @@
+use collections.{StringInterner, TypedArena}
+
+fn main() {
+    let mut arena = TypedArena<String>.new()
+    let a = arena.alloc(String.from("node_a"))
+    let b = arena.alloc(String.from("node_b"))
+    println("arena len={} a={} b={}", arena.len(), *arena.get(a).unwrap(), *arena.get(b).unwrap())
+
+    let mut interner = StringInterner.new()
+    let s1 = interner.intern("hello")
+    let s2 = interner.intern("world")
+    let s3 = interner.intern("hello")
+    println("same symbol? {} count={}", s1 == s3, interner.len())
+    println("resolved: {} {}", interner.resolve(s1).unwrap(), interner.resolve(s2).unwrap())
+}

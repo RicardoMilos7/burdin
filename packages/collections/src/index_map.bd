@@ -1,0 +1,216 @@
+// Insertion-ordered map and set (`IndexMap<K, V>`, `IndexSet<T>`).
+//
+// Maintains a dense `List<(K, V)>` for O(1) indexed access and deterministic
+// insertion-order iteration, paired with a `Map<K, usize>` for O(1) key lookup.
+
+/// A hash map that preserves insertion order and supports O(1) index access.
+struct IndexMap<K: Eq + Hash + Clone, V> : Clone {
+    priv entries: List<(K, V)>,
+    priv indices: Map<K, usize>,
+}
+
+IndexMap<K, V> {
+    /// Creates an empty `IndexMap`.
+    fn new(): IndexMap<K, V> {
+        IndexMap {
+            entries: List<(K, V)>.new(),
+            indices: Map<K, usize>.new(),
+        }
+    }
+
+    /// Returns the number of entries in the map.
+    fn len(&self): usize {
+        self.entries.len()
+    }
+
+    /// Returns `true` if the map contains no entries.
+    fn is_empty(&self): bool {
+        self.entries.is_empty()
+    }
+
+    /// Removes all entries from the map.
+    fn clear(&mut self) {
+        self.entries.clear()
+        self.indices.clear()
+    }
+
+    /// Inserts a key-value pair. If `key` is already present, its value is replaced
+    /// in place without changing its position, and the old value is returned.
+    fn insert(&mut self, key: K, value: V): Option<V> {
+        let existing_idx: Option<usize> = match self.indices.get(&key) {
+            Option.Some(idx_ref) => Option.Some(*idx_ref),
+            Option.None => Option.None,
+        }
+        match existing_idx {
+            Option.Some(idx) => {
+                let mut val = value
+                std.mem.swap(&mut self.entries[idx].1, &mut val)
+                Option.Some(val)
+            }
+            Option.None => {
+                let idx = self.entries.len()
+                self.indices.insert(key.clone(), idx)
+                self.entries.push((key, value))
+                Option.None
+            }
+        }
+    }
+
+    /// Returns a reference to the value for `key`, if present.
+    fn get(&self, key: &K): Option<&V> {
+        match self.indices.get(key) {
+            Option.Some(idx_ref) => Option.Some(&self.entries[*idx_ref].1),
+            Option.None => Option.None,
+        }
+    }
+
+    /// Returns a mutable reference to the value for `key`, if present.
+    fn get_mut(&mut self, key: &K): Option<&mut V> {
+        let found: Option<usize> = match self.indices.get(key) {
+            Option.Some(idx_ref) => Option.Some(*idx_ref),
+            Option.None => Option.None,
+        }
+        match found {
+            Option.Some(idx) => Option.Some(&mut self.entries[idx].1),
+            Option.None => Option.None,
+        }
+    }
+
+    /// Returns the insertion-order index of `key`, if present.
+    fn get_index_of(&self, key: &K): Option<usize> {
+        match self.indices.get(key) {
+            Option.Some(idx_ref) => Option.Some(*idx_ref),
+            Option.None => Option.None,
+        }
+    }
+
+    /// Returns a reference to the `(key, value)` pair at `index`, if in bounds.
+    fn get_index(&self, index: usize): Option<&(K, V)> {
+        if index < self.entries.len() {
+            Option.Some(&self.entries[index])
+        } else {
+            Option.None
+        }
+    }
+
+    /// Returns `true` if the map contains `key`.
+    fn contains_key(&self, key: &K): bool {
+        self.indices.contains_key(key)
+    }
+
+    /// Removes `key` in O(1) time by swapping it with the last entry (does not preserve order).
+    fn swap_remove(&mut self, key: &K): Option<V> {
+        let idx = match self.indices.remove(key) {
+            Option.Some(i) => i,
+            Option.None => return Option.None,
+        }
+        let last = self.entries.len() - 1
+        if idx == last {
+            let (_, v) = self.entries.pop().unwrap()
+            return Option.Some(v)
+        }
+        let moved = self.entries.pop().unwrap()
+        let moved_key = moved.0.clone()
+        let mut slot = moved
+        std.mem.swap(&mut self.entries[idx], &mut slot)
+        self.indices.insert(moved_key, idx)
+        Option.Some(slot.1)
+    }
+
+    /// Removes `key` in O(n) time while preserving the relative order of all remaining entries.
+    fn shift_remove(&mut self, key: &K): Option<V> {
+        let idx = match self.indices.remove(key) {
+            Option.Some(i) => i,
+            Option.None => return Option.None,
+        }
+        let (_, v) = self.entries.remove(idx)
+        let mut i = idx
+        while i < self.entries.len() {
+            let k = self.entries[i].0.clone()
+            self.indices.insert(k, i)
+            i = i + 1
+        }
+        Option.Some(v)
+    }
+
+    /// Returns all keys in insertion order.
+    fn keys(&self): List<K> {
+        let mut out = List<K>.new()
+        for entry in self.entries.iter() {
+            out.push(entry.0.clone())
+        }
+        out
+    }
+}
+
+IndexMap<K, V> where V: Clone {
+    /// Returns all `(key, value)` pairs in insertion order.
+    fn to_list(&self): List<(K, V)> {
+        self.entries.clone()
+    }
+}
+
+/// A hash set that preserves insertion order and supports O(1) index access.
+struct IndexSet<T: Eq + Hash + Clone> : Clone {
+    priv map: IndexMap<T, ()>,
+}
+
+IndexSet<T> {
+    /// Creates an empty `IndexSet`.
+    fn new(): IndexSet<T> {
+        IndexSet { map: IndexMap<T, ()>.new() }
+    }
+
+    /// Returns the number of elements in the set.
+    fn len(&self): usize {
+        self.map.len()
+    }
+
+    /// Returns `true` if the set contains no elements.
+    fn is_empty(&self): bool {
+        self.map.is_empty()
+    }
+
+    /// Removes all elements from the set.
+    fn clear(&mut self) {
+        self.map.clear()
+    }
+
+    /// Inserts `value`. Returns `true` if it was newly inserted.
+    fn insert(&mut self, value: T): bool {
+        self.map.insert(value, ()).is_none()
+    }
+
+    /// Returns `true` if the set contains `value`.
+    fn contains(&self, value: &T): bool {
+        self.map.contains_key(value)
+    }
+
+    /// Returns the index of `value`, if present.
+    fn get_index_of(&self, value: &T): Option<usize> {
+        self.map.get_index_of(value)
+    }
+
+    /// Returns a reference to the element at `index`, if in bounds.
+    fn get_index(&self, index: usize): Option<&T> {
+        match self.map.get_index(index) {
+            Option.Some(pair) => Option.Some(&pair.0),
+            Option.None => Option.None,
+        }
+    }
+
+    /// Removes `value` in O(1) time by swapping with the last element.
+    fn swap_remove(&mut self, value: &T): bool {
+        self.map.swap_remove(value).is_some()
+    }
+
+    /// Removes `value` in O(n) time while preserving order.
+    fn shift_remove(&mut self, value: &T): bool {
+        self.map.shift_remove(value).is_some()
+    }
+
+    /// Returns all elements in insertion order.
+    fn to_list(&self): List<T> {
+        self.map.keys()
+    }
+}

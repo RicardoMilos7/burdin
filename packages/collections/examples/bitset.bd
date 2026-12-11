@@ -1,0 +1,25 @@
+use collections.{BitSet, BitVec}
+
+fn main() {
+    let mut a = BitSet.new()
+    let _ = a.insert(1)
+    let _ = a.insert(3)
+    let _ = a.insert(5)
+    let _ = a.insert(70)
+
+    let mut b = BitSet.new()
+    let _ = b.insert(3)
+    let _ = b.insert(4)
+    let _ = b.insert(70)
+
+    println("union: {:?}", a.union(&b).to_list())
+    println("intersection: {:?}", a.intersection(&b).to_list())
+    println("difference: {:?}", a.difference(&b).to_list())
+
+    let mut flags = BitVec.from_elem(8, false)
+    flags.set(1, true)
+    flags.set(5, true)
+    flags.toggle(1)
+    flags.push(true)
+    println("len={} ones={} zeros={}", flags.len(), flags.count_ones(), flags.count_zeros())
+}

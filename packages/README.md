@@ -90,6 +90,21 @@ Official packages today:
 - `watch` — cross-platform file and directory watching (`inotify` on Linux, `kqueue` on macOS,
   `ReadDirectoryChangesW` on Windows, and a polling fallback) with recursive watches, event debouncing, rename pairing,
   and `std.channel.Channel<Event>` delivery (issue #592; `packages/watch/README.md`).
+- `collections` — extra data structures beyond `std`: `BTreeMap`/`BTreeSet`, `IndexMap`/`IndexSet`, `SmallList<T, N>`,
+  `BitSet`/`BitVec`, `RingBuffer<T>`, generational `SlotMap<V>`/`SlotKey`, `TypedArena<T>` and `StringInterner` on
+  `std.alloc.Arena`, and count-/weight-bounded `LruCache`/`LfuCache` (issue #577; `packages/collections/README.md`).
+- `uuid` — UUIDs (RFC 9562) in versions 1, 3, 4, 5, 6, 7, and 8, with the nil and max UUIDs, the four text forms
+  (hyphenated, simple, URN, braced), monotonic generators (`UuidGen` for versions 1, 6, and 7; `UlidGen` for ULIDs), ULIDs
+  (26-character Crockford base32, sortable by time), and `Serialize`/`Deserialize` as text or bytes (issue #573;
+  `packages/uuid/README.md`).
+- `bignum` — arbitrary-precision integers (`BigUint`, `BigInt`: operators, Karatsuba multiplication, Knuth division,
+  modular exponentiation and inverse, gcd, roots, radix 2 to 36), exact fractions (`Rational`, always in lowest terms),
+  a fixed 128-bit decimal (`Decimal`) and an arbitrary-precision one (`BigDecimal`) with explicit rounding modes, and
+  parsing and `Display` with the format specifiers (issue #568; `spec/bignum.md`, `packages/bignum/README.md`).
+- `log` — structured logging and tracing with `Level`, targets, `Display`/`Debug` key-value `Field`s,
+  `BURDIN_LOG` `EnvFilter` with longest-prefix matching, task-propagating `Span`s (`Span.spawn`), sinks
+  (`PrettySink`, `CompactSink`, `JsonSink`, `RollingFileSink`, `NonBlockingSink`, `MultiSink`, `MemorySink`), and
+  compile-time level filtering (`level_enabled`) (issue #563; `packages/log/README.md`).
 
 The database packages (issue #269; `spec/databases.md`):
 

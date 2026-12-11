@@ -448,6 +448,10 @@ jobs:
       - name: Check the datetime package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_datetime.py
+      # The `log` official package (issue #563): structured logging, spans, env filters, and sinks.
+      - name: Check the log package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_log.py
       # The `rand` official package (issue #570): PCG32, Xoshiro256**, ChaCha8/12/20, OsRng, distributions, and sampling.
       - name: Check the rand package
         if: matrix.part == 'tools-pkg'
@@ -456,6 +460,17 @@ jobs:
       - name: Check the watch package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_watch_pkg.py
+      - name: Check the collections package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_collections.py
+      # The `uuid` official package (issue #573): UUID versions 1 and 3-8, ULIDs, text forms, and serialization.
+      - name: Check the uuid package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_uuid.py
+      # The `bignum` official package (issue #568): BigUint/BigInt, Rational, Decimal, and BigDecimal against ~5,000 known answers.
+      - name: Check the bignum package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_bignum.py
         
       # The `config` official package (issue #542): declarative derive, layered sources, provenance errors, and reload.
       - name: Check the config package
@@ -1045,6 +1060,10 @@ jobs:
       - name: Check the datetime package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_datetime.py
+      # The `log` official package (issue #563): structured logging, spans, env filters, and sinks.
+      - name: Check the log package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_log.py
       # The `rand` official package (issue #570): PCG32, Xoshiro256**, ChaCha8/12/20, OsRng, distributions, and sampling.
       - name: Check the rand package
         if: matrix.part == 'tools-pkg'
@@ -1053,6 +1072,17 @@ jobs:
       - name: Check the watch package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_watch_pkg.py
+      - name: Check the collections package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_collections.py
+      # The `uuid` official package (issue #573): UUID versions 1 and 3-8, ULIDs, text forms, and serialization.
+      - name: Check the uuid package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_uuid.py
+      # The `bignum` official package (issue #568): BigUint/BigInt, Rational, Decimal, and BigDecimal against ~5,000 known answers.
+      - name: Check the bignum package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_bignum.py
       # The `config` official package (issue #542): declarative derive, layered sources, provenance errors, and reload.
       - name: Check the config package
         if: matrix.part == 'tools-pkg'
@@ -1709,6 +1739,10 @@ jobs:
       - name: Check the datetime package
         if: matrix.part == 'tools-pkg'
         run: python tests/check_datetime.py
+      # The `log` official package (issue #563): structured logging, spans, env filters, and sinks.
+      - name: Check the log package
+        if: matrix.part == 'tools-pkg'
+        run: python tests/check_log.py
       # The `rand` official package (issue #570): PCG32, Xoshiro256**, ChaCha8/12/20, OsRng, distributions, and sampling.
       - name: Check the rand package
         if: matrix.part == 'tools-pkg'
@@ -1717,6 +1751,17 @@ jobs:
       - name: Check the watch package
         if: matrix.part == 'tools-pkg'
         run: python tests/check_watch_pkg.py
+      - name: Check the collections package
+        if: matrix.part == 'tools-pkg'
+        run: python tests/check_collections.py
+      # The `uuid` official package (issue #573): UUID versions 1 and 3-8, ULIDs, text forms, and serialization.
+      - name: Check the uuid package
+        if: matrix.part == 'tools-pkg'
+        run: python tests/check_uuid.py
+      # The `bignum` official package (issue #568): BigUint/BigInt, Rational, Decimal, and BigDecimal against ~5,000 known answers.
+      - name: Check the bignum package
+        if: matrix.part == 'tools-pkg'
+        run: python tests/check_bignum.py
       # The `config` official package (issue #542): declarative derive, layered sources, provenance errors, and reload.
       - name: Check the config package
         if: matrix.part == 'tools-pkg'

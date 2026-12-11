@@ -1,0 +1,695 @@
+use std.channel.{Channel, TrySend}
+use std.sync.Mutex
+
+use log.{FieldValue, Level, Record}
+
+/// Output destination for formatted or structured log records.
+interface Sink {
+    fn emit(&self, record: &Record)
+    fn flush(&self)
+}
+
+/// Thread-safe type-erased wrapper around any `Sink + Send + Sync`.
+struct SinkBox {
+    priv inner: any Sink,
+}
+
+unsafe SinkBox : Send {}
+unsafe SinkBox : Sync {}
+
+SinkBox {
+    /// Boxes any `Sink + Send + Sync` for storage inside `Logger`, `MultiSink`, or `NonBlockingSink`.
+    fn new<S: Sink + Send + Sync>(sink: S): SinkBox {
+        SinkBox { inner: sink }
+    }
+}
+
+SinkBox : Sink {
+    fn emit(&self, record: &Record) {
+        self.inner.emit(record)
+    }
+
+    fn flush(&self) {
+        self.inner.flush()
+    }
+}
+
+/// Output format used by file and memory sinks.
+enum FormatKind : Copy, Clone, Eq, Debug {
+    Compact,
+    Pretty,
+    PrettyNoAnsi,
+    Json,
+}
+
+/// Formats a Unix nanosecond timestamp as an RFC 3339 UTC string (`YYYY-MM-DDTHH:MM:SS.mmmZ`).
+fn format_timestamp_utc(nanos: i64): String {
+    let st = time.SystemTime.from_unix_nanos(nanos)
+    let dt = st.to_utc()
+    let millis = nanos.rem_euclid(1_000_000_000) / 1_000_000
+    let base = dt.format("%Y-%m-%dT%H:%M:%S")
+    format("{base}.{millis:03}Z")
+}
+
+priv fn escape_json_str(s: str): String {
+    let mut out = String.new()
+    out.push('"')
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ => {
+                let code = ch as u32
+                if code < 32 {
+                    out.push_str(format("\\u{code:04x}").as_str())
+                } else {
+                    out.push(ch)
+                }
+            }
+        }
+    }
+    out.push('"')
+    out
+}
+
+priv fn format_json_value(v: &FieldValue): String {
+    match *v {
+        FieldValue.Str(s) => escape_json_str(s.as_str()),
+        FieldValue.Int(n) => format("{n}"),
+        FieldValue.Uint(n) => format("{n}"),
+        FieldValue.Float(x) => format("{x}"),
+        FieldValue.Bool(b) => {
+            if b {
+                String.from("true")
+            } else {
+                String.from("false")
+            }
+        }
+    }
+}
+
+priv fn format_text_value(v: &FieldValue): String {
+    match *v {
+        FieldValue.Str(s) => {
+            let needs_quotes =
+                s.len() == 0 || s.contains(" ") || s.contains("=") || s.contains("\"") || s.contains("\n")
+            if needs_quotes {
+                escape_json_str(s.as_str())
+            } else {
+                s.clone()
+            }
+        }
+        FieldValue.Int(n) => format("{n}"),
+        FieldValue.Uint(n) => format("{n}"),
+        FieldValue.Float(x) => format("{x}"),
+        FieldValue.Bool(b) => {
+            if b {
+                String.from("true")
+            } else {
+                String.from("false")
+            }
+        }
+    }
+}
+
+priv fn ansi_esc(code: str): String {
+    let mut s = String.new()
+    s.push((27 as u32).to_char().unwrap())
+    s.push('[')
+    s.push_str(code)
+    s.push('m')
+    s
+}
+
+priv fn level_badge(level: Level, ansi: bool): String {
+    let padded = match level {
+        Level.Off => "OFF  ",
+        Level.Error => "ERROR",
+        Level.Warn => "WARN ",
+        Level.Info => "INFO ",
+        Level.Debug => "DEBUG",
+        Level.Trace => "TRACE",
+    }
+    if !ansi {
+        return String.from(padded)
+    }
+    let color = match level {
+        Level.Error => "31;1",
+        Level.Warn => "33;1",
+        Level.Info => "32;1",
+        Level.Debug => "34;1",
+        Level.Trace => "35;1",
+        Level.Off => "2",
+    }
+    let open = ansi_esc(color)
+    let reset = ansi_esc("0")
+    format("{open}{padded}{reset}")
+}
+
+/// Formats `record` in human-readable terminal format, optionally with ANSI colors.
+fn format_pretty(record: &Record, ansi: bool): String {
+    let mut out = String.new()
+    let ts = format_timestamp_utc(record.timestamp_nanos)
+    if ansi {
+        let dim = ansi_esc("2")
+        let reset = ansi_esc("0")
+        out.push_str(format("{dim}{ts}{reset} ").as_str())
+    } else {
+        out.push_str(ts.as_str())
+        out.push(' ')
+    }
+
+    let badge = level_badge(record.level, ansi)
+    out.push_str(badge.as_str())
+    out.push(' ')
+
+    if ansi {
+        let cyan = ansi_esc("36")
+        let reset = ansi_esc("0")
+        out.push_str(format("{cyan}{record.target}{reset}").as_str())
+    } else {
+        out.push_str(record.target.as_str())
+    }
+
+    if record.spans.len() > 0 {
+        out.push_str(" [")
+        let mut i: usize = 0
+        while i < record.spans.len() {
+            if i > 0 {
+                out.push_str(" > ")
+            }
+            let sp = &record.spans[i]
+            out.push_str(sp.name.as_str())
+            if sp.fields.len() > 0 {
+                out.push('{')
+                let mut j: usize = 0
+                while j < sp.fields.len() {
+                    if j > 0 {
+                        out.push_str(", ")
+                    }
+                    let fld = &sp.fields[j]
+                    let val = format_text_value(&fld.value)
+                    out.push_str(format("{fld.key}={val}").as_str())
+                    j = j + 1
+                }
+                out.push('}')
+            }
+            i = i + 1
+        }
+        out.push(']')
+    }
+
+    out.push_str(": ")
+    out.push_str(record.message.as_str())
+
+    if record.fields.len() > 0 {
+        for fld in record.fields.iter() {
+            out.push(' ')
+            let val = format_text_value(&fld.value)
+            if ansi {
+                let dim = ansi_esc("2")
+                let reset = ansi_esc("0")
+                out.push_str(format("{dim}{fld.key}={reset}{val}").as_str())
+            } else {
+                out.push_str(format("{fld.key}={val}").as_str())
+            }
+        }
+    }
+
+    out
+}
+
+/// Formats `record` as a single compact line without ANSI escapes.
+fn format_compact(record: &Record): String {
+    let mut out = String.new()
+    let ts = format_timestamp_utc(record.timestamp_nanos)
+    out.push_str(ts.as_str())
+    out.push(' ')
+    out.push_str(record.level.as_str())
+    out.push(' ')
+    out.push_str(record.target.as_str())
+
+    if record.spans.len() > 0 {
+        out.push_str(" [")
+        let mut i: usize = 0
+        while i < record.spans.len() {
+            if i > 0 {
+                out.push('/')
+            }
+            out.push_str(record.spans[i].name.as_str())
+            i = i + 1
+        }
+        out.push(']')
+    }
+
+    out.push(' ')
+    out.push_str(record.message.as_str())
+
+    for fld in record.fields.iter() {
+        out.push(' ')
+        let val = format_text_value(&fld.value)
+        out.push_str(format("{fld.key}={val}").as_str())
+    }
+
+    out
+}
+
+/// Formats `record` as a single JSON Lines (NDJSON) object.
+fn format_json(record: &Record): String {
+    let mut out = String.new()
+    out.push_str("{{\"timestamp\":")
+    let ts = format_timestamp_utc(record.timestamp_nanos)
+    out.push_str(escape_json_str(ts.as_str()).as_str())
+    out.push_str(",\"level\":")
+    out.push_str(escape_json_str(record.level.as_str()).as_str())
+    out.push_str(",\"target\":")
+    out.push_str(escape_json_str(record.target.as_str()).as_str())
+    out.push_str(",\"message\":")
+    out.push_str(escape_json_str(record.message.as_str()).as_str())
+
+    if record.spans.len() > 0 {
+        out.push_str(",\"spans\":[")
+        let mut i: usize = 0
+        while i < record.spans.len() {
+            if i > 0 {
+                out.push(',')
+            }
+            let sp = &record.spans[i]
+            out.push_str("{{\"id\":")
+            out.push_str(format("{sp.id}").as_str())
+            match sp.parent_id {
+                Option.Some(pid) => {
+                    out.push_str(",\"parent_id\":")
+                    out.push_str(format("{pid}").as_str())
+                }
+                Option.None => {}
+            }
+            out.push_str(",\"name\":")
+            out.push_str(escape_json_str(sp.name.as_str()).as_str())
+            if sp.fields.len() > 0 {
+                out.push_str(",\"fields\":{{")
+                let mut j: usize = 0
+                while j < sp.fields.len() {
+                    if j > 0 {
+                        out.push(',')
+                    }
+                    let fld = &sp.fields[j]
+                    out.push_str(escape_json_str(fld.key.as_str()).as_str())
+                    out.push(':')
+                    out.push_str(format_json_value(&fld.value).as_str())
+                    j = j + 1
+                }
+                out.push('}')
+            }
+            out.push('}')
+            i = i + 1
+        }
+        out.push(']')
+    }
+
+    if record.fields.len() > 0 {
+        out.push_str(",\"fields\":{{")
+        let mut i: usize = 0
+        while i < record.fields.len() {
+            if i > 0 {
+                out.push(',')
+            }
+            let fld = &record.fields[i]
+            out.push_str(escape_json_str(fld.key.as_str()).as_str())
+            out.push(':')
+            out.push_str(format_json_value(&fld.value).as_str())
+            i = i + 1
+        }
+        out.push('}')
+    }
+
+    out.push('}')
+    out
+}
+
+/// Formats `record` using the selected `FormatKind`.
+fn format_record(record: &Record, kind: FormatKind): String {
+    match kind {
+        FormatKind.Compact => format_compact(record),
+        FormatKind.Pretty => format_pretty(record, true),
+        FormatKind.PrettyNoAnsi => format_pretty(record, false),
+        FormatKind.Json => format_json(record),
+    }
+}
+
+/// Terminal sink writing pretty-formatted records to standard error.
+struct PrettySink {
+    ansi: bool,
+}
+
+PrettySink {
+    /// Creates a pretty sink with ANSI colors enabled.
+    fn new(): PrettySink {
+        PrettySink { ansi: true }
+    }
+
+    /// Creates a pretty sink with explicit ANSI color control.
+    fn with_ansi(ansi: bool): PrettySink {
+        PrettySink { ansi: ansi }
+    }
+}
+
+PrettySink : Sink {
+    fn emit(&self, record: &Record) {
+        let line = format_pretty(record, self.ansi)
+        eprintln(line.as_str())
+    }
+
+    fn flush(&self) {}
+}
+
+/// Terminal sink writing single-line compact records to standard error.
+struct CompactSink {}
+
+CompactSink {
+    fn new(): CompactSink {
+        CompactSink {}
+    }
+}
+
+CompactSink : Sink {
+    fn emit(&self, record: &Record) {
+        let line = format_compact(record)
+        eprintln(line.as_str())
+    }
+
+    fn flush(&self) {}
+}
+
+/// Terminal sink writing JSON Lines (NDJSON) records to standard error.
+struct JsonSink {}
+
+JsonSink {
+    fn new(): JsonSink {
+        JsonSink {}
+    }
+}
+
+JsonSink : Sink {
+    fn emit(&self, record: &Record) {
+        let line = format_json(record)
+        eprintln(line.as_str())
+    }
+
+    fn flush(&self) {}
+}
+
+priv struct MemorySinkInner {
+    format_kind: FormatKind,
+    lines: List<String>,
+    records: List<Record>,
+}
+
+/// In-memory sink that captures both formatted lines and raw `Record`s, ideal for testing.
+struct MemorySink : Clone {
+    priv inner: Shared<Mutex<MemorySinkInner>>,
+}
+
+MemorySink {
+    /// Creates a memory sink using the given format.
+    fn new(format_kind: FormatKind): MemorySink {
+        MemorySink {
+            inner: Shared<Mutex<MemorySinkInner>>.new(Mutex<MemorySinkInner>.new(MemorySinkInner {
+                    format_kind: format_kind,
+                    lines: List<String>.new(),
+                    records: List<Record>.new(),
+                })),
+        }
+    }
+
+    /// Returns a snapshot of all captured formatted lines.
+    fn lines(&self): List<String> {
+        self.inner.get().lock(|guard| { guard.lines.clone() })
+    }
+
+    /// Returns a snapshot of all captured raw records.
+    fn records(&self): List<Record> {
+        self.inner.get().lock(|guard| { guard.records.clone() })
+    }
+
+    /// Returns the number of captured records.
+    fn len(&self): usize {
+        self.inner.get().lock(|guard| { guard.records.len() })
+    }
+
+    /// Clears all captured lines and records.
+    fn clear(&self) {
+        self.inner.get().lock(|guard| {
+                guard.lines.clear()
+                guard.records.clear()
+            })
+    }
+}
+
+MemorySink : Sink {
+    fn emit(&self, record: &Record) {
+        self.inner.get().lock(|guard| {
+                let line = format_record(record, guard.format_kind)
+                guard.lines.push(line)
+                guard.records.push((*record).clone())
+            })
+    }
+
+    fn flush(&self) {}
+}
+
+/// Fans out each log record to multiple child sinks.
+struct MultiSink {
+    priv sinks: List<SinkBox>,
+}
+
+MultiSink {
+    fn new(sinks: List<SinkBox>): MultiSink {
+        MultiSink { sinks: sinks }
+    }
+}
+
+MultiSink : Sink {
+    fn emit(&self, record: &Record) {
+        for s in self.sinks.iter() {
+            s.emit(record)
+        }
+    }
+
+    fn flush(&self) {
+        for s in self.sinks.iter() {
+            s.flush()
+        }
+    }
+}
+
+priv struct RollingState {
+    base_path: String,
+    max_bytes: usize,
+    max_files: usize,
+    format_kind: FormatKind,
+    current_bytes: usize,
+}
+
+priv fn rotated_path(base: str, index: usize): String {
+    format("{base}.{index}")
+}
+
+priv fn rotate_files(st: &mut RollingState) {
+    if st.max_files == 0 {
+        let _ = fs.write(st.base_path.as_str(), "".as_bytes())
+        st.current_bytes = 0
+        return
+    }
+
+    let oldest = rotated_path(st.base_path.as_str(), st.max_files)
+    if fs.exists(oldest.as_str()) {
+        let _ = fs.remove_file(oldest.as_str())
+    }
+
+    let mut idx = st.max_files
+    while idx > 1 {
+        let src = rotated_path(st.base_path.as_str(), idx - 1)
+        let dst = rotated_path(st.base_path.as_str(), idx)
+        if fs.exists(src.as_str()) {
+            let _ = fs.rename(src.as_str(), dst.as_str())
+        }
+        idx = idx - 1
+    }
+
+    if fs.exists(st.base_path.as_str()) {
+        let first = rotated_path(st.base_path.as_str(), 1)
+        let _ = fs.rename(st.base_path.as_str(), first.as_str())
+    }
+
+    st.current_bytes = 0
+}
+
+/// File sink that rotates log files when `base_path` reaches `max_bytes`, keeping up to `max_files` backups.
+struct RollingFileSink : Clone {
+    priv state: Shared<Mutex<RollingState>>,
+}
+
+RollingFileSink {
+    /// Creates a rolling file sink writing to `base_path`.
+    ///
+    /// When the active file would exceed `max_bytes`, it is rotated to `base_path.1`,
+    /// `base_path.1` to `base_path.2`, and so on up to `max_files`.
+    fn new(base_path: str, max_bytes: usize, max_files: usize, format_kind: FormatKind): RollingFileSink {
+        let existing_bytes: usize = match fs.metadata(base_path) {
+            Result.Ok(m) => m.size as usize,
+            Result.Err(_) => 0,
+        }
+        RollingFileSink {
+            state: Shared<Mutex<RollingState>>.new(Mutex<RollingState>.new(RollingState {
+                    base_path: base_path.to_string(),
+                    max_bytes: max_bytes,
+                    max_files: max_files,
+                    format_kind: format_kind,
+                    current_bytes: existing_bytes,
+                })),
+        }
+    }
+}
+
+RollingFileSink : Sink {
+    fn emit(&self, record: &Record) {
+        self.state.get().lock(|st| {
+                let mut line = format_record(record, st.format_kind)
+                line.push('\n')
+                let line_len = line.len()
+
+                if st.max_bytes > 0 && st.current_bytes > 0 && st.current_bytes + line_len > st.max_bytes {
+                    rotate_files(st)
+                }
+
+                let mut opts = fs.OpenOptions.new()
+                opts.create(true)
+                opts.append(true)
+                match opts.open(st.base_path.as_str()) {
+                    Result.Ok(mut file) => {
+                        let _ = file.write_all(line.as_bytes())
+                        st.current_bytes = st.current_bytes + line_len
+                    }
+                    Result.Err(_) => {}
+                }
+            })
+    }
+
+    fn flush(&self) {}
+}
+
+priv enum NonBlockingMsg {
+    Emit(Record),
+    Flush(Channel<bool>),
+    Shutdown,
+}
+
+priv struct NonBlockingInner {
+    tx: Channel<NonBlockingMsg>,
+    worker: Mutex<Option<task.JoinHandle<()>>>,
+    dropped: atomic.AtomicU64,
+    closed: atomic.AtomicBool,
+}
+
+/// Asynchronous sink that offloads formatting and I/O to a background scheduler task.
+///
+/// Records are enqueued with `try_send` so callers never block; if the bounded queue is full,
+/// the record is dropped and `dropped_count()` is incremented.
+struct NonBlockingSink : Clone {
+    priv inner: Shared<NonBlockingInner>,
+}
+
+NonBlockingSink {
+    /// Spawns a background worker task forwarding records to `target_sink` through a bounded channel.
+    fn new<S: Sink + Send + Sync>(target_sink: S, capacity: usize): NonBlockingSink {
+        let cap: usize = if capacity == 0 { 1024 } else { capacity }
+        let ch: Channel<NonBlockingMsg> = Channel<NonBlockingMsg>.bounded(cap)
+        let worker_ch = ch.clone()
+        let boxed = SinkBox.new(target_sink)
+
+        let handle = task.spawn(|| {
+            loop {
+                match worker_ch.recv() {
+                    Option.Some(msg) => {
+                        match msg {
+                            NonBlockingMsg.Emit(rec) => { boxed.emit(&rec) }
+                            NonBlockingMsg.Flush(ack) => {
+                                boxed.flush()
+                                let _ = ack.send(true)
+                            }
+                            NonBlockingMsg.Shutdown => {
+                                boxed.flush()
+                                break
+                            }
+                        }
+                    }
+                    Option.None => {
+                        boxed.flush()
+                        break
+                    }
+                }
+            }
+        })
+
+        NonBlockingSink {
+            inner: Shared<NonBlockingInner>.new(NonBlockingInner {
+                tx: ch,
+                worker: Mutex<Option<task.JoinHandle<()>>>.new(Option.Some(handle)),
+                dropped: atomic.AtomicU64.new(0),
+                closed: atomic.AtomicBool.new(false),
+            }),
+        }
+    }
+
+    /// Returns the number of records dropped because the queue was full or shut down.
+    fn dropped_count(&self): u64 {
+        self.inner.get().dropped.load()
+    }
+
+    /// Flushes all queued records and stops the background worker task.
+    fn shutdown(&self) {
+        let st = self.inner.get()
+        if !st.closed.swap(true) {
+            let ack: Channel<bool> = Channel<bool>.bounded(1)
+            let _ = st.tx.send(NonBlockingMsg.Flush(ack.clone()))
+            let _ = ack.recv()
+            let _ = st.tx.send(NonBlockingMsg.Shutdown)
+            st.tx.close()
+            let handle = st.worker.lock(|slot| { slot.take() })
+            match handle {
+                Option.Some(h) => { h.join() }
+                Option.None => {}
+            }
+        }
+    }
+}
+
+NonBlockingSink : Sink {
+    fn emit(&self, record: &Record) {
+        let st = self.inner.get()
+        if st.closed.load() {
+            let _ = st.dropped.fetch_add(1)
+            return
+        }
+        match st.tx.try_send(NonBlockingMsg.Emit((*record).clone())) {
+            TrySend.Sent => {}
+            TrySend.Full(_) | TrySend.Closed(_) => {
+                let _ = st.dropped.fetch_add(1)
+            }
+        }
+    }
+
+    fn flush(&self) {
+        let st = self.inner.get()
+        if st.closed.load() {
+            return
+        }
+        let ack: Channel<bool> = Channel<bool>.bounded(1)
+        let _ = st.tx.send(NonBlockingMsg.Flush(ack.clone()))
+        let _ = ack.recv()
+    }
+}

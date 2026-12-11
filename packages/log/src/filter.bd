@@ -1,0 +1,169 @@
+use log.{Level}
+
+/// An error returned when parsing a log filter specification fails.
+error enum FilterError : Clone, Eq, Debug {
+    EmptyDirective "empty filter directive",
+    InvalidLevel(String) "invalid log level: {0}",
+    InvalidDirective(String) "invalid filter directive: {0}",
+}
+
+/// A single target-to-level rule inside an `EnvFilter`.
+struct Directive : Clone, Eq, Debug {
+    target: Option<String>,
+    level: Level,
+}
+
+/// Filters log records by level and target prefix, parsed from `BURDIN_LOG` or a string.
+///
+/// Directive syntax is comma-separated entries such as `info,http=debug,http.client=trace,db=off`.
+/// A bare level sets the default level; `target=level` sets the maximum enabled level for
+/// records whose target equals `target` or starts with `target.` (or `target::` / `target/`).
+/// When multiple target directives match, the longest matching target prefix wins.
+struct EnvFilter : Clone, Eq, Debug {
+    default_level: Level,
+    directives: List<Directive>,
+}
+
+priv fn is_target_prefix(prefix: str, target: str): bool {
+    if target == prefix {
+        return true
+    }
+    match target.strip_prefix(prefix) {
+        Option.Some(rest) => rest.starts_with(".") || rest.starts_with("::") || rest.starts_with("/"),
+        Option.None => false,
+    }
+}
+
+EnvFilter {
+    /// Creates a filter with the given default level and no target overrides.
+    fn new(default_level: Level): EnvFilter {
+        EnvFilter {
+            default_level: default_level,
+            directives: List<Directive>.new(),
+        }
+    }
+
+    /// Parses a `BURDIN_LOG`-style specification such as `"info,http=debug,db=off"`.
+    fn parse(spec: str): Result<EnvFilter, FilterError> {
+        let trimmed = spec.trim()
+        if trimmed.len() == 0 {
+            return Result.Ok(EnvFilter.new(Level.Info))
+        }
+
+        let mut filter = EnvFilter.new(Level.Info)
+        let mut saw_default = false
+
+        for raw_part in trimmed.split(",") {
+            let part = raw_part.trim()
+            if part.len() == 0 {
+                continue
+            }
+
+            match part.find('=') {
+                Option.Some(eq_pos) => {
+                    let target = part[0..eq_pos].trim()
+                    let level_str = part[(eq_pos + 1)..part.len()].trim()
+                    if target.len() == 0 || level_str.len() == 0 {
+                        return Result.Err(FilterError.InvalidDirective(part.to_string()))
+                    }
+                    let level = Level.parse(level_str)?
+                    filter.add_directive(target, level)
+                }
+                Option.None => {
+                    let level = Level.parse(part)?
+                    filter.default_level = level
+                    saw_default = true
+                }
+            }
+        }
+
+        if !saw_default && filter.directives.len() > 0 {
+            filter.default_level = Level.Info
+        }
+
+        Result.Ok(filter)
+    }
+
+    /// Reads the `BURDIN_LOG` environment variable, falling back to `Level.Info` if unset or invalid.
+    fn from_env(): EnvFilter {
+        EnvFilter.from_env_or(Level.Info)
+    }
+
+    /// Reads the `BURDIN_LOG` environment variable, falling back to `default_level` if unset or invalid.
+    fn from_env_or(default_level: Level): EnvFilter {
+        match env.get("BURDIN_LOG") {
+            Option.Some(val) => {
+                match EnvFilter.parse(val.as_str()) {
+                    Result.Ok(f) => f,
+                    Result.Err(_) => EnvFilter.new(default_level),
+                }
+            }
+            Option.None => EnvFilter.new(default_level),
+        }
+    }
+
+    /// Adds or replaces a target-specific level override.
+    fn add_directive(&mut self, target: str, level: Level) {
+        let mut i: usize = 0
+        while i < self.directives.len() {
+            match self.directives[i].target {
+                Option.Some(existing) => {
+                    if existing.as_str() == target {
+                        self.directives[i].level = level
+                        return
+                    }
+                }
+                Option.None => {}
+            }
+            i = i + 1
+        }
+        self.directives.push(Directive {
+            target: Option.Some(target.to_string()),
+            level: level,
+        })
+    }
+
+    /// Returns the effective level for `target` after applying longest-prefix matching.
+    fn level_for(&self, target: str): Level {
+        let mut best_len: usize = 0
+        let mut best_level = self.default_level
+        let mut matched = false
+
+        for d in self.directives.iter() {
+            match d.target {
+                Option.Some(prefix) => {
+                    if is_target_prefix(prefix.as_str(), target) {
+                        if !matched || prefix.len() > best_len {
+                            best_len = prefix.len()
+                            best_level = d.level
+                            matched = true
+                        }
+                    }
+                }
+                Option.None => {}
+            }
+        }
+
+        best_level
+    }
+
+    /// Returns `true` if a record at `level` for `target` should be emitted.
+    fn matches(&self, level: Level, target: str): bool {
+        if level == Level.Off {
+            return false
+        }
+        let allowed = self.level_for(target)
+        level.severity() <= allowed.severity() && allowed != Level.Off
+    }
+
+    /// Returns the most verbose level enabled across the default and all directives.
+    fn max_level(&self): Level {
+        let mut best = self.default_level
+        for d in self.directives.iter() {
+            if d.level.severity() > best.severity() {
+                best = d.level
+            }
+        }
+        best
+    }
+}

@@ -1,0 +1,186 @@
+// Small-size-optimized list (`SmallList<T, const N: usize>`).
+//
+// Stores up to `N` elements inline without heap allocation and spills seamlessly
+// to a heap-backed `List<T>` when the length exceeds `N`.
+
+/// A list that stores up to `N` elements inline before spilling to the heap.
+struct SmallList<T, const N: usize> : Clone {
+    priv inline_buf: [Option<T>; N],
+    priv inline_len: usize,
+    priv heap: List<T>,
+    priv is_spilled: bool,
+}
+
+SmallList<T, N> {
+    /// Creates an empty `SmallList` with inline capacity `N`.
+    fn new(): SmallList<T, N> {
+        let inline_buf: [Option<T>; N] = [Option<T>.None; N]
+        SmallList {
+            inline_buf: inline_buf,
+            inline_len: 0,
+            heap: List<T>.new(),
+            is_spilled: false,
+        }
+    }
+
+    /// Returns the number of elements in the list.
+    fn len(&self): usize {
+        if self.is_spilled {
+            self.heap.len()
+        } else {
+            self.inline_len
+        }
+    }
+
+    /// Returns `true` if the list contains no elements.
+    fn is_empty(&self): bool {
+        self.len() == 0
+    }
+
+    /// Returns `true` if the elements are currently stored on the heap.
+    fn spilled(&self): bool {
+        self.is_spilled
+    }
+
+    /// Returns the inline capacity `N`.
+    fn inline_capacity(&self): usize {
+        N
+    }
+
+    priv fn spill(&mut self) {
+        if self.is_spilled {
+            return
+        }
+        let mut i: usize = 0
+        while i < self.inline_len {
+            let mut slot: Option<T> = Option.None
+            std.mem.swap(&mut self.inline_buf[i], &mut slot)
+            self.heap.push(slot.unwrap())
+            i = i + 1
+        }
+        self.inline_len = 0
+        self.is_spilled = true
+    }
+
+    /// Appends an element to the back of the list, spilling to the heap if needed.
+    fn push(&mut self, value: T) {
+        if self.is_spilled {
+            self.heap.push(value)
+            return
+        }
+        if self.inline_len < N {
+            self.inline_buf[self.inline_len] = Option.Some(value)
+            self.inline_len = self.inline_len + 1
+        } else {
+            self.spill()
+            self.heap.push(value)
+        }
+    }
+
+    /// Removes and returns the last element, or `None` if empty.
+    fn pop(&mut self): Option<T> {
+        if self.is_spilled {
+            return self.heap.pop()
+        }
+        if self.inline_len == 0 {
+            return Option.None
+        }
+        self.inline_len = self.inline_len - 1
+        let mut slot: Option<T> = Option.None
+        std.mem.swap(&mut self.inline_buf[self.inline_len], &mut slot)
+        slot
+    }
+
+    /// Inserts `value` at `index`, shifting subsequent elements right.
+    fn insert(&mut self, index: usize, value: T) {
+        assert(index <= self.len(), "SmallList.insert: index out of bounds")
+        if self.is_spilled {
+            self.heap.insert(index, value)
+            return
+        }
+        if self.inline_len < N {
+            let mut i = self.inline_len
+            while i > index {
+                let mut prev: Option<T> = Option.None
+                std.mem.swap(&mut self.inline_buf[i - 1], &mut prev)
+                self.inline_buf[i] = prev
+                i = i - 1
+            }
+            self.inline_buf[index] = Option.Some(value)
+            self.inline_len = self.inline_len + 1
+        } else {
+            self.spill()
+            self.heap.insert(index, value)
+        }
+    }
+
+    /// Removes and returns the element at `index`, shifting subsequent elements left.
+    fn remove(&mut self, index: usize): T {
+        assert(index < self.len(), "SmallList.remove: index out of bounds")
+        if self.is_spilled {
+            return self.heap.remove(index)
+        }
+        let mut removed: Option<T> = Option.None
+        std.mem.swap(&mut self.inline_buf[index], &mut removed)
+        let mut i = index
+        while i + 1 < self.inline_len {
+            let mut next: Option<T> = Option.None
+            std.mem.swap(&mut self.inline_buf[i + 1], &mut next)
+            self.inline_buf[i] = next
+            i = i + 1
+        }
+        self.inline_len = self.inline_len - 1
+        removed.unwrap()
+    }
+
+    /// Removes all elements from the list.
+    fn clear(&mut self) {
+        if self.is_spilled {
+            self.heap.clear()
+        } else {
+            let mut i: usize = 0
+            while i < self.inline_len {
+                self.inline_buf[i] = Option.None
+                i = i + 1
+            }
+            self.inline_len = 0
+        }
+    }
+}
+
+SmallList<T, N> where T: Clone {
+    /// Returns a cloned copy of the element at `index`, if in bounds.
+    fn get(&self, index: usize): Option<T> {
+        if self.is_spilled {
+            if index < self.heap.len() {
+                return Option.Some(self.heap[index].clone())
+            }
+            return Option.None
+        }
+        if index < self.inline_len {
+            match self.inline_buf[index] {
+                Option.Some(v) => Option.Some(v.clone()),
+                Option.None => Option.None,
+            }
+        } else {
+            Option.None
+        }
+    }
+
+    /// Converts the elements into a `List<T>` by cloning.
+    fn to_list(&self): List<T> {
+        if self.is_spilled {
+            return self.heap.clone()
+        }
+        let mut out = List<T>.new()
+        let mut i: usize = 0
+        while i < self.inline_len {
+            match self.inline_buf[i] {
+                Option.Some(v) => out.push(v.clone()),
+                Option.None => {}
+            }
+            i = i + 1
+        }
+        out
+    }
+}
