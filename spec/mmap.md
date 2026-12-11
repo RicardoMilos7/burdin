@@ -47,16 +47,21 @@ operating system's code (`errno` on Linux and macOS, the Win32 code on Windows).
 - **MM4. Sharing.** `Mmap` and `MmapMut` are `Send` and `Sync`: a map is an address range, not a handle bound to
   a thread, and `MmapMut` is written only through `&mut self`.
 - **MM5. Truncation by another process (decision).** A shared map shows the file as it is now, and the
-  operating system cannot keep pages that are no longer part of the file. On Linux and macOS, when another process
-  (or another handle of this one) shrinks a mapped file, a read or write of a mapped page that is now past the end of
-  the file raises `SIGBUS`, and the process ends with that signal: nothing is read, so no stale or foreign byte ever
-  reaches the program, but the fault cannot be turned into an `IoError`, because it happens at an ordinary memory
-  access and not at a call. On Windows the truncation itself fails while a view of the file exists
-  (`ERROR_USER_MAPPED_FILE`, reported by the truncating call), so a map never faults. The package does not install a
-  `SIGBUS` handler: recovering would need a non-local exit from a signal handler, which Burdin does not have, and a
-  handler would change the behavior of every other `SIGBUS` in the program. A program that maps files other
-  processes may change protects them with a `filelock.FileLock` (`filelock.md`): `LockMode.Shared` around the
-  map and `Exclusive` around the change. Another way is to map a private copy. `tests/check_mmap.py` checks both behaviors.
+  operating system cannot keep pages that are no longer part of the file. When another process (or another handle of
+  this one) shrinks a mapped file, a read or write of a mapped page that is now past the end of the file faults with
+  `SIGBUS` on Linux and macOS. Nothing is read, so no stale or foreign byte ever reaches the program, but the fault
+  cannot be turned into an `IoError`: it happens at an ordinary memory access, not at a call. The process ends:
+  - on Linux, with the signal itself (`SIGBUS`; the runtime's stack-overflow handler covers only `SIGSEGV` there);
+  - on macOS, with `panic: invalid memory access` on standard error and exit status 134, because the runtime's
+    stack-overflow handler also takes `SIGBUS` there (macOS reports a guard-page access as `SIGBUS`) and reports any
+    fault that is not a stack overflow that way.
+
+  On Windows the truncation itself fails while a view of the file exists (`ERROR_USER_MAPPED_FILE`, reported by the
+  truncating call), so a map never faults. The package installs no handler of its own: recovering would need a
+  non-local exit from a signal handler, which Burdin does not have, and a handler would change the behavior of every
+  other fault in the program. A program that maps files other processes may change protects them with a
+  `filelock.FileLock` (`filelock.md`): `LockMode.Shared` around the map and `Exclusive` around the change. Another
+  way is to map a private copy. `tests/check_mmap.py` checks all three behaviors.
 
 ## Tests
 
@@ -65,6 +70,6 @@ operating system's code (`errno` on Linux and macOS, the Win32 code on Windows).
 | MM1 | `packages/mmap/src/tests.bd` (`mmap reads the file`, `mmap of an empty file is empty`, `mmap of a missing file is not found`), `tests/check_mmap.py` (`map`: FNV-1a of `tests/mmap/sample.bin`) |
 | MM2 | `packages/mmap/src/tests.bd` (`writable maps change the file`, `anonymous maps are zeroed and writable`, ...), `tests/check_mmap.py` (`mapmut`) |
 | MM3 | `tests/mmap/view_outlives_map.bd` (E0122), `tests/mmap/drop_while_viewed.bd` (E0111), `tests/mmap/write_while_viewed.bd` (E0111), the `compile_fail` doc tests of `Mmap` and `MmapMut` |
-| MM5 | `tests/check_mmap.py` (`truncate`: `SIGBUS` on Linux and macOS, a refused truncation on Windows) |
+| MM5 | `tests/check_mmap.py` (`truncate`: `SIGBUS` on Linux, `panic: invalid memory access` on macOS, a refused truncation on Windows) |
 
 `python3 tests/check_mmap.py` runs them all; CI runs it on Linux, macOS, and Windows.

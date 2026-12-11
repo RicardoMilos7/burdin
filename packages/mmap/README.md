@@ -29,6 +29,6 @@ fn main() {
 - The borrow rules tie every view to its map: a view cannot outlive the map, and the map cannot be dropped or
   written while a view is live.
 
-A mapped file that another process truncates makes a later access of the lost pages end the process with `SIGBUS`
-on Linux and macOS; Windows refuses the truncation instead (`spec/mmap.md`, MM5). The `filelock` package can guard
+A mapped file that another process truncates makes a later access of the lost pages end the process (`SIGBUS` on
+Linux, `panic: invalid memory access` on macOS); Windows refuses the truncation instead (`spec/mmap.md`, MM5). The `filelock` package can guard
 a map against such changes.

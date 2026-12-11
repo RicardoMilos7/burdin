@@ -6,7 +6,8 @@ Runs:
   * A conformance driver built with an implicit `use mmap` (pinned as official in `burdin.lock`) that:
       - maps the tests/mmap/sample.bin fixture and reports its FNV-1a hash, checked against Python (MM1);
       - rewrites a copy of the fixture through `MmapMut`, checked by reading the file back (MM2);
-      - truncates a mapped file: SIGBUS on Linux and macOS, a refused truncation on Windows (MM5).
+      - truncates a mapped file: SIGBUS on Linux, `panic: invalid memory access` on macOS, a refused truncation
+        on Windows (MM5).
   * The compile-fail fixtures in tests/mmap: a view of a map cannot outlive the map, and the map cannot be dropped or
     written while a view is live (MM3).
 """
@@ -136,16 +137,21 @@ def check_truncation(binary: Path, work: Path) -> None:
         )
         check(target.stat().st_size == 20000, "truncate on Windows: the mapped file changed length")
     else:
-        # MM5: the read past the new end raises SIGBUS and ends the process; nothing is read.
-        expected = {-signal.SIGBUS}
-        if harness.PLATFORM == "macos":
-            expected.add(-signal.SIGSEGV)
+        # MM5: the read past the new end faults and ends the process; nothing is read.
         check("truncated" in res.stdout, f"truncate: the file was not truncated: {res.stdout!r} {res.stderr!r}")
-        check(
-            res.returncode in expected and "read " not in res.stdout,
-            f"truncate: expected SIGBUS, got exit status {res.returncode}: {res.stdout!r} {res.stderr!r}",
-        )
-
+        check("read " not in res.stdout, f"truncate: a byte past the new end was read: {res.stdout!r}")
+        if harness.PLATFORM == "macos":
+            # The runtime's fault handler takes SIGBUS on macOS and reports it as a panic.
+            check(
+                res.returncode == 134 and "panic: invalid memory access" in res.stderr,
+                f"truncate on macOS: expected `panic: invalid memory access` and status 134, got "
+                f"{res.returncode}: {res.stdout!r} {res.stderr!r}",
+            )
+        else:
+            check(
+                res.returncode == -signal.SIGBUS,
+                f"truncate: expected SIGBUS, got exit status {res.returncode}: {res.stdout!r} {res.stderr!r}",
+            )
 
 def check_compile_fail(driver: str, work: Path) -> None:
     for fixture in sorted(FIXTURES.glob("*.bd")):
