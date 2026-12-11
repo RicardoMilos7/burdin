@@ -1,20 +1,15 @@
-// The operating-system pieces the `tempfile` package's modules share (spec/tempfile.md): the last error code, the
-// `IoError` built from it, and the exclusive-create `open` that gives a temporary file its owner-only mode. Each
-// system's symbols are reached only behind a compile-time `if`, so the others are never referenced.
-
 use std.cstring.CString
 use std.io.{IoError, IoErrorKind}
 use std.target.{Os, os}
 
-extern "C" {
-    // POSIX. `open` is variadic: the mode is an unnamed argument (Darwin's arm64 ABI passes it on the stack).
-    priv fn open(path: CPtr<CChar>, flags: i32, ...): i32
-    // The thread's `errno`: `__errno_location` on Linux (glibc and musl), `__error` on macOS.
-    priv fn __errno_location(): CPtr<i32>
-    priv fn __error(): CPtr<i32>
-    // Windows: the last Win32 error of the thread.
-    priv fn GetLastError(): u32
-}
+// The operating-system pieces the `tempfile` package's modules share (spec/tempfile.md): the last error code, the
+// `IoError` built from it, and the exclusive-create `open` that gives a temporary file its owner-only mode. Each
+// system's symbols are reached only behind a compile-time `if`, so the others are never referenced.
+
+use linux.errno.__errno_location
+use linux.files.open
+use macos.errno.__error
+use windows.types.GetLastError
 
 /// `O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC` on Linux.
 priv const LINUX_CREATE_NEW: i32 = 2 | 64 | 128 | 524288

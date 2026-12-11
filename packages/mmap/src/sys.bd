@@ -1,16 +1,16 @@
+use std.io.{IoError, IoErrorKind}
+use std.target.{Os, os}
+
 // The operating-system pieces the `mmap` package's modules share (spec/mmap.md): the last error code, the
 // `IoError` built from it, and the descriptor's system handle on Windows. Each system's symbols are reached only
 // behind a compile-time `if`, so the others are never referenced.
 
-use std.io.{IoError, IoErrorKind}
-use std.target.{Os, os}
+use linux.errno.__errno_location
+use macos.errno.__error
+use windows.types.GetLastError
 
 extern "C" {
-    // The thread's `errno`: `__errno_location` on Linux (glibc and musl), `__error` on macOS.
-    priv fn __errno_location(): CPtr<i32>
-    priv fn __error(): CPtr<i32>
-    // Windows: the last Win32 error of the thread, and the `HANDLE` behind a C-runtime descriptor.
-    priv fn GetLastError(): u32
+    // Windows: the `HANDLE` behind a C-runtime descriptor.
     priv fn _get_osfhandle(fd: i32): isize
 }
 

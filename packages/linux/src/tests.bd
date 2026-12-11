@@ -1,0 +1,110 @@
+use std.target.{Os, os}
+
+use errno.{EAGAIN, EINTR, ENOENT, EPERM}
+use files.{
+    AT_FDCWD,
+    IN_CLOEXEC,
+    IN_NONBLOCK,
+    O_CLOEXEC,
+    O_NONBLOCK,
+    O_RDONLY,
+    POLLIN,
+    close,
+    inotify_event,
+    inotify_init1,
+    iovec,
+    pipe2,
+    poll,
+    pollfd,
+    read,
+    write,
+}
+use memory.{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE, _SC_PAGESIZE, sysconf}
+use signals.{SIGINT, SIGTERM, sigaction_, sigset_t_linux}
+use sockets.{
+    AF_INET,
+    AF_INET6,
+    SOCK_STREAM,
+    addrinfo,
+    sockaddr,
+    sockaddr_in,
+    sockaddr_in6,
+    sockaddr_storage,
+    sockaddr_un,
+}
+use threads.{CLOCK_MONOTONIC, clock_gettime, pthread_cond_t, pthread_mutex_t, timespec}
+
+test "linux struct layouts" {
+    assert(pollfd.size() == 8)?
+    assert(pollfd.align() == 4)?
+    assert(inotify_event.size() == 16)?
+    assert(inotify_event.align() == 4)?
+    assert(iovec.size() == 16)?
+    assert(iovec.align() == 8)?
+    assert(sockaddr.size() == 16)?
+    assert(sockaddr_in.size() == 16)?
+    assert(sockaddr_in6.size() == 28)?
+    assert(sockaddr_un.size() == 110)?
+    assert(sockaddr_storage.size() == 128)?
+    assert(addrinfo.size() == 48)?
+    assert(sigset_t_linux.size() == 128)?
+    assert(sigaction_.size() == 152)?
+    assert(timespec.size() == 16)?
+    assert(pthread_mutex_t.size() == 40)?
+    assert(pthread_cond_t.size() == 48)?
+}
+
+test "linux constants" {
+    assert(AT_FDCWD == -100)?
+    assert(O_RDONLY == 0)?
+    assert(O_NONBLOCK == 0x800)?
+    assert(O_CLOEXEC == 0x80000)?
+    assert(AF_INET == 2)?
+    assert(AF_INET6 == 10)?
+    assert(SOCK_STREAM == 1)?
+    assert(SIGINT == 2)?
+    assert(SIGTERM == 15)?
+    assert(PROT_READ == 1)?
+    assert(PROT_WRITE == 2)?
+    assert(MAP_PRIVATE == 2)?
+    assert(MAP_ANONYMOUS == 0x20)?
+    assert(EPERM == 1)?
+    assert(ENOENT == 2)?
+    assert(EINTR == 4)?
+    assert(EAGAIN == 11)?
+}
+
+test "linux live syscalls" {
+    if os == Os.Linux {
+        let page_size = unsafe { sysconf(_SC_PAGESIZE) }
+        assert(page_size >= 4096)?
+
+        let mut ts = timespec { tv_sec: 0, tv_nsec: 0 }
+        let rc = unsafe { clock_gettime(CLOCK_MONOTONIC, &mut ts as CPtr<timespec>) }
+        assert(rc == 0)?
+        assert(ts.tv_sec >= 0)?
+
+        let in_fd = unsafe { inotify_init1(IN_NONBLOCK | IN_CLOEXEC) }
+        assert(in_fd >= 0)?
+        assert(unsafe { close(in_fd) } == 0)?
+
+        let mut fds: [i32; 2] = [0, 0]
+        assert(unsafe { pipe2(&mut fds[0] as CPtr<i32>, O_CLOEXEC) } == 0)?
+        let msg: [u8; 4] = [104, 105, 33, 10]
+        let written = unsafe { write(fds[1], &msg[0] as CPtr<CVoid>, 4) }
+        assert(written == 4)?
+
+        let mut pfd = pollfd { fd: fds[0], events: POLLIN as i16, revents: 0 }
+        let ready = unsafe { poll(&mut pfd as CPtr<pollfd>, 1, 100) }
+        assert(ready == 1)?
+        assert((pfd.revents & (POLLIN as i16)) != 0)?
+
+        let mut buf: [u8; 4] = [0, 0, 0, 0]
+        let got = unsafe { read(fds[0], &mut buf[0] as CPtr<CVoid>, 4) }
+        assert(got == 4)?
+        assert(buf[0] == 104 && buf[1] == 105 && buf[2] == 33 && buf[3] == 10)?
+
+        assert(unsafe { close(fds[0]) } == 0)?
+        assert(unsafe { close(fds[1]) } == 0)?
+    }
+}

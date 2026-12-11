@@ -6,53 +6,32 @@ use std.time.Instant
 
 // macOS kqueue backend for file watching.
 
+use macos.files.{
+    AT_FDCWD,
+    EVFILT_VNODE,
+    EV_ADD,
+    EV_CLEAR,
+    EV_ENABLE,
+    NOTE_ATTRIB,
+    NOTE_DELETE,
+    NOTE_EXTEND,
+    NOTE_RENAME,
+    NOTE_WRITE,
+    O_EVTONLY,
+    close,
+    kevent,
+    kevent_t,
+    kqueue,
+    openat,
+    timespec_kevent,
+}
+
 use debounce.{Debouncer, RawEvent, RawEventKind, RenamePairer}
-use linux.c_string_bytes
+use inotify.c_string_bytes
 use poll.{emit_event, emit_raw, flush_pipelines}
 use watch.{Config, Event, EventKind, WatchCmd, WatchError, WatchMode}
 
-priv const AT_FDCWD: i32 = -2
-priv const O_EVTONLY: i32 = 0x8000
-priv const EVFILT_VNODE: i16 = -4
-priv const EV_ADD: u16 = 0x0001
-priv const EV_ENABLE: u16 = 0x0004
-priv const EV_CLEAR: u16 = 0x0020
-
-priv const NOTE_DELETE: u32 = 0x00000001
-priv const NOTE_WRITE: u32 = 0x00000002
-priv const NOTE_EXTEND: u32 = 0x00000004
-priv const NOTE_ATTRIB: u32 = 0x00000008
-priv const NOTE_RENAME: u32 = 0x00000020
-
 priv const KQ_VNODE_FFLAGS: u32 = NOTE_DELETE | NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | NOTE_RENAME
-
-priv struct KEvent : Copy repr(C) {
-    ident: usize,
-    filter: i16,
-    flags: u16,
-    fflags: u32,
-    data: isize,
-    udata: CPtr<u8>,
-}
-
-priv struct Timespec repr(C) {
-    tv_sec: i64,
-    tv_nsec: i64,
-}
-
-extern "C" {
-    fn kqueue(): i32
-    fn kevent(
-        kq: i32,
-        changelist: CPtr<KEvent>,
-        nchanges: i32,
-        eventlist: CPtr<KEvent>,
-        nevents: i32,
-        timeout: CPtr<Timespec>,
-    ): i32
-    fn openat(dirfd: i32, pathname: CPtr<u8>, flags: i32, mode: i32): i32
-    fn close(fd: i32): i32
-}
 
 priv struct KqEntry {
     path: String,
@@ -63,22 +42,22 @@ priv struct KqEntry {
 }
 
 priv fn kq_register_fd(kq: i32, fd: i32): bool {
-    let ev = KEvent {
+    let ev = kevent_t {
         ident: fd as usize,
-        filter: EVFILT_VNODE,
-        flags: EV_ADD | EV_ENABLE | EV_CLEAR,
+        filter: EVFILT_VNODE as i16,
+        flags: (EV_ADD | EV_ENABLE | EV_CLEAR) as u16,
         fflags: KQ_VNODE_FFLAGS,
         data: 0,
-        udata: unsafe { CPtr<u8>.null() },
+        udata: unsafe { CPtr<CVoid>.null() },
     }
     let res = unsafe {
         kevent(
             kq,
-            &ev as CPtr<KEvent>,
+            &ev as CPtr<kevent_t>,
             1,
-            CPtr<KEvent>.null(),
+            CPtr<kevent_t>.null(),
             0,
-            CPtr<Timespec>.null(),
+            CPtr<timespec_kevent>.null(),
         )
     }
     res >= 0
@@ -101,7 +80,7 @@ priv fn kq_add_one(
         Result.Err(_) => return Result.Err(WatchError.NotFound { path: key }),
     }
     let cpath = c_string_bytes(path)
-    let fd = unsafe { openat(AT_FDCWD, (&cpath[0]) as CPtr<u8>, O_EVTONLY, 0) }
+    let fd = unsafe { openat(AT_FDCWD, (&cpath[0]) as CPtr<CChar>, O_EVTONLY, 0) }
     if fd < 0 {
         let no_code: Option<i32> = Option.None
         return Result.Err(WatchError.System {
@@ -222,21 +201,21 @@ fn run_kqueue_loop(
         let mut pairer = RenamePairer.new(config.rename_window)
         let mut debouncer = Debouncer.new(config.debounce)
 
-        let mut ev_buf = List<KEvent>.with_capacity(64)
+        let mut ev_buf = List<kevent_t>.with_capacity(64)
         let mut ei: usize = 0
         while ei < 64 {
-            ev_buf.push(KEvent {
+            ev_buf.push(kevent_t {
                 ident: 0,
                 filter: 0,
                 flags: 0,
                 fflags: 0,
                 data: 0,
-                udata: unsafe { CPtr<u8>.null() },
+                udata: unsafe { CPtr<CVoid>.null() },
             })
             ei = ei + 1
         }
 
-        let ts = Timespec { tv_sec: 0, tv_nsec: 20_000_000 }
+        let ts = timespec_kevent { tv_sec: 0, tv_nsec: 20_000_000 }
         let mut running = true
 
         while running {
@@ -296,11 +275,11 @@ fn run_kqueue_loop(
             let n = unsafe {
                 kevent(
                     kq,
-                    CPtr<KEvent>.null(),
+                    CPtr<kevent_t>.null(),
                     0,
-                    (&mut ev_buf[0]) as CPtr<KEvent>,
+                    (&mut ev_buf[0]) as CPtr<kevent_t>,
                     64,
-                    &ts as CPtr<Timespec>,
+                    &ts as CPtr<timespec_kevent>,
                 )
             }
             let now = Instant.now()

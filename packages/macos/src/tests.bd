@@ -1,0 +1,102 @@
+use std.target.{Os, os}
+
+use errno.{EAGAIN, EINTR, ENOENT, EPERM}
+use files.{
+    AT_FDCWD,
+    EVFILT_VNODE,
+    EV_ADD,
+    O_CLOEXEC,
+    O_EVTONLY,
+    O_NONBLOCK,
+    O_RDONLY,
+    close,
+    iovec,
+    kevent_t,
+    kqueue,
+    pipe,
+    pollfd,
+    read,
+    timespec_kevent,
+    write,
+}
+use memory.{MAP_ANON, MAP_PRIVATE, PROT_READ, PROT_WRITE, _SC_PAGESIZE, sysconf}
+use signals.{SIGINT, SIGTERM, sigaction_}
+use sockets.{
+    AF_INET,
+    AF_INET6,
+    SOCK_STREAM,
+    addrinfo,
+    sockaddr,
+    sockaddr_in,
+    sockaddr_in6,
+    sockaddr_storage,
+    sockaddr_un,
+}
+use threads.{CLOCK_MONOTONIC, clock_gettime, pthread_cond_t, pthread_mutex_t, timespec}
+
+test "macos struct layouts" {
+    assert(pollfd.size() == 8)?
+    assert(pollfd.align() == 4)?
+    assert(kevent_t.size() == 32)?
+    assert(kevent_t.align() == 8)?
+    assert(timespec_kevent.size() == 16)?
+    assert(iovec.size() == 16)?
+    assert(sockaddr.size() == 16)?
+    assert(sockaddr_in.size() == 16)?
+    assert(sockaddr_in6.size() == 28)?
+    assert(sockaddr_un.size() == 106)?
+    assert(sockaddr_storage.size() == 128)?
+    assert(addrinfo.size() == 48)?
+    assert(sigaction_.size() == 16)?
+    assert(timespec.size() == 16)?
+    assert(pthread_mutex_t.size() == 64)?
+    assert(pthread_cond_t.size() == 48)?
+}
+
+test "macos constants" {
+    assert(AT_FDCWD == -2)?
+    assert(O_RDONLY == 0)?
+    assert(O_NONBLOCK == 0x0004)?
+    assert(O_EVTONLY == 0x8000)?
+    assert(O_CLOEXEC == 0x1000000)?
+    assert(EVFILT_VNODE == -4)?
+    assert(EV_ADD == 1)?
+    assert(AF_INET == 2)?
+    assert(AF_INET6 == 30)?
+    assert(SOCK_STREAM == 1)?
+    assert(SIGINT == 2)?
+    assert(SIGTERM == 15)?
+    assert(PROT_READ == 1)?
+    assert(PROT_WRITE == 2)?
+    assert(MAP_PRIVATE == 2)?
+    assert(MAP_ANON == 0x1000)?
+    assert(EPERM == 1)?
+    assert(ENOENT == 2)?
+    assert(EINTR == 4)?
+    assert(EAGAIN == 35)?
+}
+
+test "macos live syscalls" {
+    if os == Os.MacOs {
+        let page_size = unsafe { sysconf(_SC_PAGESIZE) }
+        assert(page_size >= 4096)?
+
+        let mut ts = timespec { tv_sec: 0, tv_nsec: 0 }
+        let rc = unsafe { clock_gettime(CLOCK_MONOTONIC, &mut ts as CPtr<timespec>) }
+        assert(rc == 0)?
+
+        let kq = unsafe { kqueue() }
+        assert(kq >= 0)?
+        assert(unsafe { close(kq) } == 0)?
+
+        let mut fds: [i32; 2] = [0, 0]
+        assert(unsafe { pipe(&mut fds[0] as CPtr<i32>) } == 0)?
+        let msg: [u8; 2] = [111, 107]
+        assert(unsafe { write(fds[1], &msg[0] as CPtr<CVoid>, 2) } == 2)?
+        let mut buf: [u8; 2] = [0, 0]
+        assert(unsafe { read(fds[0], &mut buf[0] as CPtr<CVoid>, 2) } == 2)?
+        assert(buf[0] == 111 && buf[1] == 107)?
+        assert(unsafe { close(fds[0]) } == 0)?
+        assert(unsafe { close(fds[1]) } == 0)?
+    }
+}
