@@ -359,6 +359,7 @@ pub(crate) fn command() -> Command {
             watch(),
             repl(),
             debug(),
+            profile_cmd(),
             fuzz(),
             clean(),
             // Refactor and inspect.
@@ -1418,6 +1419,39 @@ fn repl() -> Command {
                  Debug. The meta-commands (:help lists them) include :type, :ownership, :explain, :load, :ir, \
                  :compile, and :reset. Standard input that is not a terminal disables interactive editing, so a \
                  scripted session is deterministic. The behavior is spec/repl.md.",
+            ),
+    )
+}
+
+fn profile_cmd() -> Command {
+    with_diagnostics(
+        Command::new("profile")
+            .about("Sample a program's CPU time and write a flame graph or profile")
+            .override_usage("burdin profile [file.bd | package directory] [OPTIONS] [-- <program arguments>...]")
+            .arg(target_or_here())
+            .arg(
+                Arg::new("program-args")
+                    .value_name("program arguments")
+                    .num_args(0..)
+                    .last(true)
+                    .help("Arguments passed to the program"),
+            )
+            .args([
+                option("freq", "hz", "Sampling frequency in Hz (default 999, range 1..=100000)"),
+                option("format", "fmt", "Output format: svg (default), folded, speedscope, or pprof"),
+                option("output", "file", "Output file path (short: -o)").short('o'),
+                option("bench", "name", "Profile one benchmark (reuses --profile-time)"),
+                option("test", "name", "Profile one `test` block"),
+                option("perf-data", "file", "Convert a Linux `perf` capture into the chosen format"),
+                release("Profile with the `release` profile"),
+                profile_option(),
+                opt_level(),
+                compile_jobs(),
+            ])
+            .after_help(
+                "Builds the target in the `profiling` profile (optimized, debug info, frame pointers), runs it with \
+                 the sampling runtime linked in, and writes a flame graph or profile report. The behavior is \
+                 spec/profile.md.",
             ),
     )
 }

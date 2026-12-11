@@ -32,6 +32,7 @@ mod cache;
 mod emit;
 mod legalize;
 mod platform;
+mod profrt;
 mod runtime;
 mod split;
 mod taskrt;
@@ -151,6 +152,8 @@ pub struct Options {
     pub library: bool,
     /// Install the allocation-profiling tracking allocator as the default allocator (`burdin run --profile-alloc`).
     pub profile_alloc: bool,
+    /// Link the CPU sampling profiler runtime and force frame pointers on every function (`burdin profile`).
+    pub profile_cpu: bool,
 }
 
 impl Default for Options {
@@ -163,6 +166,7 @@ impl Default for Options {
             package_flags: Vec::new(),
             library: false,
             profile_alloc: false,
+            profile_cpu: false,
             emit_ir: None,
             pgo_ir: None,
             debug: false,
@@ -343,6 +347,10 @@ pub fn emit_object_timed(
     )?;
     cg.undefined_checks = opts.sanitize.undefined;
     cg.sanitized = opts.sanitize.needs_runtime();
+    if opts.profile_cpu && !opts.library {
+        let triple_str = triple.as_str().to_string_lossy();
+        profrt::link(&context, &module, &triple_str)?;
+    }
     cg.program()?;
     cg.finish_debug();
     // Large arrays and structs move into memory before anything reads the module (issue #1156). Exported functions
@@ -354,8 +362,9 @@ pub fn emit_object_timed(
         runtime::define_asan_default_options(&context, &module)?;
     }
     // Panic backtraces unwind through the generated frames: every definition needs an unwind table, in both
-    // profiles, or `backtrace` stops at the first optimized function.
-    add_unwind_tables(&module);
+    // profiles, or `backtrace` stops at the first optimized function. `burdin profile` also forces frame pointers
+    // on every function so the sampling profiler can walk stacks cheaply and signal-safely.
+    add_unwind_tables(&module, opts.profile_cpu);
 
     if let Some(path) = &opts.emit_ir {
         module.print_to_file(path).map_err(|e| e.to_string())?;
@@ -372,6 +381,7 @@ pub fn emit_object_timed(
     let single = opts.bitcode
         || opts.sanitize.instruments()
         || opts.instrument
+        || opts.profile_cpu
         || opts.pgo_ir.is_some()
         || opts.emit_opt_ir.is_some()
         || opts.emit_bitcode.is_some()
@@ -599,7 +609,7 @@ fn set_asm_syntax(syntax: AsmSyntax) -> Result<(), String> {
 /// Marks every defined function `uwtable`: without it LLVM emits no `.eh_frame` entry for a generated function, and
 /// a panic backtrace would stop at the first Burdin frame. On Darwin it also keeps the frame pointer, which
 /// libSystem's `backtrace` needs; the target machine is not created with clang's debug-build frame-pointer policy.
-fn add_unwind_tables(module: &Module<'_>) {
+fn add_unwind_tables(module: &Module<'_>, force_frame_pointers: bool) {
     let context = module.get_context();
     let uwtable = context.create_enum_attribute(Attribute::get_named_enum_kind_id("uwtable"), 1);
     let darwin = module.get_triple().as_str().to_string_lossy().contains("darwin");
@@ -607,7 +617,7 @@ fn add_unwind_tables(module: &Module<'_>) {
     for function in module.get_functions() {
         if function.count_basic_blocks() > 0 {
             function.add_attribute(AttributeLoc::Function, uwtable);
-            if darwin {
+            if darwin || force_frame_pointers {
                 function.add_attribute(AttributeLoc::Function, frame_pointer);
             }
         }

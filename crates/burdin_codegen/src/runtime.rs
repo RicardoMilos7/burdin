@@ -1238,6 +1238,13 @@ fn prepare_process<'ctx>(
         let atexit = libc(module, "atexit", i32_ty.fn_type(&[ptr_ty.into()], false));
         b.build_call(atexit, &[prof_flush.as_global_value().as_pointer_value().into()], "").map_err(llvm_err)?;
     }
+    if let Some(cpu_stop) = module.get_function("burdin_rt_cpu_prof_stop") {
+        let atexit = libc(module, "atexit", i32_ty.fn_type(&[ptr_ty.into()], false));
+        b.build_call(atexit, &[cpu_stop.as_global_value().as_pointer_value().into()], "").map_err(llvm_err)?;
+    }
+    if let Some(cpu_start) = module.get_function("burdin_rt_cpu_prof_start") {
+        b.build_call(cpu_start, &[], "").map_err(llvm_err)?;
+    }
     // The stack guard installs a `SIGSEGV` handler on an alternate stack. A sanitizer runtime does the same for its
     // own reporting, so a sanitized program keeps the sanitizer's handler: replacing it can turn a sanitizer report
     // into a second fault on a stack it does not own (`spec/sanitizers.md`, SAN6).

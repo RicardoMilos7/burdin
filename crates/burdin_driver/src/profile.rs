@@ -212,7 +212,7 @@ pub(crate) fn resolve(target: &Path, requested: Option<&str>, default_name: &str
 }
 
 /// The built-in profile names.
-const BUILT_INS: [&str; 4] = ["dev", "release", "test", "bench"];
+const BUILT_INS: [&str; 5] = ["dev", "release", "test", "bench", "profiling"];
 
 fn is_builtin(name: &str) -> bool {
     BUILT_INS.contains(&name)
@@ -225,6 +225,7 @@ fn builtin(name: &str) -> Option<Profile> {
         // wants it sets `debug = true` (`spec/profiles.md`, BP1).
         "dev" | "test" => (OptLevel::None, false, true, true),
         "release" | "bench" => (OptLevel::O2, false, false, false),
+        "profiling" => (OptLevel::O2, true, false, false),
         _ => return None,
     };
     Some(Profile {

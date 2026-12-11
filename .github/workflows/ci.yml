@@ -380,6 +380,10 @@ jobs:
         if: matrix.part == 'tools-build'
         run: python3 tests/check_profiles.py
 
+      - name: Check CPU profiler
+        if: matrix.part == 'tools-build'
+        run: python3 tests/check_profile.py
+
       # `burdin add` and `burdin.lock`: path and git dependencies (local repositories), the golden manifest and
       # lockfile, `--locked` on a stale lockfile, checksums, and failures that change nothing (issues #238, #239).
       - name: Check burdin add and burdin.lock
@@ -1001,6 +1005,10 @@ jobs:
       - name: Check build profiles
         if: matrix.part == 'tools-build'
         run: python3 tests/check_profiles.py
+
+      - name: Check CPU profiler
+        if: matrix.part == 'tools-build'
+        run: python3 tests/check_profile.py
 
       # `burdin add` and `burdin.lock`: path and git dependencies (local repositories), the golden manifest and
       # lockfile, `--locked` on a stale lockfile, checksums, and failures that change nothing (issues #238, #239).
@@ -1691,6 +1699,10 @@ jobs:
       - name: Check build profiles
         if: matrix.part == 'tools-build'
         run: python tests/check_profiles.py
+
+      - name: Check CPU profiler
+        if: matrix.part == 'tools-build'
+        run: python tests/check_profile.py
 
       # `burdin add` and `burdin.lock`: path and git dependencies (local repositories), the golden manifest and
       # lockfile, `--locked` on a stale lockfile, checksums, and failures that change nothing (issues #238, #239).

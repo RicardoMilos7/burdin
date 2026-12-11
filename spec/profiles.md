@@ -8,7 +8,7 @@ behavior is `spec/profiles.md`; the tests are `tests/check_profiles.py`, plus th
 
 ## BP1. The built-in profiles
 
-Four profiles exist without a manifest:
+Five profiles exist without a manifest:
 
 | Profile | `opt-level` | `debug` | `debug-assertions` | `overflow-checks` | `panic` | Default for |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -16,10 +16,11 @@ Four profiles exist without a manifest:
 | `release` | 2 | false | false | false | abort | `--release` |
 | `test` | 0 | false | true | true | abort | `burdin test` |
 | `bench` | 2 | false | false | false | abort | `burdin bench` |
+| `profiling` | 2 | true | false | false | abort | `burdin profile` |
 
-`test` inherits `dev` and `bench` inherits `release`. Their only difference from their parent is the name, which
-selects the default of a command; the settings are the same. A package customizes a built-in by writing a
-`[profile.<name>]` table; it may change every setting but not `inherits` (BP2).
+`test` inherits `dev`; `bench` and `profiling` inherit `release` (`profiling` turns `debug` on and forces frame
+pointers, `spec/profile.md`, PF2). A package customizes a built-in by writing a `[profile.<name>]` table; it may
+change every setting but not `inherits` (BP2).
 
 `debug` is the source-level debug information `-g` also turns on. It is off in every built-in profile, so a normal
 build is byte-for-byte what it was before profiles existed; `-g` and a profile's `debug = true` both turn it on.
