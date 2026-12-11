@@ -273,7 +273,7 @@ enum IoErrorKind: Copy, Clone, Eq, Debug {
     NotFound  PermissionDenied  AlreadyExists  IsADirectory  NotADirectory  DirectoryNotEmpty
     InvalidInput  InvalidData  UnexpectedEof  Interrupted  BrokenPipe  WouldBlock  TimedOut
     ConnectionRefused  ConnectionReset  ConnectionAborted  NotConnected
-    AddrInUse  AddrNotAvailable  NetworkUnreachable  HostUnreachable  Other
+    AddrInUse  AddrNotAvailable  NetworkUnreachable  HostUnreachable  Unsupported  ResourceBusy  Other
 }
 ```
 
@@ -281,7 +281,7 @@ enum IoErrorKind: Copy, Clone, Eq, Debug {
 `not found`, `permission denied`, `already exists`, `is a directory`, `not a directory`, `directory not empty`,
 `invalid input`, `invalid data`, `unexpected end of file`, `interrupted`, `broken pipe`, `would block`, `timed out`,
 `connection refused`, `connection reset`, `connection aborted`, `not connected`, `address already in use`,
-`address not available`, `network unreachable`, `host unreachable`, and `other`. The message is stable, so a test
+`address not available`, `network unreachable`, `host unreachable`, `unsupported`, `resource busy`, and `other`. The message is stable, so a test
 can compare it.
 
 `IoError.kind()` returns the kind and `IoError.os_code()` returns `Option.Some(code)` when a system call reported the
@@ -312,6 +312,8 @@ The codes that matter are:
 | `AddrNotAvailable` | `EADDRNOTAVAIL` (99 on Linux, 49 on macOS) | `WSAEADDRNOTAVAIL` |
 | `NetworkUnreachable` | `ENETUNREACH` (101 on Linux, 51 on macOS) | `WSAENETUNREACH` |
 | `HostUnreachable` | `EHOSTUNREACH` (113 on Linux, 65 on macOS) | `WSAEHOSTUNREACH` |
+| `Unsupported` | none: `std` reports it itself (a readiness wait on a Windows handle that is not a socket, `io.md` IO9) | none |
+| `ResourceBusy` | none: `std` reports it itself (a second readiness wait on one descriptor, `io.md` IO9) | none |
 | `Other` | every other code | every other code |
 
 The socket primitives also report the resolver's own codes (`EAI_NONAME`, `WSAHOST_NOT_FOUND`) and the Win32 codes

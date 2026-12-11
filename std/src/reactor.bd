@@ -9,14 +9,34 @@
 // The runtime primitives behind this file are `__io_*`, `__pool_submit`, and the scheduler's waiters
 // (`spec/tasks.md`, TK2; `spec/io.md`, IO2). A wait record (`Wait`) is linked by the runtime through its first
 // word and carries its event kind at offset 24, so its layout is fixed.
+//
+// The public surface is the readiness wait for code outside `std` (`spec/io.md`, IO9): `RawFd`, `Interest`,
+// `Ready`, `wait_ready`, and `set_nonblocking`. `std.net` waits through `wait_ready` too, so there is one path.
 
+use fmt.{Debug, Formatter}
+use int.saturating_add
+use io.{IoError, IoErrorKind}
 use option.take
+use target.{Os, os}
 use task.{Waiter, current_worker, sched_lock, sched_unlock, waiter_block, waiter_free, waiter_new, waiter_notify}
+use time.Duration
 
 // The reactor lives as long as the process, so its record comes straight from the C allocator; timer nodes are
 // per wait and go through the program's allocator, so a test's leak check sees them.
 extern "C" {
     priv fn calloc(count: usize, size: usize): CPtr<u8>
+    /// Unix: the readiness probe `wait_ready` makes before it registers, and the whole wait for `Interest.Both` on
+    /// macOS, where it runs on the helper pool. One C symbol has one declaration in a program (E0163), so the entries
+    /// are passed as bytes: a package that declares `poll` too writes this same signature (`spec/io.md`, IO9).
+    priv fn poll(fds: CPtr<u8>, nfds: usize, timeout: i32): i32
+    /// Windows: the readiness probe on a socket. The signature is the task runtime's own declaration.
+    priv fn WSAPoll(fds: CPtr<WsaPollFd>, nfds: u32, timeout: i32): i32
+    priv fn WSAGetLastError(): i32
+    priv fn ioctlsocket(socket: i64, cmd: i32, arg: CPtr<u32>): i32
+    priv fn fcntl(fd: i32, cmd: i32, ...): i32
+    /// The calling thread's `errno`: `__errno_location` on Linux, `__error` on macOS.
+    priv fn __errno_location(): CPtr<i32>
+    priv fn __error(): CPtr<i32>
 }
 
 /// A wait: one task's registration with the reactor. The fields at offsets 0 (`next`) and 24 (`kind`) are read by
@@ -42,12 +62,22 @@ priv struct Timer repr(C) {
     next: CPtr<Timer>,
 }
 
-/// The process-wide reactor: the runtime's event facility, the timer list, and its lock.
+/// The process-wide reactor: the runtime's event facility, the timer list, its lock, and the descriptors a
+/// `wait_ready` call is waiting on.
 priv struct Reactor repr(C) {
     io: CPtr<u8>,
     lock: CPtr<u8>,
     timers: CPtr<Timer>,
     started: usize,
+    /// The descriptors being waited on, one node per `wait_ready` call, guarded by `lock` (IO9: one wait per
+    /// descriptor).
+    claims: CPtr<FdClaim>,
+}
+
+/// One descriptor a `wait_ready` call holds, on that call's stack.
+priv struct FdClaim repr(C) {
+    fd: i64,
+    next: CPtr<FdClaim>,
 }
 
 /// A fresh, unclaimed wait for `fd`; `events` is 1 for readable and 2 for writable, and is ignored for a timer.
@@ -73,6 +103,7 @@ priv fn reactor(): CPtr<Reactor> {
         (*r).lock = __mutex_new()
         (*r).timers = CPtr.null()
         (*r).started = 1
+        (*r).claims = CPtr.null()
         __io_global_set(r as CPtr<u8>)
         __spin_unlock()
         // The thread is started outside the creation lock: it may need the scheduler's lock, which is taken under
@@ -125,6 +156,14 @@ priv fn claim(r: CPtr<Reactor>, w: CPtr<Wait>, kind: i32) {
 /// Returns 0 when the wait is ready; 1 when it timed out; -1 when the reactor could not watch the descriptor.
 /// A descriptor of -1 waits on the timer only.
 priv fn wait_io(fd: i64, events: i32, timeout_nanos: u64): i32 {
+    let mut failure: i32 = 0
+    wait_events(fd, events, timeout_nanos, &mut failure)
+}
+
+/// `wait_io`, which also stores the operating system's code in `failure` when the reactor cannot watch `fd`. The
+/// code is read right after the failed registration, before anything else can overwrite it. Both readiness bits
+/// (`events == 3`) are only passed on Linux and Windows, whose facilities watch both with one registration.
+priv fn wait_events(fd: i64, events: i32, timeout_nanos: u64, failure: &mut i32): i32 {
     unsafe {
         let r = reactor()
         let wait = new_wait(fd)
@@ -136,6 +175,7 @@ priv fn wait_io(fd: i64, events: i32, timeout_nanos: u64): i32 {
         if fd >= 0 {
             let watched = __io_watch((*r).io, fd, events, (&wait) as CPtr<u8>)
             if watched != 0 {
+                *failure = last_os_error()
                 __mutex_lock((*r).lock)
                 timer_unlink(r, (&wait) as CPtr<Wait>)
                 __mutex_unlock((*r).lock)
@@ -360,4 +400,716 @@ priv fn sleep_async(nanos: u64) {
 /// thunk runs on the helper pool, so the calling task parks instead of holding a worker.
 priv fn offload_blocking(code: CPtr<u8>, env: CPtr<u8>) {
     unsafe { offload_raw(code, env) }
+}
+
+// ---- readiness waits for code outside `std` (spec/io.md, IO9) ----------------------------------------------------
+
+/// A raw operating-system descriptor: a file descriptor on Linux and macOS, a `SOCKET` on Windows. It is an `i64` on
+/// every system, so one type holds both. `as_raw_fd` on `TcpStream`, `TcpListener`, `UdpSocket`, and `File` returns
+/// one, and `wait_ready` and `set_nonblocking` take one. The descriptor stays owned by whoever opened it.
+///
+/// ```
+/// let socket = net.UdpSocket.bind("127.0.0.1:0").unwrap()
+/// let fd: RawFd = socket.as_raw_fd()
+/// assert(fd >= 0)
+/// ```
+type RawFd = i64
+
+/// What `wait_ready` waits for (`spec/io.md`, IO9).
+///
+/// ```
+/// let socket = net.UdpSocket.bind("127.0.0.1:0").unwrap()
+/// let ready = wait_ready(socket.as_raw_fd(), Interest.Both, Option.None).unwrap()
+/// assert(ready.writable && !ready.readable)
+/// ```
+enum Interest : Copy, Clone, Eq, Debug {
+    /// Data to read, a connection to accept, or the end of the stream.
+    Readable,
+    /// Room to write, or a connection that finished connecting.
+    Writable,
+    /// Either one: the wait returns when the first is ready.
+    Both,
+}
+
+/// What `wait_ready` found ready. A hang-up or an error condition on the descriptor counts as ready for what was
+/// asked, so the caller's next operation reports it. Readiness is a hint: the operation may still find nothing to do
+/// and return `EAGAIN`, and then the caller waits again.
+///
+/// ```
+/// let socket = net.UdpSocket.bind("127.0.0.1:0").unwrap()
+/// let ready = wait_ready(socket.as_raw_fd(), Interest.Writable, Option.Some(time.Duration.from_secs(5))).unwrap()
+/// assert_eq(ready, Ready { readable: false, writable: true })
+/// ```
+struct Ready : Copy, Clone, Eq, Debug {
+    /// The descriptor can be read without blocking.
+    readable: bool,
+    /// The descriptor can be written without blocking.
+    writable: bool,
+}
+
+/// The `pollfd` of Linux and macOS.
+priv struct PollFd repr(C) {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+
+/// The `WSAPOLLFD` of Windows.
+priv struct WsaPollFd repr(C) {
+    fd: i64,
+    events: i16,
+    revents: i16,
+}
+
+priv const POLLIN: i16 = 0x1
+priv const POLLOUT: i16 = 0x4
+priv const POLLERR: i16 = 0x8
+priv const POLLHUP: i16 = 0x10
+priv const POLLNVAL: i16 = 0x20
+priv const WSA_POLLRDNORM: i16 = 0x100
+priv const WSA_POLLWRNORM: i16 = 0x10
+priv const WSA_POLLERR: i16 = 0x1
+priv const WSA_POLLHUP: i16 = 0x2
+priv const WSA_POLLNVAL: i16 = 0x4
+priv const EINTR: i32 = 4
+priv const EBADF: i32 = 9
+priv const WSAENOTSOCK: i32 = 10038
+priv const F_GETFL: i32 = 3
+priv const F_SETFL: i32 = 4
+/// `FIONBIO` (`0x8004667E`) as the `long` `ioctlsocket` takes.
+priv const FIONBIO: i32 = -2147195266
+priv const I32_MAX: i64 = 2147483647
+
+/// Waits until `fd` is ready for `interest`, or until `timeout` passes (`Option.None` waits forever), and returns what
+/// is ready (`spec/io.md`, IO9). In a task it parks the task, so the worker runs other tasks; outside one it blocks
+/// the thread. `std.net` waits through this function too.
+///
+/// The rules:
+///
+/// * `fd` must be non-blocking (`set_nonblocking`); the wait is for an operation that returned `EAGAIN`.
+/// * A wait is one-shot: when it returns, nothing stays registered. The caller retries its operation and, on another
+///   `EAGAIN`, waits again. Readiness is a hint, so the retry can still find nothing to do; callers loop.
+/// * Only one wait at a time per descriptor: a second `wait_ready` on a descriptor another call is waiting on fails at
+///   once with `IoErrorKind.ResourceBusy`, whatever the interests.
+/// * The caller must not close `fd` while a wait on it is pending. The function is safe (no memory is at stake), but
+///   the wait may then never end, or wake for a descriptor that reuses the number.
+///
+/// A timeout that passes is `IoErrorKind.TimedOut`. A descriptor that is not open is `IoErrorKind.InvalidInput` with
+/// `EBADF` as `os_code()` on Linux and macOS; on Windows the descriptor must be a socket, and anything else (a file,
+/// a pipe, a console, an invalid value) is `IoErrorKind.Unsupported` with `WSAENOTSOCK`. The errors are
+/// `IoError.Net` with the operation `wait for` and the address `descriptor <fd>`.
+///
+/// ```
+/// let listener = net.TcpListener.bind("127.0.0.1:0").unwrap()
+/// let target = listener.local_addr().unwrap().to_text()
+/// let client = net.TcpStream.connect(target.as_str()).unwrap()
+/// let ready = wait_ready(client.as_raw_fd(), Interest.Writable, Option.None).unwrap()
+/// assert(ready.writable)
+/// ```
+fn wait_ready(fd: RawFd, interest: Interest, timeout: Option<Duration>): Result<Ready, IoError> {
+    if fd < 0 {
+        return Result.Err(bad_descriptor("wait for", fd))
+    }
+    let deadline: u64 = match timeout {
+        Option.Some(d) => (__clock(1) as u64).saturating_add(d.as_nanos()),
+        Option.None => 0,
+    }
+    // Starting the reactor first also starts Winsock, which the Windows probe needs.
+    let r = unsafe { reactor() }
+    let mut claim = unsafe { FdClaim { fd: fd, next: CPtr.null() } }
+    let claimed = unsafe { claim_fd(r, (&mut claim) as CPtr<FdClaim>) }
+    if !claimed {
+        return Result.Err(fd_error("wait for", fd, IoErrorKind.ResourceBusy, Option.None))
+    }
+    let result = wait_claimed(fd, interest, deadline)
+    unsafe { release_fd(r, fd) }
+    result
+}
+
+/// Puts `fd` in non-blocking mode (`on`) or back in blocking mode (`spec/io.md`, IO9): `fcntl` with `O_NONBLOCK` on
+/// Linux and macOS, `ioctlsocket` with `FIONBIO` on Windows, where only a socket can be non-blocking and anything else
+/// is `IoErrorKind.Unsupported`. The errors are `IoError.Net` with the operation `set non-blocking mode on`.
+///
+/// ```
+/// let socket = net.UdpSocket.bind("127.0.0.1:0").unwrap()
+/// set_nonblocking(socket.as_raw_fd(), true).unwrap()
+/// ```
+fn set_nonblocking(fd: RawFd, on: bool): Result<(), IoError> {
+    let op = "set non-blocking mode on"
+    if os == Os.Windows {
+        let mut mode: u32 = if on { 1 } else { 0 }
+        let status = unsafe { ioctlsocket(fd, FIONBIO, (&mut mode) as CPtr<u32>) }
+        if status != 0 {
+            let code = last_os_error()
+            if code == WSAENOTSOCK {
+                return Result.Err(fd_error(op, fd, IoErrorKind.Unsupported, Option.Some(code)))
+            }
+            return Result.Err(os_failure(op, fd, code))
+        }
+        Result.Ok(())
+    } else {
+        if fd < 0 || fd > I32_MAX {
+            return Result.Err(bad_descriptor(op, fd))
+        }
+        let flag = o_nonblock()
+        let flags = unsafe { fcntl(fd as i32, F_GETFL) }
+        if flags < 0 {
+            return Result.Err(os_failure(op, fd, last_os_error()))
+        }
+        let without = flags - (flags & flag)
+        let wanted = if on { without + flag } else { without }
+        if wanted != flags && unsafe { fcntl(fd as i32, F_SETFL, wanted) } < 0 {
+            return Result.Err(os_failure(op, fd, last_os_error()))
+        }
+        Result.Ok(())
+    }
+}
+
+/// `O_NONBLOCK`: `0x800` on Linux, `0x4` on macOS.
+priv fn o_nonblock(): i32 {
+    if os == Os.MacOs {
+        4
+    } else {
+        0x800
+    }
+}
+
+/// The wait itself, once `fd` is claimed: probe, register, and probe again after every wake, until something is
+/// ready, the deadline passes, or the reactor cannot watch the descriptor.
+priv fn wait_claimed(fd: RawFd, interest: Interest, deadline: u64): Result<Ready, IoError> {
+    loop {
+        let ready = probe(fd, interest)?
+        if ready.readable || ready.writable {
+            return Result.Ok(ready)
+        }
+        let mut left: u64 = 0
+        if deadline != 0 {
+            let now = __clock(1) as u64
+            if now >= deadline {
+                return Result.Err(fd_error("wait for", fd, IoErrorKind.TimedOut, Option.None))
+            }
+            left = deadline - now
+        }
+        let mut failure: i32 = 0
+        let status = wait_for(fd, interest, left, &mut failure)
+        if status == 1 {
+            return Result.Err(fd_error("wait for", fd, IoErrorKind.TimedOut, Option.None))
+        }
+        if status != 0 {
+            return Result.Err(os_failure("wait for", fd, failure))
+        }
+        // Woken: the next probe says what is ready, and a spurious wake registers again.
+    }
+}
+
+/// One registration and its wait: 0 woken, 1 timed out, -1 failed with the code in `failure`. kqueue registers one
+/// filter per call, and a record reported by two filters would be woken twice, so on macOS `Interest.Both` waits in
+/// `poll` on the helper pool instead (`spec/io.md`, IO9).
+priv fn wait_for(fd: RawFd, interest: Interest, left: u64, failure: &mut i32): i32 {
+    if os == Os.MacOs {
+        if interest == Interest.Both {
+            return wait_both_on_helper(fd, left, failure)
+        }
+    }
+    let events = match interest {
+        Interest.Readable => 1,
+        Interest.Writable => 2,
+        Interest.Both => 3,
+    }
+    wait_events(fd, events, left, failure)
+}
+
+/// macOS: `Interest.Both` as a blocking `poll` on a helper thread. `left` is the time to the deadline, 0 for none.
+priv fn wait_both_on_helper(fd: RawFd, left: u64, failure: &mut i32): i32 {
+    let mut millis: i32 = -1
+    if left > 0 {
+        let rounded = (left / 1_000_000) + 1
+        millis = if rounded > (I32_MAX as u64) { I32_MAX as i32 } else { rounded as i32 }
+    }
+    let fd32 = fd as i32
+    let (n, code) = offload(|| {
+        let mut entry = PollFd { fd: fd32, events: POLLIN | POLLOUT, revents: 0 }
+        let n = unsafe { poll(((&mut entry) as CPtr<PollFd>) as CPtr<u8>, 1, millis) }
+        let code = if n < 0 { last_os_error() } else { 0 }
+        (n, code)
+    })
+    if n > 0 {
+        return 0
+    }
+    if n == 0 {
+        return 1
+    }
+    if code == EINTR {
+        // Interrupted: the caller probes and waits again.
+        return 0
+    }
+    *failure = code
+    -1
+}
+
+/// Asks the system, without waiting, what of `interest` is ready on `fd`.
+priv fn probe(fd: RawFd, interest: Interest): Result<Ready, IoError> {
+    let wants_read = interest != Interest.Writable
+    let wants_write = interest != Interest.Readable
+    if os == Os.Windows {
+        let mut events: i16 = 0
+        if wants_read {
+            events = events | WSA_POLLRDNORM
+        }
+        if wants_write {
+            events = events | WSA_POLLWRNORM
+        }
+        let mut entry = WsaPollFd { fd: fd, events: events, revents: 0 }
+        let n = unsafe { WSAPoll((&mut entry) as CPtr<WsaPollFd>, 1, 0) }
+        if n < 0 {
+            let code = last_os_error()
+            if code == WSAENOTSOCK {
+                return Result.Err(fd_error("wait for", fd, IoErrorKind.Unsupported, Option.Some(code)))
+            }
+            return Result.Err(os_failure("wait for", fd, code))
+        }
+        let got = entry.revents
+        if (got & WSA_POLLNVAL) != 0 {
+            return Result.Err(fd_error("wait for", fd, IoErrorKind.Unsupported, Option.Some(WSAENOTSOCK)))
+        }
+        let alarm = (got & (WSA_POLLERR | WSA_POLLHUP)) != 0
+        Result.Ok(Ready {
+            readable: wants_read && (alarm || (got & WSA_POLLRDNORM) != 0),
+            writable: wants_write && (alarm || (got & WSA_POLLWRNORM) != 0),
+        })
+    } else {
+        if fd > I32_MAX {
+            return Result.Err(bad_descriptor("wait for", fd))
+        }
+        let mut events: i16 = 0
+        if wants_read {
+            events = events | POLLIN
+        }
+        if wants_write {
+            events = events | POLLOUT
+        }
+        let mut entry = PollFd { fd: fd as i32, events: events, revents: 0 }
+        loop {
+            let n = unsafe { poll(((&mut entry) as CPtr<PollFd>) as CPtr<u8>, 1, 0) }
+            if n >= 0 {
+                break
+            }
+            let code = last_os_error()
+            if code != EINTR {
+                return Result.Err(os_failure("wait for", fd, code))
+            }
+        }
+        let got = entry.revents
+        if (got & POLLNVAL) != 0 {
+            return Result.Err(bad_descriptor("wait for", fd))
+        }
+        let alarm = (got & (POLLERR | POLLHUP)) != 0
+        Result.Ok(Ready {
+            readable: wants_read && (alarm || (got & POLLIN) != 0),
+            writable: wants_write && (alarm || (got & POLLOUT) != 0),
+        })
+    }
+}
+
+/// Records that a `wait_ready` call waits on `claim`'s descriptor, or returns false when another call already does.
+priv fn claim_fd(r: CPtr<Reactor>, claim: CPtr<FdClaim>): bool {
+    unsafe {
+        __mutex_lock((*r).lock)
+        let mut cur = (*r).claims
+        while !cur.is_null() {
+            if (*cur).fd == (*claim).fd {
+                __mutex_unlock((*r).lock)
+                return false
+            }
+            cur = (*cur).next
+        }
+        (*claim).next = (*r).claims
+        (*r).claims = claim
+        __mutex_unlock((*r).lock)
+        true
+    }
+}
+
+/// Removes the claim on `fd`. The list holds each descriptor at most once.
+priv fn release_fd(r: CPtr<Reactor>, fd: RawFd) {
+    unsafe {
+        __mutex_lock((*r).lock)
+        let mut prev: CPtr<FdClaim> = CPtr.null()
+        let mut cur = (*r).claims
+        while !cur.is_null() {
+            if (*cur).fd == fd {
+                if prev.is_null() {
+                    (*r).claims = (*cur).next
+                } else {
+                    (*prev).next = (*cur).next
+                }
+                break
+            }
+            prev = cur
+            cur = (*cur).next
+        }
+        __mutex_unlock((*r).lock)
+    }
+}
+
+/// The calling thread's last system error: `errno` on Linux and macOS, `WSAGetLastError` on Windows.
+priv fn last_os_error(): i32 {
+    if os == Os.Windows {
+        unsafe { WSAGetLastError() }
+    } else if os == Os.MacOs {
+        unsafe { *__error() }
+    } else {
+        unsafe { *__errno_location() }
+    }
+}
+
+/// The error of a readiness call on `fd`.
+priv fn fd_error(op: str, fd: RawFd, kind: IoErrorKind, os_code: Option<i32>): IoError {
+    let mut addr = "descriptor ".to_string()
+    addr.push_str(fd.to_string().as_str())
+    IoError.Net { op: op.to_string(), addr: addr, kind: kind, os_code: os_code }
+}
+
+/// The error of a system call that failed on `fd` with `code`. A failure that left no code (0) is `Other` with no
+/// code, as for the process primitives (`spec/errors.md`, ERR10).
+priv fn os_failure(op: str, fd: RawFd, code: i32): IoError {
+    if code == 0 {
+        return fd_error(op, fd, IoErrorKind.Other, Option.None)
+    }
+    fd_error(op, fd, __io_kind(code), Option.Some(code))
+}
+
+/// A descriptor that is not open: `InvalidInput` with `EBADF` on Linux and macOS, `Unsupported` with `WSAENOTSOCK`
+/// on Windows, where only a socket can be waited on.
+priv fn bad_descriptor(op: str, fd: RawFd): IoError {
+    if os == Os.Windows {
+        fd_error(op, fd, IoErrorKind.Unsupported, Option.Some(WSAENOTSOCK))
+    } else {
+        fd_error(op, fd, IoErrorKind.InvalidInput, Option.Some(EBADF))
+    }
+}
+
+// ---- tests: readiness waits (spec/io.md, IO9) -------------------------------------------------------------------
+
+// The raw calls the tests make through `as_raw_fd`. A C symbol has one declaration in a whole program (E0163), so
+// `std` avoids names a program commonly declares with its own types: `send` and `recv` have an `int` result in the
+// Windows task runtime and an `ssize_t` one on Unix, and programs declare `write` with `CPtr<CChar>`. A socket is a
+// file descriptor on Unix, so `writev` and `read` (in the signature the `watch` package uses) reach it there; Windows
+// uses `WSASend` and `WSARecv`.
+extern "C" {
+    priv fn read(fd: i32, buf: CPtr<u8>, count: usize): isize
+    priv fn writev(fd: i32, iov: CPtr<IoVec>, count: i32): isize
+    priv fn _read(fd: i32, buf: CPtr<u8>, count: u32): i32
+    priv fn WSASend(
+        socket: i64,
+        buffers: CPtr<WsaBuf>,
+        count: u32,
+        sent: CPtr<u32>,
+        flags: u32,
+        overlapped: CPtr<u8>,
+        routine: CPtr<u8>,
+    ): i32
+    priv fn WSARecv(
+        socket: i64,
+        buffers: CPtr<WsaBuf>,
+        count: u32,
+        received: CPtr<u32>,
+        flags: CPtr<u32>,
+        overlapped: CPtr<u8>,
+        routine: CPtr<u8>,
+    ): i32
+}
+
+/// The `struct iovec` of Linux and macOS.
+priv struct IoVec repr(C) {
+    base: CPtr<u8>,
+    len: usize,
+}
+
+/// The `WSABUF` of Windows.
+priv struct WsaBuf repr(C) {
+    len: u32,
+    buf: CPtr<u8>,
+}
+
+/// Sends `data` on the socket `fd` with a raw system call and returns the count, or -1 when it failed or would block.
+priv fn raw_send_bytes(fd: RawFd, data: [u8]): i32 {
+    unsafe {
+        let start = (&data[0]) as CPtr<u8>
+        if os == Os.Windows {
+            let mut one = WsaBuf { len: data.len() as u32, buf: start }
+            let mut sent: u32 = 0
+            let status = WSASend(
+                fd,
+                (&mut one) as CPtr<WsaBuf>,
+                1,
+                (&mut sent) as CPtr<u32>,
+                0,
+                CPtr.null(),
+                CPtr.null(),
+            )
+            if status != 0 {
+                -1
+            } else {
+                sent as i32
+            }
+        } else {
+            let mut one = IoVec { base: start, len: data.len() }
+            writev(fd as i32, (&mut one) as CPtr<IoVec>, 1) as i32
+        }
+    }
+}
+
+/// Receives up to `buf.len()` bytes from the socket `fd` into `buf` with a raw system call and returns the count, or -1
+/// when it failed or would block.
+priv fn raw_recv(fd: RawFd, buf: &mut List<u8>): i32 {
+    unsafe {
+        let start = (&mut buf[0]) as CPtr<u8>
+        if os == Os.Windows {
+            let mut one = WsaBuf { len: buf.len() as u32, buf: start }
+            let mut got: u32 = 0
+            let mut flags: u32 = 0
+            let status = WSARecv(
+                fd,
+                (&mut one) as CPtr<WsaBuf>,
+                1,
+                (&mut got) as CPtr<u32>,
+                (&mut flags) as CPtr<u32>,
+                CPtr.null(),
+                CPtr.null(),
+            )
+            if status != 0 {
+                -1
+            } else {
+                got as i32
+            }
+        } else {
+            read(fd as i32, start, buf.len()) as i32
+        }
+    }
+}
+
+/// A connected pair of loopback sockets: the client end and the accepted end.
+priv fn socket_pair(): (net.TcpStream, net.TcpStream) {
+    let listener = net.TcpListener.bind("127.0.0.1:0").unwrap()
+    let target = listener.local_addr().unwrap().to_text()
+    let client = net.TcpStream.connect(target.as_str()).unwrap()
+    let (server, _) = listener.accept().unwrap()
+    (client, server)
+}
+
+/// `n` zero bytes, a buffer for a raw read.
+priv fn zeros(n: usize): List<u8> {
+    let mut out = List<u8>.new()
+    while out.len() < n {
+        out.push(0)
+    }
+    out
+}
+
+/// Sends `text` on the socket `fd` with a raw system call and returns the count.
+priv fn raw_send(fd: RawFd, text: str): i32 {
+    raw_send_bytes(fd, text.as_bytes())
+}
+
+/// Whether two byte views hold the same bytes.
+priv fn same_bytes(a: [u8], b: [u8]): bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let mut i: usize = 0
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+/// The kind of a failed wait, or `Option.None` when it succeeded.
+priv fn failed_kind(result: Result<Ready, IoError>): Option<IoErrorKind> {
+    match result {
+        Result.Ok(_) => Option.None,
+        Result.Err(failure) => Option.Some(failure.kind()),
+    }
+}
+
+// With one worker, a task parked in `wait_ready` must leave the worker to the task that writes; a wait that held
+// the worker would never see the data.
+
+test "wait ready parks the reader until a task writes" {
+    task.set_workers(1)
+    let (client, server) = socket_pair()
+    let reader_fd = server.as_raw_fd()
+    let writer_fd = client.as_raw_fd()
+    let mut ready = Ready { readable: false, writable: false }
+    let mut sent: i32 = 0
+    task.scope(|s| {
+        s.spawn(|| { ready = wait_ready(reader_fd, Interest.Readable, Option.None).unwrap() })
+        s.spawn(|| {
+            time.sleep(Duration.from_millis(20))
+            sent = raw_send(writer_fd, "ping")
+        })
+    })
+    assert_eq(sent, 4)?
+    assert_eq(ready, Ready { readable: true, writable: false })?
+}
+
+test "wait ready times out" {
+    let (_client, server) = socket_pair()
+    let start = time.Instant.now()
+    let waited = wait_ready(server.as_raw_fd(), Interest.Readable, Option.Some(Duration.from_millis(30)))
+    assert_eq(failed_kind(waited), Option.Some(IoErrorKind.TimedOut))?
+    assert(start.elapsed() >= Duration.from_millis(30))?
+    // A zero timeout only probes.
+    let probed = wait_ready(server.as_raw_fd(), Interest.Readable, Option.Some(Duration.zero()))
+    assert_eq(failed_kind(probed), Option.Some(IoErrorKind.TimedOut))?
+}
+
+test "wait ready on an idle socket is writable at once" {
+    let (client, _server) = socket_pair()
+    let fd = client.as_raw_fd()
+    let writable = wait_ready(fd, Interest.Writable, Option.Some(Duration.from_secs(5))).unwrap()
+    assert_eq(writable, Ready { readable: false, writable: true })?
+    let both = wait_ready(fd, Interest.Both, Option.Some(Duration.from_secs(5))).unwrap()
+    assert_eq(both, Ready { readable: false, writable: true })?
+}
+
+// `Interest.Both` returns as soon as either side is ready. The client's send buffer is filled first, so neither side
+// is ready and the wait parks; on macOS it waits in `poll` on a helper thread (IO9).
+
+test "wait ready for both parks until data arrives" {
+    task.set_workers(1)
+    let (client, server) = socket_pair()
+    let waiter_fd = client.as_raw_fd()
+    let writer_fd = server.as_raw_fd()
+    let chunk = zeros(65536)
+    let mut filled = false
+    while !filled {
+        let n = raw_send_bytes(waiter_fd, chunk[0..chunk.len()])
+        filled = n < 0
+    }
+    let mut ready = Ready { readable: false, writable: false }
+    task.scope(|s| {
+        s.spawn(|| { ready = wait_ready(waiter_fd, Interest.Both, Option.Some(Duration.from_secs(5))).unwrap() })
+        s.spawn(|| {
+            time.sleep(Duration.from_millis(20))
+            let _ = raw_send(writer_fd, "x")
+        })
+    })
+    assert(ready.readable)?
+}
+
+test "wait ready on an invalid descriptor" {
+    let negative = failed_kind(wait_ready(-1, Interest.Writable, Option.None))
+    match wait_ready(1_000_000, Interest.Readable, Option.None) {
+        Result.Ok(_) => assert(false)?,
+        Result.Err(failure) => {
+            if os == Os.Windows {
+                assert_eq(failure.kind(), IoErrorKind.Unsupported)?
+                assert_eq(failure.os_code(), Option.Some(WSAENOTSOCK))?
+                assert_eq(negative, Option.Some(IoErrorKind.Unsupported))?
+            } else {
+                assert_eq(failure.kind(), IoErrorKind.InvalidInput)?
+                assert_eq(failure.os_code(), Option.Some(EBADF))?
+                assert_eq(format("{failure}"), "cannot wait for descriptor 1000000: invalid input".to_string())?
+                assert_eq(negative, Option.Some(IoErrorKind.InvalidInput))?
+            }
+        }
+    }
+}
+
+// On Windows the reactor polls sockets only, so a file descriptor is `Unsupported`; on Linux and macOS a regular file
+// is always ready, as `poll` reports it.
+
+test "wait ready on a file" {
+    let path = "burdin-reactor-wait-file.txt"
+    fs.write(path, "abc".as_bytes()).unwrap()
+    let file = fs.File.open(path).unwrap()
+    let waited = wait_ready(file.as_raw_fd(), Interest.Readable, Option.Some(Duration.from_secs(5)))
+    if os == Os.Windows {
+        assert_eq(failed_kind(waited), Option.Some(IoErrorKind.Unsupported))?
+        match set_nonblocking(file.as_raw_fd(), true) {
+            Result.Ok(()) => assert(false)?,
+            Result.Err(failure) => assert_eq(failure.kind(), IoErrorKind.Unsupported)?,
+        }
+    } else {
+        assert_eq(waited.unwrap(), Ready { readable: true, writable: false })?
+    }
+    file.close().unwrap()
+    fs.remove_file(path).unwrap()
+}
+
+// IO9: one wait per descriptor. A second wait on a descriptor a parked task is waiting on fails at once.
+
+test "wait ready rejects a second wait on one descriptor" {
+    task.set_workers(1)
+    let (client, server) = socket_pair()
+    let reader_fd = server.as_raw_fd()
+    let writer_fd = client.as_raw_fd()
+    let mut first = Ready { readable: false, writable: false }
+    let mut second: Option<IoErrorKind> = Option.None
+    task.scope(|s| {
+        s.spawn(|| { first = wait_ready(reader_fd, Interest.Readable, Option.Some(Duration.from_secs(5))).unwrap() })
+        s.spawn(|| {
+            time.sleep(Duration.from_millis(20))
+            second = failed_kind(wait_ready(reader_fd, Interest.Writable, Option.Some(Duration.from_secs(1))))
+            let _ = raw_send(writer_fd, "x")
+        })
+    })
+    assert_eq(second, Option.Some(IoErrorKind.ResourceBusy))?
+    assert(first.readable)?
+    // The claim is released: the descriptor can be waited on again.
+    let again = wait_ready(reader_fd, Interest.Readable, Option.Some(Duration.from_secs(1))).unwrap()
+    assert(again.readable)?
+}
+
+test "as raw fd round trips through a raw send and receive" {
+    let (client, server) = socket_pair()
+    assert_eq(raw_send(client.as_raw_fd(), "raw"), 3)?
+    let fd = server.as_raw_fd()
+    let _ = wait_ready(fd, Interest.Readable, Option.Some(Duration.from_secs(5))).unwrap()
+    let mut buf = zeros(8)
+    let n = raw_recv(fd, &mut buf)
+    assert_eq(n, 3)?
+    assert(same_bytes(buf[0..3], "raw".as_bytes()))?
+    // The stream still works through `std` after the raw calls.
+    let mut more = List<u8>.new()
+    let _ = raw_send(client.as_raw_fd(), "ok")
+    let mut server = server
+    let got = server.read(&mut more, 8).unwrap()
+    assert_eq(got, 2)?
+}
+
+test "as raw fd round trips through a raw read on a file" {
+    let path = "burdin-reactor-raw-read.txt"
+    fs.write(path, "hello".as_bytes()).unwrap()
+    let file = fs.File.open(path).unwrap()
+    let mut buf = zeros(8)
+    let fd = file.as_raw_fd() as i32
+    let n = if os == Os.Windows {
+        unsafe { _read(fd, (&mut buf[0]) as CPtr<u8>, 8) }
+    } else {
+        unsafe { read(fd, (&mut buf[0]) as CPtr<u8>, 8) as i32 }
+    }
+    assert_eq(n, 5)?
+    assert(same_bytes(buf[0..5], "hello".as_bytes()))?
+    file.close().unwrap()
+    fs.remove_file(path).unwrap()
+}
+
+test "set nonblocking on a socket" {
+    let (client, _server) = socket_pair()
+    let fd = client.as_raw_fd()
+    set_nonblocking(fd, false).unwrap()
+    set_nonblocking(fd, true).unwrap()
+    // Non-blocking again: nothing to read is `EAGAIN`, not a wait.
+    let mut buf = zeros(4)
+    let n = raw_recv(fd, &mut buf)
+    assert_eq(n, -1)?
+    match set_nonblocking(-1, true) {
+        Result.Ok(()) => assert(false)?,
+        Result.Err(failure) => assert(failure.os_code().is_some())?,
+    }
 }

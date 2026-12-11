@@ -55,7 +55,8 @@ extern "C" {
     fn inotify_init1(flags: i32): i32
     fn inotify_add_watch(fd: i32, pathname: CPtr<u8>, mask: u32): i32
     fn inotify_rm_watch(fd: i32, wd: i32): i32
-    fn poll(fds: CPtr<PollFd>, nfds: usize, timeout: i32): i32
+    // The standard library declares `poll` with a byte pointer, and a C symbol has one declaration per program.
+    fn poll(fds: CPtr<u8>, nfds: usize, timeout: i32): i32
     fn read(fd: i32, buf: CPtr<u8>, count: usize): isize
     fn close(fd: i32): i32
 }
@@ -255,7 +256,7 @@ fn run_inotify_loop(
             }
 
             let mut pfd = PollFd { fd: fd, events: POLLIN, revents: 0 }
-            let ready = unsafe { poll(&mut pfd as CPtr<PollFd>, 1, 20) }
+            let ready = unsafe { poll((&mut pfd as CPtr<PollFd>) as CPtr<u8>, 1, 20) }
             let now = Instant.now()
 
             if ready > 0 && (pfd.revents & POLLIN) != 0 {
