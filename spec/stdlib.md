@@ -1709,6 +1709,7 @@ struct File {
     fn create(path: str): Result<File, IoError>        // write, create, and truncate
     fn sync_all(self): Result<(), IoError>
     fn set_len(mut self, size: u64): Result<(), IoError>
+    fn as_raw_fd(self): RawFd                          // the C runtime descriptor (io.md IO9)
     fn close(own self): Result<(), IoError>            // reports the error a drop would discard
 }
 File: Read     // read(mut buf: List<u8>, max: usize): Result<usize, IoError>
@@ -2279,7 +2280,7 @@ enum IoErrorKind: Copy, Clone, Eq, Debug {
     NotFound  PermissionDenied  AlreadyExists  IsADirectory  NotADirectory  DirectoryNotEmpty
     InvalidInput  InvalidData  UnexpectedEof  Interrupted  BrokenPipe  WouldBlock  TimedOut
     ConnectionRefused  ConnectionReset  ConnectionAborted  NotConnected
-    AddrInUse  AddrNotAvailable  NetworkUnreachable  HostUnreachable  Other
+    AddrInUse  AddrNotAvailable  NetworkUnreachable  HostUnreachable  Unsupported  ResourceBusy  Other
 }
 IoErrorKind: Display { fn fmt(self, mut f: Formatter) }   // "not found", "permission denied", ...
 
@@ -2339,6 +2340,7 @@ struct TcpListener {
     fn bind(addr: str): Result<TcpListener, IoError>
     fn accept(self): Result<(TcpStream, SocketAddr), IoError>
     fn local_addr(self): Result<SocketAddr, IoError>
+    fn as_raw_fd(self): RawFd
     fn close(own self): Result<(), IoError>
 }
 
@@ -2352,6 +2354,7 @@ struct TcpStream {
     fn set_nodelay(self, on: bool): Result<(), IoError>
     fn shutdown_read(mut self): Result<(), IoError>
     fn shutdown_write(mut self): Result<(), IoError>
+    fn as_raw_fd(self): RawFd
     fn close(own self): Result<(), IoError>
 }
 TcpStream: Read      // read, read_exact, read_to_end, read_to_string
@@ -2363,6 +2366,7 @@ struct UdpSocket {
     fn send_to(self, data: [u8], addr: str): Result<usize, IoError>
     fn local_addr(self): Result<SocketAddr, IoError>
     fn set_read_timeout(mut self, Option<Duration>)
+    fn as_raw_fd(self): RawFd
     fn close(own self): Result<(), IoError>
 }
 
@@ -2371,9 +2375,27 @@ fn lookup_host(host: str, port: u16): Result<List<SocketAddr>, IoError>
 
 An address is `host:port`; port 0 asks the system for a free port, which `local_addr` reports. The sockets are
 IPv4 only. Every call looks blocking and parks the calling task (or blocks the calling thread); the reactor and the
-helper pool that make that work are `spec/io.md` IO1-IO8. A socket is `Send` and `Sync` because its state is in the
+helper pool that make that work are `spec/io.md` IO1-IO9. A socket is `Send` and `Sync` because its state is in the
 kernel and its value is a descriptor; `TcpStream` and `UdpSocket` implement `Read`/`Write` where the interface
 applies. A failure is `IoError.Net { op, addr, kind, os_code }`, with the network kinds of ERR11.
+
+### Readiness waits for packages (`std.reactor`, issue #1356)
+
+```
+type RawFd = i64                                   // a file descriptor on Unix, a SOCKET on Windows
+enum Interest: Copy, Clone, Eq, Debug { Readable, Writable, Both }
+struct Ready: Copy, Clone, Eq, Debug { readable: bool, writable: bool }
+fn wait_ready(fd: RawFd, interest: Interest, timeout: Option<Duration>): Result<Ready, IoError>
+fn set_nonblocking(fd: RawFd, on: bool): Result<(), IoError>
+```
+
+`wait_ready` waits until a non-blocking descriptor is ready, parking only the calling task (or blocking the thread
+outside one), and returns what is ready; it is the path `std.net` waits through. A wait is one-shot and readiness is a
+hint, so callers retry their operation and wait again on `EAGAIN`. A timeout is `IoErrorKind.TimedOut`, a second wait
+on a descriptor already being waited on is `IoErrorKind.ResourceBusy`, a descriptor that is not open is `InvalidInput`
+with `EBADF`, and on Windows anything but a socket is `Unsupported`. The caller must not close the descriptor while a
+wait is pending. `as_raw_fd` on `TcpListener`, `TcpStream`, `UdpSocket`, and `File` hands `std`'s own objects to
+operating-system calls; the object keeps owning the descriptor. The exact rules are `io.md` IO9.
 
 **Cost (issue #1037).** `to_text` (and so `SocketAddr`'s `Display`) writes the digits straight into one buffer
 reserved for the longest address, `255.255.255.255:65535`, so it allocates once, with no `String` per number.

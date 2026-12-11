@@ -11,7 +11,7 @@ use fmt.{Debug, Formatter}
 use io.{IoError, IoErrorKind, read_to_string, write_file}
 use iter.Iterator
 use path.Path
-use reactor.offload
+use reactor.{RawFd, offload}
 use rw.{BufReader, BufWriter, COPY_CHUNK, Read, Seek, SeekFrom, Write}
 use sort.sort_by
 use target.{Os, os}
@@ -1216,6 +1216,20 @@ File {
                 })
             }
         }
+    }
+
+    /// The file's descriptor, for a package that hands it to an operating-system call (`spec/io.md`, IO9): the C
+    /// runtime's descriptor on every system (a `_open` descriptor on Windows, not a `HANDLE`). The `File` still owns
+    /// it: do not close it, and keep the `File` alive while the descriptor is in use.
+    ///
+    /// ```
+    /// let f = File.create("burdin-doc-raw-fd.txt").unwrap()
+    /// assert(f.as_raw_fd() >= 0)
+    /// f.close().unwrap()
+    /// remove_file("burdin-doc-raw-fd.txt").unwrap()
+    /// ```
+    fn as_raw_fd(&self): RawFd {
+        self.fd as i64
     }
 
     /// Closes the file and reports a failure that `Drop` would discard. The handle is moved, so it cannot be used

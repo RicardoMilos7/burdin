@@ -18,7 +18,7 @@ pub enum Platform {
 }
 
 /// The portable kinds, in the order `std.io.IoErrorKind` declares them (`spec/errors.md`, ERR11).
-pub const KINDS: [&str; 22] = [
+pub const KINDS: [&str; 24] = [
     "NotFound",
     "PermissionDenied",
     "AlreadyExists",
@@ -40,6 +40,8 @@ pub const KINDS: [&str; 22] = [
     "AddrNotAvailable",
     "NetworkUnreachable",
     "HostUnreachable",
+    "Unsupported",
+    "ResourceBusy",
     "Other",
 ];
 

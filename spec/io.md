@@ -1,9 +1,10 @@
 # Asynchronous I/O: the reactor, the helper pool, and `blocking` extern functions
 
 Milestone 2.4 (issue #220) makes I/O inside a task look blocking while pausing only that task. This page is the exact
-behavior and the decisions behind it; the tests are `tests/s2_io/`. Rule IDs are IO1-IO8. The surface is `std.net`
-(`TcpListener`, `TcpStream`, `UdpSocket`, `SocketAddr`, `lookup_host`), the reactor in `std/src/reactor.bd`, the
-socket primitives in the compiler's runtime, and the `blocking` marker on an `extern` declaration.
+behavior and the decisions behind it; the tests are `tests/s2_io/`. Rule IDs are IO1-IO9. The surface is `std.net`
+(`TcpListener`, `TcpStream`, `UdpSocket`, `SocketAddr`, `lookup_host`), the reactor in `std/src/reactor.bd` with its
+public readiness wait (`wait_ready`, IO9), the socket primitives in the compiler's runtime, and the `blocking` marker on
+an `extern` declaration.
 
 ```
 let listener = net.TcpListener.bind("127.0.0.1:0")?     // a real port, chosen by the system
@@ -182,8 +183,8 @@ fn lookup_host(host: str, port: u16): Result<List<SocketAddr>, IoError>
 * The descriptor is always non-blocking. The operations map onto the C calls (`socket`, `bind`, `listen`, `accept`,
   `connect`, `send`/`sendto`, `recv`/`recvfrom`, `shutdown`, `setsockopt`), and their result convention is
   `>= 0` success (bytes, a descriptor, or zero), `-1` would-block or connect-in-progress, `-2` failure with the
-  system code in a thread-local slot that `__net_last_error()` reports. `std` loops on `-1`: it registers the
-  descriptor with the reactor (`readable` or `writable`) and retries when it is woken.
+  system code in a thread-local slot that `__net_last_error()` reports. `std` loops on `-1`: it waits with the public
+  `reactor.wait_ready` (`Readable` or `Writable`, IO9) and retries when it is woken.
 * `connect` is non-blocking; when it returns in progress, the task waits for writability and then reads `SO_ERROR`
   (`__net_error`) to learn whether the connection was established or refused. `connect_timeout(addr, timeout)` puts
   a deadline on that wait: when it passes the attempt is abandoned, its socket is closed, and the call reports
@@ -255,11 +256,109 @@ Tests: `std/src/time.bd` (`sleep parks the task`, `sleep lasts at least the requ
 * **Cancellation does not exist.** A wait ends when the event arrives, the deadline passes, or the program ends. There
   is no way for another task to cancel a pending read.
 * **One reactor, one process.** There is no way to choose a backend, size the pool, or run a second event loop.
+  Packages reach the reactor only through the readiness wait of IO9.
 * **The file pool is FIFO and unbounded.** A job for every pending file operation, on the same few threads. A very
   large file is copied through the caller's buffer as the stages read it. Only `fs.copy_file` asks the system to copy
   (`copy_file_range` on Linux, `fcopyfile` on macOS); other code has no `sendfile`-style zero copy.
 * **Windows' readiness path is `WSAPoll`**, not overlapped completion per operation (IO2); the completion port is used
   for the helper calls and the wakeup.
+
+## IO9. A public readiness wait on a raw descriptor (decision, issue #1356)
+
+Packages that make their own system calls on a non-blocking descriptor (an `io_uring` eventfd, a serial port, a
+`sendfile` on a socket) need the reactor too, so `std.reactor` exposes the wait `std.net` uses:
+
+```
+type RawFd = i64                                     // a file descriptor on Unix, a SOCKET on Windows
+enum Interest { Readable, Writable, Both }
+struct Ready { readable: bool, writable: bool }
+fn wait_ready(fd: RawFd, interest: Interest, timeout: Option<Duration>): Result<Ready, IoError>
+fn set_nonblocking(fd: RawFd, on: bool): Result<(), IoError>
+TcpListener.as_raw_fd(self): RawFd    TcpStream.as_raw_fd(self): RawFd
+UdpSocket.as_raw_fd(self): RawFd      File.as_raw_fd(self): RawFd
+```
+
+```
+loop {
+    let n = unsafe { recv(fd, buf, len, 0) }
+    if n >= 0 { return Result.Ok(n) }
+    if errno() != EAGAIN { return Result.Err(...) }
+    let _ = reactor.wait_ready(fd, reactor.Interest.Readable, Option.None)?   // parks only this task
+}
+```
+
+The decisions:
+
+* **The module and the names.** The wait lives in `std.reactor`, next to the reactor it registers with, as one function
+  with an `Interest` rather than a `wait_readable`/`wait_writable` pair, because a caller sometimes needs either side
+  (`Both`).
+* **`RawFd` is an `i64` on every system.** It holds a Unix descriptor and a Windows `SOCKET` alike, which is what
+  `std.net` already stores, so a socket's `as_raw_fd` is its own field. `File.as_raw_fd` is the C runtime's
+  descriptor (on Windows a `_open` descriptor, not a `HANDLE`). The object that returned it still owns it.
+* **The call is safe, with a documented rule.** The caller must not close a descriptor while a wait on it is pending.
+  Breaking the rule cannot corrupt memory: the wait record lives on the waiting task's stack until the wait ends, and
+  `std` never touches a descriptor after the wait returns. What breaks is the wait itself: closing a descriptor
+  removes it from `epoll` and `kqueue` without an event, so the wait may never end (or end only at its deadline), and
+  a descriptor that reuses the number may wake it. An `unsafe` function would put the burden on every call site for a
+  hazard that is a hang, not undefined behavior.
+* **One wait per descriptor.** A second `wait_ready` on a descriptor that another call is waiting on fails at once with
+  `IoErrorKind.ResourceBusy`, whatever the two interests are. `epoll` and the Windows table key a registration by
+  descriptor, so a second registration would silently replace the first and leave its task parked forever; supporting
+  it needs a waiter list per descriptor, which is a change to the reactor's design (IO8). The reactor keeps the
+  claimed descriptors in a list under its lock. This applies to `std.net` too: two tasks accepting on one shared
+  `TcpListener` at once used to hang the first; the second now reports `ResourceBusy`.
+
+The semantics:
+
+* The descriptor must be **non-blocking** (`set_nonblocking`), and the wait is for an operation that returned
+  `EAGAIN`/`EWOULDBLOCK`.
+* `wait_ready` first **probes** the descriptor without waiting (`poll`, or `WSAPoll`, with a zero timeout) and returns
+  at once when something is ready. Otherwise it registers a **one-shot** wait (IO2), parks the task (or blocks the
+  thread, IO1), and probes again when it is woken; a wake that finds nothing ready registers again. When it returns,
+  nothing stays registered, so the caller retries its operation and, on another `EAGAIN`, waits again.
+* **Readiness is a hint.** The retry can still find nothing to do (another reader took the data, or the system woke
+  the wait spuriously), so callers loop. A hang-up or an error condition counts as ready for what was asked, so the
+  retried operation reports it.
+* `Ready` says what is ready, limited to the interest: a `Readable` wait never reports `writable`.
+* `timeout` is a deadline on the reactor's timer list (IO7); `Option.None` waits forever, and `Duration.zero()` only
+  probes. A deadline that passes is `IoErrorKind.TimedOut` with no OS code.
+* A descriptor that is not open (a negative number, or one `poll` reports as `POLLNVAL`) is `IoErrorKind.InvalidInput`
+  with `os_code() == Option.Some(EBADF)` on Linux and macOS. A registration the system refuses is the system's own
+  code (`__io_kind`, ERR11); the `epoll` backend reports the failure of its re-registration, which it used to
+  ignore. A regular file is always ready on Unix (`poll` says so), so a wait on one returns at once.
+* The errors are `IoError.Net` with the operation `wait for` (or `set non-blocking mode on`) and the address
+  `descriptor <fd>`: `cannot wait for descriptor 7: timed out`. `std.net` replaces the operation and address with its
+  own, so its messages are unchanged.
+
+Per platform:
+
+* **Linux** registers `EPOLLIN`, `EPOLLOUT`, or both in one `epoll` registration.
+* **macOS** registers one `kqueue` filter for `Readable` or `Writable`. `kqueue` has one filter per direction, and a
+  wait record reported by two filters would be woken twice, so `Interest.Both` runs a blocking `poll` on the helper
+  pool (IO3) instead: the task still parks, but a helper thread is held for the length of the wait.
+* **Windows** polls sockets with `WSAPoll` (IO2), which cannot wait on other handles. `wait_ready` takes a socket and
+  reports anything else (a file, a pipe, a console, an invalid value) as `IoErrorKind.Unsupported` with
+  `os_code() == Option.Some(WSAENOTSOCK)`; `set_nonblocking` does the same, because `ioctlsocket` only takes a socket.
+  Other handles keep using `blocking` extern functions (IO4). Waiting on them through the completion port belongs with
+  overlapped I/O on Windows.
+
+**The C declarations `std` adds.** A C symbol has one declaration in a whole program (E0163), so every `extern` in
+`std` constrains the programs that declare the same symbol. `std/src/reactor.bd` keeps to names a program rarely
+declares, in their plain C shapes: `poll(fds: CPtr<u8>, nfds: usize, timeout: i32): i32` (the entries as bytes, so no
+`std` struct leaks into the signature; the `watch` package declares the same), `fcntl(fd: i32, cmd: i32, ...): i32`,
+`__errno_location`/`__error`, and on Windows `WSAPoll`, `WSAGetLastError`, and `ioctlsocket` in the task runtime's
+shapes. Its tests reach a socket with `read` (in the `watch` package's shape), `writev`, `_read`, `WSASend`, and
+`WSARecv`, never `send`, `recv`, or `write`: the runtime declares `send` and `recv` with an `int` result on Windows
+and an `ssize_t` one on Unix, and programs declare `write` with `CPtr<CChar>`.
+
+Not provided: edge-triggered or persistent registrations, a public event loop, or a choice of backend (IO8).
+
+Tests: `std/src/reactor.bd` (`wait ready parks the reader until a task writes`: one worker, the reader wakes when
+another task writes; `wait ready times out`; `wait ready on an idle socket is writable at once`; `wait ready for both
+parks until data arrives`: a full send buffer, so the `Both` wait parks; `wait ready on an invalid descriptor`; `wait
+ready on a file`: `Unsupported` on Windows, ready on Unix; `wait ready rejects a second wait on one descriptor`; `as raw
+fd round trips through a raw send and receive`: `write` and `read` on Unix, `WSASend` and `WSARecv` on Windows; `as raw fd round trips through a raw read on a file`; `set nonblocking on a
+socket`), and `s2_io/stress_connections` with `std.net` waiting through `wait_ready`.
 
 ## Tests
 
@@ -272,3 +371,4 @@ Tests: `std/src/time.bd` (`sleep parks the task`, `sleep lasts at least the requ
 | IO5 | `std/src/net.bd`, `s2_io/stress_connections`, `s2_io/net_borrow_conflict`, `s2_io/net_view_channel` |
 | IO6 | `std/src/net.bd` (`lookup host parks`) |
 | IO7 | `std/src/time.bd`, `std/src/channel.bd` (`select watchdog`) |
+| IO9 | `std/src/reactor.bd` (the `wait ready` and `as raw fd` tests), `std/src/net.bd`, `s2_io/stress_connections` |

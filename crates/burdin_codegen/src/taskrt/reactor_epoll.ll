@@ -116,11 +116,15 @@ entry:
   %ok = icmp eq i32 %r, 0
   br i1 %ok, label %done, label %exists
 exists:
-  ; A descriptor that is still registered (a stale registration the caller re-arms) is updated instead.
+  ; A descriptor that is still registered (a stale registration the caller re-arms) is updated instead. When the
+  ; update fails too, the descriptor cannot be watched at all (closed, or a kind epoll refuses), and `errno` holds
+  ; the reason for the caller (`spec/io.md`, IO9).
   %r2 = call i32 @epoll_ctl(i32 %epfd, i32 3, i32 %fd32, ptr %ev)
+  %ok2 = icmp eq i32 %r2, 0
+  %mod = select i1 %ok2, i32 0, i32 -1
   br label %done
 done:
-  %last = phi i32 [ 0, %exists ], [ 0, %entry ]
+  %last = phi i32 [ %mod, %exists ], [ 0, %entry ]
   ret i32 %last
 }
 

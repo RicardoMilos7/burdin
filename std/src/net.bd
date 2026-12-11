@@ -10,15 +10,15 @@
 use encoding.{from_utf8, to_utf8}
 use fmt.{Debug, Display, Formatter}
 use io.{IoError, IoErrorKind}
-use reactor.{offload, wait_io}
+use reactor.{Interest, RawFd, offload, wait_io, wait_ready}
 use rw.{Read, Write}
 use text.chars
 use time.Duration
 
-/// The event mask the reactor wants: the socket is readable.
-priv const READABLE: i32 = 1
-/// The event mask the reactor wants: the socket is writable.
-priv const WRITABLE: i32 = 2
+/// What a socket waits for when it is readable.
+priv const READABLE: Interest = Interest.Readable
+/// What a socket waits for when it is writable.
+priv const WRITABLE: Interest = Interest.Writable
 /// The backlog `bind` gives `listen`.
 priv const BACKLOG: i32 = 128
 
@@ -279,28 +279,32 @@ priv fn write_backoff(deadline: u64) {
     let _ = wait_io(-1, 0, nanos)
 }
 
-/// Waits for a socket event. `0` is ready, `1` timed out, and `-1` is a reactor failure.
-priv fn wait_socket(fd: i64, events: i32, deadline: u64, op: str, addr: str): Result<(), IoError> {
-    let remaining = remaining(deadline)
-    if deadline != 0 && remaining == 0 {
-        return Result.Err(
-            IoError.Net {
-                op: op.to_string(),
-                addr: addr.to_string(),
-                kind: IoErrorKind.TimedOut,
-                os_code: Option.None,
-            },
-        )
+/// Waits for a socket event through the public readiness wait (`reactor.wait_ready`, `spec/io.md` IO9), so `std`
+/// and packages share one path. A failure names the socket operation and its address.
+priv fn wait_socket(fd: i64, interest: Interest, deadline: u64, op: str, addr: str): Result<(), IoError> {
+    let mut timeout: Option<Duration> = Option.None
+    if deadline != 0 {
+        let remaining = remaining(deadline)
+        if remaining == 0 {
+            return Result.Err(
+                IoError.Net {
+                    op: op.to_string(),
+                    addr: addr.to_string(),
+                    kind: IoErrorKind.TimedOut,
+                    os_code: Option.None,
+                },
+            )
+        }
+        timeout = Option.Some(Duration.from_nanos(remaining))
     }
-    match wait_io(fd, events, remaining) {
-        0 => Result.Ok(()),
-        1 => Result.Err(IoError.Net {
+    match wait_ready(fd, interest, timeout) {
+        Result.Ok(_) => Result.Ok(()),
+        Result.Err(failure) => Result.Err(IoError.Net {
             op: op.to_string(),
             addr: addr.to_string(),
-            kind: IoErrorKind.TimedOut,
-            os_code: Option.None,
+            kind: failure.kind(),
+            os_code: failure.os_code(),
         }),
-        _ => Result.Err(net_failure(op, addr)),
     }
 }
 
@@ -394,6 +398,18 @@ TcpListener {
                 Option.None => Result.Err(net_failure("local address", "the listener")),
             }
         }
+    }
+
+    /// The socket's descriptor, for a package that hands it to an operating-system call (`spec/io.md`, IO9). The socket
+    /// still owns it: do not close it, and keep the socket alive while the descriptor is in use. It is non-blocking,
+    /// so a call that would block returns `EAGAIN` (`WSAEWOULDBLOCK`), and `reactor.wait_ready` waits for it.
+    ///
+    /// ```
+    /// let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    /// assert(listener.as_raw_fd() >= 0)
+    /// ```
+    fn as_raw_fd(&self): RawFd {
+        self.fd
     }
 
     /// Closes the socket and reports a failure.
@@ -648,6 +664,20 @@ TcpStream {
         self.shutdown(1, "shutdown")
     }
 
+    /// The socket's descriptor, for a package that hands it to an operating-system call (`spec/io.md`, IO9). The socket
+    /// still owns it: do not close it, and keep the socket alive while the descriptor is in use. It is non-blocking,
+    /// so a call that would block returns `EAGAIN` (`WSAEWOULDBLOCK`), and `reactor.wait_ready` waits for it.
+    ///
+    /// ```
+    /// let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    /// let text = listener.local_addr().unwrap().to_text()
+    /// let client = TcpStream.connect(text.as_str()).unwrap()
+    /// assert(client.as_raw_fd() != listener.as_raw_fd())
+    /// ```
+    fn as_raw_fd(&self): RawFd {
+        self.fd
+    }
+
     /// Closes the socket and reports a failure.
     ///
     /// ```
@@ -867,6 +897,18 @@ UdpSocket {
             }
             wait_socket(self.fd, READABLE, deadline, "receive", "the socket")?
         }
+    }
+
+    /// The socket's descriptor, for a package that hands it to an operating-system call (`spec/io.md`, IO9). The socket
+    /// still owns it: do not close it, and keep the socket alive while the descriptor is in use. It is non-blocking,
+    /// so a call that would block returns `EAGAIN` (`WSAEWOULDBLOCK`), and `reactor.wait_ready` waits for it.
+    ///
+    /// ```
+    /// let s = UdpSocket.bind("127.0.0.1:0").unwrap()
+    /// assert(s.as_raw_fd() >= 0)
+    /// ```
+    fn as_raw_fd(&self): RawFd {
+        self.fd
     }
 
     /// Closes the socket and reports a failure.

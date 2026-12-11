@@ -35,6 +35,8 @@ enum IoErrorKind : Copy, Clone, Eq, Debug {
     AddrNotAvailable,
     NetworkUnreachable,
     HostUnreachable,
+    Unsupported,
+    ResourceBusy,
     Other,
 }
 
@@ -63,6 +65,8 @@ IoErrorKind : Display {
                 IoErrorKind.AddrNotAvailable => "address not available",
                 IoErrorKind.NetworkUnreachable => "network unreachable",
                 IoErrorKind.HostUnreachable => "host unreachable",
+                IoErrorKind.Unsupported => "unsupported",
+                IoErrorKind.ResourceBusy => "resource busy",
                 IoErrorKind.Other => "other",
             },
         )
