@@ -1,0 +1,10 @@
+// expect: E0111
+// The map cannot be dropped (unmapped) while a view of it is live (spec/mmap.md, MM3).
+use mmap.Mmap
+
+fn main() {
+    let map = Mmap.open("data.bin").unwrap()
+    let view = map.as_slice()
+    drop(map)
+    println("{}", view.len())
+}

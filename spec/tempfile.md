@@ -1,0 +1,91 @@
+# The `tempfile` package: temporary files and directories
+
+This file is the behavior of the `tempfile` official package: secure temporary files and directories, and persisting
+a file by an atomic rename (issue #594). It is an ordinary Burdin package in `packages/tempfile`, reached with `use
+tempfile` and no manifest entry (`packages.md`, PKG15). It calls the operating system directly through `extern "C"`
+(`stdlib.md`, "C bridge"), behind compile-time `if target.os == ...` branches (`const-eval.md`, CE4), so each target
+references only its own system's symbols.
+
+```
+fn temp_dir(): String
+
+struct TempOptions : Clone, Debug {
+    fn new(): TempOptions                      // prefix ".tmp", no suffix, 12 random characters
+    fn prefix(&mut self, text: str)
+    fn suffix(&mut self, text: str)
+    fn random_len(&mut self, n: usize)
+    fn file(&self): Result<TempFile, IoError>
+    fn file_in(&self, dir: str): Result<TempFile, IoError>
+    fn dir(&self): Result<TempDir, IoError>
+    fn dir_in(&self, dir: str): Result<TempDir, IoError>
+}
+
+struct TempFile : Read, Write, Seek, Drop {
+    fn new(): Result<TempFile, IoError>
+    fn new_in(dir: str): Result<TempFile, IoError>
+    fn path(&self): str
+    fn sync_all(&self): Result<(), IoError>
+    fn set_len(&mut self, size: u64): Result<(), IoError>
+    fn persist(&mut self, to: str): Result<(), IoError>
+    fn persist_noclobber(&mut self, to: str): Result<(), IoError>
+    fn keep(self): String
+    fn close(self): Result<(), IoError>
+}
+
+struct TempDir : Drop {
+    fn new(): Result<TempDir, IoError>
+    fn new_in(dir: str): Result<TempDir, IoError>
+    fn path(&self): str
+    fn join(&self, name: str): String
+    fn keep(self): String
+    fn close(self): Result<(), IoError>
+}
+```
+
+Every failure is an `IoError` (`errors.md`, ERR10): `Read` or `Write` with the path, the portable kind, and the
+operating system's code (`errno` on Linux and macOS, the Win32 code on Windows). Options that cannot make a safe name
+are `IoError.InvalidInput`.
+
+## Rules
+
+- **TMP1. Names.** A temporary name is `prefix`, then `random_len` characters drawn from `a-z0-9` with the
+  operating system's entropy (`Random.from_entropy`), then `suffix`, joined to the directory with `Path.join`. A
+  prefix or suffix holding `/`, `\`, or a NUL byte, and a `random_len` below 6, are `IoError.InvalidInput`: a name
+  never leaves its directory. A name that exists already is retried with new random characters, up to 64 times; then
+  the last `AlreadyExists` error is reported. Every other error is reported at once. `temp_dir()` is `TMPDIR` on
+  Linux and macOS, else `/tmp`; on Windows `TMP`, then `TEMP`, then `USERPROFILE`, else `C:\Windows\Temp`, the order
+  `GetTempPath` uses. An empty variable counts as unset.
+- **TMP2. Files are created exclusively and privately.** A temporary file is created by one `open` with
+  `O_CREAT | O_EXCL`, so it is never a file (or a symbolic link) that was there before, and opened for reading and
+  writing. On Linux and macOS its mode is `0600` (owner read and write; the umask can only remove bits) and the
+  descriptor is close-on-exec. On Windows the C runtime creates it with `_S_IREAD | _S_IWRITE` in binary mode, and
+  the per-user temporary directory's access list keeps other users out.
+- **TMP3. Directories are private.** A temporary directory is created by one `mkdir` with mode `0700` on Linux and
+  macOS (`_mkdir` on Windows), which fails when the name exists, so the directory is always new and empty.
+- **TMP4. Removal on drop.** Dropping a `TempFile` closes it and removes it; dropping a `TempDir` removes it and
+  everything in it. A failure there is discarded, as `Drop` cannot report it: `close` does the same work and reports
+  it. `keep` closes the file (or forgets the directory) and leaves it on disk, returning its path. On Windows a file
+  cannot be removed while it is mapped (`mmap.md`), so drop a map of a temporary file before the file.
+- **TMP5. Persisting by atomic rename.** `persist(to)` gives the file the name `to` by one rename that replaces a
+  file already there (`rename`, `MoveFileExA` with `MOVEFILE_REPLACE_EXISTING`): a reader of `to` sees the old file or
+  the whole new one, never a mix. `persist_noclobber(to)` fails with `AlreadyExists` when `to` exists, in the same
+  atomic step (`renameat2` with `RENAME_NOREPLACE` on Linux, `renamex_np` with `RENAME_EXCL` on macOS, `MoveFileExA`
+  without replacement on Windows), so two processes persisting to one name cannot both succeed. On success the
+  `TempFile` names `to`, stays open at the same position, and is no longer removed on drop; on failure nothing
+  changed. A rename does not cross file systems: create the file with `new_in` beside its final place. A rename makes
+  no data durable by itself; `sync_all` before `persist` does. On Windows, where an open file cannot be renamed, the
+  handle is closed, the file renamed, and reopened under whichever name it has afterwards.
+- **TMP6. I/O.** `TempFile` is a `Read`, `Write`, and `Seek` over the unbuffered descriptor (`rw.bd`), like
+  `fs.File`; `sync_all` and `set_len` behave as `File`'s do.
+
+## Tests
+
+| Rule | Tests |
+| --- | --- |
+| TMP1 | `packages/tempfile/src/tests.bd` (`temp names are unique and follow the options`, `bad options are invalid input`, `temp_dir is a directory`) |
+| TMP2, TMP3 | `tests/check_tempfile.py` (`keep`: modes `0600` and `0700`), `packages/tempfile/src/tests.bd` (`a temp file in a missing directory is not found`) |
+| TMP4 | `packages/tempfile/src/tests.bd` (`... is removed on drop`, `keep leaves the file and close removes it`, `temp dir keep and close`), `tests/check_tempfile.py` (`drop`) |
+| TMP5 | `packages/tempfile/src/tests.bd` (`persist renames atomically ...`, `persist_noclobber refuses an existing name`), `tests/check_tempfile.py` (`persist` of `tests/tempfile/sample.txt`) |
+| TMP6 | `packages/tempfile/src/tests.bd` (`a temp file round-trips its bytes ...`, `set_len truncates and extends`) |
+
+`python3 tests/check_tempfile.py` runs them all; CI runs it on Linux, macOS, and Windows.

@@ -1,0 +1,36 @@
+use std.io.IoErrorKind
+use std.path.Path
+
+//! Unit tests for the `filelock` package (spec/filelock.md). Each test runs in its own empty working directory.
+
+use filelock.{FileLock, LockMode}
+
+test "exclusive locks exclude every other lock" {
+    let path = String.from("x.lock")
+    let held = FileLock.lock(path.as_str(), LockMode.Exclusive).unwrap()
+    assert_eq(held.mode(), LockMode.Exclusive)?
+    assert_eq(held.path(), path.as_str())?
+    assert(FileLock.try_lock(path.as_str(), LockMode.Exclusive).unwrap().is_none())?
+    assert(FileLock.try_lock(path.as_str(), LockMode.Shared).unwrap().is_none())?
+    held.unlock().unwrap()
+    assert(FileLock.try_lock(path.as_str(), LockMode.Exclusive).unwrap().is_some())?
+}
+
+test "shared locks share and keep out an exclusive one" {
+    let path = String.from("s.lock")
+    let first = FileLock.lock(path.as_str(), LockMode.Shared).unwrap()
+    let second = FileLock.try_lock(path.as_str(), LockMode.Shared).unwrap()
+    assert(second.is_some())?
+    assert(FileLock.try_lock(path.as_str(), LockMode.Exclusive).unwrap().is_none())?
+    drop(first)
+    assert(FileLock.try_lock(path.as_str(), LockMode.Exclusive).unwrap().is_none())?
+    drop(second)
+    let exclusive = FileLock.try_lock(path.as_str(), LockMode.Exclusive).unwrap()
+    assert(exclusive.is_some())?
+}
+
+test "a lock in a missing directory is not found" {
+    let path = Path.new("missing").join("a.lock").as_str().to_string()
+    let failed = FileLock.lock(path.as_str(), LockMode.Shared).err().unwrap()
+    assert_eq(failed.kind(), IoErrorKind.NotFound)?
+}

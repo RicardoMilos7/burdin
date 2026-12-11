@@ -1,0 +1,463 @@
+//! Secure temporary files and directories (issue #594; spec/tempfile.md): unique names from the operating system's
+//! entropy, exclusive creation with owner-only permissions, removal on drop, and persisting a file by an atomic rename.
+
+use std.cstring.CString
+use std.env
+use std.fs.{create_dir, remove_dir_all, remove_file, rename}
+use std.io.{IoError, IoErrorKind}
+use std.path.Path
+use std.random.Random
+use std.rw.{Read, Seek, SeekFrom, Write}
+use std.target.{Os, os}
+
+use sys.{create_new, file_error, last_os_error, os_error}
+
+extern "C" {
+    // POSIX `mkdir`; the mode is `mode_t` (a 32-bit integer on Linux, 16 bits on macOS, where the value fits).
+    priv fn mkdir(path: CPtr<CChar>, mode: u32): i32
+    // Linux (glibc 2.28): `rename` that fails with `EEXIST` instead of replacing (`RENAME_NOREPLACE`).
+    priv fn renameat2(old_dir: i32, old: CPtr<CChar>, new_dir: i32, new: CPtr<CChar>, flags: u32): i32
+    // macOS: the same with `RENAME_EXCL`.
+    priv fn renamex_np(old: CPtr<CChar>, new: CPtr<CChar>, flags: u32): i32
+    // Windows: `MoveFileExA` without `MOVEFILE_REPLACE_EXISTING` fails when the destination exists.
+    priv fn MoveFileExA(old: CPtr<CChar>, new: CPtr<CChar>, flags: u32): i32
+}
+
+/// `AT_FDCWD` on Linux: a relative path is read from the working directory.
+priv const AT_FDCWD: i32 = -100
+/// `RENAME_NOREPLACE` (Linux) and `RENAME_EXCL` (macOS).
+priv const LINUX_NOREPLACE: u32 = 1
+priv const MACOS_EXCL: u32 = 4
+/// Read, write, and search for the owner only (`0700`).
+priv const OWNER_ONLY_DIR: u32 = 448
+/// How many names are tried before `AlreadyExists` is reported (TMP1).
+priv const ATTEMPTS: i32 = 64
+/// The characters of the random part of a name: lowercase letters and digits, so names differ on systems whose
+/// names ignore case too.
+priv const NAME_CHARS: str = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+/// The directory temporary files go in by default (TMP1): `TMPDIR` on Linux and macOS, else `/tmp`; on Windows
+/// `TMP`, then `TEMP`, then `USERPROFILE`, else `C:\Windows\Temp` (the order `GetTempPath` uses). An empty variable
+/// counts as unset.
+///
+/// ```
+/// use tempfile.temp_dir
+///
+/// assert(temp_dir().len() > 0)
+/// ```
+fn temp_dir(): String {
+    if os == Os.Windows {
+        for name in ["TMP", "TEMP", "USERPROFILE"] {
+            match env.get(name) {
+                Option.Some(value) if value.len() > 0 => return value,
+                _ => {}
+            }
+        }
+        return String.from("C:\\Windows\\Temp")
+    }
+    match env.get("TMPDIR") {
+        Option.Some(value) if value.len() > 0 => value,
+        _ => String.from("/tmp"),
+    }
+}
+
+/// How temporary names are made (TMP1): `prefix`, then `random_len` random characters, then `suffix`. The defaults
+/// are the prefix `.tmp`, no suffix, and 12 random characters. A `file`/`dir` call without a directory uses
+/// `temp_dir()`.
+///
+/// ```
+/// use tempfile.TempOptions
+///
+/// let mut options = TempOptions.new()
+/// options.prefix("report-")
+/// options.suffix(".csv")
+/// let file = options.file().unwrap()
+/// assert(file.path().ends_with(".csv"))
+/// ```
+struct TempOptions : Clone, Debug {
+    priv prefix: String,
+    priv suffix: String,
+    priv random_len: usize,
+}
+
+TempOptions {
+    /// The default options.
+    fn new(): TempOptions {
+        TempOptions { prefix: String.from(".tmp"), suffix: String.new(), random_len: 12 }
+    }
+
+    /// The text before the random part. It may not contain a path separator or a NUL byte.
+    fn prefix(&mut self, text: str) {
+        self.prefix = text.to_string()
+    }
+
+    /// The text after the random part. It may not contain a path separator or a NUL byte.
+    fn suffix(&mut self, text: str) {
+        self.suffix = text.to_string()
+    }
+
+    /// How many random characters a name has; at least 6.
+    fn random_len(&mut self, n: usize) {
+        self.random_len = n
+    }
+
+    /// Creates a new temporary file in `temp_dir()`.
+    fn file(&self): Result<TempFile, IoError> {
+        self.file_in(temp_dir().as_str())
+    }
+
+    /// Creates a new temporary file in `dir`, with a name no other file had, for reading and writing (TMP2).
+    fn file_in(&self, dir: str): Result<TempFile, IoError> {
+        self.check()?
+        let mut random = Random.from_entropy()
+        let mut last = IoError.InvalidInput
+        let mut attempt = 0
+        while attempt < ATTEMPTS {
+            let path = self.candidate(dir, &mut random)
+            match create_new(path.as_str()) {
+                Result.Ok(fd) => return Result.Ok(TempFile { fd: fd, path: path, kept: false }),
+                Result.Err(e) => {
+                    if e.kind() != IoErrorKind.AlreadyExists {
+                        return Result.Err(e)
+                    }
+                    last = e
+                }
+            }
+            attempt = attempt + 1
+        }
+        Result.Err(last)
+    }
+
+    /// Creates a new temporary directory in `temp_dir()`.
+    fn dir(&self): Result<TempDir, IoError> {
+        self.dir_in(temp_dir().as_str())
+    }
+
+    /// Creates a new, empty temporary directory in `dir`, readable only by its owner (TMP3).
+    fn dir_in(&self, dir: str): Result<TempDir, IoError> {
+        self.check()?
+        let mut random = Random.from_entropy()
+        let mut last = IoError.InvalidInput
+        let mut attempt = 0
+        while attempt < ATTEMPTS {
+            let path = self.candidate(dir, &mut random)
+            match make_private_dir(path.as_str()) {
+                Result.Ok(()) => return Result.Ok(TempDir { path: path, kept: false }),
+                Result.Err(e) => {
+                    if e.kind() != IoErrorKind.AlreadyExists {
+                        return Result.Err(e)
+                    }
+                    last = e
+                }
+            }
+            attempt = attempt + 1
+        }
+        Result.Err(last)
+    }
+
+    /// `IoError.InvalidInput` for a prefix or suffix that would leave the directory, or a name too short to be unique.
+    priv fn check(&self): Result<(), IoError> {
+        if self.random_len < 6 || !plain_part(self.prefix.as_str()) || !plain_part(self.suffix.as_str()) {
+            return Result.Err(IoError.InvalidInput)
+        }
+        Result.Ok(())
+    }
+
+    priv fn candidate(&self, dir: str, random: &mut Random): String {
+        let chars = NAME_CHARS.as_bytes()
+        let mut name = self.prefix.clone()
+        let mut i: usize = 0
+        while i < self.random_len {
+            let pick = random.below(chars.len() as u64) as usize
+            name.push(chars[pick] as char)
+            i = i + 1
+        }
+        name.push_str(self.suffix.as_str())
+        Path.new(dir).join(name.as_str()).as_str().to_string()
+    }
+}
+
+/// Whether a prefix or suffix holds no separator and no NUL byte.
+priv fn plain_part(text: str): bool {
+    for b in text.as_bytes() {
+        if b == 47 || b == 92 || b == 0 {
+            return false
+        }
+    }
+    true
+}
+
+/// `mkdir` with mode `0700` on Linux and macOS; the C runtime's `_mkdir` on Windows.
+priv fn make_private_dir(path: str): Result<(), IoError> {
+    if os == Os.Windows {
+        return create_dir(path)
+    }
+    let text = CString.from(path)
+    if unsafe { mkdir(text.as_ptr(), OWNER_ONLY_DIR) } != 0 {
+        return Result.Err(os_error(path, last_os_error(), true))
+    }
+    Result.Ok(())
+}
+
+/// A temporary file, open for reading and writing. Dropping it closes and removes it (TMP4) unless it was
+/// persisted (`persist`) or kept (`keep`).
+///
+/// ```
+/// use tempfile.TempFile
+///
+/// let mut file = TempFile.new().unwrap()
+/// file.write("draft".as_bytes()).unwrap()
+/// let path = file.path().to_string()
+/// assert(fs.exists(path.as_str()))
+/// drop(file)
+/// assert(!fs.exists(path.as_str()))
+/// ```
+struct TempFile {
+    priv fd: i32,
+    priv path: String,
+    priv kept: bool,
+}
+
+TempFile {
+    /// A new temporary file in `temp_dir()`, with the default `TempOptions`.
+    fn new(): Result<TempFile, IoError> {
+        TempOptions.new().file()
+    }
+
+    /// A new temporary file in `dir`, with the default `TempOptions`.
+    fn new_in(dir: str): Result<TempFile, IoError> {
+        TempOptions.new().file_in(dir)
+    }
+
+    /// The file's path: where it was created, or where `persist` moved it.
+    fn path(&self): str {
+        self.path.as_str()
+    }
+
+    /// Makes the file's contents durable (`fsync`, `_commit`). Call it before `persist` when the new name must not
+    /// appear with less than the whole contents after a crash.
+    fn sync_all(&self): Result<(), IoError> {
+        let fd = self.fd
+        match __file_sync(fd) {
+            Result.Ok(()) => Result.Ok(()),
+            Result.Err(_) => Result.Err(file_error(self.path.as_str(), true)),
+        }
+    }
+
+    /// Sets the file's length, removing the bytes past `size` or adding zero bytes.
+    fn set_len(&mut self, size: u64): Result<(), IoError> {
+        let fd = self.fd
+        match __file_set_len(fd, size) {
+            Result.Ok(()) => Result.Ok(()),
+            Result.Err(_) => Result.Err(file_error(self.path.as_str(), true)),
+        }
+    }
+
+    /// Gives the file the name `to` by one atomic rename, replacing a file already there (TMP5). Readers of `to`
+    /// see the old file or the whole new one, never a mix. On success the file stays open at the same position and
+    /// is no longer removed on drop; on failure nothing changed and the file is still temporary. `to` must be on the
+    /// same file system as the temporary file, so create it with `TempFile.new_in` next to its final place.
+    ///
+    /// ```
+    /// use tempfile.{TempDir, TempFile}
+    ///
+    /// let dir = TempDir.new().unwrap()
+    /// let target = dir.join("config.toml")
+    /// let mut file = TempFile.new_in(dir.path()).unwrap()
+    /// file.write("x = 1".as_bytes()).unwrap()
+    /// file.persist(target.as_str()).unwrap()
+    /// assert_eq(io.read_to_string(target.as_str()).unwrap(), String.from("x = 1"))
+    /// ```
+    fn persist(&mut self, to: str): Result<(), IoError> {
+        self.move_to(to, true)
+    }
+
+    /// Like `persist`, but fails with `IoErrorKind.AlreadyExists` when `to` exists, atomically: two processes that
+    /// persist to the same name cannot both succeed (`renameat2(RENAME_NOREPLACE)` on Linux, `renamex_np(RENAME_EXCL)`
+    /// on macOS, `MoveFileExA` without replacement on Windows).
+    fn persist_noclobber(&mut self, to: str): Result<(), IoError> {
+        self.move_to(to, false)
+    }
+
+    /// Closes the file and leaves it on disk, returning its path (TMP4).
+    fn keep(self): String {
+        let mut me = self
+        me.kept = true
+        me.path.clone()
+    }
+
+    /// Closes and removes the file, reporting the failure that the drop would discard.
+    fn close(self): Result<(), IoError> {
+        let mut me = self
+        me.kept = true
+        let fd = me.fd
+        me.fd = -1
+        let _ = __file_close(fd)
+        remove_file(me.path.as_str())
+    }
+
+    /// The rename behind `persist`. Windows cannot rename a file the C runtime holds open, so there the descriptor
+    /// is closed first and the file reopened under whichever name it has afterwards, at the same position.
+    priv fn move_to(&mut self, to: str, replace: bool): Result<(), IoError> {
+        if os != Os.Windows {
+            rename_file(self.path.as_str(), to, replace)?
+            self.path = to.to_string()
+            self.kept = true
+            return Result.Ok(())
+        }
+        let position = match __file_seek(self.fd, 0, 1) {
+            Result.Ok(at) => at,
+            Result.Err(_) => return Result.Err(file_error(self.path.as_str(), false)),
+        }
+        let _ = __file_close(self.fd)
+        self.fd = -1
+        let moved = rename_file(self.path.as_str(), to, replace)
+        if moved.is_ok() {
+            self.path = to.to_string()
+            self.kept = true
+        }
+        match __file_open(self.path.as_str(), true, true, false, false, false, false) {
+            Result.Ok(fd) => self.fd = fd,
+            Result.Err(_) => return Result.Err(file_error(self.path.as_str(), true)),
+        }
+        let _ = __file_seek(self.fd, position, 0)
+        moved
+    }
+}
+
+/// Renames `from` to `to`, replacing `to` or failing when it exists.
+priv fn rename_file(from: str, to: str, replace: bool): Result<(), IoError> {
+    if replace {
+        return rename(from, to)
+    }
+    let old = CString.from(from)
+    let new = CString.from(to)
+    if os == Os.Windows {
+        if unsafe { MoveFileExA(old.as_ptr(), new.as_ptr(), 0) } == 0 {
+            return Result.Err(os_error(to, last_os_error(), true))
+        }
+        return Result.Ok(())
+    }
+    let status = if os == Os.MacOs {
+        unsafe { renamex_np(old.as_ptr(), new.as_ptr(), MACOS_EXCL) }
+    } else {
+        unsafe { renameat2(AT_FDCWD, old.as_ptr(), AT_FDCWD, new.as_ptr(), LINUX_NOREPLACE) }
+    }
+    if status != 0 {
+        return Result.Err(os_error(to, last_os_error(), true))
+    }
+    Result.Ok(())
+}
+
+TempFile : Read {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        let fd = self.fd
+        match __file_read(fd, *buf, max) {
+            Result.Ok(n) => Result.Ok(n),
+            Result.Err(_) => Result.Err(file_error(self.path.as_str(), false)),
+        }
+    }
+}
+
+TempFile : Write {
+    fn write(&mut self, data: [u8]): Result<usize, IoError> {
+        let fd = self.fd
+        match __file_write(fd, data) {
+            Result.Ok(n) => Result.Ok(n),
+            Result.Err(_) => Result.Err(file_error(self.path.as_str(), true)),
+        }
+    }
+
+    /// Does nothing: writes go straight to the system.
+    fn flush(&mut self): Result<(), IoError> {
+        Result.Ok(())
+    }
+}
+
+TempFile : Seek {
+    fn seek(&mut self, from: SeekFrom): Result<u64, IoError> {
+        let (offset, whence) = match from {
+            SeekFrom.Start(n) => (n as i64, 0),
+            SeekFrom.End(d) => (d, 2),
+            SeekFrom.Current(d) => (d, 1),
+        }
+        let fd = self.fd
+        match __file_seek(fd, offset, whence) {
+            Result.Ok(position) => Result.Ok(position as u64),
+            Result.Err(_) => Result.Err(IoError.Seek),
+        }
+    }
+}
+
+TempFile : Drop {
+    fn drop(&mut self) {
+        if self.fd >= 0 {
+            let _ = __file_close(self.fd)
+            self.fd = -1
+        }
+        if !self.kept {
+            let _ = remove_file(self.path.as_str())
+        }
+    }
+}
+
+/// A temporary directory. Dropping it removes it and everything in it (TMP4) unless it was kept (`keep`).
+///
+/// ```
+/// use tempfile.TempDir
+///
+/// let dir = TempDir.new().unwrap()
+/// let inside = dir.join("a.txt")
+/// fs.write(inside.as_str(), "a".as_bytes()).unwrap()
+/// let path = dir.path().to_string()
+/// drop(dir)
+/// assert(!fs.exists(path.as_str()))
+/// ```
+struct TempDir {
+    priv path: String,
+    priv kept: bool,
+}
+
+TempDir {
+    /// A new temporary directory in `temp_dir()`, with the default `TempOptions`.
+    fn new(): Result<TempDir, IoError> {
+        TempOptions.new().dir()
+    }
+
+    /// A new temporary directory in `dir`, with the default `TempOptions`.
+    fn new_in(dir: str): Result<TempDir, IoError> {
+        TempOptions.new().dir_in(dir)
+    }
+
+    /// The directory's path.
+    fn path(&self): str {
+        self.path.as_str()
+    }
+
+    /// The path of `name` inside the directory.
+    fn join(&self, name: str): String {
+        Path.new(self.path.as_str()).join(name).as_str().to_string()
+    }
+
+    /// Leaves the directory on disk and returns its path.
+    fn keep(self): String {
+        let mut me = self
+        me.kept = true
+        me.path.clone()
+    }
+
+    /// Removes the directory and its contents, reporting the failure that the drop would discard.
+    fn close(self): Result<(), IoError> {
+        let mut me = self
+        me.kept = true
+        remove_dir_all(me.path.as_str())
+    }
+}
+
+TempDir : Drop {
+    fn drop(&mut self) {
+        if !self.kept {
+            let _ = remove_dir_all(self.path.as_str())
+        }
+    }
+}

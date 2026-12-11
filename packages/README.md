@@ -87,6 +87,12 @@ Official packages today:
   (`OsRng`), unbiased ranges, statistical distributions (normal, log-normal, exponential, Poisson, binomial, gamma,
   beta, Bernoulli), $O(1)$ weighted choice (`WeightedIndex` via Vose's Alias Method), and shuffling/sampling for
   `List<T>`, with reproducible seeded streams (issue #570; `packages/rand/README.md`).
+- `tempfile` — secure temporary files and directories: unique names, owner-only permissions, removal on drop, and
+  persisting by an atomic rename (issue #594; `spec/tempfile.md`, `packages/tempfile/README.md`).
+- `mmap` — read-only and read-write memory maps, read through `[u8]` views the borrow rules tie to the map, and
+  anonymous maps (issue #594; `spec/mmap.md`, `packages/mmap/README.md`).
+- `filelock` — shared and exclusive advisory file locks (`flock`, `LockFileEx`), released on drop (issue #594;
+  `spec/filelock.md`, `packages/filelock/README.md`).
 - `watch` — cross-platform file and directory watching (`inotify` on Linux, `kqueue` on macOS,
   `ReadDirectoryChangesW` on Windows, and a polling fallback) with recursive watches, event debouncing, rename pairing,
   and `std.channel.Channel<Event>` delivery (issue #592; `packages/watch/README.md`).

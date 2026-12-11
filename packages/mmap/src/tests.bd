@@ -1,0 +1,88 @@
+use std.fs
+use std.io.{IoErrorKind, read_to_string}
+use std.rw.SeekFrom
+
+//! Unit tests for the `mmap` package (spec/mmap.md). Each test runs in its own empty working directory.
+
+use mmap.{Mmap, MmapMut}
+
+test "mmap reads the file" {
+    let path = String.from("data.bin")
+    let mut data = List<u8>.new()
+    let mut i: usize = 0
+    while i < 10000 {
+        data.push((i % 251) as u8)
+        i = i + 1
+    }
+    fs.write(path.as_str(), data.as_slice()).unwrap()
+    let map = Mmap.open(path.as_str()).unwrap()
+    assert_eq(map.len(), 10000)?
+    assert(!map.is_empty())?
+    assert_eq(map[0], 0)?
+    assert_eq(map[9999], (9999 % 251) as u8)?
+    assert_eq(map.to_list(), data)?
+    let view = map.as_slice()
+    assert_eq(view[260], 9)?
+    assert_eq(view[10..13].len(), 3)?
+}
+
+test "mmap of an empty file is empty" {
+    let path = String.from("empty.bin")
+    fs.write(path.as_str(), "".as_bytes()).unwrap()
+    let map = Mmap.open(path.as_str()).unwrap()
+    assert(map.is_empty())?
+    assert_eq(map.as_slice().len(), 0)?
+    let writable = MmapMut.open(path.as_str()).unwrap()
+    assert(writable.is_empty())?
+    writable.flush().unwrap()
+}
+
+test "mmap of a missing file is not found" {
+    let failed = Mmap.open("nope.bin").err().unwrap()
+    assert_eq(failed.kind(), IoErrorKind.NotFound)?
+}
+
+test "writable maps change the file" {
+    let path = String.from("page.bin")
+    fs.write(path.as_str(), "........".as_bytes()).unwrap()
+    let mut map = MmapMut.open(path.as_str()).unwrap()
+    map.write_at(2, "ab".as_bytes())
+    map[7] = 33
+    assert_eq(map.to_list().to_text(), Result.Ok(String.from("..ab...!")))?
+    map.flush().unwrap()
+    drop(map)
+    assert_eq(read_to_string(path.as_str()).unwrap(), String.from("..ab...!"))?
+
+    let mut again = MmapMut.open(path.as_str()).unwrap()
+    again.fill(122)
+    drop(again)
+    assert_eq(read_to_string(path.as_str()).unwrap(), String.from("zzzzzzzz"))?
+}
+
+test "a writable map is seen through an open file and another map" {
+    let mut file = fs.File.create("shared.bin").unwrap()
+    file.write("0123456789".as_bytes()).unwrap()
+    let mut map = MmapMut.open("shared.bin").unwrap()
+    map[0] = 88
+    map.flush().unwrap()
+    file.seek(SeekFrom.Start(0)).unwrap()
+    let mut reader = fs.File.open("shared.bin").unwrap()
+    let mut buf = List<u8>.new()
+    reader.read(&mut buf, 3).unwrap()
+    assert_eq(buf.to_text(), Result.Ok(String.from("X12")))?
+    let read_only = Mmap.open("shared.bin").unwrap()
+    assert_eq(read_only[0], 88)?
+}
+
+test "anonymous maps are zeroed and writable" {
+    let mut map = MmapMut.anonymous(65536).unwrap()
+    assert_eq(map.len(), 65536)?
+    assert_eq(map[65535], 0)?
+    map.fill(7)
+    map[100] = 1
+    assert_eq(map[99], 7)?
+    assert_eq(map[100], 1)?
+    map.flush().unwrap()
+    let empty = MmapMut.anonymous(0).unwrap()
+    assert(empty.is_empty())?
+}

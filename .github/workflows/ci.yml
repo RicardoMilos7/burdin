@@ -456,6 +456,17 @@ jobs:
       - name: Check the rand package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_rand.py
+      # The `tempfile`, `mmap`, and `filelock` official packages (issue #594): temporary files and directories,
+      # memory maps and their views, and advisory file locks.
+      - name: Check the tempfile package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_tempfile.py
+      - name: Check the mmap package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_mmap.py
+      - name: Check the filelock package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_filelock.py
       # The `watch` official package (issue #592): inotify, kqueue, ReadDirectoryChangesW, polling, debouncing, and rename pairing.
       - name: Check the watch package
         if: matrix.part == 'tools-pkg'
@@ -1068,6 +1079,17 @@ jobs:
       - name: Check the rand package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_rand.py
+      # The `tempfile`, `mmap`, and `filelock` official packages (issue #594): temporary files and directories,
+      # memory maps and their views, and advisory file locks.
+      - name: Check the tempfile package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_tempfile.py
+      - name: Check the mmap package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_mmap.py
+      - name: Check the filelock package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_filelock.py
       # The `watch` official package (issue #592): inotify, kqueue, ReadDirectoryChangesW, polling, debouncing, and rename pairing.
       - name: Check the watch package
         if: matrix.part == 'tools-pkg'
@@ -1747,6 +1769,17 @@ jobs:
       - name: Check the rand package
         if: matrix.part == 'tools-pkg'
         run: python tests/check_rand.py
+      # The `tempfile`, `mmap`, and `filelock` official packages (issue #594): temporary files and directories,
+      # memory maps and their views, and advisory file locks.
+      - name: Check the tempfile package
+        if: matrix.part == 'tools-pkg'
+        run: python tests/check_tempfile.py
+      - name: Check the mmap package
+        if: matrix.part == 'tools-pkg'
+        run: python tests/check_mmap.py
+      - name: Check the filelock package
+        if: matrix.part == 'tools-pkg'
+        run: python tests/check_filelock.py
       # The `watch` official package (issue #592): inotify, kqueue, ReadDirectoryChangesW, polling, debouncing, and rename pairing.
       - name: Check the watch package
         if: matrix.part == 'tools-pkg'

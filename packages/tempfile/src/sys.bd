@@ -1,0 +1,85 @@
+// The operating-system pieces the `tempfile` package's modules share (spec/tempfile.md): the last error code, the
+// `IoError` built from it, and the exclusive-create `open` that gives a temporary file its owner-only mode. Each
+// system's symbols are reached only behind a compile-time `if`, so the others are never referenced.
+
+use std.cstring.CString
+use std.io.{IoError, IoErrorKind}
+use std.target.{Os, os}
+
+extern "C" {
+    // POSIX. `open` is variadic: the mode is an unnamed argument (Darwin's arm64 ABI passes it on the stack).
+    priv fn open(path: CPtr<CChar>, flags: i32, ...): i32
+    // The thread's `errno`: `__errno_location` on Linux (glibc and musl), `__error` on macOS.
+    priv fn __errno_location(): CPtr<i32>
+    priv fn __error(): CPtr<i32>
+    // Windows: the last Win32 error of the thread.
+    priv fn GetLastError(): u32
+}
+
+/// `O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC` on Linux.
+priv const LINUX_CREATE_NEW: i32 = 2 | 64 | 128 | 524288
+/// `O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC` on macOS.
+priv const MACOS_CREATE_NEW: i32 = 2 | 512 | 2048 | 16777216
+/// Read and write for the owner only (`0600`).
+priv const OWNER_ONLY_FILE: i32 = 384
+
+/// The last error code of the calling thread: `errno` on Linux and macOS, `GetLastError` on Windows. A zero code (no
+/// error recorded) is reported as `EIO` (5) or `ERROR_GEN_FAILURE` (31), the codes the runtime uses for the same case.
+priv fn last_os_error(): i32 {
+    let code = if os == Os.Windows {
+        unsafe { GetLastError() as i32 }
+    } else if os == Os.MacOs {
+        unsafe { *__error() }
+    } else {
+        unsafe { *__errno_location() }
+    }
+    if code != 0 {
+        return code
+    }
+    if os == Os.Windows {
+        31
+    } else {
+        5
+    }
+}
+
+/// The error of a failed system call on `path`, from its OS code. `writing` picks `IoError.Write` over `IoError.Read`.
+priv fn os_error(path: str, code: i32, writing: bool): IoError {
+    let kind: IoErrorKind = __io_kind(code)
+    if writing {
+        IoError.Write { path: path.to_string(), kind: kind, os_code: Option.Some(code) }
+    } else {
+        IoError.Read { path: path.to_string(), kind: kind, os_code: Option.Some(code) }
+    }
+}
+
+/// The error of the last `__file_*` primitive that failed on `path`.
+priv fn file_error(path: str, writing: bool): IoError {
+    let code = __file_error()
+    if code > 0 {
+        os_error(path, code, writing)
+    } else if writing {
+        IoError.Write { path: path.to_string(), kind: IoErrorKind.Other, os_code: Option.None }
+    } else {
+        IoError.Read { path: path.to_string(), kind: IoErrorKind.Other, os_code: Option.None }
+    }
+}
+
+/// Creates `path` for reading and writing, failing when it exists (TMP2). On Linux and macOS the file is created
+/// with mode `0600` and close-on-exec; on Windows the C runtime gives it `_S_IREAD | _S_IWRITE` in binary mode, and the
+/// per-user temporary directory's access list keeps other users out. Returns the descriptor.
+priv fn create_new(path: str): Result<i32, IoError> {
+    if os == Os.Windows {
+        return match __file_open(path, true, true, false, false, false, true) {
+            Result.Ok(fd) => Result.Ok(fd),
+            Result.Err(_) => Result.Err(file_error(path, true)),
+        }
+    }
+    let flags = if os == Os.MacOs { MACOS_CREATE_NEW } else { LINUX_CREATE_NEW }
+    let text = CString.from(path)
+    let fd = unsafe { open(text.as_ptr(), flags, OWNER_ONLY_FILE) }
+    if fd < 0 {
+        return Result.Err(os_error(path, last_os_error(), true))
+    }
+    Result.Ok(fd)
+}
