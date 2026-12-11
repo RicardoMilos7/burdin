@@ -21,6 +21,9 @@ pub struct Options {
     pub clang_args: Vec<String>,
     /// Generate C wrappers for `static inline` functions. The text to put in the `#include` line of the wrapper file.
     pub wrappers: Option<String>,
+    /// Additional included headers whose declarations should also be emitted (exact path, path suffix, or directory
+    /// prefix ending in `/`).
+    pub include_headers: Vec<String>,
 }
 
 /// The result of one run.
@@ -55,8 +58,11 @@ pub fn generate(options: &Options) -> Result<Output, Error> {
         return Err(Error::Parse(errors));
     }
     let header = options.header.display().to_string().replace('\\', "/");
-    let settings =
-        parse::Settings { wrappers: options.wrappers.is_some(), long_bits: if cfg!(windows) { 32 } else { 64 } };
+    let settings = parse::Settings {
+        wrappers: options.wrappers.is_some(),
+        long_bits: if cfg!(windows) { 32 } else { 64 },
+        include_headers: options.include_headers.clone(),
+    };
     let generated = parse::generate(&unit, &header, settings);
     let wrappers = match &options.wrappers {
         Some(include) => {
@@ -127,6 +133,7 @@ mod tests {
             header: PathBuf::from("c/lib.h"),
             clang_args: args.iter().map(|arg| arg.to_string()).collect(),
             wrappers: None,
+            include_headers: Vec::new(),
         }
     }
 

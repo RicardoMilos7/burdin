@@ -28,10 +28,12 @@ The loader looks in this order, and uses the first file that opens and has every
    `libclang.dylib`, or `libclang.dll`.
 
 The command also passes `-resource-dir` with the directory of clang's built-in headers (`stddef.h`, `stdint.h`,
-...), which it finds next to the loaded library, under `$LLVM_SYS_211_PREFIX`, or in the LLVM tree. libclang derives
+...), which it finds next to the loaded library, under `$LLVM_SYS_211_PREFIX`, in `/usr/lib/llvm-<major>`,
+`/usr/lib/clang/<major>`, `/usr/lib64/clang/<major>`, or by asking `clang -print-resource-dir`. libclang derives
 that directory from where its shared library sits, and a distribution that keeps the library apart from the rest of
-the tree (Ubuntu's multiarch directory, for one) leaves libclang looking in a directory that does not exist, so
-`<stddef.h>` and every other built-in header would be reported missing. A `-resource-dir` the caller passes is kept.
+the tree (Ubuntu's multiarch directory or Fedora's `/usr/lib64/llvm<major>/lib64`, for example) leaves libclang
+looking in a directory that does not exist, so `<stddef.h>` and every other built-in header would be reported missing.
+A `-resource-dir` the caller passes is kept.
 
 `libclang-cpp` is the C++ API and is never used. When no library is usable the command exits 2 and prints what it
 tried plus how to install libclang (`libclang-21-dev` on Debian and Ubuntu, `brew install llvm@21` on macOS, the
@@ -44,9 +46,15 @@ the C front end, so `#include`, the preprocessor's conditional state, and the sy
 do for the C compiler. On macOS the SDK directory `xcrun --show-sdk-path` reports is passed as `-isysroot` unless the
 caller names a sysroot of its own, because a libclang installed by Homebrew has none of its own and would otherwise
 not find `<stddef.h>` and the rest of the system headers. The header's own declarations become the module; the module's first line names the header
-exactly as it was given.
+exactly as it was given, followed by `// lint: allow-file(dead_code, non_pascal_case, non_snake_case, non_screaming_case)`
+so C-style names and the private layout-check constants lint clean under `burdin lint`.
 
-A declaration from an included header is not generated as an item of its own. It is either collapsed to what it is
+To also emit declarations from included subheaders (such as `<bits/inotify.h>` included by `<sys/inotify.h>`), pass
+`--include-header <pattern>` (repeatable). A pattern matches an included header's normalized path by exact path, by
+path suffix after `/` (e.g. `bits/inotify.h` or `inotify.h`), or by directory prefix when it ends with `/` (e.g.
+`bits/`).
+
+A declaration from any other included header is not generated as an item of its own. It is either collapsed to what it is
 made of (a typedef such as `size_t`, an enumeration to its integer type) or declared on demand, when it has an
 identity of its own:
 
@@ -91,12 +99,13 @@ it is skipped with a note naming it (BG9). Nothing is guessed.
 
 ## BG4. Structs, unions, and the layout check
 
-A struct whose fields Burdin lays out exactly as C does becomes a `repr(C)` struct with the same fields. Its size
-and alignment are checked at compile time, so a disagreement between the bindings and the C compiler is a compile
-error rather than a wrong read:
+A struct whose fields Burdin lays out exactly as C does becomes a `repr(C)` struct with the same fields. Generated
+non-opaque `repr(C)` structs whose fields are all `Copy` (including byte-array unions and blobs) are marked `: Copy`;
+opaque structs are not. Its size and alignment are checked at compile time, so a disagreement between the bindings and
+the C compiler is a compile error rather than a wrong read:
 
 ```
-struct Vec2 repr(C) {
+struct Vec2: Copy repr(C) {
     x: f64
     y: f64
 }
@@ -104,13 +113,16 @@ priv const VEC2_SIZE_CHECK: () = if Vec2.size() == 16 { } else { panic("`Vec2` m
 priv const VEC2_ALIGN_CHECK: () = if Vec2.align() == 8 { } else { panic("`Vec2` must have alignment 8, as in the C header") }
 ```
 
+A trailing **flexible array member** (`uint8_t data[]`) is omitted while keeping the fixed prefix fields whenever those
+prefix fields lay out with C's size and alignment, with a note naming the omitted member.
+
 A struct whose layout Burdin cannot spell field by field is declared as bytes of C's size and alignment, with a
 comment listing every member and its offset. That covers:
 
 - a **union** (all members share an offset);
 - a **packed** struct, or any struct where a field's offset is not where Burdin would put it;
 - a **bit-field** (`unsigned ready : 1`);
-- a **flexible array member** (`uint8_t data[]`);
+- a **non-trailing flexible array member**, or one whose element alignment changes the struct's size or alignment;
 - an **anonymous struct or union member**, whose members belong to the outer struct;
 - a field with no fixed offset, or no Burdin spelling.
 
@@ -120,7 +132,7 @@ The bytes are the word of the struct's alignment (`u8`, `u16`, `u32`, or `u64`) 
 ```
 // `Number` is a C union: it is declared as words with C's size and alignment
 // members: `i`: i32 at 0, `d`: f64 at 0, `bytes`: [u8; 12] at 0
-struct Number repr(C) {
+struct Number: Copy repr(C) {
     bytes: [u64; 2]
 }
 ```
@@ -191,7 +203,8 @@ header's macros are collected before any is evaluated.
 
 A body that contains a literal but cannot be evaluated (`#define CALL getpid()`,
 `#define NOT_A_CONSTANT sizeof(int)`) is skipped with a note. A body with no literal (`#define EMPTY`, a name that
-resolves to nothing) is skipped silently, since it is usually a guard or a feature test. A string with a character
+resolves to nothing) and a header include guard (`#ifndef _FOO_H` / `#define _FOO_H 1` or `#if !defined(_FOO_H)` /
+`#define _FOO_H 1` at the top of a header) are skipped silently. A string with a character
 Burdin cannot spell is skipped with a note too.
 
 A function-like macro (`#define SQUARE(x) ...`) is not a constant. The module carries one note counting them, rather

@@ -325,13 +325,33 @@ fn resource_dir_for(library: &str, version: &str) -> Option<String> {
         candidates.push(PathBuf::from(prefix).join("lib").join("clang").join(&major));
     }
     candidates.push(PathBuf::from(format!("/usr/lib/llvm-{major}/lib/clang/{major}")));
+    // Fedora, RHEL, and Arch keep clang's built-in headers under `/usr/lib/clang/<major>` even when libclang
+    // itself lives in `/usr/lib64` or `/usr/lib64/llvm<major>/lib64`.
+    candidates.push(PathBuf::from(format!("/usr/lib/clang/{major}")));
+    candidates.push(PathBuf::from(format!("/usr/lib64/clang/{major}")));
     for formula in [format!("/opt/homebrew/opt/llvm@{major}"), format!("/usr/local/opt/llvm@{major}")] {
         candidates.push(PathBuf::from(formula).join("lib").join("clang").join(&major));
     }
-    candidates
-        .into_iter()
-        .find(|dir| dir.join("include").join("stddef.h").is_file())
-        .map(|dir| dir.display().to_string())
+    if let Some(dir) = candidates.into_iter().find(|dir| dir.join("include").join("stddef.h").is_file()) {
+        return Some(dir.display().to_string());
+    }
+    // Fall back to asking `clang` on PATH, which handles custom prefixes and Nix-style layouts.
+    for program in [format!("clang-{major}"), "clang".to_string()] {
+        let Ok(output) = std::process::Command::new(&program).arg("-print-resource-dir").output() else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        let Ok(text) = String::from_utf8(output.stdout) else {
+            continue;
+        };
+        let path = text.trim();
+        if !path.is_empty() && Path::new(path).join("include").join("stddef.h").is_file() {
+            return Some(path.to_string());
+        }
+    }
+    None
 }
 
 /// The major version of `clang version 21.1.8`, from the version text.

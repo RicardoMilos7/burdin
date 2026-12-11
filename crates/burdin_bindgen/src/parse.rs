@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::clang::{Cursor, CursorKind, Evaluated, Storage, TokenKind, TranslationUnit, Ty as CTy, TypeKind};
+use crate::clang::{Cursor, CursorKind, Evaluated, Location, Storage, TokenKind, TranslationUnit, Ty as CTy, TypeKind};
 use crate::macros::{self, Config, IntTy, Lookup, Value};
 use crate::model::{Field, Function, Item, Layout, Module, Param, Record, Ty, word_for_alignment};
 
@@ -68,6 +68,9 @@ pub struct Settings {
     pub wrappers: bool,
     /// The target's `long` width in bits.
     pub long_bits: u8,
+    /// Additional included headers whose declarations should also be emitted (exact path, path suffix, or directory
+    /// prefix ending in `/`).
+    pub include_headers: Vec<String>,
 }
 
 /// The output of one run: the Burdin module, the C text of the wrappers, and the notes as `file:line: message`.
@@ -94,10 +97,14 @@ struct Gen<'a> {
     enums: HashMap<String, Option<String>>,
     /// Burdin names of the structs, unions, and aliases of them, to find a by-value aggregate in a signature.
     record_names: HashSet<String>,
+    /// Burdin names of records that implement `Copy`.
+    copy_records: HashSet<String>,
     alias_targets: HashMap<String, Ty>,
     /// Constants known so far (enumerators and evaluated macros), for later macros.
     constants: HashMap<String, Value>,
     macros: HashMap<String, Vec<crate::clang::Token>>,
+    /// Cached source lines of headers, for detecting `#ifndef GUARD` / `#define GUARD 1` include guards.
+    file_lines: HashMap<String, Vec<String>>,
     function_pointers: u32,
     function_like_macros: u32,
 }
@@ -117,9 +124,11 @@ pub fn generate(unit: &TranslationUnit, header: &str, settings: Settings) -> Gen
         typedefs: HashMap::new(),
         enums: HashMap::new(),
         record_names: HashSet::new(),
+        copy_records: HashSet::new(),
         alias_targets: HashMap::new(),
         constants: HashMap::new(),
         macros: HashMap::new(),
+        file_lines: HashMap::new(),
         function_pointers: 0,
         function_like_macros: 0,
     };
@@ -181,12 +190,16 @@ fn strip(ty: CTy<'_>) -> CTy<'_> {
 }
 
 impl<'a> Gen<'a> {
+    fn is_included(&self, location: &Location) -> bool {
+        location.in_main_file || matches_include_header(&location.file, &self.settings.include_headers)
+    }
+
     fn run(&mut self) {
         let children = self.unit.root().children();
         // Names that decide a conflict, and the typedefs that name an anonymous aggregate.
         for child in &children {
             match child.kind() {
-                CursorKind::Function if child.location().in_main_file => {
+                CursorKind::Function if self.is_included(&child.location()) => {
                     self.function_names.insert(child.spelling());
                 }
                 CursorKind::Typedef => {
@@ -223,7 +236,7 @@ impl<'a> Gen<'a> {
         }
         for child in &children {
             let location = child.location();
-            if !location.in_main_file {
+            if !self.is_included(&location) {
                 continue;
             }
             match child.kind() {
@@ -281,7 +294,7 @@ impl<'a> Gen<'a> {
             TypeKind::Typedef => {
                 let declaration = ty.declaration();
                 let name = declaration.spelling();
-                if declaration.location().in_main_file {
+                if self.is_included(&declaration.location()) {
                     // A typedef of the header being read keeps its name, which is what a person reading the C
                     // header expects to find in the bindings.
                     return self.typedef(&declaration);
@@ -326,7 +339,7 @@ impl<'a> Gen<'a> {
             TypeKind::Enum => {
                 let declaration = ty.declaration();
                 let definition = declaration.definition().unwrap_or(declaration);
-                if definition.location().in_main_file
+                if self.is_included(&definition.location())
                     && let Some(Some(name)) = self.enumeration(&definition)
                 {
                     return Ok(Ty::Named(name));
@@ -357,7 +370,7 @@ impl<'a> Gen<'a> {
         if let Some(name) = self.records.get(&key(definition)) {
             return Ok(Ty::Named(name.clone()));
         }
-        let in_main = definition.location().in_main_file;
+        let in_main = self.is_included(&definition.location());
         // An included struct that is only passed by pointer is declared without fields.
         let opaque = !in_main && behind_pointer && !self.records.contains_key(&key(definition));
         if opaque {
@@ -375,6 +388,8 @@ impl<'a> Gen<'a> {
         self.module.items.push(Item::Record(Record {
             name: name.clone(),
             is_union: definition.kind() == CursorKind::Union,
+            is_copy: false,
+            note: None,
             fields: Vec::new(),
             members: Vec::new(),
             size: 0,
@@ -424,6 +439,8 @@ impl<'a> Gen<'a> {
             self.module.items.push(Item::Record(Record {
                 name: name.clone(),
                 is_union,
+                is_copy: false,
+                note: None,
                 fields: Vec::new(),
                 members: Vec::new(),
                 size: 0,
@@ -440,7 +457,10 @@ impl<'a> Gen<'a> {
         let mut reason: Option<String> = None;
         let mut natural_end: u64 = 0;
         let mut natural_align: u64 = 1;
-        for field in definition.children().into_iter().filter(|c| c.kind() == CursorKind::Field) {
+        let field_cursors: Vec<Cursor<'a>> =
+            definition.children().into_iter().filter(|c| c.kind() == CursorKind::Field).collect();
+        let mut trailing_fam: Option<String> = None;
+        for (idx, field) in field_cursors.iter().enumerate() {
             let field_name = field.spelling();
             let field_ty = strip(field.ty());
             let field_hint = format!("{name}_{field_name}");
@@ -457,7 +477,11 @@ impl<'a> Gen<'a> {
                 continue;
             }
             if field_ty.canonical().kind() == TypeKind::IncompleteArray {
-                reason.get_or_insert_with(|| format!("`{field_name}` is a flexible array member"));
+                if !is_union && idx + 1 == field_cursors.len() {
+                    trailing_fam = Some(field_name);
+                } else {
+                    reason.get_or_insert_with(|| format!("`{field_name}` is a flexible array member"));
+                }
                 continue;
             }
             let pointers = self.function_pointers;
@@ -513,14 +537,14 @@ impl<'a> Gen<'a> {
         } else {
             Layout::Natural
         };
-        let (layout, fields) = match layout {
+        let (layout, fields, note) = match layout {
             // A blob can only carry an alignment Burdin has an integer for.
             Layout::Bytes { .. } if word_for_alignment(align).is_none() || size % align.max(1) != 0 => {
                 self.module.notes.push(format!(
                     "the layout of `{name}` (size {size}, alignment {align}) cannot be reproduced, so it is declared without fields"
                 ));
                 let why = format!("its alignment of {align} bytes has no Burdin integer");
-                (Layout::Opaque { reason: Some(why) }, Vec::new())
+                (Layout::Opaque { reason: Some(why) }, Vec::new(), None)
             }
             Layout::Bytes { reason } => {
                 if let Some(why) = &reason {
@@ -528,13 +552,31 @@ impl<'a> Gen<'a> {
                         "`{name}` is declared as bytes with C's size and alignment, not field by field: {why}"
                     ));
                 }
-                (Layout::Bytes { reason }, Vec::new())
+                (Layout::Bytes { reason }, Vec::new(), None)
             }
-            other => (other, fields),
+            Layout::Natural => {
+                let note = trailing_fam.map(|fam| {
+                    let msg = format!("`{name}` omits its trailing flexible array member `{fam}`");
+                    self.module.notes.push(msg.clone());
+                    msg
+                });
+                (Layout::Natural, fields, note)
+            }
+            other => (other, fields, None),
         };
+        let is_copy = match &layout {
+            Layout::Natural => fields.iter().all(|f| self.is_copy(&f.ty)),
+            Layout::Bytes { .. } => true,
+            Layout::Opaque { .. } => false,
+        };
+        if is_copy {
+            self.copy_records.insert(name.clone());
+        }
         self.module.items.push(Item::Record(Record {
             name: name.clone(),
             is_union,
+            is_copy,
+            note,
             fields,
             members,
             size,
@@ -779,6 +821,9 @@ impl<'a> Gen<'a> {
             }
             return;
         };
+        if matches!(value, Value::Int(1, _)) && self.is_include_guard(&definition.location(), &name) {
+            return;
+        }
         if !is_name(&name) {
             self.skip(definition, &format!("the macro `{name}`"), "its name is reserved or invalid");
             return;
@@ -958,6 +1003,32 @@ impl<'a> Gen<'a> {
         });
     }
 
+    /// Whether a type is `Copy` in Burdin.
+    fn is_copy(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Prim(_) | Ty::Ptr(_) | Ty::FnPtr => true,
+            Ty::Void => false,
+            Ty::Array(inner, _) => self.is_copy(inner),
+            Ty::Named(name) => {
+                self.copy_records.contains(name)
+                    || self.alias_targets.get(name).is_some_and(|target| self.is_copy(target))
+            }
+        }
+    }
+
+    /// Whether `#define <name> 1` at `location` is the header's include guard (`#ifndef <name>` / `#define <name> 1`).
+    fn is_include_guard(&mut self, location: &Location, name: &str) -> bool {
+        if location.file.is_empty() || location.line == 0 {
+            return false;
+        }
+        let lines = self.file_lines.entry(location.file.clone()).or_insert_with(|| {
+            std::fs::read_to_string(&location.file)
+                .map(|text| text.lines().map(str::to_string).collect())
+                .unwrap_or_default()
+        });
+        is_include_guard_in_lines(lines, location.line as usize, name)
+    }
+
     /// Whether a type is a struct or a union, directly or through aliases: those cannot cross the C ABI by value.
     fn is_aggregate(&self, ty: &Ty) -> bool {
         match ty {
@@ -998,4 +1069,127 @@ fn int_text(value: i128, primitive: &str) -> String {
         return "-9223372036854775807 - 1".to_string();
     }
     value.to_string()
+}
+
+/// Whether `file` matches any `--include-header` pattern (exact path, path suffix after `/`, or directory prefix
+/// ending in `/`).
+fn matches_include_header(file: &str, patterns: &[String]) -> bool {
+    if file.is_empty() || patterns.is_empty() {
+        return false;
+    }
+    let normalized = file.replace('\\', "/");
+    patterns.iter().any(|raw| {
+        let pattern = raw.replace('\\', "/");
+        if pattern.is_empty() {
+            return false;
+        }
+        if pattern.ends_with('/') {
+            normalized.starts_with(&pattern) || normalized.contains(&format!("/{pattern}"))
+        } else {
+            normalized == pattern || normalized.ends_with(&format!("/{pattern}"))
+        }
+    })
+}
+
+/// Whether the `#define <name> 1` on `line_1based` is immediately preceded by `#ifndef <name>` or
+/// `#if !defined(<name>)` as the first directive in the header (ignoring comments and blank lines).
+fn is_include_guard_in_lines(lines: &[String], line_1based: usize, name: &str) -> bool {
+    if line_1based <= 1 || line_1based > lines.len() {
+        return false;
+    }
+    let mut in_block_comment = false;
+    let mut directives_before: Vec<String> = Vec::new();
+    for line in &lines[..line_1based - 1] {
+        let mut s = line.as_str();
+        loop {
+            if in_block_comment {
+                if let Some(end) = s.find("*/") {
+                    s = &s[end + 2..];
+                    in_block_comment = false;
+                } else {
+                    s = "";
+                    break;
+                }
+            } else {
+                s = s.trim_start();
+                if let Some(rest) = s.strip_prefix("/*") {
+                    s = rest;
+                    in_block_comment = true;
+                } else if s.starts_with("//") {
+                    s = "";
+                    break;
+                } else {
+                    break;
+                }
+            }
+        }
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        directives_before.push(trimmed.to_string());
+    }
+    if directives_before.len() != 1 {
+        return false;
+    }
+    let guard = directives_before[0].as_str();
+    let Some(rest) = guard.strip_prefix('#').map(str::trim_start) else {
+        return false;
+    };
+    if let Some(after) = rest.strip_prefix("ifndef")
+        && after.starts_with(char::is_whitespace)
+    {
+        return after.trim() == name;
+    }
+    if let Some(after) = rest.strip_prefix("if")
+        && after.starts_with(char::is_whitespace)
+    {
+        let expr = after.trim();
+        if let Some(after_bang) = expr.strip_prefix('!').map(str::trim_start)
+            && let Some(after_def) = after_bang.strip_prefix("defined").map(str::trim_start)
+        {
+            let target = after_def
+                .strip_prefix('(')
+                .and_then(|inner| inner.strip_suffix(')'))
+                .map(str::trim)
+                .unwrap_or(after_def);
+            return target == name;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn include_header_matching_supports_exact_suffix_and_dir_prefix() {
+        let patterns = vec!["bits/inotify.h".to_string(), "errno-base.h".to_string(), "asm-generic/".to_string()];
+        assert!(matches_include_header("/usr/include/bits/inotify.h", &patterns));
+        assert!(matches_include_header("/usr/include/asm-generic/errno-base.h", &patterns));
+        assert!(matches_include_header("/usr/include/asm-generic/ioctl.h", &patterns));
+        assert!(!matches_include_header("/usr/include/sys/inotify.h", &patterns));
+        assert!(!matches_include_header("/usr/include/not_errno-base.h", &patterns));
+    }
+
+    #[test]
+    fn include_guard_detection_recognizes_ifndef_and_if_not_defined() {
+        let lines: Vec<String> = [
+            "/* Copyright header",
+            "   spanning lines. */",
+            "",
+            "#ifndef\t_SYS_INOTIFY_H",
+            "#define\t_SYS_INOTIFY_H\t1",
+            "#define IN_ACCESS 1",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        assert!(is_include_guard_in_lines(&lines, 5, "_SYS_INOTIFY_H"));
+        assert!(!is_include_guard_in_lines(&lines, 6, "IN_ACCESS"));
+
+        let alt: Vec<String> = ["#if !defined(FOO_H)", "#define FOO_H 1"].into_iter().map(str::to_string).collect();
+        assert!(is_include_guard_in_lines(&alt, 2, "FOO_H"));
+    }
 }

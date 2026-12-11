@@ -24,6 +24,7 @@ struct Request {
     out: Option<String>,
     guard: Option<String>,
     clang_args: Vec<String>,
+    include_headers: Vec<String>,
     wrappers: Option<String>,
     wrapper_include: Option<String>,
     /// How `--export` renders its diagnostics; it is the same group every other command takes.
@@ -140,6 +141,7 @@ fn import(request: &Request, header: &str, out: &str) -> ExitCode {
         header: PathBuf::from(header),
         clang_args: request.clang_args.clone(),
         wrappers: request.wrappers.as_ref().map(|_| wrapper_include),
+        include_headers: request.include_headers.clone(),
     };
     let generated = match burdin_bindgen::generate(&options) {
         Ok(generated) => generated,
@@ -197,6 +199,7 @@ fn parse(args: &[String]) -> Result<Request, String> {
         out: None,
         guard: None,
         clang_args: Vec::new(),
+        include_headers: Vec::new(),
         wrappers: None,
         wrapper_include: None,
         diagnostics: DiagnosticOptions::default(),
@@ -229,6 +232,7 @@ fn parse(args: &[String]) -> Result<Request, String> {
             "--wrappers" => request.wrappers = Some(value("--wrappers")?),
             "--wrapper-include" => request.wrapper_include = Some(value("--wrapper-include")?),
             "--clang-arg" => request.clang_args.push(value("--clang-arg")?),
+            "--include-header" => request.include_headers.push(value("--include-header")?),
             "-I" => request.clang_args.push(format!("-I{}", value("-I")?)),
             "-D" => request.clang_args.push(format!("-D{}", value("-D")?)),
             _ if option.starts_with("-I") || option.starts_with("-D") => request.clang_args.push(raw.clone()),
