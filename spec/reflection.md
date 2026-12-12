@@ -1,6 +1,6 @@
 # Reflection and user derives
 
-Milestone 21 adds reflection over types and derives written in Burdin. This page is the exact behavior; the tests are
+Milestone 21 adds reflection over types and derives written in Carrot. This page is the exact behavior; the tests are
 `tests/m21_reflect/`. Rule IDs are RFL1-RFL18 and the later rules listed in the table of contents of each section.
 The decisions it records (issue #167) are: the reflection API is a set of compile-time members of every type, the
 access to a field by a compile-time name is `x.{name}`, and interfaces with default implementations can use reflection directly. Issues
@@ -49,7 +49,7 @@ struct FieldInfo: Clone, Eq, Debug {
     index: usize          // its position, from 0
     offset: usize         // its byte offset in the laid-out struct or tuple
     is_pub: bool          // false for a `priv` field
-    doc: Option<String>   // its doc comment, as `burdin doc` reads it
+    doc: Option<String>   // its doc comment, as `carrot doc` reads it
     decl: u64             // the declaration's identity, which annotations are found by (RFL17)
 }
 
@@ -350,7 +350,7 @@ caller's line, a value of the wrong type, the opaque type used as `u16` and in a
 
 An `annotation` item declares metadata that can be attached to declarations and read through reflection:
 
-```burdin
+```carrot
 annotation Rename on struct, enum, field, variant { name: str }
 annotation Skip on field
 annotation Arg on field {

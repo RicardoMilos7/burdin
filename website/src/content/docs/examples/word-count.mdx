@@ -3,19 +3,19 @@ title: Word count
 description: Count the words in the standard input and print them in sorted order, with a map and a line-reading loop.
 ---
 
-import { Code } from '@astrojs/starlight/components';
-import source from '../../../../examples/word-count.bd?raw';
+import Code from '../../../components/Code.astro';
+import source from '../../../../examples/word-count.ct?raw';
 import output from '../../../../examples/word-count.out?raw';
 import input from '../../../../examples/word-count.in?raw';
 
 Reads standard input a line at a time, counts the words in a `Map`, and prints the words in sorted order. The input used below is the small text shown underneath.
 
-<Code code={source} lang="burdin" title="word-count.bd" />
+<Code code={source} lang="carrot" title="word-count.ct" />
 
 ## Run it
 
 ```console
-$ burdin run word-count.bd < word-count.in
+$ carrot run word-count.ct < word-count.in
 ```
 
 The input file is:
@@ -32,4 +32,4 @@ The input file is:
 - `bump` borrows the map as `&mut` to change it and takes the word by value, so the map can keep it. A borrowed word could not be stored.
 - A map has no order, so the program copies the keys into a `List`, sorts it, and then looks each count up.
 
-The source is in the repository at [`website/examples/word-count.bd`](https://github.com/RicardoMilos7/burdin/blob/main/website/examples/word-count.bd). The checker compares its output with the compiler every time the site is checked.
+The source is in the repository at [`website/examples/word-count.ct`](https://github.com/RicardoMilos7/burdin/blob/main/website/examples/word-count.ct). The checker compares its output with the compiler every time the site is checked.

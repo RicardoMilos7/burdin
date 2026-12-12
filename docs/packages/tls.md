@@ -2,7 +2,7 @@
 
 TLS on the platform's own stack: OpenSSL 3 on Linux and macOS, SChannel on Windows (issue #262; `spec/tls.md`). Verification is on by default and a failure is a value, never a panic.
 
-Version `0.1.0`. Use it with `use tls`; it is an official package, so `burdin.toml` needs no entry for it. The package's own guide is [`packages/tls/README.md`](../../packages/tls/README.md).
+Version `0.1.0`. Use it with `use tls`; it is an official package, so `carrot.toml` needs no entry for it. The package's own guide is [`packages/tls/README.md`](../../packages/tls/README.md).
 
 ## Requirements
 
@@ -12,7 +12,7 @@ Linux and macOS: OpenSSL 3, with its headers and libraries for the linker; the p
 
 Configures a server and a client with a self-signed certificate for `localhost`, then runs a real TLS handshake over the loopback interface and echoes a message. The certificate is test material.
 
-```burdin
+```carrot
 use tls.{Certificate, ClientConfig, PrivateKey, ServerConfig, TlsStream, TrustStore}
 
 // A self-signed certificate for `localhost` and its key. Test material only.
@@ -75,11 +75,11 @@ fn main() {
 }
 ```
 
-Save it as `main.bd` and run it with `burdin run main.bd`, or copy the body into a package that declares `use tls`. Every example in the package's doc comments is also compiled and run by `burdin test --doc`.
+Save it as `main.ct` and run it with `carrot run main.ct`, or copy the body into a package that declares `use tls`. Every example in the package's doc comments is also compiled and run by `carrot test --doc`.
 
 ## Surface
 
-Every public item and public method, in source order. Names are shown as `burdin doc` shows them: an item is `module.Name`, and a package whose root re-exports it (`use tls.{Certificate}`) also reaches it from the root. Each row's summary is the first sentence of the item's doc comment; the full text and the examples are on the generated site.
+Every public item and public method, in source order. Names are shown as `carrot doc` shows them: an item is `module.Name`, and a package whose root re-exports it (`use tls.{Certificate}`) also reaches it from the root. Each row's summary is the first sentence of the item's doc comment; the full text and the examples are on the generated site.
 
 | Item | Signature | Summary |
 | --- | --- | --- |

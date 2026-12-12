@@ -1,18 +1,20 @@
-# Burdin
+# Carrot
 
-Burdin is a native-compiled systems programming language with compile-time memory safety, no garbage collector, and value semantics. The compiler is written in Rust and targets LLVM 21.
+<img src="assets/logo.svg" alt="Carrot logo" width="120">
+
+Welcome to Carrot, a friendly language for building native programs. It offers compile-time memory safety, value semantics, and no garbage collector. Carrot is a personal experiment, not yet intended for production. Its compiler is written in Rust and targets LLVM 21.
 
 - **Memory safety without a GC:** Deterministic ownership, move semantics, owned (`x: T`) and reference (`&T`, `&mut T`) parameters, and lexical borrow checking without lifetime annotations, enforced at compile time.
 - **Native performance:** Compiles directly to native executables via LLVM 21, with support for link-time optimization (LTO), profile-guided optimization (PGO), and sanitizers.
-- **Integrated toolchain:** A single `burdin` driver provides building, running, testing, benchmarking, fuzzing, formatting, linting, documentation generation, C/Rust FFI bindgen, a REPL, an LSP server, and a DAP debug adapter.
+- **Integrated toolchain:** A single `carrot` driver provides building, running, testing, benchmarking, fuzzing, formatting, linting, documentation generation, C/Rust FFI bindgen, a REPL, an LSP server, and a DAP debug adapter.
 - **Concurrency:** Lightweight tasks on a work-stealing scheduler, typed channels with `select`, and asynchronous I/O without function coloring.
 
 ## Quick start
 
-Write `hello.bd`:
+Write `hello.ct`:
 
 <!-- check-docs: stdout=hello, world -->
-```burdin
+```carrot
 fn main() {
     println("hello, world")
 }
@@ -22,7 +24,7 @@ fn main() {
 Compile and run it:
 
 ```console
-$ ./target/debug/burdin run hello.bd
+$ ./target/debug/carrot run hello.ct
 hello, world
 ```
 
@@ -44,14 +46,14 @@ On Windows PowerShell:
 > irm https://raw.githubusercontent.com/RicardoMilos7/burdin/main/install.ps1 | iex
 ```
 
-Both `install.sh` and `install.ps1` verify the release `SHA256SUMS` before unpacking, install into `$HOME/.local/bin` (`%LOCALAPPDATA%\Programs\burdin\bin` on Windows) alongside the official `packages/` directory, and add the directory to `PATH` (pass `BURDIN_NO_MODIFY_PATH=1` or `-NoModifyPath` to skip modifying `PATH`).
+Both `install.sh` and `install.ps1` verify the release `SHA256SUMS` before unpacking, install into `$HOME/.local/bin` (`%LOCALAPPDATA%\Programs\carrot\bin` on Windows) alongside the official `packages/` directory, and add the directory to `PATH` (pass `CARROT_NO_MODIFY_PATH=1` or `-NoModifyPath` to skip modifying `PATH`).
 
 Installer environment variables:
-- `BURDIN_VERSION`: pin a specific release version.
-- `BURDIN_CHANNEL`: select `stable` (default) or `nightly`.
-- `BURDIN_INSTALL_DIR`: override the installation directory.
+- `CARROT_VERSION`: pin a specific release version.
+- `CARROT_CHANNEL`: select `stable` (default) or `nightly`.
+- `CARROT_INSTALL_DIR`: override the installation directory.
 
-Prebuilt compilers install through `burdin toolchain`, which acts as a proxy for managing multiple toolchains (`stable`, `nightly`, or pinned versions via `burdin-toolchain.toml`) and optional components (`lsp`, `std-src`, `docs`, `debuggers`). See [`spec/toolchain.md`](spec/toolchain.md) and [`docs/releasing.md`](docs/releasing.md) for details.
+Prebuilt compilers install through `carrot toolchain`, which acts as a proxy for managing multiple toolchains (`stable`, `nightly`, or pinned versions via `carrot-toolchain.toml`) and optional components (`lsp`, `std-src`, `docs`, `debuggers`). See [`spec/toolchain.md`](spec/toolchain.md) and [`docs/releasing.md`](docs/releasing.md) for details.
 
 ## Building from source
 
@@ -60,7 +62,7 @@ Prebuilt compilers install through `burdin toolchain`, which acts as a proxy for
 - **Rust:** Pinned in [`rust-toolchain.toml`](rust-toolchain.toml) (installed via `rustup`, including `clippy` and `rustfmt`).
 - **LLVM 21:** Development libraries and headers, discovered via `LLVM_SYS_211_PREFIX` or `llvm-config`.
   - On Ubuntu: `build-essential llvm-21-dev libpolly-21-dev clang-21 libzstd-dev zlib1g-dev`.
-- **C linker:** `cc` on Linux/macOS or MSVC `cl` on Windows (override with `BURDIN_CC`).
+- **C linker:** `cc` on Linux/macOS or MSVC `cl` on Windows (override with `CARROT_CC`).
 
 Build the compiler driver:
 
@@ -68,7 +70,7 @@ Build the compiler driver:
 $ cargo build
 ```
 
-This produces `target/debug/burdin` (or `target\debug\burdin.exe` on Windows).
+This produces `target/debug/carrot` (or `target\debug\carrot.exe` on Windows).
 
 ### Dependencies and platform support
 
@@ -78,23 +80,23 @@ The compiler has minimal direct Rust dependencies (`inkwell`, `libc`, and `clap`
 
 | Path | Description |
 | --- | --- |
-| [`crates/`](crates/) | Rust workspace implementing the compiler (`burdin_syntax`, `burdin_tir`, `burdin_sema`, `burdin_check`, `burdin_interp`, `burdin_codegen`, `burdin_driver`), tooling (`burdin_fmt`, `burdin_lint`, `burdin_doc`, `burdin_refactor`, `burdin_lsp`, `burdin_dap`, `burdin_repl`, `burdin_pkg`, `burdin_toolchain`, `burdin_bindgen`, `burdin_inspect`), and fuzz/bench harnesses. |
-| [`std/`](std/README.md) | The Burdin standard library, written in Burdin. |
+| [`crates/`](crates/) | Rust workspace implementing the compiler (`carrot_syntax`, `carrot_tir`, `carrot_sema`, `carrot_check`, `carrot_interp`, `carrot_codegen`, `carrot_driver`), tooling (`carrot_fmt`, `carrot_lint`, `carrot_doc`, `carrot_refactor`, `carrot_lsp`, `carrot_dap`, `carrot_repl`, `carrot_pkg`, `carrot_toolchain`, `carrot_bindgen`, `carrot_inspect`), and fuzz/bench harnesses. |
+| [`std/`](std/README.md) | The Carrot standard library, written in Carrot. |
 | [`packages/`](packages/README.md) | Official packages bundled with the compiler (`json`, `toml`, `csv`, `xml`, `yaml`, `regex`, `crypto`, `math`, `http`, `tls`). |
 | [`spec/`](spec/) | Language and tooling specifications (grammar, memory rules, stdlib, concurrency, CLI, diagnostics, and packages). |
 | [`tests/`](tests/README.md) | Conformance test suite and verification scripts for every compiler phase and tool. |
 | [`docs/`](docs/) | User-facing reference documentation: error codes, lints, platform support, dependencies, diagnostics, and releasing. |
-| [`website/`](website/) | Source for the Burdin documentation website (Astro / Starlight). |
+| [`website/`](website/) | Source for the Carrot documentation website (Astro). |
 | [`editors/`](editors/) | Editor integrations for VS Code, Neovim, and Helix. |
-| [`skills/`](skills/burdin/SKILL.md) | Official [Agent Skills](https://agentskills.io) package for Burdin (`SKILL.md` and `references/`). |
+| [`skills/`](skills/carrot/SKILL.md) | Official [Agent Skills](https://agentskills.io) package for Carrot (`SKILL.md` and `references/`). |
 | [`debuggers/`](debuggers/) | Pretty-printers for GDB, LLDB, and Windows Natvis. |
 
 ## Documentation index
 
 ### User & reference docs
 - [`tests/README.md`](tests/README.md) — Conformance suite format, error-code registry, and settled language decisions.
-- [`docs/error-codes.md`](docs/error-codes.md) — Reference for every compiler error code (`burdin explain <code>`).
-- [`docs/lints.md`](docs/lints.md) — Reference for every `burdin lint` rule (`burdin lint --explain <lint>`).
+- [`docs/error-codes.md`](docs/error-codes.md) — Reference for every compiler error code (`carrot explain <code>`).
+- [`docs/lints.md`](docs/lints.md) — Reference for every `carrot lint` rule (`carrot lint --explain <lint>`).
 - [`docs/platform-support.md`](docs/platform-support.md) — Supported targets, CI matrix, and known limitations.
 - [`docs/dependencies.md`](docs/dependencies.md) — Dependency and license policy.
 - [`docs/releasing.md`](docs/releasing.md) — Versioning, release channels, reproducibility, and release process.
@@ -105,7 +107,7 @@ The compiler has minimal direct Rust dependencies (`inkwell`, `libc`, and `clap`
 ### Language & tooling specifications
 - [`spec/grammar.md`](spec/grammar.md) — Language syntax.
 - [`spec/memory-rules.md`](spec/memory-rules.md) — Ownership, moves, parameters, exclusivity, references, and drops.
-- [`spec/reference-parameters.md`](spec/reference-parameters.md) — Owned and reference parameters (edition 2027, the default) and `burdin fix --migrate`.
+- [`spec/reference-parameters.md`](spec/reference-parameters.md) — Owned and reference parameters (edition 2027, the default) and `carrot fix --migrate`.
 - [`spec/stdlib.md`](spec/stdlib.md) — Standard library surface.
 - [`spec/errors.md`](spec/errors.md) — Error handling (`error` declarations, `Result<T>`, `context`, traces).
 - [`spec/iterators.md`](spec/iterators.md) — Iteration protocol, adapters, and ranges.
@@ -118,7 +120,7 @@ The compiler has minimal direct Rust dependencies (`inkwell`, `libc`, and `clap`
 - [`spec/const-eval.md`](spec/const-eval.md) — Compile-time evaluation, `const`, and `embed`.
 - [`spec/allocators.md`](spec/allocators.md) — Allocators, `Arena`, and `Shared<T>`.
 - [`spec/tasks.md`](spec/tasks.md), [`spec/channels.md`](spec/channels.md), [`spec/shared.md`](spec/shared.md), [`spec/io.md`](spec/io.md) — Tasks, channels, `select`, shared state, and asynchronous I/O.
-- [`spec/packages.md`](spec/packages.md), [`spec/workspaces.md`](spec/workspaces.md), [`spec/build-scripts.md`](spec/build-scripts.md) — Packages, lockfiles, features, workspaces, and `build.bd`.
+- [`spec/packages.md`](spec/packages.md), [`spec/workspaces.md`](spec/workspaces.md), [`spec/build-scripts.md`](spec/build-scripts.md) — Packages, lockfiles, features, workspaces, and `build.ct`.
 - [`spec/bindgen.md`](spec/bindgen.md), [`spec/rust-interop.md`](spec/rust-interop.md) — C and Rust FFI binding generation.
 - [`spec/build-tool.md`](spec/build-tool.md), [`spec/profiles.md`](spec/profiles.md), [`spec/toolchain.md`](spec/toolchain.md) — CLI surface, build profiles, and toolchain management.
 - [`spec/check.md`](spec/check.md), [`spec/fmt.md`](spec/fmt.md), [`spec/lint.md`](spec/lint.md), [`spec/fix.md`](spec/fix.md), [`spec/refactor.md`](spec/refactor.md), [`spec/doc.md`](spec/doc.md) — Static checking, formatting, linting, migrations, refactoring, and doc generation.
@@ -129,72 +131,72 @@ The compiler has minimal direct Rust dependencies (`inkwell`, `libc`, and `clap`
 
 ## The driver contract
 
-The `burdin` CLI provides `build`, `run`, `test`, `bench`, `fuzz`, `check`, `watch`, `fmt`, `doc`, `debug`, `explain`, `bindgen`, `new`, `init`, `repl`, `lsp`, `dap`, `expand`, `asm`, `bloat`, `add`, and `toolchain`. Run `burdin --help` or `burdin <command> --help` for full option details.
+The `carrot` CLI provides `build`, `run`, `test`, `bench`, `fuzz`, `check`, `watch`, `fmt`, `doc`, `debug`, `explain`, `bindgen`, `new`, `init`, `repl`, `lsp`, `dap`, `expand`, `asm`, `bloat`, `add`, and `toolchain`. Run `carrot --help` or `carrot <command> --help` for full option details.
 
 ```
 usage:
-  burdin build [file.bd | package directory] [--release | --profile <name>] [-g] [--strip] [--lto] [--tests] [-j <n>]
+  carrot build [file.ct | package directory] [--release | --profile <name>] [-g] [--strip] [--lto] [--tests] [-j <n>]
                [--pgo-generate | --pgo-use <profile>] [-o <output>] [--emit-ir <file.ll>] [--emit <kinds>]
                [-p <member>]... [--workspace [--exclude <member>]...] [--link-lib <name>]...
                [--const-steps <n>] [--emit-deps <file>] [--sanitize <list>] [diagnostics]
-  burdin run [file.bd | package directory] [--release | --profile <name>] [-g] [-j <n>] [--link-lib <name>]...
+  carrot run [file.ct | package directory] [--release | --profile <name>] [-g] [-j <n>] [--link-lib <name>]...
              [-p <member>]... [--workspace [--exclude <member>]...] [--const-steps <n>] [--sanitize <list>]
              [diagnostics] [-- <program arguments>...]
-  burdin test [file.bd | package directory] [<filter>...] [--release | --profile <name>] [-g] [-j <n>] [--verbose]
+  carrot test [file.ct | package directory] [<filter>...] [--release | --profile <name>] [-g] [-j <n>] [--verbose]
               [-p <package>]... [--workspace [--exclude <member>]...] [--exact] [--skip <pattern>]...
               [--ignored | --include-ignored] [--failed] [--shard <i>/<n>] [--timeout <ms>] [--slow-threshold <ms>]
               [--list] [--format <human|json>] [--junit <file>] [--fuzz-replay] [--bless | --review] [--interpret]
               [--sanitize <list>] [--const-steps <n>] [diagnostics]
-  burdin bench <file.bd | package directory> [<filter>...] [--release | --profile <name>] [-g] [-j <n>] [--verbose]
+  carrot bench <file.ct | package directory> [<filter>...] [--release | --profile <name>] [-g] [-j <n>] [--verbose]
                [-p <package>]... [--workspace [--exclude <member>]...] [--exact] [--skip <pattern>]... [--list]
                [--format <human|json>] [--timeout <ms>] [--warmup <ms>] [--sample-count <n>] [--sample-time <ms>]
                [--save-baseline <name>] [--baseline <name>] [--fail-on-regression <percent>]
                [--profile-time <seconds>] [--const-steps <n>] [diagnostics]
-  burdin fuzz <file.bd | package directory> <name> [--max-time <seconds>] [--minimize <file>]
+  carrot fuzz <file.ct | package directory> <name> [--max-time <seconds>] [--minimize <file>]
               [--release | --profile <name>] [-g] [-j <n>] [--const-steps <n>] [diagnostics] [-- <libFuzzer options>...]
-  burdin check <file.bd | package directory> [--release | --profile <name>] [--tests] [-j <n>] [--const-steps <n>]
+  carrot check <file.ct | package directory> [--release | --profile <name>] [--tests] [-j <n>] [--const-steps <n>]
                [--explain-ownership [--fn <name>] [--format <text|json>]] [--explain] [--print-instances] [diagnostics]
-  burdin watch [check|build|test|run] <file.bd | package directory> [options] [--no-clear]
-  burdin fmt [<file.bd | directory>]... [--check] [-j <n>] [diagnostics]
-  burdin doc <file.bd | package directory> [-o <dir | file>] [--output-format html|json] [--private]
+  carrot watch [check|build|test|run] <file.ct | package directory> [options] [--no-clear]
+  carrot fmt [<file.ct | directory>]... [--check] [-j <n>] [diagnostics]
+  carrot doc <file.ct | package directory> [-o <dir | file>] [--output-format html|json] [--private]
              [--coverage] [--deny-warnings] [--serve [--port <n>] [--open]] [-j <n>] [diagnostics]
-  burdin std [--port <n>] [--open] [-o <dir>]
-  burdin debug <file.bd | package directory> [--debugger <name | path>] [--test <name | index>]
+  carrot std [--port <n>] [--open] [-o <dir>]
+  carrot debug <file.ct | package directory> [--debugger <name | path>] [--test <name | index>]
                [--break-on-panic] [--release | --profile <name>] [-j <n>] [diagnostics] [-- <program arguments>...]
-  burdin explain [<error code>]
-  burdin bindgen <header> --out <file> [-I <dir>]... [-D <name[=value]>]... [--clang-arg <arg>]...
+  carrot explain [<error code>]
+  carrot bindgen <header> --out <file> [-I <dir>]... [-D <name[=value]>]... [--clang-arg <arg>]...
                  [--wrappers <file.c>] [--wrapper-include <text>] [diagnostics]
-  burdin bindgen --export <target> --out <header.h> [--guard <NAME>] [diagnostics]
-  burdin bindgen --rust <crate> --out <file> --shim <dir> [--rust-toolchain <version>] [--rustdoc-json <file>]
-  burdin new <name> [--lib | --bin]
-  burdin init [<dir>] [--lib | --bin]
-  burdin repl [--release] [-j <n>] [--const-steps <n>] [diagnostics]
-  burdin lsp [--stdio]
-  burdin dap [--stdio]
-  burdin --version
+  carrot bindgen --export <target> --out <header.h> [--guard <NAME>] [diagnostics]
+  carrot bindgen --rust <crate> --out <file> --shim <dir> [--rust-toolchain <version>] [--rustdoc-json <file>]
+  carrot new <name> [--lib | --bin]
+  carrot init [<dir>] [--lib | --bin]
+  carrot repl [--release] [-j <n>] [--const-steps <n>] [diagnostics]
+  carrot lsp [--stdio]
+  carrot dap [--stdio]
+  carrot --version
 ```
 
-### `burdin test`
+### `carrot test`
 
 Runs `test` blocks and doc tests in parallel using the `test` profile. Supports filtering (`<filter>...`, `--exact`, `--skip`), sharding (`--shard <i>/<n>`), JUnit XML (`--junit`), JSON streaming (`--format json`), and snapshot review (`--bless`, `--review`). See [`spec/test-runner.md`](spec/test-runner.md).
 
-### `burdin bench`
+### `carrot bench`
 
 Measures `bench` items in the `release` profile with warmup, calibration, and statistical comparison against saved baselines (`--save-baseline`, `--baseline`, `--fail-on-regression`). See [`spec/bench.md`](spec/bench.md).
 
-### `burdin fmt`
+### `carrot fmt`
 
-Formats Burdin source files to the canonical 4-space, 120-column style. Supports `--check` for CI, `--stdin` with `--stdin-filepath`, and `--range` for editor integration. See [`spec/fmt.md`](spec/fmt.md).
+Formats Carrot source files to the canonical 4-space, 120-column style. Supports `--check` for CI, `--stdin` with `--stdin-filepath`, and `--range` for editor integration. See [`spec/fmt.md`](spec/fmt.md).
 
 ### Version metadata
 
-`burdin --version` prints six metadata lines, including the release channel (`channel: dev`, `nightly`, or `stable`), target triple, LLVM version, commit hash, and build profile. `BURDIN_VERSION`, `BURDIN_CHANNEL`, and `BURDIN_COMMIT` can override the embedded metadata at build time.
+`carrot --version` prints six metadata lines, including the release channel (`channel: dev`, `nightly`, or `stable`), target triple, LLVM version, commit hash, and build profile. `CARROT_VERSION`, `CARROT_CHANNEL`, and `CARROT_COMMIT` can override the embedded metadata at build time.
 
 ### Diagnostics and machine-readable output
 
 All compilation and checking commands accept `--diagnostic-format <human|short|json|sarif>`, `--color <auto|always|never>`, `--no-color`, `--width <columns>`, and `--error-limit <n>`.
 
-`burdin check <target> --diagnostic-format json` emits one JSON object per diagnostic ([`docs/diagnostics.md`](docs/diagnostics.md)) and ends with a `check-summary` record:
+`carrot check <target> --diagnostic-format json` emits one JSON object per diagnostic ([`docs/diagnostics.md`](docs/diagnostics.md)) and ends with a `check-summary` record:
 
 ```json
 {"type":"check-summary","version":1,"errors":0,"warnings":0,"shown":0,"limit":null,"files":1,"elapsed_ms":612}
@@ -211,7 +213,7 @@ All compilation and checking commands accept `--diagnostic-format <human|short|j
 
 ## AI agent skill
 
-An official [Agent Skills](https://agentskills.io) package lives in [`skills/burdin/`](skills/burdin/SKILL.md) with concise guidance on Burdin's syntax, ownership and borrowing rules, strings, collections and iteration, command-line programs (the `args` package, stdin, environment, exit codes), testing with fixtures, the CLI workflow, the standard library, official packages, and C FFI. It links the [standard library API](https://ricardomilos7.github.io/burdin/api/) and the [language docs](https://ricardomilos7.github.io/burdin/), and every code block in it is compiled and run by `tests/check_skill.py`.
+An official [Agent Skills](https://agentskills.io) package lives in [`skills/carrot/`](skills/carrot/SKILL.md) with concise guidance on Carrot's syntax, ownership and borrowing rules, strings, collections and iteration, command-line programs (the `args` package, stdin, environment, exit codes), testing with fixtures, the CLI workflow, the standard library, official packages, and C FFI. It links the [standard library API](https://ricardomilos7.github.io/burdin/api/) and the [language docs](https://ricardomilos7.github.io/burdin/), and every code block in it is compiled and run by `tests/check_skill.py`.
 
 Install it with the `skills` CLI:
 
@@ -219,7 +221,7 @@ Install it with the `skills` CLI:
 $ npx skills add RicardoMilos7/burdin
 ```
 
-Or copy/symlink `skills/burdin` into your user or project skills directory (such as `~/.agents/skills/burdin` or `.agents/skills/burdin`).
+Or copy/symlink `skills/carrot` into your user or project skills directory (such as `~/.agents/skills/carrot` or `.agents/skills/carrot`).
 
 ## Verification and testing
 
@@ -235,4 +237,4 @@ $ python3 tests/check_release.py
 
 - `tests/check_docs.py` verifies all relative Markdown links and heading anchors, compiles and runs the `check-docs` example above, and checks the driver contract.
 - `tests/check_ci.py` validates the CI workflow, pinned Rust toolchain, and test script invariants.
-- `tests/fuzz.py --seconds 60` runs a local lexer/parser fuzzing session against [`crates/burdin_fuzz/corpus/syntax/`](crates/burdin_fuzz/corpus/syntax/README.md).
+- `tests/fuzz.py --seconds 60` runs a local lexer/parser fuzzing session against [`crates/carrot_fuzz/corpus/syntax/`](crates/carrot_fuzz/corpus/syntax/README.md).

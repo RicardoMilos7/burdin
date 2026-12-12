@@ -1,18 +1,18 @@
-# Burdin memory rules (stage 0)
+# Carrot memory rules (stage 0)
 
 The exact rules the stage 0 compiler enforces for moves, mutability, parameter conventions, exclusivity, references,
 returned views, second-class types, and drops. The design document says what the model is; this file says what the
 checker does. Each rule has an ID, an error code where it can be violated, and the tests that cover it
-(paths relative to `tests/`, without `.bd`).
+(paths relative to `tests/`, without `.ct`).
 
-All checks run on a function body at a time, on the typed tree (`burdin_tir`). Nothing here looks at another
+All checks run on a function body at a time, on the typed tree (`carrot_tir`). Nothing here looks at another
 function's body: a call is checked from its signature alone. The compiler has no MIR; the design's MIR steps were
 decided against (`stage1-subset.md`, decision 6).
 
 Each check also records the ownership events it observes — declarations, moves, copies, borrows, drops, drop flags,
 argument conventions, and derived clones — as `Function::events` (`spec/check.md`, CK10). The command line
-(`burdin check --explain-ownership`), the language server's ownership lens, and the REPL render that one list; a tool
-never re-derives these facts. `burdin check --explain` prints the path to a memory error and names the rule ID below
+(`carrot check --explain-ownership`), the language server's ownership lens, and the REPL render that one list; a tool
+never re-derives these facts. `carrot check --explain` prints the path to a memory error and names the rule ID below
 (CK11).
 
 ## 0. Definitions
@@ -128,7 +128,7 @@ carries no mutability of its own. The compiler's slice methods that write (`swap
 it exclusively. A slice expression or a `List.as_slice()` call may be the receiver when the place it views is
 mutable: `xs[0..2].sort()` needs a mutable `xs` (E0113 otherwise). A `mut` slice parameter may call the writing
 methods, but `xs[0] = v` is still E0005, so the mutation surface is exactly the methods that take `mut self`.
-Tests: `std/src/slice.bd`, `m24_stdlib/slice_reverse_immutable` (E0113), `m24_stdlib/slice_view_immutable_list` (E0113).
+Tests: `std/src/slice.ct`, `m24_stdlib/slice_reverse_immutable` (E0113), `m24_stdlib/slice_view_immutable_list` (E0113).
 
 ## 3. Parameter conventions (CV)
 
@@ -262,7 +262,7 @@ while an aggregate that holds several views is exactly their union. An origin th
 E0122 (RT2).
 Tests: `m06_conventions/unit/src/return_aggregate_two_sources` (run); errors: `return_aggregate_two_sources_borrow`,
 `return_aggregate_first_source_borrow` (E0111), `return_option_ref_two_sources` (E0121);
-`std/src/iter.bd` (the chains), `m24_stdlib/iter_chain_while_mutating_second`, `m24_stdlib/iter_zip_while_mutating_first`.
+`std/src/iter.ct` (the chains), `m24_stdlib/iter_chain_while_mutating_second`, `m24_stdlib/iter_zip_while_mutating_first`.
 
 **RT4 Static.** String literals are static views. A literal can be returned from any function, whatever its parameters,
 in any returned expression: a tail expression, `return`, a block, an `if` branch, or a `match` arm. The same holds for
@@ -336,7 +336,7 @@ exclusively from the start of the loop until the last use of the iterator or of 
 access to `C` or a place overlapping it inside the body, a `push`, a read, or another loop over `C`, is E0111 (RF3). A
 view of an element copied into a local that outlives the loop (`held = x`) holds the loan until its last use. Keys
 of a `Map` are `&K`: writing through one is E0005. A `for` without `mut` is unchanged (IT1, IT2).
-Tests: `std/src/iter.bd`; errors: `m24_stdlib/iter_mut_mutates_collection`,
+Tests: `std/src/iter.ct`; errors: `m24_stdlib/iter_mut_mutates_collection`,
 `m24_stdlib/iter_mut_nested_loops`, `m24_stdlib/iter_mut_hold_past_loop`, `m24_stdlib/iter_mut_immutable` (E0113), `m24_stdlib/iter_mut_map_key_readonly` (E0005).
 
 **IT4-IT12 The protocol.** Stage 1 adds `Iterator<T>` and `Iterable<T>` in `std`, compiler-known `iter`, `into_iter`,
@@ -367,7 +367,7 @@ written this way (`struct Chars<S> { text: S, ... }`, `str.chars(self): Chars<st
 instances over slices (`ZipIter<[i32], i32, [i32], i32>`).
 Tests: `ref_in_struct_field`, `ref_in_enum_variant`, `ref_in_collection`, `str_in_struct_field`, `option_ref_in_struct_field`
 (E0120); `option_of_reference_ok`, `m07_generics/view_instance_in_field` (E0120), `m07_generics/unit/src/view_instance_local`;
-`m13_iterators/chars_field` (E0120), `chars_escape` (E0122), `chars_mutate` (E0111), `m13_iterators/unit/src/chars_return.bd`.
+`m13_iterators/chars_field` (E0120), `chars_escape` (E0122), `chars_mutate` (E0111), `m13_iterators/unit/src/chars_return.ct`.
 
 ## 9. Drop (DR)
 
@@ -560,10 +560,10 @@ or `mut` method borrows the receiver, an `own self` method moves it, and an owne
 moves it too. A receiver that is any other expression, and a method with type parameters of its own, are E0002; the
 message says to bind the receiver to a name or to write a closure.
 
-Tests: `tests/m12_closures/` (`unit/src/closure_function_value.bd`, `unit/src/closure_constructor_value.bd`,
-`unit/src/closure_method_value.bd`,
-and the compile-fail `closure_constructor_untyped.bd`, `closure_constructor_mismatch.bd`, `closure_constructor_open.bd`,
-`closure_method_value_errors.bd`).
+Tests: `tests/m12_closures/` (`unit/src/closure_function_value.ct`, `unit/src/closure_constructor_value.ct`,
+`unit/src/closure_method_value.ct`,
+and the compile-fail `closure_constructor_untyped.ct`, `closure_constructor_mismatch.ct`, `closure_constructor_open.ct`,
+`closure_method_value_errors.ct`).
 
 ## 13. Scoped tasks (SK)
 
@@ -581,7 +581,7 @@ scope body is a closure):
   iteration, so it is E0111. A closure that borrows must be written at the `spawn` call (E0171 otherwise), because the
   rules above follow the loans the call site creates.
 
-Tests: `tests/s2_tasks/scope_*.bd`.
+Tests: `tests/s2_tasks/scope_*.ct`.
 
 ## Summary of error codes used here
 

@@ -1,10 +1,10 @@
 ---
 title: Coming from Rust
-description: How Rust ideas map onto Burdin, what is simpler, and what is different on purpose.
+description: How Rust ideas map onto Carrot, what is simpler, and what is different on purpose.
 ---
 
-Burdin is closest to Rust in spirit: memory safety at compile time, no garbage collector, and values with clear owners.
-Most of your Rust intuition carries over. The differences are mostly simplifications. Burdin does not ask you to annotate
+Carrot is closest to Rust in spirit: memory safety at compile time, no garbage collector, and values with clear owners.
+Most of your Rust intuition carries over. The differences are mostly simplifications. Carrot does not ask you to annotate
 lifetimes, and it does not have traits with the same breadth of Rust's trait system.
 
 ## The same program, both ways
@@ -28,9 +28,9 @@ fn main() {
 }
 ```
 
-Burdin, with a `Map` and a `bump` helper that takes the key by value:
+Carrot, with a `Map` and a `bump` helper that takes the key by value:
 
-```burdin
+```carrot
 fn bump(counts: &mut Map<String, i32>, word: String) {
     let current = match counts.get(&word) {
         Option.Some(n) => *n,
@@ -56,7 +56,7 @@ learn: a text view is written `str`, not `&str`, and `+=` does not exist, so the
 
 ## Vocabulary
 
-| Rust | Burdin | Notes |
+| Rust | Carrot | Notes |
 | --- | --- | --- |
 | `println!("{}", x)` | `println("{x}")` | No macro. The braces hold the expression. |
 | `let mut x` | `let mut x` | Same. |
@@ -86,16 +86,16 @@ learn: a text view is written `str`, not `&str`, and `+=` does not exist, so the
 | `T: Trait` / `where` | same | |
 | `async fn` / `.await` | none | Use tasks and channels instead. |
 | `#[test]` and `assert_eq!` | `test "name" { assert_eq(a, b)? }` | |
-| `cargo new`, `cargo run`, `cargo test` | `burdin new`, `burdin run`, `burdin test` | |
-| `Cargo.toml` `[dependencies]` | `burdin.toml` `[dependencies]` | Path and official packages. |
+| `cargo new`, `cargo run`, `cargo test` | `carrot new`, `carrot run`, `carrot test` | |
+| `Cargo.toml` `[dependencies]` | `carrot.toml` `[dependencies]` | Path and official packages. |
 | `mod`, `pub`, `pub(crate)` | files are modules, public by default, `priv` | See [packages and modules](/guide/packages-and-modules/). |
 
 ## Lifetimes
 
-Burdin has no lifetime annotations. Where Rust would write `fn trimmed<'a>(s: &'a str) -> &'a str`, Burdin writes the same
+Carrot has no lifetime annotations. Where Rust would write `fn trimmed<'a>(s: &'a str) -> &'a str`, Carrot writes the same
 function with a view parameter and a view result, and the checker reads one function at a time:
 
-```burdin
+```carrot
 fn trimmed(text: str): str {
     text.trim()
 }
@@ -126,8 +126,8 @@ The [ownership chapter](/guide/ownership/) has the full rules.
 - **No macros for printing or formatting.** Interpolation is part of the string literal and is checked by the compiler.
 - **No attributes for derives.** `struct P: Copy, Clone, Eq` is the whole syntax.
 - **No `unsafe` in ordinary code.** The C bridge uses `unsafe` for calls into C, and nothing else needs it.
-- **No `async`.** Tasks and channels cover the same ground for the programs Burdin is aimed at.
-- **Closures take annotated parameters.** `|x: i32| x + 1`. Burdin asks for the type; Rust infers it.
+- **No `async`.** Tasks and channels cover the same ground for the programs Carrot is aimed at.
+- **Closures take annotated parameters.** `|x: i32| x + 1`. Carrot asks for the type; Rust infers it.
 
 ## Things that are missing
 

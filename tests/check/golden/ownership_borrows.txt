@@ -1,4 +1,4 @@
-fn read (ownership/borrows.bd:5):
+fn read (ownership/borrows.ct:5):
    5 | fn read(c: &Counter): i32 {
    6 |     let r = &*c
      | borrow (read) c
@@ -6,12 +6,12 @@ fn read (ownership/borrows.bd:5):
      | copy r
    8 | }
 
-fn bump (ownership/borrows.bd:10):
+fn bump (ownership/borrows.ct:10):
   10 | fn bump(c: &mut Counter) {
   11 |     c.n = c.n + 1
   12 | }
 
-fn main (ownership/borrows.bd:14):
+fn main (ownership/borrows.ct:14):
   14 | fn main() {
   15 |     let mut c = Counter { n: 1 }
   16 |     bump(&mut c)

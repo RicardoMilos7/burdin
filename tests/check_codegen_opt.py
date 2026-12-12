@@ -11,7 +11,7 @@
     LLVM's instruction selection fails on a whole value of 65536 elements, so such values live in memory.
 
 The checks read the unoptimized `--emit-ir` text, so they do not depend on the optimization pipeline.
-Needs a built driver. BURDIN selects it, like tests/run_tests.py.
+Needs a built driver. CARROT selects it, like tests/run_tests.py.
 """
 
 import subprocess
@@ -38,7 +38,7 @@ def add_problem(message: str) -> None:
     problems.append(message)
 
 
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 
 
 def expect_count(description: str, path, pattern: str, expected: int) -> None:
@@ -49,10 +49,10 @@ def expect_count(description: str, path, pattern: str, expected: int) -> None:
         add_problem(f"{description}: {count} occurrences of '{pattern}', expected {expected}")
 
 
-with harness.temporary_dir("burdin-opt-") as work:
+with harness.temporary_dir("carrot-opt-") as work:
     # --- Drop flags (issue #427) --------------------------------------------------
     harness.write_text(
-        work / "flags.bd",
+        work / "flags.ct",
         "fn take(s: &String): i32 {\n"
         "    s.len() as i32\n"
         "}\n"
@@ -69,7 +69,7 @@ with harness.temporary_dir("burdin-opt-") as work:
         "}\n",
     )
     built = harness.run(
-        [burdin, "build", "flags.bd", "--emit-ir", "flags.ll", "-o", "flags"], cwd=work
+        [carrot, "build", "flags.ct", "--emit-ir", "flags.ll", "-o", "flags"], cwd=work
     )
     if built.returncode == 0:
         # One `moved` flag for maybe's conditional move; the unconditional move in `always` needs none. The
@@ -85,11 +85,11 @@ with harness.temporary_dir("burdin-opt-") as work:
         if output != "6":
             add_problem(f"drop-flag elimination changed the output: '{output}', expected '6'")
     else:
-        add_problem(f"burdin build flags.bd: {harness.text(built.stderr).rstrip(chr(10))}")
+        add_problem(f"carrot build flags.ct: {harness.text(built.stderr).rstrip(chr(10))}")
 
     # --- Bounds-check elision (issue #428) ---------------------------------------
     harness.write_text(
-        work / "bounds.bd",
+        work / "bounds.ct",
         "fn sum(xs: [i32; 4]): i32 {\n"
         "    let mut total = 0\n"
         "    for i in 0..xs.len() {\n"
@@ -102,7 +102,7 @@ with harness.temporary_dir("burdin-opt-") as work:
         "}\n",
     )
     built = harness.run(
-        [burdin, "build", "bounds.bd", "--emit-ir", "bounds.ll", "-o", "bounds"], cwd=work
+        [carrot, "build", "bounds.ct", "--emit-ir", "bounds.ll", "-o", "bounds"], cwd=work
     )
     if built.returncode == 0:
         expect_count("bounds-check elision (loop and constant index)", work / "bounds.ll", "bounds.fail", 0)
@@ -112,10 +112,10 @@ with harness.temporary_dir("burdin-opt-") as work:
         if output != "12":
             add_problem(f"bounds-check elision changed the output: '{output}', expected '12'")
     else:
-        add_problem(f"burdin build bounds.bd: {harness.text(built.stderr).rstrip(chr(10))}")
+        add_problem(f"carrot build bounds.ct: {harness.text(built.stderr).rstrip(chr(10))}")
 
     harness.write_text(
-        work / "oob.bd",
+        work / "oob.ct",
         "fn main() {\n"
         "    let xs = [1, 2, 3]\n"
         "    let i: usize = 5\n"
@@ -123,7 +123,7 @@ with harness.temporary_dir("burdin-opt-") as work:
         "}\n",
     )
     checks += 1
-    ran = harness.run([burdin, "run", "oob.bd"], cwd=work)
+    ran = harness.run([carrot, "run", "oob.ct"], cwd=work)
     if ran.returncode == 0:
         add_problem("out-of-range indexing did not panic")
     elif b"index out of bounds" not in ran.stderr:
@@ -132,7 +132,7 @@ with harness.temporary_dir("burdin-opt-") as work:
 
     # --- Glue deduplication (issue #426) ----------------------------------------
     harness.write_text(
-        work / "glue.bd",
+        work / "glue.ct",
         "struct A { s: String }\n"
         "struct B { s: String }\n"
         "fn main() {\n"
@@ -143,11 +143,11 @@ with harness.temporary_dir("burdin-opt-") as work:
         "}\n",
     )
     built = harness.run(
-        [burdin, "build", "glue.bd", "--emit-ir", "glue.ll", "-o", "glue"], cwd=work
+        [carrot, "build", "glue.ct", "--emit-ir", "glue.ll", "-o", "glue"], cwd=work
     )
     if built.returncode == 0:
         # `Heap<A>` and `Heap<B>` have the same shape, so their drop glue is generated once.
-        expect_count("glue deduplication", work / "glue.ll", "define internal void @burdin.drop", 1)
+        expect_count("glue deduplication", work / "glue.ll", "define internal void @carrot.drop", 1)
         checks += 1
         ran = harness.run([harness.executable_in(work, "glue")], cwd=work)
         output = harness.text(ran.stdout).rstrip("\n")
@@ -160,11 +160,11 @@ with harness.temporary_dir("burdin-opt-") as work:
             size = "?"
         print(f"glue fixture executable: {size} bytes, 1 shared drop-glue function for 2 types")
     else:
-        add_problem(f"burdin build glue.bd: {harness.text(built.stderr).rstrip(chr(10))}")
+        add_problem(f"carrot build glue.ct: {harness.text(built.stderr).rstrip(chr(10))}")
 
     # --- Large constant arrays (issue #1156) ---------------------------------------
     harness.write_text(
-        work / "large.bd",
+        work / "large.ct",
         "static mut BUF: [u8; 65536] = [0; 65536]\n"
         'const DATA: [u8; 65536] = embed("data.bin")\n'
         "const SEVENS: [u8; 65536] = [7; 65536]\n"
@@ -269,7 +269,7 @@ with harness.temporary_dir("burdin-opt-") as work:
     checks += 1
     try:
         built = subprocess.run(
-            [str(burdin), "build", "large.bd", "-o", "large"],
+            [str(carrot), "build", "large.ct", "-o", "large"],
             cwd=str(work),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -279,11 +279,11 @@ with harness.temporary_dir("burdin-opt-") as work:
         )
     except subprocess.TimeoutExpired:
         built = None
-        add_problem("burdin build large.bd: timed out after 300 s")
+        add_problem("carrot build large.ct: timed out after 300 s")
     if built is not None and built.returncode != 0:
         detail = "\n".join(harness.text(built.stderr).split("\n")[:5])
         limit_note = " (address space limited to 4 GiB)" if use_as_limit else ""
-        add_problem(f"burdin build large.bd{limit_note} failed ({built.returncode}): {detail}")
+        add_problem(f"carrot build large.ct{limit_note} failed ({built.returncode}): {detail}")
     elif built is not None:
         if resource:
             checks += 1

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks the `bignum` official package (stage 3, issue #568; spec/bignum.md).
 
-Needs a built driver (BURDIN selects it, like tests/run_tests.py). BURDIN_PACKAGES points at a copy of this
+Needs a built driver (CARROT selects it, like tests/run_tests.py). CARROT_PACKAGES points at a copy of this
 repository's `packages/` folder, so nothing touches an installed compiler.
 
 What it checks:
@@ -14,7 +14,7 @@ What it checks:
     exact Rational results, and the Decimal and BigDecimal rules of BN6-BN8 (rounding modes, overflow, parsing, and
     formatting with specifiers), all computed independently in Python;
   * the runner notices a wrong answer: a fixture with one flipped digit must report a failure;
-  * `use bignum` loads the package with no manifest entry, and `burdin.lock` pins it with `source = "official"`.
+  * `use bignum` loads the package with no manifest entry, and `carrot.lock` pins it with `source = "official"`.
 
 The package's own `test` items (property tests against i64/u64, Karatsuba against schoolbook multiplication, hashing,
 sorting, panics) run under tests/check_source_tests.py, in debug and release.
@@ -39,7 +39,7 @@ def check(condition: bool, message: str) -> None:
         problems.append(message)
 
 
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 
 FIXTURES = harness.TESTS / "bignum"
 RUNNER = FIXTURES / "runner"
@@ -55,15 +55,15 @@ KNOWN_ANSWERS = {
     "bigdecimal.kat": ("bdec", 700),
 }
 MODULES = [
-    "bignum.bd",
-    "biguint.bd",
-    "bigint.bd",
-    "rational.bd",
-    "decimal.bd",
-    "bigdecimal.bd",
-    "round.bd",
-    "text.bd",
-    "errors.bd",
+    "bignum.ct",
+    "biguint.ct",
+    "bigint.ct",
+    "rational.ct",
+    "decimal.ct",
+    "bigdecimal.ct",
+    "round.ct",
+    "text.ct",
+    "errors.ct",
 ]
 MANIFEST = '[package]\nname = "bignumkat"\nversion = "0.1.0"\n'
 
@@ -73,7 +73,7 @@ def write(path: Path, content: str) -> None:
     harness.write_text(path, content)
 
 
-manifest_text = harness.read_text(PACKAGE / "burdin.toml")
+manifest_text = harness.read_text(PACKAGE / "carrot.toml")
 check(re.search(r'^name = "bignum"$', manifest_text, re.M) is not None, 'packages/bignum does not declare `name = "bignum"`')
 check(re.search(r'^version = "\d+\.\d+\.\d+"$', manifest_text, re.M) is not None, "packages/bignum has no version")
 for module in MODULES:
@@ -95,12 +95,12 @@ check(
     f"only here {sorted(set(KNOWN_ANSWERS) - on_disk)}",
 )
 
-with harness.temporary_dir("burdin-bignum-") as work:
+with harness.temporary_dir("carrot-bignum-") as work:
     env = dict(os.environ)
-    env["BURDIN_HOME"] = str(work / "home")
+    env["CARROT_HOME"] = str(work / "home")
     official = work / "packages"
     shutil.copytree(PACKAGES, official)
-    env["BURDIN_PACKAGES"] = str(official)
+    env["CARROT_PACKAGES"] = str(official)
 
     def err(result):
         return harness.text(harness.normalize(result.stderr))
@@ -109,12 +109,12 @@ with harness.temporary_dir("burdin-bignum-") as work:
         return harness.text(harness.normalize(result.stdout))
 
     app = work / "app"
-    write(app / "burdin.toml", MANIFEST)
-    write(app / "src" / "main.bd", harness.read_text(RUNNER / "src" / "main.bd"))
-    built = harness.run([burdin, "build", "."], cwd=app, env=env)
+    write(app / "carrot.toml", MANIFEST)
+    write(app / "src" / "main.ct", harness.read_text(RUNNER / "src" / "main.ct"))
+    built = harness.run([carrot, "build", "."], cwd=app, env=env)
     check(built.returncode == 0, f"the bignum package or its runner did not build: {err(built)[:800]}")
     binary = harness.executable_in(app, "bignumkat")
-    check(binary.is_file(), "`burdin build .` did not produce the runner")
+    check(binary.is_file(), "`carrot build .` did not produce the runner")
 
     if binary.is_file():
         total = 0
@@ -148,11 +148,11 @@ with harness.temporary_dir("burdin-bignum-") as work:
             check("FAIL" in out(broken) and "failures=0" not in out(broken), f"the runner did not report a wrong `{prefix[:-1]}`")
 
     # The lockfile pins the package with the official source (PKG15, PKG17).
-    lock_path = app / "burdin.lock"
+    lock_path = app / "carrot.lock"
     lock = harness.read_text(lock_path) if lock_path.exists() else ""
-    check('name = "bignum"' in lock, "burdin.lock does not name the bignum package")
-    check('source = "official"' in lock, "burdin.lock does not record the official source")
-    locked = harness.run([burdin, "build", ".", "--locked"], cwd=app, env=env)
+    check('name = "bignum"' in lock, "carrot.lock does not name the bignum package")
+    check('source = "official"' in lock, "carrot.lock does not record the official source")
+    locked = harness.run([carrot, "build", ".", "--locked"], cwd=app, env=env)
     check(locked.returncode == 0, f"`--locked` rejected the fresh lockfile: {err(locked)[:300]}")
 
 print(f"Checked the bignum package ({checks} checks)")

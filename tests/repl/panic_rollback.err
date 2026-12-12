@@ -1,5 +1,5 @@
 error[E0222]: boom
- --> main.bd:3:1
+ --> main.ct:3:1
   |
 3 | panic("boom")
   | ^^^^^^^^^^^^^

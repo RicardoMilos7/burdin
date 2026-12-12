@@ -1,5 +1,5 @@
---- a/pkg/src/main.bd
-+++ b/pkg/src/main.bd
+--- a/pkg/src/main.ct
++++ b/pkg/src/main.ct
 @@ -1,5 +1,5 @@
  fn main() {
 -    let n = 1 + 2

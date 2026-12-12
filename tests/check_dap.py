@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Checks `burdin dap`, the Debug Adapter Protocol server (`spec/debug.md`, DBG11): it forwards to a backend and
-adds Burdin behavior at four points. The backend is a Python stub (`BURDIN_DAP_BACKEND`), so the check needs no
-debugger; the same augmentations are unit-tested against a scripted peer in `crates/burdin_dap/tests/protocol.rs`.
+"""Checks `carrot dap`, the Debug Adapter Protocol server (`spec/debug.md`, DBG11): it forwards to a backend and
+adds Carrot behavior at four points. The backend is a Python stub (`CARROT_DAP_BACKEND`), so the check needs no
+debugger; the same augmentations are unit-tested against a scripted peer in `crates/carrot_dap/tests/protocol.rs`.
 
-BURDIN selects the driver, like tests/run_tests.py; otherwise target/{debug,release}/burdin is used.
+CARROT selects the driver, like tests/run_tests.py; otherwise target/{debug,release}/carrot is used.
 
 What it checks:
   * the `initialize` response advertises the `panic` exception filter next to the backend's own filters;
   * `setExceptionBreakpoints` with that filter and `setFunctionBreakpoints` reach the backend as one merged list —
-    the client's breakpoints plus `burdin_panic_begin` — and the client still gets an answer to each;
+    the client's breakpoints plus `carrot_panic_begin` — and the client still gets an answer to each;
   * a step that stops in generated code is stepped out of and never reported, and the next stop is;
-  * a `launch` request naming a `.bd` `target` builds it with `-g`, forwards the executable and the lldb
+  * a `launch` request naming a `.ct` `target` builds it with `-g`, forwards the executable and the lldb
     formatters' import, and answers success; with `test`, the test's index becomes the program's first argument;
   * an unknown argument is a usage error.
 """
@@ -35,7 +35,7 @@ def skip(reason: str) -> None:
     skips.append(reason)
 
 
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 windows_host = harness.PLATFORM == "windows"
 
 # The stub backend: answers DAP requests the way lldb-dap would, sends the two stops the glue-skipping check needs,
@@ -45,7 +45,7 @@ import json
 import os
 import sys
 
-log = open(os.environ["BURDIN_DAP_LOG"], "w", encoding="utf-8")
+log = open(os.environ["CARROT_DAP_LOG"], "w", encoding="utf-8")
 stack_traces = 0
 
 
@@ -95,7 +95,7 @@ while True:
     elif command == "stackTrace":
         stack_traces += 1
         # The first step lands in drop glue, the second in the user's own function.
-        frames = [frame("burdin.drop.app.Item", "/src/app.bd")] if stack_traces == 1 else [frame("app.load", "/src/app.bd")]
+        frames = [frame("carrot.drop.app.Item", "/src/app.ct")] if stack_traces == 1 else [frame("app.load", "/src/app.ct")]
         response(message, {"stackFrames": frames, "totalFrames": 1})
     elif command == "configurationDone":
         response(message)
@@ -115,7 +115,7 @@ log.close()
 
 
 class Client:
-    """`burdin dap` as an editor drives it: one request at a time, waiting for the stop each request produces."""
+    """`carrot dap` as an editor drives it: one request at a time, waiting for the stop each request produces."""
 
     def __init__(self, proc):
         self.proc = proc
@@ -158,14 +158,14 @@ class Client:
 
 
 def start_session(work, wrapper, log):
-    """Starts `burdin dap` with the stub backend and returns the client and its process."""
+    """Starts `carrot dap` with the stub backend and returns the client and its process."""
     import subprocess
 
     if log.exists():
         log.unlink()
-    env = dict(os.environ, BURDIN_DAP_BACKEND=str(wrapper), BURDIN_DAP_LOG=str(log))
+    env = dict(os.environ, CARROT_DAP_BACKEND=str(wrapper), CARROT_DAP_LOG=str(log))
     proc = subprocess.Popen(
-        [burdin, "dap"], cwd=str(work), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        [carrot, "dap"], cwd=str(work), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE
     )
     return Client(proc), proc
 
@@ -185,11 +185,11 @@ def last_launch(log):
     return next((m.get("arguments", {}) for m in backend_log(log) if m.get("command") in ("launch", "attach")), {})
 
 
-with harness.temporary_dir("burdin-dap-") as work:
+with harness.temporary_dir("carrot-dap-") as work:
     stub = work / "stub_backend.py"
     harness.write_text(stub, STUB)
     log = work / "backend.log"
-    target = work / "dapapp.bd"
+    target = work / "dapapp.ct"
     harness.write_text(
         target,
         "fn load(): i32 {\n    let values = [1, 2, 3]\n    values[0]\n}\n\n"
@@ -205,12 +205,12 @@ with harness.temporary_dir("burdin-dap-") as work:
 
     # An unknown argument is a usage error, not a protocol message, on every platform.
     checks += 1
-    bad = harness.run([burdin, "dap", "--bogus"], cwd=work)
+    bad = harness.run([carrot, "dap", "--bogus"], cwd=work)
     if bad.returncode != 2 or "unknown argument" not in harness.text(bad.stderr):
-        add_problem(f"`burdin dap --bogus` was not a usage error: {harness.text(bad.stderr)}")
+        add_problem(f"`carrot dap --bogus` was not a usage error: {harness.text(bad.stderr)}")
 
     if windows_host:
-        skip("`burdin dap`'s protocol was not checked: the stub backend is a shell script")
+        skip("`carrot dap`'s protocol was not checked: the stub backend is a shell script")
     else:
         client, proc = start_session(work, wrapper, log)
         try:
@@ -231,7 +231,7 @@ with harness.temporary_dir("burdin-dap-") as work:
             if "dapapp" not in arguments.get("program", ""):
                 add_problem(f"the launch request does not name the built executable: {arguments}")
             pre_run = " ".join(arguments.get("preRunCommands", []))
-            if "command script import" not in pre_run or "burdin_formatters.py" not in pre_run:
+            if "command script import" not in pre_run or "carrot_formatters.py" not in pre_run:
                 add_problem(f"the launch request imports no lldb formatters: {pre_run}")
             checks += 1
             if "target" in arguments or "test" in arguments:
@@ -251,11 +251,11 @@ with harness.temporary_dir("burdin-dap-") as work:
             while True:
                 merged = [m for m in backend_log(log) if m.get("command") == "setFunctionBreakpoints"]
                 names = [b.get("name") for b in merged[-1]["arguments"]["breakpoints"]] if merged else []
-                if names == ["main", "burdin_panic_begin"] or time.monotonic() > deadline:
+                if names == ["main", "carrot_panic_begin"] or time.monotonic() > deadline:
                     break
                 time.sleep(0.05)
             checks += 1
-            if names != ["main", "burdin_panic_begin"]:
+            if names != ["main", "carrot_panic_begin"]:
                 add_problem(f"the merged function breakpoints are `{names}`, not the client's plus the panic hook")
 
             # The program starts; the first step stops in drop glue, which the adapter steps out of silently, and the
@@ -278,7 +278,7 @@ with harness.temporary_dir("burdin-dap-") as work:
             client.proc.stdin.close()
             checks += 1
             if proc.wait(timeout=60) != 0:
-                add_problem(f"`burdin dap` exited {proc.returncode}: {harness.text(proc.stderr.read())}")
+                add_problem(f"`carrot dap` exited {proc.returncode}: {harness.text(proc.stderr.read())}")
             checks += 1
             extra = []
             while True:

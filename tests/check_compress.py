@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Checks the `compress` official package (stage 3, issue #265; spec/compress.md).
 
-Needs a built driver (BURDIN selects it, like tests/run_tests.py). BURDIN_PACKAGES points at a copy of this
+Needs a built driver (CARROT selects it, like tests/run_tests.py). CARROT_PACKAGES points at a copy of this
 repository's `packages/` folder, so nothing touches an installed compiler.
 
 What it checks:
   * the manifest, the module files, and the README of `packages/compress`;
-  * `burdin test` on the package passes: its documentation examples and its `test` items;
+  * `carrot test` on the package passes: its documentation examples and its `test` items;
   * the fixtures under `tests/compress` are the ones `tests/compress/regenerate.py` describes (`--check`);
   * every known-answer vector, through the runner in `tests/compress/runner`: each vector made by a reference encoder
     (gzip, zlib, raw deflate, Deflate64 from 7-Zip, zstd, LZ4 frame and block, Snappy raw and framed, Brotli, xz,
@@ -17,7 +17,7 @@ What it checks:
     reference decoders: Python's `gzip`, `zlib`, and `bz2` always, and zstd, LZ4, Snappy, and LZW when Python has
     `compression.zstd` or `zstandard`, `lz4`, `snappy` (python-snappy), and `ncompress` (the count read is printed);
   * the runner notices a wrong answer: a damaged copy of a vector and a wrong checksum must be reported;
-  * `use compress` loads the package with no manifest entry, and `burdin.lock` pins it with `source = "official"` and
+  * `use compress` loads the package with no manifest entry, and `carrot.lock` pins it with `source = "official"` and
     the PKG7 checksum of its files; `--locked` accepts the pin and rejects a changed package by name.
 
 The package's `test` items also run under tests/check_source_tests.py (in debug and release), and its conformance case (`tests/s3_compress`)
@@ -47,16 +47,16 @@ def check(condition: bool, message: str) -> None:
         problems.append(message)
 
 
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 
 FIXTURES = harness.TESTS / "compress"
 RUNNER = FIXTURES / "runner"
 PACKAGES = harness.ROOT / "packages"
 PACKAGE = PACKAGES / "compress"
 MODULES = [
-    "compress.bd", "errors.bd", "stream.bd", "checksum.bd", "inflate.bd", "deflater.bd", "deflate.bd", "deflate64.bd",
-    "zlib.bd", "gzip.bd", "zstd.bd", "zstd_dec.bd", "zstd_enc.bd", "lz4.bd", "snappy.bd", "brotli.bd", "lzma.bd", "lzma_dec.bd",
-    "xz.bd", "bcj.bd", "bzip2.bd", "bzip2_dec.bd", "bzip2_enc.bd", "lzw.bd",
+    "compress.ct", "errors.ct", "stream.ct", "checksum.ct", "inflate.ct", "deflater.ct", "deflate.ct", "deflate64.ct",
+    "zlib.ct", "gzip.ct", "zstd.ct", "zstd_dec.ct", "zstd_enc.ct", "lz4.ct", "snappy.ct", "brotli.ct", "lzma.ct", "lzma_dec.ct",
+    "xz.ct", "bcj.ct", "bzip2.ct", "bzip2_dec.ct", "bzip2_enc.ct", "lzw.ct",
 ]
 MANIFEST = '[package]\nname = "cmpkat"\nversion = "0.1.0"\n'
 
@@ -125,7 +125,7 @@ def report_of(result):
     return harness.text(harness.normalize(result.stdout)).strip().splitlines()
 
 
-manifest_text = harness.read_text(PACKAGE / "burdin.toml")
+manifest_text = harness.read_text(PACKAGE / "carrot.toml")
 check(re.search(r'^name = "compress"$', manifest_text, re.M) is not None, 'packages/compress does not declare `name = "compress"`')
 check(re.search(r'^version = "\d+\.\d+\.\d+"$', manifest_text, re.M) is not None, "packages/compress has no version")
 for module in MODULES:
@@ -139,15 +139,15 @@ check(
     f"tests/compress fixtures are out of date: {harness.text(harness.normalize(regenerated.stdout)).strip()[:300]}",
 )
 
-with harness.temporary_dir("burdin-compress-") as work:
+with harness.temporary_dir("carrot-compress-") as work:
     env = dict(os.environ)
-    env["BURDIN_HOME"] = str(work / "home")
+    env["CARROT_HOME"] = str(work / "home")
     official = work / "packages"
     shutil.copytree(PACKAGES, official)
-    env["BURDIN_PACKAGES"] = str(official)
+    env["CARROT_PACKAGES"] = str(official)
 
     def run_in(directory, *arguments):
-        return harness.run([burdin, *arguments], cwd=directory, env=env)
+        return harness.run([carrot, *arguments], cwd=directory, env=env)
 
     def err(result):
         return harness.text(harness.normalize(result.stderr))
@@ -155,18 +155,18 @@ with harness.temporary_dir("burdin-compress-") as work:
     # The package's documentation examples and `test` items (tests/check_source_tests.py runs only the latter).
     tested = run_in(official / "compress", "test", ".")
     summary = re.findall(r"test result: (\d+) passed, (\d+) failed", harness.text(tested.stdout))
-    check(tested.returncode == 0 and bool(summary) and summary[-1][1] == "0", f"`burdin test packages/compress` failed: {harness.text(tested.stdout)[-1500:]}")
-    check(bool(summary) and int(summary[-1][0]) >= 90, f"`burdin test packages/compress` ran too few tests: {summary[-1:]}")
+    check(tested.returncode == 0 and bool(summary) and summary[-1][1] == "0", f"`carrot test packages/compress` failed: {harness.text(tested.stdout)[-1500:]}")
+    check(bool(summary) and int(summary[-1][0]) >= 90, f"`carrot test packages/compress` ran too few tests: {summary[-1:]}")
 
     app = work / "app"
-    write(app / "burdin.toml", MANIFEST)
-    write(app / "src" / "main.bd", harness.read_text(RUNNER / "src" / "main.bd"))
+    write(app / "carrot.toml", MANIFEST)
+    write(app / "src" / "main.ct", harness.read_text(RUNNER / "src" / "main.ct"))
     built = run_in(app, "build", ".", "--release")
     check(built.returncode == 0, f"the compress package or its runner did not build: {err(built)[:800]}")
     binary = harness.executable_in(app, "cmpkat")
     if not binary.is_file():
         binary = harness.executable_in(app / "target" / "release", "cmpkat")
-    check(binary.is_file(), "`burdin build . --release` did not produce the runner")
+    check(binary.is_file(), "`carrot build . --release` did not produce the runner")
 
     if binary.is_file():
         def run_mode(mode, minimum, *extra):
@@ -241,17 +241,17 @@ with harness.temporary_dir("burdin-compress-") as work:
         check(any("FAIL" in line for line in report_of(noticed)), "the runner did not report a wrong checksum")
 
     # The lockfile pins the package's files with the official source (PKG15, PKG17), and `--locked` holds to it.
-    lock = harness.read_text(app / "burdin.lock")
-    check('source = "official"' in lock, "burdin.lock does not record the official source")
-    check(f'checksum = "{tree_checksum(official / "compress")}"' in lock, "burdin.lock does not pin the compress package's files")
+    lock = harness.read_text(app / "carrot.lock")
+    check('source = "official"' in lock, "carrot.lock does not record the official source")
+    check(f'checksum = "{tree_checksum(official / "compress")}"' in lock, "carrot.lock does not pin the compress package's files")
     locked = run_in(app, "build", ".", "--release", "--locked")
     check(locked.returncode == 0, f"`--locked` rejected the fresh lockfile: {err(locked)[:300]}")
-    module = official / "compress" / "src" / "compress.bd"
+    module = official / "compress" / "src" / "compress.ct"
     write(module, harness.read_text(module) + "\n// changed\n")
     changed = run_in(app, "build", ".", "--release", "--locked")
     check(changed.returncode == 1, f"`--locked` accepted a changed compress package (status {changed.returncode})")
     check(
-        "`compress` is an official package whose files are not the ones burdin.lock pinned" in err(changed),
+        "`compress` is an official package whose files are not the ones carrot.lock pinned" in err(changed),
         f"`--locked` did not name the changed package: {err(changed)[:400]}",
     )
 

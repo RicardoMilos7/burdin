@@ -85,7 +85,7 @@ Each message names the form and says what to write, for example: "`.new` needs a
 `List<String>.new()`". Every error in a file is reported (`tests/README.md`, the working rules), not only the first.
 
 **TT9 (lowering and the checks).** Sema lowers a form to the typed-tree node that `T.name(args)` or `T { ... }` lowers
-to. The memory checks (`burdin_check`), the compile-time engine (`burdin_interp`), and code generation see no new node and
+to. The memory checks (`carrot_check`), the compile-time engine (`carrot_interp`), and code generation see no new node and
 no new rule. The expected type is local to one function body: it comes from annotations and signatures, never from a
 later use (TT3), so the checker stays local.
 
@@ -161,11 +161,11 @@ write `s == Shape.Dot`. This is the decision on the optional shorthands of issue
 not take part: `.Circle` is the variant even when a function `Circle` is declared, and the bare `Circle` is that
 function.
 
-**TT18 (tools).** `burdin fmt` prints a leading dot attached to the name, keeps the author's choice between `Option.None`
-and `.None`, and is idempotent (`fmt.md`); `burdin lint` treats the inferred and qualified forms as the written
-`Enum.Variant`, and its fixes never write a bare name (`lint.md`); `burdin lsp` completes the variants after a dot,
+**TT18 (tools).** `carrot fmt` prints a leading dot attached to the name, keeps the author's choice between `Option.None`
+and `.None`, and is idempotent (`fmt.md`); `carrot lint` treats the inferred and qualified forms as the written
+`Enum.Variant`, and its fixes never write a bare name (`lint.md`); `carrot lsp` completes the variants after a dot,
 resolves `.Variant` as a reference to the variant (hover, definition, references, rename, semantic tokens), and offers
-the E0305 suggestion as a quick fix (`lsp.md`); `burdin ssr` and `burdin refactor` see `.Variant` as a reference to
+the E0305 suggestion as a quick fix (`lsp.md`); `carrot ssr` and `carrot refactor` see `.Variant` as a reference to
 the variant (`refactor.md`).
 
 **TT19 (tests).** `tests/target_typing/` has the folder's tests. The programs that run are `test` items in
@@ -195,14 +195,14 @@ spellings.
 
 The conformance folder is `tests/target_typing/`:
 
-- `unit/src/forms.bd` (test): each expected-type source at run time: a `let` annotation with `.new()`, `.with_capacity(16)`, and a
+- `unit/src/forms.ct` (test): each expected-type source at run time: a `let` annotation with `.new()`, `.with_capacity(16)`, and a
   type alias; an argument (`.{ ... }` and `.Green`); a return value and a body's tail; a struct field; `.Some`, `.None`,
   and `.Err` against `Option` and `Result`; the arms of an `if`; an assignment; a shorthand field; a generic argument
   with explicit type arguments (`keep<i32, List<String>>(1, .new())`); and a nested `.{ ... }` field.
-- `no_expected_type.bd` (E0003): `let a = .new()`, a receiver (`.new().len()`), the operand of `==`, `.{ ... }` and `.Red`
+- `no_expected_type.ct` (E0003): `let a = .new()`, a receiver (`.new().len()`), the operand of `==`, `.{ ... }` and `.Red`
   with no expected type; `takes_list(a)` after the first does not type it.
-- `expected_type_kinds.bd` (E0003): a type parameter that is not known (`.new()` in a generic body that is checked
+- `expected_type_kinds.ct` (E0003): a type parameter that is not known (`.new()` in a generic body that is checked
   generically), `.{ ... }` on an `i32` and on an enum, a reference parameter, and a `str` expected type.
-- `names_and_fields.bd` (E0002 and E0003): a variant the type does not have, a function the type does not have, a
+- `names_and_fields.ct` (E0002 and E0003): a variant the type does not have, a function the type does not have, a
   `.{ ... }` with an unknown field (E0002) and a missing one (E0003), as `Point { ... }` reports them.
-- `bare_dot.bd` (E0001): a `.` not followed by a name or `{`.
+- `bare_dot.ct` (E0001): a `.` not followed by a name or `{`.

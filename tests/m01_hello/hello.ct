@@ -1,0 +1,6 @@
+//@ run
+//> Hello, Carrot!
+
+fn main() {
+    println("Hello, Carrot!")
+}

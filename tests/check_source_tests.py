@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Runs the `test` items written in the sources of the standard library and the official packages (issues #940, #941).
 
-Needs a built driver (BURDIN selects it, like tests/run_tests.py).
+Needs a built driver (CARROT selects it, like tests/run_tests.py).
 Usage: tests/check_source_tests.py [--release] [--list] [name ...]
 
-A library's tests live next to the code they test: the tests of `List` are `test` items in `std/src/list.bd`, and the
+A library's tests live next to the code they test: the tests of `List` are `test` items in `std/src/list.ct`, and the
 tests of the `crypto` package are in `packages/crypto/src/` (tests/README.md, "Tests in the sources"). This script
 copies `std/` and each `packages/<name>/` into a temporary directory, so a build never writes into the repository,
-and runs `burdin test` on each copy with `--skip "(line "`: the doc tests are `<owner> (line N)` and are checked by
+and runs `carrot test` on each copy with `--skip "(line "`: the doc tests are `<owner> (line N)` and are checked by
 tests/check_std_docs.py and the package scripts instead. A library with no `test` item is skipped.
 
 It fails when any test fails, when a library's tests do not build, or when the report names fewer tests than the
@@ -32,28 +32,28 @@ DOC_TEST_SKIP = "(line "
 def libraries():
     """Every library whose sources may hold tests: `std`, then the official packages in name order."""
     found = [("std", harness.ROOT / "std")]
-    for manifest in sorted((harness.ROOT / "packages").glob("*/burdin.toml")):
+    for manifest in sorted((harness.ROOT / "packages").glob("*/carrot.toml")):
         found.append((manifest.parent.name, manifest.parent))
     return found
 
 
 def declared_tests(directory: Path) -> int:
-    return sum(len(TEST_ITEM.findall(harness.read_text(path))) for path in sorted((directory / "src").rglob("*.bd")))
+    return sum(len(TEST_ITEM.findall(harness.read_text(path))) for path in sorted((directory / "src").rglob("*.ct")))
 
 
-def run_library(burdin: str, name: str, directory: Path, release: bool):
+def run_library(carrot: str, name: str, directory: Path, release: bool):
     """Runs one library's tests in a copy; returns (problem or None, summary text)."""
     expected = declared_tests(directory)
-    with harness.temporary_dir(f"burdin-source-tests-{name}-") as work:
+    with harness.temporary_dir(f"carrot-source-tests-{name}-") as work:
         copy = work / name
         shutil.copytree(directory, copy, ignore=shutil.ignore_patterns("target"))
-        command = [burdin, "test", str(copy), "--skip", DOC_TEST_SKIP]
+        command = [carrot, "test", str(copy), "--skip", DOC_TEST_SKIP]
         if release:
             command.append("--release")
         env = dict(os.environ)
-        env["BURDIN_HOME"] = str(work / ".burdin-home")
+        env["CARROT_HOME"] = str(work / ".carrot-home")
         # A package that uses another official package finds it in this repository, not an installed compiler.
-        env["BURDIN_PACKAGES"] = str(harness.ROOT / "packages")
+        env["CARROT_PACKAGES"] = str(harness.ROOT / "packages")
         proc = harness.run(command, cwd=work, env=env, merge=True, timeout=1800)
         output = harness.text(proc.stdout)
     match = None
@@ -85,10 +85,10 @@ def main(argv) -> int:
             print(f"{name}: {declared_tests(path)} tests")
         return 0
 
-    burdin = harness.require_burdin()
+    carrot = harness.require_carrot()
     profile = "release" if release else "debug"
     with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(lambda item: run_library(burdin, item[0], item[1], release), with_tests))
+        results = list(pool.map(lambda item: run_library(carrot, item[0], item[1], release), with_tests))
     problems = []
     for problem, summary in results:
         if summary:

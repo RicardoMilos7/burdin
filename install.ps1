@@ -1,34 +1,34 @@
-# Installs a prebuilt Burdin compiler from a GitHub release on Windows (issues #452-#455).
+# Installs a prebuilt Carrot compiler from a GitHub release on Windows (issues #452-#455).
 #
 # Install the latest stable release:
 #   irm https://raw.githubusercontent.com/RicardoMilos7/burdin/main/install.ps1 | iex
 #
 # Environment (or the matching parameters when the script is run from a file):
-#   BURDIN_VERSION       version to install (default: the latest release of the channel)
-#   BURDIN_CHANNEL       stable (default) or nightly
-#   BURDIN_INSTALL_DIR   destination directory (default: %LOCALAPPDATA%\Programs\burdin\bin)
-#   BURDIN_TARGET        target triple override (default: detected from the OS architecture)
-#   BURDIN_BASE_URL      directory that holds the archive and SHA256SUMS
-#   BURDIN_RELEASE_DIR   local directory to install from, instead of the network (a rehearsal)
-#   BURDIN_NO_MODIFY_PATH  set to any value to leave the user's PATH alone (-NoModifyPath)
+#   CARROT_VERSION       version to install (default: the latest release of the channel)
+#   CARROT_CHANNEL       stable (default) or nightly
+#   CARROT_INSTALL_DIR   destination directory (default: %LOCALAPPDATA%\Programs\carrot\bin)
+#   CARROT_TARGET        target triple override (default: detected from the OS architecture)
+#   CARROT_BASE_URL      directory that holds the archive and SHA256SUMS
+#   CARROT_RELEASE_DIR   local directory to install from, instead of the network (a rehearsal)
+#   CARROT_NO_MODIFY_PATH  set to any value to leave the user's PATH alone (-NoModifyPath)
 #
 # Every download is verified against the release's SHA256SUMS before it is unpacked. The compiler needs LLVM-C.dll at
-# run time; the archive carries it and this script installs it beside burdin.exe, with the official packages
+# run time; the archive carries it and this script installs it beside carrot.exe, with the official packages
 # (spec/packages.md) in packages\ beside it. It warns when the installed compiler
 # cannot start anyway (docs/releasing.md). Unless told not to, it appends the install directory to the user's PATH
-# (HKCU\Environment), so new terminals find burdin; the current session is updated too.
+# (HKCU\Environment), so new terminals find carrot; the current session is updated too.
 #
-# A release that carries the toolchain manager (burdin-toolchain.exe, spec/toolchain.md) is installed through it:
-# the release becomes a toolchain under the Burdin home (named after the version when one is given, else the channel)
-# and the default, and the install directory gets the burdin.exe and burdin-lsp.exe proxies. `burdin toolchain self
+# A release that carries the toolchain manager (carrot-toolchain.exe, spec/toolchain.md) is installed through it:
+# the release becomes a toolchain under the Carrot home (named after the version when one is given, else the channel)
+# and the default, and the install directory gets the carrot.exe and carrot-lsp.exe proxies. `carrot toolchain self
 # uninstall` later removes exactly what this script and the manager created, including the PATH entry.
 param(
-    [string]$Version = $env:BURDIN_VERSION,
-    [string]$Channel = $(if ($env:BURDIN_CHANNEL) { $env:BURDIN_CHANNEL } else { 'stable' }),
-    [string]$InstallDir = $env:BURDIN_INSTALL_DIR,
-    [string]$Target = $env:BURDIN_TARGET,
-    [string]$BaseUrl = $env:BURDIN_BASE_URL,
-    [string]$ReleaseDir = $env:BURDIN_RELEASE_DIR,
+    [string]$Version = $env:CARROT_VERSION,
+    [string]$Channel = $(if ($env:CARROT_CHANNEL) { $env:CARROT_CHANNEL } else { 'stable' }),
+    [string]$InstallDir = $env:CARROT_INSTALL_DIR,
+    [string]$Target = $env:CARROT_TARGET,
+    [string]$BaseUrl = $env:CARROT_BASE_URL,
+    [string]$ReleaseDir = $env:CARROT_RELEASE_DIR,
     [switch]$NoModifyPath
 )
 
@@ -75,7 +75,7 @@ if ($Target -notin @('x86_64-pc-windows-msvc', 'aarch64-pc-windows-msvc')) {
 }
 
 function Get-LatestVersion([string]$ChannelName) {
-    $headers = @{ 'User-Agent' = 'burdin-install' }
+    $headers = @{ 'User-Agent' = 'carrot-install' }
     $api = "https://api.github.com/repos/$Repo/releases"
     if ($ChannelName -eq 'stable') {
         $release = Invoke-RestMethod -Uri "$api/latest" -Headers $headers
@@ -86,7 +86,7 @@ function Get-LatestVersion([string]$ChannelName) {
         $tag = $release.tag_name -replace '^v', ''
         if ($tag -like '*nightly*') { return $tag }
     }
-    Fail 'no nightly release was found; set BURDIN_VERSION'
+    Fail 'no nightly release was found; set CARROT_VERSION'
 }
 
 if (-not $Version -and $ReleaseDir) {
@@ -94,14 +94,14 @@ if (-not $Version -and $ReleaseDir) {
     if (Test-Path $versionFile) { $Version = (Get-Content -Raw $versionFile).Trim() }
 }
 if (-not $Version) {
-    if ($ReleaseDir) { Fail 'set BURDIN_VERSION when installing from BURDIN_RELEASE_DIR' }
+    if ($ReleaseDir) { Fail 'set CARROT_VERSION when installing from CARROT_RELEASE_DIR' }
     $Version = Get-LatestVersion $Channel
 }
 if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$') {
     Fail "not a MAJOR.MINOR.PATCH version: $Version"
 }
 
-$archive = "burdin-$Version-$Target.tar.gz"
+$archive = "carrot-$Version-$Target.tar.gz"
 if ($ReleaseDir) {
     $base = $ReleaseDir
 } elseif ($BaseUrl) {
@@ -110,7 +110,7 @@ if ($ReleaseDir) {
     $base = "https://github.com/$Repo/releases/download/v$Version"
 }
 
-$tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("burdin-install-" + [guid]::NewGuid().ToString('N'))
+$tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("carrot-install-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $tmp -Force | Out-Null
 
 function Fetch([string]$Name, [string]$Destination) {
@@ -122,7 +122,7 @@ function Fetch([string]$Name, [string]$Destination) {
 }
 
 try {
-    Say "downloading burdin $Version ($Channel) for $Target"
+    Say "downloading carrot $Version ($Channel) for $Target"
     $sums = Join-Path $tmp 'SHA256SUMS'
     Fetch 'SHA256SUMS' $sums
     $downloaded = Join-Path $tmp $archive
@@ -149,15 +149,15 @@ try {
     if (-not (Test-Path $tar)) { $tar = 'tar.exe' }
     & $tar -xzf $downloaded -C $unpacked
     if ($LASTEXITCODE -ne 0) { Fail "cannot unpack $archive" }
-    $source = Join-Path $unpacked "burdin-$Version-$Target/burdin.exe"
-    if (-not (Test-Path $source)) { Fail "the archive does not contain burdin-$Version-$Target/burdin.exe" }
+    $source = Join-Path $unpacked "carrot-$Version-$Target/carrot.exe"
+    if (-not (Test-Path $source)) { Fail "the archive does not contain carrot-$Version-$Target/carrot.exe" }
 
     if (-not $InstallDir) {
-        $InstallDir = Join-Path $env:LOCALAPPDATA 'Programs/burdin/bin'
+        $InstallDir = Join-Path $env:LOCALAPPDATA 'Programs/carrot/bin'
     }
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
     # The official packages go in packages/ beside the compiler, where it looks for them (spec/packages.md, PKG16). An
-    # upgrade replaces the folder; one that is not Burdin's (its README.md has no "# Official packages" heading) is
+    # upgrade replaces the folder; one that is not Carrot's (its README.md has no "# Official packages" heading) is
     # left alone and refused before anything is installed. An archive without the folder (an old release) installs none.
     $packagesSource = Join-Path (Split-Path -Parent $source) 'packages'
     $packagesDir = Join-Path $InstallDir 'packages'
@@ -165,19 +165,19 @@ try {
     if ($hasPackages -and (Test-Path $packagesDir)) {
         $marker = Join-Path $packagesDir 'README.md'
         if (-not ((Test-Path $marker) -and (Select-String -Path $marker -Pattern '^# Official packages' -Quiet))) {
-            Fail "$packagesDir exists and is not Burdin's official packages folder; move it away and run the installer again"
+            Fail "$packagesDir exists and is not Carrot's official packages folder; move it away and run the installer again"
         }
     }
-    $destination = Join-Path $InstallDir 'burdin.exe'
-    $releaseRoot = Join-Path $unpacked "burdin-$Version-$Target"
-    $manager = Join-Path $releaseRoot 'burdin-toolchain.exe'
+    $destination = Join-Path $InstallDir 'carrot.exe'
+    $releaseRoot = Join-Path $unpacked "carrot-$Version-$Target"
+    $manager = Join-Path $releaseRoot 'carrot-toolchain.exe'
     $managed = Test-Path $manager
     if ($managed) {
-        # The toolchain manager installs the release as a toolchain under the Burdin home (with its LLVM-C.dll) and
-        # puts the burdin and burdin-lsp proxies in the install directory (spec/toolchain.md TC13).
-        $name = if ($env:BURDIN_VERSION -or $PSBoundParameters.ContainsKey('Version')) { $Version } else { $Channel }
+        # The toolchain manager installs the release as a toolchain under the Carrot home (with its LLVM-C.dll) and
+        # puts the carrot and carrot-lsp proxies in the install directory (spec/toolchain.md TC13).
+        $name = if ($env:CARROT_VERSION -or $PSBoundParameters.ContainsKey('Version')) { $Version } else { $Channel }
         & $manager toolchain self install --from $releaseRoot --name $name --bin-dir $InstallDir --default
-        if ($LASTEXITCODE -ne 0) { Fail "the toolchain manager could not install burdin $Version" }
+        if ($LASTEXITCODE -ne 0) { Fail "the toolchain manager could not install carrot $Version" }
     } else {
         # A release without the manager: install the compiler alone.
         Copy-Item -LiteralPath $source -Destination $destination -Force
@@ -193,18 +193,18 @@ try {
         Copy-Item -Recurse -LiteralPath $packagesSource -Destination $packagesDir
     }
 
-    Say "installed burdin $Version ($Channel) for $Target in $InstallDir"
+    Say "installed carrot $Version ($Channel) for $Target in $InstallDir"
     try {
         & $destination --version 2>&1 | Out-Null
         if ($LASTEXITCODE -eq 0) {
             Say 'checksum verified; the compiler runs'
         } else {
-            Warn "$destination did not start. Burdin needs LLVM-C.dll at run time; put it on PATH or beside burdin.exe."
+            Warn "$destination did not start. Carrot needs LLVM-C.dll at run time; put it on PATH or beside carrot.exe."
         }
     } catch {
-        Warn "$destination did not start. Burdin needs LLVM-C.dll at run time; put it on PATH or beside burdin.exe."
+        Warn "$destination did not start. Carrot needs LLVM-C.dll at run time; put it on PATH or beside carrot.exe."
     }
-    # Linking needs the MSVC build tools and a Windows SDK; burdin finds them itself, so no Developer Command Prompt is
+    # Linking needs the MSVC build tools and a Windows SDK; carrot finds them itself, so no Developer Command Prompt is
     # needed. Only say so when no installation with the C++ tools is there.
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
     $vs = $null
@@ -212,25 +212,25 @@ try {
         $vs = & $vswhere -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
     }
     if (-not $vs) {
-        Warn 'burdin links programs with the MSVC build tools, and none were found. Install Build Tools for Visual Studio'
+        Warn 'carrot links programs with the MSVC build tools, and none were found. Install Build Tools for Visual Studio'
         Warn '(https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the "Desktop development with C++" workload.'
     }
     $onPath = ($env:PATH -split ';') -contains $InstallDir
-    $modifyPath = -not ($NoModifyPath -or $env:BURDIN_NO_MODIFY_PATH)
+    $modifyPath = -not ($NoModifyPath -or $env:CARROT_NO_MODIFY_PATH)
     if ($modifyPath) {
         if (Add-ToUserPath $InstallDir) {
-            Say "added $InstallDir to your user PATH; open a new terminal to run burdin from anywhere"
-            # Recorded so `burdin toolchain self uninstall` removes exactly the entry added here.
+            Say "added $InstallDir to your user PATH; open a new terminal to run carrot from anywhere"
+            # Recorded so `carrot toolchain self uninstall` removes exactly the entry added here.
             if ($managed) {
                 & $destination toolchain self record --user-path $InstallDir
-                if ($LASTEXITCODE -ne 0) { Warn 'could not record the PATH entry for burdin toolchain self uninstall' }
+                if ($LASTEXITCODE -ne 0) { Warn 'could not record the PATH entry for carrot toolchain self uninstall' }
             }
         } else {
             Say "$InstallDir is already on your user PATH"
         }
         if (-not $onPath) { $env:PATH = $env:PATH.TrimEnd(';') + ';' + $InstallDir }
     } elseif (-not $onPath) {
-        Say "add $InstallDir to PATH to run burdin from anywhere"
+        Say "add $InstallDir to PATH to run carrot from anywhere"
     }
 } finally {
     Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue

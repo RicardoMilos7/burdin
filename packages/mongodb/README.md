@@ -1,9 +1,9 @@
 # mongodb
 
-A MongoDB client in pure Burdin (stage 3, issue #269; `spec/databases.md`, MG1-MG9). `use mongodb` loads it; no
-`burdin.toml` entry is needed. TLS goes through `tls`, so a program that uses it links OpenSSL 3.
+A MongoDB client in pure Carrot (stage 3, issue #269; `spec/databases.md`, MG1-MG9). `use mongodb` loads it; no
+`carrot.toml` entry is needed. TLS goes through `tls`, so a program that uses it links OpenSSL 3.
 
-```burdin
+```carrot
 use mongodb
 use mongodb.{Bson, Document}
 

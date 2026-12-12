@@ -1,7 +1,7 @@
 # tls
 
 TLS on the platform's own stack: SChannel on Windows, OpenSSL 3 on Linux and macOS (issues #262, #322, #878; the behavior
-is `spec/tls.md`). Use it with `use tls`; no `burdin.toml` entry is needed.
+is `spec/tls.md`). Use it with `use tls`; no `carrot.toml` entry is needed.
 
 > **This is an experiment, not a security claim.** The package has had no audit. Use a reviewed stack for anything you
 > care about.
@@ -47,7 +47,7 @@ reactor like any socket read.
 
 ### A client
 
-```burdin
+```carrot
 // example: client
 use tls.{ClientConfig, TlsStream, TrustStore}
 
@@ -72,7 +72,7 @@ fn main(): Result<()> {
 
 ### A server
 
-```burdin
+```carrot
 // example: server
 use tls.{Certificate, PrivateKey, ServerConfig, TlsStream}
 
@@ -98,7 +98,7 @@ fn main(): Result<()> {
 ## Not provided
 
 Server-side ALPN selection and SNI-based certificate selection (both are OpenSSL callbacks, and the C bridge cannot pass
-a Burdin function to C), encrypted private keys (a password callback), session resumption and tickets, 0-RTT,
+a Carrot function to C), encrypted private keys (a password callback), session resumption and tickets, 0-RTT,
 revocation checking, DTLS, and QUIC. A server speaks no ALPN, so `alpn_protocol()` is `Option.None` against it. See
 `spec/tls.md`, TLS8.
 
@@ -106,7 +106,7 @@ revocation checking, DTLS, and QUIC. A server speaks no ALPN, so `alpn_protocol(
 
 Each platform uses its own TLS stack, reached through a hand-written binding (`spec/tls.md`, TLS1): SChannel on
 Windows, which ships with the system, and OpenSSL 3 on Linux and macOS (macOS moves to Secure Transport later). Native
-TLS written in Burdin is issue #884. It needs X.509, RSA and ECDSA verification, and a trust store, which `crypto` does
+TLS written in Carrot is issue #884. It needs X.509, RSA and ECDSA verification, and a trust store, which `crypto` does
 not have (X.509 is issue #559).
 
 ## Installing OpenSSL
@@ -119,7 +119,7 @@ Only Linux and macOS need OpenSSL. On Windows the package links SChannel and not
 | Linux | OpenSSL 3 | `apt install libssl-dev` | none |
 | macOS | OpenSSL 3 | `brew install openssl@3` | `export LIBRARY_PATH="$(brew --prefix openssl@3)/lib"` |
 
-A library in another place is found with the linker's own variable (`LIBRARY_PATH` on Linux and macOS) or `BURDIN_CC`
+A library in another place is found with the linker's own variable (`LIBRARY_PATH` on Linux and macOS) or `CARROT_CC`
 flags.
 
 ## OpenSSL

@@ -91,20 +91,20 @@ def check_terminal(binary, name):
 
 
 def main():
-    burdin = harness.require_burdin()
+    carrot = harness.require_carrot()
     for flags in ([], ["--release"]):
-        subprocess.run([burdin, "test", PACKAGE, *flags], check=True, timeout=180)
-    with tempfile.TemporaryDirectory(prefix="burdin-tui-") as directory:
+        subprocess.run([carrot, "test", PACKAGE, *flags], check=True, timeout=180)
+    with tempfile.TemporaryDirectory(prefix="carrot-tui-") as directory:
         work = Path(directory)
-        (work / "burdin.toml").write_text(
+        (work / "carrot.toml").write_text(
             '[package]\nname = "screen"\nversion = "0.1.0"\nedition = "2027"\n', encoding="utf-8"
         )
         (work / "src").mkdir()
         binary = work / ("screen.exe" if os.name == "nt" else "screen")
-        for example in sorted(EXAMPLES.glob("*.bd")):
+        for example in sorted(EXAMPLES.glob("*.ct")):
             # Compile as a client with no path dependencies. This exercises root reexports and official pinning.
-            (work / "src/main.bd").write_bytes(example.read_bytes())
-            subprocess.run([burdin, "build", work, "-o", binary], check=True, timeout=120)
+            (work / "src/main.ct").write_bytes(example.read_bytes())
+            subprocess.run([carrot, "build", work, "-o", binary], check=True, timeout=120)
             if example.stem in ("counter", "events", "inline", "explorer"):
                 result = subprocess.run([binary], stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
                 assert result.returncode != 0 and not result.stdout, result
@@ -122,7 +122,7 @@ def main():
                 ), data
             else:
                 assert data.strip(), example
-        lock = harness.read_text(work / "burdin.lock")
+        lock = harness.read_text(work / "carrot.lock")
         assert 'name = "tui"' in lock and 'source = "official"' in lock, lock
     check_tui_operations.main()
     check_tui_panic.main()

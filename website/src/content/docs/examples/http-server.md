@@ -21,7 +21,7 @@ Runnable example packages covering every server feature live in
 
 ## Minimal server with graceful shutdown
 
-```burdin
+```carrot
 use http
 use http.{Client, Handler, HttpError, IntoResponse, Server, ServerConfig, ServerRequest, ServerResponse}
 
@@ -29,8 +29,8 @@ struct Greeter {}
 
 Greeter : Handler {
     fn handle(&self, req: ServerRequest): Result<ServerResponse, HttpError> {
-        let body = format("hello from burdin! path={}", req.path)
-        Result.Ok(body.into_response().with_header("X-Server", "burdin-bare"))
+        let body = format("hello from carrot! path={}", req.path)
+        Result.Ok(body.into_response().with_header("X-Server", "carrot-bare"))
     }
 }
 

@@ -6,7 +6,7 @@
 // and a C function only it calls is not linked (spec/const-eval.md, CE4).
 
 extern "C" {
-    fn burdin_no_such_symbol(x: i32): i32
+    fn carrot_no_such_symbol(x: i32): i32
 }
 
 fn boom(): i32 {

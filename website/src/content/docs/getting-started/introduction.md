@@ -1,10 +1,12 @@
 ---
 title: Introduction
-description: What Burdin is, what it is for, and what it is not.
+description: What Carrot is, what it is for, and what it is not.
 ---
 
-Burdin is a statically typed, natively compiled language. Its goals are Rust-level memory safety, no garbage collector,
-and value semantics: a value is copied or moved, never shared behind your back.
+Welcome to Carrot! Start with a small program, change a line, and run it again.
+Carrot checks types before your program runs and compiles it to native code.
+It aims for Rust-level memory safety without a garbage collector. Values are copied or moved,
+so sharing is always explicit.
 
 It is also a personal, AI-assisted experiment. It is **not for production**. The language changes whenever the design
 needs it, and there are no compatibility promises yet. Read this site as a working description of what the compiler
@@ -12,9 +14,9 @@ accepts today, not as a stable standard.
 
 ## What it looks like
 
-A Burdin program is a set of functions, types, and tests in `.bd` files. Here is a complete program:
+A Carrot program is a set of functions, types, and tests in `.ct` files. Here is a complete program:
 
-```burdin
+```carrot
 enum Shape {
     Circle(f64)
     Rect { w: f64, h: f64 }
@@ -46,17 +48,17 @@ A few things are already visible in that program:
 
 ## The ideas behind it
 
-Burdin is organized around a small number of rules that apply everywhere:
+Carrot is organized around a small number of rules that apply everywhere:
 
 - **Memory is checked at compile time.** Using a value after it moved, writing to a value that is borrowed, or
-  returning a reference to a local is an error reported by `burdin check`. There is no run-time collector.
+  returning a reference to a local is an error reported by `carrot check`. There is no run-time collector.
 - **A signature says what happens to a value.** A parameter `x: T` takes it, `&T` borrows it, and `&mut T` borrows it
   to change it. The call writes the same `&` or `&mut`, so a reader sees it. See [Ownership](/guide/ownership/).
 - **Heap memory is visible.** Heap allocation is written `Heap<T>`. Standard collections such as `List<T>` and `Map<K, V>`
   own their memory and free it when they are dropped.
 - **No nulls and no exceptions.** Missing values are `Option<T>`, and failures are `Result<T, E>`. The `?` operator passes
   a failure up to the caller.
-- **Every error has a code.** Diagnostics name the code, the source location, and often a fix. `burdin explain E0100`
+- **Every error has a code.** Diagnostics name the code, the source location, and often a fix. `carrot explain E0100`
   prints the reference entry for one code.
 
 ## What is in the language today
@@ -71,5 +73,6 @@ crypto, and math. See [Status and limits](/reference/status/) for what is finish
 - [Install the compiler](/getting-started/installation/) on Windows, Linux, or macOS, or build it from source.
 - Follow the [quickstart](/getting-started/quickstart/) to write and run your first program.
 - Read the [language guide](/guide/basics/) from the first chapter.
+- Build a [terminal interface](/tui/) with the `tui` package.
 - If you already know another language, start with [coming from another language](/coming-from/rust/).
 - Browse the [examples](/examples/): complete programs you can run.

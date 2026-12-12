@@ -4,7 +4,7 @@ Arbitrary-precision integers, exact fractions, and decimal floating point for fi
 arithmetic (issue #568; `spec/bignum.md`). It is an official package: it ships with the compiler, and `use bignum`
 loads it with no manifest entry.
 
-```burdin
+```carrot
 use bignum.{BigDecimal, BigInt, BigUint, Decimal, Rational, RoundingMode}
 ```
 
@@ -27,7 +27,7 @@ use bignum.{BigDecimal, BigInt, BigUint, Decimal, Rational, RoundingMode}
 Every type parses from text with `parse`, prints with `{}`, and honors the format specifiers: width, fill,
 alignment, `+`, `0`, and, for the fractional types, a precision (`{:.2}` rounds half to even).
 
-```burdin
+```carrot
 use bignum.{BigInt, Decimal, Rational, RoundingMode}
 
 fn main() {
@@ -57,7 +57,7 @@ divisor.
 
 ## Tests
 
-`burdin test packages/bignum` runs the property tests against `i64`/`u64`, Karatsuba against schoolbook
+`carrot test packages/bignum` runs the property tests against `i64`/`u64`, Karatsuba against schoolbook
 multiplication, and the behaviors of hashing, sorting, and panics. `python3 tests/check_bignum.py` runs about 5,000
 known-answer cases in `tests/bignum/*.kat`, which `tests/bignum/regenerate.py` computes independently with Python's
 integers and fractions.

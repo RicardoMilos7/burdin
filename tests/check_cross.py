@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks cross-compilation (`--target <triple>`, spec/cross-compilation.md, issue #282).
 
-Needs a built driver. BURDIN selects it, like tests/run_tests.py. No cross toolchain is needed: the compiler driver
+Needs a built driver. CARROT selects it, like tests/run_tests.py. No cross toolchain is needed: the compiler driver
 that links is replaced by a stand-in that records its command line, so the checks cover what the compiler produces
 and asks the linker for, which is all of the compiler's part of a cross build.
 
@@ -11,11 +11,11 @@ What it checks:
   * XC3: for each of the six targets, the object file `--emit obj` writes is in the target's format and for the
     target's architecture (ELF `e_machine`, Mach-O `cputype`, COFF `Machine`), and `--emit asm` is written;
   * XC2: `target.os` and `target.arch` report the target in a compile-time `if`, in the LLVM IR the build emits, and in
-    `burdin check --target`, whatever the host is;
+    `carrot check --target`, whatever the host is;
   * XC5: the runtime's system calls and structure layouts are the target's (`lstat` on Linux, `lstat$INODE64` on
     Intel macOS, `_stat64` on Windows, and the arm64 Linux `struct stat` offsets);
   * XC7: the executable's default name carries the target's extension (`.exe` for Windows);
-  * XC8: the link command: `BURDIN_CC_<TRIPLE>` before `BURDIN_CC`, `--target=`, the sysroot, lld, no `-lm` on Windows,
+  * XC8: the link command: `CARROT_CC_<TRIPLE>` before `CARROT_CC`, `--target=`, the sysroot, lld, no `-lm` on Windows,
     the clang-cl form, and the error that names the variables when no cross linker exists;
   * XC9: a cross build is not served from the artifact cache, and the host's own triple builds and runs natively.
 """
@@ -44,7 +44,7 @@ def check(condition: bool, message: str) -> None:
         add_problem(message)
 
 
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 
 TARGETS = [
     # triple, format, machine code (ELF e_machine, Mach-O cputype, COFF Machine), os, arch
@@ -109,7 +109,7 @@ def make_stub(directory: Path, name: str) -> Path:
 def environment(extra: dict, drop=()) -> dict:
     env = dict(os.environ)
     for key in list(env):
-        if key.startswith(("BURDIN_CC", "BURDIN_SYSROOT", "BURDIN_AR")) or key == "BURDIN_LD":
+        if key.startswith(("CARROT_CC", "CARROT_SYSROOT", "CARROT_AR")) or key == "CARROT_LD":
             env.pop(key)
     for key in drop:
         env.pop(key, None)
@@ -160,50 +160,50 @@ fn main() {
 }
 """
 
-with harness.temporary_dir("burdin-cross-") as work:
+with harness.temporary_dir("carrot-cross-") as work:
     stubs = work / "stubs"
     stub = make_stub(stubs, "cross-cc")
     record = work / "record.txt"
     base_env = {"STUB_RECORD": str(record)}
-    harness.write_text(work / "hello.bd", HELLO)
-    harness.write_text(work / "marks.bd", PLATFORM_MARKS)
-    harness.write_text(work / "meta.bd", METADATA)
+    harness.write_text(work / "hello.ct", HELLO)
+    harness.write_text(work / "marks.ct", PLATFORM_MARKS)
+    harness.write_text(work / "meta.ct", METADATA)
 
     def build(source: str, triple: str, *flags: str, env=None, cwd=None):
         return harness.run(
-            [burdin, "build", source, "--target", triple, *flags],
+            [carrot, "build", source, "--target", triple, *flags],
             cwd=cwd or work,
-            env=env if env is not None else environment({**base_env, "BURDIN_CC": str(stub)}),
+            env=env if env is not None else environment({**base_env, "CARROT_CC": str(stub)}),
         )
 
     # --- XC1: what is accepted and what is refused -------------------------------
-    unknown = harness.run([burdin, "build", "hello.bd", "--target", "riscv64-unknown-linux-gnu"], cwd=work)
+    unknown = harness.run([carrot, "build", "hello.ct", "--target", "riscv64-unknown-linux-gnu"], cwd=work)
     err = harness.text(unknown.stderr)
     check(unknown.returncode == 2, f"an unknown triple: expected a usage error (2), got {unknown.returncode}")
     check("`riscv64-unknown-linux-gnu` is not a target this compiler supports" in err, f"unknown triple message: {err}")
     check("aarch64-apple-darwin" in err, "the unknown-triple message does not list the supported targets")
 
     for command in ("run", "test", "bench"):
-        refused = harness.run([burdin, command, "hello.bd", "--target", HOST], cwd=work)
+        refused = harness.run([carrot, command, "hello.ct", "--target", HOST], cwd=work)
         check(refused.returncode == 2, f"`{command} --target`: expected a usage error, got {refused.returncode}")
         check(
-            "only valid for `burdin build` and `burdin check`" in harness.text(refused.stderr),
+            "only valid for `carrot build` and `carrot check`" in harness.text(refused.stderr),
             f"`{command} --target`: {harness.text(refused.stderr)}",
         )
 
     sanitized = harness.run(
-        [burdin, "build", "hello.bd", "--target", "aarch64-unknown-linux-gnu", "--sanitize", "undefined"], cwd=work
+        [carrot, "build", "hello.ct", "--target", "aarch64-unknown-linux-gnu", "--sanitize", "undefined"], cwd=work
     )
     check(sanitized.returncode == 2, "`--target` with `--sanitize` is a usage error")
 
-    missing = harness.run([burdin, "build", "hello.bd", "--target"], cwd=work)
+    missing = harness.run([carrot, "build", "hello.ct", "--target"], cwd=work)
     check(missing.returncode == 2, "`--target` without a value is a usage error")
 
     # --- XC3: the object of each target ---------------------------------------------
     for triple, kind, machine, _, _ in TARGETS:
         out = work / f"hello-{triple}"
         record.unlink(missing_ok=True)
-        built = build("hello.bd", triple, "--emit", "obj,asm", "-o", str(out))
+        built = build("hello.ct", triple, "--emit", "obj,asm", "-o", str(out))
         check(built.returncode == 0, f"{triple}: build failed: {harness.text(built.stderr)}")
         suffix = ".obj" if kind == "coff" else ".o"
         obj = Path(str(out) + suffix)
@@ -218,7 +218,7 @@ with harness.temporary_dir("burdin-cross-") as work:
     # --- XC2: the target facts follow the target ------------------------------------
     for triple, _, _, os_name, arch_name in TARGETS:
         out = work / f"marks-{triple}"
-        built = build("marks.bd", triple, "--emit", "llvm-ir", "-o", str(out))
+        built = build("marks.ct", triple, "--emit", "llvm-ir", "-o", str(out))
         check(built.returncode == 0, f"{triple}: marks build failed: {harness.text(built.stderr)}")
         ir_path = Path(str(out) + ".ll")
         ir = harness.read_text(ir_path) if ir_path.exists() else ""
@@ -230,24 +230,24 @@ with harness.temporary_dir("burdin-cross-") as work:
         check(("ARCH_X86_64" in ir) != ("ARCH_AARCH64" in ir), f"{triple}: both architectures' branches were kept")
         check(f'target triple = "{triple}"' in ir, f"{triple}: the module's triple is not the target's")
 
-    # `burdin check --target`: the constant check holds only for the named target.
+    # `carrot check --target`: the constant check holds only for the named target.
     harness.write_text(
-        work / "assert_windows.bd",
+        work / "assert_windows.ct",
         "const WINDOWS_ONLY: () = if target.os == target.Os.Windows { } else { panic(\"not windows\") }\n\nfn main() {\n    println(\"ok\")\n}\n",
     )
     windows_check = harness.run(
-        [burdin, "check", "assert_windows.bd", "--target", "x86_64-pc-windows-msvc"], cwd=work
+        [carrot, "check", "assert_windows.ct", "--target", "x86_64-pc-windows-msvc"], cwd=work
     )
     check(windows_check.returncode == 0, f"check --target windows: {harness.text(windows_check.stderr)}")
-    linux_check = harness.run([burdin, "check", "assert_windows.bd", "--target", "aarch64-unknown-linux-gnu"], cwd=work)
+    linux_check = harness.run([carrot, "check", "assert_windows.ct", "--target", "aarch64-unknown-linux-gnu"], cwd=work)
     check(linux_check.returncode != 0, "check --target linux: the Windows-only const passed")
-    bad_check = harness.run([burdin, "check", "hello.bd", "--target", "nope"], cwd=work)
+    bad_check = harness.run([carrot, "check", "hello.ct", "--target", "nope"], cwd=work)
     check(bad_check.returncode == 2, "check --target with an unknown triple is a usage error")
 
     # --- XC5: the runtime is the target's ---------------------------------------------
     def declared(triple: str) -> str:
         out = work / f"meta-{triple}"
-        built = build("meta.bd", triple, "--emit", "llvm-ir", "-o", str(out))
+        built = build("meta.ct", triple, "--emit", "llvm-ir", "-o", str(out))
         check(built.returncode == 0, f"{triple}: metadata build failed: {harness.text(built.stderr)}")
         path = Path(str(out) + ".ll")
         return harness.read_text(path) if path.exists() else ""
@@ -280,10 +280,10 @@ with harness.temporary_dir("burdin-cross-") as work:
             leftover.unlink()
         (work / "hello").unlink(missing_ok=True)
         env = environment(
-            {**base_env, variable("BURDIN_CC", triple): str(stub), "BURDIN_CC": "/definitely-not-a-compiler"}
+            {**base_env, variable("CARROT_CC", triple): str(stub), "CARROT_CC": "/definitely-not-a-compiler"}
         )
         if triple != HOST:
-            built = build("hello.bd", triple, env={**env, variable("BURDIN_SYSROOT", triple): str(sysroot)})
+            built = build("hello.ct", triple, env={**env, variable("CARROT_SYSROOT", triple): str(sysroot)})
         else:
             continue
         check(built.returncode == 0, f"{triple}: link failed: {harness.text(built.stderr)}")
@@ -304,29 +304,29 @@ with harness.temporary_dir("burdin-cross-") as work:
             check("-lm" in args, f"{triple}: the link does not name -lm: {args}")
             check((work / "hello").exists(), f"{triple}: the executable is not named hello")
 
-    # `BURDIN_CC` is used when no per-triple variable is set.
+    # `CARROT_CC` is used when no per-triple variable is set.
     record.unlink(missing_ok=True)
-    generic = build("hello.bd", "aarch64-unknown-linux-gnu" if HOST != "aarch64-unknown-linux-gnu" else "x86_64-apple-darwin")
-    check(generic.returncode == 0, f"BURDIN_CC: {harness.text(generic.stderr)}")
-    check(len(invocations(record)) == 1, "BURDIN_CC was not used for a cross link")
+    generic = build("hello.ct", "aarch64-unknown-linux-gnu" if HOST != "aarch64-unknown-linux-gnu" else "x86_64-apple-darwin")
+    check(generic.returncode == 0, f"CARROT_CC: {harness.text(generic.stderr)}")
+    check(len(invocations(record)) == 1, "CARROT_CC was not used for a cross link")
 
-    # A different linker by `BURDIN_LD`, and the sysroot by the generic variable.
+    # A different linker by `CARROT_LD`, and the sysroot by the generic variable.
     record.unlink(missing_ok=True)
     cross_triple = "aarch64-unknown-linux-gnu" if HOST != "aarch64-unknown-linux-gnu" else "x86_64-unknown-linux-gnu"
-    env = environment({**base_env, "BURDIN_CC": str(stub), "BURDIN_LD": "mold", "BURDIN_SYSROOT": str(sysroot)})
-    other = build("hello.bd", cross_triple, env=env)
+    env = environment({**base_env, "CARROT_CC": str(stub), "CARROT_LD": "mold", "CARROT_SYSROOT": str(sysroot)})
+    other = build("hello.ct", cross_triple, env=env)
     calls = invocations(record)
-    check(other.returncode == 0 and len(calls) == 1, f"BURDIN_LD: {harness.text(other.stderr)}")
+    check(other.returncode == 0 and len(calls) == 1, f"CARROT_LD: {harness.text(other.stderr)}")
     if calls:
-        check("-fuse-ld=mold" in calls[0], f"BURDIN_LD=mold was not passed: {calls[0]}")
-        check(f"--sysroot={sysroot}" in calls[0], "BURDIN_SYSROOT was not passed")
+        check("-fuse-ld=mold" in calls[0], f"CARROT_LD=mold was not passed: {calls[0]}")
+        check(f"--sysroot={sysroot}" in calls[0], "CARROT_SYSROOT was not passed")
 
     # The clang-cl form for a Windows target (the stand-in must be named like the driver).
     if not WINDOWS_HOST:
         clang_cl = make_stub(work / "clang-cl-stub", "clang-cl")
         record.unlink(missing_ok=True)
-        env = environment({**base_env, "BURDIN_CC": str(clang_cl), "BURDIN_SYSROOT": str(sysroot)})
-        built = build("hello.bd", "aarch64-pc-windows-msvc", env=env)
+        env = environment({**base_env, "CARROT_CC": str(clang_cl), "CARROT_SYSROOT": str(sysroot)})
+        built = build("hello.ct", "aarch64-pc-windows-msvc", env=env)
         calls = invocations(record)
         check(built.returncode == 0 and len(calls) == 1, f"clang-cl: {harness.text(built.stderr)}")
         if calls:
@@ -344,13 +344,13 @@ with harness.temporary_dir("burdin-cross-") as work:
         empty.mkdir(exist_ok=True)
         env = environment({"PATH": str(empty)})
         lonely = harness.run(
-            [burdin, "build", "hello.bd", "--target", ABSENT, "--emit", "obj", "-o", "lonely"],
+            [carrot, "build", "hello.ct", "--target", ABSENT, "--emit", "obj", "-o", "lonely"],
             cwd=work,
             env=env,
         )
         err = harness.text(lonely.stderr)
         check(lonely.returncode != 0, "a cross link without a linker succeeded")
-        check(variable("BURDIN_CC", ABSENT) in err and variable("BURDIN_SYSROOT", ABSENT) in err, f"no-linker error: {err}")
+        check(variable("CARROT_CC", ABSENT) in err and variable("CARROT_SYSROOT", ABSENT) in err, f"no-linker error: {err}")
         check((work / "lonely.o").exists(), "the object of a build whose link failed was not kept")
 
     # A failing cross linker reports its output and the sysroot hint.
@@ -358,32 +358,32 @@ with harness.temporary_dir("burdin-cross-") as work:
     harness.write_text(failing, "#!/bin/sh\necho 'cross link boom' >&2\nexit 1\n")
     failing.chmod(0o755)
     if not WINDOWS_HOST:
-        env = environment({"BURDIN_CC": str(failing)})
-        broken = build("hello.bd", "aarch64-unknown-linux-gnu", env=env)
+        env = environment({"CARROT_CC": str(failing)})
+        broken = build("hello.ct", "aarch64-unknown-linux-gnu", env=env)
         err = harness.text(broken.stderr)
         check(broken.returncode != 0 and "cross link boom" in err, f"failing cross linker: {err}")
-        check("BURDIN_SYSROOT_AARCH64_UNKNOWN_LINUX_GNU" in err, "the failed cross link does not name the sysroot variable")
+        check("CARROT_SYSROOT_AARCH64_UNKNOWN_LINUX_GNU" in err, "the failed cross link does not name the sysroot variable")
 
     # --- XC9: the host's own triple is a native build, and a cross build is not cached ----
     native = work / "native"
     native_env = environment({})
-    built = harness.run([burdin, "build", "hello.bd", "--target", HOST, "-o", str(native)], cwd=work, env=native_env)
+    built = harness.run([carrot, "build", "hello.ct", "--target", HOST, "-o", str(native)], cwd=work, env=native_env)
     check(built.returncode == 0, f"--target {HOST}: {harness.text(built.stderr)}")
     ran = harness.run([harness.executable_in(work, "native")], cwd=work)
     check(harness.text(ran.stdout).strip() == "hello", f"--target {HOST}: the program printed {harness.text(ran.stdout)!r}")
 
     package = work / "pkg"
     (package / "src").mkdir(parents=True)
-    harness.write_text(package / "burdin.toml", '[package]\nname = "pkg"\nversion = "0.1.0"\n')
-    harness.write_text(package / "src" / "main.bd", HELLO)
-    cache_env = environment({**base_env, "BURDIN_CC": str(stub)})
+    harness.write_text(package / "carrot.toml", '[package]\nname = "pkg"\nversion = "0.1.0"\n')
+    harness.write_text(package / "src" / "main.ct", HELLO)
+    cache_env = environment({**base_env, "CARROT_CC": str(stub)})
     cross = harness.run(
-        [burdin, "build", str(package), "--target", "aarch64-unknown-linux-gnu", "-o", str(work / "pkg-out")],
+        [carrot, "build", str(package), "--target", "aarch64-unknown-linux-gnu", "-o", str(work / "pkg-out")],
         cwd=work,
         env=cache_env,
     )
     check(cross.returncode == 0, f"package cross build: {harness.text(cross.stderr)}")
-    check(not (package / "target" / "burdin" / "dev" / "bin").exists(), "a cross build wrote to the artifact cache")
+    check(not (package / "target" / "carrot" / "dev" / "bin").exists(), "a cross build wrote to the artifact cache")
 
 if problems:
     harness.report_problems(problems)

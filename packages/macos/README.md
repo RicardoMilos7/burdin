@@ -1,8 +1,8 @@
 # `macos`
 
-Raw macOS (Darwin / BSD POSIX and kqueue) C ABI bindings for Burdin, generated with `burdin bindgen` from C headers and checked in per module.
+Raw macOS (Darwin / BSD POSIX and kqueue) C ABI bindings for Carrot, generated with `carrot bindgen` from C headers and checked in per module.
 
-```burdin
+```carrot
 use macos
 ```
 

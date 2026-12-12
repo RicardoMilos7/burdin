@@ -1,4 +1,4 @@
-fn main (ownership/moves.bd:12):
+fn main (ownership/moves.ct:12):
   12 | fn main() {
   13 |     let a = Point { x: 1, y: 2 }
   14 |     let b = a

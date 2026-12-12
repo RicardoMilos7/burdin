@@ -2,10 +2,10 @@
 """Checks the `cbor` official package (stage 3, issue #538).
 
 Runs:
-  * `burdin test packages/cbor` (debug and --release)
+  * `carrot test packages/cbor` (debug and --release)
   * RFC 8949 Appendix A known-answer fixtures (`tests/cbor/rfc8949_appendix_a.txt`)
     and malformed CBOR vectors (`tests/cbor/bad_vectors.txt`) using `use cbor`
-    (verifying implicit official-package resolution and `burdin.lock` pinning
+    (verifying implicit official-package resolution and `carrot.lock` pinning
     with `source = "official"`).
 """
 
@@ -126,38 +126,38 @@ def load_lines(path: Path) -> list[str]:
 
 
 def main() -> int:
-    burdin = str(harness.require_burdin())
+    carrot = str(harness.require_carrot())
     env = os.environ.copy()
-    env["BURDIN_PACKAGES"] = str(PACKAGES)
+    env["CARROT_PACKAGES"] = str(PACKAGES)
 
     # 1. Source tests in debug and release
     for extra in ([], ["--release"]):
-        res = subprocess.run([burdin, "test", *extra, str(PACKAGES / "cbor")], env=env, text=True, capture_output=True)
-        check(res.returncode == 0, f"burdin test {' '.join(extra)} packages/cbor failed:\n{res.stdout}\n{res.stderr}")
+        res = subprocess.run([carrot, "test", *extra, str(PACKAGES / "cbor")], env=env, text=True, capture_output=True)
+        check(res.returncode == 0, f"carrot test {' '.join(extra)} packages/cbor failed:\n{res.stdout}\n{res.stderr}")
 
     # 2. Fixture-driven conformance package using `use cbor`
-    with tempfile.TemporaryDirectory(prefix="burdin_cbor_check_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="carrot_cbor_check_") as tmp:
         pkg_dir = Path(tmp) / "cborcheck"
         (pkg_dir / "src").mkdir(parents=True)
-        (pkg_dir / "burdin.toml").write_text('[package]\nname = "cborcheck"\nversion = "0.1.0"\n', encoding="utf-8")
-        (pkg_dir / "src" / "main.bd").write_text(PROGRAM, encoding="utf-8")
+        (pkg_dir / "carrot.toml").write_text('[package]\nname = "cborcheck"\nversion = "0.1.0"\n', encoding="utf-8")
+        (pkg_dir / "src" / "main.ct").write_text(PROGRAM, encoding="utf-8")
 
-        build = subprocess.run([burdin, "build", str(pkg_dir)], cwd=str(pkg_dir), env=env, text=True, capture_output=True)
+        build = subprocess.run([carrot, "build", str(pkg_dir)], cwd=str(pkg_dir), env=env, text=True, capture_output=True)
         check(build.returncode == 0, f"build fixture driver failed:\n{build.stdout}\n{build.stderr}")
 
-        lock_path = pkg_dir / "burdin.lock"
-        check(lock_path.is_file(), "burdin.lock was not created")
+        lock_path = pkg_dir / "carrot.lock"
+        check(lock_path.is_file(), "carrot.lock was not created")
         if lock_path.is_file():
             lock_text = lock_path.read_text(encoding="utf-8")
             check('name = "cbor"' in lock_text and 'source = "official"' in lock_text,
-                  f"burdin.lock did not pin official cbor:\n{lock_text}")
+                  f"carrot.lock did not pin official cbor:\n{lock_text}")
 
         if build.returncode == 0:
             # RFC 8949 Appendix A known-answer vectors
             for line in load_lines(FIXTURES / "rfc8949_appendix_a.txt"):
                 inp, expected_hex = line.split()
                 run = subprocess.run(
-                    [burdin, "run", str(pkg_dir), "--", "rfc", inp],
+                    [carrot, "run", str(pkg_dir), "--", "rfc", inp],
                     cwd=str(pkg_dir),
                     env=env,
                     text=True,
@@ -170,7 +170,7 @@ def main() -> int:
             # Malformed vectors
             for inp in load_lines(FIXTURES / "bad_vectors.txt"):
                 run = subprocess.run(
-                    [burdin, "run", str(pkg_dir), "--", "bad", inp],
+                    [carrot, "run", str(pkg_dir), "--", "bad", inp],
                     cwd=str(pkg_dir),
                     env=env,
                     text=True,
@@ -182,7 +182,7 @@ def main() -> int:
 
             # Struct error with field path and byte offset
             run = subprocess.run(
-                [burdin, "run", str(pkg_dir), "--", "struct_err"],
+                [carrot, "run", str(pkg_dir), "--", "struct_err"],
                 cwd=str(pkg_dir),
                 env=env,
                 text=True,

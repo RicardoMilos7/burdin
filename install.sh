@@ -1,17 +1,17 @@
 #!/bin/sh
-# Installs a prebuilt Burdin compiler from a GitHub release (issues #452-#455).
+# Installs a prebuilt Carrot compiler from a GitHub release (issues #452-#455).
 #
 # Install the latest stable release:
 #   curl -fsSL https://raw.githubusercontent.com/RicardoMilos7/burdin/main/install.sh | sh
 #
 # Environment:
-#   BURDIN_VERSION       version to install (default: the latest release of the channel)
-#   BURDIN_CHANNEL       stable (default) or nightly
-#   BURDIN_INSTALL_DIR   destination directory (default: $HOME/.local/bin)
-#   BURDIN_TARGET        target triple override (default: detected from uname)
-#   BURDIN_BASE_URL      directory that holds the archive and SHA256SUMS
-#   BURDIN_RELEASE_DIR   local directory to install from, instead of the network (a rehearsal)
-#   BURDIN_NO_MODIFY_PATH  set to any value to leave the shell startup file alone
+#   CARROT_VERSION       version to install (default: the latest release of the channel)
+#   CARROT_CHANNEL       stable (default) or nightly
+#   CARROT_INSTALL_DIR   destination directory (default: $HOME/.local/bin)
+#   CARROT_TARGET        target triple override (default: detected from uname)
+#   CARROT_BASE_URL      directory that holds the archive and SHA256SUMS
+#   CARROT_RELEASE_DIR   local directory to install from, instead of the network (a rehearsal)
+#   CARROT_NO_MODIFY_PATH  set to any value to leave the shell startup file alone
 #
 # The official packages (spec/packages.md) are installed in packages/ next to the compiler.
 # Every download is verified against the release's SHA256SUMS before it is unpacked. The compiler needs the LLVM 21
@@ -20,10 +20,10 @@
 # to PATH in the startup file of zsh, bash, or fish (~/.zshrc; ~/.bashrc on Linux, ~/.bash_profile on macOS;
 # ~/.config/fish/config.fish). Other shells get a hint instead. A running shell keeps its PATH, so open a new one afterwards.
 #
-# A release that carries the toolchain manager (burdin-toolchain, spec/toolchain.md) is installed through it: the
-# release becomes a toolchain under the Burdin home (named after BURDIN_VERSION when it is set, else the channel) and
-# the default, and the install directory gets the `burdin` and `burdin-lsp` proxies that select a toolchain per
-# command. `burdin toolchain self uninstall` later removes exactly what this script and the manager created.
+# A release that carries the toolchain manager (carrot-toolchain, spec/toolchain.md) is installed through it: the
+# release becomes a toolchain under the Carrot home (named after CARROT_VERSION when it is set, else the channel) and
+# the default, and the install directory gets the `carrot` and `carrot-lsp` proxies that select a toolchain per
+# command. `carrot toolchain self uninstall` later removes exactly what this script and the manager created.
 
 set -eu
 
@@ -60,7 +60,7 @@ case "$cpu" in
     *) die "unsupported architecture: $cpu" ;;
 esac
 
-target=${BURDIN_TARGET:-"$cpu-$platform"}
+target=${CARROT_TARGET:-"$cpu-$platform"}
 case "$target" in
     x86_64-unknown-linux-gnu|aarch64-unknown-linux-gnu|\
     x86_64-apple-darwin|aarch64-apple-darwin|\
@@ -72,7 +72,7 @@ case "$target" in
     *) exe="" ;;
 esac
 
-channel=${BURDIN_CHANNEL:-stable}
+channel=${CARROT_CHANNEL:-stable}
 case "$channel" in
     stable|nightly) ;;
     *) die "the channel must be stable or nightly, not: $channel" ;;
@@ -129,24 +129,24 @@ latest_version() {   # $1 stable|nightly
     printf '%s' "${tag#v}"
 }
 
-version=${BURDIN_VERSION:-}
-if [ -z "$version" ] && [ -n "${BURDIN_RELEASE_DIR:-}" ] && [ -f "$BURDIN_RELEASE_DIR/VERSION" ]; then
-    version=$(tr -d '[:space:]' < "$BURDIN_RELEASE_DIR/VERSION")
+version=${CARROT_VERSION:-}
+if [ -z "$version" ] && [ -n "${CARROT_RELEASE_DIR:-}" ] && [ -f "$CARROT_RELEASE_DIR/VERSION" ]; then
+    version=$(tr -d '[:space:]' < "$CARROT_RELEASE_DIR/VERSION")
 fi
 if [ -z "$version" ]; then
-    [ -z "${BURDIN_RELEASE_DIR:-}" ] || die "set BURDIN_VERSION when installing from BURDIN_RELEASE_DIR"
+    [ -z "${CARROT_RELEASE_DIR:-}" ] || die "set CARROT_VERSION when installing from CARROT_RELEASE_DIR"
     version=$(latest_version "$channel") \
-        || die "cannot resolve the latest $channel release; set BURDIN_VERSION"
+        || die "cannot resolve the latest $channel release; set CARROT_VERSION"
 fi
 printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$' \
     || die "not a MAJOR.MINOR.PATCH version: $version"
 
-archive="burdin-$version-$target.tar.gz"
-if [ -n "${BURDIN_RELEASE_DIR:-}" ]; then
-    base=$BURDIN_RELEASE_DIR
+archive="carrot-$version-$target.tar.gz"
+if [ -n "${CARROT_RELEASE_DIR:-}" ]; then
+    base=$CARROT_RELEASE_DIR
     fetch() { cp "$base/$1" "$2"; }
-elif [ -n "${BURDIN_BASE_URL:-}" ]; then
-    base=${BURDIN_BASE_URL%/}
+elif [ -n "${CARROT_BASE_URL:-}" ]; then
+    base=${CARROT_BASE_URL%/}
     fetch() { download "$base/$1" "$2"; }
 else
     base="https://github.com/$REPO/releases/download/v$version"
@@ -165,10 +165,10 @@ sha256_of() {
     fi
 }
 
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/burdin-install.XXXXXX") || die "cannot create a temporary directory"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/carrot-install.XXXXXX") || die "cannot create a temporary directory"
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
-say "downloading burdin $version ($channel) for $target"
+say "downloading carrot $version ($channel) for $target"
 fetch SHA256SUMS "$tmp/SHA256SUMS" || die "cannot download $base/SHA256SUMS"
 fetch "$archive" "$tmp/$archive" || die "cannot download $base/$archive"
 
@@ -180,36 +180,36 @@ actual=$(sha256_of "$tmp/$archive")
 
 mkdir -p "$tmp/unpacked"
 tar -xzf "$tmp/$archive" -C "$tmp/unpacked" || die "cannot unpack $archive"
-source=$tmp/unpacked/burdin-$version-$target/burdin$exe
-[ -f "$source" ] || die "the archive does not contain burdin-$version-$target/burdin$exe"
+source=$tmp/unpacked/carrot-$version-$target/carrot$exe
+[ -f "$source" ] || die "the archive does not contain carrot-$version-$target/carrot$exe"
 
-dir=${BURDIN_INSTALL_DIR:-"$HOME/.local/bin"}
+dir=${CARROT_INSTALL_DIR:-"$HOME/.local/bin"}
 mkdir -p "$dir" || die "cannot create $dir"
 # The official packages go in packages/ beside the compiler, where it looks for them (spec/packages.md, PKG16). An
-# upgrade replaces the folder; one that is not Burdin's (its README.md has no "# Official packages" heading) is left
+# upgrade replaces the folder; one that is not Carrot's (its README.md has no "# Official packages" heading) is left
 # alone and refused before anything is installed. An archive without the folder (an old release) installs none.
-packages_source=$tmp/unpacked/burdin-$version-$target/packages
+packages_source=$tmp/unpacked/carrot-$version-$target/packages
 packages_dir=$dir/packages
 if [ -d "$packages_source" ] && [ -e "$packages_dir" ] && ! grep -qs '^# Official packages' "$packages_dir/README.md"; then
-    die "$packages_dir exists and is not Burdin's official packages folder; move it away and run the installer again"
+    die "$packages_dir exists and is not Carrot's official packages folder; move it away and run the installer again"
 fi
 
-manager=$tmp/unpacked/burdin-$version-$target/burdin-toolchain$exe
+manager=$tmp/unpacked/carrot-$version-$target/carrot-toolchain$exe
 if [ -f "$manager" ]; then
     # The toolchain manager installs the release as a toolchain and puts its proxies in $dir (spec/toolchain.md TC13).
     # It copies the archive whole, so the toolchain's own directory keeps packages/ beside the compiler it runs.
-    if [ -n "${BURDIN_VERSION:-}" ]; then name=$version; else name=$channel; fi
+    if [ -n "${CARROT_VERSION:-}" ]; then name=$version; else name=$channel; fi
     chmod 755 "$manager" 2>/dev/null || true
-    "$manager" toolchain self install --from "$tmp/unpacked/burdin-$version-$target" --name "$name" \
-        --bin-dir "$dir" --default || die "the toolchain manager could not install burdin $version"
+    "$manager" toolchain self install --from "$tmp/unpacked/carrot-$version-$target" --name "$name" \
+        --bin-dir "$dir" --default || die "the toolchain manager could not install carrot $version"
     managed=1
 else
     # A release without the manager: install the compiler alone.
     managed=0
     if command -v install >/dev/null 2>&1; then
-        install -m 755 "$source" "$dir/burdin$exe" || die "cannot install into $dir"
+        install -m 755 "$source" "$dir/carrot$exe" || die "cannot install into $dir"
     else
-        cp "$source" "$dir/burdin$exe" && chmod 755 "$dir/burdin$exe" || die "cannot install into $dir"
+        cp "$source" "$dir/carrot$exe" && chmod 755 "$dir/carrot$exe" || die "cannot install into $dir"
     fi
 fi
 
@@ -218,14 +218,14 @@ if [ -d "$packages_source" ]; then
     cp -R "$packages_source" "$packages_dir" || die "cannot install the official packages into $packages_dir"
 fi
 
-say "installed burdin $version ($channel) for $target in $dir"
-if "$dir/burdin$exe" --version >/dev/null 2>&1; then
+say "installed carrot $version ($channel) for $target in $dir"
+if "$dir/carrot$exe" --version >/dev/null 2>&1; then
     say "checksum verified; the compiler runs"
 else
-    warn "$dir/burdin$exe did not start. Burdin needs the LLVM 21 shared library at run time:"
+    warn "$dir/carrot$exe did not start. Carrot needs the LLVM 21 shared library at run time:"
     warn "  Linux: install the LLVM 21 runtime (libLLVM-21.so)"
     warn "  macOS: brew install llvm@21"
-    warn "  Windows: put LLVM-C.dll on PATH or beside burdin.exe"
+    warn "  Windows: put LLVM-C.dll on PATH or beside carrot.exe"
 fi
 if [ -n "$exe" ]; then
     say "on Windows, linking needs Build Tools for Visual Studio with the \"Desktop development with C++\" workload"
@@ -266,11 +266,11 @@ add_to_startup_file() {
     fi
     mkdir -p "$(dirname "$profile")" 2>/dev/null || return 1
     printf '\n%s\n' "$line" >> "$profile" || return 1
-    say "added $1 to PATH in $profile; open a new shell to run burdin from anywhere"
-    # The manager records the line, so `burdin toolchain self uninstall` removes exactly what was added here.
+    say "added $1 to PATH in $profile; open a new shell to run carrot from anywhere"
+    # The manager records the line, so `carrot toolchain self uninstall` removes exactly what was added here.
     if [ "$managed" = 1 ]; then
-        "$1/burdin$exe" toolchain self record --startup-line "$profile" "$line" \
-            || warn "could not record the PATH line for burdin toolchain self uninstall"
+        "$1/carrot$exe" toolchain self record --startup-line "$profile" "$line" \
+            || warn "could not record the PATH line for carrot toolchain self uninstall"
     fi
 }
 
@@ -283,6 +283,6 @@ case "$dir" in
     *[\"\$\`\\]*) safe_for_profile=0 ;;
     *) safe_for_profile=1 ;;
 esac
-if [ -n "${BURDIN_NO_MODIFY_PATH:-}" ] || [ "$safe_for_profile" = 0 ] || ! add_to_startup_file "$dir"; then
-    [ "$on_path" = 1 ] || say "add $dir to PATH to run burdin from anywhere"
+if [ -n "${CARROT_NO_MODIFY_PATH:-}" ] || [ "$safe_for_profile" = 0 ] || ! add_to_startup_file "$dir"; then
+    [ "$on_path" = 1 ] || say "add $dir to PATH to run carrot from anywhere"
 fi

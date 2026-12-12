@@ -1,22 +1,22 @@
-# The Burdin benchmark runner
+# The Carrot benchmark runner
 
-This file is the behavior of `burdin bench`, of the `bench` items it measures, and of the `black_box` hint
+This file is the behavior of `carrot bench`, of the `bench` items it measures, and of the `black_box` hint
 (`spec/grammar.md`, `BenchItem`; `spec/stdlib.md`, "The optimizer barrier"). The driver contract is summarized in
-[`README.md`](../README.md#burdin-bench); the black-box checks are in
+[`README.md`](../README.md#carrot-bench); the black-box checks are in
 [`tests/check_bench.py`](../tests/check_bench.py) with the conformance tests in [`tests/s3_bench`](../tests/s3_bench)
-and the Rust unit tests in `crates/burdin_driver/src/bench_runner.rs`.
+and the Rust unit tests in `crates/carrot_driver/src/bench_runner.rs`.
 
 ## Bench items
 
 **BN1. The item.** `bench "name" { ... }` is a module-scope item, exactly where a `test` item is. The keyword is
 contextual — `bench` is an ordinary identifier everywhere except at an item start followed by a string — and the
-item takes no attributes in this stage. A bench item is kept out of the ordinary items: `burdin build`, `run`,
+item takes no attributes in this stage. A bench item is kept out of the ordinary items: `carrot build`, `run`,
 `test`, `check`, `lint`, and `doc` strip it from the program the way they strip `test` items, so a file with a
-bench compiles as though the bench were not there. Only `burdin bench` declares and checks the entry package's
+bench compiles as though the bench were not there. Only `carrot bench` declares and checks the entry package's
 benches; a dependency's benches are never measured, and each package's bench bodies are compiled when that package
 is the selected entry package.
 
-A bench body is compiled as the private function `__burdin_bench_N`, which takes no parameters and returns
+A bench body is compiled as the private function `__carrot_bench_N`, which takes no parameters and returns
 nothing; the parser appends a unit tail expression, so the body's last statement may be any value — the natural
 place for `black_box(x)` to end a measurement — and the block still returns `()`. One call of that function is one
 *iteration*: the harness times whole body calls, so anything the body does (allocating a `String`, building a
@@ -26,20 +26,20 @@ bench is reported as failed.
 
 ## The build
 
-**BN2. Bench mode.** `burdin bench` compiles the selected packages the way `burdin test` compiles its packages
+**BN2. Bench mode.** `carrot bench` compiles the selected packages the way `carrot test` compiles its packages
 (`spec/test-runner.md`, "Execution"): each selected package is compiled as its own entry package, `main` is not
 required, only that package's benches are declared, and the entry point is the bench dispatcher instead of the
 user's `main`. `-p <name>` and `--workspace` select packages with the test runner's rules, including that the
 embedded standard library cannot be selected.
 
-**BN3. The release profile.** `burdin bench` compiles in the `bench` profile, which inherits `release`, because that
+**BN3. The release profile.** `carrot bench` compiles in the `bench` profile, which inherits `release`, because that
 is the profile whose speed is worth measuring. `--profile <name>` measures another profile (`spec/profiles.md`),
 `--release` is `--profile release`, and there is deliberately no way to bench a
 debug build in this stage. A bench build uses the plain C heap, not the checking allocator: allocation bookkeeping
 is not part of what a benchmark should measure (`spec/allocators.md`, AL9).
 
 **BN4. The harness.** One process is started per bench, in a fresh temporary working directory with the test
-runner's isolation (`spec/test-runner.md`, "Isolation"), with `BURDIN_BENCH` naming the running bench. The runner
+runner's isolation (`spec/test-runner.md`, "Isolation"), with `CARROT_BENCH` naming the running bench. The runner
 starts it as `<bench binary> <index> measure <warmup-ms> <sample-count> <sample-ms>` and the process does the
 measurement itself, against the monotonic clock:
 
@@ -51,7 +51,7 @@ measurement itself, against the monotonic clock:
    always looks like one clock tick.
 3. **Samples.** `--sample-count` samples are taken; each runs `--sample-time / per-iteration` iterations (at
    least 1) and records one total in nanoseconds. Every sample of one bench shares its iteration count.
-4. **Report.** The process prints one line, `burdin-bench-result: <iters> <sample-1> <sample-2> ...`, through
+4. **Report.** The process prints one line, `carrot-bench-result: <iters> <sample-1> <sample-2> ...`, through
    the buffered standard output, flushed when the process exits. The runner takes the last such line, so a bench
    that prints is tolerated, even though it should not.
 
@@ -134,7 +134,7 @@ statistics, so it cannot be combined with `--list`, `--save-baseline`, or `--bas
 one human line, whatever `--format` says.
 
 **BN11. Baselines.** `--save-baseline <name>` writes the statistics of every measured bench to
-`<package>/target/burdin/bench/<name>.json`, a version 1 JSON object keyed by each bench's package-local path
+`<package>/target/carrot/bench/<name>.json`, a version 1 JSON object keyed by each bench's package-local path
 (`<module>.<name>`), so a comparison does not depend on which packages a run selected. The file records the
 iteration count, the sample totals, and the computed statistics. `--baseline <name>` loads that file and compares
 each measured bench with its entry:
@@ -147,7 +147,7 @@ each measured bench with its entry:
   hide inside huge noise. A faster bench, a within-noise change, and a bench missing from the file never fail a
   run; a missing bench is reported as `new`.
 - A missing baseline file is an error (exit 2), as is a file of another version; saving again is the migration.
-- Baselines need the target directory, so `--baseline` and `--save-baseline` on a single `.bd` file are usage
+- Baselines need the target directory, so `--baseline` and `--save-baseline` on a single `.ct` file are usage
   errors.
 - A run may compare with one baseline and save another; saving over the baseline a run just compared with stores
   every measurement, regressed or not.
@@ -169,14 +169,14 @@ bench binaries and nothing else.
 
 | Behavior | Test |
 | --- | --- |
-| `bench` items parse, stay contextual, and survive recovery | unit tests in `crates/burdin_syntax/src/parser/mod.rs` |
-| A normal build strips bench items | `tests/s3_bench/stripped_from_build.bd` |
-| A body error is reported by `burdin bench` only | `tests/s3_bench/body_checks.bd` (`//@ bench-compile-fail`) |
-| Benches are measured, and a summary is printed | `tests/s3_bench/measures_two.bd`, `tests/s3_bench/fails.bd` (`//@ burdin-bench`), `tests/check_bench.py` |
-| `black_box` is the identity, on any first-class type | `tests/s3_bench/black_box_is_identity.bd` |
-| `black_box` rejects views (E0120) | `tests/s3_bench/black_box_view_rejected.bd` |
-| A bench body's syntax mistake is a syntax error (E0001) | `tests/s3_bench/bench_attrs.bd` |
-| Statistics, the result line, and comparisons | unit tests in `crates/burdin_driver/src/bench_runner.rs` |
+| `bench` items parse, stay contextual, and survive recovery | unit tests in `crates/carrot_syntax/src/parser/mod.rs` |
+| A normal build strips bench items | `tests/s3_bench/stripped_from_build.ct` |
+| A body error is reported by `carrot bench` only | `tests/s3_bench/body_checks.ct` (`//@ bench-compile-fail`) |
+| Benches are measured, and a summary is printed | `tests/s3_bench/measures_two.ct`, `tests/s3_bench/fails.ct` (`//@ carrot-bench`), `tests/check_bench.py` |
+| `black_box` is the identity, on any first-class type | `tests/s3_bench/black_box_is_identity.ct` |
+| `black_box` rejects views (E0120) | `tests/s3_bench/black_box_view_rejected.ct` |
+| A bench body's syntax mistake is a syntax error (E0001) | `tests/s3_bench/bench_attrs.ct` |
+| Statistics, the result line, and comparisons | unit tests in `crates/carrot_driver/src/bench_runner.rs` |
 | The harness protocol: warmup, calibration, samples | `tests/check_bench.py` (a bench's samples take about `--sample-time`) |
 | The human report, `--list`, `--format json` | `tests/check_bench.py` |
 | Filters, `--exact`, `--skip`, the filtered-out count | `tests/check_bench.py` |
@@ -184,4 +184,4 @@ bench binaries and nothing else.
 | Failure: a panicking bench, a timeout, a compile error | `tests/check_bench.py` |
 | Baselines: save, compare, regression, missing, versions | `tests/check_bench.py`, unit tests in `bench_runner.rs` |
 | `--profile-time` | `tests/check_bench.py` |
-| `burdin fmt` lays out bench items | `tests/fmt/exprs` (golden), `tests/check_fmt.py` |
+| `carrot fmt` lays out bench items | `tests/fmt/exprs` (golden), `tests/check_fmt.py` |

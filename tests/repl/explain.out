@@ -4,7 +4,7 @@ The value was moved earlier, so this use would read storage that no longer owns 
 a note pointing at the move, and the same code covers a value that is only possibly moved after a branch and one
 that is partially moved.
 
-```burdin
+```carrot
 struct Thing {
     id: i32
 }

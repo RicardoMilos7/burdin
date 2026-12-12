@@ -1,6 +1,6 @@
 # `ini`
 
-INI configuration file reader, comment- and order-preserving writer, and `Deserialize` integration for Burdin (issue #541).
+INI configuration file reader, comment- and order-preserving writer, and `Deserialize` integration for Carrot (issue #541).
 
 ## Features
 
@@ -9,11 +9,11 @@ INI configuration file reader, comment- and order-preserving writer, and `Deseri
 - Single-quoted (`'...'`) and double-quoted (`"..."` with escapes `\n`, `\r`, `\t`, `\\`, `\"`, `\;`, `\#`) values.
 - Configurable duplicate-key policy (`DuplicatePolicy.LastWins`, `DuplicatePolicy.FirstWins`, `DuplicatePolicy.Error`).
 - Comment- and order-preserving `IniDocument` editing and serialization (`set`, `remove`, `add_comment`, `to_string`, `write_file`).
-- Deserialization into Burdin structs via `ini.from_str<T>`, `ini.from_document<T>`, and `ini.from_file<T>`.
+- Deserialization into Carrot structs via `ini.from_str<T>`, `ini.from_document<T>`, and `ini.from_file<T>`.
 
 ## Example
 
-```burdin
+```carrot
 use ini
 
 struct Database : Deserialize {

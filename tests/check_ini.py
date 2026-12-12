@@ -2,9 +2,9 @@
 """Checks the `ini` official package (stage 3, issue #541).
 
 Runs:
-  * `burdin test packages/ini` (debug and --release)
+  * `carrot test packages/ini` (debug and --release)
   * Fixture-driven conformance driver using `use ini` (verifying implicit
-    official-package resolution and `burdin.lock` pinning with `source = "official"`),
+    official-package resolution and `carrot.lock` pinning with `source = "official"`),
     round-trip comment/order preservation, duplicate-key policies, and struct
     deserialization.
 """
@@ -73,7 +73,7 @@ fn main() {
         println("ok edit")
     } else if mode.as_str() == "deserialize" {
         let cfg = ini.from_file<Config>(path.as_str()).unwrap()
-        assert_eq(cfg.app, String.from("burdin-demo"))
+        assert_eq(cfg.app, String.from("carrot-demo"))
         assert_eq(cfg.workers, 4)
         assert_eq(cfg.database.host, String.from("db.internal"))
         assert_eq(cfg.database.port, 5432)
@@ -102,31 +102,31 @@ fn main() {
 
 
 def main() -> int:
-    burdin = str(harness.require_burdin())
+    carrot = str(harness.require_carrot())
     env = os.environ.copy()
-    env["BURDIN_PACKAGES"] = str(PACKAGES)
+    env["CARROT_PACKAGES"] = str(PACKAGES)
 
     # 1. Source tests in debug and release
     for extra in ([], ["--release"]):
-        res = subprocess.run([burdin, "test", *extra, str(PACKAGES / "ini")], env=env, text=True, capture_output=True)
-        check(res.returncode == 0, f"burdin test {' '.join(extra)} packages/ini failed:\n{res.stdout}\n{res.stderr}")
+        res = subprocess.run([carrot, "test", *extra, str(PACKAGES / "ini")], env=env, text=True, capture_output=True)
+        check(res.returncode == 0, f"carrot test {' '.join(extra)} packages/ini failed:\n{res.stdout}\n{res.stderr}")
 
     # 2. Fixture-driven conformance package using `use ini`
-    with tempfile.TemporaryDirectory(prefix="burdin_ini_check_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="carrot_ini_check_") as tmp:
         pkg_dir = Path(tmp) / "inicheck"
         (pkg_dir / "src").mkdir(parents=True)
-        (pkg_dir / "burdin.toml").write_text('[package]\nname = "inicheck"\nversion = "0.1.0"\n', encoding="utf-8")
-        (pkg_dir / "src" / "main.bd").write_text(PROGRAM, encoding="utf-8")
+        (pkg_dir / "carrot.toml").write_text('[package]\nname = "inicheck"\nversion = "0.1.0"\n', encoding="utf-8")
+        (pkg_dir / "src" / "main.ct").write_text(PROGRAM, encoding="utf-8")
 
-        build = subprocess.run([burdin, "build", str(pkg_dir)], cwd=str(pkg_dir), env=env, text=True, capture_output=True)
+        build = subprocess.run([carrot, "build", str(pkg_dir)], cwd=str(pkg_dir), env=env, text=True, capture_output=True)
         check(build.returncode == 0, f"build fixture driver failed:\n{build.stdout}\n{build.stderr}")
 
-        lock_path = pkg_dir / "burdin.lock"
-        check(lock_path.is_file(), "burdin.lock was not created")
+        lock_path = pkg_dir / "carrot.lock"
+        check(lock_path.is_file(), "carrot.lock was not created")
         if lock_path.is_file():
             lock_text = lock_path.read_text(encoding="utf-8")
             check('name = "ini"' in lock_text and 'source = "official"' in lock_text,
-                  f"burdin.lock did not pin official ini:\n{lock_text}")
+                  f"carrot.lock did not pin official ini:\n{lock_text}")
 
         if build.returncode == 0:
             for mode, fixture in [
@@ -136,7 +136,7 @@ def main() -> int:
                 ("duplicates", FIXTURES / "duplicates.ini"),
             ]:
                 run = subprocess.run(
-                    [burdin, "run", str(pkg_dir), "--", mode, str(fixture)],
+                    [carrot, "run", str(pkg_dir), "--", mode, str(fixture)],
                     cwd=str(pkg_dir),
                     env=env,
                     text=True,

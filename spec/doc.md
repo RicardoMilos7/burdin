@@ -1,24 +1,24 @@
-# `burdin doc`
+# `carrot doc`
 
-Documentation generated from doc comments (stage 3; issues #234, #467, #468, #469, #656, #657, #658, and #910). `burdin doc`
+Documentation generated from doc comments (stage 3; issues #234, #467, #468, #469, #656, #657, #658, and #910). `carrot doc`
 builds the documented API of a package from its source and writes it as a static HTML site, as JSON, or as a coverage
 report. This file is the exact behavior, with a rule ID for each point and the tests that cover it.
 
-The generator is the `burdin_doc` crate. It reads the syntax trees and source text of the packages the compiler loaded
-and depends only on `burdin_diag` and `burdin_syntax`; the driver (`crates/burdin_driver/src/doc.rs`) loads the
+The generator is the `carrot_doc` crate. It reads the syntax trees and source text of the packages the compiler loaded
+and depends only on `carrot_diag` and `carrot_syntax`; the driver (`crates/carrot_driver/src/doc.rs`) loads the
 package, prints the diagnostics, and writes the files. It does not run the type checker over the API it documents, and
-it is not part of `burdin build` or `burdin test`.
+it is not part of `carrot build` or `carrot test`.
 
 Every behavior below is covered by `tests/check_doc.py`, which runs the fixtures under `tests/doc/` and compares the
-output with the golden files under `tests/doc/expect/`. A fixture is a `.bd` file or a package directory; its `//~`
+output with the golden files under `tests/doc/expect/`. A fixture is a `.ct` file or a package directory; its `//~`
 markers name the exact diagnostics, by line, that must be reported, and its `//% args:` line sets the command line.
-`python3 tests/check_doc.py --update` rewrites the golden files. The unit tests in `crates/burdin_syntax/src/docs.rs`
-(which comment belongs to which declaration) and `crates/burdin_doc/src/tests.rs` (Markdown, links, signatures) cover
+`python3 tests/check_doc.py --update` rewrites the golden files. The unit tests in `crates/carrot_syntax/src/docs.rs`
+(which comment belongs to which declaration) and `crates/carrot_doc/src/tests.rs` (Markdown, links, signatures) cover
 the pieces that are easier to check in isolation.
 
-Doc tests (` ``` ` blocks run as tests, issues #250 and #650-#652) exist now: `burdin test` extracts the Burdin code
+Doc tests (` ``` ` blocks run as tests, issues #250 and #650-#652) exist now: `carrot test` extracts the Carrot code
 blocks of the doc comments and runs them ([`test-runner.md`](test-runner.md), "Doc tests"). They are not part of
-`burdin doc`'s behavior: this command shows the code blocks and never runs them.
+`carrot doc`'s behavior: this command shows the code blocks and never runs them.
 
 ## Doc comments
 
@@ -27,7 +27,7 @@ comment between them, is that declaration's documentation. Each line is the text
 the lines are joined with newlines. `////` and longer runs are ordinary comments, so a separator line is never
 documentation. `// lint: allow(...)` lines may sit between the comment and its item and do not detach it. CRLF line
 endings are read the same way.
-Tests: `crates/burdin_syntax/src/docs.rs` (`a_run_of_lines_above_the_item`, `a_blank_line_or_plain_comment_detaches`,
+Tests: `crates/carrot_syntax/src/docs.rs` (`a_run_of_lines_above_the_item`, `a_blank_line_or_plain_comment_detaches`,
 `a_suppression_comment_may_sit_between`, `crlf_lines`), `tests/doc/geometry`.
 
 **DC2. Which declaration it belongs to.** Only a declaration that is the first thing on its line takes the comment
@@ -39,18 +39,18 @@ Tests: `docs.rs` (`only_the_first_declaration_of_a_line_has_docs`), `tests/doc/g
 the module the file declares. The first line that is not `//!` ends the run. When a file has no leading `//!` lines, a
 leading run of plain `//` lines separated from the first declaration by a blank line (excluding `///`, `////`,
 `// lint:`, and test directives) documents the module instead. A one-file target's module is the package, and its
-documentation is the package's overview page. When a package directory contains a `README.md` (or `readme.md`), `burdin
+documentation is the package's overview page. When a package directory contains a `README.md` (or `readme.md`), `carrot
 doc` renders it on the package's overview page (`index.html`), below the root module's documentation when both are
 present.
 Tests: `docs.rs` (`module_docs_are_the_leading_bang_lines`, `module_docs_fall_back_to_leading_slash_header_comments`),
-`crates/burdin_doc/src/tests.rs` (`overview_renders_readme_and_top_of_file_comments`), `tests/doc/geometry` (the root
+`crates/carrot_doc/src/tests.rs` (`overview_renders_readme_and_top_of_file_comments`), `tests/doc/geometry` (the root
 module and `index.html`).
 
 **DC4. `///` and `//!` are the only sources.** A comment that the lexer drops for code is read back from the source
-text by `burdin_syntax::docs`, which `burdin doc` and the `missing_docs` lint share (DC19), so the two always agree
+text by `carrot_syntax::docs`, which `carrot doc` and the `missing_docs` lint share (DC19), so the two always agree
 about which item a comment documents.
-Tests: `tests/doc/geometry` (the coverage report and `burdin lint -W missing_docs` name the same items),
-`tests/lint/docs/missing_docs.bd`.
+Tests: `tests/doc/geometry` (the coverage report and `carrot lint -W missing_docs` name the same items),
+`tests/lint/docs/missing_docs.ct`.
 
 ## What is documented
 
@@ -60,10 +60,10 @@ numbered lists, tables, and horizontal rules. Inline: `` `code` ``, `*emph*` and
 autolinks, and `\` escapes. Text is always escaped: an HTML tag, a `<script>` element, or an `&` in a doc comment is
 text, never markup of its own. A link whose address uses a scheme other than `http`, `https`, and `mailto` (for
 example `javascript:`) is shown as its text and gets no address.
-Tests: `tests/doc/safety/escape.bd`, `tests/doc/links/broken.bd` (`fn.not_links`), the `tests.rs` unit tests for
+Tests: `tests/doc/safety/escape.ct`, `tests/doc/links/broken.ct` (`fn.not_links`), the `tests.rs` unit tests for
 Markdown.
 
-**DC6. Code blocks.** An untagged fenced block is Burdin and is marked `language-burdin`; so is one tagged `burdin`
+**DC6. Code blocks.** An untagged fenced block is Carrot and is marked `language-carrot`; so is one tagged `carrot`
 or `bd` (the first word of the info string — the words after it are the doc-test attributes, `test-runner.md`
 "Doc-test attributes"). The block's text is shown verbatim and escaped, except for its *hidden lines*: a line that
 begins with `# ` (a hash and one space), or a line that is only `#`, is compiled by a doc test and not shown; the
@@ -71,8 +71,8 @@ indentation before the marker is kept in the compiled line, and in a block tagge
 literal text. A block whose every line is hidden shows nothing at all — no empty code block is written. The
 coverage report counts an item as documented "with examples" when its documentation has at least one code block,
 hidden or not. The JSON keeps the doc text exactly as written, hidden lines included (DC19).
-Tests: `crates/burdin_doc/src/markdown.rs` (`hidden_lines_are_marked_and_stripped_in_place`,
-`rendered_burdin_blocks_hide_setup_lines`), `tests/doc/geometry` (`lib/fn.distance_squared.html`, whose example
+Tests: `crates/carrot_doc/src/markdown.rs` (`hidden_lines_are_marked_and_stripped_in_place`,
+`rendered_carrot_blocks_hide_setup_lines`), `tests/doc/geometry` (`lib/fn.distance_squared.html`, whose example
 hides its `use` line), `tests.rs`.
 
 **DC7. What a package documents.** The entry package and only its public interface: the non-`priv` functions, structs,
@@ -88,7 +88,7 @@ comment is in (the module itself for module documentation): the module's declara
 module of the package, then a name from outside the package (a dependency, the standard library, a primitive type).
 Only the documented package is followed in detail; anything that leaves it is `external`. A path of one segment names
 an item; two segments name `module.Item` or `Item.member`; `Item::member` is the same as `Item.member`.
-Tests: `tests/doc/links/broken.bd` (`fn.good`), `tests.rs`.
+Tests: `tests/doc/links/broken.ct` (`fn.good`), `tests.rs`.
 
 **DC9. Signatures.** Every item and member has the signature as it is written in the source, from the declaration's
 head: `fn name(params): Ret`, `struct Name`, `struct Name: Copy`, `interface Name`, `type Name = ...`,
@@ -105,7 +105,7 @@ target has one or two segments, `.` or `::` separated: `Circle`, `shapes.Shape`,
 `GeometryError.NegativeRadius`. A bracket that names nothing valid (`[ ]`, `[1]`, `[a b]`) stays text; `\[` shows a
 literal bracket. An address with a scheme (`https://…`) or a relative file address is an ordinary link and is not
 resolved against the API.
-Tests: `tests/doc/links/broken.bd`, `tests.rs`.
+Tests: `tests/doc/links/broken.ct`, `tests.rs`.
 
 **DC11. Resolution and diagnostics.** A link resolves to a module, an item, a member, or an external name, and the HTML
 and JSON record which. A link that resolves to nothing is `D0001` (a warning) at the line of the comment that holds it.
@@ -113,7 +113,7 @@ A link to a `priv` item or member while `--private` is not given is `D0002` (a w
 including module docs, fields, variants, and members of impl blocks; an extension method's comment is reported once,
 though the method is shown on both its module's page and the type's page. `--deny-warnings` turns the warnings into a
 failure (status 1) but the output is still written.
-Tests: `tests/doc/links/broken.bd` (the `//~ D0001` markers), `tests/doc/links/private.bd` (the `//~ D0002` markers),
+Tests: `tests/doc/links/broken.ct` (the `//~ D0001` markers), `tests/doc/links/private.ct` (the `//~ D0002` markers),
 `check_doc.py` (`--deny-warnings`).
 
 **DC12. Rendered URLs.** A resolved link becomes an `<a href>` to the target's page, with the anchor of the member. In
@@ -146,7 +146,7 @@ Tests: `tests/doc/geometry` (`shapes/struct.Point.html`, `shapes/struct.Circle.h
 **DC15. Private items.** By default the site documents only the public interface. `--private` also documents `priv`
 functions, types, fields, methods, and extension methods, each marked `private`, and resolves links to them. A `priv`
 item keeps its place in the same tables and pages; it never appears by default.
-Tests: `check_doc.py` (the private site), `tests/doc/links/private.bd`.
+Tests: `check_doc.py` (the private site), `tests/doc/links/private.ct`.
 
 **DC16. Re-exports.** A `use` of a package's root module that is not `priv use` re-exports what it imports. It is
 listed on the module page with its path and what it stands for, linked when the target is in the package. An item says which modules re-export it, where they are (`Re-exported by <module>`), and the
@@ -156,7 +156,7 @@ Tests: `tests/doc/geometry` (`lib/index.html`, `shapes/struct.Circle.html`, the 
 
 **DC17. Self-contained.** The stylesheet and the search script are compiled into the binary and copied to
 `static/doc.css` and `static/search.js`; a page loads nothing from another server. The search index is
-`search-index.js`, a script that sets one global (`window.BURDIN_DOC_INDEX`), so the site works when opened from disk,
+`search-index.js`, a script that sets one global (`window.CARROT_DOC_INDEX`), so the site works when opened from disk,
 where a `fetch` would be blocked. `static/doc.css` follows the system's light and dark setting.
 Tests: `check_doc.py` (no page loads an address on another server; the assets are the embedded ones; site integrity),
 `tests/doc/expect/geometry`.
@@ -174,19 +174,19 @@ fields), `tests/doc/expect/geometry/search-index.js`.
 
 ```
 { "format_version": 1, "package": "geometry", "private_items": false,
-  "modules": [ { "name": "shapes", "segments": ["shapes"], "file": "src/shapes.bd", "root": false,
+  "modules": [ { "name": "shapes", "segments": ["shapes"], "file": "src/shapes.ct", "root": false,
                  "docs": "…" | null, "links": [ … ],
                  "items": [ { "name": "Point", "path": "shapes.Point", "kind": "struct", "private": false,
                               "signature": "struct Point: Copy, Eq, Debug",
                               "docs": "…" | null, "links": [ … ],
-                              "span": { "file": "src/shapes.bd", "line": 6, "column": 8,
+                              "span": { "file": "src/shapes.ct", "line": 6, "column": 8,
                                         "end_line": 6, "end_column": 13 },
                               "fields": [ … ], "variants": [ … ], "methods": [ … ],
                               "implementations": [ … ], "operators": [ … ], "extensions": [ … ],
                               "reexported_by": ["geometry"] } ],
                  "extensions": [ … ], "reexports": [ … ] } ],
   "examples": [ { "name": "hello", "description": "…" | null,
-                  "files": [ { "path": "src/main.bd", "source": "…" } ] } ] }
+                  "files": [ { "path": "src/main.ct", "source": "…" } ] } ] }
 ```
 
 A member has `name`, `display` (the operator as written), `kind`, `signature`, `private`, `docs`, `links`, `span`,
@@ -206,13 +206,13 @@ the documentation sees them. The driver reads them from the entry package's dire
 library, and the dependencies have none) and hands them to the generator as plain data; the generator never touches the
 file system.
 
-- An example is a subdirectory of `examples/` or a `.bd` file directly in it. A subdirectory's source files are the
-  `.bd` files under its `src/` (or under the directory itself when it has no `src/`), found recursively; a directory
-  with no `.bd` file, a name that starts with `.`, and a `target` directory are not examples. Its name is the
-  directory's name, or the file's name without `.bd`. Examples are listed by name; an example's files are listed with
-  `main.bd` first, then by path.
+- An example is a subdirectory of `examples/` or a `.ct` file directly in it. A subdirectory's source files are the
+  `.ct` files under its `src/` (or under the directory itself when it has no `src/`), found recursively; a directory
+  with no `.ct` file, a name that starts with `.`, and a `target` directory are not examples. Its name is the
+  directory's name, or the file's name without `.ct`. Examples are listed by name; an example's files are listed with
+  `main.ct` first, then by path.
 - A package with at least one example gets `examples.html` at the site root: one section per example (`id="example-<name>"`)
-  with its description and every source file, highlighted as Burdin and escaped like any other code. A package with none
+  with its description and every source file, highlighted as Carrot and escaped like any other code. A package with none
   gets no page, no sidebar entry, and no overview section.
 - An example's description is its `README.md` when it has one, else the leading `//` comment of its first file (not
   `///` or `//!`), both rendered as Markdown without intra-doc links. The source below the description is complete,
@@ -220,22 +220,22 @@ file system.
 - The overview page has an `Examples` section (`#examples`, a table of names and first lines), and every page's sidebar
   links to the page. The search index has one entry per example (`k` is `example`, `p` is `examples.<name>`, `u` is
   `examples.html#example-<name>`, `d` is the first line of the description). The JSON has `examples` (DC19).
-- The examples are shown, not run: `burdin doc` never builds them (the build tool does, issue #349), and the coverage
+- The examples are shown, not run: `carrot doc` never builds them (the build tool does, issue #349), and the coverage
   report does not count them.
 
 Tests: `tests/doc/showcase` and `check_doc.py` (the examples section: the golden `examples.html`, overview, and search
 index, the name order, the README and comment descriptions, escaping, file order, integrity, the JSON, and a package with
-no `examples/`), `crates/burdin_doc/src/tests.rs` (`examples_page_lists_each_example_with_its_sources`,
+no `examples/`), `crates/carrot_doc/src/tests.rs` (`examples_page_lists_each_example_with_its_sources`,
 `no_examples_means_no_page`).
 
 ## Coverage and the lint
 
 **DC20. `--coverage`.** Prints, per module and then for the package, how many public items are documented and how many
 have examples, as `3/4 (75%)`, and then the undocumented items with their file, line, kind, and name. `main` is not a
-public item and is not counted. The items are the ones `missing_docs` reports, so `burdin doc --coverage` and
-`burdin lint -A all -W missing_docs` name the same items.
+public item and is not counted. The items are the ones `missing_docs` reports, so `carrot doc --coverage` and
+`carrot lint -A all -W missing_docs` name the same items.
 Tests: `tests/doc/expect/coverage.txt`, `check_doc.py` (the report and the lint name the same items),
-`tests/lint/docs/missing_docs*.bd`.
+`tests/lint/docs/missing_docs*.ct`.
 
 **DC21. `missing_docs`.** The lint `L0017` (`missing_docs`) is off by default and reports a public item with no doc
 comment, using the same reading of the source as DC4. Its message names the kind and the name. See
@@ -245,12 +245,12 @@ Tests: `tests/lint/docs/`, `tests/check_lint.py`.
 ## The command
 
 ```
-burdin doc <file.bd | package directory> [-o <dir | file>] [--output-format html|json] [--private]
+carrot doc <file.ct | package directory> [-o <dir | file>] [--output-format html|json] [--private]
            [--coverage] [--deny-warnings] [--const-steps <n>] [diagnostics]
-burdin doc <workspace> -p <member>... | --workspace [--exclude <member>]... [the same options]
-burdin doc --std [the same options]
-burdin doc [<target> | --std] --serve [--port <n>] [--open] [the same options]
-burdin std [--port <n>] [--open] [-o <dir>]
+carrot doc <workspace> -p <member>... | --workspace [--exclude <member>]... [the same options]
+carrot doc --std [the same options]
+carrot doc [<target> | --std] --serve [--port <n>] [--open] [the same options]
+carrot std [--port <n>] [--open] [-o <dir>]
 ```
 
 **DC21b. Members.** In a manifest-level workspace (`spec/workspaces.md`, WS12), `-p`, `--workspace`, and `--exclude`
@@ -258,29 +258,29 @@ select the members to document: one site per member, under that member's `target
 usual message for each, and `--coverage` prints one report per member. `-o` names one place, so it needs exactly one
 selected member.
 
-**DC22. Loading and status.** `burdin doc` loads the target the way `burdin build` does, including build scripts and
+**DC22. Loading and status.** `carrot doc` loads the target the way `carrot build` does, including build scripts and
 compile-time evaluation, with `test` blocks treated as tests (so a library package needs no `main`). A package that
 does not compile is reported with its errors and documented not at all: the exit status is 1 and no file is written.
 A usage error (no target, an unknown option, a second target, an unknown `--output-format`, `-o` with `--coverage`, a
 missing option value) prints the usage text and exits with status 2. Warnings alone leave the status at 0 unless
 `--deny-warnings` is given; a failed write is a status of 2. In `json` diagnostic format the last line is
 `{"type":"doc-summary","warnings":N}`.
-Tests: `check_doc.py` (the command line, `tests/doc/errors/type_error.bd`, `--deny-warnings`).
+Tests: `check_doc.py` (the command line, `tests/doc/errors/type_error.ct`, `--deny-warnings`).
 
 **DC23. Where the output goes.** For HTML, `-o` names a directory; the default is `<package>/target/doc`, or
-`target/doc` beside a single file. The directory must be empty or one an earlier `burdin doc` wrote: a directory with
+`target/doc` beside a single file. The directory must be empty or one an earlier `carrot doc` wrote: a directory with
 other files in it is refused with status 2, so `-o .` cannot overwrite a project. An earlier run leaves a marker file
-(`.burdin-doc`) listing what it wrote, and a later run removes the pages of items that are gone. For JSON, the document
+(`.carrot-doc`) listing what it wrote, and a later run removes the pages of items that are gone. For JSON, the document
 goes to standard output, or to the file `-o` names; `-o` is a file here, not a directory. `--coverage` writes nothing
 but the report and does not take `-o`.
 Tests: `check_doc.py` (the output directory section: refusal, an empty directory, stale removal, the default location,
 a single file, JSON to a file).
 
-**DC24. The standard library.** `burdin doc --std` documents the standard library this compiler carries, in place of
+**DC24. The standard library.** `carrot doc --std` documents the standard library this compiler carries, in place of
 a target: the package `std`, its modules, and their public interface, by the same rules as any package (DC5-DC21). The
-standard library is built into the compiler, so `burdin doc std/` cannot do this: it would load the folder as a second
+standard library is built into the compiler, so `carrot doc std/` cannot do this: it would load the folder as a second
 package beside the built-in one. The other options are unchanged. A module's file is named as in the repository
-(`src/iter.bd`). With no `-o` the site goes to `target/doc/std` in the working directory. `--std` with a target, or
+(`src/iter.ct`). With no `-o` the site goes to `target/doc/std` in the working directory. `--std` with a target, or
 with `-p`, `--workspace`, or `--exclude` (DC21b), is a usage error (status 2). The standard library's own doc comments
 have no broken links, so `--deny-warnings` passes.
 Tests: `check_doc.py` (the standard library section: the overview and its modules, the `Deque` and `Iterator` pages,
@@ -288,21 +288,21 @@ Tests: `check_doc.py` (the standard library section: the overview and its module
 command line section: `--std` with a target, with `-p`, with `--workspace`, and with `-o` and `--coverage`).
 
 **DC25. The standard library's documentation.** Every public item of the standard library has a doc comment and at
-least one example, and every example runs. `tests/check_std_docs.py` reads `burdin doc --std --output-format json` and
-checks three things: each entry has a doc comment (always required); each entry has a Burdin example, and an entry that
+least one example, and every example runs. `tests/check_std_docs.py` reads `carrot doc --std --output-format json` and
+checks three things: each entry has a doc comment (always required); each entry has a Carrot example, and an entry that
 lacks one is listed in `tests/std_docs/no_example.txt`, a list that may only shrink and is written with
 `--write-baseline`; and each example is built and run with the doc-test attributes (spec/test-runner.md, DC6). The
-site is not committed: the website builds it from `burdin doc --std`. Compiler-internal names are never documented
+site is not committed: the website builds it from `carrot doc --std`. Compiler-internal names are never documented
 (DC7): the `__` helpers that the `select` desugaring calls stay public but are left out of the site (spec/channels.md).
 Tests: `check_std_docs.py` (run by `check_ci.py`; `--no-run` skips the examples).
 
-**DC26. Serving.** `burdin doc --serve` writes the HTML site as usual (DC23, DC24) and then serves that directory over
+**DC26. Serving.** `carrot doc --serve` writes the HTML site as usual (DC23, DC24) and then serves that directory over
 HTTP on `127.0.0.1` until the process is stopped: it prints `doc: serving <dir> at http://127.0.0.1:<port>/` to standard
 error. `--port <n>` names the port; without it (or with `0`) the system picks a free one, so two servers never
 collide. `--open` also opens the address in the default browser (`xdg-open`, `open`, or `start`); a browser that cannot
 be started is a warning. The server answers `GET` and `HEAD` with the files of the site and their content types,
 `/` and a directory's `/` with its `index.html`, and a directory named without its `/` with a redirect to it (status 301), so
-relative links resolve. It never serves a file outside the directory or a dot file such as `.burdin-doc` (404 or 400),
+relative links resolve. It never serves a file outside the directory or a dot file such as `.carrot-doc` (404 or 400),
 and refuses other methods (405). `--serve` with `--coverage` or `--output-format json`, `--port` or `--open` without
 `--serve`, a port that is not a number from 0 to 65535, and `--serve` with several workspace members are usage errors
 (status 2). A port that cannot be bound is an error with status 1. With `--deny-warnings` and a warning, nothing is
@@ -310,10 +310,10 @@ served and the status is 1.
 Tests: `check_doc.py` (the serving section: the pages, the types, `HEAD`, the redirect, 404s, a path out of the site,
 `POST`, `--port`, a taken port; the command line section: the usage errors), `serve.rs` unit tests (path resolution).
 
-**DC27. `burdin std`.** `burdin std` is `burdin doc --std --serve` for offline lookup: it documents the standard
+**DC27. `carrot std`.** `carrot std` is `carrot doc --std --serve` for offline lookup: it documents the standard
 library this compiler carries and serves it the same way (DC26), taking `--port` and `--open`. The site is written to
-`<BURDIN_HOME>/cache/doc/std-<version>` (or `burdin-doc/std-<version>` in the system's temporary directory when there is
+`<CARROT_HOME>/cache/doc/std-<version>` (or `carrot-doc/std-<version>` in the system's temporary directory when there is
 no home), never the working directory, and is rewritten on every run so it matches the compiler; `-o <dir>` writes it
 elsewhere. A target, or any other option, is a usage error (status 2).
-Tests: `check_doc.py` (the serving section: `burdin std` under `BURDIN_HOME`, the Deque page, the usage errors),
+Tests: `check_doc.py` (the serving section: `carrot std` under `CARROT_HOME`, the Deque page, the usage errors),
 `check_cli.py` (the command list).

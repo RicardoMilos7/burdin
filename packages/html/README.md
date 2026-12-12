@@ -1,11 +1,11 @@
 # `html`
 
 A tolerant HTML parser, queries, escaping, and a default-deny sanitizer (issue #1309). It is an official package: use
-it with `use html`; no `burdin.toml` entry is needed. The behavior is `spec/html.md`.
+it with `use html`; no `carrot.toml` entry is needed. The behavior is `spec/html.md`.
 
 ## Usage
 
-```burdin
+```carrot
 use html
 
 fn main() {
@@ -31,4 +31,4 @@ fn main() {
   `text_content`, `to_html`, and `dump`.
 - `escape_text`, `escape_attr`, and `unescape` with every named reference.
 - `Sanitizer` allows only the tags, attributes, and URL schemes you list; `sanitize` uses the safe defaults.
-- A fuzz target (`burdin fuzz packages/html`) with a committed corpus.
+- A fuzz target (`carrot fuzz packages/html`) with a committed corpus.

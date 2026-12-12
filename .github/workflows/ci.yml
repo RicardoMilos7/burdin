@@ -63,17 +63,17 @@ jobs:
       # into place with sudo. A distribution that splits libLLVM or libclang-cpp into the
       # multiarch directory leaves /usr/lib/llvm-21/lib/*.so pointing outside the tree, so
       # the resolved real files are cached under their absolute paths too (issue #46).
-      # v3 adds `libclang-21-dev`, which `burdin bindgen` loads at run time (issue #245).
+      # v3 adds `libclang-21-dev`, which `carrot bindgen` loads at run time (issue #245).
       - name: Cache LLVM 21
         id: cache-llvm
         uses: actions/cache@v4
         with:
-          path: ~/.cache/burdin/llvm-21
+          path: ~/.cache/carrot/llvm-21
           key: ${{ runner.os }}-llvm-21-v4
 
       - name: Install LLVM 21
         run: |
-          cache=~/.cache/burdin/llvm-21
+          cache=~/.cache/carrot/llvm-21
           # The runner image's package index can be older than the mirror, and a mirror can answer 503 for minutes:
           # apt retries each download, and retry.sh retries whole apt and llvm.sh commands with a growing pause.
           echo 'Acquire::Retries "5";' | sudo tee /etc/apt/apt.conf.d/80-retries > /dev/null
@@ -151,13 +151,13 @@ jobs:
 
       - name: Unit tests
         if: matrix.part == 'unit'
-        run: cargo test --workspace --profile ci --exclude burdin_lsp -- --skip parity_shard_
+        run: cargo test --workspace --profile ci --exclude carrot_lsp -- --skip parity_shard_
 
       - name: Parity and LSP integration tests
         if: matrix.part == 'parity'
         run: |
-          cargo test --profile ci -p burdin_driver --test parity
-          cargo test --profile ci -p burdin_lsp
+          cargo test --profile ci -p carrot_driver --test parity
+          cargo test --profile ci -p carrot_lsp
 
       # `debug-1` builds and runs the plain opt-level 0 dev driver so debug-frame issues (such as stack depth) still
       # show up; every other compiler-heavy part uses the optimized `ci` profile (issue #1112).
@@ -173,11 +173,11 @@ jobs:
       # tests/dependencies.txt, every license is permissive, every direct requirement is an exact
       # pin, and the lockfile is current. It runs after the build so `cargo metadata --locked
       # --offline` can re-verify the license fields from the crates themselves; the verification is
-      # required here (BURDIN_DEPS_REQUIRE_METADATA), not best-effort.
+      # required here (CARROT_DEPS_REQUIRE_METADATA), not best-effort.
       - name: Audit dependencies and licenses
         if: matrix.part == 'build'
         env:
-          BURDIN_DEPS_REQUIRE_METADATA: 1
+          CARROT_DEPS_REQUIRE_METADATA: 1
         run: python3 tests/check_deps.py
 
       # Source-level debug information, drop-flag and bounds-check elimination, glue sharing, the build flags
@@ -208,7 +208,7 @@ jobs:
       # accidental super-linear change fails CI (issue #41).
       - name: Compiler benchmarks (smoke budgets)
         if: matrix.part == 'bench'
-        run: cargo bench -p burdin_bench -- --smoke
+        run: cargo bench -p carrot_bench -- --smoke
 
       # Benchmark regression tracking (issue #446): the full suite runs and its medians are compared with the
       # baseline cached from the last run of the same kind. The key holds the runner OS and architecture, the
@@ -219,7 +219,7 @@ jobs:
         if: matrix.part == 'bench'
         uses: actions/cache/restore@v4
         with:
-          path: ~/.cache/burdin/bench
+          path: ~/.cache/carrot/bench
           key: bench-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             bench-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
@@ -228,14 +228,14 @@ jobs:
         if: matrix.part == 'bench'
         continue-on-error: true
         run: |
-          if [ "${{ github.ref }}" = "refs/heads/main" ]; then export BURDIN_BENCH_UPDATE=1; fi
+          if [ "${{ github.ref }}" = "refs/heads/main" ]; then export CARROT_BENCH_UPDATE=1; fi
           python3 tests/bench_regression.py
 
       - name: Save benchmark baseline
         if: matrix.part == 'bench' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v4
         with:
-          path: ~/.cache/burdin/bench
+          path: ~/.cache/carrot/bench
           key: bench-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Check documentation
@@ -254,12 +254,12 @@ jobs:
         run: python3 tests/check_diagnostics.py
 
       # The user-facing error-code reference (issue #437): every code, every example compiled, and
-      # `burdin explain`.
+      # `carrot explain`.
       - name: Check the error-code reference
         if: matrix.part == 'tools-lang'
         run: python3 tests/check_error_docs.py
 
-      # The black-box checks of `burdin test`: attributes, parallelism, output capture, isolation, and discovery
+      # The black-box checks of `carrot test`: attributes, parallelism, output capture, isolation, and discovery
       # (issues #438-#443).
       - name: Check the test runner
         if: matrix.part == 'tools-run'
@@ -271,56 +271,56 @@ jobs:
         if: matrix.part == 'tools-run'
         run: python3 tests/check_sanitizers.py
 
-      # `burdin test --interpret` (issue #622, spec/test-runner.md): one fixture per strict-check class, plus std
+      # `carrot test --interpret` (issue #622, spec/test-runner.md): one fixture per strict-check class, plus std
       # code run in the interpreter.
       - name: Check the interpreter
         if: matrix.part == 'tools-run'
         run: python3 tests/check_interpret.py
 
-      # `burdin fuzz` (issue #618, spec/fuzz.md): a target with a planted bug, fuzzed for at most 60 seconds, and
-      # the saved crash replayed through `burdin test --fuzz-replay`.
+      # `carrot fuzz` (issue #618, spec/fuzz.md): a target with a planted bug, fuzzed for at most 60 seconds, and
+      # the saved crash replayed through `carrot test --fuzz-replay`.
       - name: Check fuzzing
         if: matrix.part == 'tools-run'
         run: python3 tests/check_fuzz.py
 
-      # The black-box checks of `burdin bench`: measurement, statistics, the report formats, selection, baselines,
+      # The black-box checks of `carrot bench`: measurement, statistics, the report formats, selection, baselines,
       # and the profiler hook (issues #251, #653-#655).
       - name: Check the bench runner
         if: matrix.part == 'tools-run'
         run: python3 tests/check_bench.py
 
-      # The black-box checks of `burdin fmt`: golden outputs, idempotence, --check, --stdin, --range, import
+      # The black-box checks of `carrot fmt`: golden outputs, idempotence, --check, --stdin, --range, import
       # grouping, doc-comment code blocks, and the tricky sources (issues #229, #460-#463, #659, #660).
       - name: Check the formatter
         if: matrix.part == 'tools-lang'
         run: python3 tests/check_fmt.py
 
-      # `burdin lint` (issues #230-#233, #464-#466, #661): every documented lint, the fixtures under tests/lint,
+      # `carrot lint` (issues #230-#233, #464-#466, #661): every documented lint, the fixtures under tests/lint,
       # `--fix` against golden files, levels, suppression comments, and the manifest `[lint]` table.
       - name: Check the linter
         if: matrix.part == 'tools-lang'
         run: python3 tests/check_lint.py
 
-      # `burdin fix` and the editions (issues #604, #606, #607, #609): the suggestion model, the fix loop, the dirty
+      # `carrot fix` and the editions (issues #604, #606, #607, #609): the suggestion model, the fix loop, the dirty
       # tree, `--dry-run`, and `--migrate`.
-      - name: Check burdin fix
+      - name: Check carrot fix
         if: matrix.part == 'tools-lang'
         run: python3 tests/check_fix.py
 
-      # `burdin ssr` (issue #611): structural search and replace, with placeholders, type constraints, and names that
+      # `carrot ssr` (issue #611): structural search and replace, with placeholders, type constraints, and names that
       # match by resolution.
-      - name: Check burdin ssr
+      - name: Check carrot ssr
         if: matrix.part == 'tools-lang'
         run: python3 tests/check_ssr.py
 
-      # `burdin refactor` (issue #613): extract, inline, change a signature, and move an item, each with its refusal.
-      - name: Check burdin refactor
+      # `carrot refactor` (issue #613): extract, inline, change a signature, and move an item, each with its refusal.
+      - name: Check carrot refactor
         if: matrix.part == 'tools-lang'
         run: python3 tests/check_refactor.py
 
-      # `burdin doc` (issues #234, #467-#469, #656-#658): the site and its golden pages, intra-doc links and their
+      # `carrot doc` (issues #234, #467-#469, #656-#658): the site and its golden pages, intra-doc links and their
       # diagnostics, private items, the JSON schema, the coverage report, and the output directory.
-      - name: Check burdin doc
+      - name: Check carrot doc
         if: matrix.part == 'tools-lang'
         run: python3 tests/check_doc.py
 
@@ -335,7 +335,7 @@ jobs:
         if: matrix.part == 'tools-build'
         run: python3 tests/check_build_scripts.py
 
-      # The linker choice (issue #335): mold/lld when installed, `BURDIN_LD`, the platform fallback, an error that
+      # The linker choice (issue #335): mold/lld when installed, `CARROT_LD`, the platform fallback, an error that
       # names the choice, and the link time against the platform linker's.
       - name: Check the linker choice
         if: matrix.part == 'tools-build'
@@ -347,23 +347,23 @@ jobs:
         if: matrix.part == 'tools-build'
         run: python3 tests/check_cross.py
 
-      # `burdin bindgen` through libclang and `burdin bindgen --export` (issues #244-#248, #475, #476, #663):
+      # `carrot bindgen` through libclang and `carrot bindgen --export` (issues #244-#248, #475, #476, #663):
       # the golden modules, the generated code compiled and run, the wrappers built with the system C compiler,
       # and the header a C library compiles and links against.
       - name: Check bindgen
         if: matrix.part == 'tools-inspect'
         run: python3 tests/check_bindgen.py
 
-      # Rust interop (issues #249, #477): `burdin bindgen --rust` on a fixture crate against its golden shim and
+      # Rust interop (issues #249, #477): `carrot bindgen --rust` on a fixture crate against its golden shim and
       # module, the shim built with the pinned toolchain and its layout checks, and a package with
       # `[rust.crates]` built, cached, and run.
       - name: Check Rust interop
         if: matrix.part == 'tools-inspect'
         run: python3 tests/check_rust_interop.py
 
-      # `burdin new` and `burdin init`: the generated packages (programs and `--lib` libraries), refusing to overwrite,
+      # `carrot new` and `carrot init`: the generated packages (programs and `--lib` libraries), refusing to overwrite,
       # invalid names, and the command line (issues #228, #354).
-      - name: Check burdin new and burdin init
+      - name: Check carrot new and carrot init
         if: matrix.part == 'tools-build'
         run: python3 tests/check_new.py
 
@@ -384,9 +384,9 @@ jobs:
         if: matrix.part == 'tools-build'
         run: python3 tests/check_profile.py
 
-      # `burdin add` and `burdin.lock`: path and git dependencies (local repositories), the golden manifest and
+      # `carrot add` and `carrot.lock`: path and git dependencies (local repositories), the golden manifest and
       # lockfile, `--locked` on a stale lockfile, checksums, and failures that change nothing (issues #238, #239).
-      - name: Check burdin add and burdin.lock
+      - name: Check carrot add and carrot.lock
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_packages.py
 
@@ -407,14 +407,14 @@ jobs:
       - name: Check dependency tables, features, and targets
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_features.py
-      # `burdin clean`, `burdin package`, `burdin vendor`, and `--offline` (issue #350): the archive's selection and
+      # `carrot clean`, `carrot package`, `carrot vendor`, and `--offline` (issue #350): the archive's selection and
       # bytes, the vendored copy, and offline builds after the git cache and the repository are deleted.
       - name: Check clean, package, vendor, and --offline
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_package_tools.py
 
       # The `json` official package (issue #255): the tests/json fixtures (round trips, pretty output, and malformed
-      # input with its line, column, and path), `burdin add json`, and the official pin that `--locked` enforces.
+      # input with its line, column, and path), `carrot add json`, and the official pin that `--locked` enforces.
       - name: Check the json package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_json.py
@@ -424,7 +424,7 @@ jobs:
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_msgpack.py
 
-      # The `protobuf` official package (issue #539): inline tests in debug/release, build.bd codegen, and tests/protobuf fixtures.
+      # The `protobuf` official package (issue #539): inline tests in debug/release, build.ct codegen, and tests/protobuf fixtures.
       - name: Check the protobuf package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_protobuf.py
@@ -508,7 +508,7 @@ jobs:
 
       # The `toml` official package (issue #256; spec/toml.md): the tests/toml fixtures (the canonical form,
       # the spans, malformed input with its line, column, and message, reading through the framework, and
-      # writing), `burdin add toml`, and the official pin that `--locked` enforces.
+      # writing), `carrot add toml`, and the official pin that `--locked` enforces.
       - name: Check the toml package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_toml.py
@@ -571,47 +571,47 @@ jobs:
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_databases.py
 
-      # The toolchain manager and the `burdin` proxy (issues #624, #626, #628, #630, #631; spec/toolchain.md): fixture
-      # releases with a fake compiler, install/update/list/default/remove, selection and burdin-toolchain.toml,
+      # The toolchain manager and the `carrot` proxy (issues #624, #626, #628, #630, #631; spec/toolchain.md): fixture
+      # releases with a fake compiler, install/update/list/default/remove, selection and carrot-toolchain.toml,
       # resumed and verified downloads (also over HTTP), components and targets, the installer's bootstrap, and
       # self show/update/uninstall.
       - name: Check the toolchain manager
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_toolchain.py
 
-      # `burdin check`: the fixtures under tests/check and the whole conformance suite, which `check` must accept or
+      # `carrot check`: the fixtures under tests/check and the whole conformance suite, which `check` must accept or
       # reject exactly as a build does, without code generation or a linker (issue #237).
-      - name: Check burdin check
+      - name: Check carrot check
         if: matrix.part == 'check'
         run: python3 tests/check_check.py
 
-      # The inspection commands: `burdin expand` (its golden outputs, and every conformance program of m17, m19, m20,
-      # and m21 expanded, checked again, and run), `--emit`, `burdin asm`, `burdin bloat`, and `burdin check
+      # The inspection commands: `carrot expand` (its golden outputs, and every conformance program of m17, m19, m20,
+      # and m21 expanded, checked again, and run), `--emit`, `carrot asm`, `carrot bloat`, and `carrot check
       # --print-instances` (issue #595, spec/inspect.md).
       - name: Check the inspection commands
         if: matrix.part == 'tools-inspect'
         run: python3 tests/check_inspect.py
 
-      # `burdin lsp` from the driver: a test run through a lens with the real `burdin test`, the exit codes, and the
+      # `carrot lsp` from the driver: a test run through a lens with the real `carrot test`, the exit codes, and the
       # editor files (spec/lsp.md, LS19-LS20). The JSON-RPC integration tests run in `cargo test --workspace`.
-      - name: Check burdin lsp
+      - name: Check carrot lsp
         if: matrix.part == 'tools-run'
         run: python3 tests/check_lsp.py
 
       # The debugger integration (issue #565): the panic hook, the symbolized frames, the embedded gdb printers,
-      # the lldb formatters, the Natvis file, and `burdin debug` (spec/debug.md, DBG1-DBG10). gdb and lldb are
+      # the lldb formatters, the Natvis file, and `carrot debug` (spec/debug.md, DBG1-DBG10). gdb and lldb are
       # optional; the check records a skip for each one that is missing.
       - name: Check the debugger printers
         if: matrix.part == 'tools-run'
         run: python3 tests/check_debug_printers.py
 
-      # `burdin dap` (issue #576): the panic filter, the merged function breakpoints, glue-skipping steps, and a
+      # `carrot dap` (issue #576): the panic filter, the merged function breakpoints, glue-skipping steps, and a
       # `target` built from a launch request, driven against a stub backend (spec/debug.md, DBG11).
-      - name: Check burdin dap
+      - name: Check carrot dap
         if: matrix.part == 'tools-run'
         run: python3 tests/check_dap.py
 
-      # `burdin repl` (spec/repl.md): the scripted sessions under tests/repl, compared with their golden
+      # `carrot repl` (spec/repl.md): the scripted sessions under tests/repl, compared with their golden
       # transcripts, plus :ir and :compile (issues #580, #582, #584).
       - name: Check the REPL
         if: matrix.part == 'tools-run'
@@ -623,7 +623,7 @@ jobs:
         if: matrix.part == 'tools-build'
         run: python3 tests/check_scripts.py
 
-      # `burdin watch` (spec/watch.md): reruns on edits, ignored files, `run` restarts, and the changed-modules-first
+      # `carrot watch` (spec/watch.md): reruns on edits, ignored files, `run` restarts, and the changed-modules-first
       # `test` run (issue #632).
       - name: Check watch mode
         if: matrix.part == 'tools-build'
@@ -666,9 +666,9 @@ jobs:
       - name: Incremental equivalence sweep
         if: matrix.part == 'unit'
         env:
-          BURDIN_EQUIV_FILES: 40
-          BURDIN_EQUIV_STEPS: 8
-        run: cargo test --release -p burdin_query --test equivalence
+          CARROT_EQUIV_FILES: 40
+          CARROT_EQUIV_STEPS: 8
+        run: cargo test --release -p carrot_query --test equivalence
 
       # The stress tests of the channels catch a lost wake-up or a race only now and then, so they run
       # many times, in both profiles (issue #209).
@@ -791,13 +791,13 @@ jobs:
 
       - name: Unit tests
         if: matrix.part == 'unit'
-        run: cargo test --workspace --profile ci --exclude burdin_lsp -- --skip parity_shard_
+        run: cargo test --workspace --profile ci --exclude carrot_lsp -- --skip parity_shard_
 
       - name: Parity and LSP integration tests
         if: matrix.part == 'parity'
         run: |
-          cargo test --profile ci -p burdin_driver --test parity
-          cargo test --profile ci -p burdin_lsp
+          cargo test --profile ci -p carrot_driver --test parity
+          cargo test --profile ci -p carrot_lsp
 
       # `debug-1` builds and runs the plain opt-level 0 dev driver so debug-frame issues (such as stack depth) still
       # show up; every other compiler-heavy part uses the optimized `ci` profile (issue #1112).
@@ -813,11 +813,11 @@ jobs:
       # tests/dependencies.txt, every license is permissive, every direct requirement is an exact
       # pin, and the lockfile is current. It runs after the build so `cargo metadata --locked
       # --offline` can re-verify the license fields from the crates themselves; the verification is
-      # required here (BURDIN_DEPS_REQUIRE_METADATA), not best-effort.
+      # required here (CARROT_DEPS_REQUIRE_METADATA), not best-effort.
       - name: Audit dependencies and licenses
         if: matrix.part == 'build'
         env:
-          BURDIN_DEPS_REQUIRE_METADATA: 1
+          CARROT_DEPS_REQUIRE_METADATA: 1
         run: python3 tests/check_deps.py
 
       # Source-level debug information, drop-flag and bounds-check elimination, glue sharing, the build flags
@@ -848,7 +848,7 @@ jobs:
       # accidental super-linear change fails CI (issue #41).
       - name: Compiler benchmarks (smoke budgets)
         if: matrix.part == 'bench'
-        run: cargo bench -p burdin_bench -- --smoke
+        run: cargo bench -p carrot_bench -- --smoke
 
       # Benchmark regression tracking (issue #446): the full suite runs and its medians are compared with the
       # baseline cached from the last run of the same kind. The key holds the runner OS and architecture, the
@@ -859,7 +859,7 @@ jobs:
         if: matrix.part == 'bench'
         uses: actions/cache/restore@v4
         with:
-          path: ~/.cache/burdin/bench
+          path: ~/.cache/carrot/bench
           key: bench-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             bench-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
@@ -868,14 +868,14 @@ jobs:
         if: matrix.part == 'bench'
         continue-on-error: true
         run: |
-          if [ "${{ github.ref }}" = "refs/heads/main" ]; then export BURDIN_BENCH_UPDATE=1; fi
+          if [ "${{ github.ref }}" = "refs/heads/main" ]; then export CARROT_BENCH_UPDATE=1; fi
           python3 tests/bench_regression.py
 
       - name: Save benchmark baseline
         if: matrix.part == 'bench' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v4
         with:
-          path: ~/.cache/burdin/bench
+          path: ~/.cache/carrot/bench
           key: bench-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Check documentation
@@ -894,12 +894,12 @@ jobs:
         run: python3 tests/check_diagnostics.py
 
       # The user-facing error-code reference (issue #437): every code, every example compiled, and
-      # `burdin explain`.
+      # `carrot explain`.
       - name: Check the error-code reference
         if: matrix.part == 'tools-lang'
         run: python3 tests/check_error_docs.py
 
-      # The black-box checks of `burdin test`: attributes, parallelism, output capture, isolation, and discovery
+      # The black-box checks of `carrot test`: attributes, parallelism, output capture, isolation, and discovery
       # (issues #438-#443).
       - name: Check the test runner
         if: matrix.part == 'tools-run'
@@ -911,56 +911,56 @@ jobs:
         if: matrix.part == 'tools-run'
         run: python3 tests/check_sanitizers.py
 
-      # `burdin test --interpret` (issue #622, spec/test-runner.md): one fixture per strict-check class, plus std
+      # `carrot test --interpret` (issue #622, spec/test-runner.md): one fixture per strict-check class, plus std
       # code run in the interpreter.
       - name: Check the interpreter
         if: matrix.part == 'tools-run'
         run: python3 tests/check_interpret.py
 
-      # `burdin fuzz` (issue #618, spec/fuzz.md): a target with a planted bug, fuzzed for at most 60 seconds, and
-      # the saved crash replayed through `burdin test --fuzz-replay`.
+      # `carrot fuzz` (issue #618, spec/fuzz.md): a target with a planted bug, fuzzed for at most 60 seconds, and
+      # the saved crash replayed through `carrot test --fuzz-replay`.
       - name: Check fuzzing
         if: matrix.part == 'tools-run'
         run: python3 tests/check_fuzz.py
 
-      # The black-box checks of `burdin bench`: measurement, statistics, the report formats, selection, baselines,
+      # The black-box checks of `carrot bench`: measurement, statistics, the report formats, selection, baselines,
       # and the profiler hook (issues #251, #653-#655).
       - name: Check the bench runner
         if: matrix.part == 'tools-run'
         run: python3 tests/check_bench.py
 
-      # The black-box checks of `burdin fmt`: golden outputs, idempotence, --check, --stdin, --range, import
+      # The black-box checks of `carrot fmt`: golden outputs, idempotence, --check, --stdin, --range, import
       # grouping, doc-comment code blocks, and the tricky sources (issues #229, #460-#463, #659, #660).
       - name: Check the formatter
         if: matrix.part == 'tools-lang'
         run: python3 tests/check_fmt.py
 
-      # `burdin lint` (issues #230-#233, #464-#466, #661): every documented lint, the fixtures under tests/lint,
+      # `carrot lint` (issues #230-#233, #464-#466, #661): every documented lint, the fixtures under tests/lint,
       # `--fix` against golden files, levels, suppression comments, and the manifest `[lint]` table.
       - name: Check the linter
         if: matrix.part == 'tools-lang'
         run: python3 tests/check_lint.py
 
-      # `burdin fix` and the editions (issues #604, #606, #607, #609): the suggestion model, the fix loop, the dirty
+      # `carrot fix` and the editions (issues #604, #606, #607, #609): the suggestion model, the fix loop, the dirty
       # tree, `--dry-run`, and `--migrate`.
-      - name: Check burdin fix
+      - name: Check carrot fix
         if: matrix.part == 'tools-lang'
         run: python3 tests/check_fix.py
 
-      # `burdin ssr` (issue #611): structural search and replace, with placeholders, type constraints, and names that
+      # `carrot ssr` (issue #611): structural search and replace, with placeholders, type constraints, and names that
       # match by resolution.
-      - name: Check burdin ssr
+      - name: Check carrot ssr
         if: matrix.part == 'tools-lang'
         run: python3 tests/check_ssr.py
 
-      # `burdin refactor` (issue #613): extract, inline, change a signature, and move an item, each with its refusal.
-      - name: Check burdin refactor
+      # `carrot refactor` (issue #613): extract, inline, change a signature, and move an item, each with its refusal.
+      - name: Check carrot refactor
         if: matrix.part == 'tools-lang'
         run: python3 tests/check_refactor.py
 
-      # `burdin doc` (issues #234, #467-#469, #656-#658): the site and its golden pages, intra-doc links and their
+      # `carrot doc` (issues #234, #467-#469, #656-#658): the site and its golden pages, intra-doc links and their
       # diagnostics, private items, the JSON schema, the coverage report, and the output directory.
-      - name: Check burdin doc
+      - name: Check carrot doc
         if: matrix.part == 'tools-lang'
         run: python3 tests/check_doc.py
 
@@ -975,7 +975,7 @@ jobs:
         if: matrix.part == 'tools-build'
         run: python3 tests/check_build_scripts.py
 
-      # The linker choice (issue #335): mold/lld when installed, `BURDIN_LD`, the platform fallback, an error that
+      # The linker choice (issue #335): mold/lld when installed, `CARROT_LD`, the platform fallback, an error that
       # names the choice, and the link time against the platform linker's.
       - name: Check the linker choice
         if: matrix.part == 'tools-build'
@@ -987,23 +987,23 @@ jobs:
         if: matrix.part == 'tools-build'
         run: python3 tests/check_cross.py
 
-      # `burdin bindgen` through libclang and `burdin bindgen --export` (issues #244-#248, #475, #476, #663):
+      # `carrot bindgen` through libclang and `carrot bindgen --export` (issues #244-#248, #475, #476, #663):
       # the golden modules, the generated code compiled and run, the wrappers built with the system C compiler,
       # and the header a C library compiles and links against.
       - name: Check bindgen
         if: matrix.part == 'tools-inspect'
         run: python3 tests/check_bindgen.py
 
-      # Rust interop (issues #249, #477): `burdin bindgen --rust` on a fixture crate against its golden shim and
+      # Rust interop (issues #249, #477): `carrot bindgen --rust` on a fixture crate against its golden shim and
       # module, the shim built with the pinned toolchain and its layout checks, and a package with
       # `[rust.crates]` built, cached, and run.
       - name: Check Rust interop
         if: matrix.part == 'tools-inspect'
         run: python3 tests/check_rust_interop.py
 
-      # `burdin new` and `burdin init`: the generated packages (programs and `--lib` libraries), refusing to overwrite,
+      # `carrot new` and `carrot init`: the generated packages (programs and `--lib` libraries), refusing to overwrite,
       # invalid names, and the command line (issues #228, #354).
-      - name: Check burdin new and burdin init
+      - name: Check carrot new and carrot init
         if: matrix.part == 'tools-build'
         run: python3 tests/check_new.py
 
@@ -1024,9 +1024,9 @@ jobs:
         if: matrix.part == 'tools-build'
         run: python3 tests/check_profile.py
 
-      # `burdin add` and `burdin.lock`: path and git dependencies (local repositories), the golden manifest and
+      # `carrot add` and `carrot.lock`: path and git dependencies (local repositories), the golden manifest and
       # lockfile, `--locked` on a stale lockfile, checksums, and failures that change nothing (issues #238, #239).
-      - name: Check burdin add and burdin.lock
+      - name: Check carrot add and carrot.lock
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_packages.py
 
@@ -1047,14 +1047,14 @@ jobs:
       - name: Check dependency tables, features, and targets
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_features.py
-      # `burdin clean`, `burdin package`, `burdin vendor`, and `--offline` (issue #350): the archive's selection and
+      # `carrot clean`, `carrot package`, `carrot vendor`, and `--offline` (issue #350): the archive's selection and
       # bytes, the vendored copy, and offline builds after the git cache and the repository are deleted.
       - name: Check clean, package, vendor, and --offline
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_package_tools.py
 
       # The `json` official package (issue #255): the tests/json fixtures (round trips, pretty output, and malformed
-      # input with its line, column, and path), `burdin add json`, and the official pin that `--locked` enforces.
+      # input with its line, column, and path), `carrot add json`, and the official pin that `--locked` enforces.
       - name: Check the json package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_json.py
@@ -1064,7 +1064,7 @@ jobs:
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_msgpack.py
 
-      # The `protobuf` official package (issue #539): inline tests in debug/release, build.bd codegen, and tests/protobuf fixtures.
+      # The `protobuf` official package (issue #539): inline tests in debug/release, build.ct codegen, and tests/protobuf fixtures.
       - name: Check the protobuf package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_protobuf.py
@@ -1148,7 +1148,7 @@ jobs:
 
       # The `toml` official package (issue #256; spec/toml.md): the tests/toml fixtures (the canonical form,
       # the spans, malformed input with its line, column, and message, reading through the framework, and
-      # writing), `burdin add toml`, and the official pin that `--locked` enforces.
+      # writing), `carrot add toml`, and the official pin that `--locked` enforces.
       - name: Check the toml package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_toml.py
@@ -1207,47 +1207,47 @@ jobs:
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_databases.py
 
-      # The toolchain manager and the `burdin` proxy (issues #624, #626, #628, #630, #631; spec/toolchain.md): fixture
-      # releases with a fake compiler, install/update/list/default/remove, selection and burdin-toolchain.toml,
+      # The toolchain manager and the `carrot` proxy (issues #624, #626, #628, #630, #631; spec/toolchain.md): fixture
+      # releases with a fake compiler, install/update/list/default/remove, selection and carrot-toolchain.toml,
       # resumed and verified downloads (also over HTTP), components and targets, the installer's bootstrap, and
       # self show/update/uninstall.
       - name: Check the toolchain manager
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_toolchain.py
 
-      # `burdin check`: the fixtures under tests/check and the whole conformance suite, which `check` must accept or
+      # `carrot check`: the fixtures under tests/check and the whole conformance suite, which `check` must accept or
       # reject exactly as a build does, without code generation or a linker (issue #237).
-      - name: Check burdin check
+      - name: Check carrot check
         if: matrix.part == 'check'
         run: python3 tests/check_check.py
 
-      # The inspection commands: `burdin expand` (its golden outputs, and every conformance program of m17, m19, m20,
-      # and m21 expanded, checked again, and run), `--emit`, `burdin asm`, `burdin bloat`, and `burdin check
+      # The inspection commands: `carrot expand` (its golden outputs, and every conformance program of m17, m19, m20,
+      # and m21 expanded, checked again, and run), `--emit`, `carrot asm`, `carrot bloat`, and `carrot check
       # --print-instances` (issue #595, spec/inspect.md).
       - name: Check the inspection commands
         if: matrix.part == 'tools-inspect'
         run: python3 tests/check_inspect.py
 
-      # `burdin lsp` from the driver: a test run through a lens with the real `burdin test`, the exit codes, and the
+      # `carrot lsp` from the driver: a test run through a lens with the real `carrot test`, the exit codes, and the
       # editor files (spec/lsp.md, LS19-LS20). The JSON-RPC integration tests run in `cargo test --workspace`.
-      - name: Check burdin lsp
+      - name: Check carrot lsp
         if: matrix.part == 'tools-run'
         run: python3 tests/check_lsp.py
 
       # The debugger integration (issue #565): the panic hook, the symbolized frames, the embedded gdb printers,
-      # the lldb formatters, the Natvis file, and `burdin debug` (spec/debug.md, DBG1-DBG10). gdb and lldb are
+      # the lldb formatters, the Natvis file, and `carrot debug` (spec/debug.md, DBG1-DBG10). gdb and lldb are
       # optional; the check records a skip for each one that is missing.
       - name: Check the debugger printers
         if: matrix.part == 'tools-run'
         run: python3 tests/check_debug_printers.py
 
-      # `burdin dap` (issue #576): the panic filter, the merged function breakpoints, glue-skipping steps, and a
+      # `carrot dap` (issue #576): the panic filter, the merged function breakpoints, glue-skipping steps, and a
       # `target` built from a launch request, driven against a stub backend (spec/debug.md, DBG11).
-      - name: Check burdin dap
+      - name: Check carrot dap
         if: matrix.part == 'tools-run'
         run: python3 tests/check_dap.py
 
-      # `burdin repl` (spec/repl.md): the scripted sessions under tests/repl, compared with their golden
+      # `carrot repl` (spec/repl.md): the scripted sessions under tests/repl, compared with their golden
       # transcripts, plus :ir and :compile (issues #580, #582, #584).
       - name: Check the REPL
         if: matrix.part == 'tools-run'
@@ -1259,7 +1259,7 @@ jobs:
         if: matrix.part == 'tools-build'
         run: python3 tests/check_scripts.py
 
-      # `burdin watch` (spec/watch.md): reruns on edits, ignored files, `run` restarts, and the changed-modules-first
+      # `carrot watch` (spec/watch.md): reruns on edits, ignored files, `run` restarts, and the changed-modules-first
       # `test` run (issue #632).
       - name: Check watch mode
         if: matrix.part == 'tools-build'
@@ -1507,13 +1507,13 @@ jobs:
 
       - name: Unit tests
         if: matrix.part == 'unit'
-        run: cargo test --workspace --profile ci --exclude burdin_lsp -- --skip parity_shard_
+        run: cargo test --workspace --profile ci --exclude carrot_lsp -- --skip parity_shard_
 
       - name: Parity and LSP integration tests
         if: matrix.part == 'parity'
         run: |
-          cargo test --profile ci -p burdin_driver --test parity
-          cargo test --profile ci -p burdin_lsp
+          cargo test --profile ci -p carrot_driver --test parity
+          cargo test --profile ci -p carrot_lsp
 
       # `debug-1` builds and runs the plain opt-level 0 dev driver so debug-frame issues (such as stack depth) still
       # show up; every other compiler-heavy part uses the optimized `ci` profile (issue #1112).
@@ -1529,11 +1529,11 @@ jobs:
       # tests/dependencies.txt, every license is permissive, every direct requirement is an exact
       # pin, and the lockfile is current. It runs after the build so `cargo metadata --locked
       # --offline` can re-verify the license fields from the crates themselves; the verification is
-      # required here (BURDIN_DEPS_REQUIRE_METADATA), not best-effort.
+      # required here (CARROT_DEPS_REQUIRE_METADATA), not best-effort.
       - name: Audit dependencies and licenses
         if: matrix.part == 'build'
         env:
-          BURDIN_DEPS_REQUIRE_METADATA: 1
+          CARROT_DEPS_REQUIRE_METADATA: 1
         run: python tests/check_deps.py
 
       # Source-level debug information, drop-flag and bounds-check elimination, glue sharing, the build flags
@@ -1564,7 +1564,7 @@ jobs:
       # accidental super-linear change fails CI (issue #41).
       - name: Compiler benchmarks (smoke budgets)
         if: matrix.part == 'bench'
-        run: cargo bench -p burdin_bench -- --smoke
+        run: cargo bench -p carrot_bench -- --smoke
 
       # Benchmark regression tracking (issue #446): the full suite runs and its medians are compared with the
       # baseline cached from the last run of the same kind. The key holds the runner OS and architecture, the
@@ -1575,7 +1575,7 @@ jobs:
         if: matrix.part == 'bench'
         uses: actions/cache/restore@v4
         with:
-          path: ~/.cache/burdin/bench
+          path: ~/.cache/carrot/bench
           key: bench-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             bench-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
@@ -1584,14 +1584,14 @@ jobs:
         if: matrix.part == 'bench'
         continue-on-error: true
         run: |
-          if [ "${{ github.ref }}" = "refs/heads/main" ]; then export BURDIN_BENCH_UPDATE=1; fi
+          if [ "${{ github.ref }}" = "refs/heads/main" ]; then export CARROT_BENCH_UPDATE=1; fi
           python tests/bench_regression.py
 
       - name: Save benchmark baseline
         if: matrix.part == 'bench' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v4
         with:
-          path: ~/.cache/burdin/bench
+          path: ~/.cache/carrot/bench
           key: bench-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Check documentation
@@ -1610,12 +1610,12 @@ jobs:
         run: python tests/check_diagnostics.py
 
       # The user-facing error-code reference (issue #437): every code, every example compiled, and
-      # `burdin explain`.
+      # `carrot explain`.
       - name: Check the error-code reference
         if: matrix.part == 'tools-lang'
         run: python tests/check_error_docs.py
 
-      # The black-box checks of `burdin test`: attributes, parallelism, output capture, isolation, and discovery
+      # The black-box checks of `carrot test`: attributes, parallelism, output capture, isolation, and discovery
       # (issues #438-#443).
       - name: Check the test runner
         if: matrix.part == 'tools-run'
@@ -1627,48 +1627,48 @@ jobs:
         if: matrix.part == 'tools-run'
         run: python tests/check_sanitizers.py
 
-      # `burdin test --interpret` (issue #622, spec/test-runner.md): one fixture per strict-check class, plus std
+      # `carrot test --interpret` (issue #622, spec/test-runner.md): one fixture per strict-check class, plus std
       # code run in the interpreter.
       - name: Check the interpreter
         if: matrix.part == 'tools-run'
         run: python tests/check_interpret.py
 
-      # The black-box checks of `burdin bench`: measurement, statistics, the report formats, selection, baselines,
+      # The black-box checks of `carrot bench`: measurement, statistics, the report formats, selection, baselines,
       # and the profiler hook (issues #251, #653-#655).
       - name: Check the bench runner
         if: matrix.part == 'tools-run'
         run: python tests/check_bench.py
 
-      # The black-box checks of `burdin fmt`: golden outputs, idempotence, --check, --stdin, --range, import
+      # The black-box checks of `carrot fmt`: golden outputs, idempotence, --check, --stdin, --range, import
       # grouping, doc-comment code blocks, and the tricky sources (issues #229, #460-#463, #659, #660).
       - name: Check the formatter
         if: matrix.part == 'tools-lang'
         run: python tests/check_fmt.py
 
-      # `burdin lint` (issues #230-#233, #464-#466, #661): every documented lint, the fixtures under tests/lint,
+      # `carrot lint` (issues #230-#233, #464-#466, #661): every documented lint, the fixtures under tests/lint,
       # `--fix` against golden files, levels, suppression comments, and the manifest `[lint]` table.
       - name: Check the linter
         if: matrix.part == 'tools-lang'
         run: python tests/check_lint.py
 
-      # `burdin fix` and the editions (issues #604, #606, #607, #609): the suggestion model, the fix loop, the dirty
+      # `carrot fix` and the editions (issues #604, #606, #607, #609): the suggestion model, the fix loop, the dirty
       # tree, `--dry-run`, and `--migrate`.
-      - name: Check burdin fix
+      - name: Check carrot fix
         if: matrix.part == 'tools-lang'
         run: python3 tests/check_fix.py
 
-      # `burdin ssr` (issue #611): structural search and replace, with placeholders, type constraints, and names that
+      # `carrot ssr` (issue #611): structural search and replace, with placeholders, type constraints, and names that
       # match by resolution.
-      - name: Check burdin ssr
+      - name: Check carrot ssr
         if: matrix.part == 'tools-lang'
         run: python3 tests/check_ssr.py
 
-      # `burdin refactor` (issue #613): extract, inline, change a signature, and move an item, each with its refusal.
-      - name: Check burdin refactor
+      # `carrot refactor` (issue #613): extract, inline, change a signature, and move an item, each with its refusal.
+      - name: Check carrot refactor
         if: matrix.part == 'tools-lang'
         run: python3 tests/check_refactor.py
 
-      - name: Check burdin doc
+      - name: Check carrot doc
         if: matrix.part == 'tools-lang'
         run: python tests/check_doc.py
 
@@ -1683,7 +1683,7 @@ jobs:
         if: matrix.part == 'tools-build'
         run: python tests/check_build_scripts.py
 
-      # The linker choice (issue #335): mold/lld when installed, `BURDIN_LD`, the platform fallback, an error that
+      # The linker choice (issue #335): mold/lld when installed, `CARROT_LD`, the platform fallback, an error that
       # names the choice, and the link time against the platform linker's.
       - name: Check the linker choice
         if: matrix.part == 'tools-build'
@@ -1695,23 +1695,23 @@ jobs:
         if: matrix.part == 'tools-build'
         run: python tests/check_cross.py
 
-      # `burdin bindgen` through libclang and `burdin bindgen --export` (issues #244-#248, #475, #476, #663):
+      # `carrot bindgen` through libclang and `carrot bindgen --export` (issues #244-#248, #475, #476, #663):
       # the golden modules, the generated code compiled and run, the wrappers built with the system C compiler,
       # and the header a C library compiles and links against.
       - name: Check bindgen
         if: matrix.part == 'tools-inspect'
         run: python tests/check_bindgen.py
 
-      # Rust interop (issues #249, #477): `burdin bindgen --rust` on a fixture crate against its golden shim and
+      # Rust interop (issues #249, #477): `carrot bindgen --rust` on a fixture crate against its golden shim and
       # module, the shim built with the pinned toolchain and its layout checks, and a package with
       # `[rust.crates]` built, cached, and run.
       - name: Check Rust interop
         if: matrix.part == 'tools-inspect'
         run: python tests/check_rust_interop.py
 
-      # `burdin new` and `burdin init`: the generated packages (programs and `--lib` libraries), refusing to overwrite,
+      # `carrot new` and `carrot init`: the generated packages (programs and `--lib` libraries), refusing to overwrite,
       # invalid names, and the command line (issues #228, #354).
-      - name: Check burdin new and burdin init
+      - name: Check carrot new and carrot init
         if: matrix.part == 'tools-build'
         run: python tests/check_new.py
 
@@ -1732,9 +1732,9 @@ jobs:
         if: matrix.part == 'tools-build'
         run: python tests/check_profile.py
 
-      # `burdin add` and `burdin.lock`: path and git dependencies (local repositories), the golden manifest and
+      # `carrot add` and `carrot.lock`: path and git dependencies (local repositories), the golden manifest and
       # lockfile, `--locked` on a stale lockfile, checksums, and failures that change nothing (issues #238, #239).
-      - name: Check burdin add and burdin.lock
+      - name: Check carrot add and carrot.lock
         if: matrix.part == 'tools-pkg'
         run: python tests/check_packages.py
 
@@ -1755,14 +1755,14 @@ jobs:
       - name: Check dependency tables, features, and targets
         if: matrix.part == 'tools-pkg'
         run: python tests/check_features.py
-      # `burdin clean`, `burdin package`, `burdin vendor`, and `--offline` (issue #350): the archive's selection and
+      # `carrot clean`, `carrot package`, `carrot vendor`, and `--offline` (issue #350): the archive's selection and
       # bytes, the vendored copy, and offline builds after the git cache and the repository are deleted.
       - name: Check clean, package, vendor, and --offline
         if: matrix.part == 'tools-pkg'
         run: python tests/check_package_tools.py
 
       # The `json` official package (issue #255): the tests/json fixtures (round trips, pretty output, and malformed
-      # input with its line, column, and path), `burdin add json`, and the official pin that `--locked` enforces.
+      # input with its line, column, and path), `carrot add json`, and the official pin that `--locked` enforces.
       - name: Check the json package
         if: matrix.part == 'tools-pkg'
         run: python tests/check_json.py
@@ -1772,7 +1772,7 @@ jobs:
         if: matrix.part == 'tools-pkg'
         run: python tests/check_msgpack.py
 
-      # The `protobuf` official package (issue #539): inline tests in debug/release, build.bd codegen, and tests/protobuf fixtures.
+      # The `protobuf` official package (issue #539): inline tests in debug/release, build.ct codegen, and tests/protobuf fixtures.
       - name: Check the protobuf package
         if: matrix.part == 'tools-pkg'
         run: python tests/check_protobuf.py
@@ -1856,7 +1856,7 @@ jobs:
 
       # The `toml` official package (issue #256; spec/toml.md): the tests/toml fixtures (the canonical form,
       # the spans, malformed input with its line, column, and message, reading through the framework, and
-      # writing), `burdin add toml`, and the official pin that `--locked` enforces.
+      # writing), `carrot add toml`, and the official pin that `--locked` enforces.
       - name: Check the toml package
         if: matrix.part == 'tools-pkg'
         run: python tests/check_toml.py
@@ -1915,47 +1915,47 @@ jobs:
         if: matrix.part == 'tools-pkg'
         run: python tests/check_databases.py
 
-      # The toolchain manager and the `burdin` proxy (issues #624, #626, #628, #630, #631; spec/toolchain.md): fixture
-      # releases with a fake compiler, install/update/list/default/remove, selection and burdin-toolchain.toml,
+      # The toolchain manager and the `carrot` proxy (issues #624, #626, #628, #630, #631; spec/toolchain.md): fixture
+      # releases with a fake compiler, install/update/list/default/remove, selection and carrot-toolchain.toml,
       # resumed and verified downloads (also over HTTP), components and targets, the installer's bootstrap, and
       # self show/update/uninstall.
       - name: Check the toolchain manager
         if: matrix.part == 'tools-pkg'
         run: python tests/check_toolchain.py
 
-      # `burdin check`: the fixtures under tests/check and the whole conformance suite, which `check` must accept or
+      # `carrot check`: the fixtures under tests/check and the whole conformance suite, which `check` must accept or
       # reject exactly as a build does, without code generation or a linker (issue #237).
-      - name: Check burdin check
+      - name: Check carrot check
         if: matrix.part == 'check'
         run: python tests/check_check.py
 
-      # The inspection commands: `burdin expand` (its golden outputs, and every conformance program of m17, m19, m20,
-      # and m21 expanded, checked again, and run), `--emit`, `burdin asm`, `burdin bloat`, and `burdin check
+      # The inspection commands: `carrot expand` (its golden outputs, and every conformance program of m17, m19, m20,
+      # and m21 expanded, checked again, and run), `--emit`, `carrot asm`, `carrot bloat`, and `carrot check
       # --print-instances` (issue #595, spec/inspect.md).
       - name: Check the inspection commands
         if: matrix.part == 'tools-inspect'
         run: python tests/check_inspect.py
 
-      # `burdin lsp` from the driver: a test run through a lens with the real `burdin test`, the exit codes, and the
+      # `carrot lsp` from the driver: a test run through a lens with the real `carrot test`, the exit codes, and the
       # editor files (spec/lsp.md, LS19-LS20). The JSON-RPC integration tests run in `cargo test --workspace`.
-      - name: Check burdin lsp
+      - name: Check carrot lsp
         if: matrix.part == 'tools-run'
         run: python tests/check_lsp.py
 
       # The debugger integration (issue #565): the panic hook, the symbolized frames, the embedded gdb printers,
-      # the lldb formatters, the Natvis file, and `burdin debug` (spec/debug.md, DBG1-DBG10). gdb and lldb are
+      # the lldb formatters, the Natvis file, and `carrot debug` (spec/debug.md, DBG1-DBG10). gdb and lldb are
       # optional; the check records a skip for each one that is missing.
       - name: Check the debugger printers
         if: matrix.part == 'tools-run'
         run: python tests/check_debug_printers.py
 
-      # `burdin dap` (issue #576): the panic filter, the merged function breakpoints, glue-skipping steps, and a
+      # `carrot dap` (issue #576): the panic filter, the merged function breakpoints, glue-skipping steps, and a
       # `target` built from a launch request, driven against a stub backend (spec/debug.md, DBG11).
-      - name: Check burdin dap
+      - name: Check carrot dap
         if: matrix.part == 'tools-run'
         run: python tests/check_dap.py
 
-      # `burdin repl` (spec/repl.md): the scripted sessions under tests/repl, compared with their golden
+      # `carrot repl` (spec/repl.md): the scripted sessions under tests/repl, compared with their golden
       # transcripts, plus :ir and :compile (issues #580, #582, #584).
       - name: Check the REPL
         if: matrix.part == 'tools-run'
@@ -1967,7 +1967,7 @@ jobs:
         if: matrix.part == 'tools-build'
         run: python tests/check_scripts.py
 
-      # `burdin watch` (spec/watch.md): reruns on edits, ignored files, `run` restarts, and the changed-modules-first
+      # `carrot watch` (spec/watch.md): reruns on edits, ignored files, `run` restarts, and the changed-modules-first
       # `test` run (issue #632).
       - name: Check watch mode
         if: matrix.part == 'tools-build'
@@ -2019,10 +2019,10 @@ jobs:
           python tests/run_tests.py --release --repeat 20 s3_parallel/stress s3_parallel/nested
           python tests/run_tests.py --release --repeat 20 s2_io/stress
 
-      # The default linker on Windows is already `cl`; this proves the `BURDIN_CC` override takes the same path.
-      - name: Conformance tests with BURDIN_CC=cl
+      # The default linker on Windows is already `cl`; this proves the `CARROT_CC` override takes the same path.
+      - name: Conformance tests with CARROT_CC=cl
         if: matrix.part == 'debug-1'
-        run: BURDIN_CC=cl python tests/run_tests.py m01_hello m11_llvm
+        run: CARROT_CC=cl python tests/run_tests.py m01_hello m11_llvm
 
       # An ordinary terminal has none of the variables a Developer Command Prompt sets, so the driver finds the
       # MSVC installation and the Windows SDK itself (issue #826). Clearing them here makes it use `vswhere.exe`.
@@ -2030,9 +2030,9 @@ jobs:
         if: matrix.part == 'debug-1'
         run: |
           dir=$(mktemp -d)
-          printf 'fn main() {\n    let a = "Hello world"\n    println(a)\n}\n' > "$dir/main.bd"
+          printf 'fn main() {\n    let a = "Hello world"\n    println(a)\n}\n' > "$dir/main.ct"
           out=$(env -u LIB -u INCLUDE -u LIBPATH -u VCINSTALLDIR -u VCToolsInstallDir -u WindowsSdkDir \
-            -u WindowsSDKVersion target/debug/burdin.exe run "$dir/main.bd")
+            -u WindowsSDKVersion target/debug/carrot.exe run "$dir/main.ct")
           echo "$out"
           test "$out" = "Hello world"
 
@@ -2070,15 +2070,15 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Clippy
-        run: cargo clippy -p burdin_fuzz -p burdin_fmt --all-targets -- -D warnings
+        run: cargo clippy -p carrot_fuzz -p carrot_fmt --all-targets -- -D warnings
 
       # The same replay that `cargo test --workspace` runs in the other jobs, named here so a scheduled
       # failure is easy to read before the long session starts.
       - name: Fuzzing corpus replay
-        run: cargo test -p burdin_fuzz
+        run: cargo test -p carrot_fuzz
 
       # A panic or a stall fails this step and its input is written to fuzz-out/crashes, which the next
-      # step uploads. Commit that input under crates/burdin_fuzz/corpus/syntax/ with the fix. The seed is
+      # step uploads. Commit that input under crates/carrot_fuzz/corpus/syntax/ with the fix. The seed is
       # the run id, so each scheduled run explores a different sequence; the finding prints the seed.
       - name: Fuzz the lexer and parser
         run: python3 tests/fuzz.py --seconds 600 --seed "${{ github.run_id }}"
@@ -2086,7 +2086,7 @@ jobs:
       # The formatter must format every input the parser accepts to a fixed point without an internal error
       # (issue #462). The seed is the run id, like the lexer and parser session.
       - name: Fuzz the formatter
-        run: BURDIN_FMT_FUZZ_SEED="${{ github.run_id }}" BURDIN_FMT_FUZZ_MUTATIONS=300000 cargo test --release -p burdin_fmt --test fuzz
+        run: CARROT_FMT_FUZZ_SEED="${{ github.run_id }}" CARROT_FMT_FUZZ_MUTATIONS=300000 cargo test --release -p carrot_fmt --test fuzz
 
       - name: Upload found inputs
         if: failure()

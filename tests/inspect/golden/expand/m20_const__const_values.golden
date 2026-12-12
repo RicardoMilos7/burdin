@@ -5,7 +5,7 @@
 //> 2 3 4 | 1 2 3 4
 //> Some(7) None
 //> Ok(1) Err(oops)
-//> burdin 6
+//> carrot 6
 //> 42
 
 // Constants of every materializable kind (spec/const-eval.md, CE3, CE2), including constants built from other
@@ -35,7 +35,7 @@ const SOME: Option<i32> = Option.Some(7)
 const NONE: Option<i32> = Option.None
 const OK: Result<i32, str> = Result.Ok(1)
 const ERR: Result<i32, str> = Result.Err("oops")
-const NAME: String = String.from("burdin")
+const NAME: String = String.from("carrot")
 const LEN: usize = 6
 const ANSWER: (i32, i32) = (42, 0)
 

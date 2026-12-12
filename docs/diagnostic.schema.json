@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ricardomilos7.github.io/burdin/schema/diagnostic-v1.json",
-  "title": "Burdin diagnostic, JSON format version 1",
+  "title": "Carrot diagnostic, JSON format version 1",
   "description": "One line of `--diagnostic-format json` output. Every line is a diagnostic, or the summary that closes the run. The schema is closed (`additionalProperties: false`) so that any change to the output has to change this file and docs/diagnostics.md too; adding a field is compatible and keeps version 1, removing or renaming one or changing what it means raises the version. Checked by tests/check_diagnostics.py.",
   "oneOf": [
     { "$ref": "#/$defs/diagnostic" },
@@ -70,7 +70,7 @@
       }
     },
     "lint_summary": {
-      "description": "The last line of `burdin lint`.",
+      "description": "The last line of `carrot lint`.",
       "type": "object",
       "additionalProperties": false,
       "required": ["type", "version", "warnings", "errors"],
@@ -82,7 +82,7 @@
       }
     },
     "check_summary": {
-      "description": "The last line of `burdin check`, on every run that reaches the checks: the counts of each severity, what was shown, the source files read, and the milliseconds the run took.",
+      "description": "The last line of `carrot check`, on every run that reaches the checks: the counts of each severity, what was shown, the source files read, and the milliseconds the run took.",
       "type": "object",
       "additionalProperties": false,
       "required": ["type", "version", "errors", "warnings", "shown", "limit", "files", "elapsed_ms"],
@@ -162,7 +162,7 @@
       }
     },
     "suggestion": {
-      "description": "A fix. `machine` fixes are safe to apply without review (`burdin lint --fix` applies them); `manual` ones are for a person to look at. All the edits of one suggestion apply together; an empty replacement deletes the span, and an empty span inserts.",
+      "description": "A fix. `machine` fixes are safe to apply without review (`carrot lint --fix` applies them); `manual` ones are for a person to look at. All the edits of one suggestion apply together; an empty replacement deletes the span, and an empty span inserts.",
       "type": "object",
       "additionalProperties": false,
       "required": ["message", "applicability", "edits"],

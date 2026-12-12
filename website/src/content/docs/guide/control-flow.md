@@ -3,12 +3,12 @@ title: Control flow
 description: if, while, for, loop with a value, labeled loops, match, if let, and let else.
 ---
 
-Burdin has the usual control flow. Conditions and loop headers take no parentheses, and the bodies are always braces.
+Carrot has the usual control flow. Conditions and loop headers take no parentheses, and the bodies are always braces.
 Since blocks are expressions, most of these forms can produce a value.
 
 ## if and else
 
-```burdin
+```carrot
 fn sign(n: i32): str {
     if n < 0 {
         "negative"
@@ -29,7 +29,7 @@ When `if` produces a value, every branch must produce the same type, and there m
 
 ## while
 
-```burdin
+```carrot
 fn main() {
     let mut n = 3
     while n > 0 {
@@ -44,7 +44,7 @@ fn main() {
 
 `for` walks a range, an array, a list, a map, or any value that implements the iteration protocol.
 
-```burdin
+```carrot
 fn main() {
     for i in 1..4 {
         println("step {i}")
@@ -64,7 +64,7 @@ adapters that transform a sequence before a loop walks it.
 
 `loop` repeats until a `break`. A `break` can carry a value, and then the `loop` is an expression that produces it:
 
-```burdin
+```carrot
 fn main() {
     let mut attempts = 0
     let found = loop {
@@ -82,7 +82,7 @@ fn main() {
 A loop can have a label, written `'name:`. `break` and `continue` then name the loop they act on, which is how you leave
 an inner loop and an outer loop at once:
 
-```burdin
+```carrot
 fn main() {
     'rows: for r in 0..3 {
         for c in 0..3 {
@@ -102,7 +102,7 @@ fn main() {
 value. The compiler reports a missing case, so a new variant of an enum makes every `match` on it fail until it is
 handled:
 
-```burdin
+```carrot
 fn main() {
     let n = 7
     let kind = match n {
@@ -121,7 +121,7 @@ An arm can have a guard after `if`, as `k if k % 2 == 0` does above. `_` matches
 
 When you care about one case only, `if let` and `while let` take a pattern and run the block when it matches:
 
-```burdin
+```carrot
 fn main() {
     let maybe: Option<i32> = Option.Some(5)
     if let Option.Some(x) = maybe {
@@ -142,7 +142,7 @@ fn main() {
 `let ... else` binds a pattern, and if it does not match, runs the `else` block, which must leave the function or the loop
 (with `return`, `break`, or `continue`):
 
-```burdin
+```carrot
 fn double_if_present(value: Option<i32>): i32 {
     let Option.Some(n) = value else { return 0 }
     n * 2

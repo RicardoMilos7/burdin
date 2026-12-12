@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks the build-script behavior the conformance suite cannot observe in one run (milestone 22, issue #177).
 
-Needs a built driver. BURDIN selects it, like tests/run_tests.py.
+Needs a built driver. CARROT selects it, like tests/run_tests.py.
 
 What it checks:
   * the script runs on the first build and its output goes to stderr, not stdout;
@@ -11,7 +11,7 @@ What it checks:
   * a declared directory input is hashed by the contents of every file under it;
   * `--emit-deps` lists the declared input and the script's `embed` input;
   * a declared input that does not exist is E0261;
-  * `burdin bindgen` exits 2 for a missing header and an unknown option.
+  * `carrot bindgen` exits 2 for a missing header and an unknown option.
 """
 
 import os
@@ -35,25 +35,25 @@ def check(condition: bool, message: str) -> None:
         add_problem(message)
 
 
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 
 
 def write_package(directory: Path) -> None:
     source = directory / "src"
     source.mkdir(parents=True)
     harness.write_text(
-        directory / "burdin.toml",
+        directory / "carrot.toml",
         '[package]\nname = "app"\nversion = "0.1.0"\n',
     )
     harness.write_text(
-        directory / "build.bd",
+        directory / "build.ct",
         """fn main() {
     println("build script ran")
     let args = env.args()
     let out = args[2]
     let header = embed("header.h")
     let source = "const N: i32 = {header.len()}\\n"
-    match write_file("{out}/src/generated.bd", source) {
+    match write_file("{out}/src/generated.ct", source) {
         Result.Ok(_) => {}
         Result.Err(_) => panic("cannot write the generated module"),
     }
@@ -65,7 +65,7 @@ def write_package(directory: Path) -> None:
 """,
     )
     harness.write_text(
-        source / "main.bd",
+        source / "main.ct",
         "use generated.N\n\nfn main() {\n    println(\"{}\", N)\n}\n",
     )
     harness.write_text(directory / "header.h", "first header\n")
@@ -73,16 +73,16 @@ def write_package(directory: Path) -> None:
 
 
 def build(run_dir: Path, directory: Path, *options):
-    return harness.run([burdin, "build", directory, *options], cwd=run_dir)
+    return harness.run([carrot, "build", directory, *options], cwd=run_dir)
 
 
-with harness.temporary_dir("burdin-build-scripts-") as work:
+with harness.temporary_dir("carrot-build-scripts-") as work:
     package = work / "app"
     run_dir = work / "run"
     run_dir.mkdir()
     write_package(package)
     deps = run_dir / "deps.txt"
-    out = package / "target" / "burdin" / "debug"
+    out = package / "target" / "carrot" / "debug"
 
     first = build(run_dir, package, "--emit-deps", deps)
     check(first.returncode == 0, f"the first build failed: {harness.text(first.stderr)[:400]}")
@@ -121,11 +121,11 @@ with harness.temporary_dir("burdin-build-scripts-") as work:
     check(embedded.returncode == 0, "the changed-embed build failed")
     check("build script ran" in harness.text(embedded.stderr), "a changed embed input did not rerun the script")
 
-    (out / "src" / "generated.bd").unlink()
+    (out / "src" / "generated.ct").unlink()
     deleted = build(run_dir, package)
     check(deleted.returncode == 0, "the deleted-output build failed")
     check("build script ran" in harness.text(deleted.stderr), "a deleted generated module did not rerun the script")
-    check((out / "src" / "generated.bd").is_file(), "the generated module was not recreated")
+    check((out / "src" / "generated.ct").is_file(), "the generated module was not recreated")
 
     release = build(run_dir, package, "--release")
     check(release.returncode == 0, "the release build failed")
@@ -135,8 +135,8 @@ with harness.temporary_dir("burdin-build-scripts-") as work:
     dirs = work / "dirs"
     write_package(dirs)
     harness.write_text(
-        dirs / "build.bd",
-        harness.read_text(dirs / "build.bd").replace(
+        dirs / "build.ct",
+        harness.read_text(dirs / "build.ct").replace(
             'write_file("{out}/inputs", "declared.txt\\n")',
             'write_file("{out}/inputs", "include\\n")',
         ),
@@ -171,7 +171,7 @@ with harness.temporary_dir("burdin-build-scripts-") as work:
     # A declared input that does not exist is E0261, not a cache that reruns forever.
     missing = work / "missing"
     write_package(missing)
-    harness.write_text(missing / "build.bd", harness.read_text(missing / "build.bd").replace(
+    harness.write_text(missing / "build.ct", harness.read_text(missing / "build.ct").replace(
         'write_file("{out}/inputs", "declared.txt\\n")',
         'write_file("{out}/inputs", "gone.txt\\n")',
     ))
@@ -181,10 +181,10 @@ with harness.temporary_dir("burdin-build-scripts-") as work:
     check("does not exist" in harness.text(failed.stderr), "the missing input is not named")
 
     # The bindgen command line: a missing header and an unknown option are usage or I/O errors.
-    missing_header = harness.run([burdin, "bindgen", "missing.h", "--out", run_dir / "out.bd"], cwd=run_dir)
+    missing_header = harness.run([carrot, "bindgen", "missing.h", "--out", run_dir / "out.ct"], cwd=run_dir)
     check(missing_header.returncode == 2, f"bindgen with a missing header exited {missing_header.returncode}, expected 2")
     check("cannot read" in harness.text(missing_header.stderr), "bindgen does not say it cannot read the header")
-    unknown = harness.run([burdin, "bindgen", "x.h", "--bogus"], cwd=run_dir)
+    unknown = harness.run([carrot, "bindgen", "x.h", "--bogus"], cwd=run_dir)
     check(unknown.returncode == 2, f"bindgen with an unknown option exited {unknown.returncode}, expected 2")
 
 print(f"Checked build-script caching and inputs ({checks} checks)")

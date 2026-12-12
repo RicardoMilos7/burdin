@@ -3,16 +3,16 @@
 
 Usage: tests/bench_regression.py [BASELINE]
 
-The baseline is the plain-text file `cargo bench -p burdin_bench -- --save` writes: one
+The baseline is the plain-text file `cargo bench -p carrot_bench -- --save` writes: one
 `case<TAB>median nanoseconds` line per benchmark case. This script measures the full suite and compares
-it with the baseline; a case more than BURDIN_BENCH_THRESHOLD percent slower is a regression and the
+it with the baseline; a case more than CARROT_BENCH_THRESHOLD percent slower is a regression and the
 exit status is 1.
 
 Where the baseline lives:
-  * the first argument, else $BURDIN_BENCH_BASELINE, else ~/.cache/burdin/bench/baseline.txt;
+  * the first argument, else $CARROT_BENCH_BASELINE, else ~/.cache/carrot/bench/baseline.txt;
   * CI caches that directory with actions/cache, keyed by the runner OS and architecture, the pinned
     Rust toolchain, and Cargo.lock, so only numbers from the same kind of machine are compared;
-  * a push to main sets BURDIN_BENCH_UPDATE=1 and records the new baseline after the comparison; a pull
+  * a push to main sets CARROT_BENCH_UPDATE=1 and records the new baseline after the comparison; a pull
     request compares against the last main run on the same platform and never writes the cache.
 
 The comparison is advisory until the runner numbers are stable: the CI step sets continue-on-error, so
@@ -20,10 +20,10 @@ an exit status of 1 is reported without failing the job. The harness itself exit
 policy later is a workflow change, not a code change.
 
 Environment:
-  BURDIN_BENCH_BASELINE   the baseline file (default ~/.cache/burdin/bench/baseline.txt)
-  BURDIN_BENCH_THRESHOLD  percent a case may be slower before it is flagged (default 25)
-  BURDIN_BENCH_UPDATE=1   replace the baseline with this run, regressed or not
-  BURDIN_BENCH_FILTER     measure only cases whose name contains this text (development aid)
+  CARROT_BENCH_BASELINE   the baseline file (default ~/.cache/carrot/bench/baseline.txt)
+  CARROT_BENCH_THRESHOLD  percent a case may be slower before it is flagged (default 25)
+  CARROT_BENCH_UPDATE=1   replace the baseline with this run, regressed or not
+  CARROT_BENCH_FILTER     measure only cases whose name contains this text (development aid)
 
 Exit status: 0 when every measured case is within the threshold (or no baseline existed), 1 when a
 case is over it, and 2 when the benchmark or a file operation fails.
@@ -52,16 +52,16 @@ baseline = (
     Path(arguments[0])
     if arguments
     else Path(
-        os.environ.get("BURDIN_BENCH_BASELINE")
-        or Path.home() / ".cache" / "burdin" / "bench" / "baseline.txt"
+        os.environ.get("CARROT_BENCH_BASELINE")
+        or Path.home() / ".cache" / "carrot" / "bench" / "baseline.txt"
     )
 )
-threshold = os.environ.get("BURDIN_BENCH_THRESHOLD", "25")
-bench_filter = os.environ.get("BURDIN_BENCH_FILTER", "")
+threshold = os.environ.get("CARROT_BENCH_THRESHOLD", "25")
+bench_filter = os.environ.get("CARROT_BENCH_FILTER", "")
 
 if not threshold.isdigit():
     print(
-        "bench-regression: BURDIN_BENCH_THRESHOLD must be a whole percentage, "
+        "bench-regression: CARROT_BENCH_THRESHOLD must be a whole percentage, "
         f"got '{threshold}'",
         file=sys.stderr,
     )
@@ -69,7 +69,7 @@ if not threshold.isdigit():
 
 os.chdir(harness.ROOT)
 
-handle, current_name = tempfile.mkstemp(prefix="burdin-bench.")
+handle, current_name = tempfile.mkstemp(prefix="carrot-bench.")
 os.close(handle)
 current = Path(current_name)
 try:
@@ -79,7 +79,7 @@ try:
             "cargo",
             "bench",
             "-p",
-            "burdin_bench",
+            "carrot_bench",
             "--",
             "--save",
             str(current),
@@ -90,7 +90,7 @@ try:
         ]
     else:
         print(f"bench-regression: no baseline at {baseline}; recording this run")
-        command = ["cargo", "bench", "-p", "burdin_bench", "--", "--save", str(current)]
+        command = ["cargo", "bench", "-p", "carrot_bench", "--", "--save", str(current)]
     if bench_filter:
         command.append(bench_filter)
 
@@ -99,7 +99,7 @@ try:
     except OSError:
         status = 2
 
-    if os.environ.get("BURDIN_BENCH_UPDATE") == "1" and current.is_file() and current.stat().st_size > 0:
+    if os.environ.get("CARROT_BENCH_UPDATE") == "1" and current.is_file() and current.stat().st_size > 0:
         baseline.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(current, baseline)
         print(f"bench-regression: baseline updated: {baseline}")

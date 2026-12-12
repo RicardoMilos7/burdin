@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks the `config` official package (stage 3, issue #542).
 
-Needs a built driver (BURDIN selects it, like tests/run_tests.py). BURDIN_PACKAGES points at this
+Needs a built driver (CARROT selects it, like tests/run_tests.py). CARROT_PACKAGES points at this
 repository's `packages/` folder, so nothing touches an installed compiler.
 
 What it checks:
@@ -32,7 +32,7 @@ def check(condition: bool, message: str) -> None:
         problems.append(message)
 
 
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 FIXTURES = harness.TESTS / "config"
 PACKAGES = harness.ROOT / "packages"
 MANIFEST = '[package]\nname = "configcheck"\nversion = "0.1.0"\nedition = "2027"\n'
@@ -162,18 +162,18 @@ fn main() {
 
 
 def main() -> int:
-    with tempfile.TemporaryDirectory(prefix="burdin-config-check-") as td:
+    with tempfile.TemporaryDirectory(prefix="carrot-config-check-") as td:
         work = Path(td)
         (work / "src").mkdir()
-        (work / "burdin.toml").write_text(MANIFEST, encoding="utf-8")
-        (work / "src" / "main.bd").write_text(PROGRAM, encoding="utf-8")
+        (work / "carrot.toml").write_text(MANIFEST, encoding="utf-8")
+        (work / "src" / "main.ct").write_text(PROGRAM, encoding="utf-8")
 
         env = os.environ.copy()
-        env["BURDIN_PACKAGES"] = str(PACKAGES)
+        env["CARROT_PACKAGES"] = str(PACKAGES)
 
         exe = work / ("configcheck.exe" if os.name == "nt" else "configcheck")
-        build = harness.run([str(burdin), "build", "-o", str(exe)], cwd=work, env=env)
-        check(build.returncode == 0, f"burdin build failed:\n{build.stdout}\n{build.stderr}")
+        build = harness.run([str(carrot), "build", "-o", str(exe)], cwd=work, env=env)
+        check(build.returncode == 0, f"carrot build failed:\n{build.stdout}\n{build.stderr}")
         if build.returncode != 0:
             for p in problems:
                 print(f"FAIL: {p}", file=sys.stderr)

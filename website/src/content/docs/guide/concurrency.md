@@ -1,9 +1,9 @@
 ---
 title: Concurrency
-description: Tasks, scoped tasks, channels, and shared state with Mutex, using Burdin's own worker pool.
+description: Tasks, scoped tasks, channels, and shared state with Mutex, using Carrot's own worker pool.
 ---
 
-Burdin runs work concurrently with *tasks*. A task is a closure that runs on a pool of worker threads that the runtime
+Carrot runs work concurrently with *tasks*. A task is a closure that runs on a pool of worker threads that the runtime
 manages. Tasks communicate through `Channel<T>` values, or share state through a `Mutex<T>`. The compiler checks that
 data is only shared in ways that are safe, so a data race is not something a program can express by accident.
 
@@ -12,7 +12,7 @@ data is only shared in ways that are safe, so a data race is not something a pro
 `task.spawn` starts a closure in the background and returns a `JoinHandle`. `join()` waits for the task and returns what
 the closure returned:
 
-```burdin
+```carrot
 fn square_all(values: List<i32>): i32 {
     let handle = task.spawn(|| {
         let mut total = 0
@@ -45,7 +45,7 @@ Tasks are scheduled cooperatively. A task runs until it finishes, waits (for `jo
 When tasks only need data for a short time, `task.scope` lets them borrow locals. The scope waits for every task it started
 before it returns, so the borrows cannot outlive the data:
 
-```burdin
+```carrot
 fn main() {
     let mut left = 0
     let mut right = 0
@@ -66,7 +66,7 @@ fn main() {
 A `Channel<T>` carries values from one task to another. `send` queues a value, and `recv` takes the next one, waiting if
 there is none yet. A channel can be cloned, and every clone sends to the same queue. Each task gets its own clone:
 
-```burdin
+```carrot
 fn sum_range(start: i32, end: i32): i32 {
     let mut total = 0
     for n in start..end {
@@ -105,7 +105,7 @@ is full, so the sender can decide what to do. A channel that is closed returns `
 gives the value back, so nothing is lost. The example above ignores the result with `let _queued`; check it when a value
 must not be dropped:
 
-```burdin
+```carrot
 fn main() {
     let ch = Channel<i32>.unbounded()
     let tx = ch.clone()
@@ -123,7 +123,7 @@ When several tasks must change one value, put it in a `Mutex<T>`. `lock` takes a
 mutable reference. The lock is held only while the closure runs, and it cannot be forgotten, because there is no guard to
 keep. To share the mutex between tasks, wrap it in a `Shared`:
 
-```burdin
+```carrot
 fn main() {
     let counter = Shared.new(Mutex.new(0))
     let mut handles = List<JoinHandle<()>>.new()
@@ -155,7 +155,7 @@ A list can be summed, filtered, or counted on several workers with `par_iter()`.
 and the pipeline ends in a consumer. The results are the same as the sequential ones, and `collect` and `find` follow the
 source order:
 
-```burdin
+```carrot
 fn main() {
     let mut xs = List<i64>.new()
     for i in 0..1000 {

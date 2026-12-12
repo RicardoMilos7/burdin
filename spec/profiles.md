@@ -4,7 +4,7 @@ A profile is the set of settings a build compiles with: the optimization level, 
 emitted, whether debug assertions and integer-overflow checks are on, and the panic strategy. The switch used to be
 one `--release` flag; issue #339 replaced it with named profiles that a package can define and customize. The
 behavior is `spec/profiles.md`; the tests are `tests/check_profiles.py`, plus the unit tests in
-`crates/burdin_driver/src/profile.rs`.
+`crates/carrot_driver/src/profile.rs`.
 
 ## BP1. The built-in profiles
 
@@ -14,9 +14,9 @@ Five profiles exist without a manifest:
 | --- | --- | --- | --- | --- | --- | --- |
 | `dev` | 0 | false | true | true | abort | `build`, `run`, `check`, `fuzz`, `debug` |
 | `release` | 2 | false | false | false | abort | `--release` |
-| `test` | 0 | false | true | true | abort | `burdin test` |
-| `bench` | 2 | false | false | false | abort | `burdin bench` |
-| `profiling` | 2 | true | false | false | abort | `burdin profile` |
+| `test` | 0 | false | true | true | abort | `carrot test` |
+| `bench` | 2 | false | false | false | abort | `carrot bench` |
+| `profiling` | 2 | true | false | false | abort | `carrot profile` |
 
 `test` inherits `dev`; `bench` and `profiling` inherit `release` (`profiling` turns `debug` on and forces frame
 pointers, `spec/profile.md`, PF2). A package customizes a built-in by writing a `[profile.<name>]` table; it may
@@ -32,12 +32,12 @@ Source reads the profile through constants of the standard library's `build` mod
 `Release`, `Test`, `Bench`, or `Custom`), `build.profile_name`, and `build.debug`, the `debug-assertions` setting
 (`spec/const-eval.md`, CE4a; issue #398).
 
-`panic = "abort"` is the only strategy: a Burdin panic writes its message and ends the process, so `unwind` is
+`panic = "abort"` is the only strategy: a Carrot panic writes its message and ends the process, so `unwind` is
 rejected with an explanation rather than accepted and ignored.
 
 ## BP2. Custom profiles
 
-A package defines a profile in its `burdin.toml`:
+A package defines a profile in its `carrot.toml`:
 
 ```toml
 [profile.fast]
@@ -83,18 +83,18 @@ and `test`, 2 for `release` and `bench`.
 `--release` is exactly `--profile release`; giving both is an error unless the name is `release`.
 
 The default is the profile the command's name suggests (BP1): `build` and `run` use `dev`, `test` uses `test`,
-`bench` uses `bench`, and the others use `dev`. `burdin watch` passes the arguments through, so it selects the
+`bench` uses `bench`, and the others use `dev`. `carrot watch` passes the arguments through, so it selects the
 same profile as the command it reruns.
 
 `-O<n>` sets the optimization level of one invocation: `-O0`, `-O1`, `-O2`, or `-O3`, or `-O <n>` (issue #289).
-It takes the commands `--profile` takes, and `burdin watch` passes it through. It replaces the `opt-level` of the
+It takes the commands `--profile` takes, and `carrot watch` passes it through. It replaces the `opt-level` of the
 selected profile, however the profile was chosen, and changes nothing else (BP5). `-O2` is the level `release` and
 `bench` use; it does not select them. A level outside 0 to 3 is a usage error, as is an `-O` with no level, and two
 `-O` options that name different levels, as `--release` with another `--profile` is. A repeated `-O` with the same
 level is accepted.
 
-`burdin asm` and `burdin bloat` keep their `--debug` switch, which selects `dev` instead of their `release`
-default; `burdin repl` keeps `--release`. They do not take `--profile` or `-O`.
+`carrot asm` and `carrot bloat` keep their `--debug` switch, which selects `dev` instead of their `release`
+default; `carrot repl` keeps `--release`. They do not take `--profile` or `-O`.
 
 ## BP5. What a profile changes
 
@@ -119,14 +119,14 @@ overflow, assertion, or debug-information consequence is otherwise the same.
 
 ## BP6. Output directories and caches
 
-The directory under `target/burdin/` names the profile's *output*, not its settings: `dev` and `test` write
+The directory under `target/carrot/` names the profile's *output*, not its settings: `dev` and `test` write
 `debug`, `release` and `bench` write `release`, and a custom profile writes its own name.
 
 - A build script's cache key contains the settings (`opt-level`, `debug`, `debug-assertions`,
   `overflow-checks`, `panic`), not the profile name (`spec/build-scripts.md`, BS5). `dev` and `test` therefore
   share a script run while they have the same settings, and a custom profile that changes a setting gets its own.
-- `BURDIN_PROFILE` and a script's `argv[2]` name the same directory (`spec/build-scripts.md`, BS3).
-- `burdin test --failed` keeps `test-failed.txt` in `<package>/target/burdin/<profile>/`, so the default `test`
+- `CARROT_PROFILE` and a script's `argv[2]` name the same directory (`spec/build-scripts.md`, BS3).
+- `carrot test --failed` keeps `test-failed.txt` in `<package>/target/carrot/<profile>/`, so the default `test`
   profile keeps it in `debug/`, as it always has.
 
 ## BP7. Per-package overrides
@@ -165,7 +165,7 @@ parallelism rather than the meaning of the code.
 | a custom profile that inherits `dev` and sets `overflow-checks = false` wraps | BP2, BP3 |
 | `--release` and `--profile release` produce the same outcome | BP4 |
 | `debug-assertions` decides whether `debug_assert` runs in a build and in a test | BP1, BP5 |
-| `[profile.test] overflow-checks = false` changes `burdin test` | BP4 |
+| `[profile.test] overflow-checks = false` changes `carrot test` | BP4 |
 | a per-package override turns checks on for a dependency's function only | BP7 |
 | `[profile.<name>.package.<pkg>]` rejects `opt-level` | BP7 |
 | an unknown profile, an unknown setting, a bad value, `panic = "unwind"`, and an inheritance cycle fail with stable messages | BP3, BP4 |
@@ -175,5 +175,5 @@ parallelism rather than the meaning of the code.
 | `dev -O3` still panics on overflow, and `--release -O0` still wraps | BP4, BP5 |
 | `-O4`, `-O` with no level, and `-O1 -O2` are usage errors (exit 2) with stable messages | BP4 |
 
-The unit tests in `crates/burdin_driver/src/profile.rs` cover the built-in table, inheritance, cycles, and the
+The unit tests in `crates/carrot_driver/src/profile.rs` cover the built-in table, inheritance, cycles, and the
 `opt-level` mapping without a compiler run.

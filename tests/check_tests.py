@@ -17,18 +17,18 @@ KIND_WORDS = (
     "run-abort",
     "compile-fail",
     "test-compile-fail",
-    "burdin-test",
+    "carrot-test",
     "bench-compile-fail",
-    "burdin-bench",
+    "carrot-bench",
     "undecided",
 )
 EXCEPTIONS_HEADING = "### Codes without a compile-fail test"
-BURDIN_TEST_REGEX = re.compile(r"^burdin-test passed=[0-9]+ failed=[0-9]+( ignored=[0-9]+)?$")
+CARROT_TEST_REGEX = re.compile(r"^carrot-test passed=[0-9]+ failed=[0-9]+( ignored=[0-9]+)?$")
 MARKER_REGEX = re.compile(rb"//~ (E[0-9]{4})")
 SUGGESTIONS_HEADING = "### Codes with suggestions"
 SUGGEST_REGEX = re.compile(r"^suggest: (E[0-9]{4}) (machine-applicable|maybe-incorrect|has-placeholders|unspecified): .+$")
 FIXED_ERROR_REGEX = re.compile(r"^fixed-error: E[0-9]{4}$")
-BURDIN_TEST_COUNTS_REGEX = re.compile(r"^burdin-test passed=([0-9]+) failed=([0-9]+)(?: ignored=([0-9]+))?$")
+CARROT_TEST_COUNTS_REGEX = re.compile(r"^carrot-test passed=([0-9]+) failed=([0-9]+)(?: ignored=([0-9]+))?$")
 TEST_ITEM_REGEX = re.compile(rb"^\s*test \"")
 # A converted folder holds a unit package, `<folder>/unit`, with its run-and-compare programs as `test` items
 # (issue #1145), and README.md's "Unit packages" table lists it with `all`. A `run` or `run-abort` program left in it
@@ -63,21 +63,21 @@ def codes_in(lines) -> set:
 
 
 def package_of(path: Path, tests_dir: Path):
-    """The package directory a test file belongs to (the nearest ancestor with a burdin.toml inside tests/), or None
+    """The package directory a test file belongs to (the nearest ancestor with a carrot.toml inside tests/), or None
     for a one-file test."""
     directory = path.parent
     while directory != tests_dir and directory != directory.parent:
-        if (directory / "burdin.toml").is_file():
+        if (directory / "carrot.toml").is_file():
             return directory
         directory = directory.parent
     return None
 
 
 def test_items(path: Path, tests_dir: Path) -> int:
-    """The `test` items a `burdin test` run of this test's target declares: every line that starts `test "` in the
-    file, or in every `.bd` file under the package's `src` directory."""
+    """The `test` items a `carrot test` run of this test's target declares: every line that starts `test "` in the
+    file, or in every `.ct` file under the package's `src` directory."""
     package = package_of(path, tests_dir)
-    sources = [path] if package is None else sorted((package / "src").rglob("*.bd"))
+    sources = [path] if package is None else sorted((package / "src").rglob("*.ct"))
     return sum(
         1
         for source in sources
@@ -111,11 +111,11 @@ def unit_table(readme, tests_dir: Path, problems):
             continue
         folder = match.group(1)
         listed.add(folder)
-        if not (tests_dir / folder / UNIT_PACKAGE / "burdin.toml").is_file():
-            problems.append(f"README.md: {folder}/{UNIT_PACKAGE} is listed but has no burdin.toml")
+        if not (tests_dir / folder / UNIT_PACKAGE / "carrot.toml").is_file():
+            problems.append(f"README.md: {folder}/{UNIT_PACKAGE} is listed but has no carrot.toml")
         if match.group(3) == "all":
             converted.add(folder)
-    for manifest in sorted(tests_dir.glob(f"*/{UNIT_PACKAGE}/burdin.toml")):
+    for manifest in sorted(tests_dir.glob(f"*/{UNIT_PACKAGE}/carrot.toml")):
         folder = manifest.parent.parent.name
         if folder not in listed:
             problems.append(f"{folder}/{UNIT_PACKAGE}: a unit package missing from README.md's \"Unit packages\" table")
@@ -157,8 +157,8 @@ def main() -> int:
     used = set()
 
     files = []
-    for path in sorted(tests_dir.rglob("*.bd"), key=lambda p: p.as_posix()):
-        if path.suffix != ".bd":
+    for path in sorted(tests_dir.rglob("*.ct"), key=lambda p: p.as_posix()):
+        if path.suffix != ".ct":
             continue  # GNU grep's --include is case-sensitive, even on Windows
         data = path.read_bytes()
         if any(line.startswith(b"//@ ") for line in data.replace(b"\r", b"").split(b"\n")):
@@ -215,12 +215,12 @@ def main() -> int:
                 problems.append(f"{rel}: {primary} needs at least one //~ marker")
             if n_expected > 0:
                 problems.append(f"{rel}: {primary} must not have //> lines")
-        elif primary == "burdin-test":
+        elif primary == "carrot-test":
             counts_match = next(
                 (
                     match
                     for match in (
-                        BURDIN_TEST_COUNTS_REGEX.match(directive.decode("ascii", "replace")) for directive in directives
+                        CARROT_TEST_COUNTS_REGEX.match(directive.decode("ascii", "replace")) for directive in directives
                     )
                     if match
                 ),
@@ -228,19 +228,19 @@ def main() -> int:
             )
             package = package_of(path, tests_dir)
             if counts_match is None:
-                problems.append(f"{rel}: burdin-test needs passed=N failed=M [ignored=N]")
-            elif package is not None and (package / "build.bd").is_file():
+                problems.append(f"{rel}: carrot-test needs passed=N failed=M [ignored=N]")
+            elif package is not None and (package / "build.ct").is_file():
                 pass  # a build script may generate test items (spec/build-scripts.md, BS4)
             elif any(tok in path.read_bytes() for tok in (b"#[case(", b"#[values(", b"#[cases_from(", b"#[files(")):
                 pass  # parameterized/file-driven tests expand into multiple cases at compile time (#1219, #1234)
             else:
-                # A burdin-test case states its exact test count, so a test that is dropped or not discovered fails
+                # A carrot-test case states its exact test count, so a test that is dropped or not discovered fails
                 # here as well as in the run (issue #1145).
                 declared = sum(int(group or 0) for group in counts_match.groups())
                 found = test_items(path, tests_dir)
                 if declared != found:
                     problems.append(
-                        f"{rel}: burdin-test counts {declared} tests, but the package declares {found} `test` items"
+                        f"{rel}: carrot-test counts {declared} tests, but the package declares {found} `test` items"
                     )
 
         suggests = [d.decode("utf-8", "replace") for d in directives if d.startswith(b"suggest:")]
@@ -271,8 +271,8 @@ def main() -> int:
         "compile-fail",
         "test-compile-fail",
         "bench-compile-fail",
-        "burdin-test",
-        "burdin-bench",
+        "carrot-test",
+        "carrot-bench",
         "run",
         "run-abort",
         "undecided",
@@ -303,18 +303,18 @@ def main() -> int:
         elif code not in suggested:
             problems.append(f"README.md: {code} is listed with suggestions but no test has a `//@ suggest: {code}` line")
 
-    # std/src/int.bd is generated; it must match its generator (issue #704).
+    # std/src/int.ct is generated; it must match its generator (issue #704).
     sys.path.insert(0, str(tests_dir))
     import gen_int_std
 
     if gen_int_std.OUT.read_bytes().decode("utf-8").replace(chr(13), "") != gen_int_std.render():
-        problems.append("std/src/int.bd is out of date: run python3 tests/gen_int_std.py")
+        problems.append("std/src/int.ct is out of date: run python3 tests/gen_int_std.py")
 
-    # std/src/atomic.bd is generated too (issue #217).
+    # std/src/atomic.ct is generated too (issue #217).
     import gen_atomic_std
 
     if gen_atomic_std.OUT.read_bytes().decode("utf-8").replace(chr(13), "") != gen_atomic_std.render():
-        problems.append("std/src/atomic.bd is out of date: run python3 tests/gen_atomic_std.py")
+        problems.append("std/src/atomic.ct is out of date: run python3 tests/gen_atomic_std.py")
 
     if problems:
         print()

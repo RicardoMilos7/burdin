@@ -1,0 +1,166 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Carrot",
+  "scopeName": "source.carrot",
+  "fileTypes": ["ct"],
+  "comment": "The lexical grammar of spec/grammar.md section 1. tests/check_lsp.py checks that the keywords here are exactly the lexer's (crates/carrot_syntax/src/token.rs). The language server's semantic tokens (spec/lsp.md, LS14) color names by what they resolve to.",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#chars" },
+    { "include": "#numbers" },
+    { "include": "#annotations" },
+    { "include": "#keywords" },
+    { "include": "#declarations" },
+    { "include": "#types" },
+    { "include": "#calls" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.documentation.carrot", "match": "//[/!].*$" },
+        { "name": "comment.line.double-slash.carrot", "match": "//.*$" },
+        { "name": "comment.block.carrot", "begin": "/\\*", "end": "\\*/" }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.raw.carrot",
+          "begin": "r(#*)\"",
+          "end": "\"\\1"
+        },
+        {
+          "name": "string.quoted.double.carrot",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            { "name": "constant.character.escape.carrot", "match": "\\\\[nrt0\\\\\"]" },
+            { "name": "constant.character.escape.carrot", "match": "\\{\\{|\\}\\}" },
+            {
+              "name": "meta.interpolation.carrot",
+              "begin": "\\{",
+              "end": "\\}",
+              "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.carrot" } },
+              "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.carrot" } },
+              "patterns": [{ "include": "$self" }]
+            }
+          ]
+        }
+      ]
+    },
+    "chars": {
+      "patterns": [
+        { "name": "constant.character.carrot", "match": "'(?:\\\\[nrt0\\\\']|[^'\\\\])'" }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        { "name": "constant.numeric.hex.carrot", "match": "\\b0x[0-9A-Fa-f_]+\\b" },
+        { "name": "constant.numeric.octal.carrot", "match": "\\b0o[0-7_]+\\b" },
+        { "name": "constant.numeric.binary.carrot", "match": "\\b0b[01_]+\\b" },
+        { "name": "constant.numeric.float.carrot", "match": "\\b[0-9][0-9_]*(?:\\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9_]+)\\b" },
+        { "name": "constant.numeric.float.carrot", "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*\\b" },
+        { "name": "constant.numeric.integer.carrot", "match": "\\b[0-9][0-9_]*\\b" }
+      ]
+    },
+    "annotations": {
+      "patterns": [
+        {
+          "name": "meta.annotation.carrot",
+          "begin": "#\\[",
+          "end": "\\]",
+          "beginCaptures": { "0": { "name": "punctuation.definition.annotation.begin.carrot" } },
+          "endCaptures": { "0": { "name": "punctuation.definition.annotation.end.carrot" } },
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#annotationArguments" },
+            { "name": "entity.name.function.decorator.carrot", "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b" }
+          ]
+        },
+        {
+          "begin": "^\\s*(?:(priv)\\s+)?(annotation)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "end": "(?=\\{|//)|(?<!,)$",
+          "beginCaptures": {
+            "1": { "name": "storage.modifier.carrot" },
+            "2": { "name": "keyword.declaration.annotation.carrot" },
+            "3": { "name": "entity.name.function.decorator.carrot" }
+          },
+          "patterns": [
+            { "name": "keyword.declaration.annotation.carrot", "match": "\\b(on|requires|conflicts)\\b" },
+            { "name": "storage.type.target.carrot", "match": "\\b(struct|enum|field|variant|fn|interface)\\b" },
+            { "name": "entity.name.function.decorator.carrot", "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b" }
+          ]
+        }
+      ]
+    },
+    "annotationArguments": {
+      "begin": "\\(",
+      "end": "\\)",
+      "patterns": [
+        { "name": "variable.other.property.carrot", "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*:)" },
+        { "include": "#annotationArguments" },
+        { "include": "$self" }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.carrot",
+          "match": "\\b(break|continue|else|for|if|in|loop|match|orelse|return|while)\\b"
+        },
+        {
+          "name": "keyword.declaration.carrot",
+          "match": "\\b(const|enum|error|extern|fn|impl|interface|let|struct|type|use)\\b"
+        },
+        {
+          "name": "storage.modifier.carrot",
+          "match": "\\b(any|mut|own|priv|unsafe|where)\\b"
+        },
+        { "name": "keyword.operator.cast.carrot", "match": "\\b(as)\\b" },
+        { "name": "constant.language.boolean.carrot", "match": "\\b(false|true)\\b" },
+        { "name": "variable.language.self.carrot", "match": "\\b(self|Self)\\b" }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": { "1": { "name": "keyword.declaration.carrot" }, "2": { "name": "entity.name.function.carrot" } }
+        },
+        {
+          "match": "\\b(struct|enum|interface|type|error)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": { "1": { "name": "keyword.declaration.carrot" }, "2": { "name": "entity.name.type.carrot" } }
+        },
+        {
+          "match": "^\\s*(test)\\s+(?=\")",
+          "captures": { "1": { "name": "keyword.declaration.test.carrot" } }
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "support.type.primitive.carrot",
+          "match": "\\b(bool|char|str|f32|f64|i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize)\\b"
+        },
+        { "name": "entity.name.type.carrot", "match": "\\b[A-Z][A-Za-z0-9_]*\\b" }
+      ]
+    },
+    "calls": {
+      "patterns": [
+        {
+          "match": "\\b([a-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+          "captures": { "1": { "name": "entity.name.function.call.carrot" } }
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        { "name": "keyword.operator.range.carrot", "match": "\\.\\.=?" },
+        { "name": "keyword.operator.carrot", "match": "=>|==|!=|<=|>=|&&|\\|\\||<<|>>|[-+*/%&|^!<>=?@]" }
+      ]
+    }
+  }
+}

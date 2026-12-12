@@ -19,8 +19,8 @@ the longest match, so `<<=` is not `<` `<=`). `place op= value` is an expression
 ends the statement, as it does before `=`. Inside generic arguments the token `>>=` splits like `>>`, so the first `>`
 closes the arguments and `>=` is left for the rest.
 
-Witnesses: `tests/compound_assign/unit/src/all_operators.bd` (every operator on a `let`, a field, and an element),
-`tests/compound_assign/newline_before_operator.bd` (E0001 at the operator on its own line).
+Witnesses: `tests/compound_assign/unit/src/all_operators.ct` (every operator on a `let`, a field, and an element),
+`tests/compound_assign/newline_before_operator.ct` (E0001 at the operator on its own line).
 
 ## CA2. Meaning on built-in types
 
@@ -34,10 +34,10 @@ index is computed. The place's address is computed once, so `v[next()] += 1` cal
 
 This order is the same on every type: a raw C pointer (CA3) and a user type or a type parameter (CA5) follow it too.
 
-Witnesses: `tests/compound_assign/unit/src/all_operators.bd` (results), `tests/compound_assign/unit/src/evaluation_order.bd` (the order and
-the single evaluation of the place, on a built-in element, a user type, and a raw C pointer), `tests/compound_assign/overflow_aborts.bd` and `tests/compound_assign/unit/src/divide_by_zero_aborts.bd` (the
-panics), `tests/compound_assign/unit/src/shift_aborts.bd` (the shift panic), `tests/compound_assign/unit/src/shifts.bd` (shift amounts of
-several integer types and an arithmetic `>>=` on a signed value), `tests/compound_assign/overflow_wraps_release.bd`
+Witnesses: `tests/compound_assign/unit/src/all_operators.ct` (results), `tests/compound_assign/unit/src/evaluation_order.ct` (the order and
+the single evaluation of the place, on a built-in element, a user type, and a raw C pointer), `tests/compound_assign/overflow_aborts.ct` and `tests/compound_assign/unit/src/divide_by_zero_aborts.ct` (the
+panics), `tests/compound_assign/unit/src/shift_aborts.ct` (the shift panic), `tests/compound_assign/unit/src/shifts.ct` (shift amounts of
+several integer types and an arithmetic `>>=` on a signed value), `tests/compound_assign/overflow_wraps_release.ct`
 (the release wrap).
 
 ## CA3. Operand types on built-in types
@@ -51,14 +51,14 @@ The place and the value are checked as the binary operator checks its operands:
 A mismatch is E0003 at the value, or at the place for a place of the wrong kind. A literal on the right takes the type of
 the place (`x += 1` with `x: u8` is a `u8` addition).
 
-A raw C pointer takes the pointer offset of its binary form (issue #72, `tests/m08_modules/unit/src/cptr_operations.bd`):
+A raw C pointer takes the pointer offset of its binary form (issue #72, `tests/m08_modules/unit/src/cptr_operations.ct`):
 `p += n` and `p -= n`, with `n` an integer of any integer type, store `p + n` and `p - n`, the address `n` elements on
 or back. Any other operator, an offset that is not an integer, and a pointer on the right (`p - q` is an `isize`, not
 a pointer) are E0003.
 
-Witnesses: `tests/compound_assign/type_errors.bd` (E0003 for each kind of mismatch),
-`tests/compound_assign/unit/src/raw_pointer.bd` (test: `+=` and `-=` with offsets of several integer types), and
-`tests/compound_assign/raw_pointer_type.bd` (E0003 for a float offset, `*=`, and a pointer on the right).
+Witnesses: `tests/compound_assign/type_errors.ct` (E0003 for each kind of mismatch),
+`tests/compound_assign/unit/src/raw_pointer.ct` (test: `+=` and `-=` with offsets of several integer types), and
+`tests/compound_assign/raw_pointer_type.ct` (E0003 for a float offset, `*=`, and a pointer on the right).
 
 ## CA4. Places
 
@@ -67,8 +67,8 @@ one, that is mutable. A place that is not mutable, or an expression that is not 
 compound assignment writes its place, so it is subject to the same exclusivity rules as `=`: a live borrow of the place
 conflicts with it (E0111).
 
-Witnesses: `tests/compound_assign/immutable_place.bd` (E0005 for a `let` binding and a parameter that is not `mut`),
-`tests/compound_assign/borrow_conflict.bd` (E0111).
+Witnesses: `tests/compound_assign/immutable_place.ct` (E0005 for a `let` binding and a parameter that is not `mut`),
+`tests/compound_assign/borrow_conflict.ct` (E0111).
 
 ## CA5. User types and type parameters: the operator's interface
 
@@ -88,23 +88,23 @@ operator with the interface it names (`Add` for `+=`, `Sub` for `-=`, `Mul` for 
 - A type parameter follows the same rule through its bounds: `T: Add` makes `x += y` valid in a generic body, and a
   type parameter without the bound is E0141.
 
-Witnesses: `tests/compound_assign/unit/src/overloaded.bd` (test: the operator, `a += a`, the value is not moved, and the result
-replaces the place), `tests/compound_assign/unit/src/overloaded_place_once.bd` (test: the place's index runs once, and
-the old value and a temporary operand drop once each), `tests/compound_assign/unit/src/evaluation_order.bd` (test: the
+Witnesses: `tests/compound_assign/unit/src/overloaded.ct` (test: the operator, `a += a`, the value is not moved, and the result
+replaces the place), `tests/compound_assign/unit/src/overloaded_place_once.ct` (test: the place's index runs once, and
+the old value and a temporary operand drop once each), `tests/compound_assign/unit/src/evaluation_order.ct` (test: the
 order of CA2 on a user type),
-`tests/compound_assign/overloaded_errors.bd` (E0005 on an immutable place, E0003 for `<<=`, E0003 for a value of another
-type), `tests/m19_operators/compound_assignment.bd` (a struct without `Add`, E0141),
-`tests/compound_assign/unit/src/generic_overloaded.bd` (test: `T: Add`), `tests/compound_assign/generic_no_bound.bd` (E0141).
+`tests/compound_assign/overloaded_errors.ct` (E0005 on an immutable place, E0003 for `<<=`, E0003 for a value of another
+type), `tests/m19_operators/compound_assignment.ct` (a struct without `Add`, E0141),
+`tests/compound_assign/unit/src/generic_overloaded.ct` (test: `T: Add`), `tests/compound_assign/generic_no_bound.ct` (E0141).
 
 A place of a built-in type that has no operator (`String`, `List`, a tuple, an array) is E0003, as `+` on those types is
-(`tests/compound_assign/type_errors.bd`).
+(`tests/compound_assign/type_errors.ct`).
 
 ## CA6. Constant evaluation
 
 A compound assignment inside a `const` initializer runs in the compile-time interpreter with the same rules as the run-time form:
 the same operators, the same overflow and division panics, and the same order (`spec/const-eval.md`, CE1).
 
-Witness: `tests/compound_assign/unit/src/const.bd`.
+Witness: `tests/compound_assign/unit/src/const.ct`.
 
 ## Tests
 

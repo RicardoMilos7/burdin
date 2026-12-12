@@ -2,12 +2,12 @@
 """Checks the `protobuf` official package (stage 3, issue #539).
 
 Runs:
-  * `burdin test packages/protobuf` (debug and --release)
-  * an end-to-end `build.bd` code-generation package that compiles
-    `tests/protobuf/conformance.proto` into a Burdin module and verifies
+  * `carrot test packages/protobuf` (debug and --release)
+  * an end-to-end `build.ct` code-generation package that compiles
+    `tests/protobuf/conformance.proto` into a Carrot module and verifies
     wire-format round-trips, canonical Proto3 JSON mapping, unknown-field
     preservation, merge semantics, well-known types, malformed-input errors,
-    and `burdin.lock` pinning with `source = "official"`.
+    and `carrot.lock` pinning with `source = "official"`.
 """
 
 import os
@@ -149,32 +149,32 @@ def run_cmd(cmd: list[str], cwd: Path, env: dict[str, str]) -> subprocess.Comple
 
 
 def main() -> int:
-    burdin = harness.require_burdin()
+    carrot = harness.require_carrot()
     env = os.environ.copy()
-    env["BURDIN_PACKAGES"] = str(PACKAGES)
+    env["CARROT_PACKAGES"] = str(PACKAGES)
 
     # 1. Package unit tests (debug and release).
     for flags in ([], ["--release"]):
-        r = run_cmd([str(burdin), "test", str(PACKAGES / "protobuf"), *flags], ROOT, env)
+        r = run_cmd([str(carrot), "test", str(PACKAGES / "protobuf"), *flags], ROOT, env)
         label = " ".join(flags) or "debug"
-        check(r.returncode == 0, f"burdin test packages/protobuf ({label}) failed:\n{r.stdout}\n{r.stderr}")
+        check(r.returncode == 0, f"carrot test packages/protobuf ({label}) failed:\n{r.stdout}\n{r.stderr}")
 
-    # 2. End-to-end build.bd codegen + fixture conformance runner.
+    # 2. End-to-end build.ct codegen + fixture conformance runner.
     with tempfile.TemporaryDirectory() as tmp:
         pkg = Path(tmp) / "proto_consumer"
         (pkg / "src").mkdir(parents=True)
         (pkg / "proto").mkdir(parents=True)
-        (pkg / "burdin.toml").write_text(
+        (pkg / "carrot.toml").write_text(
             '[package]\nname = "proto_consumer"\nversion = "0.1.0"\nedition = "2027"\n',
             encoding="utf-8",
         )
         shutil.copyfile(FIXTURES / "conformance.proto", pkg / "proto" / "conformance.proto")
-        (pkg / "build.bd").write_text(BUILD_BD, encoding="utf-8")
-        (pkg / "src" / "main.bd").write_text(MAIN_BD, encoding="utf-8")
+        (pkg / "build.ct").write_text(BUILD_BD, encoding="utf-8")
+        (pkg / "src" / "main.ct").write_text(MAIN_BD, encoding="utf-8")
 
         r = run_cmd(
             [
-                str(burdin),
+                str(carrot),
                 "run",
                 str(pkg),
                 "--",
@@ -187,16 +187,16 @@ def main() -> int:
         )
         check(
             r.returncode == 0 and "protobuf conformance ok" in r.stdout,
-            f"protobuf build.bd conformance failed:\nstdout:\n{r.stdout}\nstderr:\n{r.stderr}",
+            f"protobuf build.ct conformance failed:\nstdout:\n{r.stdout}\nstderr:\n{r.stderr}",
         )
 
-        lock_path = pkg / "burdin.lock"
-        check(lock_path.exists(), "burdin.lock was not generated")
+        lock_path = pkg / "carrot.lock"
+        check(lock_path.exists(), "carrot.lock was not generated")
         if lock_path.exists():
             lock_text = lock_path.read_text(encoding="utf-8")
             check(
                 'name = "protobuf"' in lock_text and 'source = "official"' in lock_text,
-                f"burdin.lock missing official protobuf pin:\n{lock_text}",
+                f"carrot.lock missing official protobuf pin:\n{lock_text}",
             )
 
     if problems:

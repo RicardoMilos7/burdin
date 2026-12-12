@@ -1,9 +1,9 @@
 # mysql
 
-A MySQL and MariaDB client in pure Burdin (stage 3, issue #269; `spec/databases.md`, MY1-MY9). `use mysql` loads it;
-no `burdin.toml` entry is needed. TLS goes through `tls`, so a program that uses it links OpenSSL 3.
+A MySQL and MariaDB client in pure Carrot (stage 3, issue #269; `spec/databases.md`, MY1-MY9). `use mysql` loads it;
+no `carrot.toml` entry is needed. TLS goes through `tls`, so a program that uses it links OpenSSL 3.
 
-```burdin
+```carrot
 use db.{Connection, Value}
 use mysql
 

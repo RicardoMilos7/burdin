@@ -12,11 +12,11 @@ fails, the package rolls back the mode changes before returning the error.
 
 ## Returning to the prompt
 
-An early return with `?` drops the session. On a Burdin panic, the runtime
+An early return with `?` drops the session. On a Carrot panic, the runtime
 restores the console before printing the diagnostic. This example deliberately
 panics so you can check that the message appears on the main screen.
 
-```burdin
+```carrot
 use tui.Session
 
 fn main(): Result<()> {
@@ -45,7 +45,7 @@ task, and restore the terminal.
 Raw mode delivers Ctrl-C as a key event. To exit on Ctrl-C or Escape, handle
 both in the same branch of the event loop.
 
-```burdin fragment
+```carrot fragment
 Event.Input(Input.Key(key)) => {
     if key.code == KeyCode.Escape || (key.modifiers.control && key.code == KeyCode.Char('c')) {
         break
@@ -58,9 +58,9 @@ and bracketed paste. Windows console hosts can supply clipboard text as
 individual key records. A paste event requires the input protocol to supply
 paste boundaries.
 
-Run the [events example](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/events.bd)
+Run the [events example](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/events.ct)
 from the repository in a terminal.
 
 ```sh
-burdin run packages/tui/examples/events.bd
+carrot run packages/tui/examples/events.ct
 ```

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Checks `-q/--quiet` and `-v/--verbose` on `burdin build`, `burdin run`, and `burdin check` (issue #799,
+"""Checks `-q/--quiet` and `-v/--verbose` on `carrot build`, `carrot run`, and `carrot check` (issue #799,
 `spec/build-tool.md`, BT8).
 
-Needs a built driver. BURDIN selects it, like tests/run_tests.py.
+Needs a built driver. CARROT selects it, like tests/run_tests.py.
 
 The fixture packages are under tests/verbosity/: `clean` prints a line, `warn` compiles with one warning (E0215),
-`bad` has that warning and one error (E0002), and `units` has eight functions, so `BURDIN_CODEGEN_UNITS=4` splits
+`bad` has that warning and one error (E0002), and `units` has eight functions, so `CARROT_CODEGEN_UNITS=4` splits
 it into four codegen units. Each run copies the fixtures into a fresh directory, so no cached executable is reused
 unless a check asks for one.
 
@@ -39,7 +39,7 @@ def check(condition: bool, message: str) -> None:
         problems.append(message)
 
 
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 FIXTURES = Path(__file__).resolve().parent / "verbosity"
 GOLDEN = FIXTURES / "golden"
 
@@ -79,14 +79,14 @@ def clean_env(**extra):
     env = {
         key: value
         for key, value in os.environ.items()
-        if key not in ("COLUMNS", "BURDIN_JOBS", "BURDIN_CODEGEN_UNITS", "NO_COLOR", "FORCE_HYPERLINK")
+        if key not in ("COLUMNS", "CARROT_JOBS", "CARROT_CODEGEN_UNITS", "NO_COLOR", "FORCE_HYPERLINK")
     }
     env.update(extra)
     return env
 
 
 def fresh_fixture(work: Path, name: str, label: str) -> str:
-    """Copies fixture `name` into `work` under `label` and returns the directory name to pass to burdin."""
+    """Copies fixture `name` into `work` under `label` and returns the directory name to pass to carrot."""
     shutil.copytree(FIXTURES / name, work / label)
     return label
 
@@ -113,31 +113,31 @@ def units_of(stderr: str) -> list:
     return [(int(m.group(1)), int(m.group(2))) for line in stderr.split("\n") if (m := UNIT_LINE.match(line))]
 
 
-with harness.temporary_dir("burdin-verbosity-") as work:
+with harness.temporary_dir("carrot-verbosity-") as work:
     # --- The help lists the two flags of each command --------------------------------------------------
     for command in ("build", "run", "check"):
-        result = harness.run([burdin, command, "--help"], env=clean_env())
+        result = harness.run([carrot, command, "--help"], env=clean_env())
         text = harness.text(result.stdout)
-        check(result.returncode == 0, f"`burdin {command} --help` exited {result.returncode}")
-        check("-q, --quiet" in text and "-v, --verbose" in text, f"`burdin {command} --help` lacks -q or -v")
+        check(result.returncode == 0, f"`carrot {command} --help` exited {result.returncode}")
+        check("-q, --quiet" in text and "-v, --verbose" in text, f"`carrot {command} --help` lacks -q or -v")
 
     # --- -q on success: nothing is printed, and the warning is left out -------------------------------
     warn = fresh_fixture(work, "warn", "warn")
-    control = harness.run([burdin, "build", warn, "-o", work / "control", "--color", "never"], cwd=work, env=clean_env())
+    control = harness.run([carrot, "build", warn, "-o", work / "control", "--color", "never"], cwd=work, env=clean_env())
     check("warning[E0215]" in harness.text(control.stderr), "the control build did not print the warning")
-    quiet = harness.run([burdin, "build", warn, "-o", work / "quiet", "-q"], cwd=work, env=clean_env())
+    quiet = harness.run([carrot, "build", warn, "-o", work / "quiet", "-q"], cwd=work, env=clean_env())
     check(quiet.returncode == 0, f"`build -q` of a warning-only package exited {quiet.returncode}")
     check(quiet.stdout == b"" and quiet.stderr == b"", f"`build -q` printed output: {quiet.stderr!r}")
     check(harness.executable_in(work, "quiet").is_file(), "`build -q` wrote no executable")
 
-    checkq = harness.run([burdin, "check", warn, "-q"], cwd=work, env=clean_env())
+    checkq = harness.run([carrot, "check", warn, "-q"], cwd=work, env=clean_env())
     check(checkq.returncode == 0 and checkq.stderr == b"", f"`check -q` of a warning-only package printed {checkq.stderr!r}")
 
     # --- -q on failure: the errors, exactly as the golden files say ---------------------------------
     bad = fresh_fixture(work, "bad", "bad")
     # `--width 0` keeps each message on one line: the wrap point would depend on the temporary directory's length.
     failed = harness.run(
-        [burdin, "build", bad, "-o", work / "bad-out", "-q", "--color", "never", "--width", "0"],
+        [carrot, "build", bad, "-o", work / "bad-out", "-q", "--color", "never", "--width", "0"],
         cwd=work,
         env=clean_env(),
     )
@@ -147,7 +147,7 @@ with harness.temporary_dir("burdin-verbosity-") as work:
     check("warning" not in stderr, "`build -q` printed a warning next to the errors")
 
     failed_check = harness.run(
-        [burdin, "check", bad, "-q", "--color", "never", "--width", "0"], cwd=work, env=clean_env()
+        [carrot, "check", bad, "-q", "--color", "never", "--width", "0"], cwd=work, env=clean_env()
     )
     stderr = normalize(harness.text(failed_check.stderr), work)
     check(failed_check.returncode == 1, f"`check -q` of the failing package exited {failed_check.returncode}")
@@ -155,7 +155,7 @@ with harness.temporary_dir("burdin-verbosity-") as work:
 
     # The machine formats keep their structure: JSON carries only the error, SARIF a log with no warning result.
     as_json = harness.run(
-        [burdin, "build", bad, "-o", work / "json-out", "-q", "--diagnostic-format", "json"],
+        [carrot, "build", bad, "-o", work / "json-out", "-q", "--diagnostic-format", "json"],
         cwd=work,
         env=clean_env(),
     )
@@ -163,7 +163,7 @@ with harness.temporary_dir("burdin-verbosity-") as work:
     check('"code":"E0002"' in text, "`build -q --diagnostic-format json` lost the error")
     check("E0215" not in text and '"severity":"warning"' not in text, "`-q` JSON still carries the warning")
     as_sarif = harness.run(
-        [burdin, "build", warn, "-o", work / "sarif-out", "-q", "--diagnostic-format", "sarif"],
+        [carrot, "build", warn, "-o", work / "sarif-out", "-q", "--diagnostic-format", "sarif"],
         cwd=work,
         env=clean_env(),
     )
@@ -172,7 +172,7 @@ with harness.temporary_dir("burdin-verbosity-") as work:
     check('"results":[]' in text, "the `-q` SARIF log of a warning-only package has results")
     check('"ruleId":"E0215"' not in text, "`-q` SARIF still lists the warning as a result")
     as_sarif_bad = harness.run(
-        [burdin, "build", bad, "-o", work / "sarif-bad", "-q", "--diagnostic-format", "sarif"],
+        [carrot, "build", bad, "-o", work / "sarif-bad", "-q", "--diagnostic-format", "sarif"],
         cwd=work,
         env=clean_env(),
     )
@@ -183,13 +183,13 @@ with harness.temporary_dir("burdin-verbosity-") as work:
     # Each scenario that builds gets its own copy: a build leaves its executable in the package's target directory,
     # and the next build of the same package reuses it (spec/target.md).
     ran_dir = fresh_fixture(work, "clean", "clean-run")
-    ran = harness.run([burdin, "run", ran_dir, "-q"], cwd=work, env=clean_env())
+    ran = harness.run([carrot, "run", ran_dir, "-q"], cwd=work, env=clean_env())
     check(ran.returncode == 0, f"`run -q` exited {ran.returncode}")
     check(ran.stdout == b"hello\n" and ran.stderr == b"", f"`run -q`: stdout {ran.stdout!r}, stderr {ran.stderr!r}")
 
     # --- -v on success: each phase once, in order, and the codegen units after the codegen phase ----
     clean = fresh_fixture(work, "clean", "clean")
-    verbose = harness.run([burdin, "build", clean, "-o", work / "verbose-out", "-v"], cwd=work, env=clean_env())
+    verbose = harness.run([carrot, "build", clean, "-o", work / "verbose-out", "-v"], cwd=work, env=clean_env())
     stderr = harness.text(verbose.stderr)
     lines = stderr.split("\n")
     check(verbose.returncode == 0, f"`build -v` exited {verbose.returncode}")
@@ -199,7 +199,7 @@ with harness.temporary_dir("burdin-verbosity-") as work:
     check(units_of(stderr) == [(1, 1)], f"`build -v` of an unsplit program: units {units_of(stderr)}")
 
     # A second build of the same package reuses the executable without running the front end (TG4, issue #1122).
-    cached = harness.run([burdin, "build", clean, "-o", work / "verbose-out2", "-v"], cwd=work, env=clean_env())
+    cached = harness.run([carrot, "build", clean, "-o", work / "verbose-out2", "-v"], cwd=work, env=clean_env())
     stderr = harness.text(cached.stderr)
     check(cached.returncode == 0, f"the cached `build -v` exited {cached.returncode}")
     check(
@@ -210,7 +210,7 @@ with harness.temporary_dir("burdin-verbosity-") as work:
 
     # `check -v` has the front end's phases and no codegen, with the five front-end sub-phases under parse and check.
     check_dir = fresh_fixture(work, "clean", "clean-check")
-    check_verbose = harness.run([burdin, "check", check_dir, "-v"], cwd=work, env=clean_env())
+    check_verbose = harness.run([carrot, "check", check_dir, "-v"], cwd=work, env=clean_env())
     stderr = harness.text(check_verbose.stderr)
     check(check_verbose.returncode == 0, f"`check -v` exited {check_verbose.returncode}")
     check(
@@ -234,12 +234,12 @@ with harness.temporary_dir("burdin-verbosity-") as work:
 
     # `run -v` prints the same phases on standard error and the program's output on standard output.
     run_dir = fresh_fixture(work, "clean", "clean-run-verbose")
-    ran_verbose = harness.run([burdin, "run", run_dir, "-v"], cwd=work, env=clean_env())
+    ran_verbose = harness.run([carrot, "run", run_dir, "-v"], cwd=work, env=clean_env())
     check(ran_verbose.stdout == b"hello\n", f"`run -v` changed the program's output: {ran_verbose.stdout!r}")
     check(phases_of(harness.text(ran_verbose.stderr)) == PHASES, "`run -v` does not print the phases of a run")
 
     # --- -v on failure: the phases up to the failure, and the errors -------------------------------
-    failed_verbose = harness.run([burdin, "build", bad, "-o", work / "bad-verbose", "-v"], cwd=work, env=clean_env())
+    failed_verbose = harness.run([carrot, "build", bad, "-o", work / "bad-verbose", "-v"], cwd=work, env=clean_env())
     stderr = harness.text(failed_verbose.stderr)
     check(failed_verbose.returncode == 1, f"`build -v` of the failing package exited {failed_verbose.returncode}")
     check(phases_of(stderr) == PHASES[:4], f"`build -v` of a failing package: phases {phases_of(stderr)}")
@@ -250,9 +250,9 @@ with harness.temporary_dir("burdin-verbosity-") as work:
     for jobs in ("1", "8"):
         units_dir = fresh_fixture(work, "units", f"units-{jobs}")
         result = harness.run(
-            [burdin, "build", units_dir, "-o", work / f"units-{jobs}-out", "-v", "-j", jobs],
+            [carrot, "build", units_dir, "-o", work / f"units-{jobs}-out", "-v", "-j", jobs],
             cwd=work,
-            env=clean_env(BURDIN_CODEGEN_UNITS="4"),
+            env=clean_env(CARROT_CODEGEN_UNITS="4"),
         )
         stderr = harness.text(result.stderr)
         check(result.returncode == 0, f"`build -v -j {jobs}` of the units package exited {result.returncode}")
@@ -270,18 +270,18 @@ with harness.temporary_dir("burdin-verbosity-") as work:
     usage = [
         (["build", clean, "-q", "-v"], "conflict"),
         (["check", clean, "-q", "-v"], "conflict"),
-        (["test", clean, "-q"], "only valid for `burdin build`"),
-        (["bench", clean, "-q"], "only valid for `burdin build`"),
-        (["fuzz", clean, "target", "-v"], "only valid for `burdin build`"),
+        (["test", clean, "-q"], "only valid for `carrot build`"),
+        (["bench", clean, "-q"], "only valid for `carrot build`"),
+        (["fuzz", clean, "target", "-v"], "only valid for `carrot build`"),
         (["build", clean, "--quiet=yes"], "takes no value"),
     ]
     for argv, expected in usage:
         # Only `build` takes -o; the other commands must reject the flag they do not know, not the one under test.
         extra = ["-o", "usage-out"] if argv[0] == "build" else []
-        result = harness.run([burdin, *argv, *extra], cwd=work, env=clean_env())
+        result = harness.run([carrot, *argv, *extra], cwd=work, env=clean_env())
         stderr = harness.text(result.stderr)
-        check(result.returncode == 2, f"`burdin {' '.join(argv)}` exited {result.returncode}, expected 2")
-        check(expected in stderr, f"`burdin {' '.join(argv)}` did not say `{expected}`: {stderr[:200]!r}")
+        check(result.returncode == 2, f"`carrot {' '.join(argv)}` exited {result.returncode}, expected 2")
+        check(expected in stderr, f"`carrot {' '.join(argv)}` did not say `{expected}`: {stderr[:200]!r}")
 
 if problems:
     for problem in problems:

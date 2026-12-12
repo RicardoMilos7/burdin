@@ -1,19 +1,19 @@
-# Packages: dependencies, `burdin.lock`, and `burdin add`
+# Packages: dependencies, `carrot.lock`, and `carrot add`
 
-A package's `burdin.toml` names its dependencies; a dependency comes from a directory (`path`), from a git
-repository (`git`), or from the official packages that ship with the compiler (`use <name>`), and `burdin.lock`
+A package's `carrot.toml` names its dependencies; a dependency comes from a directory (`path`), from a git
+repository (`git`), or from the official packages that ship with the compiler (`use <name>`), and `carrot.lock`
 records the exact packages a build used, so the same checkout builds the same program tomorrow and on another
-machine. `burdin add` edits the manifest and the lockfile together (stage 3; issues
+machine. `carrot add` edits the manifest and the lockfile together (stage 3; issues
 #238 and #239). Features, dev-dependencies, and platform-specific dependencies (issues #340 and #341) select which of
 those dependencies a build loads (PKG19-PKG33). This file is the exact behavior, with a rule ID for each point and the
 tests that cover it.
 
 The pieces live where the behavior belongs: the manifest parser and the lockfile format in the package loader
-(`crates/burdin_query/src/package.rs`, `crates/burdin_query/src/lockfile.rs`), which reads a git dependency from the
-checkout the lockfile pins and never fetches; resolution, the git cache, the checksum, and `burdin add` in the new
-crate `burdin_pkg` (`git.rs`, `resolve.rs`, `add.rs`, `sha256.rs`); and the command line in the driver
-(`crates/burdin_driver/src/add.rs`, and `sync_dependencies` in `main.rs`). The black-box check is
-`tests/check_packages.py`, run by every CI job with a built driver; `crates/burdin_pkg/tests/git.rs` and the unit
+(`crates/carrot_query/src/package.rs`, `crates/carrot_query/src/lockfile.rs`), which reads a git dependency from the
+checkout the lockfile pins and never fetches; resolution, the git cache, the checksum, and `carrot add` in the new
+crate `carrot_pkg` (`git.rs`, `resolve.rs`, `add.rs`, `sha256.rs`); and the command line in the driver
+(`crates/carrot_driver/src/add.rs`, and `sync_dependencies` in `main.rs`). The black-box check is
+`tests/check_packages.py`, run by every CI job with a built driver; `crates/carrot_pkg/tests/git.rs` and the unit
 tests of both crates run under `cargo test --workspace`.
 
 ## The decisions
@@ -32,7 +32,7 @@ tests of both crates run under `cargo test --workspace`.
   different compiler brings different files, and the lockfile says so (PKG17).
 - **A path-only graph needs no lockfile.** There is nothing to pin, so a build does not create one, which keeps the
   example and test packages free of generated files. A graph with a git or an official package has something to
-  pin, so a build writes one. Once a lockfile exists (or `burdin add` writes one) it is kept current (PKG6).
+  pin, so a build writes one. Once a lockfile exists (or `carrot add` writes one) it is kept current (PKG6).
 - **Every build keeps the lockfile current; `--locked` turns that into a check.** Like cargo: a build rewrites a
   lockfile that no longer matches the manifests, and `--locked` (for CI) fails instead and says why (PKG8).
 
@@ -51,28 +51,28 @@ the compiler does not know are ignored, so a newer manifest loads. A script's in
 SC3) and `[rust.crates]` take only paths. Tests: the loader's unit tests (`git_dependency_forms`,
 `invalid_dependency_tables_are_rejected`, `scripts_and_rust_crates_take_only_paths`).
 
-**PKG3. The git cache.** Git dependencies are kept under the Burdin home (`BURDIN_HOME`, otherwise the platform's
+**PKG3. The git cache.** Git dependencies are kept under the Carrot home (`CARROT_HOME`, otherwise the platform's
 application-data directory; `spec/scripts.md` SC6): `git/db/<key>` is a bare clone of the repository, and
 `git/checkouts/<key>/<commit>` holds one commit's files, without a `.git` directory. `<key>` is the repository's last
 path segment and a hash of its URL. A clone or checkout is written beside its final name and renamed, so an
 interrupted one is never mistaken for a finished one. Git runs with line-ending conversion off, so a checkout has the
-committed bytes on every platform. Tests: `crates/burdin_pkg/tests/git.rs`, `tests/check_packages.py`.
+committed bytes on every platform. Tests: `crates/carrot_pkg/tests/git.rs`, `tests/check_packages.py`.
 
 **PKG4. Resolving a reference.** A reference that the lockfile does not pin resolves now: the bare clone is fetched
 (every branch and tag), then the default branch is the clone's `HEAD`, a branch is `refs/heads/<b>`, a tag is
 `refs/tags/<t>`, and a rev is any commit name git accepts (a rev the clone already has needs no fetch). A reference
 the repository does not have is an error: `<url> has no tag nope`. Tests: `tests/check_packages.py`.
 
-## `burdin.lock`
+## `carrot.lock`
 
-**PKG5. The format.** The lockfile sits beside the entry package's `burdin.toml`, or, for a member of a
+**PKG5. The format.** The lockfile sits beside the entry package's `carrot.toml`, or, for a member of a
 manifest-level workspace, beside the *workspace root's* manifest: one lockfile records the whole workspace graph
-(`spec/workspaces.md`, WS14). It is a TOML file that burdin
+(`spec/workspaces.md`, WS14). It is a TOML file that carrot
 writes and reads itself: a header comment, `version = 1`, and one `[[package]]` table per package of the graph, the
 entry package included, sorted by name:
 
 ```toml
-# burdin.lock: the exact packages this package builds with. It is generated by burdin;
+# carrot.lock: the exact packages this package builds with. It is generated by carrot;
 # do not edit it by hand.
 version = 1
 
@@ -100,13 +100,13 @@ dependencies = []
 (not `use` names). A git package also records its `git` URL, the `branch`, `tag`, or `rev` the manifest asked for
 (none for the default branch), the full `commit`, and the `checksum`. An official package records
 `source = "official"` and the `checksum` (PKG17). Rendering is deterministic, so two lockfiles
-of one graph are the same text. Tests: `crates/burdin_query/src/lockfile.rs` (`render_is_the_documented_text`,
+of one graph are the same text. Tests: `crates/carrot_query/src/lockfile.rs` (`render_is_the_documented_text`,
 `parse_reads_what_render_writes`), `tests/check_packages.py` (golden lockfiles).
 
 **PKG6. When the lockfile is written.** Before a package directory is loaded, `build`, `run`, `test`, `bench`,
 `check`, and every other command that compiles a package resolve its graph. The lockfile is written when it exists
 and no longer matches, or when there is none and the graph has a git or an official package. A graph of path
-packages with no lockfile gets none; `burdin add` always writes one. A one-file target, a script, and the language server never write
+packages with no lockfile gets none; `carrot add` always writes one. A one-file target, a script, and the language server never write
 a lockfile. Tests: `tests/check_packages.py`, `resolve.rs` (`a_path_graph_resolves_to_sorted_packages`).
 
 **PKG7. Pinning and the checksum.** A git dependency whose repository and reference the lockfile records builds
@@ -115,16 +115,16 @@ nothing until the lockfile no longer pins it. The checksum is `sha256:` and the 
 the checkout except the top-level `.git` and `target` directories (build-script output), in byte order of their
 `/`-separated relative paths, each contributing its path, a NUL, its length in decimal, a NUL, and its bytes. A
 checkout whose checksum differs from the lockfile's is an error, with or without `--locked`, that says to delete the
-checkout so it is fetched again. Tests: `tests/check_packages.py`, `crates/burdin_pkg/tests/git.rs`, `resolve.rs`
+checkout so it is fetched again. Tests: `tests/check_packages.py`, `crates/carrot_pkg/tests/git.rs`, `resolve.rs`
 (`checksums_cover_paths_and_contents_but_not_build_output`).
 
-**PKG8. `--locked`.** `burdin build`, `run`, `test`, `bench`, and `check` take `--locked`: a lockfile that would
+**PKG8. `--locked`.** `carrot build`, `run`, `test`, `bench`, and `check` take `--locked`: a lockfile that would
 change is an error (exit status 1) that names every difference, and nothing is written:
 
 ```text
-error: burdin.lock is out of date with burdin.toml, and --locked forbids updating it:
-  - `greet` is version 0.2.0 but burdin.lock records 0.1.0
-run the command without --locked to update burdin.lock
+error: carrot.lock is out of date with carrot.toml, and --locked forbids updating it:
+  - `greet` is version 0.2.0 but carrot.lock records 0.1.0
+run the command without --locked to update carrot.lock
 ```
 
 The differences are a package missing from the lockfile, a package no longer in the graph, a changed version, a
@@ -136,19 +136,19 @@ graph (there is nothing to pin) and fails for one with a git or an official pack
 
 **PKG9. The loader reads the lockfile.** The package loader finds a git dependency in the checkout of the commit the
 entry package's lockfile records for its repository and reference, everywhere in the graph. A git dependency the
-lockfile does not record, or whose checkout is missing, is a load error that says to run `burdin build`; the loader
-itself never runs git. Only an active dependency is loaded (PKG30), so only an active one needs its checkout. Tests: `crates/burdin_pkg/tests/git.rs`.
+lockfile does not record, or whose checkout is missing, is a load error that says to run `carrot build`; the loader
+itself never runs git. Only an active dependency is loaded (PKG30), so only an active one needs its checkout. Tests: `crates/carrot_pkg/tests/git.rs`.
 
 **PKG10. A lockfile from elsewhere.** A malformed lockfile is an error naming its line; a lockfile with another
 format `version` is refused (`lockfile format version 2 is not supported`) and never overwritten. Keys the compiler
 does not know are ignored. Tests: `lockfile.rs` (`malformed_lockfiles_are_rejected_with_a_line`,
 `unknown_keys_are_ignored`), `tests/check_packages.py`.
 
-## `burdin add`
+## `carrot add`
 
 ```text
-burdin add [<name>] --path <dir> [--manifest-path <path>]
-burdin add [<name>] --git <url> [--branch <b> | --tag <t> | --rev <commit>] [--manifest-path <path>]
+carrot add [<name>] --path <dir> [--manifest-path <path>]
+carrot add [<name>] --git <url> [--branch <b> | --tag <t> | --rev <commit>] [--manifest-path <path>]
 ```
 
 **PKG11. The command line.** Exactly one of `--path` and `--git`; at most one of `--branch`, `--tag`, and `--rev`,
@@ -156,9 +156,9 @@ and only with `--git`. `<name>` is the `use` name and defaults to the dependency
 identifier that is not a reserved word and not `std`. A bare name with neither source is refused: if it is an
 official package, the usage error says official packages are not declared and `use <name>` loads it (PKG15);
 otherwise, it says there is no package registry yet, names the official packages (or says there are none), and asks
-for `--path` or `--git`. `--manifest-path` names the `burdin.toml` to edit or its directory; without it, the nearest
-`burdin.toml` at or above the working directory. Usage errors exit 2 and `--help` exits 0. Tests:
-`tests/check_packages.py`, `crates/burdin_driver/src/add.rs` unit tests.
+for `--path` or `--git`. `--manifest-path` names the `carrot.toml` to edit or its directory; without it, the nearest
+`carrot.toml` at or above the working directory. Usage errors exit 2 and `--help` exits 0. Tests:
+`tests/check_packages.py`, `crates/carrot_driver/src/add.rs` unit tests.
 
 **PKG12. The manifest edit.** `--path` is relative to the working directory and is written relative to the
 manifest, with `/` separators: `greet = { path = "../greet" }`. `--git` writes the URL and the reference as given:
@@ -168,47 +168,47 @@ comment, and blank line stays, and a file with `\r\n` line endings keeps them. T
 `tests/check_packages.py` (golden manifests).
 
 **PKG13. Resolution and the report.** The dependency is resolved (a git reference to a commit, which is checked
-out), it must be a package (a `burdin.toml` at its root), and the whole graph is then resolved against the new
+out), it must be a package (a `carrot.toml` at its root), and the whole graph is then resolved against the new
 manifest, keeping every commit the lockfile already pins except the added dependency's, which builds the commit
-just resolved (so adding a branch dependency again moves it to the branch's head). Then `burdin.toml` and `burdin.lock` are written and one
+just resolved (so adding a branch dependency again moves it to the branch's head). Then `carrot.toml` and `carrot.lock` are written and one
 line is printed: `Added dependency `greet` (path ../greet)` or `Added dependency `colors` (git <url>, tag v1,
 commit 4f6c0a7e4f1f)`; `Replaced` when the name was already a dependency. Tests: `tests/check_packages.py`.
 
 **PKG14. A failed `add` changes nothing.** A missing path, a directory that is not a package, a reference the
 repository does not have, an invalid name, a package that would depend on itself, and any error resolving the graph
-exit 1 and leave `burdin.toml` and `burdin.lock` as they were. Tests: `tests/check_packages.py`.
+exit 1 and leave `carrot.toml` and `carrot.lock` as they were. Tests: `tests/check_packages.py`.
 
 ## Official packages
 
 The packages in this repository's `packages/` folder (formats such as `json` and `toml`, and later libraries) are
-official: each is an ordinary Burdin package with its own `burdin.toml` and `src/`, and they ship with the compiler
+official: each is an ordinary Carrot package with its own `carrot.toml` and `src/`, and they ship with the compiler
 (the release archive and the installers put the folder beside the executable, PKG16). They are part of the standard
 library's surface: a source imports one with `use <name>` and needs no `[dependencies]` entry (PKG15). Their version
 is the compiler's version.
 
-**PKG15. The official source.** An official package is never declared in `burdin.toml`: `name = true`,
+**PKG15. The official source.** An official package is never declared in `carrot.toml`: `name = true`,
 `name = { official = true }`, and every other attempt to name one in a dependency table are errors that say how to
 reach it instead:
 
 ```text
-error: burdin.toml:4: dependency `json`: official packages are not declared in `burdin.toml`; `use json` loads it
+error: carrot.toml:4: dependency `json`: official packages are not declared in `carrot.toml`; `use json` loads it
 ```
 
 **Implicit official dependencies.** A package that writes `use json` reaches the official `json` with no
 `[dependencies]` line; the same holds with `use json.{Value}`, `use json as j`, and `priv use json`. The compiler
-reads every `.bd` file under each loaded package's `src/` and keeps the first name of every `use` declaration that is
+reads every `.ct` file under each loaded package's `src/` and keeps the first name of every `use` declaration that is
 an official package, is not a path or git dependency the manifest already declares under that name, is not the
-package's own name, and is not one of the package's own top-level modules (a local `src/json.bd` wins). Each such name
+package's own name, and is not one of the package's own top-level modules (a local `src/json.ct` wins). Each such name
 becomes a dependency of the package with default features. The module a `use` binds hides a prelude value of the same
 name in that module: after `use args`, `args.Command.new("x")` names the package's type, not a field of `std.env`'s
-`args()` function, which stays reachable as `env.args()` (test `m08_modules/unit/src/use_hides_prelude_value.bd`). Only the packages a
+`args()` function, which stays reachable as `env.args()` (test `m08_modules/unit/src/use_hides_prelude_value.ct`). Only the packages a
 source imports join the build: an official package the program never imports is not loaded, checked, linked, or
 pinned. A one-file target is scanned by its own text. A module produced by a build script is
 not on disk when the package is loaded, so a generated module cannot bring an official package in on its own; a
 hand-written file of the package that imports it loads the package for all its modules (PKG18).
 
 An official package may import another the same way: `http`'s source writes `use tls`, so a program that uses `http`
-has `tls` in its graph, pinned in `burdin.lock` beside `http` (both with `source = "official"` and their own
+has `tls` in its graph, pinned in `carrot.lock` beside `http` (both with `source = "official"` and their own
 checksums), and links `tls`'s native libraries (PKG34); the program names `tls` itself only to `use` its types.
 A script's inline manifest (`spec/scripts.md`, SC3) and `[rust.crates]` take only paths. A version string alone stays
 reserved for a future registry (PKG2). Package names are unique in a graph (PKG1), so an official package and a path
@@ -217,19 +217,19 @@ or git package of the same name cannot be used together. Tests: the loader's uni
 that uses `http` pins `tls` too).
 
 **PKG16. Where the official packages are.** The first of these that is a directory is the root; each of its
-subdirectories that has a `burdin.toml` is the official package of that name, and no later place is searched:
+subdirectories that has a `carrot.toml` is the official package of that name, and no later place is searched:
 
-1. the directory `BURDIN_PACKAGES`, when the variable is set (and then only that one, so a mistyped value finds no
+1. the directory `CARROT_PACKAGES`, when the variable is set (and then only that one, so a mistyped value finds no
    packages instead of silently finding the installed ones);
-2. `packages/` beside the directory of the `burdin` executable (`<exe dir>/../packages`: the installed layout is
-   `bin/burdin` and `packages/`);
+2. `packages/` beside the directory of the `carrot` executable (`<exe dir>/../packages`: the installed layout is
+   `bin/carrot` and `packages/`);
 3. `packages/` in the directory of the executable (`<exe dir>/packages`: an unpacked release archive);
 4. in a debug build of the compiler only, the `packages/` folder of the repository the compiler was built from
    (a build from a checkout needs no setup; a release build embeds no build path, so releases stay reproducible).
 
 The loader and the resolver look the same way, so what resolves is what loads. An official dependency when there is
 no root is an error that lists the places looked in. Tests: the loader's unit tests
-(`official_roots_are_searched_in_order`), `tests/check_packages.py` (which sets `BURDIN_PACKAGES` to a fixture
+(`official_roots_are_searched_in_order`), `tests/check_packages.py` (which sets `CARROT_PACKAGES` to a fixture
 folder, so it does not depend on the real packages), `tests/check_release.py` (the archive and the installers).
 
 **PKG17. Pinning an official package.** An official package is a package of the lockfile like any other, with
@@ -238,7 +238,7 @@ from the compiler's directory for it. A graph with an official package has somet
 lockfile when there is none (PKG6). The files are not immutable the way a checkout is (a newer compiler brings
 newer packages), so a checksum that differs is not an error in itself: it is a difference like a changed version.
 A build without `--locked` rewrites the lockfile; `--locked` fails and says that the official package is not the
-one `burdin.lock` pinned. An official package a source imports implicitly (PKG15) is a dependency of the graph just
+one `carrot.lock` pinned. An official package a source imports implicitly (PKG15) is a dependency of the graph just
 like a declared one, so the lockfile pins it too, and the entry package's own `dependencies` list names it. Tests:
 `tests/check_packages.py` (golden lockfile, `--locked`, and the implicit dependency), `lockfile.rs`
 (`render_is_the_documented_text`), `resolve.rs` (`an_official_package_is_pinned_by_its_files`).
@@ -264,22 +264,22 @@ they get no such help. Tests: `tests/check_packages.py`, the checker's unit test
 
 ## Cleaning, packaging, vendoring, and offline builds
 
-The package tools are `burdin clean`, `burdin package`, `burdin vendor`, and the `--offline` flag. They live in the
-driver (`clean.rs`, `pack.rs`, `vendor.rs`) over the new modules of `burdin_pkg` (`archive.rs` for the archive and its
+The package tools are `carrot clean`, `carrot package`, `carrot vendor`, and the `--offline` flag. They live in the
+driver (`clean.rs`, `pack.rs`, `vendor.rs`) over the new modules of `carrot_pkg` (`archive.rs` for the archive and its
 file selection, `vendor.rs` for the copies, and `git::restore` for offline checkouts). The black-box check is
-`tests/check_package_tools.py`; `crates/burdin_pkg/tests/vendor.rs` and the unit tests of `archive.rs` run under
+`tests/check_package_tools.py`; `crates/carrot_pkg/tests/vendor.rs` and the unit tests of `archive.rs` run under
 `cargo test --workspace`.
 
-**PKG19. `burdin clean`.** `burdin clean [<dir>] [--cache]` removes the `target` directory of the package in `<dir>`
+**PKG19. `carrot clean`.** `carrot clean [<dir>] [--cache]` removes the `target` directory of the package in `<dir>`
 (default: the working directory), which holds everything a build writes: executables, generated modules and build
-script output, and the test, bench, and documentation output. `<dir>` must hold a `burdin.toml`; otherwise the command
+script output, and the test, bench, and documentation output. `<dir>` must hold a `carrot.toml`; otherwise the command
 exits 1 and says so. It prints `Removed <path>`, or `Nothing to remove: <path> does not exist`. With `--cache` it also
 removes `cache/` (compiled single-file scripts, `spec/scripts.md` SC6) and `git/` (the git cache, PKG3) under the
-Burdin home, and prints each path it removed. It never removes `vendor/` (PKG23): that copy is what an offline build
+Carrot home, and prints each path it removed. It never removes `vendor/` (PKG23): that copy is what an offline build
 needs. Cleaning a cache costs only time: the next build fetches or recompiles what it needs. Tests:
 `tests/check_package_tools.py`.
 
-**PKG20. `burdin package`.** `burdin package [<dir>]` writes an archive of the package to
+**PKG20. `carrot package`.** `carrot package [<dir>]` writes an archive of the package to
 `target/package/<name>-<version>.tar` (a USTAR tar, uncompressed; an existing archive is replaced) and prints
 `Packaged <n> files into <path> (sha256:<hex>)`, the SHA-256 of the archive (`file` when `<n>` is 1). The package needs `[package] version`:
 without one the command exits 1 and says so. The archive holds regular files only; a symbolic link among the selected
@@ -288,7 +288,7 @@ files is an error that names it. Tests: `tests/check_package_tools.py`, `archive
 **PKG21. Which files are packaged.** Without `[package] include`, every file under the package directory is selected
 except the top-level `.git`, `target`, and `vendor` directories. With `include = [...]`, only the files matching one of
 its patterns are selected, and the top-level directories above are then not excluded by default (a pattern names
-them). `exclude = [...]` removes the files matching one of its patterns from the selection. `burdin.toml` is always
+them). `exclude = [...]` removes the files matching one of its patterns from the selection. `carrot.toml` is always
 selected, and `target/package/` never is. A pattern is a `/`-separated path relative to the package: `*` matches any
 run of characters within one path segment, `?` one character, and `**` as a whole segment matches zero or more
 segments. A pattern matches a file when it matches the file's path or the path of a directory containing it, so
@@ -305,25 +305,25 @@ that fits neither is an error naming the file. The archive ends with two zero bl
 (`tar_header_layout`, `identical_trees_give_identical_bytes`), `tests/check_package_tools.py` (repacking after the
 modification times change gives the same checksum).
 
-**PKG23. `burdin vendor`.** `burdin vendor [<dir>]` resolves the package's graph as a build does (writing
-`burdin.lock` when it is missing or out of date), then copies every git package of the lockfile in full into
+**PKG23. `carrot vendor`.** `carrot vendor [<dir>]` resolves the package's graph as a build does (writing
+`carrot.lock` when it is missing or out of date), then copies every git package of the lockfile in full into
 `<dir>/vendor/<name>/`: the files PKG7 hashes, that is everything except the top-level `.git` and `target`. Each copy's
 checksum must equal the lockfile's before the command succeeds. Official packages are not copied, because they ship
-with the compiler, and path packages are read where they are, as always. The directory `vendor/` is burdin's: the
-file `vendor/burdin-vendor.txt` lists the names it wrote (a header comment, then one name per line). A run removes the
+with the compiler, and path packages are read where they are, as always. The directory `vendor/` is carrot's: the
+file `vendor/carrot-vendor.txt` lists the names it wrote (a header comment, then one name per line). A run removes the
 directories that file lists and writes the current set. A `vendor/<name>` directory that the file does not list is an
-error (exit 1) that says to move it aside: burdin never overwrites or removes what it did not write. A graph with no
+error (exit 1) that says to move it aside: carrot never overwrites or removes what it did not write. A graph with no
 git package prints `No git dependencies to vendor` and removes what an earlier run wrote. The success line is
 `Vendored <n> packages into <path>` (`package` when `<n>` is 1). Like a build, vendoring fetches what the git cache lacks. Tests:
-`crates/burdin_pkg/tests/vendor.rs`, `tests/check_package_tools.py`.
+`crates/carrot_pkg/tests/vendor.rs`, `tests/check_package_tools.py`.
 
-**PKG24. `--offline`.** `burdin build`, `run`, `test`, `bench`, and `check` take `--offline`: the build contacts no
+**PKG24. `--offline`.** `carrot build`, `run`, `test`, `bench`, and `check` take `--offline`: the build contacts no
 network. A git package the lockfile pins is read from the git cache when its checkout is there, as always; when it is
 not, it is restored into the cache from `vendor/<name>` (PKG23), and the restored files are checked against the
 lockfile's checksum like any checkout (PKG7). When neither has the checkout, the command exits 1 and names both places
-and says to run `burdin vendor` with network access. A git dependency the lockfile does not record is an error under
+and says to run `carrot vendor` with network access. A git dependency the lockfile does not record is an error under
 `--offline`, because a reference cannot be resolved without the network. `--offline` combines with `--locked`.
-Tests: `crates/burdin_pkg/tests/vendor.rs`, `tests/check_package_tools.py` (the build succeeds after the cache and the
+Tests: `crates/carrot_pkg/tests/vendor.rs`, `tests/check_package_tools.py` (the build succeeds after the cache and the
 source repository are deleted, and fails without a vendored copy).
 
 ## Dependency tables, features, and targets
@@ -343,17 +343,17 @@ on a dev-dependency is an error, because a feature cannot enable a dev-dependenc
 (`dependency_tables_are_parsed`), `tests/check_features.py`.
 
 **PKG26. Dev-dependencies.** The entry package's dev-dependencies are loaded by the builds that compile its tests:
-`burdin test`, `burdin bench`, `burdin fuzz`, and `burdin check --tests`. In those builds they are visible to every module
+`carrot test`, `carrot bench`, `carrot fuzz`, and `carrot check --tests`. In those builds they are visible to every module
 of the entry package, as its normal dependencies are: a test names one by its package name (`testkit.answer()`), because
 test items are stripped from a normal build while a module-level `use` would be read by every build. In every other
 build of the entry package (`build`, `run`, and `check` without `--tests`) their sources are not loaded: not read, not
-compiled, not checked, and not linked, so a dev-dependency whose source has a syntax error does not stop `burdin
+compiled, not checked, and not linked, so a dev-dependency whose source has a syntax error does not stop `carrot
 build`. Their manifests are still resolved for the lockfile (PKG33), so a missing path, an unreachable git repository,
 or a manifest that does not parse is an error in every build. A dependency's own dev-dependencies are never loaded, whatever the command: they are not part of the graph
 a dependency contributes. Tests: `tests/check_features.py`.
 
 **PKG27. Target-specific dependencies.** A `[target.'cfg(P)'...]` table applies on the host the compiler runs on, which is
-the target it builds for (`std/src/target.bd`). The predicate `P` is one of `unix` (Linux and macOS), `windows`,
+the target it builds for (`std/src/target.ct`). The predicate `P` is one of `unix` (Linux and macOS), `windows`,
 `target_os = "<os>"` (`linux`, `macos`, `windows`), `target_arch = "<arch>"` (`x86_64`, `aarch64`),
 `target_family = "unix"|"windows"`, `all(P, ...)`, `any(P, ...)`, or `not(P)`. A value that names no operating system or
 architecture the compiler knows is a valid predicate that is false. Other tables (a bare target triple, for example) are
@@ -396,8 +396,8 @@ tests (`features_unify_across_the_graph`; `target_and_dev_dependencies_are_not_r
 request), `tests/check_features.py`.
 
 **PKG31. The command line.** `build`, `run`, `check`, `test`, `bench`, and `fuzz` take `--features <list>`,
-`--no-default-features`, and `--all-features` (PKG29). A one-file target (a single `.bd` file or a script) has no features:
-these flags on one are an error with exit status 1. `burdin watch` passes them to each run it starts. Tests:
+`--no-default-features`, and `--all-features` (PKG29). A one-file target (a single `.ct` file or a script) has no features:
+these flags on one are an error with exit status 1. `carrot watch` passes them to each run it starts. Tests:
 `tests/check_features.py` (the flags and the refusal), `tests/check_watch.py` (the pass-through).
 
 **PKG32. The `features` module.** A package whose manifest has a `[features]` table, or an optional dependency, has a
@@ -410,7 +410,7 @@ const fast: bool = false
 const json: bool = true
 ```
 
-A module's declarations are importable unless marked `priv`, and Burdin has no `pub` (`spec/grammar.md`), so the
+A module's declarations are importable unless marked `priv`, and Carrot has no `pub` (`spec/grammar.md`), so the
 constants carry no visibility word. Code reads one as `use features.fast` (or `use features` and then
 `features.fast`), and in a compile-time `if` condition (`spec/const-eval.md`, CE4). The module is an ordinary module of its package: it is
 checked and documented with it. A source module named `features` in such a package is an error, because the name is
@@ -418,7 +418,7 @@ taken: rename the module. A package with neither a `[features]` table nor an opt
 and `use features` in it is an unknown module. Tests: the loader's unit tests
 (`features::tests::the_module_lists_constants_sorted_and_once`), `tests/check_features.py`.
 
-**PKG33. The lockfile pins every package a build could use.** `burdin.lock` pins the potential graph, not the active one:
+**PKG33. The lockfile pins every package a build could use.** `carrot.lock` pins the potential graph, not the active one:
 every dependency of every package the graph reaches, optional ones and every target's included, plus the entry package's
 dev-dependencies and what they reach, but never a dependency's dev-dependencies (PKG26). Features, the platform, and the
 command never change the lockfile, so one lockfile serves every platform and every feature set. Every build resolves the
@@ -450,28 +450,28 @@ contains a space is an error (`write ssl, not -lssl or a command line`). `[targe
 predicates of PKG27 (a bad predicate is an error with its line) and applies on the platform the compiler builds for.
 The tables are **additive**: a package's libraries on a platform are `[link]`'s followed by the matching target tables',
 in file order, without duplicates; a target table does not replace `[link]`. There is no `search` key: a library in an
-unusual place is found through the linker's variables (`LIBRARY_PATH`, `LIB`) or `BURDIN_CC` flags.
+unusual place is found through the linker's variables (`LIBRARY_PATH`, `LIB`) or `CARROT_CC` flags.
 
 A build links the libraries of **every package in its graph** (the entry package, dependencies, and what they reach, as
 loaded by PKG25-PKG27 and PKG30, so an inactive optional or target dependency contributes nothing). They are merged,
 without duplicates, into the list `--link-lib` makes, after the command line's and in dependency order, and the program
-links them in `burdin build`, `run`, `test` (its doc tests and `--mutate`'s mutants included), `bench`, and `fuzz`. They are part of the build's cache fingerprint, so
-changing a list relinks. `burdin check` and the other commands that do not link ignore the table. A package with no
+links them in `carrot build`, `run`, `test` (its doc tests and `--mutate`'s mutants included), `bench`, and `fuzz`. They are part of the build's cache fingerprint, so
+changing a list relinks. `carrot check` and the other commands that do not link ignore the table. A package with no
 `[link]` table is unchanged. A missing library is the linker's error, which names it. Tests: the loader's unit tests
 (`link_tables_select_libraries_by_host`), `tests/check_link.py` (a dependency's libraries reach the link and fail it by
 name, a table for another platform does not, and the manifest errors), `tests/s3_tls/link` (the `tls` package builds and
 runs against the system OpenSSL with no `--link-lib`).
 
-## Binary targets and `burdin install`
+## Binary targets and `carrot install`
 
-**PKG35. Binary targets (`[[bin]]` and `src/bin/*.bd`).** A package may declare binary targets with `[[bin]]`
-tables in `burdin.toml` (`name = "..."`, optional `path = "..."`) and by placing `.bd` files in `src/bin/<name>.bd` or
-`src/bin/<name>/main.bd`, in addition to `src/main.bd` (whose binary name is `[package] name`). Files under
-`src/bin/` are binary entry points, not library modules; when building one binary target, `src/main.bd` and the other
+**PKG35. Binary targets (`[[bin]]` and `src/bin/*.ct`).** A package may declare binary targets with `[[bin]]`
+tables in `carrot.toml` (`name = "..."`, optional `path = "..."`) and by placing `.ct` files in `src/bin/<name>.ct` or
+`src/bin/<name>/main.ct`, in addition to `src/main.ct` (whose binary name is `[package] name`). Files under
+`src/bin/` are binary entry points, not library modules; when building one binary target, `src/main.ct` and the other
 binary entry files are excluded so their `main` functions do not collide, while the package's remaining modules under
 `src/` remain available.
 
-**PKG36. `burdin install`.** `burdin install --path <dir>` or `burdin install --git <url> [--branch <b> | --tag <t> | --rev <commit>]`
+**PKG36. `carrot install`.** `carrot install --path <dir>` or `carrot install --git <url> [--branch <b> | --tag <t> | --rev <commit>]`
 builds the selected binary targets (`--bin <name>` or `--bins`, defaulting to all) in the `release` profile (or
 `--profile <name>`) and copies the executables into `<root>/bin`. `--version <ver>` checks that the resolved package's
 `[package] version` matches. Without `--force`, refusing to overwrite an existing binary in `<root>/bin` exits 1.
@@ -479,13 +479,13 @@ builds the selected binary targets (`--bin <name>` or `--bins`, defaulting to al
 `--git` reports that there is no package registry yet.
 
 **PKG37. Install root, cache, `PATH`, and the standard library.** The install root is `--root <dir>`, then
-`BURDIN_INSTALL_ROOT`, then `BURDIN_HOME` (or the platform application-data directory). Git sources are cached under
-`<home>/git/` (removed by `burdin clean --cache`), and path sources build under their `target/` directory. Unless
-`--no-modify-path`, `--root`, or `BURDIN_NO_MODIFY_PATH` is set, `burdin install` adds `<root>/bin` to the user's `PATH`
+`CARROT_INSTALL_ROOT`, then `CARROT_HOME` (or the platform application-data directory). Git sources are cached under
+`<home>/git/` (removed by `carrot clean --cache`), and path sources build under their `target/` directory. Unless
+`--no-modify-path`, `--root`, or `CARROT_NO_MODIFY_PATH` is set, `carrot install` adds `<root>/bin` to the user's `PATH`
 (in `HKCU\Environment` on Windows, or the shell startup file on Unix) when it is not already present. Installed
 binaries are self-contained with respect to `std`: the standard library (`std`, `alloc`, `io`, `fs`, etc.) and any
 official packages are compiled statically into the executable, so no runtime `std` directory is needed. Tests:
-`tests/check_install.py` and `crates/burdin_driver/src/install.rs` unit tests.
+`tests/check_install.py` and `crates/carrot_driver/src/install.rs` unit tests.
 
 ## SemVer version requirements and solving
 
@@ -497,74 +497,74 @@ requirement (issue #344). A `version` alone without `path` or `git` remains an e
 bare `1.2.3`), tilde (`~1.2.3`), wildcard (`*`, `1.*`, `1.2.*`), exact (`=1.2.3`), and comparison (`>`, `>=`, `<`,
 `<=`) operators with full or partial versions. Pre-release versions match only when at least one comparator explicitly
 names a pre-release tag on the same `major.minor.patch`. Malformed requirement syntax is a manifest error naming the
-line. Tests: `crates/burdin_query/src/semver.rs`, `crates/burdin_driver/tests/version_solving.rs`.
+line. Tests: `crates/carrot_query/src/semver.rs`, `crates/carrot_driver/tests/version_solving.rs`.
 
-**PKG39. Version solving, unification, and minimal-version selection.** The version solver (`crates/burdin_pkg/src/solver.rs`)
+**PKG39. Version solving, unification, and minimal-version selection.** The version solver (`crates/carrot_pkg/src/solver.rs`)
 uses a deterministic backtracking constraint solver rather than a pure greedy pass (which fails on diamond constraints)
 or a full CDCL SAT solver. Every package name in the graph is unified to a single version. When multiple candidate
 versions satisfy all requirements, **minimal-version selection (MVS)** picks the lowest matching version by default.
-Tests: `crates/burdin_pkg/src/solver.rs`.
+Tests: `crates/carrot_pkg/src/solver.rs`.
 
 **PKG40. Source precedence.** When the same package is available from multiple sources, precedence is
 `path > git > official > registry`. Higher-precedence sources win before version selection runs. Tests:
-`crates/burdin_pkg/src/solver.rs` (`source_precedence_prefers_path_over_git_over_registry`).
+`crates/carrot_pkg/src/solver.rs` (`source_precedence_prefers_path_over_git_over_registry`).
 
 **PKG41. Conflict diagnostics.** When no version satisfies every requirement on a package (or a resolved `path`/`git`
 package's `[package] version` is missing, invalid SemVer, or fails any dependent's requirement), resolution fails with
 exit status 1 and a structured diagnostic naming the package, every dependent and its requirement, and the available
-version(s). Tests: `crates/burdin_pkg/src/solver.rs`, `crates/burdin_driver/tests/version_solving.rs`.
+version(s). Tests: `crates/carrot_pkg/src/solver.rs`, `crates/carrot_driver/tests/version_solving.rs`.
 
 ## Content-addressed package cache and source replacement
 
-**PKG42. Content-addressed package cache.** Extracted packages can be stored under `<BURDIN_HOME>/cache/pkg/<sha256>/`,
-keyed by their PKG7 tree checksum (`crates/burdin_pkg/src/cache.rs`). Writes are atomic (temp sibling + rename), and
+**PKG42. Content-addressed package cache.** Extracted packages can be stored under `<CARROT_HOME>/cache/pkg/<sha256>/`,
+keyed by their PKG7 tree checksum (`crates/carrot_pkg/src/cache.rs`). Writes are atomic (temp sibling + rename), and
 reads verify the cached tree's checksum; a corrupt entry is removed automatically so callers can recover by re-fetching
-or restoring from `vendor/`. Tests: `crates/burdin_pkg/src/cache.rs`.
+or restoring from `vendor/`. Tests: `crates/carrot_pkg/src/cache.rs`.
 
-**PKG43. Source replacement and mirrors.** `.burdin/config.toml` (or `<BURDIN_HOME>/config.toml`, or `BURDIN_CONFIG`)
+**PKG43. Source replacement and mirrors.** `.carrot/config.toml` (or `<CARROT_HOME>/config.toml`, or `CARROT_CONFIG`)
 may declare `[source.<name>]` tables with `replace-with = "<target>"`, pointing to a target with `directory = "<dir>"`
-(vendored-source mode), `git = "<mirror-url>"`, or `registry = "<dir-or-url>"`. Checksums in `burdin.lock` are still
-verified against the replaced source. Tests: `crates/burdin_pkg/src/source.rs`,
-`crates/burdin_driver/tests/build_tool_pkgs.rs`.
+(vendored-source mode), `git = "<mirror-url>"`, or `registry = "<dir-or-url>"`. Checksums in `carrot.lock` are still
+verified against the replaced source. Tests: `crates/carrot_pkg/src/source.rs`,
+`crates/carrot_driver/tests/build_tool_pkgs.rs`.
 
 ## Updating, inspecting, and metadata
 
-**PKG44. `burdin update`.** `burdin update [<dir>] [-p|--package <name>] [--dry-run] [--offline]` re-resolves one or
-all git dependencies within their manifest requirements and updates `burdin.lock`. Updating a single package preserves
-every other package's pinned commit. Tests: `crates/burdin_driver/tests/build_tool_pkgs.rs`.
+**PKG44. `carrot update`.** `carrot update [<dir>] [-p|--package <name>] [--dry-run] [--offline]` re-resolves one or
+all git dependencies within their manifest requirements and updates `carrot.lock`. Updating a single package preserves
+every other package's pinned commit. Tests: `crates/carrot_driver/tests/build_tool_pkgs.rs`.
 
-**PKG45. `burdin tree`.** `burdin tree [<dir>] [--depth <n>] [--duplicates] [--invert <pkg>] [--edges <normal|dev|all>]`
+**PKG45. `carrot tree`.** `carrot tree [<dir>] [--depth <n>] [--duplicates] [--invert <pkg>] [--edges <normal|dev|all>]`
 prints the resolved dependency graph as a tree, deduplicating repeated subtrees with `(*)`. Tests:
-`crates/burdin_driver/tests/build_tool_pkgs.rs`.
+`crates/carrot_driver/tests/build_tool_pkgs.rs`.
 
-**PKG46. `burdin metadata`.** `burdin metadata [<dir>] [--format-version 1] [--no-deps]` emits machine-readable JSON
+**PKG46. `carrot metadata`.** `carrot metadata [<dir>] [--format-version 1] [--no-deps]` emits machine-readable JSON
 describing `workspace_root`, `target_directory`, `workspace_members`, `packages` (targets, features, dependencies), and
-the `resolve` graph for editors and tooling. Tests: `crates/burdin_driver/tests/build_tool_pkgs.rs`.
+the `resolve` graph for editors and tooling. Tests: `crates/carrot_driver/tests/build_tool_pkgs.rs`.
 
 ## Registry authentication, publish, yank, and search
 
-**PKG47. `burdin login` and credentials.** `burdin login <token> [--registry <name-or-url>]` stores credentials in
-`<BURDIN_HOME>/credentials.toml` (outside any repository, mode `0600` on Unix). CI environments may set
-`BURDIN_REGISTRY_TOKEN` instead. Tests: `crates/burdin_driver/tests/build_tool_pkgs.rs`.
+**PKG47. `carrot login` and credentials.** `carrot login <token> [--registry <name-or-url>]` stores credentials in
+`<CARROT_HOME>/credentials.toml` (outside any repository, mode `0600` on Unix). CI environments may set
+`CARROT_REGISTRY_TOKEN` instead. Tests: `crates/carrot_driver/tests/build_tool_pkgs.rs`.
 
-**PKG48. `burdin publish`.** `burdin publish [<dir>] [--registry <dir>] [--token <token>] [--dry-run]` validates
+**PKG48. `carrot publish`.** `carrot publish [<dir>] [--registry <dir>] [--token <token>] [--dry-run]` validates
 package metadata (`[package] version` as valid SemVer), builds the reproducible archive (PKG20-PKG22), verifies
 authentication, rejects duplicate versions, and writes the archive and index entry to the registry. Tests:
-`crates/burdin_driver/tests/build_tool_pkgs.rs`.
+`crates/carrot_driver/tests/build_tool_pkgs.rs`.
 
-**PKG49. `burdin yank`.** `burdin yank <name>@<version> [--undo] [--registry <dir>] [--token <token>]` marks a
+**PKG49. `carrot yank`.** `carrot yank <name>@<version> [--undo] [--registry <dir>] [--token <token>]` marks a
 published version as yanked (or unyanked with `--undo`) in the registry index. Tests:
-`crates/burdin_driver/tests/build_tool_pkgs.rs`.
+`crates/carrot_driver/tests/build_tool_pkgs.rs`.
 
-**PKG50. `burdin search`.** `burdin search [<query>] [--limit <n>] [--registry <dir>]` searches the registry index for
-non-yanked packages matching `<query>` by name or description. Tests: `crates/burdin_driver/tests/build_tool_pkgs.rs`.
+**PKG50. `carrot search`.** `carrot search [<query>] [--limit <n>] [--registry <dir>]` searches the registry index for
+non-yanked packages matching `<query>` by name or description. Tests: `crates/carrot_driver/tests/build_tool_pkgs.rs`.
 
 ## Not yet
 
 - Official packages in a script's inline manifest.
-- `burdin add --dev`, `--optional`, and `--target`: the manifest edit for the tables of PKG25 is by hand for now.
+- `carrot add --dev`, `--optional`, and `--target`: the manifest edit for the tables of PKG25 is by hand for now.
 - Weak features (`dep?/feature`), and a resolver that does not unify features across the graph.
 - A git dependency whose package is in a subdirectory of the repository.
-- Compressed archives, and `--offline` for `burdin add`. Vendoring copies no path packages.
+- Compressed archives, and `--offline` for `carrot add`. Vendoring copies no path packages.
 - Doc tests build each example as its own package, so an example of a package with git dependencies resolves them
   for that example instead of reading the documented package's lockfile.

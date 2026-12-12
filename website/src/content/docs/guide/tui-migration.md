@@ -1,6 +1,6 @@
 ---
 title: Port a Ratatui application
-description: Move a list, its selection state, and the terminal draw loop to Burdin.
+description: Move a list, its selection state, and the terminal draw loop to Carrot.
 ---
 
 Start with one screen and a fixed terminal size. The standalone `tui` package
@@ -9,11 +9,11 @@ frame with your existing UI before opening a live session.
 
 ## Port a selected list
 
-Ratatui’s `List` becomes `ListView`. In Burdin, `List` holds the data and
+Ratatui’s `List` becomes `ListView`. In Carrot, `List` holds the data and
 each `Line` represents an item. Keep `ListState` alive between draws so that
 the selection and scroll offset survive rebuilding the widget.
 
-```burdin
+```carrot
 use tui.{Buffer, Line, ListState, ListView, Rect, StatefulWidget}
 
 fn main() {
@@ -35,7 +35,7 @@ value moves it unless it implements `Copy`. For reusable content, implement
 
 ## Connect the screen
 
-| Ratatui concept | Burdin equivalent |
+| Ratatui concept | Carrot equivalent |
 | --- | --- |
 | Frame and layout | Split `frame.area()` with `Layout.vertical` or `Layout.horizontal` each draw. |
 | Terminal draw loop | `Terminal.draw` returns ANSI changes. Use `draw_on` to send them to a live session. |
@@ -47,9 +47,9 @@ See [terminal sessions](../tui-terminal/) for input and resize handling and
 
 ## Try the branding gallery
 
-Run `burdin run packages/tui/examples/gallery.bd` from the repository root.
-It prints the original Burdin wordmark and robot as plain text. Use
-`BurdinLogo.new()` for a 10 × 3 area or `BurdinMascot.new()` for 7 × 4.
+Run `carrot run packages/tui/examples/gallery.ct` from the repository root.
+It prints the original Carrot wordmark and robot as plain text. Use
+`CarrotLogo.new()` for a 10 × 3 area or `CarrotMascot.new()` for 7 × 4.
 Choose `compact()` explicitly for a one-row header, using three or five
 columns respectively. Both clip to their rectangle. Use `style(Style.new().bold())`
 to replace the default orange with the terminal’s own bold text color.

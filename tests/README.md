@@ -1,4 +1,4 @@
-# Burdin stage 0 conformance tests
+# Carrot stage 0 conformance tests
 
 These programs are the target for the stage 0 compiler (Rust, LLVM backend), covering
 [the stage 0 subset](../spec/stage0-subset.md) and the language specifications in `spec/`. Each folder is one milestone; a
@@ -20,8 +20,8 @@ tests/
   m07_generics/        generics, interfaces, derives
   m08_modules/         files as modules, priv, extern "C", unsafe
   m09_stdlib/          Option, Result, ?, String, List, Map, I/O
-  m10_test_runner/     `test` blocks and `burdin test`
-  m11_llvm/            calling the LLVM C API from Burdin
+  m10_test_runner/     `test` blocks and `carrot test`
+  m11_llvm/            calling the LLVM C API from Carrot
   m12_closures/        closures, captures, closure types and bounds
   m13_iterators/       the iteration protocol, adapters, ranges, user `for` loops, generic interfaces and their default methods
   m14_format/          interpolation, `Display`/`Debug`, format specifiers, `format`, output
@@ -33,7 +33,7 @@ tests/
   m20_const/           const evaluation, compile-time `if` conditions, purity, the step budget, materializable values
   m21_reflect/         reflection members, user derives, const generics, embed, generic aliases, impls for
                        specific instances
-  m22_build/           build.bd, dependency grants, generated modules, the minimal bindgen, Rust crates through `[rust.crates]`
+  m22_build/           build.ct, dependency grants, generated modules, the minimal bindgen, Rust crates through `[rust.crates]`
   m23_allocators/      allocator parameters, Arena, Shared<T>, leak detection, allocator-aware containers
   m24_stdlib/          the standard-library roundout: Ordering, containers, text, numbers, I/O, time, random
   s2_tasks/            stage 2.1: tasks, the work-stealing scheduler, `yield`, scoped tasks, threads
@@ -42,18 +42,18 @@ tests/
                        their stress tests
   s2_io/               stage 2.4: the reactor, timers, the file helper pool, `blocking` extern functions, TCP and
                        UDP sockets, name resolution, and their stress tests
-  s3_bench/            stage 3: `bench` blocks, `black_box`, and `burdin bench` (spec/bench.md)
+  s3_bench/            stage 3: `bench` blocks, `black_box`, and `carrot bench` (spec/bench.md)
   s3_parallel/         stage 3: parallel iteration in `std.parallel` (`spec/parallel.md`): ordered pipelines, owned and
                        borrowed sources, `par_iter_mut`, nested pipelines, stress, `Send`/`Sync` and compile-time evaluation errors,
-                       a panic abort, a leak check under `burdin test`, and the scaling bench
+                       a panic abort, a leak check under `carrot test`, and the scaling bench
   s3_scripts/          stage 3: the shebang line of a single-file script and its inline dependency manifest
   s3_serialize/        stage 3: the serialization framework's data model, error paths, test format, and the
                        `Serialize`/`Deserialize` derives (spec/serialization.md); the format packages' own cases are
-                       `test` items in `packages/<name>/src/<name>.bd` (see "Tests in the sources")
+                       `test` items in `packages/<name>/src/<name>.ct` (see "Tests in the sources")
   s3_http/             stage 3: the conformance case of the `http` package (`s3_http/client`, a package that depends on
                        it with `http = true`), run against a scripted server in the same program (spec/http-client.md)
   s3_math/             stage 3: the `math` package (spec/math.md): `compile_shape` (E0003 for mismatched matrix
-                       shapes); its end-to-end and panic cases are `test` items in `packages/math/src/math.bd`, and its
+                       shapes); its end-to-end and panic cases are `test` items in `packages/math/src/math.ct`, and its
                        about 2,400 known-answer cases are in `tests/math/` and run by `tests/check_math.py`
   s3_compress/         stage 3: the `compress` package (spec/compress.md): `streams` (vectors from the reference
                        encoders, every encoder and streaming writer, the checksums' published answers, and damage)
@@ -88,8 +88,8 @@ its own black-box script under `tests/` instead.
 A test for a design question that is still open can be marked `//@ undecided: question`. The runner skips it.
 Put it in the folder of the milestone it belongs to, and remove the directive once the question is settled.
 
-A test is either one `.bd` file (compiled as a one-file package whose root is that file) or a directory
-that is a package (`burdin.toml` plus `src/`).
+A test is either one `.ct` file (compiled as a one-file package whose root is that file) or a directory
+that is a package (`carrot.toml` plus `src/`).
 
 ## Directives
 
@@ -102,13 +102,13 @@ Directives are line comments at any position in the root file.
 | `//@ run-abort` | Compile and run. The process must end abnormally (panic abort, non-zero exit). Stdout before the abort must equal the `//>` lines. |
 | `//@ stderr: text` | Stderr must contain `text`. May repeat; all must match. |
 | `//@ compile-fail` | Compilation must fail. The set of (line, code) diagnostics must equal the `//~` markers exactly. |
-| `//@ test-compile-fail` | Like `compile-fail`, but the package is compiled in test mode (`burdin test`), so diagnostics inside `test` items and their attributes are reported. |
+| `//@ test-compile-fail` | Like `compile-fail`, but the package is compiled in test mode (`carrot test`), so diagnostics inside `test` items and their attributes are reported. |
 | `//~ E0000` | At the end of a line: that line must carry that diagnostic. Several markers per file are allowed. |
-| `//@ burdin-test passed=N failed=M` | Run `burdin test` on the package. Counts must match. |
-| `//@ burdin-test passed=N failed=M ignored=I` | The same, with I tests marked `[ignore]`. `tests/check_tests.py` checks that N + M + I is the number of `test` items the file or package declares, so a test that is dropped or not discovered fails before anything runs. |
+| `//@ carrot-test passed=N failed=M` | Run `carrot test` on the package. Counts must match. |
+| `//@ carrot-test passed=N failed=M ignored=I` | The same, with I tests marked `[ignore]`. `tests/check_tests.py` checks that N + M + I is the number of `test` items the file or package declares, so a test that is dropped or not discovered fails before anything runs. |
 | `//@ failed-test: name` | That test must be reported as failed. May repeat. |
-| `//@ bench-compile-fail` | Like `compile-fail`, but the package is compiled in bench mode (`burdin bench`), so diagnostics inside `bench` items are reported (`spec/bench.md`). |
-| `//@ burdin-bench measured=N failed=M` | Run `burdin bench` on the package. Counts must match. |
+| `//@ bench-compile-fail` | Like `compile-fail`, but the package is compiled in bench mode (`carrot bench`), so diagnostics inside `bench` items are reported (`spec/bench.md`). |
+| `//@ carrot-bench measured=N failed=M` | Run `carrot bench` on the package. Counts must match. |
 | `//@ failed-bench: name` | That bench must be reported as failed. May repeat. |
 | `//@ exit-code: N` | Expected exit code with `run`. |
 | `//@ args: a b` | Command-line arguments passed after the program name. |
@@ -121,28 +121,28 @@ Directives are line comments at any position in the root file.
 | `//@ link-lib: NAME` | Extra library to link. |
 | `//@ undecided: text` | Skipped; documents an open design question. |
 | `//@ keep-run: reason` | A `run` or `run-abort` program in a converted folder (see [Unit packages](#unit-packages)) that stays a program, and why: its subject is the whole program's output, panic text, or exit. A program with `stdin`, `stdin-eof`, `args`, or `exit-code` needs no reason. |
-| `//@ suggest: E0000 applicability: message` | One suggestion the test's diagnostics carry: the diagnostic's code, the applicability (`machine-applicable`, `maybe-incorrect`, `has-placeholders`, or `unspecified`), and the exact message. May repeat; the suggestions of the test must be exactly these. The runner then applies every suggestion's edits to a copy and checks it with `burdin check` (`spec/fix.md`, FX12). The code must be listed under "Codes with suggestions". |
+| `//@ suggest: E0000 applicability: message` | One suggestion the test's diagnostics carry: the diagnostic's code, the applicability (`machine-applicable`, `maybe-incorrect`, `has-placeholders`, or `unspecified`), and the exact message. May repeat; the suggestions of the test must be exactly these. The runner then applies every suggestion's edits to a copy and checks it with `carrot check` (`spec/fix.md`, FX12). The code must be listed under "Codes with suggestions". |
 | `//@ fixed-error: E0000` | With `suggest`: one error the copy with the suggestions applied still reports. May repeat. Without any, the copy must check cleanly. |
 
 A file with no directive is outside the suite. The fixtures under `tests/interpret/` are like that: they are read
 by `tests/check_interpret.py`, and their `//~ interpret-error: <text>` markers name the line and message a
-`burdin test --interpret` run must report (`spec/test-runner.md`, IN2-IN5). The conformance runner ignores them, as
+`carrot test --interpret` run must report (`spec/test-runner.md`, IN2-IN5). The conformance runner ignores them, as
 it ignores `tests/sanitize/` and `tests/fuzz/`.
 
 Runner rules: run each test in a fresh empty temporary directory as the working directory; give standard input
 the `//@ stdin:`/`//@ stdin-eof:` bytes (an empty pipe when neither is present, so a test never waits for input);
 compare stdout after normalizing `\r\n` to `\n`; every `compile-fail` file must report all of its errors (no
 stopping at the first error) and no others. The `test` item's attributes (`[ignore]`, `[timeout(ms)]`,
-`[should_panic]`, `[should_fail]`) and the `burdin test` flags are specified in
+`[should_panic]`, `[should_fail]`) and the `carrot test` flags are specified in
 [`spec/test-runner.md`](../spec/test-runner.md).
 
 ## Tests in the sources
 
 The tests of the standard library and of the official packages live in their sources, next to the code they test:
-the tests of `List` are `test` items at the end of `std/src/list.bd`, the time types' are in `std/src/time.bd`, and the
-`regex` package's are in `packages/regex/src/regex.bd` (issues #940 and #941). A test's helpers are `priv`.
+the tests of `List` are `test` items at the end of `std/src/list.ct`, the time types' are in `std/src/time.ct`, and the
+`regex` package's are in `packages/regex/src/regex.ct` (issues #940 and #941). A test's helpers are `priv`.
 `tests/check_source_tests.py` copies `std/` and each `packages/<name>/` to a temporary directory and runs their `test`
-items with `burdin test`, in debug and with `--release`, under the checking allocator; it also fails when a test is
+items with `carrot test`, in debug and with `--release`, under the checking allocator; it also fails when a test is
 not discovered. The doc examples are checked by `tests/check_std_docs.py` and the package scripts instead.
 
 ```
@@ -154,7 +154,7 @@ python3 tests/check_source_tests.py --list       # the test count of each librar
 
 Most of the run-and-compare programs of `m24_stdlib`, `s3_serialize`, `s3_math`, `s3_crypto`, and `s3_regex` became
 `test` items this way (issue #1145). What such a program printed goes through `testout`, a module of `priv` helpers
-(`std/src/testout.bd`, and a copy in each package that needs it): `testout.line(format(...))` records a line, and the
+(`std/src/testout.ct`, and a copy in each package that needs it): `testout.line(format(...))` records a line, and the
 test ends with `assert_eq(testout.taken(), testout.lines([...]))?`, the program's expected lines. A program that printed
 from a `Drop` runs its body in a `priv fn run_<name>()`, so the drops come before the compare. A program that panicked is
 a `should_panic` test with its expected message. In a `test` item (or a `Result` helper that propagates `AssertError`),
@@ -164,18 +164,18 @@ programs that stay need what a `test` item cannot give:
 standard input, arguments, an exit status, a platform, a profile (`debug-only`, `release-only`), or the real standard
 output or error.
 
-A change to an official package's files changes its checksum, so the `burdin.lock` of each conformance package that uses
+A change to an official package's files changes its checksum, so the `carrot.lock` of each conformance package that uses
 it is re-pinned by its next build and committed with the change.
 
 ## Unit packages
 
-Behavior that a `test` item can observe is tested with `test` items run by `burdin test`, not with programs whose
+Behavior that a `test` item can observe is tested with `test` items run by `carrot test`, not with programs whose
 stdout is compared (issue #1145). A test of a library item goes in that library's source ([Tests in the
 sources](#tests-in-the-sources)); a test of the language itself, which has no source file, goes in a unit package.
-Each such folder has one *unit package*, `<folder>/unit`: a `burdin.toml`, a `src/lib.bd` that carries the
-folder's one `//@ burdin-test passed=N failed=0` directive, and one module per topic in `src/` (usually named after the
-program it replaced, so `m02_basics/while_let.bd` became `m02_basics/unit/src/while_let.bd`). The conformance runner
-runs it like any other `burdin-test` case, in debug and in release, so every test also runs under the checking
+Each such folder has one *unit package*, `<folder>/unit`: a `carrot.toml`, a `src/lib.ct` that carries the
+folder's one `//@ carrot-test passed=N failed=0` directive, and one module per topic in `src/` (usually named after the
+program it replaced, so `m02_basics/while_let.ct` became `m02_basics/unit/src/while_let.ct`). The conformance runner
+runs it like any other `carrot-test` case, in debug and in release, so every test also runs under the checking
 allocator: a test that leaks fails (`spec/allocators.md`, AL9). An official package's unit package reaches the package
 with `use <name>`, as a program would.
 
@@ -190,7 +190,7 @@ The rules for a conversion:
 - A program whose subject is the program itself stays one: the panic message, location, and backtrace, stdout and
   stderr text from `print` and `eprintln`, standard input, arguments, and the exit status. It carries
   `//@ keep-run: reason` (or `stdin`, `stdin-eof`, `args`, or `exit-code`). `compile-fail` tests, `//@ suggest` tests,
-  and the `burdin test` fixtures that test the runner stay as they are.
+  and the `carrot test` fixtures that test the runner stay as they are.
 - The converted program is deleted in the same change, so nothing is checked twice.
 - The `run` programs of `m17_arguments`, `m19_operators`, `m20_const`, and `m21_reflect` also feed
   `tests/check_inspect.py`, which expands each one, compiles the expansion, and compares its output with the
@@ -243,7 +243,7 @@ python3 tests/run_tests.py --release      # release profile (skips debug-only te
 python3 tests/run_tests.py --list         # list tests and their kinds
 python3 tests/run_tests.py -j 4           # four tests at a time (default: CPU count, at most 8)
 python3 tests/run_tests.py -n 20 s2_channels/stress   # run each selected test 20 times; one failing run fails it
-BURDIN=/path/to/burdin python3 tests/run_tests.py  # choose the compiler driver
+CARROT=/path/to/carrot python3 tests/run_tests.py  # choose the compiler driver
 python3 tests/check_tests.py              # check directives and error codes (no compiler needed)
 python3 tests/check_e9000.py              # check the E9000 audit and its milestone owners (no compiler needed)
 python3 tests/check_ci.py                 # check the CI workflow and the Rust toolchain pin (no compiler needed)
@@ -257,34 +257,34 @@ python3 tests/check_codegen_opt.py        # drop-flag elimination, bounds-check 
 python3 tests/check_build_flags.py        # --version, --strip's budget, --lto, and PGO
 python3 tests/check_parallel.py           # parallel parsing and deterministic diagnostics
 python3 tests/check_diagnostics.py        # check color, width, formats, error limits, and ordering (needs a built driver)
-python3 tests/check_error_docs.py         # check the error-code reference and `burdin explain` (needs a built driver)
-python3 tests/check_test_runner.py        # check `burdin test` attributes, parallelism, output, isolation, discovery
+python3 tests/check_error_docs.py         # check the error-code reference and `carrot explain` (needs a built driver)
+python3 tests/check_test_runner.py        # check `carrot test` attributes, parallelism, output, isolation, discovery
 python3 tests/check_build_scripts.py      # check build-script caching, declared inputs, --emit-deps, and bindgen
-python3 tests/check_check.py              # check `burdin check`: fixtures and goldens, the conformance suite, no codegen
+python3 tests/check_check.py              # check `carrot check`: fixtures and goldens, the conformance suite, no codegen
 ```
 
 CI runs every finished milestone in both profiles, so a milestone is done only when its folder passes in debug and
 release. The release run skips tests marked `//@ debug-only`, and a debug run skips tests marked `//@ release-only`.
-The `burdin test` features themselves (attributes,
+The `carrot test` features themselves (attributes,
 `-j`, output capture, isolation, `-p`/`--workspace`) are checked black-box by `tests/check_test_runner.py`, with
 fixtures under `tests/runner/` that carry no `//@` directives and are therefore not conformance tests.
 
 The compiler and runtime work of issue #421 is covered in two places. The observable runtime behavior has conformance
-tests: `m02_basics/panic_backtrace.bd` (both profiles), `m02_basics/panic_backtrace_names.bd` (debug-only, Linux
+tests: `m02_basics/panic_backtrace.ct` (both profiles), `m02_basics/panic_backtrace_names.ct` (debug-only, Linux
 and macOS),
-`m02_basics/stack_overflow_aborts.bd`, and the existing flush tests
-(`m02_basics/panic_flushes_stdout.bd`, `m09_stdlib/exit_code.bd`). The flags and code-generation effects have the
+`m02_basics/stack_overflow_aborts.ct`, and the existing flush tests
+(`m02_basics/panic_flushes_stdout.ct`, `m09_stdlib/exit_code.ct`). The flags and code-generation effects have the
 four scripts above: they read the `--emit-ir` text (drop flags, bounds checks, glue) and compare parallel and
-sequential diagnostics. `BURDIN_JOBS=1` forces sequential parsing for a comparison; the default is the machine's
+sequential diagnostics. `CARROT_JOBS=1` forces sequential parsing for a comparison; the default is the machine's
 parallelism. `tests/check_parallel.py` also checks parallel code generation: the same executable with any `-j`, and
-the code-generation-heavy milestones with `BURDIN_CODEGEN_UNITS=8`, which splits every program into eight units.
-`BURDIN_CODEGEN_UNITS=8 python3 tests/run_tests.py` runs the whole suite that way.
+the code-generation-heavy milestones with `CARROT_CODEGEN_UNITS=8`, which splits every program into eight units.
+`CARROT_CODEGEN_UNITS=8 python3 tests/run_tests.py` runs the whole suite that way.
 
-The runner finds the driver in `BURDIN`, then `target/{debug,release}/burdin`, then `PATH`. It expects `burdin build`,
-`burdin run`, and `burdin test` to behave as documented in [the driver contract](../README.md#the-driver-contract) at
+The runner finds the driver in `CARROT`, then `target/{debug,release}/carrot`, then `PATH`. It expects `carrot build`,
+`carrot run`, and `carrot test` to behave as documented in [the driver contract](../README.md#the-driver-contract) at
 the repository root (summarized at the top of `run_tests.py`): diagnostics as
 `path:LINE:COL: error[E0000]: message`, and a `test result: N passed, M failed` line plus `FAIL <name>` lines from
-`burdin test`. If the real driver differs, change the section marked in that file. The exit code is 0 only when every
+`carrot test`. If the real driver differs, change the section marked in that file. The exit code is 0 only when every
 test passes. All the scripts under `tests/` are Python 3 (invoke them with `python3` on Unix and `python` on Windows).
 The runner runs tests in parallel by default; `-j N` sets the worker count, and results are printed in the same order
 either way.
@@ -294,15 +294,15 @@ either way.
 The compiler benchmarks are not part of the conformance run:
 
 ```
-cargo bench -p burdin_bench                       # medians per stage and size
-cargo bench -p burdin_bench -- --smoke            # the time budgets CI runs
-cargo bench -p burdin_bench -- lex                # only cases whose name contains `lex`
-cargo bench -p burdin_bench -- --save bench.txt   # record the medians as a baseline
-cargo bench -p burdin_bench -- --baseline bench.txt   # compare; exit 1 when a case is over the threshold
+cargo bench -p carrot_bench                       # medians per stage and size
+cargo bench -p carrot_bench -- --smoke            # the time budgets CI runs
+cargo bench -p carrot_bench -- lex                # only cases whose name contains `lex`
+cargo bench -p carrot_bench -- --save bench.txt   # record the medians as a baseline
+cargo bench -p carrot_bench -- --baseline bench.txt   # compare; exit 1 when a case is over the threshold
 python3 tests/bench_regression.py         # the advisory check CI runs
 ```
 
-`crates/burdin_bench` generates its inputs, so a size is the only parameter of a measurement. A baseline is a
+`crates/carrot_bench` generates its inputs, so a size is the only parameter of a measurement. A baseline is a
 plain text file of `case<TAB>median nanoseconds` lines, and `--threshold` sets the percentage (default 25) a case
 may get slower before `--baseline` reports it. CI keeps the baseline in `actions/cache`, keyed by the runner OS
 and architecture, the pinned toolchain, and `Cargo.lock`, so only numbers from the same kind of machine are
@@ -316,7 +316,7 @@ platform.
 lockfile and the record disagree, when a crate has no checksum, when a direct requirement is not an exact
 `=x.y.z` pin, or when a license is outside the permissive policy stated at the top of that file. It also
 re-reads each crate's license and proves the lockfile is current with `cargo metadata --locked --offline`;
-a missing registry cache makes that verification a note, unless `BURDIN_DEPS_REQUIRE_METADATA=1` (which
+a missing registry cache makes that verification a note, unless `CARROT_DEPS_REQUIRE_METADATA=1` (which
 every CI job sets, after `cargo build`). The policy and the review are
 [`docs/dependencies.md`](../docs/dependencies.md).
 
@@ -324,7 +324,7 @@ every CI job sets, after `cargo build`). The policy and the review are
 
 The registry the tests use. The compiler adopts these numbers (or the tests are updated). Every code also has a
 user-facing entry in [the error-code reference](../docs/error-codes.md), which `tests/check_error_docs.py` checks
-against this table and whose examples it compiles; `burdin explain <code>` prints the entry.
+against this table and whose examples it compiles; `carrot explain <code>` prints the entry.
 
 `E9000` is not a registry code: it means "not implemented in this compiler yet". Every remaining site is assigned
 to a milestone in [`spec/e9000-audit.md`](../spec/e9000-audit.md), and `tests/check_e9000.py` fails when a site is
@@ -417,12 +417,12 @@ unassigned, stale, or owned by a milestone that has shipped.
 | E0251 | A const expression (an array length or const argument) that cannot be computed: an unknown name, overflow, a division by zero, a length out of range, or an operator on a string |
 | E0252 | A const generic argument that cannot be inferred from the call |
 | E0253 | A `where` predicate of a generic function is false for the arguments of a call |
-| E0260 | Invalid build configuration: a dependency has a `build.bd` that the entry package's `[build] allow` list does not name, or the list names a package that is not a dependency |
+| E0260 | Invalid build configuration: a dependency has a `build.ct` that the entry package's `[build] allow` list does not name, or the list names a package that is not a dependency |
 | E0261 | A build script failed: it did not compile, could not be run, or ended with a non-zero status |
 | E0262 | Invalid generated modules: a generated path is not a module name, a generated module repeats a source module's name, or the output directory cannot be read |
-| E0263 | A declaration `burdin bindgen --export` cannot put in a C header: a name C reserves, two C names that collide, a generic struct, a struct held by value that is not `repr(C)`, or a field that is not a C identifier |
+| E0263 | A declaration `carrot bindgen --export` cannot put in a C header: a name C reserves, two C names that collide, a generic struct, a struct held by value that is not `repr(C)`, or a field that is not a C identifier |
 | E0264 | Rust interop failed: an invalid `[rust]` table, a `[rust.crates]` path with no crate, a toolchain that is not the pinned one, a `cargo` or rustdoc failure, or a shim that did not build (including a failed layout check) |
-| E0265 | Invalid library configuration: a `[lib]` key or `kind` that is not known or not a string, a `c-header` that is not a relative path or that a `source` library has, or a static or shared library with a `src/main.bd` (spec/library.md, LB1 and LB4) |
+| E0265 | Invalid library configuration: a `[lib]` key or `kind` that is not known or not a string, a `c-header` that is not a relative path or that a `source` library has, or a static or shared library with a `src/main.ct` (spec/library.md, LB1 and LB4) |
 | E0270 | An allocator-aware container whose allocator type does not implement `Allocator` |
 | E0271 | Invalid default type parameter: a parameter without a default after one with a default, a const parameter's default, or a default on a declaration that takes none (a function, an interface, or a type alias) |
 | E0272 | A container with a stored allocator created with `new`, `from_iter`, or `from`, which have no allocator value to store; it is made with `new_in` |
@@ -450,32 +450,32 @@ here names an unknown code, a code that already has a test, or no reason.
 
 | Code | Why it has no compile-fail test |
 | --- | --- |
-| E0215 | A warning, so compilation continues. `m18_extension/shadowed_method.bd`, `shadowed_builtin_method.bd`, and `shadowed_interface_method.bd` assert it with `//@ stderr: warning[E0215]`. |
-| E0263 | Reported by `burdin bindgen --export`, which checks a package after the compiler is done; the conformance runner only builds and runs programs. `tests/check_bindgen.py` runs the fixture in `tests/bindgen/export_invalid` and checks every report. |
-| E0265 | Reported by `burdin build` and `burdin check` from the package's manifest, before any source is checked for a library (spec/library.md, LB1 and LB4). The conformance runner builds programs, not library packages. `tests/check_library.py` runs the fixtures in `tests/library/with_main` and the invalid manifests and checks every report. |
+| E0215 | A warning, so compilation continues. `m18_extension/shadowed_method.ct`, `shadowed_builtin_method.ct`, and `shadowed_interface_method.ct` assert it with `//@ stderr: warning[E0215]`. |
+| E0263 | Reported by `carrot bindgen --export`, which checks a package after the compiler is done; the conformance runner only builds and runs programs. `tests/check_bindgen.py` runs the fixture in `tests/bindgen/export_invalid` and checks every report. |
+| E0265 | Reported by `carrot build` and `carrot check` from the package's manifest, before any source is checked for a library (spec/library.md, LB1 and LB4). The conformance runner builds programs, not library packages. `tests/check_library.py` runs the fixtures in `tests/library/with_main` and the invalid manifests and checks every report. |
 | E0301 | A warning, so compilation continues. `m24_stdlib/unimplemented_deprecated` asserts it with `//@ stderr: warning[E0301]`, and `tests/check_fix.py` migrates a package that uses the deprecated form. At edition 2026 it is also the deprecation of the parameter and receiver conventions and of the call sites edition 2027 changes (`edition2027/deprecated_2026`, `edition2027/deprecated_2026_receivers`, `tests/fix/migrate_2027`). |
 
 ### Codes with suggestions
 
 The diagnostics that carry a suggestion (`spec/fix.md`, FX1 and FX12), and what it does. Every code here needs at
 least one `//@ suggest:` test, and every code in a `//@ suggest:` directive must be here; `tests/check_tests.py`
-checks both. A machine-applicable suggestion is one `burdin fix` applies on its own.
+checks both. A machine-applicable suggestion is one `carrot fix` applies on its own.
 
 | Code | Suggestion | Applicability | Tests |
 | --- | --- | --- | --- |
 | E0001 | At edition 2027, a `mut` argument marker becomes `&mut` (or is deleted where the parameter takes a value), and a `mut` parameter or `mut self` becomes `&mut T` or `&mut self` | machine-applicable | `edition2027/call_site_errors`, `edition2027/convention_errors` |
-| E0002 | The one name in scope a misspelled name is close to; the one `use` that imports an unknown name from another module of the package; and for a function an edition removed, its replacement | machine-applicable | `m03_typecheck/suggest_misspelled_name.bd`, `suggest_misspelled_function.bd`, `m08_modules/suggest_missing_import`, `m24_stdlib/edition_2026_removes_unimplemented` |
+| E0002 | The one name in scope a misspelled name is close to; the one `use` that imports an unknown name from another module of the package; and for a function an edition removed, its replacement | machine-applicable | `m03_typecheck/suggest_misspelled_name.ct`, `suggest_misspelled_function.ct`, `m08_modules/suggest_missing_import`, `m24_stdlib/edition_2026_removes_unimplemented` |
 | E0002 | At edition 2027, deleting `own` | machine-applicable | `edition2027/convention_errors` |
-| E0003 | Removing the parentheses from a call of a constant that takes no arguments (`target.os()` to `target.os`, issue #398) | machine-applicable | `m20_const/suggest_target_fact_call.bd` |
+| E0003 | Removing the parentheses from a call of a constant that takes no arguments (`target.os()` to `target.os`, issue #398) | machine-applicable | `m20_const/suggest_target_fact_call.ct` |
 | E0003 | At edition 2027, the `&` or `&mut` an argument is missing, the borrow of the right kind in place of the wrong one, or removing the `&` from an argument for a parameter that takes a value (BP3) | machine-applicable | `edition2027/call_site_errors` |
-| E0005 | `mut` on the binding an assignment writes | machine-applicable | `m06_conventions/suggest_mut_on_assigned_binding.bd` |
-| E0100 | `.clone()` at the move, when the moved value's type is `Clone` | maybe-incorrect | `m05_ownership/suggest_clone_before_move.bd` |
+| E0005 | `mut` on the binding an assignment writes | machine-applicable | `m06_conventions/suggest_mut_on_assigned_binding.ct` |
+| E0100 | `.clone()` at the move, when the moved value's type is `Clone` | maybe-incorrect | `m05_ownership/suggest_clone_before_move.ct` |
 | E0113 | `mut` on the binding a `mut` argument or `&mut` borrows | machine-applicable | `m06_conventions/suggest_mut_on_borrowed_binding`, `edition2027/exclusive_args` |
 | E0114 | the missing `mut` marker at the call | machine-applicable | `m06_conventions/suggest_mut_marker` |
 | E0115 | removing a `mut` marker the parameter does not take | machine-applicable | `m06_conventions/suggest_remove_mut_marker` |
 | E0301 | the replacement of a deprecated form | machine-applicable | `m24_stdlib/unimplemented_deprecated`, `edition2027/deprecated_2026` |
-| E0305 | `Option.` or `Result.` before a bare `Some`, `None`, `Ok`, or `Err` | machine-applicable | `target_typing/bare_prelude_names.bd` |
-| E0306 | `?` after a discarded test-mode assertion (or `Result<(), AssertError>` call) | machine-applicable | `m10_test_runner/assert_discarded_result.bd` |
+| E0305 | `Option.` or `Result.` before a bare `Some`, `None`, `Ok`, or `Err` | machine-applicable | `target_typing/bare_prelude_names.ct` |
+| E0306 | `?` after a discarded test-mode assertion (or `Result<(), AssertError>` call) | machine-applicable | `m10_test_runner/assert_discarded_result.ct` |
 
 ## Decisions the tests encode
 
@@ -610,7 +610,7 @@ These extend the list above; they are settled in `spec/` and witnessed by the st
     error type is boxed implicitly wherever `AnyError` is expected; `?` converts through `from` or into the dynamic
     error; `.context("...")` wraps the source and keeps the chain; `is`/`downcast` inspect the box. Debug builds
     record creation and propagation frames; release builds record none. `fn main(): Result<T>` prints an `Result.Err`
-    with `Display` to stderr and exits 1. In a `burdin test` build, `assert`/`assert_eq` return a typed
+    with `Display` to stderr and exits 1. In a `carrot test` build, `assert`/`assert_eq` return a typed
     `AssertError` carrying the call text, the values, and the location, and the test binary prints it when the
     test fails.
     `spec/errors.md` ERR1-ERR10, `tests/m16_errors/`.
@@ -660,7 +660,7 @@ These extend the list above; they are settled in `spec/` and witnessed by the st
 
 25. **Constant evaluation.** The constant-evaluation engine interprets the checked typed tree; there is no MIR (issue
     #158, #159 not chosen). It runs after the memory checks and before code generation, in its own crate
-    (`burdin_interp`), and behaves like compiled code of the same profile (overflow panics in debug and wraps in
+    (`carrot_interp`), and behaves like compiled code of the same profile (overflow panics in debug and wraps in
     release). A `const` initializer is any materializable expression (scalars, `str`, `String`, and tuples, arrays,
     structs, enums, `Option`, `Result`, and ranges of those; E0221), evaluated once in declaration order; a cycle
     through calls is E0009. An `if` whose condition is built only from literals, `const` items, operators, enum
@@ -717,18 +717,18 @@ These extend the list above; they are settled in `spec/` and witnessed by the st
     (with E0007 if also derived), while `Copy` is derive-only (E0130, issue #1191).
     `spec/impls.md` IM1-IM9, `tests/m21_reflect/`.
 
-29. **Build scripts.** `build.bd` sits next to `burdin.toml` and is compiled and run by the driver before the
+29. **Build scripts.** `build.ct` sits next to `carrot.toml` and is compiled and run by the driver before the
     package's sources are read. The package's own script is trusted; a dependency's script runs only when the
     **entry package's** manifest names it in `[build] allow`, because running a script is arbitrary code execution
-    (E0260 otherwise, and for an allow entry that names no dependency). The script is an ordinary Burdin program
+    (E0260 otherwise, and for an allow entry that names no dependency). The script is an ordinary Carrot program
     compiled in the build's profile and run with the package directory as its working directory and `argv[1]`,
     the output directory as `argv[2]`, and the driver's own directory first on `PATH`. Its stdout and stderr go to
-    the compiler's stderr. The output directory is `<package>/target/burdin/<profile>`; the driver clears its `src/`
-    before a run, and every `.bd` file under it becomes a module of the package under its path relative to `src/`
+    the compiler's stderr. The output directory is `<package>/target/carrot/<profile>`; the driver clears its `src/`
+    before a run, and every `.ct` file under it becomes a module of the package under its path relative to `src/`
     (E0262 when it repeats a source module). A script failure is E0261 at the entry package's first source line. The
     driver reruns the script only when the script, the manifest, the compiler binary, or an input changed; the
     inputs are the files the script lists in `<out>/inputs` plus the files its `embed` calls read, and the cache key
-    records their contents per package and profile. `burdin bindgen <header> --out <file>` is the minimal C
+    records their contents per package and profile. `carrot bindgen <header> --out <file>` is the minimal C
     declaration generator a script may invoke: functions as `extern "C"`, `repr(C)` structs, typedefs, enums and
     object-like `#define`s. `spec/build-scripts.md` BS1-BS8, `tests/m22_build/`.
 
@@ -751,7 +751,7 @@ These extend the list above; they are settled in `spec/` and witnessed by the st
     storage is requested at 16), and `Arena` pads its bump pointer to it. `Shared<T>` is a non-atomic reference-counted cell `{count, value}` from `Global`:
     `.clone()` shares it, `.get()` reads it, `.strong_count()` counts, the last owner drops the value and frees
     the cell; it is `Clone` for every `T` and never `Copy`, and stage 2 makes the count atomic and adds `Send`.
-    A `burdin test` build uses a checking allocator with a 48-byte header: a double free panics, and an
+    A `carrot test` build uses a checking allocator with a 48-byte header: a double free panics, and an
     allocation still live when an otherwise passing test returns is reported (`test leak: ...`,
     `allocated at path:line:column`) and fails that test. At compile time containers are modeled, `Shared` is a
     transient model of its value, and explicit allocation is impure (E0224).
@@ -795,7 +795,7 @@ These extend the list above; they are settled in `spec/` and witnessed by the st
     missing one is E0141, and `<<=`/`>>=` on a user type are E0003. The order is the same there: the value first,
     then the place once (CA5, issue #920). Rules CA1-CA6 in `spec/compound-assignment.md`;
     `compound_assign/`, `fmt/compound_assign`, and `m19_operators/compound_assignment`.
-36. **Globals.** Burdin has global variables, declared at module scope with `static` (immutable) and `static mut`
+36. **Globals.** Carrot has global variables, declared at module scope with `static` (immutable) and `static mut`
     (writable, only in `unsafe` code), with the rules of `spec/globals.md` GL1-GL8 (issue #485). A static's value is
     computed at compile time and stored before `main` runs; its type is plain data (no memory owned, no destructor),
     so it is never dropped; a `static mut` may not be borrowed (E0304). A `static` in a function body is E0302. A
@@ -838,7 +838,7 @@ These extend the list above; they are settled in `spec/` and witnessed by the st
     `&mut self`, call sites write `f(x)`, `f(&x)`, and `f(&mut x)`, and `own`, the `mut` convention, and the `mut`
     argument marker are removed (issue #1250). References stay out of struct and enum fields, `str` and `[T]` stay the
     borrowed views (IC1 unchanged), and the checker stays local. The change reaches code through edition 2027 with
-    `burdin fix --migrate` and a cross-edition call bridge. Edition 2027 is the default for a one-file target and a
+    `carrot fix --migrate` and a cross-edition call bridge. Edition 2027 is the default for a one-file target and a
     manifest without an `edition` line (#1273), so the suite is written in it; the tests that pin the older rules
     (decision 1 before 2027, the bridge, the deprecations) are packages that name their edition.
     `spec/reference-parameters.md` BP1-BP14 and its plan.
@@ -856,7 +856,7 @@ deliberately differs is recorded below.
 The counts in the table are the 134 tests issue #20 reviewed, a snapshot from 2026-11-14. Issue #21 then added the
 decision tests in the next section, and later issues added more to the same folders, so the table is not the current
 count. The current stage 0 count is 294: the tests in folders `m01_*` through `m11_*`, every kind (run, compile-fail,
-run-abort, burdin-test, test-compile-fail), decision tests included. `python3 tests/run_tests.py --list m01_ m02_ m03_
+run-abort, carrot-test, test-compile-fail), decision tests included. `python3 tests/run_tests.py --list m01_ m02_ m03_
 m04_ m05_ m06_ m07_ m08_ m09_ m10_ m11_` prints them; fixtures outside those folders are not counted.
 
 | Folder | Tests | What was reviewed |
@@ -918,81 +918,81 @@ illustrative fragment, the `Drop` declaration with `...`, is marked as such in d
 
 - **Read-only parameters are borrowed; returning one by value needs `own`.** The design's
   `fn max<T: Ord>(a: T, b: T): T` sketches a signature, but a read-only parameter is a borrow in stage 0, so the test
-  writes `fn max_of<T: Ord>(own a: T, own b: T): T` (`m07_generics/unit/src/generic_functions.bd`). Returning a read-only
-  parameter is E0101 (`m06_conventions/move_out_of_readonly_param.bd`; CV1, RT2).
+  writes `fn max_of<T: Ord>(own a: T, own b: T): T` (`m07_generics/unit/src/generic_functions.ct`). Returning a read-only
+  parameter is E0101 (`m06_conventions/move_out_of_readonly_param.ct`; CV1, RT2).
 - **One implicit conversion (deviation).** A `String` passed where `str` is expected is borrowed as a `str`; no other
   conversion is implicit, and it applies at every position that has a `str` type. The design says "no implicit conversions".
-  Decision 2; [memory rules](../spec/memory-rules.md) IC1; `m06_conventions/unit/src/str_views.bd`,
-  `m06_conventions/unit/src/string_str_conversion.bd`, `std/src/text.bd`.
+  Decision 2; [memory rules](../spec/memory-rules.md) IC1; `m06_conventions/unit/src/str_views.ct`,
+  `m06_conventions/unit/src/string_str_conversion.ct`, `std/src/text.ct`.
 - **Views are copyable without deriving `Copy` (deviation).** `&T`, `str`, `[T]`, and `CPtr<T>` are Copy; `&mut T` is
   not. The design makes copying explicit except for `Copy` types and does not derive `Copy` on these. Decision 3;
-  `m06_conventions/unit/src/references_basic.bd`, `m06_conventions/unit/src/views_are_copy.bd`, `m06_conventions/unit/src/str_views.bd`, `m06_conventions/unit/src/slice_views.bd`; RF4.
+  `m06_conventions/unit/src/references_basic.ct`, `m06_conventions/unit/src/views_are_copy.ct`, `m06_conventions/unit/src/str_views.ct`, `m06_conventions/unit/src/slice_views.ct`; RF4.
 - **String literals are static views (an exception).** A function may return a literal from any parameter list, the
   one exception to the single-source rule, and a `str` constant of a literal is static too. Decision 4;
-  `m06_conventions/unit/src/return_literal_ok.bd`, `m06_conventions/unit/src/static_literals.bd`; RT4.
+  `m06_conventions/unit/src/return_literal_ok.ct`, `m06_conventions/unit/src/static_literals.ct`; RT4.
 - **Borrowed pattern bindings are read-only places used like values.** No `&` is written on a binding from a borrowed
   scrutinee, and `*h` on an owned `Heap<T>` moves the whole pointee out and frees it. A field of the pointee
   (`(*h).a`) is tracked as a partial move of the `Heap` (issue #58). Decision 5;
-  `m06_conventions/unit/src/match_borrowed_binding.bd`, `m05_ownership/match_borrowed_binding_readonly.bd`,
-  `m05_ownership/unit/src/heap_tree_eval.bd`, `m05_ownership/unit/src/heap_move_whole_then_field.bd`, `m05_ownership/unit/src/move_heap_field.bd`; MV6, MV8.
+  `m06_conventions/unit/src/match_borrowed_binding.ct`, `m05_ownership/match_borrowed_binding_readonly.ct`,
+  `m05_ownership/unit/src/heap_tree_eval.ct`, `m05_ownership/unit/src/heap_move_whole_then_field.ct`, `m05_ownership/unit/src/move_heap_field.ct`; MV6, MV8.
 - **`for` borrows its collection for the whole loop.** The design's `for` runs through a borrowing iterator, and
   stage 0 makes the borrow last until the loop ends, so a `mut` call on the same collection in the body is E0111.
-  Decision 6; `m09_stdlib/for_borrows_list.bd`, `m06_conventions/unit/src/for_borrow_forms.bd`. Appending while iterating
+  Decision 6; `m09_stdlib/for_borrows_list.ct`, `m06_conventions/unit/src/for_borrow_forms.ct`. Appending while iterating
   returns with the stage 1 iteration protocol.
 - **Owned parameters drop after locals, in reverse declaration order.** The design fixes the order of locals and
-  fields but not parameters. DR3; `m05_ownership/unit/src/drop_params_and_let_underscore.bd`.
+  fields but not parameters. DR3; `m05_ownership/unit/src/drop_params_and_let_underscore.ct`.
 - **Derived `Ord` orders enum variants by declaration.** The design's `Ord` rule covers field order; it does not
-  define variant order. `m07_generics/unit/src/derives.bd` pins `Low < Mid < High`.
+  define variant order. `m07_generics/unit/src/derives.ct` pins `Low < Mid < High`.
 - **`Drop` is spelled as an interface block.** `Type: Drop { fn drop(mut self) { ... } }`. `mut self` and a unit
   return are required (E0003), and `Drop` cannot be derived. Decision 11; every `m05_ownership` drop test,
-  `drop_signature.bd`, `drop_derive.bd`.
+  `drop_signature.ct`, `drop_derive.ct`.
 - **Derive method forms.** `Hash` provides `hash(self): u64` with the exact FNV-1a values in
   [the derives spec](../spec/derives.md), `Default` a static `default()` for structs, and `Eq`/`Ord` the comparison
   operators with fields in declaration order and variants in declaration order. Decision 15;
-  `m07_generics/unit/src/derives.bd`, `m07_generics/unit/src/derive_values.bd`.
+  `m07_generics/unit/src/derives.ct`, `m07_generics/unit/src/derive_values.ct`.
 - **No MIR (deviation).** The design's compiler architecture has a MIR; the compiler checks the typed tree
-  (`burdin_tir`) and interprets that same tree for constant evaluation, with no `burdin_mir` (`spec/const-eval.md`, CE1;
+  (`carrot_tir`) and interprets that same tree for constant evaluation, with no `carrot_mir` (`spec/const-eval.md`, CE1;
   `spec/stage1-subset.md`, decision 6; issue #159 closed as not chosen). The header and RF2 of
   [the memory rules](../spec/memory-rules.md) now say so.
 - **Borrow liveness is conservative (deviation in precision).** The rule is "until the last use", but stage 0
   computes it per top-level statement, so any use inside a loop keeps a loan live for the whole loop. This rejects
   some programs the design would allow; it never accepts a conflicting one. RF2;
-  `m06_conventions/unit/src/borrow_ends_at_last_use.bd` pins the last-use rule.
+  `m06_conventions/unit/src/borrow_ends_at_last_use.ct` pins the last-use rule.
 - **`main` returns unit (deviation).** A parameter or a non-unit return type is E0003. `fn main(): Result<()>` and
   printing a returned error are stage 1 (m16 prints the error chain to stderr and exits non-zero). Decision 8;
-  every `//@ run` test, `m02_basics/main_returns_value.bd`, `main_takes_parameter.bd`.
+  every `//@ run` test, `m02_basics/main_returns_value.ct`, `main_takes_parameter.ct`.
 - **`unsafe` gates C calls and every `CPtr` value.** Calling an `extern` function, an `unsafe fn`, or an `unsafe`
   interface method requires `unsafe`, and so does creating, holding, passing, moving, dereferencing, testing,
   comparing, offsetting, or casting a `CPtr`. Inside `unsafe` the memory rules still apply. US;
-  `m08_modules/cptr_requires_unsafe.bd`, `m08_modules/unit/src/cptr_operations.bd`, `m08_modules/unit/src/unsafe_fn.bd`,
-  `unsafe_fn_call_requires_unsafe.bd`, `m07_generics/unit/src/unsafe_interface_method.bd`.
+  `m08_modules/cptr_requires_unsafe.ct`, `m08_modules/unit/src/cptr_operations.ct`, `m08_modules/unit/src/unsafe_fn.ct`,
+  `unsafe_fn_call_requires_unsafe.ct`, `m07_generics/unit/src/unsafe_interface_method.ct`.
 - **A stored view may not outlive its source.** A second-class value in a `let` or assignment may derive only from
   static data, a parameter, or a local of the same or an enclosing block; a temporary or an inner-block local is
   E0123. Match/`if let`/`for` pattern bindings are exempt because their source lives to the end of the statement.
-  RT5; `m06_conventions/unit/src/view_lifetime_ok.bd`, `m06_conventions/unit/src/view_of_earlier_local_ok.bd`,
-  `view_outlives_temporary.bd`, `view_outlives_inner_local.bd`, `view_outlives_string.bd`.
+  RT5; `m06_conventions/unit/src/view_lifetime_ok.ct`, `m06_conventions/unit/src/view_of_earlier_local_ok.ct`,
+  `view_outlives_temporary.ct`, `view_outlives_inner_local.ct`, `view_outlives_string.ct`.
 - **Ranges are ordinary values.** `a..b` is `Range<T>`, `a..=b` is `RangeInclusive<T>`; the endpoints are integers
   of the same type, and the type is `Copy`, `Clone`, `Eq`, and droppable like a two-field struct. A stored range is
   evaluated once and iterated with `for i in r` without borrowing it. Issue #53; [standard library](../spec/stdlib.md),
-  `m06_conventions/unit/src/range_values.bd`, `m06_conventions/unit/src/range_forms.bd`, `m06_conventions/unit/src/for_borrow_forms.bd`.
+  `m06_conventions/unit/src/range_values.ct`, `m06_conventions/unit/src/range_forms.ct`, `m06_conventions/unit/src/for_borrow_forms.ct`.
 - **Array and slice patterns are stage 1 (deviation).** The design lists arrays under destructuring; stage 0 matches
   structs, enums, tuples, literals, and ranges. No test uses array patterns (issue #486).
 - **No `pub`; a package's root re-exports, and every module is reachable (deviation).** The design allows `priv`
-  on modules and checks that public signatures use public types. Burdin has no `pub` keyword: an item is public
+  on modules and checks that public signatures use public types. Carrot has no `pub` keyword: an item is public
   unless it is `priv`, and `pub` before an item is E0001 with an edit that deletes it (`pub_rejected`). A dependency's
   root module is reachable as `use <package>` and its other modules by their paths (`dependency_modules`). A `use` in
   the root re-exports what it imports and `priv use` does not; other modules' imports are private to them
   (`m08_modules/reexports`, `reexports_hidden`). A re-export never widens a package-private item, and a public
-  signature or field may not name a package-private type (E0150; `public_signature_leaks.bd`).
+  signature or field may not name a package-private type (E0150; `public_signature_leaks.ct`).
 - **`as` also converts `char` to an integer.** The design says `as` converts between numeric types; stage 0 follows
-  Rust and allows `c as i32` (`m09_stdlib/unit/src/tokenizer.bd`, `m02_basics/unit/src/casts_and_numeric_methods.bd`).
+  Rust and allows `c as i32` (`m09_stdlib/unit/src/tokenizer.ct`, `m02_basics/unit/src/casts_and_numeric_methods.ct`).
 - **The linter is separate from the compiler.** The design's warnings (`else` on a same-package enum, "use `.iter()`")
-  are `burdin lint` lints (stage 3), not compiler warnings: `burdin build` and `burdin test` never print them and no
+  are `carrot lint` lints (stage 3), not compiler warnings: `carrot build` and `carrot test` never print them and no
   conformance test depends on one. Lints have their own codes, `L0000`-`L0017`, which are not part of the `E` registry
   below; [`docs/lints.md`](../docs/lints.md) lists them and `tests/check_lint.py` runs the fixtures under `tests/lint/`
   (`//~ L0000` markers, like the `//~ E0000` markers of the conformance tests, but read by that script, not by
   `run_tests.py`).
-- **`burdin doc` has two codes of its own.** `D0001` (an intra-doc link that names nothing) and `D0002` (a link to a
+- **`carrot doc` has two codes of its own.** `D0001` (an intra-doc link that names nothing) and `D0002` (a link to a
   `priv` item) are warnings the documentation generator reports, and neither is part of the `E` registry or the lint
   codes; the fixtures under `tests/doc/links/` mark them with `//~ D0001`, and `tests/check_doc.py` (not
   `run_tests.py`) runs them. The JSON schema version is `format_version: 1`.
@@ -1004,19 +1004,19 @@ illustrative fragment, the `Drop` declaration with `...`, is marked as such in d
   keeps a chain, and debug builds record trace frames. `spec/errors.md` ERR1-ERR10; `m16_errors/*`.
 - **`?` converts through `from` or into the dynamic `AnyError`.** An `error enum` variant written `from` registers the
   conversion automatically, a hand-written `Type: From<Source>` block still works, and an error type converts into
-  `Result<T>`'s dynamic error without a block (`m16_errors/unit/src/error_from_conversion.bd`, `m16_errors/error_missing_conversion.bd`).
-  The stage 0 hand-written example remains in `m09_stdlib/unit/src/question_and_from.bd`.
-- **`assert` has two modes.** In a normal build it panics; in a `burdin test` build the prelude binds
+  `Result<T>`'s dynamic error without a block (`m16_errors/unit/src/error_from_conversion.ct`, `m16_errors/error_missing_conversion.ct`).
+  The stage 0 hand-written example remains in `m09_stdlib/unit/src/question_and_from.ct`.
+- **`assert` has two modes.** In a normal build it panics; in a `carrot test` build the prelude binds
   `test_assert`/`test_assert_eq`/`test_assert_ne`, which build a typed `AssertError` carrying the call text,
   the values, the formatted message, and the location, so a failed test is reported with its message instead of
   aborting. `assert_ne` and the message forms (`assert(cond, "text {x}")`) are compiler-lowered builtins; the
   `debug_assert*` forms are dropped from a release build without evaluating their arguments. The design describes
-  the test form only. Decision 9, `spec/errors.md` ERR9, `m10_test_runner/*`, `m16_errors/assert_typed.bd`.
+  the test form only. Decision 9, `spec/errors.md` ERR9, `m10_test_runner/*`, `m16_errors/assert_typed.ct`.
 - **No leak-detecting allocator (deviation).** The design runs every test under one; allocators are stage 1, so no
   test asserts that a leaked allocation fails. `spec/stage0-subset.md`.
 - **Panic wording is chosen by the runtime.** The design requires a message, the file, and the line; it does not fix
   the text. The abort tests match substrings (`division by zero`, `out of bounds`, `overflow`, the `panic` argument,
-  and the file name). `m02_basics/*_aborts.bd`.
+  and the file name). `m02_basics/*_aborts.ct`.
 
 ### Standard library and C bridge
 
@@ -1028,45 +1028,45 @@ illustrative fragment, the `Drop` declaration with `...`, is marked as such in d
 - **`String` length is byte-based, and slicing keeps the text valid UTF-8.** `s.len()` is bytes and `chars()` iterates
   Unicode scalar values. `s[a..b]` on `str` or `String` panics unless both ends are character boundaries (issue #916),
   so a `str` is always valid UTF-8; `get(a, b)` is the `Option.None` form. The design says UTF-8 but does not define `len`.
-  `std/src/text.bd`, `std/src/io.bd`, `std/src/text.bd`, `m24_stdlib/string_slice_const_aborts`; decision 7.
+  `std/src/text.ct`, `std/src/io.ct`, `std/src/text.ct`, `m24_stdlib/string_slice_const_aborts`; decision 7.
 - **`String` and `str` compare by bytes.** `==`/`!=` and `<`/`<=`/`>`/`>=` require both operands to have the same
   type; there is no conversion in an operator. `List<String>.sort()` uses the same order.
-  `std/src/text.bd`; [standard library](../spec/stdlib.md).
+  `std/src/text.ct`; [standard library](../spec/stdlib.md).
 - **`Map` is a hash table; its iteration order is unspecified.** The design names a hash map, and the implementation
   is open addressing with linear probing in the map's three-word buffer: a zero hash marks an empty slot, growth
   rehashes at a 3/4 load factor, and removal shifts the rest of the probe cluster back. Any type with `==` is a key
   (no `Hash` requirement): integers, floats, text, tuples, structs, enums, `Option`, `Result`, and ranges hash
   structurally. Iteration scans the slots, so tests sum or sort instead of depending on order
-  (`std/src/map.bd`, `m09_stdlib/unit/src/word_count.bd`).
+  (`std/src/map.ct`, `m09_stdlib/unit/src/word_count.ct`).
 - **`Option` and `Result` expose a subset (deviation).** The tests use `unwrap`, `expect`, `is_some`, `is_none`,
   `orelse`, and `?` (and `is_ok`/`is_err` exist); the design's `map`, `and_then`, `unwrap_or`, `ok_or`, and the rest
-  are not implemented until stage 1 (issue #481). `std/src/option.bd`.
+  are not implemented until stage 1 (issue #481). `std/src/option.ct`.
 - **Only `wrapping_*` and `checked_*` exist.** The design also lists `saturating_*` and `overflowing_*`; the stage 0
-  subset narrows the set. `m02_basics/unit/src/casts_and_numeric_methods.bd`.
+  subset narrows the set. `m02_basics/unit/src/casts_and_numeric_methods.ct`.
 - **128-bit integers arrived after stage 0 (issue #273).** Stage 0 stops at `i64`/`u64`, as the stage 0 subset says.
   `i128` and `u128` are now implemented; the rules are in `spec/int128.md` (I128-1 to I128-13), and `tests/int128/`
   and the two checks in `tests/check_bindgen.py` witness them.
 - **File I/O is binary-safe.** No newline translation on Windows and no UTF-8 normalization. Decision 10;
-  `std/src/io.bd`.
+  `std/src/io.ct`.
 - **`env.args()` puts the program name first.** The design names `std.env.args()` but not its contents. Decision 7;
-  `m09_stdlib/env_args.bd`.
+  `m09_stdlib/env_args.ct`.
 - **C bridge surface.** `CPtr<T>` (with `null`, `is_null`, load/store through `*p`, `==`/`!=`, offsets `p ± n` and
   `p - q`, and casts to/from integers and other `CPtr` types), `CChar` (`i8`), `CSize` (`usize`), `CVoid` (only
   behind a pointer), `CString` (with a deep `clone`), `CStr` (an alias for `CPtr<CChar>`), `CString.from(str)`,
   `.as_ptr()`, `CPtr.null()` (no arguments), and `CStr.to_string(ptr): String`. `struct Name repr(C)` has the C field
   order/padding/alignment and reports it with `Type.size()`/`Type.align()`. `extern "C"` parameters and results are
-  integers, floats, and `CPtr`; `...` passes extra C-ABI arguments; `extern "C" fn` exports a Burdin function under
+  integers, floats, and `CPtr`; `...` passes extra C-ABI arguments; `extern "C" fn` exports a Carrot function under
   its plain symbol. Aggregates cross the ABI only through `CPtr<T>` (by value is E0162), C `_Bool` is declared `u8`,
   and C `char` is `CChar`. Issues #72-#76, #489, #490; [standard library](../spec/stdlib.md);
-  `m08_modules/unit/src/cptr_operations.bd`, `m08_modules/c_abi_structs.bd`, `m08_modules/c_out_parameter.bd`, `m08_modules/unit/src/cstring_clone.bd`,
-  `export_c_abi`, `extern_signature.bd`, `export_c_abi_invalid.bd`.
+  `m08_modules/unit/src/cptr_operations.ct`, `m08_modules/c_abi_structs.ct`, `m08_modules/c_out_parameter.ct`, `m08_modules/unit/src/cstring_clone.ct`,
+  `export_c_abi`, `extern_signature.ct`, `export_c_abi_invalid.ct`.
 - **`CStr` stays an alias and is not a view type (issue #83).** It is the same type as `CPtr<CChar>`, a
   first-class `Copy` value that may be stored in a field and returned without an origin rule. There is no implicit
   conversion in either direction (`str`/`String`/`CString` to `CStr` is E0003, and `CStr` to `str`/`String` is
   E0003), no string method on it (`p.to_string()` and `p.len()` are E0002), and only the explicit
   `CString.from(s).as_ptr()` and the associated `CStr.to_string(p)` conversions. The `CString` must outlive the
   pointer, because a `CPtr` is not a tracked view. [Standard library](../spec/stdlib.md), SC1;
-  `m08_modules/unit/src/cstr_is_an_alias.bd`, `m08_modules/cstr_no_implicit_conversion.bd`, `m08_modules/cstr_is_not_a_str.bd`.
+  `m08_modules/unit/src/cstr_is_an_alias.ct`, `m08_modules/cstr_no_implicit_conversion.ct`, `m08_modules/cstr_is_not_a_str.ct`.
 
 ### Not covered yet
 

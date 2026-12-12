@@ -9,7 +9,7 @@ official packages, which `use uuid` loads for you.
 
 ## Quick start
 
-```burdin
+```carrot
 use uuid.{Uuid, UuidFormat, UuidGen, UlidGen}
 
 fn main() {
@@ -55,7 +55,7 @@ fn main() {
 
 ## Serialization
 
-```burdin
+```carrot
 use json
 use uuid.{Uuid, UuidBytes}
 
@@ -84,7 +84,7 @@ fn main() {
 
 ## Verification
 
-`tests/check_uuid.py` runs `burdin test` and `burdin test --doc` in debug and release, builds a program with `use uuid` and
+`tests/check_uuid.py` runs `carrot test` and `carrot test --doc` in debug and release, builds a program with `use uuid` and
 `use json`, and checks every row of `tests/uuid/*.txt`: RFC 9562 layouts and the name-based hashes for each version, the
 text parser's error cases, ULID encoding and decoding with its overflow rule, and the JSON form of each serialized type. The
 fixtures come from `tests/uuid/regenerate.py`, which computes every expected value without the package's code.

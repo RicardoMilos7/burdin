@@ -39,13 +39,13 @@ overloaded and stay integer-only. On every type the value is evaluated first and
 
 ## OP2: The interface set
 
-`std` declares the interfaces in `std/src/ops.bd`; the prelude makes their names visible in every module. They are
+`std` declares the interfaces in `std/src/ops.ct`; the prelude makes their names visible in every module. They are
 ordinary interfaces, not built-in bounds: a program implements them with an ordinary impl block, and they can be used
 as bounds (`T: Add`) and named in `where` clauses like any other interface. Every operand interface is same-type: both
 operands have the receiver's type, so there are no mixed-type operators for a user type (`V + i32` is E0003; implement
 `Add` and convert first). The one built-in mixed pair is a `String` with a `str` (OP14).
 
-```burdin
+```carrot
 interface Add { fn add(self, other: Self): Self }
 interface Sub { fn sub(self, other: Self): Self }
 interface Mul { fn mul(self, other: Self): Self }
@@ -144,7 +144,7 @@ the implementation's contract.
 
 A generic function may use an operator through a bound:
 
-```burdin
+```carrot
 fn combine<T: Add>(a: T, b: T): T { a + b }
 fn first<T: Index<i32>>(v: T): i32 { v[0] }
 ```
@@ -222,7 +222,7 @@ these declarations keeps only the built-in operators.
 Everything stage 0 did with an operator is unchanged: integer and float arithmetic, division and remainder
 truncation, overflow panics in debug builds and wrapping in release builds, division by zero, shifts, `bool` logic,
 `str`/`String` comparison, tuple and derived-struct equality and ordering, array/`List` indexing and slicing, and the
-`assert_eq` builtin. `tests/m19_operators/builtin_*.bd` are the regression tests for these rules. `&&` and `||`
+`assert_eq` builtin. `tests/m19_operators/builtin_*.ct` are the regression tests for these rules. `&&` and `||`
 still short-circuit and accept only `bool`.
 
 ## OP13: Diagnostics
@@ -243,7 +243,7 @@ pair of different types keeps the same-type rule (OP2, OP7).
 
 - `String + str` is built in and has type `String`. The result is a new string holding the text of the left operand
   followed by the text of the right one. Both operands are borrowed (OP8), so neither is moved and both stay usable.
-  It is the standard library's `concat` (`std/src/text.bd`), so it is an ordinary call for the checks and the code
+  It is the standard library's `concat` (`std/src/text.ct`), so it is an ordinary call for the checks and the code
   generator.
 - The comparisons `==`, `!=`, `<`, `<=`, `>`, `>=` accept a `String` on either side of a `str` (`s == "x"`,
   `"x" == s`, `s < t.as_str()`). The `String` is viewed as a `str` (`as_str`), and the comparison is the `str`
@@ -269,7 +269,7 @@ peeled, is an integer, a float, `bool`, or `char` (issue #1249). The operand beh
 front of it (`*r`, `**r` for a `&&i32`), so `&i32 + i32`, `i32 + &i32`, `&i32 + &i32`, `&i32 < &i32`, `-r`, `!f`,
 `r << 2`, and `f && g` all work and have the referent's type:
 
-```burdin
+```carrot
 fn add(a: &i32, b: i32): i32 { a + b }      // no `*a` needed
 fn less(a: &i32, b: &i32): bool { a < b }
 

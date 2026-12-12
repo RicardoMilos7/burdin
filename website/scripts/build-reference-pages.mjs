@@ -1,11 +1,11 @@
 // Generates one page per diagnostic code from the repository's reference documents, so the address every
 // diagnostic links to (`<URL_BASE>/errors/<code>` and `<URL_BASE>/lints/<code>`, see
-// crates/burdin_diag/src/lib.rs) resolves. `docs/error-codes.md` and `docs/lints.md` stay the single source of
+// crates/carrot_diag/src/lib.rs) resolves. `docs/error-codes.md` and `docs/lints.md` stay the single source of
 // truth (tests/check_error_docs.py and tests/check_lint.py check them); the pages are written to
 // src/content/docs/errors/ and src/content/docs/lints/, which are not committed.
 //
 // The slug keeps the code's capital letter, so the address ends in `E0003`, exactly as the compiler writes it.
-// Code blocks become `burdin fragment` blocks: they are checked by the tests above, not by check-examples.
+// Code blocks become `carrot fragment` blocks: they are checked by the tests above, not by check-examples.
 //
 // Usage: node scripts/build-reference-pages.mjs
 
@@ -26,7 +26,7 @@ function fixLinks(text) {
 function clean(body) {
 	return fixLinks(body)
 		.replace(/^<!--.*?-->\s*\n/gm, '')
-		.replace(/^```burdin\s*$/gm, '```burdin fragment')
+		.replace(/^```carrot\s*$/gm, '```carrot fragment')
 		.trim();
 }
 
@@ -53,7 +53,7 @@ function generate(source, letter, folder, label, indexTitle, indexDescription) {
 			'',
 			clean(part.slice(newline + 1)),
 			'',
-			`See the [full ${label.toLowerCase()} reference](${repo}/docs/${source}), or run \`burdin explain ${code}\` in a terminal.`,
+			`See the [full ${label.toLowerCase()} reference](${repo}/docs/${source}), or run \`carrot explain ${code}\` in a terminal.`,
 			'',
 		].join('\n');
 		writeFileSync(join(out, `${code}.md`), page);
@@ -92,7 +92,7 @@ generate(
 	'errors',
 	'Error',
 	'Error codes',
-	'Every Burdin compiler diagnostic code, with an example and how to fix it.',
+	'Every Carrot compiler diagnostic code, with an example and how to fix it.',
 );
 generate(
 	'lints.md',
@@ -100,5 +100,5 @@ generate(
 	'lints',
 	'Lint',
 	'Lints',
-	'Every burdin lint check, with an example and how to fix it.',
+	'Every carrot lint check, with an example and how to fix it.',
 );

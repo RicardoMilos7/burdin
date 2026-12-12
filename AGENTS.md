@@ -1,6 +1,6 @@
-# Burdin agent guide
+# Carrot agent guide
 
-Burdin is a personal, AI-assisted experiment in building a native-compiled language with Rust-level memory safety, no
+Carrot is a personal, AI-assisted experiment in building a native-compiled language with Rust-level memory safety, no
 garbage collector, and value semantics. The compiler is written in Rust and stays in Rust. This file is the shared
 working agreement for any AI agent contributing to the repository; `CLAUDE.md` is the Claude-specific entry point.
 
@@ -14,10 +14,10 @@ disagree about behavior, the spec wins and the disagreement should be raised ins
 3. `spec/stdlib.md`, `spec/derives.md`, `spec/format.md`, `spec/errors.md`, `spec/arguments.md`,
    `spec/extensions.md`, `spec/operators.md`, `spec/allocators.md`, `spec/tasks.md`, `spec/channels.md`, `spec/shared.md`, `spec/parallel.md`, `spec/build-scripts.md`, `spec/bindgen.md`, `spec/rust-interop.md`, `spec/diagnostics.md`, `spec/query.md`, `spec/lsp.md`, `spec/packages.md`, `spec/serialization.md`, `spec/toml.md`, `spec/crypto.md`, `spec/x509.md`, `spec/args.md`, `spec/tls.md`, `spec/databases.md`, `spec/toolchain.md`, `spec/watch.md`, `spec/build-tool.md`, `spec/profiles.md` — the standard-library
    surface, the exact derived members, formatting, error handling, default and named arguments, extension methods,
-   operator overloading with `Index`/`IndexMut`, allocators and `Shared<T>`, tasks and threads, channels and `select`, shared state (`Send`, `Sync`, atomics, locks), `build.bd`, `burdin bindgen`, the JSON and SARIF diagnostic formats, the query-based compiler library, the language server, dependencies with `burdin.lock` and `burdin add`, and the toolchain manager.
+   operator overloading with `Index`/`IndexMut`, allocators and `Shared<T>`, tasks and threads, channels and `select`, shared state (`Send`, `Sync`, atomics, locks), `build.ct`, `carrot bindgen`, the JSON and SARIF diagnostic formats, the query-based compiler library, the language server, dependencies with `carrot.lock` and `carrot add`, and the toolchain manager.
 4. `spec/stage1-subset.md` — the milestone list and its decisions. `spec/iterators.md`, `spec/existentials.md`,
-   `spec/test-runner.md`, and `spec/bench.md` describe the iteration protocol, `any`/`impl`, `burdin test`, and
-   `burdin bench`.
+   `spec/test-runner.md`, and `spec/bench.md` describe the iteration protocol, `any`/`impl`, `carrot test`, and
+   `carrot bench`.
 5. `spec/stage0-subset.md` (complete).
 6. The GitHub roadmap and milestones for what is planned.
 
@@ -39,30 +39,31 @@ python3 tests/check_platform.py          check the host triple and 64-bit isize/
 python3 tests/check_platform_support.py  check the platform support page against CI and binary-safe output (needs a built driver)
 python3 tests/check_cross.py             check `--target`: the six targets' objects, the target facts, the per-platform runtime layouts, and the cross link (needs a built driver)
 python3 tests/check_docs.py              check documentation links and the driver contract (needs a built driver)
-python3 tests/check_skill.py             check every code block in the agent skill (skills/burdin) against the compiler
-bun run check:examples                   in website/: compile and run the website's examples and Burdin code blocks (needs Bun and a built burdin)
+python3 tests/check_skill.py             check every code block in the agent skill (skills/carrot) against the compiler
+bun run check:examples                   in website/: compile and run the website's examples and Carrot code blocks (needs Bun and a built carrot)
 bun run check:links                      in website/: check every internal link of the built site
+python3 tests/check_website.py           check the built site has every documentation route and its landmarks
 python3 tests/check_debug_info.py        check -g's DWARF, line table, and a gdb breakpoint (needs a built driver)
-python3 tests/check_debug_printers.py    check the panic hook, the symbolized frames, the gdb/lldb printers, the Natvis file, and `burdin debug`
-python3 tests/check_dap.py               check `burdin dap`, the debug adapter, against a stub backend
+python3 tests/check_debug_printers.py    check the panic hook, the symbolized frames, the gdb/lldb printers, the Natvis file, and `carrot debug`
+python3 tests/check_dap.py               check `carrot dap`, the debug adapter, against a stub backend
 python3 tests/check_codegen_opt.py       check drop-flag elimination, bounds-check elision, shared glue, and 64 KiB arrays
 python3 tests/check_build_flags.py       check --version, --strip's size budget, --lto, and PGO
 python3 tests/check_parallel.py          check parallel parsing and deterministic diagnostics
 python3 tests/check_diagnostics.py       check color, width, formats, error limits, and ordering (needs a built driver)
-python3 tests/check_error_docs.py        check the error-code reference and `burdin explain` (needs a built driver)
-python3 tests/check_test_runner.py       check `burdin test` attributes, parallelism, output, isolation, and discovery
-python3 tests/check_mutate.py            check `burdin test --mutate`: survivors, killed mutants, `#[no_mutate]`, JSON, and `--mutate-baseline`
+python3 tests/check_error_docs.py        check the error-code reference and `carrot explain` (needs a built driver)
+python3 tests/check_test_runner.py       check `carrot test` attributes, parallelism, output, isolation, and discovery
+python3 tests/check_mutate.py            check `carrot test --mutate`: survivors, killed mutants, `#[no_mutate]`, JSON, and `--mutate-baseline`
 python3 tests/check_testing_features.py  check testing enhancements (#1217-#1236): tags, focus, scheduling, skips, cases_from, files, doc outputs, fmt
 python3 tests/check_source_tests.py      run the `test` items in std/src and packages/*/src (--release too), in copies
-python3 tests/check_lint.py              check `burdin lint`: the documented lints, the fixtures in tests/lint, `--fix`, levels, the manifest, and
+python3 tests/check_lint.py              check `carrot lint`: the documented lints, the fixtures in tests/lint, `--fix`, levels, the manifest, and
                                          that std and every official package lint clean
-python3 tests/check_doc.py               check `burdin doc`: the site and its golden pages, links and their diagnostics, JSON, coverage, and output
-python3 tests/check_fmt.py               check `burdin fmt`: golden outputs, idempotence, --check, --stdin, --range, grouping
+python3 tests/check_doc.py               check `carrot doc`: the site and its golden pages, links and their diagnostics, JSON, coverage, and output
+python3 tests/check_fmt.py               check `carrot fmt`: golden outputs, idempotence, --check, --stdin, --range, grouping
 python3 tests/check_build_scripts.py     check build-script caching, declared inputs, `--emit-deps`, and `bindgen`
-python3 tests/check_bindgen.py           check `burdin bindgen`: golden modules, compiled and run, wrappers, `--export`, and E0263
+python3 tests/check_bindgen.py           check `carrot bindgen`: golden modules, compiled and run, wrappers, `--export`, and E0263
 python3 tests/check_rust_interop.py      check Rust interop: the fixture crate's golden shim and module, layout checks, `[rust.crates]` builds, and E0264 (needs cargo)
-python3 tests/check_new.py               check `burdin new`: the generated package, refusals, invalid names, and the command line
-python3 tests/check_packages.py          check `burdin add` and `burdin.lock`: path and git dependencies, golden files, `--locked`, checksums
+python3 tests/check_new.py               check `carrot new`: the generated package, refusals, invalid names, and the command line
+python3 tests/check_packages.py          check `carrot add` and `carrot.lock`: path and git dependencies, golden files, `--locked`, checksums
 python3 tests/check_features.py          check dependency tables, features, and targets: selection, unification, dev-dependencies, `cfg` tables, the generated `features` module, and the potential-graph lockfile
 python3 tests/check_json.py              check the `json` official package: the tests/json fixtures, the implicit `use json` load, and its official pin
 python3 tests/check_toml.py              check the `toml` official package: the tests/toml fixtures, the implicit `use toml` load, and its official pin
@@ -83,15 +84,15 @@ python3 tests/check_args.py              check the `args` official package: pars
 python3 tests/check_link.py              check the `[link]` manifest table: a dependency's libraries reach the link by name, target tables, and the manifest errors
 python3 tests/check_tls.py               check the `tls` official package: test certificates, conformance program, declared OpenSSL symbols, README examples, the implicit `use tls` load, and its pin
 python3 tests/check_databases.py         check the database packages: their tests and scripted servers, the official pin, and the live tests in tests/db_live against real servers
-python3 tests/check_toolchain.py         check the toolchain manager and the `burdin` proxy against fixture releases (needs rustc and curl)
-python3 tests/check_check.py             check `burdin check`: fixtures and goldens, equivalence with a build over the conformance suite, no codegen
-python3 tests/check_inspect.py           check `burdin expand` (goldens, and every m17/m19/m20/m21 expansion re-checked and run), `--emit`, `burdin asm`, `burdin bloat`, `check --print-instances`
-python3 tests/check_bench.py             check `burdin bench`: measurement, statistics, formats, selection, baselines, and `--profile-time`
-python3 tests/check_lsp.py               check `burdin lsp`: the driver's server, a test run through a lens, and the editor files
-python3 tests/check_repl.py              check `burdin repl`: the golden sessions, :ir, and :compile
+python3 tests/check_toolchain.py         check the toolchain manager and the `carrot` proxy against fixture releases (needs rustc and curl)
+python3 tests/check_check.py             check `carrot check`: fixtures and goldens, equivalence with a build over the conformance suite, no codegen
+python3 tests/check_inspect.py           check `carrot expand` (goldens, and every m17/m19/m20/m21 expansion re-checked and run), `--emit`, `carrot asm`, `carrot bloat`, `check --print-instances`
+python3 tests/check_bench.py             check `carrot bench`: measurement, statistics, formats, selection, baselines, and `--profile-time`
+python3 tests/check_lsp.py               check `carrot lsp`: the driver's server, a test run through a lens, and the editor files
+python3 tests/check_repl.py              check `carrot repl`: the golden sessions, :ir, and :compile
 python3 tests/check_scripts.py           check single-file scripts: the shebang, the inline manifest, and the cache
 python3 tests/check_tui.py                check terminal widgets, ANSI diffs, events, examples, and raw-mode restoration
-python3 tests/check_watch.py             check `burdin watch`: reruns on edits, ignored files, `run` restarts, changed-modules-first `test`
+python3 tests/check_watch.py             check `carrot watch`: reruns on edits, ignored files, `run` restarts, changed-modules-first `test`
 python3 tests/check_cli.py               check the command surface: every command's help, the golden command list, unknown commands
 python3 tests/check_verbosity.py          check `-q`/`--quiet` and `-v`/`--verbose` on build, run, and check: the golden quiet errors, the phases and codegen units
 python3 tests/check_profiles.py          check named build profiles: inheritance, settings, overflow, debug info, per-package overrides
@@ -100,12 +101,12 @@ python3 tests/build_release.py           build, smoke-test, and package one rele
 cargo fmt --all --check            formatting
 cargo clippy --all-targets -- -D warnings
 cargo test                         unit tests
-cargo test -p burdin_lsp           the language server's JSON-RPC integration tests (no LLVM)
-cargo test -p burdin_dap           the debug adapter's scripted-peer tests (no LLVM, no debugger)
-cargo bench -p burdin_bench        compiler benchmarks (lex, parse, sema, codegen)
-cargo bench -p burdin_bench -- --smoke   benchmark budgets CI runs
-cargo bench -p burdin_bench -- --save FILE       record a benchmark baseline
-cargo bench -p burdin_bench -- --baseline FILE   compare with a baseline (exit 1 on a regression)
+cargo test -p carrot_lsp           the language server's JSON-RPC integration tests (no LLVM)
+cargo test -p carrot_dap           the debug adapter's scripted-peer tests (no LLVM, no debugger)
+cargo bench -p carrot_bench        compiler benchmarks (lex, parse, sema, codegen)
+cargo bench -p carrot_bench -- --smoke   benchmark budgets CI runs
+cargo bench -p carrot_bench -- --save FILE       record a benchmark baseline
+cargo bench -p carrot_bench -- --baseline FILE   compare with a baseline (exit 1 on a regression)
 python3 tests/bench_regression.py        benchmark regression check CI runs (advisory, issue #446)
 python3 tests/fuzz.py                    long lexer/parser fuzzing session (the scheduled CI job; issue #447)
 python3 tests/fuzz.py --seconds 60       a short local session; found inputs go to fuzz-out/crashes/
@@ -133,37 +134,37 @@ same on every host (invoke it with `python3` on Unix and `python` on Windows); t
     secondary `label` or spanned `note` so the renderer prints its snippet — never write `file:line:col:` in prose.
   - Keep the core explanation inline (with the spec rule ID when relevant); never send the reader to another command for
     the one fact that explains the error.
-  - Attach a `Suggestion` (`suggest_safe` when mechanical for `burdin fix`, `suggest_with` otherwise) whenever a concrete
+  - Attach a `Suggestion` (`suggest_safe` when mechanical for `carrot fix`, `suggest_with` otherwise) whenever a concrete
     edit exists, so the CLI diff and editor quick fixes share it; use `help(...)` for non-edit advice.
 - **Keep the checker local.** Memory checks look at one function body at a time, from signatures only. No whole-program
   analysis and no lifetime annotations.
 - **Prefer simple and correct over clever.** The compiler will be read and extended for a long time.
-- **Burdin can call C directly.** An `extern "C" { ... }` block declares a C function (libc, a system call wrapper, or
+- **Carrot can call C directly.** An `extern "C" { ... }` block declares a C function (libc, a system call wrapper, or
   an OS API such as `copy_file_range`, `fcopyfile`, or a Win32 function), and `std` calls it inside `unsafe`. Behind a
   compile-time `if target.os == Os.Linux` (`spec/const-eval.md`, CE4) only the target's branch is generated, so a
-  symbol that exists on one system is never referenced on the others (`std/src/path.bd`'s `access`/`_access`,
-  `std/src/fs.bd`'s copy calls). Reach for this before adding a compiler primitive (`__name`, which needs `burdin_tir`,
-  `burdin_sema`, `burdin_interp`, and `burdin_codegen` changes): a new primitive is for what C cannot express from
-  Burdin, such as filling a `String` in place or reading a platform struct whose layout differs per target.
+  symbol that exists on one system is never referenced on the others (`std/src/path.ct`'s `access`/`_access`,
+  `std/src/fs.ct`'s copy calls). Reach for this before adding a compiler primitive (`__name`, which needs `carrot_tir`,
+  `carrot_sema`, `carrot_interp`, and `carrot_codegen` changes): a new primitive is for what C cannot express from
+  Carrot, such as filling a `String` in place or reading a platform struct whose layout differs per target.
 - **The crate layout is not fixed.** The map below is the current shape, not a constraint. When a milestone needs a new
   responsibility with its own boundary (an LSP server, a package resolver, a formatter), add a new crate under
   `crates/` for it and extend the workspace rather than piling code into an existing crate. Keep the one-way dependency
-  direction: syntax to sema to check to codegen, `burdin_tir` as the shared vocabulary, `burdin_diag` under everything,
+  direction: syntax to sema to check to codegen, `carrot_tir` as the shared vocabulary, `carrot_diag` under everything,
   and nothing before codegen touching LLVM. Update this file's map when a crate is added, removed, or renamed.
-- **Format Burdin files before committing.** Run `burdin fmt` on any `.bd` files you create or edit (and verify with
-  `burdin fmt --check`) before committing so CI formatting checks stay green.
-- **Lint Burdin files before committing.** Run `burdin lint` on any modified packages (`std` or `packages/*`) and fix
+- **Format Carrot files before committing.** Run `carrot fmt` on any `.ct` files you create or edit (and verify with
+  `carrot fmt --check`) before committing so CI formatting checks stay green.
+- **Lint Carrot files before committing.** Run `carrot lint` on any modified packages (`std` or `packages/*`) and fix
   all lint warnings before committing so `tests/check_lint.py` stays green.
 - **Update the docs with the code.** The relevant `spec/*.md` changes in the same
   milestone as the behavior, and so does the website (next rule).
-- **Every change needs website documentation.** The website in `website/` (Astro and Starlight, published to GitHub
+- **Every change needs website documentation.** The website in `website/` (Astro, published to GitHub
   Pages) is the user-facing documentation: the guides, the reference, and the examples in `website/src/content/docs/`.
   Every user-visible change (new syntax, semantics, standard-library APIs, CLI commands/flags, diagnostics, package
   behavior, or editor features) **must** include documentation in `website/src/content/docs/` in the same PR—creating
   a new guide page or section when introducing a feature and updating any affected reference pages (`reference/cli.md`,
   `reference/standard-library.md`, `reference/status.md`, `reference/language-spec.md`). A feature that is not finished
-  yet is recorded in `reference/status.md` as a limitation. Every Burdin example uses a `burdin` code block checked by
-  `bun run check:examples` (only use `burdin fragment` for an illustration that cannot stand alone), and internal changes
+  yet is recorded in `reference/status.md` as a limitation. Every Carrot example uses a `carrot` code block checked by
+  `bun run check:examples` (only use `carrot fragment` for an illustration that cannot stand alone), and internal changes
   with no user-visible effect need no page. Run `bun run check:examples` and `bun run check:links` in `website/` before
   finishing.
 
@@ -176,8 +177,8 @@ same on every host (invoke it with `python3` on Unix and `python` on Windows); t
 - New diagnostic codes are registered in `tests/README.md` first.
 - Every user-visible change includes website documentation in `website/src/content/docs/` (see "Every change needs
   website documentation"), and `bun run check:examples` passes.
-- Modified `.bd` files are formatted with `burdin fmt` (`burdin fmt --check` passes).
-- Modified packages pass `burdin lint` with no warnings.
+- Modified `.ct` files are formatted with `carrot fmt` (`carrot fmt --check` passes).
+- Modified packages pass `carrot lint` with no warnings.
 - The suite passes in debug and release.
 - The closing comment names the test paths and the exact command(s) that pass, plus any manual verification.
 
@@ -195,7 +196,7 @@ same on every host (invoke it with `python3` on Unix and `python` on Windows); t
 
 | Area | Required evidence |
 | --- | --- |
-| Language / runtime behavior | Conformance tests in `tests/<milestone>/`: `//@ run` with exact `//>` output, `//@ compile-fail` with `//~ E....`, `//@ run-abort`, `//@ exit-code`, `//@ burdin-test` |
+| Language / runtime behavior | Conformance tests in `tests/<milestone>/`: `//@ run` with exact `//>` output, `//@ compile-fail` with `//~ E....`, `//@ run-abort`, `//@ exit-code`, `//@ carrot-test` |
 | Compiler internals | Rust unit tests in the owning crate plus an end-to-end conformance test |
 | Diagnostics | Compile-fail test with the registry code; golden message test where wording matters |
 | Driver / CLI / build tool | Black-box tests with fixture packages, success and failure paths, golden output where stable |
@@ -229,7 +230,7 @@ CLAUDE.md                 Claude-specific entry point and working rules
 AGENTS.md                 this shared working agreement
 spec/                     grammar, memory rules, standard-library surface, derives, constant evaluation, the linter, the
                           documentation generator, the query library, the language server, stage 0 scope, stage 1 plan
-website/                  the user-facing site (Astro and Starlight): guides, reference, and examples in
+website/                  the user-facing site (Astro): guides, reference, and examples in
                           `src/content/docs/`; checked by `bun run check:examples` and `bun run check:links`
 docs/                     the user-facing error-code reference (checked against tests/README.md), the diagnostics-for-tools
                           reference and JSON schema (docs/diagnostics.md, docs/diagnostic.schema.json), the lint
@@ -238,24 +239,24 @@ docs/                     the user-facing error-code reference (checked against 
 install.sh, install.ps1   the one-line installers for Unix and Windows, with SHA-256 verification
 .github/workflows/        ci.yml (pull requests and main; each OS split into fourteen small parallel parts: Rust checks, command checks, and conformance groups) and release.yml (tag, nightly schedule, or manual dry run)
 tests/                    conformance suite, README with the format and error codes, and the release scripts
-crates/                   burdin_diag, burdin_syntax, burdin_tir, burdin_sema,
-                          burdin_check, burdin_interp, burdin_codegen, burdin_driver, burdin_fmt (the formatter),
-                          burdin_lint (the linter), burdin_doc (the documentation generator),
-                          burdin_query (the query-based compiler library),
-                          burdin_pkg (the package resolver: git dependencies, `burdin.lock`, `burdin add`),
-                          burdin_toolchain (`burdin toolchain` and the `burdin` proxy), burdin_sha256 (SHA-256),
-                          burdin_lsp (the language server behind `burdin lsp`),
-                          burdin_refactor (the refactoring engine: `burdin ssr` and `burdin refactor`, spec/refactor.md),
-                          burdin_json (the JSON value and framing both protocol servers share),
-                          burdin_dap (the debug adapter behind `burdin dap`),
-                          burdin_repl (the REPL behind `burdin repl`),
-                          burdin_inspect (`burdin expand`, `asm`, `bloat`, and the instance report),
-                          burdin_bench (generated inputs and `cargo bench` targets),
-                          burdin_fuzz (lexer/parser fuzzing and the committed corpus)
-std/                      the standard library, written in Burdin
-benches/std/              `burdin bench` measurements of the standard library, one module per `std` module (issue #1038):
-                          `burdin bench benches/std --save-baseline <name>`, then `--baseline <name>` after a change
-editors/                  the VS Code extension and the Neovim and Helix setup for `burdin lsp`
+crates/                   carrot_diag, carrot_syntax, carrot_tir, carrot_sema,
+                          carrot_check, carrot_interp, carrot_codegen, carrot_driver, carrot_fmt (the formatter),
+                          carrot_lint (the linter), carrot_doc (the documentation generator),
+                          carrot_query (the query-based compiler library),
+                          carrot_pkg (the package resolver: git dependencies, `carrot.lock`, `carrot add`),
+                          carrot_toolchain (`carrot toolchain` and the `carrot` proxy), carrot_sha256 (SHA-256),
+                          carrot_lsp (the language server behind `carrot lsp`),
+                          carrot_refactor (the refactoring engine: `carrot ssr` and `carrot refactor`, spec/refactor.md),
+                          carrot_json (the JSON value and framing both protocol servers share),
+                          carrot_dap (the debug adapter behind `carrot dap`),
+                          carrot_repl (the REPL behind `carrot repl`),
+                          carrot_inspect (`carrot expand`, `asm`, `bloat`, and the instance report),
+                          carrot_bench (generated inputs and `cargo bench` targets),
+                          carrot_fuzz (lexer/parser fuzzing and the committed corpus)
+std/                      the standard library, written in Carrot
+benches/std/              `carrot bench` measurements of the standard library, one module per `std` module (issue #1038):
+                          `carrot bench benches/std --save-baseline <name>`, then `--baseline <name>` after a change
+editors/                  the VS Code extension and the Neovim and Helix setup for `carrot lsp`
 debuggers/                the pretty-printers: gdb (`gdb/`, embedded in a `-g` binary, `spec/debug.md` DBG6), lldb
                           (`lldb/`, written beside the session, DBG7), and the Windows Natvis file (`windows/`, DBG8)
 ```

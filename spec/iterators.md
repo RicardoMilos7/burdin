@@ -5,7 +5,7 @@ lowering (`memory-rules.md`, IT1-IT3). Stage 1 adds a protocol so that user type
 walked by hand, and a chain of adapters composes without allocating.
 
 This page is the rule for the protocol. `spec/memory-rules.md` IT1-IT3 keep the stage 0 loop semantics, which the
-protocol preserves. The declarations are `std/src/iter.bd`; `spec/stdlib.md` lists the surface.
+protocol preserves. The declarations are `std/src/iter.ct`; `spec/stdlib.md` lists the surface.
 
 **IT4 Types.** The standard library declares two generic interfaces:
 
@@ -41,9 +41,9 @@ built-in iterators keep returning `Option.None`.
 
 **IT5 Built-in implementations.** The compiler knows the protocol for the types it builds in (arrays, slices, and
 its own iterators); they need no impl block and no method of their own. `List`, `Map`, and the ranges are `std`
-structs, and they implement `Iterable` with ordinary impl blocks in `std/src/list.bd`, `std/src/map.bd`, and
-`std/src/range.bd` (issues #1130, #1132), which is what a
-bound, `burdin doc`, and the language server see:
+structs, and they implement `Iterable` with ordinary impl blocks in `std/src/list.ct`, `std/src/map.ct`, and
+`std/src/range.ct` (issues #1130, #1132), which is what a
+bound, `carrot doc`, and the language server see:
 
 | Type | `iter()` gives | `next()` yields | `into_iter()` gives |
 | --- | --- | --- | --- |
@@ -250,7 +250,7 @@ non-`Copy` values) does not, and a float has neither. Both are E0141; `min_by`/`
 (`a.cmp(*b)`), or `into_iter` over an owned list, are the ways around it. Integers and other `Copy` items are yielded by
 value, so `xs.iter().min()` works on a `List<i32>`.
 
-**`sum` and `product`.** Both are `std` functions, like `min`: `iter_sum` and `iter_product` in `std/src/iter.bd`
+**`sum` and `product`.** Both are `std` functions, like `min`: `iter_sum` and `iter_product` in `std/src/iter.ct`
 (and `iter_sum_views` and `iter_product_views` for an iterator of views, `&T`, which add or multiply `*x`). Each is an
 ordinary loop that starts from `T.zero()` or `T.one()` and combines the items with `plus` or `times` of the private
 interface `Number`, which `std` implements for every integer and float type with the operator itself (`self +
@@ -270,7 +270,7 @@ method (IT23).
 from `I: Iterator<(A, B)>` / `I: Iterator<(A, B, C)>`, and the double-ended consumers (`rfold`, `try_rfold`, `rfind`,
 `rposition`, `nth_back`, `advance_back_by`, `dropping_back`) require `I: Iterator<T> + DoubleEndedIterator<T>`.
 
-**Extended `Iterator` and `itertools`-inspired surface (issue #1133).** `std/src/iter.bd` also provides:
+**Extended `Iterator` and `itertools`-inspired surface (issue #1133).** `std/src/iter.ct` also provides:
 
 - **Additional `std::iter::Iterator` adapters and consumers:** `filter_map`, `fuse`, `scan`, `by_ref`,
   `map_windows(size, f)` (sliding `[T]` windows), `array_chunks(size)` (full `List<T>` chunks, discarding a shorter
@@ -301,12 +301,12 @@ from `I: Iterator<(A, B)>` / `I: Iterator<(A, B, C)>`, and the double-ended cons
   `List.rposition`, `List.is_sorted_by`, `List<String>.join`, `Map.update`, `[T].chunks`, `[T].contains`,
   `[T].is_sorted_by`, `[[T]].concat`, `[String].join`, `[str].join`) wins over the `Iterable` / `Iterator` method of
   the same name; call `.into_iter()` or chain an adapter first to reach the `Iterator` form.
-- **Not provided:** `map_into` is omitted because Burdin does not define a `From`/`Into` conversion interface; use
+- **Not provided:** `map_into` is omitted because Carrot does not define a `From`/`Into` conversion interface; use
   `map` instead.
 
-Tests: `std/src/iter.bd`, `iter_std_consumers.bd`, `iter_itertools_grouping.bd`,
-`iter_itertools_dedup_ok.bd`, `iter_itertools_combine.bd`, `iter_itertools_combinatorics.bd`,
-`iter_itertools_sort_extrema.bd`, `iter_itertools_maps.bd`, `iter_itertools_misc.bd`, and `iter_zip_eq_mismatch.bd`.
+Tests: `std/src/iter.ct`, `iter_std_consumers.ct`, `iter_itertools_grouping.ct`,
+`iter_itertools_dedup_ok.ct`, `iter_itertools_combine.ct`, `iter_itertools_combinatorics.ct`,
+`iter_itertools_sort_extrema.ct`, `iter_itertools_maps.ct`, `iter_itertools_misc.ct`, and `iter_zip_eq_mismatch.ct`.
 
 
 `any` is a keyword (it begins the `any I` existential type, `existentials.md`). A keyword is a member name in a method
@@ -352,10 +352,10 @@ the resulting iterator:
 - **Removed eager `List` methods.** The old eager `List.map`, `filter`, `fold`, `any`, `all`, `find` helpers and the
   `&T`-taking `List.position` extension are removed; the direct lazy forms replace them.
 
-Tests: `tests/m13_iterators/unit/src/iterable_direct_chaining.bd` (direct `map`, `filter`, `find`, `fold`, `zip`, `rev`, `sum`,
+Tests: `tests/m13_iterators/unit/src/iterable_direct_chaining.ct` (direct `map`, `filter`, `find`, `fold`, `zip`, `rev`, `sum`,
 `collect`, `to_list` on `List`, `[T]`, arrays, `Map`, ranges, and user `Iterable`),
-`tests/m13_iterators/unit/src/eager_lazy_same_items.bd` (`xs.map(f).to_list()` and `xs.iter().map(f).to_list()` agree),
-`lazy_no_clone_plain.bd` (direct `filter` and `find` on a struct that is not `Clone`), `lazy_map_closure_item` (E0003:
+`tests/m13_iterators/unit/src/eager_lazy_same_items.ct` (`xs.map(f).to_list()` and `xs.iter().map(f).to_list()` agree),
+`lazy_no_clone_plain.ct` (direct `filter` and `find` on a struct that is not `Clone`), `lazy_map_closure_item` (E0003:
 direct `map` takes the item, not `&T`), and `iterable_map_is_lazy` (E0002: `xs.map(f)` returns an adapter, not a `List`).
 
 **IT11 Ranges.** `Range<T>` and `RangeInclusive<T>` are `Iterable<T>`: `r.iter()` and `r.into_iter()` both give a
@@ -411,8 +411,8 @@ Returning a chain from a function is allowed when it derives from view-typed par
   CE6), like `get_mut`.
 - *Drops.* A mutable iterator owns nothing and has no drop glue. Writing `*x = v` drops the element it replaces.
 
-Tests: `tests/m13_iterators/`; the adapters of IT9, IT13, and IT14 are covered by `std/src/iter.bd`,
-`m24_stdlib/iter_adapters_no_leaks`, and `std/src/iter.bd`; errors: `m24_stdlib/iter_zip_from_temporary` (E0123),
+Tests: `tests/m13_iterators/`; the adapters of IT9, IT13, and IT14 are covered by `std/src/iter.ct`,
+`m24_stdlib/iter_adapters_no_leaks`, and `std/src/iter.ct`; errors: `m24_stdlib/iter_zip_from_temporary` (E0123),
 `m24_stdlib/iter_zip_in_struct_field`, `m24_stdlib/iter_chain_in_collection` (E0120), `m24_stdlib/iter_chain_while_mutating_second`,
 `m24_stdlib/iter_zip_while_mutating_first` (E0111), `m24_stdlib/iter_rev_needs_double_ended`, `m24_stdlib/iter_rev_through_adapter`,
 `m24_stdlib/iter_cloned_needs_clone`, `m24_stdlib/iter_cycle_needs_clone`, `m24_stdlib/iter_chain_item_mismatch` (E0141), `m24_stdlib/iter_cloned_needs_views`,
@@ -423,7 +423,7 @@ Mutable iteration (IT15) is covered by `tests/m24_stdlib/iter_mut_*`.
 
 `to_list` is the one way a chain becomes a collection that stage 1 started with. These rules give every collection the
 same two entry points: build one from an iterator (`FromIterator`, `collect`, `from`) and add an iterator's items to one
-that exists (`extend_iter`). They live in `std/src/iter.bd` and, for the collections, next to each collection.
+that exists (`extend_iter`). They live in `std/src/iter.ct` and, for the collections, next to each collection.
 
 **IT16 `FromIterator<T>`.** `std` declares
 
@@ -435,7 +435,7 @@ interface FromIterator<T> {
 
 A type implements it with a `Type: FromIterator<T> { ... }` block, and `Type.from_iter(it)` builds a value from every
 item `it` yields, in order. `Set<T>`, `Deque<T>`, and `PriorityHeap<T>` implement it in `std`, a program implements it
-for its own types (`std/src/iter.bd`), and a generic function can build any implementer with
+for its own types (`std/src/iter.ct`), and a generic function can build any implementer with
 `C.from_iter(it)` where `C: FromIterator<T>`. The method has a type parameter of its own (`I`), so a call through a bound
 matches `I` against the argument (the checker's symbolic call), and a call on a concrete type is an ordinary generic
 associated function.
@@ -460,8 +460,8 @@ Only `collect` takes an explicit target. The other `Iterator<T>` defaults and th
 
 **IT18 Built-in targets.** These types implement `FromIterator` with impl blocks in `std`, and `Type.from_iter(it)` calls
 the block's `from_iter`. `List<T>: FromIterator<T>` and `Map<K, V>: FromIterator<(K, V)> where K: Eq` are in
-`std/src/list.bd` and `std/src/map.bd` (issues #1130, #1132), written for the default allocator only (IT22); `Option`
-and `Result` have theirs in `std/src/option.bd` (IT19). `String: FromIterator<T> where T: TextPiece` is in `std/src/iter.bd`: `TextPiece` is a `std` interface with one
+`std/src/list.ct` and `std/src/map.ct` (issues #1130, #1132), written for the default allocator only (IT22); `Option`
+and `Result` have theirs in `std/src/option.ct` (IT19). `String: FromIterator<T> where T: TextPiece` is in `std/src/iter.ct`: `TextPiece` is a `std` interface with one
 method, `push_onto(self, mut out: String)`, implemented by `char`, `str`, and `String` (`&String` meets it through its
 target), so one block covers every kind of piece (`spec/impls.md`, IM10, IM11). The compiler implements only
 `List<String>` from `str` items, which cannot be a second block because the `List<T>` block already gives
@@ -478,7 +478,7 @@ Anything else is E0141: a `String` from integers, a `Map` from items that are no
 
 **IT19 `Option` and `Result`.** `Option<C>` implements `FromIterator<Option<T>>` and `Result<C, E>` implements
 `FromIterator<Result<T, E>>` whenever `C: FromIterator<T>`: the blocks `Option<C>: FromIterator<Option<T>> where C:
-FromIterator<T>` and its `Result` twin in `std/src/option.bd`, whose `T` is a free parameter (`spec/impls.md`, IM11). The iterator is read until its first `Option.None` or `Result.Err`, which
+FromIterator<T>` and its `Result` twin in `std/src/option.ct`, whose `T` is a free parameter (`spec/impls.md`, IM11). The iterator is read until its first `Option.None` or `Result.Err`, which
 is the result, and it is not asked for another item. When every item is `Option.Some`/`Result.Ok`, the payloads are gathered in a list
 and then handed to `C.from_iter`, so the target is built only on success and the gathered items of a failed collection
 are dropped at once. The rule nests: `Result<Option<List<i32>>, E>` is a target for items of type
@@ -511,7 +511,7 @@ implement `FromIterator`); `Set<T, A>` with another allocator is E0141 too. To f
 make it with `new_in` and call `extend_iter`, which is generic over the allocator (`m24_stdlib/collect_allocator`). There
 is no `collect_in`.
 
-Tests: `tests/m24_stdlib/collect_*`, `m24_stdlib/extend_iter`, and `std/src/int.bd` (listed in `stdlib.md`, "Collecting and extending").
+Tests: `tests/m24_stdlib/collect_*`, `m24_stdlib/extend_iter`, and `std/src/int.ct` (listed in `stdlib.md`, "Collecting and extending").
 
 **IT23 Generic interfaces and their default methods (issue #390).** These rules apply to every generic interface, the
 standard ones included:
@@ -530,8 +530,8 @@ standard ones included:
 5. A closure argument to such a method takes its parameter types from the closure bound, as a generic function's
    argument does.
 
-Tests: `tests/m13_iterators/unit/src/generic_bound_default_methods.bd` (rules 4 and 5, with `map`, `zip`, `flat_map`, and `max`
-on an `Iterator<i32>` parameter), `generic_interface_requires.bd` (rules 1 and 2 and default methods that use a bound of
+Tests: `tests/m13_iterators/unit/src/generic_bound_default_methods.ct` (rules 4 and 5, with `map`, `zip`, `flat_map`, and `max`
+on an `Iterator<i32>` parameter), `generic_interface_requires.ct` (rules 1 and 2 and default methods that use a bound of
 their parameter), `generic_interface_unmet` (E0141), `generic_interface_arity` (E0003), and
 `generic_method_uninferred` (E0003 at the call). The unit test `generics::tests::a_bound_provides_its_generic_methods_with_the_arguments_substituted`
 covers the lookup.

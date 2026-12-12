@@ -1,23 +1,23 @@
 ---
 title: Examples
-description: Complete Burdin programs, each compiled and run when the site is checked, with the output the compiler produced.
+description: Complete Carrot programs, each compiled and run when the site is checked, with the output the compiler produced.
 ---
 
-import { Aside } from '@astrojs/starlight/components';
+import Aside from '../../../components/Aside.astro';
 import ExampleBlock from '../../../components/examples/ExampleBlock.astro';
 import { bySlug } from '../../../data/examples';
 
-Each example is a complete program. The source and its output come from the same files the compiler checks, so what you see here is what `burdin run` prints.
+Each example is a complete program. The source and its output come from the same files the compiler checks, so what you see here is what `carrot run` prints.
 
 <Aside type="tip" title="Every example is checked">
 	When the site is built, each example is compiled and run, and its output is compared with the stored result. An
 	example whose output drifts from the compiler fails the build, so the examples stay correct as the language changes.
 </Aside>
 
-To run one, save the program as `main.bd` and run it:
+To run one, save the program as `main.ct` and run it:
 
 ```text
-burdin run main.bd
+carrot run main.ct
 ```
 
 ## Ownership and errors

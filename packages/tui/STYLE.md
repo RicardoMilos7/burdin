@@ -1,7 +1,7 @@
 # Styling terminal content
 
-Run `burdin run packages/tui/examples/styles.bd` from the repository root.
-The [example](examples/styles.bd) uses one generic function with a `T: Styled`
+Run `carrot run packages/tui/examples/styles.ct` from the repository root.
+The [example](examples/styles.ct) uses one generic function with a `T: Styled`
 bound to theme a block, a paragraph and a gauge. Import `Styled` for
 `item.with_style(style)`. It replaces the base style just like `item.style(style)`.
 

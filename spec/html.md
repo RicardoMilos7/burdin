@@ -1,7 +1,7 @@
 # The `html` package: parsing, queries, escaping, and a sanitizer
 
-This file is the behavior of the `html` official package (issue #1309). It is an ordinary Burdin package in
-`packages/html`, reached with `use html` and no manifest entry (`packages.md`, PKG15). It is pure Burdin: no C
+This file is the behavior of the `html` official package (issue #1309). It is an ordinary Carrot package in
+`packages/html`, reached with `use html` and no manifest entry (`packages.md`, PKG15). It is pure Carrot: no C
 library, no unsafe code.
 
 ```
@@ -107,10 +107,10 @@ fidelity. What it does and does not do:
 
 | Rule | Tests |
 | --- | --- |
-| HTML1-HTML8 | `packages/html/src/tests.bd`; the golden trees `tests/html/tree/*.html` with their `.expected` (html5lib-style dumps), run by `tests/check_html.py` |
-| HTML9 | `packages/html/src/tests.bd` (queries, ids, classes, attributes) |
-| HTML10-HTML12 | `packages/html/src/tests.bd`; `tests/html/sanitize/*.html` with `.expected`: script, inline handlers, `javascript:` and obfuscated URLs, SVG and MathML, comments, broken markup, embeds, and attributes |
-| HTML1-HTML12 (robustness) | the `parse` fuzz target in `packages/html/src/tests.bd` with the committed corpus `packages/html/fuzz/corpus/parse` (`burdin fuzz packages/html`, and `burdin test --fuzz-replay`) |
+| HTML1-HTML8 | `packages/html/src/tests.ct`; the golden trees `tests/html/tree/*.html` with their `.expected` (html5lib-style dumps), run by `tests/check_html.py` |
+| HTML9 | `packages/html/src/tests.ct` (queries, ids, classes, attributes) |
+| HTML10-HTML12 | `packages/html/src/tests.ct`; `tests/html/sanitize/*.html` with `.expected`: script, inline handlers, `javascript:` and obfuscated URLs, SVG and MathML, comments, broken markup, embeds, and attributes |
+| HTML1-HTML12 (robustness) | the `parse` fuzz target in `packages/html/src/tests.ct` with the committed corpus `packages/html/fuzz/corpus/parse` (`carrot fuzz packages/html`, and `carrot test --fuzz-replay`) |
 
-`python3 tests/check_html.py` runs them all, with the implicit `use html` load and the `burdin.lock` pin; CI runs it
+`python3 tests/check_html.py` runs them all, with the implicit `use html` load and the `carrot.lock` pin; CI runs it
 on Linux, macOS, and Windows.

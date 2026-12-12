@@ -10,7 +10,7 @@ ground that traits and type classes cover in other languages.
 
 A type parameter goes in angle brackets after the name. A bound after a colon says which interfaces it must implement:
 
-```burdin
+```carrot
 interface Shape {
     fn area(&self): f64
     fn name(&self): String
@@ -48,7 +48,7 @@ To name it, write the type in front of the call's name: `describe<Square>(...)`.
 An interface lists the methods a type must provide. A type states that it implements an interface with a block after its
 name, and that block contains the methods:
 
-```burdin
+```carrot
 interface Greeter {
     fn name(&self): String
 }
@@ -77,7 +77,7 @@ That keeps the set of methods on a type easy to find.
 An interface method can have a body. A type that implements the interface gets that method for free, and it can override
 it:
 
-```burdin
+```carrot
 interface Named {
     fn name(&self): String
     fn greet(&self): String {
@@ -104,7 +104,7 @@ fn main() {
 Structs and enums take type parameters the same way. Methods of a generic type are written in a block with the same
 parameters:
 
-```burdin
+```carrot
 struct Pair<A, B> {
     first: A
     second: B
@@ -130,7 +130,7 @@ The [linked stack](/examples/linked-stack/) example is a generic type that store
 When a bound is long, or it applies to a type that is not a plain parameter, put it in a `where` clause after the
 signature:
 
-```burdin
+```carrot
 interface Named {
     fn greet(&self): String
 }
@@ -163,7 +163,7 @@ A return type can be `impl I`. The function returns one concrete type, which its
 the interface. The caller can call the interface's methods and pass the value where `I` is expected. Every `return` and
 the final expression must have the same concrete type, and that type must implement `I`:
 
-```burdin
+```carrot
 interface Shape {
     fn area(&self): i32
 }
@@ -195,7 +195,7 @@ When different branches must return different types, use `any Shape` instead, as
 A generic function needs one concrete type at each call. A `List` of different shapes needs a different tool. The type
 `any Shape` holds a value of some type that implements `Shape`, and the list may mix types:
 
-```burdin
+```carrot
 interface Shape {
     fn area(&self): f64
 }

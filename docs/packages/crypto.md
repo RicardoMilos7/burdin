@@ -1,8 +1,8 @@
 # crypto
 
-Hashes, message authentication, key derivation, authenticated encryption, and key agreement, written in pure Burdin. The package is an experiment (`spec/crypto.md`): its code is not audited, and it makes no security claim. Use an established library where the stakes are real.
+Hashes, message authentication, key derivation, authenticated encryption, and key agreement, written in pure Carrot. The package is an experiment (`spec/crypto.md`): its code is not audited, and it makes no security claim. Use an established library where the stakes are real.
 
-Version `0.1.0`. Use it with `use crypto`; it is an official package, so `burdin.toml` needs no entry for it. The package's own guide is [`packages/crypto/README.md`](../../packages/crypto/README.md).
+Version `0.1.0`. Use it with `use crypto`; it is an official package, so `carrot.toml` needs no entry for it. The package's own guide is [`packages/crypto/README.md`](../../packages/crypto/README.md).
 
 ## Requirements
 
@@ -12,7 +12,7 @@ Nothing beyond the compiler.
 
 Seals a message with ChaCha20-Poly1305, opens it again, and computes a SHA-256 digest and an HMAC.
 
-```burdin
+```carrot
 use crypto.{random_bytes, chacha20_poly1305_seal, chacha20_poly1305_open, constant_time_eq, sha256, hmac, hmac_verify, HashAlg}
 
 fn main() {
@@ -32,11 +32,11 @@ fn main() {
 }
 ```
 
-Save it as `main.bd` and run it with `burdin run main.bd`, or copy the body into a package that declares `use crypto`. Every example in the package's doc comments is also compiled and run by `burdin test --doc`.
+Save it as `main.ct` and run it with `carrot run main.ct`, or copy the body into a package that declares `use crypto`. Every example in the package's doc comments is also compiled and run by `carrot test --doc`.
 
 ## Surface
 
-Every public item and public method, in source order. Names are shown as `burdin doc` shows them: an item is `module.Name`, and a package whose root re-exports it (`use tls.{Certificate}`) also reaches it from the root. Each row's summary is the first sentence of the item's doc comment; the full text and the examples are on the generated site.
+Every public item and public method, in source order. Names are shown as `carrot doc` shows them: an item is `module.Name`, and a package whose root re-exports it (`use tls.{Certificate}`) also reaches it from the root. Each row's summary is the first sentence of the item's doc comment; the full text and the examples are on the generated site.
 
 | Item | Signature | Summary |
 | --- | --- | --- |

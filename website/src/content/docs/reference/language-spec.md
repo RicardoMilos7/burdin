@@ -1,9 +1,9 @@
 ---
 title: Language specification
-description: Where the exact rules of Burdin are written, which file to read for each topic, and which file wins when two disagree.
+description: Where the exact rules of Carrot are written, which file to read for each topic, and which file wins when two disagree.
 ---
 
-The guide explains Burdin with examples. The exact rules are in the repository, and they are the final word. The
+The guide explains Carrot with examples. The exact rules are in the repository, and they are the final word. The
 conformance tests are the most precise statement of behavior, and the specification files explain each area in prose with
 rule numbers.
 
@@ -62,7 +62,7 @@ When these disagree, the repository's files win over any copy hosted elsewhere, 
 | The build tool's commands, exit statuses, and differences from Cargo | [`spec/build-tool.md`](https://github.com/RicardoMilos7/burdin/blob/main/spec/build-tool.md) |
 | Named build profiles | [`spec/profiles.md`](https://github.com/RicardoMilos7/burdin/blob/main/spec/profiles.md) |
 | Workspaces and the workspace lockfile | [`spec/workspaces.md`](https://github.com/RicardoMilos7/burdin/blob/main/spec/workspaces.md) |
-| Packages, `burdin.lock`, and `burdin add` | [`spec/packages.md`](https://github.com/RicardoMilos7/burdin/blob/main/spec/packages.md) |
+| Packages, `carrot.lock`, and `carrot add` | [`spec/packages.md`](https://github.com/RicardoMilos7/burdin/blob/main/spec/packages.md) |
 | Single-file scripts | [`spec/scripts.md`](https://github.com/RicardoMilos7/burdin/blob/main/spec/scripts.md) |
 | The test runner | [`spec/test-runner.md`](https://github.com/RicardoMilos7/burdin/blob/main/spec/test-runner.md) |
 | Benchmarks | [`spec/bench.md`](https://github.com/RicardoMilos7/burdin/blob/main/spec/bench.md) |
@@ -80,9 +80,9 @@ When these disagree, the repository's files win over any copy hosted elsewhere, 
 
 | Topic | File |
 | --- | --- |
-| `burdin bindgen`: C headers, libclang, and exported modules | [`spec/bindgen.md`](https://github.com/RicardoMilos7/burdin/blob/main/spec/bindgen.md) |
+| `carrot bindgen`: C headers, libclang, and exported modules | [`spec/bindgen.md`](https://github.com/RicardoMilos7/burdin/blob/main/spec/bindgen.md) |
 | Rust interop | [`spec/rust-interop.md`](https://github.com/RicardoMilos7/burdin/blob/main/spec/rust-interop.md) |
-| Build scripts (`build.bd`) | [`spec/build-scripts.md`](https://github.com/RicardoMilos7/burdin/blob/main/spec/build-scripts.md) |
+| Build scripts (`build.ct`) | [`spec/build-scripts.md`](https://github.com/RicardoMilos7/burdin/blob/main/spec/build-scripts.md) |
 
 ## Stages
 

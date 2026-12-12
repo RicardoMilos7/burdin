@@ -1,9 +1,9 @@
 # mssql
 
-A Microsoft SQL Server client in pure Burdin (stage 3, issue #269; `spec/databases.md`, MS1-MS9). `use mssql` loads
-it; no `burdin.toml` entry is needed.
+A Microsoft SQL Server client in pure Carrot (stage 3, issue #269; `spec/databases.md`, MS1-MS9). `use mssql` loads
+it; no `carrot.toml` entry is needed.
 
-```burdin
+```carrot
 use db.{Connection, Value}
 use mssql
 

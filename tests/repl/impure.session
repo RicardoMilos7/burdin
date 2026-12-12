@@ -1,4 +1,4 @@
-read_to_string("no-such-file.bd")
+read_to_string("no-such-file.ct")
 let after = 1
 after
 :quit

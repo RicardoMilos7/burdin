@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 """Checks the linker choice (stage 3, issue #335).
 
-Needs a built driver. BURDIN selects it, like tests/run_tests.py.
+Needs a built driver. CARROT selects it, like tests/run_tests.py.
 
 What it checks:
-  * with `BURDIN_LD` unset, a Linux build names `mold` or `lld` when `ld.mold` or `ld.lld` is on `PATH`, and leaves
+  * with `CARROT_LD` unset, a Linux build names `mold` or `lld` when `ld.mold` or `ld.lld` is on `PATH`, and leaves
     the choice to the C compiler driver (no `-fuse-ld`) otherwise; macOS and Windows keep the platform linker;
-  * `BURDIN_LD` names the linker (`mold`, `lld`, a path) and wins over the automatic choice; `BURDIN_LD=platform`
+  * `CARROT_LD` names the linker (`mold`, `lld`, a path) and wins over the automatic choice; `CARROT_LD=platform`
     forces the compiler driver's own linker; an empty value is the same as unset;
-  * `BURDIN_LD` naming an unavailable linker fails, and the error says that `BURDIN_LD` chose it;
+  * `CARROT_LD` naming an unavailable linker fails, and the error says that `CARROT_LD` chose it;
   * mold with `--lto` is refused before anything is linked, because mold cannot read LLVM bitcode;
-  * a sanitizer build keeps the compiler driver's linker: `BURDIN_LD` naming another one is a usage error (the
+  * a sanitizer build keeps the compiler driver's linker: `CARROT_LD` naming another one is a usage error (the
     runtimes start up from module constructors in `.ctors`, which lld leaves where libc never runs them), and an
     installed `ld.mold` is not picked up;
-  * an MSVC-style compiler driver (`cl`) has no `-fuse-ld`, so any other `BURDIN_LD` value is a usage error;
+  * an MSVC-style compiler driver (`cl`) has no `-fuse-ld`, so any other `CARROT_LD` value is a usage error;
   * the program builds and runs in every case, and with a real fast linker installed its build time is compared
     with the platform linker's (reported, not asserted: CI machines vary).
 
@@ -46,15 +46,15 @@ def check(condition: bool, message: str) -> None:
         add_problem(message)
 
 
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 
 HELLO = 'fn main() {\n    println("linker ok")\n}\n'
 EXPECTED = "linker ok\n"
 
 
 def compiler():
-    """An `cc`-style compiler: the one `BURDIN_CC` names, or the first of cc, clang, and gcc on `PATH`."""
-    named = os.environ.get("BURDIN_CC")
+    """An `cc`-style compiler: the one `CARROT_CC` names, or the first of cc, clang, and gcc on `PATH`."""
+    named = os.environ.get("CARROT_CC")
     if named:
         return named
     for name in ("cc", "clang", "gcc"):
@@ -70,9 +70,9 @@ def script(path: Path, text: str) -> None:
 
 
 def environment(extra: dict, path: str = None) -> dict:
-    """The check's environment: no inherited `BURDIN_LD`/`BURDIN_CC`, and the given settings."""
+    """The check's environment: no inherited `CARROT_LD`/`CARROT_CC`, and the given settings."""
     env = dict(os.environ)
-    for key in ("BURDIN_LD", "BURDIN_CC"):
+    for key in ("CARROT_LD", "CARROT_CC"):
         env.pop(key, None)
     env.update(extra)
     if path is not None:
@@ -81,7 +81,7 @@ def environment(extra: dict, path: str = None) -> dict:
 
 
 def build(args, env):
-    return harness.run([burdin, *args], cwd=work, env=env)
+    return harness.run([carrot, *args], cwd=work, env=env)
 
 
 def recorded_arguments(log: Path, expected, label: str) -> None:
@@ -111,21 +111,21 @@ def builds_and_runs(args, env, label: str) -> None:
     check(harness.text(ran.stdout).replace("\r", "") == EXPECTED, f"{label}: the program's output differs")
 
 
-with harness.temporary_dir("burdin-linker-") as work:
-    harness.write_text(work / "hello.bd", HELLO)
+with harness.temporary_dir("carrot-linker-") as work:
+    harness.write_text(work / "hello.ct", HELLO)
 
     if harness.PLATFORM == "windows":
         # --- An MSVC-style driver keeps link.exe ------------------------------------------------------------
-        builds_and_runs(["build", "hello.bd"], environment({}), "windows default")
-        builds_and_runs(["build", "hello.bd"], environment({"BURDIN_LD": "platform"}), "BURDIN_LD=platform")
-        builds_and_runs(["build", "hello.bd"], environment({"BURDIN_LD": "link"}), "BURDIN_LD=link")
-        builds_and_runs(["build", "hello.bd"], environment({"BURDIN_LD": ""}), "BURDIN_LD empty")
+        builds_and_runs(["build", "hello.ct"], environment({}), "windows default")
+        builds_and_runs(["build", "hello.ct"], environment({"CARROT_LD": "platform"}), "CARROT_LD=platform")
+        builds_and_runs(["build", "hello.ct"], environment({"CARROT_LD": "link"}), "CARROT_LD=link")
+        builds_and_runs(["build", "hello.ct"], environment({"CARROT_LD": ""}), "CARROT_LD empty")
         for value in ("mold", "lld", "/usr/bin/ld.lld"):
-            result = build(["build", "hello.bd"], environment({"BURDIN_LD": value}))
+            result = build(["build", "hello.ct"], environment({"CARROT_LD": value}))
             text = harness.text(result.stderr)
-            check(result.returncode == 2, f"BURDIN_LD={value} with an MSVC driver exited {result.returncode}, expected 2")
-            check("BURDIN_LD" in text and value in text, f"BURDIN_LD={value} is not named in the error: {text[:400]}")
-            check("link.exe" in text, f"BURDIN_LD={value} does not say link.exe is the MSVC linker: {text[:400]}")
+            check(result.returncode == 2, f"CARROT_LD={value} with an MSVC driver exited {result.returncode}, expected 2")
+            check("CARROT_LD" in text and value in text, f"CARROT_LD={value} is not named in the error: {text[:400]}")
+            check("link.exe" in text, f"CARROT_LD={value} does not say link.exe is the MSVC linker: {text[:400]}")
     else:
         # --- The Unix command line, observed through a wrapper around the compiler driver ------------------
         real_cc = compiler()
@@ -148,7 +148,7 @@ with harness.temporary_dir("burdin-linker-") as work:
             cc_log = work / "cc-arguments.txt"
             script(wrapper, f'#!/bin/sh\nprintf "%s\\n" "$@" >> "{cc_log}"\nexec "{real_cc}" "$@"\n')
             # macOS keeps the platform linker (ld64), so only Linux picks one up without being asked. The
-            # stand-ins still test the explicit `BURDIN_LD` on both.
+            # stand-ins still test the explicit `CARROT_LD` on both.
             stock = [str(bin_dir)] if harness.PLATFORM == "linux" else [str(bin_dir), "/usr/bin", "/bin"]
             host_path = os.pathsep.join(stock)
 
@@ -157,8 +157,8 @@ with harness.temporary_dir("burdin-linker-") as work:
                     cc_log.unlink()
                 if linker_log.is_file():
                     linker_log.unlink()
-                env = environment({"BURDIN_CC": str(wrapper), **extra}, path=host_path)
-                builds_and_runs(["build", "hello.bd"], env, label)
+                env = environment({"CARROT_CC": str(wrapper), **extra}, path=host_path)
+                builds_and_runs(["build", "hello.ct"], env, label)
                 recorded_arguments(cc_log, expected, label)
                 return harness.read_text(linker_log) if linker_log.is_file() else ""
 
@@ -178,64 +178,64 @@ with harness.temporary_dir("burdin-linker-") as work:
             # A chosen-but-broken linker fails the build, and the error says how to go back to the default.
             if harness.PLATFORM == "linux":
                 script(bin_dir / "ld.mold", "#!/bin/sh\nexit 1\n")
-                broken = build(["build", "hello.bd"], environment({"BURDIN_CC": str(wrapper)}, path=host_path))
+                broken = build(["build", "hello.ct"], environment({"CARROT_CC": str(wrapper)}, path=host_path))
                 text = harness.text(broken.stderr)
                 check(broken.returncode == 2, f"a broken automatic linker exited {broken.returncode}, expected 2")
                 check(
-                    "`mold` linker was selected automatically" in text and "BURDIN_LD=platform" in text,
+                    "`mold` linker was selected automatically" in text and "CARROT_LD=platform" in text,
                     f"a broken automatic linker does not say how to change it: {text[:500]}",
                 )
-            # `BURDIN_LD` wins over the automatic choice, and `platform` turns it off. mold's name is only tried
+            # `CARROT_LD` wins over the automatic choice, and `platform` turns it off. mold's name is only tried
             # where the compiler driver is known to accept it; the choice itself is tested on Linux.
             script(bin_dir / "ld.mold", f'#!/bin/sh\nprintf "%s\\n" "ld.mold" >> "{linker_log}"\nexec "{real_ld}" "$@"\n')
-            unix_build({"BURDIN_LD": "lld"}, "-fuse-ld=lld", "BURDIN_LD=lld")
+            unix_build({"CARROT_LD": "lld"}, "-fuse-ld=lld", "CARROT_LD=lld")
             if harness.PLATFORM == "linux":
-                unix_build({"BURDIN_LD": "mold"}, "-fuse-ld=mold", "BURDIN_LD=mold")
-            unix_build({"BURDIN_LD": "platform"}, None, "BURDIN_LD=platform")
-            unix_build({"BURDIN_LD": "default"}, None, "BURDIN_LD=default")
-            # A named linker that is not there fails, and the error names BURDIN_LD.
+                unix_build({"CARROT_LD": "mold"}, "-fuse-ld=mold", "CARROT_LD=mold")
+            unix_build({"CARROT_LD": "platform"}, None, "CARROT_LD=platform")
+            unix_build({"CARROT_LD": "default"}, None, "CARROT_LD=default")
+            # A named linker that is not there fails, and the error names CARROT_LD.
             result = build(
-                ["build", "hello.bd"],
-                environment({"BURDIN_CC": str(wrapper), "BURDIN_LD": "burdin-no-such-linker"}, path=host_path),
+                ["build", "hello.ct"],
+                environment({"CARROT_CC": str(wrapper), "CARROT_LD": "carrot-no-such-linker"}, path=host_path),
             )
             text = harness.text(result.stderr)
-            check(result.returncode == 2, f"a missing BURDIN_LD linker exited {result.returncode}, expected 2")
-            check("linking failed" in text, f"a missing BURDIN_LD linker is not a link failure: {text[:400]}")
+            check(result.returncode == 2, f"a missing CARROT_LD linker exited {result.returncode}, expected 2")
+            check("linking failed" in text, f"a missing CARROT_LD linker is not a link failure: {text[:400]}")
             check(
-                "BURDIN_LD selected the `burdin-no-such-linker` linker" in text,
-                f"the link failure does not name BURDIN_LD: {text[:600]}",
+                "CARROT_LD selected the `carrot-no-such-linker` linker" in text,
+                f"the link failure does not name CARROT_LD: {text[:600]}",
             )
         else:
             print("skipping the compiler-wrapper checks: no cc, ld, and as found", file=sys.stderr)
 
         # --- `--lto` refuses mold before compiling ---------------------------------------------------------
-        result = build(["build", "hello.bd", "--lto"], environment({"BURDIN_LD": "mold"}))
+        result = build(["build", "hello.ct", "--lto"], environment({"CARROT_LD": "mold"}))
         text = harness.text(result.stderr)
-        check(result.returncode == 2, f"`--lto` with BURDIN_LD=mold exited {result.returncode}, expected 2")
+        check(result.returncode == 2, f"`--lto` with CARROT_LD=mold exited {result.returncode}, expected 2")
         check("mold" in text and "--lto" in text, f"the mold refusal does not explain itself: {text[:400]}")
 
         # --- A sanitizer build keeps the compiler driver's linker ------------------------------------------
         if harness.PLATFORM == "linux":
             # Naming a fast linker there is a usage error: the runtimes start up from module constructors in
             # `.ctors`, and lld keeps those out of `.init_array`, so the sanitizer would never initialize.
-            result = build(["build", "hello.bd", "--sanitize=address"], environment({"BURDIN_LD": "lld"}))
+            result = build(["build", "hello.ct", "--sanitize=address"], environment({"CARROT_LD": "lld"}))
             text = harness.text(result.stderr)
             check(
                 result.returncode == 2,
-                f"BURDIN_LD=lld with --sanitize=address exited {result.returncode}, expected 2",
+                f"CARROT_LD=lld with --sanitize=address exited {result.returncode}, expected 2",
             )
-            check("BURDIN_LD" in text and "lld" in text, f"the sanitizer refusal does not name BURDIN_LD: {text[:400]}")
+            check("CARROT_LD" in text and "lld" in text, f"the sanitizer refusal does not name CARROT_LD: {text[:400]}")
             check(".ctors" in text, f"the sanitizer refusal does not explain itself: {text[:500]}")
             # `platform` is the same as unset, so the build goes ahead (it needs clang, which the checks below guard).
-            result = build(["build", "hello.bd", "--sanitize=address"], environment({"BURDIN_LD": "platform"}))
-            check("BURDIN_LD" not in harness.text(result.stderr), "BURDIN_LD=platform was refused for a sanitizer build")
+            result = build(["build", "hello.ct", "--sanitize=address"], environment({"CARROT_LD": "platform"}))
+            check("CARROT_LD" not in harness.text(result.stderr), "CARROT_LD=platform was refused for a sanitizer build")
             # An installed fast linker is not picked up: the build still works with an `ld.mold` that would fail it.
             if shutil.which("clang-21") or shutil.which("clang"):
                 only_mold = work / "mold-only"
                 only_mold.mkdir(exist_ok=True)
                 script(only_mold / "ld.mold", "#!/bin/sh\nexit 1\n")
                 path = os.pathsep.join([str(only_mold), os.environ.get("PATH", "")])
-                result = build(["build", "hello.bd", "--sanitize=address"], environment({}, path=path))
+                result = build(["build", "hello.ct", "--sanitize=address"], environment({}, path=path))
                 check(
                     result.returncode == 0,
                     f"a sanitizer build picked up ld.mold: {harness.text(result.stderr)[:500]}",
@@ -250,7 +250,7 @@ with harness.temporary_dir("burdin-linker-") as work:
                 durations = []
                 for _ in range(3):
                     started = time.monotonic()
-                    result = build(["build", "hello.bd", "-o", f"timed-{choice}"], environment({"BURDIN_LD": choice}))
+                    result = build(["build", "hello.ct", "-o", f"timed-{choice}"], environment({"CARROT_LD": choice}))
                     durations.append(time.monotonic() - started)
                     check(result.returncode == 0, f"the timed build with {choice} failed: {harness.text(result.stderr)[:300]}")
                 times[choice] = statistics.median(durations)

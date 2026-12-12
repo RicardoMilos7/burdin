@@ -7,7 +7,7 @@ The `tui` package renders widgets into a rectangular terminal buffer. Use
 `Frame.render_widget` when drawing to a terminal. For an example or a test, create a
 `Buffer` directly and inspect its contents with `plain()`.
 
-```burdin
+```carrot
 use tui.{Block, Buffer, Paragraph, Rect, Widget}
 
 fn main() {

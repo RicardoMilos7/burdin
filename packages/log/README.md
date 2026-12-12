@@ -1,12 +1,12 @@
 # `log`
 
-Structured logging and tracing for Burdin (issue #563).
+Structured logging and tracing for Carrot (issue #563).
 
-`log` is an official package: import it with `use log` without adding it to `burdin.toml`.
+`log` is an official package: import it with `use log` without adding it to `carrot.toml`.
 
 ## Quick Start
 
-```burdin
+```carrot
 use log.{Logger}
 
 fn main() {
@@ -33,7 +33,7 @@ fn main() {
 
 Bind a target and shared fields once, then log without repeating them:
 
-```burdin
+```carrot
 use log.{Logger}
 
 fn main() {
@@ -51,7 +51,7 @@ fn main() {
 
 ### 2. Custom `Display` and `Debug` Values
 
-```burdin
+```carrot
 use log.{Logger}
 
 struct UserId : Debug {
@@ -75,7 +75,7 @@ fn main() {
 
 Spans carry nested frames and structured fields and follow tasks across `task.spawn` and `task.yield()`:
 
-```burdin
+```carrot
 use log.{Logger, Span}
 
 fn main() {
@@ -95,7 +95,7 @@ fn main() {
 
 ### 4. Rolling Files & Non-Blocking Async Sink
 
-```burdin
+```carrot
 use log.{FormatKind, Level, Logger}
 
 fn main() {
@@ -115,7 +115,7 @@ fn main() {
 
 When `MAX_LEVEL` is a `const`, `level_enabled(MAX_LEVEL, LEVEL_DEBUG)` folds at compile time so disabled branches generate no code:
 
-```burdin
+```carrot
 use log.{LEVEL_DEBUG, LEVEL_INFO, Logger, level_enabled}
 
 const MAX_LEVEL: u8 = LEVEL_INFO
@@ -131,7 +131,7 @@ fn main() {
 
 ### 6. Testing with `MemorySink`
 
-```burdin
+```carrot
 use log.{FormatKind, Level, Logger, MemorySink}
 
 test "captures structured json logs" {

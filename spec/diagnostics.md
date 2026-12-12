@@ -6,14 +6,14 @@ with the field tables, is [`docs/diagnostics.md`](../docs/diagnostics.md); the h
 (`--color`, `--width`, `--error-limit`, ordering) are specified by issues #433-#437 and described in the driver contract
 of `README.md`.
 
-The data is the compiler's `Diagnostic` (`crates/burdin_diag`): a code, a severity, a primary span, a message, labels,
+The data is the compiler's `Diagnostic` (`crates/carrot_diag`): a code, a severity, a primary span, a message, labels,
 notes (with an optional span), help lines, children, and suggestions (a replacement of one span). Every format is
 rendered from that one value, so none can say something another cannot. `json.rs` renders the JSON objects, `sarif.rs`
-the SARIF log, and the driver (`crates/burdin_driver/src/main.rs`) chooses the format and prints what is not a
+the SARIF log, and the driver (`crates/carrot_driver/src/main.rs`) chooses the format and prints what is not a
 diagnostic (the summary objects).
 
 Every behavior below is covered by `tests/check_diagnostics.py` (black-box, with the fixtures and goldens in
-`tests/diagnostics/`), `tests/check_error_docs.py`, or the unit tests of `burdin_diag` and the driver.
+`tests/diagnostics/`), `tests/check_error_docs.py`, or the unit tests of `carrot_diag` and the driver.
 
 ## Formats
 
@@ -23,7 +23,7 @@ value is a usage error (status 2). The `human` format renders multi-line source 
 multi-file headers, and numbered inline diff suggestions); `short` is one plain line (`path:line:col: error[CODE]: message`).
 Whatever the format, the diagnostics are sorted by file, byte offset, code, message, and insertion order, and
 `--error-limit` keeps the first ones of that order, so the output is the same on every run.
-Tests: `check_diagnostics.py` (`unknown diagnostic format`, `determinism`, `ordering`), `burdin_diag` unit tests
+Tests: `check_diagnostics.py` (`unknown diagnostic format`, `determinism`, `ordering`), `carrot_diag` unit tests
 `equal_spans_are_ordered_by_code_message_and_insertion` and `error_limit_applies_after_sorting_and_reports_the_total`.
 
 ## The JSON format
@@ -32,7 +32,7 @@ Tests: `check_diagnostics.py` (`unknown diagnostic format`, `determinism`, `orde
 `byte_start` and exclusive `byte_end`, and the column of both ends in UTF-8 bytes (`utf8_column`, `end_utf8_column`) and in
 UTF-16 code units (`utf16_column`, `end_utf16_column`). `column` and `end_column` count Unicode scalar values, which is
 what the human format prints. All five columns are measured from the start of the line the position is on.
-Tests: `burdin_diag` `json_columns_count_characters_bytes_and_utf16_units`, `check_diagnostics.py` (`multi.bd json`: the
+Tests: `carrot_diag` `json_columns_count_characters_bytes_and_utf16_units`, `check_diagnostics.py` (`multi.ct json`: the
 string `"añ𝄞"`; every location of every conformance diagnostic satisfies `utf8_column >= column` and
 `utf16_column >= column`).
 
@@ -43,26 +43,26 @@ an empty list is `[]`. `labels` are `{span, message, primary}` (`primary` when t
 are `{message, span}` with a `null` span when the note points nowhere, `help` is a list of strings, and `children` are
 diagnostics with the same fields except `type`, `version`, and `rendered`. `rendered` is the human text of the
 diagnostic with no color, no link, and no wrapping, so it does not depend on the terminal.
-Tests: `burdin_diag` `json_is_version_1_with_every_documented_field_in_order`,
+Tests: `carrot_diag` `json_is_version_1_with_every_documented_field_in_order`,
 `json_carries_labels_help_children_and_related_information`, `json_rendered_is_the_plain_unwrapped_human_text`,
 `json_golden_for_a_diagnostic_with_every_field` (`tests/diagnostics/composite.golden.json`), `check_diagnostics.py`
 (`rendered` starts with the human first line for every conformance diagnostic).
 
 **DG4. Related information.** `related` lists the notes that have a span, as `{span, message}`: the shape of the Language
 Server Protocol's `relatedInformation`. A note without a span is only in `notes`.
-Tests: `json_represents_spanless_notes_deletions_and_machine_fixes`, `check_diagnostics.py` (`multi.bd json`: the move
+Tests: `json_represents_spanless_notes_deletions_and_machine_fixes`, `check_diagnostics.py` (`multi.ct json`: the move
 error has one note and one related entry).
 
 **DG5. Suggestions.** A suggestion is `{message, applicability, edits}`. `applicability` is `machine` when the edit is one
-`burdin lint --fix` may apply on its own, and `manual` otherwise. `edits` is a non-empty list of `{span, replacement}`;
+`carrot lint --fix` may apply on its own, and `manual` otherwise. `edits` is a non-empty list of `{span, replacement}`;
 the edits of one suggestion apply together, an empty span inserts, and an empty replacement deletes. A suggestion has one
 edit today.
-Tests: `check_diagnostics.py` (`multi.bd json`: the `mut ` insertion; the schema requires one edit or more),
+Tests: `check_diagnostics.py` (`multi.ct json`: the `mut ` insertion; the schema requires one edit or more),
 `json_represents_spanless_notes_deletions_and_machine_fixes`.
 
 **DG6. Versions and summaries.** Every object has `"version": 1`, the diagnostics and the summary objects. The summary
 of a failed `build`, `run`, or `test` is `{"type":"summary","version":1,"errors":N,"shown":M,"limit":L|null}`, and
-`burdin lint` ends with `{"type":"lint-summary","version":1,"warnings":W,"errors":E}`. `burdin check` ends with
+`carrot lint` ends with `{"type":"lint-summary","version":1,"warnings":W,"errors":E}`. `carrot check` ends with
 `{"type":"check-summary","version":1,"errors":E,"warnings":W,"shown":M,"limit":L|null,"files":F,"elapsed_ms":T}` on every
 run that reaches the checks, clean or not (`spec/check.md`, CK12). Adding a field keeps the version;
 removing or renaming one, or changing what it means or the unit it counts in, raises it, and the page documents both
@@ -83,11 +83,11 @@ fix, and a non-ASCII string) and `composite.golden.json`.
 ## The SARIF format
 
 **DG8. One log.** `--diagnostic-format sarif` prints one SARIF 2.1.0 log (`$schema`, `version`, and one run) on stderr, on
-one line. The run has the tool (`name` `burdin`, `version`, `informationUri`), `columnKind` `unicodeCodePoints`, one
+one line. The run has the tool (`name` `carrot`, `version`, `informationUri`), `columnKind` `unicodeCodePoints`, one
 invocation with `executionSuccessful` (false when a diagnostic is an error), and the results. Nothing else is written
 to the stream: no summary line, no hint, no color. A non-diagnostic error (a usage error, an unreadable file) is still a
 plain `error:` line.
-Tests: `check_diagnostics.py` (`sarif multi.bd`, `sarif two_errors.bd`), `burdin_diag`
+Tests: `check_diagnostics.py` (`sarif multi.ct`, `sarif two_errors.ct`), `carrot_diag`
 `sarif_log_has_one_run_with_rules_results_related_locations_and_fixes`,
 `tests/diagnostics/sarif-subset.schema.json`.
 
@@ -107,18 +107,18 @@ the region by the new text (an insertion has `byteLength` 0). `properties` carri
 notes without a span, the help lines, and `fixIsMachineApplicable`. A path is a URI: a relative path stays relative with
 `uriBaseId` `%SRCROOT%`, an absolute one becomes a `file:` URI, and `\` becomes `/` and unsafe characters are
 percent-encoded.
-Tests: `check_diagnostics.py` (`sarif multi.bd`: the related location, the `mut ` fix, the region of the non-ASCII
-string; the golden `tests/diagnostics/multi.golden.sarif`), `burdin_diag` `relative_paths_stay_relative_and_absolute_paths_become_file_uris`.
+Tests: `check_diagnostics.py` (`sarif multi.ct`: the related location, the `mut ` fix, the region of the non-ASCII
+string; the golden `tests/diagnostics/multi.golden.sarif`), `carrot_diag` `relative_paths_stay_relative_and_absolute_paths_become_file_uris`.
 
-**DG11. When a log is written.** `burdin build`, `burdin check`, and `burdin lint` always write the log, with an empty
-`results` when there is nothing to report. `burdin run` and `burdin test` write it only when the compilation reported something (a warning or an
+**DG11. When a log is written.** `carrot build`, `carrot check`, and `carrot lint` always write the log, with an empty
+`results` when there is nothing to report. `carrot run` and `carrot test` write it only when the compilation reported something (a warning or an
 error), so a program's own stderr is not preceded by an empty log. With `--error-limit`, the log has the first diagnostics
-and `properties.diagnosticsNotShown` on the run says how many were left out. `burdin lint` writes the log for a lint
-at any level, and its `fixes` are the machine-applicable ones. `burdin fmt` does not support the format (status 2),
+and `properties.diagnosticsNotShown` on the run says how many were left out. `carrot lint` writes the log for a lint
+at any level, and its `fixes` are the machine-applicable ones. `carrot fmt` does not support the format (status 2),
 because it reports file by file and a SARIF log is one document.
 Tests: `check_diagnostics.py` (`sarif clean build`, `sarif warning-only build`, `sarif clean run`, `sarif lint, clean`,
 `sarif lint, a warning`, `sarif lint, a denied lint`, `sarif --error-limit`, `fmt refuses sarif`), `check_diagnostics.py`
-and `check_check.py` (`a clean check writes an empty SARIF log`, `a failed check writes one SARIF log`), `burdin_diag`
+and `check_check.py` (`a clean check writes an empty SARIF log`, `a failed check writes one SARIF log`), `carrot_diag`
 `sarif_with_no_diagnostics_is_a_valid_empty_log_and_records_a_limit`.
 
 ## Links to the error reference
@@ -126,12 +126,12 @@ and `check_check.py` (`a clean check writes an empty SARIF log`, `a failed check
 **DG12. The URL scheme.** A code's page in the hosted reference is `<root>/errors/<code>` for an `E` code and
 `<root>/lints/<code>` for a lint, where the root is `https://ricardomilos7.github.io/burdin`. The address ends in the
 code and the scheme does not change between versions; changing the root or the scheme is a deliberate edit of
-`URL_BASE` in `burdin_diag`, `tests/check_error_docs.py`, and `tests/check_diagnostics.py` together. `E9000` has no page,
+`URL_BASE` in `carrot_diag`, `tests/check_error_docs.py`, and `tests/check_diagnostics.py` together. `E9000` has no page,
 and its `url` is `null`. The page serves the entry of `docs/error-codes.md` (or `docs/lints.md`) for that code; publishing
-it is a deployment concern, not part of the compiler. `burdin explain <code>` prints `Online: <url>` under the entry.
-Tests: `check_error_docs.py` (the scheme is documented, `burdin explain` prints the link for every code, every JSON
+it is a deployment concern, not part of the compiler. `carrot explain <code>` prints `Online: <url>` under the entry.
+Tests: `check_error_docs.py` (the scheme is documented, `carrot explain` prints the link for every code, every JSON
 diagnostic of every example has `url` equal to `<root>/errors/<code>`), `check_diagnostics.py` (`url` of every
-conformance diagnostic, `helpUri` of every rule), `burdin_diag` `codes_link_to_the_reference_except_those_it_does_not_explain`.
+conformance diagnostic, `helpUri` of every rule), `carrot_diag` `codes_link_to_the_reference_except_those_it_does_not_explain`.
 
 **DG13. Hyperlinks in human output.** In the human format, when color is on and the terminal supports hyperlinks, the
 code of a diagnostic is an OSC 8 hyperlink to its page: `ESC ] 8 ; ; URL ESC \ CODE ESC ] 8 ; ; ESC \`, around the code
@@ -141,7 +141,7 @@ kitty, Konsole, VTE 0.50 or later, iTerm2, WezTerm, VS Code, Ghostty, Hyper, Tab
 `dumb`, `tmux`, or `screen`. Without color (or without hyperlinks) there is no escape sequence at all.
 Tests: `check_diagnostics.py` (`hyperlinks`: two links to E0003 with `FORCE_HYPERLINK=1`, each closed, removing the
 sequences gives the `--no-color` text, none with `FORCE_HYPERLINK=0`, none without color, none in json or short),
-`burdin_diag` `human_links_the_code_only_with_color_and_hyperlinks_and_keeps_the_visible_text`, driver unit test
+`carrot_diag` `human_links_the_code_only_with_color_and_hyperlinks_and_keeps_the_visible_text`, driver unit test
 `hyperlinks_follow_force_hyperlink_then_the_terminal_that_is_running`.
 
 **DG14. The short format has no link.** `short` is exactly one line of the form the test scripts parse, so it carries no

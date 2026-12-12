@@ -1,10 +1,10 @@
 # `msgpack`
 
-Official MessagePack package for Burdin (issue #537), built on `std.serialize`.
+Official MessagePack package for Carrot (issue #537), built on `std.serialize`.
 
 ## Usage
 
-```burdin
+```carrot
 use msgpack
 
 struct Item: Serialize, Deserialize {
@@ -40,7 +40,7 @@ For large batches of independent values, opt-in parallel helpers split work acro
 
 ### Benchmarks
 
-Measured with `burdin run --release` on 20,000 `Record` structs (`u64`, `String` name/email, `bool`, `f64`):
+Measured with `carrot run --release` on 20,000 `Record` structs (`u64`, `String` name/email, `bool`, `f64`):
 
 | Mode | Encode (ms) | Encode speedup | Decode (ms) | Decode speedup |
 | --- | ---: | ---: | ---: | ---: |

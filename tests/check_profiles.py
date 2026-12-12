@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Checks named build profiles (`spec/profiles.md`, issue #339).
 
-Needs a built driver. BURDIN selects it, like tests/run_tests.py.
+Needs a built driver. CARROT selects it, like tests/run_tests.py.
 
 What it checks:
   * the default `dev` build panics on integer overflow, and `--profile release` and `--release` wrap;
   * a custom profile that inherits `dev` and turns `overflow-checks` off wraps;
   * `build.profile` is `Profile.Custom` and `build.profile_name` the name under a custom profile, in a compile-time
     `if` (issue #398; `spec/const-eval.md`, CE4a);
-  * `debug-assertions` decides whether `debug_assert` runs, in a build and in `burdin test`;
+  * `debug-assertions` decides whether `debug_assert` runs, in a build and in `carrot test`;
   * a per-package override changes only that package's functions;
   * `debug = true` and `opt-level` change the generated IR, and the same profile produces the same IR twice;
   * `-O0` to `-O3` (and `-O <n>`) replace a profile's `opt-level` for one build, and `dev -O3` keeps the overflow
@@ -50,7 +50,7 @@ def check(condition: bool, message: str) -> None:
         problems.append(message)
 
 
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 
 OVERFLOW_MAIN = """fn main() {
     let x: i32 = 2147483647
@@ -67,7 +67,7 @@ DEBUG_ASSERT_MAIN = """fn main() {
 
 
 def run(*arguments, cwd=None):
-    return harness.run([burdin, *arguments], cwd=cwd)
+    return harness.run([carrot, *arguments], cwd=cwd)
 
 
 def stdout(result) -> str:
@@ -81,8 +81,8 @@ def stderr(result) -> str:
 def package(root: Path, name: str, main: str, manifest: str = "") -> Path:
     directory = root / name
     (directory / "src").mkdir(parents=True)
-    harness.write_text(directory / "burdin.toml", f'[package]\nname = "{name}"\nversion = "0.1.0"\n{manifest}')
-    harness.write_text(directory / "src" / "main.bd", main)
+    harness.write_text(directory / "carrot.toml", f'[package]\nname = "{name}"\nversion = "0.1.0"\n{manifest}')
+    harness.write_text(directory / "src" / "main.ct", main)
     return directory
 
 
@@ -95,7 +95,7 @@ def expect_failure(result, status: int, needle: str, what: str) -> None:
     check(needle in stderr(result), f"{what} does not report `{needle}`:\n{stderr(result)[:600]}")
 
 
-with harness.temporary_dir("burdin-profiles-") as work:
+with harness.temporary_dir("carrot-profiles-") as work:
     overflow = package(work, "overflow", OVERFLOW_MAIN)
 
     # BP1: dev checks overflow; release wraps.
@@ -141,7 +141,7 @@ with harness.temporary_dir("burdin-profiles-") as work:
     expect_ok(dropped, "the release debug_assert run")
     check(stdout(dropped).strip() == "ok", f"release printed {stdout(dropped)!r}")
 
-    # BP4: the test profile is the default of `burdin test`, and a manifest can change it.
+    # BP4: the test profile is the default of `carrot test`, and a manifest can change it.
     test_program = """test "the sum" {
     let x: i32 = 2147483647
     let y: i32 = x + 1
@@ -158,15 +158,15 @@ with harness.temporary_dir("burdin-profiles-") as work:
         "\n[profile.test]\noverflow-checks = false\n",
     )
     passing = run("test", test_wrap, cwd=work)
-    expect_ok(passing, "`burdin test` with `[profile.test] overflow-checks = false`")
-    check("1 passed" in stdout(passing), f"`burdin test` printed {stdout(passing)!r}")
+    expect_ok(passing, "`carrot test` with `[profile.test] overflow-checks = false`")
+    check("1 passed" in stdout(passing), f"`carrot test` printed {stdout(passing)!r}")
 
     # BP7: a per-package override applies to that package's functions only.
     dep = work / "perapp" / "dep"
     (dep / "src").mkdir(parents=True)
-    harness.write_text(dep / "burdin.toml", '[package]\nname = "dep"\nversion = "0.1.0"\n')
+    harness.write_text(dep / "carrot.toml", '[package]\nname = "dep"\nversion = "0.1.0"\n')
     harness.write_text(
-        dep / "src" / "dep.bd",
+        dep / "src" / "dep.ct",
         """fn add(a: i32, b: i32): i32 {
     a + b
 }
@@ -175,7 +175,7 @@ with harness.temporary_dir("burdin-profiles-") as work:
     perapp = work / "perapp" / "app"
     (perapp / "src").mkdir(parents=True)
     harness.write_text(
-        perapp / "burdin.toml",
+        perapp / "carrot.toml",
         """[package]
 name = "app"
 version = "0.1.0"
@@ -188,7 +188,7 @@ overflow-checks = false
 """,
     )
     harness.write_text(
-        perapp / "src" / "main.bd",
+        perapp / "src" / "main.ct",
         """fn main() {
     let a: i32 = dep.add(2147483647, 1)
     println("{}", a)
@@ -205,9 +205,9 @@ overflow-checks = false
     # The other direction: false for the dependency by default, true for it through the override.
     dep2 = work / "assertdep" / "dep"
     (dep2 / "src").mkdir(parents=True)
-    harness.write_text(dep2 / "burdin.toml", '[package]\nname = "dep"\nversion = "0.1.0"\n')
+    harness.write_text(dep2 / "carrot.toml", '[package]\nname = "dep"\nversion = "0.1.0"\n')
     harness.write_text(
-        dep2 / "src" / "dep.bd",
+        dep2 / "src" / "dep.ct",
         """fn check() {
     debug_assert(false)
 }
@@ -216,7 +216,7 @@ overflow-checks = false
     app2 = work / "assertdep" / "app"
     (app2 / "src").mkdir(parents=True)
     harness.write_text(
-        app2 / "burdin.toml",
+        app2 / "carrot.toml",
         """[package]
 name = "app"
 version = "0.1.0"
@@ -228,7 +228,7 @@ dep = { path = "../dep" }
 debug-assertions = false
 """,
     )
-    harness.write_text(app2 / "src" / "main.bd", 'fn main() {\n    dep.check()\n    println("ok")\n}\n')
+    harness.write_text(app2 / "src" / "main.ct", 'fn main() {\n    dep.check()\n    println("ok")\n}\n')
     dep_quiet = run("run", app2, cwd=work)
     expect_ok(dep_quiet, "a dependency with `debug-assertions = false`")
     check(stdout(dep_quiet).strip() == "ok", f"the dependency printed {stdout(dep_quiet)!r}")
@@ -322,8 +322,8 @@ fn main() {
     expect_ok(wrap_o0, "`--release -O0`")
     check(stdout(wrap_o0).strip() == "-2147483648", f"`--release -O0` printed {stdout(wrap_o0)!r}")
     test_o1 = run("test", test_wrap, "-O1", cwd=work)
-    expect_ok(test_o1, "`burdin test -O1`")
-    check("1 passed" in stdout(test_o1), f"`burdin test -O1` printed {stdout(test_o1)!r}")
+    expect_ok(test_o1, "`carrot test -O1`")
+    check("1 passed" in stdout(test_o1), f"`carrot test -O1` printed {stdout(test_o1)!r}")
 
     # BP4: the usage errors.
     expect_failure(run("build", levels, "-O4", cwd=work), 2, "needs an optimization level", "`-O4`")
@@ -372,8 +372,8 @@ fn main() {
 
     # BP4: the command line documents the option.
     help_text = stdout(run("build", "--help"))
-    check("--profile <name>" in help_text, "`burdin build --help` does not document `--profile`")
-    check("-O <n>" in help_text, "`burdin build --help` does not document `-O`")
+    check("--profile <name>" in help_text, "`carrot build --help` does not document `--profile`")
+    check("-O <n>" in help_text, "`carrot build --help` does not document `-O`")
 
 print(f"check_profiles: {checks} checks")
 sys.exit(harness.report_problems(problems))

@@ -2,11 +2,11 @@
 """Checks the `log` official package (stage 3, issue #563).
 
 Runs:
-  * `burdin test packages/log` (debug and --release)
+  * `carrot test packages/log` (debug and --release)
   * Fixture-driven conformance driver using implicit `use log`
-    (verifying official-package resolution, `burdin.lock` pinning with
+    (verifying official-package resolution, `carrot.lock` pinning with
     `source = "official"`, `EnvFilter` fixtures, compact/JSON formatting
-    fixtures, `BURDIN_LOG` env filtering, task-propagating spans, rolling
+    fixtures, `CARROT_LOG` env filtering, task-propagating spans, rolling
     files, and non-blocking async sink).
 """
 
@@ -140,7 +140,7 @@ fn main() {
 
 def run_driver(driver: Path, args: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess:
     env = os.environ.copy()
-    env["BURDIN_PACKAGES"] = str(PACKAGES)
+    env["CARROT_PACKAGES"] = str(PACKAGES)
     return subprocess.run(
         [str(driver), *args],
         cwd=str(cwd) if cwd else str(ROOT),
@@ -153,7 +153,7 @@ def run_driver(driver: Path, args: list[str], cwd: Path | None = None) -> subpro
 
 
 def main() -> int:
-    driver = harness.require_burdin()
+    driver = harness.require_carrot()
     pkg = PACKAGES / "log"
 
     # 1. Package unit tests (debug and release)
@@ -162,18 +162,18 @@ def main() -> int:
         res = run_driver(driver, ["test", str(pkg), *flag])
         check(
             res.returncode == 0,
-            f"burdin test packages/log ({label}) failed:\n{res.stdout}\n{res.stderr}",
+            f"carrot test packages/log ({label}) failed:\n{res.stdout}\n{res.stderr}",
         )
 
     # 2. Fixture-driven conformance program using implicit `use log`
-    with tempfile.TemporaryDirectory(prefix="burdin-log-check-") as td:
+    with tempfile.TemporaryDirectory(prefix="carrot-log-check-") as td:
         tmp = Path(td)
-        (tmp / "burdin.toml").write_text(
+        (tmp / "carrot.toml").write_text(
             '[package]\nname = "log_check"\nversion = "0.1.0"\nedition = "2027"\n',
             encoding="utf-8",
         )
         (tmp / "src").mkdir()
-        (tmp / "src" / "main.bd").write_text(PROGRAM, encoding="utf-8")
+        (tmp / "src" / "main.ct").write_text(PROGRAM, encoding="utf-8")
 
         out_bin = tmp / ("log_check.exe" if sys.platform == "win32" else "log_check")
         build = run_driver(driver, ["build", str(tmp), "-o", str(out_bin)])
@@ -182,16 +182,16 @@ def main() -> int:
             f"conformance driver build failed:\n{build.stdout}\n{build.stderr}",
         )
         if build.returncode == 0:
-            lockfile = (tmp / "burdin.lock").read_text(encoding="utf-8") if (tmp / "burdin.lock").exists() else ""
+            lockfile = (tmp / "carrot.lock").read_text(encoding="utf-8") if (tmp / "carrot.lock").exists() else ""
             check(
                 'name = "log"' in lockfile and 'source = "official"' in lockfile,
-                f"burdin.lock missing official pin for log:\n{lockfile}",
+                f"carrot.lock missing official pin for log:\n{lockfile}",
             )
 
             for mode, arg, extra_env in [
                 ("filters", str(FIXTURES / "filters.txt"), {}),
                 ("formats", str(FIXTURES / "formats.txt"), {}),
-                ("env_spans", "", {"BURDIN_LOG": "info,http=debug"}),
+                ("env_spans", "", {"CARROT_LOG": "info,http=debug"}),
                 ("rolling_async", str(tmp / "app.log"), {}),
             ]:
                 cmd = [str(out_bin), mode] + ([arg] if arg else [])

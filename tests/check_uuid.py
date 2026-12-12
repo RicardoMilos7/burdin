@@ -2,10 +2,10 @@
 """Checks the `uuid` official package (stage 3, issue #573).
 
 Runs:
-  * `burdin test packages/uuid` and `burdin test --doc packages/uuid` in debug and --release: the unit tests and
+  * `carrot test packages/uuid` and `carrot test --doc packages/uuid` in debug and --release: the unit tests and
     every example in the doc comments (each is compiled and run);
   * a conformance driver that uses `use uuid` and `use json` from an external package (verifying the implicit
-    official-package load and the `burdin.lock` pin with `source = "official"`), reads the fixtures in tests/uuid/,
+    official-package load and the `carrot.lock` pin with `source = "official"`), reads the fixtures in tests/uuid/,
     and compares every row with the expected value: RFC 9562 and ULID known-answer vectors (parse, generate, ULID),
     and the serialization of UUIDs and ULIDs as text and as bytes, with a JSON round trip.
 
@@ -196,56 +196,56 @@ def fixture_rows(name: str):
 
 
 def main() -> int:
-    burdin = harness.require_burdin()
+    carrot = harness.require_carrot()
     env = dict(os.environ)
-    env.setdefault("BURDIN_PACKAGES", str(PACKAGES))
+    env.setdefault("CARROT_PACKAGES", str(PACKAGES))
 
     # 1. The package's unit tests and doc tests, in debug and release.
     for extra in ([], ["--release"]):
         label = "release" if extra else "debug"
         proc = subprocess.run(
-            [str(burdin), "test", str(PACKAGES / "uuid"), *extra],
+            [str(carrot), "test", str(PACKAGES / "uuid"), *extra],
             cwd=ROOT,
             capture_output=True,
             text=True,
             env=env,
         )
-        check(proc.returncode == 0, f"burdin test packages/uuid ({label}) failed:\n{proc.stdout}{proc.stderr}")
+        check(proc.returncode == 0, f"carrot test packages/uuid ({label}) failed:\n{proc.stdout}{proc.stderr}")
     doc = subprocess.run(
-        [str(burdin), "test", "--doc", str(PACKAGES / "uuid")],
+        [str(carrot), "test", "--doc", str(PACKAGES / "uuid")],
         cwd=ROOT,
         capture_output=True,
         text=True,
         env=env,
     )
-    check(doc.returncode == 0, f"burdin test --doc packages/uuid failed:\n{doc.stdout}{doc.stderr}")
+    check(doc.returncode == 0, f"carrot test --doc packages/uuid failed:\n{doc.stdout}{doc.stderr}")
 
     # 2. An external package that uses `use uuid` and `use json` (implicit official packages).
-    with tempfile.TemporaryDirectory(prefix="burdin_uuid_check_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="carrot_uuid_check_") as tmp:
         pkg = Path(tmp) / "app"
         (pkg / "src").mkdir(parents=True)
-        (pkg / "burdin.toml").write_text(
+        (pkg / "carrot.toml").write_text(
             '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2027"\n', encoding="utf-8"
         )
-        (pkg / "src" / "main.bd").write_text(PROGRAM, encoding="utf-8")
+        (pkg / "src" / "main.ct").write_text(PROGRAM, encoding="utf-8")
         out_bin = pkg / ("app.exe" if sys.platform == "win32" else "app")
         build = subprocess.run(
-            [str(burdin), "build", str(pkg), "-o", str(out_bin)],
+            [str(carrot), "build", str(pkg), "-o", str(out_bin)],
             cwd=ROOT,
             capture_output=True,
             text=True,
             env=env,
         )
-        check(build.returncode == 0, f"burdin build with `use uuid` failed:\n{build.stdout}{build.stderr}")
+        check(build.returncode == 0, f"carrot build with `use uuid` failed:\n{build.stdout}{build.stderr}")
         if build.returncode != 0:
             return finish()
 
-        lock_path = pkg / "burdin.lock"
-        check(lock_path.exists(), "burdin.lock was not written")
+        lock_path = pkg / "carrot.lock"
+        check(lock_path.exists(), "carrot.lock was not written")
         if lock_path.exists():
             lock_text = lock_path.read_text(encoding="utf-8")
-            check('name = "uuid"' in lock_text, 'burdin.lock missing `name = "uuid"`')
-            check('source = "official"' in lock_text, 'burdin.lock missing `source = "official"`')
+            check('name = "uuid"' in lock_text, 'carrot.lock missing `name = "uuid"`')
+            check('source = "official"' in lock_text, 'carrot.lock missing `source = "official"`')
 
         # 3. Fixture rows: each file's expected column against the program's output for the same row.
         for name in ["parse.txt", "generate.txt", "ulid.txt", "serialize.txt"]:

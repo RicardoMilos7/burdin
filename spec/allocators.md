@@ -22,7 +22,7 @@ stores the allocator value as a field and owns it. There is no global allocation
 and no hidden allocator: the allocator a buffer came from is the allocator that frees it, and it travels with
 the container.
 
-Allocator values are ordinary Burdin values. A container owns its allocator the way it owns its elements, so an
+Allocator values are ordinary Carrot values. A container owns its allocator the way it owns its elements, so an
 arena stored in a list lives exactly as long as that list and is freed when the list is dropped.
 
 ## AL2. The `Allocator` interface
@@ -43,10 +43,10 @@ allocator in place.
 
 * `size` is at least one byte: a container asks for at least one byte even for a zero-sized element. `align` is a
   power of two from 1 to 16: the ABI alignment of the stored value on the target. Sixteen is the largest alignment a
-  Burdin type has (`i128` and `u128`, `int128.md`, I128-1, and anything that holds one), so `List<u128>`,
+  Carrot type has (`i128` and `u128`, `int128.md`, I128-1, and anything that holds one), so `List<u128>`,
   `Map<u128, V>`, and `Heap<u128>` ask for 16 (issue #917). The C heap's blocks are 16-aligned on every supported
   target, and the checking allocator's header is a multiple of 16, so `Global` meets every request.
-  `tests/m23_allocators/unit/src/wide_alignment.bd` checks the requested alignment through a recording allocator,
+  `tests/m23_allocators/unit/src/wide_alignment.ct` checks the requested alignment through a recording allocator,
   and that `List`, `Map`, and `Heap` storage of `u128` is 16-aligned from `Global` and from an `Arena`.
 * `allocate` returns a block of at least `size` bytes, aligned to `align`, for the caller to write. The contents
   are unspecified; nothing is zeroed.
@@ -58,7 +58,7 @@ allocator in place.
 `Global` is a zero-sized struct in `std.alloc`. Its methods call the compiler's unsafe primitives `__try_alloc` and
 `__try_realloc`, which return null when the heap refuses (AL11), together with `__dealloc`; `__alloc` and
 `__realloc` are the panicking forms. They reach the C heap (`malloc`/`realloc`/`free`) in an ordinary build and the
-checking allocator in a `burdin test` build. A program may implement `Allocator` for its own type with an
+checking allocator in a `carrot test` build. A program may implement `Allocator` for its own type with an
 ordinary impl block; the compiler does not verify the pointer arithmetic inside it, which is why those bodies
 use `unsafe`. A user allocator that reaches the OS heap by its own `extern` calls is outside the checking
 allocator's tracking.
@@ -108,7 +108,7 @@ allocator argument stores nothing, so `List<i32, Global>.new()` is the same call
 `collect`, `E0141`) for a stored allocator; a container that stores one is filled with `extend_iter`
 (`iterators.md` IT22).
 
-`fn sum_with(own alloc: impl Allocator)` in `tests/m23_allocators/unit/src/allocator_function_param.bd` passes the same
+`fn sum_with(own alloc: impl Allocator)` in `tests/m23_allocators/unit/src/allocator_function_param.ct` passes the same
 parameter to `new_in` and returns the list: the returned `List<i32, A>` carries the allocator value out of the
 function.
 
@@ -129,7 +129,7 @@ The rules and their diagnostics (`E0271`):
   end: `struct Pair<A, B = i32>` is valid, `struct Bad<A = i32, B>` is `E0271`.
 
 The default is filled at each use, and the bounds of every argument are checked there, defaults included. The
-`unit/src/default_type_param.bd` test declares `Buffer<A: Allocator = Global>`, writes `Buffer` with no arguments, and
+`unit/src/default_type_param.ct` test declares `Buffer<A: Allocator = Global>`, writes `Buffer` with no arguments, and
 shows that `Buffer` is `Buffer<Global>` while `Buffer<Arena>` stores an arena.
 
 An impl block follows the same filling. An inherent or `Drop` block written with no type arguments covers every
@@ -140,7 +140,7 @@ defaults, so `List<T> { ... }` written on a generic type with an `A = Global` pa
 
 ## AL6. `Arena`
 
-`std.alloc.Arena` is a bump allocator written in Burdin. `Arena.new()` makes an empty arena; the first
+`std.alloc.Arena` is a bump allocator written in Carrot. `Arena.new()` makes an empty arena; the first
 `allocate` gets a 4096-byte block (or the request, if larger). Each request is rounded up to a multiple of eight
 and carved from the current block at the next address that is a multiple of its `align`; the bytes skipped count
 as handed out. A new block comes from the C heap and is 16-aligned, so it never needs padding. When the block cannot hold the request, the current block is pushed onto
@@ -157,16 +157,16 @@ container, and returned. There are no arena handles and no compile-time tracking
 invalidates. Safety comes from ownership: every safe way to get an arena-backed buffer (a `List`, `Map`, or
 `Heap` made with `new_in`) also takes the arena value, so the arena cannot be reset while that container lives.
 Manual allocation returns a raw `CPtr` and is `unsafe`; a program that resets an arena and then reads a buffer it
-handed out is using unsafe code incorrectly. `unit/src/arena_reset.bd` exercises allocation, `bytes_allocated`, reset,
+handed out is using unsafe code incorrectly. `unit/src/arena_reset.ct` exercises allocation, `bytes_allocated`, reset,
 and reuse.
 
 ## AL7. Drop, clone, and iteration
 
 Dropping a container with a stored allocator drops each element, frees the buffer through the allocator with the
-buffer's exact size and alignment, and then drops the allocator value. `unit/src/drop_through_allocator.bd` shows the
-element order, and `tests/m23_allocators/list_into_iter_arena.bd` checks that the freeing goes through the
+buffer's exact size and alignment, and then drops the allocator value. `unit/src/drop_through_allocator.ct` shows the
+element order, and `tests/m23_allocators/list_into_iter_arena.ct` checks that the freeing goes through the
 allocator. Moving the pointee out of an allocator-aware `Heap` frees the allocation through the heap's allocator
-(`unit/src/heap_arena_move_out.bd`). These are the ordinary drop and move rules of `spec/memory-rules.md` (DR1-DR7,
+(`unit/src/heap_arena_move_out.ct`). These are the ordinary drop and move rules of `spec/memory-rules.md` (DR1-DR7,
 MV6); the allocator only supplies the function that frees.
 
 `List<T, A>` and `Map<K, V, A>` are `Clone` when their elements and their allocator value are `Clone` — a
@@ -174,13 +174,13 @@ container with a non-`Clone` allocator cannot be cloned (`E0141` on the call). C
 allocator value first, then allocates the new buffer through that clone and deep-clones the elements, so the
 clone frees its buffer through its own allocator. `Heap<T, A>` likewise clones its allocator and its pointee.
 `Global` is a zero-sized struct with no stored value, so the default-layout containers keep the clone rules
-they had. `unit/src/allocator_clone.bd` clones an arena-backed list through a `Clone` pool allocator.
+they had. `unit/src/allocator_clone.ct` clones an arena-backed list through a `Clone` pool allocator.
 
 The owning iterators carry the allocator. `List.into_iter()` on a `List<T, A>` yields a `ListIntoIter<T, A>`
 that owns the buffer and the allocator value; `Map.into_iter()` yields a `MapIntoIter<K, V, A>`. Dropping such
 an iterator before it is exhausted drops the remaining elements, frees the buffer through the allocator, and
 drops the allocator. The borrowing iterators (`iter()`) borrow the container and never touch its allocator.
-`list_into_iter_arena.bd` checks both the exhausted and the partial-iteration paths.
+`list_into_iter_arena.ct` checks both the exhausted and the partial-iteration paths.
 
 ## AL8. `Shared<T>`
 
@@ -195,10 +195,10 @@ allocated through `Global`.
   `get()`; a type with interior mutability would add its own methods on top.
 * `s.strong_count(): usize` is the number of live handles.
 * Dropping a handle decrements the count. The last handle drops the value and frees the cell, so the value is
-  dropped exactly once (`unit/src/shared_drop_once.bd`) and a handle moved or cloned out of a function keeps the value
-  alive past that scope (`unit/src/shared_scope.bd`). A struct that derives `Clone` and holds a `Shared<T>` shares the
-  cell when it is cloned (`unit/src/shared_in_struct.bd`).
-* The value of a `Shared<T>` is stored, so it must be storable: `Shared.new(&n)` is `E0120` (`shared_view.bd`).
+  dropped exactly once (`unit/src/shared_drop_once.ct`) and a handle moved or cloned out of a function keeps the value
+  alive past that scope (`unit/src/shared_scope.ct`). A struct that derives `Clone` and holds a `Shared<T>` shares the
+  cell when it is cloned (`unit/src/shared_in_struct.ct`).
+* The value of a `Shared<T>` is stored, so it must be storable: `Shared.new(&n)` is `E0120` (`shared_view.ct`).
 
 The count was not atomic in stage 1. Milestone 2.3 made it atomic and added the `Send` marker and the sharing rules
 that go with it (`spec/shared.md`, SH1-SH2): `clone` is a relaxed increment, a drop is a release decrement with an
@@ -206,9 +206,9 @@ acquire fence before the value is freed, and a `Shared<T>` is `Send` and `Sync` 
 `Shared` handles leaks, as an `Rc` cycle does; there are no weak handles yet. The cell is allocated with
 `Global`, so a `Shared` cannot be arena-backed today.
 
-## AL9. The checking allocator in `burdin test`
+## AL9. The checking allocator in `carrot test`
 
-A `burdin test` build allocates through a checking allocator; `burdin build` and `burdin run` use the plain C
+A `carrot test` build allocates through a checking allocator; `carrot build` and `carrot run` use the plain C
 heap. The checking allocator prepends a 48-byte header to every block: the next live block, the requested size,
 the pointer and length of the source site, a magic value, and the slot that points to this block. The header is
 a multiple of 16, so a block keeps the C heap's 16-byte alignment (AL2). `free` validates the header, unlinks the block,
@@ -231,16 +231,16 @@ expression that allocated the block, recorded by the compiler; a block allocated
 (drop or clone) has no expression and is reported as `<runtime>`. The bytes are the requested (unrounded) sizes
 summed. A test that already failed keeps its own verdict and is not leak-checked, and a leak does not abort the
 run: the remaining tests still execute. Each test runs in its own process, so one test's allocations cannot be
-reported as a later test's leak. The leak report is `leak_detection.bd` in `tests/m23_allocators/` and the
+reported as a later test's leak. The leak report is `leak_detection.ct` in `tests/m23_allocators/` and the
 `tests/runner/leaks/` fixture; `tests/check_test_runner.py` checks the exact report. A use-after-free is still
 not detected, and an allocator that bypasses the compiler's primitives is outside the check.
 
 The checking allocator also counts. `__alloc_count(): u64` is the number of blocks it has handed out since the
 program started: every tracked allocation, and the fresh block of every reallocation. Freeing a block does not
 lower it, and it counts across threads. A test pins how many allocations an operation makes by reading the count
-before and after it (`alloc_count.bd` in `tests/m23_allocators/`; `m24_stdlib/path_allocations`). In a build without the
-checking allocator (`burdin build`, `burdin run`, `burdin bench`) and in the interpreter there is nothing to count,
-and it is always 0 (`alloc_count_outside_test.bd`).
+before and after it (`alloc_count.ct` in `tests/m23_allocators/`; `m24_stdlib/path_allocations`). In a build without the
+checking allocator (`carrot build`, `carrot run`, `carrot bench`) and in the interpreter there is nothing to count,
+and it is always 0 (`alloc_count_outside_test.ct`).
 
 ## AL10. Allocation at compile time
 
@@ -248,8 +248,8 @@ The compile-time interpreter (`spec/const-eval.md`) models the containers on its
 `String` created with `new()` inside a `const` initializer is an ordinary interpreter value. Allocating with
 an explicit allocator is an impure operation (`E0224`): `new_in`, `__alloc`, `__realloc`, and `__dealloc` reach
 outside the evaluator, so a `const` initializer that calls them is rejected
-(`const_allocation_is_impure.bd`). A `Shared<T>` is modeled as the value it holds, so a pure expression may
-create, clone, and read one (`unit/src/shared_const.bd`); the model is transient and a value whose type contains a
+(`const_allocation_is_impure.ct`). A `Shared<T>` is modeled as the value it holds, so a pure expression may
+create, clone, and read one (`unit/src/shared_const.ct`); the model is transient and a value whose type contains a
 `Shared` is not materializable into the program (`E0221`).
 
 ## AL11. Fallible allocation
@@ -291,17 +291,17 @@ set, and the error type is `AllocError`.
 - **AL11.7 (compile time).** The compile-time interpreter (AL10) does not model capacity, so a `try_` operation
   in a `const` initializer succeeds, and the overflow and out-of-memory refusals are not reproduced there.
 
-Tests: `std/src/alloc.bd`, and `m24_stdlib/try_alloc_test_no_leak`.
+Tests: `std/src/alloc.ct`, and `m24_stdlib/try_alloc_test_no_leak`.
 
-## AL12. Allocation profiling (`burdin run --profile-alloc`)
+## AL12. Allocation profiling (`carrot run --profile-alloc`)
 
-`burdin run --profile-alloc` installs a tracking allocator as the default allocator, enables debug information (`-g`)
+`carrot run --profile-alloc` installs a tracking allocator as the default allocator, enables debug information (`-g`)
 so call stacks are symbolized through the frame table (`spec/debug.md`, DBG2), and prints an allocation profile report
 to standard error when the program exits:
 
 - total allocations, total bytes allocated, and total frees;
 - peak live memory (bytes and live block count), the allocation sequence number at which it occurred, and the call site
-  and symbolized Burdin stack that reached it;
+  and symbolized Carrot stack that reached it;
 - top call sites sorted by total bytes allocated, with allocation counts and symbolized stacks;
 - short-lived allocations in loops (call sites that repeatedly allocate and free blocks within a few allocation events);
 - leaks (blocks still live at exit, with counts, bytes, and symbolized stacks).
@@ -310,7 +310,7 @@ to standard error when the program exits:
 stacks format (`frame1;frame2;... (<site>) <bytes>`) read by flame-graph viewers such as `flamegraph.pl`, `inferno`,
 and `speedscope`.
 
-Tests: `tests/profile_alloc/known_sites.bd` and `tests/check_profile_alloc.py`.
+Tests: `tests/profile_alloc/known_sites.ct` and `tests/check_profile_alloc.py`.
 
 ## The error codes
 

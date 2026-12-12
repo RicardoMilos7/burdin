@@ -38,7 +38,7 @@ def crate_has_unit_tests(crate: str) -> bool:
     return any(has_unit_tests(path) for path in sorted(source.rglob("*.rs")) if path.is_file())
 
 
-for crate in ("burdin_diag", "burdin_syntax", "burdin_tir", "burdin_sema", "burdin_check", "burdin_lint", "burdin_doc"):
+for crate in ("carrot_diag", "carrot_syntax", "carrot_tir", "carrot_sema", "carrot_check", "carrot_lint", "carrot_doc"):
     if not (harness.ROOT / "crates" / crate).is_dir():
         add_problem(f"crates/{crate}: missing")
     elif not crate_has_unit_tests(crate):
@@ -46,10 +46,10 @@ for crate in ("burdin_diag", "burdin_syntax", "burdin_tir", "burdin_sema", "burd
 
 # The components issue #45 names. A test elsewhere in the crate does not cover these.
 for relative in (
-    "crates/burdin_syntax/src/lexer.rs",
-    "crates/burdin_syntax/src/parser/mod.rs",
-    "crates/burdin_sema/src/generics.rs",
-    "crates/burdin_tir/src/exhaust.rs",
+    "crates/carrot_syntax/src/lexer.rs",
+    "crates/carrot_syntax/src/parser/mod.rs",
+    "crates/carrot_sema/src/generics.rs",
+    "crates/carrot_tir/src/exhaust.rs",
 ):
     if not has_unit_tests(harness.ROOT / relative):
         add_problem(f"{relative}: missing unit tests")

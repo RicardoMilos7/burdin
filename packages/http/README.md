@@ -1,14 +1,14 @@
 # http
 
 An HTTP/1.1 client over `std`'s `TcpStream`, and over TLS for `https` (issue #260, with #328, #329, and #330; the
-behavior is `spec/http-client.md`). Use it with `use http`; no `burdin.toml` entry is needed.
+behavior is `spec/http-client.md`). Use it with `use http`; no `carrot.toml` entry is needed.
 
-```burdin
+```carrot
 use http
 
 fn main(): Result<()> {
     let client = http.Client.new()
-    let mut response = client.get("http://example.test/greet?name=burdin")?
+    let mut response = client.get("http://example.test/greet?name=carrot")?
     println("{} {}", response.status, response.reason)
     println("{}", response.text()?)
     Result.Ok(())
@@ -28,7 +28,7 @@ URL (which is also sent as SNI). A failure is `HttpError.Tls(TlsError)` with the
 request is never sent, in plain text or otherwise. A program that names `tls` types (`TrustStore`, `ClientConfig`)
 imports `tls` too; `http` does not re-export them (both packages are in the program's graph):
 
-```burdin
+```carrot
 // example: https
 use http
 use tls.TrustStore
@@ -105,7 +105,7 @@ The `Client` settings are public fields:
 | `max_retries` | 2 | how often a request that failed before any response byte is sent again |
 | `retry_backoff`, `max_backoff` | 100 ms, 2 s | the wait before a retry, doubling up to the maximum |
 | `retry_on_503` | `false` | repeat a safe request that got `503`, after its `Retry-After` |
-| `user_agent` | `burdin-http/0.1` | sent unless the request has its own |
+| `user_agent` | `carrot-http/0.1` | sent unless the request has its own |
 | `max_idle_per_host`, `idle_timeout` | 4, 30 s | the pool; `0` idle connections turns reuse off |
 | `max_body` | 16 MiB | a body larger than this is `HttpError.BodyTooLarge` |
 
@@ -118,7 +118,7 @@ The `http` package also includes a minimal HTTP/1.1 (and HTTPS) server (`spec/ht
 `ServerRequest`, `ServerResponse`, `ServerBody`, `IntoResponse`, `Router`, composable middleware (`Cors`,
 `ErrorHandler`, `RequestLogger`, `Timeout`), `Server`, `ServerConfig`, and `ShutdownHandle`.
 
-```burdin
+```carrot
 // example: server
 use http
 use http.{Cors, ErrorHandler, Handler, HttpError, IntoResponse, Router, Server, ServerRequest, ServerResponse}

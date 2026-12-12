@@ -14,7 +14,7 @@ This guards the invariants behind the CI jobs (issues #11, #12, #16, #17, #18, #
     release steps use --release, and the runner skips tests marked debug-only;
   * every job repeats the channel, shared-state, and I/O stress tests in both profiles (`--repeat`), because a lost
     wake-up or a race shows up in one run in many (issues #209, #220);
-  * the Windows job also runs the suite with BURDIN_CC=cl;
+  * the Windows job also runs the suite with CARROT_CC=cl;
   * the scripts CI runs exist, are executable, and use LF endings;
   * the Rust toolchain is pinned to an exact version with clippy and rustfmt, and CI installs and verifies
     that pin;
@@ -33,7 +33,7 @@ This guards the invariants behind the CI jobs (issues #11, #12, #16, #17, #18, #
   * a conformance test still exercises --link-lib LLVM-C;
   * the documentation check (which reads the driver contract in README.md) runs in every job;
   * every job runs the diagnostics presentation check and the error-code reference check;
-  * every job runs the black-box check of the test runner, of the formatter, and of `burdin bindgen`;
+  * every job runs the black-box check of the test runner, of the formatter, and of `carrot bindgen`;
   * every job runs the dependency and license audit after `cargo build`, with the license metadata
     verification required;
   * every job runs the platform support check, and docs/platform-support.md exists and is linked;
@@ -100,14 +100,14 @@ def require_command(job: str, block: str, command: str) -> None:
 
 
 def profile_conformance(block: str, profile: str) -> list:
-    # The BURDIN_CC step runs a subset, so it is never the full-suite step for either profile, and neither is
+    # The CARROT_CC step runs a subset, so it is never the full-suite step for either profile, and neither is
     # the repeated stress step, which runs a few tests many times. The suite may be split across several
     # parallel parts, so every matching step counts toward the coverage below.
     steps = [
         line
         for line in block.split("\n")
         if "tests/run_tests.py" in line
-        and "BURDIN_CC" not in line
+        and "CARROT_CC" not in line
         and "--repeat" not in line
         and "--sanitize" not in line
     ]
@@ -189,9 +189,9 @@ def check_caches(job: str, block: str) -> None:
     if not re.search(r"key:.*llvm-21", caches):
         add_problem(f"ci.yml: {job} job: no LLVM 21 cache key")
     if job == "linux":
-        if "~/.cache/burdin/llvm-21" not in caches:
+        if "~/.cache/carrot/llvm-21" not in caches:
             add_problem("ci.yml: linux job: LLVM cache does not use a runner-writable path")
-        if "cache=~/.cache/burdin/llvm-21" not in block:
+        if "cache=~/.cache/carrot/llvm-21" not in block:
             add_problem("ci.yml: linux job: install step does not use the cached LLVM path")
         if "steps.cache-llvm.outputs.cache-hit" not in block:
             add_problem("ci.yml: linux job: LLVM install ignores the cache hit")
@@ -217,7 +217,7 @@ def check_bench_regression(job: str, block: str) -> None:
         add_problem(f"ci.yml: {job} job: does not run tests/bench_regression.py")
     if "continue-on-error: true" not in block:
         add_problem(f"ci.yml: {job} job: the benchmark regression step is not advisory")
-    if "BURDIN_BENCH_UPDATE" not in block:
+    if "CARROT_BENCH_UPDATE" not in block:
         add_problem(f"ci.yml: {job} job: a main-branch push does not record the benchmark baseline")
     if "github.ref == 'refs/heads/main'" not in block:
         add_problem(f"ci.yml: {job} job: the benchmark baseline is saved outside main")
@@ -226,12 +226,12 @@ def check_bench_regression(job: str, block: str) -> None:
 def check_fuzz(block: str) -> None:
     if not re.search(r"^    if:.*(schedule|workflow_dispatch)", block, re.MULTILINE):
         add_problem("ci.yml: fuzz job: not limited to the schedule or a manual run")
-    if "cargo test -p burdin_fuzz" not in block:
-        add_problem("ci.yml: fuzz job: does not replay the corpus with cargo test -p burdin_fuzz")
+    if "cargo test -p carrot_fuzz" not in block:
+        add_problem("ci.yml: fuzz job: does not replay the corpus with cargo test -p carrot_fuzz")
     if "tests/fuzz.py" not in block:
         add_problem("ci.yml: fuzz job: does not run tests/fuzz.py")
-    if "-p burdin_fmt --test fuzz" not in block:
-        add_problem("ci.yml: fuzz job: does not fuzz the formatter with cargo test -p burdin_fmt --test fuzz")
+    if "-p carrot_fmt --test fuzz" not in block:
+        add_problem("ci.yml: fuzz job: does not fuzz the formatter with cargo test -p carrot_fmt --test fuzz")
     if "github.run_id" not in block:
         add_problem("ci.yml: fuzz job: uses the same generator seed every run (no github.run_id)")
     if "actions/upload-artifact@v4" not in block:
@@ -254,10 +254,10 @@ def check_deps_audit(job: str, block: str) -> None:
             f"ci.yml: {job} job: the dependency audit runs before cargo build "
             "(cargo metadata needs the registry)"
         )
-    if "BURDIN_DEPS_REQUIRE_METADATA: 1" not in block:
+    if "CARROT_DEPS_REQUIRE_METADATA: 1" not in block:
         add_problem(
             f"ci.yml: {job} job: the dependency audit does not require cargo metadata "
-            "(BURDIN_DEPS_REQUIRE_METADATA=1)"
+            "(CARROT_DEPS_REQUIRE_METADATA=1)"
         )
 
 
@@ -313,8 +313,8 @@ if "C:/llvm/lib/LLVM-C.lib" not in windows:
     add_problem("ci.yml: windows job: never checks that the LLVM C API import library exists")
 if "C:\\llvm\\bin" not in windows:
     add_problem("ci.yml: windows job: does not put LLVM's DLL directory on PATH")
-if "BURDIN_CC=cl" not in windows:
-    add_problem("ci.yml: windows job: does not exercise the BURDIN_CC=cl path")
+if "CARROT_CC=cl" not in windows:
+    add_problem("ci.yml: windows job: does not exercise the CARROT_CC=cl path")
 # A shell without the Visual Studio environment: the driver must find the MSVC libraries itself (issue #826).
 if "env -u LIB -u INCLUDE" not in windows:
     add_problem("ci.yml: windows job: never links a program with LIB and INCLUDE cleared")
@@ -374,11 +374,11 @@ required_steps = [
     "cargo fmt --all --check",
     "cargo clippy --all-targets -- -D warnings",
     "cargo test --workspace --profile ci",
-    "cargo test --profile ci -p burdin_driver --test parity",
-    "cargo test --profile ci -p burdin_lsp",
+    "cargo test --profile ci -p carrot_driver --test parity",
+    "cargo test --profile ci -p carrot_lsp",
     "cargo build --profile ci",
     "cargo build",
-    "cargo bench -p burdin_bench -- --smoke",
+    "cargo bench -p carrot_bench -- --smoke",
 ]
 for job in ("linux", "macos", "windows"):
     block = jobs[job]
@@ -393,7 +393,7 @@ for job in ("linux", "macos", "windows"):
 
 check_fuzz(fuzz)
 
-# `burdin fuzz` (issue #618, spec/fuzz.md): libFuzzer's runtimes come with clang, so the linux and macos jobs check
+# `carrot fuzz` (issue #618, spec/fuzz.md): libFuzzer's runtimes come with clang, so the linux and macos jobs check
 # it and the windows job does not.
 for job in ("linux", "macos"):
     require_command(job, jobs[job], "tests/check_fuzz.py")
@@ -418,15 +418,15 @@ if "libclang-rt-21-dev" not in linux:
 
 # The fuzz corpus is committed and replayed by `cargo test --workspace`, which is the check that fails
 # when a panic is reintroduced (issue #447). Losing the corpus or the replay test would silently disable it.
-fuzz_crate = harness.ROOT / "crates" / "burdin_fuzz"
+fuzz_crate = harness.ROOT / "crates" / "carrot_fuzz"
 for relative in ("Cargo.toml", "tests/corpus.rs", "src/bin/syntax.rs"):
     if not (fuzz_crate / relative).is_file():
-        add_problem(f"crates/burdin_fuzz/{relative}: missing")
+        add_problem(f"crates/carrot_fuzz/{relative}: missing")
 corpus = fuzz_crate / "corpus" / "syntax"
 if not corpus.is_dir():
-    add_problem("crates/burdin_fuzz/corpus/syntax: missing")
-elif not any(corpus.glob("*.bd")):
-    add_problem("crates/burdin_fuzz/corpus/syntax: no .bd corpus files")
+    add_problem("crates/carrot_fuzz/corpus/syntax: missing")
+elif not any(corpus.glob("*.ct")):
+    add_problem("crates/carrot_fuzz/corpus/syntax: no .ct corpus files")
 
 # The release run (issue #47) is only meaningful when the runner selects the profile and skips
 # debug-only tests, and the suite must contain one so that skip path stays exercised.
@@ -439,23 +439,23 @@ if runner.is_file():
         add_problem("tests/run_tests.py: the release profile does not skip debug-only tests")
     if not any(
         b"//@ debug-only" in path.read_bytes()
-        for path in harness.TESTS.rglob("*.bd")
+        for path in harness.TESTS.rglob("*.ct")
         if path.is_file()
     ):
         add_problem("tests/: no test is marked //@ debug-only, so the release profile never exercises the skip")
 
 # The compiler benchmarks (issue #41): CI runs the smoke budgets, so the bench target, the crate that
 # generates its inputs, and the `--smoke` mode of the harness must all stay in place.
-bench_manifest = harness.ROOT / "crates" / "burdin_bench" / "Cargo.toml"
-bench_target = harness.ROOT / "crates" / "burdin_bench" / "benches" / "compiler.rs"
-bench_lib = harness.ROOT / "crates" / "burdin_bench" / "src" / "lib.rs"
+bench_manifest = harness.ROOT / "crates" / "carrot_bench" / "Cargo.toml"
+bench_target = harness.ROOT / "crates" / "carrot_bench" / "benches" / "compiler.rs"
+bench_lib = harness.ROOT / "crates" / "carrot_bench" / "src" / "lib.rs"
 for path in (bench_manifest, bench_target, bench_lib):
     if not path.is_file():
         add_problem(f"{path.relative_to(harness.ROOT).as_posix()}: missing")
 if bench_manifest.is_file() and 'name = "compiler"' not in harness.read_text(bench_manifest):
-    add_problem("crates/burdin_bench/Cargo.toml: no 'compiler' benchmark target")
+    add_problem("crates/carrot_bench/Cargo.toml: no 'compiler' benchmark target")
 if bench_target.is_file() and '"--smoke"' not in harness.read_text(bench_target):
-    add_problem("crates/burdin_bench/benches/compiler.rs: no --smoke mode")
+    add_problem("crates/carrot_bench/benches/compiler.rs: no --smoke mode")
 
 # Benchmark regression tracking (issue #446): the harness must keep the modes the script uses to record
 # and compare a baseline, and the script must keep running that comparison and updating the baseline.
@@ -466,10 +466,10 @@ if bench_target.is_file():
     bench_target_text = harness.read_text(bench_target)
     for mode in ('"--save"', '"--baseline"', '"--threshold"'):
         if mode not in bench_target_text:
-            add_problem(f"crates/burdin_bench/benches/compiler.rs: no {mode} mode")
+            add_problem(f"crates/carrot_bench/benches/compiler.rs: no {mode} mode")
 if bench_script.is_file():
     bench_text = harness.read_text(bench_script)
-    for word in ("--save", "--baseline", "--threshold", "BURDIN_BENCH_UPDATE"):
+    for word in ("--save", "--baseline", "--threshold", "CARROT_BENCH_UPDATE"):
         if word not in bench_text:
             add_problem(f"tests/bench_regression.py: does not use {word}")
 
@@ -489,15 +489,15 @@ check_script(
     "tests/check_debug_info.py", "llvm-dwarfdump", "gdb", "-g", "DW_TAG_subprogram", "DW_TAG_variable"
 )
 check_script(
-    "tests/check_codegen_opt.py", "alloca i1", "bounds.fail", "burdin.drop", "index out of bounds"
+    "tests/check_codegen_opt.py", "alloca i1", "bounds.fail", "carrot.drop", "index out of bounds"
 )
 check_script(
-    "tests/check_build_flags.py", "burdin --version", "--strip", "--lto", "--pgo-use", "147456"
+    "tests/check_build_flags.py", "carrot --version", "--strip", "--lto", "--pgo-use", "147456"
 )
-check_script("tests/check_parallel.py", "BURDIN_JOBS", "unified_diff")
+check_script("tests/check_parallel.py", "CARROT_JOBS", "unified_diff")
 check_script(
     "tests/check_linker.py",
-    "BURDIN_LD",
+    "CARROT_LD",
     "-fuse-ld=",
     "ld.mold",
     "ld.lld",
@@ -506,9 +506,9 @@ check_script(
 )
 check_script(
     "tests/check_interpret.py",
-    "bugs.bd",
+    "bugs.ct",
     "interpret-error",
-    "calls_c.bd",
+    "calls_c.ct",
     "--interpret",
     "SKIP",
 )
@@ -526,7 +526,7 @@ check_script(
     "LeakSanitizer",
     "ThreadSanitizer: data race",
     "null pointer dereference",
-    "temporaries.bd",
+    "temporaries.ct",
 )
 check_script("tests/check_fmt.py", "--check", "--stdin", "--range", "idempotent", "TRICKY", "E0001")
 check_script(
@@ -554,7 +554,7 @@ check_script(
     "Cargo.lock",
     "dependencies.txt",
     "cargo metadata",
-    "BURDIN_DEPS_REQUIRE_METADATA",
+    "CARROT_DEPS_REQUIRE_METADATA",
     "checksum",
     "permissive",
     "exact",
@@ -614,7 +614,7 @@ for relative in (
 # The m11 test is the one that proves --link-lib LLVM-C resolves in CI.
 if not any(
     b"//@ link-lib: LLVM-C" in path.read_bytes()
-    for path in (harness.TESTS / "m11_llvm").rglob("*.bd")
+    for path in (harness.TESTS / "m11_llvm").rglob("*.ct")
 ):
     add_problem("tests/m11_llvm: no test uses //@ link-lib: LLVM-C")
 

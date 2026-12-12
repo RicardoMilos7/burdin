@@ -2,9 +2,9 @@
 """Checks the `datetime` official package (stage 3, issue #566).
 
 Runs:
-  * `burdin test packages/datetime` (debug and --release)
+  * `carrot test packages/datetime` (debug and --release)
   * Fixture-driven conformance driver using `use datetime` and `use json`
-    (verifying implicit official-package resolution, `burdin.lock` pinning with
+    (verifying implicit official-package resolution, `carrot.lock` pinning with
     `source = "official"`, RFC 3339 / RFC 2822 / DST disambiguation fixtures,
     and JSON serialization round-trips of all datetime types).
 """
@@ -153,7 +153,7 @@ def run_driver(driver: Path, args: list[str], cwd: Path | None = None) -> subpro
 
 
 def main() -> int:
-    driver = harness.require_burdin()
+    driver = harness.require_carrot()
     pkg = PACKAGES / "datetime"
 
     # 1. Package unit tests (debug and release)
@@ -162,18 +162,18 @@ def main() -> int:
         res = run_driver(driver, ["test", str(pkg), *flag])
         check(
             res.returncode == 0,
-            f"burdin test packages/datetime ({label}) failed:\n{res.stdout}\n{res.stderr}",
+            f"carrot test packages/datetime ({label}) failed:\n{res.stdout}\n{res.stderr}",
         )
 
     # 2. Fixture-driven conformance program using implicit `use datetime`
-    with tempfile.TemporaryDirectory(prefix="burdin-datetime-check-") as td:
+    with tempfile.TemporaryDirectory(prefix="carrot-datetime-check-") as td:
         tmp = Path(td)
-        (tmp / "burdin.toml").write_text(
+        (tmp / "carrot.toml").write_text(
             '[package]\nname = "dt_check"\nversion = "0.1.0"\nedition = "2027"\n',
             encoding="utf-8",
         )
         (tmp / "src").mkdir()
-        (tmp / "src" / "main.bd").write_text(PROGRAM, encoding="utf-8")
+        (tmp / "src" / "main.ct").write_text(PROGRAM, encoding="utf-8")
 
         out_bin = tmp / ("dt_check.exe" if sys.platform == "win32" else "dt_check")
         build = run_driver(driver, ["build", str(tmp), "-o", str(out_bin)])
@@ -182,10 +182,10 @@ def main() -> int:
             f"conformance driver build failed:\n{build.stdout}\n{build.stderr}",
         )
         if build.returncode == 0:
-            lockfile = (tmp / "burdin.lock").read_text(encoding="utf-8") if (tmp / "burdin.lock").exists() else ""
+            lockfile = (tmp / "carrot.lock").read_text(encoding="utf-8") if (tmp / "carrot.lock").exists() else ""
             check(
                 'name = "datetime"' in lockfile and 'source = "official"' in lockfile,
-                f"burdin.lock missing official pin for datetime:\n{lockfile}",
+                f"carrot.lock missing official pin for datetime:\n{lockfile}",
             )
 
             for mode, fixture in [

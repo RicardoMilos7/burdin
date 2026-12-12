@@ -5,7 +5,7 @@ description: Defining structs, building values, adding methods, and the three ki
 
 A struct groups named fields. It is declared with `struct`, and each field has a name and a type:
 
-```burdin
+```carrot
 struct Point {
     x: i32
     y: i32
@@ -25,7 +25,7 @@ written alone: `Point { x, y }` is the same as `Point { x: x, y: y }`.
 Methods are written in a block that names the type. The block is not a separate declaration: `Point { ... }` says
 "these functions belong to `Point`":
 
-```burdin
+```carrot
 struct Point {
     x: i32
     y: i32
@@ -79,7 +79,7 @@ There are three forms:
 
 A bare `self` is useful for a method that builds a new value out of the old one:
 
-```burdin
+```carrot
 struct Counter {
     n: i32
 }
@@ -104,7 +104,7 @@ The [ownership](/guide/ownership/) chapter explains owning and borrowing in full
 A method can also be added to a type from outside its block. Such a method is an *extension*, and it is declared with the
 type's name before the method's name:
 
-```burdin
+```carrot
 fn i32.double(self): i32 {
     self * 2
 }
@@ -124,7 +124,7 @@ and that name is the one calls use. The extension can also be called as a functi
 
 A struct can ask the compiler to write standard behavior for it. The names go after the struct's name, after a colon:
 
-```burdin
+```carrot
 struct Point: Debug, Copy, Clone, Eq, Hash, Default, Ord {
     x: i32
     y: i32
@@ -159,7 +159,7 @@ a compiler-verified marker and can only be derived.
 
 A field can hold a `String` or a `List`. The struct then owns those values, and drops them when it is dropped:
 
-```burdin
+```carrot
 struct Person {
     name: String
     tags: List<String>
@@ -179,7 +179,7 @@ A field of a view type, such as `str`, is not allowed. A struct stores values it
 When the place a value is written in already says its type, the type name can be left out. A leading dot means "the type
 this place expects":
 
-```burdin
+```carrot
 struct Point {
     x: i32
     y: i32
@@ -222,7 +222,7 @@ The type comes only from the place, never from a later use. A value that has no 
 compiler says so:
 
 ```text
-main.bd:7:13: error[E0003]: `.{ ... }` needs an expected type: write the
+main.ct:7:13: error[E0003]: `.{ ... }` needs an expected type: write the
     type, as in `List<String>.new()`, or give the place a type
 ```
 

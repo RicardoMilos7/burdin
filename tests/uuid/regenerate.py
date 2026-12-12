@@ -2,7 +2,7 @@
 """Regenerates the known-answer fixtures of the `uuid` official package (issue #573).
 
 Writes four tab-separated files next to this script; `tests/check_uuid.py` compiles a program with `use uuid` and checks
-its output against them. Every expected value here is computed independently of the Burdin code:
+its output against them. Every expected value here is computed independently of the Carrot code:
 
   * the version and variant layouts are written from RFC 9562 sections 5.1-5.8 and 6.1-6.2 as byte operations;
   * version 3 and 5 use Python's `uuid` module (MD5 and SHA-1 from `hashlib`);

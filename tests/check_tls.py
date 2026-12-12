@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Checks the `tls` official package (stage 3, issue #262; spec/tls.md).
 
-Needs a built driver (BURDIN selects it, like tests/run_tests.py) and OpenSSL 3 to link against (TLS7). The
+Needs a built driver (CARROT selects it, like tests/run_tests.py) and OpenSSL 3 to link against (TLS7). The
 `openssl` command-line tool is used when it is installed, and every step that needs it says so when it is skipped.
-BURDIN_PACKAGES points at a copy of this repository's `packages/` folder, so nothing touches an installed compiler.
+CARROT_PACKAGES points at a copy of this repository's `packages/` folder, so nothing touches an installed compiler.
 
 What it checks:
   * the committed test certificates under tests/s3_tls/conformance/src/certs: every file is there, the valid chain
@@ -11,16 +11,16 @@ What it checks:
     the valid leaves last at least 60 more years (so the tests do not go stale), every key belongs to its certificate,
     and the encrypted key is encrypted (needs the `openssl` tool);
   * the conformance program `tests/s3_tls/conformance`: its output is compared with the `//>` lines of its
-    `src/main.bd`, the way tests/run_tests.py does;
-  * every function `packages/tls/src/openssl.bd` declares exists in the installed libssl and libcrypto (a mistyped
+    `src/main.ct`, the way tests/run_tests.py does;
+  * every function `packages/tls/src/openssl.ct` declares exists in the installed libssl and libcrypto (a mistyped
     name fails the link anyway, but only for the functions a program uses; this finds all of them. Needs `nm` and a
     Unix library; skipped with a message elsewhere);
-  * the README's client and server examples type-check (`burdin check`);
-  * `use tls` loads the package with no manifest entry, and `burdin.lock` pins it
+  * the README's client and server examples type-check (`carrot check`);
+  * `use tls` loads the package with no manifest entry, and `carrot.lock` pins it
     with `source = "official"` and the PKG7 checksum of its files;
   * `--locked` accepts the pin, rejects a changed package by name, and a plain build re-pins it;
   * a program that uses `tls` links OpenSSL (`-lssl` and `-lcrypto`, TLS7) and configures TLS. The link line is
-    recorded by a wrapper given as `BURDIN_CC`, so this part runs on Unix. On Windows the link is checked by
+    recorded by a wrapper given as `CARROT_CC`, so this part runs on Unix. On Windows the link is checked by
     `tests/s3_tls/link_windows`.
 """
 
@@ -46,7 +46,7 @@ def check(condition: bool, message: str) -> None:
         problems.append(message)
 
 
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 
 PACKAGES = harness.ROOT / "packages"
 CERTS = harness.TESTS / "s3_tls" / "conformance" / "src" / "certs"
@@ -92,7 +92,7 @@ def snapshot(directory: Path):
         path = directory / name
         return harness.read_bytes(path) if path.exists() else None
 
-    return read("burdin.toml"), read("burdin.lock")
+    return read("carrot.toml"), read("carrot.lock")
 
 
 def tool(*arguments, cwd=None):
@@ -103,19 +103,19 @@ def tool(*arguments, cwd=None):
 
 # ----- the package files -----------------------------------------------------------------------------------------
 
-manifest_text = harness.read_text(PACKAGES / "tls" / "burdin.toml")
+manifest_text = harness.read_text(PACKAGES / "tls" / "carrot.toml")
 check(re.search(r'^name = "tls"$', manifest_text, re.M) is not None, "packages/tls does not declare `name = \"tls\"`")
-check('openssl = ["dep:openssl_link"]' in manifest_text and 'default = ["openssl"]' in manifest_text, "packages/tls/burdin.toml does not declare the openssl feature on by default")
-link_manifest = harness.read_text(PACKAGES / "tls" / "openssl_link" / "burdin.toml")
-check("[target.'cfg(unix)'.link]" in link_manifest, "packages/tls/openssl_link/burdin.toml has no Unix [link] table")
+check('openssl = ["dep:openssl_link"]' in manifest_text and 'default = ["openssl"]' in manifest_text, "packages/tls/carrot.toml does not declare the openssl feature on by default")
+link_manifest = harness.read_text(PACKAGES / "tls" / "openssl_link" / "carrot.toml")
+check("[target.'cfg(unix)'.link]" in link_manifest, "packages/tls/openssl_link/carrot.toml has no Unix [link] table")
 check("[target.'cfg(windows)'.link]" not in link_manifest, "packages/tls/openssl_link declares a Windows [link] table, but Windows links SChannel (TLS1)")
 for name in ("tls", "openssl", "errors", "certs", "config", "engine", "stream", "ffi"):
-    check((PACKAGES / "tls" / "src" / f"{name}.bd").is_file(), f"packages/tls has no src/{name}.bd")
+    check((PACKAGES / "tls" / "src" / f"{name}.ct").is_file(), f"packages/tls has no src/{name}.ct")
 readme = PACKAGES / "tls" / "README.md"
 check(readme.is_file() and "use tls" in harness.read_text(readme), "packages/tls/README.md is missing or does not show `use tls`")
 
 # Every public name the modules declare is re-exported from the root, because a dependency's other modules are hidden.
-root_text = harness.read_text(PACKAGES / "tls" / "src" / "tls.bd")
+root_text = harness.read_text(PACKAGES / "tls" / "src" / "tls.ct")
 for module, names in {
     "certs": ["Certificate", "PrivateKey", "TrustStore"],
     "config": ["ClientConfig", "ServerConfig", "TlsVersion"],
@@ -123,7 +123,7 @@ for module, names in {
     "stream": ["TlsStream"],
 }.items():
     for name in names:
-        check(name in root_text, f"packages/tls/src/tls.bd does not re-export {module}.{name}")
+        check(name in root_text, f"packages/tls/src/tls.ct does not re-export {module}.{name}")
 
 # ----- the certificates ------------------------------------------------------------------------------------------
 
@@ -211,12 +211,12 @@ def library_files():
     return found
 
 
-declared = re.findall(r"^\s*(?:priv\s+)?fn (\w+)\(", harness.read_text(PACKAGES / "tls" / "src" / "openssl.bd"), re.M)
-check(len(declared) >= 60, f"packages/tls/src/openssl.bd declares only {len(declared)} functions")
-check(len(declared) == len(set(declared)), "packages/tls/src/openssl.bd declares a function twice")
+declared = re.findall(r"^\s*(?:priv\s+)?fn (\w+)\(", harness.read_text(PACKAGES / "tls" / "src" / "openssl.ct"), re.M)
+check(len(declared) >= 60, f"packages/tls/src/openssl.ct declares only {len(declared)} functions")
+check(len(declared) == len(set(declared)), "packages/tls/src/openssl.ct declares a function twice")
 libraries = library_files()
 if harness.PLATFORM == "windows" or shutil.which("nm") is None or not libraries:
-    print("no nm or no OpenSSL shared libraries found: skipping the symbol check of packages/tls/src/openssl.bd")
+    print("no nm or no OpenSSL shared libraries found: skipping the symbol check of packages/tls/src/openssl.ct")
 else:
     exported = set()
     for library in libraries:
@@ -227,19 +227,19 @@ else:
             if len(parts) >= 3 and parts[1] in ("T", "t", "D", "B", "W", "w"):
                 exported.add(parts[2].split("@")[0].lstrip("_") if harness.PLATFORM == "macos" else parts[2].split("@")[0])
     missing = [name for name in declared if name not in exported]
-    check(not missing, f"openssl.bd declares functions the installed libssl/libcrypto do not export: {missing}")
+    check(not missing, f"openssl.ct declares functions the installed libssl/libcrypto do not export: {missing}")
 
 # ----- the conformance program, the official pin, and the link -----------------------------------------------
 
-with harness.temporary_dir("burdin-tls-") as work:
+with harness.temporary_dir("carrot-tls-") as work:
     env = dict(os.environ)
-    env["BURDIN_HOME"] = str(work / "home")
+    env["CARROT_HOME"] = str(work / "home")
     official = work / "packages"
     shutil.copytree(PACKAGES, official)
-    env["BURDIN_PACKAGES"] = str(official)
+    env["CARROT_PACKAGES"] = str(official)
 
     def run_in(directory, *arguments):
-        return harness.run([burdin, *arguments], cwd=directory, env=env)
+        return harness.run([carrot, *arguments], cwd=directory, env=env)
 
     def out(result):
         return harness.text(harness.normalize(result.stdout))
@@ -248,8 +248,8 @@ with harness.temporary_dir("burdin-tls-") as work:
         return harness.text(harness.normalize(result.stderr))
 
     app = work / "app"
-    write(app / "burdin.toml", MANIFEST)
-    write(app / "src" / "main.bd", APP)
+    write(app / "carrot.toml", MANIFEST)
+    write(app / "src" / "main.ct", APP)
     built = run_in(app, "build", ".")
     check(built.returncode == 0, f"a program that depends on tls did not build: {err(built)[:400]}")
     binary = harness.executable_in(app, "tlscheck")
@@ -257,15 +257,15 @@ with harness.temporary_dir("burdin-tls-") as work:
         ran = harness.run([binary], cwd=app, env=env, timeout=60)
         check(ran.returncode == 0 and out(ran) == "ok\n", f"the smoke program printed {out(ran)!r} (status {ran.returncode})")
     else:
-        check(False, "`burdin build .` did not produce the smoke program")
+        check(False, "`carrot build .` did not produce the smoke program")
 
-    # The conformance program: clients and servers in one process. It is built from a copy, so its `burdin.lock` and
+    # The conformance program: clients and servers in one process. It is built from a copy, so its `carrot.lock` and
     # `target` stay out of the tree, and its output is the `//>` lines of its main file.
     conformance = work / "conformance"
     shutil.copytree(harness.TESTS / "s3_tls" / "conformance", conformance)
     wanted_lines = [
         line[4:] if line.startswith("//> ") else line[3:]
-        for line in harness.read_text(conformance / "src" / "main.bd").splitlines()
+        for line in harness.read_text(conformance / "src" / "main.ct").splitlines()
         if line.startswith("//>")
     ]
     check(len(wanted_lines) >= 100, f"tests/s3_tls/conformance expects too few lines ({len(wanted_lines)})")
@@ -278,23 +278,23 @@ with harness.temporary_dir("burdin-tls-") as work:
         got_lines = out(ran).splitlines()
         check(got_lines == wanted_lines, "tests/s3_tls/conformance printed other lines than its //> lines: " + first_difference(got_lines, wanted_lines))
     else:
-        check(False, "`burdin build .` did not produce the conformance program")
+        check(False, "`carrot build .` did not produce the conformance program")
 
-    # The README's examples must compile: every ```burdin block that starts with `// example: name` is type-checked as a
+    # The README's examples must compile: every ```carrot block that starts with `// example: name` is type-checked as a
     # program of its own.
-    examples = re.findall(r"```burdin\n(// example: (\w+)\n.*?)```", harness.read_text(readme), re.S)
+    examples = re.findall(r"```carrot\n(// example: (\w+)\n.*?)```", harness.read_text(readme), re.S)
     check(len(examples) >= 2, f"packages/tls/README.md has {len(examples)} checked examples, expected a client and a server")
     for source, name in examples:
         example = work / f"example_{name}"
-        write(example / "burdin.toml", f'[package]\nname = "example_{name}"\nversion = "0.1.0"\n')
-        write(example / "src" / "main.bd", source)
+        write(example / "carrot.toml", f'[package]\nname = "example_{name}"\nversion = "0.1.0"\n')
+        write(example / "src" / "main.ct", source)
         checked = run_in(example, "check", ".")
         check(checked.returncode == 0, f"the README's {name} example does not compile: {err(checked)[:500]}")
 
     # The lockfile pins the package's files with the official source (PKG15, PKG17).
-    lock = harness.read_text(app / "burdin.lock")
-    check('source = "official"' in lock, "burdin.lock does not record the official source")
-    check(f'checksum = "{tree_checksum(official / "tls")}"' in lock, "burdin.lock does not pin the tls package's files")
+    lock = harness.read_text(app / "carrot.lock")
+    check('source = "official"' in lock, "carrot.lock does not record the official source")
+    check(f'checksum = "{tree_checksum(official / "tls")}"' in lock, "carrot.lock does not pin the tls package's files")
     locked = run_in(app, "build", ".", "--locked")
     check(locked.returncode == 0, f"`--locked` rejected the fresh lockfile: {err(locked)[:300]}")
 
@@ -310,8 +310,8 @@ with harness.temporary_dir("burdin-tls-") as work:
         "}\n"
     )
     linked_project = work / "tls_link"
-    write(linked_project / "burdin.toml", '[package]\nname = "tls_link"\nversion = "0.1.0"\n')
-    write(linked_project / "src" / "main.bd", linked_source)
+    write(linked_project / "carrot.toml", '[package]\nname = "tls_link"\nversion = "0.1.0"\n')
+    write(linked_project / "src" / "main.ct", linked_source)
     if harness.PLATFORM == "windows":
         print("Windows: the OpenSSL link check is skipped; the link is tests/s3_tls/link_windows (spec/tls.md, TLS1a)")
     else:
@@ -321,8 +321,8 @@ with harness.temporary_dir("burdin-tls-") as work:
         write(wrapper, "\n".join(wrapper_lines) + "\n")
         wrapper.chmod(0o755)
         log = work / "tls_link.link.log"
-        env_link = dict(env, BURDIN_CC=str(wrapper), TLS_LINK_LOG=str(log))
-        built_link = harness.run([burdin, "build", "."], cwd=linked_project, env=env_link)
+        env_link = dict(env, CARROT_CC=str(wrapper), TLS_LINK_LOG=str(log))
+        built_link = harness.run([carrot, "build", "."], cwd=linked_project, env=env_link)
         check(built_link.returncode == 0, f"the program that uses tls did not build: {err(built_link)[:400]}")
         linked = log.read_text(encoding="utf-8") if log.is_file() else ""
         check(bool(linked), "the linker wrapper recorded no link for the program that uses tls")
@@ -335,7 +335,7 @@ with harness.temporary_dir("burdin-tls-") as work:
             ran_linked = harness.run([binary_linked], cwd=linked_project, env=env, timeout=60)
             check(out(ran_linked) == "configured\n", f"the program that uses tls printed {out(ran_linked)!r}")
         else:
-            check(False, "`burdin build .` did not produce tls_link")
+            check(False, "`carrot build .` did not produce tls_link")
 
     # The package's own build can still turn the `openssl` feature off (it is internal now): the compile-time `if` path
     # compiles, so a no-OpenSSL build of the package itself stays possible.
@@ -347,17 +347,17 @@ with harness.temporary_dir("burdin-tls-") as work:
 
     # A changed package is a difference the lockfile reports by name, and a plain build re-pins it (PKG17).
     before = snapshot(app)
-    write(official / "tls" / "src" / "stream.bd", harness.read_text(official / "tls" / "src" / "stream.bd") + "\n// changed\n")
+    write(official / "tls" / "src" / "stream.ct", harness.read_text(official / "tls" / "src" / "stream.ct") + "\n// changed\n")
     changed = run_in(app, "build", ".", "--locked")
     check(changed.returncode == 1, f"`--locked` accepted a changed tls package (status {changed.returncode})")
     check(
-        "`tls` is an official package whose files are not the ones burdin.lock pinned" in err(changed),
+        "`tls` is an official package whose files are not the ones carrot.lock pinned" in err(changed),
         f"`--locked` did not name the changed package: {err(changed)[:400]}",
     )
-    check(snapshot(app) == before, "`--locked` changed burdin.toml or burdin.lock")
+    check(snapshot(app) == before, "`--locked` changed carrot.toml or carrot.lock")
     repinned = run_in(app, "build", ".")
     check(repinned.returncode == 0, f"a plain build did not re-pin the changed package: {err(repinned)[:300]}")
-    check(f'checksum = "{tree_checksum(official / "tls")}"' in harness.read_text(app / "burdin.lock"), "the re-pin kept the old checksum")
+    check(f'checksum = "{tree_checksum(official / "tls")}"' in harness.read_text(app / "carrot.lock"), "the re-pin kept the old checksum")
     locked_again = run_in(app, "build", ".", "--locked")
     check(locked_again.returncode == 0, f"`--locked` rejected the re-pinned lockfile: {err(locked_again)[:300]}")
 

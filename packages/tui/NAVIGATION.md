@@ -67,7 +67,7 @@ For a nonempty viewport the last position is `content_length.saturating_sub(view
 Use matching units for content length, viewport length, and position. For a scrollbar that
 tracks a list or table, copy the widget's rendered offset into `position`.
 
-The [navigation example](examples/navigation.bd) renders a bottom-up list, a table with
+The [navigation example](examples/navigation.ct) renders a bottom-up list, a table with
 independent row and column selections, and a scrollbar into a buffer.
 
-The [resize example](examples/responsive.bd) renders the same views at two widths.
+The [resize example](examples/responsive.ct) renders the same views at two widths.

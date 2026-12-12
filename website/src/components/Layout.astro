@@ -1,0 +1,200 @@
+---
+import '@fontsource/schibsted-grotesk/latin-400.css';
+import '@fontsource/schibsted-grotesk/latin-500.css';
+import '@fontsource/schibsted-grotesk/latin-700.css';
+import '@fontsource/fragment-mono/latin-400.css';
+import '../styles/theme.css';
+import { getCollection } from 'astro:content';
+import { order, tuiGroups } from '../data/order';
+
+const {
+	frontmatter: { title, description },
+	id = 'api',
+	headings = [],
+	file,
+	home = false,
+} = Astro.props;
+const repo = 'https://github.com/RicardoMilos7/burdin';
+const base = import.meta.env.BASE_URL;
+const url = (slug: string) => base + slug + '/';
+const sections = [
+	['Docs', 'getting-started/introduction'],
+	['TUI', 'tui'],
+	['Examples', 'examples'],
+	['API', 'api'],
+	['Reference', 'reference/cli'],
+];
+const chapters = {
+	'getting-started': 'Getting started',
+	guide: 'Language guide',
+	guides: 'Platform guides',
+	'coming-from': 'Coming from',
+	examples: 'Examples',
+	reference: 'Reference',
+	errors: 'Error codes',
+	lints: 'Lints',
+};
+const tuiIds = Object.values(tuiGroups)
+	.flat()
+	.map((slug) => 'guide/' + slug);
+const tui = id === 'tui' || tuiIds.includes(id);
+const group = tui ? 'tui' : id.split('/')[0];
+const active = ['examples', 'api', 'tui'].includes(group)
+	? group
+	: ['reference', 'errors', 'lints'].includes(group)
+		? 'reference'
+		: 'getting-started';
+const rank = (key: string) => (order.includes(key) ? order.indexOf(key) : Infinity);
+const docs =
+	home && !import.meta.env.DEV
+		? []
+		: (await getCollection('docs')).sort((a, b) => rank(a.id) - rank(b.id) || a.id.localeCompare(b.id));
+const chapter = (key: string) => docs.filter((page) => page.id.split('/')[0] === key && !tuiIds.includes(page.id));
+const groups = tui
+	? Object.entries(tuiGroups).map(([label, slugs]) => ({
+			label,
+			entries: slugs.map((slug) => docs.find((page) => page.id === 'guide/' + slug)!),
+		}))
+	: Object.entries(chapters).map(([key, label]) => ({ label, entries: chapter(key) }));
+const pages = tui ? groups.flatMap((group) => group.entries) : chapter(group);
+const index = pages.findIndex((page) => page.id === id);
+const outline = headings.filter((h) => h.depth === 2);
+const image = new URL(base + 'social.png', Astro.site).href;
+---
+
+<!doctype html>
+<html lang="en" data-theme="light">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>{home?'Carrot programming language':title+' | Carrot'}</title>
+		<meta name="description" content={description} />
+		<meta property="og:title" content={title} />
+		<meta property="og:description" content={description} />
+		<meta property="og:image" content={image} />
+		<meta name="twitter:card" content="summary_large_image" />
+		<link rel="icon" href={base + 'logo.svg'} />
+		<script is:inline>
+			const root = document.documentElement;
+			root.dataset.theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+			try {
+				root.dataset.theme = localStorage.getItem('carrot-theme') || root.dataset.theme;
+			} catch {}
+		</script>
+	</head>
+	<body>
+		<a class="skip" href="#main">
+			Skip to content
+		</a>
+		<header>
+			<div class="bar">
+				<a class="brand" href={base}>
+					<img src={base + 'logo.svg'} width="39" height="39" alt="" />
+					Carrot
+				</a>
+				<nav aria-label="Main">
+					{sections.map(([label, slug]) => (
+						<a href={url(slug)} aria-current={!home && slug.startsWith(active) ? 'location' : undefined}>
+							{label}
+						</a>
+					))}
+				</nav>
+				<button id="search" aria-label="Search documentation" aria-haspopup="dialog">
+					<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+						<circle cx="10" cy="10" r="7" />
+						<path d="m15 15 6 6" />
+					</svg>
+					<span>Search docs</span>
+					<kbd>/</kbd>
+				</button>
+				<button id="theme" aria-label="Toggle dark mode">
+					<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+						<circle cx="12" cy="12" r="9" />
+						<path fill="currentColor" d="M12 3a9 9 0 0 0 0 18Z" />
+					</svg>
+				</button>
+				<a href={repo}>GitHub ↗</a>
+			</div>
+		</header>
+		<dialog aria-label="Search documentation" data-index={base + 'pagefind/pagefind.js'}>
+			<form method="dialog">
+				<input autofocus type="search" aria-label="Search docs" placeholder="Search Carrot documentation" />
+				<button>Close</button>
+			</form>
+			{import.meta.env.DEV && (
+				<div id="dev-index" hidden>
+					{docs.map((page) => (
+						<a href={url(page.id)}>
+							{page.data.title} {page.data.description}
+						</a>
+					))}
+				</div>
+			)}
+			<p role="status"></p>
+			<div id="results"></div>
+		</dialog>
+		<main id="main" class:list={{ reader: !home, home }}>
+			{home ? (
+				<slot />
+			) : (
+				<>
+					<button hidden id="browse" aria-controls="chapters" aria-expanded="false">
+						{tui ? 'TUI guides' : 'Browse chapters'}
+					</button>
+					<nav class="chapters" id="chapters" aria-label="Chapters">
+						{tui && <a href={url('tui')}>Terminal interfaces</a>}
+						{groups.map(({ label, entries }) => (
+							<details open={tui || entries.some((page) => page.id === id)}>
+								<summary>{label}</summary>
+								{entries.map((page) => (
+									<a href={url(page.id)} aria-current={page.id === id ? 'page' : undefined}>
+										{page.data.title}
+									</a>
+								))}
+							</details>
+						))}
+					</nav>
+					<article data-pagefind-body>
+						<h1 id="_top">{title}</h1>
+						{outline.length > 0 && (
+							<details class="contents" data-pagefind-ignore>
+								<summary>On this page</summary>
+								{outline.map((h) => (
+									<a href={'#' + h.slug}>{h.text}</a>
+								))}
+							</details>
+						)}
+						<slot />
+						{file && (
+							<a
+								class="edit"
+								data-pagefind-ignore
+								href={repo + '/edit/main/website/src/content/docs/' + file.split('src/content/docs/').pop()}
+							>
+								Edit this page on GitHub ↗
+							</a>
+						)}
+						<nav class="pager" aria-label="Adjacent pages" data-pagefind-ignore>
+							{pages[index - 1] && <a href={url(pages[index - 1].id)}>‹ {pages[index - 1].data.title}</a>}
+							{pages[index + 1] && <a href={url(pages[index + 1].id)}>{pages[index + 1].data.title} ›</a>}
+						</nav>
+					</article>
+					{outline.length > 0 && (
+						<nav class="outline" aria-label="On this page">
+							<strong>On this page</strong>
+							{outline.map((h) => (
+								<a href={'#' + h.slug}>{h.text}</a>
+							))}
+						</nav>
+					)}
+				</>
+			)}
+		</main>
+		<footer>
+			<a href={base}>Carrot</a>
+			<a href={url('reference/status')}>Project status</a>
+			<a href={repo}>GitHub ↗</a>
+		</footer>
+		<script src="../scripts/site.ts"></script>
+	</body>
+</html>

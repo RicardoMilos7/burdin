@@ -1,11 +1,11 @@
 # `markdown`
 
 CommonMark 0.31.2 and GitHub-flavored Markdown (issue #545). It is an official package: use it with `use markdown`; no
-`burdin.toml` entry is needed. The behavior is `spec/markdown.md`.
+`carrot.toml` entry is needed. The behavior is `spec/markdown.md`.
 
 ## Usage
 
-```burdin
+```carrot
 use markdown
 
 fn main() {

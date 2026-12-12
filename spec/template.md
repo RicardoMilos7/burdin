@@ -1,6 +1,6 @@
 # The `template` package: text and HTML templates
 
-This file is the behavior of the `template` official package (issue #546). It is an ordinary Burdin package in
+This file is the behavior of the `template` official package (issue #546). It is an ordinary Carrot package in
 `packages/template`, reached with `use template` and no manifest entry (`packages.md`, PKG15). It uses the `html`
 package for escaping and URL schemes and the `json` package to turn any `Serialize` value into a context.
 
@@ -32,10 +32,10 @@ struct TemplateError { name: String, line: usize, column: usize, message: String
 
 ## Decisions
 
-- **TP1. Syntax: Jinja-like.** Issue #546 asked whether the syntax is Jinja-like or Burdin-specific. It is Jinja-like:
+- **TP1. Syntax: Jinja-like.** Issue #546 asked whether the syntax is Jinja-like or Carrot-specific. It is Jinja-like:
   `{{ expression }}`, `{% statement %}`, `{# comment #}`. The reasons are familiarity (a template writer already
   knows it from Jinja2, Twig, Django, Tera, Nunjucks, and Liquid), and that its delimiters do not clash with HTML, CSS, or
-  JavaScript text. The one cost is in Burdin source: `{` in a string literal is interpolation, so a template written
+  JavaScript text. The one cost is in Carrot source: `{` in a string literal is interpolation, so a template written
   inside a string writes `{{{{ x }}}}` for `{{ x }}`. Templates are meant to live in files (`set_dir`) or in `embed`
   constants, where the text is written as it is.
 - **TP2. Compile-time templates.** The issue asked for templates checked at compile time "where possible", through `embed`
@@ -47,7 +47,7 @@ struct TemplateError { name: String, line: usize, column: usize, message: String
     ship. `Environment.add("page", PAGE)` parses it when the program starts, and a syntax error is a `TemplateError`
     with the template's name, line, and column there.
   - **TP2b.** `Environment.missing(name, &ctx)` lists the variables the template (and the templates it extends and
-    includes) reads that the context does not define, without rendering. A test, or a `build.bd` script, that calls it
+    includes) reads that the context does not define, without rendering. A test, or a `build.ct` script, that calls it
     for every template turns a missing field into a failing build, which is as early as a program can check
     without a macro.
   - **TP2c.** In strict mode (the default) an undefined variable, a missing field, or a bad index is an error at
@@ -99,10 +99,10 @@ struct TemplateError { name: String, line: usize, column: usize, message: String
     escapes space, `=`, and backtick, as numeric references;
   - a URL attribute (`href`, `src`, `action`, `formaction`, `poster`, `cite`, `background`, `data`, `longdesc`, `manifest`,
     `ping`, `xlink:href`): at the start of the value, a URL whose scheme (read as a browser reads it, `html.url_scheme`) is not
-    `http`, `https`, `mailto`, `tel`, or `ftp` is replaced by `#ZburdinZ`, and one with no scheme is kept; after a
+    `http`, `https`, `mailto`, `tel`, or `ftp` is replaced by `#ZcarrotZ`, and one with no scheme is kept; after a
     prefix (`/search?q={{ q }}`) the value is percent-encoded except letters, digits, `-`, `.`, `_`, `~`;
   - the `style` attribute and a `<style>` element: a value with anything but letters, digits, space, `#`, `%`, `,`, `-`, `.` is
-    replaced by `ZburdinZ`;
+    replaced by `ZcarrotZ`;
   - a `<script>` element: outside a JavaScript string the value is written as a JSON literal with `<`, `>`, `&`, `` ` ``, and
     U+2028 and U+2029 written as `\u` escapes, so it cannot close the element; inside a string literal (`"..."`,
     `'...'`, or a template literal) it is written as the inside of a string with the same escapes and `\"`, `\'`, `\\`,
@@ -133,11 +133,11 @@ struct TemplateError { name: String, line: usize, column: usize, message: String
 
 | Rule | Tests |
 | --- | --- |
-| TP1-TP3 | `packages/template/src/tests.bd` (`embed`, `missing`, cycles, `render_value`); `tests/template/cases/include`, `inherit`, `err_missing_include`, `err_missing_parent`, `err_name_traversal`, `err_include_cycle` |
+| TP1-TP3 | `packages/template/src/tests.ct` (`embed`, `missing`, cycles, `render_value`); `tests/template/cases/include`, `inherit`, `err_missing_include`, `err_missing_parent`, `err_name_traversal`, `err_include_cycle` |
 | TP4-TP7 | `tests/template/cases`: `text_basic`, `filters`, `conditions`, `loops`, `set_and_scope`, `comments_and_whitespace`, `lenient`, and the `err_syntax_*`, `err_unknown_filter`, `err_filter_arguments`, `err_division_by_zero`, `err_not_iterable`, `err_type_operator` cases |
 | TP8 | `tests/template/cases`: `escape_text`, `escape_attributes`, `escape_urls`, `escape_script`, `escape_style`, `escape_safe`, `err_html_*`; the payload corpus `tests/template/cases/xss` (20 payloads written into text, quoted and unquoted attributes, a URL, a script, and a style, scanned as HTML for scripts, handlers, and `javascript:` URLs) |
-| TP9-TP10 | the `err_*` cases (name, line, and column in each); `packages/template/src/tests.bd` (hostile input); the `render` fuzz target there |
-| TP11-TP12 | `packages/template/src/tests.bd` (JSON contexts, `Serialize` values, values) |
+| TP9-TP10 | the `err_*` cases (name, line, and column in each); `packages/template/src/tests.ct` (hostile input); the `render` fuzz target there |
+| TP11-TP12 | `packages/template/src/tests.ct` (JSON contexts, `Serialize` values, values) |
 
-`python3 tests/check_template.py` runs them all, with the implicit `use template` load and the `burdin.lock` pins of
+`python3 tests/check_template.py` runs them all, with the implicit `use template` load and the `carrot.lock` pins of
 `template`, `html`, and `json`; CI runs it on Linux, macOS, and Windows.

@@ -1,10 +1,10 @@
 # `watch`
 
-Cross-platform filesystem watching for Burdin (issue #592).
+Cross-platform filesystem watching for Carrot (issue #592).
 
 ## Usage
 
-```burdin
+```carrot
 use watch.{EventKind, WatchMode, watch}
 
 fn main() {

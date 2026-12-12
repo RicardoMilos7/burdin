@@ -1,0 +1,6 @@
+fn main() {
+    let bed = ["carrot", "pea", "radish"]
+    for crop in bed {
+        println("Hello, {crop}!")
+    }
+}

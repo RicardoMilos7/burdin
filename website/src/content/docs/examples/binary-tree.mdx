@@ -3,18 +3,18 @@ title: Expression tree
 description: An expression tree of boxed nodes, evaluated and printed by recursion.
 ---
 
-import { Code } from '@astrojs/starlight/components';
-import source from '../../../../examples/binary-tree.bd?raw';
+import Code from '../../../components/Code.astro';
+import source from '../../../../examples/binary-tree.ct?raw';
 import output from '../../../../examples/binary-tree.out?raw';
 
 Arithmetic expressions stored as a tree. Each child is a `Heap<Expr>`, so the tree owns its nodes. Evaluating and printing both borrow the tree.
 
-<Code code={source} lang="burdin" title="binary-tree.bd" />
+<Code code={source} lang="carrot" title="binary-tree.ct" />
 
 ## Run it
 
 ```console
-$ burdin run binary-tree.bd
+$ carrot run binary-tree.ct
 ```
 
 ## Expected output
@@ -27,4 +27,4 @@ $ burdin run binary-tree.bd
 - `eval` takes `&Expr`, so `eval(&*a)` borrows the child inside its box: `*a` is the child, and `&` borrows it.
 - `show` builds a `String` with interpolation, and it calls itself for each child. See [enums and match](/guide/enums-and-match/).
 
-The source is in the repository at [`website/examples/binary-tree.bd`](https://github.com/RicardoMilos7/burdin/blob/main/website/examples/binary-tree.bd). The checker compares its output with the compiler every time the site is checked.
+The source is in the repository at [`website/examples/binary-tree.ct`](https://github.com/RicardoMilos7/burdin/blob/main/website/examples/binary-tree.ct). The checker compares its output with the compiler every time the site is checked.

@@ -1,9 +1,9 @@
 # postgres
 
-A PostgreSQL client in pure Burdin (stage 3, issue #269; `spec/databases.md`, PG1-PG9). `use postgres` loads it; no
-`burdin.toml` entry is needed. TLS goes through `tls`, so a program that uses it links OpenSSL 3.
+A PostgreSQL client in pure Carrot (stage 3, issue #269; `spec/databases.md`, PG1-PG9). `use postgres` loads it; no
+`carrot.toml` entry is needed. TLS goes through `tls`, so a program that uses it links OpenSSL 3.
 
-```burdin
+```carrot
 use db.{Connection, Value}
 use postgres
 

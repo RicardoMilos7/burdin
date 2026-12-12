@@ -14,7 +14,7 @@ primitives on the canvas. They use the same clipping and coordinate transforms
 as the coastline. A new layer lets the port replace the underlying dots in
 its cell. Labels appear above every layer.
 
-```burdin
+```carrot
 use tui.{Block, Buffer, Canvas, Color, MapResolution, Rect, Shape, Style, Widget}
 
 struct Port {
@@ -55,7 +55,7 @@ Configure the week start, headers and block before measuring. The grid needs
 20 columns and four to six week rows. Each visible header adds one row.
 Adjacent dates fill gaps in the first and last weeks without adding rows.
 
-```burdin
+```carrot
 use std.time.Weekday
 
 use tui.{Block, Buffer, Calendar, CalendarEvents, Color, Rect, Style, Widget}

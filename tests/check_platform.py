@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Checks that the compiler targets the machine it runs on (issue #17). Usage: tests/check_platform.py
 
-It drives the built `burdin` binary, so build the compiler first. It proves three things:
+It drives the built `carrot` binary, so build the compiler first. It proves three things:
   * the emitted LLVM module names the host triple (arch and OS), not a hardcoded one;
   * `usize` and `isize` carry 64-bit values, on every supported host;
   * the linked executable runs on the host (the object and the `cc` linker agree on the target).
 The conformance suite itself is the check that no test assumes x86-64: it runs on the macOS arm64 job.
 
 Environment:
-  BURDIN   path to the compiler driver (default: target/{debug,release}/burdin[.exe], then PATH)
+  CARROT   path to the compiler driver (default: target/{debug,release}/carrot[.exe], then PATH)
 """
 
 import platform as host
@@ -24,8 +24,8 @@ def add_problem(message: str) -> None:
     problems.append(message)
 
 
-burdin = harness.require_burdin(
-    2, "error: compiler driver not found. Build it first or set BURDIN=/path/to/burdin"
+carrot = harness.require_carrot(
+    2, "error: compiler driver not found. Build it first or set CARROT=/path/to/carrot"
 )
 
 system = host.system()
@@ -53,9 +53,9 @@ else:
 
 exe_name = "host.exe" if harness.PLATFORM == "windows" else "host"
 
-with harness.temporary_dir("burdin-platform-") as work:
+with harness.temporary_dir("carrot-platform-") as work:
     harness.write_text(
-        work / "host.bd",
+        work / "host.ct",
         "fn main() {\n"
         "    let wide: usize = 18446744073709551615\n"
         "    println(wide.to_string())\n"
@@ -65,7 +65,7 @@ with harness.temporary_dir("burdin-platform-") as work:
     )
 
     built = harness.run(
-        [burdin, "build", work / "host.bd", "--emit-ir", work / "host.ll", "-o", work / exe_name],
+        [carrot, "build", work / "host.ct", "--emit-ir", work / "host.ll", "-o", work / exe_name],
         merge=True,
     )
     if built.returncode != 0:

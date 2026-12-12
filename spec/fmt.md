@@ -1,12 +1,12 @@
-# The Burdin formatter
+# The Carrot formatter
 
-This file is the behavior of `burdin fmt` (stage 3, issues #229, #460, #461, #462, #463, #659, #660). The formatter is
-opinionated and has **no options**: one style, so every Burdin program looks the same. The syntax it reads is in
-[`grammar.md`](grammar.md); the driver contract is summarized in [`README.md`](../README.md#burdin-fmt); the black-box
+This file is the behavior of `carrot fmt` (stage 3, issues #229, #460, #461, #462, #463, #659, #660). The formatter is
+opinionated and has **no options**: one style, so every Carrot program looks the same. The syntax it reads is in
+[`grammar.md`](grammar.md); the driver contract is summarized in [`README.md`](../README.md#carrot-fmt); the black-box
 checks are in [`tests/check_fmt.py`](../tests/check_fmt.py) with the fixtures in [`tests/fmt/`](../tests/fmt), and the
-unit and corpus tests are in [`crates/burdin_fmt`](../crates/burdin_fmt).
+unit and corpus tests are in [`crates/carrot_fmt`](../crates/carrot_fmt).
 
-The formatter lives in its own crate, `burdin_fmt`, which depends only on `burdin_diag` and `burdin_syntax`. It reads
+The formatter lives in its own crate, `carrot_fmt`, which depends only on `carrot_diag` and `carrot_syntax`. It reads
 tokens with the compiler's lexer and checks its input and its output with the compiler's parser, but it lays the
 program out with its own parser, because the compiler's syntax tree throws away what a formatter must keep: comments,
 parentheses, the order of `use` declarations, and how a `select` was written.
@@ -29,8 +29,8 @@ parentheses, the order of `use` declarations, and how a `select` was written.
   white space is removed from every line. Line endings are kept: a file that uses `\r\n` throughout still does after
   formatting, and any other file uses `\n`.
 
-A file with a syntax error is reported with the compiler's own diagnostics (the same codes and spans as `burdin build`)
-and exits with status 2: `burdin fmt <file>` formats the top-level items that parse (before and after any broken item)
+A file with a syntax error is reported with the compiler's own diagnostics (the same codes and spans as `carrot build`)
+and exits with status 2: `carrot fmt <file>` formats the top-level items that parse (before and after any broken item)
 and leaves each broken item as written, while `--stdin` prints nothing on syntax errors.
 
 ## FM2: lines and indentation
@@ -145,7 +145,7 @@ A run of `use` declarations (adjacent, with no other item between them, blank li
 2. The names inside a brace list are sorted, and the list breaks like any other list when it is too long (FM2).
 3. **Groups.** The declarations are placed in three groups separated by one blank line: first the standard library
    (a path whose first name is `std` or one of the standard modules), then the dependencies named in the package's
-   `burdin.toml`, then the package itself. A group with no declaration has no blank line. Inside a group the
+   `carrot.toml`, then the package itself. A group with no declaration has no blank line. Inside a group the
    declarations are sorted by path.
 4. **Comments travel with their declaration.** A comment that leads a `use` stays in front of it, and a comment that
    trails it stays after it. A declaration with a comment is never merged with another, so no comment is dropped or
@@ -158,8 +158,8 @@ sorted where it stands.
 
 ## FM10: code blocks in doc comments
 
-A fenced code block in a run of `///` lines, whose fence is empty, `burdin`, or `bd` (attributes may follow the
-word, as in `burdin,no_run`; the word is what the doc tests read, DC6), holds Burdin code and is formatted:
+A fenced code block in a run of `///` lines, whose fence is empty, `carrot`, or `bd` (attributes may follow the
+word, as in `carrot,no_run`; the word is what the doc tests read, DC6), holds Carrot code and is formatted:
 
 ```
 /// ```
@@ -181,13 +181,13 @@ becomes
   (a line the formatter cannot split may).
 - A block whose fence names another language or word (`text`, `console`, `rust`, ...), a block that does not parse, a
   block whose formatted form is not the same program, a block not closed by a fence, an empty block, and a block with a
-  hidden `# ` setup line (DC6: the marker is not Burdin text, so the block cannot be checked against the formatted
+  hidden `# ` setup line (DC6: the marker is not Carrot text, so the block cannot be checked against the formatted
   program) are left as written. A block that is not formatted is never reported as an error.
 - Only `///` comments are searched; a fence in a `//` or `/* */` comment is an ordinary comment.
 
 ## FM11: formatting a range
 
-`burdin fmt --stdin --range lo:hi` formats only the top-level items that overlap the byte range `lo..hi` — or, when
+`carrot fmt --stdin --range lo:hi` formats only the top-level items that overlap the byte range `lo..hi` — or, when
 `lo..hi` lies strictly inside a function body or an `impl` block, only the statements or members that overlap `lo..hi`
 at their enclosing indentation — and copies the rest of the file exactly. It is meant for an editor's "format
 selection" and format-on-type. `use` declarations are not sorted or merged in a range, because that would move text
@@ -197,21 +197,21 @@ the white space between items, are unchanged, so formatting a range inside an al
 ## FM12: the command
 
 ```
-burdin fmt [<file.bd | directory>]... [--check] [--diff] [-j <n>] [diagnostics]
-burdin fmt -p <member>... | --workspace [--exclude <member>]... [--check] [--diff] [-j <n>] [diagnostics]
-burdin fmt --stdin [--stdin-filepath <path>] [--range <lo>:<hi>] [--check] [--diff] [diagnostics]
+carrot fmt [<file.ct | directory>]... [--check] [--diff] [-j <n>] [diagnostics]
+carrot fmt -p <member>... | --workspace [--exclude <member>]... [--check] [--diff] [-j <n>] [diagnostics]
+carrot fmt --stdin [--stdin-filepath <path>] [--range <lo>:<hi>] [--check] [--diff] [diagnostics]
 ```
 
 - In a manifest-level workspace (`spec/workspaces.md`, WS13), `-p`, `--workspace`, and `--exclude` select the
   members whose directories are formatted, found from the working directory; they cannot be combined with paths or
   `--stdin`. Two members and the directories between them may hold the same file, and a file is formatted once.
-- With paths, `burdin fmt` formats each `.bd` file in place. A directory means every `.bd` file under it, in sorted
+- With paths, `carrot fmt` formats each `.ct` file in place. A directory means every `.ct` file under it, in sorted
   order, skipping directories that start with `.`, `target` (including the workspace's build directory), and paths
-  matched by `[fmt] exclude = [...]` in a package's or workspace root's `burdin.toml` (relative glob patterns using `*`,
+  matched by `[fmt] exclude = [...]` in a package's or workspace root's `carrot.toml` (relative glob patterns using `*`,
   `?`, and `**`, as in `[package] exclude`); with no path it means the current directory. A file that is already
   formatted is not written (its modification time is unchanged). The path of every file the command changed is printed
   on standard output, one per line.
-- Files are read and formatted on up to `-j` threads (default: `BURDIN_JOBS`, then the number of CPUs). Reports,
+- Files are read and formatted on up to `-j` threads (default: `CARROT_JOBS`, then the number of CPUs). Reports,
   writes, and the exit status follow the sorted file order whatever the thread count, so `-j 1` and `-j 8` print
   the same bytes and leave the same files.
 - `--check` writes nothing. It prints the path of every file that is not formatted, one per line on standard output,
@@ -221,11 +221,11 @@ burdin fmt --stdin [--stdin-filepath <path>] [--range <lo>:<hi>] [--check] [--di
   path list).
 - `--stdin` reads one source from standard input and writes the formatted source to standard output (nothing else is
   written there). `--stdin-filepath` says which file the source stands for: its name appears in diagnostics and the
-  `burdin.toml` above it tells FM9 which names are dependencies. With `--check` or `--diff`, nothing is written to
+  `carrot.toml` above it tells FM9 which names are dependencies. With `--check` or `--diff`, nothing is written to
   standard output except the name of the file (or its unified diff with `--diff`) when it would change.
 - `--range` selects FM11.
 - The diagnostic options (`--diagnostic-format`, `--color`, `--no-color`, `--width`, `--error-limit`) apply to syntax
-  errors, which are reported exactly as `burdin build` reports them. `--diagnostic-format sarif` is the exception: `fmt`
+  errors, which are reported exactly as `carrot build` reports them. `--diagnostic-format sarif` is the exception: `fmt`
   reports file by file and a SARIF log is one document, so it is a usage error (`spec/diagnostics.md`, DG11).
 
 **Exit status.** 0: everything is formatted (or was formatted). 1: `--check` or `--diff` found files that are not
@@ -234,16 +234,16 @@ internal formatter error. When some files fail, the others are still formatted. 
 
 ## FM13: how the formatter is tested
 
-- `crates/burdin_fmt/tests/corpus.rs` formats every `.bd` file of `std/` and `tests/` that parses and requires FM1:
+- `crates/carrot_fmt/tests/corpus.rs` formats every `.ct` file of `std/` and `tests/` that parses and requires FM1:
   no internal error, and the output is a fixed point.
-- `crates/burdin_fmt/tests/fuzz.rs` formats the lexer/parser fuzz corpus, the formatter's fixtures, and 20,000
-  deterministic mutations of them (`BURDIN_FMT_FUZZ_SEED` and `BURDIN_FMT_FUZZ_MUTATIONS` choose a longer session, which
+- `crates/carrot_fmt/tests/fuzz.rs` formats the lexer/parser fuzz corpus, the formatter's fixtures, and 20,000
+  deterministic mutations of them (`CARROT_FMT_FUZZ_SEED` and `CARROT_FMT_FUZZ_MUTATIONS` choose a longer session, which
   the scheduled `fuzz` CI job runs); every input that parses must format to a fixed point without an internal error.
-  `crates/burdin_fmt/tests/regressions.rs` keeps the inputs the fuzzer found.
-- `tests/check_fmt.py` runs `burdin fmt` as a black box over the fixtures in `tests/fmt/`: each `name.input` has a
-  `name.golden` text it must turn into. (The fixtures do not end in `.bd`, because the conformance runner treats every
-  `.bd` file under `tests/` as a test.) The script checks the golden output, its idempotence, `--check`, `--stdin`,
+  `crates/carrot_fmt/tests/regressions.rs` keeps the inputs the fuzzer found.
+- `tests/check_fmt.py` runs `carrot fmt` as a black box over the fixtures in `tests/fmt/`: each `name.input` has a
+  `name.golden` text it must turn into. (The fixtures do not end in `.ct`, because the conformance runner treats every
+  `.ct` file under `tests/` as a test.) The script checks the golden output, its idempotence, `--check`, `--stdin`,
   `--stdin-filepath`, `--range`, directories and packages, exit statuses, Windows line endings, syntax errors, and a
   set of tricky sources (comments in awkward places and other inputs formatters get wrong).
-- A change to the style regenerates the goldens (`burdin fmt --stdin < tests/fmt/name.input > tests/fmt/name.golden`)
+- A change to the style regenerates the goldens (`carrot fmt --stdin < tests/fmt/name.input > tests/fmt/name.golden`)
   and the diff is reviewed in the same change as this file.

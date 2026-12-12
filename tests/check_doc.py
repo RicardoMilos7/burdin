@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Checks `burdin doc` (issues #234, #467, #468, #469, #656, #657, #658). Needs a built driver.
+"""Checks `carrot doc` (issues #234, #467, #468, #469, #656, #657, #658). Needs a built driver.
 Usage: tests/check_doc.py [--update]
 
-BURDIN selects the driver, like tests/run_tests.py; otherwise target/{debug,release}/burdin is used. `--update` rewrites
+CARROT selects the driver, like tests/run_tests.py; otherwise target/{debug,release}/carrot is used. `--update` rewrites
 the golden files under tests/doc/expect/ from the current output (review the diff before committing it).
 
 What it checks (spec/doc.md has the rules, DC1-DC28, and names the checks that cover each):
@@ -24,9 +24,9 @@ What it checks (spec/doc.md has the rules, DC1-DC28, and names the checks that c
     the same undocumented items;
   * markup in a doc comment stays text; the output directory is never an unrelated directory, and a second run removes
     the pages of items that are gone;
-  * serving (DC26, DC27): `burdin doc --serve` and `burdin std` write the site, listen on a free port of 127.0.0.1
+  * serving (DC26, DC27): `carrot doc --serve` and `carrot std` write the site, listen on a free port of 127.0.0.1
     (or the one `--port` names), serve its pages with their types, redirect a directory to its `/`, and never serve a
-    file outside the site; `burdin std` keeps its site out of the working directory.
+    file outside the site; `carrot std` keeps its site out of the working directory.
 """
 
 import difflib
@@ -53,8 +53,8 @@ COMMON = ["--no-color", "--diagnostic-format=short"]
 MARKER = re.compile(r"//~ ((?:D[0-9]{4}[ ]*)+)")
 DIAGNOSTIC = re.compile(r"^(.+?):([0-9]+):([0-9]+): (warning|error)\[(D[0-9]{4})\]")
 
-burdin = harness.require_burdin(
-    2, "error: compiler driver not found. Build it first or set BURDIN=/path/to/burdin"
+carrot = harness.require_carrot(
+    2, "error: compiler driver not found. Build it first or set CARROT=/path/to/carrot"
 )
 
 
@@ -71,8 +71,8 @@ def check(condition: bool, message: str) -> bool:
 
 
 def doc(args, cwd=None):
-    """Runs `burdin doc`; stdout, stderr, and the exit status."""
-    result = harness.run([burdin, "doc", *args], cwd=cwd)
+    """Runs `carrot doc`; stdout, stderr, and the exit status."""
+    result = harness.run([carrot, "doc", *args], cwd=cwd)
     out = harness.text(harness.normalize(result.stdout))
     err = harness.text(harness.normalize(result.stderr))
     return out, err, result.returncode
@@ -103,7 +103,7 @@ def golden(path: Path, actual: str, label: str) -> None:
 
 def site_files(site: Path):
     return sorted(
-        p.relative_to(site).as_posix() for p in site.rglob("*") if p.is_file() and p.name != ".burdin-doc"
+        p.relative_to(site).as_posix() for p in site.rglob("*") if p.is_file() and p.name != ".carrot-doc"
     )
 
 
@@ -116,9 +116,9 @@ def page(site: Path, relative: str) -> str:
 GEOMETRY = DOC / "geometry"
 
 # Without a target the working directory is the target, so outside a package there is nothing to document.
-with harness.temporary_dir("burdin-doc-empty-") as empty:
+with harness.temporary_dir("carrot-doc-empty-") as empty:
     out, err, status = doc([], cwd=empty)
-    check(status == 1 and "burdin.toml" in err, f"cli: no target outside a package: exit {status}: {err.strip()[:300]}")
+    check(status == 1 and "carrot.toml" in err, f"cli: no target outside a package: exit {status}: {err.strip()[:300]}")
 
 for label, args in [
     ("an unknown option", [str(GEOMETRY), "--frobnicate"]),
@@ -139,10 +139,10 @@ for label, args in [
 ]:
     out, err, status = doc(args)
     check(status == 2, f"cli: {label}: expected exit status 2, got {status}: {err.strip()[:300]}")
-    check("usage:" in err and "burdin doc" in err, f"cli: {label}: the usage text is missing: {err.strip()[:300]}")
+    check("usage:" in err and "carrot doc" in err, f"cli: {label}: the usage text is missing: {err.strip()[:300]}")
 
-with harness.temporary_dir("burdin-doc-errors-") as work:
-    out, err, status = doc([str(DOC / "errors" / "type_error.bd"), "-o", str(work / "site"), *COMMON])
+with harness.temporary_dir("carrot-doc-errors-") as work:
+    out, err, status = doc([str(DOC / "errors" / "type_error.ct"), "-o", str(work / "site"), *COMMON])
     check(status == 1, f"errors: a package that does not compile: expected exit status 1, got {status}")
     check("could not check" in err and "error[E" in err, f"errors: the compile error is not reported: {err.strip()[:300]}")
     check(not (work / "site").exists(), "errors: a package that does not compile has no site")
@@ -204,7 +204,7 @@ def check_site_integrity(site: Path, label: str, allow_external: bool = False, i
                 check(fragment in ids.get(target, set()), f"{where} leads to a missing anchor")
 
 
-with harness.temporary_dir("burdin-doc-site-") as work:
+with harness.temporary_dir("carrot-doc-site-") as work:
     site = work / "site"
     out, err, status = doc([str(GEOMETRY), "-o", str(site), *COMMON])
     check(status == 0, f"site: expected exit status 0, got {status}: {err.strip()[:400]}")
@@ -216,9 +216,10 @@ with harness.temporary_dir("burdin-doc-site-") as work:
     for relative in files:
         if relative.endswith(GOLDEN_SUFFIXES) and not relative.startswith("static/"):
             golden(EXPECT / "geometry" / relative, page(site, relative), f"site/{relative}")
+    check('aria-label="Carrot logo"' in page(site, "index.html"), "site: missing the shared Carrot logo")
     # The assets are compiled into the binary and copied; they must be there and be what the pages name.
     check(page(site, "static/doc.css").lstrip().startswith("/*"), "site: static/doc.css is not the stylesheet")
-    check("BURDIN_DOC_INDEX" in page(site, "static/search.js"), "site: static/search.js is not the search script")
+    check("CARROT_DOC_INDEX" in page(site, "static/search.js"), "site: static/search.js is not the search script")
     check_site_integrity(site, "site")
     for relative in files:
         if relative.endswith(".html"):
@@ -271,12 +272,12 @@ with harness.temporary_dir("burdin-doc-site-") as work:
     distance = page(site, "lib/fn.distance_squared.html")
     check('href="../shapes/error.GeometryError.html#variant.NegativeRadius"' in distance, "links: [Type.Variant]")
     check('href="../shapes/struct.Circle.html#method.new"' in distance, "links: [Type.method]")
-    check("<pre><code class=\"language-burdin\">" in distance, "docs: an untagged code block is Burdin")
+    check("<pre><code class=\"language-carrot\">" in distance, "docs: an untagged code block is Carrot")
     check("<h3 id=\"doc-errors\">Errors</h3>" in distance, "docs: a `# Errors` heading")
 
     # --- The search index (issue #467) ---
     index_text = page(site, "search-index.js")
-    prefix = "window.BURDIN_DOC_INDEX = "
+    prefix = "window.CARROT_DOC_INDEX = "
     ok = check(index_text.startswith(prefix) and index_text.rstrip().endswith("];"), "search: the index is a script that sets one global")
     if ok:
         entries = json.loads(index_text[len(prefix):].rstrip().rstrip(";"))
@@ -298,7 +299,7 @@ with harness.temporary_dir("burdin-doc-site-") as work:
 
 # --- Private items --------------------------------------------------------------------------------------------------
 
-with harness.temporary_dir("burdin-doc-private-") as work:
+with harness.temporary_dir("carrot-doc-private-") as work:
     site = work / "site"
     out, err, status = doc([str(GEOMETRY), "-o", str(site), "--private", *COMMON])
     check(status == 0, f"private: expected exit status 0, got {status}: {err.strip()[:400]}")
@@ -334,9 +335,9 @@ def diagnostics_of(err: str):
     return sorted(found)
 
 
-for fixture, extra in [("broken.bd", []), ("private.bd", [])]:
+for fixture, extra in [("broken.ct", []), ("private.ct", [])]:
     path = DOC / "links" / fixture
-    with harness.temporary_dir("burdin-doc-links-") as work:
+    with harness.temporary_dir("carrot-doc-links-") as work:
         out, err, status = doc([str(path), "-o", str(work / "site"), *extra, *COMMON])
         check(status == 0, f"links: {fixture}: warnings do not fail the run: got {status}: {err.strip()[:300]}")
         expected, actual = markers_of(path), diagnostics_of(err)
@@ -347,9 +348,9 @@ for fixture, extra in [("broken.bd", []), ("private.bd", [])]:
         check((work / "site2" / "index.html").is_file(), f"links: {fixture}: the site is written even when --deny-warnings fails")
         check_site_integrity(work / "site", f"links {fixture}", allow_external=True, ignore=("docs/guide.md",))
 
-with harness.temporary_dir("burdin-doc-links-") as work:
+with harness.temporary_dir("carrot-doc-links-") as work:
     site = work / "site"
-    doc([str(DOC / "links" / "broken.bd"), "-o", str(site), *COMMON])
+    doc([str(DOC / "links" / "broken.ct"), "-o", str(site), *COMMON])
     text = page(site, "index.html")
     check(text.count('class="broken-link"') == 1, f"links: the module doc marks its one broken link, got {text.count('class=\"broken-link\"')}")
     broken = sum(
@@ -367,12 +368,12 @@ with harness.temporary_dir("burdin-doc-links-") as work:
     check('<a href="docs/guide.md">real file</a>' in not_links, "links: a file address is an ordinary link")
     check('<a href="https://example.org">https://example.org</a>' in not_links, "links: an autolink")
     private_site = work / "private"
-    doc([str(DOC / "links" / "private.bd"), "-o", str(private_site), "--private", *COMMON])
+    doc([str(DOC / "links" / "private.ct"), "-o", str(private_site), "--private", *COMMON])
     check('href="struct.Secret.html"' in page(private_site, "fn.visible.html"), "links: --private makes a link to a priv item work")
 
 # --- The JSON output --------------------------------------------------------------------------------------------------
 
-with harness.temporary_dir("burdin-doc-json-") as work:
+with harness.temporary_dir("carrot-doc-json-") as work:
     out, err, status = doc([str(GEOMETRY), "--output-format", "json", *COMMON])
     check(status == 0, f"json: expected exit status 0, got {status}: {err.strip()[:300]}")
     golden(EXPECT / "geometry.json", out, "json")
@@ -389,7 +390,7 @@ with harness.temporary_dir("burdin-doc-json-") as work:
         point = shapes["Point"]
         check(point["path"] == "shapes.Point" and point["kind"] == "struct", "json: item path and kind")
         check(point["signature"] == "struct Point: Copy, Eq, Debug", "json: item signature")
-        check(point["span"] == {"file": "src/shapes.bd", "line": 6, "column": 8, "end_line": 6, "end_column": 13}, f"json: item span {point['span']}")
+        check(point["span"] == {"file": "src/shapes.ct", "line": 6, "column": 8, "end_line": 6, "end_column": 13}, f"json: item span {point['span']}")
         check([f["name"] for f in point["fields"]] == ["x", "y"], "json: the private field is left out")
         check([o["display"] for o in point["operators"]] == ["a + b", "-a"], "json: operators")
         check([e["name"] for e in point["extensions"]] == ["doubled"], "json: extensions")
@@ -426,7 +427,7 @@ with harness.temporary_dir("burdin-doc-json-") as work:
 # --- Examples (DC28) --------------------------------------------------------------------------------------------------
 
 SHOWCASE = DOC / "showcase"
-with harness.temporary_dir("burdin-doc-examples-") as work:
+with harness.temporary_dir("carrot-doc-examples-") as work:
     site = work / "site"
     out, err, status = doc([str(SHOWCASE), "-o", str(site), *COMMON])
     check(status == 0 and err.strip() == "doc: wrote 8 files to " + str(site), f"examples: site: {status} {err.strip()[:300]}")
@@ -436,14 +437,14 @@ with harness.temporary_dir("burdin-doc-examples-") as work:
         golden(EXPECT / "showcase" / relative, page(site, relative), f"examples/{relative}")
     check_site_integrity(site, "examples")
     examples_page = page(site, "examples.html")
-    # In name order, the dot directory and the directory with no `.bd` file are not examples.
+    # In name order, the dot directory and the directory with no `.ct` file are not examples.
     ids = re.findall(r'<h2 id="example-([^"]+)"', examples_page)
     check(ids == ["hello", "quick", "tour"], f"examples: the examples are {ids}")
     check("<p>Prints a greeting.</p>" in examples_page, "examples: the leading comment describes an example with no README")
     check("A guided tour" in examples_page and "This comment is not the description" in examples_page
           and examples_page.count("<p>This comment is not the description") == 0, "examples: a README is the description")
     check("&lt;escaped&gt;" in examples_page and "<escaped>" not in examples_page, "examples: markup in an example stays text")
-    check(examples_page.index("src/main.bd") < examples_page.index("src/util.bd"), "examples: main.bd comes first, then the other files")
+    check(examples_page.index("src/main.ct") < examples_page.index("src/util.ct"), "examples: main.ct comes first, then the other files")
     check('href="examples.html#example-tour"' in page(site, "index.html"), "examples: the overview links to each example")
     check('href="../examples.html"' in page(site, "lib/index.html"), "examples: the sidebar of a module page links to the page")
     index_js = page(site, "search-index.js")
@@ -452,7 +453,7 @@ with harness.temporary_dir("burdin-doc-examples-") as work:
     data = json.loads(out)
     check([e["name"] for e in data["examples"]] == ["hello", "quick", "tour"], "examples: json lists them")
     tour = data["examples"][2]
-    check([f["path"] for f in tour["files"]] == ["src/main.bd", "src/util.bd"] and tour["description"].startswith("# A guided tour"),
+    check([f["path"] for f in tour["files"]] == ["src/main.ct", "src/util.ct"] and tour["description"].startswith("# A guided tour"),
           f"examples: json files and description: {tour['files']}")
     again, _, _ = doc([str(SHOWCASE), "--output-format", "json", *COMMON])
     check(again == out, "examples: json: two runs give the same text")
@@ -471,20 +472,20 @@ golden(EXPECT / "coverage.txt", out, "coverage")
 coverage_missing = sorted(
     (path.split("/")[-1], int(line)) for path, line in re.findall(r"^  (\S+?):([0-9]+)  ", out, re.M)
 )
-lint = harness.run([burdin, "lint", str(GEOMETRY), "-A", "all", "-W", "missing_docs", *COMMON], merge=True)
+lint = harness.run([carrot, "lint", str(GEOMETRY), "-A", "all", "-W", "missing_docs", *COMMON], merge=True)
 lint_text = harness.text(harness.normalize(lint.stdout))
 lint_missing = sorted(
     (Path(m.group(1)).name, int(m.group(2)))
     for m in re.finditer(r"^(.+?):([0-9]+):[0-9]+: warning\[L0017\]", lint_text, re.M)
 )
 check(lint_missing != [] and lint_missing == coverage_missing, f"coverage: the lint and the report list different items\n  lint     {lint_missing}\n  coverage {coverage_missing}")
-out, err, status = doc([str(DOC / "links" / "broken.bd"), "--coverage", *COMMON])
+out, err, status = doc([str(DOC / "links" / "broken.ct"), "--coverage", *COMMON])
 check("main" not in out, "coverage: `main` is not a public item to document")
 check("broken  7/7 (100%)" in out, f"coverage: a one-file target's module is the package: {out.strip()[:300]}")
 
 # --- The standard library (DC24) --------------------------------------------------------------------------------------
 
-with harness.temporary_dir("burdin-doc-std-") as work:
+with harness.temporary_dir("carrot-doc-std-") as work:
     site = work / "site"
     out, err, status = doc(["--std", "-o", str(site), *COMMON])
     check(status == 0, f"std: expected exit status 0, got {status}: {err.strip()[:400]}")
@@ -517,7 +518,7 @@ with harness.temporary_dir("burdin-doc-std-") as work:
     out, err, status = doc(["--std", "-o", str(work / "strict"), "--deny-warnings", *COMMON])
     check(status == 0, f"std: --deny-warnings passes: {status} {err.strip()[:300]}")
 
-    # JSON: the same package, its files named as the standard library's own (`src/<module>.bd`).
+    # JSON: the same package, its files named as the standard library's own (`src/<module>.ct`).
     out, err, status = doc(["--std", "--output-format", "json", *COMMON])
     check(status == 0, f"std json: expected exit status 0, got {status}: {err.strip()[:300]}")
     try:
@@ -529,7 +530,7 @@ with harness.temporary_dir("burdin-doc-std-") as work:
         check(data["package"] == "std" and data["format_version"] == 1, f"std json: header {data['package']}")
         modules = {m["name"]: m for m in data["modules"]}
         check({"iter", "fs", "io", "list", "deque"} <= set(modules), f"std json: the modules are {sorted(modules)}")
-        check(modules["iter"]["file"] == "src/iter.bd", f"std json: the module's file is {modules['iter']['file']}")
+        check(modules["iter"]["file"] == "src/iter.ct", f"std json: the module's file is {modules['iter']['file']}")
         # The standard library has no root module: every module is reached by its own name (`std.io.IoError`).
         roots = [m["name"] for m in data["modules"] if m["root"]]
         check(roots == [] and "std" not in modules, f"std json: no root module, got {roots}")
@@ -544,9 +545,9 @@ with harness.temporary_dir("burdin-doc-std-") as work:
 
 # --- Markup stays text ------------------------------------------------------------------------------------------------
 
-with harness.temporary_dir("burdin-doc-escape-") as work:
+with harness.temporary_dir("carrot-doc-escape-") as work:
     site = work / "site"
-    out, err, status = doc([str(DOC / "safety" / "escape.bd"), "-o", str(site), *COMMON])
+    out, err, status = doc([str(DOC / "safety" / "escape.ct"), "-o", str(site), *COMMON])
     check(status == 0, f"escape: expected exit status 0, got {status}: {err.strip()[:300]}")
     text = page(site, "fn.hostile.html")
     check("&lt;script&gt;alert(1)&lt;/script&gt;" in text and "<script>alert" not in text, "escape: a script tag in a doc comment is text")
@@ -559,7 +560,7 @@ with harness.temporary_dir("burdin-doc-escape-") as work:
 
 # --- The output directory ------------------------------------------------------------------------------------------------
 
-with harness.temporary_dir("burdin-doc-output-") as work:
+with harness.temporary_dir("carrot-doc-output-") as work:
     # A directory with other files in it is not overwritten.
     unrelated = work / "unrelated"
     unrelated.mkdir()
@@ -575,7 +576,7 @@ with harness.temporary_dir("burdin-doc-output-") as work:
     out, err, status = doc([str(package), "-o", str(site), *COMMON])
     check(status == 0, f"output: an empty directory is used: {status} {err.strip()[:200]}")
     check((site / "lib" / "fn.undocumented.html").is_file(), "output: first run")
-    source = package / "src" / "lib.bd"
+    source = package / "src" / "lib.ct"
     harness.write_text(source, harness.read_text(source).replace("fn undocumented() {}\n", ""))
     out, err, status = doc([str(package), "-o", str(site), *COMMON])
     check(status == 0, f"output: second run: {status} {err.strip()[:200]}")
@@ -587,8 +588,8 @@ with harness.temporary_dir("burdin-doc-output-") as work:
     check(status == 0 and (package / "target" / "doc" / "index.html").is_file(), f"output: default location: {status} {err.strip()[:200]}")
     single = work / "single"
     single.mkdir()
-    shutil.copy(DOC / "links" / "broken.bd", single / "broken.bd")
-    out, err, status = doc([str(single / "broken.bd"), *COMMON])
+    shutil.copy(DOC / "links" / "broken.ct", single / "broken.ct")
+    out, err, status = doc([str(single / "broken.ct"), *COMMON])
     check(status == 0 and (single / "target" / "doc" / "index.html").is_file(), f"output: a single file's default location: {status} {err.strip()[:200]}")
     single_index = page(single / "target" / "doc", "index.html")
     check("<h1><span class=\"kind\">package</span>" in single_index, "output: a one-file target's page is the overview")
@@ -616,10 +617,10 @@ def fetch(url: str, method: str = "GET"):
 
 
 def serve(args, cwd=None, env=None, command="doc"):
-    """Starts `burdin <command> <args>`, waits for its address, and returns the process, the directory it serves,
+    """Starts `carrot <command> <args>`, waits for its address, and returns the process, the directory it serves,
     the base URL, the port, and what it printed before serving."""
     process = subprocess.Popen(
-        [str(burdin), command, *args], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        [str(carrot), command, *args], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
     )
     printed = []
     deadline = time.monotonic() + 300
@@ -654,7 +655,7 @@ def check_served(base: str, site: Path, label: str) -> None:
     check(status == 200 and "text/css" in headers.get("Content-Type", ""), f"{label}: HEAD of the stylesheet: {status}")
     status, _, _ = fetch(base + "missing.html")
     check(status == 404, f"{label}: a missing page is 404, got {status}")
-    status, _, _ = fetch(base + ".burdin-doc")
+    status, _, _ = fetch(base + ".carrot-doc")
     check(status == 404, f"{label}: the marker file is not served, got {status}")
     status, _, _ = fetch(base + "%2e%2e/%2e%2e/%2e%2e/etc/passwd")
     check(status in (400, 404), f"{label}: a path out of the site is refused, got {status}")
@@ -662,8 +663,8 @@ def check_served(base: str, site: Path, label: str) -> None:
     check(status == 405, f"{label}: POST is refused, got {status}")
 
 
-with harness.temporary_dir("burdin-doc-serve-") as work:
-    # `burdin doc --serve` on a package: the site is written where `-o` says, then served on a free port.
+with harness.temporary_dir("carrot-doc-serve-") as work:
+    # `carrot doc --serve` on a package: the site is written where `-o` says, then served on a free port.
     site = work / "site"
     process, served, base, port, printed = serve([str(GEOMETRY), "-o", str(site), "--serve", *COMMON])
     if check(process is not None, f"serve: the address was never printed: {printed[-5:]}"):
@@ -684,18 +685,18 @@ with harness.temporary_dir("burdin-doc-serve-") as work:
         process, _, base, again, printed = serve([str(GEOMETRY), "-o", str(site), "--serve", "--port", str(port), *COMMON])
         if check(process is not None and again == port, f"serve: --port {port} is used: {printed[-3:]}"):
             try:
-                taken = harness.run([burdin, "doc", str(GEOMETRY), "-o", str(work / "other"), "--serve", "--port", str(port), *COMMON], timeout=300)
+                taken = harness.run([carrot, "doc", str(GEOMETRY), "-o", str(work / "other"), "--serve", "--port", str(port), *COMMON], timeout=300)
                 check(taken.returncode == 1 and f"cannot listen on 127.0.0.1:{port}" in harness.text(taken.stderr), f"serve: a taken port: {taken.returncode} {harness.text(taken.stderr)[-300:]}")
             finally:
                 stop(process)
 
-    # `burdin std`: the standard library, under BURDIN_HOME rather than the working directory.
+    # `carrot std`: the standard library, under CARROT_HOME rather than the working directory.
     home = work / "home"
-    env = dict(os.environ, BURDIN_HOME=str(home))
+    env = dict(os.environ, CARROT_HOME=str(home))
     process, served, base, port, printed = serve([], cwd=work, env=env, command="std")
     if check(process is not None, f"std: the address was never printed: {printed[-5:]}"):
         try:
-            check(served.is_relative_to(home.resolve() / "cache" / "doc"), f"std: serves {served}, expected under BURDIN_HOME")
+            check(served.is_relative_to(home.resolve() / "cache" / "doc"), f"std: serves {served}, expected under CARROT_HOME")
             check(not (work / "target").exists(), "std: nothing is written to the working directory")
             check_served(base, served, "std")
             status, _, body = fetch(base + "deque/struct.Deque.html")
@@ -707,9 +708,9 @@ with harness.temporary_dir("burdin-doc-serve-") as work:
         ("an unknown option", ["--private"]),
         ("a bad port", ["--port", "x"]),
     ]:
-        result = harness.run([burdin, "std", *args], cwd=work, env=env)
+        result = harness.run([carrot, "std", *args], cwd=work, env=env)
         err = harness.text(result.stderr)
-        check(result.returncode == 2 and "usage: burdin std" in err, f"std cli: {label}: {result.returncode} {err.strip()[:300]}")
+        check(result.returncode == 2 and "usage: carrot std" in err, f"std cli: {label}: {result.returncode} {err.strip()[:300]}")
 
 print(f"Checked {checks} items.")
 if harness.report_problems(problems):

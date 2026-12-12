@@ -1,0 +1,26 @@
+[package]
+name = "carrot_bench"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# `cargo bench` must run only the benchmark target below, not the library's test
+# harness (which would reject the benchmark's own flags).
+[lib]
+bench = false
+
+[dependencies]
+carrot_diag.workspace = true
+carrot_syntax.workspace = true
+carrot_tir.workspace = true
+carrot_sema.workspace = true
+carrot_check.workspace = true
+carrot_codegen.workspace = true
+carrot_fmt.workspace = true
+
+[dev-dependencies]
+carrot_query.workspace = true
+
+[[bench]]
+name = "compiler"
+harness = false

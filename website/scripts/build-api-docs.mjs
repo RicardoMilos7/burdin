@@ -1,9 +1,9 @@
-// Generates the API reference with `burdin doc`: one static site per official package under
+// Generates the API reference with `carrot doc`: one static site per official package under
 // public/api/<name>/, and the standard library's under public/api/std/ when the compiler can
-// document it (`burdin doc --std`). The pages are the compiler's own output, so they always match
+// document it (`carrot doc --std`). The pages are the compiler's own output, so they always match
 // the source; the website only links to them (src/pages/api/index.astro).
 //
-// The compiler is `burdin` on the PATH, or the path in the BURDIN environment variable.
+// The compiler is `carrot` on the PATH, or the path in the CARROT environment variable.
 // Usage: node scripts/build-api-docs.mjs
 
 import { spawnSync } from 'node:child_process';
@@ -14,16 +14,16 @@ import { fileURLToPath } from 'node:url';
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const packagesDir = resolve(root, '..', 'packages');
 const out = join(root, 'public', 'api');
-const burdin = process.env.BURDIN || 'burdin';
+const carrot = process.env.CARROT || 'carrot';
 
 // The output is regenerated from scratch, so a package that was removed leaves no pages behind.
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 
 function doc(args, name) {
-	const result = spawnSync(burdin, ['doc', ...args, '-o', join(out, name)], { encoding: 'utf8' });
+	const result = spawnSync(carrot, ['doc', ...args, '-o', join(out, name)], { encoding: 'utf8' });
 	if (result.error) {
-		console.error(`error: cannot run ${burdin}: ${result.error.message}`);
+		console.error(`error: cannot run ${carrot}: ${result.error.message}`);
 		process.exit(2);
 	}
 	return result;
@@ -42,7 +42,7 @@ if (std.status === 0) {
 }
 
 const packages = readdirSync(packagesDir, { withFileTypes: true })
-	.filter((entry) => entry.isDirectory() && existsSync(join(packagesDir, entry.name, 'burdin.toml')))
+	.filter((entry) => entry.isDirectory() && existsSync(join(packagesDir, entry.name, 'carrot.toml')))
 	.map((entry) => entry.name)
 	.sort();
 

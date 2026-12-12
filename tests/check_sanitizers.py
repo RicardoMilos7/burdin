@@ -2,21 +2,21 @@
 """Checks `--sanitize` (spec/sanitizers.md, issue #620). Needs a built driver; on Linux it also needs clang 21 with
 compiler-rt, which links the sanitizer runtimes. Usage: tests/check_sanitizers.py
 
-BURDIN selects the driver, like tests/run_tests.py. The programs under tests/sanitize/ have no `//@` directives, so
+CARROT selects the driver, like tests/run_tests.py. The programs under tests/sanitize/ have no `//@` directives, so
 the conformance runner ignores them. Each one has one bug in `unsafe` code or in a C library call:
 
   * an out-of-bounds write and a use after free of a C allocation, which `address` reports;
   * a C allocation that is never freed, which `leak` (and `address` on Linux) reports;
   * a data race between two threads on a C cell, which `thread` reports;
   * a null and a misaligned `CPtr` dereference and an integer overflow in a release build, which `undefined`
-    reports as panics at the Burdin source location.
+    reports as panics at the Carrot source location.
 
-`temporaries.bd` has no bug: it borrows temporaries the code generator once leaked, and must run clean under
+`temporaries.ct` has no bug: it borrows temporaries the code generator once leaked, and must run clean under
 `address` and `leak`.
 
 Without the sanitizer each program finishes normally (a null dereference faults either way, so that fixture is
-checked for the message instead), so the report comes from the sanitizer and not from the program. `burdin test --sanitize` instruments a test binary the same way. The command line rejects unknown
-sanitizers, `thread` together with `address` or `leak`, `--sanitize` with `--lto`, and `burdin bench --sanitize`.
+checked for the message instead), so the report comes from the sanitizer and not from the program. `carrot test --sanitize` instruments a test binary the same way. The command line rejects unknown
+sanitizers, `thread` together with `address` or `leak`, `--sanitize` with `--lto`, and `carrot bench --sanitize`.
 On a platform without a sanitizer the driver says so (checked on every host for the sanitizers it lacks).
 """
 
@@ -35,7 +35,7 @@ def add_problem(message: str) -> None:
     problems.append(message)
 
 
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 fixtures = harness.TESTS / "sanitize"
 system = platform.system()
 # The sanitizers this host supports (docs/platform-support.md); `undefined` needs no runtime library.
@@ -96,21 +96,21 @@ CASES = [
     ("use_after_free", "address", "ERROR: AddressSanitizer: heap-use-after-free", False),
     ("leak", "leak", "ERROR: LeakSanitizer: detected memory leaks", False),
     ("data_race", "thread", "WARNING: ThreadSanitizer: data race", False),
-    ("null_deref", "undefined", "null_deref.bd:4:14: panic: null pointer dereference", False),
-    ("misaligned", "undefined", "misaligned.bd:12:9: panic: misaligned pointer dereference: `i64` needs 8-byte alignment", False),
-    ("overflow", "undefined", "overflow.bd:4:5: panic: attempt to add with overflow", True),
+    ("null_deref", "undefined", "null_deref.ct:4:14: panic: null pointer dereference", False),
+    ("misaligned", "undefined", "misaligned.ct:12:9: panic: misaligned pointer dereference: `i64` needs 8-byte alignment", False),
+    ("overflow", "undefined", "overflow.ct:4:5: panic: attempt to add with overflow", True),
 ]
 if system == "Linux":
     # LeakSanitizer is part of AddressSanitizer on Linux.
     CASES.append(("leak", "address", "ERROR: LeakSanitizer: detected memory leaks", False))
 
-with harness.temporary_dir("burdin-sanitize-") as work:
+with harness.temporary_dir("carrot-sanitize-") as work:
     for name, sanitizer, report, release in CASES:
-        program = str(fixtures / f"{name}.bd")
+        program = str(fixtures / f"{name}.ct")
         profile = ["--release"] if release else []
         what = f"{name} ({sanitizer})"
         if sanitizer not in supported:
-            code, _, err = run(burdin, "run", program, f"--sanitize={sanitizer}", cwd=work)
+            code, _, err = run(carrot, "run", program, f"--sanitize={sanitizer}", cwd=work)
             expect(f"{what}: unsupported on {system}", code == 2, f"exit status {code}")
             expect(f"{what}: unsupported on {system}", "is not supported on" in err, err)
             continue
@@ -119,14 +119,14 @@ with harness.temporary_dir("burdin-sanitize-") as work:
         # A program that corrupts its heap is undefined behavior by definition, so it is not required to finish
         # without the sanitizer either: Darwin's allocator notices the overwritten chunk and the run is killed.
         if sanitizer == "undefined" and name != "null_deref":
-            code, out, err = run(burdin, "run", program, *profile, cwd=work)
+            code, out, err = run(carrot, "run", program, *profile, cwd=work)
             expect(
                 f"{what}: runs without the sanitizer", code == 0 and "finished" in out, f"exit {code}: {err[-800:]}"
             )
         # Built first, then run: a sanitizer that hangs on this host says which half hung.
         exe = work / f"{name}-{sanitizer}.out"
         code, _, err = run(
-            burdin, "build", program, *profile, f"--sanitize={sanitizer}", "-o", str(exe), cwd=work, timeout=300
+            carrot, "build", program, *profile, f"--sanitize={sanitizer}", "-o", str(exe), cwd=work, timeout=300
         )
         expect(f"{what}: builds", code == 0, f"exit status {code}: {err[-1500:]}")
         if code == 0:
@@ -139,7 +139,7 @@ with harness.temporary_dir("burdin-sanitize-") as work:
     for sanitizer in sorted(supported):
         exe = work / f"hello-{sanitizer}.out"
         code, _, err = run(
-            burdin, "build", str(fixtures / "hello.bd"), f"--sanitize={sanitizer}", "-o", str(exe), cwd=work
+            carrot, "build", str(fixtures / "hello.ct"), f"--sanitize={sanitizer}", "-o", str(exe), cwd=work
         )
         expect(f"hello ({sanitizer}): builds", code == 0, brief(code, err))
         if code == 0:
@@ -151,7 +151,7 @@ with harness.temporary_dir("burdin-sanitize-") as work:
     if "address" in supported:
         exe = work / "refused_allocation.out"
         code, _, err = run(
-            burdin, "build", str(fixtures / "refused_allocation.bd"), "--sanitize=address", "-o", str(exe), cwd=work
+            carrot, "build", str(fixtures / "refused_allocation.ct"), "--sanitize=address", "-o", str(exe), cwd=work
         )
         expect("refused allocation (address): builds", code == 0, brief(code, err))
         if code == 0:
@@ -167,14 +167,14 @@ with harness.temporary_dir("burdin-sanitize-") as work:
     expected = "false true\n2 2\n1\n2\n1\n2\nk 1\n8\ntrue\ntrue\nfinished\n"
     for sanitizer in sorted({"address", "leak"} & supported):
         code, out, err = run(
-            burdin, "run", str(fixtures / "temporaries.bd"), f"--sanitize={sanitizer}", cwd=work, timeout=180
+            carrot, "run", str(fixtures / "temporaries.ct"), f"--sanitize={sanitizer}", cwd=work, timeout=180
         )
         expect(f"temporaries ({sanitizer}): no report", code == 0 and out == expected, f"exit {code}: {out}{err[-1500:]}")
 
-    # `burdin build --sanitize` writes the instrumented program, and `burdin test --sanitize` runs instrumented tests.
+    # `carrot build --sanitize` writes the instrumented program, and `carrot test --sanitize` runs instrumented tests.
     if "address" in supported:
         exe = work / "heap_overflow.out"
-        code, _, err = run(burdin, "build", str(fixtures / "heap_overflow.bd"), "--sanitize=address", "-o", str(exe), cwd=work)
+        code, _, err = run(carrot, "build", str(fixtures / "heap_overflow.ct"), "--sanitize=address", "-o", str(exe), cwd=work)
         expect("build --sanitize=address", code == 0, err)
         if code == 0:
             code, _, err = call([exe], work, timeout=60, env=sanitizer_env())
@@ -184,25 +184,25 @@ with harness.temporary_dir("burdin-sanitize-") as work:
                 brief(code, err),
             )
         code, out, err = run(
-            burdin, "test", str(fixtures / "tests.bd"), "--sanitize=address", cwd=work, timeout=300
+            carrot, "test", str(fixtures / "tests.ct"), "--sanitize=address", cwd=work, timeout=300
         )
         expect("test --sanitize=address", code == 1, f"exit status {code}")
         expect("test --sanitize=address", "test result: 1 passed, 1 failed" in out, out)
         expect("test --sanitize=address", "FAIL writes past the end" in out, out)
         expect("test --sanitize=address", "heap-buffer-overflow" in out, out[-1500:])
-        code, out, err = run(burdin, "test", str(fixtures / "tests.bd"), cwd=work)
+        code, out, err = run(carrot, "test", str(fixtures / "tests.ct"), cwd=work)
         expect("test without --sanitize", code == 0 and "test result: 2 passed, 0 failed" in out, out + err)
 
     # Usage errors.
-    program = str(fixtures / "overflow.bd")
+    program = str(fixtures / "overflow.ct")
     for args, message in [
         (("run", program, "--sanitize=memory"), "unknown sanitizer `memory`"),
         (("run", program, "--sanitize=thread,address"), "cannot be combined with `address` or `leak`"),
         (("run", program, "--sanitize=undefined,undefined"), "named twice"),
         (("build", program, "--sanitize=undefined", "--lto"), "cannot be combined with `--lto`"),
-        (("bench", program, "--sanitize=undefined"), "only valid for `burdin build`, `burdin run`, and `burdin test`"),
+        (("bench", program, "--sanitize=undefined"), "only valid for `carrot build`, `carrot run`, and `carrot test`"),
     ]:
-        code, _, err = run(burdin, *args, cwd=work)
+        code, _, err = run(carrot, *args, cwd=work)
         expect(f"usage error for {' '.join(args[2:])}", code == 2, f"exit status {code}")
         expect(f"usage error for {' '.join(args[2:])}", message in err, err)
 

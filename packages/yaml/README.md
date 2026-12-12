@@ -1,9 +1,9 @@
 # yaml
 
 YAML reading and writing on the serialization framework (issue #258; the framework is `spec/serialization.md`).
-Use it with `use yaml`; no `burdin.toml` entry is needed.
+Use it with `use yaml`; no `carrot.toml` entry is needed.
 
-```burdin
+```carrot
 use yaml
 
 let text = yaml.to_string(config)?
@@ -164,7 +164,7 @@ whatever type the program reads.
 (tuples, a list of lists, the float cases), and `tests/yaml/bad` (one malformed document per file), each with its exact
 output in an `.expected` file. It also reads the same documents with CRLF line breaks and with a byte order mark, and
 two large documents, and checks the implicit `use yaml` load and the lockfile pin. The `test` items in
-`src/yaml.bd` run the mapping inside the package (`tests/check_source_tests.py`).
+`src/yaml.ct` run the mapping inside the package (`tests/check_source_tests.py`).
 
 
 ## Parallel batch encoding and decoding
@@ -175,7 +175,7 @@ For large batches of independent YAML documents, opt-in parallel helpers split w
 
 ### Benchmarks
 
-Measured with `burdin run --release` on 20,000 `Record` structs (`u64`, `String` name/email, `bool`, `f64`):
+Measured with `carrot run --release` on 20,000 `Record` structs (`u64`, `String` name/email, `bool`, `f64`):
 
 | Mode | Encode (ms) | Encode speedup | Decode (ms) | Decode speedup |
 | --- | ---: | ---: | ---: | ---: |

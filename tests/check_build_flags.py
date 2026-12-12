@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Checks the build flags and binary metadata:
-  * `burdin --version` prints the version, channel, target, LLVM version, commit, and profile (issues #431, #454);
+  * `carrot --version` prints the version, channel, target, LLVM version, commit, and profile (issues #431, #454);
   * `--strip` removes the symbol table and keeps the program's output, and the stripped sizes stay under the
     size budget recorded here (issue #430);
   * `--const-steps` sets the compile-time step budget (spec/const-eval.md, CE8; issue #164);
   * `--lto` links bitcode and runs, and `--pgo-generate`/`--pgo-use` round-trip a profile (issue #429), when an
     LLVM compiler driver and the LLVM tools are installed. On MSVC those two options are rejected.
 
-Needs a built driver. BURDIN selects it, like tests/run_tests.py.
+Needs a built driver. CARROT selects it, like tests/run_tests.py.
 """
 
 import os
@@ -24,7 +24,7 @@ def add_problem(message: str) -> None:
     problems.append(message)
 
 
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 
 
 def size_of(path):
@@ -34,37 +34,37 @@ def size_of(path):
         return None
 
 
-with harness.temporary_dir("burdin-flags-") as work:
+with harness.temporary_dir("carrot-flags-") as work:
     # --- --version (issue #431) --------------------------------------------------
     checks += 1
-    version = harness.run([burdin, "--version"])
+    version = harness.run([carrot, "--version"])
     if version.returncode != 0:
         add_problem(
-            f"burdin --version: exit status {version.returncode}: "
+            f"carrot --version: exit status {version.returncode}: "
             f"{harness.text(version.stderr).rstrip(chr(10))}"
         )
     else:
         lines = harness.text(version.stdout).rstrip("\n").split("\n")
-        for prefix in ("burdin ", "channel: ", "target: ", "llvm: ", "commit: ", "profile: "):
+        for prefix in ("carrot ", "channel: ", "target: ", "llvm: ", "commit: ", "profile: "):
             checks += 1
             if not any(line.startswith(prefix) for line in lines):
-                add_problem(f"burdin --version: no '{prefix}' line")
+                add_problem(f"carrot --version: no '{prefix}' line")
         checks += 1
         if not any(re.match(r"^channel: (dev|nightly|stable)$", line) for line in lines):
-            add_problem("burdin --version: the channel is not dev, nightly, or stable")
+            add_problem("carrot --version: the channel is not dev, nightly, or stable")
         checks += 1
         if not any(re.match(r"^llvm: [0-9]+\.[0-9]+\.[0-9]+$", line) for line in lines):
-            add_problem("burdin --version: the LLVM version is not major.minor.patch")
+            add_problem("carrot --version: the LLVM version is not major.minor.patch")
         checks += 1
         if not any(re.match(r"^target: [A-Za-z0-9_]+-[A-Za-z0-9_.-]+$", line) for line in lines):
-            add_problem("burdin --version: the target is not a triple")
+            add_problem("carrot --version: the target is not a triple")
 
     # --- Hello world, for --strip and the budgets (issue #430) -------------------
     harness.write_text(
-        work / "hello.bd", 'fn main() {\n    println("hello, world")\n}\n'
+        work / "hello.ct", 'fn main() {\n    println("hello, world")\n}\n'
     )
     harness.write_text(
-        work / "stdheavy.bd",
+        work / "stdheavy.ct",
         "struct Item {\n"
         "    name: String,\n"
         "    count: i32,\n"
@@ -86,7 +86,7 @@ with harness.temporary_dir("burdin-flags-") as work:
     def build_and_run(description: str, source: str, output: str, *flags: str):
         global checks
         checks += 1
-        built = harness.run([burdin, "build", source, "-o", output, *flags], cwd=work)
+        built = harness.run([carrot, "build", source, "-o", output, *flags], cwd=work)
         if built.returncode != 0:
             add_problem(
                 f"{description}: exit status {built.returncode}: "
@@ -102,14 +102,14 @@ with harness.temporary_dir("burdin-flags-") as work:
             return None
         return harness.text(ran.stdout).rstrip("\n")
 
-    plain_out = build_and_run("burdin build hello", "hello.bd", "hello_plain")
+    plain_out = build_and_run("carrot build hello", "hello.ct", "hello_plain")
     if plain_out is None:
         plain_out = ""
 
     checks += 1
-    stripped = harness.run([burdin, "build", "hello.bd", "-o", "hello_strip", "--strip"], cwd=work)
+    stripped = harness.run([carrot, "build", "hello.ct", "-o", "hello_strip", "--strip"], cwd=work)
     if stripped.returncode != 0:
-        add_problem(f"burdin build --strip: {harness.text(stripped.stderr).rstrip(chr(10))}")
+        add_problem(f"carrot build --strip: {harness.text(stripped.stderr).rstrip(chr(10))}")
     else:
         checks += 1
         ran = harness.run([harness.executable_in(work, "hello_strip")], cwd=work)
@@ -140,11 +140,11 @@ with harness.temporary_dir("burdin-flags-") as work:
                 matches = [
                     line
                     for line in harness.text(symbols.stdout).split("\n")
-                    if "burdin." in line
+                    if "carrot." in line
                 ][:3]
                 leftover = "".join(line + " " for line in matches)
             if leftover:
-                add_problem(f"--strip left Burdin symbols in the executable: {leftover}")
+                add_problem(f"--strip left Carrot symbols in the executable: {leftover}")
             if harness.PLATFORM == "linux" and nm is not None:
                 # Only a function the program can reach is exported for panic backtraces. A function nothing
                 # reaches is emitted as an internal stub, so the whole embedded standard library does not land
@@ -153,12 +153,12 @@ with harness.temporary_dir("burdin-flags-") as work:
                 exported = harness.text(
                     harness.run([nm, "-D", str(harness.executable_in(work, "hello_strip"))]).stdout
                 )
-                if "burdin.main" not in exported:
-                    add_problem("the dynamic symbol table does not name burdin.main, so a backtrace would lose it")
-                if "burdin.std.slice.ext." in exported:
+                if "carrot.main" not in exported:
+                    add_problem("the dynamic symbol table does not name carrot.main, so a backtrace would lose it")
+                if "carrot.std.slice.ext." in exported:
                     add_problem("the dynamic symbol table exports slice functions the program never reaches")
 
-    std_output = build_and_run("burdin build std-heavy", "stdheavy.bd", "std_plain", "--strip")
+    std_output = build_and_run("carrot build std-heavy", "stdheavy.ct", "std_plain", "--strip")
     if std_output is not None:
         std_size = size_of(harness.executable_in(work, "std_plain"))
         print(f"std-heavy (stripped): {std_size if std_size is not None else '?'} bytes")
@@ -180,9 +180,9 @@ with harness.temporary_dir("burdin-flags-") as work:
         if clang_tool:
             checks += 1
             lto = harness.run(
-                [burdin, "build", "hello.bd", "--lto", "-o", "hello_lto"],
+                [carrot, "build", "hello.ct", "--lto", "-o", "hello_lto"],
                 cwd=work,
-                env={**os.environ, "BURDIN_CC": clang_tool},
+                env={**os.environ, "CARROT_CC": clang_tool},
             )
             if lto.returncode == 0:
                 checks += 1
@@ -192,13 +192,13 @@ with harness.temporary_dir("burdin-flags-") as work:
                     add_problem(f"--lto changed the output: '{output}'")
             else:
                 detail = "\n".join(harness.text(lto.stderr).split("\n")[:5])
-                add_problem(f"burdin build --lto: {detail}")
+                add_problem(f"carrot build --lto: {detail}")
             if opt_tool and llc_tool and profdata_tool:
                 checks += 1
                 pgo = harness.run(
-                    [burdin, "build", "hello.bd", "--pgo-generate", "-o", "hello_pgo"],
+                    [carrot, "build", "hello.ct", "--pgo-generate", "-o", "hello_pgo"],
                     cwd=work,
-                    env={**os.environ, "BURDIN_CC": clang_tool},
+                    env={**os.environ, "CARROT_CC": clang_tool},
                 )
                 if pgo.returncode == 0:
                     profile = work / "default.profraw"
@@ -216,7 +216,7 @@ with harness.temporary_dir("burdin-flags-") as work:
                         add_problem("--pgo-generate wrote no profile")
                     checks += 1
                     used = harness.run(
-                        [burdin, "build", "hello.bd", "--pgo-use", "default.profraw", "-o", "hello_pgo_used"],
+                        [carrot, "build", "hello.ct", "--pgo-use", "default.profraw", "-o", "hello_pgo_used"],
                         cwd=work,
                     )
                     if used.returncode == 0:
@@ -227,10 +227,10 @@ with harness.temporary_dir("burdin-flags-") as work:
                             add_problem(f"--pgo-use changed the output: '{output}'")
                     else:
                         detail = "\n".join(harness.text(used.stderr).split("\n")[:5])
-                        add_problem(f"burdin build --pgo-use: {detail}")
+                        add_problem(f"carrot build --pgo-use: {detail}")
                 else:
                     detail = "\n".join(harness.text(pgo.stderr).split("\n")[:5])
-                    add_problem(f"burdin build --pgo-generate: {detail}")
+                    add_problem(f"carrot build --pgo-generate: {detail}")
             else:
                 print("note: opt, llc, or llvm-profdata is missing; skipping the PGO round-trip")
         else:
@@ -238,17 +238,17 @@ with harness.temporary_dir("burdin-flags-") as work:
 
     # --- Rejected combinations and missing profiles ------------------------------
     checks += 1
-    rejected = harness.run([burdin, "build", "hello.bd", "--lto", "--pgo-generate", "-o", "nope"], cwd=work)
+    rejected = harness.run([carrot, "build", "hello.ct", "--lto", "--pgo-generate", "-o", "nope"], cwd=work)
     if rejected.returncode == 0 or b"cannot be combined" not in rejected.stderr:
         add_problem("--lto with --pgo-generate was not rejected")
     checks += 1
-    missing = harness.run([burdin, "build", "hello.bd", "--pgo-use", "missing.profraw", "-o", "nope"], cwd=work)
+    missing = harness.run([carrot, "build", "hello.ct", "--pgo-use", "missing.profraw", "-o", "nope"], cwd=work)
     if missing.returncode == 0 or b"does not exist" not in missing.stderr:
         add_problem("a missing PGO profile was not reported")
 
     # --- The const step budget (spec/const-eval.md, CE8; issue #164) ---------
     harness.write_text(
-        work / "steps.bd",
+        work / "steps.ct",
         "fn count(n: i32): i32 {\n"
         "    let mut i = 0\n"
         "    while i < n {\n"
@@ -261,20 +261,20 @@ with harness.temporary_dir("burdin-flags-") as work:
         '    println("{N}")\n'
         "}\n",
     )
-    steps_out = build_and_run("burdin build with the default const budget", "steps.bd", "steps_default")
+    steps_out = build_and_run("carrot build with the default const budget", "steps.ct", "steps_default")
     if steps_out is not None and steps_out != "1000":
         add_problem(f"the constant printed '{steps_out}', not 1000")
     checks += 1
-    small = harness.run([burdin, "build", "steps.bd", "--const-steps", "100", "-o", "nope"], cwd=work)
+    small = harness.run([carrot, "build", "steps.ct", "--const-steps", "100", "-o", "nope"], cwd=work)
     if small.returncode == 0 or b"E0225" not in small.stderr or b"100 steps" not in small.stderr:
         add_problem("--const-steps 100 did not stop the evaluation with E0225")
     checks += 1
-    inline = harness.run([burdin, "build", "steps.bd", "--const-steps=1000000", "-o", "steps_inline"], cwd=work)
+    inline = harness.run([carrot, "build", "steps.ct", "--const-steps=1000000", "-o", "steps_inline"], cwd=work)
     if inline.returncode != 0:
         add_problem(f"--const-steps=1000000 failed: {harness.text(inline.stderr).rstrip(chr(10))}")
     for bad in ("0", "many"):
         checks += 1
-        rejected = harness.run([burdin, "build", "steps.bd", "--const-steps", bad], cwd=work)
+        rejected = harness.run([carrot, "build", "steps.ct", "--const-steps", bad], cwd=work)
         if rejected.returncode != 2 or b"--const-steps" not in rejected.stderr:
             add_problem(f"--const-steps {bad} was not rejected as a usage error")
 

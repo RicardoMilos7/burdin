@@ -1,15 +1,15 @@
 # The build tool: command surface and Cargo parity
 
-Burdin's build tool is the `burdin` executable. This page records which commands it has, which Cargo commands it
+Carrot's build tool is the `carrot` executable. This page records which commands it has, which Cargo commands it
 deliberately does not have, and what the command line promises. Issue #338 settled the surface; the behavior of a
 command is its own specification (`spec/profiles.md`, `spec/packages.md`, `spec/test-runner.md`, ...). The tests
 are `tests/check_cli.py`.
 
 ## BT1. The command list
 
-A command is in scope when `burdin <command>` is listed by `burdin --help` and has a `burdin <command> --help` page.
-The complete list (`burdin --help` shows it in this order's spirit: the commands used every day first, the specialized
-ones last; `burdin commands` lists every command alphabetically):
+A command is in scope when `carrot <command>` is listed by `carrot --help` and has a `carrot <command> --help` page.
+The complete list (`carrot --help` shows it in this order's spirit: the commands used every day first, the specialized
+ones last; `carrot commands` lists every command alphabetically):
 
 | Command | What it does | Specification |
 | --- | --- | --- |
@@ -28,12 +28,12 @@ ones last; `burdin commands` lists every command alphabetically):
 | `std` | serve the standard library's documentation on localhost | `spec/doc.md`, DC27 |
 | `new` | create a package directory (`--lib` or `--bin`) | `tests/check_new.py` |
 | `init` | write a package into an existing directory | `tests/check_new.py` |
-| `add` | add a path, git, or official dependency and update `burdin.lock` | `spec/packages.md` |
+| `add` | add a path, git, or official dependency and update `carrot.lock` | `spec/packages.md` |
 | `clean` | remove a package's build output, and with `--cache` the caches | `spec/packages.md`, PKG19 |
 | `package` | write the package's reproducible archive to `target/package` | `spec/packages.md`, PKG20-PKG22 |
 | `vendor` | copy the git dependencies into `vendor/` for offline builds | `spec/packages.md`, PKG23-PKG24 |
 | `install` | build and install a package's binary targets into `<root>/bin` | `spec/packages.md`, `tests/check_install.py` |
-| `update` | update one or all dependencies in `burdin.lock` within their requirements | `spec/packages.md`, PKG44 |
+| `update` | update one or all dependencies in `carrot.lock` within their requirements | `spec/packages.md`, PKG44 |
 | `tree` | print the dependency tree of a package | `spec/packages.md`, PKG45 |
 | `metadata` | emit machine-readable JSON metadata for editors and tooling | `spec/packages.md`, PKG46 |
 | `login` | save a registry authentication token outside the repository | `spec/packages.md`, PKG47 |
@@ -55,7 +55,7 @@ ones last; `burdin commands` lists every command alphabetically):
 | `man` | print a manual page in roff, or write all of them to a directory | this page, BT9 |
 | `help` | print the help of a command | this page |
 
-The `burdin` **proxy** (`spec/toolchain.md`) adds `toolchain` and `+<toolchain>` before it runs a compiler. A
+The `carrot` **proxy** (`spec/toolchain.md`) adds `toolchain` and `+<toolchain>` before it runs a compiler. A
 compiler run directly refuses them with a message naming the proxy.
 
 ## BT2. Cargo commands that are planned but not copied yet
@@ -63,7 +63,7 @@ compiler run directly refuses them with a message naming the proxy.
 These Cargo commands are in the plan, each owned by its issue. Until that lands, the command is an unknown command
 (exit status 2, with the closest command suggested), not a silent no-op.
 
-| Cargo command | Burdin plan |
+| Cargo command | Carrot plan |
 | --- | --- |
 | `remove` | issue #360 |
 | `owner`, `logout`, `uninstall`, `info` | issue #473 |
@@ -75,47 +75,47 @@ These Cargo commands are in the plan, each owned by its issue. Until that lands,
 | `--quiet` and a global `--verbose` output control (the `-v` of `test` and `bench` shows passing output) | issue #799 |
 
 Registry protocols and workspaces have their own entries in `spec/stage1-subset.md`; offline mode landed with
-`burdin vendor` (BT1, issue #350). The command surface will grow with the rest, and this table is the list of what
+`carrot vendor` (BT1, issue #350). The command surface will grow with the rest, and this table is the list of what
 is still missing.
 
 ## BT3. What is deliberately not copied from Cargo
 
-- **No plugin or external-subcommand dispatch.** `burdin frobnicate` is an unknown command even if a
-  `burdin-frobnicate` executable is on `PATH`. Every command in BT1 is part of the tool.
+- **No plugin or external-subcommand dispatch.** `carrot frobnicate` is an unknown command even if a
+  `carrot-frobnicate` executable is on `PATH`. Every command in BT1 is part of the tool.
 - **No proc-macros, `links`/`-sys` native-build protocol, or Cargo `build.rs` conventions.** A package's generated
-  code comes from `build.bd` (`spec/build-scripts.md`) or from `burdin bindgen`; there is no other native build
+  code comes from `build.ct` (`spec/build-scripts.md`) or from `carrot bindgen`; there is no other native build
   hook.
 - **No registry client in the compiler.** Dependencies come from a path, a git repository, or the packages bundled
   with the compiler (`spec/packages.md`). The registry and its authentication are later issues (#252, #361).
-- **No `RUSTFLAGS`-style arbitrary compiler flags in config.** The build tool reads `burdin.toml`,
-  `.burdin/config.toml` / `<BURDIN_HOME>/config.toml`, and the documented environment variables in BT5.
-- **No formatting configuration.** `burdin fmt` has one style and no options (`spec/fmt.md`).
-- **No `--manifest-path` on build commands.** The target is the positional argument; `burdin add` is the one
+- **No `RUSTFLAGS`-style arbitrary compiler flags in config.** The build tool reads `carrot.toml`,
+  `.carrot/config.toml` / `<CARROT_HOME>/config.toml`, and the documented environment variables in BT5.
+- **No formatting configuration.** `carrot fmt` has one style and no options (`spec/fmt.md`).
+- **No `--manifest-path` on build commands.** The target is the positional argument; `carrot add` is the one
   command with `--manifest-path`, because it edits a file (`spec/packages.md`).
 
 ## BT4. The command line
 
-- `burdin` with no arguments, `burdin --help`, and `burdin help` print the command list and exit 0. The list is ordered by use: build, run, test, and check first, then package setup, code tidying, measuring, refactoring and inspection, and packaging, bindings, and editor tooling last. `burdin commands` prints the same commands alphabetically and takes no arguments.
-- `burdin help <command>` and `burdin <command> --help` print the command's page and exit 0 (`burdin help help`, like
-  `burdin help`, prints the command list). `--help` or `-h` after `--` belongs to the program being run, not to
-  `burdin`.
+- `carrot` with no arguments, `carrot --help`, and `carrot help` print the command list and exit 0. The list is ordered by use: build, run, test, and check first, then package setup, code tidying, measuring, refactoring and inspection, and packaging, bindings, and editor tooling last. `carrot commands` prints the same commands alphabetically and takes no arguments.
+- `carrot help <command>` and `carrot <command> --help` print the command's page and exit 0 (`carrot help help`, like
+  `carrot help`, prints the command list). `--help` or `-h` after `--` belongs to the program being run, not to
+  `carrot`.
 - An unknown command, an unknown option, and a missing required argument are usage errors: a message, the
-  command's usage line, and ``For more information, try `burdin <command> --help`.``. The exit status is 2.
-- `burdin -V`/`--version` prints the version, channel, target, LLVM version, commit, and build profile, and exits
+  command's usage line, and ``For more information, try `carrot <command> --help`.``. The exit status is 2.
+- `carrot -V`/`--version` prints the version, channel, target, LLVM version, commit, and build profile, and exits
   0. It takes no arguments.
 - The options of a command are documented only on that command's page; the root page lists commands and their
   one-line summaries.
 - A command that has a target takes it as a positional argument, before any options and before `--`. `--` ends
-  `burdin`'s options: `run` and `debug` pass what follows to the program, `fuzz` passes it to libFuzzer.
-- The target may be left out, and then it is the working directory: `burdin run` in a package runs it, exactly as
-  `burdin run .` does. `build`, `run`, `check`, `lint`, `fix`, `doc`, `debug`, `expand`, `bloat`, and `watch` take
+  `carrot`'s options: `run` and `debug` pass what follows to the program, `fuzz` passes it to libFuzzer.
+- The target may be left out, and then it is the working directory: `carrot run` in a package runs it, exactly as
+  `carrot run .` does. `build`, `run`, `check`, `lint`, `fix`, `doc`, `debug`, `expand`, `bloat`, and `watch` take
   it so; `ssr` and `refactor` take it after their first word. `test`, `bench`, `asm`, and `fuzz` take a name after
   the target (a test filter, a function, a fuzz target), so their first word is the target only when it names a
-  path: a `.bd` file, a word with `/` or `\`, or an existing file or directory. Any other first word is the name,
-  and the target is `.`: `burdin test parse` runs the tests whose names contain `parse` in the working package.
-  `burdin watch` reads the options after its command word as that command's options.
+  path: a `.ct` file, a word with `/` or `\`, or an existing file or directory. Any other first word is the name,
+  and the target is `.`: `carrot test parse` runs the tests whose names contain `parse` in the working package.
+  `carrot watch` reads the options after its command word as that command's options.
 - Each command has a short alias, which the command accepts wherever its name is accepted and which help shows.
-  `burdin r app` is `burdin run app`. The aliases are: `b` build, `r` run, `t` test, `c` check, `n` new, `i` init,
+  `carrot r app` is `carrot run app`. The aliases are: `b` build, `r` run, `t` test, `c` check, `n` new, `i` init,
   `a` add, `f` fmt, `l` lint, `fx` fix, `d` doc, `bn` bench, `w` watch, `rp` repl, `dbg` debug, `fz` fuzz,
   `cl` clean, `s` ssr, `rf` refactor, `xp` expand, `as` asm, `bl` bloat, `ex` explain, `pk` package, `v` vendor,
   `in` install, `up` update, `tr` tree, `md` metadata, `lg` login, `pb` publish, `yk` yank, `sr` search, `bg` bindgen, and `h` help. `std`, `lsp`, `dap`, `commands`, `completions`, and `man` have none.
@@ -124,25 +124,25 @@ is still missing.
 
 ## BT5. Configuration files and environment variables
 
-Configuration is read from `.burdin/config.toml` (project/workspace) and `<BURDIN_HOME>/config.toml` (user),
+Configuration is read from `.carrot/config.toml` (project/workspace) and `<CARROT_HOME>/config.toml` (user),
 with the following precedence from highest to lowest (issue #351):
 
 1. CLI flags (`-j`/`--jobs`, `--offline`, `--registry`, `--color`/`--no-color`, `--token`).
-2. Environment variables (`BURDIN_TARGET_DIR`, `BURDIN_JOBS`, `BURDIN_OFFLINE`, `BURDIN_REGISTRY`,
-   `BURDIN_COLOR` / `NO_COLOR`, `BURDIN_REGISTRY_TOKEN`).
-3. Explicit config file (`BURDIN_CONFIG`, when set).
-4. Project config (`<package-or-workspace-root>/.burdin/config.toml`).
-5. User config (`<BURDIN_HOME>/config.toml`).
+2. Environment variables (`CARROT_TARGET_DIR`, `CARROT_JOBS`, `CARROT_OFFLINE`, `CARROT_REGISTRY`,
+   `CARROT_COLOR` / `NO_COLOR`, `CARROT_REGISTRY_TOKEN`).
+3. Explicit config file (`CARROT_CONFIG`, when set).
+4. Project config (`<package-or-workspace-root>/.carrot/config.toml`).
+5. User config (`<CARROT_HOME>/config.toml`).
 6. Built-in defaults (`<root>/target`, machine parallelism, online, no default registry, `auto` color).
 
 Supported tables in `config.toml`: `[build]` (`target-dir`, `jobs`), `[net]` (`offline`), `[term]` (`color`),
 `[registry]` (`default`, `token`), and `[source.*]` (`spec/packages.md`, PKG43).
 
-The variables the tool reads are listed on the root help page: `BURDIN_CC`, `BURDIN_LD`, `BURDIN_JOBS`, `BURDIN_HOME`,
-`BURDIN_CONFIG`, `BURDIN_TARGET_DIR`, `BURDIN_OFFLINE`, `BURDIN_REGISTRY`, `BURDIN_REGISTRY_TOKEN`, `BURDIN_COLOR`,
-`BURDIN_CODEGEN_UNITS`, `LLVM_SYS_211_PREFIX`, `COLUMNS`, `FORCE_HYPERLINK`, and `NO_COLOR`. The build-script
-environment adds `BURDIN`, `BURDIN_MANIFEST_DIR`, `BURDIN_OUT_DIR`, and `BURDIN_PROFILE`
-(`spec/build-scripts.md`, BS3); the release build adds `BURDIN_VERSION` and `BURDIN_CHANNEL`
+The variables the tool reads are listed on the root help page: `CARROT_CC`, `CARROT_LD`, `CARROT_JOBS`, `CARROT_HOME`,
+`CARROT_CONFIG`, `CARROT_TARGET_DIR`, `CARROT_OFFLINE`, `CARROT_REGISTRY`, `CARROT_REGISTRY_TOKEN`, `CARROT_COLOR`,
+`CARROT_CODEGEN_UNITS`, `LLVM_SYS_211_PREFIX`, `COLUMNS`, `FORCE_HYPERLINK`, and `NO_COLOR`. The build-script
+environment adds `CARROT`, `CARROT_MANIFEST_DIR`, `CARROT_OUT_DIR`, and `CARROT_PROFILE`
+(`spec/build-scripts.md`, BS3); the release build adds `CARROT_VERSION` and `CARROT_CHANNEL`
 (`docs/releasing.md`).
 
 ## BT6. Exit statuses
@@ -151,8 +151,8 @@ environment adds `BURDIN`, `BURDIN_MANIFEST_DIR`, `BURDIN_OUT_DIR`, and `BURDIN_
 | --- | --- |
 | 0 | success |
 | 1 | a compile, check, test, lint, doc, or package error; a dependency that cannot be resolved; a manifest or profile error |
-| 2 | a usage error, an invalid option value, an unreadable build output directory, or a refused operation such as `burdin new` on an existing path |
-| the program's | `burdin run`, `burdin debug`, and `burdin profile` pass the program's exit status through; a signal is `128 + signal` on Unix |
+| 2 | a usage error, an invalid option value, an unreadable build output directory, or a refused operation such as `carrot new` on an existing path |
+| the program's | `carrot run`, `carrot debug`, and `carrot profile` pass the program's exit status through; a signal is `128 + signal` on Unix |
 | 101 | the compiler itself panicked (a bug) |
 
 ## BT7. One flow through the build commands
@@ -168,7 +168,7 @@ BT2 holds.
 `build`, `run`, and `check` take two flags for what they print besides their results (issue #799):
 
 - `-q`/`--quiet` prints only errors. Warnings and informational notes (such as `note: skipped` for a workspace member
-  with no `src/main.bd`) are left out, in every diagnostic format. Errors print as they do without the flag, and a
+  with no `src/main.ct`) are left out, in every diagnostic format. Errors print as they do without the flag, and a
   SARIF log is still written under `build` and `check`, holding only the errors. A result a command asks for is
   unchanged: a program's output under `run`, and `check --print-instances` or `--explain-ownership`.
 - `-v`/`--verbose` prints, to standard error, `compiling <target>`, then each phase of the compilation with its
@@ -183,7 +183,7 @@ BT2 holds.
   prints the phases that finished, then its errors. The program's output and exit status are unchanged. The unit
   lines do not depend on `-j`: the units are numbered by the split, not by the order their threads finish.
 - The two flags conflict (exit status 2). `-q` is valid only for `build`, `run`, and `check`; `-v` is also the test
-  and bench runners' flag for their own output, and `burdin fuzz` rejects it. The timings vary from run to run, so
+  and bench runners' flag for their own output, and `carrot fuzz` rejects it. The timings vary from run to run, so
   the checks compare the phase names and the unit numbers, and golden text only for the quiet error output.
 
 The flags change only what is printed: `--error-limit`, `--color`, `--width`, and `--diagnostic-format` keep their
@@ -191,51 +191,51 @@ meaning under both.
 
 ## BT9. Shell completions and manual pages
 
-Both are generated from the command tree that `burdin --help` renders (`crates/burdin_driver/src/cli.rs`), so a new
+Both are generated from the command tree that `carrot --help` renders (`crates/carrot_driver/src/cli.rs`), so a new
 command or option appears in them with its help text and there is no second list to keep in step (issue #363). Neither
 needs a project, a network, or a toolchain other than the driver, and both write the same bytes on every run.
 
-- `burdin completions <bash|zsh|fish|powershell>` writes the shell's script to standard output. The script completes
+- `carrot completions <bash|zsh|fish|powershell>` writes the shell's script to standard output. The script completes
   the command names and their aliases, every option of a command (long and short, with the help text where the shell
   shows one), an option's value (a file or directory for a path, the listed words for `a|b|c` and for a fixed set such
   as `--color`), the command after `help` and `man`, the shell after `completions`, and a file or directory for a
   command's target. No shell, a second word, or an unknown shell is a usage error (exit status 2).
-- `burdin man [<command>]` writes one manual page in roff to standard output: `burdin(1)` for the tool, or
-  `burdin-<command>(1)` for a command (its alias is accepted). A page has NAME, SYNOPSIS, ARGUMENTS, OPTIONS, and the
-  command's notes; the `burdin(1)` page lists every command and the environment variables (BT5). `--out <dir>` writes
-  `burdin.1` and `burdin-<command>.1` for every command, or only the named page, into the directory (created when
+- `carrot man [<command>]` writes one manual page in roff to standard output: `carrot(1)` for the tool, or
+  `carrot-<command>(1)` for a command (its alias is accepted). A page has NAME, SYNOPSIS, ARGUMENTS, OPTIONS, and the
+  command's notes; the `carrot(1)` page lists every command and the environment variables (BT5). `--out <dir>` writes
+  `carrot.1` and `carrot-<command>.1` for every command, or only the named page, into the directory (created when
   missing) and prints each path. An unknown command, a second word, or an unknown option is a usage error.
-- The scripts are installed by the user; `burdin completions --help` shows where each shell reads them. The manual
-  pages are the same text as `burdin help <command>`, so `burdin help` remains the reference when `man` is not
+- The scripts are installed by the user; `carrot completions --help` shows where each shell reads them. The manual
+  pages are the same text as `carrot help <command>`, so `carrot help` remains the reference when `man` is not
   installed.
 
 ## BT10. Examples, integration tests, and benches layout
 
 A package directory may contain auxiliary targets alongside `src/` (issue #349):
 
-- `examples/<name>.bd` or `examples/<name>/main.bd`: built with `burdin build --example <name>` (or `--examples`
-  for all) into `<target_dir>/burdin/<profile>/examples/<name>`, and run with `burdin run --example <name> [-- <args>...]`.
-- `tests/<name>.bd` or `tests/<name>/main.bd`: integration test targets, discovered automatically by `burdin test`
-  and selectable individually with `burdin test --test <name>`.
-- `benches/<name>.bd` or `benches/<name>/main.bd`: benchmark targets, discovered automatically by `burdin bench`
-  and selectable individually with `burdin bench --bench <name>`.
+- `examples/<name>.ct` or `examples/<name>/main.ct`: built with `carrot build --example <name>` (or `--examples`
+  for all) into `<target_dir>/carrot/<profile>/examples/<name>`, and run with `carrot run --example <name> [-- <args>...]`.
+- `tests/<name>.ct` or `tests/<name>/main.ct`: integration test targets, discovered automatically by `carrot test`
+  and selectable individually with `carrot test --test <name>`.
+- `benches/<name>.ct` or `benches/<name>/main.ct`: benchmark targets, discovered automatically by `carrot bench`
+  and selectable individually with `carrot bench --bench <name>`.
 
-When the package has `src/lib.bd`, each auxiliary target is compiled against the package as a normal library
+When the package has `src/lib.ct`, each auxiliary target is compiled against the package as a normal library
 dependency, so it imports the package's public API via standard `use <package>.<item>` syntax.
 
 ## Tests
 
 `tests/check_cli.py` checks:
 
-- every command in BT1 is listed by `burdin --help`, and `burdin help <command>` and `burdin <command> --help`
+- every command in BT1 is listed by `carrot --help`, and `carrot help <command>` and `carrot <command> --help`
   exit 0 and name the command;
 - the root help is the golden command list (summaries and order), and a representative command page is golden;
 - an unknown command exits 2 with `unknown command` and a suggestion for a near miss;
 - every out-of-scope command in BT2 is rejected as unknown with exit status 2;
-- `burdin -V` and `burdin --version build` behave as BT4 says;
+- `carrot -V` and `carrot --version build` behave as BT4 says;
 - one fixture package goes through `build`, `run`, `check`, and `test` (BT7);
 - each completion script names every command, alias, and option of the tree, is deterministic, parses in bash, zsh,
-  and fish (when installed), and completes through bash and PowerShell (when installed); `burdin man` pages name every
+  and fish (when installed), and completes through bash and PowerShell (when installed); `carrot man` pages name every
   option, `new`'s page is golden, `--out` writes one file per page, and groff accepts them without warnings
   (BT9).
 

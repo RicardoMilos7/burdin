@@ -3,7 +3,7 @@ title: Standard library
 description: The modules and types the standard library provides, grouped by what they are for, with links to the full signatures.
 ---
 
-The standard library is written in Burdin and ships with the compiler. Most of it is available without an import: the
+The standard library is written in Carrot and ships with the compiler. Most of it is available without an import: the
 core types (`String`, `List`, `Map`, `Option`, `Result`) and the output functions are part of every program. Names that
 live in a module are reached through it, as in `fs.read_to_string` or `time.now()`.
 
@@ -11,8 +11,8 @@ The full names and signatures are in the
 [standard library specification](https://github.com/RicardoMilos7/burdin/blob/main/spec/stdlib.md). This page is the map:
 what each area is for, and the type to start with.
 
-The generated reference for every item, with search, is available offline: `burdin std` serves it on `127.0.0.1` and
-prints the address (`burdin std --open` also opens a browser).
+The generated reference for every item, with search, is available offline: `carrot std` serves it on `127.0.0.1` and
+prints the address (`carrot std --open` also opens a browser).
 
 ## Printing and input
 
@@ -47,7 +47,7 @@ Crockford's); base58 with the Bitcoin alphabet; and percent-encoding with a chos
 `URL_UNRESERVED`, `NON_ALPHANUMERIC`, or an `AsciiSet` of your own), plus the form encoding with `+` for space.
 `hex_encode`, `base64_encode`, `url_encode`, and their decoders are the short names for the common cases.
 
-```burdin
+```carrot
 fn main() {
     let data = "any carnal pleasure".as_bytes()
     println(hex_encode(data))
@@ -170,7 +170,7 @@ to a C function is `unsafe`. See [coming from C and C++](/coming-from/c-and-cpp/
 
 ## Official packages
 
-Some libraries ship with the compiler. A `use` line loads one, with no entry in `burdin.toml`: `use json`. The official
+Some libraries ship with the compiler. A `use` line loads one, with no entry in `carrot.toml`: `use json`. The official
 packages are `json`, `bincode`, `toml`, `csv`, `yaml`, `xml`, `ini`, `dotenv`, `charset`, `config`, `datetime`, `log`, `msgpack`, `cbor`, `protobuf`, `http`, `tls`, `regex`, `crypto`, `x509`, `args`, `math`, `rand`, `uuid`, `watch`, `collections`, `compress`, `archive`, `tempfile`, `mmap`, `filelock`, `html`, `markdown`, `template`, `tui`, and the database packages `db`, `sqlite`, `postgres`, `mysql`, `mssql`, `redis`, and `mongodb`. Their specifications are in the repository:
 [packages](https://github.com/RicardoMilos7/burdin/blob/main/spec/packages.md),
 [http](https://github.com/RicardoMilos7/burdin/blob/main/spec/http-client.md),

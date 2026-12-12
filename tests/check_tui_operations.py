@@ -51,7 +51,7 @@ def main():
     with tempfile.TemporaryDirectory() as work:
         binary = Path(work) / "operations"
         for flags in ([], ["--release"]):
-            subprocess.run([harness.require_burdin(), "build", harness.TESTS / "tui/operations.bd",
+            subprocess.run([harness.require_carrot(), "build", harness.TESTS / "tui/operations.ct",
                             "-o", binary, *flags], check=True, timeout=120)
             exercise(binary)
     print("native TUI operations passed")

@@ -6,7 +6,7 @@ Use it with `use rand` — no `[dependencies]` entry needed.
 
 ## Quick start
 
-```burdin
+```carrot
 use rand
 
 fn main() {

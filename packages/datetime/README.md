@@ -4,7 +4,7 @@ Calendar dates, wall-clock times, durations, and IANA time zones on top of `std.
 
 ## Usage
 
-```burdin
+```carrot
 use datetime.{CalendarDuration, DateTime, Disambiguation, TimeZone, check_format}
 
 const LOG_FMT: str = check_format("%Y-%m-%d %H:%M:%S %z (%Z)")

@@ -2,9 +2,9 @@
 """Checks the `linux`, `macos`, and `windows` official platform binding packages (stage 3, issue #599).
 
 Runs:
-  * `burdin test` (debug and --release) on `packages/linux`, `packages/macos`, `packages/windows`
+  * `carrot test` (debug and --release) on `packages/linux`, `packages/macos`, `packages/windows`
   * C-compiler layout verification on the host OS against the real system headers
-  * Implicit `use linux` / `use macos` / `use windows` resolution and `burdin.lock` official pinning
+  * Implicit `use linux` / `use macos` / `use windows` resolution and `carrot.lock` official pinning
 """
 
 import os
@@ -30,26 +30,26 @@ def check(condition: bool, message: str) -> None:
         problems.append(message)
 
 
-burdin = harness.require_burdin(
-    2, "error: compiler driver not found. Build it first or set BURDIN=/path/to/burdin"
+carrot = harness.require_carrot(
+    2, "error: compiler driver not found. Build it first or set CARROT=/path/to/carrot"
 )
 
 env = os.environ.copy()
-env["BURDIN_PACKAGES"] = str(PACKAGES)
+env["CARROT_PACKAGES"] = str(PACKAGES)
 
-# 1. Run `burdin test` in debug and --release for all three packages.
+# 1. Run `carrot test` in debug and --release for all three packages.
 for pkg in ("linux", "macos", "windows"):
     pkg_dir = PACKAGES / pkg
-    check((pkg_dir / "burdin.toml").is_file(), f"missing packages/{pkg}/burdin.toml")
+    check((pkg_dir / "carrot.toml").is_file(), f"missing packages/{pkg}/carrot.toml")
     check((pkg_dir / "README.md").is_file(), f"missing packages/{pkg}/README.md")
     for profile in ("debug", "release"):
-        cmd = [burdin, "test", str(pkg_dir)]
+        cmd = [carrot, "test", str(pkg_dir)]
         if profile == "release":
             cmd.append("--release")
         r = subprocess.run(cmd, env=env, capture_output=True, text=True)
         check(
             r.returncode == 0,
-            f"burdin test packages/{pkg} ({profile}) failed:\n{r.stdout}\n{r.stderr}",
+            f"carrot test packages/{pkg} ({profile}) failed:\n{r.stdout}\n{r.stderr}",
         )
 
 # 2. Verify host OS C ABI struct sizes against the real system C compiler.
@@ -149,14 +149,14 @@ with tempfile.TemporaryDirectory() as tmp:
     ):
         proj = Path(tmp) / f"use_{pkg}"
         (proj / "src").mkdir(parents=True)
-        (proj / "burdin.toml").write_text(f'[package]\nname = "use_{pkg}"\nversion = "0.1.0"\nedition = "2027"\n')
-        (proj / "src" / "main.bd").write_text(check_expr)
-        r = subprocess.run([burdin, "run", str(proj)], env=env, capture_output=True, text=True)
+        (proj / "carrot.toml").write_text(f'[package]\nname = "use_{pkg}"\nversion = "0.1.0"\nedition = "2027"\n')
+        (proj / "src" / "main.ct").write_text(check_expr)
+        r = subprocess.run([carrot, "run", str(proj)], env=env, capture_output=True, text=True)
         check(r.returncode == 0, f"implicit `use {pkg}` failed:\n{r.stdout}\n{r.stderr}")
-        lock = proj / "burdin.lock"
+        lock = proj / "carrot.lock"
         check(
             lock.is_file() and 'source = "official"' in lock.read_text(),
-            f"burdin.lock did not pin official package `{pkg}`",
+            f"carrot.lock did not pin official package `{pkg}`",
         )
 
 if problems:

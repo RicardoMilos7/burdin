@@ -2,8 +2,8 @@
 """Checks the `mmap` official package (stage 3, issue #594; spec/mmap.md).
 
 Runs:
-  * `burdin test packages/mmap` (debug and --release): the package's `test` items and doc tests.
-  * A conformance driver built with an implicit `use mmap` (pinned as official in `burdin.lock`) that:
+  * `carrot test packages/mmap` (debug and --release): the package's `test` items and doc tests.
+  * A conformance driver built with an implicit `use mmap` (pinned as official in `carrot.lock`) that:
       - maps the tests/mmap/sample.bin fixture and reports its FNV-1a hash, checked against Python (MM1);
       - rewrites a copy of the fixture through `MmapMut`, checked by reading the file back (MM2);
       - truncates a mapped file: SIGBUS on Linux, `panic: invalid memory access` on macOS, a refused truncation
@@ -117,10 +117,10 @@ def field(output: str, name: str) -> str:
 def new_package(work: Path, name: str, source: str) -> Path:
     pkg = work / name
     (pkg / "src").mkdir(parents=True)
-    (pkg / "burdin.toml").write_text(
+    (pkg / "carrot.toml").write_text(
         f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2027"\n', encoding="utf-8"
     )
-    (pkg / "src" / "main.bd").write_text(source, encoding="utf-8")
+    (pkg / "src" / "main.ct").write_text(source, encoding="utf-8")
     return pkg
 
 
@@ -154,7 +154,7 @@ def check_truncation(binary: Path, work: Path) -> None:
             )
 
 def check_compile_fail(driver: str, work: Path) -> None:
-    for fixture in sorted(FIXTURES.glob("*.bd")):
+    for fixture in sorted(FIXTURES.glob("*.ct")):
         source = fixture.read_text(encoding="utf-8")
         first = source.splitlines()[0]
         check(first.startswith("// expect: E"), f"{fixture.name}: the first line must be `// expect: <code>`")
@@ -168,25 +168,25 @@ def check_compile_fail(driver: str, work: Path) -> None:
 
 
 def main() -> int:
-    driver = harness.require_burdin()
+    driver = harness.require_carrot()
 
     # 1. The package's tests and doc tests, debug and release.
     for flags in ([], ["--release"]):
         label = "release" if flags else "debug"
         res = run([driver, "test", PACKAGE, *flags])
-        check(res.returncode == 0, f"burdin test packages/mmap ({label}) failed:\n{res.stdout}\n{res.stderr}")
+        check(res.returncode == 0, f"carrot test packages/mmap ({label}) failed:\n{res.stdout}\n{res.stderr}")
 
-    with harness.temporary_dir("burdin-mmap-check-") as td:
+    with harness.temporary_dir("carrot-mmap-check-") as td:
         work = Path(td)
         pkg = new_package(work, "mmap_check", PROGRAM)
         binary = work / ("mmap_check_bin.exe" if harness.PLATFORM == "windows" else "mmap_check_bin")
         build = run([driver, "build", pkg, "-o", binary])
         check(build.returncode == 0, f"the conformance driver failed to build:\n{build.stdout}\n{build.stderr}")
         if build.returncode == 0:
-            lock = (pkg / "burdin.lock").read_text(encoding="utf-8") if (pkg / "burdin.lock").exists() else ""
+            lock = (pkg / "carrot.lock").read_text(encoding="utf-8") if (pkg / "carrot.lock").exists() else ""
             check(
                 'name = "mmap"' in lock and 'source = "official"' in lock,
-                f"burdin.lock does not pin `mmap` as official:\n{lock}",
+                f"carrot.lock does not pin `mmap` as official:\n{lock}",
             )
 
             # MM1: the map's bytes are the file's bytes.

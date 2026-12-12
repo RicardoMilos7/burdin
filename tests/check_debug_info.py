@@ -2,13 +2,13 @@
 """Checks source-level debug information (issue #422) and the variable lifetimes of issue #571
 (`spec/debug.md`, DBG4). Needs a built driver; uses llvm-dwarfdump to read the DWARF (from the executable on
 Linux, from the .dSYM bundle on macOS) and gdb and lldb, when they are installed, to prove a breakpoint on a
-Burdin line, a local read, and the `<optimized out>` of a moved or dropped local work.
+Carrot line, a local read, and the `<optimized out>` of a moved or dropped local work.
 
-BURDIN selects the driver, like tests/run_tests.py; otherwise target/{debug,release}/burdin is used.
+CARROT selects the driver, like tests/run_tests.py; otherwise target/{debug,release}/carrot is used.
 
 What it checks:
-  * `burdin build -g` produces an executable whose output is unchanged;
-  * the DWARF has the source file and line table, a DW_TAG_subprogram per Burdin function, a
+  * `carrot build -g` produces an executable whose output is unchanged;
+  * the DWARF has the source file and line table, a DW_TAG_subprogram per Carrot function, a
     DW_TAG_formal_parameter for each parameter, and a DW_TAG_variable for each local, with declaration lines;
   * with gdb installed, `break <file>:<line>` stops in the expected function and `print` reads the locals;
   * the release profile with -g still carries the line table;
@@ -29,13 +29,13 @@ def add_problem(message: str) -> None:
     problems.append(message)
 
 
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 windows_host = harness.PLATFORM == "windows"
 
-with harness.temporary_dir("burdin-dbg-") as work:
+with harness.temporary_dir("carrot-dbg-") as work:
     # Lines 5-8 are `add`; line 7 is the tail expression, where the breakpoint goes.
     harness.write_text(
-        work / "dbg.bd",
+        work / "dbg.ct",
         "struct Point {\n"
         "    x: i32,\n"
         "    y: i32,\n"
@@ -51,17 +51,17 @@ with harness.temporary_dir("burdin-dbg-") as work:
         "}\n",
     )
 
-    built = harness.run([burdin, "build", "dbg.bd", "-g", "-o", "dbg"], cwd=work)
+    built = harness.run([carrot, "build", "dbg.ct", "-g", "-o", "dbg"], cwd=work)
     checks += 1
     if built.returncode != 0:
         add_problem(
-            f"burdin build -g: exit status {built.returncode}: "
+            f"carrot build -g: exit status {built.returncode}: "
             f"{harness.text(built.stderr).rstrip(chr(10))}"
         )
     exe = harness.executable_in(work, "dbg")
     checks += 1
     if not exe.is_file():
-        add_problem("burdin build -g: no executable")
+        add_problem("carrot build -g: no executable")
 
     checks += 1
     ran = harness.run([exe], cwd=work)
@@ -109,7 +109,7 @@ with harness.temporary_dir("burdin-dbg-") as work:
                 raw = harness.run([dwarfdump, "--debug-info", dwarf_target], merge=True)
                 sys.stderr.write("\n".join(harness.text(raw.stdout).split("\n")[:10]) + "\n")
                 diagnostic = harness.run(
-                    [burdin, "build", "dbg.bd", "-g", "--emit-ir", "diag.ll", "-o", "diag_exe"],
+                    [carrot, "build", "dbg.ct", "-g", "--emit-ir", "diag.ll", "-o", "diag_exe"],
                     cwd=work,
                 )
                 if diagnostic.returncode == 0:
@@ -145,7 +145,7 @@ with harness.temporary_dir("burdin-dbg-") as work:
                     add_problem(f"DWARF: {description} (missing '{pattern}')")
 
             expect_info("no compile unit", "DW_TAG_compile_unit")
-            expect_info("no source file", "dbg.bd")
+            expect_info("no source file", "dbg.ct")
             expect_info("the add subprogram", '"add"')
             expect_info("the main subprogram", '"main"')
             expect_info("the sum local", '"sum"')
@@ -154,11 +154,11 @@ with harness.temporary_dir("burdin-dbg-") as work:
             expect_info("a local variable", "DW_TAG_variable")
             expect_info("a declaration line", "DW_AT_decl_line")
             checks += 1
-            if "dbg.bd" not in line_table:
-                add_problem("DWARF: the line table never names dbg.bd")
+            if "dbg.ct" not in line_table:
+                add_problem("DWARF: the line table never names dbg.ct")
 
         # An optimized build keeps the line table too.
-        release = harness.run([burdin, "build", "dbg.bd", "--release", "-g", "-o", "dbg_release"], cwd=work)
+        release = harness.run([carrot, "build", "dbg.ct", "--release", "-g", "-o", "dbg_release"], cwd=work)
         if release.returncode == 0:
             release_exe = harness.executable_in(work, "dbg_release")
             release_target = release_exe
@@ -170,8 +170,8 @@ with harness.temporary_dir("burdin-dbg-") as work:
             )
             if not windows_host:
                 checks += 1
-                if "dbg.bd" not in release_lines:
-                    add_problem("DWARF: --release -g has no line table for dbg.bd")
+                if "dbg.ct" not in release_lines:
+                    add_problem("DWARF: --release -g has no line table for dbg.ct")
             checks += 1
             ran = harness.run([release_exe], cwd=work)
             output = harness.text(ran.stdout).rstrip("\n")
@@ -179,7 +179,7 @@ with harness.temporary_dir("burdin-dbg-") as work:
                 add_problem(f"--release -g changed the output: '{output}', expected '3'")
         else:
             add_problem(
-                f"burdin build --release -g: exit status {release.returncode}: "
+                f"carrot build --release -g: exit status {release.returncode}: "
                 f"{harness.text(release.stderr).rstrip(chr(10))}"
             )
 
@@ -199,7 +199,7 @@ with harness.temporary_dir("burdin-dbg-") as work:
                 "-ex",
                 "set debuginfod enabled off",
                 "-ex",
-                "break dbg.bd:7",
+                "break dbg.ct:7",
                 "-ex",
                 "run",
                 "-ex",
@@ -219,7 +219,7 @@ with harness.temporary_dir("burdin-dbg-") as work:
         checks += 1
         if not re.search(r"^\$1 = 3$", transcript, re.MULTILINE):
             detail = "\n".join(transcript.split("\n")[-20:])
-            add_problem(f"gdb: 'print sum' at dbg.bd:7 did not print 3: {detail}")
+            add_problem(f"gdb: 'print sum' at dbg.ct:7 did not print 3: {detail}")
         checks += 1
         if not re.search(r"^\$2 = 1$", transcript, re.MULTILINE):
             add_problem("gdb: 'print a' did not print 1")
@@ -234,7 +234,7 @@ with harness.temporary_dir("burdin-dbg-") as work:
     # the checker proved, so a debugger shows `<optimized out>` / `<variable not available>` instead of stale
     # bytes, and a conditional move keeps its location.
     harness.write_text(
-        work / "dbgkill.bd",
+        work / "dbgkill.ct",
         "fn consume(s: String) {\n"
         "    println(s.len().to_string())\n"
         "}\n"
@@ -255,11 +255,11 @@ with harness.temporary_dir("burdin-dbg-") as work:
         "    println(\"after conditional\")\n"
         "}\n",
     )
-    lifetimes = harness.run([burdin, "build", "dbgkill.bd", "-g", "-o", "dbgkill"], cwd=work)
+    lifetimes = harness.run([carrot, "build", "dbgkill.ct", "-g", "-o", "dbgkill"], cwd=work)
     checks += 1
     if lifetimes.returncode != 0:
         add_problem(
-            f"burdin build -g (dbgkill): exit status {lifetimes.returncode}: "
+            f"carrot build -g (dbgkill): exit status {lifetimes.returncode}: "
             f"{harness.text(lifetimes.stderr).rstrip(chr(10))}"
         )
     else:
@@ -286,7 +286,7 @@ with harness.temporary_dir("burdin-dbg-") as work:
                 if has != gone:
                     what = "is gone" if gone else "is still readable"
                     add_problem(
-                        f"{debugger_name}: at dbgkill.bd:{line} `{variable}` should be {what} "
+                        f"{debugger_name}: at dbgkill.ct:{line} `{variable}` should be {what} "
                         f"({'<' + unavailable + '>' if gone else 'a value'}):\n{transcript}"
                     )
 
@@ -306,7 +306,7 @@ with harness.temporary_dir("burdin-dbg-") as work:
                             "-ex",
                             "set debuginfod enabled off",
                             "-ex",
-                            f"break dbgkill.bd:{line}",
+                            f"break dbgkill.ct:{line}",
                             "-ex",
                             "run",
                             "-ex",
@@ -330,7 +330,7 @@ with harness.temporary_dir("burdin-dbg-") as work:
                             lldb,
                             "-b",
                             "-o",
-                            f"breakpoint set --file dbgkill.bd --line {line}",
+                            f"breakpoint set --file dbgkill.ct --line {line}",
                             "-o",
                             "run",
                             "-o",

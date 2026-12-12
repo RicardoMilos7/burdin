@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Black-box tests for Rust interop: `burdin bindgen --rust` and `[rust.crates]` (spec/rust-interop.md, RI1-RI11).
+"""Black-box tests for Rust interop: `carrot bindgen --rust` and `[rust.crates]` (spec/rust-interop.md, RI1-RI11).
 
 The tool reads rustdoc's JSON, which needs the pinned Rust toolchain (the one in rust-toolchain.toml), so these tests
 need `cargo` and `rustc` on `PATH`; every CI job installs them.
@@ -9,7 +9,7 @@ need `cargo` and `rustc` on `PATH`; every CI job installs them.
   * `--rustdoc-json` reads a file instead of running cargo and generates the same output, and a file that is not
     rustdoc JSON, or is another format version, is refused with exit status 1;
   * the generated shim builds as a static library, and its layout checks are real: a wrong size in the shim stops
-    `cargo`, and a wrong size in the Burdin module is a failed layout-check constant;
+    `cargo`, and a wrong size in the Carrot module is a failed layout-check constant;
   * a package with `[rust.crates]` builds and runs: the first build generates (and warns), the second reuses the
     generated files, a changed crate source generates again, `--emit-deps` lists the crate's sources, and a release
     build builds the shim in release;
@@ -52,7 +52,7 @@ def pinned_toolchain() -> str:
     return match.group(1) if match else ""
 
 
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 TOOLCHAIN = pinned_toolchain()
 
 if not (harness.which("cargo") and harness.which("rustc")):
@@ -64,7 +64,7 @@ RUST_ENV = dict(os.environ, RUSTUP_TOOLCHAIN=TOOLCHAIN, CARGO_TERM_COLOR="never"
 
 
 def bindgen(*args, cwd=RUST, env=None):
-    return harness.run([burdin, "bindgen", *args], cwd=cwd, env=env)
+    return harness.run([carrot, "bindgen", *args], cwd=cwd, env=env)
 
 
 def warnings_of(result) -> list:
@@ -93,17 +93,17 @@ def rustdoc_json(crate: Path, work: Path) -> Path:
     return produced[0] if produced else Path("missing.json")
 
 
-with harness.temporary_dir("burdin-rust-") as work:
+with harness.temporary_dir("carrot-rust-") as work:
     # --- The golden outputs ---------------------------------------------------------------------------------------
     check(TOOLCHAIN != "", "rust-toolchain.toml has no `channel`")
     generated = work / "generated"
-    module = generated / "geometry.bd"
+    module = generated / "geometry.ct"
     shim = generated / "shim"
     result = bindgen("--rust", str(CRATE), "--out", str(module), "--shim", str(shim), "--rust-toolchain", TOOLCHAIN)
     check(result.returncode == 0, f"bindgen --rust exited {result.returncode}: {output(result).strip()}")
     if module.is_file():
         actual_module = harness.read_text(module)
-        check(actual_module == harness.read_text(EXPECTED / "geometry.bd"), "geometry.bd does not match tests/rust/expected/geometry.bd")
+        check(actual_module == harness.read_text(EXPECTED / "geometry.ct"), "geometry.ct does not match tests/rust/expected/geometry.ct")
         check(
             harness.read_text(shim / "src" / "lib.rs") == harness.read_text(EXPECTED / "geometry_shim.rs"),
             "the shim does not match tests/rust/expected/geometry_shim.rs",
@@ -115,7 +115,7 @@ with harness.temporary_dir("burdin-rust-") as work:
         )
         manifest = harness.read_text(shim / "Cargo.toml")
         check('crate-type = ["staticlib"]' in manifest, "the shim is not a static library")
-        check('name = "geometry_burdin_shim"' in manifest, "the shim package has the wrong name")
+        check('name = "geometry_carrot_shim"' in manifest, "the shim package has the wrong name")
         check(re.search(r'^geometry = \{ path = "[^"]+" \}$', manifest, re.MULTILINE) is not None, "the shim does not depend on the crate by path")
         check(warnings_of(result) == notes_of(actual_module), "the warnings on stderr are not the notes in the module")
         check(len(notes_of(actual_module)) == 6, f"expected six notes, saw {len(notes_of(actual_module))}")
@@ -124,10 +124,10 @@ with harness.temporary_dir("burdin-rust-") as work:
 
     # The module and the shim do not depend on the machine: a second run in another directory is identical.
     again = work / "again"
-    result = bindgen("--rust", str(CRATE), "--out", str(again / "geometry.bd"), "--shim", str(again / "shim"), "--rust-toolchain", TOOLCHAIN)
+    result = bindgen("--rust", str(CRATE), "--out", str(again / "geometry.ct"), "--shim", str(again / "shim"), "--rust-toolchain", TOOLCHAIN)
     check(result.returncode == 0, f"a second run exited {result.returncode}")
-    if (again / "geometry.bd").is_file() and module.is_file():
-        check(harness.read_bytes(again / "geometry.bd") == harness.read_bytes(module), "a second run wrote another module")
+    if (again / "geometry.ct").is_file() and module.is_file():
+        check(harness.read_bytes(again / "geometry.ct") == harness.read_bytes(module), "a second run wrote another module")
         check(
             harness.read_bytes(again / "shim" / "src" / "lib.rs") == harness.read_bytes(shim / "src" / "lib.rs"),
             "a second run wrote another shim",
@@ -137,29 +137,29 @@ with harness.temporary_dir("burdin-rust-") as work:
     json_file = rustdoc_json(CRATE, work)
     from_json = work / "from-json"
     result = bindgen(
-        "--rust", str(CRATE), "--out", str(from_json / "geometry.bd"), "--shim", str(from_json / "shim"),
+        "--rust", str(CRATE), "--out", str(from_json / "geometry.ct"), "--shim", str(from_json / "shim"),
         "--rustdoc-json", str(json_file),
     )
     check(result.returncode == 0, f"--rustdoc-json exited {result.returncode}: {output(result).strip()}")
-    if (from_json / "geometry.bd").is_file() and module.is_file():
-        check(harness.read_bytes(from_json / "geometry.bd") == harness.read_bytes(module), "--rustdoc-json wrote another module")
+    if (from_json / "geometry.ct").is_file() and module.is_file():
+        check(harness.read_bytes(from_json / "geometry.ct") == harness.read_bytes(module), "--rustdoc-json wrote another module")
 
     other_format = work / "other-format.json"
     harness.write_text(other_format, re.sub(r'"format_version":\s*\d+', '"format_version": 99', harness.read_text(json_file), count=1))
     result = bindgen(
-        "--rust", str(CRATE), "--out", str(work / "x.bd"), "--shim", str(work / "x-shim"), "--rustdoc-json", str(other_format),
+        "--rust", str(CRATE), "--out", str(work / "x.ct"), "--shim", str(work / "x-shim"), "--rustdoc-json", str(other_format),
     )
     check(result.returncode == 1, f"another format version exited {result.returncode}, expected 1")
     check("format version 99" in output(result), "another format version is not named")
-    check(not (work / "x.bd").exists(), "another format version still wrote a module")
+    check(not (work / "x.ct").exists(), "another format version still wrote a module")
 
     garbage = work / "garbage.json"
     harness.write_text(garbage, "this is not json")
-    result = bindgen("--rust", str(CRATE), "--out", str(work / "y.bd"), "--shim", str(work / "y-shim"), "--rustdoc-json", str(garbage))
+    result = bindgen("--rust", str(CRATE), "--out", str(work / "y.ct"), "--shim", str(work / "y-shim"), "--rustdoc-json", str(garbage))
     check(result.returncode == 1, f"a file that is not JSON exited {result.returncode}, expected 1")
     check("not valid JSON" in output(result), "a file that is not JSON is not reported")
 
-    result = bindgen("--rust", str(CRATE), "--out", str(work / "z.bd"), "--shim", str(work / "z-shim"), "--rustdoc-json", str(work / "nowhere.json"))
+    result = bindgen("--rust", str(CRATE), "--out", str(work / "z.ct"), "--shim", str(work / "z-shim"), "--rustdoc-json", str(work / "nowhere.json"))
     check(result.returncode == 2, f"a missing JSON file exited {result.returncode}, expected 2")
 
     # --- The shim builds, and its layout checks are real ------------------------------------------------------------
@@ -187,30 +187,30 @@ with harness.temporary_dir("burdin-rust-") as work:
     if module.is_file():
         wrong = work / "wrong-module"
         (wrong / "src").mkdir(parents=True)
-        harness.write_text(wrong / "burdin.toml", '[package]\nname = "wrong"\nversion = "0.1.0"\n')
+        harness.write_text(wrong / "carrot.toml", '[package]\nname = "wrong"\nversion = "0.1.0"\n')
         text = harness.read_text(module)
         check("Segment.size() == 40" in text, "the module has no size check for `Segment`")
-        harness.write_text(wrong / "src" / "geometry.bd", text.replace("Segment.size() == 40", "Segment.size() == 48"))
-        harness.write_text(wrong / "src" / "main.bd", "use geometry.Segment\n\nfn main() {\n    println(\"{}\", Segment.size())\n}\n")
-        result = harness.run([burdin, "build", str(wrong), "-o", str(wrong / "wrong")], cwd=wrong)
+        harness.write_text(wrong / "src" / "geometry.ct", text.replace("Segment.size() == 40", "Segment.size() == 48"))
+        harness.write_text(wrong / "src" / "main.ct", "use geometry.Segment\n\nfn main() {\n    println(\"{}\", Segment.size())\n}\n")
+        result = harness.run([carrot, "build", str(wrong), "-o", str(wrong / "wrong")], cwd=wrong)
         check(result.returncode == 1, f"a wrong size in the module exited {result.returncode}, expected 1")
         check("E0222" in output(result) and "`Segment` must have size 40" in output(result), "the failed layout-check constant is not reported")
 
     # --- Usage errors and a missing toolchain ---------------------------------------------------------------------------
-    result = bindgen("--rust", str(CRATE), "--out", str(work / "a.bd"))
+    result = bindgen("--rust", str(CRATE), "--out", str(work / "a.ct"))
     check(result.returncode == 2 and "--shim" in output(result), "`--rust` without `--shim` is not a usage error naming `--shim`")
 
-    result = bindgen("--rust", str(work / "no-such-crate"), "--out", str(work / "a.bd"), "--shim", str(work / "a-shim"))
+    result = bindgen("--rust", str(work / "no-such-crate"), "--out", str(work / "a.ct"), "--shim", str(work / "a-shim"))
     check(result.returncode == 2, f"a missing crate exited {result.returncode}, expected 2")
     check("Cargo.toml" in output(result), "a missing crate does not mention its Cargo.toml")
 
-    result = bindgen("--rust", str(CRATE), "types.h", "--out", str(work / "a.bd"), "--shim", str(work / "a-shim"))
+    result = bindgen("--rust", str(CRATE), "types.h", "--out", str(work / "a.ct"), "--shim", str(work / "a-shim"))
     check(result.returncode == 2, f"`--rust` with a header exited {result.returncode}, expected 2")
 
-    result = bindgen("types.h", "--out", str(work / "a.bd"), "--shim", str(work / "a-shim"))
+    result = bindgen("types.h", "--out", str(work / "a.ct"), "--shim", str(work / "a-shim"))
     check(result.returncode == 2 and "--rust" in output(result), "`--shim` without `--rust` is not a usage error")
 
-    result = bindgen("--rust", str(CRATE), "--out", str(work / "a.bd"), "--shim", str(work / "a-shim"), "--rust-toolchain", "stable")
+    result = bindgen("--rust", str(CRATE), "--out", str(work / "a.ct"), "--shim", str(work / "a-shim"), "--rust-toolchain", "stable")
     check(result.returncode == 2, f"an inexact toolchain exited {result.returncode}, expected 2")
 
     if harness.PLATFORM != "windows":
@@ -221,7 +221,7 @@ with harness.temporary_dir("burdin-rust-") as work:
         harness.write_text(script, "#!/bin/sh\necho 'rustc 9.9.9 (fake 2026-01-01)'\n")
         script.chmod(script.stat().st_mode | stat.S_IEXEC)
         env = dict(os.environ, PATH=str(fake) + os.pathsep + os.environ.get("PATH", ""))
-        result = bindgen("--rust", str(CRATE), "--out", str(work / "a.bd"), "--shim", str(work / "a-shim"), "--rust-toolchain", TOOLCHAIN, env=env)
+        result = bindgen("--rust", str(CRATE), "--out", str(work / "a.ct"), "--shim", str(work / "a-shim"), "--rust-toolchain", TOOLCHAIN, env=env)
         check(result.returncode == 2, f"a toolchain that is not the pinned one exited {result.returncode}, expected 2")
         check("9.9.9" in output(result) and TOOLCHAIN in output(result), "the toolchain mismatch does not name both versions")
 
@@ -230,21 +230,21 @@ with harness.temporary_dir("burdin-rust-") as work:
     crate = work / "project" / "geometry"
     copy_tree(PACKAGE, app)
     copy_tree(CRATE, crate)
-    manifest_text = harness.read_text(app / "burdin.toml").replace("../../rust/geometry", "../geometry")
+    manifest_text = harness.read_text(app / "carrot.toml").replace("../../rust/geometry", "../geometry")
     check('toolchain = "%s"' % TOOLCHAIN in manifest_text, "tests/m22_build/rust_shim does not pin the repository's toolchain")
-    harness.write_text(app / "burdin.toml", manifest_text)
-    program_text = harness.read_text(app / "src" / "main.bd")
+    harness.write_text(app / "carrot.toml", manifest_text)
+    program_text = harness.read_text(app / "src" / "main.ct")
     expected_lines = [line[len("//> "):] for line in program_text.splitlines() if line.startswith("//> ")]
 
-    first = harness.run([burdin, "run", str(app)], cwd=app, env=RUST_ENV)
+    first = harness.run([carrot, "run", str(app)], cwd=app, env=RUST_ENV)
     check(first.returncode == 0, f"the first build exited {first.returncode}: {output(first).strip()}")
     check(harness.text(first.stdout).splitlines() == expected_lines, "the program printed other output than its `//>` lines")
     check(len(warnings_of(first)) == 6, f"the first build should warn about the six skipped items, saw {len(warnings_of(first))}")
-    key = app / "target" / "burdin" / "debug" / "rust" / "geometry" / "rust.key"
+    key = app / "target" / "carrot" / "debug" / "rust" / "geometry" / "rust.key"
     check(key.is_file(), "the build stored no key for the crate")
-    check((app / "target" / "burdin" / "debug" / "rust-src" / "geometry.bd").is_file(), "the generated module is not under rust-src")
+    check((app / "target" / "carrot" / "debug" / "rust-src" / "geometry.ct").is_file(), "the generated module is not under rust-src")
 
-    second = harness.run([burdin, "run", str(app)], cwd=app, env=RUST_ENV)
+    second = harness.run([carrot, "run", str(app)], cwd=app, env=RUST_ENV)
     check(second.returncode == 0, f"the second build exited {second.returncode}: {output(second).strip()}")
     check(harness.text(second.stdout).splitlines() == expected_lines, "the second build printed other output")
     check(warnings_of(second) == [], "the second build generated again although nothing changed")
@@ -253,17 +253,17 @@ with harness.temporary_dir("burdin-rust-") as work:
     lib = crate / "src" / "lib.rs"
     harness.write_text(lib, harness.read_text(lib) + "\npub fn triple(value: i32) -> i32 {\n    value * 3\n}\n")
     harness.write_text(
-        app / "src" / "main.bd",
+        app / "src" / "main.ct",
         "fn main() {\n    println(\"{}\", unsafe { geometry.geometry_triple(7) })\n}\n",
     )
-    third = harness.run([burdin, "run", str(app)], cwd=app, env=RUST_ENV)
+    third = harness.run([carrot, "run", str(app)], cwd=app, env=RUST_ENV)
     check(third.returncode == 0, f"the build after a source change exited {third.returncode}: {output(third).strip()}")
     check(harness.text(third.stdout).strip() == "21", f"the new Rust function printed {harness.text(third.stdout)!r}, expected 21")
     check(len(warnings_of(third)) == 6, f"the build after a source change should generate again (six notes, saw {len(warnings_of(third))})")
 
     # `--emit-deps` lists the crate's sources.
     deps = work / "deps.txt"
-    built = harness.run([burdin, "build", str(app), "-o", str(app / "app-bin"), "--emit-deps", str(deps)], cwd=app, env=RUST_ENV)
+    built = harness.run([carrot, "build", str(app), "-o", str(app / "app-bin"), "--emit-deps", str(deps)], cwd=app, env=RUST_ENV)
     check(built.returncode == 0, f"build --emit-deps exited {built.returncode}: {output(built).strip()}")
     if deps.is_file():
         listed = harness.read_text(deps).splitlines()
@@ -273,14 +273,14 @@ with harness.temporary_dir("burdin-rust-") as work:
         problems.append("--emit-deps wrote no file")
 
     # A release build builds the shim in release.
-    release = harness.run([burdin, "build", str(app), "--release", "-o", str(app / "app-release")], cwd=app, env=RUST_ENV)
+    release = harness.run([carrot, "build", str(app), "--release", "-o", str(app / "app-release")], cwd=app, env=RUST_ENV)
     check(release.returncode == 0, f"the release build exited {release.returncode}: {output(release).strip()}")
-    archives = list((app / "target" / "burdin" / "release" / "rust" / "geometry" / "shim" / "target" / "release").glob("*geometry_burdin_shim*"))
+    archives = list((app / "target" / "carrot" / "release" / "rust" / "geometry" / "shim" / "target" / "release").glob("*geometry_carrot_shim*"))
     check(len(archives) > 0, "the release build left no shim library under target/release")
 
     # A crate that does not compile is E0264, with cargo's message.
     harness.write_text(lib, harness.read_text(lib) + "\npub fn broken( {\n")
-    failed = harness.run([burdin, "build", str(app), "-o", str(app / "app-failed")], cwd=app, env=RUST_ENV)
+    failed = harness.run([carrot, "build", str(app), "-o", str(app / "app-failed")], cwd=app, env=RUST_ENV)
     check(failed.returncode == 1, f"a crate that does not compile exited {failed.returncode}, expected 1")
     check("error[E0264]" in output(failed), "a crate that does not compile is not E0264")
     check("cargo doc" in output(failed), "the failure does not say which tool failed")

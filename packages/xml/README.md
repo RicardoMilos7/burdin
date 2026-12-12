@@ -1,9 +1,9 @@
 # xml
 
 XML reading and writing: a small DOM, and the serialization framework's format side (issue #259; the framework is
-`spec/serialization.md`). Use it with `use xml`; no `burdin.toml` entry is needed.
+`spec/serialization.md`). Use it with `use xml`; no `carrot.toml` entry is needed.
 
-```burdin
+```carrot
 use xml
 
 let text = xml.to_string(config)?
@@ -132,7 +132,7 @@ write it back), `tests/xml/pretty`, `tests/xml/bad` (one bad document per file, 
 `.expected` file), `tests/xml/dom` (the DOM: namespaces, entities, positions), `tests/xml/dombad` (parse errors,
 including DOCTYPE and entity attacks), and `tests/xml/truncate` (every prefix of a document, and every single-character
 deletion, must be reported and never panic). The `test` items in
-`src/xml.bd` run the mapping and hold what a fixture file cannot carry (carriage returns, a byte order mark, the builder, writer errors, and a 100000-deep input).
+`src/xml.ct` run the mapping and hold what a fixture file cannot carry (carriage returns, a byte order mark, the builder, writer errors, and a 100000-deep input).
 
 
 ## Parallel batch encoding and decoding
@@ -143,7 +143,7 @@ For large batches of independent XML documents, opt-in parallel helpers split wo
 
 ### Benchmarks
 
-Measured with `burdin run --release` on 20,000 `Record` structs (`u64`, `String` name/email, `bool`, `f64`):
+Measured with `carrot run --release` on 20,000 `Record` structs (`u64`, `String` name/email, `bool`, `f64`):
 
 | Mode | Encode (ms) | Encode speedup | Decode (ms) | Decode speedup |
 | --- | ---: | ---: | ---: | ---: |

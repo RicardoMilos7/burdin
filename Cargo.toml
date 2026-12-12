@@ -8,29 +8,29 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
-burdin_diag = { path = "crates/burdin_diag" }
-burdin_syntax = { path = "crates/burdin_syntax" }
-burdin_fmt = { path = "crates/burdin_fmt" }
-burdin_doc = { path = "crates/burdin_doc" }
-burdin_tir = { path = "crates/burdin_tir" }
-burdin_sema = { path = "crates/burdin_sema" }
-burdin_check = { path = "crates/burdin_check" }
-burdin_interp = { path = "crates/burdin_interp" }
-burdin_lint = { path = "crates/burdin_lint" }
-burdin_query = { path = "crates/burdin_query" }
-burdin_refactor = { path = "crates/burdin_refactor" }
-burdin_pkg = { path = "crates/burdin_pkg" }
-burdin_lsp = { path = "crates/burdin_lsp" }
-burdin_json = { path = "crates/burdin_json" }
-burdin_sha256 = { path = "crates/burdin_sha256" }
-burdin_dap = { path = "crates/burdin_dap" }
-burdin_repl = { path = "crates/burdin_repl" }
-burdin_codegen = { path = "crates/burdin_codegen" }
-burdin_bindgen = { path = "crates/burdin_bindgen" }
-burdin_inspect = { path = "crates/burdin_inspect" }
-burdin_rustgen = { path = "crates/burdin_rustgen" }
+carrot_diag = { path = "crates/carrot_diag" }
+carrot_syntax = { path = "crates/carrot_syntax" }
+carrot_fmt = { path = "crates/carrot_fmt" }
+carrot_doc = { path = "crates/carrot_doc" }
+carrot_tir = { path = "crates/carrot_tir" }
+carrot_sema = { path = "crates/carrot_sema" }
+carrot_check = { path = "crates/carrot_check" }
+carrot_interp = { path = "crates/carrot_interp" }
+carrot_lint = { path = "crates/carrot_lint" }
+carrot_query = { path = "crates/carrot_query" }
+carrot_refactor = { path = "crates/carrot_refactor" }
+carrot_pkg = { path = "crates/carrot_pkg" }
+carrot_lsp = { path = "crates/carrot_lsp" }
+carrot_json = { path = "crates/carrot_json" }
+carrot_sha256 = { path = "crates/carrot_sha256" }
+carrot_dap = { path = "crates/carrot_dap" }
+carrot_repl = { path = "crates/carrot_repl" }
+carrot_codegen = { path = "crates/carrot_codegen" }
+carrot_bindgen = { path = "crates/carrot_bindgen" }
+carrot_inspect = { path = "crates/carrot_inspect" }
+carrot_rustgen = { path = "crates/carrot_rustgen" }
 # LLVM 21 is the pinned version. `llvm-sys` finds it through `llvm-config` (or LLVM_SYS_211_PREFIX) and
-# `burdin_codegen/build.rs` links the shared library, because the static LLVM libraries do not work on Windows/MSVC.
+# `carrot_codegen/build.rs` links the shared library, because the static LLVM libraries do not work on Windows/MSVC.
 inkwell = { version = "=0.11.0", default-features = false, features = [
   "llvm21-1-no-llvm-linking",
   "target-x86",
@@ -39,7 +39,7 @@ inkwell = { version = "=0.11.0", default-features = false, features = [
 # The C layouts the runtime reads from libc (`struct stat`, `struct dirent`), so metadata and directory
 # listings use the host's exact field offsets (issue #411).
 libc = "=0.2.191"
-# The `burdin` command tree and its help (`crates/burdin_driver/src/cli.rs`). Only the builder API, without color or
+# The `carrot` command tree and its help (`crates/carrot_driver/src/cli.rs`). Only the builder API, without color or
 # terminal-size detection, keeps the crates it pulls in to clap_builder, clap_lex, anstyle, and strsim.
 clap = { version = "=4.6.8", default-features = false, features = [
   "std",

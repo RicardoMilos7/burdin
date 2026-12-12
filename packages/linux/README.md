@@ -1,8 +1,8 @@
 # `linux`
 
-Raw Linux (POSIX and Linux-specific) C ABI bindings for Burdin, generated with `burdin bindgen` from C headers and checked in per module.
+Raw Linux (POSIX and Linux-specific) C ABI bindings for Carrot, generated with `carrot bindgen` from C headers and checked in per module.
 
-```burdin
+```carrot
 use linux
 ```
 

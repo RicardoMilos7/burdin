@@ -1,0 +1,78 @@
+resolve main.ct:6:5
+  function `add` at main.ct:6:5, declared at math.ct:1:1
+  type fn add(a: i32, b: i32): i32
+resolve main.ct:6:9
+  parameter `a` at main.ct:6:9, declared at main.ct:5:15
+  type i32
+resolve main.ct:6:12
+  parameter `b` at main.ct:6:12, declared at main.ct:5:23
+  type i32
+resolve main.ct:17:16
+  local `s` at main.ct:17:16, declared at main.ct:14:9
+  type Square
+resolve main.ct:20:43
+  local `areas` at main.ct:20:43, declared at main.ct:16:13
+  type List<i32>
+type main.ct:20:33
+  List<i32> at main.ct:20:33
+type main.ct:17:16
+  Square at main.ct:17:16
+type main.ct:14:13
+  Square at main.ct:14:13
+type main.ct:20:13
+  String at main.ct:20:13
+signature math.ct:1:1
+  fn add(a: i32, b: i32): i32
+  name math.add
+  param a i32 Read default=false
+  param b i32 Read default=false
+  ret i32
+signature math.ct:5:4
+  fn mul(a: i32, b: i32): i32
+  name math.mul
+  param a i32 Read default=false
+  param b i32 Read default=false
+  ret i32
+signature geometry/shapes.ct:11:5
+  fn area(&self): i32
+  name geometry.shapes.Square.area
+  param self Square Read default=false
+  ret i32
+signature geometry/shapes.ct:17:5
+  fn new(w: i32, h: i32): Rect
+  name geometry.shapes.Rect.new
+  param w i32 Read default=false
+  param h i32 Read default=false
+  ret Rect
+signature report.ct:1:1
+  fn describe(n: i32): String
+  name report.describe
+  param n i32 Read default=false
+  ret String
+resolve report.ct:3:15
+  parameter `n` at report.ct:3:15, declared at report.ct:1:13
+  type i32
+resolve report.ct:3:7
+  local `label` at report.ct:3:7, declared at report.ct:2:9
+  type str
+type report.ct:2:17
+  str at report.ct:2:17
+ownership main.ct:13:1
+  function main.main
+  owned s Square parameter=false
+  owned r Rect parameter=false
+  owned areas List<i32> parameter=false
+  move s [] always_moved=true
+  origins []
+ownership main.ct:24:1
+  function main.consume
+  owned s Square parameter=true
+  owned side i32 parameter=false
+  origins []
+ownership math.ct:1:1
+  function math.add
+  owned a i32 parameter=true
+  owned b i32 parameter=true
+  origins []
+type math.ct:1:1
+  nothing

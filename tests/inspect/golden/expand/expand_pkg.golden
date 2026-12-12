@@ -1,10 +1,10 @@
-// ==== src/main.bd ====
+// ==== src/main.ct ====
 use shapes.area
 
 fn main() {
     println(area(3, 6).to_string())
 }
-// ==== src/shapes.bd ====
+// ==== src/shapes.ct ====
 const UNIT: i32 = 6
 
 fn area(h: i32, w: i32 = UNIT): i32 {

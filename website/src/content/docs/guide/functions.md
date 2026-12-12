@@ -5,7 +5,7 @@ description: Declaring functions, parameters, return values, default and named a
 
 A function is declared with `fn`, a name, parameters with types, and an optional return type after a colon:
 
-```burdin
+```carrot
 fn add(a: i32, b: i32): i32 {
     a + b
 }
@@ -17,7 +17,7 @@ fn main() {
 
 The last expression of the body is the return value, so there is no `return` and no semicolon. Use `return` to leave early:
 
-```burdin
+```carrot
 fn first_negative(xs: [i32]): Option<i32> {
     for x in xs {
         if x < 0 {
@@ -35,7 +35,7 @@ A function without a return type returns nothing, and calling it gives `()`, the
 A parameter written `x: T` owns its argument: the value moves into the function, or is copied when its type is `Copy`, as
 numbers are. A parameter written `x: &T` borrows it. The function can read it, and the caller keeps it afterwards:
 
-```burdin
+```carrot
 struct Counter {
     n: i32
 }
@@ -54,7 +54,7 @@ fn main() {
 To let a function change the caller's value, take it as `&mut T` and pass it as `&mut x`. Write through the reference
 with `*`. Those rules are the subject of the [ownership](/guide/ownership/) chapter.
 
-```burdin
+```carrot
 fn bump(n: &mut i32) {
     *n = *n + 1
 }
@@ -70,7 +70,7 @@ fn main() {
 
 A parameter can have a default value after `=`. The caller can leave it out, or name it:
 
-```burdin
+```carrot
 fn connect(host: str, port: i32 = 8080): String {
     "{host}:{port}"
 }
@@ -97,7 +97,7 @@ from.
 
 A function can call itself. Each call has its own parameters and its own locals:
 
-```burdin
+```carrot
 fn factorial(n: u64): u64 {
     if n <= 1 {
         1
@@ -116,7 +116,7 @@ fn main() {
 Every program starts at `fn main()`. It can take no arguments, or it can return a `Result`, so that an error ends the
 program with a message:
 
-```burdin
+```carrot
 fn main(): Result<()> {
     let n = i32.parse("12")?
     println("parsed {n}")

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Audits the Rust dependencies of the Burdin compiler (issue #449).
+"""Audits the Rust dependencies of the Carrot compiler (issue #449).
 It needs no compiler, but re-verifies the license fields through `cargo metadata` when the registry
-cache is populated (set BURDIN_DEPS_REQUIRE_METADATA=1 to make that verification mandatory; CI does).
+cache is populated (set CARROT_DEPS_REQUIRE_METADATA=1 to make that verification mandatory; CI does).
 
 What it checks:
   * Cargo.lock exists, is tracked by git, and pins every external crate by name, exact version,
@@ -291,8 +291,8 @@ else:
         )
 
 if metadata_note:
-    if os.environ.get("BURDIN_DEPS_REQUIRE_METADATA") == "1":
-        add_problem(f"{metadata_note} (BURDIN_DEPS_REQUIRE_METADATA=1)")
+    if os.environ.get("CARROT_DEPS_REQUIRE_METADATA") == "1":
+        add_problem(f"{metadata_note} (CARROT_DEPS_REQUIRE_METADATA=1)")
     else:
         print(
             f"note: {metadata_note}; the license fields were not re-verified against the crates",

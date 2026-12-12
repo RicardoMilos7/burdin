@@ -7,7 +7,7 @@ hand-made `extern "C"` declarations. This page says what the package is built on
 witnesses each rule. The rule IDs are TLS1-TLS8. Phase A (issue #322) landed TLS1, TLS2, and TLS7 and the bindings; phase B (#323, #324)
 landed TLS3-TLS6: certificates and keys, the client and server configurations, the stream, and the in-process tests.
 
-> **This is an experiment, not a security claim.** Burdin is a personal, AI-assisted language experiment. The package
+> **This is an experiment, not a security claim.** Carrot is a personal, AI-assisted language experiment. The package
 > has had no audit. It keeps the verification defaults of OpenSSL on and offers no way around them except one loudly
 > named switch (TLS3), which proves it checks what it says it checks, not that it protects anything you care about.
 
@@ -15,13 +15,13 @@ landed TLS3-TLS6: certificates and keys, the client and server configurations, t
 
 TLS is provided by the operating system's TLS stack on each platform, reached through a hand-written binding and one
 engine interface (TLS2). The bindings declare the functions they use by hand, with `CPtr<T>` handles and `unsafe` at
-every call; the safe layer is Burdin code on top of them. The compiler gains no TLS code.
+every call; the safe layer is Carrot code on top of them. The compiler gains no TLS code.
 
 | Platform | Stack | Binding |
 | --- | --- | --- |
-| Windows | SChannel (`secur32.dll`), with Crypt32 for certificates and CNG (`ncrypt.dll`) for keys | `packages/tls/src/schannel.bd` |
-| Linux | the system's OpenSSL 3 (`libssl`, `libcrypto`) | `packages/tls/src/openssl.bd` |
-| macOS | OpenSSL 3 (Homebrew) until the Secure Transport backend lands | `packages/tls/src/openssl.bd` |
+| Windows | SChannel (`secur32.dll`), with Crypt32 for certificates and CNG (`ncrypt.dll`) for keys | `packages/tls/src/schannel.ct` |
+| Linux | the system's OpenSSL 3 (`libssl`, `libcrypto`) | `packages/tls/src/openssl.ct` |
+| macOS | OpenSSL 3 (Homebrew) until the Secure Transport backend lands | `packages/tls/src/openssl.ct` |
 
 Windows uses the platform's own stack, not OpenSSL. The earlier choice of OpenSSL 3 on every platform (#322) needed a
 third-party library on Windows, which #878 made the driver download; SChannel ships with Windows and needs nothing
@@ -31,7 +31,7 @@ except where TLS1a names a difference. The package reports its stack through `tl
 on Linux and macOS the OpenSSL version text, which starts with `OpenSSL 3`.
 
 The macOS Secure Transport backend is planned and not yet implemented; until it lands, macOS keeps OpenSSL 3. Native TLS
-written in Burdin is #884.
+written in Carrot is #884.
 
 Tests: `tests/s3_tls/conformance` runs on every platform (the same expected output); `tests/s3_tls/link_windows` checks
 that the Windows build reports the SChannel backend through `tls.backend()`.
@@ -56,7 +56,7 @@ is either a behavior that matches the other platforms or a named limit with its 
 ## TLS2. The engine model: memory BIOs
 
 A connection is an OpenSSL `SSL` object whose two `BIO`s are **memory BIOs** (`BIO_s_mem`, installed with
-`SSL_set_bio`). OpenSSL never sees a socket descriptor. The Burdin side moves the bytes:
+`SSL_set_bio`). OpenSSL never sees a socket descriptor. The Carrot side moves the bytes:
 
 - bytes read from the `TcpStream` are written into the connection's *input* BIO with `BIO_write`;
 - bytes OpenSSL wants to send are taken from the *output* BIO with `BIO_read` and written to the `TcpStream`;
@@ -70,7 +70,7 @@ therefore task-friendly with no helper-pool thread and no `blocking` extern func
 `Read`/`Write` pair, not only a socket. The output BIO is drained after every OpenSSL call, including the ones that
 returned success, because a successful `SSL_read` may have queued a key update or an alert.
 
-An OpenSSL object is owned by one Burdin value with a destructor, so a dropped `TlsStream` frees its `SSL` (and with it
+An OpenSSL object is owned by one Carrot value with a destructor, so a dropped `TlsStream` frees its `SSL` (and with it
 the BIOs), and a context is freed when its last connection and its configuration are gone. The error queue of OpenSSL is
 per thread, so a failing call is followed at once, with no task switch between them, by the code that drains it into a
 `TlsError` (TLS6); a task never runs a call and its error read on different threads.
@@ -308,7 +308,7 @@ OpenSSL DLLs, and does not download anything for `tls` on Windows. The OpenSSL d
 added are withdrawn: the Windows backend no longer uses OpenSSL.
 
 **The package's other rules.** A library in an unusual place is found through the linker's variables (`LIBRARY_PATH` on
-Unix, `LIB` for MSVC) or `BURDIN_CC` flags, as for any `--link-lib`. A missing library on Unix is still the linker's own
+Unix, `LIB` for MSVC) or `CARROT_CC` flags, as for any `--link-lib`. A missing library on Unix is still the linker's own
 error, which names it. A program built against OpenSSL 3 runs only where a compatible `libssl.so.3`/`libssl.3.dylib`/
 `libssl-3-x64.dll` is present; the package targets the OpenSSL 3 series (3.0 and later) and its stable ABI, and refuses at
 run time to start under an older one (`OpenSSL_version_num` below 3.0.0 is a `TlsError.Unsupported` from the first
@@ -316,7 +316,7 @@ configuration, not undefined behavior).
 
 Hand-written declarations replace a generated module because the subset is small, because the macros that matter
 (`SSL_set_tlsext_host_name`, `SSL_CTX_set_min_proto_version`) are not functions a header walker can bind, and because the
-`long` parameters need the platform rule written at the top of `openssl.bd` (a `long` parameter is passed as 64 bits and
+`long` parameters need the platform rule written at the top of `openssl.ct` (a `long` parameter is passed as 64 bits and
 a `long` result is read as 32, which is all these functions return). `tests/check_tls.py` checks that every function the file declares is exported by
 the installed `libssl` and `libcrypto` (`nm -D`; skipped where `nm` or a Unix library is missing), so a mistyped name is
 caught by CI for the functions no test happens to call. It does not compare parameter lists with the headers: OpenSSL
@@ -332,28 +332,28 @@ only.
 ## TLS8. What is not provided
 
 - **Server-side ALPN selection and SNI-based certificate selection.** Both are OpenSSL callbacks
-  (`SSL_CTX_set_alpn_select_cb`, `SSL_CTX_set_tlsext_servername_callback`), and the C bridge cannot pass a Burdin
-  function to C (a C function pointer is a `CPtr<CVoid>` the program cannot make from a Burdin function). A server
+  (`SSL_CTX_set_alpn_select_cb`, `SSL_CTX_set_tlsext_servername_callback`), and the C bridge cannot pass a Carrot
+  function to C (a C function pointer is a `CPtr<CVoid>` the program cannot make from a Carrot function). A server
   therefore speaks no ALPN and serves one certificate per configuration. The same is why an encrypted private key
   (a password callback) is refused (TLS4).
 - **Session resumption and tickets, 0-RTT / early data, renegotiation controls, OCSP stapling and revocation
   (CRL/OCSP) checks, certificate transparency, custom cipher or group lists, and key logging.** OpenSSL's defaults
   apply: its session cache and tickets are left as they are for the server, and the client does not resume.
 - **A generic transport.** `TlsStream` wraps a `TcpStream`, not any `Read + Write` (TLS5). The engine itself never sees
-  a socket, so a generic stream is a change to `stream.bd` alone once a `Drop` type can give a field back.
+  a socket, so a generic stream is a change to `stream.ct` alone once a `Drop` type can give a field back.
 - **The certificate-authority hints of a client-certificate request** (`SSL_CTX_set_client_CA_list`): a server that
   requires client certificates verifies them against its roots but does not tell the client which authorities it trusts,
   so a client with several identities cannot choose by hint (the package has one identity per configuration anyway).
 - **DTLS and QUIC.** The package is TLS over a reliable byte stream only.
 - **Hosts other than the ones OpenSSL 3 supports** (a platform without an OpenSSL 3 build), and any build that links
   OpenSSL statically.
-- **Constant-time or side-channel claims beyond what OpenSSL itself makes**, and any audit of the Burdin side.
+- **Constant-time or side-channel claims beyond what OpenSSL itself makes**, and any audit of the Carrot side.
 
 ## Tests
 
 `tests/s3_tls/link` and `tests/s3_tls/conformance` run in the conformance suite (`python3 tests/run_tests.py s3_tls`) on
 every platform CI covers, after the job installs OpenSSL. `conformance` runs clients and servers in one process over
-`127.0.0.1:0` (about 130 output lines, compared with the `//>` lines of its `src/main.bd`). Its certificates are
+`127.0.0.1:0` (about 130 output lines, compared with the `//>` lines of its `src/main.ct`). Its certificates are
 committed under `tests/s3_tls/conformance/src/certs` and read with `embed`; they are made by `tests/tls/regenerate.py`
 with the `openssl` command-line tool (a test authority, an intermediate, leaves with long validity, an expired leaf, a
 wrong-host leaf, a self-signed leaf, a client leaf, and an encrypted key). The keys are throw-away test keys, committed

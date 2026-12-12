@@ -1,6 +1,6 @@
 # Global variables: `static` and `static mut`
 
-Burdin has global variables, declared with `static` (issue #485, decision 36 in `tests/README.md`). A `static` is one
+Carrot has global variables, declared with `static` (issue #485, decision 36 in `tests/README.md`). A `static` is one
 value that lives for the whole program, in one place, and every function names it. `static mut` is the same, and may
 also be written. This page is the rule set; the tests named at the end witness each rule.
 
@@ -19,7 +19,7 @@ static mut NAME: Type = expr
 
 The initializer is evaluated at compile time by the rules of a `const` (`const-eval.md`, CE2): it may call pure
 functions and use constants, but not other statics or run-time locals. The program stores its value into the static
-before `main` runs (and before a `burdin test` body runs), in declaration order. Storing a value runs no user code and
+before `main` runs (and before a `carrot test` body runs), in declaration order. Storing a value runs no user code and
 cannot fail, and no initializer can name another static, so the order is not observable. An initializer that names a
 static is E0220. A `static` in a function body is E0302: statics are module items.
 
@@ -77,7 +77,7 @@ Reading or writing a static during compile-time evaluation, from a `const` initi
 they call, is E0224: global state is not pure. Naming a static where a constant is needed (an array length, a const
 argument) is E0251, since it is not a constant.
 
-`burdin test --interpret` does not model statics: a test that reads or writes one is skipped with the reason
+`carrot test --interpret` does not model statics: a test that reads or writes one is skipped with the reason
 (`spec/test-runner.md`, IN1), as it is for a C call.
 
 ## GL8. Diagnostics

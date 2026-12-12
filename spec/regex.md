@@ -1,7 +1,7 @@
 # Regex
 
 The regular-expression package (stage 3, issue #264; `packages/regex`). It is an ordinary official package
-(`spec/packages.md`, PKG15-PKG18) written in Burdin, so this page is the exact behavior of the patterns it accepts, the
+(`spec/packages.md`, PKG15-PKG18) written in Carrot, so this page is the exact behavior of the patterns it accepts, the
 matches it reports, and the functions a program calls. The rule IDs are RX1-RX14. `packages/regex/README.md` repeats the
 decisions for users, and `tests/regex/` and `tests/check_regex.py` witness each rule.
 
@@ -15,7 +15,7 @@ The matcher is a Pike VM: a Thompson NFA simulated over the text with one thread
 slots copied with each thread. Its running time is proportional to the pattern size times the text length, whatever
 the pattern. It never backtracks, so `(a+)+$` on a long run of `a` followed by `!` finishes in linear time. The price
 is that the features that need backtracking are rejected rather than emulated: lookahead, lookbehind, backreferences,
-atomic groups, and possessive quantifiers (RX3). The engine is written in Burdin and needs no C library, so it works
+atomic groups, and possessive quantifiers (RX3). The engine is written in Carrot and needs no C library, so it works
 wherever the compiler does (the same reasoning as CR1 in `spec/crypto.md`). Witnessed by `tests/regex/cases.tsv`
 (the `RX1 linear time` section), which the check runs under the time budget of the whole file, and by the rejected rows.
 
@@ -213,7 +213,7 @@ byte zero of the text, even when a search starts later. Witnessed by the `RX14 t
   percent-encoded (`%09` tab, `%0A` line feed, `%0D` carriage return, `%25` percent) so a field holds no tab; a line that
   begins with `#` is a comment. `tests/regex/README.md` lists the ops and the output format.
 - `tests/regex/runner` is the program that runs the rows through the package and prints one line per row.
-- `tests/check_regex.py` builds the runner against `packages/regex` through `BURDIN_PACKAGES`, compares every golden row,
+- `tests/check_regex.py` builds the runner against `packages/regex` through `CARROT_PACKAGES`, compares every golden row,
   generates random patterns and texts of the subset in which Python's `re` and this package agree, and compares their
   output row by row with `re` as the oracle. It also checks the implicit load, the official pin, and `--locked`.
 - The `test` items of `packages/regex/src/` (run by `tests/check_source_tests.py`): the `usage` test covers the public

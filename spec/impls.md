@@ -2,10 +2,10 @@
 
 An impl block on a generic type can name specific arguments, and `Drop` can be implemented for a generic type.
 Milestone 21 settles both, together with the rules for the built-in interfaces on generic types. This page is the
-exact behavior; the tests are `tests/m21_reflect/impl_*.bd`, `impl_modules/`, and `derive_conditional.bd`, and the
-Rust unit tests in `crates/burdin_sema/src/impl_match.rs` and `impl_tests.rs`. Rule IDs are IM1-IM12; IM10, impls on built-in types, is tested by `tests/m21_reflect/impl_builtin*.bd`, IM11,
-free parameters, by `tests/m21_reflect/impl_free_params*.bd`, and IM12, an interface method that is the type's own,
-by `tests/m21_reflect/impl_own_method*.bd`.
+exact behavior; the tests are `tests/m21_reflect/impl_*.ct`, `impl_modules/`, and `derive_conditional.ct`, and the
+Rust unit tests in `crates/carrot_sema/src/impl_match.rs` and `impl_tests.rs`. Rule IDs are IM1-IM12; IM10, impls on built-in types, is tested by `tests/m21_reflect/impl_builtin*.ct`, IM11,
+free parameters, by `tests/m21_reflect/impl_free_params*.ct`, and IM12, an interface method that is the type's own,
+by `tests/m21_reflect/impl_own_method*.ct`.
 
 ```
 Stack<T> { fn push(mut self, value: T) }       // every instance
@@ -45,7 +45,7 @@ interface arguments (`Stack<T>: Describe` and `Stack<i32>: Describe`; `Pair<i32,
 `Pair<A, i32>: Describe`). The later one is E0143 and is left out. `where` clauses do not make two impls apart: the
 compiler does not decide whether two bounds can hold together. Inherent methods have no such rule of their own: two
 impls that define a method of one name for one instance are E0007 at the second method, the rule that two methods of a
-type cannot share a name (`m07_generics/duplicate_member.bd`). There is no specialization: an impl on specific
+type cannot share a name (`m07_generics/duplicate_member.ct`). There is no specialization: an impl on specific
 arguments adds methods, it never replaces another impl's.
 
 ## IM5. Method resolution

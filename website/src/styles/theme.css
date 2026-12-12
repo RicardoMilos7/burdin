@@ -1,15 +1,7 @@
-/*
- * Burdin's theme. "Burdin" is Basque for iron, so the palette is cold metal: a graphite ink on a
- * steel-gray paper, with iron-oxide orange kept for a few marks only (link underlines, focus, the
- * current page, keywords, and the rail beside a program's output). Text is Schibsted Grotesk;
- * titles and code are Fragment Mono, so the headings read like the programs. Starlight reads
- * these tokens on every page, so the landing page and the docs share one palette.
- */
-
 :root {
 	--sl-font: 'Schibsted Grotesk', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
 	--sl-font-mono: 'Fragment Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
-	--burdin-display: var(--sl-font-mono);
+	--carrot-display: var(--sl-font);
 	--sl-hue-orange: 20;
 	--sl-text-h1: 2.1rem;
 	--sl-text-h2: 1.5rem;
@@ -18,197 +10,655 @@
 }
 
 :root[data-theme='dark'] {
-	--sl-color-black: #111416;
-	--sl-color-gray-7: #171b1e;
-	--sl-color-gray-6: #1f2427;
-	--sl-color-gray-5: #2c3236;
-	--sl-color-gray-4: #5d676c;
-	--sl-color-gray-3: #939ea3;
-	--sl-color-gray-2: #bcc5c8;
-	--sl-color-gray-1: #dfe4e6;
-	--sl-color-white: #f1f4f4;
+	--sl-color-black: #281e27;
+	--sl-color-gray-7: #332630;
+	--sl-color-gray-6: #42313a;
+	--sl-color-gray-5: #58414a;
+	--sl-color-gray-4: #967580;
+	--sl-color-gray-3: #d8bfc1;
+	--sl-color-gray-2: #f2dcd4;
+	--sl-color-gray-1: #ffe9dc;
+	--sl-color-white: #fff7ef;
 
-	--sl-color-accent-low: #2a1a11;
-	--sl-color-accent: #ff7a33;
-	--sl-color-accent-high: #ffb48a;
-	--sl-color-text-accent: #ff9a62;
-	--sl-color-bg-nav: #111416;
-	--sl-color-bg-sidebar: #111416;
-	--sl-color-hairline-light: #2c3236;
-	--sl-color-hairline: #23292c;
-	--sl-color-hairline-shade: #171b1e;
+	--sl-color-accent-low: #563028;
+	--sl-color-accent: #ffb478;
+	--sl-color-accent-high: #ffd6b2;
+	--sl-color-text-accent: #ffbd8c;
+	--sl-color-bg-nav: #281e27;
+	--sl-color-bg-sidebar: #281e27;
+	--sl-color-hairline-light: #58414a;
+	--sl-color-hairline: #48353e;
+	--sl-color-hairline-shade: #332630;
 
-	--burdin-oxide: #ff7a33;
-	--burdin-code-bg: #171b1e;
-	--burdin-button-bg: #f1f4f4;
-	--burdin-button-fg: #111416;
+	--carrot-oxide: #ffb478;
+	--carrot-code-bg: #332630;
+	--carrot-button-bg: #ffb478;
+	--carrot-button-fg: #281e27;
 }
 
 :root[data-theme='light'] {
-	--sl-color-black: #eef0ef;
-	--sl-color-gray-7: #e4e8e7;
-	--sl-color-gray-6: #d7dcdb;
-	--sl-color-gray-5: #c3cac9;
-	--sl-color-gray-4: #7b8588;
-	--sl-color-gray-3: #535e62;
-	--sl-color-gray-2: #343c40;
-	--sl-color-gray-1: #1d2326;
-	--sl-color-white: #111518;
+	--sl-color-black: #fff3e6;
+	--sl-color-gray-7: #ffe5cb;
+	--sl-color-gray-6: #ffdbb8;
+	--sl-color-gray-5: #e6b997;
+	--sl-color-gray-4: #987363;
+	--sl-color-gray-3: #70505b;
+	--sl-color-gray-2: #563843;
+	--sl-color-gray-1: #432934;
+	--sl-color-white: #34212e;
 
-	--sl-color-accent-low: #f6dccd;
-	--sl-color-accent: #d4470b;
-	--sl-color-accent-high: #8a2c04;
-	--sl-color-text-accent: #a83806;
-	--sl-color-bg-nav: #eef0ef;
-	--sl-color-bg-sidebar: #eef0ef;
-	--sl-color-hairline-light: #c3cac9;
-	--sl-color-hairline: #d2d8d7;
-	--sl-color-hairline-shade: #e4e8e7;
+	--sl-color-accent-low: #ffdbb8;
+	--sl-color-accent: #953808;
+	--sl-color-accent-high: #772604;
+	--sl-color-text-accent: #913306;
+	--sl-color-bg-nav: #ffe5cb;
+	--sl-color-bg-sidebar: #fff3e6;
+	--sl-color-hairline-light: #e6b997;
+	--sl-color-hairline: #ebc6a8;
+	--sl-color-hairline-shade: #ffe5cb;
 
-	--burdin-oxide: #d4470b;
-	--burdin-code-bg: #e3e7e6;
-	--burdin-button-bg: #111518;
-	--burdin-button-fg: #eef0ef;
+	--carrot-oxide: #953808;
+	--carrot-code-bg: #ffebd8;
+	--carrot-button-bg: #953808;
+	--carrot-button-fg: #fff3e6;
 }
 
-/* Headings: set in the code face at its one weight, tightened, so titles read like the programs. */
-.sl-markdown-content h1,
-.sl-markdown-content h2,
-.sl-markdown-content h3,
-h1#_top {
-	font-family: var(--burdin-display);
-	font-weight: 400;
-	letter-spacing: -0.03em;
-	line-height: 1.2;
+* {
+	box-sizing: border-box;
+}
+html {
+	scroll-padding-top: 6rem;
+	background: var(--sl-color-black);
 	color: var(--sl-color-white);
+	font: 100%/1.65 var(--sl-font);
 }
-
-.sl-markdown-content h2 {
-	margin-top: 2.4em;
-	padding-top: 0.9em;
-	border-top: 1px solid var(--sl-color-hairline-light);
+html[data-theme='dark'] {
+	color-scheme: dark;
 }
-
-/* Links in prose: ink text with an oxide underline, so color marks the link without tinting the text. */
-.sl-markdown-content a:not(:where(.not-content *)) {
-	color: var(--sl-color-white);
-	text-decoration-color: var(--burdin-oxide);
-	text-decoration-thickness: 1.5px;
-	text-underline-offset: 0.22em;
+body,
+figure,
+h1,
+h2,
+h3 {
+	margin: 0;
 }
-
-.sl-markdown-content a:not(:where(.not-content *)):hover {
-	color: var(--sl-color-text-accent);
+h1,
+h2,
+h3,
+.brand {
+	line-height: 1.12;
+	letter-spacing: -0.035em;
 }
-
-/* Inline code: a flat steel tint in the text color. */
-.sl-markdown-content :not(pre) > code {
-	padding: 0.1em 0.35em;
-	border: 0;
-	border-radius: 2px;
-	font-size: 0.9em;
-	color: var(--sl-color-white);
-	background: var(--sl-color-gray-6);
+h1 {
+	font-size: clamp(2.2rem, 4vw, 3.3rem);
 }
-
-/* Focus is always visible, in the accent. */
-:where(a, button, input, select, summary):focus-visible {
-	outline: 2px solid var(--burdin-oxide);
+h2 {
+	font-size: clamp(1.6rem, 3vw, 2.2rem);
+}
+h3 {
+	font-size: 1.25rem;
+}
+a {
+	color: inherit;
+	text-underline-offset: 0.2em;
+	text-decoration-color: var(--carrot-oxide);
+}
+a:hover,
+[aria-current],
+summary:hover,
+button:hover {
+	color: var(--carrot-oxide);
+}
+button,
+input,
+summary {
+	font: inherit;
+	color: inherit;
+	cursor: pointer;
+}
+button,
+input {
+	background: none;
+	border: none;
+	padding: 0;
+}
+:focus-visible {
+	outline: 3px solid var(--carrot-oxide);
 	outline-offset: 3px;
-	border-radius: 2px;
 }
-
-/* The header and sidebar sit on the page color, divided by a hairline, with no blur or tint. */
-header.header {
-	border-bottom-color: var(--sl-color-hairline-light);
+.skip {
+	position: fixed;
+	top: -8rem;
+	padding: 0.75rem;
+	z-index: 10;
+	background: var(--sl-color-black);
 }
-
-.site-title {
-	font-family: var(--burdin-display);
-	font-weight: 400;
-	letter-spacing: -0.03em;
-	color: var(--sl-color-white);
+.skip:focus {
+	top: 1rem;
 }
-
-/* The current sidebar entry: ink text, medium weight, and an oxide rail. No filled block. */
-.sidebar-content a[aria-current='page'],
-.sidebar-content a[aria-current='page']:hover,
-.sidebar-content a[aria-current='page']:focus {
-	color: var(--sl-color-white);
-	font-weight: 600;
-	background: transparent;
-	box-shadow: inset 2px 0 0 var(--burdin-oxide);
+header {
+	position: sticky;
+	top: 0;
+	background: var(--sl-color-black);
+	z-index: 3;
+	border-bottom: 1px solid var(--sl-color-hairline);
 }
-
-.sidebar-content .group-label {
+.bar,
+footer,
+.home {
+	width: min(74rem, 92%);
+	margin: auto;
+}
+.bar,
+.bar nav,
+.bar button,
+.brand,
+footer,
+.actions,
+form,
+.compare {
+	display: flex;
+	align-items: center;
+	gap: 1.5rem;
+}
+.bar {
+	min-height: 4.75rem;
+	font-size: 0.94rem;
+	font-weight: 500;
+}
+.brand {
+	font-size: 1.6rem;
 	font-weight: 700;
-	letter-spacing: -0.01em;
+	gap: 0.45rem;
+	margin-right: 1rem;
 }
-
-/* Callouts: a hairline frame on the page color and a colored rule, not a filled panel. */
-.starlight-aside {
-	background: transparent;
-	border: 1px solid var(--sl-color-hairline-light);
-	border-inline-start: 3px solid var(--sl-color-asides-border);
-	border-radius: 2px;
+.bar a,
+footer a,
+.chapters a,
+.outline a,
+.lesson,
+#results a {
+	text-decoration: none;
 }
-
-.starlight-aside--note {
-	--sl-color-asides-border: var(--sl-color-gray-4);
-	--sl-color-asides-text-accent: var(--sl-color-white);
+.bar [aria-current] {
+	text-decoration: underline;
+	text-decoration-thickness: 2px;
+	text-underline-offset: 0.5rem;
 }
-
-.starlight-aside--tip {
-	--sl-color-asides-border: var(--burdin-oxide);
-	--sl-color-asides-text-accent: var(--sl-color-white);
+#search {
+	margin-left: auto;
+	background: var(--sl-color-gray-7);
+	padding: 0.45rem 0.8rem;
+	border-radius: 2rem;
+	font-size: 0.88rem;
+	gap: 0.6rem;
 }
-
-/* Cards from Starlight's own components follow the same flat style. */
-.card,
-.sl-link-card {
-	border-radius: 2px;
-	box-shadow: none;
+kbd {
+	margin-left: 2rem;
+	border: 1px solid var(--sl-color-gray-5);
+	padding: 0 0.4rem;
+	border-radius: 0.35rem;
 }
-
-/* Fragment Mono draws ligatures and contextual alternates by default (=> becomes an arrow, and < >
-   change shape next to other symbols). Code must show the characters as they are typed, so both are
-   off wherever the mono face is used. */
+footer {
+	padding: 2rem 0;
+	border-top: 1px solid var(--sl-color-hairline);
+	font-size: 0.9rem;
+}
+footer a:first-child {
+	margin-right: auto;
+	font-weight: 700;
+}
+dialog {
+	width: min(92%, 40rem);
+	max-height: 80dvh;
+	padding: 1.5rem;
+	border-radius: 1.2rem;
+	border: 1px solid var(--sl-color-gray-5);
+	background: var(--sl-color-black);
+	color: inherit;
+}
+dialog::backdrop {
+	background: #24132199;
+}
+input {
+	flex: 1;
+	min-width: 0;
+	cursor: text;
+	padding: 0.5rem;
+	background: var(--sl-color-gray-7);
+}
+#results a,
+.lesson {
+	display: block;
+	padding: 1rem 0;
+	border-top: 1px solid var(--sl-color-hairline);
+}
+#results small,
+.lesson span {
+	display: block;
+	color: var(--sl-color-gray-2);
+}
+.hero,
+.topics,
+.library {
+	display: grid;
+	align-items: center;
+	gap: 5%;
+	grid-template-columns: 1fr 1fr;
+}
+.hero {
+	padding: clamp(5rem, 9vw, 8rem) 0 clamp(4rem, 8vw, 7rem);
+}
+.intro h1 {
+	font-size: clamp(5rem, 10vw, 9rem);
+	line-height: 1;
+	letter-spacing: -0.055em;
+	margin-left: -0.055em;
+}
+.intro p {
+	font-size: clamp(1.25rem, 2.1vw, 1.8rem);
+	letter-spacing: -0.035em;
+	line-height: 1.4;
+	max-width: 29ch;
+}
+.actions {
+	gap: 0.8rem;
+	margin: 2.2rem 0 1.2rem;
+}
+.actions a {
+	padding: 0.72rem 1.45rem;
+	border-radius: 3rem;
+	border: 2px solid var(--sl-color-white);
+	font-weight: bold;
+	text-decoration: none;
+}
+.actions a:first-child {
+	background: #ffad70;
+	color: #34212e;
+	border-color: #34212e;
+	box-shadow: 0 3px #34212e;
+}
+.actions a:hover {
+	background: #8addaf;
+	color: #34212e;
+}
+.intro small {
+	color: var(--sl-color-gray-2);
+}
+.garden {
+	position: relative;
+	min-width: 0;
+}
+.garden img {
+	position: absolute;
+	width: 27%;
+	height: auto;
+	right: 4%;
+	top: 0;
+	transform: translateY(-46%) rotate(9deg);
+	z-index: 1;
+}
+.window {
+	background: var(--carrot-code-bg);
+	border-radius: 1.35rem;
+	overflow: hidden;
+	border: 2px solid var(--sl-color-white);
+	box-shadow: 7px 8px 0 var(--sl-color-gray-6);
+}
+.window figcaption {
+	background: #432934;
+	color: #fff3e6;
+	padding: 0.8rem 1.5rem;
+	border-bottom: 2px solid #34212e;
+}
+.run {
+	padding: 1.1rem 1.5rem;
+	background: #332630;
+	color: #fff3e6;
+}
+.run code {
+	color: #9fe3ca;
+}
+.run pre {
+	margin: 0.3rem 0 0;
+}
+.learn {
+	background: var(--sl-color-gray-7);
+	padding: clamp(1.6rem, 4vw, 3.4rem);
+	border-radius: 2rem;
+}
+.topics {
+	grid-template-columns: repeat(3, 1fr);
+	align-items: start;
+	margin-top: 2rem;
+}
+.home p {
+	color: var(--sl-color-gray-2);
+}
+.topics p {
+	margin-bottom: 0;
+}
+.library {
+	align-items: start;
+	padding: 5rem 0;
+	grid-template-columns: 2fr 3fr;
+}
+.library p {
+	max-width: 35ch;
+}
+.library div + div a {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	gap: 0.7rem;
+	flex-wrap: wrap;
+	padding: 0.9rem 0;
+	border-bottom: 1px solid var(--sl-color-hairline);
+	text-decoration: none;
+}
+.library code {
+	color: var(--sl-color-gray-3);
+	font-size: 0.83rem;
+}
+.compare {
+	flex-wrap: wrap;
+	margin-bottom: 5rem;
+}
+.compare h2 {
+	margin-right: auto;
+}
 code,
 pre,
-kbd,
-samp,
-.expressive-code,
-.expressive-code pre,
-.expressive-code code,
-.sl-markdown-content h1,
-.sl-markdown-content h2,
-.sl-markdown-content h3,
-h1#_top,
-.site-title {
-	font-variant-ligatures: none;
-	font-feature-settings: 'liga' 0, 'calt' 0, 'dlig' 0;
+figcaption,
+kbd {
+	font-family: var(--sl-font-mono);
 }
-
-/* The header on wide screens: the title on the left, the search box in the middle of the window, and
-   the section links and switches on the right. The two outer columns share the leftover space
-   equally, so the search box sits at the exact centre; each can still grow to fit its content, so a
-   narrower window moves the box toward the left rather than overlapping the links. */
-@media (min-width: 50rem) {
-	div.header {
-		grid-template-columns: minmax(max-content, 1fr) minmax(12rem, 18rem) minmax(max-content, 1fr);
+code,
+pre,
+figcaption {
+	font-size: 0.89rem;
+	line-height: 1.65;
+}
+pre code {
+	font-size: inherit;
+}
+figure {
+	margin: 1.5rem 0;
+}
+.window figure,
+figure pre {
+	margin: 0;
+}
+figcaption {
+	padding: 0.6rem 1.3rem;
+	background: var(--sl-color-gray-6);
+	border-radius: 0.8rem 0.8rem 0 0;
+}
+figcaption + pre {
+	border-top-left-radius: 0;
+	border-top-right-radius: 0;
+}
+.astro-code {
+	padding: 1.35rem;
+	border-radius: 0.8rem;
+}
+[data-theme='dark'] .astro-code,
+[data-theme='dark'] .astro-code span {
+	color: var(--shiki-dark) !important;
+	background-color: var(--shiki-dark-bg) !important;
+}
+.reader {
+	display: grid;
+	width: min(92%, 92rem);
+	margin: 3rem auto 6rem;
+	grid-template-columns: 15rem minmax(0, 46rem) 13rem;
+	gap: 4%;
+	justify-content: center;
+	align-items: start;
+}
+article {
+	overflow-wrap: anywhere;
+	min-width: 0;
+	line-height: 1.8;
+}
+article h2 {
+	margin: 2.5rem 0 1rem;
+	font-size: 1.75rem;
+}
+article h3 {
+	margin: 2rem 0 1rem;
+}
+article a {
+	font-weight: 500;
+}
+article :not(pre) > code {
+	background: var(--sl-color-gray-7);
+	padding: 0.13em 0.3em;
+	border-radius: 0.3em;
+}
+article img {
+	max-width: 100%;
+}
+article table {
+	display: block;
+	overflow: auto;
+	border-collapse: collapse;
+	font-size: 0.93rem;
+}
+td,
+th {
+	padding: 0.65rem 0.9rem;
+	text-align: left;
+	border-bottom: 1px solid var(--sl-color-gray-5);
+	vertical-align: top;
+}
+th,
+blockquote,
+.tip,
+.platforms {
+	background: var(--sl-color-gray-7);
+}
+blockquote,
+.tip,
+.platforms {
+	margin: 1.5rem 0;
+	padding: 1rem 1.5rem;
+	border-radius: 1rem;
+}
+.platforms summary {
+	padding: 0.5rem 0;
+}
+.steps > ol > li::marker {
+	color: var(--carrot-oxide);
+	font-weight: bold;
+}
+.chapters,
+.outline {
+	position: sticky;
+	top: 6rem;
+	max-height: calc(100dvh - 7rem);
+	overflow: auto;
+	font-size: 0.91rem;
+	scrollbar-width: thin;
+	padding: 0.4rem;
+	overflow-wrap: anywhere;
+}
+.chapters summary,
+.platforms summary {
+	font-weight: 700;
+}
+.chapters details {
+	padding: 0.5rem 0;
+}
+.chapters a,
+.outline a {
+	display: block;
+	padding: 0.36rem 0.7rem;
+	line-height: 1.45;
+}
+.chapters [aria-current],
+.chapters a:hover {
+	background: var(--sl-color-gray-6);
+	border-radius: 0.6rem;
+}
+.outline {
+	font-size: 0.84rem;
+	border-left: 1px solid var(--sl-color-gray-5);
+}
+.outline strong {
+	padding-left: 0.7rem;
+}
+.pager {
+	display: flex;
+	justify-content: space-between;
+	gap: 1rem;
+	border-top: 1px solid var(--sl-color-gray-5);
+	margin-top: 1rem;
+	padding-top: 1.5rem;
+}
+.edit {
+	display: inline-block;
+	margin-top: 3rem;
+	font-size: 0.85rem;
+}
+#browse {
+	display: none;
+}
+.contents {
+	display: none;
+}
+#browse::after {
+	content: ' ＋';
+}
+#browse[aria-expanded='true']::after {
+	content: ' −';
+}
+@media (max-width: 72rem) {
+	.contents {
+		display: block;
+		margin: 1.5rem 0;
 	}
-
-	div.header > :nth-child(2) {
-		justify-content: center;
+	.contents a {
+		display: block;
+		padding: 0.25rem 1rem;
 	}
-
-	div.header > :nth-child(2) site-search,
-	div.header > :nth-child(2) button[data-open-modal] {
+	.reader {
+		grid-template-columns: 14rem minmax(0, 46rem);
+	}
+	.outline {
+		display: none;
+	}
+	.bar,
+	.bar nav {
+		gap: 1rem;
+	}
+	kbd {
+		display: none;
+	}
+}
+@media (max-width: 58rem) {
+	#search span {
+		display: none;
+	}
+	.bar nav {
+		order: 4;
 		width: 100%;
-		max-width: none;
+		justify-content: space-between;
+		padding-bottom: 0.7rem;
 	}
-
-	div.header > :last-child {
-		justify-self: end;
+	.bar {
+		flex-wrap: wrap;
+		gap: 0.6rem 1rem;
+		padding-top: 0.7rem;
 	}
+	html {
+		scroll-padding-top: 8rem;
+	}
+	.reader {
+		display: block;
+		max-width: 44rem;
+		margin-top: 1.25rem;
+	}
+	#browse:not([hidden]) {
+		display: block;
+		margin-bottom: 1rem;
+		font-weight: bold;
+	}
+	#browse:not([hidden])[aria-expanded='false'] + .chapters {
+		display: none;
+	}
+	.chapters {
+		position: static;
+		margin-bottom: 2rem;
+		max-height: 50dvh;
+	}
+	.hero,
+	.topics,
+	.library {
+		grid-template-columns: 100%;
+		gap: 2rem;
+	}
+	.hero,
+	.library {
+		padding: 3rem 0;
+	}
+	.garden {
+		margin: 4rem auto 0;
+		width: min(100%, 36rem);
+	}
+	.intro h1 {
+		font-size: clamp(5rem, 20vw, 8rem);
+	}
+	.intro p {
+		font-size: 1.5rem;
+	}
+	.compare h2 {
+		width: 100%;
+	}
+}
+@media (max-width: 35rem) {
+	.bar,
+	.bar nav,
+	footer {
+		gap: 0.65rem;
+		font-size: 0.85rem;
+	}
+	.brand {
+		margin-right: 0;
+		font-size: 1.35rem;
+	}
+	.actions a {
+		padding: 0.7rem 1rem;
+		font-size: 0.9rem;
+	}
+	.window pre,
+	.window code {
+		font-size: clamp(0.61rem, 2.85vw, 0.88rem);
+	}
+	.astro-code,
+	.run {
+		padding: 1rem;
+	}
+	article ol,
+	article ul {
+		padding-left: 1.35rem;
+	}
+}
+.copyable {
+	position: relative;
+}
+.copyable pre {
+	padding-right: 5rem;
+}
+.copyable button {
+	position: absolute;
+	top: 0.45rem;
+	right: 0.45rem;
+	border-radius: 0.45rem;
+	background: var(--sl-color-gray-6);
+	padding: 0.25rem 0.6rem;
+	font-size: 0.8rem;
+}
+figcaption + .copyable pre {
+	border-radius: 0 0 0.8rem 0.8rem;
 }

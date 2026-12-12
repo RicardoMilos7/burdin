@@ -1,8 +1,8 @@
 # args
 
-Command-line argument parsing: options, flags, counts, positionals, nested subcommands, environment fallbacks, "did you mean" suggestions, `--help`, `derive Args` for a struct, and shell completion scripts and manual pages generated from the command. It is written in pure Burdin with no compiler support (issue #561; `spec/args.md`).
+Command-line argument parsing: options, flags, counts, positionals, nested subcommands, environment fallbacks, "did you mean" suggestions, `--help`, `derive Args` for a struct, and shell completion scripts and manual pages generated from the command. It is written in pure Carrot with no compiler support (issue #561; `spec/args.md`).
 
-Version `0.1.0`. Use it with `use args`; it is an official package, so `burdin.toml` needs no entry for it. The package's own guide is [`packages/args/README.md`](../../packages/args/README.md).
+Version `0.1.0`. Use it with `use args`; it is an official package, so `carrot.toml` needs no entry for it. The package's own guide is [`packages/args/README.md`](../../packages/args/README.md).
 
 ## Requirements
 
@@ -12,7 +12,7 @@ Nothing beyond the compiler.
 
 Describes a small search command, parses the process arguments, and prints what it found. `--help` and `--version` print and exit with status 0; a usage error prints to standard error and exits with status 2.
 
-```burdin
+```carrot
 use args
 use args.{Arg, Command}
 
@@ -35,11 +35,11 @@ fn main() {
 }
 ```
 
-Save it as `main.bd` and run it with `burdin run main.bd`, or copy the body into a package that declares `use args`. Every example in the package's doc comments is also compiled and run by `burdin test --doc`.
+Save it as `main.ct` and run it with `carrot run main.ct`, or copy the body into a package that declares `use args`. Every example in the package's doc comments is also compiled and run by `carrot test --doc`.
 
 ## Surface
 
-Every public item and public method, in source order. Names are shown as `burdin doc` shows them: an item is `module.Name`, and the package root re-exports the types and functions (`use args.{Command}`), so they are also reached from the root. Each row's summary is the first sentence of the item's doc comment; the full text and the examples are on the generated site.
+Every public item and public method, in source order. Names are shown as `carrot doc` shows them: an item is `module.Name`, and the package root re-exports the types and functions (`use args.{Command}`), so they are also reached from the root. Each row's summary is the first sentence of the item's doc comment; the full text and the examples are on the generated site.
 
 | Item | Signature | Summary |
 | --- | --- | --- |

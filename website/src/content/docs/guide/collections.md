@@ -3,7 +3,7 @@ title: Collections
 description: List, Map, Set, Deque, arrays, and slices, with the rules for reading, changing, and consuming them.
 ---
 
-Burdin's standard collections own their elements. A `List` owns its items, a `Map` owns its keys and values, and when the
+Carrot's standard collections own their elements. A `List` owns its items, a `Map` owns its keys and values, and when the
 collection is dropped, so are they. This chapter shows the common operations.
 
 ## Arrays and slices
@@ -11,7 +11,7 @@ collection is dropped, so are they. This chapter shows the common operations.
 An array has a fixed length. Its type includes the length: `[i32; 3]`. A slice is a view of part of an array or a list,
 written `[i32]`, and a range makes one: `xs[1..3]` is the elements at positions 1 and 2.
 
-```burdin
+```carrot
 fn total(xs: [i32]): i32 {
     let mut sum = 0
     for x in xs {
@@ -33,7 +33,7 @@ A function that accepts `[i32]` works with any part of any array. A range that g
 
 `List<T>` is a growable array. Create one with `List<T>.new()`, then add to it:
 
-```burdin
+```carrot
 fn main() {
     let mut xs = List<i32>.new()
     xs.push(10)
@@ -69,7 +69,7 @@ before it, so a run of equal keys is reduced to its first element.
 that derives `Eq` and `Hash` qualify. `insert` takes the key and the value, while a lookup borrows the key, so it is
 passed with `&`. `get` returns an `Option` of a reference to the value:
 
-```burdin
+```carrot
 fn main() {
     let mut ages = Map<String, i32>.new()
     ages.insert(String.from("ana"), 31)
@@ -94,7 +94,7 @@ To take the entries out instead, call `into_iter()`, which moves each key and va
 
 `Set<T>` holds each value once. It uses the same key rules as a map:
 
-```burdin
+```carrot
 fn main() {
     let mut seen = Set<i32>.new()
     seen.insert(3)
@@ -109,7 +109,7 @@ fn main() {
 
 `Deque<T>` is a double-ended queue. It is fast to add or remove at either end:
 
-```burdin
+```carrot
 fn main() {
     let mut q = Deque<i32>.new()
     q.push_back(1)

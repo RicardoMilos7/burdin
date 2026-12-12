@@ -2,9 +2,9 @@
 """Checks the `watch` official package (stage 3, issue #592).
 
 Runs:
-  * `burdin test packages/watch` (debug and --release)
+  * `carrot test packages/watch` (debug and --release)
   * Fixture-driven conformance driver using `use watch` (verifying implicit
-    official-package resolution, `burdin.lock` pinning with `source = "official"`,
+    official-package resolution, `carrot.lock` pinning with `source = "official"`,
     debounce and rename-pairing fixtures, and live native + poll watching).
 """
 
@@ -219,42 +219,42 @@ def run(cmd: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess:
 
 
 def main() -> int:
-    burdin = harness.require_burdin()
+    carrot = harness.require_carrot()
     pkg = PACKAGES / "watch"
 
     for profile in ("debug", "release"):
-        cmd = [str(burdin), "test", str(pkg)]
+        cmd = [str(carrot), "test", str(pkg)]
         if profile == "release":
             cmd.append("--release")
         r = run(cmd)
         check(
             r.returncode == 0,
-            f"burdin test packages/watch ({profile}) failed:\n{r.stdout}\n{r.stderr}",
+            f"carrot test packages/watch ({profile}) failed:\n{r.stdout}\n{r.stderr}",
         )
 
-    with tempfile.TemporaryDirectory(prefix="burdin-watch-check-") as td:
+    with tempfile.TemporaryDirectory(prefix="carrot-watch-check-") as td:
         work = Path(td)
-        (work / "burdin.toml").write_text(
+        (work / "carrot.toml").write_text(
             '[package]\nname = "watch_check"\nversion = "0.1.0"\nedition = "2027"\n',
             encoding="utf-8",
         )
         src = work / "src"
         src.mkdir()
-        (src / "main.bd").write_text(PROGRAM, encoding="utf-8")
+        (src / "main.ct").write_text(PROGRAM, encoding="utf-8")
 
         exe = work / ("watch_check.exe" if sys.platform == "win32" else "watch_check")
-        build = run([str(burdin), "build", str(work), "-o", str(exe)], cwd=work)
+        build = run([str(carrot), "build", str(work), "-o", str(exe)], cwd=work)
         check(
             build.returncode == 0,
             f"conformance driver build failed:\n{build.stdout}\n{build.stderr}",
         )
 
-        lock_path = work / "burdin.lock"
-        check(lock_path.exists(), "burdin.lock was not created")
+        lock_path = work / "carrot.lock"
+        check(lock_path.exists(), "carrot.lock was not created")
         if lock_path.exists():
             lock_text = lock_path.read_text(encoding="utf-8")
-            check('name = "watch"' in lock_text, "burdin.lock missing watch entry")
-            check('source = "official"' in lock_text, "burdin.lock missing source = official")
+            check('name = "watch"' in lock_text, "carrot.lock missing watch entry")
+            check('source = "official"' in lock_text, "carrot.lock missing source = official")
 
         check(exe.exists(), f"conformance binary not produced at {exe}")
         if exe.exists():

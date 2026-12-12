@@ -1,9 +1,9 @@
 ---
 title: Coming from Python
-description: How Python's everyday code maps onto Burdin, with the types, the integers, and the errors made explicit.
+description: How Python's everyday code maps onto Carrot, with the types, the integers, and the errors made explicit.
 ---
 
-Python programmers will find Burdin's reading experience familiar: interpolated strings, `for` loops over collections,
+Python programmers will find Carrot's reading experience familiar: interpolated strings, `for` loops over collections,
 small functions, and little ceremony. What changes is that every value has a type the compiler knows before the program
 runs, and that failures are values you handle, not exceptions that unwind the stack.
 
@@ -22,9 +22,9 @@ def count_evens(numbers):
 print(f"{count_evens([1, 2, 3, 4])} even numbers")
 ```
 
-Burdin:
+Carrot:
 
-```burdin
+```carrot
 fn count_evens(numbers: [i32]): i32 {
     let mut total = 0
     for n in numbers {
@@ -47,7 +47,7 @@ string literal with braces is interpolated.
 
 ## Vocabulary
 
-| Python | Burdin | Notes |
+| Python | Carrot | Notes |
 | --- | --- | --- |
 | `def f(x):` | `fn f(x: i32): i32 { ... }` | Types and the return type are declared. |
 | `print(x)` | `println(x)` | |
@@ -82,18 +82,18 @@ string literal with braces is interpolated.
 
 ## Integers and division
 
-Python integers never overflow. Burdin integers are fixed size: `i32` by default, and `i64` or `i128` when a value is
+Python integers never overflow. Carrot integers are fixed size: `i32` by default, and `i64` or `i128` when a value is
 bigger. An overflow stops a debug build with a panic, so the program does not quietly produce the wrong number.
 
 Division and remainder truncate toward zero, which is the C rule, not Python's:
 
-```burdin
+```carrot
 fn main() {
     println("{-7 / 2} {-7 % 3}")
 }
 ```
 
-`-7 / 2` is `-3` in Burdin. In Python, `-7 // 2` is `-4`, because `//` rounds down. Burdin's `/` on integers always rounds
+`-7 / 2` is `-3` in Carrot. In Python, `-7 // 2` is `-4`, because `//` rounds down. Carrot's `/` on integers always rounds
 toward zero, and `%` takes the sign of the dividend, so `-7 % 3` is `-1`.
 
 ## Indexing
@@ -103,14 +103,14 @@ Indexes are `usize`, so there is no negative indexing. `xs[-1]` is a compile err
 
 ## Strings
 
-A Python `str` is immutable. A Burdin `String` is owned and can change, with `push_str` and `push`, and a `str` is a
+A Python `str` is immutable. A Carrot `String` is owned and can change, with `push_str` and `push`, and a `str` is a
 read-only view of text. A function that only reads text takes a `str`, and it accepts a `String` without a copy.
 
 ## Errors
 
-Python raises exceptions and catches them far away. Burdin returns errors as values:
+Python raises exceptions and catches them far away. Carrot returns errors as values:
 
-```burdin
+```carrot
 fn parse_age(text: str): Result<i32, ParseIntError> {
     let age = i32.parse(text)?
     Result.Ok(age)
@@ -133,7 +133,7 @@ Python, but it is visible at every call. The [errors chapter](/guide/errors/) co
 A Python class with methods becomes a struct and a block of methods. There is no inheritance. Shared behavior goes in an
 interface, and a type says it implements the interface:
 
-```burdin
+```carrot
 struct Account {
     owner: String
     balance: i32
@@ -157,7 +157,7 @@ fn main() {
 ```
 
 Notice that `deposit` takes `&mut self`, and the call `a.deposit(50)` is on a `let mut` binding. Python lets you change
-anything anywhere. Burdin asks you to say, in two places, where a value changes.
+anything anywhere. Carrot asks you to say, in two places, where a value changes.
 
 ## Things to expect
 
@@ -167,4 +167,4 @@ anything anywhere. Burdin asks you to say, in two places, where a value changes.
   the rules.
 - **Types are inferred inside a function**, so `let x = 1` is an `i32` and you rarely write types inside a body. The
   signature is where types are written.
-- **No REPL habits carry over directly.** Use `burdin repl` for quick experiments, or a test block.
+- **No REPL habits carry over directly.** Use `carrot repl` for quick experiments, or a test block.

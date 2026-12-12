@@ -1,15 +1,15 @@
 # Build scripts
 
-Milestone 22 adds `build.bd`, a program a package runs before compilation to generate sources or bind C headers.
+Milestone 22 adds `build.ct`, a program a package runs before compilation to generate sources or bind C headers.
 This page is the exact behavior; the tests are `tests/m22_build/`. Rule IDs are BS1-BS8. The decisions it records
 (issue #174) are: the entry package's own script is trusted and a dependency's needs an explicit `[build] allow`
-grant, a script is an ordinary Burdin program run with the package and output directories as arguments, generated
+grant, a script is an ordinary Carrot program run with the package and output directories as arguments, generated
 modules are loaded from `<out>/src`, and reruns are decided by a content-keyed per-package/per-profile cache.
 
 ## BS1. What a build script is
 
-`build.bd` is an optional file next to a package's `burdin.toml`. It is **not** a module of the package and is not
-part of the program: it is a standalone Burdin program with its own `fn main`, compiled by the driver as a one-file
+`build.ct` is an optional file next to a package's `carrot.toml`. It is **not** a module of the package and is not
+part of the program: it is a standalone Carrot program with its own `fn main`, compiled by the driver as a one-file
 target and run before the package's sources are read. It has the standard library, no imports of the package, and
 the ordinary `main` rules (unit, or `Result<T>` with the `main` printing an `Result.Err`). A one-file target has no package
 directory and therefore no script; the embedded standard library has none either.
@@ -20,8 +20,8 @@ Only the entry package and the packages loaded as its dependencies can have scri
 
 Running a script is arbitrary code execution, so the trust boundary is the manifest:
 
-- The **entry package's** own `build.bd` is trusted and runs without a grant.
-- A **dependency's** `build.bd` runs only when the entry package's manifest names that package in a `[build]`
+- The **entry package's** own `build.ct` is trusted and runs without a grant.
+- A **dependency's** `build.ct` runs only when the entry package's manifest names that package in a `[build]`
   section:
 
   ```toml
@@ -29,12 +29,12 @@ Running a script is arbitrary code execution, so the trust boundary is the manif
   allow = ["lib", "crypto"]
   ```
 
-  Every package in the build that has a `build.bd` and is not the entry package must be named, including a
+  Every package in the build that has a `build.ct` and is not the entry package must be named, including a
   transitive dependency. Otherwise the build stops before any script runs with E0260 at the entry package's first
   source line.
 - An `allow` entry that names no dependency in the build is also E0260, so a typo cannot silently disable a grant.
-  An allowed dependency without a `build.bd` is harmless.
-- When `burdin test -p <name>` selects a package, that package is the entry package for its own compilation, so its
+  An allowed dependency without a `build.ct` is harmless.
+- When `carrot test -p <name>` selects a package, that package is the entry package for its own compilation, so its
   script is trusted and its own `[build] allow` list controls its dependencies.
 
 The grant is per build, not stored: deleting the line stops the script from running. A dependency's manifest cannot
@@ -42,33 +42,33 @@ grant itself or another package; only the entry package decides.
 
 ## BS3. Running the script
 
-The driver compiles `build.bd` in the same profile as the build (`dev` by default; `--release` is `--profile
+The driver compiles `build.ct` in the same profile as the build (`dev` by default; `--release` is `--profile
 release`, [`spec/profiles.md`](profiles.md)), then runs it:
 
 - working directory: the package directory;
 - `argv[1]`: the package directory (absolute);
 - `argv[2]`: the output directory (absolute);
-- `PATH`: the directory of the running `burdin` executable first, so the script finds the same compiler (and
-  `burdin bindgen`, BS7);
-- environment: `BURDIN_MANIFEST_DIR`, `BURDIN_OUT_DIR`, `BURDIN_PROFILE` (the profile's output directory: `debug`,
-  `release`, or a custom profile's name), and `BURDIN` (the
+- `PATH`: the directory of the running `carrot` executable first, so the script finds the same compiler (and
+  `carrot bindgen`, BS7);
+- environment: `CARROT_MANIFEST_DIR`, `CARROT_OUT_DIR`, `CARROT_PROFILE` (the profile's output directory: `debug`,
+  `release`, or a custom profile's name), and `CARROT` (the
   driver's path), in addition to the inherited environment;
-- standard output and standard error: forwarded to the compiler's **stderr**, never its stdout, so `burdin run`'s
+- standard output and standard error: forwarded to the compiler's **stderr**, never its stdout, so `carrot run`'s
   program output stays exact.
 
-The output directory is `<package>/target/burdin/<profile>`. The driver creates it, recreates its `src/` directory
+The output directory is `<package>/target/carrot/<profile>`. The driver creates it, recreates its `src/` directory
 before every script run (so a stale generated module cannot survive), and leaves the script's other files alone. The
 script may write anywhere its process can; only `src/` is read by the compiler (BS4).
 
 A script that does not compile, cannot be started, or ends with a non-zero status fails the build with E0261. The
-script's own diagnostics are reported for `build.bd` first; E0261 is reported at the entry package's first source
+script's own diagnostics are reported for `build.ct` first; E0261 is reported at the entry package's first source
 line and names the package.
 
 ```
 fn main() {
     let args = env.args()      // argv, program name first
     let out = args[2]
-    match write_file("{out}/src/generated.bd", "const ANSWER: i32 = 42\n") {
+    match write_file("{out}/src/generated.ct", "const ANSWER: i32 = 42\n") {
         Result.Ok(_) => {}
         Result.Err(_) => panic("cannot write the generated module"),
     }
@@ -77,8 +77,8 @@ fn main() {
 
 ## BS4. Generated modules
 
-Every `.bd` file under `<out>/src/` becomes a module of the package, with the same path it would have under the
-package's own `src/`: `<out>/src/generated.bd` is module `generated`, and `<out>/src/geometry/shapes.bd` is
+Every `.ct` file under `<out>/src/` becomes a module of the package, with the same path it would have under the
+package's own `src/`: `<out>/src/generated.ct` is module `generated`, and `<out>/src/geometry/shapes.ct` is
 `geometry.shapes`. Generated modules are ordinary modules: they can be imported, can import each other and the
 package's source modules, and are visible to another package like any other module: by their path
 (`use lib.generated.X`), or through the root when it re-exports them (`use lib.X` when the root has
@@ -86,7 +86,7 @@ package's source modules, and are visible to another package like any other modu
 
 - A generated module whose path repeats a source module's path is E0262: a script may add module names, never
   replace the package's own source.
-- A generated path that is not a Burdin identifier (a folder or file stem) is E0262.
+- A generated path that is not a Carrot identifier (a folder or file stem) is E0262.
 - A package still needs at least one source module under `src/`; generation adds modules, it does not replace the
   package.
 - Moving generated files into the source tree is not supported and not tracked; a script writes only to its output
@@ -97,7 +97,7 @@ package's source modules, and are visible to another package like any other modu
 The driver reruns a script only when its inputs changed. The cache lives in `<out>/build.key` and is keyed per
 package and profile settings (`spec/profiles.md`, BP6). The key contains the hashes of:
 
-- `build.bd` and `burdin.toml`;
+- `build.ct` and `carrot.toml`;
 - the compiler binary (its version, commit, LLVM version, length, and modification time), so rebuilding the compiler
   reruns the script;
 - every input the script declared in `<out>/inputs` (one path per line, relative to the package directory or
@@ -130,16 +130,16 @@ rather than one expression. They are preceded by any diagnostics of the script i
 
 ## BS7. `bindgen` from a build script
 
-A build script may invoke the full `burdin bindgen`, which reads the C header through libclang and writes a Burdin
+A build script may invoke the full `carrot bindgen`, which reads the C header through libclang and writes a Carrot
 module of raw declarations: `extern "C"` prototypes, `repr(C)` structs with a compile-time layout check, typedefs,
 enumerations, constants from object-like macros, and C wrappers for `static inline` functions
 ([`spec/bindgen.md`](bindgen.md)). Nothing about the tool changes when a script runs it; the driver has already put
-`burdin` first on `PATH`, and the script's working directory is its package, so relative paths resolve there.
+`carrot` first on `PATH`, and the script's working directory is its package, so relative paths resolve there.
 
 The script invokes it through `process.run` and passes the failure on:
 
 ```
-match process.run("burdin bindgen c/strings.h --out \"{out}/src/bindings.bd\"") {
+match process.run("carrot bindgen c/strings.h --out \"{out}/src/bindings.ct\"") {
     Result.Ok(0) => {}
     Result.Ok(code) => process.exit(code)
     Result.Err(_) => process.exit(1)
@@ -175,15 +175,15 @@ interrupted run is never treated as fresh.
 | `script_failure` | compile-fail E0261 | a script that exits non-zero |
 | `script_compile_error` | compile-fail E0261 | a script with a source error |
 | `generated_conflict` | compile-fail E0262 | a generated module that repeats the source `main` module |
-| `generated_test` | burdin-test | a `test` block in a generated module runs with `burdin test` |
-| `bindgen` | run | a script invokes `burdin bindgen`; the generated constants, struct size, enum, and libc `strlen` all work |
+| `generated_test` | carrot-test | a `test` block in a generated module runs with `carrot test` |
+| `bindgen` | run | a script invokes `carrot bindgen`; the generated constants, struct size, enum, and libc `strlen` all work |
 
 The cache logic the conformance suite cannot observe in one run (content keys, a changed or deleted input or output,
 the profile, a missing declared input, the merge and its conflict, and a directory input's recursive hash) is covered
-by unit tests in `crates/burdin_driver/src/build.rs` and black-box by `tests/check_build_scripts.py` (rerun and reuse,
+by unit tests in `crates/carrot_driver/src/build.rs` and black-box by `tests/check_build_scripts.py` (rerun and reuse,
 touching, a directory input, `--emit-deps`, and the `bindgen` command line). The driver/CLI suite
-`crates/burdin_driver/tests/build_scripts.rs` drives the `burdin` binary over fixture packages and covers the success
+`crates/carrot_driver/tests/build_scripts.rs` drives the `carrot` binary over fixture packages and covers the success
 path and every failure path with its code and exit status, the stdout/stderr split, the documented arguments and
-environment, every rerun rule, and the dependency grant (including `burdin test -p`, where the selected package is the
+environment, every rerun rule, and the dependency grant (including `carrot test -p`, where the selected package is the
 entry and its own script is trusted); `cargo test --workspace` runs it. The generator itself is covered by
 `tests/check_bindgen.py` (`spec/bindgen.md`).

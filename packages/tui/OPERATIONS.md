@@ -39,4 +39,4 @@ The separate `AdvancedBackend` interface leaves basic `Backend` implementations
 unchanged. Provide cell dimensions via `operation_size`, advertise only operations
 you support, and return `None` for unavailable pixel or cursor queries. The
 dispatcher checks capabilities and clips requests before calling `execute`.
-See [the recording example](examples/operations.bd).
+See [the recording example](examples/operations.ct).

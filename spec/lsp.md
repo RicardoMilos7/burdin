@@ -1,18 +1,18 @@
 # The language server
 
-`burdin lsp` is the Burdin language server (stage 3; issue #242 and its sub-issues #309-#313, #365-#376, #470, and
+`carrot lsp` is the Carrot language server (stage 3; issue #242 and its sub-issues #309-#313, #365-#376, #470, and
 #662; completion, snippets, and the built-ins in #819-#824; arrays and slices in #1039; completion beside errors in #1015). It speaks the Language Server Protocol 3.17 over standard input and output and answers every request from the
 query-based compiler library (`spec/query.md`), so an editor sees exactly the diagnostics, types, and names the command
 line does. This file is the exact behavior, with a rule ID for each point and the tests that cover it.
 
-The server lives in `crates/burdin_lsp`. `burdin lsp` runs it from the driver; the crate's own `burdin-lsp` binary is the
+The server lives in `crates/carrot_lsp`. `carrot lsp` runs it from the driver; the crate's own `carrot-lsp` binary is the
 same server without the LLVM back end, which the integration tests start. The tests are black-box: each one starts the
-binary as a child process and talks JSON-RPC to it through the client in `crates/burdin_lsp/tests/common/mod.rs`, with
-the fixtures under `crates/burdin_lsp/tests/fixtures/` copied to a fresh temporary directory, and compares structured
-answers with golden files in `crates/burdin_lsp/tests/golden/` (`BURDIN_LSP_UPDATE=1` rewrites them; paths are
+binary as a child process and talks JSON-RPC to it through the client in `crates/carrot_lsp/tests/common/mod.rs`, with
+the fixtures under `crates/carrot_lsp/tests/fixtures/` copied to a fresh temporary directory, and compares structured
+answers with golden files in `crates/carrot_lsp/tests/golden/` (`CARROT_LSP_UPDATE=1` rewrites them; paths are
 written `ROOT/...` and the standard library `STD/...`, so the goldens hold on every platform). The unit tests inside the
 crate cover the JSON value, the framing, position conversion, the file index, and the text mapping of stale analyses.
-`tests/check_lsp.py` drives the real `burdin lsp` binary, including a test run through a lens. Every test file starts
+`tests/check_lsp.py` drives the real `carrot lsp` binary, including a test run through a lens. Every test file starts
 with the rule IDs it covers.
 
 ## The decision (issue #365)
@@ -22,7 +22,7 @@ with the rule IDs it covers.
   rest of the compiler does not use. It links the query library, the formatter, and the linter, and never LLVM.
 - **Transport.** Standard input and output only (`--stdio` is accepted and changes nothing). No socket or pipe
   transport: every editor the project targets starts a server as a child process.
-- **Command.** Editors run `burdin lsp`. The `burdin.path` setting (LS5) names another `burdin` for the test lenses.
+- **Command.** Editors run `carrot lsp`. The `carrot.path` setting (LS5) names another `carrot` for the test lenses.
 - **Threads.** The query database is not thread-safe (`Rc` and `RefCell`), so one thread owns every database and
   answers requests in order. A reader thread takes messages off the input, records cancellations, and stops a running
   analysis; test runs happen on worker threads (LS19).
@@ -30,8 +30,8 @@ with the rule IDs it covers.
   Neovim (0.10 and later) and Helix through their built-in clients, configured as `editors/README.md` shows. Anything
   else that speaks LSP over stdio works the same way. LS20 lists what is checked automatically and what is a manual
   checklist.
-- **Test path.** `cargo test -p burdin_lsp` (the integration tests above, in CI's Rust job on every platform) and
-  `python3 tests/check_lsp.py` (the driver's `burdin lsp`, in CI's LLVM jobs).
+- **Test path.** `cargo test -p carrot_lsp` (the integration tests above, in CI's Rust job on every platform) and
+  `python3 tests/check_lsp.py` (the driver's `carrot lsp`, in CI's LLVM jobs).
 
 ## Transport and lifecycle
 
@@ -63,9 +63,9 @@ Tests: `positions_count_utf16_units_or_utf8_bytes_as_negotiated`,
 ## Packages and workspaces
 
 **LS4. One database per package.** A file belongs to the package of the nearest directory above it with a
-`burdin.toml`, or, with none, is a package of one file. Each package root has one query database (`spec/query.md`),
-loaded the way `burdin test` loads a package, so `test` blocks are checked. The workspace folders' packages are
-discovered when the client is initialized (a folder's own `burdin.toml`, and those in its subdirectories up to four
+`carrot.toml`, or, with none, is a package of one file. Each package root has one query database (`spec/query.md`),
+loaded the way `carrot test` loads a package, so `test` blocks are checked. The workspace folders' packages are
+discovered when the client is initialized (a folder's own `carrot.toml`, and those in its subdirectories up to four
 levels down, skipping hidden directories, `target`, and `node_modules`), and their query databases load lazily on demand
 when a file opens or is queried (issue #1099). Background analysis runs only for active packages (those with at least
 one open document), `workspace/symbol` scans unloaded workspace packages syntactically without creating a database or
@@ -74,10 +74,10 @@ inactive packages with no open documents are evicted in LRU order beyond a small
 dependencies are part of its database, and
 an edit in one is applied to every database that contains the file, so the packages that depend on it see the change.
 The memo of the query library means an edit re-checks only the bodies it can affect: the bodies of a dependency are
-reused, not checked again, after an edit of the package that uses it (`burdin/status` reports the bodies the last
+reused, not checked again, after an edit of the package that uses it (`carrot/status` reports the bodies the last
 analysis checked). Workspace folders can be added and removed (`workspace/didChangeWorkspaceFolders`); a removed
-folder's packages are dropped unless a file of theirs is open. The server registers a watcher for `**/*.bd` and
-`**/burdin.toml` when the client allows dynamic registration: a module created or deleted on disk reloads its package,
+folder's packages are dropped unless a file of theirs is open. The server registers a watcher for `**/*.ct` and
+`**/carrot.toml` when the client allows dynamic registration: a module created or deleted on disk reloads its package,
 a changed manifest reloads the packages that use it, and a changed file that is not open replaces its text.
 
 An official package needs no manifest entry (`spec/packages.md`, PKG15), so the server loads it the way the compiler
@@ -91,8 +91,8 @@ where it lives in `packages/` with each of its modules as a document, is analyze
 compiler error (issue #1087): `csv_has_no_false_e0003_on_result_variants`,
 `http_and_its_official_tls_dependency_are_analyzed_promptly`, `every_official_package_opens_without_a_compiler_error`.
 
-**LS5. Configuration.** The settings live under `burdin` and arrive as `initializationOptions`, in
-`workspace/didChangeConfiguration`, or, when that notification carries no `burdin` settings and the client supports
+**LS5. Configuration.** The settings live under `carrot` and arrive as `initializationOptions`, in
+`workspace/didChangeConfiguration`, or, when that notification carries no `carrot` settings and the client supports
 `workspace/configuration`, from a request the server sends. A key that is absent keeps its value.
 
 | Setting | Default | Meaning |
@@ -100,11 +100,11 @@ compiler error (issue #1087): `csv_has_no_false_e0003_on_result_variants`,
 | `inlayHints.types` | `true` | the inferred type after a `let` name without one |
 | `inlayHints.parameterNames` | `true` | the parameter's name before a positional argument |
 | `inlayHints.ownership` | `false` | the ownership lens: moves and implicit drops (`spec/check.md`, CK10) |
-| `diagnostics.lints` | `true` | publish `burdin lint` diagnostics too (LS7) |
+| `diagnostics.lints` | `true` | publish `carrot lint` diagnostics too (LS7) |
 | `diagnostics.debounceMs` | `200` | the quiet time after an edit before the analysis (at most 10000) |
 | `formatting.enabled` | `true` | answer formatting requests (LS15) |
 | `codeLens.enabled` | `true` | show the lenses (LS19) |
-| `path` | `""` | the `burdin` a lens runs; empty means this executable when it is `burdin`, else `burdin` on `PATH` |
+| `path` | `""` | the `carrot` a lens runs; empty means this executable when it is `carrot`, else `carrot` on `PATH` |
 | `features` | `[]` | package features to enable when loading packages (`--features`, `spec/packages.md` PKG29) |
 | `noDefaultFeatures` | `false` | disable the entry package's `default` feature (`--no-default-features`, PKG29) |
 | `allFeatures` | `false` | enable every declared feature and optional dependency (`--all-features`, PKG29) |
@@ -115,7 +115,7 @@ generated `features` module reflect the new selection; standalone files outside 
 Tests: `lints_are_published_unless_turned_off`, `configuration_is_pulled_when_the_client_only_says_it_changed`,
 `inlay_hints_for_types_and_parameter_names_can_be_turned_off`, `the_ownership_lens_shows_moves_and_drops_and_a_hover_lists_them`,
 `lenses_run_and_debug_tests_and_main_with_exact_command_lines`,
-`formatting_matches_burdin_fmt_and_refuses_a_file_that_does_not_parse`,
+`formatting_matches_carrot_fmt_and_refuses_a_file_that_does_not_parse`,
 `feature_settings_in_initialization_options_control_features_and_optional_deps`,
 `feature_settings_can_be_changed_at_runtime`.
 
@@ -137,9 +137,9 @@ every file whose diagnostics went away. A publication carries the document's ver
 newer edit is cancelled, never published: rapid edits publish once, for the last version. Each diagnostic has the
 compiler's code (`E....`, a link to the error reference as `codeDescription`), severity, message, the span the compiler
 reports (in the negotiated encoding), and the related locations as `relatedInformation`. Every error of a file is
-published, not the first (CLAUDE.md, "Report every error in a file"). On a program that compiles, `burdin lint` runs
+published, not the first (CLAUDE.md, "Report every error in a file"). On a program that compiles, `carrot lint` runs
 with the levels of the package manifest's `[lint]` table and its diagnostics are published with source
-`burdin lint`; unused imports, variables, and code carry the `Unnecessary` tag. A file outside every package and
+`carrot lint`; unused imports, variables, and code carry the `Unnecessary` tag. A file outside every package and
 every folder is analyzed alone; closing it clears its diagnostics. A package whose manifest does not load reports
 `cannot load the package: ...` at the start of each of its open files, and is loaded again when the manifest changes.
 Tests: `every_error_of_a_file_is_published_with_its_code_and_span` (`broken-diagnostics.json`),
@@ -160,10 +160,10 @@ the one nearest to the file (TT13). The quick fix for E0305 writes `Option.Some`
 suggestion the compiler gives. A name of the
 standard library opens a copy of its source materialized under the temporary directory. The standard library is part of
 every package's database (embedded, read-only, and memoized like a dependency: an edit never checks it again). The
-compiler's built-ins have no Burdin source (`println`, `format`, `panic`, the built-in types, and their compiler-provided
+compiler's built-ins have no Carrot source (`println`, `format`, `panic`, the built-in types, and their compiler-provided
 methods such as `String.new`, `str.len`, `i32.to_string`, `List.push`); their declarations, with a doc comment each,
-are written once, without bodies, in `std/src/builtins.bd` (the compiler never loads it; `spec/stdlib.md`, "Compiler-known
-types"). The server parses that file like a standard-library module and materializes it as `builtins.bd` beside the
+are written once, without bodies, in `std/src/builtins.ct` (the compiler never loads it; `spec/stdlib.md`, "Compiler-known
+types"). The server parses that file like a standard-library module and materializes it as `builtins.ct` beside the
 others (`builtins.rs` holds no table), and a definition lands there. The same declarations answer hover, signature help, and completion; the file is never
 compiled, and its names cannot be renamed. A keyword, literal, or comment
 has no definition (`null`). When the latest analysis has no program (the file does not parse), the last analysis that
@@ -258,8 +258,8 @@ Tests: `hover_shows_signatures_types_and_docs`, `hover_shows_the_callee_of_an_in
   comes from the last analysis with a program and the receiver's declaration (or its spelling, for a literal).
   An array or a slice (`[T; N]`, `[T]`, `&[T]`; issue #1039) has the methods of `[T]`: the ones the compiler
   implements (`len`, `iter`, `get`, `last`, `to_list`, `swap`, `fill`, `copy_from_slice`, `clone_from_slice`, `chunks`,
-  `chunks_exact`, `windows`, and, for an array only, `iter_mut`; `spec/stdlib.md`, "Slices"), declared in `builtins.bd`
-  under the owners `[T]` and `[T; N]`, and the extension methods of `std/src/slice.bd`, whose owner is the receiver as
+  `chunks_exact`, `windows`, and, for an array only, `iter_mut`; `spec/stdlib.md`, "Slices"), declared in `builtins.ct`
+  under the owners `[T]` and `[T; N]`, and the extension methods of `std/src/slice.ct`, whose owner is the receiver as
   written (`[T]`, `[[T]]`, `[u8]`, `[String]`, `[str]`) and which fit when the element does (a one-capital-letter
   name is a type parameter and fits any element, so `[u8].is_ascii` is offered on `[u8]` only and `[T].first` on every
   slice). An array also has `clone` and `cmp`; a slice is an `Iterator` (`spec/iterators.md`, IT5), so it has the
@@ -278,7 +278,7 @@ Tests: `hover_shows_signatures_types_and_docs`, `hover_shows_the_callee_of_an_in
   T: Ord`, `fn cloned<U: Clone>(self): ClonedIter<Self, U> where Self: Iterator<&U>`), with the function's documentation and location. They are offered whatever the item
   type, as the interface's defaults are; the compiler reports an item that does not meet the bound (E0141). Hover,
   definition, and signature help answer
-  the same methods: `xs.len` lands in `builtins.bd`, `xs.first` in `slice.bd`, `list.map` in `iter.bd`, and
+  the same methods: `xs.len` lands in `builtins.ct`, `xs.first` in `slice.ct`, `list.map` in `iter.ct`, and
   `xs.swap(` shows `fn swap(&mut self, a: usize, b: usize)`. The element of an array literal receiver is read
   from its first element when the typed tree does not hold it (`[1, 2].` is `[i32; _]`).
   `self.` in a method offers the members of the type the method belongs to (its impl block's type, or an extension
@@ -408,7 +408,7 @@ as values, types, or members of a module.
 Tests: `names_follow_the_on_requires_and_conflicts_rules`,
 `annotations_of_other_modules_and_official_packages_bring_their_use`, `arguments_and_their_values_complete`,
 `a_declaration_head_and_a_query_complete`, `quick_fixes_import_an_annotation_and_add_a_requirement`
-(`crates/burdin_lsp/tests/annotations.rs`), `annotations_complete_names_arguments_and_definitions` (`completion.rs`).
+(`crates/carrot_lsp/tests/annotations.rs`), `annotations_complete_names_arguments_and_definitions` (`completion.rs`).
 
 **Snippets.** When the client advertises `textDocument.completion.completionItem.snippetSupport`, the server adds
 snippet items (kind `Snippet`, `insertTextFormat` 2, tab stops `${n:...}` and the final `$0`). A snippet replaces the
@@ -460,7 +460,7 @@ a `[i32]` and a `[u8]` parameter, and a `List`), `ranges_tuples_and_iterators_ha
 **LS13. Signature help and inlay hints.** Inside a call's argument list, signature help shows the callee's signature
 with each parameter's label range and the active parameter (counting commas at the call's depth; a method's `self` is
 not a parameter); outside a call it is `null`. A built-in without source is answered from its declaration in
-`builtins.bd` (LS8): `println(` shows `fn println(fmt: str, ...)` with the parameters `fmt: str` and `...`, and the
+`builtins.ct` (LS8): `println(` shows `fn println(fmt: str, ...)` with the parameters `fmt: str` and `...`, and the
 variadic `...` stays the active parameter for every argument after `fmt`; a built-in method on a value
 (`n.wrapping_add(`) skips its `self` like any other method. Inlay hints show `: Type` after a `let` name without a written type
 (not when the type is unknown or an error), and `name:` before a positional argument written in an argument list,
@@ -485,12 +485,12 @@ constant), `mutable` (a `mut` binding), and `defaultLibrary` (the standard libra
 tokens that start inside the range. Keywords, strings, numbers, and comments are left to the editor's grammar.
 Tests: `semantic_tokens_cover_the_file_and_a_range` (`semantic-tokens.json`).
 
-**LS15. Formatting.** `textDocument/formatting` and `rangeFormatting` format with the library `burdin fmt` uses
-(`spec/fmt.md`), with the package's dependencies grouped as `burdin fmt` groups them, and answer one minimal edit (the
+**LS15. Formatting.** `textDocument/formatting` and `rangeFormatting` format with the library `carrot fmt` uses
+(`spec/fmt.md`), with the package's dependencies grouped as `carrot fmt` groups them, and answer one minimal edit (the
 changed middle of the text) or none when the text is already formatted. A file with syntax errors is not formatted
-(`null`, with a log message), because the diagnostics already say why. The client's tab size is ignored: Burdin has
+(`null`, with a log message), because the diagnostics already say why. The client's tab size is ignored: Carrot has
 one style.
-Tests: `formatting_matches_burdin_fmt_and_refuses_a_file_that_does_not_parse`.
+Tests: `formatting_matches_carrot_fmt_and_refuses_a_file_that_does_not_parse`.
 
 ## Outline
 
@@ -525,7 +525,7 @@ Tests: `quick_fixes_for_the_errors_of_a_file`, `organize_imports_and_write_a_typ
 
 *Missing match arms (issue #1040).* An E0006 gets the quick fix "add the missing match arms": one `case => todo(),`
 arm per uncovered case, after the last arm, at that arm's indentation. The cases are the witnesses the exhaustiveness
-checker computes (`burdin_sema::missing_patterns_in`, `crates/burdin_tir/src/exhaust.rs`), never a guess: the variants of
+checker computes (`carrot_sema::missing_patterns_in`, `crates/carrot_tir/src/exhaust.rs`), never a guess: the variants of
 an enum in declaration order, written in the dot shorthand since the scrutinee gives the type (`.Green`), a payload as wildcards (`.Circle(_)`, `.Rect { w: _, h: _ }`,
 `.Some(_)`, `.Err(_)`), and for a tuple or a nested pattern the uncovered combinations (`(.Red, .Green)`,
 `(.Green, _)`, `.Some(.Blue)`). An open domain (an integer, a string, a slice) has no finite list, so the
@@ -538,7 +538,7 @@ Tests: `the_missing_arms_of_a_plain_enum_follow_the_declaration`, `a_last_arm_wi
 `the_missing_arms_of_a_payload_enum_bind_wildcards`, `the_missing_arm_of_an_option_is_none`,
 `the_missing_arm_of_a_result_is_err`, `a_tuple_of_enums_lists_the_uncovered_pairs`,
 `a_nested_payload_names_the_uncovered_inner_case`, `an_arm_with_a_guard_does_not_cover_its_pattern`,
-`an_open_domain_gets_one_wildcard_arm` (`crates/burdin_lsp/tests/match_actions.rs`; each applied edit is sent back
+`an_open_domain_gets_one_wildcard_arm` (`crates/carrot_lsp/tests/match_actions.rs`; each applied edit is sent back
 through the checker and must leave no error).
 
 *Expanding a wildcard arm (issue #1041).* A `refactor.rewrite` action, "expand `_` into the remaining cases" (or
@@ -559,7 +559,7 @@ Tests: `a_wildcard_arm_of_a_plain_enum_becomes_the_remaining_variants`, `the_bod
 *Annotations.* An E0236 for an annotation that is not in scope (or whose name is only a type here) and an E0235 for a
 `requires` or `conflicts` name get "import `args.Arg`" for each module or official package that declares it. An E0237
 for an unmet requirement gets "add `Column`", which writes it before the annotation that requires it, with its `use`.
-Test: `quick_fixes_import_an_annotation_and_add_a_requirement` (`crates/burdin_lsp/tests/annotations.rs`).
+Test: `quick_fixes_import_an_annotation_and_add_a_requirement` (`crates/carrot_lsp/tests/annotations.rs`).
 
 *Missing derives (issue #1043).* An E0141 whose message says `` `Point` does not implement `Clone` `` and an E0130
 whose message names the field's type (`` `Clone` requires every field to be `Clone`, but this one is `Inner` ``) get
@@ -577,10 +577,10 @@ Tests: `a_derive_is_added_to_an_existing_list`, `a_list_is_made_for_a_type_with_
 `eq_already_written_is_not_written_again`, `copy_is_written_with_clone`,
 `a_field_that_lacks_a_derive_is_fixed_at_its_type`, `a_type_outside_the_package_gets_no_derive`,
 `an_interface_that_cannot_be_derived_gets_no_derive`, `a_type_in_another_module_is_fixed_in_its_own_file`
-(`crates/burdin_lsp/tests/derive_actions.rs`; each applied edit is sent back through the checker and the error is gone).
+(`crates/carrot_lsp/tests/derive_actions.rs`; each applied edit is sent back through the checker and the error is gone).
 
 *Generating code (issue #1044).* Four more actions write code that the compiler's suggestions do not. Each result
-checks (a `todo()` body has the type of anything) and is what `burdin fmt` writes.
+checks (a `todo()` body has the type of anything) and is what `carrot fmt` writes.
 
 - **Missing struct fields.** An E0003 whose message says `` `Point` is missing the field(s) `x`, `z` `` gets the quick fix
   "add the missing fields": each missing field is written `name: todo()` after the last one the literal has, in
@@ -605,7 +605,7 @@ checks (a `todo()` body has the type of anything) and is what `burdin fmt` write
 - **Implementing an interface.** A `refactor.rewrite` action "implement `Shape` for `Rect`" is offered with the range on
   the name of a struct or enum of the entry package, for each interface of the entry package that the type does not
   implement (an `impl` block or a `: Shape` derive list) and that has at least one method without a default body. It
-  writes `Rect : Shape { }` after the type (the header as `burdin fmt` writes it, issue #1136) with those methods (the interface's signatures, `todo()` bodies), and adds
+  writes `Rect : Shape { }` after the type (the header as `carrot fmt` writes it, issue #1136) with those methods (the interface's signatures, `todo()` bodies), and adds
   `use module.Shape` when the interface is in another file the type's file does not import. An interface with type
   parameters, associated types, or requirements is not offered: its implementation needs more than the signatures.
 
@@ -627,13 +627,13 @@ Tests: `a_literal_with_missing_fields_gets_them_in_declaration_order`, `a_litera
 `an_interface_is_implemented_with_the_methods_that_have_no_default`, `a_generic_type_is_implemented_too`,
 `an_interface_the_type_already_implements_is_not_offered`, `an_interface_with_only_default_methods_is_not_offered`,
 `the_cursor_away_from_the_type_name_offers_nothing`, `an_interface_of_another_module_brings_its_use`
-(`crates/burdin_lsp/tests/generate_actions.rs`; each applied edit is sent back through the checker and through
-`burdin_fmt`, which must leave it unchanged).
+(`crates/carrot_lsp/tests/generate_actions.rs`; each applied edit is sent back through the checker and through
+`carrot_fmt`, which must leave it unchanged).
 
 *Refactorings (issue #1042).* Every refactoring of `spec/refactor.md` is in the editor: extract variable and function
 (`refactor.extract`, RF9-RF10), inline variable and function (`refactor.inline`, RF11-RF12), change signature
 (`refactor.rewrite`, RF13), move item (`refactor.move`, RF14), and structural search and replace (the command below).
-The actions come from the same functions as `burdin refactor` (`burdin_refactor`), run on the texts the editor has, so an
+The actions come from the same functions as `carrot refactor` (`carrot_refactor`), run on the texts the editor has, so an
 action's edit is the one the command line writes for the same position. Each is a workspace edit with one edit per
 changed file, from the first difference to the last. The menu is decided from the syntax tree, so it is cheap:
 
@@ -650,12 +650,12 @@ prints the same text (RF7). When the client resolves actions lazily (LS23) the m
 answers `codeAction/resolve` with the text as the error's message, and it is logged too.
 
 Some changes need input a code action cannot ask for, so they are server commands (`workspace/executeCommand`) that
-answer a workspace edit, as `burdin.searchReplace` does: `burdin.changeSignature` takes `{ "uri", "position",
+answer a workspace edit, as `carrot.searchReplace` does: `carrot.changeSignature` takes `{ "uri", "position",
 "remove": [name], "reorder": [name], "add": [{ "name", "type", "default" }], "rename": [{ "from", "to" }] }` (the
-function is the one at the position) and `burdin.moveItem` takes `{ "uri", "position", "to": "<module>" }`.
-`burdin.searchReplace` (spelled `burdin.structuralSearchReplace` before; both are accepted) takes `{ "pattern",
+function is the one at the position) and `carrot.moveItem` takes `{ "uri", "position", "to": "<module>" }`.
+`carrot.searchReplace` (spelled `carrot.structuralSearchReplace` before; both are accepted) takes `{ "pattern",
 "replacement", "root" }` (RF6). A refusal is the command's error, with its text, and is logged too.
-Tests (`crates/burdin_lsp/tests/refactor_actions.rs`):
+Tests (`crates/carrot_lsp/tests/refactor_actions.rs`):
 `change_signature_actions_edit_what_the_engine_edits`, `move_item_actions_list_the_modules_and_edit_what_the_engine_edits`,
 `commands_take_what_a_code_action_cannot_ask_for`, `search_and_replace_is_a_command_and_a_refusal_is_logged` (each edit
 equals what the engine computes on the same package; each refused case has no action and a log line), and the extract
@@ -663,16 +663,16 @@ and inline actions in `structural_search_replace_and_refactoring_actions_use_the
 
 **LS19. Lenses and test commands.** In a file with tests, a lens at the top runs them all (`▶ Run N tests in file`), and
 above each `test` block a lens runs it and another debugs it; above the entry module's `main`, a lens runs the program
-and another debugs it. Each lens's argument carries the exact command line (`burdin test <root> --exact <path>`, where
-the path is the test's full path as `burdin test --list` prints it), the root, and the working directory, so an editor
-and a terminal run the same thing. `burdin.runTest` and `burdin.runTests` are server commands
-(`workspace/executeCommand`): the server runs that `burdin test` invocation with `--format json` on a worker thread,
+and another debugs it. Each lens's argument carries the exact command line (`carrot test <root> --exact <path>`, where
+the path is the test's full path as `carrot test --list` prints it), the root, and the working directory, so an editor
+and a terminal run the same thing. `carrot.runTest` and `carrot.runTests` are server commands
+(`workspace/executeCommand`): the server runs that `carrot test` invocation with `--format json` on a worker thread,
 reports progress, and answers with each test's path, status, duration, and failure reason; the next lenses show the
-result (`✓ passed (N ms)` or `✗ failed: reason`). An argument that is not a `burdin test` command line is `-32602`, and a
-`burdin` that cannot run is `-32803` with a message to the user. `burdin.run` and `burdin.debug` are client commands:
+result (`✓ passed (N ms)` or `✗ failed: reason`). An argument that is not a `carrot test` command line is `-32602`, and a
+`carrot` that cannot run is `-32803` with a message to the user. `carrot.run` and `carrot.debug` are client commands:
 the editor runs the program in a terminal, and starts a debug session with the lens's DAP-style `launch`
-configuration — `type: "burdin"`, the package root as `target`, and `test` for a test — which `burdin dap` answers
-(`spec/debug.md`, DBG11-DBG12). The editor registers the `burdin` debug type against `burdin dap`, so no adapter has to
+configuration — `type: "carrot"`, the package root as `target`, and `test` for a test — which `carrot dap` answers
+(`spec/debug.md`, DBG11-DBG12). The editor registers the `carrot` debug type against `carrot dap`, so no adapter has to
 be installed or configured.
 Tests: `lenses_run_and_debug_tests_and_main_with_exact_command_lines` (`code-lenses.json`),
 `the_test_command_reports_a_missing_compiler_and_rejects_other_commands`; `tests/check_lsp.py` runs a test through a
@@ -688,11 +688,11 @@ primitive) answers `null`.
 `workspace/willRenameFiles` (and `workspace/didRenameFiles`, which reloads the packages that held or now hold the
 files) answers the edits that keep the `use` paths of the package pointing at a module whose file the editor renames or
 moves under `src`, or whose folder it renames: every `use` that begins with the old module path begins with the new one.
-A `use shapes` that renamed `shapes.bd` to `figures.bd` becomes `use figures as shapes`, so the code that writes
+A `use shapes` that renamed `shapes.ct` to `figures.ct` becomes `use figures as shapes`, so the code that writes
 `shapes.Square` still compiles; an item path (`use shapes.Square`) and a brace list take the new module path.
 A file moved out of `src`, or outside every package, changes nothing. (Move item, RF14, needs no such edit: the module
 re-exports the item.)
-Tests (`crates/burdin_lsp/tests/protocol_features.rs`): `type_definition_goes_to_the_declaration_of_the_type`,
+Tests (`crates/carrot_lsp/tests/protocol_features.rs`): `type_definition_goes_to_the_declaration_of_the_type`,
 `renaming_a_module_file_rewrites_the_use_paths` (a file, a folder, a file moved out of `src`, and the package checking
 after `didRenameFiles`).
 
@@ -707,9 +707,9 @@ gets everything up front, as before.
 Tests: `completion_documentation_is_resolved_when_an_item_is_chosen` (`protocol_features.rs`),
 `refactorings_are_resolved_when_chosen` (`refactor_actions.rs`).
 
-**LS24. Formatting as the user types** (issue #1045). Decision: wanted, because `burdin fmt` already formats a range.
+**LS24. Formatting as the user types** (issue #1045). Decision: wanted, because `carrot fmt` already formats a range.
 `textDocument/onTypeFormatting` triggers on `}` and on a newline: typing `}` formats the line it is on, and a newline
-the line before the cursor, through the range formatting of LS15 (`burdin_fmt::format_range`). A file that does not parse
+the line before the cursor, through the range formatting of LS15 (`carrot_fmt::format_range`). A file that does not parse
 yet is left alone, as in LS15, so typing a half-written statement never moves text. `formatting.enabled` (LS5) turns it
 off.
 Tests: `typing_a_brace_or_a_newline_formats_the_line`, `typing_a_newline_preserves_newlines_and_blank_lines` (`protocol_features.rs`).
@@ -720,33 +720,33 @@ on purpose:
 | Feature | Decision |
 | --- | --- |
 | `textDocument/diagnostic`, `workspace/diagnostic` (pull diagnostics) | The server publishes (LS7), with versions and a debounce, and a client that also pulls would show each error twice; the analysis is per package, so a pull would cost the same. Revisit when a supported editor needs it. |
-| `textDocument/linkedEditingRange` | Burdin has no paired tags or delimiters that must be edited together; renaming is `rename` (LS9). |
-| `textDocument/documentColor`, `colorPresentation`, `moniker`, `inlineValue`, `inlineCompletion` | Nothing in the language corresponds; inline values are `burdin dap`'s (`spec/debug.md`). |
+| `textDocument/linkedEditingRange` | Carrot has no paired tags or delimiters that must be edited together; renaming is `rename` (LS9). |
+| `textDocument/documentColor`, `colorPresentation`, `moniker`, `inlineValue`, `inlineCompletion` | Nothing in the language corresponds; inline values are `carrot dap`'s (`spec/debug.md`). |
 | `notebookDocument/*`, `workspace/textDocumentContent` | There are no notebooks. |
 | `workspace/willCreateFiles`, `willDeleteFiles` and their `did` notifications | A new or deleted file needs no edit to another; a deleted module's `use` is an E0002 the quick fixes of LS18 already explain. The watched-files notification below reloads the package. |
 | `codeLens/resolve`, `documentLink/resolve`, `inlayHint/resolve`, `workspaceSymbol/resolve` | Their answers are complete and cheap; the providers say `resolveProvider: false`. |
 | `window/showDocument`, `$/setTrace`, `$/logTrace` | Not needed; messages go through `window/logMessage` and `window/showMessage`. |
 
-Already implemented and recorded here: `workspace/didChangeWatchedFiles` (the server registers `**/*.bd` and
-`**/burdin.toml` watchers and reloads what changed, LS4), `workspace/didChangeWorkspaceFolders`, `$/cancelRequest`,
+Already implemented and recorded here: `workspace/didChangeWatchedFiles` (the server registers `**/*.ct` and
+`**/carrot.toml` watchers and reloads what changed, LS4), `workspace/didChangeWorkspaceFolders`, `$/cancelRequest`,
 `$/progress`, call and type hierarchies (LS10), selection ranges, folding ranges, semantic tokens (LS14), and the inlay
 hint refresh. `tests/check_lsp.py` checks that the driver's server announces the capabilities above.
 
 ## Editors
 
-**LS20. Editor packaging.** `editors/vscode` is a VS Code extension: it starts `burdin lsp` (the `burdin.path` setting,
-else `burdin` on `PATH`), passes the `burdin` settings, registers the `burdin` language for `.bd` files with a TextMate
-grammar and a language configuration (comments, brackets, indentation), implements the client commands of LS19, implements `burdin.searchReplace`, `burdin.changeSignature`, and
-`burdin.moveItem` (LS18) as input boxes and quick picks (a pattern then a replacement; add, remove, reorder, or rename
+**LS20. Editor packaging.** `editors/vscode` is a VS Code extension: it starts `carrot lsp` (the `carrot.path` setting,
+else `carrot` on `PATH`), passes the `carrot` settings, registers the `carrot` language for `.ct` files with a TextMate
+grammar and a language configuration (comments, brackets, indentation), implements the client commands of LS19, implements `carrot.searchReplace`, `carrot.changeSignature`, and
+`carrot.moveItem` (LS18) as input boxes and quick picks (a pattern then a replacement; add, remove, reorder, or rename
 parameters, where adding asks for `name: Type = default`; a module picked from the package's files) that call
 `workspace/executeCommand` and apply the workspace edit the server answers, and
-registers the `burdin` debug type against `burdin dap` (`spec/debug.md`, DBG12).
-`editors/zed` is a Zed extension: it registers the `Burdin` language for `.bd` files, highlighted by the tree-sitter
-grammar in `editors/tree-sitter-burdin`, and starts `burdin lsp` (`lsp.burdin.binary.path`, else `burdin` on `PATH`)
-with the `lsp.burdin.settings` object as the `burdin` settings. `editors/README.md` gives the Neovim and Helix
+registers the `carrot` debug type against `carrot dap` (`spec/debug.md`, DBG12).
+`editors/zed` is a Zed extension: it registers the `Carrot` language for `.ct` files, highlighted by the tree-sitter
+grammar in `editors/tree-sitter-carrot`, and starts `carrot lsp` (`lsp.carrot.binary.path`, else `carrot` on `PATH`)
+with the `lsp.carrot.settings` object as the `carrot` settings. `editors/README.md` gives the Neovim and Helix
 configuration. `tests/check_lsp.py` checks what can be checked without an editor: the extension's manifest names the
 server command, the settings it declares are the ones LS5 lists, the grammar's keywords are exactly the lexer's, the Zed
-extension starts `burdin lsp` for a `.bd` language and pins its API crate, and the files parse. Installing and using the
+extension starts `carrot lsp` for a `.ct` language and pins its API crate, and the files parse. Installing and using the
 extension in a real editor is the manual checklist below, recorded in the closing comment of each editor change.
 
 Manual checklist (VS Code; repeat the relevant items in Zed, Neovim, and Helix):
@@ -757,11 +757,11 @@ Manual checklist (VS Code; repeat the relevant items in Zed, Neovim, and Helix):
 4. Hover a call and a local; complete after `x.` and in a `use` path.
 5. Format a file with a formatting mistake (and on save, when the editor formats on save).
 6. Click `▶ Run test` above a test; the result lens appears.
-7. Turn off `burdin.inlayHints.types`; the type hints go away without a restart.
+7. Turn off `carrot.inlayHints.types`; the type hints go away without a restart.
 
 ## Tests and commands
 
 ```
-cargo test -p burdin_lsp          the unit tests and the JSON-RPC integration tests (no LLVM)
-python3 tests/check_lsp.py        `burdin lsp` from the driver, a test run through a lens, and the editor files
+cargo test -p carrot_lsp          the unit tests and the JSON-RPC integration tests (no LLVM)
+python3 tests/check_lsp.py        `carrot lsp` from the driver, a test run through a lens, and the editor files
 ```

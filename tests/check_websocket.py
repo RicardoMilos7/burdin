@@ -2,7 +2,7 @@
 """Checks the `websocket` official package (stage 3, issue #263).
 
 Runs:
-  * `burdin test packages/websocket` (debug and --release)
+  * `carrot test packages/websocket` (debug and --release)
   * `packages/websocket/examples/echo_server` and verifies its output
   * `packages/websocket/examples/chat_broadcast` and verifies its output
 """
@@ -17,14 +17,14 @@ PACKAGES = ROOT / "packages"
 WS_PKG = PACKAGES / "websocket"
 
 
-def find_burdin() -> str:
-    env_bin = os.environ.get("BURDIN")
+def find_carrot() -> str:
+    env_bin = os.environ.get("CARROT")
     if env_bin:
         return env_bin
-    for candidate in [ROOT / "target" / "release" / "burdin", ROOT / "target" / "debug" / "burdin"]:
+    for candidate in [ROOT / "target" / "release" / "carrot", ROOT / "target" / "debug" / "carrot"]:
         if candidate.is_file():
             return str(candidate)
-    return "burdin"
+    return "carrot"
 
 
 def run_cmd(cmd: list[str], env: dict[str, str]) -> subprocess.CompletedProcess:
@@ -32,15 +32,15 @@ def run_cmd(cmd: list[str], env: dict[str, str]) -> subprocess.CompletedProcess:
 
 
 def main() -> int:
-    burdin = find_burdin()
+    carrot = find_carrot()
     env = os.environ.copy()
-    env["BURDIN_PACKAGES"] = str(PACKAGES)
+    env["CARROT_PACKAGES"] = str(PACKAGES)
 
     # 1. Source tests in debug and release
     for extra in ([], ["--release"]):
-        res = run_cmd([burdin, "test", *extra, str(WS_PKG)], env)
+        res = run_cmd([carrot, "test", *extra, str(WS_PKG)], env)
         if res.returncode != 0:
-            print(f"FAIL: burdin test {' '.join(extra)} packages/websocket", file=sys.stderr)
+            print(f"FAIL: carrot test {' '.join(extra)} packages/websocket", file=sys.stderr)
             print(res.stdout, file=sys.stderr)
             print(res.stderr, file=sys.stderr)
             return 1
@@ -53,7 +53,7 @@ def main() -> int:
         "pong: ping-payload\n"
         "closed: 1000 goodbye\n"
     )
-    res = run_cmd([burdin, "run", str(WS_PKG / "examples" / "echo_server")], env)
+    res = run_cmd([carrot, "run", str(WS_PKG / "examples" / "echo_server")], env)
     if res.returncode != 0 or res.stdout != echo_expected:
         print("FAIL: echo_server example", file=sys.stderr)
         print(f"expected:\n{echo_expected}\ngot:\n{res.stdout}\nstderr:\n{res.stderr}", file=sys.stderr)
@@ -66,7 +66,7 @@ def main() -> int:
         "client1 got: [ack] alice: hi\n"
         "client2 got: [ack] bob: hello\n"
     )
-    res = run_cmd([burdin, "run", str(WS_PKG / "examples" / "chat_broadcast")], env)
+    res = run_cmd([carrot, "run", str(WS_PKG / "examples" / "chat_broadcast")], env)
     if res.returncode != 0 or res.stdout != chat_expected:
         print("FAIL: chat_broadcast example", file=sys.stderr)
         print(f"expected:\n{chat_expected}\ngot:\n{res.stdout}\nstderr:\n{res.stderr}", file=sys.stderr)

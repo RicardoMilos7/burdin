@@ -1,6 +1,6 @@
 # `charset`
 
-Conversion between UTF-8 and legacy text encodings in pure Burdin, following the WHATWG Encoding Standard (issue #544).
+Conversion between UTF-8 and legacy text encodings in pure Carrot, following the WHATWG Encoding Standard (issue #544).
 
 ## Features
 
@@ -13,7 +13,7 @@ Conversion between UTF-8 and legacy text encodings in pure Burdin, following the
 
 ## Example
 
-```burdin
+```carrot
 use charset.{Encoding, decode_with_bom_sniffing}
 
 fn main() {

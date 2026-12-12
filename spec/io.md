@@ -2,7 +2,7 @@
 
 Milestone 2.4 (issue #220) makes I/O inside a task look blocking while pausing only that task. This page is the exact
 behavior and the decisions behind it; the tests are `tests/s2_io/`. Rule IDs are IO1-IO9. The surface is `std.net`
-(`TcpListener`, `TcpStream`, `UdpSocket`, `SocketAddr`, `lookup_host`), the reactor in `std/src/reactor.bd` with its
+(`TcpListener`, `TcpStream`, `UdpSocket`, `SocketAddr`, `lookup_host`), the reactor in `std/src/reactor.ct` with its
 public readiness wait (`wait_ready`, IO9), the socket primitives in the compiler's runtime, and the `blocking` marker on
 an `extern` declaration.
 
@@ -51,10 +51,10 @@ Rejected alternatives:
 
 ## IO2. One reactor behind the operating systems (decision, issue #222)
 
-`std/src/reactor.bd` owns one reactor for the process, created and started on the first call that needs it. The
+`std/src/reactor.ct` owns one reactor for the process, created and started on the first call that needs it. The
 reactor is three things:
 
-* **The event facility**, provided by the compiler's task runtime (`crates/burdin_codegen/src/taskrt/`):
+* **The event facility**, provided by the compiler's task runtime (`crates/carrot_codegen/src/taskrt/`):
   * Linux: `epoll`, with an `eventfd` in the set as the wakeup token.
   * macOS: `kqueue`, with an `EVFILT_USER` event as the wakeup token.
   * Windows: an I/O completion port carries finished helper calls, Winsock `WSAPoll` reports socket readiness, and a
@@ -62,7 +62,7 @@ reactor is three things:
     socket a thread is polling or receiving on, so the polled socket cannot also be the sender. (A fully overlapped,
     per-operation I/O path for Windows is a later refinement; the socket layer is readiness-based, so it waits the
     same way on every platform.)
-* **The reactor thread**, a Burdin thread started with `__thread_start`. It waits for events or the nearest deadline,
+* **The reactor thread**, a Carrot thread started with `__thread_start`. It waits for events or the nearest deadline,
   claims each fired wait exactly once, wakes the waiting task or thread, and repeats. It is not a worker: the tasks it
   wakes run on the scheduler's workers.
 * **The timer list**, sorted by deadline, and its lock. A new timer and a new descriptor registration each wake the
@@ -78,7 +78,7 @@ facility cannot report the same task repeatedly. The task re-registers whenever 
 
 The reactor primitives are `__io_new`, `__io_watch`, `__io_unwatch`, `__io_poll`, `__io_wake`, `__io_global_get`,
 `__io_global_set`, `__pool_submit`, and `__pool_submit_raw` (`spec/tasks.md`, TK2; the names are
-`crates/burdin_tir/src/ops.rs`). They are linked in only when used, like the rest of the task runtime.
+`crates/carrot_tir/src/ops.rs`). They are linked in only when used, like the rest of the task runtime.
 
 A wait is registered under the scheduler's state lock and then parks through `waiter_block` (`spec/channels.md`,
 CH10), which is the same mechanism a channel uses. A notification cannot be lost: the waker takes the state lock
@@ -92,7 +92,7 @@ call may still block on a disk; Windows has no epoll at all). They run on the **
 When a file operation finishes, the helper pushes the waiting task's record onto the reactor's completion list and
 wakes the reactor; the reactor thread wakes the task.
 
-`std/src/reactor.bd` wraps this as one function:
+`std/src/reactor.ct` wraps this as one function:
 
 ```
 fn offload<T, F: FnMut(): T>(own f: F): T
@@ -123,7 +123,7 @@ helper, so it pays one round trip rather than one per call: `walk` and `walk_glo
 entry's metadata when the listing did not report its kind), and `copy_file`'s read and write loop (issue #1021). Dropping a `ReadDir` closes the directory
 inline too.
 
-Tests: `std/src/fs.bd` (`file in task`: correctness), `s2_io/file_fifo_offload` (a blocking `open` on a FIFO parks the task while
+Tests: `std/src/fs.ct` (`file in task`: correctness), `s2_io/file_fifo_offload` (a blocking `open` on a FIFO parks the task while
 another task writes; with one worker, an inline open would deadlock), `s2_io/stress_files` (many tasks at once, repeated in
 CI), `s2_io/offload_leak_free` (the checking allocator sees no leak).
 
@@ -166,7 +166,7 @@ program), `s2_io/unit/src/blocking_identifier`, `s2_io/blocking_outside_extern`,
 
 ## IO5. Sockets
 
-`std/src/net.bd` provides:
+`std/src/net.ct` provides:
 
 ```
 struct SocketAddr                            // an IPv4 address and a port; parse, to_text, ip, port, octets
@@ -200,12 +200,12 @@ fn lookup_host(host: str, port: u16): Result<List<SocketAddr>, IoError>
   not end the process. The error is the system's own (`BrokenPipe`, `ConnectionReset`, or `ConnectionAborted`), and a
   write waiting for room returns it when the peer goes away, or `TimedOut` when its deadline passes first.
   The tests `write peer closed before`, `write peer closed while waiting`, and `write silent peer times out` in
-  `std/src/net.bd` cover a peer closed before the write, a peer closed during the wait, and a silent
+  `std/src/net.ct` cover a peer closed before the write, a peer closed during the wait, and a silent
   peer under a write timeout (issue #867).
 * A write whose wait woke but made no room pauses for 10 ms (or until its deadline, if sooner) before it waits again.
   Windows reports a half-closed peer as a hang-up at once, even with a full send buffer (a `WSAPoll` probe confirms it),
   so without the pause a writer could wake and re-register in a tight loop. Measured runs of the writer did not spin,
-  so the pause is a guard. The pause adds at most 10 ms to a real wake-up. The test `write waits for room` in `std/src/net.bd`
+  so the pause is a guard. The pause adds at most 10 ms to a real wake-up. The test `write waits for room` in `std/src/net.ct`
   covers a write with no timeout that waits on a peer which shuts its write side and reads later: it must finish, with
   every byte delivered.
 * Dropping a socket closes it; `close(own self)` does the same and reports a failure. `TcpListener`/`TcpStream`/
@@ -220,7 +220,7 @@ Limits: **IPv4 only**. `SocketAddr` holds four bytes, `lookup_host` returns IPv4
 answers is `NotFound`. IPv6 is a later item; the address type and the primitives are shaped so it can be added
 without changing the socket surface.
 
-Tests: `std/src/net.bd` (`tcp echo`, issue #225: a server task, a client task, one echo; `tcp messages`: 200 messages
+Tests: `std/src/net.ct` (`tcp echo`, issue #225: a server task, a client task, one echo; `tcp messages`: 200 messages
 each way; `tcp read timeout`, `tcp refused`, `scope borrows listener`, `connect timeout`, `udp exchange`),
 `s2_io/stress_connections` (six clients at once, repeated in CI), `s2_io/net_borrow_conflict` (E0111),
 `s2_io/net_view_channel` (E0120).
@@ -234,7 +234,7 @@ with the caller's port. The first address is the preferred one. A failure carrie
 Unix, `WSAHOST_NOT_FOUND` and friends on Windows), and an empty answer is `NotFound`. The primitive is impure: a
 Compile-time evaluation that reaches it is E0224.
 
-Tests: `std/src/net.bd` (`lookup host parks`).
+Tests: `std/src/net.ct` (`lookup host parks`).
 
 ## IO7. Timers
 
@@ -244,7 +244,7 @@ least the requested time (the system may round it up), and a socket timeout uses
 waits on a socket and a program that sleeps use one mechanism. A `select` over a channel and a task that sleeps after
 a deadline is the timeout pattern the tests use; there is no separate timer channel.
 
-Tests: `std/src/time.bd` (`sleep parks the task`, `sleep lasts at least the requested time`), `std/src/channel.bd` (`select watchdog`).
+Tests: `std/src/time.ct` (`sleep parks the task`, `sleep lasts at least the requested time`), `std/src/channel.ct` (`select watchdog`).
 
 ## IO8. What is not promised
 
@@ -343,7 +343,7 @@ Per platform:
   overlapped I/O on Windows.
 
 **The C declarations `std` adds.** A C symbol has one declaration in a whole program (E0163), so every `extern` in
-`std` constrains the programs that declare the same symbol. `std/src/reactor.bd` keeps to names a program rarely
+`std` constrains the programs that declare the same symbol. `std/src/reactor.ct` keeps to names a program rarely
 declares, in their plain C shapes: `poll(fds: CPtr<u8>, nfds: usize, timeout: i32): i32` (the entries as bytes, so no
 `std` struct leaks into the signature; the `watch` package declares the same), `fcntl(fd: i32, cmd: i32, ...): i32`,
 `__errno_location`/`__error`, and on Windows `WSAPoll`, `WSAGetLastError`, and `ioctlsocket` in the task runtime's
@@ -353,7 +353,7 @@ and an `ssize_t` one on Unix, and programs declare `write` with `CPtr<CChar>`.
 
 Not provided: edge-triggered or persistent registrations, a public event loop, or a choice of backend (IO8).
 
-Tests: `std/src/reactor.bd` (`wait ready parks the reader until a task writes`: one worker, the reader wakes when
+Tests: `std/src/reactor.ct` (`wait ready parks the reader until a task writes`: one worker, the reader wakes when
 another task writes; `wait ready times out`; `wait ready on an idle socket is writable at once`; `wait ready for both
 parks until data arrives`: a full send buffer, so the `Both` wait parks; `wait ready on an invalid descriptor`; `wait
 ready on a file`: `Unsupported` on Windows, ready on Unix; `wait ready rejects a second wait on one descriptor`; `as raw
@@ -364,11 +364,11 @@ socket`), and `s2_io/stress_connections` with `std.net` waiting through `wait_re
 
 | Rule | Tests |
 | --- | --- |
-| IO1, IO3 | `std/src/fs.bd` (`file in task`), `s2_io/stress_files`, `s2_io/offload_leak_free` |
-| IO2 | `std/src/time.bd` (`sleep parks the task`), `std/src/channel.bd` (`select watchdog`), `s2_io/stress_connections` |
+| IO1, IO3 | `std/src/fs.ct` (`file in task`), `s2_io/stress_files`, `s2_io/offload_leak_free` |
+| IO2 | `std/src/time.ct` (`sleep parks the task`), `std/src/channel.ct` (`select watchdog`), `s2_io/stress_connections` |
 | IO3 | `s2_io/file_fifo_offload` |
-| IO4 | `std/src/reactor.bd`, `s2_io/unit/src/blocking_identifier`, `s2_io/blocking_outside_extern`, `s2_io/blocking_variadic` |
-| IO5 | `std/src/net.bd`, `s2_io/stress_connections`, `s2_io/net_borrow_conflict`, `s2_io/net_view_channel` |
-| IO6 | `std/src/net.bd` (`lookup host parks`) |
-| IO7 | `std/src/time.bd`, `std/src/channel.bd` (`select watchdog`) |
-| IO9 | `std/src/reactor.bd` (the `wait ready` and `as raw fd` tests), `std/src/net.bd`, `s2_io/stress_connections` |
+| IO4 | `std/src/reactor.ct`, `s2_io/unit/src/blocking_identifier`, `s2_io/blocking_outside_extern`, `s2_io/blocking_variadic` |
+| IO5 | `std/src/net.ct`, `s2_io/stress_connections`, `s2_io/net_borrow_conflict`, `s2_io/net_view_channel` |
+| IO6 | `std/src/net.ct` (`lookup host parks`) |
+| IO7 | `std/src/time.ct`, `std/src/channel.ct` (`select watchdog`) |
+| IO9 | `std/src/reactor.ct` (the `wait ready` and `as raw fd` tests), `std/src/net.ct`, `s2_io/stress_connections` |

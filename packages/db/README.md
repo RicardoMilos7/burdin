@@ -1,10 +1,10 @@
 # db
 
 The database driver interface and connection pool (stage 3, issue #269; the exact behavior is `spec/databases.md`).
-`use db` loads it; no `burdin.toml` entry is needed. The drivers are their own packages: `sqlite`, `postgres`,
+`use db` loads it; no `carrot.toml` entry is needed. The drivers are their own packages: `sqlite`, `postgres`,
 `mysql`, `mssql`, `redis`, and `mongodb`.
 
-```burdin
+```carrot
 use db.{Connection, Pool, PoolConfig, Value}
 use postgres
 

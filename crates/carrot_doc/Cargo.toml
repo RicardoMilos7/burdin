@@ -1,0 +1,13 @@
+[package]
+name = "carrot_doc"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# The documentation generator behind `carrot doc` (spec/doc.md): it reads the syntax trees and the source text of the
+# packages the compiler loaded, and needs neither the checked program nor a backend, so it depends only on
+# `carrot_diag` and `carrot_syntax`.
+
+[dependencies]
+carrot_diag.workspace = true
+carrot_syntax.workspace = true

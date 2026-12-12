@@ -1,8 +1,8 @@
 # uuid
 
-UUIDs (RFC 9562) in versions 1, 3, 4, 5, 6, 7, and 8, the nil and max UUIDs, the four text forms, monotonic generators, sortable ULIDs, and `Serialize`/`Deserialize` as text or bytes, written in pure Burdin on `crypto` and `rand` (issue #573).
+UUIDs (RFC 9562) in versions 1, 3, 4, 5, 6, 7, and 8, the nil and max UUIDs, the four text forms, monotonic generators, sortable ULIDs, and `Serialize`/`Deserialize` as text or bytes, written in pure Carrot on `crypto` and `rand` (issue #573).
 
-Version `0.1.0`. Use it with `use uuid`; it is an official package, so `burdin.toml` needs no entry for it. The package's own guide is [`packages/uuid/README.md`](../../packages/uuid/README.md).
+Version `0.1.0`. Use it with `use uuid`; it is an official package, so `carrot.toml` needs no entry for it. The package's own guide is [`packages/uuid/README.md`](../../packages/uuid/README.md).
 
 ## Requirements
 
@@ -12,7 +12,7 @@ Nothing beyond the compiler. The package uses the `crypto` official package (MD5
 
 Generates identifiers of each kind and prints them, and shows that a version 5 UUID is stable for the same name.
 
-```burdin
+```carrot
 use uuid.{Uuid, UuidFormat, UuidGen, UlidGen}
 
 fn main() {
@@ -36,11 +36,11 @@ fn main() {
 }
 ```
 
-Save it as `main.bd` and run it with `burdin run main.bd`, or copy the body into a package that declares `use uuid`. Every example in the package's doc comments is also compiled and run by `burdin test --doc`.
+Save it as `main.ct` and run it with `carrot run main.ct`, or copy the body into a package that declares `use uuid`. Every example in the package's doc comments is also compiled and run by `carrot test --doc`.
 
 ## Surface
 
-Every public item and public method, in source order. Names are shown as `burdin doc` shows them: an item is `module.Name`, and the package root re-exports the types (`use uuid.{Uuid, Ulid, UlidGen}`), so they are also reached from the root. Each row's summary is the first sentence of the item's doc comment; the full text and the examples are on the generated site.
+Every public item and public method, in source order. Names are shown as `carrot doc` shows them: an item is `module.Name`, and the package root re-exports the types (`use uuid.{Uuid, Ulid, UlidGen}`), so they are also reached from the root. Each row's summary is the first sentence of the item's doc comment; the full text and the examples are on the generated site.
 
 | Item | Signature | Summary |
 | --- | --- | --- |

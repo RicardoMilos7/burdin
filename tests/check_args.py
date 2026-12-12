@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks the `args` official package (stage 3, issue #561; spec/args.md).
 
-Needs a built driver (BURDIN selects it, like tests/run_tests.py). BURDIN_PACKAGES points at a copy of this
+Needs a built driver (CARROT selects it, like tests/run_tests.py). CARROT_PACKAGES points at a copy of this
 repository's `packages/` folder, so nothing touches an installed compiler.
 
 What it checks:
@@ -16,7 +16,7 @@ What it checks:
   * the completion scripts parse in the shells that are installed (`bash -n`, `zsh -n`, `fish -n`, PowerShell's
     parser; each is skipped with a message when its shell is missing), and the bash script completes the words the
     model says it should; the manual pages are accepted by groff without warnings when groff is installed;
-  * `use args` loads the package with no manifest entry, and `burdin.lock` pins it with `source = "official"` and the
+  * `use args` loads the package with no manifest entry, and `carrot.lock` pins it with `source = "official"` and the
     PKG7 checksum of its files; `--locked` accepts the pin, rejects a changed package by name, and a plain build
     re-pins it.
 
@@ -43,7 +43,7 @@ def check(condition: bool, message: str) -> None:
         problems.append(message)
 
 
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 
 FIXTURES = harness.TESTS / "args"
 RUNNER = FIXTURES / "runner"
@@ -83,7 +83,7 @@ def snapshot(directory: Path):
         path = directory / name
         return harness.read_bytes(path) if path.exists() else None
 
-    return read("burdin.toml"), read("burdin.lock")
+    return read("carrot.toml"), read("carrot.lock")
 
 
 def fixture_env(path: Path) -> dict:
@@ -97,25 +97,25 @@ def fixture_env(path: Path) -> dict:
     return variables
 
 
-manifest_text = harness.read_text(PACKAGES / "args" / "burdin.toml")
+manifest_text = harness.read_text(PACKAGES / "args" / "carrot.toml")
 check(re.search(r'^name = "args"$', manifest_text, re.M) is not None, 'packages/args does not declare `name = "args"`')
 check(re.search(r'^version = "\d+\.\d+\.\d+"$', manifest_text, re.M) is not None, "packages/args has no version")
-check((PACKAGES / "args" / "src" / "args.bd").is_file(), "packages/args has no src/args.bd")
+check((PACKAGES / "args" / "src" / "args.ct").is_file(), "packages/args has no src/args.ct")
 readme = PACKAGES / "args" / "README.md"
 check(readme.is_file() and "use args" in harness.read_text(readme), "packages/args/README.md is missing or does not show `use args`")
 check((harness.ROOT / "spec" / "args.md").is_file(), "spec/args.md is missing")
 
-with harness.temporary_dir("burdin-args-") as work:
+with harness.temporary_dir("carrot-args-") as work:
     base_env = dict(os.environ)
     for variable in FIXTURE_VARIABLES:
         base_env.pop(variable, None)
-    base_env["BURDIN_HOME"] = str(work / "home")
+    base_env["CARROT_HOME"] = str(work / "home")
     official = work / "packages"
     shutil.copytree(PACKAGES, official)
-    base_env["BURDIN_PACKAGES"] = str(official)
+    base_env["CARROT_PACKAGES"] = str(official)
 
     def run_in(directory, *arguments):
-        return harness.run([burdin, *arguments], cwd=directory, env=base_env)
+        return harness.run([carrot, *arguments], cwd=directory, env=base_env)
 
     def out(result):
         return harness.text(harness.normalize(result.stdout))
@@ -129,8 +129,8 @@ with harness.temporary_dir("burdin-args-") as work:
     check(built.returncode == 0, f"the args package did not build: {err(built)[:600]}")
     binary = harness.executable_in(app, "argskat")
     if not binary.is_file():
-        binary = harness.executable_in(app / "target" / "burdin" / "debug" / "bin", "argskat")
-    check(binary.is_file(), "`burdin build .` did not produce the runner")
+        binary = harness.executable_in(app / "target" / "carrot" / "debug" / "bin", "argskat")
+    check(binary.is_file(), "`carrot build .` did not produce the runner")
 
     def run_binary(arguments, variables=None):
         environment = dict(base_env)
@@ -188,20 +188,20 @@ with harness.temporary_dir("burdin-args-") as work:
 
         # --- compile-fail definition errors (ARG4, ARG13)
         invalid_cases = {
-            "dup_long.bd": ("E0226", "two fields use the same long option name"),
-            "dup_short.bd": ("E0226", "two fields use the same short option name"),
-            "bad_default.bd": ("E0226", "a default value is not one of the argument's choices"),
-            "pos_with_sub.bd": ("E0226", "a command with subcommands cannot also take positional arguments"),
-            "pos_after_repeated.bd": ("E0226", "a repeated positional argument must be last"),
-            "unknown_field.bd": ("E0214", "src/main.bd:4:"),
-            "conflict_annotations.bd": ("E0237", "src/main.bd:4:"),
+            "dup_long.ct": ("E0226", "two fields use the same long option name"),
+            "dup_short.ct": ("E0226", "two fields use the same short option name"),
+            "bad_default.ct": ("E0226", "a default value is not one of the argument's choices"),
+            "pos_with_sub.ct": ("E0226", "a command with subcommands cannot also take positional arguments"),
+            "pos_after_repeated.ct": ("E0226", "a repeated positional argument must be last"),
+            "unknown_field.ct": ("E0214", "src/main.ct:4:"),
+            "conflict_annotations.ct": ("E0237", "src/main.ct:4:"),
         }
         invalid_dir = FIXTURES / "invalid"
         for filename, (code, needle) in sorted(invalid_cases.items()):
             pkg = work / f"invalid_{filename[:-3]}"
             (pkg / "src").mkdir(parents=True)
-            write(pkg / "burdin.toml", f'[package]\nname = "invalid_{filename[:-3]}"\nversion = "0.1.0"\n')
-            write(pkg / "src" / "main.bd", harness.read_text(invalid_dir / filename))
+            write(pkg / "carrot.toml", f'[package]\nname = "invalid_{filename[:-3]}"\nversion = "0.1.0"\n')
+            write(pkg / "src" / "main.ct", harness.read_text(invalid_dir / filename))
             res = run_in(pkg, "check", ".")
             check(res.returncode != 0, f"invalid/{filename} compiled unexpectedly")
             stderr_text = err(res)
@@ -281,26 +281,26 @@ with harness.temporary_dir("burdin-args-") as work:
             print("groff is not installed: skipping the manual page check")
 
     # The lockfile pins the package's files with the official source (PKG15, PKG17).
-    lock = harness.read_text(app / "burdin.lock")
-    check('source = "official"' in lock, "burdin.lock does not record the official source")
+    lock = harness.read_text(app / "carrot.lock")
+    check('source = "official"' in lock, "carrot.lock does not record the official source")
     checksum = tree_checksum(official / "args")
-    check(f'checksum = "{checksum}"' in lock, "burdin.lock does not pin the args package's files")
+    check(f'checksum = "{checksum}"' in lock, "carrot.lock does not pin the args package's files")
     locked = run_in(app, "build", ".", "--locked")
     check(locked.returncode == 0, f"`--locked` rejected the fresh lockfile: {err(locked)[:300]}")
 
     # A changed package is a difference the lockfile reports by name, and a plain build re-pins it (PKG17).
     before = snapshot(app)
-    write(official / "args" / "src" / "util.bd", harness.read_text(official / "args" / "src" / "util.bd") + "\n// changed\n")
+    write(official / "args" / "src" / "util.ct", harness.read_text(official / "args" / "src" / "util.ct") + "\n// changed\n")
     changed = run_in(app, "build", ".", "--locked")
     check(changed.returncode == 1, f"`--locked` accepted a changed args package (status {changed.returncode})")
     check(
-        "`args` is an official package whose files are not the ones burdin.lock pinned" in err(changed),
+        "`args` is an official package whose files are not the ones carrot.lock pinned" in err(changed),
         f"`--locked` did not name the changed package: {err(changed)[:400]}",
     )
-    check(snapshot(app) == before, "`--locked` changed burdin.toml or burdin.lock")
+    check(snapshot(app) == before, "`--locked` changed carrot.toml or carrot.lock")
     repinned = run_in(app, "build", ".")
     check(repinned.returncode == 0, f"a plain build did not re-pin the changed package: {err(repinned)[:300]}")
-    check(f'checksum = "{tree_checksum(official / "args")}"' in harness.read_text(app / "burdin.lock"), "the re-pin kept the old checksum")
+    check(f'checksum = "{tree_checksum(official / "args")}"' in harness.read_text(app / "carrot.lock"), "the re-pin kept the old checksum")
     locked_again = run_in(app, "build", ".", "--locked")
     check(locked_again.returncode == 0, f"`--locked` rejected the re-pinned lockfile: {err(locked_again)[:300]}")
 

@@ -1,7 +1,7 @@
 # The `mmap` package: memory-mapped files
 
 This file is the behavior of the `mmap` official package: read-only and read-write memory maps (issue #594). It is
-an ordinary Burdin package in `packages/mmap`, reached with `use mmap` and no manifest entry (`packages.md`, PKG15).
+an ordinary Carrot package in `packages/mmap`, reached with `use mmap` and no manifest entry (`packages.md`, PKG15).
 It calls the operating system directly through `extern "C"` (`stdlib.md`, "C bridge"), behind compile-time `if
 target.os == ...` branches (`const-eval.md`, CE4), so each target references only its own system's symbols.
 
@@ -58,7 +58,7 @@ operating system's code (`errno` on Linux and macOS, the Win32 code on Windows).
 
   On Windows the truncation itself fails while a view of the file exists (`ERROR_USER_MAPPED_FILE`, reported by the
   truncating call), so a map never faults. The package installs no handler of its own: recovering would need a
-  non-local exit from a signal handler, which Burdin does not have, and a handler would change the behavior of every
+  non-local exit from a signal handler, which Carrot does not have, and a handler would change the behavior of every
   other fault in the program. A program that maps files other processes may change protects them with a
   `filelock.FileLock` (`filelock.md`): `LockMode.Shared` around the map and `Exclusive` around the change. Another
   way is to map a private copy. `tests/check_mmap.py` checks all three behaviors.
@@ -67,9 +67,9 @@ operating system's code (`errno` on Linux and macOS, the Win32 code on Windows).
 
 | Rule | Tests |
 | --- | --- |
-| MM1 | `packages/mmap/src/tests.bd` (`mmap reads the file`, `mmap of an empty file is empty`, `mmap of a missing file is not found`), `tests/check_mmap.py` (`map`: FNV-1a of `tests/mmap/sample.bin`) |
-| MM2 | `packages/mmap/src/tests.bd` (`writable maps change the file`, `anonymous maps are zeroed and writable`, ...), `tests/check_mmap.py` (`mapmut`) |
-| MM3 | `tests/mmap/view_outlives_map.bd` (E0122), `tests/mmap/drop_while_viewed.bd` (E0111), `tests/mmap/write_while_viewed.bd` (E0111), the `compile_fail` doc tests of `Mmap` and `MmapMut` |
+| MM1 | `packages/mmap/src/tests.ct` (`mmap reads the file`, `mmap of an empty file is empty`, `mmap of a missing file is not found`), `tests/check_mmap.py` (`map`: FNV-1a of `tests/mmap/sample.bin`) |
+| MM2 | `packages/mmap/src/tests.ct` (`writable maps change the file`, `anonymous maps are zeroed and writable`, ...), `tests/check_mmap.py` (`mapmut`) |
+| MM3 | `tests/mmap/view_outlives_map.ct` (E0122), `tests/mmap/drop_while_viewed.ct` (E0111), `tests/mmap/write_while_viewed.ct` (E0111), the `compile_fail` doc tests of `Mmap` and `MmapMut` |
 | MM5 | `tests/check_mmap.py` (`truncate`: `SIGBUS` on Linux, `panic: invalid memory access` on macOS, a refused truncation on Windows) |
 
 `python3 tests/check_mmap.py` runs them all; CI runs it on Linux, macOS, and Windows.

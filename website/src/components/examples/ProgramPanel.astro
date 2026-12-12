@@ -1,5 +1,5 @@
 ---
-import { Code } from '@astrojs/starlight/components';
+import Code from '../Code.astro';
 
 interface Props {
 	/** The program's file name, shown as the source pane's title. */
@@ -20,12 +20,12 @@ const { file, source, output, command, layout = 'split' } = Astro.props;
 
 <div class:list={['program', layout]}>
 	<div class="source">
-		<Code code={source} lang="burdin" title={file} wrap preserveIndent />
+		<Code code={source} lang="carrot" title={file} />
 	</div>
 	<div class="result">
 		<p class="command"><span aria-hidden="true">$</span> {command}</p>
 		<div class="output">
-			<Code code={output} lang="text" wrap />
+			<Code code={output} lang="text" />
 		</div>
 	</div>
 </div>
@@ -50,7 +50,6 @@ const { file, source, output, command, layout = 'split' } = Astro.props;
 		}
 	}
 
-	/* Starlight spaces consecutive blocks in Markdown; inside the panel the grid gap does that. */
 	.result,
 	.output {
 		margin-top: 0 !important;
@@ -71,7 +70,7 @@ const { file, source, output, command, layout = 'split' } = Astro.props;
 
 	/* The output is the one place the oxide appears as a block mark: it is what the program printed. */
 	.output {
-		border-inline-start: 3px solid var(--burdin-oxide);
+		border-inline-start: 3px solid var(--carrot-oxide);
 	}
 
 	.output :global(.frame),

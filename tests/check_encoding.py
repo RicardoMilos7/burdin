@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks the encodings of the standard library (issues #414 and #543; spec/stdlib.md, "Encodings").
 
-Needs a built driver (BURDIN selects it, like tests/run_tests.py).
+Needs a built driver (CARROT selects it, like tests/run_tests.py).
 
 What it checks:
   * the fixtures in `tests/encoding` agree with an independent implementation (`tests/encoding/reference.py`, on
@@ -12,7 +12,7 @@ What it checks:
   * seeded random inputs for every encoding scheme, written by `reference.py`, pass the same way;
   * the runner notices a wrong vector.
 
-The `test` items of `std/src/encoding.bd` are run by tests/check_source_tests.py.
+The `test` items of `std/src/encoding.ct` are run by tests/check_source_tests.py.
 """
 
 import os
@@ -84,7 +84,7 @@ def cross_check(name: str) -> None:
 
 
 def main() -> int:
-    burdin = harness.require_burdin()
+    carrot = harness.require_carrot()
 
     # The fixtures: every file accounted for, the generated ones current, and all of them right by the reference.
     on_disk = {path.name for path in FIXTURES.glob("*.vec")}
@@ -100,9 +100,9 @@ def main() -> int:
     for vector in PUBLISHED:
         check(vector in committed, f"the published vector {vector} is not in tests/encoding")
 
-    with harness.temporary_dir("burdin-encoding-") as work:
+    with harness.temporary_dir("carrot-encoding-") as work:
         env = dict(os.environ)
-        env["BURDIN_HOME"] = str(work / "home")
+        env["CARROT_HOME"] = str(work / "home")
 
         def err(result):
             return harness.text(harness.normalize(result.stderr))
@@ -112,8 +112,8 @@ def main() -> int:
 
         # 1. The runner over every fixture.
         app = work / "app"
-        shutil.copytree(RUNNER, app, ignore=shutil.ignore_patterns("target", "burdin.lock"))
-        built = harness.run([burdin, "build", "."], cwd=app, env=env)
+        shutil.copytree(RUNNER, app, ignore=shutil.ignore_patterns("target", "carrot.lock"))
+        built = harness.run([carrot, "build", "."], cwd=app, env=env)
         check(built.returncode == 0, f"the encoding runner did not build: {err(built)[:1200]}")
         binary = harness.executable_in(app, "encvec")
         if built.returncode == 0 and binary.is_file():

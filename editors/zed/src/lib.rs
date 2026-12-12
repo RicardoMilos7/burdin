@@ -1,18 +1,18 @@
-//! The Burdin extension for Zed (spec/lsp.md, LS20). It starts `burdin lsp` and passes the `burdin` settings (LS5);
+//! The Carrot extension for Zed (spec/lsp.md, LS20). It starts `carrot lsp` and passes the `carrot` settings (LS5);
 //! everything else is the language server's.
 //!
-//! The server is `burdin` on the worktree's `PATH`, or the `lsp.burdin.binary.path` setting. The settings come from
-//! `lsp.burdin.settings` in Zed's settings, as the object under `burdin` (`{ "inlayHints": { "types": false } }`).
+//! The server is `carrot` on the worktree's `PATH`, or the `lsp.carrot.binary.path` setting. The settings come from
+//! `lsp.carrot.settings` in Zed's settings, as the object under `carrot` (`{ "inlayHints": { "types": false } }`).
 
 use zed_extension_api::{self as zed, LanguageServerId, Result, serde_json, settings::LspSettings};
 
-const SERVER: &str = "burdin";
+const SERVER: &str = "carrot";
 
-struct BurdinExtension;
+struct CarrotExtension;
 
-impl BurdinExtension {
-    /// The `burdin` settings: `lsp.burdin.settings`, with `path` filled in from `binary.path` when only that is set,
-    /// so the test lenses run the same `burdin` the server is.
+impl CarrotExtension {
+    /// The `carrot` settings: `lsp.carrot.settings`, with `path` filled in from `binary.path` when only that is set,
+    /// so the test lenses run the same `carrot` the server is.
     fn settings(worktree: &zed::Worktree) -> serde_json::Value {
         let lsp = LspSettings::for_worktree(SERVER, worktree).unwrap_or_default();
         let mut settings = lsp.settings.unwrap_or_else(|| serde_json::json!({}));
@@ -24,9 +24,9 @@ impl BurdinExtension {
     }
 }
 
-impl zed::Extension for BurdinExtension {
+impl zed::Extension for CarrotExtension {
     fn new() -> Self {
-        BurdinExtension
+        CarrotExtension
     }
 
     fn language_server_command(&mut self, _id: &LanguageServerId, worktree: &zed::Worktree) -> Result<zed::Command> {
@@ -35,7 +35,7 @@ impl zed::Extension for BurdinExtension {
         let command = match configured {
             Some(path) => path,
             None => worktree.which(SERVER).ok_or_else(|| {
-                "`burdin` is not on PATH: install Burdin, or set `lsp.burdin.binary.path` in Zed's settings".to_string()
+                "`carrot` is not on PATH: install Carrot, or set `lsp.carrot.binary.path` in Zed's settings".to_string()
             })?,
         };
         let args = binary.as_ref().and_then(|b| b.arguments.clone()).unwrap_or_else(|| vec!["lsp".to_string()]);
@@ -46,7 +46,7 @@ impl zed::Extension for BurdinExtension {
         Ok(zed::Command { command, args, env })
     }
 
-    /// `initializationOptions` is the object under `burdin` itself (LS5), unless the user gave their own.
+    /// `initializationOptions` is the object under `carrot` itself (LS5), unless the user gave their own.
     fn language_server_initialization_options(
         &mut self,
         _id: &LanguageServerId,
@@ -56,15 +56,15 @@ impl zed::Extension for BurdinExtension {
         Ok(Some(given.unwrap_or_else(|| Self::settings(worktree))))
     }
 
-    /// `workspace/didChangeConfiguration` and `workspace/configuration` read the settings under `burdin`, so a change
+    /// `workspace/didChangeConfiguration` and `workspace/configuration` read the settings under `carrot`, so a change
     /// in Zed's settings reaches the server without a restart.
     fn language_server_workspace_configuration(
         &mut self,
         _id: &LanguageServerId,
         worktree: &zed::Worktree,
     ) -> Result<Option<serde_json::Value>> {
-        Ok(Some(serde_json::json!({ "burdin": Self::settings(worktree) })))
+        Ok(Some(serde_json::json!({ "carrot": Self::settings(worktree) })))
     }
 }
 
-zed::register_extension!(BurdinExtension);
+zed::register_extension!(CarrotExtension);

@@ -1,6 +1,6 @@
 # Platform support and known limitations
 
-Burdin is a personal experiment, not a production compiler, and it makes no stability promise. This page records
+Carrot is a personal experiment, not a production compiler, and it makes no stability promise. This page records
 the operating systems and architectures it supports and tests, which runtime features the test suite exercises on
 each one, and the gaps that are known today. Behavior is defined by the conformance suite and the specifications;
 this page describes how far that evidence reaches.
@@ -17,14 +17,14 @@ links. When a platform, a check, or a gap changes, update this page in the same 
 | --- | --- | --- | --- | --- |
 | Linux | x86-64 | `x86_64-unknown-linux-gnu` | Tested | `linux` job on `ubuntu-24.04`: m01-m24 and s2_tasks, s2_channels, s2_shared, and s2_io in the debug and release profiles, every check script, LLVM 21 from apt.llvm.org, `cc` (gcc and glibc) linking, and lld as the automatically chosen linker |
 | macOS | arm64 | `aarch64-apple-darwin` | Tested | `macos` job on `macos-latest` (Apple Silicon): the same suite and scripts, Homebrew `llvm@21`, and Apple `cc` (clang and libSystem) linking |
-| Windows | x86-64 | `x86_64-pc-windows-msvc` | Tested | `windows` job on `windows-latest` (MSVC): the same suite and scripts, LLVM 21 from the official archive, MSVC `cl` linking, a `BURDIN_CC=cl` rerun of m01 and m11, and a hello world linked with `LIB` and `INCLUDE` cleared |
+| Windows | x86-64 | `x86_64-pc-windows-msvc` | Tested | `windows` job on `windows-latest` (MSVC): the same suite and scripts, LLVM 21 from the official archive, MSVC `cl` linking, a `CARROT_CC=cl` rerun of m01 and m11, and a hello world linked with `LIB` and `INCLUDE` cleared |
 | Linux | arm64 | `aarch64-unknown-linux-gnu` | Untested | The compiler uses the host triple and `tests/check_platform.py` recognizes the host, but no CI job runs the suite there |
 | macOS | x86-64 | `x86_64-apple-darwin` | Untested | Same: the `macos` job runs on Apple Silicon, and no job runs the suite on Intel |
 | Windows | arm64 | `aarch64-pc-windows-msvc` | Untested | Same; the official LLVM 21 Windows archive that CI uses is x86-64, so a native arm64 LLVM build would come first |
 | other OS or 32-bit | — | — | Unsupported | `tests/check_platform.py` reports a skip, and nothing in the build or the suite exercises it |
 
 The compiler targets the host it runs on unless `--target <triple>` names another of the six platforms above
-(`spec/cross-compilation.md`): `burdin build --target` writes that platform's object file and links it with a clang
+(`spec/cross-compilation.md`): `carrot build --target` writes that platform's object file and links it with a clang
 driver and sysroot the user supplies, and no CI job runs the resulting program. "Tested" means the full conformance suite (m01-m24 and the stage 2 folders) passes in the
 debug and release profiles and every check script runs on that host in CI. "Untested" means the code path is expected to work because nothing
 in it is architecture-specific, but no job proves it, so a failure there is not a CI regression. "Unsupported" means
@@ -36,23 +36,23 @@ no claim at all.
 | --- | --- | --- | --- | --- |
 | Language, runtime, and code generation (m01-m24) | `tests/run_tests.py` (debug and release) | yes | yes | yes |
 | Host triple and 64-bit `usize`/`isize` | `tests/check_platform.py` | yes | yes | yes |
-| Binary-safe standard output and file I/O | `tests/check_platform_support.py`, `std/src/io.bd` | yes | yes | yes |
-| Buffered output flushed on return, `process.exit`, and panics | `tests/m02_basics/panic_flushes_stdout.bd`, `tests/m09_stdlib/exit_code.bd` | yes | yes | yes |
-| Panic message and backtrace | `tests/m02_basics/panic_backtrace.bd` | yes; names in debug | yes; names in debug | yes; addresses only |
-| Stack-overflow guard | `tests/m02_basics/stack_overflow_aborts.bd` | yes (SIGSEGV) | yes (SIGSEGV) | yes (vectored handler, 64 KiB stack guarantee) |
-| `burdin test` runner | `tests/check_test_runner.py` | yes | yes | yes |
+| Binary-safe standard output and file I/O | `tests/check_platform_support.py`, `std/src/io.ct` | yes | yes | yes |
+| Buffered output flushed on return, `process.exit`, and panics | `tests/m02_basics/panic_flushes_stdout.ct`, `tests/m09_stdlib/exit_code.ct` | yes | yes | yes |
+| Panic message and backtrace | `tests/m02_basics/panic_backtrace.ct` | yes; names in debug | yes; names in debug | yes; addresses only |
+| Stack-overflow guard | `tests/m02_basics/stack_overflow_aborts.ct` | yes (SIGSEGV) | yes (SIGSEGV) | yes (vectored handler, 64 KiB stack guarantee) |
+| `carrot test` runner | `tests/check_test_runner.py` | yes | yes | yes |
 | `-g` debug information | `tests/check_debug_info.py` | yes (DWARF; gdb when installed) | yes (DWARF in `.dSYM`; gdb when installed) | metadata only; no PDB |
 | `--strip` and the size budget | `tests/check_build_flags.py` | yes | yes | flags only; no size budget |
 | `--lto`, `--pgo-generate`, `--pgo-use` | `tests/check_build_flags.py` | yes, with an LLVM driver | yes, with an LLVM driver | `--lto`/`--pgo-generate` rejected by `cl`; `--pgo-use` untested |
-| Linker choice (`BURDIN_LD`, `mold`/`lld`) | `tests/check_linker.py` | yes (lld installed, mold simulated; sanitizer and fuzz builds keep the platform linker) | explicit `BURDIN_LD` only (ld64 stays the platform linker) | `link.exe` only; another `BURDIN_LD` is a usage error |
+| Linker choice (`CARROT_LD`, `mold`/`lld`) | `tests/check_linker.py` | yes (lld installed, mold simulated; sanitizer and fuzz builds keep the platform linker) | explicit `CARROT_LD` only (ld64 stays the platform linker) | `link.exe` only; another `CARROT_LD` is a usage error |
 | Diagnostics formats, color, width, and limits | `tests/check_diagnostics.py` | yes | yes | yes |
-| Error-code reference and `burdin explain` | `tests/check_error_docs.py` | yes | yes | yes |
-| C bridge (`extern "C"`, `CPtr`, `CString`) | `tests/m08_modules/extern_libc.bd`, `tests/m08_modules/unit/src/cstr_roundtrip.bd` | yes | yes | yes |
+| Error-code reference and `carrot explain` | `tests/check_error_docs.py` | yes | yes | yes |
+| C bridge (`extern "C"`, `CPtr`, `CString`) | `tests/m08_modules/extern_libc.ct`, `tests/m08_modules/unit/src/cstr_roundtrip.ct` | yes | yes | yes |
 | `--sanitize` (SAN1-SAN6) | `tests/check_sanitizers.py` | yes; `address`, `leak`, `thread`, and `undefined` | `undefined` only; `address`, `leak`, and `thread` are a usage error | `undefined` only |
-| `burdin fuzz` (libFuzzer) | `tests/check_fuzz.py` | yes | no; a usage error | no; a usage error |
-| `burdin test --interpret` | `tests/check_interpret.py` | yes | yes | yes |
-| `burdin bindgen` (libclang loaded at run time) | `tests/check_bindgen.py` | yes; goldens, wrappers, and the C-to-Burdin round trip | yes; goldens and wrappers | yes; the generated modules are compiled and run (the goldens assume a non-MSVC C ABI) |
-| LLVM C API (`--link-lib LLVM-C`) | `tests/m11_llvm/llvm_return_42.bd` | yes | yes | yes, with `LLVM-C.dll` on `PATH` |
+| `carrot fuzz` (libFuzzer) | `tests/check_fuzz.py` | yes | no; a usage error | no; a usage error |
+| `carrot test --interpret` | `tests/check_interpret.py` | yes | yes | yes |
+| `carrot bindgen` (libclang loaded at run time) | `tests/check_bindgen.py` | yes; goldens, wrappers, and the C-to-Carrot round trip | yes; goldens and wrappers | yes; the generated modules are compiled and run (the goldens assume a non-MSVC C ABI) |
+| LLVM C API (`--link-lib LLVM-C`) | `tests/m11_llvm/llvm_return_42.ct` | yes | yes | yes, with `LLVM-C.dll` on `PATH` |
 | Parallel parsing and deterministic diagnostics | `tests/check_parallel.py` | yes | yes | yes |
 | Lexer/parser fuzzing | `cargo test --workspace` in every job; `tests/fuzz.py` in the scheduled `fuzz` job | corpus replay and the long session | corpus replay | corpus replay |
 | Tasks, channels, shared state | `tests/s2_tasks`, `tests/s2_channels`, `tests/s2_shared` (debug and release, stress tests repeated) | yes | yes | yes |
@@ -79,14 +79,14 @@ Ubuntu, included in Homebrew `llvm@21`); `undefined` is checks in the generated 
 `tests/check_sanitizers.py` runs one program per bug class from `tests/sanitize/` in every CI job, checking the reports
 where the host has the sanitizer and the usage error where it does not, and the scheduled sanitizer step in the
 `linux` job runs m01-m24 under `--sanitize=address`. The Windows MSVC toolchain has an AddressSanitizer of its own,
-which Burdin does not use yet.
+which Carrot does not use yet.
 
 macOS gets `undefined` only. Apple's AddressSanitizer and ThreadSanitizer runtimes are dynamic (Darwin has no static
 one), and a dynamic runtime looks for the address of its shadow memory at startup, walking the process's VM regions.
-For a Burdin binary on the macOS runners that search does not finish: the program prints the runtime's first
+For a Carrot binary on the macOS runners that search does not finish: the program prints the runtime's first
 initialization line and then hangs before `main`, with or without this project's own signal handling. Until the
-runtime starts there, `--sanitize=address`, `--sanitize=thread`, and `burdin fuzz` are usage errors on macOS rather
-than a hang, and `undefined` — the checks Burdin generates itself — still runs.
+runtime starts there, `--sanitize=address`, `--sanitize=thread`, and `carrot fuzz` are usage errors on macOS rather
+than a hang, and `undefined` — the checks Carrot generates itself — still runs.
 
 ## Known limitations
 
@@ -96,19 +96,19 @@ than a hang, and `undefined` — the checks Burdin generates itself — still ru
   "Desktop development with C++" workload, which includes both. A Developer Command Prompt is not needed: when `LIB`
   is not set, the driver finds the installation through `VCINSTALLDIR` or `vswhere.exe`, takes its default MSVC tools
   version and the newest Windows SDK (or the ones `WindowsSDKVersion` names), passes their `libd` (or `librm64`)
-  directories to the linker as `/LIBPATH:`, and runs that installation's `cl.exe` unless `BURDIN_CC` names a linker.
+  directories to the linker as `/LIBPATH:`, and runs that installation's `cl.exe` unless `CARROT_CC` names a linker.
   Without an installation, the link fails with an error that says what is missing and how to install it (issue #826).
 - **No source-level debugging and no symbolized backtraces.** `-g` emits LLVM debug metadata, but MSVC's `link.exe`
   keeps no DWARF sections in the image and the driver produces no PDB, so a debugger has no source lines and a
   panic backtrace prints bare addresses. `tests/check_debug_info.py` skips its DWARF-section and gdb checks on
-  Windows, and `tests/m02_basics/panic_backtrace_names.bd` is skipped there. The metadata is still emitted
+  Windows, and `tests/m02_basics/panic_backtrace_names.ct` is skipped there. The metadata is still emitted
   (`--emit-ir` shows it), so the gap is the debug-information format (CodeView/PDB), not the front end.
 - **`--lto` and `--pgo-generate` need an LLVM compiler driver.** MSVC `cl` rejects both, and the Windows CI job does
-  not set `BURDIN_CC=clang`, so neither path is tested there. `--pgo-use` compiles the profile through `opt` and
+  not set `CARROT_CC=clang`, so neither path is tested there. `--pgo-use` compiles the profile through `opt` and
   `llc` and then links normally; it is not exercised on Windows either.
 - **The size budget is not enforced.** `--strip` maps to `/OPT:REF /OPT:ICF` and the program runs the same, but
   `tests/check_build_flags.py` enforces its 144 KiB and 512 KiB budgets only on Linux and macOS.
-- **Exit statuses are truncated to 8 bits**, and an abort is only required to be abnormal. `burdin run` passes a
+- **Exit statuses are truncated to 8 bits**, and an abort is only required to be abnormal. `carrot run` passes a
   Windows status through after truncation (a non-zero status stays non-zero); the `//@ run-abort` tests assert an
   abnormal end on every platform rather than a particular status, because POSIX's SIGABRT status has no Windows
   equivalent.
@@ -122,16 +122,16 @@ than a hang, and `undefined` — the checks Burdin generates itself — still ru
   by inspecting the raw bytes. The conformance suite alone could not: a text-mode round-trip through the same API,
   and the runner's `\r\n` normalization of stdout, hide the translation.
 
-### `burdin bindgen`
+### `carrot bindgen`
 
 - **libclang is a run-time dependency of that one command.** Nothing else in the compiler links or loads it. The
   CI Linux job installs `libclang-21-dev`, the macOS job gets it with Homebrew's `llvm@21`, and the Windows job with
-  the official LLVM 21 archive; a machine without it can build, run, test, format, and lint Burdin, and only
-  `burdin bindgen` reports where it looked (exit 2).
+  the official LLVM 21 archive; a machine without it can build, run, test, format, and lint Carrot, and only
+  `carrot bindgen` reports where it looked (exit 2).
 - **The golden modules are compared on Linux and macOS only.** They assume a 64-bit, non-MSVC C ABI; the Windows job
   compiles and runs the generated modules instead, which is what checks their declarations and layout assertions.
-- **The C-to-Burdin round trip is tested on Linux only.** The executable exports its symbols (`-rdynamic`), which is
-  how the C shared library `tests/check_bindgen.py` builds finds the Burdin functions; the same setup is not wired
+- **The C-to-Carrot round trip is tested on Linux only.** The executable exports its symbols (`-rdynamic`), which is
+  how the C shared library `tests/check_bindgen.py` builds finds the Carrot functions; the same setup is not wired
   for Mach-O and not for MSVC's linker.
 
 ### arm64
@@ -183,14 +183,14 @@ Assumptions that only those implementations back:
 ### Tasks and threads
 
 `std.task` and `std.thread` (stage 2.1, `spec/tasks.md`) sit on a small runtime written as LLVM IR text
-(`crates/burdin_codegen/src/taskrt/`): POSIX threads, locks, and `mmap`-ed task stacks with an inline-assembly
+(`crates/carrot_codegen/src/taskrt/`): POSIX threads, locks, and `mmap`-ed task stacks with an inline-assembly
 context switch on Linux and macOS (x86-64 and arm64), and threads, slim locks, and fibers on Windows. The Linux
 x86-64 path is the one that has been run; the macOS, arm64, and Windows paths follow the same contracts but their first
 run is the CI jobs for those platforms, and `tests/s2_tasks` is the check. Constants that differ per system (the
 `mmap` flags, the layout of `stack_t`, the name of the processor-count query) are filled in per target by
 `taskrt.rs`.
 
-`std.channel` (stage 2.2, `spec/channels.md`) adds no runtime of its own: a channel is Burdin code that waits through the
+`std.channel` (stage 2.2, `spec/channels.md`) adds no runtime of its own: a channel is Carrot code that waits through the
 scheduler's lock, parking, and condition variable, so it runs wherever tasks do. `tests/s2_channels` is its check, and
 its stress tests run 20 times in every CI job's debug and release profiles.
 
@@ -201,7 +201,7 @@ profiles.
 
 The reactor of stage 2.4 (`spec/io.md`) has one implementation per family: `epoll` with an `eventfd` on Linux,
 `kqueue` with an `EVFILT_USER` event on macOS, and a completion port with a `WSAPoll` readiness wait and a loopback
-UDP wakeup on Windows (`crates/burdin_codegen/src/taskrt/reactor_*.ll`). The socket calls use the platform's C
+UDP wakeup on Windows (`crates/carrot_codegen/src/taskrt/reactor_*.ll`). The socket calls use the platform's C
 library (Winsock on Windows, where `ws2_32` is linked), and the helper pool and timers are the same code everywhere.
 Each backend is exercised by the CI job for its family: `tests/s2_io` runs in the Linux, macOS, and Windows jobs, and
 its stress tests run 20 times in each job's debug and release profiles.
@@ -215,7 +215,7 @@ Language-level gaps and correctness issues that apply everywhere are tracked in 
 A `usize` is 64 bits on every supported platform, which is how the runtime sizes pointers, lengths, and indexes:
 
 <!-- check-docs: stdout=18446744073709551615 -->
-```burdin
+```carrot
 fn main() {
     let max: usize = 18446744073709551615
     println(max.to_string())

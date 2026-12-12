@@ -14,13 +14,13 @@ and not a `mut` parameter. A parameter with a default may not precede a paramete
 call can always fill the leading parameters. A default in any other position is E0213; the parameters with
 defaults are the trailing ones.
 
-```burdin
+```carrot
 fn connect(host: str, port: u16 = 8080): Result<Conn> { ... }
 connect("localhost")
 connect("localhost", 9000)
 ```
 
-An `extern "C" fn` exported by the program is an ordinary Burdin function to its callers, so it may declare
+An `extern "C" fn` exported by the program is an ordinary Carrot function to its callers, so it may declare
 defaults; the C ABI it exports still has every parameter.
 
 **AG2. Checking a default.** A default is checked once, at the declaration, against the parameter's type and in
@@ -48,7 +48,7 @@ order; named arguments may be written in any order, but once one argument is nam
 named. A name no parameter has, a parameter named more than once, and a positional argument after a named one
 are E0214. Named and positional arguments may be mixed while the positional ones come first:
 
-```burdin
+```carrot
 digits(2, c: 5)          // a = 2, c = 5, b takes its default
 sub(b: 2, a: 5)          // 3
 ```
@@ -70,7 +70,7 @@ order it is written at the call site, after the receiver of a method call), what
 declared in. Omitted defaults are compile-time constants evaluated once at the declaration (AG2), so inserting
 them has no observable side effects:
 
-```burdin
+```carrot
 f(c: log("third"), a: log("first"), b: log("second"))   // prints third, first, second
 ```
 
@@ -83,10 +83,10 @@ fix first.
 
 A call may give a generic callee its type arguments at the call: `f<i32>(x)`, `json.from_str<Data>(text)`,
 `x.m<U>(a)`, `Type.f<U>(a)`, and `it.collect<C>()`. The rules below are the meaning of that syntax, which
-[`grammar.md`](grammar.md) rule 8.2 and section 6 parse. The tests are `tests/m07_generics/unit/src/explicit_type_args.bd`,
-`explicit_type_args_errors.bd`, `tests/m07_generics/unit/src/comparison_not_type_args.bd`,
-`tests/m07_generics/unit/src/explicit_module_call.bd`, and, for `collect`,
-`std/src/iter.bd` and `collect_explicit_errors.bd`.
+[`grammar.md`](grammar.md) rule 8.2 and section 6 parse. The tests are `tests/m07_generics/unit/src/explicit_type_args.ct`,
+`explicit_type_args_errors.ct`, `tests/m07_generics/unit/src/comparison_not_type_args.ct`,
+`tests/m07_generics/unit/src/explicit_module_call.ct`, and, for `collect`,
+`std/src/iter.ct` and `collect_explicit_errors.ct`.
 
 **TA1. Forms.** The list follows the callee's name and comes before the call's `(`. The callee is a bare function
 name (`f<T>(...)`, or an uppercase one, `F<T>(...)`), a module-qualified function (`m.f<T>(...)`), a method
@@ -126,8 +126,8 @@ contains an operator, a string, or a keyword between its `<` and a later `>` sta
 
 A method, associated function, or extension method may declare type parameters of its own. The rules below are their
 declaration, inference, bounds, and monomorphization; `grammar.md` section 4 is the syntax and
-`extensions.md` EX1 the extension form. The tests are `tests/m07_generics/unit/src/generic_methods.bd` and
-`generic_methods_errors.bd`, and `tests/m18_extension/unit/src/method_type_params.bd`.
+`extensions.md` EX1 the extension form. The tests are `tests/m07_generics/unit/src/generic_methods.ct` and
+`generic_methods_errors.ct`, and `tests/m18_extension/unit/src/method_type_params.ct`.
 
 **GM1. Declaration.** A `<...>` list after the method's name declares its own parameters, with the inline bounds and
 `const` parameters a function's list takes. The list follows the enclosing declaration's parameters (an impl block's,
@@ -173,9 +173,9 @@ with a generic method is not object-safe (E0202).
 
 A struct literal names its type with a path, and a generic type takes its arguments there. The rules below are the
 meaning of the literal; `grammar.md` section 4 (`StructLiteral`) is the syntax. The tests are
-`tests/m21_reflect/generic_variant_literal.bd`, `generic_variant_literal_errors.bd`, `generic_variant_modules/` (run),
+`tests/m21_reflect/generic_variant_literal.ct`, `generic_variant_literal_errors.ct`, `generic_variant_modules/` (run),
 and `generic_variant_modules_errors/` (compile-fail); the parser's segment index is a unit test in
-`crates/burdin_syntax/src/parser/mod.rs`, and the formatter's layout is a unit test in `crates/burdin_fmt/src/docs.rs`.
+`crates/carrot_syntax/src/parser/mod.rs`, and the formatter's layout is a unit test in `crates/carrot_fmt/src/docs.rs`.
 
 **SL1. Forms.** The arguments are written on one segment of the path, and they belong to that segment: the segment
 that a `.` or the end of the path follows. `Wrapper<i32> { inner: 1 }` for a generic struct, `Shape<i32>.Rect { w: 2,

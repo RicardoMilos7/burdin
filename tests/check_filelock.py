@@ -2,8 +2,8 @@
 """Checks the `filelock` official package (stage 3, issue #594; spec/filelock.md).
 
 Runs:
-  * `burdin test packages/filelock` (debug and --release): the package's `test` items and doc tests.
-  * A conformance driver built with an implicit `use filelock` (pinned as official in `burdin.lock`), run as three
+  * `carrot test packages/filelock` (debug and --release): the package's `test` items and doc tests.
+  * A conformance driver built with an implicit `use filelock` (pinned as official in `carrot.lock`), run as three
     processes: one holds an exclusive lock, a second's `try_lock` finds it busy in both modes, and a third's `lock`
     waits until the holder releases it (FL1-FL3).
 """
@@ -117,30 +117,30 @@ def check_locks(binary: Path, work: Path) -> None:
 
 
 def main() -> int:
-    driver = harness.require_burdin()
+    driver = harness.require_carrot()
 
     # 1. The package's tests and doc tests, debug and release.
     for flags in ([], ["--release"]):
         label = "release" if flags else "debug"
         res = run([driver, "test", PACKAGE, *flags])
-        check(res.returncode == 0, f"burdin test packages/filelock ({label}) failed:\n{res.stdout}\n{res.stderr}")
+        check(res.returncode == 0, f"carrot test packages/filelock ({label}) failed:\n{res.stdout}\n{res.stderr}")
 
-    with harness.temporary_dir("burdin-filelock-check-") as td:
+    with harness.temporary_dir("carrot-filelock-check-") as td:
         work = Path(td)
         pkg = work / "filelock_check"
         (pkg / "src").mkdir(parents=True)
-        (pkg / "burdin.toml").write_text(
+        (pkg / "carrot.toml").write_text(
             '[package]\nname = "filelock_check"\nversion = "0.1.0"\nedition = "2027"\n', encoding="utf-8"
         )
-        (pkg / "src" / "main.bd").write_text(PROGRAM, encoding="utf-8")
+        (pkg / "src" / "main.ct").write_text(PROGRAM, encoding="utf-8")
         binary = work / ("filelock_check_bin.exe" if harness.PLATFORM == "windows" else "filelock_check_bin")
         build = run([driver, "build", pkg, "-o", binary])
         check(build.returncode == 0, f"the conformance driver failed to build:\n{build.stdout}\n{build.stderr}")
         if build.returncode == 0:
-            lock = (pkg / "burdin.lock").read_text(encoding="utf-8") if (pkg / "burdin.lock").exists() else ""
+            lock = (pkg / "carrot.lock").read_text(encoding="utf-8") if (pkg / "carrot.lock").exists() else ""
             check(
                 'name = "filelock"' in lock and 'source = "official"' in lock,
-                f"burdin.lock does not pin `filelock` as official:\n{lock}",
+                f"carrot.lock does not pin `filelock` as official:\n{lock}",
             )
             check_locks(binary, work)
 

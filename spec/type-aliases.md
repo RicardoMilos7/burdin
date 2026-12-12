@@ -1,8 +1,8 @@
 # Type aliases
 
 A type alias gives a type another name. Milestone 21 lets an alias take parameters. This page is the exact behavior of
-generic aliases; the tests are `tests/m21_reflect/alias_generic.bd` and `alias_invalid.bd`, and the Rust unit tests
-in `crates/burdin_sema/src/impl_tests.rs`. Rule IDs are AL1-AL7.
+generic aliases; the tests are `tests/m21_reflect/alias_generic.ct` and `alias_invalid.ct`, and the Rust unit tests
+in `crates/carrot_sema/src/impl_tests.rs`. Rule IDs are AL1-AL7.
 
 ```
 type Pair<T> = (T, T)
@@ -79,7 +79,7 @@ expand to `Result`. An alias cycle reached from `main`'s return type is E0009 at
 `alias_generic` (tuples, arrays with a const parameter, a map, alias of alias, a generic struct field, `Table<i32>.new()`,
 and impl blocks through a generic alias, an alias of an instance, an alias of an alias, and an alias of a struct)
 and `alias_invalid` (E0003, E0009, E0141, and an impl through an alias with the wrong arity, a cycle, or a tuple). The
-Rust unit tests `an_impl_through_an_alias_*` in `crates/burdin_sema/src/impl_tests.rs` cover the same cases and the
-alias's bounds. AL7 is `tests/m16_errors/main_result_alias.bd`
-(run), `main_result_alias_generic.bd` (a generic alias and an alias of it, run-abort), `main_alias_not_result.bd` (E0003),
-`main_result_alias_cycle.bd` (E0009), and `main_result_alias_imported/` (an imported alias, E0003).
+Rust unit tests `an_impl_through_an_alias_*` in `crates/carrot_sema/src/impl_tests.rs` cover the same cases and the
+alias's bounds. AL7 is `tests/m16_errors/main_result_alias.ct`
+(run), `main_result_alias_generic.ct` (a generic alias and an alias of it, run-abort), `main_alias_not_result.ct` (E0003),
+`main_result_alias_cycle.ct` (E0009), and `main_result_alias_imported/` (an imported alias, E0003).

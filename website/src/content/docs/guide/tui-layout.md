@@ -13,7 +13,7 @@ Two four-column panes fit in seven columns when they share one column.
 The second pane starts at absolute column 7. Draw it last to replace cells
 in the shared column.
 
-```burdin
+```carrot
 use tui.{Constraint, Layout, LayoutCache, Rect}
 
 fn main() {

@@ -10,7 +10,7 @@ and leaves rows 0 and 5 untouched. The end row is exclusive.
 This example runs in a terminal. The cursor query has a time limit so an
 emulator that ignores the request cannot stall the application.
 
-```burdin
+```carrot
 use std.time.Duration
 use tui.{Events, Operation, Session, native_operation, pixel_size}
 

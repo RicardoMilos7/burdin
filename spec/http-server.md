@@ -6,19 +6,19 @@ The `http` package provides a barebones HTTP/1.1 server alongside the HTTP/1.1 c
 
 ## Package Organization
 
-`packages/http/src/` is split into focused modules, all re-exported from `http.bd`:
+`packages/http/src/` is split into focused modules, all re-exported from `http.ct`:
 
-- `errors.bd` — `HttpError`
-- `method.bd` — `Method` and RFC 9110 token helpers
-- `headers.bd` — `Header`, `Headers`
-- `url.bd` — `Url` parsing and reference resolution
-- `request.bd` — client `Request`
-- `wire.bd` — HTTP/1.1 wire parsing & framing (`ResponseHead`, `RequestHead`, `ParseMode`, `Framing`, `BodyReader`, `parse_response_head`, `parse_request_head`, `framing_of`, `request_framing_of`, `keeps_alive`, `encode_chunked`)
-- `response.bd` — client `Body`, `Response`, `Conn`, `Idle`, `Transport`, `Budget`
-- `client.bd` — `Client`
-- `handler.bd` — `Handler`, `IntoResponse`, `ServerBody`, `ServerRequest`, `ServerResponse`, `Extensions`, `Router`
-- `middleware.bd` — composable `Handler` wrappers (`Cors`, `ErrorHandler`, `RequestLogger`, `Timeout`)
-- `server.bd` — `Server`, `ServerConfig`, `ShutdownHandle`, connection loop, TLS, limits, graceful shutdown
+- `errors.ct` — `HttpError`
+- `method.ct` — `Method` and RFC 9110 token helpers
+- `headers.ct` — `Header`, `Headers`
+- `url.ct` — `Url` parsing and reference resolution
+- `request.ct` — client `Request`
+- `wire.ct` — HTTP/1.1 wire parsing & framing (`ResponseHead`, `RequestHead`, `ParseMode`, `Framing`, `BodyReader`, `parse_response_head`, `parse_request_head`, `framing_of`, `request_framing_of`, `keeps_alive`, `encode_chunked`)
+- `response.ct` — client `Body`, `Response`, `Conn`, `Idle`, `Transport`, `Budget`
+- `client.ct` — `Client`
+- `handler.ct` — `Handler`, `IntoResponse`, `ServerBody`, `ServerRequest`, `ServerResponse`, `Extensions`, `Router`
+- `middleware.ct` — composable `Handler` wrappers (`Cors`, `ErrorHandler`, `RequestLogger`, `Timeout`)
+- `server.ct` — `Server`, `ServerConfig`, `ShutdownHandle`, connection loop, TLS, limits, graceful shutdown
 
 ## Design Decisions (#665)
 
@@ -30,7 +30,7 @@ The `http` package provides a barebones HTTP/1.1 server alongside the HTTP/1.1 c
 
 Every handler and middleware implements `Handler`:
 
-```burdin
+```carrot
 interface Handler {
     fn handle(&self, req: ServerRequest): Result<ServerResponse, HttpError>
 }
