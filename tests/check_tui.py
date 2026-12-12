@@ -40,7 +40,7 @@ def check_terminal(binary, name):
 
     try:
         resize(32)
-        original = termios.tcgetattr(slave)
+        original = check_tui_panic.terminal_modes(slave)
         with subprocess.Popen([binary], stdin=slave, stdout=slave, stderr=slave) as child:
             try:
                 if name == "inline":
@@ -51,7 +51,7 @@ def check_terminal(binary, name):
                     expect(b"\x1b8")
                     assert child.wait(timeout=10) == 0
                     assert b"\x1b[?1049h" not in output
-                    assert termios.tcgetattr(slave) == original
+                    assert check_tui_panic.terminal_modes(slave) == original
                     return
                 expect(b"\x1b[?1049h")
                 if name == "events":
@@ -81,7 +81,7 @@ def check_terminal(binary, name):
                 expect(b"\x1b[?1049l")
                 expect(b"\x1b[?25h")
                 assert child.wait(timeout=10) == 0
-                assert termios.tcgetattr(slave) == original
+                assert check_tui_panic.terminal_modes(slave) == original
             finally:
                 if child.poll() is None:
                     child.kill()
