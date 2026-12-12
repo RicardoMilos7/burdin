@@ -104,6 +104,24 @@
           "type": "boolean",
           "default": true,
           "description": "Show the run and debug lenses above tests and `main`."
+        },
+        "burdin.features": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Package features to enable when analyzing packages (`--features`)."
+        },
+        "burdin.noDefaultFeatures": {
+          "type": "boolean",
+          "default": false,
+          "description": "Disable the entry package's `default` feature (`--no-default-features`)."
+        },
+        "burdin.allFeatures": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable every declared feature and optional dependency (`--all-features`)."
         }
       }
     },

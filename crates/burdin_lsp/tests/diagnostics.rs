@@ -245,3 +245,104 @@ fn opening_std_reports_no_errors() {
     );
     assert_eq!(client.shutdown(), 0);
 }
+
+fn feature_fixture(tag: &str) -> std::path::PathBuf {
+    let dir = fresh_dir(tag);
+    let basedep = dir.join("basedep");
+    std::fs::create_dir_all(basedep.join("src")).unwrap();
+    std::fs::write(basedep.join("burdin.toml"), "[package]\nname = \"basedep\"\nversion = \"0.1.0\"\n").unwrap();
+    std::fs::write(basedep.join("src/basedep.bd"), "pub fn core(): i32 {\n    1\n}\n").unwrap();
+
+    let dep = dir.join("optdep");
+    std::fs::create_dir_all(dep.join("src")).unwrap();
+    std::fs::write(dep.join("burdin.toml"), "[package]\nname = \"optdep\"\nversion = \"0.1.0\"\n").unwrap();
+    std::fs::write(dep.join("src/optdep.bd"), "pub fn bonus(): i32 {\n    42\n}\n").unwrap();
+
+    let app = dir.join("app");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(
+        app.join("burdin.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n\
+         [features]\ndefault = [\"base\"]\nbase = [\"dep:basedep\"]\nextra = [\"dep:optdep\"]\n\n\
+         [dependencies]\n\
+         basedep = { path = \"../basedep\", optional = true }\n\
+         optdep = { path = \"../optdep\", optional = true }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("src/main.bd"),
+        "use features.base\nuse features.extra\nuse basedep\nuse optdep\n\n\
+         fn main() {\n\
+             let _ = if base { basedep.core() } else { 0 }\n\
+             let _ = if extra { optdep.bonus() } else { 0 }\n\
+         }\n",
+    )
+    .unwrap();
+    app
+}
+
+#[test]
+fn feature_settings_in_initialization_options_control_features_and_optional_deps() {
+    let app = feature_fixture("lsp-features-init");
+
+    // Enabling `extra` alongside the default `base` loads `optdep` and makes both constants true.
+    let init = Json::obj()
+        .with("features", Json::Arr(vec![Json::from("extra")]))
+        .with("diagnostics", Json::obj().with("lints", false));
+    let mut client = Client::with(&[&app], default_caps(), init);
+    let (uri, _) = client.open(&app.join("src/main.bd"));
+    let diagnostics = client.diagnostics(&uri, |_| true);
+    assert!(diagnostics.is_empty(), "expected no errors with features=[\"extra\"]: {diagnostics:?}");
+    assert_eq!(client.shutdown(), 0);
+
+    // `noDefaultFeatures: true` turns off `base`, so the `else` branch runs and hits E0003.
+    let init = Json::obj()
+        .with("features", Json::Arr(vec![Json::from("extra")]))
+        .with("noDefaultFeatures", true)
+        .with("diagnostics", Json::obj().with("lints", false));
+    let mut client = Client::with(&[&app], default_caps(), init);
+    let (uri, _) = client.open(&app.join("src/main.bd"));
+    let diagnostics = client.diagnostics(&uri, |_| true);
+    assert!(!diagnostics.is_empty(), "expected error when base is off: {diagnostics:?}");
+    assert_eq!(client.shutdown(), 0);
+
+    // `allFeatures: true` enables both `base` and `extra` (and `optdep`).
+    let init = Json::obj().with("allFeatures", true).with("diagnostics", Json::obj().with("lints", false));
+    let mut client = Client::with(&[&app], default_caps(), init);
+    let (uri, _) = client.open(&app.join("src/main.bd"));
+    let diagnostics = client.diagnostics(&uri, |_| true);
+    assert!(diagnostics.is_empty(), "expected no errors with allFeatures=true: {diagnostics:?}");
+    assert_eq!(client.shutdown(), 0);
+}
+
+#[test]
+fn feature_settings_can_be_changed_at_runtime() {
+    let app = feature_fixture("lsp-features-change");
+    let init = Json::obj().with("diagnostics", Json::obj().with("lints", false));
+    let mut client = Client::with(&[&app], default_caps(), init);
+    let (uri, _) = client.open(&app.join("src/main.bd"));
+
+    // By default `extra` is off, so `use optdep` fails.
+    let diagnostics = client.diagnostics(&uri, |_| true);
+    assert!(!diagnostics.is_empty(), "expected errors when optional dep is disabled");
+
+    // Turn on `extra` via didChangeConfiguration: package reloads and errors clear.
+    let settings = Json::obj().with("burdin", Json::obj().with("features", Json::Arr(vec![Json::from("extra")])));
+    client.notify("workspace/didChangeConfiguration", Json::obj().with("settings", settings));
+    let diagnostics = client.diagnostics(&uri, |p| p.get("diagnostics").as_array().is_empty());
+    assert!(diagnostics.is_empty());
+
+    // Turn off default features (`base`): `features.base` becomes false and triggers E0003.
+    let settings = Json::obj().with("burdin", Json::obj().with("noDefaultFeatures", true));
+    client.notify("workspace/didChangeConfiguration", Json::obj().with("settings", settings));
+    let diagnostics = client.diagnostics(&uri, |p| !p.get("diagnostics").as_array().is_empty());
+    assert!(!diagnostics.is_empty(), "expected error when base is off: {diagnostics:?}");
+
+    // Turn on `allFeatures`: both `base` and `extra` are enabled again and errors clear.
+    let settings = Json::obj().with("burdin", Json::obj().with("allFeatures", true));
+    client.notify("workspace/didChangeConfiguration", Json::obj().with("settings", settings));
+    let diagnostics = client.diagnostics(&uri, |p| p.get("diagnostics").as_array().is_empty());
+    assert!(diagnostics.is_empty());
+
+    assert_eq!(client.shutdown(), 0);
+}

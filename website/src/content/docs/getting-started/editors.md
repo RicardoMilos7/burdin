@@ -26,7 +26,9 @@ Open a folder that contains a `burdin.toml`. If `burdin` is not on your `PATH`, 
 location.
 
 The extension's settings include `burdin.inlayHints.types` and `burdin.inlayHints.parameterNames`, which turn on the
-inferred types after `let` names and the parameter names before positional arguments.
+inferred types after `let` names and the parameter names before positional arguments, as well as `burdin.features`,
+`burdin.noDefaultFeatures`, and `burdin.allFeatures` to control which package features and optional dependencies the
+language server activates.
 
 ## Zed
 

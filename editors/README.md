@@ -19,6 +19,9 @@ The server reads these settings under `burdin`, as `initializationOptions` or th
 | `formatting.enabled` | `true` | answer formatting requests |
 | `codeLens.enabled` | `true` | show the run and debug lenses |
 | `path` | `""` | the `burdin` the test lenses run |
+| `features` | `[]` | package features to enable (`--features`) |
+| `noDefaultFeatures` | `false` | disable the entry package's `default` feature (`--no-default-features`) |
+| `allFeatures` | `false` | enable every declared feature and optional dependency (`--all-features`) |
 
 ## VS Code
 

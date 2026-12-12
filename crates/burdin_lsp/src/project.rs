@@ -83,11 +83,15 @@ impl Package {
     pub fn load(
         root: &Path,
         texts: &HashMap<String, String>,
+        features: &package::FeatureRequest,
         shared_indexes: SharedIndexes,
     ) -> Result<Package, String> {
         // The open documents are the texts an editor shows, so the loader finds the official packages they import
         // even before the file is saved (`spec/packages.md`, PKG15).
-        let workspace = package::load_for_tests_with_texts(root, texts)?;
+        // Feature selection applies to package directories only; standalone files outside any package use defaults.
+        let default_features = package::FeatureRequest::default();
+        let request = if root.is_dir() { features } else { &default_features };
+        let workspace = package::load_for_tests_with_texts_and_features(root, texts, request)?;
         let mut overrides: HashMap<PathBuf, String> = HashMap::new();
         for p in &workspace.packages {
             for m in &p.modules {

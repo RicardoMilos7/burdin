@@ -105,12 +105,19 @@ compiler error (issue #1087): `csv_has_no_false_e0003_on_result_variants`,
 | `formatting.enabled` | `true` | answer formatting requests (LS15) |
 | `codeLens.enabled` | `true` | show the lenses (LS19) |
 | `path` | `""` | the `burdin` a lens runs; empty means this executable when it is `burdin`, else `burdin` on `PATH` |
+| `features` | `[]` | package features to enable when loading packages (`--features`, `spec/packages.md` PKG29) |
+| `noDefaultFeatures` | `false` | disable the entry package's `default` feature (`--no-default-features`, PKG29) |
+| `allFeatures` | `false` | enable every declared feature and optional dependency (`--all-features`, PKG29) |
 
 A change republishes the diagnostics and asks the client to refresh its inlay hints and lenses when it supports that.
+Changing `features`, `noDefaultFeatures`, or `allFeatures` reloads the open packages so optional dependencies and the
+generated `features` module reflect the new selection; standalone files outside any package ignore feature settings.
 Tests: `lints_are_published_unless_turned_off`, `configuration_is_pulled_when_the_client_only_says_it_changed`,
 `inlay_hints_for_types_and_parameter_names_can_be_turned_off`, `the_ownership_lens_shows_moves_and_drops_and_a_hover_lists_them`,
 `lenses_run_and_debug_tests_and_main_with_exact_command_lines`,
-`formatting_matches_burdin_fmt_and_refuses_a_file_that_does_not_parse`.
+`formatting_matches_burdin_fmt_and_refuses_a_file_that_does_not_parse`,
+`feature_settings_in_initialization_options_control_features_and_optional_deps`,
+`feature_settings_can_be_changed_at_runtime`.
 
 **LS6. Cancellation and progress.** `$/cancelRequest` for a request that has not started makes it answer `-32800`
 (`RequestCancelled`) without doing the work; for one that is running, it stops the analysis it waits on (through the
