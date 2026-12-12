@@ -46,7 +46,7 @@ pub fn main(argv0: &OsStr, args: Vec<OsString>) -> i32 {
 /// The context every command shares: the home, the release source, and the host target.
 pub fn context() -> Result<Context, Failure> {
     let home = Home::locate()?;
-    let target = host_target().ok_or("this platform is not one of the six release targets")?;
+    let target = host_target().ok_or("this platform is not one of the five release targets")?;
     Ok(Context { home, source: Source::from_env(), target })
 }
 

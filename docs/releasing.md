@@ -139,7 +139,7 @@ still needs the MSVC `cl`. A static Windows build is wired but unproven: `CARROT
   requires all five archives to be present before it does anything else.
 - `install.sh` and `install.ps1` download `SHA256SUMS` and the archive, find the archive's entry, and compare the
   SHA-256 before extracting anything. A tampered archive, a release without a matching entry, and a target that is
-  not one of the six are refused; `tests/check_release.py` proves the first two against a local release directory.
+  not one of the five are refused; `tests/check_release.py` proves the first two against a local release directory.
 
 There is no signing or provenance attestation yet; a checksum proves the download matches the published file, not
 who built it. The release job is the only writer, and it runs from the tagged commit.
@@ -180,7 +180,7 @@ Windows PowerShell:
 
 Both installers:
 
-- detect the platform and architecture and select one of the six targets (`CARROT_TARGET` overrides it);
+- detect the platform and architecture and select one of the five targets (`CARROT_TARGET` overrides it);
 - resolve the latest stable release (or a nightly when `CARROT_CHANNEL=nightly`), or take `CARROT_VERSION`;
 - verify `SHA256SUMS` before unpacking;
 - install to `$HOME/.local/bin` (Unix) or `%LOCALAPPDATA%\Programs\carrot\bin` (Windows); `CARROT_INSTALL_DIR`

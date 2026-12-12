@@ -56,7 +56,7 @@ impl ToolchainFile {
                 ("targets", Value::List(list)) => {
                     for target in &list {
                         if !TARGETS.contains(&target.as_str()) {
-                            return Err(at(format!("line {line}: `{target}` is not one of the six release targets")));
+                            return Err(at(format!("line {line}: `{target}` is not one of the five release targets")));
                         }
                     }
                     targets = list;

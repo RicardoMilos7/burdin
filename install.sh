@@ -63,9 +63,9 @@ esac
 target=${CARROT_TARGET:-"$cpu-$platform"}
 case "$target" in
     x86_64-unknown-linux-gnu|aarch64-unknown-linux-gnu|\
-    x86_64-apple-darwin|aarch64-apple-darwin|\
+    aarch64-apple-darwin|\
     x86_64-pc-windows-msvc|aarch64-pc-windows-msvc) ;;
-    *) die "unsupported target: $target (expected one of the six release targets in docs/releasing.md)" ;;
+    *) die "unsupported target: $target (expected one of the five release targets in docs/releasing.md)" ;;
 esac
 case "$target" in
     *-pc-windows-msvc) exe=".exe" ;;
