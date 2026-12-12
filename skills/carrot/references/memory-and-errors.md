@@ -133,6 +133,41 @@ fn main() {
 }
 ```
 
+## Lexers, Parsers, and Other Cursors
+
+There are no lifetimes and no reference fields. Store the position, pass the
+input to each method, and record results as spans or `List` indices:
+
+```carrot
+struct Span: Copy, Clone {
+    start: usize
+    end: usize
+}
+
+struct Lexer {
+    pos: usize
+}
+
+fn Lexer.next_byte(&mut self, src: str): Option<Span> {
+    if self.pos == src.len() {
+        return Option.None
+    }
+    self.pos = self.pos + 1
+    Option.Some(Span { start: self.pos - 1, end: self.pos })
+}
+
+fn main() {
+    let src = String.from("ab")
+    let mut lexer = Lexer { pos: 0 }
+    while let Option.Some(span) = lexer.next_byte(src) {
+        println(src[span.start..span.end])
+    }
+}
+```
+
+A generic struct instantiated with a view (`Cursor<str>`) may hold it in a
+field, but the instance is second-class too: it cannot be stored.
+
 ## Heap and Shared Ownership
 
 ```carrot
