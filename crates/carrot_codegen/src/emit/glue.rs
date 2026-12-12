@@ -140,7 +140,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
     pub(super) fn drop_glue_body(&mut self, value: FunctionValue<'ctx>, ty: &Ty) -> GenResult<()> {
         self.start_glue(value)?;
         let ptr = value.get_nth_param(0).expect("the drop glue takes one pointer").into_pointer_value();
-        self.drop_value(ptr, ty)?;
+        // The glue body itself expands an enum: call sites reach it through `drop_value`'s outlined call.
+        self.drop_value_inner(ptr, ty, false)?;
         self.finish_glue()?;
         Ok(())
     }
@@ -256,6 +257,14 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
     /// Drops the fully initialized value at `addr` (DR2). Does not look at drop flags: the caller knows the value
     /// is initialized, or has already checked the flag for it.
     pub(super) fn drop_value(&mut self, addr: PointerValue<'ctx>, ty: &Ty) -> GenResult<()> {
+        self.drop_value_inner(addr, ty, true)
+    }
+
+    /// `drop_value` with the enum case chosen by `outline_enums`: call sites outline an enum drop to its shared
+    /// glue function (issue #1415 — inlining the per-variant switch at every drop site made wide enums'
+    /// functions grow with sites × variants), while the glue body itself (`outline_enums == false`) expands the
+    /// fields. Nested drops below the top value always outline, so a glue body stays flat.
+    fn drop_value_inner(&mut self, addr: PointerValue<'ctx>, ty: &Ty, outline_enums: bool) -> GenResult<()> {
         let ptr_ty = self.cx.ptr_type(AddressSpace::default());
         match ty {
             Ty::Struct(_) if self.map_info(ty).is_some() => {
@@ -372,6 +381,12 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             }
             Ty::Enum(a) => {
                 let id = a.id;
+                if outline_enums && self.needs_drop(ty) {
+                    // One outlined glue function per enum shape (its body also runs a `Drop` method, if any, in
+                    // the same order), instead of a fresh per-variant switch at this drop site.
+                    let glue = self.drop_glue(ty);
+                    return self.builder.build_call(glue, &[addr.into()], "").map_err(llvm_err).map(|_| ());
+                }
                 if let Some(m) = self.program.enums[id].drop_method {
                     self.builder.build_call(self.functions[m.0], &[addr.into()], "").map_err(llvm_err)?;
                 }

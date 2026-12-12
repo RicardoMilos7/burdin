@@ -5,6 +5,9 @@
   * bounds-check elision (issue #428): a loop over `0..xs.len()` and a constant index need no check, while an
     out-of-range index still panics;
   * glue deduplication (issue #426): two same-shaped types share one drop-glue function;
+  * wide-enum dispatch and drops (issue #1415): an unguarded `match` whose arms bind or ignore variant payloads
+    dispatches on the tag with one `switch` (not a compare chain), and an enum's per-variant drop switch is
+    generated once in its drop-glue function and called from drop sites, not inlined at each site;
   * large arrays (issue #1156): 64 KiB arrays build in linear memory and run, as constants (`static`, `const`,
     `embed`: a literal is one constant, not one `insertvalue` per element) and as values that are copied, passed by
     value, returned, chosen by `if`, kept in a struct field, and returned through a closure and an `any` method.
@@ -161,6 +164,52 @@ with harness.temporary_dir("carrot-opt-") as work:
         print(f"glue fixture executable: {size} bytes, 1 shared drop-glue function for 2 types")
     else:
         add_problem(f"carrot build glue.ct: {harness.text(built.stderr).rstrip(chr(10))}")
+
+    # --- Wide-enum dispatch and outlined enum drops (issue #1415) ------------------
+    wide_variants = 64
+    enum_lines = ["enum Wide {"]
+    arm_lines = []
+    for i in range(wide_variants):
+        if i % 2 == 0:
+            enum_lines.append(f"    V{i}(i32)")
+            arm_lines.append(f"        Wide.V{i}(x) => x as i64,")
+        else:
+            enum_lines.append(f"    V{i}(String)")
+            arm_lines.append(f"        Wide.V{i}(x) => x.len() as i64,")
+    enum_lines.append("}")
+    wide_src = "\n".join(enum_lines) + "\nfn describe(e: &Wide): i64 {\n    match *e {\n" + "\n".join(arm_lines) + "\n    }\n}\n"
+    wide_src += (
+        "fn main() {\n"
+        '    let a = Wide.V1(String.from("abcd"))\n'
+        "    let b = Wide.V2(5)\n"
+        '    let c = Wide.V3(String.from("xy"))\n'
+        '    println("{describe(&a) + describe(&b) + describe(&c)}")\n'
+        "}\n"
+    )
+    harness.write_text(work / "wide.ct", wide_src)
+    built = harness.run([carrot, "build", "wide.ct", "--emit-ir", "wide.ll", "-o", "wide"], cwd=work)
+    if built.returncode == 0:
+        ir = harness.text(harness.read_bytes(work / "wide.ll"))
+        functions = [chunk for chunk in ir.split("\ndefine ") if "@carrot.describe(" in chunk or "@carrot.main(" in chunk or "@carrot.drop" in chunk]
+        describe = next((f for f in functions if "@carrot.describe(" in f), "")
+        checks += 1
+        if "switch i32" not in describe or "icmp eq i32 %tag" in describe:
+            add_problem("wide match: describe does not dispatch on the tag with one switch (compare chain found)")
+        enum_drops = [f for f in functions if "enum.drop" in f]
+        main_fn = next((f for f in functions if "@carrot.main(" in f), "")
+        checks += 1
+        if len(enum_drops) != 1 or "enum.drop" in main_fn:
+            add_problem(
+                f"wide enum drop: expected the per-variant drop switch in exactly one glue function and none "
+                f"inlined in main, found {len(enum_drops)} glue functions and main={'enum.drop' in main_fn}"
+            )
+        checks += 1
+        ran = harness.run([harness.executable_in(work, "wide")], cwd=work)
+        output = harness.text(ran.stdout).rstrip("\n")
+        if output != "11":
+            add_problem(f"wide-enum fixture changed the output: '{output}', expected '11'")
+    else:
+        add_problem(f"carrot build wide.ct: {harness.text(built.stderr).rstrip(chr(10))}")
 
     # --- Large constant arrays (issue #1156) ---------------------------------------
     harness.write_text(

@@ -24,6 +24,12 @@
 //! percent slower (default 25). CI runs both through `tests/bench_regression.py`, with the baseline in a cache
 //! keyed by the runner, the pinned toolchain, and `Cargo.lock` (issue #446).
 //!
+//! The `enum-sema/v50|v150|v400`, `enum-check/...`, and `enum-codegen/...` cases time the wide-enum inputs of
+//! issue #1415 (`generate_wide_enum`): two enums with that many variants, derived glue, and a `match` binding a
+//! payload in every arm. They run through `Db` (the input uses std types the empty-prelude cases cannot see), so
+//! `enum-sema` is the query timings' resolve + body checks and `enum-check` its memory checks, std included as a
+//! constant offset. Filter with `enum`.
+//!
 //! `cargo bench -p carrot_bench -- <filter>` measures only the cases whose name contains `filter`
 //! (`lex`, `sema`, `large`, `query`, ...).
 
@@ -32,8 +38,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use carrot_bench::{
-    Comparison, Generated, Measurement, check, check_memory, compare, emit, format, generate_package, parse_baseline,
-    parse_generated, render_baseline,
+    Comparison, Generated, Measurement, check, check_memory, compare, emit, format, generate_package,
+    generate_wide_enum, parse_baseline, parse_generated, render_baseline,
 };
 use carrot_diag::Diagnostics;
 use carrot_query::{Db, Options};
@@ -44,6 +50,10 @@ use carrot_syntax::parser;
 /// `(name, generated chunks)`. The chunk is the unit of the generator, not a line or a token, so these sizes
 /// describe growth rather than an exact program size (`small` is about 600 lines, `large` about 9,600).
 const SIZES: &[(&str, usize)] = &[("small", 8), ("medium", 32), ("large", 128)];
+
+/// `(name, variants per enum)` for the wide-enum cases (issue #1415): `generate_wide_enum` builds two enums of
+/// this many variants (one heap-recursive, one flat), each with a payload-binding `match` arm per variant.
+const ENUM_SIZES: &[(&str, usize)] = &[("v50", 50), ("v150", 150), ("v400", 400)];
 
 /// How long the harness keeps iterating a case before it reports the median.
 const TARGET: Duration = Duration::from_millis(250);
@@ -294,6 +304,74 @@ fn measure(filter: Option<&str>) -> Vec<Measurement> {
             }
         }
     }
+    for &(size, variants) in ENUM_SIZES {
+        // The wide-enum input uses `Option` and `List`, which the empty-prelude `check` above cannot see, so
+        // these cases run a fresh `Db` analysis (std included, a constant offset across sizes; the `std/check`
+        // case below measures that offset) and report its per-phase timings: `enum-sema` is resolve +
+        // body checking, `enum-check` is the memory checks.
+        let want_front = enabled(filter, "enum-sema", size)
+            || enabled(filter, "enum-check", size)
+            || enabled(filter, "enum-codegen", size);
+        if want_front {
+            let text = generate_wide_enum(variants);
+            let mut parse_samples = Vec::new();
+            let mut sema_samples = Vec::new();
+            let mut check_samples = Vec::new();
+            let mut program_and_sources = None;
+            for _ in 0..3 {
+                let mut db =
+                    Db::from_files(&[("main.ct", text.as_str())], Options { no_cache: true, ..Options::default() })
+                        .expect("the wide-enum input opens");
+                let analysis = db.analyze().expect("the wide-enum input analyzes");
+                assert!(
+                    analysis.diagnostics.is_empty(),
+                    "the wide-enum input has diagnostics:\n{}",
+                    analysis.diagnostics.render(db.sources())
+                );
+                let timings = db.stats().timings;
+                parse_samples.push(timings.parse);
+                sema_samples.push(timings.resolve + timings.check_bodies);
+                check_samples.push(timings.memory_checks);
+                if enabled(filter, "enum-codegen", size) {
+                    let program = analysis.program.expect("a clean analysis hands out its program");
+                    program_and_sources = Some((program, db));
+                }
+            }
+            let report_phase = |stage: &str, samples: &mut Vec<Duration>, measurements: &mut Vec<Measurement>| {
+                samples.sort_unstable();
+                let median = samples[samples.len() / 2];
+                println!(
+                    "{:<18} {:>12}/iter  (n={}, median)",
+                    format!("{stage}/{size}"),
+                    format_duration(median),
+                    samples.len()
+                );
+                measurements.push(measurement(stage, size, median));
+            };
+            if enabled(filter, "enum-sema", size) {
+                report_phase("enum-sema", &mut sema_samples, &mut measurements);
+            }
+            if enabled(filter, "enum-check", size) {
+                report_phase("enum-check", &mut check_samples, &mut measurements);
+            }
+            let _ = parse_samples;
+            if enabled(filter, "enum-codegen", size) {
+                let (program, db) = program_and_sources.expect("the codegen case kept its program");
+                let object = temp_object_path();
+                let stats = run_iterations(
+                    || {
+                        emit(&program, db.sources(), &object).expect("code generation failed");
+                    },
+                    3,
+                    8,
+                );
+                let _ = std::fs::remove_file(&object);
+                report("enum-codegen", size, stats);
+                measurements.push(measurement("enum-codegen", size, stats.median));
+            }
+        }
+    }
+
     if enabled(filter, "std", "check") {
         let stats = run_iterations(
             || {
