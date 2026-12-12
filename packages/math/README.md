@@ -3,7 +3,7 @@
 Numbers, statistics, vectors, and matrices for `f64` (issue #268; `spec/math.md`). It is an official package: it ships
 with the compiler, and `use math` loads it with no manifest entry.
 
-```burdin
+```carrot
 use math.{gcd, mean, Matrix, Vector}
 ```
 
@@ -29,7 +29,7 @@ The standard library already has the scalar float functions (`sqrt`, `powi`, `ln
 A slice is passed as a range of an array or a list, such as `values[0..values.len()]` or `list.as_slice()`. An array
 literal is not a slice, so bind it to a name first.
 
-```burdin
+```carrot
 use math.{mean, quantile, Matrix, Vector}
 
 fn main() {

@@ -1,0 +1,99 @@
+priv use buffer.Buffer
+priv use layout.Rect
+priv use style.{Color, Style}
+priv use widget.Widget
+
+// Original cell drawings. The B and orange come from website/public/logo-placeholder.svg.
+priv fn paint_row(buf: &mut Buffer, area: Rect, row: usize, text: str, ink: Style) {
+    if row < area.height {
+        buf.set_stringn(area.x, area.y.saturating_add(row), text, area.width, ink)
+    }
+}
+
+struct CarrotLogo : Copy, Clone {
+    priv small: bool,
+    priv ink: Style,
+}
+
+CarrotLogo {
+    fn new(): CarrotLogo {
+        CarrotLogo { small: false, ink: Style.new().fg(Color.Rgb(212, 71, 11)).bold() }
+    }
+    fn compact(self): CarrotLogo {
+        CarrotLogo { small: true, ..self }
+    }
+    fn style(self, ink: Style): CarrotLogo {
+        CarrotLogo { ink, ..self }
+    }
+}
+
+CarrotLogo : Widget {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        if self.small {
+            paint_row(buf, area, 0, "[B]", self.ink)
+            return
+        }
+        paint_row(buf, area, 0, "╭─╮", self.ink)
+        paint_row(buf, area, 1, "│B│ Carrot", self.ink)
+        paint_row(buf, area, 2, "╰─╯", self.ink)
+    }
+}
+
+struct CarrotMascot : Copy, Clone {
+    priv small: bool,
+    priv ink: Style,
+}
+
+CarrotMascot {
+    fn new(): CarrotMascot {
+        CarrotMascot { small: false, ink: Style.new().fg(Color.Rgb(212, 71, 11)).bold() }
+    }
+    fn compact(self): CarrotMascot {
+        CarrotMascot { small: true, ..self }
+    }
+    fn style(self, ink: Style): CarrotMascot {
+        CarrotMascot { ink, ..self }
+    }
+}
+
+CarrotMascot : Widget {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        if self.small {
+            paint_row(buf, area, 0, "[o.o]", self.ink)
+            return
+        }
+        paint_row(buf, area, 0, " /===\\", self.ink)
+        paint_row(buf, area, 1, "[ o o ]", self.ink)
+        paint_row(buf, area, 2, " | B |", self.ink)
+        paint_row(buf, area, 3, " /___\\", self.ink)
+    }
+}
+
+test "full Carrot marks at natural and narrow widths" {
+    let area = Rect.new(0, 0, 10, 3)
+    let mut buf = Buffer.empty(area)
+    CarrotLogo.new().render(area, &mut buf)
+    assert_eq(buf.plain().as_str(), "╭─╮       \n│B│ Carrot\n╰─╯       ")?
+    let face = Rect.new(0, 0, 7, 4)
+    let mut robot = Buffer.empty(face)
+    CarrotMascot.new().render(face, &mut robot)
+    assert_eq(robot.plain().as_str(), " /===\\ \n[ o o ]\n | B | \n /___\\ ")?
+    let mut narrow = Buffer.empty(Rect.new(0, 0, 6, 3))
+    CarrotLogo.new().render(Rect.new(0, 0, 2, 2), &mut narrow)
+    CarrotMascot.new().render(Rect.new(3, 0, 2, 2), &mut narrow)
+    assert_eq(narrow.plain().as_str(), "╭─  / \n│B [  \n      ")?
+}
+
+test "compact Carrot marks respect styling and adjacent columns" {
+    let mut buf = Buffer.empty(Rect.new(0, 0, 9, 2))
+    let ink = Style.new().fg(Color.Green)
+    let logo = CarrotLogo.new().compact().style(ink)
+    let mascot = CarrotMascot.new().style(ink).compact()
+    logo.render(Rect.new(0, 0, 3, 1), &mut buf)
+    mascot.render(Rect.new(4, 0, 5, 1), &mut buf)
+    logo.render(Rect.new(0, 1, 2, 1), &mut buf)
+    mascot.render(Rect.new(4, 1, 2, 1), &mut buf)
+    assert_eq(buf.plain().as_str(), "[B] [o.o]\n[B  [o   ")?
+    assert_eq(buf.cell(1, 0).unwrap().style, ink)?
+    assert_eq(buf.cell(5, 1).unwrap().style, ink)?
+}

@@ -1,4 +1,4 @@
-//! A small Rust crate that `burdin bindgen --rust` reads in the tests (spec/rust-interop.md).
+//! A small Rust crate that `carrot bindgen --rust` reads in the tests (spec/rust-interop.md).
 //!
 //! It has one of everything the tool maps (constants, `repr(C)` structs, an enum, opaque handles, free functions,
 //! methods, a re-export, a nested module, and a `#[no_mangle]` function) and a few items it must skip with a note.
@@ -13,7 +13,7 @@ pub const NAME: &str = "geometry";
 pub const ENABLED: bool = true;
 pub const OFFSET: i64 = -7;
 
-/// A point. It is laid out as C lays out the same struct, so Burdin reads it directly.
+/// A point. It is laid out as C lays out the same struct, so Carrot reads it directly.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct Vec2 {

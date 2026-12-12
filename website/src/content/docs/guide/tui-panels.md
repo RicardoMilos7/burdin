@@ -5,7 +5,7 @@ description: Compose terminal panels, tabs, shadows, and scrollbars.
 
 Use a `Block` to surround content. `inner(area)`, accounting for borders and padding, gives the rectangle to use for its contents. Choose `BorderType` or supply a `BorderSet`; `merge_borders(true)` joins recognized box-drawing characters where adjacent blocks overlap. Titles can be styled `Line` values, aligned independently, and placed on the top or bottom border. Multiple titles share the available border space and are clipped when they do not fit.
 
-```burdin
+```carrot
 use tui.{Block, Buffer, Rect, Widget}
 
 fn main() {
@@ -22,4 +22,4 @@ A `Shadow` draws on the exposed part of an offset rectangle, clipped to the buff
 
 A `Scrollbar` can occupy any edge. Set a `ScrollbarState` with content length, viewport length, and position in matching units. Render it after the content and copy the rendered list or table offset into its position. Customize the track, thumb, and optional end caps with `ScrollbarSymbols` or the individual symbol and style methods. The default has no end caps; `ScrollbarSymbols.arrows(orientation)` supplies them. A zero content or viewport length draws nothing.
 
-See the [panel example](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/panels.bd) for a complete buffer rendering, and [terminal widgets](/guide/tui-widgets/) for selection and scrolling.
+See the [panel example](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/panels.ct) for a complete buffer rendering, and [terminal widgets](/guide/tui-widgets/) for selection and scrolling.

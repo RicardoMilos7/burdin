@@ -2,10 +2,10 @@
 """Checks the `msgpack` official package (stage 3, issue #537).
 
 Runs:
-  * `burdin test packages/msgpack` (debug and --release)
+  * `carrot test packages/msgpack` (debug and --release)
   * fixture-driven round-trip and malformed-input tests in `tests/msgpack/`
     using `use msgpack` (verifying implicit official-package resolution and
-    `burdin.lock` pinning with `source = "official"`).
+    `carrot.lock` pinning with `source = "official"`).
 """
 
 import os
@@ -112,31 +112,31 @@ fn main() {
 
 
 def main() -> int:
-    burdin = str(harness.require_burdin())
+    carrot = str(harness.require_carrot())
     env = os.environ.copy()
-    env["BURDIN_PACKAGES"] = str(PACKAGES)
+    env["CARROT_PACKAGES"] = str(PACKAGES)
 
     # 1. Source tests in debug and release
     for extra in ([], ["--release"]):
-        res = subprocess.run([burdin, "test", *extra, str(PACKAGES / "msgpack")], env=env, text=True, capture_output=True)
-        check(res.returncode == 0, f"burdin test {' '.join(extra)} packages/msgpack failed:\n{res.stdout}\n{res.stderr}")
+        res = subprocess.run([carrot, "test", *extra, str(PACKAGES / "msgpack")], env=env, text=True, capture_output=True)
+        check(res.returncode == 0, f"carrot test {' '.join(extra)} packages/msgpack failed:\n{res.stdout}\n{res.stderr}")
 
     # 2. Fixture-driven conformance package using `use msgpack`
-    with tempfile.TemporaryDirectory(prefix="burdin_msgpack_check_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="carrot_msgpack_check_") as tmp:
         pkg_dir = Path(tmp) / "msgpackcheck"
         (pkg_dir / "src").mkdir(parents=True)
-        (pkg_dir / "burdin.toml").write_text('[package]\nname = "msgpackcheck"\nversion = "0.1.0"\n', encoding="utf-8")
-        (pkg_dir / "src" / "main.bd").write_text(PROGRAM, encoding="utf-8")
+        (pkg_dir / "carrot.toml").write_text('[package]\nname = "msgpackcheck"\nversion = "0.1.0"\n', encoding="utf-8")
+        (pkg_dir / "src" / "main.ct").write_text(PROGRAM, encoding="utf-8")
 
-        build = subprocess.run([burdin, "build", str(pkg_dir)], cwd=str(pkg_dir), env=env, text=True, capture_output=True)
+        build = subprocess.run([carrot, "build", str(pkg_dir)], cwd=str(pkg_dir), env=env, text=True, capture_output=True)
         check(build.returncode == 0, f"build fixture driver failed:\n{build.stdout}\n{build.stderr}")
 
-        lock_path = pkg_dir / "burdin.lock"
-        check(lock_path.is_file(), "burdin.lock was not created")
+        lock_path = pkg_dir / "carrot.lock"
+        check(lock_path.is_file(), "carrot.lock was not created")
         if lock_path.is_file():
             lock_text = lock_path.read_text(encoding="utf-8")
             check('name = "msgpack"' in lock_text and 'source = "official"' in lock_text,
-                  f"burdin.lock did not pin official msgpack:\n{lock_text}")
+                  f"carrot.lock did not pin official msgpack:\n{lock_text}")
 
         if build.returncode == 0:
             for subdir, mode in (("roundtrip_struct", "struct"), ("roundtrip_value", "value"), ("bad_struct", "struct"), ("bad_value", "value")):
@@ -147,7 +147,7 @@ def main() -> int:
                     expected_file = hex_file.with_suffix(".expected")
                     expected = expected_file.read_text(encoding="utf-8")
                     run = subprocess.run(
-                        [burdin, "run", str(pkg_dir), "--", mode, str(hex_file)],
+                        [carrot, "run", str(pkg_dir), "--", mode, str(hex_file)],
                         cwd=str(pkg_dir),
                         env=env,
                         text=True,

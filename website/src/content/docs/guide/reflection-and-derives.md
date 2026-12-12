@@ -3,8 +3,8 @@ title: Reflection, derives, and annotations
 description: Type metadata, compile-time type queries, user derive declarations, str const parameters, and annotations.
 ---
 
-Burdin's reflection system lets you inspect a type's layout, fields, variants, and annotations while compiling, and write
-your own `derive` implementations in ordinary Burdin code.
+Carrot's reflection system lets you inspect a type's layout, fields, variants, and annotations while compiling, and write
+your own `derive` implementations in ordinary Carrot code.
 
 ## Type metadata
 
@@ -18,7 +18,7 @@ Every type provides compile-time reflection members:
 - **`Type.params`**: for generic instances, an array of `TypeParamInfo` (`name`, `type_name`).
 - **`Type.len`** and **`Type.Element`**: for fixed-size arrays `[T; N]`, the length `N` and element type `T`.
 
-```burdin
+```carrot
 struct Point {
     /// Horizontal coordinate.
     x: i32
@@ -41,7 +41,7 @@ actual type—usable in bindings, generic calls, and recursive reflection.
 Combined with `implements<T, I>()` and `if` on compile-time conditions, a generic function or `derive` can branch on
 the interfaces a field implements. Only the taken branch is generated:
 
-```burdin
+```carrot
 fn show<T>(x: &T) {
     for f in T.fields {
         if implements<f.Type, Display>() {
@@ -70,7 +70,7 @@ You can construct a struct or enum from reflected fields and variants:
 - **Enums**: in a `for v in Self.variants` loop, `v.fields` gives the variant's `FieldInfo` entries, and
   `Self.{v.name}(...)` or `Self.{v.name} { for f in v.fields { .{f.name}: ... } }` builds or matches that variant.
 
-```burdin
+```carrot
 interface Zero {
     fn zero(): Self {
         Self {
@@ -98,7 +98,7 @@ An `interface Name { ... }` whose methods all have default bodies (and whose ass
 derived directly by any `struct` or `enum` that lists `: Name`. Inside the default methods, `Self` is the concrete type
 implementing the interface, and the body can use reflection and associated constants:
 
-```burdin
+```carrot
 interface FieldCount {
     const COUNT: usize = Self.fields.len()
     fn count(): usize { Self.COUNT }
@@ -120,7 +120,7 @@ fn main() {
 A generic function or method can take a `const F: str` parameter to access a field by name, refer to its type as
 `T.field<F>`, and get its position with `T.field_index<F>`. Calls are checked per instance at the call site:
 
-```burdin
+```carrot
 struct Config {
     host: String
     port: u16
@@ -154,7 +154,7 @@ functions, and interfaces with `#[Name(...)]`:
   `Type` (`Type.has<A>()`, `Type.get<A>()`)—both at compile time inside unrolled loops (where `has<A>()` can drive a
   compile-time `if`) and at run time on `Type.fields` / `Type.variants`.
 
-```burdin
+```carrot
 annotation Rename on struct, field, variant {
     name: str
 }

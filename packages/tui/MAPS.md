@@ -1,7 +1,7 @@
 # Maps and monthly calendars
 
-Run `burdin run packages/tui/examples/maps.bd` and
-`burdin run packages/tui/examples/agenda.bd` from the repository root.
+Run `carrot run packages/tui/examples/maps.ct` and
+`carrot run packages/tui/examples/agenda.ct` from the repository root.
 Both examples use the standalone `tui` package.
 
 ## Drawing
@@ -18,7 +18,7 @@ See [CHARTS.md](CHARTS.md) for layering and label placement.
 Both resolutions use the [public-domain](https://www.naturalearthdata.com/about/terms-of-use/)
 Natural Earth [1:110m coastline](https://github.com/nvkelso/natural-earth-vector/blob/master/geojson/ne_110m_coastline.geojson).
 The default `MapResolution.Low` keeps the original whole-degree outline.
-`MapResolution.High` selects `src/world_detail.bd` for every world map on
+`MapResolution.High` selects `src/world_detail.ct` for every world map on
 the canvas. This is a general-purpose outline. Small islands may be missing.
 
 The high-detail input GeoJSON has SHA-256

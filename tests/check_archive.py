@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Checks the `archive` official package (stage 3, issue #265; spec/archive.md).
 
-Needs a built driver (BURDIN selects it, like tests/run_tests.py). BURDIN_PACKAGES points at a copy of this
+Needs a built driver (CARROT selects it, like tests/run_tests.py). CARROT_PACKAGES points at a copy of this
 repository's `packages/` folder, so nothing touches an installed compiler.
 
 What it checks:
   * the manifest, the module files, and the README of `packages/archive`;
-  * `burdin test` on the package passes: its documentation examples and its `test` items;
+  * `carrot test` on the package passes: its documentation examples and its `test` items;
   * the fixtures under `tests/archive` are the ones `tests/archive/regenerate.py` describes (`--check`);
   * every archive written by a reference tool (Info-ZIP, 7-Zip, Python's `zipfile` and `tarfile`, GNU tar, pyppmd,
     and RAR 4 and 5, with encrypted entries and headers and multi-volume sets), through the runner in
@@ -18,7 +18,7 @@ What it checks:
   * what `ZipWriter`, `TarWriter`, and `RarWriter` write is read back by the package itself, by Python's `zipfile`
     and `tarfile`, and, for RAR, by `rar`, `unrar`, or `unar` and by `rarfile` when they are installed (the readers
     found are printed);
-  * `use archive` loads the package with no manifest entry, and `burdin.lock` pins it and `compress` and `crypto`,
+  * `use archive` loads the package with no manifest entry, and `carrot.lock` pins it and `compress` and `crypto`,
     which it uses, with `source = "official"` and the PKG7 checksum of their files; `--locked` rejects a changed
     package by name.
 
@@ -48,15 +48,15 @@ def check(condition: bool, message: str) -> None:
         problems.append(message)
 
 
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 
 FIXTURES = harness.TESTS / "archive"
 ARCHIVES = FIXTURES / "archives"
 RUNNER = FIXTURES / "runner"
 PACKAGES = harness.ROOT / "packages"
 PACKAGE = PACKAGES / "archive"
-MODULES = ["archive.bd", "errors.bd", "paths.bd", "times.bd", "tar.bd", "zip.bd", "rar.bd", "rar5.bd", "rar29.bd",
-           "ppmd7.bd", "ppmd8.bd", "hist.bd", "blake2.bd", "rarcrypt.bd", "rar_writer.bd"]
+MODULES = ["archive.ct", "errors.ct", "paths.ct", "times.ct", "tar.ct", "zip.ct", "rar.ct", "rar5.ct", "rar29.ct",
+           "ppmd7.ct", "ppmd8.ct", "hist.ct", "blake2.ct", "rarcrypt.ct", "rar_writer.ct"]
 MANIFEST = '[package]\nname = "arckat"\nversion = "0.1.0"\n'
 MTIME = 1700000000
 
@@ -121,7 +121,7 @@ def expected():
     return files, passwords, errors
 
 
-manifest_text = harness.read_text(PACKAGE / "burdin.toml")
+manifest_text = harness.read_text(PACKAGE / "carrot.toml")
 check(re.search(r'^name = "archive"$', manifest_text, re.M) is not None, 'packages/archive does not declare `name = "archive"`')
 check(re.search(r'^version = "\d+\.\d+\.\d+"$', manifest_text, re.M) is not None, "packages/archive has no version")
 for module in MODULES:
@@ -135,15 +135,15 @@ check(
     f"tests/archive fixtures are out of date: {harness.text(harness.normalize(regenerated.stdout)).strip()[:300]}",
 )
 
-with harness.temporary_dir("burdin-archive-") as work:
+with harness.temporary_dir("carrot-archive-") as work:
     env = dict(os.environ)
-    env["BURDIN_HOME"] = str(work / "home")
+    env["CARROT_HOME"] = str(work / "home")
     official = work / "packages"
     shutil.copytree(PACKAGES, official)
-    env["BURDIN_PACKAGES"] = str(official)
+    env["CARROT_PACKAGES"] = str(official)
 
     def run_in(directory, *arguments):
-        return harness.run([burdin, *arguments], cwd=directory, env=env)
+        return harness.run([carrot, *arguments], cwd=directory, env=env)
 
     def out(result):
         return harness.text(harness.normalize(result.stdout))
@@ -154,16 +154,16 @@ with harness.temporary_dir("burdin-archive-") as work:
     # The package's documentation examples and `test` items (tests/check_source_tests.py runs only the latter).
     tested = run_in(official / "archive", "test", ".")
     summary = re.findall(r"test result: (\d+) passed, (\d+) failed", harness.text(tested.stdout))
-    check(tested.returncode == 0 and bool(summary) and summary[-1][1] == "0", f"`burdin test packages/archive` failed: {harness.text(tested.stdout)[-1500:]}")
-    check(bool(summary) and int(summary[-1][0]) >= 45, f"`burdin test packages/archive` ran too few tests: {summary[-1:]}")
+    check(tested.returncode == 0 and bool(summary) and summary[-1][1] == "0", f"`carrot test packages/archive` failed: {harness.text(tested.stdout)[-1500:]}")
+    check(bool(summary) and int(summary[-1][0]) >= 45, f"`carrot test packages/archive` ran too few tests: {summary[-1:]}")
 
     app = work / "app"
-    write(app / "burdin.toml", MANIFEST)
-    write(app / "src" / "main.bd", harness.read_text(RUNNER / "src" / "main.bd"))
+    write(app / "carrot.toml", MANIFEST)
+    write(app / "src" / "main.ct", harness.read_text(RUNNER / "src" / "main.ct"))
     built = run_in(app, "build", ".", "--release")
     check(built.returncode == 0, f"the archive package or its runner did not build: {err(built)[:800]}")
     binary = harness.executable_in(app, "arckat")
-    check(binary.is_file(), "`burdin build . --release` did not produce the runner")
+    check(binary.is_file(), "`carrot build . --release` did not produce the runner")
 
     if binary.is_file():
         def runner(*arguments):
@@ -278,18 +278,18 @@ with harness.temporary_dir("burdin-archive-") as work:
         print(f"RAR readers of RarWriter's archives here: {', '.join(sorted(set(rar_readers))) or 'only the package'}")
 
     # The lockfile pins the package and `charset`, `compress`, and `crypto`, which it uses, with the official source (PKG15, PKG17).
-    lock = harness.read_text(app / "burdin.lock")
+    lock = harness.read_text(app / "carrot.lock")
     for name in ("archive", "charset", "compress", "crypto"):
-        check(f'checksum = "{tree_checksum(official / name)}"' in lock, f"burdin.lock does not pin the {name} package's files")
-    check(lock.count('source = "official"') == 4, "burdin.lock does not record archive, charset, compress, and crypto as official")
+        check(f'checksum = "{tree_checksum(official / name)}"' in lock, f"carrot.lock does not pin the {name} package's files")
+    check(lock.count('source = "official"') == 4, "carrot.lock does not record archive, charset, compress, and crypto as official")
     locked = run_in(app, "build", ".", "--release", "--locked")
     check(locked.returncode == 0, f"`--locked` rejected the fresh lockfile: {err(locked)[:300]}")
-    module = official / "archive" / "src" / "archive.bd"
+    module = official / "archive" / "src" / "archive.ct"
     write(module, harness.read_text(module) + "\n// changed\n")
     changed = run_in(app, "build", ".", "--release", "--locked")
     check(changed.returncode == 1, f"`--locked` accepted a changed archive package (status {changed.returncode})")
     check(
-        "`archive` is an official package whose files are not the ones burdin.lock pinned" in err(changed),
+        "`archive` is an official package whose files are not the ones carrot.lock pinned" in err(changed),
         f"`--locked` did not name the changed package: {err(changed)[:400]}",
     )
 

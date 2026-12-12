@@ -114,7 +114,7 @@ own signature, written with `Self`, compare with an implementation's after `Self
 
 The binding is part of the impl and is substituted with the instance's arguments. Every written type is resolved
 again for an instance, so a projection normalizes to the binding before code generation. No projection reaches the
-typed tree of a concrete function, and the compiler crates after `burdin_sema` treat a projection as having no
+typed tree of a concrete function, and the compiler crates after `carrot_sema` treat a projection as having no
 runtime value (it is unreachable there).
 
 ## AT5. Object safety
@@ -123,7 +123,7 @@ An interface that declares any associated type cannot be used as `any I`: a vtab
 cannot answer which type `Self.Item` is for a value whose concrete type it does not name. `any I` on such an interface
 is E0202, and the message names the interface and its first associated type. `Iterable<T>` is such an interface
 (`type Iter`), so `any Iterable<T>` is E0202; `any Iterator<T>` is the object-safe alternative. The check is part of
-`any_not_object_safe_in` in `crates/burdin_sema/src/any.rs` (see `spec/existentials.md`, AN2).
+`any_not_object_safe_in` in `crates/carrot_sema/src/any.rs` (see `spec/existentials.md`, AN2).
 
 ## AT6. Default methods
 
@@ -154,10 +154,10 @@ on a projection is a bound on the projection, not on the parameter, so `I` itsel
   parameter or a projection of one (`where i32: Eq`, `where Vec<T>: Eq`), a `where` clause on a non-generic impl
   block, and a predicate on `Self` inside an interface's default method.
 
-Tests: `tests/m21_reflect/associated_where.bd` (a function, a method, a generic impl, the `==`, `<`, method, and format
-uses) and `associated_where_errors.bd` (E0141 at a call, in a body, and in a method, E0145 for an unknown projection,
+Tests: `tests/m21_reflect/associated_where.ct` (a function, a method, a generic impl, the `==`, `<`, method, and format
+uses) and `associated_where_errors.ct` (E0141 at a call, in a body, and in a method, E0145 for an unknown projection,
 and E0002 for an impl whose predicate fails); the unit test `satisfies_reads_the_projected_bounds_of_a_projection` in
-`crates/burdin_sema/src/generics.rs`.
+`crates/carrot_sema/src/generics.rs`.
 
 ## AT8. Associated constants
 
@@ -208,21 +208,21 @@ fn sides<S: Shape>(): usize { S.SIDES }
 
 ## Tests
 
-- `tests/m21_reflect/associated_type_bounds.bd` — bounds on an associated type: a projection used as its bounds in
+- `tests/m21_reflect/associated_type_bounds.ct` — bounds on an associated type: a projection used as its bounds in
   generic code (a method of the bound and formatting), and a generic interface whose bound names its parameter.
-  `associated_type_bounds_errors.bd` — E0141 for a binding that does not meet the bound. `associated_type_default.bd`
+  `associated_type_bounds_errors.ct` — E0141 for a binding that does not meet the bound. `associated_type_default.ct`
   — E0001 for a default.
-- `tests/m21_reflect/associated_types.bd` — a concrete binding, `Self.Item` in an interface default method and in an
+- `tests/m21_reflect/associated_types.ct` — a concrete binding, `Self.Item` in an interface default method and in an
   impl method, a generic impl, a generic function returning `T.Item`, a qualified `<Counter as Container>.Item`, a
   projection in a generic struct's field and in a generic alias, a generic interface's associated type, a
   `requires`-chain projection, the qualified form disambiguating two interfaces, and `type Item = Self`.
-- `tests/m21_reflect/associated_types_errors.bd` — E0007 (duplicate declaration and duplicate binding) and E0144
+- `tests/m21_reflect/associated_types_errors.ct` — E0007 (duplicate declaration and duplicate binding) and E0144
   (missing, unknown, and inherent binding).
-- `tests/m21_reflect/associated_type_projection_errors.bd` — E0145 (unknown and ambiguous), E0141 (a qualified
+- `tests/m21_reflect/associated_type_projection_errors.ct` — E0145 (unknown and ambiguous), E0141 (a qualified
   projection with no impl), and E0202 (`any` on an interface with an associated type).
-- `tests/m21_reflect/derive_associated.bd` — associated constants (AT8): computed by reflection in a derive, a
-  default in the interface, an inherent one, and `T.NAME` in a generic function; `derive_associated_invalid.bd` —
+- `tests/m21_reflect/derive_associated.ct` — associated constants (AT8): computed by reflection in a derive, a
+  default in the interface, an inherent one, and `T.NAME` in a generic function; `derive_associated_invalid.ct` —
   E0140 for a missing constant (from a derive and from a hand-written block), E0003 for a bad initializer and for
   `Type.NAME()`.
-- Rust unit tests: the `Ty::Projection` display cases in `crates/burdin_tir/src/ty.rs`, and the symbolic test in
-  `crates/burdin_sema/src/generics.rs`.
+- Rust unit tests: the `Ty::Projection` display cases in `crates/carrot_tir/src/ty.rs`, and the symbolic test in
+  `crates/carrot_sema/src/generics.rs`.

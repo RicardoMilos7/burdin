@@ -1,0 +1,173 @@
+//! `Session.open()` takes over standard input and output and enters the alternate screen.
+//! `session.write(text)` writes UTF-8 terminal output. `session.size()` returns the
+//! current dimensions (`width` and `height` in cells), with zeroes if the query fails.
+//! Dropping the session restores console modes, disables input reporting, and leaves
+//! the alternate screen. Keep a single session for a terminal.
+
+use std.io.stdout
+use std.rw.Write
+use std.target.{Os, os}
+
+priv use terminal_unix as unix
+priv use terminal_windows as windows
+
+/// Terminal viewport in character cells.
+struct TerminalSize : Copy, Clone, Eq, Debug {
+    width: usize,
+    height: usize,
+}
+
+/// Failure to acquire or communicate with a terminal.
+error enum TerminalError {
+    NotTerminal "standard input and output must be terminals",
+    Mode "could not configure the terminal",
+    Read "could not read terminal input",
+    Write "could not write terminal output",
+    Size "could not query the terminal dimensions",
+}
+
+/// An owned raw-mode console session. Drop it to restore the console.
+struct Session {
+    priv active: bool,
+}
+
+// A session can move to another task. Keep a value snapshot, never a pointer to its stack.
+priv static mut SAVED: Option<(ConsoleMode, bool)> = Option.None
+
+extern "C" {
+    priv fn carrot_cleanup_acquire()
+    priv fn carrot_cleanup_release()
+}
+
+priv enum ConsoleMode : Copy {
+    Unix(unix.UnixMode),
+    Windows(windows.WindowsMode),
+}
+
+priv const ESC: char = (27 as u32).to_char().unwrap()
+
+// Materialize these at compile time. Cleanup must not allocate while handling a panic.
+priv const ENTER: str = "{ESC}[?1049h".as_str()
+priv const SAVE_CURSOR: str = "{ESC}7".as_str()
+priv const ENABLE: str = "{ESC}[?25l{ESC}[?1004h{ESC}[?1000h{ESC}[?1003h{ESC}[?1006h{ESC}[?2004h".as_str()
+priv const DISABLE: str = "{ESC}[?2004l{ESC}[?1006l{ESC}[?1003l{ESC}[?1000l{ESC}[?1004l{ESC}[0m".as_str()
+priv const LEAVE: str = "{ESC}[?1049l{ESC}[?25h".as_str()
+priv const RESTORE_CURSOR: str = "{ESC}8{ESC}[?25h".as_str()
+
+Session {
+    /// Opens the terminal in raw mode and switches to the alternate screen.
+    fn open(): Result<Session, TerminalError> {
+        Session.enter(true)
+    }
+
+    /// Keep the main screen and save the cursor for restoration on drop.
+    fn open_inline(): Result<Session, TerminalError> {
+        Session.enter(false)
+    }
+
+    priv fn enter(alternate: bool): Result<Session, TerminalError> {
+        let mut output = stdout()
+        let _ = output.flush()
+        // Serialize mode changes and screen setup with cleanup in other tasks.
+        unsafe { carrot_cleanup_acquire() }
+        let result = acquire(alternate)
+        unsafe { carrot_cleanup_release() }
+        result?
+        Result.Ok(Session { active: true })
+    }
+
+    /// Writes and flushes text or ANSI control sequences.
+    fn write(&self, data: str): Result<(), TerminalError> {
+        if os == Os.Windows {
+            windows.write_output(data)
+        } else {
+            unix.write_output(data)
+        }
+    }
+
+    /// Reads the viewport dimensions, or returns zeroes when unavailable.
+    fn size(&self): TerminalSize {
+        viewport() orelse TerminalSize { width: 0, height: 0 }
+    }
+
+    /// Moves to a zero-based column and row.
+    fn move_to(&self, x: usize, y: usize): Result<(), TerminalError> {
+        let row = y.saturating_add(1)
+        let column = x.saturating_add(1)
+        self.write("{ESC}[{row};{column}H")
+    }
+
+    /// Clears the screen and moves to its upper left corner.
+    fn clear(&self): Result<(), TerminalError> {
+        self.write("{ESC}[2J{ESC}[H")
+    }
+
+    /// Shows or hides the hardware cursor.
+    fn show_cursor(&self, visible: bool): Result<(), TerminalError> {
+        self.write(if visible { "{ESC}[?25h" } else { "{ESC}[?25l" })
+    }
+}
+
+Session : Drop {
+    fn drop(&mut self) {
+        if self.active {
+            cleanup()
+        }
+    }
+}
+
+priv fn acquire(alternate: bool): Result<(), TerminalError> {
+    if unsafe { SAVED.is_some() } {
+        return Result.Err(TerminalError.Mode)
+    }
+    let mode = if os == Os.Windows { ConsoleMode.Windows(windows.open()?) } else { ConsoleMode.Unix(unix.open()?) }
+    unsafe { SAVED = Option.Some((mode, alternate)) }
+    let result = enable(alternate)
+    if result.is_err() {
+        restore()
+    }
+    result
+}
+
+priv fn enable(alternate: bool): Result<(), TerminalError> {
+    write_control(if alternate { ENTER } else { SAVE_CURSOR })?
+    write_control(ENABLE)
+}
+
+// Called before the runtime prints the original panic, including panics in worker tasks.
+extern "C" fn carrot_before_panic() {
+    cleanup()
+}
+
+priv fn cleanup() {
+    unsafe { carrot_cleanup_acquire() }
+    restore()
+    unsafe { carrot_cleanup_release() }
+}
+
+priv fn restore() {
+    let saved = unsafe { SAVED }
+    unsafe { SAVED = Option.None }
+    if let Option.Some((mode, alternate)) = saved {
+        let _ = write_control(DISABLE)
+        let _ = write_control(if alternate { LEAVE } else { RESTORE_CURSOR })
+        match mode {
+            ConsoleMode.Unix(original) => if os != Os.Windows { unix.restore(original) }
+            ConsoleMode.Windows(original) => if os == Os.Windows { windows.restore(original) }
+        }
+    }
+}
+
+priv fn write_control(data: str): Result<(), TerminalError> {
+    if os == Os.Windows {
+        windows.write_control(data)
+    } else {
+        unix.write_output(data)
+    }
+}
+
+// Package-internal I/O used by the event task while its owner keeps the session alive.
+fn viewport(): Result<TerminalSize, TerminalError> {
+    let (width, height) = if os == Os.Windows { windows.size()? } else { unix.size()? }
+    Result.Ok(TerminalSize { width: width, height: height })
+}

@@ -1,0 +1,15 @@
+---
+import { Code } from 'astro:components';
+import grammar from '../../../editors/vscode/syntaxes/carrot.tmLanguage.json';
+import { ironLight, ironDark } from '../styles/code-themes.mjs';
+const { code, lang, title } = Astro.props;
+---
+
+<figure>
+	{title && <figcaption>{title}</figcaption>}
+	<Code
+		code={code.trimEnd()}
+		lang={lang === 'carrot' ? { ...grammar, name: 'carrot' } : lang}
+		themes={{ light: ironLight, dark: ironDark }}
+	/>
+</figure>

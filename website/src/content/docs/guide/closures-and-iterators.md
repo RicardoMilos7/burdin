@@ -3,10 +3,10 @@ title: Closures and iterators
 description: Closures with annotated parameters, function types, and iterator chains with map, filter, and collect.
 ---
 
-A closure is a function value written inline. The parameters are written between bars, and the body follows. Burdin
+A closure is a function value written inline. The parameters are written between bars, and the body follows. Carrot
 asks for the type of each parameter, so the compiler never has to guess what a closure accepts:
 
-```burdin
+```carrot
 fn apply(f: Fn(i32): i32, x: i32): i32 {
     f(x)
 }
@@ -41,7 +41,7 @@ is used:
 - A closure that is stored in a variable with a written function type, put in a struct, or returned takes what it uses by
   move, so it can outlive the function that made it.
 
-```burdin
+```carrot
 fn main() {
     let factor = 3
     let scale = |x: i32| x * factor
@@ -54,7 +54,7 @@ fn main() {
 Most loops over a collection do not need a loop at all. An iterator is a value that yields one item at a time. Its
 methods, called *adapters*, wrap it in another iterator, and nothing runs until a *consumer* asks for items:
 
-```burdin
+```carrot
 fn main() {
     let nums = [1, 2, 3, 4, 5, 6]
     let evens: List<i32> = nums.iter()
@@ -85,7 +85,7 @@ The most common adapters and consumers:
 
 Adapters are lazy. `take(2)` pulls only two items from the chain before it stops, so a `map` after it runs only twice.
 
-```burdin
+```carrot
 fn main() {
     let total = [1, 2, 3].iter().fold(0, |acc: i32, x: i32|: i32 { acc + x })
     println("total {total}")
@@ -106,7 +106,7 @@ Every adapter and consumer above works directly on any `Iterable` (`List`, slice
 `Iterable` types), without writing `.iter()`. The call borrows the collection through `iter()` and stays lazy, so a
 chain builds no intermediate lists. Call `to_list()` or `collect()` when you want an eager `List`:
 
-```burdin
+```carrot
 fn main() {
     let mut xs = List<i32>.new()
     xs.push(1)
@@ -126,7 +126,7 @@ consume the collection and move its items out.
 
 `collect` builds the collection its target names, and a prelude constructor such as `Option.Some` can be passed as the function:
 
-```burdin
+```carrot
 fn main() {
     let squares = [1, 2, 3].iter().map(|x: i32|: i32 { x * x }).collect<List<i32>>()
     let wrapped: List<Option<i32>> = [1, 2].iter().map(Option.Some).collect()
@@ -139,7 +139,7 @@ fn main() {
 A `for` loop uses the same protocol. Over a range, a list, a map, or an array, `for` walks the items directly, which is
 the simplest form. Over a list of strings, each item is a reference, so the loop reads the strings without taking them:
 
-```burdin
+```carrot
 fn main() {
     let mut names = List<String>.new()
     names.push(String.from("ana"))
@@ -162,7 +162,7 @@ shows the rules for each collection.
 extrema (`sorted`, `minmax`, `k_smallest`, `k_largest`), grouping maps (`into_group_map`, `counts`), and formatting
 (`join`, `format`):
 
-```burdin
+```carrot
 fn main() {
     let text = [3, 1, 2, 1, 3].into_iter().unique().sorted().join(", ")
     println(text)

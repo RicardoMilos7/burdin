@@ -1,16 +1,16 @@
 # Official packages
 
-The packages that ship with the compiler. Each folder here is an ordinary Burdin package with its own `burdin.toml`
+The packages that ship with the compiler. Each folder here is an ordinary Carrot package with its own `carrot.toml`
 and `src/`; a program uses one with `use json`, and needs no `[dependencies]` line:
 
-```burdin
+```carrot
 use json
 ```
 
-An official package is never declared in `burdin.toml`: `use <name>` is the only way to reach one. A module a
+An official package is never declared in `carrot.toml`: `use <name>` is the only way to reach one. A module a
 build script produces cannot bring one in on its own; a hand-written file of the same
 package that imports it loads it for the whole package. An official package is versioned with the compiler: the release
-archive and the installers put this folder next to the `burdin` executable, and the lockfile pins the files of each one
+archive and the installers put this folder next to the `carrot` executable, and the lockfile pins the files of each one
 (a different compiler brings different files). The behavior, including where the compiler looks for this folder, is
 `spec/packages.md` (PKG15 to PKG18).
 
@@ -28,28 +28,28 @@ Official packages today:
 - `regex` — regular expressions on a Pike VM (no backtracking, so linear time), with named groups, flags, classes,
   replacement templates, and splitting; an experiment, not a Python `re` replacement (issue #264; `packages/regex/README.md`,
   `spec/regex.md`).
-- `crypto` — hashes, HMAC, HKDF, PBKDF2, ChaCha20-Poly1305, AES-GCM, X25519, and Ed25519 in pure Burdin; an experiment,
+- `crypto` — hashes, HMAC, HKDF, PBKDF2, ChaCha20-Poly1305, AES-GCM, X25519, and Ed25519 in pure Carrot; an experiment,
   not a security claim (issue #266; `packages/crypto/README.md`, `spec/crypto.md`).
 - `math` — numbers, statistics, `Vector<N>`, and fixed-size and heap-backed matrices over `f64`, with integer number theory
   and root finding (issue #268; `packages/math/README.md`, `spec/math.md`).
 - `compress` — DEFLATE, zlib, gzip, Zstandard, LZ4, Snappy, bzip2, and Unix `compress` LZW, both ways, and Brotli, xz,
   and LZMA decoding, with streaming readers and writers and the CRC-32, CRC-32C, CRC-64, Adler-32, and xxHash
-  checksums, in pure Burdin (issue #265; `packages/compress/README.md`, `spec/compress.md`).
+  checksums, in pure Carrot (issue #265; `packages/compress/README.md`, `spec/compress.md`).
 - `archive` — ZIP (read and write, ZIP64), tar (read and write, GNU and pax), and RAR (RAR 4 and 5 read, encrypted and
   multi-volume; RAR 5 written stored) archives on `compress` and `crypto`, with unpacking that refuses paths outside
   the destination (issue #265; `packages/archive/README.md`, `spec/archive.md`).
 - `x509` — DER and `derive Asn1`, PEM, RSA/EC/Ed25519 keys, X.509 certificates, CRLs, CSRs, PKCS#12 import, RFC 5280
-  path validation, and certificate generation for tests, in pure Burdin on `crypto`; an experiment, not a security
+  path validation, and certificate generation for tests, in pure Carrot on `crypto`; an experiment, not a security
   claim (issue #559; `packages/x509/README.md`, `spec/x509.md`).
 - `args` — command-line argument parsing: a `Command`/`Arg` builder with options, flags, counts, positionals, nested
   subcommands, environment fallbacks, "did you mean" suggestions, `--help`, `derive Args` for a struct, and shell
-  completion scripts and manual pages generated from the command, in pure Burdin (issue #561; `packages/args/README.md`,
+  completion scripts and manual pages generated from the command, in pure Carrot (issue #561; `packages/args/README.md`,
   `spec/args.md`).
 
 - `tls` — TLS 1.2 and 1.3 over OpenSSL 3 through the C bridge: certificates and keys, verified client connections, servers,
   and a `Read`/`Write` stream over `TcpStream` (issue #262; `packages/tls/README.md`, `spec/tls.md`). It links a system
   OpenSSL; an experiment, not a security claim.
-- `images` — pure-Burdin image decoding, encoding, format detection, safety limits, and processing: PNG, baseline JPEG,
+- `images` — pure-Carrot image decoding, encoding, format detection, safety limits, and processing: PNG, baseline JPEG,
   GIF (including animations), lossless WebP, BMP, ICO/CUR, QOI, PNM (P1–P7), and baseline TIFF, plus resize, crop,
   flips/rotations, and color conversion, with PNG and TIFF compression from `compress` (issues #267, #325, #326, #327, #617;
   `packages/images/README.md`).
@@ -62,7 +62,7 @@ Official packages today:
   and byte-offset + field-path errors (issue #537; `packages/msgpack/README.md`).
 - `protobuf` — Protocol Buffers wire-format runtime (varints, zigzag, fixed32/64, length-delimited, packed/unpacked
   repeated, unknown-field preservation, merge semantics), well-known types, canonical Proto3 JSON mapping on `json`,
-  a proto2/proto3 `.proto` parser, and a deterministic `build.bd` code generator (issue #539; `packages/protobuf/README.md`).
+  a proto2/proto3 `.proto` parser, and a deterministic `build.ct` code generator (issue #539; `packages/protobuf/README.md`).
 - `cbor` — CBOR (RFC 8949) reader and writer on the serialization framework: major types 0–7, indefinite-length
   strings/arrays/maps, semantic tags (date/time, bignum, decimal fraction, URI, self-describe), IEEE 754 binary16
   half-precision floats, Core Deterministic Encoding (RFC 8949 section 4.2) with sorted map keys and shortest forms,
@@ -105,11 +105,11 @@ Official packages today:
 - `watch` — cross-platform file and directory watching (`inotify` on Linux, `kqueue` on macOS,
   `ReadDirectoryChangesW` on Windows, and a polling fallback) with recursive watches, event debouncing, rename pairing,
   and `std.channel.Channel<Event>` delivery (issue #592; `packages/watch/README.md`).
-- `linux` — raw Linux (POSIX and Linux-specific) C ABI bindings generated with `burdin bindgen` for files, sockets,
+- `linux` — raw Linux (POSIX and Linux-specific) C ABI bindings generated with `carrot bindgen` for files, sockets,
   signals, memory, threads, and errno (issue #599; `packages/linux/README.md`).
-- `macos` — raw macOS (Darwin / BSD POSIX and kqueue) C ABI bindings generated with `burdin bindgen` for files,
+- `macos` — raw macOS (Darwin / BSD POSIX and kqueue) C ABI bindings generated with `carrot bindgen` for files,
   sockets, signals, memory, threads, and errno (issue #599; `packages/macos/README.md`).
-- `windows` — raw Win32 API C ABI bindings generated with `burdin bindgen` for core types, file system, console,
+- `windows` — raw Win32 API C ABI bindings generated with `carrot bindgen` for core types, file system, console,
   registry, Winsock2 sockets, and COM basics (issue #599; `packages/windows/README.md`).
 - `collections` — extra data structures beyond `std`: `BTreeMap`/`BTreeSet`, `IndexMap`/`IndexSet`, `SmallList<T, N>`,
   `BitSet`/`BitVec`, `RingBuffer<T>`, generational `SlotMap<V>`/`SlotKey`, `TypedArena<T>` and `StringInterner` on
@@ -123,7 +123,7 @@ Official packages today:
   a fixed 128-bit decimal (`Decimal`) and an arbitrary-precision one (`BigDecimal`) with explicit rounding modes, and
   parsing and `Display` with the format specifiers (issue #568; `spec/bignum.md`, `packages/bignum/README.md`).
 - `log` — structured logging and tracing with `Level`, targets, `Display`/`Debug` key-value `Field`s,
-  `BURDIN_LOG` `EnvFilter` with longest-prefix matching, task-propagating `Span`s (`Span.spawn`), sinks
+  `CARROT_LOG` `EnvFilter` with longest-prefix matching, task-propagating `Span`s (`Span.spawn`), sinks
   (`PrettySink`, `CompactSink`, `JsonSink`, `RollingFileSink`, `NonBlockingSink`, `MultiSink`, `MemorySink`), and
   compile-time level filtering (`level_enabled`) (issue #563; `packages/log/README.md`).
 
@@ -134,17 +134,17 @@ The database packages (issue #269; `spec/databases.md`):
 - `dbnet` — what the network drivers share: a buffered socket with timeouts and TLS through `tls`, message bytes, and
   SCRAM-SHA-256 (`packages/dbnet/README.md`).
 - `sqlite` — SQLite through the C bridge to the system's library (`packages/sqlite/README.md`).
-- `postgres` — PostgreSQL's protocol 3.0 in pure Burdin: SCRAM, the extended protocol, `LISTEN`/`NOTIFY`, and TLS
+- `postgres` — PostgreSQL's protocol 3.0 in pure Carrot: SCRAM, the extended protocol, `LISTEN`/`NOTIFY`, and TLS
   (`packages/postgres/README.md`).
-- `mysql` — MySQL and MariaDB in pure Burdin: `caching_sha2_password` (with RSA-OAEP), the binary protocol, and TLS
+- `mysql` — MySQL and MariaDB in pure Carrot: `caching_sha2_password` (with RSA-OAEP), the binary protocol, and TLS
   (`packages/mysql/README.md`).
-- `mssql` — SQL Server's TDS 7.4 in pure Burdin: `sp_prepexec` statements, every data type, and transactions
+- `mssql` — SQL Server's TDS 7.4 in pure Carrot: `sp_prepexec` statements, every data type, and transactions
   (`packages/mssql/README.md`).
-- `redis` — Redis and Valkey in pure Burdin: RESP3 and RESP2, pipelines, transactions, pub/sub, streams, and Lua
+- `redis` — Redis and Valkey in pure Carrot: RESP3 and RESP2, pipelines, transactions, pub/sub, streams, and Lua
   scripts (issue #556; `packages/redis/README.md`).
-- `mongodb` — MongoDB in pure Burdin: BSON, OP_MSG, SCRAM-SHA-256, cursors, and CRUD (`packages/mongodb/README.md`).
+- `mongodb` — MongoDB in pure Carrot: BSON, OP_MSG, SCRAM-SHA-256, cursors, and CRUD (`packages/mongodb/README.md`).
 
 Later libraries are added here, one folder each, as they are written.
 
-A test that needs an official package points `BURDIN_PACKAGES` at the fixtures in `tests/packages/official` instead of
+A test that needs an official package points `CARROT_PACKAGES` at the fixtures in `tests/packages/official` instead of
 using the real ones, so it does not change when a package here does.

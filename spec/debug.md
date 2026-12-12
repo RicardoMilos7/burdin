@@ -1,59 +1,59 @@
 # Debugging (`spec/debug.md`)
 
-How a Burdin program is debugged: the panic hook, symbolized panic frames, debugger variables that tell the
-truth about moves, the pretty-printers, `burdin debug`, and the Debug Adapter Protocol server. The issues are
+How a Carrot program is debugged: the panic hook, symbolized panic frames, debugger variables that tell the
+truth about moves, the pretty-printers, `carrot debug`, and the Debug Adapter Protocol server. The issues are
 #565 and its sub-issues #567 (gdb/lldb printers), #569 (Natvis), #571 (variable lifetimes), #572 (break on panic
-and symbolized frames), #574 (`burdin debug`), and #576 (`burdin dap`).
+and symbolized frames), #574 (`carrot debug`), and #576 (`carrot dap`).
 
 `-g` itself — DWARF and the CodeView metadata the COFF backend carries, subprograms, parameters, locals, the line
 table — is issue #422 and stays as it is. This document is everything above it. The checks are
 `tests/check_debug_info.py` (issue #422 plus the lifetimes of #571) and `tests/check_debug_printers.py`
-(the printers, the panic hook, the symbolized frames, and `burdin debug`), both run by every CI job, and
-`tests/check_dap.py` plus `crates/burdin_dap/tests/protocol.rs` for the DAP server.
+(the printers, the panic hook, the symbolized frames, and `carrot debug`), both run by every CI job, and
+`tests/check_dap.py` plus `crates/carrot_dap/tests/protocol.rs` for the DAP server.
 
 ## The panic hook (issue #572)
 
-**DBG1 — `burdin_panic_begin`.** The runtime defines an empty, externally visible function
-`burdin_panic_begin` and every panic path calls it first, before it prints anything or aborts: the message
+**DBG1 — `carrot_panic_begin`.** The runtime defines an empty, externally visible function
+`carrot_panic_begin` and every panic path calls it first, before it prints anything or aborts: the message
 panic, the bounds panic, and the stack-overflow guard. It is a breakpoint target, not code: it exists so
-`break burdin_panic_begin`, `burdin debug --break-on-panic`, and the DAP "Burdin panic" exception filter stop
+`break carrot_panic_begin`, `carrot debug --break-on-panic`, and the DAP "Carrot panic" exception filter stop
 with the whole stack intact — before the panic printing runs, the stack is unwound by nothing, and every frame
 above the panicking function can still be read. The symbol is external so the linker and `globaldce` keep it in
 every program, including ones that cannot panic; it is documented in the driver contract as the stable name.
-`tests/check_debug_printers.py` breaks on it under gdb and asserts the stack contains the Burdin frames.
+`tests/check_debug_printers.py` breaks on it under gdb and asserts the stack contains the Carrot frames.
 
 **DBG2 — symbolized panic frames.** With `-g`, code generation emits one private constant per emitted body
 function — a frame entry `{ i64 addr, ptr name, usize name_len, ptr file, usize file_len, u32 line }` — plus the
-array of them and the lookup `burdin_rt_frame_info(pc): ptr`, which answers with the entry whose address is the
+array of them and the lookup `carrot_rt_frame_info(pc): ptr`, which answers with the entry whose address is the
 greatest one not after `pc`, or `null` when the table has no such entry. Every defined function of the module is
-in the table (program functions and closures with their Burdin names and source lines; generated glue, the
+in the table (program functions and closures with their Carrot names and source lines; generated glue, the
 runtime, and the task runtime with their symbol names), so a frame inside generated code is attributed to that
-generated function and never to the Burdin function that happens to precede it. The panic backtrace then prints
+generated function and never to the Carrot function that happens to precede it. The panic backtrace then prints
 one line per frame:
 
 ```
 stack backtrace:
-  #0  at src/app.bd:12:3 in app.main
+  #0  at src/app.ct:12:3 in app.main
   #1  0x7f0a41c2b8c2
 ```
 
-The Burdin entries print `at <file>:<line> in <Burdin path>` — the function's own declaration line, which is
-exact and known at compile time. The line a frame *stopped at* is the debugger's job (`burdin debug`, `burdin
+The Carrot entries print `at <file>:<line> in <Carrot path>` — the function's own declaration line, which is
+exact and known at compile time. The line a frame *stopped at* is the debugger's job (`carrot debug`, `carrot
 dap`); printing it at run time would need a link-time DWARF line-table reader the runtime does not have, and the
 table's function granularity is what the spec promises. Frames outside the table (libc, the operating system)
 prints as raw addresses with a `note: rebuild with -g for a symbolized backtrace` hint. Without `-g` the lookup is a stub that answers `null` and the backtrace prints exactly
 what it printed before (issue #423): `backtrace_symbols_fd` on Unix and addresses on Windows — the conformance
-tests `m02_basics/panic_backtrace.bd` and `panic_backtrace_names.bd` pin that path. The panic site's own
+tests `m02_basics/panic_backtrace.ct` and `panic_backtrace_names.ct` pin that path. The panic site's own
 `path:LINE:COL:` prefix is unchanged.
 
-**DBG3 — error traces carry the function.** A debug-build error trace frame names the Burdin function the
+**DBG3 — error traces carry the function.** A debug-build error trace frame names the Carrot function the
 error passed through, not only the site: `TraceFrame` gains `func: String`, the `error_at` and
 `error_frame` helpers take the function first, and sema passes the enclosing function's qualified name.
 `TraceFrame`'s `Display` is `at {func} ({file}:{line}:{col})`. The wrappers that print an error — the generated
 `main` of `fn main(): Result<T>` and the test wrapper — print the frames after the message, one per line; a
 release build records no frames, so it prints none and its output is unchanged (`spec/errors.md`, ERR7-ERR8
-gain the field; the tests are `m16_errors/traces_debug.bd`, which also prints `f.func`, and the new
-`m16_errors/main_result_trace.bd`).
+gain the field; the tests are `m16_errors/traces_debug.ct`, which also prints `f.func`, and the new
+`m16_errors/main_result_trace.ct`).
 
 ## Variable lifetimes (issue #571)
 
@@ -68,7 +68,7 @@ placed at four kinds of point, each sound under LLVM's linear location ranges:
   before its `let` runs;
 - *initialization* — each binding form (`let`, a pattern, an assignment, a loop binding) restores the location
   at the `set_initialized` the code generator already emits;
-- *a whole-local move* — the move checker (`burdin_check::moves`) records `(local, span)` kill sites for
+- *a whole-local move* — the move checker (`carrot_check::moves`) records `(local, span)` kill sites for
   whole-local moves it can prove unconditional: the move is at conditional depth zero (not inside an `if` or
   `match` arm, whose other path would be hidden by the linear range) and not inside a loop over a local that was
   already in scope there (a valid program moves such a local only once, but the zero-iteration path must keep
@@ -101,46 +101,46 @@ side drifts: a `List`'s `ptr` addresses `cap` contiguous elements; a `Map`'s buf
 two) slots of `(key, value, u64 hash)` where a zero hash marks an empty slot and there are no tombstones; a
 `Shared` cell is `{ count: usize, value }` — the strong count first — and the `Shared<T>` value points at it;
 the `any` vtable is `{ i64 type_id, ptr drop, ptr name, usize name_len, ptr method_0, ... }`, where `name` is
-the concrete type's Burdin name at index 2, after `type_id` and `drop`. The DWARF types give the containers a
+the concrete type's Carrot name at index 2, after `type_id` and `drop`. The DWARF types give the containers a
 typed element pointer (`List<T>`'s `ptr` is `T*`, a `Map`'s points at its `(key, value, hash)` slot struct,
 `Heap<T>` has a `value: T*` member and `Shared<T>` a `cell` member), so the printers never guess a type.
 
-**DBG6 — gdb printers are embedded in the binary.** `burdin build -g` writes a `.debug_gdb_scripts` section
+**DBG6 — gdb printers are embedded in the binary.** `carrot build -g` writes a `.debug_gdb_scripts` section
 into the object, holding one embedded script entry: the type byte `4` (inline Python text), the script's name
-`burdin_printers.py` and a newline (the name is what gdb uses to run a script once), the script's text, and a
+`carrot_printers.py` and a newline (the name is what gdb uses to run a script once), the script's text, and a
 terminating NUL. There is no version byte. gdb auto-loads the section when it opens the program, so no
 installation or configuration is needed; a site policy that restricts auto-loading is lifted with
-`set auto-load safe-path /`. The script is the repository file `debuggers/gdb/burdin_printers.py`, embedded by
-`burdin_codegen` — the compiler and the printers ship together. Without `-g` there is no section, and a macOS build never has one: Mach-O has no section by that name and
+`set auto-load safe-path /`. The script is the repository file `debuggers/gdb/carrot_printers.py`, embedded by
+`carrot_codegen` — the compiler and the printers ship together. Without `-g` there is no section, and a macOS build never has one: Mach-O has no section by that name and
 macOS debugs with lldb (DBG7).
 
 **DBG7 — lldb formatters are written beside the session.** lldb has no equivalent of the section, so the
-driver writes `debuggers/lldb/burdin_formatters.py` (embedded in the binary like `std/`) to the temporary
-directory of the session and `burdin debug` and `burdin dap` import it: `command script import <path>` as an
+driver writes `debuggers/lldb/carrot_formatters.py` (embedded in the binary like `std/`) to the temporary
+directory of the session and `carrot debug` and `carrot dap` import it: `command script import <path>` as an
 `initCommands` entry for lldb and a `preRunCommands` entry for lldb-dap. A plain `lldb` session can load the
-same file by hand; `burdin debug` is the supported way.
+same file by hand; `carrot debug` is the supported way.
 
 **DBG8 — the Windows PDB and Natvis.** With `-g` on MSVC the driver passes `/DEBUG`, so the linker writes a
 PDB the debuggers can read (until now the COFF object carried the CodeView metadata but no PDB was produced),
-and `/NATVIS:<file>` with the embedded `debuggers/windows/burdin.natvis`, so the visualizers travel inside the
+and `/NATVIS:<file>` with the embedded `debuggers/windows/carrot.natvis`, so the visualizers travel inside the
 PDB and no file has to be installed. The natvis rules are the DWARF rules of DBG5 spelled in the debugger's own
 syntax, including `CustomListItems` for `List` and `Map`. The driver also passes `/INCREMENTAL:NO`: an
 incremental link (the default with `/DEBUG`) makes a function's address a jump thunk, and the frame table of DBG2
 matches return addresses against real function addresses.
 
-## `burdin debug` (issue #574)
+## `carrot debug` (issue #574)
 
-**DBG9 — the command.** `burdin debug <target> [-- args]` compiles the target in the selected profile (`dev` by
+**DBG9 — the command.** `carrot debug <target> [-- args]` compiles the target in the selected profile (`dev` by
 default; `--release` is `--profile release`, `spec/profiles.md`) with `-g`
 into a temporary directory and starts the platform debugger on it: lldb on macOS, gdb on Linux when it is
 installed and lldb otherwise, and cdb (the VS/WinDbg console debugger) on Windows; `--debugger <name or path>`
 overrides (`gdb`, `lldb`, `cdb`, or an arbitrary program, which is how the black-box tests drive it with a
 stub). The debugger is interactive and the command passes its exit status through. Pretty-printers load
-automatically (DBG6, DBG7). `--break-on-panic` starts with the panic breakpoint set (`break burdin_panic_begin`
-under gdb, `breakpoint set --name burdin_panic_begin` under lldb, `bp burdin_panic_begin` under cdb). Nothing
-about `burdin build` changes: the command only picks the profile, the `-g` flag, and where the executable goes.
+automatically (DBG6, DBG7). `--break-on-panic` starts with the panic breakpoint set (`break carrot_panic_begin`
+under gdb, `breakpoint set --name carrot_panic_begin` under lldb, `bp carrot_panic_begin` under cdb). Nothing
+about `carrot build` changes: the command only picks the profile, the `-g` flag, and where the executable goes.
 
-**DBG10 — `--test`.** `burdin debug --test <name> <target>` compiles the target the way `burdin test` does —
+**DBG10 — `--test`.** `carrot debug --test <name> <target>` compiles the target the way `carrot test` does —
 test blocks declared, the test dispatcher emitted — resolves the name against the compiled test list exactly
 like the runner's filters (the first full path that contains `<name>`, or `--test <index>` for an explicit
 index), and starts the debugger on the dispatcher with the test index as the program argument, so the debugger
@@ -149,34 +149,34 @@ debugger owns.
 
 ## The Debug Adapter Protocol server (issue #576)
 
-**DBG11 — wrap lldb-dap.** `burdin dap` speaks DAP 1.x on standard input and output and forwards to lldb-dap
-(the `lldb-dap` binary of the LLVM installation; `BURDIN_DAP_BACKEND` names another program, which is how the
+**DBG11 — wrap lldb-dap.** `carrot dap` speaks DAP 1.x on standard input and output and forwards to lldb-dap
+(the `lldb-dap` binary of the LLVM installation; `CARROT_DAP_BACKEND` names another program, which is how the
 tests drive it with a stub). Driving gdb or lldb directly was rejected: every DAP feature would be
-re-implemented per debugger, and the adapter's value is the Burdin-specific behavior on top, not a second
-debugger engine. The adapter adds Burdin behavior at four points and forwards everything else byte for byte:
+re-implemented per debugger, and the adapter's value is the Carrot-specific behavior on top, not a second
+debugger engine. The adapter adds Carrot behavior at four points and forwards everything else byte for byte:
 
-- *launch and attach* — a request may name `target` (a `.bd` file or package directory) instead of a built
+- *launch and attach* — a request may name `target` (a `.ct` file or package directory) instead of a built
   `program`, and the adapter compiles it with `-g` in the debug profile (in test mode when the request also
   carries `test`: the name is resolved like `--test` and the index becomes the program's first argument). The
   `preRunCommands` of the forwarded request import the lldb formatters (DBG7), so scopes, variables, and
   `evaluate` print through them.
-- *the panic filter* — the `initialize` response advertises the exception filter `panic` ("Burdin panic").
-  `setExceptionBreakpoints` with that filter is translated into a function breakpoint on `burdin_panic_begin`
+- *the panic filter* — the `initialize` response advertises the exception filter `panic` ("Carrot panic").
+  `setExceptionBreakpoints` with that filter is translated into a function breakpoint on `carrot_panic_begin`
   (DBG1), merged with the client's own `setFunctionBreakpoints`; requests that no longer carry it stop setting
   the breakpoint. `--break-on-panic` is the CLI form.
-- *stepping skips generated glue* — when a step stops in code with no Burdin source (drop and clone glue,
+- *stepping skips generated glue* — when a step stops in code with no Carrot source (drop and clone glue,
   closure records, the runtime, vtable constants, the codegen-unit copies), the adapter asks for the top frame,
-  steps out, and does not report the stop; the client sees the next stop that is Burdin code. `continue` is not
+  steps out, and does not report the stop; the client sees the next stop that is Carrot code. `continue` is not
   rewritten: a breakpoint the user set is the user's business.
 - *backend transparency* — every other request, response, and event is forwarded unchanged, including sequence
   numbers; the adapter's own requests to the backend use ids above a million and their responses are dropped.
 
-**DBG12 — the editor glue.** The VS Code extension registers the `burdin` debug type against `burdin dap` and
+**DBG12 — the editor glue.** The VS Code extension registers the `carrot` debug type against `carrot dap` and
 keeps its CodeLLDB fallback for the program case; the Debug lens's launch configuration is the one the adapter
 accepts. `editors/README.md` documents the Neovim (`nvim-dap`) and Helix (`debug-adapter` binary) setups with
-the same launch fields. `tests/check_dap.py` drives `burdin dap` with a stub backend over the real protocol
+the same launch fields. `tests/check_dap.py` drives `carrot dap` with a stub backend over the real protocol
 (initialize, launch, breakpoints, the panic filter, stepping, variables, disconnect) and checks the editor
-files; `crates/burdin_dap/tests/protocol.rs` runs the same sessions in-process; where a real `lldb-dap` is
+files; `crates/carrot_dap/tests/protocol.rs` runs the same sessions in-process; where a real `lldb-dap` is
 installed the script also runs one fixture end to end.
 
 ## What is deliberately not here

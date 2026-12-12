@@ -1,0 +1,1615 @@
+// Channels (spec/channels.md).
+//
+// `Channel<T>` is a typed queue of values that tasks and threads share. It is a handle: `clone` gives another handle to
+// the same queue, and the queue is freed when the last handle is dropped. Sending moves a value in, receiving moves it
+// out, so nothing is shared except the channel. A channel is bounded (a sender waits while it is full) or unbounded,
+// and it can be closed.
+//
+// Every channel's state is guarded by the scheduler's one lock (`sched_lock`), which also makes a `select` over several
+// channels simple: looking at a channel, queueing a value, and registering to be woken are each one step under that lock.
+// A task that has to wait parks (its worker runs other tasks); any other thread blocks. The waiting itself is
+// `waiter_block`/`waiter_notify` in task.ct.
+//
+// The `select` expression is rewritten by the parser into calls of the `__`-prefixed methods and functions below
+// (spec/channels.md, CH7); a program does not call them.
+
+use iter.{Iterable, Iterator}
+use marker.{Send, Sync}
+use option.take
+use task.{
+    Waiter,
+    sched_bump,
+    sched_epoch,
+    sched_lock,
+    sched_unlock,
+    scope,
+    waiter_block,
+    waiter_free,
+    waiter_new,
+    waiter_notify,
+}
+use text.join
+use time.Duration
+
+/// What `try_send` reports: the value was queued, the channel is full, or it is closed. A value that was not queued
+/// comes back in the result.
+///
+/// ```
+/// let ch: Channel<i32> = Channel.bounded(1)
+/// ch.send(1)
+/// match ch.try_send(2) {
+///     TrySend.Full(v) => assert_eq(v, 2),
+///     _ => assert(false),
+/// }
+/// ```
+enum TrySend<T> {
+    Sent,
+    Full(T),
+    Closed(T),
+}
+
+/// What `try_recv` reports: a value, no value yet, or a closed and empty channel.
+///
+/// ```
+/// let ch: Channel<i32> = Channel.unbounded()
+/// match ch.try_recv() {
+///     TryRecv.Empty => assert(true),
+///     _ => assert(false),
+/// }
+/// ```
+enum TryRecv<T> {
+    Value(T),
+    Empty,
+    Closed,
+}
+
+/// The type-erased part of a channel: the counts and the queue of nodes (a node is a pointer to the next node, then an
+/// `Option<T>` holding the value), and the two lists of waiters. Guarded by the scheduler's lock.
+priv struct Head repr(C) {
+    refs: usize,
+    closed: usize,
+    len: usize,
+    /// The capacity, or 0 for an unbounded channel.
+    cap: usize,
+    first: CPtr<u8>,
+    last: CPtr<u8>,
+    /// Waiters for a value or a close.
+    recv_links: CPtr<Link>,
+    /// Waiters for room or a close.
+    send_links: CPtr<Link>,
+}
+
+/// A waiter's registration with one channel: it is in the channel's list of receivers or senders while `linked` is 1.
+priv struct Link repr(C) {
+    next: CPtr<Link>,
+    waiter: CPtr<Waiter>,
+    head: CPtr<Head>,
+    send: usize,
+    linked: usize,
+}
+
+/// The size of a node's header, where the `Option<T>` starts.
+priv const NODE_HEADER: usize = 8
+
+// ---- the waiter lists (the lock must be held) ----------------------------------------------------------------------
+
+priv fn link_node(l: CPtr<Link>) {
+    unsafe {
+        let h = (*l).head
+        if (*l).send == 1 {
+            (*l).next = (*h).send_links
+            (*h).send_links = l
+        } else {
+            (*l).next = (*h).recv_links
+            (*h).recv_links = l
+        }
+        (*l).linked = 1
+    }
+}
+
+priv fn unlink(l: CPtr<Link>) {
+    unsafe {
+        if (*l).linked == 0 {
+            return
+        }
+        let h = (*l).head
+        let mut cur = (*h).recv_links
+        if (*l).send == 1 {
+            cur = (*h).send_links
+        }
+        if cur == l {
+            if (*l).send == 1 {
+                (*h).send_links = (*l).next
+            } else {
+                (*h).recv_links = (*l).next
+            }
+        } else {
+            while (*cur).next != l {
+                cur = (*cur).next
+            }
+            (*cur).next = (*l).next
+        }
+        (*l).next = CPtr.null()
+        (*l).linked = 0
+    }
+}
+
+/// Wakes every waiter in a list. A waiter that is woken checks again and registers again if it still has to wait.
+priv fn wake_links(first: CPtr<Link>) {
+    unsafe {
+        let mut l = first
+        while !l.is_null() {
+            waiter_notify((*l).waiter)
+            l = (*l).next
+        }
+    }
+}
+
+priv fn link_init(l: CPtr<Link>, waiter: CPtr<Waiter>, head: CPtr<Head>, send: usize) {
+    unsafe {
+        (*l).next = CPtr.null()
+        (*l).waiter = waiter
+        (*l).head = head
+        (*l).send = send
+        (*l).linked = 0
+    }
+}
+
+priv fn link_new(waiter: CPtr<Waiter>, head: CPtr<Head>, send: usize): CPtr<Link> {
+    unsafe {
+        let l = __alloc(Link.size(), 8) as CPtr<Link>
+        link_init(l, waiter, head, send)
+        l
+    }
+}
+
+// ---- the queue (the lock must be held) ----------------------------------------------------------------------------
+
+/// Makes the memory at `slot` a valid `None`. Assigning through a raw pointer would first drop whatever the memory
+/// held, so the bytes come from a real `None`.
+priv fn init_none<T>(slot: CPtr<Option<T>>) {
+    unsafe {
+        let empty: Option<T> = Option.None
+        let src = (&empty) as CPtr<u8>
+        let dst = slot as CPtr<u8>
+        let mut i: usize = 0
+        while i < Option<T>.size() {
+            *(dst + i) = *(src + i)
+            i = i + 1
+        }
+    }
+}
+
+/// A node holding `value`, not linked anywhere.
+priv fn node_new<T>(value: T): CPtr<u8> {
+    unsafe {
+        let n = __alloc(NODE_HEADER + Option<T>.size(), 8)
+        *(n as CPtr<CPtr<u8>>) = CPtr.null()
+        let item = (n + NODE_HEADER) as CPtr<Option<T>>
+        init_none(item)
+        *item = Option.Some(value)
+        n
+    }
+}
+
+/// Tries to queue the value in `slot`. It is done when the value was queued (the slot is left empty) and when the
+/// channel is closed (the slot keeps the value, which the caller hands back); it is not done when the channel is full.
+priv fn send_ready<T>(h: CPtr<Head>, slot: &mut Option<T>): bool {
+    unsafe {
+        if (*h).closed == 1 {
+            return true
+        }
+        if (*h).cap != 0 && (*h).len >= (*h).cap {
+            return false
+        }
+        match slot.take() {
+            Option.Some(v) => {
+                let n = node_new(v)
+                if (*h).last.is_null() {
+                    (*h).first = n
+                } else {
+                    *((*h).last as CPtr<CPtr<u8>>) = n
+                }
+                (*h).last = n
+                (*h).len = (*h).len + 1
+                sched_bump()
+                wake_links((*h).recv_links)
+            }
+            Option.None => panic("channel: the value was already sent"),
+        }
+        true
+    }
+}
+
+/// Tries to take a value into `slot`. It is done when a value was taken and when the channel is closed and empty (the
+/// slot stays `None`); it is not done when the channel is open and empty.
+priv fn recv_ready<T>(h: CPtr<Head>, slot: &mut Option<T>): bool {
+    unsafe {
+        if (*h).len > 0 {
+            let n = (*h).first
+            (*h).first = *(n as CPtr<CPtr<u8>>)
+            if (*h).first.is_null() {
+                (*h).last = CPtr.null()
+            }
+            (*h).len = (*h).len - 1
+            let item = (n + NODE_HEADER) as CPtr<Option<T>>
+            *slot = (*item).take()
+            __dealloc(n, NODE_HEADER + Option<T>.size(), 8)
+            sched_bump()
+            wake_links((*h).send_links)
+            return true
+        }
+        if (*h).closed == 1 {
+            return true
+        }
+        false
+    }
+}
+
+// ---- the channel -------------------------------------------------------------------------------------------------
+
+/// A typed queue shared by tasks and threads. A handle can be cloned and sent anywhere; every handle sends, receives,
+/// and closes. Values are received in the order they were sent. See spec/channels.md for the exact rules.
+///
+/// ```
+/// let ch: Channel<i32> = Channel.bounded(4)
+/// ch.send(10)
+/// assert_eq(ch.recv(), Option.Some(10))
+/// ch.close()
+/// ```
+struct Channel<T: Send> {
+    head: CPtr<u8>,
+}
+
+// A channel is a handle that any task may use: the queue is guarded by the scheduler's lock, and the values in it move
+// from the sender to one receiver (spec/shared.md, SH5).
+unsafe Channel<T> : Send where T: Send {}
+
+unsafe Channel<T> : Sync where T: Send {}
+
+priv fn new_head(capacity: usize): CPtr<u8> {
+    unsafe {
+        let h = __alloc(Head.size(), 8) as CPtr<Head>
+        (*h).refs = 1
+        (*h).closed = 0
+        (*h).len = 0
+        (*h).cap = capacity
+        (*h).first = CPtr.null()
+        (*h).last = CPtr.null()
+        (*h).recv_links = CPtr.null()
+        (*h).send_links = CPtr.null()
+        h as CPtr<u8>
+    }
+}
+
+Channel<T> {
+    /// A channel that holds at most `capacity` values: `send` waits while it is full. The capacity must be at least 1.
+    ///
+    /// ```
+    /// let ch: Channel<i32> = Channel.bounded(2)
+    /// assert_eq(ch.capacity(), Option.Some(2))
+    /// ```
+    fn bounded(capacity: usize): Channel<T> {
+        if capacity == 0 {
+            panic("Channel.bounded: the capacity must be at least 1")
+        }
+        unsafe { Channel { head: new_head(capacity) } }
+    }
+
+    /// A channel with no limit: `send` never waits.
+    ///
+    /// ```
+    /// let ch: Channel<i32> = Channel.unbounded()
+    /// ch.send(1)
+    /// ch.send(2)
+    /// assert_eq(ch.len(), 2)
+    /// ```
+    fn unbounded(): Channel<T> {
+        unsafe { Channel { head: new_head(0) } }
+    }
+
+    /// Moves `value` into the channel, waiting while a bounded channel is full. Returns `Ok(())` when the value was
+    /// queued, and `Err(value)` (the same value) when the channel is closed.
+    ///
+    /// ```
+    /// let ch: Channel<i32> = Channel.bounded(1)
+    /// assert(ch.send(1).is_ok())
+    /// ch.close()
+    /// match ch.send(2) {
+    ///     Result.Err(v) => assert_eq(v, 2),
+    ///     Result.Ok(()) => assert(false),
+    /// }
+    /// ```
+    fn send(&self, value: T): Result<(), T> {
+        let mut slot = Option.Some(value)
+        unsafe {
+            let h = self.head as CPtr<Head>
+            sched_lock()
+            let done = send_ready(h, &mut slot)
+            sched_unlock()
+            if done {
+                return self.__send_outcome(&mut slot)
+            }
+            let waiter = waiter_new()
+            let link = link_new(waiter, h, 1)
+            loop {
+                sched_lock()
+                if send_ready(h, &mut slot) {
+                    sched_unlock()
+                    break
+                }
+                (*waiter).notified = 0
+                link_node(link)
+                waiter_block(waiter)
+                sched_lock()
+                unlink(link)
+                sched_unlock()
+            }
+            __dealloc(link as CPtr<u8>, Link.size(), 8)
+            waiter_free(waiter)
+        }
+        self.__send_outcome(&mut slot)
+    }
+
+    /// Takes the oldest value out of the channel, waiting while it is empty. Returns `None` when the channel is closed
+    /// and every value sent before the close has been received.
+    ///
+    /// ```
+    /// let ch: Channel<String> = Channel.unbounded()
+    /// ch.send(String.from("hi"))
+    /// assert_eq(ch.recv(), Option.Some(String.from("hi")))
+    /// ```
+    fn recv(&self): Option<T> {
+        let mut slot: Option<T> = Option.None
+        unsafe {
+            let h = self.head as CPtr<Head>
+            sched_lock()
+            let done = recv_ready(h, &mut slot)
+            sched_unlock()
+            if done {
+                return slot
+            }
+            let waiter = waiter_new()
+            let link = link_new(waiter, h, 0)
+            loop {
+                sched_lock()
+                if recv_ready(h, &mut slot) {
+                    sched_unlock()
+                    break
+                }
+                (*waiter).notified = 0
+                link_node(link)
+                waiter_block(waiter)
+                sched_lock()
+                unlink(link)
+                sched_unlock()
+            }
+            __dealloc(link as CPtr<u8>, Link.size(), 8)
+            waiter_free(waiter)
+        }
+        slot
+    }
+
+    /// Like `send`, but never waits: a full channel returns the value in `Full`.
+    ///
+    /// ```
+    /// let ch: Channel<i32> = Channel.bounded(1)
+    /// match ch.try_send(1) {
+    ///     TrySend.Sent => assert(true),
+    ///     _ => assert(false),
+    /// }
+    /// match ch.try_send(2) {
+    ///     TrySend.Full(v) => assert_eq(v, 2),
+    ///     _ => assert(false),
+    /// }
+    /// ```
+    fn try_send(&self, value: T): TrySend<T> {
+        let mut slot = Option.Some(value)
+        unsafe {
+            let h = self.head as CPtr<Head>
+            sched_lock()
+            let closed = (*h).closed == 1
+            let done = send_ready(h, &mut slot)
+            sched_unlock()
+            match slot.take() {
+                Option.None => TrySend.Sent,
+                Option.Some(v) => if done && closed { TrySend.Closed(v) } else { TrySend.Full(v) }
+            }
+        }
+    }
+
+    /// Like `recv`, but never waits: an open and empty channel is `Empty`.
+    ///
+    /// ```
+    /// let ch: Channel<i32> = Channel.bounded(1)
+    /// match ch.try_recv() {
+    ///     TryRecv.Empty => assert(true),
+    ///     _ => assert(false),
+    /// }
+    /// ch.send(3)
+    /// match ch.try_recv() {
+    ///     TryRecv.Value(v) => assert_eq(v, 3),
+    ///     _ => assert(false),
+    /// }
+    /// ```
+    fn try_recv(&self): TryRecv<T> {
+        let mut slot: Option<T> = Option.None
+        unsafe {
+            let h = self.head as CPtr<Head>
+            sched_lock()
+            let done = recv_ready(h, &mut slot)
+            sched_unlock()
+            match slot {
+                Option.Some(v) => TryRecv.Value(v),
+                Option.None => if done { TryRecv.Closed } else { TryRecv.Empty }
+            }
+        }
+    }
+
+    /// Closes the channel for every handle. Values already queued can still be received; after them `recv` returns
+    /// `None`, and `send` hands its value back. Waiting senders and receivers wake up. Closing twice does nothing.
+    ///
+    /// ```
+    /// let ch: Channel<i32> = Channel.unbounded()
+    /// ch.send(5)
+    /// ch.close()
+    /// assert_eq(ch.recv(), Option.Some(5))
+    /// assert_eq(ch.recv(), Option.None)
+    /// ```
+    fn close(&self) {
+        unsafe {
+            let h = self.head as CPtr<Head>
+            sched_lock()
+            if (*h).closed == 0 {
+                (*h).closed = 1
+                sched_bump()
+                wake_links((*h).recv_links)
+                wake_links((*h).send_links)
+            }
+            sched_unlock()
+        }
+    }
+
+    /// Whether `close` has been called.
+    ///
+    /// ```
+    /// let ch: Channel<i32> = Channel.unbounded()
+    /// assert(!ch.is_closed())
+    /// ch.close()
+    /// assert(ch.is_closed())
+    /// ```
+    fn is_closed(&self): bool {
+        unsafe {
+            let h = self.head as CPtr<Head>
+            sched_lock()
+            let closed = (*h).closed == 1
+            sched_unlock()
+            closed
+        }
+    }
+
+    /// The number of values waiting in the channel.
+    ///
+    /// ```
+    /// let ch: Channel<i32> = Channel.unbounded()
+    /// ch.send(1)
+    /// ch.send(2)
+    /// assert_eq(ch.len(), 2)
+    /// ```
+    fn len(&self): usize {
+        unsafe {
+            let h = self.head as CPtr<Head>
+            sched_lock()
+            let n = (*h).len
+            sched_unlock()
+            n
+        }
+    }
+
+    /// The capacity of a bounded channel, `None` for an unbounded one.
+    ///
+    /// ```
+    /// let ch: Channel<i32> = Channel.bounded(4)
+    /// assert_eq(ch.capacity(), Option.Some(4))
+    /// let unbounded: Channel<i32> = Channel.unbounded()
+    /// assert_eq(unbounded.capacity(), Option.None)
+    /// ```
+    fn capacity(&self): Option<usize> {
+        unsafe {
+            let h = self.head as CPtr<Head>
+            if (*h).cap == 0 {
+                Option.None
+            } else {
+                Option.Some((*h).cap)
+            }
+        }
+    }
+
+    /// Another handle to the same channel. Both handles send, receive, and close the one queue, and the queue lives
+    /// until the last handle is dropped.
+    ///
+    /// ```
+    /// let ch: Channel<i32> = Channel.unbounded()
+    /// let other = ch.clone()
+    /// other.send(7)
+    /// assert_eq(ch.recv(), Option.Some(7))
+    /// ```
+    fn clone(&self): Channel<T> {
+        unsafe {
+            let h = self.head as CPtr<Head>
+            sched_lock()
+            (*h).refs = (*h).refs + 1
+            sched_unlock()
+            Channel { head: self.head }
+        }
+    }
+
+    // What the parser's rewriting of `select` calls (spec/channels.md, CH7).
+
+    /// An empty slot for a received value.
+    fn __empty(&self): Option<T> {
+        Option.None
+    }
+
+    /// A slot holding a value to send.
+    fn __wrap(&self, value: T): Option<T> {
+        Option.Some(value)
+    }
+
+    /// The value in `slot`, leaving it empty.
+    fn __take(&self, slot: &mut Option<T>): Option<T> {
+        slot.take()
+    }
+
+    /// What `send` returns for a slot after the send was tried: `Ok` when the value was queued (the slot is empty),
+    /// `Err` with the value when the channel was closed (the slot still holds it).
+    fn __send_outcome(&self, slot: &mut Option<T>): Result<(), T> {
+        match slot.take() {
+            Option.None => Result.Ok(()),
+            Option.Some(v) => Result.Err(v),
+        }
+    }
+
+    /// `recv` without waiting, into `slot`; true when the receive case can run.
+    fn __try_recv_slot(&self, slot: &mut Option<T>): bool {
+        unsafe {
+            let h = self.head as CPtr<Head>
+            sched_lock()
+            let done = recv_ready(h, slot)
+            sched_unlock()
+            done
+        }
+    }
+
+    /// `send` without waiting, from `slot`; true when the send case can run.
+    fn __try_send_slot(&self, slot: &mut Option<T>): bool {
+        unsafe {
+            let h = self.head as CPtr<Head>
+            sched_lock()
+            let done = send_ready(h, slot)
+            sched_unlock()
+            done
+        }
+    }
+}
+
+Channel<T> : Drop {
+    fn drop(&mut self) {
+        unsafe {
+            let h = self.head as CPtr<Head>
+            sched_lock()
+            (*h).refs = (*h).refs - 1
+            let last = (*h).refs == 0
+            sched_unlock()
+            if !last {
+                return
+            }
+            // Nobody else can reach the channel, so the values still queued are dropped here, outside the lock.
+            let mut n = (*h).first
+            while !n.is_null() {
+                let next = *(n as CPtr<CPtr<u8>>)
+                let item = (n + NODE_HEADER) as CPtr<Option<T>>
+                let _ = (*item).take()
+                __dealloc(n, NODE_HEADER + Option<T>.size(), 8)
+                n = next
+            }
+            __dealloc(self.head, Head.size(), 8)
+        }
+    }
+}
+
+/// The iterator of `for v in channel`: it receives values until the channel is closed and empty.
+///
+/// ```
+/// let ch: Channel<i32> = Channel.unbounded()
+/// ch.send(1)
+/// ch.send(2)
+/// ch.close()
+/// let mut it = ch.iter()
+/// assert_eq(it.next(), Option.Some(1))
+/// assert_eq(it.next(), Option.Some(2))
+/// assert_eq(it.next(), Option.None)
+/// ```
+struct ChannelIter<T> {
+    channel: Channel<T>,
+}
+
+ChannelIter<T> : Iterator<T> {
+    fn next(&mut self): Option<T> {
+        self.channel.recv()
+    }
+}
+
+Channel<T> : Iterable<T> {
+    type Iter = ChannelIter<T>
+
+    /// An iterator that receives (so it removes values from the channel) until the channel is closed and empty.
+    fn iter(&self): ChannelIter<T> {
+        ChannelIter { channel: (*self).clone() }
+    }
+}
+
+// ---- select ----------------------------------------------------------------------------------------------------
+
+/// What a `select` waits with: one registration per channel case. The cases are added once; each `wait` registers them
+/// all, blocks until some channel changes, and removes them.
+struct __Select {
+    waiter: CPtr<u8>,
+    links: CPtr<u8>,
+    count: usize,
+    capacity: usize,
+}
+
+fn __select_new(cases: usize): __Select {
+    unsafe {
+        __Select { waiter: waiter_new() as CPtr<u8>, links: __alloc(Link.size() * cases, 8), count: 0, capacity: cases }
+    }
+}
+
+__Select {
+    /// Adds a receive case on `channel`.
+    fn add_recv<T>(&mut self, channel: &Channel<T>) {
+        unsafe { self.add(channel.head as CPtr<Head>, 0) }
+    }
+
+    /// Adds a send case on `channel`.
+    fn add_send<T>(&mut self, channel: &Channel<T>) {
+        unsafe { self.add(channel.head as CPtr<Head>, 1) }
+    }
+
+    priv fn add(&mut self, head: CPtr<Head>, send: usize) {
+        unsafe {
+            if self.count >= self.capacity {
+                panic("select: more cases than it was made for")
+            }
+            let slot = (self.links as CPtr<Link>) + self.count
+            link_init(slot, self.waiter as CPtr<Waiter>, head, send)
+            self.count = self.count + 1
+        }
+    }
+
+    /// The channels' change counter. A `select` reads it before it looks at its cases and gives it to `wait`.
+    fn epoch(&self): usize {
+        sched_lock()
+        let e = sched_epoch()
+        sched_unlock()
+        e
+    }
+
+    /// Waits until a channel of the cases changes. It returns at once when a channel changed since `epoch` was read
+    /// (`seen`), so a change between looking at the cases and waiting cannot be missed. A return means "look again":
+    /// it does not say which case is ready.
+    fn wait(&mut self, seen: usize) {
+        unsafe {
+            if self.count == 0 {
+                panic("select: every arm is switched off by its guard and there is no `default`")
+            }
+            let w = self.waiter as CPtr<Waiter>
+            let links = self.links as CPtr<Link>
+            sched_lock()
+            if sched_epoch() != seen {
+                sched_unlock()
+                return
+            }
+            (*w).notified = 0
+            let mut i: usize = 0
+            while i < self.count {
+                link_node(links + i)
+                i = i + 1
+            }
+            waiter_block(w)
+            sched_lock()
+            i = 0
+            while i < self.count {
+                unlink(links + i)
+                i = i + 1
+            }
+            sched_unlock()
+        }
+    }
+}
+
+__Select : Drop {
+    fn drop(&mut self) {
+        unsafe {
+            __dealloc(self.links, Link.size() * self.capacity, 8)
+            waiter_free(self.waiter as CPtr<Waiter>)
+        }
+    }
+}
+
+// Tests moved from tests/s2_channels (issue #1145).
+
+// Closing keeps the values already queued: they can still be received, and after them `recv` returns `None`. A `send`
+// on a closed channel returns the value it was given (CH3).
+
+test "close semantics" {
+    let ch = Channel<String>.unbounded()
+    testout.line(format("closed {}", ch.is_closed()))
+    let _ = ch.send("a".to_string())
+    let _ = ch.send("b".to_string())
+    testout.line(format("sent a"))
+    ch.close()
+    testout.line(format("closed {}", ch.is_closed()))
+    let first = ch.recv()
+    let second = ch.recv()
+    testout.line(format("{:?} {:?}", first, second))
+    let third = ch.recv()
+    let fourth = ch.recv()
+    testout.line(format("{:?} {:?}", third, fourth))
+    match ch.send("c".to_string()) {
+        Result.Err(v) => testout.line(format("send after close hands back {}", v)),
+        Result.Ok(()) => testout.line(format("the value was queued")),
+    }
+    ch.close()
+    testout.line(format("closing again is fine"))
+    assert_eq(testout.taken(), testout.lines([
+            "closed false",
+            "sent a",
+            "closed true",
+            "Some(\"a\") Some(\"b\")",
+            "None None",
+            "send after close hands back c",
+            "closing again is fine",
+        ]))?
+}
+
+// A bounded channel holds at most `capacity` values. `try_send` reports a full channel and returns the value;
+// receiving makes room (CH2, CH5).
+
+priv fn show(r: &TrySend<i32>) {
+    match *r {
+        TrySend.Sent => testout.line(format("Sent")),
+        TrySend.Full(v) => testout.line(format("full, got {} back", v)),
+        TrySend.Closed(v) => testout.line(format("closed, got {} back", v)),
+    }
+}
+
+test "bounded capacity" {
+    let ch = Channel<i32>.bounded(2)
+    testout.line(format("capacity {:?}", ch.capacity()))
+    show(&ch.try_send(1))
+    show(&ch.try_send(2))
+    show(&ch.try_send(3))
+    testout.line(format("len {}", ch.len()))
+    testout.line(format("received {}", ch.recv().unwrap()))
+    show(&ch.try_send(3))
+    testout.line(format("len {}", ch.len()))
+    assert_eq(testout.taken(), testout.lines([
+            "capacity Some(2)",
+            "Sent",
+            "Sent",
+            "full, got 3 back",
+            "len 2",
+            "received 1",
+            "Sent",
+            "len 2",
+        ]))?
+}
+
+// An unbounded channel never makes a sender wait, and values come out in the order they went in (CH1, CH2).
+
+test "fifo unbounded" {
+    let ch = Channel<i32>.unbounded()
+    testout.line(format("capacity {:?}", ch.capacity()))
+    let mut i = 1
+    while i <= 5 {
+        let _ = ch.send(i * 10)
+        i = i + 1
+    }
+    testout.line(format("len {}", ch.len()))
+    while ch.len() > 0 {
+        testout.line(format("{}", ch.recv().unwrap()))
+    }
+    testout.line(format("len {}", ch.len()))
+    assert_eq(testout.taken(), testout.lines(["capacity None", "len 5", "10", "20", "30", "40", "50", "len 0"]))?
+}
+
+// A scoped task may borrow the channel: the handle is only read by the scope's tasks, which is allowed for any number of
+// them, and every operation synchronizes inside the channel (spec/channels.md, CH4; spec/tasks.md, TK7).
+
+test "scoped tasks" {
+    let ch = Channel<i32>.bounded(2)
+    let mut total = 0
+    scope(|s| {
+        s.spawn(|| {
+            let mut i = 1
+            while i <= 5 {
+                let _ = ch.send(i * i)
+                i = i + 1
+            }
+            ch.close()
+        })
+        s.spawn(|| {
+            for v in ch.iter() {
+                total = total + v
+            }
+        })
+    })
+    testout.line(format("sum {}", total))
+    assert_eq(testout.taken(), testout.lines(["sum 55"]))?
+}
+
+// A receiver waiting on an empty channel wakes up when the channel is closed (CH3). Whether the task is already waiting
+// when `close` runs or not, it sees the same thing.
+
+test "close wakes receiver" {
+    let ch = Channel<i32>.unbounded()
+    let rx = ch.clone()
+    let waiter = task.spawn(|| {
+        match rx.recv() {
+            Option.Some(v) => format("the receiver saw {}", v),
+            Option.None => "the receiver saw None".to_string(),
+        }
+    })
+    task.yield()
+    ch.close()
+    testout.line(format("{}", waiter.join()))
+
+    let data = Channel<i32>.unbounded()
+    let rx2 = data.clone()
+    let counter = task.spawn(|| {
+        let mut n = 0
+        loop {
+            match rx2.recv() {
+                Option.Some(_) => n = n + 1,
+                Option.None => break,
+            }
+        }
+        n
+    })
+    let _ = data.send(1)
+    let _ = data.send(2)
+    let _ = data.send(3)
+    data.close()
+    testout.line(format("{} values, then None", counter.join()))
+    assert_eq(testout.taken(), testout.lines(["the receiver saw None", "3 values, then None"]))?
+}
+
+// A sender waiting for room in a full channel wakes up when the channel is closed, and `send` returns the value it could
+// not queue (CH3). The result is the same whether the task reaches its `send` before or after the close.
+
+test "close wakes sender" {
+    let ch = Channel<i32>.bounded(1)
+    let _ = ch.send(1)
+    let tx = ch.clone()
+    let sender = task.spawn(|| tx.send(2))
+    task.yield()
+    ch.close()
+    match sender.join() {
+        Result.Err(v) => testout.line(format("blocked sender got its value back: {}", v)),
+        Result.Ok(()) => testout.line(format("the value was queued")),
+    }
+    assert_eq(testout.taken(), testout.lines(["blocked sender got its value back: 2"]))?
+}
+
+// The other direction: one producer, several consumer tasks sharing the channel. Each value goes to exactly one of them
+// (CH2).
+
+test "many consumers" {
+    let ch = Channel<i32>.bounded(4)
+    let results = Channel<i32>.unbounded()
+    let mut handles = List<task.JoinHandle<()>>.new()
+    let mut c = 0
+    while c < 4 {
+        let rx = ch.clone()
+        let out = results.clone()
+        handles.push(task.spawn(|| {
+                for v in rx {
+                    let _ = out.send(v)
+                }
+            }))
+        c = c + 1
+    }
+    let mut i = 1
+    while i <= 100 {
+        let _ = ch.send(i)
+        i = i + 1
+    }
+    ch.close()
+    for h in handles.into_iter() {
+        h.join()
+    }
+    results.close()
+    let mut seen = 0
+    let mut sum = 0
+    for v in results {
+        seen = seen + 1
+        sum = sum + v
+    }
+    if seen == 100 && sum == 5050 {
+        testout.line(format("100 values were received exactly once"))
+    } else {
+        testout.line(format("wrong: {} values, sum {}", seen, sum))
+    }
+    testout.line(format("every consumer stopped at the close"))
+    assert_eq(testout.taken(), testout.lines([
+            "100 values were received exactly once",
+            "every consumer stopped at the close",
+        ]))?
+}
+
+// Handles are cloned and moved into tasks, so several producers share one channel and the main thread receives from it.
+// Each producer's own values arrive in the order it sent them, whatever the interleaving between producers (CH1, CH2).
+
+test "many producers" {
+    let ch = Channel<i32>.bounded(3)
+    let mut handles = List<task.JoinHandle<()>>.new()
+    let mut p = 0
+    while p < 4 {
+        let tx = ch.clone()
+        let base = p * 100
+        handles.push(task.spawn(|| {
+                let mut i = 1
+                while i <= 3 {
+                    let _ = tx.send(base + i)
+                    i = i + 1
+                }
+            }))
+        p = p + 1
+    }
+    let mut count = 0
+    let mut sum = 0
+    let mut in_order = true
+    let mut last = List<i32>.new()
+    last.push(0)
+    last.push(100)
+    last.push(200)
+    last.push(300)
+    while count < 12 {
+        let v = ch.recv().unwrap()
+        let producer = (v / 100) as usize
+        if v <= last[producer] {
+            in_order = false
+        }
+        last[producer] = v
+        sum = sum + (v % 100)
+        count = count + 1
+    }
+    for h in handles.into_iter() {
+        h.join()
+    }
+    testout.line(format("received {} values, sum {}", count, sum))
+    if in_order {
+        testout.line(format("every producer sent in order"))
+    }
+    assert_eq(testout.taken(), testout.lines(["received 12 values, sum 24", "every producer sent in order"]))?
+}
+
+// Two tasks answer each other through two capacity-1 channels. Every round trip needs both a wake-up of a waiting
+// receiver and a wake-up of a waiting sender, so a lost wake-up would hang the test (CH10).
+
+test "ping pong" {
+    let ping = Channel<i32>.bounded(1)
+    let pong = Channel<i32>.bounded(1)
+    let ping_rx = ping.clone()
+    let pong_tx = pong.clone()
+    let echo = task.spawn(|| {
+        loop {
+            let _ = match ping_rx.recv() {
+                Option.Some(n) => { pong_tx.send(n) }
+                Option.None => break,
+            }
+        }
+    })
+    let mut last = 0
+    let mut i = 1
+    while i <= 1000 {
+        let _ = ping.send(i)
+        last = pong.recv().unwrap()
+        i = i + 1
+    }
+    ping.close()
+    echo.join()
+    testout.line(format("{} round trips, last reply {}", i - 1, last))
+    assert_eq(testout.taken(), testout.lines(["1000 round trips, last reply 1000"]))?
+}
+
+// Three stages in a row: the even numbers, their squares, and the printer (main). Each stage closes its output when its
+// input ends, so the close travels down the pipeline (CH3).
+
+test "pipeline" {
+    let numbers = Channel<i32>.bounded(2)
+    let squares = Channel<i32>.bounded(2)
+    let n_out = numbers.clone()
+    let n_in = numbers.clone()
+    let s_out = squares.clone()
+    let source = task.spawn(|| {
+        let mut i = 1
+        while i <= 10 {
+            if i % 2 == 0 {
+                let _ = n_out.send(i)
+            }
+            i = i + 1
+        }
+        n_out.close()
+    })
+    let stage = task.spawn(|| {
+        for n in n_in {
+            let _ = s_out.send(n * n)
+        }
+        s_out.close()
+    })
+    let mut line = List<String>.new()
+    for sq in squares {
+        line.push(sq.to_string())
+    }
+    testout.line(format("{}", line.join(" ")))
+    source.join()
+    stage.join()
+    testout.line(format("stages done"))
+    assert_eq(testout.taken(), testout.lines(["4 16 36 64 100", "stages done"]))?
+}
+
+// A producer task and a consumer through a bounded channel. The producer waits whenever two values are queued; closing
+// the channel when it is done ends the consumer's `for` loop. Values arrive in the order they were sent
+// (spec/channels.md, CH1-CH3).
+
+test "producer consumer" {
+    let ch = Channel<i32>.bounded(2)
+    let tx = ch.clone()
+    let producer = task.spawn(|| {
+        let mut i = 1
+        while i <= 5 {
+            let _ = tx.send(i)
+            i = i + 1
+        }
+        tx.close()
+    })
+    let mut total = 0
+    for v in ch {
+        testout.line(format("got {}", v))
+        total = total + v
+    }
+    producer.join()
+    testout.line(format("total {}", total))
+    assert_eq(testout.taken(), testout.lines(["got 1", "got 2", "got 3", "got 4", "got 5", "total 15"]))?
+}
+
+// A value that is sent belongs to the channel until it is received, and to the receiver after that: it is dropped
+// exactly once. Values still queued when the last handle goes away are dropped with it, in the order they were sent
+// (CH2, CH4).
+
+priv struct Guard {
+    id: i32,
+}
+
+Guard : Drop {
+    fn drop(&mut self) {
+        testout.line(format("dropped Guard({})", self.id))
+    }
+}
+
+// The program's body: its values drop when it returns, before the test compares the output.
+priv fn run_queued_values_dropped() {
+    let ch = Channel<Guard>.unbounded()
+    let extra = ch.clone()
+    let _ = ch.send(Guard { id: 1 })
+    testout.line(format("sent Guard(1)"))
+    let _ = ch.send(Guard { id: 2 })
+    testout.line(format("sent Guard(2)"))
+    let _ = extra.send(Guard { id: 3 })
+    testout.line(format("sent Guard(3)"))
+    match ch.recv() {
+        Option.Some(g) => testout.line(format("received Guard({})", g.id)),
+        Option.None => testout.line(format("nothing")),
+    }
+    testout.line(format("end of main"))
+}
+
+test "queued values dropped" {
+    run_queued_values_dropped()
+    assert_eq(testout.taken(), testout.lines([
+            "sent Guard(1)",
+            "sent Guard(2)",
+            "sent Guard(3)",
+            "received Guard(1)",
+            "dropped Guard(1)",
+            "end of main",
+            "dropped Guard(2)",
+            "dropped Guard(3)",
+        ]))?
+}
+
+// The binding of an arm is a name, `mut name`, or `_`, or it is left out. A `select` is an expression, so its arms give
+// it a value, and an arm body may hold another `select` (CH6).
+
+test "select binding forms" {
+    let a = Channel<i32>.unbounded()
+    let b = Channel<i32>.unbounded()
+    let _ = a.send(1)
+    select {
+        v = a.recv() => testout.line(format("value: {:?}", v)),
+    }
+    let _ = a.send(2)
+    select {
+        a.recv() => testout.line(format("no binding")),
+    }
+    let _ = a.send(3)
+    select {
+        _ = a.recv() => testout.line(format("wildcard")),
+    }
+    let _ = a.send(4)
+    select {
+        mut v = a.recv() => {
+            v = Option.Some(5)
+            testout.line(format("mutated: {:?}", v))
+        }
+    }
+    let _ = a.send(3)
+    let n = select {
+        v = a.recv() => v.unwrap(),
+        w = b.recv() => w.unwrap(),
+    }
+    testout.line(format("expression value {}", n))
+    let _ = a.send(7)
+    let _ = b.send(8)
+    let text = select {
+        _v = a.recv() => {
+            select {
+                w = b.recv() => format("nested: inner got {}", w.unwrap()),
+            }
+        }
+    }
+    testout.line(format("{}", text))
+    assert_eq(testout.taken(), testout.lines([
+            "value: Some(1)",
+            "no binding",
+            "wildcard",
+            "mutated: Some(5)",
+            "expression value 3",
+            "nested: inner got 8",
+        ]))?
+}
+
+// The arm bodies of a `select` are ordinary code of the enclosing function: `continue` and `break` act on the loop
+// around the `select`, and `return` and `?` leave the function (CH6).
+
+priv fn first_even(ch: &Channel<i32>): Option<i32> {
+    loop {
+        select {
+            v = (*ch).recv() => match v {
+                Option.Some(n) => {
+                    if n % 2 == 0 {
+                        return Option.Some(n)
+                    }
+                }
+                Option.None => return Option.None,
+            }
+        }
+    }
+}
+
+test "select break continue" {
+    let ch = Channel<i32>.unbounded()
+    let mut i = 3
+    while i <= 6 {
+        let _ = ch.send(i)
+        i = i + 1
+    }
+    loop {
+        select {
+            v = ch.recv() => {
+                let n = v.unwrap()
+                if n == 3 {
+                    testout.line(format("skipped {}", n))
+                    continue
+                }
+                if n == 6 {
+                    testout.line(format("stopped at {}", n))
+                    break
+                }
+                testout.line(format("kept {}", n))
+            }
+        }
+    }
+    let other = Channel<i32>.unbounded()
+    let _ = other.send(7)
+    let _ = other.send(9)
+    let _ = other.send(12)
+    match first_even(&other) {
+        Option.Some(n) => testout.line(format("found {} in the helper", n)),
+        Option.None => testout.line(format("nothing")),
+    }
+    assert_eq(testout.taken(), testout.lines([
+            "skipped 3",
+            "kept 4",
+            "kept 5",
+            "stopped at 6",
+            "found 12 in the helper",
+        ]))?
+}
+
+// `default` makes a `select` non-blocking: it runs when no other arm can, and never when one can (CH8). A closed channel
+// counts as ready, because a receive on it finishes at once.
+
+priv fn poll(ch: &Channel<i32>): String {
+    select {
+        v = (*ch).recv() => match v {
+            Option.Some(n) => format("got {}", n),
+            Option.None => "closed".to_string(),
+        }
+        default => "nothing ready".to_string(),
+    }
+}
+
+test "select default" {
+    let ch = Channel<i32>.unbounded()
+    testout.line(format("{}", poll(&ch.clone())))
+    let _ = ch.send(4)
+    testout.line(format("{}", poll(&ch.clone())))
+    testout.line(format("{}", poll(&ch.clone())))
+    ch.close()
+    testout.line(format("{}", poll(&ch.clone())))
+    assert_eq(testout.taken(), testout.lines(["nothing ready", "got 4", "nothing ready", "closed"]))?
+}
+
+// A consumer merges two producers with a `select` loop. The arm bodies are ordinary code in the enclosing function:
+// `break` leaves the consumer's own loop, not anything the `select` generates (CH6). When a producer closes its
+// channel, the guard of its arm switches the arm off (CH8).
+
+priv fn produce(out: &Channel<i32>, base: i32) {
+    let mut i = 1
+    while i <= 10 {
+        let _ = out.send(base + i)
+        i = i + 1
+        if i % 3 == 0 {
+            task.yield()
+        }
+    }
+    out.close()
+}
+
+test "select fan in" {
+    let a = Channel<i32>.bounded(2)
+    let b = Channel<i32>.bounded(2)
+    let a_tx = a.clone()
+    let b_tx = b.clone()
+    let pa = task.spawn(|| produce(&a_tx, 0))
+    let pb = task.spawn(|| produce(&b_tx, 100))
+    let mut count = 0
+    let mut sum = 0
+    let mut a_open = true
+    let mut b_open = true
+    loop {
+        if !a_open && !b_open {
+            break
+        }
+        select {
+            x = a.recv() if a_open => match x {
+                Option.Some(v) => {
+                    count = count + 1
+                    sum = sum + v
+                }
+                Option.None => a_open = false,
+            }
+            y = b.recv() if b_open => match y {
+                Option.Some(v) => {
+                    count = count + 1
+                    sum = sum + v
+                }
+                Option.None => b_open = false,
+            }
+        }
+    }
+    pa.join()
+    pb.join()
+    testout.line(format("{} values, sum {}", count, sum))
+    testout.line(format("both producers closed their channels"))
+    assert_eq(testout.taken(), testout.lines(["20 values, sum 1110", "both producers closed their channels"]))?
+}
+
+// When several arms can run, the first one in source order runs (CH7). Here both channels always have a value until
+// they are empty, so every value of a comes out before any value of b. A closed, empty channel is ready too (its
+// receive finishes at once with None), so the arm of a channel that is done switches itself off with a guard; without
+// it the arm would run forever, ahead of the later arms (CH7, CH8).
+
+test "select priority" {
+    let a = Channel<i32>.unbounded()
+    let b = Channel<i32>.unbounded()
+    let _ = a.send(1)
+    let _ = a.send(2)
+    let _ = a.send(3)
+    let _ = b.send(10)
+    let _ = b.send(20)
+    let _ = b.send(30)
+    a.close()
+    b.close()
+    let mut a_done = false
+    let mut b_done = false
+    while !(a_done && b_done) {
+        select {
+            x = a.recv() if !a_done => match x {
+                Option.Some(v) => testout.line(format("a {}", v)),
+                Option.None => a_done = true,
+            }
+            y = b.recv() if !b_done => match y {
+                Option.Some(v) => testout.line(format("b {}", v)),
+                Option.None => b_done = true,
+            }
+        }
+    }
+    testout.line(format("both closed"))
+    assert_eq(testout.taken(), testout.lines(["a 1", "a 2", "a 3", "b 10", "b 20", "b 30", "both closed"]))?
+}
+
+// A `send` arm can run when the channel has room or is closed. The arm may bind what `channel.send(value)` would have
+// returned: `Ok(())` when the value was queued, and `Err(value)` when the channel was closed (CH6, CH8).
+
+test "select send" {
+    let out = Channel<i32>.bounded(1)
+    let spare = Channel<i32>.bounded(1)
+    select {
+        _r = out.send(1) => testout.line(format("sent to out")),
+        _r = spare.send(1) => testout.line(format("sent to spare")),
+    }
+    select {
+        out.send(2) => testout.line(format("sent to out")),
+        spare.send(2) => testout.line(format("out is full, sent to spare")),
+    }
+    select {
+        out.send(3) => testout.line(format("sent to out")),
+        spare.send(3) => testout.line(format("sent to spare")),
+        default => testout.line(format("both are full, nothing ready")),
+    }
+    out.close()
+    select {
+        r = out.send(9) => match r {
+            Result.Err(v) => testout.line(format("closed: the value {} came back", v)),
+            Result.Ok(()) => testout.line(format("queued")),
+        }
+        spare.send(8) => testout.line(format("sent to spare")),
+    }
+    assert_eq(testout.taken(), testout.lines([
+            "sent to out",
+            "out is full, sent to spare",
+            "both are full, nothing ready",
+            "closed: the value 9 came back",
+        ]))?
+}
+
+// A `select` moves the value of every `send` arm out of its place when it starts. The value of an arm that does not run
+// is dropped when the `select` ends, not kept (CH8).
+
+priv struct GuardInSelectUnchosenDropped {
+    id: i32,
+}
+
+GuardInSelectUnchosenDropped : Drop {
+    fn drop(&mut self) {
+        testout.line(format("dropped GuardInSelectUnchosenDropped({})", self.id))
+    }
+}
+
+// The program's body: its values drop when it returns, before the test compares the output.
+priv fn run_select_unchosen_dropped() {
+    let first = Channel<GuardInSelectUnchosenDropped>.bounded(1)
+    let second = Channel<GuardInSelectUnchosenDropped>.bounded(1)
+    select {
+        first.send(GuardInSelectUnchosenDropped { id: 1 }) => testout.line(
+            format("chosen: GuardInSelectUnchosenDropped(1) was queued"),
+        ),
+        second.send(GuardInSelectUnchosenDropped { id: 2 }) => testout.line(
+            format("chosen: GuardInSelectUnchosenDropped(2) was queued"),
+        ),
+    }
+}
+
+test "select unchosen dropped" {
+    run_select_unchosen_dropped()
+    assert_eq(testout.taken(), testout.lines([
+            "chosen: GuardInSelectUnchosenDropped(1) was queued",
+            "dropped GuardInSelectUnchosenDropped(2)",
+            "dropped GuardInSelectUnchosenDropped(1)",
+        ]))?
+}
+
+// A `select` with no arm ready waits until one is, and then runs that arm only. The sending tasks yield first, so the
+// receiving `select` normally parks before either value is there (CH6, CH7).
+
+test "select waits" {
+    let a = Channel<i32>.unbounded()
+    let b = Channel<i32>.unbounded()
+    let tx_b = b.clone()
+    let first = task.spawn(|| {
+        task.yield()
+        task.yield()
+        tx_b.send(5)
+    })
+    let r = select {
+        v = a.recv() => format("got {} from a", v.unwrap()),
+        w = b.recv() => format("got {} from b", w.unwrap()),
+    }
+    testout.line(format("{}", r))
+    let _ = first.join()
+    let tx_a = a.clone()
+    let second = task.spawn(|| {
+        task.yield()
+        tx_a.send(6)
+    })
+    let r2 = select {
+        v = a.recv() => format("got {} from a", v.unwrap()),
+        w = b.recv() => format("got {} from b", w.unwrap()),
+    }
+    testout.line(format("{}", r2))
+    let _ = second.join()
+    assert_eq(testout.taken(), testout.lines(["got 5 from b", "got 6 from a"]))?
+}
+
+// A value sent through a channel is moved: the sender gives it up, the receiver owns it. Nothing is shared except the
+// channel itself (CH4).
+
+test "send moves value" {
+    let ch = Channel<List<i32>>.unbounded()
+    let mut items = List<i32>.new()
+    items.push(1)
+    items.push(2)
+    items.push(3)
+    let kept = [10, 20]
+    let _ = ch.send(items)
+    let rx = ch.clone()
+    let t = task.spawn(|| {
+        let got = rx.recv().unwrap()
+        format("the task got {} items", got.len())
+    })
+    testout.line(format("{}", t.join()))
+    testout.line(format("main still has {}", kept.len()))
+    assert_eq(testout.taken(), testout.lines(["the task got 3 items", "main still has 2"]))?
+}
+
+// `send` returns `Ok(())` when the value was queued and `Err(value)` when the channel was closed, the value it was given
+// (CH3, CH5). A sender that waits for room in a full channel gets `Err` when the channel closes under it (issue #929).
+
+test "send result" {
+    let ch = Channel<i32>.bounded(1)
+    match ch.send(1) {
+        Result.Ok(()) => testout.line(format("open channel: queued")),
+        Result.Err(_) => testout.line(format("open channel: refused")),
+    }
+    let tx = ch.clone()
+    let waiting = task.spawn(|| tx.send(9))
+    task.yield()
+    ch.close()
+    match waiting.join() {
+        Result.Err(v) => testout.line(format("full then closed: Err({})", v)),
+        Result.Ok(()) => testout.line(format("full then closed: queued")),
+    }
+    match ch.send(2) {
+        Result.Err(v) => testout.line(format("closed: Err({})", v)),
+        Result.Ok(()) => testout.line(format("closed: queued")),
+    }
+    assert_eq(testout.taken(), testout.lines(["open channel: queued", "full then closed: Err(9)", "closed: Err(2)"]))?
+}
+
+// Channels connect every kind of caller: an operating-system thread produces for a task, and the main thread (which is
+// neither) receives from a task. A thread blocks on a full or empty channel; a task parks and frees its worker (CH1).
+
+test "thread and task" {
+    let numbers = Channel<i32>.bounded(2)
+    let tx = numbers.clone()
+    let producer = thread.spawn(|| {
+        let mut i = 1
+        while i <= 5 {
+            let _ = tx.send(i)
+            i = i + 1
+        }
+        tx.close()
+        5
+    })
+    let rx = numbers.clone()
+    let results = Channel<i32>.bounded(1)
+    let out = results.clone()
+    let consumer = task.spawn(|| {
+        let mut sum = 0
+        for v in rx {
+            sum = sum + v
+        }
+        let _ = out.send(sum)
+        out.send(6)
+    })
+    testout.line(format("thread sent {} values", producer.join()))
+    testout.line(format("task received {}", results.recv().unwrap()))
+    testout.line(format("main received {}", results.recv().unwrap()))
+    let _ = consumer.join()
+    assert_eq(testout.taken(), testout.lines(["thread sent 5 values", "task received 15", "main received 6"]))?
+}
+
+// `try_recv` never waits: a value, an open channel with nothing in it, or a closed and empty channel (CH5).
+
+priv fn show_try_recv(r: &TryRecv<i32>) {
+    match *r {
+        TryRecv.Value(v) => testout.line(format("value {}", v)),
+        TryRecv.Empty => testout.line(format("empty")),
+        TryRecv.Closed => testout.line(format("closed")),
+    }
+}
+
+test "try recv" {
+    let ch = Channel<i32>.unbounded()
+    show_try_recv(&ch.try_recv())
+    let _ = ch.send(7)
+    show_try_recv(&ch.try_recv())
+    show_try_recv(&ch.try_recv())
+    ch.close()
+    show_try_recv(&ch.try_recv())
+    assert_eq(testout.taken(), testout.lines(["empty", "value 7", "empty", "closed"]))?
+}
+
+// A bounded channel needs room for at least one value; there are no rendezvous channels (CH2).
+
+#[should_panic("Channel.bounded: the capacity must be at least 1")]
+test "bounded zero panics" {
+    let ch = Channel<i32>.bounded(0)
+    let _ = ch.send(1)
+}
+
+// A `select` that would have to wait, but whose every arm is switched off by its guard, could wait forever; it panics
+// instead (spec/channels.md, CH8).
+
+#[should_panic("select: every arm is switched off by its guard and there is no `default`")]
+test "select all off panics" {
+    let ch = Channel<i32>.unbounded()
+    let open = false
+    println("before")
+    select {
+        _v = ch.recv() if open => println("unreachable"),
+    }
+}
+
+// A channel receive with a watchdog: a second task sleeps and then signals a second channel, and a `select` waits
+// on both. This is the timeout pattern the asynchronous I/O tests use (spec/io.md, IO7).
+
+test "select watchdog" {
+    task.set_workers(2)
+    let work = Channel<i32>.bounded(1)
+    let timer = Channel<()>.bounded(1)
+    let worker = work.clone()
+    let sender = task.spawn(|| {
+        time.sleep(Duration.from_millis(30))
+        let _ = worker.send(7)
+    })
+    let tick = timer.clone()
+    let watchdog = task.spawn(|| {
+        time.sleep(Duration.from_millis(300))
+        let _ = tick.send(())
+    })
+    select {
+        v = work.recv() => match v {
+            Option.Some(n) => testout.line(format("value {}", n)),
+            Option.None => testout.line(format("closed")),
+        }
+        _ = timer.recv() => testout.line(format("timed out")),
+    }
+    // The timer channel never fires within the first select, so its arm is the timeout here.
+    let idle = Channel<i32>.bounded(1)
+    select {
+        v = idle.recv() => match v {
+            Option.Some(n) => testout.line(format("value {}", n)),
+            Option.None => testout.line(format("closed")),
+        }
+        _ = timer.recv() => testout.line(format("timed out")),
+    }
+    sender.join()
+    watchdog.join()
+    assert_eq(testout.taken(), testout.lines(["value 7", "timed out"]))?
+}

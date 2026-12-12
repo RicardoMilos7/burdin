@@ -3,7 +3,7 @@
 An extension method is a function with a receiver that is called with dot syntax on a value whose type it names,
 without an impl block and without ownership of the type:
 
-```burdin
+```carrot
 fn String.to_user(self): User { ... }
 fn String.shout(mut self) { ... }
 fn List<T>.sum(self): T where T: Copy + Ord { ... }
@@ -49,7 +49,7 @@ has an associated form, `Type.shout(x)`, which calls it with its receiver as the
 
 An extension is visible in the module that declares it. Another module gets it in one of three ways:
 
-```burdin
+```carrot
 use text                  // every extension text declares or re-exports
 use text.shout            // one extension, by its method name
 use text.{shout, loud}    // several
@@ -140,7 +140,7 @@ The receiver follows the method conventions exactly:
 
 ## EX7: Code generation
 
-An extension method becomes an ordinary Burdin function whose first parameter is the receiver:
+An extension method becomes an ordinary Carrot function whose first parameter is the receiver:
 
 - `self` is passed by address, `mut self` by address and exclusively, `own self` by value, exactly like a method's
   receiver.
@@ -162,7 +162,7 @@ call with a type in front, not a value.
 
 An extension is also called with its receiver type in front, as an associated function:
 
-```burdin
+```carrot
 String.shout(s)          // the same call as s.shout()
 Point.manhattan(p)
 List<i32>.total(xs)
@@ -188,12 +188,12 @@ i32.doubled(21)
 
 | Rule | Tests |
 | --- | --- |
-| EX1 declaration, receiver types, generics | `m18_extension/unit/src/string_extension.bd`, `unit/src/user_type_extension.bd`, `unit/src/enum_extension.bd`, `unit/src/concrete_receiver_args.bd`, `unit/src/generic_receiver.bd`, `unit/src/generic_user_type.bd`, `unit/src/method_type_params.bd`, `missing_self.bd`, `where_not_parameter.bd`, `duplicate_receiver_arg.bd` |
+| EX1 declaration, receiver types, generics | `m18_extension/unit/src/string_extension.ct`, `unit/src/user_type_extension.ct`, `unit/src/enum_extension.ct`, `unit/src/concrete_receiver_args.ct`, `unit/src/generic_receiver.ct`, `unit/src/generic_user_type.ct`, `unit/src/method_type_params.ct`, `missing_self.ct`, `where_not_parameter.ct`, `duplicate_receiver_arg.ct` |
 | EX2 visibility and imports | `m18_extension/imported_extension/`, `module_import/`, `module_import_same_declaration/`, `module_import_collision/`, `module_import_private/`, `module_reexport/`, `not_imported/`, `aliased_import/`, `alias_hides_declared_name/`, `alias_collision/`, `alias_shadowed/`, `duplicate_import/`, `private_extension/`, `imported_type_extension/`, `reexported_extension/` |
-| EX3 resolution order | `m18_extension/shadowed_method.bd`, `shadowed_builtin_method.bd`, `shadowed_interface_method.bd`, `receiver_mismatch.bd`, `receiver_concrete_arg_mismatch.bd`, `receiver_allocator_mismatch.bd`, `not_callable_by_name.bd` |
-| EX4 shadowing warning | `m18_extension/shadowed_method.bd`, `shadowed_builtin_method.bd`, `shadowed_interface_method.bd` |
-| EX5 conflicts | `m18_extension/unit/src/same_name_different_receivers.bd`, `duplicate_extension.bd`, `duplicate_receiver_arg.bd`, `duplicate_import/`, `module_import_collision/`, `alias_collision/`, `missing_self.bd`, `where_not_parameter.bd` |
-| EX6 calls and conventions | `m18_extension/unit/src/mut_receiver.bd`, `unit/src/own_receiver_drop.bd`, `mut_requires_mutable.bd`, `unit/src/view_of_self.bd`, `view_of_temporary.bd`, `unit/src/generic_body_calls_extension.bd`, `unit/src/unsafe_extension.bd`, `unsafe_extension_outside.bd` |
-| EX7 code generation | `m18_extension/unit/src/own_receiver_drop.bd`, `unit/src/generic_receiver.bd`, `unit/src/generic_user_type.bd` |
-| EX8 not a function value | `m18_extension/not_callable_by_name.bd` |
-| EX9 associated form | `m18_extension/unit/src/assoc_call.bd`, `assoc_call_shadowed.bd`, `assoc_call_no_receiver.bd`, `assoc_call_wrong_receiver.bd`, `assoc_call_marker/`, `assoc_call_not_mutable.bd`, `assoc_call_not_visible/` |
+| EX3 resolution order | `m18_extension/shadowed_method.ct`, `shadowed_builtin_method.ct`, `shadowed_interface_method.ct`, `receiver_mismatch.ct`, `receiver_concrete_arg_mismatch.ct`, `receiver_allocator_mismatch.ct`, `not_callable_by_name.ct` |
+| EX4 shadowing warning | `m18_extension/shadowed_method.ct`, `shadowed_builtin_method.ct`, `shadowed_interface_method.ct` |
+| EX5 conflicts | `m18_extension/unit/src/same_name_different_receivers.ct`, `duplicate_extension.ct`, `duplicate_receiver_arg.ct`, `duplicate_import/`, `module_import_collision/`, `alias_collision/`, `missing_self.ct`, `where_not_parameter.ct` |
+| EX6 calls and conventions | `m18_extension/unit/src/mut_receiver.ct`, `unit/src/own_receiver_drop.ct`, `mut_requires_mutable.ct`, `unit/src/view_of_self.ct`, `view_of_temporary.ct`, `unit/src/generic_body_calls_extension.ct`, `unit/src/unsafe_extension.ct`, `unsafe_extension_outside.ct` |
+| EX7 code generation | `m18_extension/unit/src/own_receiver_drop.ct`, `unit/src/generic_receiver.ct`, `unit/src/generic_user_type.ct` |
+| EX8 not a function value | `m18_extension/not_callable_by_name.ct` |
+| EX9 associated form | `m18_extension/unit/src/assoc_call.ct`, `assoc_call_shadowed.ct`, `assoc_call_no_receiver.ct`, `assoc_call_wrong_receiver.ct`, `assoc_call_marker/`, `assoc_call_not_mutable.ct`, `assoc_call_not_visible/` |

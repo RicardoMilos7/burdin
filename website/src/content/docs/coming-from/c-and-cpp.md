@@ -1,9 +1,9 @@
 ---
 title: Coming from C and C++
-description: How pointers, ownership, RAII, headers, and errors in C and C++ map onto Burdin's references, Drop, and modules.
+description: How pointers, ownership, RAII, headers, and errors in C and C++ map onto Carrot's references, Drop, and modules.
 ---
 
-Burdin has no pointer arithmetic, no null pointers in ordinary code, no undefined behavior from bad indexes, and no
+Carrot has no pointer arithmetic, no null pointers in ordinary code, no undefined behavior from bad indexes, and no
 header files. It does have destructors, value semantics, and a direct way to call C, so most C and C++ habits still apply
 at the level of design. This page maps the everyday constructs.
 
@@ -36,9 +36,9 @@ int main() {
 }
 ```
 
-Burdin:
+Carrot:
 
-```burdin
+```carrot
 struct Logger {
     name: String
 }
@@ -65,13 +65,13 @@ fn main() {
 ```
 
 The destructor becomes `Drop`, and it runs when `log` goes out of scope, at the end of `main`. The `const std::vector<int>&`
-parameter becomes a slice, `[i32]`, which is a read-only view. The `int&` parameter has no copy here: Burdin returns the
+parameter becomes a slice, `[i32]`, which is a read-only view. The `int&` parameter has no copy here: Carrot returns the
 result instead. A function that must change the caller's value takes `&mut T`, and the call writes `&mut`, as the
 [ownership chapter](/guide/ownership/) shows.
 
 ## Vocabulary
 
-| C / C++ | Burdin | Notes |
+| C / C++ | Carrot | Notes |
 | --- | --- | --- |
 | `int x = 5;` | `let x: i32 = 5` | Immutable by default. |
 | `int x;` then `x = 5;` | `let mut x: i32 = 0` | Assign later with `mut`. |
@@ -104,15 +104,15 @@ result instead. A function that must change the caller's value takes `&mut T`, a
 | `T* p = nullptr;` | `Option<T>` with `Option.None` | No null in ordinary code. |
 | `std::thread` | `task.spawn`, or `thread.spawn` for blocking calls | |
 | `std::mutex` | `Mutex<T>` with `lock(\|v\| ...)` | The lock is held while the closure runs. |
-| `CMake`, `make` | `burdin build`, `burdin run`, `burdin test` | |
+| `CMake`, `make` | `carrot build`, `carrot run`, `carrot test` | |
 
 ## Undefined behavior becomes a panic
 
-A C array access past the end is undefined behavior, and a signed overflow is too. In Burdin, an index past the end is a
+A C array access past the end is undefined behavior, and a signed overflow is too. In Carrot, an index past the end is a
 checked panic, and so is an integer overflow in a debug build. A release build wraps on overflow, which is defined. Either
 way the program does not continue on garbage.
 
-```burdin
+```carrot
 fn main() {
     let xs = [1, 2, 3]
     let i: usize = 7
@@ -127,7 +127,7 @@ The program stops with `index out of bounds`, and the message says the index and
 C functions are declared in an `extern "C"` block. Calling one takes an `unsafe` block, because the compiler cannot check
 what the C code does:
 
-```burdin
+```carrot
 extern "C" {
     fn abs(n: i32): i32
 }
@@ -138,7 +138,7 @@ fn main() {
 }
 ```
 
-The C bridge also has `CPtr<T>` for raw pointers, used only at this boundary. Ordinary Burdin code does not use raw pointers.
+The C bridge also has `CPtr<T>` for raw pointers, used only at this boundary. Ordinary Carrot code does not use raw pointers.
 The [C bridge section of the standard library](/reference/standard-library/) lists the types.
 
 ## What is different in practice
@@ -146,5 +146,5 @@ The [C bridge section of the standard library](/reference/standard-library/) lis
 - **No headers.** A module is a file, and a function is visible to the rest of its package without a declaration.
 - **Values are copied only when asked.** Assignment moves a non-`Copy` value, so two names cannot own one buffer.
 - **No pointer arithmetic, no `sizeof`-driven code.** Arrays and lists carry their length.
-- **Cleanup is the type's job.** Put cleanup in `Drop`. Burdin has no `goto cleanup` pattern to copy, and no `defer`.
-- **Build settings are in `burdin.toml`.** Optimization is set per profile, for example `burdin build --release`.
+- **Cleanup is the type's job.** Put cleanup in `Drop`. Carrot has no `goto cleanup` pattern to copy, and no `defer`.
+- **Build settings are in `carrot.toml`.** Optimization is set per profile, for example `carrot build --release`.

@@ -1,16 +1,16 @@
 ---
 title: Testing
-description: test blocks, assertions, the ? operator in tests, attributes such as should_panic, and running tests with burdin test.
+description: test blocks, assertions, the ? operator in tests, attributes such as should_panic, and running tests with carrot test.
 ---
 
-A test is a block of code that checks behavior. Tests live next to the code they check, in the same file, and `burdin test`
+A test is a block of code that checks behavior. Tests live next to the code they check, in the same file, and `carrot test`
 runs them. They are not part of a normal build, so they add nothing to the program you ship.
 
 ## Writing a test
 
 A `test` item has a name in quotes and a body. Use an assertion to state what must hold:
 
-```burdin
+```carrot
 fn add(a: i32, b: i32): i32 {
     a + b
 }
@@ -43,25 +43,25 @@ first, as the [quickstart](/getting-started/quickstart/) shows.
 ## Running tests
 
 ```console
-$ burdin test .
+$ carrot test .
 test result: 2 passed, 0 failed
 ```
 
-Pass a package directory, or a single `.bd` file. Extra words after the target filter the tests by name, so
-`burdin test . adds` runs only the tests whose names contain `adds`. `burdin test . --list` prints the tests without
+Pass a package directory, or a single `.ct` file. Extra words after the target filter the tests by name, so
+`carrot test . adds` runs only the tests whose names contain `adds`. `carrot test . --list` prints the tests without
 running them.
 
 A failing test shows the assertion, the values that differ, and the location, and the summary counts it:
 
 ```console
-$ burdin test .
+$ carrot test .
 ---- test "adds wrongly" stderr ----
-assertion failed: assert_eq(add(2, 3), 6) at src/main.bd:14:5: 5 != 6
+assertion failed: assert_eq(add(2, 3), 6) at src/main.ct:14:5: 5 != 6
 FAIL adds wrongly
 test result: 1 passed, 1 failed
 ```
 
-`burdin test . --list` prints each test's name, one per line, without running anything.
+`carrot test . --list` prints each test's name, one per line, without running anything.
 
 Tests run in parallel by default. Use `-j 1` to run them one at a time when they share something outside the program.
 
@@ -69,7 +69,7 @@ Tests run in parallel by default. Use `-j 1` to run them one at a time when they
 
 A test can carry attributes, written as `#[...]` before the `test`:
 
-```burdin
+```carrot
 fn checked_divide(a: i32, b: i32): i32 {
     if b == 0 {
         panic("division by zero")
@@ -91,7 +91,7 @@ test "a slow check" {
 | Attribute | Effect |
 | --- | --- |
 | `should_panic` | The test passes only if the body panics. `should_panic("text")` also requires the panic message to contain `text`. |
-| `ignore` | The test is compiled and checked, but not run by default. `burdin test --include-ignored` runs it. |
+| `ignore` | The test is compiled and checked, but not run by default. `carrot test --include-ignored` runs it. |
 | `timeout(ms)` | The test fails if it runs longer than `ms` milliseconds. |
 
 A test that should fail cannot fail silently: `should_panic` turns the expected panic into the pass, and an unexpected panic
@@ -107,13 +107,13 @@ documentation cannot go out of date.
 
 ## Leaks and allocation counts
 
-`burdin test` builds the tests with a checking allocator. A test that passes but leaves memory allocated fails, and the
+`carrot test` builds the tests with a checking allocator. A test that passes but leaves memory allocated fails, and the
 report names the line of every allocation that leaked.
 
 The checking allocator also counts the blocks it hands out. `__alloc_count()` returns that count, so a test can check how
 many allocations a piece of code makes:
 
-```burdin
+```carrot
 test "a reserved string grows without allocating" {
     let mut s = String.with_capacity(16)
     let before = __alloc_count()
@@ -123,7 +123,7 @@ test "a reserved string grows without allocating" {
 }
 ```
 
-The count only grows: a reallocation counts as a new block, and freeing a block does not lower it. Outside `burdin test`
+The count only grows: a reallocation counts as a new block, and freeing a block does not lower it. Outside `carrot test`
 there is no checking allocator, so `__alloc_count()` is always 0.
 
 ## Testing with tasks
@@ -135,7 +135,7 @@ chapter shows. A test that leaves tasks running may see them finish or not, depe
 
 Test attributes are annotations, and a `group` takes them as well as a `test`:
 
-```burdin fragment
+```carrot fragment
 #[tag("math"), timeout(500)]
 group "arithmetic" {
     #[case(1, 2, 3)]
@@ -178,5 +178,5 @@ Use `#[values(...)]` on parameters for Cartesian matrices, `#[cases_from("cases.
   `--fail-on-flaky`, `--seed <n>`, and `#[property(cases: N)]` with `Arbitrary` / `Gen`.
 - **Virtual time, compile-fail, doc outputs, and mutation testing:** `#[virtual_time]` + `testing.advance(...)`,
   `#[deterministic]` + `--explore N`, `#[should_not_compile(code: "...")]`, `// Output:` / `// Unordered output:`
-  in doc tests, and `burdin test --mutate` (with `#[no_mutate]` and `--mutate-baseline`).
+  in doc tests, and `carrot test --mutate` (with `#[no_mutate]` and `--mutate-baseline`).
 

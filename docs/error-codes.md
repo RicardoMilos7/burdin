@@ -1,24 +1,24 @@
 # Error code reference
 
-Every Burdin diagnostic carries a code from the registry in [`tests/README.md`](../tests/README.md#error-codes).
+Every Carrot diagnostic carries a code from the registry in [`tests/README.md`](../tests/README.md#error-codes).
 This page explains each code, shows a program that triggers it, and says how to fix it. Errors stop compilation;
 E0215 is a warning and does not.
 
 The page and its examples are checked by `tests/check_error_docs.py` in CI: the codes must match the registry
-exactly, every `burdin` snippet below is a complete program that the check compiles and expects to fail with
-exactly the marked diagnostics, and `burdin explain <code>` (which reads this page) must print every entry. The
+exactly, every `carrot` snippet below is a complete program that the check compiles and expects to fail with
+exactly the marked diagnostics, and `carrot explain <code>` (which reads this page) must print every entry. The
 `//~ E0000` comment at the end of a line marks the line the diagnostic is reported on. An example marked
-`mode=test` is compiled with `burdin test`, because a test attribute is checked only in test mode; `mode=export`
-runs `burdin bindgen --export` on the package, because that check runs after compilation and only for that command. An example in a
+`mode=test` is compiled with `carrot test`, because a test attribute is checked only in test mode; `mode=export`
+runs `carrot bindgen --export` on the package, because that check runs after compilation and only for that command. An example in a
 `warning-example` block must compile and emit exactly the marked warnings.
 
-Run `burdin explain E0003` to print one entry in the terminal, or `burdin explain` to list the codes.
+Run `carrot explain E0003` to print one entry in the terminal, or `carrot explain` to list the codes.
 
 Every entry also has a stable address on the hosted copy of this page: `https://ricardomilos7.github.io/burdin/errors/E0003`
 for E0003, and in general the root, `/errors/`, and the code. The address ends in the code, and the scheme does not
 change between versions, so a link in a log, a bug report, or a code-scanning alert keeps working. Every diagnostic
 carries its link: the `url` field of the JSON format, the `helpUri` of a SARIF rule, and a terminal hyperlink on the
-code in colored output when the terminal supports it (see [diagnostics.md](diagnostics.md)). `burdin explain` prints it
+code in colored output when the terminal supports it (see [diagnostics.md](diagnostics.md)). `carrot explain` prints it
 under the entry.
 
 ## E0001: Syntax error
@@ -27,7 +27,7 @@ The lexer or the parser could not build a syntax tree from the source: a token, 
 is incomplete or out of place. The message names what was expected or what was not allowed.
 
 <!-- error-example: E0001 -->
-```burdin
+```carrot
 fn main() {
     let = 5 //~ E0001
 }
@@ -43,7 +43,7 @@ A name does not resolve: no local, parameter, constant, function, type, module, 
 spelling in the current module and package. The message says which namespace was searched.
 
 <!-- error-example: E0002 -->
-```burdin
+```carrot
 fn main() {
     println(missing) //~ E0002
 }
@@ -61,7 +61,7 @@ operand, an array element, or a `match` arm. Integer and float literals take the
 is only mismatched when no annotation can satisfy it.
 
 <!-- error-example: E0003 -->
-```burdin
+```carrot
 fn main() {
     let n: i32 = "text" //~ E0003
 }
@@ -72,7 +72,7 @@ A generic type named without the type arguments it needs is also E0003: `Map.new
 in a type position. The message names the missing parameters and the form to write.
 
 <!-- error-example: E0003 -->
-```burdin
+```carrot
 fn main() {
     let m = Map.new() //~ E0003
 }
@@ -89,7 +89,7 @@ A call passes a different number of arguments than the function, method, or buil
 both counts.
 
 <!-- error-example: E0004 -->
-```burdin
+```carrot
 fn add(a: i32, b: i32): i32 {
     a + b
 }
@@ -109,7 +109,7 @@ parameter, or it is a binding made by a pattern from a borrowed value. The same 
 read-only parameter.
 
 <!-- error-example: E0005 -->
-```burdin
+```carrot
 fn main() {
     let x = 1
     x = 2 //~ E0005
@@ -126,7 +126,7 @@ The patterns of a `match` do not cover every value the scrutinee can have. The d
 `match` line and names the first missing case.
 
 <!-- error-example: E0006 -->
-```burdin
+```carrot
 enum Color {
     Red
     Green
@@ -155,7 +155,7 @@ A type, interface, function, constant, test, type parameter, field, enum variant
 that is already declared in the same namespace. The diagnostic points at the second declaration.
 
 <!-- error-example: E0007 -->
-```burdin
+```carrot
 fn value(): i32 {
     1
 }
@@ -176,7 +176,7 @@ type and a function may share a spelling; two items in the same namespace may no
 The value of an integer or float literal does not fit the type the context gives it.
 
 <!-- error-example: E0008 -->
-```burdin
+```carrot
 fn main() {
     let x: u8 = 300 //~ E0008
 }
@@ -192,7 +192,7 @@ functions it calls while it is evaluated at compile time), a type alias refers t
 aliases), or a struct or enum contains itself by value, which would need infinite size.
 
 <!-- error-example: E0009 -->
-```burdin
+```carrot
 const LIMIT: i32 = LIMIT //~ E0009
 
 fn main() {}
@@ -208,7 +208,7 @@ A tuple, tuple-variant, or struct pattern has more than one `..`. A pattern stan
 name with one `..`, so a second one has no meaning (`spec/rest-patterns.md`, RP3).
 
 <!-- error-example: E0010 -->
-```burdin
+```carrot
 fn main() {
     let (a, .., b, ..) = (1, 2, 3) //~ E0010
 }
@@ -224,7 +224,7 @@ them, the `..` ignores nothing and is an error (`spec/rest-patterns.md`, RP4). T
 being matched.
 
 <!-- error-example: E0011 -->
-```burdin
+```carrot
 struct Pair {
     left: i32
     right: i32
@@ -246,7 +246,7 @@ In a struct pattern, `..` must come after every named field: a `..` before a fie
 error (`spec/rest-patterns.md`, RP3). A tuple pattern may put its `..` anywhere.
 
 <!-- error-example: E0012 -->
-```burdin
+```carrot
 struct Pair {
     left: i32
     right: i32
@@ -267,7 +267,7 @@ A struct literal has at most one base after `..` (`spec/struct-update.md`, SU1).
 first one is the base.
 
 <!-- error-example: E0013 -->
-```burdin
+```carrot
 struct Pair {
     left: i32
     right: i32
@@ -288,7 +288,7 @@ The base of a struct literal, `..base`, is the last item and has no separator af
 A field after it, or a comma after it, is an error.
 
 <!-- error-example: E0014 -->
-```burdin
+```carrot
 struct Pair {
     left: i32
     right: i32
@@ -309,7 +309,7 @@ fn main() {
 of the enum type may hold any of them, so a variant with named fields cannot be updated (`spec/struct-update.md`, SU7).
 
 <!-- error-example: E0015 -->
-```burdin
+```carrot
 enum Shape {
     Rect { w: i32, h: i32 }
     Dot
@@ -330,7 +330,7 @@ fn main() {
 tuple pattern takes a plain `..` (`spec/array-patterns.md`, AP6).
 
 <!-- error-example: E0016 -->
-```burdin
+```carrot
 fn main() {
     let (a, ..rest) = (1, 2, 3) //~ E0016
     println("{a}")
@@ -347,7 +347,7 @@ a note pointing at the move, and the same code covers a value that is only possi
 that is partially moved.
 
 <!-- error-example: E0100 -->
-```burdin
+```carrot
 struct Thing {
     id: i32
 }
@@ -372,7 +372,7 @@ borrowed `match` scrutinee, a view, or an element read through a user type's `In
 a borrowed reference). The callee does not own it, so it cannot give it away.
 
 <!-- error-example: E0101 -->
-```burdin
+```carrot
 fn eat(s: String) {}
 
 fn touch(s: &String) {
@@ -394,7 +394,7 @@ A field may not be moved out of a value whose type has a user `Drop` implementat
 see the whole value. The type may be moved as a whole.
 
 <!-- error-example: E0103 -->
-```burdin
+```carrot
 struct Inner {
     n: i32
 }
@@ -423,7 +423,7 @@ A value declared outside a loop is moved inside its body. The first iteration su
 same, already moved value.
 
 <!-- error-example: E0104 -->
-```burdin
+```carrot
 struct Thing {
     id: i32
 }
@@ -448,7 +448,7 @@ Two arguments of the same call mention overlapping places, and one of them is mo
 or a `&mut self` receiver). The other argument's span is attached as a note.
 
 <!-- error-example: E0110 -->
-```burdin
+```carrot
 struct Counter {
     n: i32
 }
@@ -472,7 +472,7 @@ receiver so one argument uses a field the other does not mention.
 A write, a `&mut`, or a move happens while a borrow of the same place is still live (its last use is later).
 
 <!-- error-example: E0111 -->
-```burdin
+```carrot
 struct Pair {
     a: i32
     b: i32
@@ -506,7 +506,7 @@ An operation needs to mutate a place, but the place cannot be mutated: the bindi
 needs the user type's `IndexMut` implementation and the receiver is not mutable.
 
 <!-- error-example: E0113 -->
-```burdin
+```carrot
 struct Counter {
     n: i32
 }
@@ -532,13 +532,13 @@ plainly here. Only editions before 2027 have the marker: edition 2027 writes the
 argument there is E0003.
 
 <!-- error-example: E0114 target=. -->
-```burdin
-// --- burdin.toml ---
+```carrot
+// --- carrot.toml ---
 [package]
 name = "app"
 edition = "2024"
 
-// --- src/main.bd ---
+// --- src/main.ct ---
 struct Counter {
     n: i32
 }
@@ -563,13 +563,13 @@ The argument is marked `mut`, but the parameter is read-only or `own`, and only 
 marker at the call site (CV3). Only editions before 2027 have the marker: at edition 2027 it is E0001.
 
 <!-- error-example: E0115 target=. -->
-```burdin
-// --- burdin.toml ---
+```carrot
+// --- carrot.toml ---
 [package]
 name = "app"
 edition = "2024"
 
-// --- src/main.bd ---
+// --- src/main.ct ---
 struct P {
     id: i32
 }
@@ -594,7 +594,7 @@ References and views are second-class: they may live in a local, a parameter, a 
 binding, but not inside a struct field, an enum variant, a collection element, or a type stored in one.
 
 <!-- error-example: E0120 -->
-```burdin
+```carrot
 struct Holder {
     o: Option<&i32> //~ E0120
 }
@@ -612,7 +612,7 @@ A second-class result must derive from exactly one parameter (RT1). This functio
 come from either of two parameters, so the caller cannot tell which one stays borrowed.
 
 <!-- error-example: E0121 -->
-```burdin
+```carrot
 struct Counter {
     n: i32
 }
@@ -634,7 +634,7 @@ A returned reference or view points at storage that dies when the function retur
 (which is dropped), or a temporary.
 
 <!-- error-example: E0122 -->
-```burdin
+```carrot
 struct Counter {
     n: i32
 }
@@ -654,7 +654,7 @@ A view stored in a local borrows from storage that dies before the binding: a te
 end of its statement, or a local of an inner block, which is dropped before the binding escapes it.
 
 <!-- error-example: E0123 -->
-```burdin
+```carrot
 struct Pair {
     a: i32
     b: i32
@@ -679,7 +679,7 @@ A field's type does not satisfy the trait being derived, or the type combines de
 coexist (`Drop` with `Copy`). The diagnostic points at the offending field or derive clause.
 
 <!-- error-example: E0130 -->
-```burdin
+```carrot
 struct Bad: Copy, Clone { //~ E0130
     n: i32
 }
@@ -701,7 +701,7 @@ A `Drop` block is exactly one method named `drop`. The diagnostic is reported at
 one method, or at the method name when the one method is named something else.
 
 <!-- error-example: E0131 -->
-```burdin
+```carrot
 struct Widget {
     id: i32
 }
@@ -724,7 +724,7 @@ The `Type: Interface` block does not implement every method that has no default.
 implementation line.
 
 <!-- error-example: E0140 -->
-```burdin
+```carrot
 interface Shape {
     fn area(self): i32
     fn name(self): str
@@ -753,7 +753,7 @@ operator interface (`Add`, `Neg`, `Eq`, `Ord`, `Index`, `IndexMut`, ...) that th
 message names the missing interface or bound.
 
 <!-- error-example: E0141 -->
-```burdin
+```carrot
 interface Shape {
     fn area(self): i32
 }
@@ -782,7 +782,7 @@ or implements a foreign interface for a foreign type. An implementation needs a 
 (EX2/coherence).
 
 <!-- error-example: E0142 -->
-```burdin
+```carrot
 String: From<i32> { //~ E0142
     fn from(n: i32): String { n.to_string() }
 }
@@ -802,7 +802,7 @@ and leaves it out. `where` clauses do not tell two impls apart, because the comp
 bounds can hold together.
 
 <!-- error-example: E0143 -->
-```burdin
+```carrot
 interface Describe {
     fn describe(self): String
 }
@@ -835,7 +835,7 @@ of a name the interface does not declare (reported at the binding), and a `type`
 no interface at all, such as an inherent or `Drop` block (reported at each entry).
 
 <!-- error-example: E0144 -->
-```burdin
+```carrot
 interface Shape {
     type Item
     fn area(self): i32
@@ -864,7 +864,7 @@ type no interface gives that associated type has no answer. When more than one i
 mean.
 
 <!-- error-example: E0145 -->
-```burdin
+```carrot
 struct Sq {
     n: i32
 }
@@ -885,26 +885,26 @@ construct a struct with a private field, or call a private method. The bundle be
 imports a private function from the dependency.
 
 <!-- error-example: E0150 target=app -->
-```burdin
-// --- app/burdin.toml ---
+```carrot
+// --- app/carrot.toml ---
 [package]
 name = "app"
 
 [dependencies]
 lib = { path = "../lib" }
 
-// --- app/src/main.bd ---
+// --- app/src/main.ct ---
 use lib.secret //~ E0150
 
 fn main() {
     secret()
 }
 
-// --- lib/burdin.toml ---
+// --- lib/carrot.toml ---
 [package]
 name = "lib"
 
-// --- lib/src/lib.bd ---
+// --- lib/src/lib.ct ---
 priv fn secret() {}
 ```
 <!-- /error-example -->
@@ -918,7 +918,7 @@ The `?` operator can only return early from a function (or test block) that retu
 error type the value can convert into.
 
 <!-- error-example: E0160 -->
-```burdin
+```carrot
 fn get(): Result<i32, i32> {
     Result.Ok(1)
 }
@@ -942,7 +942,7 @@ Calling an `extern "C"` function, an `unsafe fn`, or an `unsafe` interface metho
 (`.is_null()`), comparing, offsetting, or casting a `CPtr` value.
 
 <!-- error-example: E0161 -->
-```burdin
+```carrot
 extern "C" {
     fn abs(x: i32): i32
 }
@@ -961,11 +961,11 @@ should carry the requirement.
 Parameters and results of a C declaration are limited to integers, floats, and `CPtr<T>`; declarations take no
 `mut`, `own`, or `self`, no generics, and only the `C` convention. The same rules apply to an exported
 `extern "C" fn`, which also rejects `...` and must declare every parameter `own`. A `repr(C)` struct crosses the C
-ABI through `CPtr<T>` only, because the platform by-value coercions are not implemented, and a Burdin `bool` is a
+ABI through `CPtr<T>` only, because the platform by-value coercions are not implemented, and a Carrot `bool` is a
 one-bit value while C `_Bool` is a one-byte integer, so pass it as `u8` (0 or 1).
 
 <!-- error-example: E0162 -->
-```burdin
+```carrot
 extern "C" {
     fn takes_string(s: String): usize //~ E0162
 }
@@ -979,14 +979,14 @@ and declare a plain C signature without conventions or receivers.
 
 ## E0163: Invalid `extern` declaration
 
-An `extern` declaration names a symbol the runtime reserves (`main`, `burdin_rt_*`, `burdin.*`), declares a generic
+An `extern` declaration names a symbol the runtime reserves (`main`, `carrot_rt_*`, `carrot.*`), declares a generic
 function, or gives a second declaration of one symbol a different signature than the first. The diagnostic points
 at the offending name.
 
 <!-- error-example: E0163 -->
-```burdin
+```carrot
 extern "C" {
-    fn burdin_rt_panic(): i32 //~ E0163
+    fn carrot_rt_panic(): i32 //~ E0163
 }
 
 fn main() {}
@@ -998,11 +998,11 @@ every declaration of one symbol use the same signature. The first declaration de
 
 ## E0164: Unsupported `repr`
 
-Only `repr(C)` exists: a struct may ask for the C layout or for the default Burdin layout, and no other
+Only `repr(C)` exists: a struct may ask for the C layout or for the default Carrot layout, and no other
 representation is accepted.
 
 <!-- error-example: E0164 -->
-```burdin
+```carrot
 struct Packed repr(packed) { //~ E0164
     x: i32
     y: i32
@@ -1021,7 +1021,7 @@ A `test` item's attribute list is checked when the test is compiled. The list ma
 the value the attribute does not take, or an incompatible combination: `should_panic` with `should_fail`.
 
 <!-- error-example: E0170 mode=test -->
-```burdin
+```carrot
 test "repeated" [ignore, ignore] { //~ E0170
     assert(true)?
 }
@@ -1042,7 +1042,7 @@ holds a pointer to storage it does not own. The same code reports a closure whos
 (`str`, `&T`, `[T]`): the result would point into the closure's capture record, which is gone once the call returns.
 
 <!-- error-example: E0171 -->
-```burdin
+```carrot
 fn main() {
     let n = 1
     let f = || n
@@ -1065,14 +1065,14 @@ and needs no change.
 
 ## E0172: Invalid snapshot assertion
 
-`assert_snapshot(value)` compares the `Debug` text of `value` with a snapshot `burdin test` keeps, and
+`assert_snapshot(value)` compares the `Debug` text of `value` with a snapshot `carrot test` keeps, and
 `assert_snapshot(value, @"...")` keeps the snapshot in the source instead. The inline snapshot `@"..."` is only
 meaningful there: anywhere else it is this error. So are an `assert_snapshot` call without a value, with more than
 the value and one inline snapshot, with a named argument other than `display`, or with a `display:` that is not
 `true` or `false` written out.
 
 <!-- error-example: E0172 mode=test -->
-```burdin
+```carrot
 test "stray" {
     let text = @"hello" //~ E0172
 }
@@ -1084,12 +1084,12 @@ test "stray" {
 
 ## E0173: Invalid fuzz block
 
-A `fuzz name(data: [u8]) { ... }` block takes exactly one parameter, a `[u8]` view of the input `burdin fuzz` feeds
+A `fuzz name(data: [u8]) { ... }` block takes exactly one parameter, a `[u8]` view of the input `carrot fuzz` feeds
 it, and returns nothing: a crash (a panic, or a failed assertion that panics) is how it reports a bug. Another
 parameter list, a result type, or a second fuzz block of the same name in one package is this error.
 
 <!-- error-example: E0173 mode=test -->
-```burdin
+```carrot
 fuzz parse(data: [u8], extra: i32) { //~ E0173
 }
 ```
@@ -1104,7 +1104,7 @@ A type path supplies type arguments to a type that declares no type parameters, 
 built-in like `i32`.
 
 <!-- error-example: E0180 -->
-```burdin
+```carrot
 struct Pair {
     a: i32
 }
@@ -1125,7 +1125,7 @@ limit (`128`), or exceeded the instantiation budget (`50000` items). This happen
 with an ever larger type (such as `W<T>`) or a generic type expands without end during monomorphization.
 
 <!-- error-example: E0181 -->
-```burdin
+```carrot
 struct W<T> {
     v: T,
 }
@@ -1157,7 +1157,7 @@ cannot take: `x`, `X`, `b`, and `o` format integers only, a precision formats fl
 `+`, `#`, and `0` format numbers. `spec/format.md` has the table of what each value type accepts.
 
 <!-- error-example: E0190 -->
-```burdin
+```carrot
 fn main() {
     let n = 5
     let s = "text"
@@ -1178,7 +1178,7 @@ diagnostic is reported when there are fewer arguments than the placeholder needs
 a format call, every `{}` and `{n}` is such a placeholder).
 
 <!-- error-example: E0191 -->
-```burdin
+```carrot
 fn main() {
     let name = "ana"
     println("{} {}", 1) //~ E0191
@@ -1197,7 +1197,7 @@ Every argument after the format string must be used by a placeholder. The diagno
 argument, so an argument left over from an edit is easy to spot.
 
 <!-- error-example: E0192 -->
-```burdin
+```carrot
 fn main() {
     println("hello {}", "ana", 7) //~ E0192
     println("{} {}", 1, "x", 2) //~ E0192
@@ -1215,7 +1215,7 @@ fn main() {
 only, with `struct T: Debug`. A type parameter needs the interface as a bound (`fn show<T: Display>(value: &T)`).
 
 <!-- error-example: E0193 -->
-```burdin
+```carrot
 struct Plain {
     id: i32
 }
@@ -1252,7 +1252,7 @@ or without placeholders), because its placeholders are checked against the rest 
 plain call with one argument is unchanged: `println(text)` writes any `str` value, literal or not.
 
 <!-- error-example: E0194 -->
-```burdin
+```carrot
 fn main() {
     let template = "n is"
     let n = 3
@@ -1271,7 +1271,7 @@ value is copied, so both can be used again. Any other value, such as a call that
 reuse, and a placeholder that uses it a second time is this error. The argument exists, so E0191 does not apply.
 
 <!-- error-example: E0195 -->
-```burdin
+```carrot
 fn made(): String {
     String.from("made")
 }
@@ -1292,7 +1292,7 @@ vtable and implemented by types that satisfy that interface. A type (`any P`), a
 (`any Copy`) cannot be used this way.
 
 <!-- error-example: E0200 -->
-```burdin
+```carrot
 struct P {
     x: i32
 }
@@ -1314,7 +1314,7 @@ no such parameter. A return type is accepted by the language (`spec/existentials
 E0201 for it until issue #926 lands.
 
 <!-- error-example: E0201 -->
-```burdin
+```carrot
 interface Shape {
     fn area(self): f64
 }
@@ -1342,7 +1342,7 @@ a view, no interface may declare an associated type (a vtable cannot answer `Sel
 type it does not name), and every interface it `requires` must itself be object-safe.
 
 <!-- error-example: E0202 -->
-```burdin
+```carrot
 interface Bad {
     fn map<U>(self, value: U)
 }
@@ -1365,7 +1365,7 @@ cannot be found when the body's returns depend on the function itself, as a recu
 the body never returns a value. Nothing fixes the type then.
 
 <!-- error-example: E0205 -->
-```burdin
+```carrot
 interface Shape {
     fn area(self): i32
 }
@@ -1406,7 +1406,7 @@ a variant with zero or several fields, or a `from` on a generic error enum is th
 character may not be `{`, `}`, `"`, or `\`, because the message is written back as a string literal.
 
 <!-- error-example: E0210 -->
-```burdin
+```carrot
 error enum Bad {
     Pair(i32, i32) from "pair {0}" //~ E0210
 }
@@ -1425,7 +1425,7 @@ A type may convert from a given source type only once, whether the conversion is
 call.
 
 <!-- error-example: E0211 -->
-```burdin
+```carrot
 error enum Twice {
     First(IoError) from "first: {0}"
     Second(IoError) from "second: {0}" //~ E0211
@@ -1447,7 +1447,7 @@ implementing `Error`, which requires `Display`). An integer, a `String`, or any 
 converted this way, and `.context(...)` needs an error type too.
 
 <!-- error-example: E0212 -->
-```burdin
+```carrot
 fn load(): Result<i32, i32> {
     Result.Ok(1)
 }
@@ -1475,7 +1475,7 @@ trailing ones: a default before a required parameter would make a positional cal
 AG1-AG3 and AG5.
 
 <!-- error-example: E0213 -->
-```burdin
+```carrot
 fn update(total: &mut i32 = 0) { //~ E0213
     *total = *total + 1
 }
@@ -1496,7 +1496,7 @@ parameter names takes no named arguments: a built-in function or method, `Some`/
 constructor, a closure value, and an `extern` declaration. `spec/arguments.md` AG4.
 
 <!-- error-example: E0214 -->
-```burdin
+```carrot
 fn move_to(x: i32, y: i32) {}
 
 fn main() {
@@ -1518,7 +1518,7 @@ extension is unreachable through dot syntax. The compiler warns at the extension
 extension is not a surprise. The program still compiles and runs. `spec/extensions.md` EX3, EX4.
 
 <!-- warning-example: E0215 -->
-```burdin
+```carrot
 struct Gadget { n: i32 }
 
 Gadget {
@@ -1549,7 +1549,7 @@ other than the type itself, a `where` predicate naming something that is not one
 parameters. `spec/extensions.md` EX1, EX5.
 
 <!-- error-example: E0216 -->
-```burdin
+```carrot
 fn String.bad(): String { //~ E0216
     String.from("x")
 }
@@ -1570,7 +1570,7 @@ written inside the body may use them for itself). A `static` named in a `const` 
 a static is a run-time global. `spec/const-eval.md` CE5, `spec/reflection.md` RFL4, `spec/globals.md` GL1.
 
 <!-- error-example: E0220 -->
-```burdin
+```carrot
 struct Point {
     x: i32
     y: i32
@@ -1596,7 +1596,7 @@ but not be the value of a `const`.
 `spec/const-eval.md` CE3.
 
 <!-- error-example: E0221 -->
-```burdin
+```carrot
 const EMPTY: List<i32> = List<i32>.new() //~ E0221
 
 fn main() {}
@@ -1614,7 +1614,7 @@ zero, or an integer overflow in a debug build. The message is the panic message,
 panicked. `spec/const-eval.md` CE7.
 
 <!-- error-example: E0222 -->
-```burdin
+```carrot
 fn pick(i: usize): i32 {
     let xs = [1, 2, 3]
     xs[i]
@@ -1636,7 +1636,7 @@ one of these may still run at compile time when the path it takes does not. The 
 of the compile-time interpreter. `spec/const-eval.md` CE6.
 
 <!-- error-example: E0224 -->
-```burdin
+```carrot
 fn noisy(): i32 {
     println("hello")
     7
@@ -1657,7 +1657,7 @@ A compile-time evaluation ran for more steps than its budget (10,000,000 by defa
 The usual cause is a loop or a recursion that does not end. `spec/const-eval.md` CE8.
 
 <!-- error-example: E0225 -->
-```burdin
+```carrot
 fn spin(): i32 {
     let mut i = 0
     loop {
@@ -1672,7 +1672,7 @@ fn main() {}
 <!-- /error-example -->
 
 **How to fix:** make the computation end. If it is meant to be long, raise the budget with
-`burdin build --const-steps <n>`.
+`carrot build --const-steps <n>`.
 
 ## E0226: Compile-time assertion failed
 
@@ -1681,7 +1681,7 @@ assertion is evaluated with the constants; one in a generic body is evaluated on
 names the instance. `spec/const-eval.md` CE13.
 
 <!-- error-example: E0226 -->
-```burdin
+```carrot
 struct Header {
     magic: u32
     length: u64
@@ -1704,7 +1704,7 @@ derive written for both kinds can ask for either one and get an empty array. An 
 `Type.Element` instead, and `len` on a type that is not an array is this error too. `spec/reflection.md` RFL2.
 
 <!-- error-example: E0230 -->
-```burdin
+```carrot
 fn main() {
     let fields = i32.fields //~ E0230
 }
@@ -1721,7 +1721,7 @@ Every type has the compile-time members `name`, `size`, `align`, `fields`, `vari
 is an error. A method with `self` is called on a value and is not affected. `spec/reflection.md` RFL3.
 
 <!-- error-example: E0231 -->
-```burdin
+```carrot
 enum Mode {
     name //~ E0231
     Fast
@@ -1744,7 +1744,7 @@ way, `f.Type` names a type only for the variable of an unrolled loop, which stan
 compiling; a `FieldInfo` of the running program has no type to name. `spec/reflection.md` RFL4, RFL5, RFL13, RFL14.
 
 <!-- error-example: E0232 -->
-```burdin
+```carrot
 struct Point {
     x: i32
 }
@@ -1768,7 +1768,7 @@ with a method that has no default, such as `Drop`, `From`, or `Display`, needs t
 declaration cannot implement it. `spec/derives.md`.
 
 <!-- error-example: E0234 -->
-```burdin
+```carrot
 struct Handle: Drop { //~ E0234
     id: i32
 }
@@ -1788,7 +1788,7 @@ An `annotation` declaration has an invalid target in its `on` list (the valid ta
 an enum without payloads, or an array or `Option` of those. `spec/reflection.md`.
 
 <!-- error-example: E0235 -->
-```burdin
+```carrot
 annotation Bad on field {
     data: String //~ E0235
 }
@@ -1807,7 +1807,7 @@ on a declaration kind excluded by its `on` list, or is repeated on the same decl
 `has<A>()` / `get<A>()` names something that is not an annotation. `spec/reflection.md`.
 
 <!-- error-example: E0236 -->
-```burdin
+```carrot
 annotation FieldOnly on field
 
 #[FieldOnly] //~ E0236
@@ -1828,7 +1828,7 @@ An annotation's `requires` or `conflicts` rule is not satisfied on a declaration
 or two annotations that conflict are written together. `spec/reflection.md`.
 
 <!-- error-example: E0237 -->
-```burdin
+```carrot
 annotation Base on field
 annotation Extra on field requires Base
 
@@ -1848,7 +1848,7 @@ fn main() {}
 UTF-8 text. The path is relative to the source file that writes the call. `spec/const-eval.md` CE12.
 
 <!-- error-example: E0240 -->
-```burdin
+```carrot
 fn main() {
     let text = embed("no_such_file.txt") //~ E0240
     println(text)
@@ -1865,7 +1865,7 @@ stay inside the directory of the source file (no `..`). When the expected type i
 of the file. An expected type of `[u8]` needs no length. `spec/const-eval.md` CE12.
 
 <!-- error-example: E0241 -->
-```burdin
+```carrot
 fn main() {
     let name = "data.txt"
     let text = embed(name) //~ E0241
@@ -1886,7 +1886,7 @@ type are all errors. So is a `where` predicate on a function with no const param
 `spec/const-generics.md` CG2, CG3, CG10, CG11.
 
 <!-- error-example: E0250 -->
-```burdin
+```carrot
 struct Grid<const W: usize> {
     cells: [i32; W]
 }
@@ -1907,7 +1907,7 @@ and `+ - * / % << >> & | ^`; a name that is none of those, an overflow, a divisi
 outside 0 to 4294967295 cannot be computed. `spec/const-generics.md` CG4.
 
 <!-- error-example: E0251 -->
-```burdin
+```carrot
 fn takes(values: [i32; 1 / 0]) {} //~ E0251
 
 fn main() {}
@@ -1922,7 +1922,7 @@ A call to a generic function infers its const arguments from the argument types 
 expected type. When nothing determines one, the call cannot be compiled. `spec/const-generics.md` CG6.
 
 <!-- error-example: E0252 -->
-```burdin
+```carrot
 fn make<const N: usize>(): usize { N }
 
 fn main() {
@@ -1943,7 +1943,7 @@ arguments, and this call's arguments make it `false`. The error is at the call, 
 predicate that panics is E0222 instead, with the panic's message. `spec/const-generics.md` CG11.
 
 <!-- error-example: E0253 -->
-```burdin
+```carrot
 fn valid_route(path: str): bool { path.starts_with("/") }
 
 fn route<const PATH: str>(): str where valid_route(PATH) { PATH }
@@ -1960,42 +1960,42 @@ function to see what it checks.
 
 ## E0260: Invalid build configuration
 
-A package with a `build.bd` is a dependency of the entry package, but the entry package's manifest does not grant
+A package with a `build.ct` is a dependency of the entry package, but the entry package's manifest does not grant
 it. Running a dependency's script is arbitrary code execution, so the entry package must name every dependency
 script it trusts in `[build] allow`; an entry that names no dependency in the build is rejected too.
 `spec/build-scripts.md` BS2.
 
 <!-- error-example: E0260 target=app -->
-```burdin
-// --- app/burdin.toml ---
+```carrot
+// --- app/carrot.toml ---
 [package]
 name = "app"
 
 [dependencies]
 lib = { path = "../lib" }
 
-// --- app/src/main.bd ---
+// --- app/src/main.ct ---
 use lib.VALUE //~ E0260
 
 fn main() {
     println("{}", VALUE)
 }
 
-// --- lib/burdin.toml ---
+// --- lib/carrot.toml ---
 [package]
 name = "lib"
 
-// --- lib/build.bd ---
+// --- lib/build.ct ---
 fn main() {
     let args = env.args()
     let out = args[2]
-    match write_file("{out}/src/generated.bd", "const VALUE: i32 = 1\n") {
+    match write_file("{out}/src/generated.ct", "const VALUE: i32 = 1\n") {
         Result.Ok(_) => {}
         Result.Err(_) => panic("cannot write the generated module"),
     }
 }
 
-// --- lib/src/lib.bd ---
+// --- lib/src/lib.ct ---
 use generated.VALUE
 ```
 <!-- /error-example -->
@@ -2005,22 +2005,22 @@ use generated.VALUE
 
 ## E0261: Build script failed
 
-`build.bd` did not compile, could not be started, ended with a non-zero status, or declared an input that does not
+`build.ct` did not compile, could not be started, ended with a non-zero status, or declared an input that does not
 exist. The script's working directory is its package, so a relative path in the script resolves there. The script's
 own diagnostics come first, and E0261 names the package at the entry source. `spec/build-scripts.md` BS3 and BS5.
 
 <!-- error-example: E0261 target=. -->
-```burdin
-// --- burdin.toml ---
+```carrot
+// --- carrot.toml ---
 [package]
 name = "app"
 
-// --- build.bd ---
+// --- build.ct ---
 fn main() {
     process.exit(3)
 }
 
-// --- src/main.bd ---
+// --- src/main.ct ---
 fn main() {} //~ E0261
 ```
 <!-- /error-example -->
@@ -2031,48 +2031,48 @@ should print why and exit non-zero, which reports this error with its output abo
 ## E0262: Invalid generated modules
 
 A build script's generated files are modules of the package under `<out>/src/`. A generated path that is not a
-Burdin identifier, or a module whose path repeats one of the package's source modules, cannot be loaded. Replacing a
+Carrot identifier, or a module whose path repeats one of the package's source modules, cannot be loaded. Replacing a
 source module with generated code is not allowed; a script only adds module names. `spec/build-scripts.md` BS4.
 
 <!-- error-example: E0262 target=. -->
-```burdin
-// --- burdin.toml ---
+```carrot
+// --- carrot.toml ---
 [package]
 name = "app"
 
-// --- build.bd ---
+// --- build.ct ---
 fn main() {
     let args = env.args()
     let out = args[2]
-    match write_file("{out}/src/main.bd", "fn main() {{}}\n") {
+    match write_file("{out}/src/main.ct", "fn main() {{}}\n") {
         Result.Ok(_) => {}
         Result.Err(_) => panic("cannot write the generated module"),
     }
 }
 
-// --- src/main.bd ---
+// --- src/main.ct ---
 fn main() {} //~ E0262
 ```
 <!-- /error-example -->
 
 **How to fix:** give the generated module a name the package does not already use, for example
-`<out>/src/generated.bd`, and import it with that name.
+`<out>/src/generated.ct`, and import it with that name.
 
 ## E0263: A declaration that cannot be exported to a C header
 
-`burdin bindgen --export` writes a C header for the `extern "C" fn`s of a package, the `repr(C)` structs they reach,
+`carrot bindgen --export` writes a C header for the `extern "C" fn`s of a package, the `repr(C)` structs they reach,
 and the constants those modules declare. Some declarations have no C form: a name C reserves (`int`, `double`) or
 one that is not a C identifier, two declarations that would share a C name, a generic struct, a struct held by value
 that is not `repr(C)`, or a field whose name C cannot declare. Every offending declaration is reported, and no header
 is written. `spec/bindgen.md` BG10 and BG11.
 
 <!-- error-example: E0263 target=. mode=export -->
-```burdin
-// --- burdin.toml ---
+```carrot
+// --- carrot.toml ---
 [package]
 name = "app"
 
-// --- src/main.bd ---
+// --- src/main.ct ---
 struct Loose {
     a: i32
 }
@@ -2100,16 +2100,16 @@ any field that is not a C identifier.
 ## E0264: Rust interop failed
 
 A package binds a Rust crate through `[rust.crates]`: the driver reads the crate's API from rustdoc JSON, generates a
-C-ABI shim and its Burdin module, builds the shim with the Rust toolchain the manifest pins, and links it. The step
+C-ABI shim and its Carrot module, builds the shim with the Rust toolchain the manifest pins, and links it. The step
 stops with this error when the `[rust]` table is invalid (no `toolchain`, or one that is not an exact version), a
 crate path holds no `Cargo.toml`, the installed toolchain is not the pinned one, `cargo` or rustdoc fails on the
 crate, or the shim does not build. A shim also fails to build when the size, alignment, or field offset of an
-exposed `repr(C)` type differs from the one the Burdin module declares, so a layout mismatch is an error and never
+exposed `repr(C)` type differs from the one the Carrot module declares, so a layout mismatch is an error and never
 undefined behavior. The message names the crate and carries the tool's output. `spec/rust-interop.md` RI5-RI9.
 
 <!-- error-example: E0264 target=. -->
-```burdin
-// --- burdin.toml ---
+```carrot
+// --- carrot.toml ---
 [package]
 name = "app"
 
@@ -2119,7 +2119,7 @@ toolchain = "1.100.0"
 [rust.crates]
 nowhere = { path = "no_such_crate" }
 
-// --- src/main.bd ---
+// --- src/main.ct ---
 fn main() {} //~ E0264
 ```
 <!-- /error-example -->
@@ -2134,23 +2134,23 @@ again.
 A package's `[lib]` table says what its build writes (`spec/library.md`). The step stops with this error when the table
 has a key other than `kind` and `c-header`, a `kind` that is not `source`, `static`, or `shared` (or is not a string),
 a `c-header` that is not a relative path or that a `source` library has, or a static or shared library with a
-`src/main.bd`, since a library has no entry point. The message names the manifest line.
+`src/main.ct`, since a library has no entry point. The message names the manifest line.
 
 <!-- error-example: E0265 target=. -->
-```burdin
-// --- burdin.toml ---
+```carrot
+// --- carrot.toml ---
 [package]
 name = "greet"
 
 [lib]
 kind = "static"
 
-// --- src/main.bd ---
+// --- src/main.ct ---
 fn main() {} //~ E0265
 ```
 <!-- /error-example -->
 
-**How to fix:** delete `src/main.bd` from a library, or give the package no `[lib]` table (or `kind = "source"`) if it is
+**How to fix:** delete `src/main.ct` from a library, or give the package no `[lib]` table (or `kind = "source"`) if it is
 a program. Use `kind = "static"` or `"shared"` with a `c-header` that is a relative path, such as `include/greet.h`.
 
 ## E0270: Not an allocator
@@ -2161,7 +2161,7 @@ allocates through, and the value passed to `new_in` is stored as that allocator.
 `spec/allocators.md` AL2-AL4.
 
 <!-- error-example: E0270 -->
-```burdin
+```carrot
 fn takes(xs: List<i32, i32>) {} //~ E0270
 
 fn main() {}
@@ -2179,7 +2179,7 @@ const parameter takes a value rather than a type; and a function's, an interface
 parameters take no default at all. Each of those is this error. `spec/allocators.md` AL5.
 
 <!-- error-example: E0271 -->
-```burdin
+```carrot
 struct Bad<A = i32, B> { //~ E0271
     a: A
     b: B
@@ -2202,7 +2202,7 @@ allocator; calling it for such a container is this error, and so is `from_iter` 
 `spec/iterators.md` IT22.
 
 <!-- error-example: E0272 -->
-```burdin
+```carrot
 fn main() {
     let xs: List<i32, Arena> = List<i32, Arena>.new() //~ E0272
 }
@@ -2224,7 +2224,7 @@ whose type argument misses a `Send` or `Sync` bound are each this error. The mes
 the field that decides it. `spec/shared.md` SH4-SH6.
 
 <!-- error-example: E0280 -->
-```burdin
+```carrot
 struct Cursor {
     ptr: CPtr<u8>
 }
@@ -2247,7 +2247,7 @@ has an empty body. An implementation that is not marked `unsafe`, an `unsafe` im
 and one with methods in its body are this error. `spec/shared.md` SH5.
 
 <!-- error-example: E0281 -->
-```burdin
+```carrot
 struct Handle {
     cell: CPtr<i32>
 }
@@ -2268,7 +2268,7 @@ helper pool and parks the calling task (`spec/io.md`, IO4). The marker is allowe
 whose parameters are fixed, and every declaration of one C symbol must agree about it.
 
 <!-- error-example: E0290 -->
-```burdin
+```carrot
 blocking fn slow(): i32 { 0 } //~ E0290
 
 fn main() {}
@@ -2288,7 +2288,7 @@ exactly one non-skipped field, combines conflicting enum representations (`#[tag
 without `#[tag]`), misuses `#[other]`, or gives an empty function or type path.
 
 <!-- error-example: E0291 -->
-```burdin
+```carrot
 use std.serialize.{Serialize, Deserialize, rename_all}
 
 #[rename_all("not_a_case")] //~ E0291
@@ -2306,39 +2306,39 @@ serialized and deserialized name, and check that representation annotations matc
 
 ## E0300: Misplaced shebang line
 
-A `#!` line makes a `.bd` file a script: the first line `#!/usr/bin/env burdin run` tells the operating system which
+A `#!` line makes a `.ct` file a script: the first line `#!/usr/bin/env carrot run` tells the operating system which
 program runs the file, and the compiler skips it (`spec/scripts.md`, SC2). The line is recognized only as the
 file's very first line, byte zero, so a file that starts with anything else and later holds `#!` is E0300.
 
 <!-- error-example: E0300 -->
-```burdin
+```carrot
 //! A helper with a stray shebang.
-#!/usr/bin/env burdin run //~ E0300
+#!/usr/bin/env carrot run //~ E0300
 fn main() {}
 ```
 <!-- /error-example -->
 
-**How to fix:** move the `#!` line to the very top of the file, or delete it. Burdin has no other use for `#`, so
+**How to fix:** move the `#!` line to the very top of the file, or delete it. Carrot has no other use for `#`, so
 the line is never a comment: a shebang below the first line is almost always a paste that landed one line too low.
 
 ## E0301: Deprecated form
 
 A warning. The package's edition still accepts the form, but the next edition removes it (`spec/fix.md`, FX11). A
-package names its edition in `burdin.toml` (`[package] edition = "2024"`; a package that names none, and a one-file
+package names its edition in `carrot.toml` (`[package] edition = "2024"`; a package that names none, and a one-file
 target, is edition 2027). The warning carries a machine-applicable fix that writes the form every edition accepts,
 with the same behavior. Edition 2024 deprecates `unimplemented()`; edition 2026 removes it, and a call there is
 E0002 with the same fix. Edition 2026 deprecates the parameter forms edition 2027 replaces with reference parameters
 (`own`, `mut` parameters and receivers, the `mut` argument marker, and a bare parameter or receiver that edition 2027
-makes owned); edition 2027 removes them (`spec/reference-parameters.md`), and `burdin fix --migrate` rewrites a package.
+makes owned); edition 2027 removes them (`spec/reference-parameters.md`), and `carrot fix --migrate` rewrites a package.
 
 <!-- warning-example: E0301 target=. -->
-```burdin
-// --- burdin.toml ---
+```carrot
+// --- carrot.toml ---
 [package]
 name = "app"
 edition = "2024"
 
-// --- src/main.bd ---
+// --- src/main.ct ---
 fn later(): i32 {
     unimplemented() //~ E0301
 }
@@ -2349,8 +2349,8 @@ fn main() {
 ```
 <!-- /warning-example -->
 
-**How to fix:** `burdin fix` applies the fix (`unimplemented()` becomes `panic("not implemented")`), and
-`burdin fix --migrate` applies it and moves the package to the next edition, after checking that the package compiles
+**How to fix:** `carrot fix` applies the fix (`unimplemented()` becomes `panic("not implemented")`), and
+`carrot fix --migrate` applies it and moves the package to the next edition, after checking that the package compiles
 there. Write `todo()` instead when the function is still to be written.
 
 ## E0302: `static` in a function body
@@ -2361,7 +2361,7 @@ this error, and it is reported at the `static` keyword. The rest of the declarat
 still checked.
 
 <!-- error-example: E0302 -->
-```burdin
+```carrot
 fn main() {
     static LIMIT: i32 = 3 //~ E0302
     println(LIMIT.to_string())
@@ -2380,8 +2380,8 @@ whose fields are plain. A `String`, a `List`, a `Map`, a `Heap`, a `Shared`, an 
 with a `Drop` implementation is E0303, at the type.
 
 <!-- error-example: E0303 -->
-```burdin
-static NAME: String = String.from("burdin") //~ E0303
+```carrot
+static NAME: String = String.from("carrot") //~ E0303
 
 fn main() {
     println(NAME)
@@ -2399,7 +2399,7 @@ can alias it, so a read or a write never conflicts with another (`spec/globals.m
 `&mut NAME`, or a method call that takes `self` by reference, is E0304 at the borrow.
 
 <!-- error-example: E0304 -->
-```burdin
+```carrot
 static mut COUNT: i32 = 0
 
 fn main() {
@@ -2422,7 +2422,7 @@ as in `.Some(x)` (`spec/target-typing.md`, TT14). The names `Some`, `None`, `Ok`
 expression or in a pattern (TT15).
 
 <!-- error-example: E0305 -->
-```burdin
+```carrot
 fn first(xs: [i32; 2]): Option<i32> {
     if xs.len() == 0 {
         return None //~ E0305
@@ -2437,7 +2437,7 @@ fn main() {
 <!-- /error-example -->
 
 **How to fix:** write the enum's name, `Option.None` and `Option.Some(xs[0])`, or `.None` and `.Some(xs[0])` where the
-return type, the annotation, or the parameter gives the type. `burdin fix` applies the first spelling.
+return type, the annotation, or the parameter gives the type. `carrot fix` applies the first spelling.
 
 ## E0306: discarded assertion `Result`
 
@@ -2447,7 +2447,7 @@ an `if` without `else`, or a loop body, a failing assertion would never fail the
 (or a helper returning `Result<(), AssertError>`) without using its value is E0306.
 
 <!-- error-example: E0306 mode=test -->
-```burdin
+```carrot
 fn main() {}
 
 test "mid body" {
@@ -2458,5 +2458,5 @@ test "mid body" {
 <!-- /error-example -->
 
 **How to fix:** add `?` to propagate the failure to the test runner (`assert(1 == 2)?`), handle it with `match` or
-`.unwrap()`, or bind `let _ = assert(...)` to ignore the result explicitly. `burdin fix` adds `?` automatically when
+`.unwrap()`, or bind `let _ = assert(...)` to ignore the result explicitly. `carrot fix` adds `?` automatically when
 the enclosing body can propagate `AssertError`.

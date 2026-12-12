@@ -3,7 +3,7 @@ title: Image Processing & Codecs
 description: Decoding, encoding, format detection, resizing, cropping, color conversion, and animated GIFs with the official images package.
 ---
 
-The official `images` package provides pure-Burdin image decoding, encoding, format detection, safety limits, and
+The official `images` package provides pure-Carrot image decoding, encoding, format detection, safety limits, and
 processing operations. It supports PNG, baseline JPEG, GIF (including animations), lossless WebP, BMP, ICO/CUR, QOI,
 PNM (P1–P7), and baseline TIFF.
 
@@ -20,7 +20,7 @@ Runnable example packages live in
 
 ## Create, resize, and encode an image
 
-```burdin
+```carrot
 use images
 use images.{Filter, Format, Image, Rgba}
 

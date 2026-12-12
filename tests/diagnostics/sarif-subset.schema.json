@@ -47,7 +47,7 @@
       "additionalProperties": false,
       "required": ["name", "version", "informationUri", "rules"],
       "properties": {
-        "name": { "const": "burdin" },
+        "name": { "const": "carrot" },
         "version": { "type": "string", "minLength": 1 },
         "informationUri": { "type": "string", "pattern": "^https://" },
         "rules": { "type": "array", "items": { "$ref": "#/$defs/rule" } }

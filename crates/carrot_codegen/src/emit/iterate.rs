@@ -1,0 +1,317 @@
+//! The iteration protocol's built-in methods: `iter`, `into_iter`, and `next` on the compiler-known iterators.
+
+use super::{Codegen, GenResult, Mode, llvm_err, undef};
+use carrot_tir::Ty;
+use inkwell::IntPredicate;
+use inkwell::values::{BasicValueEnum, PointerValue, StructValue};
+
+impl<'ctx, 'a> Codegen<'ctx, 'a> {
+    /// `xs.iter()` and `xs.into_iter()`: builds the iterator value of the receiver's type. A map's iterators and the
+    /// mutable ones are `std` structs, built by their own methods (issue #1130).
+    pub(super) fn iter_value(
+        &mut self,
+        args: &'a [carrot_tir::Expr],
+        into: bool,
+    ) -> GenResult<Option<BasicValueEnum<'ctx>>> {
+        let recv = &args[0];
+        let recv_ty = recv.ty.clone();
+        let seq_alloc = match self.map_info(&recv_ty) {
+            Some((_, _, alloc)) => Some(alloc),
+            None => self.list_info(&recv_ty).map(|(_, alloc)| alloc),
+        };
+        match (&recv_ty, into) {
+            // A slice view is its own iterator.
+            (Ty::Slice(_), _) => self.expr_mode(recv, Mode::Use),
+            (Ty::Array(_, n), false) => {
+                let n = *n;
+                match self.place_ptr(recv)? {
+                    Some(ptr) => Ok(Some(self.make_str(ptr.into(), self.usize_ty.const_int(n, false).into())?.into())),
+                    None => Ok(None),
+                }
+            }
+            (Ty::Array(elem, n), true) => {
+                let elem = (**elem).clone();
+                let n = *n;
+                let v = self.expr_mode(recv, Mode::Move)?;
+                let array = self.need(v, &recv_ty);
+                let tt = self.iter_array_ty(&elem, n);
+                let mut agg = undef(tt.into()).into_struct_value();
+                agg = self.builder.build_insert_value(agg, array, 0, "").map_err(llvm_err)?.into_struct_value();
+                agg = self
+                    .builder
+                    .build_insert_value(agg, self.usize_ty.const_zero(), 1, "")
+                    .map_err(llvm_err)?
+                    .into_struct_value();
+                Ok(Some(agg.into()))
+            }
+            (_, _) if seq_alloc.is_some() => {
+                // `into_iter` takes the collection, so the collection (and a stored allocator) is moved and its
+                // drop flag cleared; `iter` only borrows it.
+                let alloc = seq_alloc.clone().expect("checked by the guard");
+                let v = self.expr_mode(recv, if into { Mode::Move } else { Mode::Use })?;
+                let st = self.llvm_ty(&recv_ty).expect("a container has a type").into_struct_type();
+                let s = self.need(v, &recv_ty).into_struct_value();
+                let base = self.builder.build_extract_value(s, 0, "iter.ptr").map_err(llvm_err)?;
+                let len = self.builder.build_extract_value(s, 1, "iter.len").map_err(llvm_err)?;
+                if into {
+                    let cap = self.builder.build_extract_value(s, 2, "iter.cap").map_err(llvm_err)?;
+                    let zero = self.usize_ty.const_zero().into();
+                    let mut fields = vec![(0, base), (1, len), (2, cap), (3, zero)];
+                    if alloc.allocator_ty().is_some() {
+                        let a = self.builder.build_extract_value(s, 3, "iter.alloc").map_err(llvm_err)?;
+                        fields.push((4, a));
+                    }
+                    Ok(Some(self.seq_value(&alloc, &fields)?.into()))
+                } else {
+                    let _ = st;
+                    Ok(Some(self.make_str(base, len)?.into()))
+                }
+            }
+            (other, _) => Err(format!("unsupported iterator source `{other}`")),
+        }
+    }
+
+    /// A `{ ptr, len, cap, index }` value of the list and map iterators.
+    pub(super) fn seq_value(
+        &mut self,
+        alloc: &carrot_tir::Alloc,
+        fields: &[(u32, BasicValueEnum<'ctx>)],
+    ) -> GenResult<StructValue<'ctx>> {
+        let mut agg = undef(self.iter_seq_ty_for(alloc).into()).into_struct_value();
+        for (i, v) in fields {
+            agg = self.builder.build_insert_value(agg, *v, *i, "").map_err(llvm_err)?.into_struct_value();
+        }
+        Ok(agg)
+    }
+
+    /// `it.next()` on a compiler-known iterator. `ty` is the call's `Option<Item>` type.
+    pub(super) fn iter_next(
+        &mut self,
+        args: &'a [carrot_tir::Expr],
+        ty: &Ty,
+    ) -> GenResult<Option<BasicValueEnum<'ctx>>> {
+        let Some(item) = self.option_payload_ty(ty) else {
+            return Err("an iterator's `next` returns an `Option`".into());
+        };
+        let item = &item;
+        let item = item.clone();
+        let recv_ty = args[0].ty.clone();
+        match &recv_ty {
+            _ if self.list_iter_info(&recv_ty).is_some() => {
+                let (elem, alloc) = self.list_iter_info(&recv_ty).expect("checked by the guard");
+                self.next_list_into(&args[0], &elem, &alloc, ty)
+            }
+            Ty::Slice(elem) => {
+                let elem = (**elem).clone();
+                self.next_slice(&args[0], &elem, &item, ty)
+            }
+            other => Err(format!("`next` on `{other}` has no built-in implementation")),
+        }
+    }
+
+    /// `it.next_back()` on a slice (spec/iterators.md, IT14).
+    pub(super) fn iter_next_back(
+        &mut self,
+        args: &'a [carrot_tir::Expr],
+        ty: &Ty,
+    ) -> GenResult<Option<BasicValueEnum<'ctx>>> {
+        let Some(item) = self.option_payload_ty(ty) else {
+            return Err("an iterator's `next_back` returns an `Option`".into());
+        };
+        let item = &item;
+        let item = item.clone();
+        let recv_ty = args[0].ty.clone();
+        match &recv_ty {
+            Ty::Slice(elem) => {
+                let elem = (**elem).clone();
+                self.next_back_slice(&args[0], &elem, &item, ty)
+            }
+            other => Err(format!("`next_back` on `{other}` has no built-in implementation")),
+        }
+    }
+
+    /// The scratch slot (`option_ty`) a `next` implementation fills in its branches; `load_option` converts it.
+    pub(super) fn option_slot(&mut self, ty: &Ty, name: &str) -> GenResult<Option<PointerValue<'ctx>>> {
+        let inner = self.option_payload_ty(ty).ok_or("an iterator's `next` returns an `Option`")?;
+        let scratch = self.option_ty(&inner);
+        Ok(Some(self.alloca(scratch.into(), name)?))
+    }
+
+    pub(super) fn load_option(
+        &mut self,
+        slot: Option<PointerValue<'ctx>>,
+        ty: &Ty,
+    ) -> GenResult<Option<BasicValueEnum<'ctx>>> {
+        let Some(slot) = slot else { return Ok(None) };
+        let inner = self.option_payload_ty(ty).ok_or("an iterator's `next` returns an `Option`")?;
+        let scratch = self.option_ty(&inner);
+        self.finish_option(scratch, slot, ty)
+    }
+
+    /// `[T].next()`: yields the first element (a copy for a `Copy` element, a view otherwise) and advances.
+    fn next_slice(
+        &mut self,
+        recv: &'a carrot_tir::Expr,
+        elem: &Ty,
+        item: &Ty,
+        ty: &Ty,
+    ) -> GenResult<Option<BasicValueEnum<'ctx>>> {
+        let Some(slot) = self.place_ptr(recv)? else {
+            self.expr_mode(recv, Mode::Use)?;
+            return Ok(None);
+        };
+        let s = self.builder.build_load(self.str_ty, slot, "slice.iter").map_err(llvm_err)?.into_struct_value();
+        let base = self.builder.build_extract_value(s, 0, "slice.ptr").map_err(llvm_err)?.into_pointer_value();
+        let len = self.builder.build_extract_value(s, 1, "slice.len").map_err(llvm_err)?.into_int_value();
+        let out = self.option_slot(ty, "next.out")?;
+        let empty =
+            self.builder.build_int_compare(IntPredicate::EQ, len, self.usize_ty.const_zero(), "").map_err(llvm_err)?;
+        let none_bb = self.new_block("next.none");
+        let some_bb = self.new_block("next.some");
+        let end = self.new_block("next.end");
+        self.builder.build_conditional_branch(empty, none_bb, some_bb).map_err(llvm_err)?;
+        self.builder.position_at_end(none_bb);
+        if let (Some(out), Some(_)) = (out, self.llvm_ty(ty)) {
+            let none = self.option_ty(item).const_zero();
+            self.builder.build_store(out, none).map_err(llvm_err)?;
+        }
+        self.builder.build_unconditional_branch(end).map_err(llvm_err)?;
+        self.builder.position_at_end(some_bb);
+        // A non-`Copy` element is yielded as a shared view of the buffer.
+        let payload = if matches!(item, Ty::Ref { .. }) {
+            Some(base.into())
+        } else {
+            match self.llvm_ty(elem) {
+                Some(t) => Some(self.builder.build_load(t, base, "item").map_err(llvm_err)?),
+                None => None,
+            }
+        };
+        let one = self.usize_ty.const_int(1, false);
+        let next_ptr = match self.llvm_ty(elem) {
+            Some(t) => {
+                // SAFETY (LLVM): one element was available.
+                unsafe { self.builder.build_in_bounds_gep(t, base, &[one], "iter.ptr") }.map_err(llvm_err)?.into()
+            }
+            None => base.into(),
+        };
+        let next_len = self.builder.build_int_sub(len, one, "").map_err(llvm_err)?;
+        let advanced = self.make_str(next_ptr, next_len.into())?;
+        self.builder.build_store(slot, advanced).map_err(llvm_err)?;
+        if let (Some(out), Some(_)) = (out, self.llvm_ty(ty)) {
+            let some = self.some_value(item, payload);
+            self.builder.build_store(out, some).map_err(llvm_err)?;
+        }
+        self.builder.build_unconditional_branch(end).map_err(llvm_err)?;
+        self.builder.position_at_end(end);
+        self.load_option(out, ty)
+    }
+
+    /// `[T].next_back()`: yields the last element (a copy for a `Copy` element, a view otherwise) and shortens
+    /// the slice from the back.
+    fn next_back_slice(
+        &mut self,
+        recv: &'a carrot_tir::Expr,
+        elem: &Ty,
+        item: &Ty,
+        ty: &Ty,
+    ) -> GenResult<Option<BasicValueEnum<'ctx>>> {
+        let Some(slot) = self.place_ptr(recv)? else {
+            self.expr_mode(recv, Mode::Use)?;
+            return Ok(None);
+        };
+        let s = self.builder.build_load(self.str_ty, slot, "slice.iter").map_err(llvm_err)?.into_struct_value();
+        let base = self.builder.build_extract_value(s, 0, "slice.ptr").map_err(llvm_err)?.into_pointer_value();
+        let len = self.builder.build_extract_value(s, 1, "slice.len").map_err(llvm_err)?.into_int_value();
+        let out = self.option_slot(ty, "next.out")?;
+        let empty =
+            self.builder.build_int_compare(IntPredicate::EQ, len, self.usize_ty.const_zero(), "").map_err(llvm_err)?;
+        let none_bb = self.new_block("back.none");
+        let some_bb = self.new_block("back.some");
+        let end = self.new_block("back.end");
+        self.builder.build_conditional_branch(empty, none_bb, some_bb).map_err(llvm_err)?;
+        self.builder.position_at_end(none_bb);
+        if let (Some(out), Some(_)) = (out, self.llvm_ty(ty)) {
+            let none = self.option_ty(item).const_zero();
+            self.builder.build_store(out, none).map_err(llvm_err)?;
+        }
+        self.builder.build_unconditional_branch(end).map_err(llvm_err)?;
+        self.builder.position_at_end(some_bb);
+        let one = self.usize_ty.const_int(1, false);
+        let last = self.builder.build_int_sub(len, one, "").map_err(llvm_err)?;
+        // The last element, as a view of the buffer or a copy of it.
+        let last_ptr = match self.llvm_ty(elem) {
+            Some(t) => {
+                // SAFETY (LLVM): `last < len`, because the slice is not empty.
+                unsafe { self.builder.build_in_bounds_gep(t, base, &[last], "back.ptr") }.map_err(llvm_err)?
+            }
+            None => base,
+        };
+        let payload = if matches!(item, Ty::Ref { .. }) {
+            Some(last_ptr.into())
+        } else {
+            match self.llvm_ty(elem) {
+                Some(t) => Some(self.builder.build_load(t, last_ptr, "item").map_err(llvm_err)?),
+                None => None,
+            }
+        };
+        let shortened = self.make_str(base.into(), last.into())?;
+        self.builder.build_store(slot, shortened).map_err(llvm_err)?;
+        if let (Some(out), Some(_)) = (out, self.llvm_ty(ty)) {
+            let some = self.some_value(item, payload);
+            self.builder.build_store(out, some).map_err(llvm_err)?;
+        }
+        self.builder.build_unconditional_branch(end).map_err(llvm_err)?;
+        self.builder.position_at_end(end);
+        self.load_option(out, ty)
+    }
+
+    /// `ListIntoIter<T>.next()`: moves the element at the cursor out of the buffer.
+    fn next_list_into(
+        &mut self,
+        recv: &'a carrot_tir::Expr,
+        elem: &Ty,
+        alloc: &carrot_tir::Alloc,
+        ty: &Ty,
+    ) -> GenResult<Option<BasicValueEnum<'ctx>>> {
+        let Some(slot) = self.place_ptr(recv)? else {
+            self.expr_mode(recv, Mode::Use)?;
+            return Ok(None);
+        };
+        let seq_ty = self.iter_seq_ty_for(alloc);
+        let data_field = self.builder.build_struct_gep(seq_ty, slot, 0, "iter.ptr").map_err(llvm_err)?;
+        let base = self.builder.build_load(self.ptr_ty(), data_field, "").map_err(llvm_err)?.into_pointer_value();
+        let len_field = self.builder.build_struct_gep(seq_ty, slot, 1, "iter.len").map_err(llvm_err)?;
+        let len = self.builder.build_load(self.usize_ty, len_field, "").map_err(llvm_err)?.into_int_value();
+        let index_ptr = self.builder.build_struct_gep(seq_ty, slot, 3, "iter.index").map_err(llvm_err)?;
+        let index = self.builder.build_load(self.usize_ty, index_ptr, "").map_err(llvm_err)?.into_int_value();
+        let out = self.option_slot(ty, "next.out")?;
+        let done = self.builder.build_int_compare(IntPredicate::UGE, index, len, "").map_err(llvm_err)?;
+        let none_bb = self.new_block("next.none");
+        let some_bb = self.new_block("next.some");
+        let end = self.new_block("next.end");
+        self.builder.build_conditional_branch(done, none_bb, some_bb).map_err(llvm_err)?;
+        self.builder.position_at_end(none_bb);
+        if let (Some(out), Some(_)) = (out, self.llvm_ty(ty)) {
+            self.builder.build_store(out, self.option_ty(elem).const_zero()).map_err(llvm_err)?;
+        }
+        self.builder.build_unconditional_branch(end).map_err(llvm_err)?;
+        self.builder.position_at_end(some_bb);
+        let value = match self.llvm_ty(elem) {
+            Some(t) => {
+                // SAFETY (LLVM): index < len.
+                let p = unsafe { self.builder.build_in_bounds_gep(t, base, &[index], "item") }.map_err(llvm_err)?;
+                Some(self.builder.build_load(t, p, "item.value").map_err(llvm_err)?)
+            }
+            None => None,
+        };
+        let next = self.builder.build_int_add(index, self.usize_ty.const_int(1, false), "").map_err(llvm_err)?;
+        self.builder.build_store(index_ptr, next).map_err(llvm_err)?;
+        if let (Some(out), Some(_)) = (out, self.llvm_ty(ty)) {
+            let some = self.some_value(elem, value);
+            self.builder.build_store(out, some).map_err(llvm_err)?;
+        }
+        self.builder.build_unconditional_branch(end).map_err(llvm_err)?;
+        self.builder.position_at_end(end);
+        self.load_option(out, ty)
+    }
+}

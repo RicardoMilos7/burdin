@@ -1,7 +1,7 @@
 # Tasks, the scheduler, scoped tasks, and threads
 
 Milestone 2.1 (issue #198) adds tasks: closures that run concurrently with the code that started them, on a pool of
-worker threads that Burdin schedules itself. This page is the exact behavior and the decisions behind it; the tests
+worker threads that Carrot schedules itself. This page is the exact behavior and the decisions behind it; the tests
 are `tests/s2_tasks/`. Rule IDs are TK1-TK12. The surface is `std.task` (`task.spawn`, `task.yield`, `task.scope`,
 `task.set_workers`, `task.JoinHandle`, `task.Scope`) and `std.thread` (`thread.spawn`, `thread.Thread`).
 
@@ -34,18 +34,18 @@ Rejected alternatives:
 
 * *Stackless state machines* (the compiler transforms a function into a state machine at each suspension point).
   They need a function coloring or a whole-program transform, and a `yield` inside a nested ordinary call would be
-  impossible. Burdin's goal is that a blocking-looking call inside a task just works, so every call may suspend.
+  impossible. Carrot's goal is that a blocking-looking call inside a task just works, so every call may suspend.
 * *One OS thread per task.* It is `thread.spawn` (TK9), kept for work that blocks the thread. It does not scale to
   tens of thousands of tasks.
 
 ## TK2. The runtime primitives and the scheduler
 
-The scheduler is Burdin code in `std/src/task.bd`. It is built on about two dozen small primitives the compiler
+The scheduler is Carrot code in `std/src/task.ct`. It is built on about two dozen small primitives the compiler
 provides, named with the same `__` prefix as `__alloc`: `__thread_start`, `__thread_yield`, `__mutex_*`, `__cond_*`,
 `__ctx_main`, `__ctx_new`, `__ctx_switch`, `__ctx_free`, `__tls_get`/`__tls_set` (one thread-local slot),
 `__global_get`/`__global_set` (one process-wide slot), `__spin_lock`/`__spin_unlock`, `__config_get`/`__config_set`,
 and `__cpu_count`. Each needs `unsafe`. They are LLVM IR text linked into the program only when one is used
-(`crates/burdin_codegen/src/taskrt/`), so a program that never starts a task carries none of it.
+(`crates/carrot_codegen/src/taskrt/`), so a program that never starts a task carries none of it.
 
 * On Unix a context switch is a few instructions of assembly (x86-64 and arm64) that save the callee-saved
   registers, swap the stack pointer, and return into the other context. A new context's first frame is built by
@@ -66,7 +66,7 @@ kilobytes of memory. The guard region is `PROT_NONE`. The stack does not grow an
 
 Running off the end of a task stack touches the guard region. The signal handler that already turns a main-thread
 stack overflow into `panic: stack overflow` also recognizes a fault inside the running task stack's guard (the
-thread-local `burdin_rt_cur_lo` is set to the low end of the stack at every context switch), prints the same message,
+thread-local `carrot_rt_cur_lo` is set to the low end of the stack at every context switch), prints the same message,
 and aborts. Worker threads install an alternate signal stack so the handler can run. On Windows the fiber's stack is
 reserved and committed by the system, which raises the stack-overflow exception; the existing filter reports it.
 
@@ -116,7 +116,7 @@ Fairness is by queue order only: it holds for tasks that yield or wait. A task t
 `task.yield()` puts the calling task at the back of the shared queue and runs another ready task; it returns when the
 task is picked again, possibly on another worker. Called outside a task it yields the operating-system thread
 (`sched_yield`/`SwitchToThread`). With one worker, tasks that all yield take turns in queue order
-(`std/src/task.bd`). The call never returns an error and nothing is promised about when the task
+(`std/src/task.ct`). The call never returns an error and nothing is promised about when the task
 runs again.
 
 ## TK7. Scoped tasks (issue #204)
@@ -162,7 +162,7 @@ A panic in a task aborts the process, exactly like a panic on the main thread: t
 error, buffered standard output is flushed first, and the process ends abnormally. It is not caught, not delivered to
 whoever joins the task, and there is no unwinding. The same holds for a panic in a thread (TK9).
 
-Reasons. Burdin has no unwinding, so a panic cannot run the destructors of the frames it leaves, and a task that
+Reasons. Carrot has no unwinding, so a panic cannot run the destructors of the frames it leaves, and a task that
 stopped in the middle would leave its captured values and any state it was changing in an unknown condition. Delivering
 the panic to the joiner would make `join` return a `Result` and every caller handle a case that means "the program has a
 bug". A single rule (a panic aborts the process) is the rule everywhere else in the language.
@@ -201,9 +201,9 @@ The decision order was deliberate: `Send` is derived from field types, and the t
 * The output buffer is protected by a spin lock, so lines from different tasks do not interleave inside a line; the
   order of lines from different tasks is whatever the schedule produced. Panic and signal paths do not take the lock,
   because the thread that is aborting may hold it.
-* In a `burdin test` build the live-allocation list of the checking allocator is protected by a spin lock. The
+* In a `carrot test` build the live-allocation list of the checking allocator is protected by a spin lock. The
   scheduler's own records (the pool, the queues, the worker records) come from the C allocator and the environments of
-  the worker threads are taken off the list (`burdin_rt_untrack`), because they live until the process ends and are not
+  the worker threads are taken off the list (`carrot_rt_untrack`), because they live until the process ends and are not
   part of any test. Task records, result slots, task closures, and everything the program allocates are tracked: a test
   that leaves a joined task's data behind fails with a leak report.
 * File operations, sockets, name resolution, and `blocking` extern calls park the task and run on the reactor or the
@@ -214,13 +214,13 @@ The decision order was deliberate: `Send` is derived from field types, and the t
 
 | Rule | Tests |
 | --- | --- |
-| TK1, TK4 | `std/src/task.bd`, `s2_tasks/detach_runs`, `s2_tasks/detach_and_drop` |
-| TK2, TK3 | `s2_tasks/stack_overflow_aborts`, `std/src/task.bd` |
-| TK5 | `std/src/task.bd`, `s2_tasks/stress_many_tasks`, `s2_tasks/stress_mixed` |
-| TK6 | `std/src/task.bd` |
-| TK7 | `std/src/task.bd`, `s2_tasks/scope_conflict_write`, `s2_tasks/scope_conflict_body`, `s2_tasks/scope_conflict_loop`, `s2_tasks/scope_borrow_local`, `s2_tasks/scope_named_closure` |
-| TK8 | `std/src/task.bd` |
-| TK9 | `s2_tasks/unit/src/thread_spawn`, `std/src/thread.bd`, `s2_tasks/detach_and_drop` |
+| TK1, TK4 | `std/src/task.ct`, `s2_tasks/detach_runs`, `s2_tasks/detach_and_drop` |
+| TK2, TK3 | `s2_tasks/stack_overflow_aborts`, `std/src/task.ct` |
+| TK5 | `std/src/task.ct`, `s2_tasks/stress_many_tasks`, `s2_tasks/stress_mixed` |
+| TK6 | `std/src/task.ct` |
+| TK7 | `std/src/task.ct`, `s2_tasks/scope_conflict_write`, `s2_tasks/scope_conflict_body`, `s2_tasks/scope_conflict_loop`, `s2_tasks/scope_borrow_local`, `s2_tasks/scope_named_closure` |
+| TK8 | `std/src/task.ct` |
+| TK9 | `s2_tasks/unit/src/thread_spawn`, `std/src/thread.ct`, `s2_tasks/detach_and_drop` |
 | TK10 | `s2_tasks/exit_with_running_tasks` |
 | TK12 | `s2_tasks/detach_and_drop` (leak check) |
 

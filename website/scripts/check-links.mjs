@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const dist = join(root, 'dist');
-const base = (process.argv[2] || process.env.BURDIN_SITE_BASE || '/').replace(/\/+$/, '');
+const base = (process.argv[2] || process.env.CARROT_SITE_BASE || '/').replace(/\/+$/, '');
 
 /** Every HTML file under `dir`. */
 function pages(dir) {

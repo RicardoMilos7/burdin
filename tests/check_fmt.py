@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
-"""Black-box checks of `burdin fmt` (issues #229, #460, #461, #462, #463, #659, #660; spec/fmt.md).
+"""Black-box checks of `carrot fmt` (issues #229, #460, #461, #462, #463, #659, #660; spec/fmt.md).
 
-Each fixture in tests/fmt is an `<name>.input` source and the `<name>.golden` text `burdin fmt` must turn it into.
+Each fixture in tests/fmt is an `<name>.input` source and the `<name>.golden` text `carrot fmt` must turn it into.
 For every fixture this script checks, through the command line only:
 
   * `--stdin` gives the golden text and nothing else on standard output (FM12);
   * the golden text is a fixed point, from standard input and from a file (idempotence, FM1);
-  * `burdin fmt <file>` rewrites the file to the golden text, lists it, and a second run neither lists nor
+  * `carrot fmt <file>` rewrites the file to the golden text, lists it, and a second run neither lists nor
     touches it;
   * `--check` changes nothing, lists the file, and exits 1 for the input and 0 for the golden text;
   * the same source with Windows line endings comes back with Windows line endings (FM1).
 
-It also checks directories and packages (dependency grouping from burdin.toml, `target` and hidden directories
+It also checks directories and packages (dependency grouping from carrot.toml, `target` and hidden directories
 skipped), syntax errors (diagnostics, exit status 2, files untouched, other files still formatted), the exit
 statuses for usage errors, `--range`, and a set of tricky sources: comments in awkward places and the shapes of
 input a formatter commonly gets wrong. Last, it checks that std/ and packages/ are formatted (issue #1136).
 
-Needs a built driver. BURDIN selects it, like tests/run_tests.py.
+Needs a built driver. CARROT selects it, like tests/run_tests.py.
 """
 
 import os
@@ -31,7 +31,7 @@ FIXTURES = ROOT / "fmt"
 
 problems = []
 checks = 0
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 
 
 def check(condition: bool, message: str) -> None:
@@ -42,7 +42,7 @@ def check(condition: bool, message: str) -> None:
 
 
 def fmt(*args, input=None, cwd=None):
-    return harness.run([burdin, "fmt", *args], input=input, cwd=cwd)
+    return harness.run([carrot, "fmt", *args], input=input, cwd=cwd)
 
 
 def stdout_text(result) -> str:
@@ -70,7 +70,7 @@ def format_stdin(source: str, *extra):
 inputs = sorted(FIXTURES.glob("*.input"))
 check(len(inputs) >= 8, f"tests/fmt has only {len(inputs)} fixtures")
 
-with harness.temporary_dir("burdin-fmt-") as work:
+with harness.temporary_dir("carrot-fmt-") as work:
     for input_path in inputs:
         name = input_path.stem
         golden_path = input_path.with_suffix(".golden")
@@ -92,10 +92,10 @@ with harness.temporary_dir("burdin-fmt-") as work:
         check(again == golden, f"{name}: formatting is not idempotent: {first_difference(golden, again)}")
 
         # In place: the file is rewritten and listed, and a second run leaves it alone.
-        target = work / f"{name}.bd"
+        target = work / f"{name}.ct"
         target.write_bytes(source.encode("utf-8"))
         result = fmt(str(target))
-        check(result.returncode == 0, f"{name}: `burdin fmt <file>` exited {result.returncode}")
+        check(result.returncode == 0, f"{name}: `carrot fmt <file>` exited {result.returncode}")
         check(stdout_text(result).strip() == str(target), f"{name}: the changed file is listed: {stdout_text(result)!r}")
         check(target.read_bytes().decode("utf-8") == golden, f"{name}: the file was not rewritten to the golden text")
         before = target.stat().st_mtime_ns
@@ -105,7 +105,7 @@ with harness.temporary_dir("burdin-fmt-") as work:
         check(target.stat().st_mtime_ns == before, f"{name}: a formatted file was written again")
 
         # --check: nothing is written; the input is listed and fails, the golden text passes.
-        pending = work / f"{name}.pending.bd"
+        pending = work / f"{name}.pending.ct"
         pending.write_bytes(source.encode("utf-8"))
         result = fmt("--check", str(pending))
         if source == golden:
@@ -131,29 +131,29 @@ with harness.temporary_dir("burdin-fmt-") as work:
 UNFORMATTED = "fn  main( ){let x=1\n}\n"
 FORMATTED = "fn main() {\n    let x = 1\n}\n"
 
-with harness.temporary_dir("burdin-fmt-dir-") as work:
+with harness.temporary_dir("carrot-fmt-dir-") as work:
     package = work / "app"
     (package / "src" / "deep").mkdir(parents=True)
     (package / "target").mkdir()
     (package / ".hidden").mkdir()
-    (package / "burdin.toml").write_bytes(b'[package]\nname = "app"\n\n[dependencies]\njson = { path = "../json" }\n')
+    (package / "carrot.toml").write_bytes(b'[package]\nname = "app"\n\n[dependencies]\njson = { path = "../json" }\n')
     (work / "json" / "src").mkdir(parents=True)
-    (work / "json" / "burdin.toml").write_bytes(b'[package]\nname = "json"\n')
-    (work / "json" / "src" / "json.bd").write_bytes(b"fn parse() {}\n")
-    (package / "src" / "main.bd").write_bytes(
+    (work / "json" / "carrot.toml").write_bytes(b'[package]\nname = "json"\n')
+    (work / "json" / "src" / "json.ct").write_bytes(b"fn parse() {}\n")
+    (package / "src" / "main.ct").write_bytes(
         b"use shapes\nuse json\nuse io\n\nfn main() {}\n"
     )
-    (package / "src" / "shapes.bd").write_bytes(UNFORMATTED.encode())
-    (package / "src" / "deep" / "inner.bd").write_bytes(UNFORMATTED.encode())
-    (package / "target" / "skipped.bd").write_bytes(UNFORMATTED.encode())
-    (package / ".hidden" / "skipped.bd").write_bytes(UNFORMATTED.encode())
+    (package / "src" / "shapes.ct").write_bytes(UNFORMATTED.encode())
+    (package / "src" / "deep" / "inner.ct").write_bytes(UNFORMATTED.encode())
+    (package / "target" / "skipped.ct").write_bytes(UNFORMATTED.encode())
+    (package / ".hidden" / "skipped.ct").write_bytes(UNFORMATTED.encode())
     (package / "src" / "notes.txt").write_bytes(b"not a source")
 
     result = fmt("--check", str(package))
     listed = stdout_text(result).split("\n")
     check(result.returncode == 1, f"package --check exited {result.returncode}")
     check(
-        listed[:3] == [str(package / "src" / "deep" / "inner.bd"), str(package / "src" / "main.bd"), str(package / "src" / "shapes.bd")],
+        listed[:3] == [str(package / "src" / "deep" / "inner.ct"), str(package / "src" / "main.ct"), str(package / "src" / "shapes.ct")],
         f"package --check lists the files in sorted order, skipping target and hidden directories: {listed!r}",
     )
     check("1 file" not in stderr_text(result) and "3 files would be reformatted" in stderr_text(result), f"the --check summary: {stderr_text(result)!r}")
@@ -165,15 +165,15 @@ with harness.temporary_dir("burdin-fmt-dir-") as work:
         check(diff_res.returncode == 1, f"package {' '.join(diff_flags)} exited {diff_res.returncode}")
         check("3 files would be reformatted" in stderr_text(diff_res), f"the --diff summary: {stderr_text(diff_res)!r}")
         expected_diff = (
-            "--- a/src/deep/inner.bd\n"
-            "+++ b/src/deep/inner.bd\n"
+            "--- a/src/deep/inner.ct\n"
+            "+++ b/src/deep/inner.ct\n"
             "@@ -1,2 +1,3 @@\n"
             "-fn  main( ){let x=1\n"
             "+fn main() {\n"
             "+    let x = 1\n"
             " }\n"
-            "--- a/src/main.bd\n"
-            "+++ b/src/main.bd\n"
+            "--- a/src/main.ct\n"
+            "+++ b/src/main.ct\n"
             "@@ -1,5 +1,7 @@\n"
             "-use shapes\n"
             "-use json\n"
@@ -184,8 +184,8 @@ with harness.temporary_dir("burdin-fmt-dir-") as work:
             "+use shapes\n"
             "+\n"
             " fn main() {}\n"
-            "--- a/src/shapes.bd\n"
-            "+++ b/src/shapes.bd\n"
+            "--- a/src/shapes.ct\n"
+            "+++ b/src/shapes.ct\n"
             "@@ -1,2 +1,3 @@\n"
             "-fn  main( ){let x=1\n"
             "+fn main() {\n"
@@ -193,17 +193,17 @@ with harness.temporary_dir("burdin-fmt-dir-") as work:
             " }\n"
         )
         check(diff_out == expected_diff, f"{' '.join(diff_flags)} golden diff mismatch:\n{first_difference(expected_diff, diff_out)}")
-        check((package / "src" / "shapes.bd").read_bytes().decode() == UNFORMATTED, "--diff wrote to the file")
+        check((package / "src" / "shapes.ct").read_bytes().decode() == UNFORMATTED, "--diff wrote to the file")
 
     result = fmt(str(package))
     check(result.returncode == 0, f"package fmt exited {result.returncode}")
     check(
-        (package / "src" / "main.bd").read_bytes().decode() == "use io\n\nuse json\n\nuse shapes\n\nfn main() {}\n",
-        "the package's use declarations are grouped: standard library, dependencies from burdin.toml, the package",
+        (package / "src" / "main.ct").read_bytes().decode() == "use io\n\nuse json\n\nuse shapes\n\nfn main() {}\n",
+        "the package's use declarations are grouped: standard library, dependencies from carrot.toml, the package",
     )
-    check((package / "src" / "shapes.bd").read_bytes().decode() == FORMATTED, "a package file is formatted")
-    check((package / "target" / "skipped.bd").read_bytes().decode() == UNFORMATTED, "`target` is skipped")
-    check((package / ".hidden" / "skipped.bd").read_bytes().decode() == UNFORMATTED, "a hidden directory is skipped")
+    check((package / "src" / "shapes.ct").read_bytes().decode() == FORMATTED, "a package file is formatted")
+    check((package / "target" / "skipped.ct").read_bytes().decode() == UNFORMATTED, "`target` is skipped")
+    check((package / ".hidden" / "skipped.ct").read_bytes().decode() == UNFORMATTED, "a hidden directory is skipped")
     check(fmt("--check", str(package)).returncode == 0, "a formatted package passes --check")
     diff_clean = fmt("--diff", str(package))
     check(diff_clean.returncode == 0 and stdout_text(diff_clean) == "" and stderr_text(diff_clean) == "", "a formatted package passes --diff with empty output")
@@ -215,58 +215,58 @@ with harness.temporary_dir("burdin-fmt-dir-") as work:
         stdout_text(stdin_diff) == "--- a/<stdin>\n+++ b/<stdin>\n@@ -1,2 +1,3 @@\n-fn  main( ){let x=1\n+fn main() {\n+    let x = 1\n }\n",
         f"--stdin --diff output: {stdout_text(stdin_diff)!r}",
     )
-    stdin_named_diff = format_stdin(UNFORMATTED, "--diff", "--stdin-filepath", "src/shapes.bd")
-    check(stdin_named_diff.returncode == 1 and stdout_text(stdin_named_diff).startswith("--- a/src/shapes.bd\n+++ b/src/shapes.bd\n"), f"--stdin --diff --stdin-filepath header: {stdout_text(stdin_named_diff)!r}")
+    stdin_named_diff = format_stdin(UNFORMATTED, "--diff", "--stdin-filepath", "src/shapes.ct")
+    check(stdin_named_diff.returncode == 1 and stdout_text(stdin_named_diff).startswith("--- a/src/shapes.ct\n+++ b/src/shapes.ct\n"), f"--stdin --diff --stdin-filepath header: {stdout_text(stdin_named_diff)!r}")
     stdin_clean_diff = format_stdin(FORMATTED, "--diff")
     check(stdin_clean_diff.returncode == 0 and stdout_text(stdin_clean_diff) == "", "--stdin --diff on formatted source exits 0 with no output")
 
     # No path: the current directory.
     (work / "loose").mkdir()
-    (work / "loose" / "a.bd").write_bytes(UNFORMATTED.encode())
+    (work / "loose" / "a.ct").write_bytes(UNFORMATTED.encode())
     result = fmt("--check", cwd=work / "loose")
-    check(result.returncode == 1 and "a.bd" in stdout_text(result), f"no path means the current directory: {stdout_text(result)!r}")
+    check(result.returncode == 1 and "a.ct" in stdout_text(result), f"no path means the current directory: {stdout_text(result)!r}")
 
     # --stdin-filepath tells which package the source is in.
-    result = format_stdin("use shapes\nuse json\nuse io\n", "--stdin-filepath", str(package / "src" / "main.bd"))
+    result = format_stdin("use shapes\nuse json\nuse io\n", "--stdin-filepath", str(package / "src" / "main.ct"))
     check(stdout_text(result) == "use io\n\nuse json\n\nuse shapes\n", f"--stdin-filepath groups by its package: {stdout_text(result)!r}")
     result = format_stdin("use shapes\nuse json\nuse io\n")
     check(stdout_text(result) == "use io\n\nuse json\nuse shapes\n", f"without a package every non-std name is the package's: {stdout_text(result)!r}")
 
-    # [fmt] exclude in burdin.toml skips matching directories and files in directory walks and --check.
+    # [fmt] exclude in carrot.toml skips matching directories and files in directory walks and --check.
     excl = work / "excluded_pkg"
     (excl / "src" / "vendor").mkdir(parents=True)
     (excl / "src" / "gen").mkdir(parents=True)
-    (excl / "burdin.toml").write_bytes(
-        b'[package]\nname = "excluded_pkg"\n\n[fmt]\nexclude = ["src/vendor", "src/**/gen_*.bd", "src/gen/*.bd"]\n'
+    (excl / "carrot.toml").write_bytes(
+        b'[package]\nname = "excluded_pkg"\n\n[fmt]\nexclude = ["src/vendor", "src/**/gen_*.ct", "src/gen/*.ct"]\n'
     )
-    (excl / "src" / "main.bd").write_bytes(UNFORMATTED.encode())
-    (excl / "src" / "vendor" / "vendored.bd").write_bytes(UNFORMATTED.encode())
-    (excl / "src" / "gen_types.bd").write_bytes(UNFORMATTED.encode())
-    (excl / "src" / "gen" / "bindings.bd").write_bytes(UNFORMATTED.encode())
+    (excl / "src" / "main.ct").write_bytes(UNFORMATTED.encode())
+    (excl / "src" / "vendor" / "vendored.ct").write_bytes(UNFORMATTED.encode())
+    (excl / "src" / "gen_types.ct").write_bytes(UNFORMATTED.encode())
+    (excl / "src" / "gen" / "bindings.ct").write_bytes(UNFORMATTED.encode())
     check_res = fmt("--check", str(excl))
-    check(check_res.returncode == 1 and stdout_text(check_res).strip() == str(excl / "src" / "main.bd"),
+    check(check_res.returncode == 1 and stdout_text(check_res).strip() == str(excl / "src" / "main.ct"),
           f"[fmt] exclude --check listed: {stdout_text(check_res)!r}")
     fmt_res = fmt(str(excl))
-    check(fmt_res.returncode == 0 and stdout_text(fmt_res).strip() == str(excl / "src" / "main.bd"),
+    check(fmt_res.returncode == 0 and stdout_text(fmt_res).strip() == str(excl / "src" / "main.ct"),
           f"[fmt] exclude fmt listed: {stdout_text(fmt_res)!r}")
-    check((excl / "src" / "main.bd").read_bytes().decode() == FORMATTED, "[fmt] exclude formats non-excluded files")
-    check((excl / "src" / "vendor" / "vendored.bd").read_bytes().decode() == UNFORMATTED, "[fmt] exclude skips excluded dir")
-    check((excl / "src" / "gen_types.bd").read_bytes().decode() == UNFORMATTED, "[fmt] exclude skips globbed file")
-    check((excl / "src" / "gen" / "bindings.bd").read_bytes().decode() == UNFORMATTED, "[fmt] exclude skips wildcard dir file")
+    check((excl / "src" / "main.ct").read_bytes().decode() == FORMATTED, "[fmt] exclude formats non-excluded files")
+    check((excl / "src" / "vendor" / "vendored.ct").read_bytes().decode() == UNFORMATTED, "[fmt] exclude skips excluded dir")
+    check((excl / "src" / "gen_types.ct").read_bytes().decode() == UNFORMATTED, "[fmt] exclude skips globbed file")
+    check((excl / "src" / "gen" / "bindings.ct").read_bytes().decode() == UNFORMATTED, "[fmt] exclude skips wildcard dir file")
     check(fmt("--check", str(excl / "src")).returncode == 0, "[fmt] exclude applies when walking a subdirectory")
 
     # Invalid [fmt] exclude pattern exits 2.
     bad_excl = work / "bad_excl"
     bad_excl.mkdir()
-    (bad_excl / "burdin.toml").write_bytes(b'[package]\nname = "bad"\n[fmt]\nexclude = ["/abs"]\n')
-    (bad_excl / "a.bd").write_bytes(FORMATTED.encode())
+    (bad_excl / "carrot.toml").write_bytes(b'[package]\nname = "bad"\n[fmt]\nexclude = ["/abs"]\n')
+    (bad_excl / "a.ct").write_bytes(FORMATTED.encode())
     check(fmt("--check", str(bad_excl)).returncode == 2, "invalid [fmt] exclude pattern exits 2")
 
 # --- Syntax errors and the other failures ------------------------------------------------------------------------
 
-with harness.temporary_dir("burdin-fmt-err-") as work:
-    broken = work / "broken.bd"
-    good = work / "good.bd"
+with harness.temporary_dir("carrot-fmt-err-") as work:
+    broken = work / "broken.ct"
+    good = work / "good.ct"
     broken.write_bytes(b"fn main( {\n")
     good.write_bytes(UNFORMATTED.encode())
     result = fmt(str(broken), str(good), "--no-color")
@@ -277,7 +277,7 @@ with harness.temporary_dir("burdin-fmt-err-") as work:
     check(good.read_bytes().decode() == FORMATTED, "the other files are still formatted")
     check(stdout_text(result).strip() == str(good), f"only the changed file is listed: {stdout_text(result)!r}")
 
-    partial = work / "partial.bd"
+    partial = work / "partial.ct"
     partial.write_bytes(b"fn  before( ){1}\n\nfn  broken( {\n\nfn  after( ){2}\n")
     partial_res = fmt(str(partial), "--no-color")
     check(partial_res.returncode == 2, f"partial syntax error exits 2, got {partial_res.returncode}")
@@ -290,14 +290,14 @@ with harness.temporary_dir("burdin-fmt-err-") as work:
     result = format_stdin("fn main( {\n", "--no-color")
     check(result.returncode == 2 and stdout_text(result) == "", "--stdin with a syntax error exits 2 and prints no source")
     check("error[E0001]" in stderr_text(result) and "<stdin>" in stderr_text(result), "the error names <stdin>")
-    result = format_stdin("fn main( {\n", "--stdin-filepath", "named.bd", "--diagnostic-format", "short")
-    check("named.bd:" in stderr_text(result), f"--stdin-filepath names the source: {stderr_text(result)[:200]!r}")
+    result = format_stdin("fn main( {\n", "--stdin-filepath", "named.ct", "--diagnostic-format", "short")
+    check("named.ct:" in stderr_text(result), f"--stdin-filepath names the source: {stderr_text(result)[:200]!r}")
 
     for args, what in [
         (["--range", "0:1", str(good)], "--range without --stdin"),
-        (["--stdin-filepath", "x.bd", str(good)], "--stdin-filepath without --stdin"),
+        (["--stdin-filepath", "x.ct", str(good)], "--stdin-filepath without --stdin"),
         (["--bogus"], "an unknown option"),
-        ([str(work / "missing.bd")], "a missing path"),
+        ([str(work / "missing.ct")], "a missing path"),
         (["--stdin", str(good)], "--stdin with a file"),
         (["--stdin", "--range", "5"], "a malformed range"),
         (["--stdin", "--range", "9:3"], "a backwards range"),
@@ -405,11 +405,11 @@ REPO = ROOT.parent
 result = fmt("--check", str(REPO / "std"), str(REPO / "packages"))
 check(
     result.returncode == 0,
-    "std/ and packages/ are not formatted: run `burdin fmt std packages` (for std/src/int.bd and std/src/atomic.bd, "
+    "std/ and packages/ are not formatted: run `carrot fmt std packages` (for std/src/int.ct and std/src/atomic.ct, "
     f"fix the generator in tests/): {stdout_text(result).strip()[:500]}",
 )
 
-print(f"Checked burdin fmt ({checks} checks)")
+print(f"Checked carrot fmt ({checks} checks)")
 
 if harness.report_problems(problems):
     sys.exit(1)

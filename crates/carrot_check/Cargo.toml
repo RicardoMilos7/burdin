@@ -1,0 +1,9 @@
+[package]
+name = "carrot_check"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+carrot_diag.workspace = true
+carrot_tir.workspace = true

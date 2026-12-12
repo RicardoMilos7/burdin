@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks the `http` official package (stage 3, issues #260, #328, #329, #330; spec/http-client.md).
 
-Needs a built driver (BURDIN selects it, like tests/run_tests.py). BURDIN_PACKAGES points at a copy of this
+Needs a built driver (CARROT selects it, like tests/run_tests.py). CARROT_PACKAGES points at a copy of this
 repository's `packages/` folder, so nothing touches an installed compiler.
 
 What it checks:
@@ -11,10 +11,10 @@ What it checks:
     (the Content-Length, chunked, and close-delimited decoders over every read size, HC8 to HC10);
   * the conformance program `tests/s3_http/client`, which runs the client against a scripted server in the same
     process (requests, redirects, timeouts, retries, and connection reuse, HC11 to HC16): its output is compared with
-    the `//>` lines of its `src/main.bd`, the way tests/run_tests.py does;
+    the `//>` lines of its `src/main.ct`, the way tests/run_tests.py does;
   * the conformance program `tests/s3_http/tls`, the same over TLS with the test certificates (`https`, HC17); `http`
     imports `tls`, so building any program that uses `http` needs OpenSSL 3 to link (spec/tls.md, TLS7);
-  * `use http` loads the package with no manifest entry, and `burdin.lock` pins it
+  * `use http` loads the package with no manifest entry, and `carrot.lock` pins it
     with `source = "official"` and the PKG7 checksum of its files, and pins the `tls` package it depends on too;
   * `--locked` accepts the pin, rejects a changed package by name, and a plain build re-pins it.
 """
@@ -39,7 +39,7 @@ def check(condition: bool, message: str) -> None:
         problems.append(message)
 
 
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 
 FIXTURES = harness.TESTS / "http"
 PACKAGES = harness.ROOT / "packages"
@@ -188,8 +188,8 @@ fn request_case(line: str) {
     if parts.len() > 2 {
         request = request.body_text(unescape(parts[2].as_str()).as_str())
     }
-    println("  {:?}", request.to_wire_head("burdin-http/0.1", false))
-    println("  {:?}", request.to_wire_head("burdin-http/0.1", true))
+    println("  {:?}", request.to_wire_head("carrot-http/0.1", false))
+    println("  {:?}", request.to_wire_head("carrot-http/0.1", true))
 }
 
 /// A response head, with `\r\n` written out: the parsed status line and fields, then the framing for `GET` and `HEAD`.
@@ -357,25 +357,25 @@ def snapshot(directory: Path):
         path = directory / name
         return harness.read_bytes(path) if path.exists() else None
 
-    return read("burdin.toml"), read("burdin.lock")
+    return read("carrot.toml"), read("carrot.lock")
 
 
-manifest_text = harness.read_text(PACKAGES / "http" / "burdin.toml")
+manifest_text = harness.read_text(PACKAGES / "http" / "carrot.toml")
 check(re.search(r'^name = "http"$', manifest_text, re.M) is not None, "packages/http does not declare `name = \"http\"`")
 check(re.search(r'^version = "\d+\.\d+\.\d+"$', manifest_text, re.M) is not None, "packages/http has no version")
-check((PACKAGES / "http" / "src" / "http.bd").is_file(), "packages/http has no src/http.bd")
+check((PACKAGES / "http" / "src" / "http.ct").is_file(), "packages/http has no src/http.ct")
 readme = PACKAGES / "http" / "README.md"
 check(readme.is_file() and "use http" in harness.read_text(readme), "packages/http/README.md is missing or does not show `use http`")
 
-with harness.temporary_dir("burdin-http-") as work:
+with harness.temporary_dir("carrot-http-") as work:
     env = dict(os.environ)
-    env["BURDIN_HOME"] = str(work / "home")
+    env["CARROT_HOME"] = str(work / "home")
     official = work / "packages"
     shutil.copytree(PACKAGES, official)
-    env["BURDIN_PACKAGES"] = str(official)
+    env["CARROT_PACKAGES"] = str(official)
 
     def run_in(directory, *arguments, environment=None):
-        return harness.run([burdin, *arguments], cwd=directory, env=environment or env)
+        return harness.run([carrot, *arguments], cwd=directory, env=environment or env)
 
     def out(result):
         return harness.text(harness.normalize(result.stdout))
@@ -384,12 +384,12 @@ with harness.temporary_dir("burdin-http-") as work:
         return harness.text(harness.normalize(result.stderr))
 
     app = work / "app"
-    write(app / "burdin.toml", MANIFEST)
-    write(app / "src" / "main.bd", PROGRAM)
+    write(app / "carrot.toml", MANIFEST)
+    write(app / "src" / "main.ct", PROGRAM)
     built = run_in(app, "build", ".")
     check(built.returncode == 0, f"the http package did not build: {err(built)[:400]}")
     binary = harness.executable_in(app, "httpcheck")
-    check(binary.is_file(), "`burdin build .` did not produce the program")
+    check(binary.is_file(), "`carrot build .` did not produce the program")
 
     if binary.is_file():
         for mode in MODES:
@@ -412,7 +412,7 @@ with harness.temporary_dir("burdin-http-") as work:
 
     # The conformance programs: the client against a scripted server in the same process, over plain TCP
     # (tests/s3_http/client) and over TLS (tests/s3_http/tls, which links OpenSSL through the `tls` package). Each is built
-    # from a copy, so its `burdin.lock` and `target` stay out of the tree, and its output is the `//>` lines of its main
+    # from a copy, so its `carrot.lock` and `target` stay out of the tree, and its output is the `//>` lines of its main
     # file.
     for folder, program, minimum in (
         ("client", "http_conformance", 100),
@@ -423,7 +423,7 @@ with harness.temporary_dir("burdin-http-") as work:
         shutil.copytree(harness.TESTS / "s3_http" / folder, conformance)
         wanted_lines = [
             line[4:] if line.startswith("//> ") else line[3:]
-            for line in harness.read_text(conformance / "src" / "main.bd").splitlines()
+            for line in harness.read_text(conformance / "src" / "main.ct").splitlines()
             if line.startswith("//>")
         ]
         check(len(wanted_lines) >= minimum, f"tests/s3_http/{folder} expects too few lines ({len(wanted_lines)})")
@@ -436,43 +436,43 @@ with harness.temporary_dir("burdin-http-") as work:
             got_lines = out(ran).splitlines()
             check(got_lines == wanted_lines, f"tests/s3_http/{folder} printed other lines than its //> lines: " + first_difference(got_lines, wanted_lines))
         else:
-            check(False, f"`burdin build .` did not produce the {folder} conformance program")
+            check(False, f"`carrot build .` did not produce the {folder} conformance program")
 
-    # The README's https example must compile: every ```burdin block that starts with `// example: name` is
+    # The README's https example must compile: every ```carrot block that starts with `// example: name` is
     # type-checked as a program of its own; `use http` and `use tls` load both packages with no manifest entry.
-    examples = re.findall(r"```burdin\n(// example: (\w+)\n.*?)```", harness.read_text(readme), re.S)
+    examples = re.findall(r"```carrot\n(// example: (\w+)\n.*?)```", harness.read_text(readme), re.S)
     check(len(examples) >= 1, "packages/http/README.md has no checked example")
     for source, name in examples:
         example = work / f"example_{name}"
-        write(example / "burdin.toml", f'[package]\nname = "example_{name}"\nversion = "0.1.0"\n')
-        write(example / "src" / "main.bd", source)
+        write(example / "carrot.toml", f'[package]\nname = "example_{name}"\nversion = "0.1.0"\n')
+        write(example / "src" / "main.ct", source)
         checked = run_in(example, "check", ".")
         check(checked.returncode == 0, f"the README's {name} example does not compile: {err(checked)[:500]}")
 
     # The lockfile pins the package's files with the official source (PKG15, PKG17).
-    lock = harness.read_text(app / "burdin.lock")
-    check('source = "official"' in lock, "burdin.lock does not record the official source")
+    lock = harness.read_text(app / "carrot.lock")
+    check('source = "official"' in lock, "carrot.lock does not record the official source")
     checksum = tree_checksum(official / "http")
-    check(f'checksum = "{checksum}"' in lock, "burdin.lock does not pin the http package's files")
+    check(f'checksum = "{checksum}"' in lock, "carrot.lock does not pin the http package's files")
     # `http` imports `tls`, so an official package reaches another and both are pinned.
-    check(f'checksum = "{tree_checksum(official / "tls")}"' in lock, "burdin.lock does not pin the tls package http depends on")
-    check('dependencies = ["tls"]' in lock, "burdin.lock does not record that http depends on tls")
+    check(f'checksum = "{tree_checksum(official / "tls")}"' in lock, "carrot.lock does not pin the tls package http depends on")
+    check('dependencies = ["tls"]' in lock, "carrot.lock does not record that http depends on tls")
     locked = run_in(app, "build", ".", "--locked")
     check(locked.returncode == 0, f"`--locked` rejected the fresh lockfile: {err(locked)[:300]}")
 
     # A changed package is a difference the lockfile reports by name, and a plain build re-pins it (PKG17).
     before = snapshot(app)
-    write(official / "http" / "src" / "http.bd", harness.read_text(official / "http" / "src" / "http.bd") + "\n// changed\n")
+    write(official / "http" / "src" / "http.ct", harness.read_text(official / "http" / "src" / "http.ct") + "\n// changed\n")
     changed = run_in(app, "build", ".", "--locked")
     check(changed.returncode == 1, f"`--locked` accepted a changed http package (status {changed.returncode})")
     check(
-        "`http` is an official package whose files are not the ones burdin.lock pinned" in err(changed),
+        "`http` is an official package whose files are not the ones carrot.lock pinned" in err(changed),
         f"`--locked` did not name the changed package: {err(changed)[:400]}",
     )
-    check(snapshot(app) == before, "`--locked` changed burdin.toml or burdin.lock")
+    check(snapshot(app) == before, "`--locked` changed carrot.toml or carrot.lock")
     repinned = run_in(app, "build", ".")
     check(repinned.returncode == 0, f"a plain build did not re-pin the changed package: {err(repinned)[:300]}")
-    check(f'checksum = "{tree_checksum(official / "http")}"' in harness.read_text(app / "burdin.lock"), "the re-pin kept the old checksum")
+    check(f'checksum = "{tree_checksum(official / "http")}"' in harness.read_text(app / "carrot.lock"), "the re-pin kept the old checksum")
     locked_again = run_in(app, "build", ".", "--locked")
     check(locked_again.returncode == 0, f"`--locked` rejected the re-pinned lockfile: {err(locked_again)[:300]}")
 

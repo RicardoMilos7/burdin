@@ -2,7 +2,7 @@
 
 TOML 1.0.0 reading and writing on the serialization framework (issue #256; `spec/toml.md`).
 
-Version `0.1.0`. Use it with `use toml`; it is an official package, so `burdin.toml` needs no entry for it. The package's own guide is [`packages/toml/README.md`](../../packages/toml/README.md).
+Version `0.1.0`. Use it with `use toml`; it is an official package, so `carrot.toml` needs no entry for it. The package's own guide is [`packages/toml/README.md`](../../packages/toml/README.md).
 
 ## Requirements
 
@@ -12,7 +12,7 @@ Nothing beyond the compiler.
 
 Reads a TOML document into a struct and writes it back.
 
-```burdin
+```carrot
 use toml
 
 struct Package: Serialize, Deserialize {
@@ -31,11 +31,11 @@ fn main() {
 }
 ```
 
-Save it as `main.bd` and run it with `burdin run main.bd`, or copy the body into a package that declares `use toml`. Every example in the package's doc comments is also compiled and run by `burdin test --doc`.
+Save it as `main.ct` and run it with `carrot run main.ct`, or copy the body into a package that declares `use toml`. Every example in the package's doc comments is also compiled and run by `carrot test --doc`.
 
 ## Surface
 
-Every public item and public method, in source order. Names are shown as `burdin doc` shows them: an item is `module.Name`, and a package whose root re-exports it (`use tls.{Certificate}`) also reaches it from the root. Each row's summary is the first sentence of the item's doc comment; the full text and the examples are on the generated site.
+Every public item and public method, in source order. Names are shown as `carrot doc` shows them: an item is `module.Name`, and a package whose root re-exports it (`use tls.{Certificate}`) also reaches it from the root. Each row's summary is the first sentence of the item's doc comment; the full text and the examples are on the generated site.
 
 | Item | Signature | Summary |
 | --- | --- | --- |

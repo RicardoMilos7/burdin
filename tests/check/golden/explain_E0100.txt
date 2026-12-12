@@ -1,10 +1,10 @@
-explain/E0100.bd:10:13: error[E0100]: use of moved value `t`
-error: could not check explain/E0100.bd (1 error)
+explain/E0100.ct:10:13: error[E0100]: use of moved value `t`
+error: could not check explain/E0100.ct (1 error)
 
-trace for explain/E0100.bd:10:13: error[E0100]: use of moved value `t`
+trace for explain/E0100.ct:10:13: error[E0100]: use of moved value `t`
   rule: spec/memory-rules.md MV2
-  created `t` at explain/E0100.bd:8:9
-  moved `t` at explain/E0100.bd:9:10
+  created `t` at explain/E0100.ct:8:9
+  moved `t` at explain/E0100.ct:9:10
   note: spec/memory-rules.md, MV1: moving a non-Copy value transfers ownership
-  fails here: explain/E0100.bd:10:13
+  fails here: explain/E0100.ct:10:13
   fix: do not use the value after moving it. Pass it by reference (a `&T` or `&mut T` parameter) if the callee only needs to look at it, clone it first, or reorder the statements so the move is the last use.

@@ -1,4 +1,4 @@
-:load helpers.bd
+:load helpers.ct
 helper(3)
-:load not-there.bd
+:load not-there.ct
 :quit

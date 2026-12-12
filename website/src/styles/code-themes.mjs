@@ -1,8 +1,3 @@
-// The two syntax themes the site uses for every code block. They follow the page palette: graphite
-// text, keywords in the iron-oxide accent, strings in blued steel, and comments in a muted gray.
-// Names and types stay in the text color, so a block reads mostly as ink with a few marks of color.
-// The scopes are the generic TextMate ones, so shell, TOML, and Rust blocks use the same colors.
-
 /** @param {Record<string, string>} c */
 function tokens(c) {
 	return [
@@ -29,33 +24,33 @@ function tokens(c) {
 }
 
 export const ironDark = {
-	name: 'burdin-iron-dark',
+	name: 'carrot-iron-dark',
 	type: 'dark',
-	colors: { 'editor.background': '#171b1e', 'editor.foreground': '#d4dadc' },
+	colors: { 'editor.background': '#332630', 'editor.foreground': '#ffe9dc' },
 	tokenColors: tokens({
-		text: '#d4dadc',
-		strong: '#f1f4f4',
-		comment: '#7c878c',
-		keyword: '#ff8f52',
-		punct: '#8e999e',
-		string: '#9fc0cd',
-		number: '#efc6a3',
-		self: '#bcc5c8',
+		text: '#ffe9dc',
+		strong: '#fff7ef',
+		comment: '#d8bfc1',
+		keyword: '#ffb478',
+		punct: '#d9bfcb',
+		string: '#9fe3ca',
+		number: '#e5c4ff',
+		self: '#f2dcd4',
 	}),
 };
 
 export const ironLight = {
-	name: 'burdin-iron-light',
+	name: 'carrot-iron-light',
 	type: 'light',
-	colors: { 'editor.background': '#e3e7e6', 'editor.foreground': '#262d30' },
+	colors: { 'editor.background': '#ffebd8', 'editor.foreground': '#432934' },
 	tokenColors: tokens({
-		text: '#262d30',
-		strong: '#111518',
-		comment: '#5e686c',
-		keyword: '#a83806',
-		punct: '#5d676c',
-		string: '#285670',
-		number: '#86430f',
-		self: '#454f53',
+		text: '#432934',
+		strong: '#34212e',
+		comment: '#70505b',
+		keyword: '#913306',
+		punct: '#70505b',
+		string: '#185b49',
+		number: '#694382',
+		self: '#563843',
 	}),
 };

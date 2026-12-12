@@ -1,9 +1,9 @@
 # csv
 
 CSV reading and writing on the serialization framework (issue #257; the framework is `spec/serialization.md`).
-Use it with `use csv`; no `burdin.toml` entry is needed.
+Use it with `use csv`; no `carrot.toml` entry is needed.
 
-```burdin
+```carrot
 use csv
 
 struct Person: Serialize, Deserialize {
@@ -119,8 +119,8 @@ and a value that does not parse are all reports, and after a syntax error the re
 back as it is read, and compare with writing the whole list), `semicolon`, `noheader`, `crlf` (converted to
 `\r\n` by the script), `raw` and `crlf_raw` and `cr_raw` (the text fields of every record), and `bad` and `bad_raw`
 (malformed input, one document per file), each with an `.expected` golden. It also checks the implicit `use csv` load and
-the official pin in `burdin.lock`. The `test` items in
-`src/csv.bd` run the writer errors and the hand-written sequence record (`tests/check_source_tests.py`).
+the official pin in `carrot.lock`. The `test` items in
+`src/csv.ct` run the writer errors and the hand-written sequence record (`tests/check_source_tests.py`).
 
 
 ## Parallel encoding and decoding
@@ -132,7 +132,7 @@ For large CSV tables, opt-in parallel helpers split rows across `std.task.scope`
 
 ### Benchmarks
 
-Measured with `burdin run --release` on 20,000 `Record` rows (`u64`, `String` name/email, `bool`, `f64`):
+Measured with `carrot run --release` on 20,000 `Record` rows (`u64`, `String` name/email, `bool`, `f64`):
 
 | Mode | Encode (ms) | Encode speedup | Decode (ms) | Decode speedup |
 | --- | ---: | ---: | ---: | ---: |

@@ -1,7 +1,7 @@
 # The `bignum` package
 
 `bignum` is the official package for arbitrary-precision integers, exact fractions, and decimal floating point
-(issue #568). It is written in Burdin (`packages/bignum`), ships with the compiler, and is loaded with `use bignum`
+(issue #568). It is written in Carrot (`packages/bignum`), ships with the compiler, and is loaded with `use bignum`
 and no manifest entry (`spec/packages.md`, PKG15-PKG18). The rules below are normative; the known-answer fixtures in
 `tests/bignum` and the `test` items in `packages/bignum/src` are their executable form.
 
@@ -122,7 +122,7 @@ Parsing returns `Result<T, BigNumError>`:
 
 | Rule | Tests |
 | --- | --- |
-| BN1-BN4 | `tests/bignum/biguint.kat`, `tests/bignum/bigint.kat`; the `test` items in `packages/bignum/src/tests.bd` (property tests against `u64`, `i64`, and `i128`; Karatsuba against schoolbook; division identities; hashing and sorting; panics) |
+| BN1-BN4 | `tests/bignum/biguint.kat`, `tests/bignum/bigint.kat`; the `test` items in `packages/bignum/src/tests.ct` (property tests against `u64`, `i64`, and `i128`; Karatsuba against schoolbook; division identities; hashing and sorting; panics) |
 | BN5 | `tests/bignum/rational.kat`; `rationals stay in lowest terms` |
 | BN6 | `tests/bignum/decimal.kat`; `decimals agree with i128 at a common scale`, `rounding modes on decimals`, `decimal limits` |
 | BN7 | `tests/bignum/bigdecimal.kat` |
@@ -130,5 +130,5 @@ Parsing returns `Result<T, BigNumError>`:
 
 `tests/bignum/regenerate.py` computes every expected answer independently (Python integers and `fractions.Fraction`,
 with BN6-BN8 transcribed), and `tests/check_bignum.py` runs the fixtures through `tests/bignum/runner`, checks that
-the runner notices a wrong answer, and checks the official pin in `burdin.lock`. CI runs it on Linux, macOS, and
+the runner notices a wrong answer, and checks the official pin in `carrot.lock`. CI runs it on Linux, macOS, and
 Windows.

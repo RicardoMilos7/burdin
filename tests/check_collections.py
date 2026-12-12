@@ -2,9 +2,9 @@
 """Checks the `collections` official package (stage 3, issue #577).
 
 Runs:
-  * `burdin test packages/collections` (debug and --release)
-  * Every runnable example in `packages/collections/examples/*.bd`
-  * Implicit `use collections` resolution and `burdin.lock` pinning with
+  * `carrot test packages/collections` (debug and --release)
+  * Every runnable example in `packages/collections/examples/*.ct`
+  * Implicit `use collections` resolution and `carrot.lock` pinning with
     `source = "official"` in a fresh consumer package.
 """
 
@@ -42,50 +42,50 @@ def run(args, env=None, cwd=None) -> subprocess.CompletedProcess:
 
 
 def main() -> int:
-    burdin = harness.require_burdin()
+    carrot = harness.require_carrot()
     env = dict(os.environ)
-    env["BURDIN_PACKAGES"] = str(PACKAGES)
+    env["CARROT_PACKAGES"] = str(PACKAGES)
 
     # 1. Unit and property tests in debug and release.
     for extra in ([], ["--release"]):
         label = "release" if extra else "debug"
-        res = run([str(burdin), "test", *extra, str(PACKAGES / "collections")], env=env)
+        res = run([str(carrot), "test", *extra, str(PACKAGES / "collections")], env=env)
         check(
             res.returncode == 0,
-            f"burdin test packages/collections ({label}) failed:\n{res.stdout}\n{res.stderr}",
+            f"carrot test packages/collections ({label}) failed:\n{res.stdout}\n{res.stderr}",
         )
 
     # 2. All runnable examples.
     expected_examples = [
-        "arena_interner.bd",
-        "bitset.bd",
-        "btree.bd",
-        "cache.bd",
-        "index_map.bd",
-        "ring_buffer.bd",
-        "slot_map.bd",
-        "small_list.bd",
+        "arena_interner.ct",
+        "bitset.ct",
+        "btree.ct",
+        "cache.ct",
+        "index_map.ct",
+        "ring_buffer.ct",
+        "slot_map.ct",
+        "small_list.ct",
     ]
     for name in expected_examples:
         path = EXAMPLES / name
         check(path.is_file(), f"missing example {path}")
         if path.is_file():
-            res = run([str(burdin), "run", str(path)], env=env)
+            res = run([str(carrot), "run", str(path)], env=env)
             check(
                 res.returncode == 0,
                 f"example {name} failed:\n{res.stdout}\n{res.stderr}",
             )
 
-    # 3. Consumer package with implicit `use collections` + `burdin.lock` pin.
-    with tempfile.TemporaryDirectory(prefix="burdin_collections_") as tmp:
+    # 3. Consumer package with implicit `use collections` + `carrot.lock` pin.
+    with tempfile.TemporaryDirectory(prefix="carrot_collections_") as tmp:
         pkg_dir = Path(tmp) / "app"
         src_dir = pkg_dir / "src"
         src_dir.mkdir(parents=True)
-        (pkg_dir / "burdin.toml").write_text(
+        (pkg_dir / "carrot.toml").write_text(
             '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2027"\n',
             encoding="utf-8",
         )
-        (src_dir / "main.bd").write_text(
+        (src_dir / "main.ct").write_text(
             "use collections.{BTreeMap, BitSet, IndexMap, LruCache, RingBuffer, SlotMap, SmallList, StringInterner}\n"
             "\n"
             "fn main() {\n"
@@ -96,18 +96,18 @@ def main() -> int:
             "}\n",
             encoding="utf-8",
         )
-        res = run([str(burdin), "run", str(pkg_dir)], env=env, cwd=pkg_dir)
+        res = run([str(carrot), "run", str(pkg_dir)], env=env, cwd=pkg_dir)
         check(
             res.returncode == 0 and res.stdout.strip() == "ok 1",
             f"consumer package failed:\n{res.stdout}\n{res.stderr}",
         )
-        lockfile = pkg_dir / "burdin.lock"
-        check(lockfile.is_file(), "consumer package did not write burdin.lock")
+        lockfile = pkg_dir / "carrot.lock"
+        check(lockfile.is_file(), "consumer package did not write carrot.lock")
         if lockfile.is_file():
             lock_text = lockfile.read_text(encoding="utf-8")
             check(
                 'name = "collections"' in lock_text and 'source = "official"' in lock_text,
-                f"burdin.lock missing official collections pin:\n{lock_text}",
+                f"carrot.lock missing official collections pin:\n{lock_text}",
             )
 
     if problems:

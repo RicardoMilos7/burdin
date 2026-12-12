@@ -1,6 +1,6 @@
 # Layout and rectangle traversal
 
-Run `burdin run packages/tui/examples/layout.bd` from the repository root.
+Run `carrot run packages/tui/examples/layout.ct` from the repository root.
 The example paints two nested panels over a third. The last writer owns
 the shared cells. All coordinates include the parent origin.
 
@@ -12,7 +12,7 @@ gap that fits. Every track keeps its index, even on a zero-width terminal.
 Like [Ratatui's constraints](https://docs.rs/ratatui/0.30.2/ratatui/layout/enum.Constraint.html),
 a minimum takes precedence over a length, and a percentage takes precedence
 over a ratio. A maximum is a ceiling. It reserves no minimum, so a length
-of 8 beside a maximum of 6 in 10 cells gets 8 and 2. Burdin uses these
+of 8 beside a maximum of 6 in 10 cells gets 8 and 2. Carrot uses these
 integer rules for ties and spare space.
 
 1. Reserve minima, lengths, percentages, then ratios. Grow maxima toward
@@ -55,7 +55,7 @@ reported by `len()`, to `capacity()`. Keys include origin, dimensions,
 axis, ordered constraints, both margins, spacing, overlap and flex.
 Zero disables storage. Direct `layout.split(area)` always bypasses the cache.
 
-Run `burdin run packages/tui/benchmarks/layout.bd --release`. In one local
+Run `carrot run packages/tui/benchmarks/layout.ct --release`. In one local
 run of 100,000 nested splits, the original splitter took 11,486 µs at
 constant width and 11,229 µs cycling through 64 widths. The revised
 splitter with caching disabled took 15,900 and 15,753 µs. With capacity

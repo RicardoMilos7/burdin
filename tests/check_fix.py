@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Checks `burdin fix` (stage 3, issues #607 and #609; spec/fix.md).
+"""Checks `carrot fix` (stage 3, issues #607 and #609; spec/fix.md).
 
-Needs a built driver (BURDIN selects it, like tests/run_tests.py). `git` on PATH is needed for the dirty-tree checks;
+Needs a built driver (CARROT selects it, like tests/run_tests.py). `git` on PATH is needed for the dirty-tree checks;
 without it they are skipped with a note.
 
 Each case is a package under tests/fix/<case>/before; the expected result is tests/fix/<case>/after and the golden
-outputs beside them. BURDIN_UPDATE_GOLDEN=1 rewrites the `after` trees and the goldens from the current driver.
+outputs beside them. CARROT_UPDATE_GOLDEN=1 rewrites the `after` trees and the goldens from the current driver.
 
 What it checks:
   * `--dry-run` prints the unified diff of every fix (compiler and linter) and changes nothing (FX9);
-  * with uncommitted changes under the package, `burdin fix` refuses with exit status 2 and changes nothing, and
+  * with uncommitted changes under the package, `carrot fix` refuses with exit status 2 and changes nothing, and
     `--allow-dirty` lets it write (FX7);
   * a fix run applies every machine-applicable suggestion, round after round, prints one `fixed` line each, formats
-    the touched files, and the result equals the `after` tree and passes `burdin check`; a second run has nothing
+    the touched files, and the result equals the `after` tree and passes `carrot check`; a second run has nothing
     to fix (FX3, FX4, FX8);
   * a package with an error no fix removes keeps it: the fixes are written, the error is printed, and the exit
     status is 1 (FX6);
@@ -33,7 +33,7 @@ from pathlib import Path
 import harness
 
 FIX = harness.TESTS / "fix"
-UPDATE = os.environ.get("BURDIN_UPDATE_GOLDEN") == "1"
+UPDATE = os.environ.get("CARROT_UPDATE_GOLDEN") == "1"
 
 problems = []
 checks = 0
@@ -46,12 +46,12 @@ def check(condition: bool, message: str) -> None:
         problems.append(message)
 
 
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 git = harness.which("git")
 
 
 def run(args, cwd):
-    result = harness.run([burdin, *args], cwd=cwd)
+    result = harness.run([carrot, *args], cwd=cwd)
     return result.returncode, harness.text(harness.normalize(result.stdout)), harness.text(harness.normalize(result.stderr))
 
 
@@ -71,7 +71,7 @@ def golden(name: str, actual: str) -> None:
         harness.write_text(path, actual)
         return
     if not path.is_file():
-        problems.append(f"missing golden tests/fix/{name} (BURDIN_UPDATE_GOLDEN=1 writes it)")
+        problems.append(f"missing golden tests/fix/{name} (CARROT_UPDATE_GOLDEN=1 writes it)")
         return
     expected = harness.read_text(path)
     check(expected == actual, f"tests/fix/{name} differs:\n--- expected\n{expected}\n--- actual\n{actual}")
@@ -110,12 +110,12 @@ def git_commit_all(directory: Path) -> None:
 
 def checks_cleanly(directory: Path, label: str) -> None:
     code, out, err = run(["check", directory.name], directory.parent)
-    check(code == 0, f"{label}: the fixed package does not pass `burdin check`:\n{err[:1500]}")
+    check(code == 0, f"{label}: the fixed package does not pass `carrot check`:\n{err[:1500]}")
 
 
 # ---- basic: the dry run, the dirty tree, the fix, and idempotence ------------------------------------------------
 
-with harness.temporary_dir("burdin-fix-") as raw:
+with harness.temporary_dir("carrot-fix-") as raw:
     work = Path(raw)
     pkg = copy_case("basic", work)
     before = tree(pkg)
@@ -149,7 +149,7 @@ with harness.temporary_dir("burdin-fix-") as raw:
 
 # ---- remaining: an error no fix removes ---------------------------------------------------------------------------
 
-with harness.temporary_dir("burdin-fix-") as raw:
+with harness.temporary_dir("carrot-fix-") as raw:
     work = Path(raw)
     pkg = copy_case("remaining", work)
     code, out, err = run(["fix", "pkg", "--allow-dirty"], work)
@@ -160,7 +160,7 @@ with harness.temporary_dir("burdin-fix-") as raw:
 
 # ---- maybe-incorrect: never applied -------------------------------------------------------------------------------
 
-with harness.temporary_dir("burdin-fix-") as raw:
+with harness.temporary_dir("carrot-fix-") as raw:
     work = Path(raw)
     pkg = copy_case("maybe_incorrect", work)
     before = tree(pkg)
@@ -171,7 +171,7 @@ with harness.temporary_dir("burdin-fix-") as raw:
 
 # ---- migrate: the deprecation fix and the next edition ------------------------------------------------------------
 
-with harness.temporary_dir("burdin-fix-") as raw:
+with harness.temporary_dir("carrot-fix-") as raw:
     work = Path(raw)
     pkg = copy_case("migrate", work)
     code, out, err = run(["check", "pkg"], work)
@@ -183,32 +183,32 @@ with harness.temporary_dir("burdin-fix-") as raw:
     check(code == 0, f"migrate: exit status {code}\n{err}")
     golden("migrate/fix.golden", out)
     expect_tree("migrate", pkg)
-    check('edition = "2026"' in harness.read_text(pkg / "burdin.toml"), "migrate: the manifest names no new edition")
+    check('edition = "2026"' in harness.read_text(pkg / "carrot.toml"), "migrate: the manifest names no new edition")
     code, out, err = run(["check", "pkg"], work)
     check(code == 0 and "warning" not in err, f"migrate: the migrated package does not check cleanly:\n{err}")
     # Edition 2026 has its own deprecations (reference parameters, spec/reference-parameters.md): this package has none
     # of them, so the next migration only moves the manifest, and the one after that finds nothing newer.
     code, out, err = run(["fix", "pkg", "--migrate", "--allow-dirty"], work)
     check(code == 0 and "applied 0 fixes" in err, f"migrate again: {code}\n{err}")
-    check('edition = "2027"' in harness.read_text(pkg / "burdin.toml"), "migrate again: the manifest names no new edition")
+    check('edition = "2027"' in harness.read_text(pkg / "carrot.toml"), "migrate again: the manifest names no new edition")
     code, out, err = run(["check", "pkg"], work)
     check(code == 0 and "warning" not in err, f"migrate again: the package does not check cleanly under 2027:\n{err}")
     code, out, err = run(["fix", "pkg", "--migrate", "--allow-dirty"], work)
     check(code == 0 and "already at edition 2027" in err, f"migrate a third time: {code}\n{err}")
 
     # A one-file target has no manifest to record an edition in.
-    harness.write_text(work / "one.bd", "fn main() {\n    println(\"hi\")\n}\n")
-    code, out, err = run(["fix", "one.bd", "--migrate", "--allow-dirty"], work)
+    harness.write_text(work / "one.ct", "fn main() {\n    println(\"hi\")\n}\n")
+    code, out, err = run(["fix", "one.ct", "--migrate", "--allow-dirty"], work)
     check(code == 2 and "one-file target" in err, f"migrate a file: {code}\n{err}")
 
     # An unknown edition in a manifest is an error that names the known ones.
-    harness.write_text(pkg / "burdin.toml", '[package]\nname = "migrate"\nedition = "1999"\n')
+    harness.write_text(pkg / "carrot.toml", '[package]\nname = "migrate"\nedition = "1999"\n')
     code, out, err = run(["check", "pkg"], work)
     check(code != 0 and "unknown edition `1999`" in err and "2024, 2026, and 2027" in err, f"unknown edition: {code}\n{err}")
 
 # ---- migrate 2026 to 2027: reference parameters (spec/reference-parameters.md, BP12 and BP13) -------------------------
 
-with harness.temporary_dir("burdin-fix-") as raw:
+with harness.temporary_dir("carrot-fix-") as raw:
     work = Path(raw)
     pkg = copy_case("migrate_2027", work)
     code, out, err = run(["check", "pkg"], work)
@@ -226,7 +226,7 @@ with harness.temporary_dir("burdin-fix-") as raw:
     check(code == 0, f"migrate_2027: exit status {code}\n{err}")
     golden("migrate_2027/fix.golden", out)
     expect_tree("migrate_2027", pkg)
-    check('edition = "2027"' in harness.read_text(pkg / "burdin.toml"), "migrate_2027: the manifest names no new edition")
+    check('edition = "2027"' in harness.read_text(pkg / "carrot.toml"), "migrate_2027: the manifest names no new edition")
     code, out, err = run(["check", "pkg"], work)
     check(code == 0 and "warning" not in err, f"migrate_2027: the migrated package does not check cleanly:\n{err}")
     code, ran_after, err = run(["run", "pkg"], work)
@@ -240,12 +240,12 @@ with harness.temporary_dir("burdin-fix-") as raw:
 
 # ---- usage errors -------------------------------------------------------------------------------------------------
 
-with harness.temporary_dir("burdin-fix-") as raw:
+with harness.temporary_dir("carrot-fix-") as raw:
     work = Path(raw)
     code, out, err = run(["fix"], work)
     # Without a target the working directory is the target: outside a package it is an error of the package.
-    check(code == 1 and "burdin.toml" in err, f"no target outside a package: {code}\n{err}")
-    code, out, err = run(["fix", "x.bd", "--bogus"], work)
+    check(code == 1 and "carrot.toml" in err, f"no target outside a package: {code}\n{err}")
+    code, out, err = run(["fix", "x.ct", "--bogus"], work)
     check(code == 2 and "unknown option `--bogus`" in err, f"bad option: {code}\n{err}")
 
 if UPDATE:

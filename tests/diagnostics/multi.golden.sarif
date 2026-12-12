@@ -5,7 +5,7 @@
     {
       "tool": {
         "driver": {
-          "name": "burdin",
+          "name": "carrot",
           "version": "VERSION",
           "informationUri": "https://ricardomilos7.github.io/burdin",
           "rules": "RULES"
@@ -28,7 +28,7 @@
             {
               "physicalLocation": {
                 "artifactLocation": {
-                  "uri": "multi.bd",
+                  "uri": "multi.ct",
                   "uriBaseId": "%SRCROOT%"
                 },
                 "region": {
@@ -46,7 +46,7 @@
             {
               "physicalLocation": {
                 "artifactLocation": {
-                  "uri": "multi.bd",
+                  "uri": "multi.ct",
                   "uriBaseId": "%SRCROOT%"
                 },
                 "region": {
@@ -66,7 +66,7 @@
             {
               "physicalLocation": {
                 "artifactLocation": {
-                  "uri": "multi.bd",
+                  "uri": "multi.ct",
                   "uriBaseId": "%SRCROOT%"
                 },
                 "region": {
@@ -86,7 +86,7 @@
             {
               "physicalLocation": {
                 "artifactLocation": {
-                  "uri": "multi.bd",
+                  "uri": "multi.ct",
                   "uriBaseId": "%SRCROOT%"
                 },
                 "region": {
@@ -109,7 +109,7 @@
               "spec/memory-rules.md, MV1: moving a non-Copy value transfers ownership"
             ],
             "help": [
-              "run `burdin check --explain` to trace the path to this error"
+              "run `carrot check --explain` to trace the path to this error"
             ]
           }
         },
@@ -123,7 +123,7 @@
             {
               "physicalLocation": {
                 "artifactLocation": {
-                  "uri": "multi.bd",
+                  "uri": "multi.ct",
                   "uriBaseId": "%SRCROOT%"
                 },
                 "region": {
@@ -141,7 +141,7 @@
             {
               "physicalLocation": {
                 "artifactLocation": {
-                  "uri": "multi.bd",
+                  "uri": "multi.ct",
                   "uriBaseId": "%SRCROOT%"
                 },
                 "region": {
@@ -167,7 +167,7 @@
               "artifactChanges": [
                 {
                   "artifactLocation": {
-                    "uri": "multi.bd",
+                    "uri": "multi.ct",
                     "uriBaseId": "%SRCROOT%"
                   },
                   "replacements": [
@@ -205,7 +205,7 @@
             {
               "physicalLocation": {
                 "artifactLocation": {
-                  "uri": "multi.bd",
+                  "uri": "multi.ct",
                   "uriBaseId": "%SRCROOT%"
                 },
                 "region": {
@@ -223,7 +223,7 @@
             {
               "physicalLocation": {
                 "artifactLocation": {
-                  "uri": "multi.bd",
+                  "uri": "multi.ct",
                   "uriBaseId": "%SRCROOT%"
                 },
                 "region": {

@@ -1,20 +1,20 @@
 # Lint reference
 
-`burdin lint` checks a program for code that compiles but is probably not what you meant: names that break the
+`carrot lint` checks a program for code that compiles but is probably not what you meant: names that break the
 conventions, code that can never run, values that are cloned or copied for no reason. It reads the same program
-`burdin build` compiles, so it only runs on a package that has no errors, and it never changes the program unless you
+`carrot build` compiles, so it only runs on a package that has no errors, and it never changes the program unless you
 pass `--fix`.
 
 Every lint has a name (`unused_variables`), a code (`L0007`), and a default level. This page has one section per lint:
-what it means, how to fix it, and a checked example. `burdin lint --list` prints the table, and `burdin explain <lint>`
-(or `burdin lint --explain <lint>`) prints the section of one lint by name or by code. The behavior is specified in
+what it means, how to fix it, and a checked example. `carrot lint --list` prints the table, and `carrot explain <lint>`
+(or `carrot lint --explain <lint>`) prints the section of one lint by name or by code. The behavior is specified in
 [`spec/lint.md`](../spec/lint.md).
 
 ```
-burdin lint <file.bd | package directory> [-A <lint>]... [-W <lint>]... [-D <lint>]... [--deny-warnings]
+carrot lint <file.ct | package directory> [-A <lint>]... [-W <lint>]... [-D <lint>]... [--deny-warnings]
             [--fix [--dry-run]] [--const-steps <n>] [diagnostics]
-burdin lint --list
-burdin lint --explain <lint>
+carrot lint --list
+carrot lint --explain <lint>
 ```
 
 The exit status is 0 when no lint is reported as an error, 1 when one is (or when the package has compile errors), and 2
@@ -23,11 +23,11 @@ for a command line problem.
 ## Levels
 
 Each lint is at one of three levels. `allow` does not run it, `warn` (the default of every lint except `missing_docs`) reports it as a warning,
-and `deny` reports it as an error, which makes `burdin lint` exit with status 1. The levels come from three places,
+and `deny` reports it as an error, which makes `carrot lint` exit with status 1. The levels come from three places,
 and a later one wins over an earlier one:
 
 1. the default, which is `warn` (`allow` for `missing_docs`);
-2. the `[lint]` table of `burdin.toml`, one `name = "level"` line per lint;
+2. the `[lint]` table of `carrot.toml`, one `name = "level"` line per lint;
 3. the command line: `-A <lint>`, `-W <lint>`, `-D <lint>` (or `--allow`, `--warn`, `--deny`), applied left to right.
 
 `all` names every lint, so `-A all -W unused_variables` runs only that one. `warnings` names the lints that are at `warn`
@@ -56,7 +56,7 @@ statement. A comment at the end of a line covers that line. `// lint: allow-file
 whole file. The name `all` stands for every lint.
 
 <!-- lint-example: none -->
-```burdin
+```carrot
 // lint: allow(non_snake_case)
 fn computeTotal(x: i32): i32 {
     x + 1
@@ -72,7 +72,7 @@ A name that is not a lint is reported as `L0000` so a typo cannot hide a warning
 
 ## Fixing automatically
 
-`burdin lint --fix` applies the fixes that cannot change what the program does: removing an unused import, prefixing an
+`carrot lint --fix` applies the fixes that cannot change what the program does: removing an unused import, prefixing an
 unused variable with `_`, removing a `mut` that is never needed, replacing `x.clone()` by `x` when `x` is not used again.
 A finding with a fix says so in its output. The command prints the change as a unified diff, checks that the changed
 package still compiles, and only then writes the files, all of them or none. `--fix --dry-run` prints the diff and
@@ -83,10 +83,10 @@ writes nothing. Findings without a safe fix (renames, rewrites that change meani
 A suppression comment names a lint that does not exist. It is always reported and cannot be turned off, because the
 comment would otherwise silently do nothing.
 
-**How to fix:** correct the name (`burdin lint --list` prints them all) or remove the comment.
+**How to fix:** correct the name (`carrot lint --list` prints them all) or remove the comment.
 
 <!-- lint-example: L0000 -->
-```burdin
+```carrot
 // lint: allow(no_such_lint) //~ L0000
 fn main() {
     println("hello")
@@ -103,7 +103,7 @@ rename touches every use. To keep a name on purpose (a function exported to C, s
 `// lint: allow(non_snake_case)` above it.
 
 <!-- lint-example: L0001 -->
-```burdin
+```carrot
 fn addOne(x: i32): i32 { //~ L0001
     x + 1
 }
@@ -122,7 +122,7 @@ A struct, enum, enum variant, interface, type alias, derive, or type parameter n
 the declaration.
 
 <!-- lint-example: L0002 -->
-```burdin
+```carrot
 struct my_point { //~ L0002
     x: i32
 }
@@ -142,7 +142,7 @@ A constant, or a const generic parameter, is not `SCREAMING_SNAKE_CASE`.
 above it.
 
 <!-- lint-example: L0003 -->
-```burdin
+```carrot
 const maxSize: i32 = 8 //~ L0003
 
 fn main() {
@@ -162,7 +162,7 @@ promise what they add.
 at every `match`. If the catch-all is the intended behavior, write `// lint: allow(else_on_local_enum)` above the arm.
 
 <!-- lint-example: L0004 -->
-```burdin
+```carrot
 enum Shape {
     Circle(i32)
     Square(i32)
@@ -190,15 +190,15 @@ A name brought in with `use` is never mentioned in the file.
 library's root module re-exports its names, so it is never reported; a `priv use` there is.
 
 <!-- lint-example: L0006 target=. -->
-```burdin
-// --- burdin.toml ---
+```carrot
+// --- carrot.toml ---
 [package]
 name = "app"
 version = "0.1.0"
-// --- src/util.bd ---
+// --- src/util.ct ---
 fn add(a: i32, b: i32): i32 { a + b }
 fn sub(a: i32, b: i32): i32 { a - b }
-// --- src/main.bd ---
+// --- src/main.ct ---
 use util.{add, sub} //~ L0006
 
 fn main() {
@@ -215,7 +215,7 @@ A local variable (from `let`, a `for` loop, a `match` arm, or a closure paramete
 reported. `--fix` adds the underscore. Assigning to a variable does not count as reading it.
 
 <!-- lint-example: L0007 -->
-```burdin
+```carrot
 fn main() {
     let unused = 5 //~ L0007
     println("hello")
@@ -233,7 +233,7 @@ parameter is part of the function's interface. Parameters of interface methods a
 reported, because their signature is fixed elsewhere.
 
 <!-- lint-example: L0008 -->
-```burdin
+```carrot
 fn area(w: i32, h: i32, unused_p: i32): i32 { //~ L0008
     w * h
 }
@@ -253,7 +253,7 @@ every branch does one of those. The statement can never run.
 **How to fix:** delete the unreachable statement, or the statement before it if that one was the mistake.
 
 <!-- lint-example: L0009 -->
-```burdin
+```carrot
 fn main() {
     println("start")
     return
@@ -271,7 +271,7 @@ with `_` are exempt, and a function that only calls itself is still unused.
 **How to fix:** delete the item, or write `// lint: allow(dead_code)` above it if it is kept on purpose.
 
 <!-- lint-example: L0010 -->
-```burdin
+```carrot
 priv fn never_called(x: i32): i32 { //~ L0010
     x
 }
@@ -290,7 +290,7 @@ types with a user `Drop` are not reported, because dropping the original is obse
 **How to fix:** pass or return `x` itself. `--fix` replaces `x.clone()` by `x`.
 
 <!-- lint-example: L0011 -->
-```burdin
+```carrot
 fn consume(xs: List<i32>): usize {
     xs.len()
 }
@@ -310,7 +310,7 @@ A `Copy` value of 64 bytes or more is passed by value to a function inside a loo
 once outside the loop.
 
 <!-- lint-example: L0012 -->
-```burdin
+```carrot
 struct Big: Copy, Clone {
     a: i64
     b: i64
@@ -345,7 +345,7 @@ A variable is declared `mut` but is never assigned, borrowed mutably, or passed 
 counts as mutated.
 
 <!-- lint-example: L0013 -->
-```burdin
+```carrot
 fn main() {
     let mut counter = 5 //~ L0013
     println("{}", counter)
@@ -364,7 +364,7 @@ it without the copy.
 since a public function's callers are not all known.
 
 <!-- lint-example: L0014 -->
-```burdin
+```carrot
 priv fn total(items: &List<i32>): usize { //~ L0014
     let copy = (*items).clone()
     copy.len()
@@ -384,7 +384,7 @@ box again.
 **How to fix:** build it once before the loop.
 
 <!-- lint-example: L0015 -->
-```burdin
+```carrot
 fn main() {
     let mut n: usize = 0
     for _k in 0..3 {
@@ -404,7 +404,7 @@ items.
 **How to fix:** iterate the source directly and drop the `to_list()`.
 
 <!-- lint-example: L0016 -->
-```burdin
+```carrot
 fn main() {
     let xs: List<i32> = [1, 2, 3].iter().to_list()
     for v in xs.iter().to_list() { //~ L0016
@@ -422,13 +422,13 @@ methods of an inherent `impl` block, and the methods of a public interface. `pri
 generated code, and `main` are never reported, and neither are fields, variants, and the methods that implement an
 interface (the interface's own comment describes them). A blank line or an ordinary `//` comment between the comment
 and the item detaches it. This lint is `allow` by default, so it runs only when it is turned on with `-W missing_docs`,
-`-D missing_docs`, or the `[lint]` table. `burdin doc --coverage` counts the same items.
+`-D missing_docs`, or the `[lint]` table. `carrot doc --coverage` counts the same items.
 
 **How to fix:** write a `///` comment on the lines directly above the item, or make the item `priv` if it is not part of the
 package's interface.
 
 <!-- lint-example: L0017 -->
-```burdin
+```carrot
 fn area(width: i32, height: i32): i32 { //~ L0017
     width * height
 }
@@ -448,7 +448,7 @@ expression of a block is already its value, so the `return` adds nothing. A `ret
 **How to fix:** write the value alone. `--fix` does it when the `return` has a value and holds no comment.
 
 <!-- lint-example: L0018 -->
-```burdin
+```carrot
 fn double(x: i32): i32 {
     return x * 2 //~ L0018
 }
@@ -466,7 +466,7 @@ A boolean is compared with `true` or `false`, with `==` or `!=`. The boolean is 
 **How to fix:** write `x` for `x == true` and `x != false`, and `!x` for `x == false` and `x != true`. `--fix` does it.
 
 <!-- lint-example: L0019 -->
-```burdin
+```carrot
 fn main() {
     let ready = 3 > 2
     if ready == true { //~ L0019
@@ -485,7 +485,7 @@ false`). The condition is already the value, or its `!`.
 holds no comment.
 
 <!-- lint-example: L0020 -->
-```burdin
+```carrot
 fn is_big(x: i32): bool {
     if x > 100 { //~ L0020
         true
@@ -507,7 +507,7 @@ An `else` block with nothing in it. An `if` without an `else` does the same.
 **How to fix:** remove the `else`. `--fix` does it when the `else` holds no comment.
 
 <!-- lint-example: L0021 -->
-```burdin
+```carrot
 fn main() {
     let x = 3
     if x > 1 {
@@ -527,7 +527,7 @@ that group an operator, make a tuple, or protect a struct literal in a head are 
 **How to fix:** remove the parentheses. `--fix` does it when what they hold is on one line.
 
 <!-- lint-example: L0022 -->
-```burdin
+```carrot
 fn main() {
     let n = (1 + 2) //~ L0022
     println("{}", n)
@@ -544,7 +544,7 @@ binding says nothing the value does not.
 comment, sits between the two lines.
 
 <!-- lint-example: L0023 -->
-```burdin
+```carrot
 fn total(a: i32, b: i32): i32 {
     let sum = a + b //~ L0023
     sum
@@ -567,7 +567,7 @@ the key was there, a `pop` that returns the element). A value that is bound, ret
 intended. There is no automatic fix.
 
 <!-- lint-example: L0024 -->
-```burdin
+```carrot
 fn parse(text: str): Result<i32, str> {
     if text == "" {
         return Result.Err("empty")
@@ -593,7 +593,7 @@ whatever its name.
 or delete the statement. There is no automatic fix.
 
 <!-- lint-example: L0025 -->
-```burdin
+```carrot
 fn main() {
     let xs = [1, 2, 3]
     xs.iter().map(|x| x * 2) //~ L0025
@@ -614,7 +614,7 @@ reported.
 never ends is what you want. There is no automatic fix.
 
 <!-- lint-example: L0026 -->
-```burdin
+```carrot
 fn main() {
     let limit = 3
     let i = 0
@@ -635,7 +635,7 @@ may be false. A `match` on an array or a slice is not checked.
 **How to fix:** delete the arm, or fix the arm before it that covers too much. There is no automatic fix.
 
 <!-- lint-example: L0027 -->
-```burdin
+```carrot
 fn name(n: i32): str {
     match n {
         0 => "zero",

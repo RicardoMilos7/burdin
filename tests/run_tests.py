@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Conformance test runner for Burdin. The test format is described in tests/README.md.
+"""Conformance test runner for Carrot. The test format is described in tests/README.md.
 
 Usage: tests/run_tests.py [options] [filter ...]
   -r, --release       use the release profile (tests marked debug-only are skipped)
@@ -9,35 +9,35 @@ Usage: tests/run_tests.py [options] [filter ...]
   -j, --jobs N        tests to run in parallel (default: the CPU count, at most 8; 1 is sequential)
   -n, --repeat N      run each selected test N times; a test fails when any run fails (for stress tests, where a
                       lost wake-up or a race shows up in one run in many)
-  --sanitize LIST     build every `run` and `burdin-test` test with `--sanitize=LIST` (spec/sanitizers.md); the
+  --sanitize LIST     build every `run` and `carrot-test` test with `--sanitize=LIST` (spec/sanitizers.md); the
                       scheduled CI job runs the stage 0 and stage 1 milestones with `address`
   -h, --help          show this help
   filter              run only tests whose path contains one of these strings
                       (for example: m05, drop_order, m06_conventions/exclusivity)
 
 Environment:
-  BURDIN   path to the compiler driver (default: target/{debug,release}/burdin[.exe], then PATH)
+  CARROT   path to the compiler driver (default: target/{debug,release}/carrot[.exe], then PATH)
 
 --------------------------------------------------------------------------------
 Driver contract assumed by this runner. If your driver differs, change only this section.
-The full contract, including --emit-ir, --link-lib (and LLVM-C), and BURDIN_CC, is documented in
+The full contract, including --emit-ir, --link-lib (and LLVM-C), and CARROT_CC, is documented in
 README.md at the repository root (`The driver contract`), and tests/check_docs.py checks it.
 
-  burdin build <target> [--release]
+  carrot build <target> [--release]
       Compiles. Diagnostics go to stderr; each starts with a line in the form
           path:LINE:COL: error[E0000]: message
       (notes and suggestions may follow; --diagnostic-format=short gives exactly that line and nothing
       else). The exit code is non-zero when compilation fails.
-  burdin run <target> [--release] [--link-lib NAME]... [-- args...]
+  carrot run <target> [--release] [--link-lib NAME]... [-- args...]
       Compiles and runs. The program's stdout and stderr pass through, and its exit code
       is the command's exit code. A panic abort must give a non-zero exit code.
-  burdin test <target> [--release]
+  carrot test <target> [--release]
       Prints "test result: N passed, M failed" (with ", I ignored" when any test is marked [ignore]) and
       one "FAIL <test name>" line per failed test.
-  burdin bench <target>
+  carrot bench <target>
       Prints "bench result: N measured, M failed" and one "FAIL <bench name>" line per failed bench.
 
-<target> is the test's .bd file, or the package directory (the nearest folder with a burdin.toml).
+<target> is the test's .ct file, or the package directory (the nearest folder with a carrot.toml).
 --------------------------------------------------------------------------------
 """
 
@@ -58,25 +58,25 @@ from pathlib import Path
 DIAGNOSTIC_REGEX = re.compile(rb":([0-9]+):[0-9]+: error\[(E[0-9]{4})\]")
 DIAGNOSTIC_LINE_REGEX = re.compile(rb"error\[E[0-9]{4}\]")
 TEST_SUMMARY_REGEX = re.compile(rb"test result: ([0-9]+) passed, ([0-9]+) failed(, ([0-9]+) ignored)?")
-BURDIN_TEST_DIRECTIVE_REGEX = re.compile(rb"^burdin-test passed=([0-9]+) failed=([0-9]+)( ignored=([0-9]+))?$")
+CARROT_TEST_DIRECTIVE_REGEX = re.compile(rb"^carrot-test passed=([0-9]+) failed=([0-9]+)( ignored=([0-9]+))?$")
 BENCH_SUMMARY_REGEX = re.compile(rb"bench result: ([0-9]+) measured, ([0-9]+) failed")
-BURDIN_BENCH_DIRECTIVE_REGEX = re.compile(rb"^burdin-bench measured=([0-9]+) failed=([0-9]+)$")
+CARROT_BENCH_DIRECTIVE_REGEX = re.compile(rb"^carrot-bench measured=([0-9]+) failed=([0-9]+)$")
 MARKER_REGEX = re.compile(rb"//~ (E[0-9]{4})")
 FAILED_TEST_PREFIX = b"FAIL "
-KINDS = (b"run-abort", b"run", b"test-compile-fail", b"compile-fail", b"burdin-test", b"bench-compile-fail", b"burdin-bench")
+KINDS = (b"run-abort", b"run", b"test-compile-fail", b"compile-fail", b"carrot-test", b"bench-compile-fail", b"carrot-bench")
 KIND_WORDS = {
     b"run",
     b"run-abort",
     b"compile-fail",
     b"test-compile-fail",
-    b"burdin-test",
+    b"carrot-test",
     b"bench-compile-fail",
-    b"burdin-bench",
+    b"carrot-bench",
     b"undecided",
 }
 DEFAULT_TIMEOUT = 30
 DEFAULT_JOBS = min(8, os.cpu_count() or 1)
-# `--sanitize LIST`: added to every `burdin run` and `burdin test` command. Set once, before the workers start.
+# `--sanitize LIST`: added to every `carrot run` and `carrot test` command. Set once, before the workers start.
 SANITIZE = None
 
 USAGE = __doc__.split("--------------------------------------------------------------------------------")[0].rstrip()
@@ -161,10 +161,10 @@ def expected_markers(lines):
 
 
 def target_of(root: Path, tests_dir: Path) -> Path:
-    """The package directory (nearest ancestor with burdin.toml inside tests/), or the file itself."""
+    """The package directory (nearest ancestor with carrot.toml inside tests/), or the file itself."""
     directory = root.parent
     while directory != tests_dir and directory != directory.parent:
-        if (directory / "burdin.toml").is_file():
+        if (directory / "carrot.toml").is_file():
             return directory
         directory = directory.parent
     return root
@@ -180,26 +180,26 @@ def host_platform() -> str:
     return "unknown"
 
 
-def resolve_burdin(repo_dir: Path):
-    value = os.environ.get("BURDIN")
+def resolve_carrot(repo_dir: Path):
+    value = os.environ.get("CARROT")
     if value:
         return str(Path(value).resolve())
     candidates = []
     for profile in ("ci", "debug", "release"):
-        for name in ("burdin", "burdin.exe"):
+        for name in ("carrot", "carrot.exe"):
             candidate = repo_dir / "target" / profile / name
             if candidate.is_file():
                 candidates.append(candidate)
     if candidates:
         return str(max(candidates, key=lambda p: p.stat().st_mtime_ns))
-    return shutil.which("burdin")
+    return shutil.which("carrot")
 
 
 def discover(tests_dir: Path):
-    """Every .bd file with a directive line, sorted by path."""
+    """Every .ct file with a directive line, sorted by path."""
     found = []
-    for path in sorted(tests_dir.rglob("*.bd"), key=lambda p: p.as_posix()):
-        if path.suffix != ".bd":
+    for path in sorted(tests_dir.rglob("*.ct"), key=lambda p: p.as_posix()):
+        if path.suffix != ".ct":
             continue  # GNU grep's --include is case-sensitive, even on Windows
         data = path.read_bytes()
         if any(line.startswith(b"//@ ") for line in normalize(data).split(b"\n")):
@@ -213,14 +213,14 @@ def matches_filter(rel: str, filters) -> bool:
 
 def run_command(args, cwd: Path, timeout: int, merge: bool = False, input_data=None):
     """Run a command. `input_data` is the bytes it reads on standard input; without it, standard input is closed,
-    so a test never waits for input it did not declare. The Burdin home points into the test's scratch directory,
+    so a test never waits for input it did not declare. The Carrot home points into the test's scratch directory,
     so a script's binary cache never touches the user's own (`spec/scripts.md`, SC6)."""
     if input_data is None:
         kwargs = {"stdin": subprocess.DEVNULL}
     else:
         kwargs = {"input": input_data}
     env = dict(os.environ)
-    env["BURDIN_HOME"] = str(Path(cwd) / ".burdin-home")
+    env["CARROT_HOME"] = str(Path(cwd) / ".carrot-home")
     return subprocess.run(
         args,
         cwd=str(cwd),
@@ -279,7 +279,7 @@ def unified_diff(expected, actual_bytes: bytes, limit: int) -> str:
     return "\n".join(list(diff)[:limit])
 
 
-def test_run(case: Case, burdin: str, release: bool, timeout: int):
+def test_run(case: Case, carrot: str, release: bool, timeout: int):
     directives = case.directives
     args = first(directive_values(directives, b"args")) or b""
     libs = directive_values(directives, b"link-lib")
@@ -289,7 +289,7 @@ def test_run(case: Case, burdin: str, release: bool, timeout: int):
     except ValueError:
         return False, "invalid exit-code directive", ""
 
-    command = [burdin, "run", str(case.target)]
+    command = [carrot, "run", str(case.target)]
     if release:
         command.append("--release")
     if SANITIZE:
@@ -299,7 +299,7 @@ def test_run(case: Case, burdin: str, release: bool, timeout: int):
     command.append("--")
     command.extend(part.decode("utf-8", "surrogateescape") for part in args.split())
 
-    work = Path(tempfile.mkdtemp(prefix="burdin-test-"))
+    work = Path(tempfile.mkdtemp(prefix="carrot-test-"))
     try:
         try:
             proc = run_command(command, work, timeout, input_data=stdin_bytes(directives))
@@ -333,12 +333,12 @@ def test_run(case: Case, burdin: str, release: bool, timeout: int):
         shutil.rmtree(work, ignore_errors=True)
 
 
-def test_compile_fail(case: Case, burdin: str, release: bool, timeout: int, mode: str):
-    command = [burdin, mode, str(case.target), "--diagnostic-format=short"]
+def test_compile_fail(case: Case, carrot: str, release: bool, timeout: int, mode: str):
+    command = [carrot, mode, str(case.target), "--diagnostic-format=short"]
     if release:
         command.append("--release")
 
-    work = Path(tempfile.mkdtemp(prefix="burdin-test-"))
+    work = Path(tempfile.mkdtemp(prefix="carrot-test-"))
     try:
         try:
             proc = run_command(command, work, timeout, merge=True)
@@ -376,8 +376,8 @@ def test_compile_fail(case: Case, burdin: str, release: bool, timeout: int, mode
         shutil.rmtree(work, ignore_errors=True)
 
 
-def test_burdin_test(case: Case, burdin: str, release: bool, timeout: int):
-    command = [burdin, "test", str(case.target)]
+def test_carrot_test(case: Case, carrot: str, release: bool, timeout: int):
+    command = [carrot, "test", str(case.target)]
     if release:
         command.append("--release")
     if SANITIZE:
@@ -385,18 +385,18 @@ def test_burdin_test(case: Case, burdin: str, release: bool, timeout: int):
 
     directive = None
     for value in case.directives:
-        match = BURDIN_TEST_DIRECTIVE_REGEX.search(value)
+        match = CARROT_TEST_DIRECTIVE_REGEX.search(value)
         if match:
             directive = match
             break
     if directive is None:
-        return False, "burdin-test directive is missing or malformed", ""
+        return False, "carrot-test directive is missing or malformed", ""
 
     want_passed = directive.group(1).decode("ascii")
     want_failed = directive.group(2).decode("ascii")
     want_ignored = directive.group(4).decode("ascii") if directive.group(4) else "0"
 
-    work = Path(tempfile.mkdtemp(prefix="burdin-test-"))
+    work = Path(tempfile.mkdtemp(prefix="carrot-test-"))
     try:
         try:
             proc = run_command(command, work, timeout, merge=True)
@@ -435,23 +435,23 @@ def test_burdin_test(case: Case, burdin: str, release: bool, timeout: int):
         shutil.rmtree(work, ignore_errors=True)
 
 
-def test_burdin_bench(case: Case, burdin: str, release: bool, timeout: int):
+def test_carrot_bench(case: Case, carrot: str, release: bool, timeout: int):
     # A bench always compiles in the release profile (spec/bench.md, BN3), so the run is the same either way.
-    command = [burdin, "bench", str(case.target)]
+    command = [carrot, "bench", str(case.target)]
 
     directive = None
     for value in case.directives:
-        match = BURDIN_BENCH_DIRECTIVE_REGEX.search(value)
+        match = CARROT_BENCH_DIRECTIVE_REGEX.search(value)
         if match:
             directive = match
             break
     if directive is None:
-        return False, "burdin-bench directive is missing or malformed", ""
+        return False, "carrot-bench directive is missing or malformed", ""
 
     want_measured = directive.group(1).decode("ascii")
     want_failed = directive.group(2).decode("ascii")
 
-    work = Path(tempfile.mkdtemp(prefix="burdin-bench-"))
+    work = Path(tempfile.mkdtemp(prefix="carrot-bench-"))
     try:
         try:
             proc = run_command(command, work, timeout, merge=True)
@@ -489,11 +489,11 @@ def test_burdin_bench(case: Case, burdin: str, release: bool, timeout: int):
         shutil.rmtree(work, ignore_errors=True)
 
 
-def run_case_repeated(case: Case, burdin: str, release: bool, timeout: int, repeat: int):
+def run_case_repeated(case: Case, carrot: str, release: bool, timeout: int, repeat: int):
     """Runs the case `repeat` times and reports the first failing run."""
     result = (False, "no run", "")
     for iteration in range(1, repeat + 1):
-        result = run_case(case, burdin, release, timeout)
+        result = run_case(case, carrot, release, timeout)
         if not result[0]:
             if repeat > 1:
                 return False, f"run {iteration} of {repeat}: {result[1]}", result[2]
@@ -526,9 +526,9 @@ def json_diagnostics(output: bytes):
     return found
 
 
-def check_command(burdin: str, target: Path, kind: str):
-    """`burdin check` for the mode the test compiles in: a test-mode test checks its `test` items too."""
-    command = [burdin, "check", str(target)]
+def check_command(carrot: str, target: Path, kind: str):
+    """`carrot check` for the mode the test compiles in: a test-mode test checks its `test` items too."""
+    command = [carrot, "check", str(target)]
     if kind == "test-compile-fail":
         command.append("--tests")
     return command
@@ -567,7 +567,7 @@ def apply_suggestions(target: Path, copy: Path, suggestions) -> str:
     return ""
 
 
-def test_suggestions(case: Case, burdin: str, timeout: int):
+def test_suggestions(case: Case, carrot: str, timeout: int):
     """The `//@ suggest:` directives (`spec/fix.md`, FX12): the test's diagnostics carry exactly these suggestions,
     and the file with every one of them applied compiles, or reports exactly the `//@ fixed-error:` codes."""
     wanted = []
@@ -576,9 +576,9 @@ def test_suggestions(case: Case, burdin: str, timeout: int):
         if not match:
             return False, f"invalid suggest directive: {text(raw)}", ""
         wanted.append(match.groups())
-    work = Path(tempfile.mkdtemp(prefix="burdin-suggest-"))
+    work = Path(tempfile.mkdtemp(prefix="carrot-suggest-"))
     try:
-        command = check_command(burdin, case.target, case.kind) + ["--diagnostic-format=json"]
+        command = check_command(carrot, case.target, case.kind) + ["--diagnostic-format=json"]
         try:
             proc = run_command(command, work, timeout, merge=True)
         except subprocess.TimeoutExpired:
@@ -606,7 +606,7 @@ def test_suggestions(case: Case, burdin: str, timeout: int):
         if problem:
             return False, problem, ""
         try:
-            fixed = run_command(check_command(burdin, copy, case.kind) + ["--diagnostic-format=short"], work, timeout, merge=True)
+            fixed = run_command(check_command(carrot, copy, case.kind) + ["--diagnostic-format=short"], work, timeout, merge=True)
         except subprocess.TimeoutExpired:
             return False, f"the fixed test timed out after {timeout}s", ""
         codes = sorted(
@@ -626,30 +626,30 @@ def test_suggestions(case: Case, burdin: str, timeout: int):
         shutil.rmtree(work, ignore_errors=True)
 
 
-def run_case(case: Case, burdin: str, release: bool, timeout: int):
-    result = run_case_kind(case, burdin, release, timeout)
+def run_case(case: Case, carrot: str, release: bool, timeout: int):
+    result = run_case_kind(case, carrot, release, timeout)
     if result[0] and has_directive(case.directives, b"suggest"):
         try:
-            return test_suggestions(case, burdin, timeout)
+            return test_suggestions(case, carrot, timeout)
         except Exception:
             return False, "internal error in the test runner", traceback.format_exc()
     return result
 
 
-def run_case_kind(case: Case, burdin: str, release: bool, timeout: int):
+def run_case_kind(case: Case, carrot: str, release: bool, timeout: int):
     try:
         if case.kind in ("run", "run-abort"):
-            return test_run(case, burdin, release, timeout)
+            return test_run(case, carrot, release, timeout)
         if case.kind == "compile-fail":
-            return test_compile_fail(case, burdin, release, timeout, "build")
+            return test_compile_fail(case, carrot, release, timeout, "build")
         if case.kind == "test-compile-fail":
-            return test_compile_fail(case, burdin, release, timeout, "test")
+            return test_compile_fail(case, carrot, release, timeout, "test")
         if case.kind == "bench-compile-fail":
-            return test_compile_fail(case, burdin, release, timeout, "bench")
-        if case.kind == "burdin-test":
-            return test_burdin_test(case, burdin, release, timeout)
-        if case.kind == "burdin-bench":
-            return test_burdin_bench(case, burdin, release, timeout)
+            return test_compile_fail(case, carrot, release, timeout, "bench")
+        if case.kind == "carrot-test":
+            return test_carrot_test(case, carrot, release, timeout)
+        if case.kind == "carrot-bench":
+            return test_carrot_bench(case, carrot, release, timeout)
         return False, "unknown test kind", ""
     except Exception:  # a runner bug must fail one test, not the whole run
         return False, "internal error in the test runner", traceback.format_exc()
@@ -730,12 +730,12 @@ def main(argv) -> int:
     repo_dir = tests_dir.parent
     platform = host_platform()
 
-    burdin = None
+    carrot = None
     if not options["list"]:
-        burdin = resolve_burdin(repo_dir)
-        if not burdin:
+        carrot = resolve_carrot(repo_dir)
+        if not carrot:
             print(
-                "error: compiler driver not found. Build it first or set BURDIN=/path/to/burdin",
+                "error: compiler driver not found. Build it first or set CARROT=/path/to/carrot",
                 file=sys.stderr,
             )
             return 2
@@ -794,12 +794,12 @@ def main(argv) -> int:
     jobs = min(options["jobs"], max(1, len(runnable)))
     if jobs == 1 or len(runnable) <= 1:
         for index, case in runnable:
-            results[index] = run_case_repeated(case, burdin, options["release"], options["timeout"], options["repeat"])
+            results[index] = run_case_repeated(case, carrot, options["release"], options["timeout"], options["repeat"])
     else:
         with ThreadPoolExecutor(max_workers=jobs) as pool:
             futures = {
                 pool.submit(
-                    run_case_repeated, case, burdin, options["release"], options["timeout"], options["repeat"]
+                    run_case_repeated, case, carrot, options["release"], options["timeout"], options["repeat"]
                 ): index
                 for index, case in runnable
             }

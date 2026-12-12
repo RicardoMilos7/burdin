@@ -1,30 +1,30 @@
 # Inspecting what the compiler generated
 
 Stage 3 (issue #595). Four commands and one flag answer "what did the compiler do with my program?" without reading the
-compiler: `burdin expand` prints the source after expansion, `--emit` writes the artifacts of a build, `burdin asm` prints
-one function's assembly, `burdin bloat` says where a binary's size comes from, and `burdin check --print-instances` lists
+compiler: `carrot expand` prints the source after expansion, `--emit` writes the artifacts of a build, `carrot asm` prints
+one function's assembly, `carrot bloat` says where a binary's size comes from, and `carrot check --print-instances` lists
 the generic instances and why each exists. Rule IDs are INS1-INS19; the tests are `tests/check_inspect.py` and the unit
-tests of the `burdin_inspect` crate. All of them read what the compiler built and change nothing: they share the front end
-of `burdin build` (`spec/query.md`, QL4) and never add a pass of their own to it.
+tests of the `carrot_inspect` crate. All of them read what the compiler built and change nothing: they share the front end
+of `carrot build` (`spec/query.md`, QL4) and never add a pass of their own to it.
 
 | Command | Issue | Rules |
 | --- | --- | --- |
-| `burdin expand <target> [--item <path>] [--instances]` | #597 | INS1-INS6 |
-| `burdin build --emit <kinds> [--intel \| --att]` | #598 | INS7-INS8 |
-| `burdin asm <target> [<function>]` | #598 | INS9-INS11 |
-| `burdin check <target> --print-instances` | #602 | INS12-INS15 |
-| `burdin bloat <target>` | #600 | INS16-INS19 |
+| `carrot expand <target> [--item <path>] [--instances]` | #597 | INS1-INS6 |
+| `carrot build --emit <kinds> [--intel \| --att]` | #598 | INS7-INS8 |
+| `carrot asm <target> [<function>]` | #598 | INS9-INS11 |
+| `carrot check <target> --print-instances` | #602 | INS12-INS15 |
+| `carrot bloat <target>` | #600 | INS16-INS19 |
 
-## INS1. `burdin expand`
+## INS1. `carrot expand`
 
-`burdin expand <file.bd | package directory>` runs the front end of a build (build scripts, parsing, name resolution and
-type checking, the memory checks, compile-time evaluation) and prints Burdin source for the program with the compiler's
+`carrot expand <file.ct | package directory>` runs the front end of a build (build scripts, parsing, name resolution and
+type checking, the memory checks, compile-time evaluation) and prints Carrot source for the program with the compiler's
 expansions applied. It stops before code generation, so it needs no linker. A program with errors prints no source: the
-diagnostics go to standard error as for `burdin build` and the status is 1.
+diagnostics go to standard error as for `carrot build` and the status is 1.
 
 The expansion starts from the text of each source file and replaces only what the compiler rewrote, so everything it did
 not touch (names, comments, layout, what a constant's use stands for) is the author's own text. The result goes
-through `burdin fmt` (`--no-format` prints it as built), so the one style applies to it. A single file prints as the
+through `carrot fmt` (`--no-format` prints it as built), so the one style applies to it. A single file prints as the
 file; a package prints each file after a `// ==== <path> ====` line, with the path relative to the package directory and
 `/` separators. The standard library and the dependencies' files are not printed.
 
@@ -39,7 +39,7 @@ files: its declaration, with the typed tree of that instance, under a `// instan
 `Bag<String>.index`). It is for reading. The declaration keeps its type parameters, so this part is not a program of its
 own and is not part of the guarantee of INS6.
 
-Tests: `tests/inspect/expand_mix.bd` and the goldens in `tests/inspect/golden/expand/`, `check_expand_item_and_instances`,
+Tests: `tests/inspect/expand_mix.ct` and the goldens in `tests/inspect/golden/expand/`, `check_expand_item_and_instances`,
 `check_expand_package`, `check_expand_failures`.
 
 ## INS2. What constants, compile-time conditions, and reflection become
@@ -79,7 +79,7 @@ Tests: `m17_arguments__*` and `m19_operators__*` goldens, `expand_mix.golden`.
 
 ## INS4. User derives
 
-A derive written in Burdin (`derive Name { ... }`, `spec/reflection.md`, RFL8) generates `Type: Name { ... }` for each
+A derive written in Carrot (`derive Name { ... }`, `spec/reflection.md`, RFL8) generates `Type: Name { ... }` for each
 type that names it. The expansion writes that impl block after the type, with each method's body expanded for the type
 (INS2: the loop over `Self.fields` unrolled, `self.{field.name}` as `self.x`, `Self.name` as the literal), removes the
 name from the type's `: A, B` list, and replaces the `derive` declaration by a comment once every type that named it has
@@ -101,9 +101,9 @@ Tests: every golden with a built-in derive.
 
 ## INS6. The expansion is a program
 
-The output is Burdin source, and `burdin check` accepts it wherever it accepted the input: an expansion that did not
+The output is Carrot source, and `carrot check` accepts it wherever it accepted the input: an expansion that did not
 re-check would be a printer lying about what the compiler built. `tests/check_inspect.py` expands every program of
-`m17_arguments`, `m19_operators`, `m20_const`, and `m21_reflect` that builds, checks the expansion with `burdin check`,
+`m17_arguments`, `m19_operators`, `m20_const`, and `m21_reflect` that builds, checks the expansion with `carrot check`,
 and, for a program that runs, runs both and compares what they print. A rewrite that cannot be written as source is
 skipped (INS2), so the guarantee costs completeness, never correctness. Line and column numbers of untouched code do not
 change, so a panic reported in an expanded program names the same lines as in the original when the layout allows.
@@ -112,7 +112,7 @@ Tests: `check_expand_reparse`.
 
 ## INS7. `--emit <kinds>`
 
-`burdin build --emit <kinds>` writes artifacts next to the output, one file per kind, named after the output's stem
+`carrot build --emit <kinds>` writes artifacts next to the output, one file per kind, named after the output's stem
 (`-o app` gives `app.ll`; `app.exe` on Windows gives `app.ll`, not `app.exe.ll`). Kinds are separated by commas and may
 repeat; the build still produces the executable.
 
@@ -140,9 +140,9 @@ that is not x86 they change nothing. Using either without `--emit asm` is a usag
 
 Tests: `check_emit`.
 
-## INS9. `burdin asm`
+## INS9. `carrot asm`
 
-`burdin asm <target> [<function>]` builds the program as `burdin build --release` does (`--debug` builds the `dev` profile)
+`carrot asm <target> [<function>]` builds the program as `carrot build --release` does (`--debug` builds the `dev` profile)
 with debug information, writes the assembly to a temporary directory, and prints the one function's part, from its label
 to the end of the function. The function is named as the program names it: `main`, `module.name`, `Type.method`, an
 extension as `Receiver.method`, or an instance with its type arguments such as `largest<i32>`; `::` is accepted for `.`.
@@ -161,7 +161,7 @@ source out. `--intel` and `--att` choose the dialect (INS8). `--llvm` prints the
 
 Tests: `check_asm`.
 
-## INS11. `burdin asm` refusals
+## INS11. `carrot asm` refusals
 
 A generic function named without type arguments is a refusal (status 2) that lists its instances. An unknown name is a
 refusal (status 2) that says how to list the functions; a name that matches several functions lists them; a function that
@@ -170,7 +170,7 @@ exists but has no code (nothing calls it, so none was generated) says so. A prog
 
 Tests: `check_asm`.
 
-## INS12. `burdin check --print-instances`
+## INS12. `carrot check --print-instances`
 
 After a clean check, `--print-instances` prints the monomorphization report to standard output (nothing else is printed
 by a clean check, so the output is the report). It is the checked program's instances, so it costs no extra compile.
@@ -212,9 +212,9 @@ removed.
 
 Tests: `check_print_instances`.
 
-## INS16. `burdin bloat`
+## INS16. `carrot bloat`
 
-`burdin bloat <target>` builds the program as `burdin build --release` does (`--debug` for the `dev` profile) as one object
+`carrot bloat <target>` builds the program as `carrot build --release` does (`--debug` for the `dev` profile) as one object
 file, reads the size of each symbol in it, and reports where the size comes from. It measures the object, not the linked
 executable, whose total is printed as a reference: linking adds the C library's startup code, which is not the program's.
 A program with errors reports the diagnostics (status 1).
@@ -230,9 +230,9 @@ Tests: `check_bloat`.
   (`std fmt`, `app (root)`).
 - `size per generic function (instances added up)`: the sum of a generic's instances, how many there are, and the largest
   instance, `--top n` of them.
-- `code that is not a source function`: the shared drop and clone glue, the runtime (`burdin_rt_*`), and anything else.
+- `code that is not a source function`: the shared drop and clone glue, the runtime (`carrot_rt_*`), and anything else.
 
-A symbol is a source function when its name is `burdin.<function>` for a function of the program (or a closure), which is
+A symbol is a source function when its name is `carrot.<function>` for a function of the program (or a closure), which is
 how code generation names it; the module is the one the function's file belongs to.
 
 Tests: `check_bloat`.
@@ -254,7 +254,7 @@ the symbol table's `st_size` on ELF, from the distance to the next symbol in the
 field), and from the section sizes and the symbol table on COFF. A file the reader does not recognize is an error (status
 2) that says so.
 
-Tests: the unit tests of `burdin_inspect::object` (synthetic files in each format), `check_bloat` (the format of the
+Tests: the unit tests of `carrot_inspect::object` (synthetic files in each format), `check_bloat` (the format of the
 platform it runs on).
 
 ## Choices that are not obvious
@@ -282,6 +282,6 @@ platform it runs on).
 | INS2-INS5 | the goldens `tests/inspect/golden/expand/*.golden` |
 | INS6 | `check_expand_reparse` over `m17_arguments`, `m19_operators`, `m20_const`, `m21_reflect` |
 | INS7-INS8 | `check_emit`, the unit tests of `driver/src/emit.rs` |
-| INS9-INS11 | `check_asm`, the unit tests of `burdin_inspect::asm` |
-| INS12-INS15 | `check_print_instances`, the unit tests of `burdin_inspect::instances` |
-| INS16-INS19 | `check_bloat`, the unit tests of `burdin_inspect::bloat` and `::object` |
+| INS9-INS11 | `check_asm`, the unit tests of `carrot_inspect::asm` |
+| INS12-INS15 | `check_print_instances`, the unit tests of `carrot_inspect::instances` |
+| INS16-INS19 | `check_bloat`, the unit tests of `carrot_inspect::bloat` and `::object` |

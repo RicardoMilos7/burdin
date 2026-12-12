@@ -13,7 +13,7 @@ application or draw into a `Buffer` when you need a snapshot for a test.
 a completed and remaining track on one row. Both have a default percentage
 label and accept a custom label.
 
-```burdin
+```carrot
 use tui.{Buffer, Gauge, Rect, Widget}
 
 fn main() {
@@ -59,7 +59,7 @@ width and the legend to use up to half its height. Both limits default to
 50%. The chart measures the plot after reserving the block and axes.
 Here the same chart hides the name at 16 columns and shows it at 32.
 
-```burdin
+```carrot
 use tui.{Block, Buffer, Chart, Dataset, Rect, WidgetRef}
 
 fn main() {
@@ -104,7 +104,7 @@ The canvas includes a simplified world coastline. Use longitude and latitude
 in degrees. Call `layer()` before drawing the marker so it replaces the
 coastline dots in its cell. Labels appear above the plotted layers.
 
-```burdin
+```carrot
 use tui.{Buffer, Canvas, Color, Rect, Style, WidgetRef}
 
 fn main() {

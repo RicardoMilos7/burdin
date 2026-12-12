@@ -8,7 +8,7 @@
       "segments": [
         "collections"
       ],
-      "file": "src/collections.bd",
+      "file": "src/collections.ct",
       "root": false,
       "docs": "Containers.",
       "links": [],
@@ -22,7 +22,7 @@
           "docs": "A last-in, first-out stack.",
           "links": [],
           "span": {
-            "file": "src/collections.bd",
+            "file": "src/collections.ct",
             "line": 4,
             "column": 8,
             "end_line": 4,
@@ -38,7 +38,7 @@
               "docs": null,
               "links": [],
               "span": {
-                "file": "src/collections.bd",
+                "file": "src/collections.ct",
                 "line": 5,
                 "column": 5,
                 "end_line": 5,
@@ -59,7 +59,7 @@
               "docs": "An empty stack.",
               "links": [],
               "span": {
-                "file": "src/collections.bd",
+                "file": "src/collections.ct",
                 "line": 10,
                 "column": 8,
                 "end_line": 10,
@@ -77,7 +77,7 @@
               "docs": "Puts a value on top.",
               "links": [],
               "span": {
-                "file": "src/collections.bd",
+                "file": "src/collections.ct",
                 "line": 15,
                 "column": 8,
                 "end_line": 15,
@@ -95,7 +95,7 @@
               "docs": "The sum of the values, for a stack of integers.",
               "links": [],
               "span": {
-                "file": "src/collections.bd",
+                "file": "src/collections.ct",
                 "line": 22,
                 "column": 8,
                 "end_line": 22,
@@ -121,7 +121,7 @@
       "segments": [
         "extras"
       ],
-      "file": "src/extras.bd",
+      "file": "src/extras.ct",
       "root": false,
       "docs": "Extension methods for the other modules' types.",
       "links": [],
@@ -136,7 +136,7 @@
           "docs": "The diameter of a circle.",
           "links": [],
           "span": {
-            "file": "src/extras.bd",
+            "file": "src/extras.ct",
             "line": 6,
             "column": 11,
             "end_line": 6,
@@ -157,7 +157,7 @@
           "docs": null,
           "links": [],
           "span": {
-            "file": "src/extras.bd",
+            "file": "src/extras.ct",
             "line": 10,
             "column": 11,
             "end_line": 10,
@@ -177,7 +177,7 @@
       "segments": [
         "lib"
       ],
-      "file": "src/lib.bd",
+      "file": "src/lib.ct",
       "root": true,
       "docs": "Geometry helpers.\n\nStart with [Circle] and [shapes.Shape]; the failures are in [GeometryError], and [`Circle.area`] is the one\nmethod most programs call. [Stack] holds values.",
       "links": [
@@ -222,7 +222,7 @@
           "docs": "The ratio of a circle's circumference to its diameter.",
           "links": [],
           "span": {
-            "file": "src/lib.bd",
+            "file": "src/lib.ct",
             "line": 11,
             "column": 7,
             "end_line": 11,
@@ -258,7 +258,7 @@
             }
           ],
           "span": {
-            "file": "src/lib.bd",
+            "file": "src/lib.ct",
             "line": 26,
             "column": 4,
             "end_line": 26,
@@ -281,7 +281,7 @@
           "docs": null,
           "links": [],
           "span": {
-            "file": "src/lib.bd",
+            "file": "src/lib.ct",
             "line": 32,
             "column": 4,
             "end_line": 32,
@@ -304,7 +304,7 @@
           "status": "item",
           "target": "shapes.Circle",
           "span": {
-            "file": "src/lib.bd",
+            "file": "src/lib.ct",
             "line": 6,
             "column": 1,
             "end_line": 6,
@@ -317,7 +317,7 @@
           "status": "item",
           "target": "shapes.GeometryError",
           "span": {
-            "file": "src/lib.bd",
+            "file": "src/lib.ct",
             "line": 6,
             "column": 1,
             "end_line": 6,
@@ -330,7 +330,7 @@
           "status": "item",
           "target": "shapes.Point",
           "span": {
-            "file": "src/lib.bd",
+            "file": "src/lib.ct",
             "line": 6,
             "column": 1,
             "end_line": 6,
@@ -343,7 +343,7 @@
           "status": "item",
           "target": "shapes.Shape",
           "span": {
-            "file": "src/lib.bd",
+            "file": "src/lib.ct",
             "line": 6,
             "column": 1,
             "end_line": 6,
@@ -356,7 +356,7 @@
           "status": "item",
           "target": "collections.Stack",
           "span": {
-            "file": "src/lib.bd",
+            "file": "src/lib.ct",
             "line": 7,
             "column": 1,
             "end_line": 7,
@@ -369,7 +369,7 @@
           "status": "module",
           "target": "shapes",
           "span": {
-            "file": "src/lib.bd",
+            "file": "src/lib.ct",
             "line": 8,
             "column": 1,
             "end_line": 8,
@@ -383,7 +383,7 @@
       "segments": [
         "shapes"
       ],
-      "file": "src/shapes.bd",
+      "file": "src/shapes.ct",
       "root": false,
       "docs": "Shapes and what they can do.",
       "links": [],
@@ -397,7 +397,7 @@
           "docs": "A point in the plane.\n\nPoints add component by component: `a + b`.",
           "links": [],
           "span": {
-            "file": "src/shapes.bd",
+            "file": "src/shapes.ct",
             "line": 6,
             "column": 8,
             "end_line": 6,
@@ -413,7 +413,7 @@
               "docs": "The horizontal position.",
               "links": [],
               "span": {
-                "file": "src/shapes.bd",
+                "file": "src/shapes.ct",
                 "line": 8,
                 "column": 5,
                 "end_line": 8,
@@ -431,7 +431,7 @@
               "docs": "The vertical position.",
               "links": [],
               "span": {
-                "file": "src/shapes.bd",
+                "file": "src/shapes.ct",
                 "line": 10,
                 "column": 5,
                 "end_line": 10,
@@ -452,7 +452,7 @@
               "docs": "Makes a point, the `priv` tag left at zero.",
               "links": [],
               "span": {
-                "file": "src/shapes.bd",
+                "file": "src/shapes.ct",
                 "line": 41,
                 "column": 8,
                 "end_line": 41,
@@ -514,7 +514,7 @@
               "docs": "Adds the coordinates.",
               "links": [],
               "span": {
-                "file": "src/shapes.bd",
+                "file": "src/shapes.ct",
                 "line": 68,
                 "column": 8,
                 "end_line": 68,
@@ -532,7 +532,7 @@
               "docs": null,
               "links": [],
               "span": {
-                "file": "src/shapes.bd",
+                "file": "src/shapes.ct",
                 "line": 74,
                 "column": 8,
                 "end_line": 74,
@@ -552,7 +552,7 @@
               "docs": "Doubles both coordinates.",
               "links": [],
               "span": {
-                "file": "src/shapes.bd",
+                "file": "src/shapes.ct",
                 "line": 80,
                 "column": 10,
                 "end_line": 80,
@@ -578,7 +578,7 @@
           "docs": "Why a shape could not be made.",
           "links": [],
           "span": {
-            "file": "src/shapes.bd",
+            "file": "src/shapes.ct",
             "line": 15,
             "column": 12,
             "end_line": 15,
@@ -595,7 +595,7 @@
               "docs": "The radius was below zero.",
               "links": [],
               "span": {
-                "file": "src/shapes.bd",
+                "file": "src/shapes.ct",
                 "line": 17,
                 "column": 5,
                 "end_line": 17,
@@ -613,7 +613,7 @@
               "docs": "The radius was not a number.",
               "links": [],
               "span": {
-                "file": "src/shapes.bd",
+                "file": "src/shapes.ct",
                 "line": 19,
                 "column": 5,
                 "end_line": 19,
@@ -640,7 +640,7 @@
           "docs": "Something with an area.",
           "links": [],
           "span": {
-            "file": "src/shapes.bd",
+            "file": "src/shapes.ct",
             "line": 23,
             "column": 11,
             "end_line": 23,
@@ -658,7 +658,7 @@
               "docs": "The area of the shape.",
               "links": [],
               "span": {
-                "file": "src/shapes.bd",
+                "file": "src/shapes.ct",
                 "line": 25,
                 "column": 8,
                 "end_line": 25,
@@ -676,7 +676,7 @@
               "docs": "A short description, `shape` unless overridden.",
               "links": [],
               "span": {
-                "file": "src/shapes.bd",
+                "file": "src/shapes.ct",
                 "line": 28,
                 "column": 8,
                 "end_line": 28,
@@ -702,7 +702,7 @@
           "docs": "A circle.",
           "links": [],
           "span": {
-            "file": "src/shapes.bd",
+            "file": "src/shapes.ct",
             "line": 34,
             "column": 8,
             "end_line": 34,
@@ -718,7 +718,7 @@
               "docs": "The radius, never negative.",
               "links": [],
               "span": {
-                "file": "src/shapes.bd",
+                "file": "src/shapes.ct",
                 "line": 36,
                 "column": 5,
                 "end_line": 36,
@@ -739,7 +739,7 @@
               "docs": "Makes a circle, or says why it cannot.",
               "links": [],
               "span": {
-                "file": "src/shapes.bd",
+                "file": "src/shapes.ct",
                 "line": 48,
                 "column": 8,
                 "end_line": 48,
@@ -766,7 +766,7 @@
                   "docs": null,
                   "links": [],
                   "span": {
-                    "file": "src/shapes.bd",
+                    "file": "src/shapes.ct",
                     "line": 61,
                     "column": 8,
                     "end_line": 61,
@@ -789,7 +789,7 @@
               "docs": "The diameter of a circle.",
               "links": [],
               "span": {
-                "file": "src/shapes.bd",
+                "file": "src/shapes.ct",
                 "line": 6,
                 "column": 11,
                 "end_line": 6,
@@ -817,7 +817,7 @@
           "docs": "Doubles both coordinates.",
           "links": [],
           "span": {
-            "file": "src/shapes.bd",
+            "file": "src/shapes.ct",
             "line": 80,
             "column": 10,
             "end_line": 80,

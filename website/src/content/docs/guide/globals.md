@@ -7,7 +7,7 @@ A `static` is a variable that belongs to a module rather than to a function. The
 holds its value before `main` runs, and every function in the module can name it. Write it like a `const`, with `static`
 in place of `const`:
 
-```burdin
+```carrot
 static GREETING: str = "hi"
 static PRIMES: [i32; 4] = [2, 3, 5, 7]
 
@@ -23,7 +23,7 @@ A `static` is read-only unless it is written `static mut`, which is covered belo
 The initial value is computed at compile time, by the same rules as a `const`: it may call functions and use constants,
 but it may not name another static. A function that builds a table can fill a static:
 
-```burdin
+```carrot
 fn squares(): [u32; 4] {
     let mut table = [0 as u32; 4]
     let mut i: usize = 0
@@ -46,7 +46,7 @@ fn main() {
 An immutable `static` can be read but not assigned. Reading a `Copy` value copies it. Borrowing one with `&` gives a
 view that lives for the whole program, so a function may return it:
 
-```burdin
+```carrot
 static TABLE: [i32; 3] = [5, 6, 7]
 
 fn second(): &i32 {
@@ -67,7 +67,7 @@ out of a static is `E0101`: a static is never emptied, so its value must be copi
 A `static mut` can be read and written, but only inside an `unsafe` block or an `unsafe` function. Outside one, the
 access is `E0161`, the same as calling an unsafe function:
 
-```burdin
+```carrot
 static mut COUNT: i32 = 0
 
 fn bump(by: i32) {
@@ -105,7 +105,7 @@ that write it at once race, and keeping them from doing so is your job inside th
 - **Atomics and `Mutex` cannot be statics yet.** They cannot be built at compile time, so
   `static COUNT: AtomicI64 = ...` is `E0221`. Pass a counter to the tasks that share it instead, as a `Shared<T>` or an
   atomic value they receive.
-- **`burdin test --interpret` skips tests that use a static.** The interpreter does not model them.
+- **`carrot test --interpret` skips tests that use a static.** The interpreter does not model them.
 
 | Code | Meaning |
 | --- | --- |

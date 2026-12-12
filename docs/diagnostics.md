@@ -1,6 +1,6 @@
 # Diagnostics for tools
 
-`burdin build`, `check`, `run`, `test`, and `lint` print their diagnostics to stderr in the format `--diagnostic-format`
+`carrot build`, `check`, `run`, `test`, and `lint` print their diagnostics to stderr in the format `--diagnostic-format`
 selects.
 This page is the reference for the two formats that tools read: `json`, for editors and scripts, and `sarif`, for CI and
 code-scanning services. The behavior is specified in [`spec/diagnostics.md`](../spec/diagnostics.md) and checked by
@@ -10,7 +10,7 @@ code-scanning services. The behavior is specified in [`spec/diagnostics.md`](../
 | --- | --- | --- |
 | `human` (default) | people | colored when asked, wrapped, with source lines, `^`/`-` underlines, labels, notes, and numbered diff suggestions (`error[E0000]: message`, then `--> path:LINE:COL`) |
 | `short` | the test scripts | exactly one plain line per diagnostic; no notes, no link, no color |
-| `json` | editors, scripts | one version 1 JSON object per line, then a summary object (`check-summary` for `burdin check`) |
+| `json` | editors, scripts | one version 1 JSON object per line, then a summary object (`check-summary` for `carrot check`) |
 | `sarif` | CI, code scanning | one SARIF 2.1.0 log for the whole run |
 
 The human format is the default and is unchanged by the other formats existing. Diagnostics are sorted by file and byte
@@ -24,8 +24,8 @@ keeps the first diagnostics of that order.
 - `"diagnostic"`: one diagnostic.
 - `"summary"`: the last line of a failed `build`, `run`, or `test`: `{"type":"summary","version":1,"errors":2,"shown":2,"limit":null}`.
   `errors` counts every diagnostic, `shown` the ones printed, and `limit` is the `--error-limit` or `null`.
-- `"lint-summary"`: the last line of `burdin lint`: `{"type":"lint-summary","version":1,"warnings":1,"errors":0}`.
-- `"check-summary"`: the last line of `burdin check`, printed on every run that reaches the checks, clean or not:
+- `"lint-summary"`: the last line of `carrot lint`: `{"type":"lint-summary","version":1,"warnings":1,"errors":0}`.
+- `"check-summary"`: the last line of `carrot check`, printed on every run that reaches the checks, clean or not:
   `{"type":"check-summary","version":1,"errors":0,"warnings":0,"shown":0,"limit":null,"files":1,"elapsed_ms":612}`.
   `errors` and `warnings` count each severity, `shown` the diagnostics printed, and `limit` is the `--error-limit` or
   `null`. `files` is the number of source files of the packages that the check read from disk (the embedded standard
@@ -56,7 +56,7 @@ every failing conformance test.
 | `help` | array of strings | advice that is not an edit |
 | `related` | array | `{span, message}`: the notes that have a span, in the shape of the Language Server Protocol's `relatedInformation` |
 | `children` | array | diagnostics that belong to this one: the same fields without `type`, `version`, and `rendered` |
-| `suggestions` | array | `{message, applicability, edits}`: a fix; `applicability` is `"machine"` (safe to apply without review, what `burdin fix` applies), `"maybe-incorrect"` (probably right; never applied automatically), `"has-placeholders"` (the text needs a person), or `"manual"`; `edits` is a list of `{span, replacement}` |
+| `suggestions` | array | `{message, applicability, edits}`: a fix; `applicability` is `"machine"` (safe to apply without review, what `carrot fix` applies), `"maybe-incorrect"` (probably right; never applied automatically), `"has-placeholders"` (the text needs a person), or `"manual"`; `edits` is a list of `{span, replacement}` |
 | `rendered` | string | the human text of this diagnostic: no color, no link, no wrapping |
 
 A suggestion's edits apply together. An edit whose span is empty (`byte_start == byte_end`) inserts its replacement;
@@ -66,7 +66,7 @@ touches two places does not need a new format.
 ### A location
 
 ```json
-{"file":"multi.bd","line":21,"column":18,"end_line":21,"end_column":23,"byte_start":262,"byte_end":271,
+{"file":"multi.ct","line":21,"column":18,"end_line":21,"end_column":23,"byte_start":262,"byte_end":271,
  "utf8_column":18,"utf16_column":18,"end_utf8_column":27,"end_utf16_column":24}
 ```
 
@@ -91,7 +91,7 @@ is then documented here beside the new one. A reader should ignore a field it do
 ### Reading it
 
 ```
-$ burdin build bad.bd --diagnostic-format json 2>&1 | python3 -c "
+$ carrot build bad.ct --diagnostic-format json 2>&1 | python3 -c "
 import json, sys
 for line in sys.stdin:
     if line.startswith('{'):
@@ -118,28 +118,28 @@ The link is in every format that has room for one:
   same with or without the link. `FORCE_HYPERLINK=1` turns it on and `FORCE_HYPERLINK=0` turns it off; otherwise the
   driver turns it on for the terminals known to support it (Windows Terminal, iTerm2, WezTerm, VS Code, Ghostty, kitty,
   Alacritty, foot, VTE-based terminals 0.50 and later, Konsole) and not inside `tmux` or `screen` or on a `dumb`
-  terminal. Without color there is no hyperlink; `burdin explain <code>` is how a plain terminal reads the entry, and it
+  terminal. Without color there is no hyperlink; `carrot explain <code>` is how a plain terminal reads the entry, and it
   prints the address too;
 - `short`: none. It is exactly one line of the form the test scripts parse.
 
 ## SARIF
 
 `--diagnostic-format sarif` prints one [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html)
-log on stderr. `burdin build`, `burdin check`, and `burdin lint` write the log even when they found nothing (an empty `results` and
+log on stderr. `carrot build`, `carrot check`, and `carrot lint` write the log even when they found nothing (an empty `results` and
 `"executionSuccessful": true`), so a CI job always has a file to upload; `run` and `test` write one only when the
 compilation reported something. Nothing else is written to the stream after the log: no summary line and no hint.
-`burdin fmt` does not support the format, because it reports file by file.
+`carrot fmt` does not support the format, because it reports file by file.
 
 ```
-burdin build . --diagnostic-format sarif 2> burdin.sarif
-burdin lint . --diagnostic-format sarif 2> burdin-lint.sarif
+carrot build . --diagnostic-format sarif 2> carrot.sarif
+carrot lint . --diagnostic-format sarif 2> carrot-lint.sarif
 ```
 
 The log has one run:
 
 | SARIF | Content |
 | --- | --- |
-| `tool.driver` | `name` `burdin`, the compiler's `version`, `informationUri` |
+| `tool.driver` | `name` `carrot`, the compiler's `version`, `informationUri` |
 | `tool.driver.rules` | every error code of the registry and every lint: `id`, `name` (the entry's title, or the lint's name), `shortDescription`, `helpUri` (the link above), and `help` naming the entry in `docs/error-codes.md` |
 | `columnKind` | `unicodeCodePoints`: columns count the same characters as `column` in the JSON format |
 | `results[]` | one result for each diagnostic, in the sorted order: `ruleId`, `ruleIndex`, `level` (`error` or `warning`), `message.text` |
@@ -165,6 +165,6 @@ it and keeps a golden copy of the results for a fixture with a moved value, a mi
 
 - `tests/check_diagnostics.py`: the schema against every failing conformance test, the goldens
   (`tests/diagnostics/multi.golden.json`, `multi.golden.sarif`, `composite.golden.json`), the columns in all three
-  units, SARIF for `build` and `lint`, and the hyperlinks (`BURDIN_UPDATE_GOLDEN=1` rewrites the goldens).
-- `tests/check_error_docs.py`: the link scheme, the `url` of every diagnostic of every example, and `burdin explain`.
-- The unit tests of `crates/burdin_diag` (`json.rs`, `sarif.rs`, and the rendering tests in `lib.rs`).
+  units, SARIF for `build` and `lint`, and the hyperlinks (`CARROT_UPDATE_GOLDEN=1` rewrites the goldens).
+- `tests/check_error_docs.py`: the link scheme, the `url` of every diagnostic of every example, and `carrot explain`.
+- The unit tests of `crates/carrot_diag` (`json.rs`, `sarif.rs`, and the rendering tests in `lib.rs`).

@@ -1,0 +1,1218 @@
+// Tasks and the work-stealing scheduler (spec/tasks.md).
+//
+// A task is a closure that runs on its own stack, a stackful coroutine. A pool of worker threads, one per processor,
+// runs the tasks: each worker has a queue of ready tasks, an idle worker takes from the shared queue and then steals
+// from the other workers, and a worker with nothing to do sleeps until work arrives. A task gives its worker back
+// when it finishes, when it waits for another task (`join`, the end of a `scope`), and when it calls `yield`.
+//
+// The scheduler is Carrot code over the runtime's small primitives for threads, locks, and execution contexts
+// (`__thread_start`, `__mutex_*`, `__cond_*`, `__ctx_*`, and the two slots `__tls_*` and `__global_*`). Its records
+// are `repr(C)` structs of integers and raw pointers behind `CPtr`, so nothing in them needs a destructor.
+
+use marker.{Send, Sync}
+use option.take
+
+// The scheduler lives as long as the process, so its records come straight from the C allocator instead of the
+// program's allocator: the leak check of `carrot test` reports what a test left behind, and the scheduler is not part
+// of any test. Task records, results, and stacks are allocated and freed per task and stay checked.
+extern "C" {
+    priv fn calloc(count: usize, size: usize): CPtr<u8>
+}
+
+/// The usable stack of a task, in bytes. The system reserves it as address space and commits pages as they are
+/// touched, and a guard region below it turns an overflow into a clean abort (spec/tasks.md, TK3).
+priv const TASK_STACK: usize = 262144
+/// What a task asked its worker to do when it switched back to it.
+priv const ACTION_YIELD: usize = 1
+/// The task is waiting for an event and must not run until something wakes it.
+priv const ACTION_PARK: usize = 2
+/// The task has returned, so its worker drops it and its stack.
+priv const ACTION_DONE: usize = 3
+/// Every Nth pick, a worker looks at the shared queue before its own, so tasks that were spawned from outside the
+/// pool cannot starve behind a busy worker.
+priv const FAIRNESS: usize = 61
+
+/// A task's record. A task spawned with a handle has the slot for its result right after the record, in the same
+/// allocation. `next` links the record into a queue.
+priv struct Task repr(C) {
+    next: CPtr<Task>,
+    ctx: CPtr<u8>,
+    /// The task that is parked waiting for this one to finish, or null.
+    waiter: CPtr<Task>,
+    /// The scope the task belongs to, or null.
+    scope: CPtr<ScopeState>,
+    done: usize,
+    /// The result is in the slot.
+    stored: usize,
+    /// The handle is gone: nobody will read the result.
+    detached: usize,
+    /// Owners of the record: the scheduler until the task finishes, and the handle until it is joined or dropped.
+    refs: usize,
+}
+
+/// A first-in first-out queue of tasks, with its own lock.
+priv struct Queue repr(C) {
+    lock: CPtr<u8>,
+    head: CPtr<Task>,
+    tail: CPtr<Task>,
+    len: usize,
+}
+
+/// A worker thread's record. `main_ctx` must stay the first field: the runtime switches to it when a task's body
+/// returns (spec/tasks.md, TK2).
+priv struct Worker repr(C) {
+    main_ctx: CPtr<u8>,
+    id: usize,
+    sched: CPtr<Sched>,
+    queue: CPtr<Queue>,
+    /// The task this worker is running, or null while it is in its own loop.
+    current: CPtr<Task>,
+    action: usize,
+    /// The lock to release once the task that parked has switched away.
+    unlock: CPtr<u8>,
+    tick: usize,
+}
+
+/// The scheduler: the workers, the shared queue, and the locks. `state_lock` guards every task's `done`, `waiter`,
+/// `stored`, `detached`, and `refs`, and every scope's counters. `park_lock` and `park_cv` put idle workers to sleep.
+priv struct Sched repr(C) {
+    count: usize,
+    workers: CPtr<CPtr<Worker>>,
+    shared: CPtr<Queue>,
+    state_lock: CPtr<u8>,
+    done_cv: CPtr<u8>,
+    park_lock: CPtr<u8>,
+    park_cv: CPtr<u8>,
+    sleepers: usize,
+    /// How many worker threads have claimed their record.
+    started: usize,
+    /// Counts every change to any channel (a value queued or taken, a close), under `state_lock`. A `select` reads
+    /// it before it looks at its cases, so a change between the look and the wait is never missed (channel.ct).
+    epoch: usize,
+}
+
+/// The state of a `scope`: how many of its tasks have not finished, and the task waiting for them.
+priv struct ScopeState repr(C) {
+    pending: usize,
+    waiter: CPtr<Task>,
+}
+
+// ---- configuration and start ---------------------------------------------------------------------------------
+
+/// Sets the number of worker threads the scheduler will use. It must be called before the first task is spawned: it
+/// panics when the scheduler is already running. The default is the number of processors, and at least two.
+///
+/// ```
+/// task.set_workers(2)
+/// let h = task.spawn(|| 3)
+/// assert_eq(h.join(), 3)
+/// ```
+fn set_workers(count: usize) {
+    unsafe {
+        __spin_lock()
+        if !__global_get().is_null() {
+            __spin_unlock()
+            panic("set_workers: the scheduler is already running")
+        }
+        if count == 0 {
+            __spin_unlock()
+            panic("set_workers: at least one worker is needed")
+        }
+        __config_set(count)
+        __spin_unlock()
+    }
+}
+
+/// The scheduler, started on first use.
+priv fn scheduler(): CPtr<Sched> {
+    unsafe {
+        let existing = __global_get() as CPtr<Sched>
+        if !existing.is_null() {
+            return existing
+        }
+        __spin_lock()
+        let again = __global_get() as CPtr<Sched>
+        if !again.is_null() {
+            __spin_unlock()
+            return again
+        }
+        let s = calloc(1, Sched.size()) as CPtr<Sched>
+        let mut count = __config_get()
+        if count == 0 {
+            count = __cpu_count()
+            if count < 2 {
+                count = 2
+            }
+            if count > 64 {
+                count = 64
+            }
+        }
+        (*s).count = count
+        (*s).workers = calloc(count, 8) as CPtr<CPtr<Worker>>
+        (*s).shared = new_queue()
+        (*s).state_lock = __mutex_new()
+        (*s).done_cv = __cond_new()
+        (*s).park_lock = __mutex_new()
+        (*s).park_cv = __cond_new()
+        (*s).sleepers = 0
+        (*s).started = 0
+        (*s).epoch = 0
+        let mut i: usize = 0
+        while i < count {
+            let w = calloc(1, Worker.size()) as CPtr<Worker>
+            (*w).main_ctx = CPtr.null()
+            (*w).id = i
+            (*w).sched = s
+            (*w).queue = new_queue()
+            (*w).current = CPtr.null()
+            (*w).action = 0
+            (*w).unlock = CPtr.null()
+            (*w).tick = i
+            *((*s).workers + i) = w
+            i = i + 1
+        }
+        __global_set(s as CPtr<u8>)
+        // The thread's closure captures nothing, so it has no environment that would stay allocated for as long as the
+        // thread runs; each thread claims the next worker record itself.
+        i = 0
+        while i < count {
+            __thread_start(|| { worker_start() })
+            i = i + 1
+        }
+        __spin_unlock()
+        s
+    }
+}
+
+priv fn new_queue(): CPtr<Queue> {
+    unsafe {
+        let q = calloc(1, Queue.size()) as CPtr<Queue>
+        (*q).lock = __mutex_new()
+        (*q).head = CPtr.null()
+        (*q).tail = CPtr.null()
+        (*q).len = 0
+        q
+    }
+}
+
+// ---- queues ------------------------------------------------------------------------------------------------
+
+priv fn push(q: CPtr<Queue>, t: CPtr<Task>) {
+    unsafe {
+        __mutex_lock((*q).lock)
+        (*t).next = CPtr.null()
+        if (*q).tail.is_null() {
+            (*q).head = t
+        } else {
+            (*(*q).tail).next = t
+        }
+        (*q).tail = t
+        (*q).len = (*q).len + 1
+        __mutex_unlock((*q).lock)
+    }
+}
+
+priv fn pop_queue(q: CPtr<Queue>): CPtr<Task> {
+    unsafe {
+        __mutex_lock((*q).lock)
+        let t = (*q).head
+        if !t.is_null() {
+            (*q).head = (*t).next
+            if (*q).head.is_null() {
+                (*q).tail = CPtr.null()
+            }
+            (*q).len = (*q).len - 1
+            (*t).next = CPtr.null()
+        }
+        __mutex_unlock((*q).lock)
+        t
+    }
+}
+
+// ---- the workers ---------------------------------------------------------------------------------------------
+
+/// Wakes one sleeping worker, if there is one. A task is always queued before this runs, and a worker that is about
+/// to sleep registers under `park_lock` and then looks at every queue, so a wake-up cannot be lost.
+priv fn wake_one(s: CPtr<Sched>) {
+    unsafe {
+        __mutex_lock((*s).park_lock)
+        if (*s).sleepers > 0 {
+            __cond_signal((*s).park_cv)
+        }
+        __mutex_unlock((*s).park_lock)
+    }
+}
+
+/// Makes a task ready to run. A worker puts it on its own queue, any other thread on the shared one.
+priv fn ready(s: CPtr<Sched>, t: CPtr<Task>) {
+    unsafe {
+        let w = __tls_get() as CPtr<Worker>
+        if w.is_null() {
+            push((*s).shared, t)
+        } else {
+            push((*w).queue, t)
+        }
+        wake_one(s)
+    }
+}
+
+/// A task for the worker `w`: its own queue, the shared queue, then another worker's queue.
+priv fn find(w: CPtr<Worker>): CPtr<Task> {
+    unsafe {
+        let s = (*w).sched
+        (*w).tick = (*w).tick + 1
+        if (*w).tick % FAIRNESS == 0 {
+            let t = pop_queue((*s).shared)
+            if !t.is_null() {
+                return t
+            }
+        }
+        let local = pop_queue((*w).queue)
+        if !local.is_null() {
+            return local
+        }
+        let shared = pop_queue((*s).shared)
+        if !shared.is_null() {
+            return shared
+        }
+        let mut i: usize = 1
+        while i < (*s).count {
+            let victim = *((*s).workers + (((*w).id + i) % (*s).count))
+            let stolen = pop_queue((*victim).queue)
+            if !stolen.is_null() {
+                return stolen
+            }
+            i = i + 1
+        }
+        CPtr.null()
+    }
+}
+
+/// Waits until there is a task for `w`.
+priv fn next(w: CPtr<Worker>): CPtr<Task> {
+    unsafe {
+        let s = (*w).sched
+        loop {
+            let t = find(w)
+            if !t.is_null() {
+                return t
+            }
+            __mutex_lock((*s).park_lock)
+            (*s).sleepers = (*s).sleepers + 1
+            // Registered as a sleeper: a task queued from now on signals, and one queued before is seen here.
+            let t = find(w)
+            if !t.is_null() {
+                (*s).sleepers = (*s).sleepers - 1
+                __mutex_unlock((*s).park_lock)
+                return t
+            }
+            __cond_wait((*s).park_cv, (*s).park_lock)
+            (*s).sleepers = (*s).sleepers - 1
+            __mutex_unlock((*s).park_lock)
+        }
+    }
+}
+
+/// The first thing a worker thread does: claim the next unclaimed worker record and run it.
+priv fn worker_start() {
+    unsafe {
+        let s = __global_get() as CPtr<Sched>
+        __mutex_lock((*s).state_lock)
+        let w = *((*s).workers + (*s).started)
+        (*s).started = (*s).started + 1
+        __mutex_unlock((*s).state_lock)
+        worker_main(w)
+    }
+}
+
+/// A worker thread: take a task, run it until it switches back, then do what it asked for.
+priv fn worker_main(w: CPtr<Worker>) {
+    unsafe {
+        let s = (*w).sched
+        (*w).main_ctx = __ctx_main()
+        __tls_set(w as CPtr<u8>)
+        loop {
+            let t = next(w)
+            (*w).current = t
+            (*w).action = 0
+            __ctx_switch((*w).main_ctx, (*t).ctx)
+            (*w).current = CPtr.null()
+            let action = (*w).action
+            if action == ACTION_YIELD {
+                // The shared queue is first in, first out across every task that yielded or was spawned from outside
+                // the pool, so a task that yields goes behind the others instead of being picked again at once.
+                push((*s).shared, t)
+                wake_one(s)
+            } else if action == ACTION_PARK {
+                __mutex_unlock((*w).unlock)
+            } else if action == ACTION_DONE {
+                finish(w, t)
+            } else {
+                panic("scheduler: a task switched back without saying why")
+            }
+        }
+    }
+}
+
+/// Ends a task: frees its stack, wakes whoever waits for it, and releases the scheduler's share of the record.
+priv fn finish(w: CPtr<Worker>, t: CPtr<Task>) {
+    unsafe {
+        let s = (*w).sched
+        __ctx_free((*t).ctx)
+        (*t).ctx = CPtr.null()
+        __mutex_lock((*s).state_lock)
+        (*t).done = 1
+        let waiter = (*t).waiter
+        (*t).waiter = CPtr.null()
+        let mut scope_waiter: CPtr<Task> = CPtr.null()
+        if !(*t).scope.is_null() {
+            let sc = (*t).scope
+            (*sc).pending = (*sc).pending - 1
+            if (*sc).pending == 0 {
+                scope_waiter = (*sc).waiter
+                (*sc).waiter = CPtr.null()
+            }
+        }
+        (*t).refs = (*t).refs - 1
+        let last = (*t).refs == 0
+        // The record is freed before anyone is told the task finished. A waiter that wakes (a scope's task, or the
+        // thread waiting on the condition variable) may run a leak check at once, and the record must already be
+        // gone. Only a scope waiter can wake when this is the last reference, and it does not read the record.
+        if last {
+            __dealloc(t as CPtr<u8>, 0, 8)
+        }
+        __cond_broadcast((*s).done_cv)
+        __mutex_unlock((*s).state_lock)
+        if !waiter.is_null() {
+            ready(s, waiter)
+        }
+        if !scope_waiter.is_null() {
+            ready(s, scope_waiter)
+        }
+    }
+}
+
+// ---- what a task can do ----------------------------------------------------------------------------------------
+
+/// The worker running the calling code, or null when the caller is not a task.
+priv fn current_worker(): CPtr<Worker> {
+    unsafe {
+        let w = __tls_get() as CPtr<Worker>
+        if w.is_null() {
+            return w
+        }
+        if (*w).current.is_null() {
+            return CPtr.null()
+        }
+        w
+    }
+}
+
+/// Switches from the running task back to its worker with `action`; returns when the task is resumed, possibly on
+/// another worker.
+priv fn switch_out(w: CPtr<Worker>, action: usize, unlock: CPtr<u8>) {
+    unsafe {
+        let t = (*w).current
+        (*w).action = action
+        (*w).unlock = unlock
+        __ctx_switch((*t).ctx, (*w).main_ctx)
+    }
+}
+
+/// Gives the worker to another task. The caller is queued behind the tasks that are ready, and nothing is promised
+/// about when it runs again. Outside a task it yields the thread.
+///
+/// ```
+/// let h = task.spawn(|| 5)
+/// task.yield()
+/// assert_eq(h.join(), 5)
+/// ```
+fn yield() {
+    unsafe {
+        let w = current_worker()
+        if w.is_null() {
+            __thread_yield()
+        } else {
+            switch_out(w, ACTION_YIELD, CPtr.null())
+        }
+    }
+}
+
+/// Starts a task: gives it a stack and puts it in a queue. `body` runs on the task's stack; when it returns the task
+/// is finished by its worker.
+priv fn start(t: CPtr<Task>, body: FnOnce(): ()) {
+    unsafe {
+        let s = scheduler()
+        (*t).ctx = __ctx_new(TASK_STACK, || {
+            unsafe {
+                body()
+                let w = __tls_get() as CPtr<Worker>
+                (*w).action = ACTION_DONE
+            }
+        })
+        ready(s, t)
+    }
+}
+
+/// A fresh task record with `extra` bytes after it, for the result slot.
+priv fn new_task(extra: usize): CPtr<Task> {
+    unsafe {
+        let t = __alloc(Task.size() + extra, 8) as CPtr<Task>
+        (*t).next = CPtr.null()
+        (*t).ctx = CPtr.null()
+        (*t).waiter = CPtr.null()
+        (*t).scope = CPtr.null()
+        (*t).done = 0
+        (*t).stored = 0
+        (*t).detached = 0
+        (*t).refs = 2
+        t
+    }
+}
+
+/// Parks the running task until the lock of `unlock` is released by its worker, which happens after the task has
+/// switched away. The caller holds `unlock` and has recorded itself where a waker will find it.
+priv fn park(w: CPtr<Worker>, unlock: CPtr<u8>) {
+    unsafe { switch_out(w, ACTION_PARK, unlock) }
+}
+
+// ---- spawn and join ---------------------------------------------------------------------------------------------
+
+/// The handle of a task spawned by `spawn`. `join` waits for the task and returns its result. Dropping the handle
+/// detaches the task: it keeps running and its result is dropped.
+///
+/// ```
+/// let h = task.spawn(|| 3 * 3)
+/// assert_eq(h.join(), 9)
+/// ```
+struct JoinHandle<T> {
+    task: CPtr<u8>,
+    joined: bool,
+}
+
+/// Runs `f` as a task on the scheduler and returns its handle. The closure moves its captures into the task, and the
+/// task ends when `f` returns. A panic in the task aborts the process. The closure and its result move to another
+/// thread, so both must be `Send` (spec/shared.md, SH4).
+///
+/// ```
+/// let h = task.spawn(|| 2 + 2)
+/// assert_eq(h.join(), 4)
+/// ```
+fn spawn<T: Send, F: FnOnce(): T + Send>(f: F): JoinHandle<T> {
+    unsafe {
+        let t = new_task(Option<T>.size())
+        // The result slot holds `None` until the task stores its value. It is written byte by byte from a real
+        // `None`, because assigning through a raw pointer would first drop whatever the memory held.
+        let slot = ((t as CPtr<u8>) + Task.size()) as CPtr<Option<T>>
+        let empty: Option<T> = Option.None
+        let src = (&empty) as CPtr<u8>
+        let dst = slot as CPtr<u8>
+        let mut i: usize = 0
+        while i < Option<T>.size() {
+            *(dst + i) = *(src + i)
+            i = i + 1
+        }
+        start(t, || {
+            unsafe {
+                let value = f()
+                let s = scheduler()
+                __mutex_lock((*s).state_lock)
+                if (*t).detached == 1 {
+                    __mutex_unlock((*s).state_lock)
+                } else {
+                    *slot = Option.Some(value)
+                    (*t).stored = 1
+                    __mutex_unlock((*s).state_lock)
+                }
+            }
+        })
+        JoinHandle { task: t as CPtr<u8>, joined: false }
+    }
+}
+
+JoinHandle<T> {
+    /// Waits for the task to finish and returns what it returned. Inside a task this parks the task, so its worker
+    /// runs others; on another thread it blocks the thread.
+    ///
+    /// ```
+    /// let h = task.spawn(|| String.from("x"))
+    /// assert_eq(h.join(), String.from("x"))
+    /// ```
+    fn join(self): T {
+        let mut me = self
+        unsafe {
+            let t = me.task as CPtr<Task>
+            let slot = (me.task + Task.size()) as CPtr<Option<T>>
+            let s = scheduler()
+            loop {
+                __mutex_lock((*s).state_lock)
+                if (*t).done == 1 {
+                    break
+                }
+                let w = current_worker()
+                if w.is_null() {
+                    __cond_wait((*s).done_cv, (*s).state_lock)
+                    __mutex_unlock((*s).state_lock)
+                } else {
+                    (*t).waiter = (*w).current
+                    park(w, (*s).state_lock)
+                }
+            }
+            let value = (*slot).take()
+            (*t).refs = (*t).refs - 1
+            let last = (*t).refs == 0
+            __mutex_unlock((*s).state_lock)
+            if last {
+                __dealloc(me.task, 0, 8)
+            }
+            me.joined = true
+            match value {
+                Option.Some(v) => v,
+                Option.None => panic("task: it finished without a result"),
+            }
+        }
+    }
+
+    /// Whether the task has finished.
+    ///
+    /// ```
+    /// let h = task.spawn(|| 1)
+    /// while !h.is_finished() {
+    ///     task.yield()
+    /// }
+    /// assert_eq(h.join(), 1)
+    /// ```
+    fn is_finished(&self): bool {
+        unsafe {
+            let t = self.task as CPtr<Task>
+            let s = scheduler()
+            __mutex_lock((*s).state_lock)
+            let done = (*t).done == 1
+            __mutex_unlock((*s).state_lock)
+            done
+        }
+    }
+}
+
+// The handle moves between tasks, and its `is_finished` may be called from several at once; both are safe when the result
+// may move (spec/shared.md, SH5).
+unsafe JoinHandle<T> : Send where T: Send {}
+
+unsafe JoinHandle<T> : Sync where T: Send {}
+
+JoinHandle<T> : Drop {
+    fn drop(&mut self) {
+        if self.joined {
+            return
+        }
+        unsafe {
+            let t = self.task as CPtr<Task>
+            let slot = (self.task + Task.size()) as CPtr<Option<T>>
+            let s = scheduler()
+            __mutex_lock((*s).state_lock)
+            let mut _leftover: Option<T> = Option.None
+            if (*t).stored == 1 {
+                _leftover = (*slot).take()
+            } else {
+                (*t).detached = 1
+            }
+            (*t).refs = (*t).refs - 1
+            let last = (*t).refs == 0
+            __mutex_unlock((*s).state_lock)
+            if last {
+                __dealloc(self.task, 0, 8)
+            }
+        }
+    }
+}
+
+// ---- scoped tasks -----------------------------------------------------------------------------------------------
+
+/// The handle `scope` gives its body. `spawn` starts a task that may borrow places of the code around the scope, and
+/// `scope` does not return until every task started through the handle has finished (spec/tasks.md, TK7).
+///
+/// ```
+/// let base = 10
+/// let total = task.scope(|s| {
+///     s.spawn(|| { assert(base > 0) })
+///     base + 1
+/// })
+/// assert_eq(total, 11)
+/// ```
+struct Scope {
+    state: CPtr<u8>,
+}
+
+/// Runs `f` with a handle for starting scoped tasks, then waits for all of them. The tasks may borrow what `f` may
+/// borrow, because they cannot outlive the scope; the compiler keeps what a task borrows unavailable to the rest of
+/// `f` until `f` ends. Returns what `f` returns.
+///
+/// ```
+/// let base = 10
+/// let total = task.scope(|s| {
+///     s.spawn(|| { assert(base > 0) })
+///     base + 1
+/// })
+/// assert_eq(total, 11)
+/// ```
+fn scope<R, F: FnMut(Scope): R>(f: F): R {
+    unsafe {
+        let state = __alloc(ScopeState.size(), 8) as CPtr<ScopeState>
+        (*state).pending = 0
+        (*state).waiter = CPtr.null()
+        let mut body = f
+        let result = body(Scope { state: state as CPtr<u8> })
+        scope_wait(state)
+        __dealloc(state as CPtr<u8>, 0, 8)
+        result
+    }
+}
+
+// A scope handle is shared by the tasks of its scope, which start nested tasks through it; the scheduler's lock guards
+// the count it updates.
+unsafe Scope : Send {}
+
+unsafe Scope : Sync {}
+
+Scope {
+    /// Starts a task that runs `f`. Unlike `spawn`, `f` may borrow: the scope waits for the task, so the borrowed
+    /// places outlive it. Two tasks (or a task and the rest of the scope body) cannot use the same place unless
+    /// both only read it; the compiler checks that with the same rules as two closures in one function.
+    ///
+    /// ```
+    /// let base = 10
+    /// let total = task.scope(|s| {
+    ///     s.spawn(|| { assert(base > 0) })
+    ///     base + 1
+    /// })
+    /// assert_eq(total, 11)
+    /// ```
+    fn spawn<F: FnMut(): () + Send>(&self, f: F) {
+        unsafe { spawn_scoped(self.state as CPtr<ScopeState>, __closure_own(f)) }
+    }
+}
+
+/// Starts a task that belongs to the scope `state`.
+priv fn spawn_scoped(state: CPtr<ScopeState>, body: FnOnce(): ()) {
+    unsafe {
+        let s = scheduler()
+        let t = new_task(0)
+        (*t).refs = 1
+        (*t).scope = state
+        __mutex_lock((*s).state_lock)
+        (*state).pending = (*state).pending + 1
+        __mutex_unlock((*s).state_lock)
+        start(t, body)
+    }
+}
+
+/// Waits until every task of the scope has finished.
+priv fn scope_wait(state: CPtr<ScopeState>) {
+    unsafe {
+        let s = scheduler()
+        loop {
+            __mutex_lock((*s).state_lock)
+            if (*state).pending == 0 {
+                break
+            }
+            let w = current_worker()
+            if w.is_null() {
+                __cond_wait((*s).done_cv, (*s).state_lock)
+                __mutex_unlock((*s).state_lock)
+            } else {
+                (*state).waiter = (*w).current
+                park(w, (*s).state_lock)
+            }
+        }
+        __mutex_unlock((*s).state_lock)
+    }
+}
+
+// ---- waiting for a channel ---------------------------------------------------------------------------------------
+//
+// The channels of channel.ct keep their state under the scheduler's `state_lock` and wait through these functions. A
+// waiter is a task or a thread that is blocked until something it watches changes. They are public only because
+// another module calls them; they are not part of the surface a program uses (spec/tasks.md, CH10).
+
+/// A blocked task or thread. `task` is the parked task, or null when the waiter is a thread or is not parked.
+/// `notified` is set by whoever wakes it. Both are guarded by `state_lock`.
+priv struct Waiter repr(C) {
+    task: CPtr<u8>,
+    notified: usize,
+}
+
+/// A fresh waiter, not notified.
+priv fn waiter_new(): CPtr<Waiter> {
+    unsafe {
+        let w = __alloc(Waiter.size(), 8) as CPtr<Waiter>
+        (*w).task = CPtr.null()
+        (*w).notified = 0
+        w
+    }
+}
+
+priv fn waiter_free(w: CPtr<Waiter>) {
+    unsafe { __dealloc(w as CPtr<u8>, Waiter.size(), 8) }
+}
+
+/// Takes the lock that guards every channel and every waiter.
+priv fn sched_lock() {
+    unsafe { __mutex_lock((*scheduler()).state_lock) }
+}
+
+priv fn sched_unlock() {
+    unsafe { __mutex_unlock((*scheduler()).state_lock) }
+}
+
+/// The channel change counter. The lock must be held.
+priv fn sched_epoch(): usize {
+    unsafe { (*scheduler()).epoch }
+}
+
+/// Counts one change to a channel. The lock must be held.
+priv fn sched_bump() {
+    unsafe {
+        let s = scheduler()
+        (*s).epoch = (*s).epoch + 1
+    }
+}
+
+/// Blocks the caller until `waiter_notify` is called for `w`. The lock must be held; it is released before the
+/// caller blocks and is not held when this returns. A waiter that was notified already does not block. In a task this
+/// parks the task, so its worker runs others; on another thread it blocks the thread.
+priv fn waiter_block(w: CPtr<Waiter>) {
+    unsafe {
+        let s = scheduler()
+        if (*w).notified == 1 {
+            __mutex_unlock((*s).state_lock)
+            return
+        }
+        let worker = current_worker()
+        if worker.is_null() {
+            while (*w).notified == 0 {
+                __cond_wait((*s).done_cv, (*s).state_lock)
+            }
+            __mutex_unlock((*s).state_lock)
+        } else {
+            (*w).task = (*worker).current as CPtr<u8>
+            park(worker, (*s).state_lock)
+        }
+    }
+}
+
+/// Wakes the waiter `w` once: a parked task is made ready, a blocked thread is signalled. A waiter that is already
+/// notified is left alone, so a task is never queued twice. The lock must be held.
+priv fn waiter_notify(w: CPtr<Waiter>) {
+    unsafe {
+        if (*w).notified == 1 {
+            return
+        }
+        (*w).notified = 1
+        let s = scheduler()
+        let t = (*w).task as CPtr<Task>
+        if t.is_null() {
+            __cond_broadcast((*s).done_cv)
+        } else {
+            (*w).task = CPtr.null()
+            ready(s, t)
+        }
+    }
+}
+
+// ---- deterministic testing scheduler (#1224) -----------------------------------------------------------------
+
+priv static mut DET_ENABLED: u64 = 0
+priv static mut DET_SEED: u64 = 0
+priv static mut DET_RNG: u64 = 0
+priv static mut DET_SWITCHES: u64 = 0
+
+/// Enables single-threaded, seed-controlled task scheduling for `#[deterministic]` tests (#1224).
+/// Must be called before the first task is spawned; forces 1 worker thread and initializes the deterministic
+/// schedule PRNG with `seed`.
+///
+/// ```carrot,no_run
+/// use std.task.enable_deterministic
+/// enable_deterministic(42)
+/// ```
+fn enable_deterministic(seed: u64) {
+    let fallback: u64 = 0x9e3779b97f4a7c15
+    let s = if seed == 0 { fallback } else { seed }
+    unsafe {
+        DET_ENABLED = 1
+        DET_SEED = s
+        DET_RNG = s
+        DET_SWITCHES = 0
+        __spin_lock()
+        if __global_get().is_null() {
+            __config_set(1)
+        }
+        __spin_unlock()
+    }
+}
+
+/// Returns the active deterministic schedule seed, or `0` when deterministic mode is inactive (#1224).
+///
+/// ```
+/// use std.task.deterministic_seed
+/// let _ = deterministic_seed()
+/// ```
+fn deterministic_seed(): u64 {
+    unsafe { DET_SEED }
+}
+
+/// Returns whether deterministic scheduling mode is currently active (#1224).
+///
+/// ```
+/// use std.task.is_deterministic
+/// assert(!is_deterministic())
+/// ```
+fn is_deterministic(): bool {
+    unsafe { DET_ENABLED != 0 }
+}
+
+/// Draws the next deterministic scheduling choice from the SplitMix64 state (#1224).
+///
+/// ```
+/// use std.task.deterministic_next
+/// let _ = deterministic_next()
+/// ```
+fn deterministic_next(): u64 {
+    unsafe {
+        DET_RNG = DET_RNG.wrapping_add(0x9e3779b97f4a7c15)
+        let mut z = DET_RNG
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9)
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb)
+        z ^ (z >> 31)
+    }
+}
+
+/// Yields the current task while recording a deterministic switch event (#1224).
+///
+/// ```carrot,no_run
+/// use std.task.deterministic_yield
+/// deterministic_yield()
+/// ```
+fn deterministic_yield() {
+    unsafe {
+        if DET_ENABLED != 0 {
+            DET_SWITCHES = DET_SWITCHES + 1
+        }
+    }
+    yield()
+}
+
+/// Summary of the deterministic schedule executed so far (seed and switch count, #1224).
+///
+/// ```
+/// use std.task.deterministic_trace
+/// assert(deterministic_trace().contains("seed="))
+/// ```
+fn deterministic_trace(): String {
+    unsafe { format("deterministic schedule (seed={}, switches={})", DET_SEED, DET_SWITCHES) }
+}
+
+// Tests moved from tests/s2_tasks (issue #1145).
+
+// A task that waits for another by yielding in a loop must not keep the only worker to itself: the task it waits for is
+// queued and runs while the waiter is at the back of the line.
+
+test "fairness yield wait" {
+    task.set_workers(1)
+    let outer = task.spawn(|| {
+        let inner = task.spawn(|| 5)
+        while !inner.is_finished() {
+            task.yield()
+        }
+        inner.join()
+    })
+    testout.line(format("waited, then {}", outer.join()))
+    assert_eq(testout.taken(), testout.lines(["waited, then 5"]))?
+}
+
+// Between two round trips every worker has nothing to do and goes to sleep, and the next spawn from the main thread has
+// to wake one. A wake-up that was lost would leave this program waiting forever.
+
+test "idle wakeup" {
+    task.set_workers(3)
+    let mut total: i64 = 0
+    let mut i: i64 = 0
+    while i < 3000 {
+        let n = i
+        let h = task.spawn(|| n + 1)
+        total = total + h.join() - n - 1
+        i = i + 1
+    }
+    testout.line(format("{} round trips", i + total))
+    assert_eq(testout.taken(), testout.lines(["3000 round trips"]))?
+}
+
+// A value moved into a task belongs to the task: the closure of `spawn` takes its captures by move, so the task can
+// run after the code that started it has moved on, and the value is dropped exactly once, where the task ends
+// (spec/tasks.md, TK1 and TK4).
+
+priv struct Guard {
+    id: i32,
+}
+
+Guard : Drop {
+    fn drop(&mut self) {
+        testout.line(format("dropped Guard({})", self.id))
+    }
+}
+
+// The program's body: its values drop when it returns, before the test compares the output.
+priv fn run_moved_value() {
+    let name = "hello".to_string()
+    let mut items = List<i32>.new()
+    items.push(1)
+    items.push(2)
+    items.push(3)
+    let kept = [10, 20]
+    let handle = task.spawn(|| { format("task got {}, {} items", name, items.len()) })
+    testout.line(format("{}", handle.join()))
+    testout.line(format("main still has {}", kept.len()))
+
+    let first = task.spawn(|| {
+        let g = Guard { id: 1 }
+        g.id
+    })
+    let _ = first.join()
+    let guard = Guard { id: 2 }
+    let second = task.spawn(|| {
+        let moved = guard
+        moved.id
+    })
+    let _ = second.join()
+}
+
+test "moved value" {
+    run_moved_value()
+    assert_eq(testout.taken(), testout.lines([
+            "task got hello, 3 items",
+            "main still has 2",
+            "dropped Guard(1)",
+            "dropped Guard(2)",
+        ]))?
+}
+
+// Scoped tasks may borrow places of the code around the scope, because `scope` waits for them. Each task here borrows
+// a different variable, so the borrows are disjoint; the read-only `base` is shared by all of them. When the scope
+// returns, the writes are visible and the borrows are over (spec/tasks.md, TK7).
+
+priv fn println_base(base: i32) {
+    // Only reads, and prints nothing that depends on timing.
+    if base != 7 {
+        panic("the shared value changed")
+    }
+}
+
+test "scope disjoint" {
+    let base = 7
+    let mut a = 1
+    let mut b = 2
+    scope(|s| {
+        s.spawn(|| { a = a + 10 })
+        s.spawn(|| { b = b + 20 })
+        s.spawn(|| { println_base(base) })
+    })
+    testout.line(format("{} {} {}", a, b, base))
+
+    let mut c = 0
+    let r = scope(|s| {
+        s.spawn(|| { c = 5 })
+        42
+    })
+    testout.line(format("{} {}", c, r))
+    assert_eq(testout.taken(), testout.lines(["11 22 7", "5 42"]))?
+}
+
+// A scope can start a scope inside one of its tasks, and a scope can run inside a task started by `spawn`; each waits
+// for its own tasks only.
+
+test "scope nested and in task" {
+    let mut x = 0
+    let mut y = 0
+    scope(|outer| {
+        outer.spawn(|| { scope(|inner| { inner.spawn(|| { x = 1 + 2 }) }) })
+        outer.spawn(|| { y = 6 })
+    })
+    testout.line(format("{} {}", x, y))
+
+    let handle = task.spawn(|| {
+        let mut p = 0
+        let mut q = 0
+        scope(|s| {
+            s.spawn(|| { p = 10 })
+            s.spawn(|| { q = 11 })
+        })
+        p + q
+    })
+    testout.line(format("{}", handle.join()))
+    assert_eq(testout.taken(), testout.lines(["3 6", "21"]))?
+}
+
+// Many tasks may read the same place at once; a place that is only read can be borrowed by any number of tasks, and
+// each task can compute into a place of its own.
+
+test "scope shared reads" {
+    let data = [1, 2, 3]
+    let mut left = 0
+    let mut _right = 0
+    scope(|s| {
+        s.spawn(|| { left = data[0] + data[1] + data[2] })
+        s.spawn(|| { _right = data.len() as i32 })
+    })
+    testout.line(format("{}", left))
+
+    let mut total = 0
+    let mut count = 0
+    scope(|s| {
+        s.spawn(|| { total = data[0] * 10 + data[1] * 10 + data[2] * 10 })
+        s.spawn(|| { count = data.len() as i32 })
+    })
+    testout.line(format("{} {}", total, count))
+    assert_eq(testout.taken(), testout.lines(["6", "60 3"]))?
+}
+
+// Tasks start tasks and wait for them: a binary tree of tasks, each adding its children's results. A waiting task gives
+// its worker back, so the tree finishes even with a single worker.
+
+priv fn tree(depth: i32): i32 {
+    if depth == 0 {
+        return 1
+    }
+    let left = task.spawn(|| tree(depth - 1))
+    let right = task.spawn(|| tree(depth - 1))
+    1 + left.join() + right.join()
+}
+
+test "spawn from tasks" {
+    task.set_workers(1)
+    let root = task.spawn(|| tree(9))
+    testout.line(format("{}", root.join()))
+    assert_eq(testout.taken(), testout.lines(["1023"]))?
+}
+
+// Two tasks run and each returns a value through its handle. `join` waits for the task and hands back its result;
+// the order of the two joins is the order the program prints in, whichever task finished first (spec/tasks.md, TK1).
+
+priv fn sum_to(n: i32): i32 {
+    let mut total = 0
+    let mut i = 1
+    while i <= n {
+        total = total + i
+        i = i + 1
+    }
+    total
+}
+
+test "two tasks" {
+    let a = task.spawn(|| sum_to(100))
+    let b = task.spawn(|| sum_to(200))
+    testout.line(format("{} {}", a.join(), b.join()))
+    let c = task.spawn(|| 1 + 2)
+    testout.line(format("{}", c.join()))
+    assert_eq(testout.taken(), testout.lines(["5050 20100", "3"]))?
+}
+
+// With a single worker there is nobody to steal from and nobody else to wake: every task runs on the one thread, in
+// queue order, and a task that waits for another gives the worker back so the other can run (spec/tasks.md, TK5).
+
+test "workers one" {
+    task.set_workers(1)
+    let mut handles = List<task.JoinHandle<i64>>.new()
+    let mut i: i64 = 0
+    while i < 5000 {
+        let n = i
+        handles.push(task.spawn(|| n))
+        i = i + 1
+    }
+    let mut sum: i64 = 0
+    for h in handles.into_iter() {
+        sum = sum + h.join()
+    }
+    testout.line(format("5000 tasks on one worker, sum {}", sum))
+    assert_eq(testout.taken(), testout.lines(["5000 tasks on one worker, sum 12497500"]))?
+}
+
+// One task starts all the children, so they all land in that worker's own queue; the other workers have empty queues
+// and take work by stealing it from that one. The sum is right whichever worker ran which child.
+
+test "workers steal" {
+    task.set_workers(8)
+    let parent = task.spawn(|| {
+        let mut handles = List<task.JoinHandle<i64>>.new()
+        let mut i: i64 = 0
+        while i < 4000 {
+            let n = i
+            handles.push(task.spawn(|| {
+                    task.yield()
+                    n * 2
+                }))
+            i = i + 1
+        }
+        let mut sum: i64 = 0
+        for h in handles.into_iter() {
+            sum = sum + h.join()
+        }
+        sum
+    })
+    testout.line(format("4000 children, sum {}", parent.join()))
+    assert_eq(testout.taken(), testout.lines(["4000 children, sum 15996000"]))?
+}
+
+// `yield` gives the worker to another task. With one worker the two tasks take turns, because a task that yields goes
+// to the back of the line. The parent starts both tasks from inside a task so that neither can begin before the other
+// exists (spec/tasks.md, TK6).
+
+priv fn runner(name: str): i32 {
+    let mut i = 1
+    while i <= 3 {
+        testout.line(format("{}{}", name, i))
+        task.yield()
+        i = i + 1
+    }
+    i
+}
+
+test "yield interleave" {
+    task.set_workers(1)
+    let parent = task.spawn(|| {
+        let a = task.spawn(|| runner("A"))
+        let b = task.spawn(|| runner("B"))
+        a.join() + b.join()
+    })
+    let _ = parent.join()
+    testout.line(format("done"))
+    assert_eq(testout.taken(), testout.lines(["A1", "B1", "A2", "B2", "A3", "B3", "done"]))?
+}
+
+// A panic in a task aborts the whole process, like a panic anywhere else: it does not unwind, and it is not delivered to
+// whoever joins the task. Output written before the panic is flushed first (spec/tasks.md, TK8).
+
+priv fn boom() {
+    panic("boom in a task")
+}
+
+#[should_panic("panic: boom in a task")]
+test "panic aborts" {
+    println("before")
+    let handle = task.spawn(|| { boom() })
+    handle.join()
+    println("not reached")
+}
+
+// The number of workers is fixed when the first task starts; asking for another number later is a panic.
+
+#[should_panic("set_workers: the scheduler is already running")]
+test "set workers late" {
+    let h = task.spawn(|| 1)
+    println("started")
+    h.join()
+    task.set_workers(2)
+}
+
+#[should_panic("set_workers: at least one worker is needed")]
+test "set workers zero" {
+    task.set_workers(0)
+}

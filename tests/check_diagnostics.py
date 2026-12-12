@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Checks diagnostics presentation and tooling (issues #434-#436, #642-#644). Needs a built driver.
 Usage: tests/check_diagnostics.py
-       BURDIN_UPDATE_GOLDEN=1 tests/check_diagnostics.py   rewrite the golden files in tests/diagnostics/
+       CARROT_UPDATE_GOLDEN=1 tests/check_diagnostics.py   rewrite the golden files in tests/diagnostics/
 
-BURDIN selects the driver, like tests/run_tests.py; otherwise target/{debug,release}/burdin is used.
+CARROT selects the driver, like tests/run_tests.py; otherwise target/{debug,release}/carrot is used.
 
 What it checks:
   * default output is plain when stderr is not a terminal, and --color=always/--no-color/NO_COLOR behave as
@@ -50,30 +50,30 @@ def check() -> None:
     checks += 1
 
 
-burdin = harness.require_burdin(
-    2, "error: compiler driver not found. Build it first or set BURDIN=/path/to/burdin"
+carrot = harness.require_carrot(
+    2, "error: compiler driver not found. Build it first or set CARROT=/path/to/carrot"
 )
 
 FIXTURES = harness.TESTS / "diagnostics"
 SCHEMA = json.loads(harness.read_text(harness.ROOT / "docs" / "diagnostic.schema.json"))
 SARIF_SCHEMA = json.loads(harness.read_text(FIXTURES / "sarif-subset.schema.json"))
-UPDATE_GOLDEN = bool(os.environ.get("BURDIN_UPDATE_GOLDEN"))
+UPDATE_GOLDEN = bool(os.environ.get("CARROT_UPDATE_GOLDEN"))
 # The stable root of the hosted reference (issue #644); `tests/check_error_docs.py` pins it too.
 URL_BASE = "https://ricardomilos7.github.io/burdin"
 
 DIAGNOSTIC = re.compile(rb"^(?:error|warning)\[[EL][0-9]{4}\]:")
 SHORT_LINE = re.compile(r"^[^:]+:[0-9]+:[0-9]+: error\[E[0-9]{4}\]: ")
-with harness.temporary_dir("burdin-diagnostics-") as work:
+with harness.temporary_dir("carrot-diagnostics-") as work:
     harness.write_text(
-        work / "two_errors.bd",
+        work / "two_errors.ct",
         'fn main() {\n    let a: i32 = "x"\n    let b: i32 = "y"\n}\n',
     )
     harness.write_text(
-        work / "long_message.bd",
+        work / "long_message.ct",
         "fn main() {\n    this_identifier_is_far_too_long_to_fit_on_one_terminal_line(1)\n}\n",
     )
     harness.write_text(
-        work / "suggestion.bd",
+        work / "suggestion.ct",
         "struct Counter {\n"
         "    n: i32\n"
         "}\n"
@@ -88,7 +88,7 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
         "}\n",
     )
     harness.write_text(
-        work / "note.bd",
+        work / "note.ct",
         "struct Thing {\n"
         "    id: i32\n"
         "}\n"
@@ -101,7 +101,7 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
         "    let u = t\n"
         "}\n",
     )
-    harness.write_text(work / "run_bad.bd", 'fn main() {\n    let n: i32 = "x"\n}\n')
+    harness.write_text(work / "run_bad.ct", 'fn main() {\n    let n: i32 = "x"\n}\n')
 
     status = 0
     stdout = ""
@@ -117,7 +117,7 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
         stderr = harness.text(result.stderr).rstrip("\n")
 
     def drive(*args, env=None) -> None:
-        execute([burdin, *args], env=env)
+        execute([carrot, *args], env=env)
 
     def expect_status(description: str, expected: int) -> None:
         check()
@@ -160,43 +160,43 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
 
     # --- Default output and color (issue #434) -----------------------------------
 
-    drive("build", "two_errors.bd")
+    drive("build", "two_errors.ct")
     expect_status("default output", 1)
     expect_no_color("piped stderr")
     check()
     count = sum(1 for line in stderr_lines() if DIAGNOSTIC.search(line.encode()))
     if count != 2:
         add_problem(f"default output: {count} diagnostic lines, expected 2")
-    expect_contains("default output", "error: could not compile two_errors.bd (2 errors)", stderr)
-    expect_contains("default output", "burdin explain", stderr)
+    expect_contains("default output", "error: could not compile two_errors.ct (2 errors)", stderr)
+    expect_contains("default output", "carrot explain", stderr)
 
-    drive("build", "two_errors.bd", "--color=always")
+    drive("build", "two_errors.ct", "--color=always")
     expect_status("--color=always", 1)
     expect_color("--color=always")
 
-    drive("build", "two_errors.bd", "--color", "never")
+    drive("build", "two_errors.ct", "--color", "never")
     expect_status("--color never", 1)
     expect_no_color("--color never")
 
-    drive("build", "two_errors.bd", "--no-color")
+    drive("build", "two_errors.ct", "--no-color")
     expect_status("--no-color", 1)
     expect_no_color("--no-color")
 
-    drive("build", "two_errors.bd", "--color=always", "--no-color")
+    drive("build", "two_errors.ct", "--color=always", "--no-color")
     expect_no_color("the last color flag wins (no-color last)")
 
-    drive("build", "two_errors.bd", "--no-color", "--color=always")
+    drive("build", "two_errors.ct", "--no-color", "--color=always")
     expect_color("the last color flag wins (always last)")
 
-    drive("build", "two_errors.bd", "--color=always", env={**os.environ, "NO_COLOR": "1"})
+    drive("build", "two_errors.ct", "--color=always", env={**os.environ, "NO_COLOR": "1"})
     expect_color("NO_COLOR yields to an explicit --color=always")
 
-    drive("build", "two_errors.bd", env={**os.environ, "NO_COLOR": "1"})
+    drive("build", "two_errors.ct", env={**os.environ, "NO_COLOR": "1"})
     expect_no_color("NO_COLOR with the default color choice")
 
     # --- Wrapping (issue #434) ---------------------------------------------------
 
-    drive("build", "long_message.bd", "--width", "60")
+    drive("build", "long_message.ct", "--width", "60")
     expect_status("--width", 1)
     check()
     if any(len(line) > 60 for line in diagnostic_line_list()):
@@ -213,19 +213,19 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
     if "this_identifier_is_far_too_long_to_fit_on_one_terminal_line" not in joined:
         add_problem("--width 60: the wrapped message does not contain the identifier")
 
-    drive("build", "long_message.bd", "--width", "0")
+    drive("build", "long_message.ct", "--width", "0")
     check()
     if "this_identifier_is_far_too_long_to_fit_on_one_terminal_line" not in diagnostic_line_list()[0]:
         add_problem(f"--width 0: the header message was wrapped: {diagnostic_line_list()[0]!r}")
 
-    drive("build", "long_message.bd", env={**os.environ, "COLUMNS": "60"})
+    drive("build", "long_message.ct", env={**os.environ, "COLUMNS": "60"})
     check()
     if any(len(line) > 60 for line in diagnostic_line_list()):
         add_problem("COLUMNS=60: a diagnostic line is wider than 60 characters")
 
     # --- Short and JSON formats (issues #434, #435) ------------------------------
 
-    drive("build", "suggestion.bd", "--diagnostic-format=short")
+    drive("build", "suggestion.ct", "--diagnostic-format=short")
     expect_status("--diagnostic-format=short", 1)
     expect_no_color("short format ignores color")
     check()
@@ -240,7 +240,7 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
             add_problem("short format: a diagnostic line does not match path:LINE:COL: error[CODE]: message")
             break
 
-    drive("build", "two_errors.bd", "--diagnostic-format=json")
+    drive("build", "two_errors.ct", "--diagnostic-format=json")
     expect_status("--diagnostic-format=json", 1)
     check()
     if any(not re.fullmatch(r"\{.*\}", line) for line in stderr_lines()):
@@ -250,46 +250,46 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
         add_problem("json format: expected two diagnostics")
     expect_contains("json format", '"code":"E0003"', stderr)
     expect_contains(
-        "json format", '"span":{"file":"two_errors.bd","line":2,"column":18', stderr
+        "json format", '"span":{"file":"two_errors.ct","line":2,"column":18', stderr
     )
     expect_contains("json format", '"type":"summary","version":1,"errors":2,"shown":2,"limit":null', stderr)
 
-    drive("build", "two_errors.bd", "--diagnostic-format=json", "--color=always")
+    drive("build", "two_errors.ct", "--diagnostic-format=json", "--color=always")
     expect_no_color("json format ignores color")
 
-    drive("build", "suggestion.bd", "--diagnostic-format=json")
+    drive("build", "suggestion.ct", "--diagnostic-format=json")
     expect_status("json suggestion", 1)
     expect_contains(
         "json suggestion", '"suggestions":[{"message":"borrow the argument exclusively"', stderr
     )
     expect_contains("json suggestion", '"replacement":"&mut "', stderr)
 
-    drive("build", "suggestion.bd", "--no-color")
+    drive("build", "suggestion.ct", "--no-color")
     expect_contains("human suggestion", "help: borrow the argument exclusively", stderr)
 
-    drive("build", "note.bd", "--diagnostic-format=json")
+    drive("build", "note.ct", "--diagnostic-format=json")
     expect_status("json note", 1)
     # The move note is part of the value's path: its declaration, then the move itself (issue #593).
     expect_contains(
-        "json note", '"message":"value moved here","span":{"file":"note.bd"', stderr
+        "json note", '"message":"value moved here","span":{"file":"note.ct"', stderr
     )
     expect_contains("json note", '"message":"`t` is declared here"', stderr)
 
-    drive("build", "note.bd", "--no-color")
-    expect_contains("human note", "--> note.bd:", stderr)
+    drive("build", "note.ct", "--no-color")
+    expect_contains("human note", "--> note.ct:", stderr)
     expect_contains("human note", "value moved here", stderr)
 
     # --- Error limit and ordering (issue #436) -----------------------------------
 
-    drive("build", "two_errors.bd", "--error-limit", "1")
+    drive("build", "two_errors.ct", "--error-limit", "1")
     expect_status("--error-limit 1", 1)
     check()
     if sum(1 for line in stderr_lines() if DIAGNOSTIC.search(line.encode())) != 1:
         add_problem("--error-limit 1: more than one diagnostic line")
     expect_contains("--error-limit 1", "note: 1 more error not shown (--error-limit 1)", stderr)
-    expect_contains("--error-limit 1", "error: could not compile two_errors.bd (2 errors)", stderr)
+    expect_contains("--error-limit 1", "error: could not compile two_errors.ct (2 errors)", stderr)
 
-    drive("build", "two_errors.bd", "--error-limit", "0")
+    drive("build", "two_errors.ct", "--error-limit", "0")
     check()
     if sum(1 for line in stderr_lines() if DIAGNOSTIC.search(line.encode())) != 2:
         add_problem("--error-limit 0: did not print every diagnostic")
@@ -297,20 +297,20 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
     if "not shown" in stderr:
         add_problem("--error-limit 0: reported hidden errors")
 
-    drive("build", "two_errors.bd", "--error-limit", "5")
+    drive("build", "two_errors.ct", "--error-limit", "5")
     check()
     if "not shown" in stderr:
         add_problem("--error-limit 5: reported hidden errors")
 
-    drive("build", "two_errors.bd", "--diagnostic-format=short")
+    drive("build", "two_errors.ct", "--diagnostic-format=short")
     first = stderr_raw
-    drive("build", "two_errors.bd", "--diagnostic-format=short")
+    drive("build", "two_errors.ct", "--diagnostic-format=short")
     check()
     if first != stderr_raw:
         add_problem("determinism: two runs of the same input differ")
 
     # The diagnostics are sorted by position even though the checker may report them in another order.
-    drive("build", "two_errors.bd", "--diagnostic-format=short")
+    drive("build", "two_errors.ct", "--diagnostic-format=short")
     check()
     numbers = ""
     for line in stderr_lines():
@@ -322,29 +322,29 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
 
     # --- Flag syntax and usage errors -------------------------------------------
 
-    drive("build", "two_errors.bd", "--diagnostic-format", "xml")
+    drive("build", "two_errors.ct", "--diagnostic-format", "xml")
     expect_status("unknown diagnostic format", 2)
     expect_contains("unknown diagnostic format", "unknown diagnostic format", stderr)
 
-    drive("build", "two_errors.bd", "--color", "sparkles")
+    drive("build", "two_errors.ct", "--color", "sparkles")
     expect_status("unknown color choice", 2)
 
-    drive("build", "two_errors.bd", "--width", "wide")
+    drive("build", "two_errors.ct", "--width", "wide")
     expect_status("bad width", 2)
 
-    drive("build", "two_errors.bd", "--error-limit", "-1")
+    drive("build", "two_errors.ct", "--error-limit", "-1")
     expect_status("bad error limit", 2)
 
-    drive("build", "two_errors.bd", "--release=yes")
+    drive("build", "two_errors.ct", "--release=yes")
     expect_status("a value on --release", 2)
 
     # `run` accepts the same options and still exits 1 on a compilation failure.
-    drive("run", "run_bad.bd", "--no-color", "--error-limit", "1")
+    drive("run", "run_bad.ct", "--no-color", "--error-limit", "1")
     expect_status("run with diagnostic options", 1)
     expect_no_color("run with diagnostic options")
     expect_contains(
         "run with diagnostic options",
-        "error: could not compile run_bad.bd (1 error)",
+        "error: could not compile run_bad.ct (1 error)",
         harness.text(stderr_raw),
     )
 
@@ -415,7 +415,7 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
             add_problem(f"{description}: {obj['code']} has url {obj['url']!r}, expected {expected_url!r}")
 
     def fixture(*args, env=None):
-        result = harness.run([burdin, *args], cwd=FIXTURES, env=env)
+        result = harness.run([carrot, *args], cwd=FIXTURES, env=env)
         return result.returncode, harness.text(harness.normalize(result.stderr)), harness.text(
             harness.normalize(result.stdout)
         )
@@ -427,38 +427,38 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
             path.write_bytes(actual.encode("utf-8"))
             return
         if not path.is_file():
-            add_problem(f"{description}: missing golden file tests/diagnostics/{name} (BURDIN_UPDATE_GOLDEN=1 writes it)")
+            add_problem(f"{description}: missing golden file tests/diagnostics/{name} (CARROT_UPDATE_GOLDEN=1 writes it)")
         elif harness.read_text(path) != actual:
             add_problem(
                 f"{description}: output differs from tests/diagnostics/{name}; if the change is intended, update "
-                "docs/diagnostics.md and the schema, then run with BURDIN_UPDATE_GOLDEN=1"
+                "docs/diagnostics.md and the schema, then run with CARROT_UPDATE_GOLDEN=1"
             )
 
     # The fixture has a multi-span diagnostic (a note that points at the move), a suggestion (the missing `&mut`),
     # and a column after non-ASCII text.
-    code, err, _ = fixture("build", "multi.bd", "--diagnostic-format=json")
+    code, err, _ = fixture("build", "multi.ct", "--diagnostic-format=json")
     check()
     if code != 1:
-        add_problem(f"multi.bd: exit status {code}, expected 1")
-    golden("json golden for multi.bd", "multi.golden.json", err)
-    multi = json_objects("multi.bd json", err)
-    validate_objects("multi.bd json", multi)
+        add_problem(f"multi.ct: exit status {code}, expected 1")
+    golden("json golden for multi.ct", "multi.golden.json", err)
+    multi = json_objects("multi.ct json", err)
+    validate_objects("multi.ct json", multi)
     check()
     kinds = [obj["type"] for obj in multi]
     if kinds != ["diagnostic", "diagnostic", "diagnostic", "summary"]:
-        add_problem(f"multi.bd json: object types are {kinds}")
+        add_problem(f"multi.ct json: object types are {kinds}")
     else:
         moved, borrow, mismatch, _summary = multi
         check()
         if not (moved["code"] == "E0100" and len(moved["notes"]) >= 2 and len(moved["related"]) >= 2):
-            add_problem("multi.bd json: the move error has no note with a span")
+            add_problem("multi.ct json: the move error has no note with a span")
         check()
         if not (
             borrow["code"] == "E0003"
             and borrow["suggestions"][0]["applicability"] == "machine"
             and borrow["suggestions"][0]["edits"][0]["replacement"] == "&mut "
         ):
-            add_problem("multi.bd json: the missing `&mut` has no machine fix")
+            add_problem("multi.ct json: the missing `&mut` has no machine fix")
         span = mismatch["span"]
         check()
         # `"añ𝄞"` is 1 + 1 + 2 + 4 + 1 characters wide but 9 bytes and 6 UTF-16 units wide.
@@ -466,9 +466,9 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
             span["end_utf8_column"] - span["utf8_column"],
             span["end_utf16_column"] - span["utf16_column"],
         ) != (9, 6):
-            add_problem(f"multi.bd json: the string's columns are wrong: {span}")
+            add_problem(f"multi.ct json: the string's columns are wrong: {span}")
 
-    # The composite diagnostic (a unit test in burdin_diag builds it) uses every field of the format.
+    # The composite diagnostic (a unit test in carrot_diag builds it) uses every field of the format.
     composite = json_objects("composite golden", harness.read_text(FIXTURES / "composite.golden.json"))
     validate_objects("composite golden", composite)
     check()
@@ -520,9 +520,9 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
 
     def conformance_json(case):
         target, mode, rel = case
-        with harness.temporary_dir("burdin-diagnostics-json-") as scratch:
+        with harness.temporary_dir("carrot-diagnostics-json-") as scratch:
             result = harness.run(
-                [burdin, mode, str(target), "--diagnostic-format=json"], cwd=scratch, timeout=60
+                [carrot, mode, str(target), "--diagnostic-format=json"], cwd=scratch, timeout=60
             )
         return rel, result.returncode, harness.text(harness.normalize(result.stderr))
 
@@ -564,11 +564,11 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
                 add_problem(f"{description}: result {index} names a rule the run does not define")
         return log
 
-    code, err, _ = fixture("build", "multi.bd", "--diagnostic-format=sarif")
+    code, err, _ = fixture("build", "multi.ct", "--diagnostic-format=sarif")
     check()
     if code != 1:
         add_problem(f"sarif build failure: exit status {code}, expected 1")
-    log = sarif_log("sarif multi.bd", err)
+    log = sarif_log("sarif multi.ct", err)
     if log is not None:
         run = log["runs"][0]
         driver = run["tool"]["driver"]
@@ -579,27 +579,27 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
         normalized["runs"][0]["tool"]["driver"]["rules"] = "RULES"
         for result in normalized["runs"][0]["results"]:
             result.pop("ruleIndex", None)
-        golden("sarif golden for multi.bd", "multi.golden.sarif", json.dumps(normalized, indent=2, ensure_ascii=False) + "\n")
+        golden("sarif golden for multi.ct", "multi.golden.sarif", json.dumps(normalized, indent=2, ensure_ascii=False) + "\n")
         check()
         if run["invocations"][0]["executionSuccessful"] is not False:
-            add_problem("sarif multi.bd: a failed build must say executionSuccessful false")
+            add_problem("sarif multi.ct: a failed build must say executionSuccessful false")
         results = run["results"]
         check()
         if [r["ruleId"] for r in results] != ["E0100", "E0003", "E0003"]:
-            add_problem(f"sarif multi.bd: results are {[r['ruleId'] for r in results]}")
+            add_problem(f"sarif multi.ct: results are {[r['ruleId'] for r in results]}")
         else:
             check()
             if len(results[0].get("relatedLocations", [])) < 2:
-                add_problem("sarif multi.bd: the move error's note is not a related location")
+                add_problem("sarif multi.ct: the move error's note is not a related location")
             fix_text = results[1].get("fixes", [{}])[0]
             replacement = fix_text.get("artifactChanges", [{}])[0].get("replacements", [{}])[0]
             check()
             if replacement.get("insertedContent", {}).get("text") != "&mut " or replacement.get("deletedRegion", {}).get("byteLength") != 0:
-                add_problem(f"sarif multi.bd: the `&mut` fix is not an insertion of `&mut `: {fix_text}")
+                add_problem(f"sarif multi.ct: the `&mut` fix is not an insertion of `&mut `: {fix_text}")
             region = results[2]["locations"][0]["physicalLocation"]["region"]
             check()
             if (region["startColumn"], region["endColumn"], region["byteLength"]) != (18, 23, 9):
-                add_problem(f"sarif multi.bd: the string region is wrong: {region}")
+                add_problem(f"sarif multi.ct: the string region is wrong: {region}")
         # Every code of the registry and of the lint reference is a rule, with a link to its entry.
         registry = sorted(
             {m.group(1) for line in harness.read_text(harness.TESTS / "README.md").split("\n")
@@ -618,7 +618,7 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
             expected = f"{URL_BASE}/{'errors' if rule['id'].startswith('E') else 'lints'}/{rule['id']}"
             if rule.get("helpUri") != expected:
                 add_problem(f"sarif rules: {rule['id']} has helpUri {rule.get('helpUri')!r}, expected {expected}")
-        listing = harness.text(harness.run([burdin, "lint", "--list"], cwd=FIXTURES).stdout)
+        listing = harness.text(harness.run([carrot, "lint", "--list"], cwd=FIXTURES).stdout)
         lint_codes = re.findall(r"^(L[0-9]{4})\b", listing, re.MULTILINE)
         check()
         if not lint_codes or any(code_ not in rule_ids for code_ in lint_codes):
@@ -628,31 +628,31 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
             add_problem(f"sarif tool version is {driver['version']!r}")
 
     # The error limit keeps the log valid and records what it left out.
-    code, err, _ = fixture("build", "multi.bd", "--diagnostic-format=sarif", "--error-limit", "1")
+    code, err, _ = fixture("build", "multi.ct", "--diagnostic-format=sarif", "--error-limit", "1")
     log = sarif_log("sarif --error-limit", err)
     check()
     if log is not None and (len(log["runs"][0]["results"]) != 1 or log["runs"][0].get("properties") != {"diagnosticsNotShown": 2}):
         add_problem("sarif --error-limit 1: the log does not show one result and two hidden")
 
     # Nothing else is on the stream, whatever the failure: no summary line, no hint, no color.
-    drive("build", "two_errors.bd", "--diagnostic-format=sarif", "--color=always")
+    drive("build", "two_errors.ct", "--diagnostic-format=sarif", "--color=always")
     expect_status("sarif with --color=always", 1)
     expect_no_color("sarif ignores color")
-    sarif_log("sarif two_errors.bd", stderr)
+    sarif_log("sarif two_errors.ct", stderr)
 
-    harness.write_text(work / "clean.bd", "fn main() {}\n")
+    harness.write_text(work / "clean.ct", "fn main() {}\n")
     harness.write_text(
-        work / "warning.bd",
+        work / "warning.ct",
         "struct Gadget { n: i32 }\n\nGadget {\n    fn label(self): String {\n        String.from(\"method\")\n    }\n}\n\n"
         "fn Gadget.label(self): String {\n    String.from(\"extension\")\n}\n\nfn main() {\n    let g = Gadget { n: 1 }\n    println(g.label())\n}\n",
     )
-    drive("build", "clean.bd", "-o", str(work / "clean-exe"), "--diagnostic-format=sarif")
+    drive("build", "clean.ct", "-o", str(work / "clean-exe"), "--diagnostic-format=sarif")
     expect_status("sarif clean build", 0)
     log = sarif_log("sarif clean build", stderr)
     check()
     if log is not None and (log["runs"][0]["results"] != [] or log["runs"][0]["invocations"][0]["executionSuccessful"] is not True):
         add_problem("sarif clean build: expected an empty, successful log")
-    drive("build", "warning.bd", "-o", str(work / "warning-exe"), "--diagnostic-format=sarif")
+    drive("build", "warning.ct", "-o", str(work / "warning-exe"), "--diagnostic-format=sarif")
     expect_status("sarif warning-only build", 0)
     log = sarif_log("sarif warning-only build", stderr)
     check()
@@ -662,22 +662,22 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
     if log is not None and log["runs"][0]["invocations"][0]["executionSuccessful"] is not True:
         add_problem("sarif warning-only build: a warning does not fail the build")
     # `run` keeps its own streams: a clean program prints no log.
-    drive("run", "clean.bd", "--diagnostic-format=sarif")
+    drive("run", "clean.ct", "--diagnostic-format=sarif")
     expect_status("sarif clean run", 0)
     check()
     if stderr != "":
         add_problem(f"sarif clean run: stderr is not empty: {stderr[:200]!r}")
 
-    # `burdin lint` writes a log for a clean package, for findings that warn, and for findings that deny.
-    harness.write_text(work / "lint_clean.bd", "fn main() {}\n")
-    harness.write_text(work / "lint_unused.bd", "fn main() {\n    let unused = 1\n}\n")
-    drive("lint", "lint_clean.bd", "--diagnostic-format=sarif")
+    # `carrot lint` writes a log for a clean package, for findings that warn, and for findings that deny.
+    harness.write_text(work / "lint_clean.ct", "fn main() {}\n")
+    harness.write_text(work / "lint_unused.ct", "fn main() {\n    let unused = 1\n}\n")
+    drive("lint", "lint_clean.ct", "--diagnostic-format=sarif")
     expect_status("sarif lint, clean", 0)
     log = sarif_log("sarif lint, clean", stderr)
     check()
     if log is not None and log["runs"][0]["results"] != []:
         add_problem("sarif lint, clean: expected no results")
-    drive("lint", "lint_unused.bd", "--diagnostic-format=sarif")
+    drive("lint", "lint_unused.ct", "--diagnostic-format=sarif")
     expect_status("sarif lint, a warning", 0)
     log = sarif_log("sarif lint, a warning", stderr)
     if log is not None:
@@ -687,7 +687,7 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
             add_problem(f"sarif lint, a warning: results are {[(r['ruleId'], r['level']) for r in results]}")
         elif "fixes" not in results[0] or results[0]["properties"].get("fixIsMachineApplicable") != [True]:
             add_problem("sarif lint, a warning: the safe fix is not a machine-applicable fix")
-    drive("lint", "lint_unused.bd", "-D", "unused_variables", "--diagnostic-format=sarif")
+    drive("lint", "lint_unused.ct", "-D", "unused_variables", "--diagnostic-format=sarif")
     expect_status("sarif lint, a denied lint", 1)
     log = sarif_log("sarif lint, a denied lint", stderr)
     check()
@@ -698,7 +698,7 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
         add_problem("sarif lint, a denied lint: expected one error and an unsuccessful invocation")
 
     # The JSON format validates for lint too (the lint summary is part of the schema).
-    drive("lint", "lint_unused.bd", "--diagnostic-format=json")
+    drive("lint", "lint_unused.ct", "--diagnostic-format=json")
     objects = json_objects("lint json", stderr)
     validate_objects("lint json", objects)
     check()
@@ -706,7 +706,7 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
         add_problem(f"lint json: object types are {[obj.get('type') for obj in objects]}")
 
     # `fmt` reports file by file, so it cannot write one log.
-    drive("fmt", "--check", "clean.bd", "--diagnostic-format=sarif")
+    drive("fmt", "--check", "clean.ct", "--diagnostic-format=sarif")
     expect_status("fmt refuses sarif", 2)
     expect_contains("fmt refuses sarif", "does not support `--diagnostic-format sarif`", stderr)
 
@@ -715,10 +715,10 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
     drive("explain", "E0003")
     check()
     if f"Online: {URL_BASE}/errors/E0003" not in stdout:
-        add_problem("burdin explain E0003 does not print the link to the reference")
+        add_problem("carrot explain E0003 does not print the link to the reference")
 
     link = re.compile(r"\x1b\]8;;([^\x1b]*)\x1b\\")
-    drive("build", "two_errors.bd", "--color=always", env={**os.environ, "FORCE_HYPERLINK": "1"})
+    drive("build", "two_errors.ct", "--color=always", env={**os.environ, "FORCE_HYPERLINK": "1"})
     check()
     opening = [url for url in link.findall(harness.text(stderr_raw)) if url]
     if opening != [f"{URL_BASE}/errors/E0003"] * 2:
@@ -727,7 +727,7 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
     if harness.text(stderr_raw).count("\x1b]8;;\x1b\\") != 2:
         add_problem("hyperlinks: each link must be closed")
     linked = harness.text(stderr_raw)
-    drive("build", "two_errors.bd", "--no-color")
+    drive("build", "two_errors.ct", "--no-color")
     plain = stderr
     check()
     stripped = re.sub(r"\x1b\[[0-9;]*m", "", re.sub(r"\x1b\]8;;[^\x1b]*\x1b\\", "", linked))
@@ -739,22 +739,22 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
         ("json, hyperlinks forced on", ["--color=always", "--diagnostic-format=json"], {"FORCE_HYPERLINK": "1"}),
         ("short, hyperlinks forced on", ["--color=always", "--diagnostic-format=short"], {"FORCE_HYPERLINK": "1"}),
     ):
-        drive("build", "two_errors.bd", *args, env={**os.environ, **env})
+        drive("build", "two_errors.ct", *args, env={**os.environ, **env})
         check()
         if "\x1b]8" in harness.text(stderr_raw):
             add_problem(f"{description}: the output has a hyperlink")
-    # The short format is exactly one line per diagnostic, so it has no link; the human footer names `burdin explain`.
-    drive("build", "two_errors.bd", "--diagnostic-format=short")
+    # The short format is exactly one line per diagnostic, so it has no link; the human footer names `carrot explain`.
+    drive("build", "two_errors.ct", "--diagnostic-format=short")
     check()
     if "http" in stderr:
         add_problem("short format: contains a URL")
 
     # --- Human snippet golden test (issues #287, #1046) ---------------------------------
     human_golden = harness.TESTS / "diagnostics" / "human.golden.txt"
-    human_res = harness.run([burdin, "check", "tests/diagnostics/multi.bd", "--no-color", "--width", "80"], cwd=harness.ROOT, merge=False)
+    human_res = harness.run([carrot, "check", "tests/diagnostics/multi.ct", "--no-color", "--width", "80"], cwd=harness.ROOT, merge=False)
     human_actual = harness.text(harness.normalize(human_res.stderr)).replace("\\", "/")
     check()
-    if os.environ.get("BURDIN_UPDATE_GOLDEN") == "1":
+    if os.environ.get("CARROT_UPDATE_GOLDEN") == "1":
         harness.write_text(human_golden, human_actual)
     elif not human_golden.is_file():
         add_problem(f"missing {human_golden}")

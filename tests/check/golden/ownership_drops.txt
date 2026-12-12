@@ -1,8 +1,8 @@
-fn consume (ownership/drops.bd:1):
+fn consume (ownership/drops.ct:1):
    1 | fn consume(s: String) {}
      | drop s
 
-fn main (ownership/drops.bd:3):
+fn main (ownership/drops.ct:3):
    3 | fn main() {
    4 |     let mut s = String.from("a")
    5 |     s = String.from("b")

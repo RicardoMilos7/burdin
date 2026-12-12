@@ -1,7 +1,7 @@
 # Archive
 
 The archive package (stage 3, issue #265; `packages/archive`). It is an ordinary official package (`spec/packages.md`,
-PKG15-PKG18) written entirely in Burdin on the `compress` package (`spec/compress.md`), so this page says what each
+PKG15-PKG18) written entirely in Carrot on the `compress` package (`spec/compress.md`), so this page says what each
 format accepts, produces, and reports, and which tests witness each rule. The rule IDs are ARC1-ARC15. The package
 documentation, `packages/archive/README.md`, repeats the decisions for users. The rule IDs run to ARC16; encryption
 uses the `crypto` package (`spec/crypto.md`).
@@ -74,7 +74,7 @@ no time zone and the standard library has no time zone data), and the Unix mode 
 ## ARC8. ZIP methods and checks
 
 Stored, deflate (8), Deflate64 (9), bzip2 (12), LZMA (14), Zstandard (93), xz (95), and PPMd (98) entries are decoded
-and checked against their CRC-32; a mismatch is `Checksum`. PPMd is variant I revision 1 (`ppmd8.bd`, a port of the
+and checked against their CRC-32; a mismatch is `Checksum`. PPMd is variant I revision 1 (`ppmd8.ct`, a port of the
 public domain Ppmd8), with the order, memory size, and restore method (0 restart, 1 cut off) of its two-byte header;
 the end mark 7-Zip writes is not required. Any other method is `Unsupported`, reported when the entry is read, so the
 rest of the archive stays readable.
@@ -133,7 +133,7 @@ Blocks of Huffman-coded literals, lengths, and distances with the four-entry dis
 to 4 GiB (the larger dictionaries of RAR 7's version-1 coder are `Unsupported`), and the delta, E8, E8E9, and ARM
 filters. Neither RAR 6 nor RAR 7 can be made to choose the ARM filter (not for ARM objects, executables, or code made
 to look linked), so `rar5-arm.rar` holds a block that `tests/archive/regenerate.py` encodes from RARLAB's description:
-a filter command, then the filtered bytes as literals; the `test` item in `rar5.bd` also checks the transform itself.
+a filter command, then the filtered bytes as literals; the `test` item in `rar5.ct` also checks the transform itself.
 Damaged input never reads past a block: reads beyond it see zeros, and the decoder reports the overrun. A file's CRC-32 or BLAKE2sp hash is checked when its data ends;
 a mismatch is `Checksum`.
 

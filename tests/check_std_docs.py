@@ -2,18 +2,18 @@
 """Checks the documentation of the standard library (issue #938). Needs a built driver.
 Usage: tests/check_std_docs.py [--write-baseline] [--no-run] [--jobs N]
 
-BURDIN selects the driver, like tests/run_tests.py; otherwise target/{debug,release}/burdin is used.
+CARROT selects the driver, like tests/run_tests.py; otherwise target/{debug,release}/carrot is used.
 
-The public API is read from `burdin doc --std --output-format json`, the same document `burdin doc --std` renders. It
+The public API is read from `carrot doc --std --output-format json`, the same document `carrot doc --std` renders. It
 holds the public items of every module, their methods, and the module's extension methods: the same set
-`burdin doc --std --coverage` counts. For each entry the check requires:
+`carrot doc --std --coverage` counts. For each entry the check requires:
 
   * documentation: a doc comment. Always required; there is no baseline for it.
-  * an example: at least one Burdin code block in the doc comment (spec/doc.md, DC6). Entries that still lack one are
+  * an example: at least one Carrot code block in the doc comment (spec/doc.md, DC6). Entries that still lack one are
     listed in tests/std_docs/no_example.txt, one `module | signature` per line. The check fails on a new entry without
     an example, and on a listed entry that now has one (or no longer exists), so the list only shrinks. The list is
     written with `--write-baseline`, never by hand.
-  * every example runs: each Burdin block in the documentation of the standard library, and of its modules, is built as
+  * every example runs: each Carrot block in the documentation of the standard library, and of its modules, is built as
     a program and run with the same attributes a doc test takes (spec/test-runner.md, "Doc-test attributes"): `ignore`
     skips it, `no_run` only checks it, `compile_fail [CODE]` must fail to compile (with that code), and `should_panic`
     must end in a panic. An example without `fn main` is wrapped in one; its `use` lines are hoisted above it, and
@@ -43,8 +43,8 @@ SELF_TEST = "--self-test" in sys.argv[1:]
 COMMON = ["--no-color", "--diagnostic-format=short"]
 TIMEOUT = 120
 
-burdin = harness.require_burdin(
-    2, "error: compiler driver not found. Build it first or set BURDIN=/path/to/burdin"
+carrot = harness.require_carrot(
+    2, "error: compiler driver not found. Build it first or set CARROT=/path/to/carrot"
 )
 
 
@@ -118,7 +118,7 @@ class Example:
 
 
 def blocks(doc: str, where: str, owner: str):
-    """The Burdin code blocks of a doc comment (DC6): untagged, or tagged `burdin` or `bd`, with their attributes."""
+    """The Carrot code blocks of a doc comment (DC6): untagged, or tagged `carrot` or `ct`, with their attributes."""
     lines = doc.split("\n")
     out = []
     i = 0
@@ -137,7 +137,7 @@ def blocks(doc: str, where: str, owner: str):
             i += 1
         i += 1  # the closing fence
         language = words[0] if words else ""
-        if language not in ("", "burdin", "bd"):
+        if language not in ("", "carrot", "ct"):
             continue
         attrs = words[1:] if language else words
         out.append(Example(hidden_lines_kept("\n".join(body)), attrs, start + 1, where, owner))
@@ -200,14 +200,14 @@ def run_example(example: Example):
     for i, word in enumerate(attrs):
         if word == "compile_fail" and i + 1 < len(attrs) and re.fullmatch(r"E[0-9]{4}", attrs[i + 1]):
             code = attrs[i + 1]
-    work = Path(tempfile.mkdtemp(prefix="burdin-std-doc-"))
+    work = Path(tempfile.mkdtemp(prefix="carrot-std-doc-"))
     try:
-        source = work / "example.bd"
+        source = work / "example.ct"
         source.write_bytes(program(example.text).encode("utf-8"))
         if "compile_fail" in attrs or "no_run" in attrs:
-            command = [burdin, "check", *COMMON, str(source)]
+            command = [carrot, "check", *COMMON, str(source)]
         else:
-            command = [burdin, "run", *COMMON, str(source)]
+            command = [carrot, "run", *COMMON, str(source)]
         result = harness.run(command, cwd=work, timeout=TIMEOUT)
         stderr = harness.text(harness.normalize(result.stderr))
         if "compile_fail" in attrs:
@@ -260,18 +260,18 @@ def run_batch(batch: list) -> list:
     """Builds a batch of `(src, example)` pairs as one multi-module package and runs each example in its own
     process (issue #1113). Falls back to per-example builds when the batch fails to compile, so every error is
     reported against its exact doc comment and line."""
-    work = Path(tempfile.mkdtemp(prefix="burdin-std-batch-"))
+    work = Path(tempfile.mkdtemp(prefix="carrot-std-batch-"))
     try:
         pkg = work / "batch"
         src_dir = pkg / "src"
         src_dir.mkdir(parents=True)
-        (pkg / "burdin.toml").write_text('[package]\nname = "batch"\n', encoding="utf-8")
+        (pkg / "carrot.toml").write_text('[package]\nname = "batch"\n', encoding="utf-8")
         uses = ["use std.env"]
         dispatch = []
         for idx, (src, _) in enumerate(batch):
             mod = module_source(src)
             assert mod is not None
-            (src_dir / f"ex_{idx}.bd").write_bytes(mod.encode("utf-8"))
+            (src_dir / f"ex_{idx}.ct").write_bytes(mod.encode("utf-8"))
             uses.append(f"use ex_{idx}")
             prefix = "if" if idx == 0 else "else if"
             dispatch.append(f'    {prefix} which == "{idx}" {{ ex_{idx}.run() }}')
@@ -281,9 +281,9 @@ def run_batch(batch: list) -> list:
             + "\n".join(dispatch)
             + "\n}\n"
         )
-        (src_dir / "main.bd").write_bytes(main_src.encode("utf-8"))
+        (src_dir / "main.ct").write_bytes(main_src.encode("utf-8"))
         exe = work / ("batch.exe" if harness.PLATFORM == "windows" else "batch")
-        built = harness.run([burdin, "build", *COMMON, str(pkg), "-o", str(exe)], cwd=work, timeout=TIMEOUT)
+        built = harness.run([carrot, "build", *COMMON, str(pkg), "-o", str(exe)], cwd=work, timeout=TIMEOUT)
         if built.returncode != 0:
             # Fall back to building each example on its own so the failing doc comment and line are reported accurately.
             return [(ex, run_example(ex)) for _, ex in batch]
@@ -307,18 +307,18 @@ def run_batch(batch: list) -> list:
 def run_self_test() -> int:
     """Verifies batching behavior: duplicate type names in one batch, compile-error fallback with exact location,
     and panic isolation across examples in one batch (issue #1113)."""
-    same_name_a = Example("struct Point { x: i32 }\nlet p = Point { x: 1 }\nassert_eq(p.x, 1)", [], 1, "a.bd:1", "a")
-    same_name_b = Example("struct Point { y: i32 }\nlet p = Point { y: 2 }\nassert_eq(p.y, 2)", [], 1, "b.bd:1", "b")
+    same_name_a = Example("struct Point { x: i32 }\nlet p = Point { x: 1 }\nassert_eq(p.x, 1)", [], 1, "a.ct:1", "a")
+    same_name_b = Example("struct Point { y: i32 }\nlet p = Point { y: 2 }\nassert_eq(p.y, 2)", [], 1, "b.ct:1", "b")
     res_ok = run_batch([(program(same_name_a.text), same_name_a), (program(same_name_b.text), same_name_b)])
     assert all(err is None for _, err in res_ok), f"same-name batch failed: {res_ok}"
 
-    bad_ex = Example("let x: i32 = \"not an int\"", [], 42, "bad.bd:10", "bad_fn")
+    bad_ex = Example("let x: i32 = \"not an int\"", [], 42, "bad.ct:10", "bad_fn")
     res_bad = run_batch([(program(same_name_a.text), same_name_a), (program(bad_ex.text), bad_ex)])
     by_owner = {ex.owner: err for ex, err in res_bad}
     assert by_owner["a"] is None, f"good example in failing batch failed: {by_owner}"
     assert by_owner["bad_fn"] is not None, "broken example in batch was not reported"
 
-    panic_ex = Example('panic("boom")', [], 7, "panic.bd:5", "panic_fn")
+    panic_ex = Example('panic("boom")', [], 7, "panic.ct:5", "panic_fn")
     res_panic = run_batch([
         (program(same_name_a.text), same_name_a),
         (program(panic_ex.text), panic_ex),
@@ -337,12 +337,12 @@ if SELF_TEST:
 
 # --- The checks ----------------------------------------------------------------------------------------------------------
 
-with harness.temporary_dir("burdin-std-docs-") as work:
+with harness.temporary_dir("carrot-std-docs-") as work:
     api_json = work / "std.json"
-    result = harness.run([burdin, "doc", "--std", "--output-format", "json", "-o", str(api_json), *COMMON])
+    result = harness.run([carrot, "doc", "--std", "--output-format", "json", "-o", str(api_json), *COMMON])
     if result.returncode != 0:
         print(harness.text(harness.normalize(result.stderr)))
-        print(f"error: `burdin doc --std` failed with status {result.returncode}")
+        print(f"error: `carrot doc --std` failed with status {result.returncode}")
         sys.exit(1)
     entries, module_docs = read_api(api_json)
 
@@ -350,7 +350,7 @@ with harness.temporary_dir("burdin-std-docs-") as work:
 undocumented = [e for e in entries if not e.docs]
 for e in undocumented:
     check(False, f"undocumented: {e.label} `{e.signature}` at {e.where}")
-check(len(entries) > 0, "the API has no entries: `burdin doc --std` reported nothing")
+check(len(entries) > 0, "the API has no entries: `carrot doc --std` reported nothing")
 
 # A2. Compiler-internal names are not documented (spec/doc.md, DC7): the `__` helpers that the compiler's desugarings
 # call stay public but stay off the site.

@@ -1,11 +1,11 @@
 # args
 
-Command-line argument parsing for Burdin programs: options, flags, counts, positionals, subcommands, environment
-fallbacks, "did you mean" suggestions, `--help`, shell completion scripts, and manual pages, written in pure Burdin
+Command-line argument parsing for Carrot programs: options, flags, counts, positionals, subcommands, environment
+fallbacks, "did you mean" suggestions, `--help`, shell completion scripts, and manual pages, written in pure Carrot
 with no compiler support (issue #561, #1216; the behavior is `spec/args.md`, rules ARG1-ARG16). Use it with `use args`;
-no `burdin.toml` entry is needed.
+no `carrot.toml` entry is needed.
 
-```burdin
+```carrot
 use args.{Args, Command, Arg, Count, Positional}
 
 #[Command(name: "grep", version: "0.1.0", about: "Searches files for a pattern")]
@@ -50,7 +50,7 @@ For more information, try 'grep --help'.
 and annotations (or a subcommand enum's variants). The struct also derives `Deserialize`, which is how the values reach
 it (the package reads `Matches` through the serialization framework).
 
-```burdin
+```carrot
 use args.{Args, Command, Arg, Count, Positional, Subcommand}
 
 enum Color: Deserialize {
@@ -110,7 +110,7 @@ argument (`error: invalid value 'many' for --jobs: invalid integer`).
 
 `T.try_parse(argv)` takes the arguments after the program name and never exits:
 
-```burdin
+```carrot
 use args.{Arg, Args, Command, ErrorKind, split_args}
 
 #[Command(name: "tool", version: "1.0")]
@@ -139,7 +139,7 @@ text `parse_env` writes to standard error. `exit_with(e)` prints it where it bel
 An enum deriving `Args` and `Deserialize` defines subcommands, one per variant (named in kebab case, or overridden with
 `#[Command(name: ...)]`). Unit variants take no arguments; tuple variants carry a struct deriving `Args, Deserialize`:
 
-```burdin
+```carrot
 use args.{Args, Command, Positional, Subcommand}
 
 struct AddArgs: Args, Deserialize {
@@ -164,7 +164,7 @@ struct Cli: Args, Deserialize {
 
 `T.command()` returns the `Command` model for help, shell completions, and manual pages:
 
-```burdin
+```carrot
 use args.{Args, Command, Shell}
 
 #[Command(name: "tool", about: "Does things")]
@@ -180,8 +180,8 @@ let pages = cmd.man_pages()                // the command's and each subcommand'
 ```
 
 The scripts and pages are generated from the same `Command` as the help text, with subcommands at any depth, so they
-cannot drift from it. They follow the shapes of `burdin completions` and `burdin man`, which are Rust code in the
-compiler's driver and cannot be shared with a Burdin package (`spec/args.md`, ARG15).
+cannot drift from it. They follow the shapes of `carrot completions` and `carrot man`, which are Rust code in the
+compiler's driver and cannot be shared with a Carrot package (`spec/args.md`, ARG15).
 
 ## Compile-time checks
 

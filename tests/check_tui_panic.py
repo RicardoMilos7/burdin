@@ -116,20 +116,20 @@ def check_console(binary):
 def main():
     with tempfile.TemporaryDirectory(prefix="tui-panic-") as directory:
         work = Path(directory)
-        source = work / "main.bd"
+        source = work / "main.ct"
         # A C export with the same name but a different ABI must never run as a hook.
         source.write_text(
-            'extern "C" fn burdin_before_panic(value: i32): i32 { panic("wrong hook") }\n'
+            'extern "C" fn carrot_before_panic(value: i32): i32 { panic("wrong hook") }\n'
             'fn main() { panic("original panic") }\n',
             encoding="utf-8",
         )
-        result = subprocess.run([harness.require_burdin(), "run", source], capture_output=True, timeout=30)
+        result = subprocess.run([harness.require_carrot(), "run", source], capture_output=True, timeout=30)
         assert result.returncode != 0 and b"panic: original panic" in result.stderr, result
         assert b"panic: wrong hook" not in result.stderr, result
         source.write_text(CLIENT, encoding="utf-8")
         binary = work / ("client.exe" if os.name == "nt" else "client")
         for flags in ([], ["--release"]):
-            subprocess.run([harness.require_burdin(), "build", source, "-o", binary, *flags], check=True, timeout=120)
+            subprocess.run([harness.require_carrot(), "build", source, "-o", binary, *flags], check=True, timeout=120)
             if os.name == "posix":
                 for action in ("normal", "early", "second", "panic", "inline", "after", "worker", "failed"):
                     check(binary, action)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks the `x509` official package (stage 3, issue #559; spec/x509.md).
 
-Needs a built driver (BURDIN selects it, like tests/run_tests.py). BURDIN_PACKAGES points at a copy of this
+Needs a built driver (CARROT selects it, like tests/run_tests.py). CARROT_PACKAGES points at a copy of this
 repository's `packages/` folder, so nothing touches an installed compiler.
 
 What it checks:
@@ -15,7 +15,7 @@ What it checks:
   * what the package generates (a chain under an Ed25519 root, RSA and RSA-PSS certificates, a self-signed
     certificate, a CSR, a CRL, and plain, encrypted, and SEC1 keys) is accepted by OpenSSL when the `openssl`
     command line is installed (the step says so when it is skipped);
-  * `use x509` loads the package with no manifest entry, and `burdin.lock` pins it with `source = "official"` and the
+  * `use x509` loads the package with no manifest entry, and `carrot.lock` pins it with `source = "official"` and the
     PKG7 checksum of its files; `--locked` accepts the pin.
 
 The package's own `test` items (the RFC 6979 vectors, the PKCS#12 key derivation, and the end-to-end "usage" test)
@@ -42,7 +42,7 @@ def check(condition: bool, message: str) -> None:
         problems.append(message)
 
 
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 
 FIXTURES = harness.TESTS / "x509"
 RUNNER = FIXTURES / "runner"
@@ -86,10 +86,10 @@ def kat_lines(relative: str):
     return [line for line in harness.read_text(FIXTURES / relative).splitlines() if line.strip()]
 
 
-manifest_text = harness.read_text(PACKAGES / "x509" / "burdin.toml")
+manifest_text = harness.read_text(PACKAGES / "x509" / "carrot.toml")
 check(re.search(r'^name = "x509"$', manifest_text, re.M) is not None, "packages/x509 does not declare `name = \"x509\"`")
 check(re.search(r'^version = "\d+\.\d+\.\d+"$', manifest_text, re.M) is not None, "packages/x509 has no version")
-check((PACKAGES / "x509" / "src" / "x509.bd").is_file(), "packages/x509 has no src/x509.bd")
+check((PACKAGES / "x509" / "src" / "x509.ct").is_file(), "packages/x509 has no src/x509.ct")
 readme = PACKAGES / "x509" / "README.md"
 readme_text = harness.read_text(readme) if readme.is_file() else ""
 check("use x509" in readme_text, "packages/x509/README.md is missing or does not show `use x509`")
@@ -111,15 +111,15 @@ for folder in ("keys", "certs", "crl", "csr", "p12"):
         stem = path.name.rsplit(".", 1)[0]
         check(path.name in named or stem in named, f"tests/x509/{folder}/{path.name} is not used by any fixture line")
 
-with harness.temporary_dir("burdin-x509-") as work:
+with harness.temporary_dir("carrot-x509-") as work:
     env = dict(os.environ)
-    env["BURDIN_HOME"] = str(work / "home")
+    env["CARROT_HOME"] = str(work / "home")
     official = work / "packages"
-    shutil.copytree(PACKAGES, official, ignore=shutil.ignore_patterns("target", "burdin.lock"))
-    env["BURDIN_PACKAGES"] = str(official)
+    shutil.copytree(PACKAGES, official, ignore=shutil.ignore_patterns("target", "carrot.lock"))
+    env["CARROT_PACKAGES"] = str(official)
 
     def run_in(directory, *arguments):
-        return harness.run([burdin, *arguments], cwd=directory, env=env)
+        return harness.run([carrot, *arguments], cwd=directory, env=env)
 
     def out(result):
         return harness.text(harness.normalize(result.stdout))
@@ -128,12 +128,12 @@ with harness.temporary_dir("burdin-x509-") as work:
         return harness.text(harness.normalize(result.stderr))
 
     app = work / "app"
-    write(app / "burdin.toml", MANIFEST)
-    write(app / "src" / "main.bd", harness.read_text(RUNNER / "src" / "main.bd"))
+    write(app / "carrot.toml", MANIFEST)
+    write(app / "src" / "main.ct", harness.read_text(RUNNER / "src" / "main.ct"))
     built = run_in(app, "build", ".")
     check(built.returncode == 0, f"the x509 package or its runner did not build: {err(built)[:600]}")
     binary = harness.executable_in(app, "x509kat")
-    check(binary.is_file(), "`burdin build .` did not produce the runner")
+    check(binary.is_file(), "`carrot build .` did not produce the runner")
 
     if binary.is_file():
         total = 0
@@ -212,9 +212,9 @@ with harness.temporary_dir("burdin-x509-") as work:
             check(p12_bad.returncode != 0, "OpenSSL opened the generated bundle.p12 with the wrong password")
 
     # The lockfile pins the package's files with the official source (PKG15, PKG17).
-    lock = harness.read_text(app / "burdin.lock")
-    check(re.search(r'name = "x509"\nversion = "[^"]+"\nsource = "official"', lock) is not None, "burdin.lock does not record x509's official source")
-    check(f'checksum = "{tree_checksum(official / "x509")}"' in lock, "burdin.lock does not pin the x509 package's files")
+    lock = harness.read_text(app / "carrot.lock")
+    check(re.search(r'name = "x509"\nversion = "[^"]+"\nsource = "official"', lock) is not None, "carrot.lock does not record x509's official source")
+    check(f'checksum = "{tree_checksum(official / "x509")}"' in lock, "carrot.lock does not pin the x509 package's files")
     locked = run_in(app, "build", ".", "--locked")
     check(locked.returncode == 0, f"`--locked` rejected the fresh lockfile: {err(locked)[:300]}")
 

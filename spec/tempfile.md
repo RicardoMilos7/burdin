@@ -1,7 +1,7 @@
 # The `tempfile` package: temporary files and directories
 
 This file is the behavior of the `tempfile` official package: secure temporary files and directories, and persisting
-a file by an atomic rename (issue #594). It is an ordinary Burdin package in `packages/tempfile`, reached with `use
+a file by an atomic rename (issue #594). It is an ordinary Carrot package in `packages/tempfile`, reached with `use
 tempfile` and no manifest entry (`packages.md`, PKG15). It calls the operating system directly through `extern "C"`
 (`stdlib.md`, "C bridge"), behind compile-time `if target.os == ...` branches (`const-eval.md`, CE4), so each target
 references only its own system's symbols.
@@ -75,17 +75,17 @@ are `IoError.InvalidInput`.
   changed. A rename does not cross file systems: create the file with `new_in` beside its final place. A rename makes
   no data durable by itself; `sync_all` before `persist` does. On Windows, where an open file cannot be renamed, the
   handle is closed, the file renamed, and reopened under whichever name it has afterwards.
-- **TMP6. I/O.** `TempFile` is a `Read`, `Write`, and `Seek` over the unbuffered descriptor (`rw.bd`), like
+- **TMP6. I/O.** `TempFile` is a `Read`, `Write`, and `Seek` over the unbuffered descriptor (`rw.ct`), like
   `fs.File`; `sync_all` and `set_len` behave as `File`'s do.
 
 ## Tests
 
 | Rule | Tests |
 | --- | --- |
-| TMP1 | `packages/tempfile/src/tests.bd` (`temp names are unique and follow the options`, `bad options are invalid input`, `temp_dir is a directory`) |
-| TMP2, TMP3 | `tests/check_tempfile.py` (`keep`: modes `0600` and `0700`), `packages/tempfile/src/tests.bd` (`a temp file in a missing directory is not found`) |
-| TMP4 | `packages/tempfile/src/tests.bd` (`... is removed on drop`, `keep leaves the file and close removes it`, `temp dir keep and close`), `tests/check_tempfile.py` (`drop`) |
-| TMP5 | `packages/tempfile/src/tests.bd` (`persist renames atomically ...`, `persist_noclobber refuses an existing name`), `tests/check_tempfile.py` (`persist` of `tests/tempfile/sample.txt`) |
-| TMP6 | `packages/tempfile/src/tests.bd` (`a temp file round-trips its bytes ...`, `set_len truncates and extends`) |
+| TMP1 | `packages/tempfile/src/tests.ct` (`temp names are unique and follow the options`, `bad options are invalid input`, `temp_dir is a directory`) |
+| TMP2, TMP3 | `tests/check_tempfile.py` (`keep`: modes `0600` and `0700`), `packages/tempfile/src/tests.ct` (`a temp file in a missing directory is not found`) |
+| TMP4 | `packages/tempfile/src/tests.ct` (`... is removed on drop`, `keep leaves the file and close removes it`, `temp dir keep and close`), `tests/check_tempfile.py` (`drop`) |
+| TMP5 | `packages/tempfile/src/tests.ct` (`persist renames atomically ...`, `persist_noclobber refuses an existing name`), `tests/check_tempfile.py` (`persist` of `tests/tempfile/sample.txt`) |
+| TMP6 | `packages/tempfile/src/tests.ct` (`a temp file round-trips its bytes ...`, `set_len truncates and extends`) |
 
 `python3 tests/check_tempfile.py` runs them all; CI runs it on Linux, macOS, and Windows.

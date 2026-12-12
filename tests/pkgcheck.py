@@ -1,8 +1,8 @@
 """Helpers shared by the checks of the official packages that are driven by fixtures (html, markdown, template).
 
 `PackageCheck` copies `packages/` into a scratch folder (so nothing touches an installed compiler), builds a small
-driver program that uses the package with an implicit `use <name>`, runs `burdin test` on the package in debug and
-release, compares fixture outputs with their `.expected` goldens, and checks that `burdin.lock` pins the package as
+driver program that uses the package with an implicit `use <name>`, runs `carrot test` on the package in debug and
+release, compares fixture outputs with their `.expected` goldens, and checks that `carrot.lock` pins the package as
 official (PKG15, PKG17), including `--locked`.
 """
 
@@ -39,7 +39,7 @@ class PackageCheck:
         self.manifest = f'[package]\nname = "{name}check"\nversion = "0.1.0"\nedition = "2027"\n{extra_manifest}'
         self.problems: list[str] = []
         self.checks = 0
-        self.burdin = harness.require_burdin()
+        self.carrot = harness.require_carrot()
         self.packages = harness.ROOT / "packages"
         self.work = None
         self.env: dict = {}
@@ -55,10 +55,10 @@ class PackageCheck:
 
     def check_files(self) -> None:
         package = self.packages / self.name
-        manifest = harness.read_text(package / "burdin.toml")
+        manifest = harness.read_text(package / "carrot.toml")
         self.check(re.search(rf'^name = "{self.name}"$', manifest, re.M) is not None, f"packages/{self.name} does not declare its name")
         self.check(re.search(r'^version = "\d+\.\d+\.\d+"$', manifest, re.M) is not None, f"packages/{self.name} has no version")
-        self.check((package / "src" / f"{self.name}.bd").is_file(), f"packages/{self.name} has no src/{self.name}.bd")
+        self.check((package / "src" / f"{self.name}.ct").is_file(), f"packages/{self.name} has no src/{self.name}.ct")
         readme = package / "README.md"
         self.check(
             readme.is_file() and f"use {self.name}" in harness.read_text(readme),
@@ -72,11 +72,11 @@ class PackageCheck:
         for flags in runs:
             label = flags[0].lstrip("-") if flags else "debug"
             env = dict(os.environ)
-            env["BURDIN_PACKAGES"] = str(self.packages)
-            result = harness.run([self.burdin, "test", str(self.packages / self.name), *flags], cwd=harness.ROOT, env=env)
+            env["CARROT_PACKAGES"] = str(self.packages)
+            result = harness.run([self.carrot, "test", str(self.packages / self.name), *flags], cwd=harness.ROOT, env=env)
             self.check(
                 result.returncode == 0,
-                f"burdin test packages/{self.name} ({label}) failed:\n{self.text(result.stdout)}\n{self.text(result.stderr)}",
+                f"carrot test packages/{self.name} ({label}) failed:\n{self.text(result.stdout)}\n{self.text(result.stderr)}",
             )
 
     # -- the driver ------------------------------------------------------------------------------------------------
@@ -86,22 +86,22 @@ class PackageCheck:
         return harness.text(harness.normalize(data))
 
     def run_in(self, directory, *arguments):
-        return harness.run([self.burdin, *arguments], cwd=directory, env=self.env)
+        return harness.run([self.carrot, *arguments], cwd=directory, env=self.env)
 
     def build_driver(self, work: Path) -> bool:
         self.work = work
         self.env = dict(os.environ)
-        self.env["BURDIN_HOME"] = str(work / "home")
+        self.env["CARROT_HOME"] = str(work / "home")
         self.official = work / "packages"
         shutil.copytree(self.packages, self.official)
-        self.env["BURDIN_PACKAGES"] = str(self.official)
+        self.env["CARROT_PACKAGES"] = str(self.official)
         self.app = work / "app"
-        self.write(self.app / "burdin.toml", self.manifest)
-        self.write(self.app / "src" / "main.bd", self.program)
+        self.write(self.app / "carrot.toml", self.manifest)
+        self.write(self.app / "src" / "main.ct", self.program)
         built = self.run_in(self.app, "build", ".")
         self.check(built.returncode == 0, f"the {self.name} driver did not build: {self.text(built.stderr)[:600]}")
         self.binary = harness.executable_in(self.app, f"{self.name}check")
-        self.check(self.binary.is_file(), "`burdin build .` did not produce the driver")
+        self.check(self.binary.is_file(), "`carrot build .` did not produce the driver")
         return self.binary.is_file()
 
     @staticmethod
@@ -130,19 +130,19 @@ class PackageCheck:
 
     def check_lock(self, pinned: tuple = ()) -> None:
         names = (self.name, *pinned)
-        lock = harness.read_text(self.app / "burdin.lock")
-        self.check('source = "official"' in lock, "burdin.lock does not record the official source")
+        lock = harness.read_text(self.app / "carrot.lock")
+        self.check('source = "official"' in lock, "carrot.lock does not record the official source")
         for name in names:
-            self.check(f'name = "{name}"' in lock, f"burdin.lock does not pin `{name}`")
-            self.check(f'checksum = "{tree_checksum(self.official / name)}"' in lock, f"burdin.lock does not pin the {name} package's files")
+            self.check(f'name = "{name}"' in lock, f"carrot.lock does not pin `{name}`")
+            self.check(f'checksum = "{tree_checksum(self.official / name)}"' in lock, f"carrot.lock does not pin the {name} package's files")
         locked = self.run_in(self.app, "build", ".", "--locked")
         self.check(locked.returncode == 0, f"`--locked` rejected the fresh lockfile: {self.text(locked.stderr)[:300]}")
-        source = self.official / self.name / "src" / f"{self.name}.bd"
+        source = self.official / self.name / "src" / f"{self.name}.ct"
         self.write(source, harness.read_text(source) + "\n// changed\n")
         changed = self.run_in(self.app, "build", ".", "--locked")
         self.check(changed.returncode == 1, f"`--locked` accepted a changed {self.name} package (status {changed.returncode})")
         self.check(
-            f"`{self.name}` is an official package whose files are not the ones burdin.lock pinned" in self.text(changed.stderr),
+            f"`{self.name}` is an official package whose files are not the ones carrot.lock pinned" in self.text(changed.stderr),
             f"`--locked` did not name the changed package: {self.text(changed.stderr)[:400]}",
         )
         repinned = self.run_in(self.app, "build", ".")

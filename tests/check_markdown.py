@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Checks the `markdown` official package (stage 3, issue #545; spec/markdown.md).
 
-Needs a built driver (BURDIN selects it, like tests/run_tests.py). BURDIN_PACKAGES points at a copy of this
+Needs a built driver (CARROT selects it, like tests/run_tests.py). CARROT_PACKAGES points at a copy of this
 repository's `packages/` folder, so nothing touches an installed compiler.
 
 What it checks:
-  * `burdin test packages/markdown`, debug and release: the unit tests and the doc tests;
+  * `carrot test packages/markdown`, debug and release: the unit tests and the doc tests;
   * the CommonMark 0.31.2 specification's 652 examples (tests/markdown/commonmark.json), each rendered to exactly the HTML
     the specification gives, with raw HTML and every URL allowed (MD1-MD6);
   * the GFM extension examples (tests/markdown/gfm.json): tables, task list items, strikethrough, extended autolinks,
@@ -17,7 +17,7 @@ What it checks:
   * the golden HTML of the safe defaults (tests/markdown/safe), of `RawHtml.Escape` (tests/markdown/escape), and of
     `RawHtml.Sanitize` (tests/markdown/sanitize), and that no output of the XSS corpus holds a script tag, an event handler
     attribute, or a `javascript:` URL (MD12-MD14);
-  * `use markdown` loads the package with no manifest entry, and `burdin.lock` pins it (and `html`, which it uses) as
+  * `use markdown` loads the package with no manifest entry, and `carrot.lock` pins it (and `html`, which it uses) as
     official.
 
 `--bless` rewrites the `.expected` files from the compiler's output; review the diff before committing.
@@ -148,7 +148,7 @@ def compare_folder(mode: str, folder: str, work):
 c.check_files()
 c.run_package_tests()
 
-with harness.temporary_dir("burdin-markdown-") as work:
+with harness.temporary_dir("carrot-markdown-") as work:
     if c.build_driver(work):
         for mode, name, minimum in (("commonmark", "commonmark.json", 652), ("gfm", "gfm.json", 24)):
             examples = spec_cases(name)

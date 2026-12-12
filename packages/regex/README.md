@@ -1,9 +1,9 @@
 # regex
 
-Regular expressions for Burdin (stage 3, issue #264; the exact behavior is `spec/regex.md`).
-`use regex` loads it; no `burdin.toml` entry is needed.
+Regular expressions for Carrot (stage 3, issue #264; the exact behavior is `spec/regex.md`).
+`use regex` loads it; no `carrot.toml` entry is needed.
 
-```burdin
+```carrot
 use regex.{Regex}
 
 let date = Regex.new("(?P<year>\\d{4})-(?P<month>\\d{2})")?
@@ -16,7 +16,7 @@ let clean = Regex.new("\\s+")?.replace_all("a   b", " ")  // "a b"
 ```
 
 The engine is a Pike VM: a search takes time proportional to the pattern times the text, so no pattern makes it
-backtrack exponentially (`(a+)+$` on a long run of `a` followed by `!` is fast). It is written in Burdin, so it needs no
+backtrack exponentially (`(a+)+$` on a long run of `a` followed by `!` is fast). It is written in Carrot, so it needs no
 C library. The price is that the features that need backtracking are errors, not emulations.
 
 ## The API

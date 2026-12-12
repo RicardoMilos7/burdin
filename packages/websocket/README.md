@@ -4,9 +4,9 @@ RFC 6455 WebSocket client and server protocol on top of `http`, `crypto`, and `s
 
 ## Usage
 
-Import the official package directly without adding it to `burdin.toml`:
+Import the official package directly without adding it to `carrot.toml`:
 
-```burdin
+```carrot
 use websocket
 use websocket.{CloseCode, Message, WsServer, connect}
 
@@ -32,9 +32,9 @@ fn main() {
 
 ## Features
 
-- **Opening handshake** (`handshake.bd`): `ws://` URL parsing, `Sec-WebSocket-Key` generation, RFC 6455 `Sec-WebSocket-Accept` (SHA-1 + base64), strict HTTP/1.1 101 Switching Protocols validation, and `Sec-WebSocket-Protocol` negotiation.
-- **Framing** (`frame.bd`): 7-bit, 16-bit, and 64-bit payload lengths, client masking / server unmasking, reserved-bit and control-frame validation, and `CloseCode` / `CloseFrame` encoding and validation.
-- **Connection & tasks** (`conn.bd`): `WebSocket`, `WsServer`, `WsConfig`, `Message` (`Text`, `Binary`, `Ping`, `Pong`, `Close`), fragmented message reassembly, automatic `Ping` -> `Pong` replies, and RFC 6455 close handshake.
+- **Opening handshake** (`handshake.ct`): `ws://` URL parsing, `Sec-WebSocket-Key` generation, RFC 6455 `Sec-WebSocket-Accept` (SHA-1 + base64), strict HTTP/1.1 101 Switching Protocols validation, and `Sec-WebSocket-Protocol` negotiation.
+- **Framing** (`frame.ct`): 7-bit, 16-bit, and 64-bit payload lengths, client masking / server unmasking, reserved-bit and control-frame validation, and `CloseCode` / `CloseFrame` encoding and validation.
+- **Connection & tasks** (`conn.ct`): `WebSocket`, `WsServer`, `WsConfig`, `Message` (`Text`, `Binary`, `Ping`, `Pong`, `Close`), fragmented message reassembly, automatic `Ping` -> `Pong` replies, and RFC 6455 close handshake.
 
 ## Examples
 

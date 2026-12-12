@@ -1,7 +1,7 @@
 # The `filelock` package: advisory file locks
 
 This file is the behavior of the `filelock` official package: shared and exclusive advisory file locks (issue #594).
-It is an ordinary Burdin package in `packages/filelock`, reached with `use filelock` and no manifest entry
+It is an ordinary Carrot package in `packages/filelock`, reached with `use filelock` and no manifest entry
 (`packages.md`, PKG15). It calls the operating system directly through `extern "C"` (`stdlib.md`, "C bridge"),
 behind compile-time `if target.os == ...` branches (`const-eval.md`, CE4), so each target references only its own
 system's symbols.
@@ -42,6 +42,6 @@ operating system's code (`errno` on Linux and macOS, the Win32 code on Windows).
 
 | Rule | Tests |
 | --- | --- |
-| FL1-FL3 | `packages/filelock/src/tests.bd` (`exclusive locks exclude every other lock`, `shared locks share ...`), `tests/check_filelock.py` (a holder, `try_lock`, and a waiting `lock` in three processes) |
+| FL1-FL3 | `packages/filelock/src/tests.ct` (`exclusive locks exclude every other lock`, `shared locks share ...`), `tests/check_filelock.py` (a holder, `try_lock`, and a waiting `lock` in three processes) |
 
 `python3 tests/check_filelock.py` runs them all; CI runs it on Linux, macOS, and Windows.

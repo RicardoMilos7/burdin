@@ -8,9 +8,9 @@
   * install.sh and install.ps1 verify SHA256SUMS before installing, and install.sh installs from a local release
     directory (the rehearsal path) and refuses a tampered archive or an unsupported platform;
   * docs/releasing.md records the version scheme, channels, artifact protocol, reproducibility, and rehearsal;
-  * `burdin --version` reports the version and channel the policy requires.
+  * `carrot --version` reports the version and channel the policy requires.
 
-Needs a built driver for the last section. BURDIN selects it, like tests/run_tests.py.
+Needs a built driver for the last section. CARROT selects it, like tests/run_tests.py.
 """
 
 import hashlib
@@ -29,13 +29,13 @@ RELEASE_SCRIPT = harness.TESTS / "build_release.py"
 INSTALL_SH = harness.ROOT / "install.sh"
 INSTALL_PS1 = harness.ROOT / "install.ps1"
 INSTALLER_SETTINGS = (
-    "BURDIN_VERSION",
-    "BURDIN_CHANNEL",
-    "BURDIN_TARGET",
-    "BURDIN_INSTALL_DIR",
-    "BURDIN_BASE_URL",
-    "BURDIN_RELEASE_DIR",
-    "BURDIN_NO_MODIFY_PATH",
+    "CARROT_VERSION",
+    "CARROT_CHANNEL",
+    "CARROT_TARGET",
+    "CARROT_INSTALL_DIR",
+    "CARROT_BASE_URL",
+    "CARROT_RELEASE_DIR",
+    "CARROT_NO_MODIFY_PATH",
 )
 POLICY = harness.ROOT / "docs" / "releasing.md"
 
@@ -52,7 +52,7 @@ def check() -> None:
     checks += 1
 
 
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 
 
 def expect_file(description: str, path) -> None:
@@ -94,7 +94,7 @@ def run_release(*arguments, env=None):
     return harness.run([sys.executable, str(RELEASE_SCRIPT), *arguments], env=env)
 
 
-with harness.temporary_dir("burdin-release-") as work:
+with harness.temporary_dir("carrot-release-") as work:
     # --- The release workflow (issues #453, #455, #456) ----------------------------------
 
     check()
@@ -123,8 +123,8 @@ with harness.temporary_dir("burdin-release-") as work:
             "--verify-reproducible",
             "--generate-notes",
             "tests/check_release.py",
-            "BURDIN_VERSION",
-            "BURDIN_CHANNEL",
+            "CARROT_VERSION",
+            "CARROT_CHANNEL",
             "SHA256SUMS",
             "sha256sum -c",
             "gh release create",
@@ -204,7 +204,7 @@ with harness.temporary_dir("burdin-release-") as work:
         release_text = harness.read_text(RELEASE_SCRIPT)
         for needle in (
             "smoke_test",
-            '"--release", "--locked", "-p", "burdin_driver"',
+            '"--release", "--locked", "-p", "carrot_driver"',
             "--remap-path-prefix",
             "SOURCE_DATE_EPOCH",
             "GzipFile",
@@ -228,13 +228,13 @@ with harness.temporary_dir("burdin-release-") as work:
         if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?", manifest):
             add_problem(f"Cargo.toml: '{manifest}' is not a MAJOR.MINOR.PATCH version")
 
-        fake = work / "fake-burdin"
+        fake = work / "fake-carrot"
         harness.write_text(
             fake,
             "#!/bin/sh\n"
             'if [ "${1:-}" = "--version" ]; then\n'
             "    cat <<'VERSION'\n"
-            "burdin 9.9.9\n"
+            "carrot 9.9.9\n"
             "channel: stable\n"
             "target: x86_64-unknown-linux-gnu\n"
             "llvm: 21.1.8\n"
@@ -248,7 +248,7 @@ with harness.temporary_dir("burdin-release-") as work:
         fake.chmod(0o755)
 
         target = "x86_64-unknown-linux-gnu"
-        archive_name = f"burdin-9.9.9-{target}.tar.gz"
+        archive_name = f"carrot-9.9.9-{target}.tar.gz"
         check()
         first = run_release(
             "--binary", str(fake), "--target", target, "--version", "9.9.9",
@@ -277,24 +277,24 @@ with harness.temporary_dir("burdin-release-") as work:
             with tarfile.open(dist_a / archive_name) as archive:
                 names = {name.rstrip("/") for name in archive.getnames()}
             for entry in (
-                f"burdin-9.9.9-{target}",
-                f"burdin-9.9.9-{target}/burdin",
-                f"burdin-9.9.9-{target}/README.md",
-                f"burdin-9.9.9-{target}/docs/error-codes.md",
-                f"burdin-9.9.9-{target}/docs/lints.md",
+                f"carrot-9.9.9-{target}",
+                f"carrot-9.9.9-{target}/carrot",
+                f"carrot-9.9.9-{target}/README.md",
+                f"carrot-9.9.9-{target}/docs/error-codes.md",
+                f"carrot-9.9.9-{target}/docs/lints.md",
                 # The official packages sit beside the compiler, where it looks for them (spec/packages.md, PKG16).
-                f"burdin-9.9.9-{target}/packages",
-                f"burdin-9.9.9-{target}/packages/README.md",
+                f"carrot-9.9.9-{target}/packages",
+                f"carrot-9.9.9-{target}/packages/README.md",
             ):
                 expect_contains("archive layout", entry, "\n".join(sorted(names)))
             # Every file of the repository's packages/ folder is in the archive, and nothing else is under packages/.
             packages_root = harness.ROOT / "packages"
             repository_packages = {
-                f"burdin-9.9.9-{target}/packages/{path.relative_to(packages_root).as_posix()}"
+                f"carrot-9.9.9-{target}/packages/{path.relative_to(packages_root).as_posix()}"
                 for path in packages_root.rglob("*")
                 if path.relative_to(packages_root).parts[0] not in ("target", ".git")
             }
-            archived_packages = {name for name in names if name.startswith(f"burdin-9.9.9-{target}/packages/")}
+            archived_packages = {name for name in names if name.startswith(f"carrot-9.9.9-{target}/packages/")}
             check()
             if archived_packages != repository_packages:
                 add_problem(
@@ -323,17 +323,17 @@ with harness.temporary_dir("burdin-release-") as work:
                 with tarfile.open(dist_c / archive_name) as archive:
                     names = {name.rstrip("/") for name in archive.getnames()}
                 expect_contains(
-                    "archive layout", f"burdin-9.9.9-{target}/burdin-toolchain", "\n".join(sorted(names))
+                    "archive layout", f"carrot-9.9.9-{target}/carrot-toolchain", "\n".join(sorted(names))
                 )
                 layouts = {
-                    "lsp": "burdin-lsp",
-                    "std-src": "lib/std/src/list.bd",
+                    "lsp": "carrot-lsp",
+                    "std-src": "lib/std/src/list.ct",
                     "docs": "share/doc/spec/toolchain.md",
-                    "debuggers": "debuggers/gdb/burdin_printers.py",
+                    "debuggers": "debuggers/gdb/carrot_printers.py",
                 }
                 listed = harness.read_text(dist_c / f"SHA256SUMS.{target}").split("\n")
                 for component, entry in layouts.items():
-                    component_archive = f"burdin-{component}-9.9.9-{target}.tar.gz"
+                    component_archive = f"carrot-{component}-9.9.9-{target}.tar.gz"
                     check()
                     if f"{sha256_of(dist_c / component_archive)}  {component_archive}" not in listed:
                         add_problem(f"SHA256SUMS.{target} does not list {component_archive}")
@@ -342,7 +342,7 @@ with harness.temporary_dir("burdin-release-") as work:
                         names = {name.rstrip("/") for name in archive.getnames()}
                     expect_contains(
                         f"{component} component layout",
-                        f"burdin-{component}-9.9.9-{target}/{entry}",
+                        f"carrot-{component}-9.9.9-{target}/{entry}",
                         "\n".join(sorted(names)),
                     )
                 check()
@@ -378,7 +378,7 @@ with harness.temporary_dir("burdin-release-") as work:
             # A binary whose --version disagrees with the archive name is refused.
             wrong = work / "fake-wrong"
             harness.write_text(
-                wrong, harness.read_text(fake).replace("burdin 9.9.9", "burdin 9.9.8")
+                wrong, harness.read_text(fake).replace("carrot 9.9.9", "carrot 9.9.8")
             )
             wrong.chmod(0o755)
             check()
@@ -433,11 +433,11 @@ with harness.temporary_dir("burdin-release-") as work:
             "SHA256SUMS",
             "sha256sum",
             "shasum",
-            "BURDIN_INSTALL_DIR",
-            "BURDIN_RELEASE_DIR",
+            "CARROT_INSTALL_DIR",
+            "CARROT_RELEASE_DIR",
             "install.ps1",
             "LLVM",
-            "BURDIN_NO_MODIFY_PATH",
+            "CARROT_NO_MODIFY_PATH",
             "export PATH",
             "packages",
             "# Official packages",
@@ -451,9 +451,9 @@ with harness.temporary_dir("burdin-release-") as work:
         for needle in (
             "Get-FileHash",
             "SHA256SUMS",
-            "BURDIN_INSTALL_DIR",
-            "BURDIN_RELEASE_DIR",
-            "BURDIN_NO_MODIFY_PATH",
+            "CARROT_INSTALL_DIR",
+            "CARROT_RELEASE_DIR",
+            "CARROT_NO_MODIFY_PATH",
             "LLVM-C.dll",
             "packages",
             "# Official packages",
@@ -462,8 +462,8 @@ with harness.temporary_dir("burdin-release-") as work:
             if needle not in ps_text:
                 add_problem(f"install.ps1: missing: {needle}")
 
-    # The installer reads its own settings from the environment, and the release workflow sets BURDIN_VERSION and
-    # BURDIN_CHANNEL for this script, so the rehearsals start from an environment without them.
+    # The installer reads its own settings from the environment, and the release workflow sets CARROT_VERSION and
+    # CARROT_CHANNEL for this script, so the rehearsals start from an environment without them.
     installer_env = {
         key: value
         for key, value in os.environ.items()
@@ -476,7 +476,7 @@ with harness.temporary_dir("burdin-release-") as work:
     # fish's startup file follows XDG_CONFIG_HOME, which CI runners set to the real one.
     installer_env.pop("XDG_CONFIG_HOME", None)
 
-    linux_archive = dist_a / "burdin-9.9.9-x86_64-unknown-linux-gnu.tar.gz"
+    linux_archive = dist_a / "carrot-9.9.9-x86_64-unknown-linux-gnu.tar.gz"
     if INSTALL_SH.is_file() and linux_archive.is_file():
         release = work / "release"
         release.mkdir()
@@ -492,9 +492,9 @@ with harness.temporary_dir("burdin-release-") as work:
             merge=True,
             env={
                 **installer_env,
-                "BURDIN_RELEASE_DIR": str(release),
-                "BURDIN_TARGET": "x86_64-unknown-linux-gnu",
-                "BURDIN_INSTALL_DIR": str(work / "install"),
+                "CARROT_RELEASE_DIR": str(release),
+                "CARROT_TARGET": "x86_64-unknown-linux-gnu",
+                "CARROT_INSTALL_DIR": str(work / "install"),
             },
         )
         if installed.returncode != 0:
@@ -502,31 +502,31 @@ with harness.temporary_dir("burdin-release-") as work:
                 f"install.sh (local release): {harness.text(installed.stdout).rstrip(chr(10))}"
             )
         else:
-            expect_file("install.sh installs the compiler", work / "install" / "burdin")
+            expect_file("install.sh installs the compiler", work / "install" / "carrot")
             # The official packages go beside the compiler (PKG16).
             expect_file("install.sh installs the official packages", work / "install" / "packages" / "README.md")
             check()
-            version = run_binary(work / "install" / "burdin", "--version")
+            version = run_binary(work / "install" / "carrot", "--version")
             first_line = harness.text(version.stdout).split("\n")[0]
-            if first_line != "burdin 9.9.9":
+            if first_line != "carrot 9.9.9":
                 add_problem(f"install.sh installed a binary that reports '{first_line}'")
 
         # install.sh puts the install directory on PATH through the startup file of bash, zsh, or fish, once. Any other
-        # shell, and BURDIN_NO_MODIFY_PATH, leave the startup files alone; those users get the hint instead.
+        # shell, and CARROT_NO_MODIFY_PATH, leave the startup files alone; those users get the hint instead.
         def run_installer(home, install_dir, shell, modify=True):
             env = {
                 **installer_env,
                 "HOME": str(home),
                 "SHELL": shell,
-                "BURDIN_RELEASE_DIR": str(release),
-                "BURDIN_TARGET": "x86_64-unknown-linux-gnu",
-                "BURDIN_INSTALL_DIR": str(install_dir),
+                "CARROT_RELEASE_DIR": str(release),
+                "CARROT_TARGET": "x86_64-unknown-linux-gnu",
+                "CARROT_INSTALL_DIR": str(install_dir),
             }
             if not modify:
-                env["BURDIN_NO_MODIFY_PATH"] = "1"
+                env["CARROT_NO_MODIFY_PATH"] = "1"
             return harness.run(["sh", str(INSTALL_SH)], merge=True, env=env)
 
-        # The official packages: an upgrade replaces the folder, and a folder that is not Burdin's is refused before
+        # The official packages: an upgrade replaces the folder, and a folder that is not Carrot's is refused before
         # anything is installed (PKG16).
         upgrade_dir = work / "install-upgrade"
         packages_home = work / "packages-home"
@@ -544,16 +544,16 @@ with harness.temporary_dir("burdin-release-") as work:
             expect_file("install.sh keeps the official packages after an upgrade", upgrade_dir / "packages" / "README.md")
         foreign_dir = work / "install-foreign"
         (foreign_dir / "packages").mkdir(parents=True)
-        (foreign_dir / "packages" / "mine.txt").write_text("not Burdin's")
+        (foreign_dir / "packages" / "mine.txt").write_text("not Carrot's")
         check()
         refused = run_installer(packages_home, foreign_dir, "/bin/bash", modify=False)
         if (
             refused.returncode == 0
-            or "is not Burdin's official packages folder" not in harness.text(refused.stdout)
-            or (foreign_dir / "burdin").exists()
+            or "is not Carrot's official packages folder" not in harness.text(refused.stdout)
+            or (foreign_dir / "carrot").exists()
             or not (foreign_dir / "packages" / "mine.txt").exists()
         ):
-            add_problem("install.sh overwrote or ignored a packages folder that is not Burdin's")
+            add_problem("install.sh overwrote or ignored a packages folder that is not Carrot's")
 
         def profile_lines(path):
             return path.read_text().split("\n") if path.is_file() else []
@@ -607,7 +607,7 @@ with harness.temporary_dir("burdin-release-") as work:
         if outcome.returncode != 0:
             add_problem(f"install.sh PATH (off): {harness.text(outcome.stdout).rstrip(chr(10))}")
         elif any(off_home.iterdir()):
-            add_problem("install.sh wrote a startup file with BURDIN_NO_MODIFY_PATH set")
+            add_problem("install.sh wrote a startup file with CARROT_NO_MODIFY_PATH set")
 
         csh_home = work / "path-home-csh"
         csh_home.mkdir()
@@ -633,16 +633,16 @@ with harness.temporary_dir("burdin-release-") as work:
             merge=True,
             env={
                 **installer_env,
-                "BURDIN_RELEASE_DIR": str(tampered),
-                "BURDIN_TARGET": "x86_64-unknown-linux-gnu",
-                "BURDIN_INSTALL_DIR": str(work / "install-tampered"),
+                "CARROT_RELEASE_DIR": str(tampered),
+                "CARROT_TARGET": "x86_64-unknown-linux-gnu",
+                "CARROT_INSTALL_DIR": str(work / "install-tampered"),
             },
         )
         if attacked.returncode == 0:
             add_problem("install.sh accepted an archive whose checksum does not match")
         else:
             check()
-            if (work / "install-tampered" / "burdin").exists():
+            if (work / "install-tampered" / "carrot").exists():
                 add_problem("install.sh installed a binary from a tampered archive")
             expect_contains(
                 "install.sh checksum failure", "checksum mismatch", harness.text(attacked.stdout)
@@ -658,9 +658,9 @@ with harness.temporary_dir("burdin-release-") as work:
             merge=True,
             env={
                 **installer_env,
-                "BURDIN_RELEASE_DIR": str(missing),
-                "BURDIN_TARGET": "x86_64-unknown-linux-gnu",
-                "BURDIN_INSTALL_DIR": str(work / "install-missing"),
+                "CARROT_RELEASE_DIR": str(missing),
+                "CARROT_TARGET": "x86_64-unknown-linux-gnu",
+                "CARROT_INSTALL_DIR": str(work / "install-missing"),
             },
         ).returncode == 0:
             add_problem("install.sh installed a release with no SHA256SUMS entry")
@@ -671,10 +671,10 @@ with harness.temporary_dir("burdin-release-") as work:
             merge=True,
             env={
                 **installer_env,
-                "BURDIN_RELEASE_DIR": str(release),
-                "BURDIN_TARGET": "riscv64-unknown-linux-gnu",
-                "BURDIN_VERSION": "9.9.9",
-                "BURDIN_INSTALL_DIR": str(work / "install-bad"),
+                "CARROT_RELEASE_DIR": str(release),
+                "CARROT_TARGET": "riscv64-unknown-linux-gnu",
+                "CARROT_VERSION": "9.9.9",
+                "CARROT_INSTALL_DIR": str(work / "install-bad"),
             },
         ).returncode == 0:
             add_problem("install.sh accepted an unsupported target")
@@ -684,17 +684,17 @@ with harness.temporary_dir("burdin-release-") as work:
             merge=True,
             env={
                 **installer_env,
-                "BURDIN_RELEASE_DIR": str(release),
-                "BURDIN_TARGET": "x86_64-unknown-linux-gnu",
-                "BURDIN_VERSION": "9.9.9",
-                "BURDIN_CHANNEL": "dev",
-                "BURDIN_INSTALL_DIR": str(work / "install-dev"),
+                "CARROT_RELEASE_DIR": str(release),
+                "CARROT_TARGET": "x86_64-unknown-linux-gnu",
+                "CARROT_VERSION": "9.9.9",
+                "CARROT_CHANNEL": "dev",
+                "CARROT_INSTALL_DIR": str(work / "install-dev"),
             },
         ).returncode == 0:
             add_problem("install.sh accepted the dev channel, which is never published")
 
     # On Windows the PowerShell installer is exercised against the same fake release. The archive holds a shell script
-    # named burdin.exe, so only the checksum, extraction, and placement are proven; running it is not.
+    # named carrot.exe, so only the checksum, extraction, and placement are proven; running it is not.
     if INSTALL_PS1.is_file() and harness.PLATFORM == "windows":
         # The user's PATH (HKCU\Environment) is saved as (value, type) and put back after each test that changes it.
         def read_user_path():
@@ -741,13 +741,13 @@ with harness.temporary_dir("burdin-release-") as work:
                 detail = "\n".join(harness.text(syntax.stdout).split("\n")[:5])
                 add_problem(f"install.ps1: PowerShell cannot parse it: {detail}")
 
-            fake_windows = work / "fake-burdin-windows"
+            fake_windows = work / "fake-carrot-windows"
             harness.write_text(
                 fake_windows,
                 "#!/bin/sh\n"
                 'if [ "${1:-}" = "--version" ]; then\n'
                 "    cat <<'VERSION'\n"
-                "burdin 9.9.9\n"
+                "carrot 9.9.9\n"
                 "channel: stable\n"
                 "target: x86_64-pc-windows-msvc\n"
                 "llvm: 21.1.8\n"
@@ -760,7 +760,7 @@ with harness.temporary_dir("burdin-release-") as work:
             )
             fake_windows.chmod(0o755)
             win_target = "x86_64-pc-windows-msvc"
-            win_archive = f"burdin-9.9.9-{win_target}.tar.gz"
+            win_archive = f"carrot-9.9.9-{win_target}.tar.gz"
             fake_dll = work / "LLVM-C.dll"
             fake_dll.write_bytes(b"not a real dll")
             check()
@@ -808,11 +808,11 @@ with harness.temporary_dir("burdin-release-") as work:
                     add_problem(f"install.ps1 (local release): {detail}")
                 else:
                     check()
-                    if not (work / "install-win" / "burdin.exe").is_file():
-                        add_problem("install.ps1 did not install burdin.exe")
+                    if not (work / "install-win" / "carrot.exe").is_file():
+                        add_problem("install.ps1 did not install carrot.exe")
                     check()
                     if not (work / "install-win" / "LLVM-C.dll").is_file():
-                        add_problem("install.ps1 did not install LLVM-C.dll beside burdin.exe")
+                        add_problem("install.ps1 did not install LLVM-C.dll beside carrot.exe")
                     check()
                     if read_user_path() != path_before:
                         add_problem("install.ps1 -NoModifyPath changed the user PATH")
@@ -849,10 +849,10 @@ with harness.temporary_dir("burdin-release-") as work:
     # --- The driver reports its version and channel (issues #454, #456) ------------------
 
     check()
-    version = harness.run([burdin, "--version"])
+    version = harness.run([carrot, "--version"])
     if version.returncode != 0:
         add_problem(
-            f"burdin --version: exit status {version.returncode}: "
+            f"carrot --version: exit status {version.returncode}: "
             f"{harness.text(version.stderr).rstrip(chr(10))}"
         )
     else:
@@ -860,27 +860,27 @@ with harness.temporary_dir("burdin-release-") as work:
         lines = version_text.split("\n")
         check()
         if len(lines) != 6:
-            add_problem(f"burdin --version: {len(lines)} lines, expected 6")
-        for prefix in ("burdin ", "channel: ", "target: ", "llvm: ", "commit: ", "profile: "):
+            add_problem(f"carrot --version: {len(lines)} lines, expected 6")
+        for prefix in ("carrot ", "channel: ", "target: ", "llvm: ", "commit: ", "profile: "):
             check()
             if not any(line.startswith(prefix) for line in lines):
-                add_problem(f"burdin --version: no '{prefix}' line")
+                add_problem(f"carrot --version: no '{prefix}' line")
         check()
         if not any(re.fullmatch(r"channel: (dev|nightly|stable)", line) for line in lines):
-            add_problem("burdin --version: the channel is not dev, nightly, or stable")
+            add_problem("carrot --version: the channel is not dev, nightly, or stable")
         manifest_match = re.search(
             r'^version = "(.*)"$', harness.read_text(harness.ROOT / "Cargo.toml"), re.MULTILINE
         )
         manifest = manifest_match.group(1) if manifest_match else ""
         check()
-        if not os.environ.get("BURDIN_VERSION") and f"burdin {manifest}" not in lines:
-            add_problem(f"burdin --version: the version is not the manifest's ({manifest})")
+        if not os.environ.get("CARROT_VERSION") and f"carrot {manifest}" not in lines:
+            add_problem(f"carrot --version: the version is not the manifest's ({manifest})")
         check()
         if "channel:" not in readme:
             add_problem("README.md: does not document the channel line")
         check()
-        if "BURDIN_CHANNEL" not in readme:
-            add_problem("README.md: does not document BURDIN_CHANNEL")
+        if "CARROT_CHANNEL" not in readme:
+            add_problem("README.md: does not document CARROT_CHANNEL")
 
 print(f"Checked the release pipeline ({checks} checks)")
 

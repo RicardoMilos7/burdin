@@ -1,13 +1,13 @@
-# `burdin_query`: the compiler as a library
+# `carrot_query`: the compiler as a library
 
 The query-based compiler library of stage 3 (issue #241, sub-issues #645-#649). The front end answers questions
 about a package — the syntax tree of a file, the diagnostics, the type of an expression — and remembers every answer,
 so a second question about an edited program costs only what the edit can affect. The command line is one client
-(the `burdin` binary runs its `build`, `run`, `test`, and `lint` front end through it), and a language server is the
+(the `carrot` binary runs its `build`, `run`, `test`, and `lint` front end through it), and a language server is the
 other. This file is the exact behavior, with a rule ID for each point and the tests that cover it.
 
-The crate is `crates/burdin_query`. It depends on `burdin_syntax`, `burdin_sema`, `burdin_check`, and
-`burdin_interp`, and never on `burdin_codegen`, so a tool that wants the checker does not link LLVM. The command
+The crate is `crates/carrot_query`. It depends on `carrot_syntax`, `carrot_sema`, `carrot_check`, and
+`carrot_interp`, and never on `carrot_codegen`, so a tool that wants the checker does not link LLVM. The command
 line keeps the code generation, the driver, and the package layout handling (`package.rs`, moved here from the driver
 so the library can open a package too).
 
@@ -22,9 +22,9 @@ db.stats() / db.counters()                        what the analysis did
 ## The engine
 
 **QL1. An in-house memo, not salsa.** The memo is a table of results keyed by fingerprints, in two places:
-`burdin_sema::CheckCache` for checked bodies (it shares the checker's private state), and `burdin_query::Db` for
+`carrot_sema::CheckCache` for checked bodies (it shares the checker's private state), and `carrot_query::Db` for
 parsing and for the pipeline around the checker. Salsa and its relatives want `Send + Sync` values in their storage;
-`burdin_tir::Program` and the checker's registries are `Rc`/`RefCell` graphs, and the compiler holds no lock anywhere
+`carrot_tir::Program` and the checker's registries are `Rc`/`RefCell` graphs, and the compiler holds no lock anywhere
 today. Making them thread-safe would be a change to every stage for a cache that is used from one thread at a time,
 and the repository takes no new external dependency without a decision. The memo is therefore a plain table with a
 128-bit fingerprint per key, and it is enough: the questions are few, the keys are small, and the answers are what
@@ -47,7 +47,7 @@ A body that is replayed contributes its diagnostics, closures, instantiation req
 new run, with its spans moved to their new positions.
 
 **QL3. What is not incremental.** Two whole-program passes run on every analysis: the memory checks
-(`burdin_check`) and compile-time evaluation (`burdin_interp`). The return-origin inference is a fixpoint over all
+(`carrot_check`) and compile-time evaluation (`carrot_interp`). The return-origin inference is a fixpoint over all
 signatures, and the move and borrow checks read the whole program's signatures; compile-time evaluation rewrites the
 program. Both are measured by the benchmark (`QL9`), and both are cheap next to a cold analysis on the packages the
 tests use. The step that makes them per function is a later refinement, not a hidden behavior.
@@ -57,18 +57,18 @@ typed tree. A body edit rechecks one body.
 
 ## Parity
 
-**QL4. One implementation.** `burdin build`, `burdin run`, `burdin test`, and `burdin lint` run their front end
+**QL4. One implementation.** `carrot build`, `carrot run`, `carrot test`, and `carrot lint` run their front end
 through `Db::from_workspace` and `Db::analyze` (the driver's `front_end`), so a tool and the command line cannot
 disagree about a program. The driver passes `Options::no_cache`, because it asks once and exits.
 
 The answer of a database that has been edited all along is the answer of a fresh one:
 
-- `crates/burdin_query/tests/equivalence.rs` generates edit sequences (deleted and duplicated lines, inserted
+- `crates/carrot_query/tests/equivalence.rs` generates edit sequences (deleted and duplicated lines, inserted
   comments, swapped operators and literals, added functions) from the conformance corpus and compares the rendered
   diagnostics and a digest of the typed program with a fresh database after every step, and again after restoring
-  the original text. `BURDIN_EQUIV_FILES` and `BURDIN_EQUIV_STEPS` scale it; CI runs a larger sweep in release.
-- `crates/burdin_driver/tests/parity.rs` runs every conformance test that must fail to compile (`//@ compile-fail`
-  and `//@ test-compile-fail`) through the `burdin` binary and through `Db::open`, and requires the same set of
+  the original text. `CARROT_EQUIV_FILES` and `CARROT_EQUIV_STEPS` scale it; CI runs a larger sweep in release.
+- `crates/carrot_driver/tests/parity.rs` runs every conformance test that must fail to compile (`//@ compile-fail`
+  and `//@ test-compile-fail`) through the `carrot` binary and through `Db::open`, and requires the same set of
   `(file, line, code)` error diagnostics. Packages whose build script or grants fail are the driver's build phase
   and are covered by `tests/check_build_scripts.py`.
 
@@ -79,7 +79,7 @@ syntax tree was updated by reparsing one body), `files_reused`, `bodies_checked`
 `body_checks` (every check, including a generic body checked again in a later pass), `bodies_reused`, `passes`,
 `memory_checked`, and `memory_reused`. `Db::counters()` sums every analysis so far.
 
-`crates/burdin_query/tests/incremental.rs` pins the behavior: the first analysis checks everything; an analysis with
+`crates/carrot_query/tests/incremental.rs` pins the behavior: the first analysis checks everything; an analysis with
 no edit parses and checks nothing; a body edit rechecks exactly that body and reparses the body, not the file; a body
 that grows moves the functions after it without checking them; a new error is reported at its new position and
 disappears when fixed; a cached diagnostic follows its function when an earlier body grows; a signature edit
@@ -93,20 +93,20 @@ that check leaves the answers of the last checked program in place (`spec/check.
 `ast::File::bodies`. When an edit lies strictly inside one of those spans, the new text of that block is still
 exactly one well-formed block, the old file had no syntax errors, and exactly one function owns the block, the file's
 tree is the old tree with every span after the edit moved and that one body replaced. The moved spans come from
-`burdin_syntax::spans::map_spans`, a walk that visits every span the parser produces (a unit test compares a shifted
+`carrot_syntax::spans::map_spans`, a walk that visits every span the parser produces (a unit test compares a shifted
 tree with a parse of the shifted text over the whole conformance corpus). A comment in a body, a changed expression,
 and a body with more lines than before all take this path.
 
 Anything else is a full parse: an edit in a signature, between items, or that unbalances the braces; a file that had
 syntax errors; the body of `main` (the parser rewrites it to return a `Result`); a body that mentions `select` (the
 names `select` generates count the `select`s before it in the file); and a span with more or fewer than one owner.
-`crates/burdin_query/tests/reparse.rs` compares the memoized tree with a full parse (the printed tree, every span
+`crates/carrot_query/tests/reparse.rs` compares the memoized tree with a full parse (the printed tree, every span
 included) after each of these edits, and covers each fallback.
 
 ## The tool API
 
 **QL7. Plain data, byte offsets.** The methods a tool calls return owned strings, byte offsets, and paths; a tool
-depends on `burdin_query` and never on `burdin_tir` or the checker's internals. Positions are byte offsets into the
+depends on `carrot_query` and never on `carrot_tir` or the checker's internals. Positions are byte offsets into the
 text `Db::file_text` returns; `Db::line_col` converts one to a 1-based line and column. Types are printed as the
 source writes them, without the module path the checker uses to disambiguate.
 
@@ -125,7 +125,7 @@ source writes them, without the module path the checker uses to disambiguate.
 - `Analysis::ownership_events(path)` — the ownership events of every function and closure written in `path`, in
   source order (`spec/check.md`, CK10): the move, copy, borrow, drop, drop flag, argument convention, and derived
   clone the memory checks recorded, with the local's name, the field path, and the event's location. `ownership_at(path,
-  offset)` is the same for the innermost function at a position; `burdin_query::function_ownership` translates one
+  offset)` is the same for the innermost function at a position; `carrot_query::function_ownership` translates one
   typed function for the command line. Nothing is recomputed: the events are `Function::events`.
 - `Analysis::statements_of(path, function)` — a body's statements in order, the tail expression counted as one more:
   a `let` with the names it binds and their types, an expression statement with its type and whether that type is
@@ -147,13 +147,13 @@ The navigation questions a language server asks of a whole program (`navigate.rs
   is shown by its name), the callee and its declaration, the call's span, and, for each argument written in the
   call, the parameter it binds.
 - `Analysis::functions()` — every function and method once (a generic one by its declaration), with its signature.
-- `Analysis::tests()` — the entry package's `test` items with their full path as `burdin test --list` prints it
+- `Analysis::tests()` — the entry package's `test` items with their full path as `carrot test --list` prints it
   (`module.name`, or the name in the entry module), the name's span, and whether they are `[ignore]`d.
 - `Db::modules()` and `Db::packages()` — every file's package and module path, and every package's name,
   directory, dependencies, root module, and whether it is the entry or the embedded standard library.
 
-`crates/burdin_query/tests/api.rs` answers a fixture package probe by probe and compares the answers with
-`tests/fixtures/api.golden`; `BURDIN_QUERY_UPDATE=1` rewrites the golden file after a deliberate change. The same
+`crates/carrot_query/tests/api.rs` answers a fixture package probe by probe and compares the answers with
+`tests/fixtures/api.golden`; `CARROT_QUERY_UPDATE=1` rewrites the golden file after a deliberate change. The same
 test checks that tokens and trivia tile the file, that a body edit updates the tree, that diagnostics are grouped by
 file, and that a position outside a body has no type and no name. `tests/navigate.rs` pins the navigation questions on
 the same fixture.
@@ -170,15 +170,15 @@ are forgotten; a forgotten body is checked again when it is needed, never answer
 whole memo. Nothing is interned in a global table: every string, tree, and typed body lives in the memo and is freed
 with it, so a database that is dropped leaves nothing behind.
 
-`crates/burdin_query/tests/stress.rs` covers cancelling before an analysis and from another thread, the budget's
+`crates/carrot_query/tests/stress.rs` covers cancelling before an analysis and from another thread, the budget's
 eviction (with a smaller budget, the answer is still the fresh one), and two thousand keystroke edits that each
-recheck one body and keep the memo inside the budget. `crates/burdin_query/tests/memory.rs` uses a counting global
+recheck one body and keep the memo inside the budget. `crates/carrot_query/tests/memory.rs` uses a counting global
 allocator to show that two thousand edits with a budget a hundred entries above the first analysis stay within
 8 MiB of the memory the first analysis used.
 
 ## Benchmarks
 
-**QL9. The keystroke benchmark.** `cargo bench -p burdin_bench -- query` measures the path a language server takes on
+**QL9. The keystroke benchmark.** `cargo bench -p carrot_bench -- query` measures the path a language server takes on
 a generated package (`generate_package`): `query/SIZE` is one keystroke-sized edit inside a function body followed by
 a full analysis, and `query-cold/SIZE` is the first analysis of the same package. `small`, `medium`, and `large` use
 one, two, and four modules. The run also prints how many bodies one keystroke rechecked. `--smoke` runs the same
@@ -199,31 +199,31 @@ whole program (ownership, references and occurrences, match cases, statements, t
 reading `program` only, so they answer nothing beside a syntax error. A statement the parser could not read is simply not
 in the partial program; a tool that needs its meaning (the line being typed) asks the last analysis that had a program
 (`spec/lsp.md`, LS21).
-Tests: `position_queries_answer_beside_a_syntax_error` (`crates/burdin_query/tests/api.rs`) and the parser's
-`a_dangling_dot_keeps_its_receiver` and `an_unclosed_call_is_kept_with_the_arguments_read` (`burdin_syntax`).
+Tests: `position_queries_answer_beside_a_syntax_error` (`crates/carrot_query/tests/api.rs`) and the parser's
+`a_dangling_dot_keeps_its_receiver` and `an_unclosed_call_is_kept_with_the_arguments_read` (`carrot_syntax`).
 
 **QL11. Persistent standard-library cache** (issue #1118). Across invocations, the checker persists the checked
 standard-library constants and metadata so a warm run does not re-check the standard library's own items.
 
 - **Key.** A SHA-256 digest of the cache format version, the compiler version and build identity (the running binary's
-  size and modification time, or `BURDIN_STD_CACHE_BUILD_ID` when set), the target triple, the checking flags
+  size and modification time, or `CARROT_STD_CACHE_BUILD_ID` when set), the target triple, the checking flags
   (`traces` / release), and every standard-library module's path and source text. Any change to any of these produces
   a different key and triggers a cold check.
-- **Location.** Read beside the toolchain first (`<exe_dir>/../lib/burdin/std-<key16>.bstd` when present and matching),
-  otherwise under `<cache_root>/std/<key16>.bstd`, where `<cache_root>` is `$BURDIN_HOME/cache` when `BURDIN_HOME` is
-  set, else `$XDG_CACHE_HOME/burdin`, else `$HOME/.cache/burdin`. `BURDIN_NO_STD_CACHE=1` disables reading and writing
+- **Location.** Read beside the toolchain first (`<exe_dir>/../lib/carrot/std-<key16>.bstd` when present and matching),
+  otherwise under `<cache_root>/std/<key16>.bstd`, where `<cache_root>` is `$CARROT_HOME/cache` when `CARROT_HOME` is
+  set, else `$XDG_CACHE_HOME/carrot`, else `$HOME/.cache/carrot`. `CARROT_NO_STD_CACHE=1` disables reading and writing
   the cache.
 - **Integrity.** Every cache file carries a magic header, the full 32-byte key, and a SHA-256 digest of its payload.
   A corrupt, truncated, or mismatched file is ignored and rebuilt atomically (written to a temporary file and renamed).
   Spans are remapped to the current `FileId`, so diagnostics pointing into `std` render with the exact file and line.
-- **Consumers.** `burdin_sema::check_cached` loads and populates the cache automatically, so `burdin check`,
-  `burdin build`, `burdin run`, `burdin lsp`, and `burdin repl` all share it.
+- **Consumers.** `carrot_sema::check_cached` loads and populates the cache automatically, so `carrot check`,
+  `carrot build`, `carrot run`, `carrot lsp`, and `carrot repl` all share it.
 
 ## Tests and commands
 
 ```
-cargo test -p burdin_query              the query tests (unit, incremental, reparse, equivalence, API, stress, memory)
-cargo test -p burdin_driver --test parity   every failing conformance test, library against the command line
-cargo bench -p burdin_bench -- query        the keystroke benchmark
-cargo bench -p burdin_bench -- --smoke      the CI guard, including the incremental path
+cargo test -p carrot_query              the query tests (unit, incremental, reparse, equivalence, API, stress, memory)
+cargo test -p carrot_driver --test parity   every failing conformance test, library against the command line
+cargo bench -p carrot_bench -- query        the keystroke benchmark
+cargo bench -p carrot_bench -- --smoke      the CI guard, including the incremental path
 ```

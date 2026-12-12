@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
-"""Checks the inspection commands (stage 3, issue #595): `burdin expand`, `--emit`, `burdin asm`, `burdin bloat`, and
-`burdin check --print-instances`. Needs a built driver.
+"""Checks the inspection commands (stage 3, issue #595): `carrot expand`, `--emit`, `carrot asm`, `carrot bloat`, and
+`carrot check --print-instances`. Needs a built driver.
 Usage: tests/check_inspect.py [--bless]
 
-BURDIN selects the driver, like tests/run_tests.py; otherwise target/{debug,release}/burdin is used.
+CARROT selects the driver, like tests/run_tests.py; otherwise target/{debug,release}/carrot is used.
 
 What it checks (spec/inspect.md has the rules, INS1-INS19):
-  * `burdin expand` (INS1-INS6): the golden expansion of fixtures from m17_arguments, m19_operators, m20_const, and
-    m21_reflect and of tests/inspect/expand_mix.bd (`--bless` rewrites the goldens from the driver's output; review
+  * `carrot expand` (INS1-INS6): the golden expansion of fixtures from m17_arguments, m19_operators, m20_const, and
+    m21_reflect and of tests/inspect/expand_mix.ct (`--bless` rewrites the goldens from the driver's output; review
     the diff before committing it); `--item`; `--instances`; a package target; the failure and usage paths;
   * the contract that makes expansion trustworthy: the expansion of every conformance program that builds in those four
-    folders goes back through `burdin check` with no diagnostics, and a program that runs prints the same thing
+    folders goes back through `carrot check` with no diagnostics, and a program that runs prints the same thing
     after expansion as before;
   * `--emit` (INS7-INS8): each kind writes its file with the right format, a bad kind or `--intel` without `--emit asm`
     is a usage error;
-  * `burdin asm` (INS9-INS11): the function list, an instance, the LLVM IR form, the Intel dialect, and every refusal;
-  * `burdin check --print-instances` (INS12-INS15): the human report and the JSON report against goldens;
-  * `burdin bloat` (INS16-INS19): the sections of the report, its JSON form, `--top`, and the failure paths.
+  * `carrot asm` (INS9-INS11): the function list, an instance, the LLVM IR form, the Intel dialect, and every refusal;
+  * `carrot check --print-instances` (INS12-INS15): the human report and the JSON report against goldens;
+  * `carrot bloat` (INS16-INS19): the sections of the report, its JSON form, `--top`, and the failure paths.
 """
 
 import json
@@ -65,14 +65,14 @@ def check(condition: bool, message: str) -> None:
         add_problem(message)
 
 
-burdin = harness.require_burdin(
-    2, "error: compiler driver not found. Build it first or set BURDIN=/path/to/burdin"
+carrot = harness.require_carrot(
+    2, "error: compiler driver not found. Build it first or set CARROT=/path/to/carrot"
 )
 
 
 def driver(args, cwd=INSPECT, merge=False, timeout=600):
-    """Runs `burdin <args>`; the standard output, the standard error, and the exit status (carriage returns removed)."""
-    result = harness.run([burdin, *args], cwd=cwd, merge=merge, timeout=timeout)
+    """Runs `carrot <args>`; the standard output, the standard error, and the exit status (carriage returns removed)."""
+    result = harness.run([carrot, *args], cwd=cwd, merge=merge, timeout=timeout)
     out = harness.text(harness.normalize(result.stdout))
     err = "" if merge else harness.text(harness.normalize(result.stderr))
     return out, err, result.returncode
@@ -93,22 +93,22 @@ def golden(name: str, actual: str, label: str) -> None:
 
 
 # --------------------------------------------------------------------------------------------------------------------
-# burdin expand
+# carrot expand
 
 
 def expand_target(folder: str, name: str) -> Path:
-    return harness.TESTS / folder / f"{name}.bd"
+    return harness.TESTS / folder / f"{name}.ct"
 
 
 def check_expand_goldens() -> None:
     for folder, name in EXPAND_GOLDENS:
-        out, err, code = driver(["expand", f"../{folder}/{name}.bd"])
+        out, err, code = driver(["expand", f"../{folder}/{name}.ct"])
         label = f"expand {folder}/{name}"
         check(code == 0 and err == "", f"{label}: exit {code}, stderr: {err}")
         golden(f"expand/{folder}__{name}.golden", out, label)
-    out, err, code = driver(["expand", "expand_mix.bd"])
-    check(code == 0 and err == "", f"expand expand_mix.bd: exit {code}, stderr: {err}")
-    golden("expand/expand_mix.golden", out, "expand expand_mix.bd")
+    out, err, code = driver(["expand", "expand_mix.ct"])
+    check(code == 0 and err == "", f"expand expand_mix.ct: exit {code}, stderr: {err}")
+    golden("expand/expand_mix.golden", out, "expand expand_mix.ct")
     # The rewrites the fixture exists to show (INS2, INS3, INS5).
     for needle, why in [
         ("a.add(&b)", "an operator is the interface method call (INS3)"),
@@ -118,17 +118,17 @@ def check_expand_goldens() -> None:
         ('"hi".shout()', "an extension call stays a method call: extensions are not values (INS3)"),
         ("struct P : Clone, Eq {", "a built-in derive stays (INS5)"),
     ]:
-        check(needle in out, f"expand expand_mix.bd: {why}: `{needle}` missing")
+        check(needle in out, f"expand expand_mix.ct: {why}: `{needle}` missing")
     for needle in ["a + b", "greet(times: 5)"]:
-        check(needle not in out, f"expand expand_mix.bd: `{needle}` should be expanded away")
+        check(needle not in out, f"expand expand_mix.ct: `{needle}` should be expanded away")
 
 
 def check_expand_reparse() -> None:
-    """The expansion of every conformance program that builds goes back through `burdin check`, and a program that runs
+    """The expansion of every conformance program that builds goes back through `carrot check`, and a program that runs
     prints the same after expansion (INS6)."""
     cases = []
     for folder in EXPAND_FOLDERS:
-        for path in sorted((harness.TESTS / folder).glob("*.bd")):
+        for path in sorted((harness.TESTS / folder).glob("*.ct")):
             text = harness.read_text(path)
             first = text.split("\n", 1)[0].strip()
             # `embed` reads a file next to the source, which the expansion's copy would not have.
@@ -139,11 +139,11 @@ def check_expand_reparse() -> None:
     def one(case):
         folder, path, compare = case
         label = f"{folder}/{path.stem}"
-        with harness.temporary_dir("burdin-expand-") as tmp:
+        with harness.temporary_dir("carrot-expand-") as tmp:
             out, err, code = driver(["expand", str(path)], cwd=tmp)
             if code != 0:
                 return [f"expand {label}: exit {code}: {err.strip()[:300]}"]
-            expanded = Path(tmp) / f"{path.stem}.bd"
+            expanded = Path(tmp) / f"{path.stem}.ct"
             harness.write_text(expanded, out)
             _, chk_err, chk_code = driver(["check", *COMMON, expanded.name], cwd=tmp)
             if chk_code != 0 or chk_err.strip():
@@ -169,25 +169,25 @@ def check_expand_reparse() -> None:
 
 
 def check_expand_item_and_instances() -> None:
-    out, err, code = driver(["expand", "expand_mix.bd", "--item", "scaled"])
+    out, err, code = driver(["expand", "expand_mix.ct", "--item", "scaled"])
     check(code == 0 and err == "", f"expand --item scaled: exit {code}, stderr: {err}")
     check(out.startswith("fn scaled(n: i32): i32 {") and "n * 2" in out and "fn main" not in out,
           f"expand --item scaled: only that function, expanded:\n{out}")
-    out, _, code = driver(["expand", "../m21_reflect/derive_describe.bd", "--item", "Point.describe"])
+    out, _, code = driver(["expand", "../m21_reflect/derive_describe.ct", "--item", "Point.describe"])
     check(code == 0 and out.startswith("fn describe(self): String {") and 'String.from("Point")' in out and "self.x" in out,
           f"expand --item Point.describe: the method a derive generated, with its loop unrolled:\n{out}")
-    out, err, code = driver(["expand", "expand_mix.bd", "--item", "nosuch"])
+    out, err, code = driver(["expand", "expand_mix.ct", "--item", "nosuch"])
     check(code == 1 and out == "" and "no item named `nosuch`" in err and "scaled" in err,
           f"expand --item nosuch: exit 1 and the list of items, got exit {code}: {err}")
-    out, err, code = driver(["expand", "expand_mix.bd", "--item", "scaled", "--instances"])
+    out, err, code = driver(["expand", "expand_mix.ct", "--item", "scaled", "--instances"])
     check(code == 2 and "cannot be combined" in err, f"expand --item with --instances is a usage error: {code} {err[:200]}")
 
-    base, _, _ = driver(["expand", "generics.bd"])
-    out, err, code = driver(["expand", "generics.bd", "--instances"])
+    base, _, _ = driver(["expand", "generics.ct"])
+    out, err, code = driver(["expand", "generics.ct", "--instances"])
     check(code == 0 and err == "" and base in out and out.index(base) < out.index("// instance"), f"expand --instances keeps the expansion first: exit {code}")
     for name in ["largest<i32>", "largest<i64>", "twice<i32>", "twice<i64>"]:
         check(f"// instance {name}\n" in out, f"expand --instances: `{name}` is missing")
-    out, _, code = driver(["expand", "expand_mix.bd", "--no-format"])
+    out, _, code = driver(["expand", "expand_mix.ct", "--no-format"])
     check(code == 0 and "a.add(&b)" in out, "expand --no-format prints the expansion unformatted")
 
 
@@ -196,14 +196,14 @@ def check_expand_package() -> None:
     out, err, code = driver(["expand", "."], cwd=package)
     check(code == 0 and err == "", f"expand package: exit {code}, stderr: {err}")
     golden("expand/expand_pkg.golden", out.replace("\\", "/"), "expand package")
-    check("// ==== src/main.bd ====" in out.replace("\\", "/") and "// ==== src/shapes.bd ====" in out.replace("\\", "/"),
+    check("// ==== src/main.ct ====" in out.replace("\\", "/") and "// ==== src/shapes.ct ====" in out.replace("\\", "/"),
           "expand package: each file starts with its header")
     out, err, code = driver(["expand", ".", "--item", "shapes.area"], cwd=package)
     check(code == 0 and out.startswith("fn area(h: i32, w: i32 = UNIT): i32 {") and "w * h" in out,
           f"expand --item shapes.area: exit {code}\n{out}{err}")
     out, err, code = driver(["expand", ".", "--item", "expand_pkg.shapes.area"], cwd=package)
     check(code == 0 and "w * h" in out, "expand --item with the package-qualified name")
-    with harness.temporary_dir("burdin-expand-pkg-") as tmp:
+    with harness.temporary_dir("carrot-expand-pkg-") as tmp:
         # Each file of the package alone cannot be checked, so the expansion is checked as the package it is.
         import shutil
 
@@ -218,19 +218,19 @@ def check_expand_package() -> None:
 
 
 def check_expand_failures() -> None:
-    out, err, code = driver(["expand", *COMMON, "expand_error.bd"])
+    out, err, code = driver(["expand", *COMMON, "expand_error.ct"])
     check(code == 1 and out == "" and "E0003" in err, f"expand of a program with an error: exit {code}, stdout {out!r}, stderr {err!r}")
     out, err, code = driver(["expand"])
-    check(code == 1 and "burdin.toml" in err, f"expand without a target: exit {code}: {err[:200]}")
-    out, err, code = driver(["expand", "expand_mix.bd", "--bogus"])
+    check(code == 1 and "carrot.toml" in err, f"expand without a target: exit {code}: {err[:200]}")
+    out, err, code = driver(["expand", "expand_mix.ct", "--bogus"])
     check(code == 2 and "unknown option `--bogus`" in err, f"expand --bogus: exit {code}: {err[:200]}")
-    out, err, code = driver(["expand", "expand_mix.bd", "extra"])
+    out, err, code = driver(["expand", "expand_mix.ct", "extra"])
     check(code == 2 and "unexpected argument" in err, f"expand with two targets: exit {code}: {err[:200]}")
-    out, err, code = driver(["expand", "expand_mix.bd", "--item"])
+    out, err, code = driver(["expand", "expand_mix.ct", "--item"])
     check(code == 2, f"expand --item without a value: exit {code}")
     out, err, code = driver(["expand", "--help"])
-    check(code == 0 and "burdin expand" in out and "--item" in out and "--instances" in out, "expand --help prints the usage")
-    out, err, code = driver(["expand", "no_such_file.bd"])
+    check(code == 0 and "carrot expand" in out and "--item" in out and "--instances" in out, "expand --help prints the usage")
+    out, err, code = driver(["expand", "no_such_file.ct"])
     check(code != 0 and out == "", f"expand of a missing file fails: exit {code}")
 
 
@@ -239,14 +239,14 @@ def check_expand_failures() -> None:
 
 
 def check_print_instances() -> None:
-    out, err, code = driver(["check", *COMMON, "generics.bd", "--print-instances"])
+    out, err, code = driver(["check", *COMMON, "generics.ct", "--print-instances"])
     check(code == 0 and err == "", f"check --print-instances: exit {code}, stderr: {err}")
     # The count of instances nothing reaches follows the standard library, so it is not part of the golden.
     stable = re.sub(r"^not listed: .*\n", "not listed: <n> function instances and <n> type instances that no emitted code reaches\n", out, flags=re.M)
     golden("print_instances.golden", stable, "check --print-instances")
-    for needle in ["fn twice: 2 instances", "fn largest: 2 instances", "type Pair: 2 instances", "largest<i64>", "required at generics.bd:"]:
+    for needle in ["fn twice: 2 instances", "fn largest: 2 instances", "type Pair: 2 instances", "largest<i64>", "required at generics.ct:"]:
         check(needle in out, f"check --print-instances: `{needle}` missing")
-    out, err, code = driver(["check", *COMMON, "generics.bd", "--print-instances", "--format", "json"])
+    out, err, code = driver(["check", *COMMON, "generics.ct", "--print-instances", "--format", "json"])
     check(code == 0, f"check --print-instances --format json: exit {code}")
     try:
         report = json.loads(out)
@@ -260,11 +260,11 @@ def check_print_instances() -> None:
     check(report.get("version") == 1 and report.get("function_instances") == 4 and report.get("type_instances") == 2,
           f"the JSON report counts: {report.get('function_instances')} / {report.get('type_instances')}")
     # Without the flag nothing is printed, and the format needs it.
-    out, err, code = driver(["check", *COMMON, "generics.bd"])
+    out, err, code = driver(["check", *COMMON, "generics.ct"])
     check(code == 0 and out == "" and err == "", "check without --print-instances prints nothing")
-    out, err, code = driver(["check", "generics.bd", "--format", "json"])
+    out, err, code = driver(["check", "generics.ct", "--format", "json"])
     check(code == 2 and "--print-instances" in err, f"check --format without --print-instances: exit {code}: {err[:200]}")
-    out, err, code = driver(["check", *COMMON, "expand_error.bd", "--print-instances"])
+    out, err, code = driver(["check", *COMMON, "expand_error.ct", "--print-instances"])
     check(code == 1 and out == "" and "E0003" in err, f"check --print-instances on a program with an error: exit {code}, stdout {out!r}")
 
 
@@ -281,11 +281,11 @@ def object_magic_ok(data: bytes) -> bool:
 
 
 def check_emit() -> None:
-    with harness.temporary_dir("burdin-emit-") as tmp:
+    with harness.temporary_dir("carrot-emit-") as tmp:
         tmp = Path(tmp)
         output = tmp / "app"
         kinds = "tir,llvm-ir,llvm-ir-opt,llvm-bc,asm,obj,deps"
-        out, err, code = driver(["build", "generics.bd", "-o", str(output), "--emit", kinds])
+        out, err, code = driver(["build", "generics.ct", "-o", str(output), "--emit", kinds])
         check(code == 0, f"build --emit {kinds}: exit {code}: {err[:300]}")
         suffix = ".obj" if harness.PLATFORM == "windows" else ".o"
         names = {"tir": ".tir", "llvm-ir": ".ll", "llvm-ir-opt": ".opt.ll", "llvm-bc": ".bc", "asm": ".s", "obj": suffix, "deps": ".deps"}
@@ -313,15 +313,15 @@ def check_emit() -> None:
             check(harness.read_text(files["deps"]).strip() == "", "--emit deps lists no files for a program that embeds none")
         # One kind only writes one file next to the output.
         other = tmp / "one"
-        out, err, code = driver(["build", "generics.bd", "-o", str(other), "--emit", "asm"])
+        out, err, code = driver(["build", "generics.ct", "-o", str(other), "--emit", "asm"])
         check(code == 0 and (tmp / "one.s").is_file() and not (tmp / "one.ll").exists(), "--emit asm writes only the assembly")
         if platform.machine().lower() in ("x86_64", "amd64"):
             for flag, marker in [("--intel", "%"), ("--att", "%")]:
                 path = tmp / f"d{flag[2:]}"
-                out, err, code = driver(["build", "generics.bd", "-o", str(path), "--emit", "asm", flag])
+                out, err, code = driver(["build", "generics.ct", "-o", str(path), "--emit", "asm", flag])
                 text = harness.read_text(Path(f"{path}.s")) if Path(f"{path}.s").is_file() else ""
                 body = (
-                    text.split('"burdin.largest<i32>":')[-1].split(".cfi_endproc")[0].split(".seh_endproc")[0]
+                    text.split('"carrot.largest<i32>":')[-1].split(".cfi_endproc")[0].split(".seh_endproc")[0]
                     if text
                     else ""
                 )
@@ -329,22 +329,22 @@ def check_emit() -> None:
                     check(code == 0 and body and "%" not in body, f"--emit asm --intel prints Intel syntax, got:\n{body[:300]}")
                 else:
                     check(code == 0 and "%" in body, f"--emit asm --att prints AT&T syntax, got:\n{body[:300]}")
-        out, err, code = driver(["build", "generics.bd", "-o", str(tmp / "x"), "--emit", "bogus"])
+        out, err, code = driver(["build", "generics.ct", "-o", str(tmp / "x"), "--emit", "bogus"])
         check(code == 2 and "unknown `--emit` kind `bogus`" in err and "llvm-ir-opt" in err, f"--emit bogus: exit {code}: {err[:200]}")
-        out, err, code = driver(["build", "generics.bd", "-o", str(tmp / "x"), "--intel"])
+        out, err, code = driver(["build", "generics.ct", "-o", str(tmp / "x"), "--intel"])
         check(code == 2 and "only apply to `--emit asm`" in err, f"--intel without --emit asm: exit {code}: {err[:200]}")
-        out, err, code = driver(["run", "generics.bd", "--emit", "asm"])
-        check(code == 2 and "only valid for `burdin build`" in err, f"run --emit: exit {code}: {err[:200]}")
-        out, err, code = driver(["build", "expand_error.bd", "-o", str(tmp / "y"), "--emit", "tir", *COMMON])
+        out, err, code = driver(["run", "generics.ct", "--emit", "asm"])
+        check(code == 2 and "only valid for `carrot build`" in err, f"run --emit: exit {code}: {err[:200]}")
+        out, err, code = driver(["build", "expand_error.ct", "-o", str(tmp / "y"), "--emit", "tir", *COMMON])
         check(code == 1 and not (tmp / "y.tir").exists(), f"--emit tir of a program with an error writes nothing: exit {code}")
 
 
 # --------------------------------------------------------------------------------------------------------------------
-# burdin asm
+# carrot asm
 
 
 def check_asm() -> None:
-    out, err, code = driver(["asm", "generics.bd"])
+    out, err, code = driver(["asm", "generics.ct"])
     lines = out.split("\n")
     check(code == 0 and err == "", f"asm (the list): exit {code}: {err[:200]}")
     own = [line for line in lines if line and "[std]" not in line]
@@ -352,44 +352,44 @@ def check_asm() -> None:
     for name in ["largest<i32>", "largest<i64>", "twice<i32>", "twice<i64>", "main"]:
         check(name in own, f"asm (the list): `{name}` is missing")
     check(any(line.endswith("[std]") for line in lines), "asm (the list): standard library functions are marked `[std]`")
-    out, err, code = driver(["asm", "generics.bd", "largest"])
+    out, err, code = driver(["asm", "generics.ct", "largest"])
     check(code == 2 and "`largest` is generic" in err and "largest<i32>" in err and "largest<i64>" in err,
           f"asm of a generic without type arguments lists the instances: exit {code}: {err}")
-    out, err, code = driver(["asm", "generics.bd", "largest<i32>"])
+    out, err, code = driver(["asm", "generics.ct", "largest<i32>"])
     check(code == 0 and err == "", f"asm largest<i32>: exit {code}: {err[:300]}")
     check('largest<i32>' in out.split("\n")[0] or "largest<i32>" in out, "asm largest<i32>: the function's label")
     check(re.search(r"\bret", out) is not None, f"asm largest<i32>: a return instruction:\n{out[:400]}")
-    check("generics.bd" in out and "if x > y" in out, f"asm largest<i32>: the Burdin source lines are interleaved:\n{out[:600]}")
-    out, _, code = driver(["asm", "generics.bd", "largest<i32>", "--no-source"])
+    check("generics.ct" in out and "if x > y" in out, f"asm largest<i32>: the Carrot source lines are interleaved:\n{out[:600]}")
+    out, _, code = driver(["asm", "generics.ct", "largest<i32>", "--no-source"])
     check(code == 0 and "if x > y" not in out and re.search(r"\bret", out) is not None, "asm --no-source leaves the source out")
-    out, _, code = driver(["asm", "generics.bd", "largest<i32>", "--llvm"])
+    out, _, code = driver(["asm", "generics.ct", "largest<i32>", "--llvm"])
     check(code == 0 and out.lstrip().startswith("define") and "largest<i32>" in out, f"asm --llvm prints the function's IR:\n{out[:300]}")
-    out, _, code = driver(["asm", "generics.bd", "main", "--debug"])
+    out, _, code = driver(["asm", "generics.ct", "main", "--debug"])
     check(code == 0 and "main" in out.split("\n")[0], "asm --debug builds the debug profile")
     if platform.machine().lower() in ("x86_64", "amd64"):
-        intel, _, code_i = driver(["asm", "generics.bd", "largest<i32>", "--intel", "--no-source"])
-        att, _, code_a = driver(["asm", "generics.bd", "largest<i32>", "--att", "--no-source"])
+        intel, _, code_i = driver(["asm", "generics.ct", "largest<i32>", "--intel", "--no-source"])
+        att, _, code_a = driver(["asm", "generics.ct", "largest<i32>", "--att", "--no-source"])
         check(code_i == 0 and code_a == 0 and "%" not in intel and "%" in att, f"asm --intel and --att:\n{intel[:200]}\n{att[:200]}")
-    out, err, code = driver(["asm", "generics.bd", "nosuch"])
+    out, err, code = driver(["asm", "generics.ct", "nosuch"])
     check(code == 2 and "no function named `nosuch`" in err, f"asm of an unknown function: exit {code}: {err[:200]}")
-    out, err, code = driver(["asm", "expand_error.bd", "main", *COMMON])
+    out, err, code = driver(["asm", "expand_error.ct", "main", *COMMON])
     check(code == 1 and out == "" and "E0003" in err, f"asm of a program with an error: exit {code}")
     out, err, code = driver(["asm"])
-    check(code == 1 and "burdin.toml" in err, f"asm without a target: exit {code}: {err[:200]}")
-    out, err, code = driver(["asm", "generics.bd", "main", "--bogus"])
+    check(code == 1 and "carrot.toml" in err, f"asm without a target: exit {code}: {err[:200]}")
+    out, err, code = driver(["asm", "generics.ct", "main", "--bogus"])
     check(code == 2 and "unknown option" in err, f"asm --bogus: exit {code}")
-    out, err, code = driver(["asm", "generics.bd", "main", "extra"])
+    out, err, code = driver(["asm", "generics.ct", "main", "extra"])
     check(code == 2 and "unexpected argument" in err, f"asm with two functions: exit {code}")
     out, err, code = driver(["asm", "--help"])
-    check(code == 0 and "burdin asm" in out, "asm --help prints the usage")
+    check(code == 0 and "carrot asm" in out, "asm --help prints the usage")
 
 
 # --------------------------------------------------------------------------------------------------------------------
-# burdin bloat
+# carrot bloat
 
 
 def check_bloat() -> None:
-    out, err, code = driver(["bloat", "generics.bd", "--top", "3"])
+    out, err, code = driver(["bloat", "generics.ct", "--top", "3"])
     check(code == 0 and err == "", f"bloat: exit {code}: {err[:300]}")
     for heading in [
         "bloat: generics (release)",
@@ -406,7 +406,7 @@ def check_bloat() -> None:
     check(len(rows) == 3, f"bloat --top 3 lists three functions, got {len(rows)}")
     check(re.search(r"^\s+\d[\d,]*\s+[\d.]+\s+2\s+largest\b", out, flags=re.M) is not None, f"bloat: `largest` has two instances added up:\n{out}")
     check("twice" in out.split("size per generic function")[1], "bloat: `twice` is a generic function")
-    out, err, code = driver(["bloat", "generics.bd", "--format", "json", "--top", "2"])
+    out, err, code = driver(["bloat", "generics.ct", "--format", "json", "--top", "2"])
     check(code == 0, f"bloat --format json: exit {code}")
     try:
         report = json.loads(out)
@@ -423,18 +423,18 @@ def check_bloat() -> None:
     check(generics.get("largest", {}).get("instances") == 2, f"bloat --format json: largest has two instances: {generics}")
     packages = {item["package"]: item for item in report.get("packages", [])}
     check("std" in packages and "generics" in packages, f"bloat --format json: the std and the program's own package: {sorted(packages)}")
-    out, _, code = driver(["bloat", "generics.bd", "--debug"])
+    out, _, code = driver(["bloat", "generics.ct", "--debug"])
     check(code == 0 and "bloat: generics (debug)" in out, "bloat --debug measures the debug profile")
-    out, err, code = driver(["bloat", "generics.bd", "--top", "0"])
+    out, err, code = driver(["bloat", "generics.ct", "--top", "0"])
     check(code == 2 and "positive" in err, f"bloat --top 0: exit {code}: {err[:200]}")
-    out, err, code = driver(["bloat", "generics.bd", "--format", "xml"])
+    out, err, code = driver(["bloat", "generics.ct", "--format", "xml"])
     check(code == 2 and "`human` or `json`" in err, f"bloat --format xml: exit {code}")
-    out, err, code = driver(["bloat", "expand_error.bd", *COMMON])
+    out, err, code = driver(["bloat", "expand_error.ct", *COMMON])
     check(code == 1 and out == "" and "E0003" in err, f"bloat of a program with an error: exit {code}")
     out, err, code = driver(["bloat"])
-    check(code == 1 and "burdin.toml" in err, f"bloat without a target: exit {code}: {err[:200]}")
+    check(code == 1 and "carrot.toml" in err, f"bloat without a target: exit {code}: {err[:200]}")
     out, err, code = driver(["bloat", "--help"])
-    check(code == 0 and "burdin bloat" in out, "bloat --help prints the usage")
+    check(code == 0 and "carrot bloat" in out, "bloat --help prints the usage")
 
 
 def main() -> int:

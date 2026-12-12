@@ -3,7 +3,7 @@ title: Ownership and references
 description: Moves, copies, owned and borrowed parameters, references, exclusive borrows, views, and drops.
 ---
 
-Burdin manages memory without a garbage collector, and it does so with rules that the compiler checks before the program
+Carrot manages memory without a garbage collector, and it does so with rules that the compiler checks before the program
 runs. This chapter is the most important one in the guide. Once the rules make sense, most compiler errors will read as
 plain statements about the code.
 
@@ -19,7 +19,7 @@ There are three ideas:
 
 Assigning a `String` to another name moves it. The first name no longer refers to anything:
 
-```burdin fragment
+```carrot fragment
 fn main() {
     let a = String.from("hello")
     let b = a
@@ -31,15 +31,15 @@ fn main() {
 The compiler stops with this error:
 
 ```text
-main.bd:5:13: error[E0100]: use of moved value `a`
-  = note: main.bd:2:9: `a` is declared here
-  = note: main.bd:3:13: value moved here
-  = help: run `burdin check --explain` to trace the path to this error
+main.ct:5:13: error[E0100]: use of moved value `a`
+  = note: main.ct:2:9: `a` is declared here
+  = note: main.ct:3:13: value moved here
+  = help: run `carrot check --explain` to trace the path to this error
   = help: clone `a` where it is moved, so this use has its own value
           - let b = a
           + let b = a.clone()
-error: could not compile main.bd (1 error)
-note: for an explanation of an error code, run `burdin explain <code>`
+error: could not compile main.ct (1 error)
+note: for an explanation of an error code, run `carrot explain <code>`
 ```
 
 The fix depends on what you meant. If both names need the value, make a copy with `.clone()`: `let b = a.clone()`. If
@@ -51,7 +51,7 @@ Some types are copied instead of moved, so the old name keeps working. Integers,
 of copied types, and references are all `Copy`. A struct or enum becomes `Copy` when it derives it, and when all of its
 fields are `Copy`:
 
-```burdin
+```carrot
 struct Point: Copy, Clone {
     x: i32
     y: i32
@@ -71,7 +71,7 @@ A type that owns heap memory, such as `String`, `List<T>`, or a struct with a `S
 A parameter's type says what the function does with the caller's value. A reference type, `&T`, *borrows* it: the
 function can read it, and the caller can use the value again afterwards. The call writes the same `&`:
 
-```burdin
+```carrot
 struct Counter {
     n: i32
 }
@@ -95,7 +95,7 @@ There are three forms, and each is visible both in the signature and at the call
 | `c: &mut Counter` | `add_to(&mut c, 4)` | An exclusive borrow. The function may change `c`, and the variable must be declared `let mut`. |
 | `c: Counter` | `consume(c)` | The function takes ownership. The caller's name is moved into the call. A `Copy` value is copied instead. |
 
-```burdin
+```carrot
 struct Counter {
     n: i32
 }
@@ -125,12 +125,12 @@ audit. Forgetting the `&` or `&mut` is an error with a suggestion.
 If a function takes ownership of a value and you use that value again, the compiler reports it as a move:
 
 ```text
-main.bd:12:15: error[E0100]: use of moved value `c`
-  = note: main.bd:10:9: `c` is declared here
-  = note: main.bd:11:23: value moved here
-  = help: run `burdin check --explain` to trace the path to this error
-error: could not compile main.bd (1 error)
-note: for an explanation of an error code, run `burdin explain <code>`
+main.ct:12:15: error[E0100]: use of moved value `c`
+  = note: main.ct:10:9: `c` is declared here
+  = note: main.ct:11:23: value moved here
+  = help: run `carrot check --explain` to trace the path to this error
+error: could not compile main.ct (1 error)
+note: for an explanation of an error code, run `carrot explain <code>`
 ```
 
 The same three forms apply to methods: `&self` reads, `&mut self` can change the value, and `self` consumes it. A method
@@ -139,17 +139,16 @@ call borrows its receiver as the method declares, so you write `c.show()`, with 
 
 A `str` or `[T]` parameter is already a borrowed view, so it is written without `&`, in the signature and at the call.
 
-:::note
-These are the rules of edition 2027, which is the default. A package whose `burdin.toml` names an earlier edition writes
-its parameters differently. `burdin fix --migrate` rewrites a package from edition 2026 to 2027.
-:::
+> **Note**
+> These are the rules of edition 2027, which is the default. A package whose `carrot.toml` names an earlier edition writes
+> its parameters differently. `carrot fix --migrate` rewrites a package from edition 2026 to 2027.
 
 ## References
 
 A reference is a name for a value that someone else owns. `&x` is a read-only reference, and `&mut x` is a mutable one.
 Read through a reference with `*`, and write through a mutable one the same way:
 
-```burdin
+```carrot
 fn main() {
     let mut x = 10
     let r = &x
@@ -168,7 +167,7 @@ why the example above compiles.
 While a borrow is live, the value it refers to cannot be changed in a way that would invalidate the borrow. A read-only
 borrow allows other reads. A mutable borrow allows no other access until it ends:
 
-```burdin fragment
+```carrot fragment
 fn main() {
     let mut v = [1, 2, 3]
     let first = &v[0]
@@ -178,12 +177,12 @@ fn main() {
 ```
 
 ```text
-main.bd:4:5: error[E0111]: this access conflicts with a borrow that is still
+main.ct:4:5: error[E0111]: this access conflicts with a borrow that is still
     live
-  = note: main.bd:3:18: the borrow is created here
-  = help: run `burdin check --explain` to trace the path to this error
-error: could not compile main.bd (1 error)
-note: for an explanation of an error code, run `burdin explain <code>`
+  = note: main.ct:3:18: the borrow is created here
+  = help: run `carrot check --explain` to trace the path to this error
+error: could not compile main.ct (1 error)
+note: for an explanation of an error code, run `carrot explain <code>`
 ```
 
 The borrow `first` is used after the write, so it is still live at the write. Move the read above the write, or read the
@@ -195,7 +194,7 @@ value into a plain `let` and use that.
 returned from a function that has no owner for them. References follow the same rule. A function may return a view or a
 reference derived from one of its borrowed parameters:
 
-```burdin
+```carrot
 fn first(xs: [i32]): &i32 {
     &xs[0]
 }
@@ -206,11 +205,11 @@ fn main() {
 }
 ```
 
-A function that returns a view must take it from exactly one borrowed parameter. Burdin has no lifetime annotations, so the
+A function that returns a view must take it from exactly one borrowed parameter. Carrot has no lifetime annotations, so the
 checker reads one function at a time, from its signature alone. If the result could come from two parameters, the
 compiler does not know which one, and it refuses:
 
-```burdin fragment
+```carrot fragment
 fn pick(a: str, b: str): str {
     if a.len() > b.len() {
         a
@@ -221,13 +220,13 @@ fn pick(a: str, b: str): str {
 ```
 
 ```text
-main.bd:1:1: error[E0121]: this returns views of more than one parameter (`a`,
+main.ct:1:1: error[E0121]: this returns views of more than one parameter (`a`,
     `b`); a second-class result must derive from exactly one parameter
-  = note: main.bd:1:9: `a` is one of the sources of this result
-  = note: main.bd:1:17: `b` is one of the sources of this result
-  = help: run `burdin check --explain` to trace the path to this error
-error: could not compile main.bd (1 error)
-note: for an explanation of an error code, run `burdin explain <code>`
+  = note: main.ct:1:9: `a` is one of the sources of this result
+  = note: main.ct:1:17: `b` is one of the sources of this result
+  = help: run `carrot check --explain` to trace the path to this error
+error: could not compile main.ct (1 error)
+note: for an explanation of an error code, run `carrot explain <code>`
 ```
 
 The fix is to return an owned `String`, which you build from the two inputs, or to take the inputs one at a time. A
@@ -239,7 +238,7 @@ dropped when the function returns. The compiler reports that as E0122.
 When a value goes out of scope, its drop runs. A type that owns memory or a resource gets that cleanup automatically. A
 type can also define its own `Drop` implementation, which runs when a value of that type is dropped:
 
-```burdin
+```carrot
 struct Noisy {
     name: String
 }
@@ -275,7 +274,7 @@ name it was moved from; it is dropped by its new owner.
 Heap memory is spelled `Heap<T>`. `Heap.new(value)` moves the value onto the heap and returns a box, and `*box` reads the
 value out. The box is dropped with its owner, so memory is never freed twice and never leaked by accident:
 
-```burdin
+```carrot
 fn main() {
     let b = Heap.new(41)
     println("{*b + 1}")
@@ -289,7 +288,7 @@ Recursive types such as trees need a `Heap` for the recursive part. See [enums a
 Sometimes several owners need one value. `Shared<T>` is a reference-counted handle. Each `clone()` makes another handle to
 the same value, and the value is dropped when the last handle goes:
 
-```burdin
+```carrot
 fn main() {
     let a = Shared.new(String.from("shared"))
     let b = a.clone()

@@ -1,14 +1,14 @@
-# The Burdin test runner
+# The Carrot test runner
 
-This file is the behavior of `burdin test`: the `test` items of a package, their attributes, and the doc tests of
+This file is the behavior of `carrot test`: the `test` items of a package, their attributes, and the doc tests of
 the code blocks in its doc comments. The syntax is in
 [`grammar.md`](grammar.md) (`TestItem`); the driver contract is summarized in
-[`README.md`](../README.md#burdin-test), and the black-box checks are in
+[`README.md`](../README.md#carrot-test), and the black-box checks are in
 [`tests/check_test_runner.py`](../tests/check_test_runner.py) with the conformance tests in
 [`tests/m10_test_runner`](../tests/m10_test_runner).
 
 The runner builds the selected packages in test mode, into a cached binary under
-`<package>/target/burdin/<profile>/test/` (`spec/target.md`, TG1). A test body is compiled as a function that returns
+`<package>/target/carrot/<profile>/test/` (`spec/target.md`, TG1). A test body is compiled as a function that returns
 `Result<()>`, the dynamic error type, so `?` accepts both an assertion failure and any other error type; inside a `test`
 block or a `Result` helper that can propagate `AssertError`, `assert`, `assert_eq`, and `assert_ne` return
 `Result<(), AssertError>` (discarding that result is **E0306**), while plain helpers without a `Result` return type
@@ -30,7 +30,7 @@ test "name" [ignore, timeout(500), should_panic("message")] { ... }
 ```
 
 Attributes come after the name in one `[...]` list, separated by commas; a trailing comma is allowed. They are
-compiled with the test, so an attribute mistake is reported by `burdin test`, not by `burdin build` (tests are
+compiled with the test, so an attribute mistake is reported by `carrot test`, not by `carrot build` (tests are
 stripped from a normal build). The accepted attributes are:
 
 | Attribute | Meaning |
@@ -52,7 +52,7 @@ declared, so one bad attribute does not cascade into follow-on diagnostics.
 ## Execution
 
 - Each test runs in its own process, so a panic or abort fails only that test.
-- A `burdin test` build allocates through the checking allocator: a test that returns success but leaves
+- A `carrot test` build allocates through the checking allocator: a test that returns success but leaves
   allocations live is reported with `test leak: <n> allocation(s) leaked, <bytes> byte(s)` and one
   `allocated at <path>:<line>:<column>` line per block, and fails. A test that already failed keeps its own
   verdict. `spec/allocators.md` AL9.
@@ -82,8 +82,8 @@ Every test process starts with:
   - `PATH`, copied from the runner, so `process.run` can find commands;
   - `TMPDIR`, `TMP`, and `TEMP`, set to the test's working directory, so a program that writes temporary files
     cleans them up with the directory;
-  - `BURDIN_TEST`, the test's display name;
-  - `BURDIN_SNAPSHOTS`, for a `test` block, the file its `assert_snapshot` calls record into
+  - `CARROT_TEST`, the test's display name;
+  - `CARROT_SNAPSHOTS`, for a `test` block, the file its `assert_snapshot` calls record into
     ([Snapshot tests](#snapshot-tests), SN2);
   - on Windows, the variables the C runtime needs to start: `SystemRoot`, `SystemDrive`, `windir`, `ComSpec`,
     `PATHEXT`, `NUMBER_OF_PROCESSORS`, `PROCESSOR_ARCHITECTURE`, and `OS`, when the parent has them.
@@ -92,18 +92,18 @@ A test may rely on its working directory being empty and private and on the envi
 any other variable, on the working directory's path, or on `env.args()`: the runner reserves the arguments (the
 program name and the test index are how the dispatcher finds the test).
 
-The runner removes the test binary directory and every test working directory when `burdin test` exits, including
+The runner removes the test binary directory and every test working directory when `carrot test` exits, including
 after a failure.
 
-The binary `burdin test` runs is also available on its own: `burdin build --tests <target> -o <exe>` compiles the test
+The binary `carrot test` runs is also available on its own: `carrot build --tests <target> -o <exe>` compiles the test
 blocks and the dispatcher instead of `main` and writes the executable where `-o` says, with no runner, capture, or
-isolation. `<exe> <index>` then runs the test at `index` in the order `burdin test --list` prints them. The debug
+isolation. `<exe> <index>` then runs the test at `index` in the order `carrot test --list` prints them. The debug
 adapter builds a single test this way and starts the debugger on it with the index as the program's first argument
 (`spec/debug.md`, DBG10-DBG11).
 
 ## Discovery and selection
 
-The target is a `.bd` file or a package directory.
+The target is a `.ct` file or a package directory.
 
 - By default only the entry package's tests run. Dependency tests do not run, because a dependency may be shared and
   its tests may not hold for this build.
@@ -120,19 +120,19 @@ The target is a `.bd` file or a package directory.
 - When more than one package is selected, a test's displayed name is `<package>::<test name>` so two packages may
   use the same test name. A single selected package keeps the plain test name. `FAIL`, `PASS`, `IGNORED`, and the
   captured-output headings all use the displayed name.
-- A test in a package with no `src/main.bd` still runs: test mode does not require `main`.
+- A test in a package with no `src/main.ct` still runs: test mode does not require `main`.
 - `--doc` drops the `test` blocks instead of adding anything: only the doc tests are selected, listed, and run, and
   no `test` block is compiled. Every other option applies to the doc tests like any other test.
 
 ### Tests in the standard library
 
-The standard library is a package (`std/burdin.toml`), so `burdin test std` runs the `test` items in its sources: a
+The standard library is a package (`std/carrot.toml`), so `carrot test std` runs the `test` items in its sources: a
 module's tests sit at the end of its own file, next to the code they test. The modules of `std` get no prelude, so
-in a test build every standard module except `assert.bd`, the one that declares them, is given the test forms of
+in a test build every standard module except `assert.ct`, the one that declares them, is given the test forms of
 `assert`, `assert_eq`, and `assert_ne` under those names, the same `Result`-returning forms every other module gets;
 a module that binds one of those names itself keeps its own. A normal build strips the tests and gives `std` no
 assertions, so the embedded library is unchanged. A test's helper types and functions are `priv`, so they never reach
-the prelude. The doc tests of `std` are named `<owner> (line N)`; `burdin test std --skip "(line "` runs only the
+the prelude. The doc tests of `std` are named `<owner> (line N)`; `carrot test std --skip "(line "` runs only the
 `test` items. An official package's tests live in its sources the same way (`packages/crypto/src/`), and
 `tests/check_source_tests.py` runs both in a copy of each library.
 
@@ -145,17 +145,17 @@ Every test has a *full path*, which is what filters match and what `--list` prin
 ```
 
 The module part is the dotted path of the file inside the package's `src` directory (`geometry.shapes` for
-`src/geometry/shapes.bd`); it is empty, with its dot, for a test in the package's entry file (`src/main.bd` or
-`src/lib.bd`) and for a single-file target. The `<package>::` prefix is present only when more than one package is
-selected, like the displayed name. So `area of circle` in `src/geometry/shapes.bd` has the full path
+`src/geometry/shapes.ct`); it is empty, with its dot, for a test in the package's entry file (`src/main.ct` or
+`src/lib.ct`) and for a single-file target. The `<package>::` prefix is present only when more than one package is
+selected, like the displayed name. So `area of circle` in `src/geometry/shapes.ct` has the full path
 `geometry.shapes.area of circle` (or `app::geometry.shapes.area of circle` in a `--workspace` run), and a test in
-`src/main.bd` is just `alpha`. The displayed name in the report stays the plain test name. Tests are discovered
+`src/main.ct` is just `alpha`. The displayed name in the report stays the plain test name. Tests are discovered
 package by package, in build order; inside a package, file by file in the order the driver reads the modules
 (alphabetical by path), and inside a file in declaration order.
 
 ### Name filters
 
-`burdin test <target> [<filter>...]` runs the tests whose full path contains any filter. A filter is matched
+`carrot test <target> [<filter>...]` runs the tests whose full path contains any filter. A filter is matched
 case-sensitively as a substring; no filter selects every test. Because the package and module names are part of the
 path, a filter can select a module (`geometry`) or a package (`util::`). `--filter <text>` is the older spelling of a
 positional filter and may repeat; the two are the same.
@@ -180,7 +180,7 @@ The steps run in this order: the name filters and `--skip`; `--failed`; the igno
 
 ## Listing tests
 
-`burdin test --list` compiles the selected packages, discovers the tests, applies the selection rules, and prints
+`carrot test --list` compiles the selected packages, discovers the tests, applies the selection rules, and prints
 them without running anything. The exit status is 0; compile errors and usage errors behave as in a run. A listing
 shows ignored tests (with their `ignore` attribute) unless `--ignored` is given, which keeps only them;
 `--include-ignored` has no effect. `--list` cannot be combined with `--junit`.
@@ -241,12 +241,12 @@ and 2 for a usage error (an unknown package, a bad `-j`, conflicting flags) or a
 
 ## Machine-readable reports
 
-`burdin test --format json` replaces the human report with a stream of JSON objects, one per line on standard
+`carrot test --format json` replaces the human report with a stream of JSON objects, one per line on standard
 output, written as the run progresses. Compilation diagnostics still go to standard error, and a run that fails to
 compile or load prints no events. The exit status is the same as the human format's. `--junit <file>` writes a JUnit
 XML report in addition to either format.
 
-**Schema version 1.** The `version` field of `suite_started` is the version of every JSON line `burdin test` prints,
+**Schema version 1.** The `version` field of `suite_started` is the version of every JSON line `carrot test` prints,
 both the `--list` objects and the events. A later version only adds fields; a field changes meaning or goes away only
 with a new version number. A reader ignores fields it does not know.
 
@@ -267,7 +267,7 @@ Output is text: bytes that are not UTF-8 are replaced, and control characters ar
 and `test_passed`/`test_failed` events arrive in completion order, one whole line at a time, and `path` ties them
 together.
 
-**JUnit.** The XML has the usual shape: a `testsuites` element (`name="burdin test"`, `tests`, `failures`, `skipped`,
+**JUnit.** The XML has the usual shape: a `testsuites` element (`name="carrot test"`, `tests`, `failures`, `skipped`,
 `time` in seconds) holding one `testsuite` per package (`name`, `tests`, `failures`, `skipped`, `time`), each
 holding one `testcase` per selected test (`classname` is the package and the module path joined with dots, `name` is
 the test name, plus `file`, `line`, and `time`). A failed test (a timeout included) has a `failure` child whose
@@ -279,9 +279,9 @@ a driver failure: the message goes to standard error and the exit status is 2, w
 ## Reruns, shards, and slow tests
 
 - `--failed` runs only the tests that failed in the previous run of the same profile. The record is the file
-  `<package>/target/burdin/<profile>/test-failed.txt`, next to the build-script output, in the entry package's
-  directory (so `--failed` needs a package directory, not a single `.bd` file, and is a usage error otherwise).
-  Every `burdin test` run that runs tests updates it: a test that ran and passed leaves the record, a test that
+  `<package>/target/carrot/<profile>/test-failed.txt`, next to the build-script output, in the entry package's
+  directory (so `--failed` needs a package directory, not a single `.ct` file, and is a usage error otherwise).
+  Every `carrot test` run that runs tests updates it: a test that ran and passed leaves the record, a test that
   failed enters it, a test that did not run keeps its status, and an entry whose test no longer exists is dropped
   (entries of packages the run did not select stay). A run that fails to compile leaves it alone, a green run with
   no record on disk writes nothing to it, and a `--list` run never writes. With `--failed` and no record at all, every
@@ -316,9 +316,9 @@ assert_snapshot(value, @r#"Point { x: 1, y: 2 }"#)  // a raw inline snapshot hol
   optional second argument is an inline snapshot. Any other argument list, and an inline snapshot `@"..."`
   anywhere but that second argument, is **E0172**. The call returns `()`: a test does not see whether its snapshot
   matched, and it goes on after a difference, so one run reports every changed snapshot of a test. Outside
-  `burdin test` the call formats the value and records nothing.
+  `carrot test` the call formats the value and records nothing.
 - **SN2. Recording.** Each call appends a record of its location, its kind, and the formatted text to the file
-  named by the variable `BURDIN_SNAPSHOTS`, which the runner sets for each `test` block process (in addition to the
+  named by the variable `CARROT_SNAPSHOTS`, which the runner sets for each `test` block process (in addition to the
   variables of [Isolation](#isolation)). The runner compares the records of each test, in the order the calls ran,
   after every test has finished. A test that ends before a call (a panic, an `Result.Err`) records nothing for it.
 - **SN3. Files.** A snapshot without an inline literal lives in `snapshots/<module>__<test>.snap` in the directory
@@ -330,7 +330,7 @@ assert_snapshot(value, @r#"Point { x: 1, y: 2 }"#)  // a raw inline snapshot hol
   ```
   ---
   test: geometry.renders a board
-  source: shapes.bd:41
+  source: shapes.ct:41
   expression: assert_snapshot(board())
   ---
   ["x.o", ".x."]
@@ -346,7 +346,7 @@ assert_snapshot(value, @r#"Point { x: 1, y: 2 }"#)  // a raw inline snapshot hol
   literal from the call's location in the source file.
 - **SN5. Differences.** A snapshot whose file is missing, or whose stored text differs from the recorded one, fails
   the test. The reason heading names the snapshot (`snapshot src/snapshots/main__board.snap does not match`, `...
-  is missing`, `inline snapshot at src/main.bd:46 does not match`), and the test's captured stderr gets a unified
+  is missing`, `inline snapshot at src/main.ct:46 does not match`), and the test's captured stderr gets a unified
   diff from the stored text to the new one (only additions for a missing snapshot) and how to accept it. A file
   snapshot also writes the new file, with its header, as `<name>.snap.new` next to the `.snap`; a later run that
   matches removes it. A test that failed for its own reason keeps that reason, followed by the snapshot's.
@@ -370,11 +370,11 @@ assert_snapshot(value, @r#"Point { x: 1, y: 2 }"#)  // a raw inline snapshot hol
 
 ## Interpreting a test
 
-`burdin test --interpret` runs the `test` blocks in the compiler's interpreter (`spec/const-eval.md`, CE1) instead of
+`carrot test --interpret` runs the `test` blocks in the compiler's interpreter (`spec/const-eval.md`, CE1) instead of
 compiling them, with a model of the C heap and the checks a sanitizer gives a compiled program (issue #622). It needs
 no linker, no sanitizer runtime, and no code generation, and a fault points at the source line that caused it.
 
-- **IN1. What runs.** The front end parses and checks the package exactly as for a normal `burdin test`, so a
+- **IN1. What runs.** The front end parses and checks the package exactly as for a normal `carrot test`, so a
   package that does not compile fails as it always does. Then each selected `test` body runs in the interpreter,
   with output captured and dropped the way a compiled run captures it. Selection, `--filter`, `--skip`, `--exact`,
   `-p`, `--workspace`, `[ignore]`, and the summary line are the ones of a normal run; the summary gains
@@ -407,16 +407,16 @@ no linker, no sanitizer runtime, and no code generation, and a fault points at t
 
 ## Doc tests
 
-The Burdin code blocks of a package's doc comments are tests too (issues #250, #650, #651, #652): every fenced
-block that holds Burdin code in a `///` or `//!` comment of a selected package is extracted, built as its own
-program, and run with the `test` blocks. `burdin test --doc` runs only them; a plain `burdin test` runs both.
-The doc-comment reading is the one `burdin doc` uses ([`doc.md`](doc.md), DC1-DC4) and the Markdown is the one it
+The Carrot code blocks of a package's doc comments are tests too (issues #250, #650, #651, #652): every fenced
+block that holds Carrot code in a `///` or `//!` comment of a selected package is extracted, built as its own
+program, and run with the `test` blocks. `carrot test --doc` runs only them; a plain `carrot test` runs both.
+The doc-comment reading is the one `carrot doc` uses ([`doc.md`](doc.md), DC1-DC4) and the Markdown is the one it
 renders with (DC5-DC6), so a block a reader sees and the test the runner builds cannot disagree about where the
 block starts or what its fence says.
 
 ### Which blocks are doc tests
 
-- A fenced block whose info string's first word is empty, `burdin`, or `bd` (DC6): an untagged block, or one tagged
+- A fenced block whose info string's first word is empty, `carrot`, or `bd` (DC6): an untagged block, or one tagged
   with the attributes below after the word. A block tagged with any other word (`text`, `console`, `rust`, ...) is
   not a doc test, and neither is an empty block. The words after the language word — comma or space separated —
   are the block's attributes. An untagged block writes them after a comma: <code>```,ignore</code>. Blocks nested
@@ -428,7 +428,7 @@ block starts or what its fence says.
   is the documented item's name as a report shows it (`Point.new`, `Shape.Circle`, `Iterator.next`; an impl block is
   named by its type and the interface as written, `List : Iterable<&T>`, or by its type alone), or the file's stem
   for module documentation. Its module is the file's dotted path inside `src`, empty for the package's entry
-  file (`src/main.bd`, or the root module a library package starts from), exactly as a `test` block's is. Its full
+  file (`src/main.ct`, or the root module a library package starts from), exactly as a `test` block's is. Its full
   path is `<module>.<owner> (line N)`, prefixed with `<package>::` when more than one package runs, and its
   `file` and `line` are the doc comment's: the original source file and the fence's line, never a generated one.
 - Doc tests are discovered package by package in build order, file by file in the order the driver reads the
@@ -444,7 +444,7 @@ block starts or what its fence says.
 | `no_run` | The block is compiled (the front end and the memory checks) but not run. Passing the compile is the whole test. |
 | `should_panic` | The compiled example must end in a panic abort. |
 | `compile_fail` | The example must not compile. `compile_fail E0123` must fail with that code; the failure note names the code it did fail with. |
-| `text` | The fence's language word, not an attribute: a block tagged `text` is not Burdin and not a doc test. |
+| `text` | The fence's language word, not an attribute: a block tagged `text` is not Carrot and not a doc test. |
 
 A word that is none of these warns on standard error, once per block, at the fence's line
 (`warning: <file>:<line>: unknown code-block attribute `word``), and the block still runs. `compile_fail` takes the
@@ -456,15 +456,15 @@ example is an ordinary program with no dispatcher to return an error.
 
 ### Building one doc test
 
-- Each doc test becomes a one-file package of the build directory: a `burdin.toml` whose only dependency is the
-  documented package, and a `src/main.bd` that holds the example. The dependency is what makes the example see the
+- Each doc test becomes a one-file package of the build directory: a `carrot.toml` whose only dependency is the
+  documented package, and a `src/main.ct` that holds the example. The dependency is what makes the example see the
   package's public API only: a `priv` item, field, or method cannot be named from an example, which is exactly what
-  the doc tests are for. A package with no importable root module (`src/<name>.bd` or `src/lib.bd`) cannot be
+  the doc tests are for. A package with no importable root module (`src/<name>.ct` or `src/lib.ct`) cannot be
   imported by its examples; the runner says so once on standard error and the examples still run, standing alone. A
   one-file target is a package of one module: it is copied into a package of the build directory (when its stem is
   an identifier), so an example imports it by its own stem.
 - The example's lines are the block's lines with a hidden `# ` marker removed (`# use geometry.{Point}` compiles as
-  `use geometry.{Point}`; DC6 says what `burdin doc` does with them). The example is the whole program when one of
+  `use geometry.{Point}`; DC6 says what `carrot doc` does with them). The example is the whole program when one of
   its lines declares `fn main`; otherwise its leading declarations — the longest prefix of its lines that parses as
   module items — are hoisted above a generated `fn main() { ... }` wrapper that holds the remaining statements, so
   an example may declare a helper and then call it. Lines after the first statement that are declarations do not
@@ -484,15 +484,15 @@ example is an ordinary program with no dispatcher to return an error.
 ### Running and reporting
 
 - A doc test runs exactly like a `test` block: its own process, a fresh working directory, a clean environment with
-  `BURDIN_TEST` set to its display name, captured output, and the `--timeout` default (it has no `timeout(ms)` of
+  `CARROT_TEST` set to its display name, captured output, and the `--timeout` default (it has no `timeout(ms)` of
   its own). The difference is the argument: a doc test's process takes no test index, because the program is the
   test. The checking allocator of a `test`-block build does not apply: an example is a normal program with `main`.
 - A failing doc test is reported with its location in the headings, before its captured output and its `FAIL` line:
 
   ```
-  ---- doc test "Point.new (line 12)" at src/shapes.bd:12: did not compile ----
-  ---- doc test "Point.new (line 12)" at src/shapes.bd:12 stderr ----
-  src/shapes.bd:13:5: error[E0002]: unknown name `distance_squared`
+  ---- doc test "Point.new (line 12)" at src/shapes.ct:12: did not compile ----
+  ---- doc test "Point.new (line 12)" at src/shapes.ct:12 stderr ----
+  src/shapes.ct:13:5: error[E0002]: unknown name `distance_squared`
   FAIL Point.new (line 12)
   ```
 
@@ -514,51 +514,51 @@ example is an ordinary program with no dispatcher to return an error.
 
 | Behavior | Test |
 | --- | --- |
-| `[ignore]`, the ignored count, `--ignored`, `--include-ignored` | `tests/m10_test_runner/attributes_ignore.bd`, `tests/check_test_runner.py` |
-| `[should_panic]`, `[should_panic("text")]`, `[should_fail]` | `tests/m10_test_runner/attributes_should_panic.bd`, `tests/check_test_runner.py` |
-| `[timeout(ms)]` | `tests/m10_test_runner/attributes_timeout.bd`, `tests/check_test_runner.py` |
-| Invalid attributes (E0170) | `tests/m10_test_runner/attributes_invalid.bd` (`//@ test-compile-fail`) |
+| `[ignore]`, the ignored count, `--ignored`, `--include-ignored` | `tests/m10_test_runner/attributes_ignore.ct`, `tests/check_test_runner.py` |
+| `[should_panic]`, `[should_panic("text")]`, `[should_fail]` | `tests/m10_test_runner/attributes_should_panic.ct`, `tests/check_test_runner.py` |
+| `[timeout(ms)]` | `tests/m10_test_runner/attributes_timeout.ct`, `tests/check_test_runner.py` |
+| Invalid attributes (E0170) | `tests/m10_test_runner/attributes_invalid.ct` (`//@ test-compile-fail`) |
 | Parallel execution and deterministic failure order | `tests/check_test_runner.py` |
 | Output capture, `--verbose` | `tests/check_test_runner.py` |
 | Fresh working directory, clean environment, cleanup | `tests/check_test_runner.py` |
 | `-p`, `--workspace`, `--filter`, dependency tests | `tests/check_test_runner.py` |
-| The full path; positional filters, `--exact`, `--skip`, and the filtered-out count (#638) | `tests/check_test_runner.py` (`tests/runner/selection/`, `tests/runner/workspace/`), unit tests in `crates/burdin_driver/src/test_runner/select.rs` |
-| `--list`, human and JSON (#639) | `tests/check_test_runner.py` (golden listing, JSON fields), unit tests in `crates/burdin_driver/src/test_runner/report.rs` |
+| The full path; positional filters, `--exact`, `--skip`, and the filtered-out count (#638) | `tests/check_test_runner.py` (`tests/runner/selection/`, `tests/runner/workspace/`), unit tests in `crates/carrot_driver/src/test_runner/select.rs` |
+| `--list`, human and JSON (#639) | `tests/check_test_runner.py` (golden listing, JSON fields), unit tests in `crates/carrot_driver/src/test_runner/report.rs` |
 | `--format json` events and `--junit` (#640) | `tests/check_test_runner.py` (event sequence, escaping, XML structure, an unwritable report), unit tests in `report.rs` |
 | `--failed`, `--shard`, `--slow-threshold` (#641) | `tests/check_test_runner.py` (`tests/runner/selection/`, `tests/runner/slow/`), unit tests in `select.rs` |
-| Doc tests: extraction, wrapping, hoisting, and the line-true padding | `tests/runner/doctests/`, unit tests in `crates/burdin_driver/src/test_runner/doc_tests.rs` |
+| Doc tests: extraction, wrapping, hoisting, and the line-true padding | `tests/runner/doctests/`, unit tests in `crates/carrot_driver/src/test_runner/doc_tests.rs` |
 | Doc tests: a failure reports the doc comment's file and line (#650) | `tests/check_test_runner.py` (`tests/runner/doctests/`) |
 | Doc-test attributes: `ignore`, `no_run`, `should_panic`, `compile_fail`, `compile_fail E0003`, unknown warns (#651) | `tests/runner/doctests/`, unit tests in `doc_tests.rs` |
-| Hidden `# ` setup lines are compiled and hidden (#652) | `crates/burdin_doc/src/markdown.rs` (unit tests), `tests/doc/geometry`, `tests/check_doc.py`, `tests/check_test_runner.py` |
-| Doc tests: `--doc`, one-file targets, a package without an importable root | `tests/runner/doctest_one.bd`, `tests/runner/doctests-bin/`, `tests/check_test_runner.py` |
-| The `burdin doc` fixture's example runs green | `tests/check_test_runner.py` (the `tests/doc/geometry` doc test) |
-| Snapshots: file and inline matches, a changed and a missing snapshot with a diff and a `.snap.new`, `--review`, `--bless` rewriting a file and an inline literal, and a stale snapshot (SN1-SN8, #616) | `tests/runner/snapshots/`, `tests/check_test_runner.py`, unit tests in `crates/burdin_driver/src/test_runner/snapshots.rs` |
-| An inline snapshot outside `assert_snapshot`, bad `assert_snapshot` arguments (E0172) | `tests/m10_test_runner/snapshot_invalid.bd` (`//@ test-compile-fail`) |
-| `--interpret`: an out-of-bounds store, use after free, double free, uninitialized read, misaligned store, and leak, each at its line (IN2-IN5) | `tests/interpret/bugs.bd`, `tests/check_interpret.py` |
-| `--interpret`: correct code, std containers, iterators, and closures pass; a C test and an environment test are skipped with the reason (IN1, IN6) | `tests/interpret/passing.bd`, `tests/interpret/calls_c.bd`, `tests/check_interpret.py` |
-| `--interpret`: ordinary test files give the verdicts a compiled run gives, std code included | `tests/m10_test_runner/all_pass.bd`, `assert_messages_typed.bd`, `helper_propagation.bd`, `tests/m24_stdlib/interpreted_stdlib.bd`, `tests/check_interpret.py` |
+| Hidden `# ` setup lines are compiled and hidden (#652) | `crates/carrot_doc/src/markdown.rs` (unit tests), `tests/doc/geometry`, `tests/check_doc.py`, `tests/check_test_runner.py` |
+| Doc tests: `--doc`, one-file targets, a package without an importable root | `tests/runner/doctest_one.ct`, `tests/runner/doctests-bin/`, `tests/check_test_runner.py` |
+| The `carrot doc` fixture's example runs green | `tests/check_test_runner.py` (the `tests/doc/geometry` doc test) |
+| Snapshots: file and inline matches, a changed and a missing snapshot with a diff and a `.snap.new`, `--review`, `--bless` rewriting a file and an inline literal, and a stale snapshot (SN1-SN8, #616) | `tests/runner/snapshots/`, `tests/check_test_runner.py`, unit tests in `crates/carrot_driver/src/test_runner/snapshots.rs` |
+| An inline snapshot outside `assert_snapshot`, bad `assert_snapshot` arguments (E0172) | `tests/m10_test_runner/snapshot_invalid.ct` (`//@ test-compile-fail`) |
+| `--interpret`: an out-of-bounds store, use after free, double free, uninitialized read, misaligned store, and leak, each at its line (IN2-IN5) | `tests/interpret/bugs.ct`, `tests/check_interpret.py` |
+| `--interpret`: correct code, std containers, iterators, and closures pass; a C test and an environment test are skipped with the reason (IN1, IN6) | `tests/interpret/passing.ct`, `tests/interpret/calls_c.ct`, `tests/check_interpret.py` |
+| `--interpret`: ordinary test files give the verdicts a compiled run gives, std code included | `tests/m10_test_runner/all_pass.ct`, `assert_messages_typed.ct`, `helper_propagation.ct`, `tests/m24_stdlib/interpreted_stdlib.ct`, `tests/check_interpret.py` |
 | `--interpret` combined with `--fuzz-replay`, `--sanitize`, `--bless`, or another command (IN1) | `tests/check_interpret.py` |
 
 ## Testing enhancements (#1217–#1236)
 
-- **Test annotations (`#[...]`, #1217):** built-in test attributes are annotations declared in `std.testing` (`ignore(reason: Option<str> = Option.None)`, `timeout(ms: u64)`, `should_panic(message: Option<str> = Option.None)`, `should_fail` with `conflicts should_panic`, plus `tag`, `resource`, `serial`, `only`, `retries`, `only_if`, `skip_if`, `pass_env`, `long`, `before_each`, `after_each`, `before_all`, `after_all`, `fixture`, `use_fixture`, `case`, `values`, `cases_from`, `files`, `should_not_compile`, `property`, `gen`, `virtual_time`, `deterministic`, `no_mutate`, `track_caller`). The legacy `test "name" [attrs]` form remains accepted with a deprecation warning carrying a `MachineApplicable` edit for `burdin fix`.
-- **Extended assertions (#1218):** structural diffs for `assert_eq` on structs, lists, and multi-line strings; soft assertions `check` / `check_eq` recorded via `BURDIN_SOFT_FAILURES`; helpers `assert_approx`, `assert_contains`, `assert_unordered_eq`.
+- **Test annotations (`#[...]`, #1217):** built-in test attributes are annotations declared in `std.testing` (`ignore(reason: Option<str> = Option.None)`, `timeout(ms: u64)`, `should_panic(message: Option<str> = Option.None)`, `should_fail` with `conflicts should_panic`, plus `tag`, `resource`, `serial`, `only`, `retries`, `only_if`, `skip_if`, `pass_env`, `long`, `before_each`, `after_each`, `before_all`, `after_all`, `fixture`, `use_fixture`, `case`, `values`, `cases_from`, `files`, `should_not_compile`, `property`, `gen`, `virtual_time`, `deterministic`, `no_mutate`, `track_caller`). The legacy `test "name" [attrs]` form remains accepted with a deprecation warning carrying a `MachineApplicable` edit for `carrot fix`.
+- **Extended assertions (#1218):** structural diffs for `assert_eq` on structs, lists, and multi-line strings; soft assertions `check` / `check_eq` recorded via `CARROT_SOFT_FAILURES`; helpers `assert_approx`, `assert_contains`, `assert_unordered_eq`.
 - **Parameterized & table-driven tests (#1219):** repeatable `#[case(...)]` (with `name:`, `should_panic:`, `ignore:`, `timeout:`), `#[values(...)]` Cartesian matrices on parameters, and `#[cases_from("path.json")]`.
-- **Fixtures (#1220):** `#[fixture]` / `#[fixture(name: "...")]` resolved by return type or `#[use_fixture("...")]`, recursive fixture dependencies with cycle detection, reverse-order `Drop` teardown, `Result`-returning fixture error reporting, and `std.testing` helpers `TempDir`, `FreePort`, `TestServer`, `EnvVar`. Session-scoped shared fixtures are intentionally not supported because tests run in isolated processes; use `#[before_all]` / `#[after_all]` with `BURDIN_TEST_SHARED` instead.
+- **Fixtures (#1220):** `#[fixture]` / `#[fixture(name: "...")]` resolved by return type or `#[use_fixture("...")]`, recursive fixture dependencies with cycle detection, reverse-order `Drop` teardown, `Result`-returning fixture error reporting, and `std.testing` helpers `TempDir`, `FreePort`, `TestServer`, `EnvVar`. Session-scoped shared fixtures are intentionally not supported because tests run in isolated processes; use `#[before_all]` / `#[after_all]` with `CARROT_TEST_SHARED` instead.
 - **Tags, resources, and focus (#1221):** `#[tag("...")]` on tests, groups, and modules (`--tag`, `--exclude-tag`); `#[resource("name")]` and `#[resource("name", read: true)]` reader-writer lock scheduling; `#[only]` focus mode rejected under `--ci` / `CI=true`.
-- **Flaky tests & seeds (#1222):** `--repeat N`, `--repeat-until-fail`, `#[retries(n)]` reporting retry-passing tests as `flaky`, `--no-retries`, `--fail-on-flaky`, and `--seed <n>` exposed as `BURDIN_TEST_SEED` / `testing.seed()`.
+- **Flaky tests & seeds (#1222):** `--repeat N`, `--repeat-until-fail`, `#[retries(n)]` reporting retry-passing tests as `flaky`, `--no-retries`, `--fail-on-flaky`, and `--seed <n>` exposed as `CARROT_TEST_SEED` / `testing.seed()`.
 - **Property tests (#1223):** `#[property(cases: N)]`, `std.testing.Gen`, and `interface Arbitrary` with `arbitrary` and `shrink` implementations.
 - **Virtual time & deterministic exploration (#1224):** `#[virtual_time]` enabling instant virtual `Instant.now()` / `sleep` and `testing.advance(d)`; `#[deterministic(seed: n)]` with `--explore N`.
 - **Compile-fail tests (#1225):** `#[should_not_compile(code: "...", message: "...")]` checked independently via the compiler front end without breaking other tests.
-- **Mutation testing (#1226):** `burdin test --mutate` mutating checked TIR of user functions (excluding `#[no_mutate]`, std, and tests), with `--mutate-timeout`, `--format json`, and `--mutate-baseline` (`tests/check_mutate.py`).
+- **Mutation testing (#1226):** `carrot test --mutate` mutating checked TIR of user functions (excluding `#[no_mutate]`, std, and tests), with `--mutate-timeout`, `--format json`, and `--mutate-baseline` (`tests/check_mutate.py`).
 - **Scheduling (#1227):** parallel by default; `--sequential` (`-j 1`), `#[serial]` (global exclusive lock), `#[serial(within_module)]`, `--fail-fast[=N]`, and `--shuffle[=seed]`.
 - **Nested test groups (#1228):** `group "name" { ... }` with inherited annotations (tags accumulate, inner overrides outer), tree paths (`group::test`), JSON `groups` array, and JUnit `classname`. `use` is disallowed inside groups.
 - **Dynamic subtests (#1229):** `test "name" (t: &mut TestContext)` with `t.run(...)`, `t.run_nested(...)`, `t.skip(...)`, `t.cleanup(...)`, and `t.log(...)`.
 - **Skips, assumptions, and conditions (#1230):** `skip(reason)` / `t.skip(reason)`, `assume(cond)` / `assume_eq(a, b)`, compile-time `#[only_if(os/arch)]` & `#[skip_if(...)]`, runtime `#[only_if(env/command)]` & `#[skip_if(...)]`, `#[pass_env("VAR")]`, `--short` + `#[long]`, and `--fail-on-skip`.
-- **Lifecycle hooks (#1231):** `#[before_each]`, `#[after_each]` (outer-to-inner / inner-to-outer), `t.cleanup(...)` LIFO teardown, and `#[before_all]` / `#[after_all]` with `BURDIN_TEST_SHARED` / `testing.shared_file(...)`.
+- **Lifecycle hooks (#1231):** `#[before_each]`, `#[after_each]` (outer-to-inner / inner-to-outer), `t.cleanup(...)` LIFO teardown, and `#[before_all]` / `#[after_all]` with `CARROT_TEST_SHARED` / `testing.shared_file(...)`.
 - **Matchers & async helpers (#1232):** `interface Matcher<T>`, fluent extension methods (`should_be`, `should_not_be`, `should_be_between`, `should_be_positive`, `should_be_close_to`, `should_start_with`, `should_end_with`, `should_contain`, `should_have_len`, `should_be_empty`, `should_be_sorted`, `should_be_some`, `should_be_none`, `should_be_ok`, `should_be_err`), `eventually`, and `continually`.
 - **Caller location tracking (#1233):** `#[track_caller]` on functions and methods propagates the caller's `file:line:col` into assertions and `testing.caller(): Location`.
-- **File-driven tests (#1234):** `#[files("glob", exclude: "...")]` expanding at compile time into one test per matched file, `assert_golden(path, actual)` with `--update-golden` / `BURDIN_UPDATE=1`, and `testing.directives(input)`.
-- **Checked doc-test output (#1235):** trailing `// Output:` and `// Unordered output:` comments in doc tests checked against stdout and rendered as an Output panel by `burdin doc`.
-- **Test doubles decision (#1236):** Burdin chooses **Option 1** — hand-written fakes implementing interfaces directly, supported by `std.testing.Calls<Args>` (`record`, `assert_called_times`, `assert_called_with`) and `std.testing.Answers<Args, Ret>` (`on`, `push_sequence`, `answer`). Compiler-generated mocks (Option 2) remain a future upgrade if hand-written fakes become burdensome; runtime interface reflection / dynamic method synthesis (Option 3) is ruled out.
+- **File-driven tests (#1234):** `#[files("glob", exclude: "...")]` expanding at compile time into one test per matched file, `assert_golden(path, actual)` with `--update-golden` / `CARROT_UPDATE=1`, and `testing.directives(input)`.
+- **Checked doc-test output (#1235):** trailing `// Output:` and `// Unordered output:` comments in doc tests checked against stdout and rendered as an Output panel by `carrot doc`.
+- **Test doubles decision (#1236):** Carrot chooses **Option 1** — hand-written fakes implementing interfaces directly, supported by `std.testing.Calls<Args>` (`record`, `assert_called_times`, `assert_called_with`) and `std.testing.Answers<Args, Ret>` (`on`, `push_sequence`, `answer`). Compiler-generated mocks (Option 2) remain a future upgrade if hand-written fakes become burdensome; runtime interface reflection / dynamic method synthesis (Option 3) is ruled out.
 

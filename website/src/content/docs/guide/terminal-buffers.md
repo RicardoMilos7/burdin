@@ -20,7 +20,7 @@ attributes you need. `Style.patch` lets more specific styles override
 the attributes they set. Apply a style to an existing region with
 `buffer.set_style(area, style)`.
 
-```burdin
+```carrot
 use tui.{Buffer, Color, Rect, Style}
 
 fn main() {
@@ -40,13 +40,13 @@ Both operations leave the terminal style at its default. If the frame's
 rectangle changes, the diff redraws the new rectangle. Clear the old
 viewport first when it extends beyond the new rectangle.
 
-Run the example in a terminal from a Burdin checkout.
+Run the example in a terminal from a Carrot checkout.
 
 ```sh
-burdin run packages/tui/examples/diff.bd
+carrot run packages/tui/examples/diff.ct
 ```
 
-See the [diff example](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/diff.bd)
+See the [diff example](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/diff.ct)
 and the [buffer and style reference](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/BUFFER.md).
 
 ## Combine surfaces
@@ -81,7 +81,7 @@ cells with `buffer()` and `scrollback_row(index)` (oldest first).
 and `assert_scrollback_lines` compare plain rows including trailing spaces.
 Use `assert_cursor_position(Option.None)` to check a hidden cursor.
 
-```burdin
+```carrot
 use tui.{DiffOption, Position, Rect, Style, Terminal, TestBackend}
 
 fn main(): Result<()> {

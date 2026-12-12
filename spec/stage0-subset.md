@@ -1,12 +1,12 @@
-# Burdin stage 0 subset
+# Carrot stage 0 subset
 
-> **Status.** This file is the canonical stage 0 scope document. The old `Burdin Stage 0 Subset.md` export and
+> **Status.** This file is the canonical stage 0 scope document. The old `Carrot Stage 0 Subset.md` export and
 > any copy hosted on claude.ai are historical and are not updated; the repository files are the only maintained
 > copies.
 
-Stage 0 is a Rust compiler for the core subset of Burdin: enough to write real, compiler-sized programs. It enforces
+Stage 0 is a Rust compiler for the core subset of Carrot: enough to write real, compiler-sized programs. It enforces
 the memory-model checks from the start. Everything else waits for stage 1, which adds the rest of the core language to
-the same Rust compiler. The compiler stays in Rust; Burdin is not bootstrapped into itself (see "After stage 1" below).
+the same Rust compiler. The compiler stays in Rust; Carrot is not bootstrapped into itself (see "After stage 1" below).
 The syntax is described in `grammar.md`, the checks in `memory-rules.md`,
 and the conformance tests in `../tests/`.
 
@@ -14,7 +14,7 @@ and the conformance tests in `../tests/`.
 
 A feature is in stage 0 only if one of these is true:
 
-1. A compiler-sized Burdin program needs it (data structures, control flow, text handling, file I/O, calling C).
+1. A compiler-sized Carrot program needs it (data structures, control flow, text handling, file I/O, calling C).
 2. It is part of the memory-model checks (moves, parameter conventions, exclusivity, drops), which stage 0 must enforce.
 3. It is cheaper to build now than to avoid (for example shadowing and tuples).
 
@@ -23,7 +23,7 @@ Everything else is deferred, even if it is already designed.
 **Targets.** Linux, macOS, and Windows, on x86-64 and arm64. On Windows the MSVC toolchain, not MinGW. One backend,
 LLVM, at its lowest optimization level by default, with a thin platform layer for the system calls that differ.
 
-**Done means:** stage 0 compiles a Burdin program of compiler size, passes the whole conformance suite on all three
+**Done means:** stage 0 compiles a Carrot program of compiler size, passes the whole conformance suite on all three
 systems, and rejects every memory-rule violation in the test set.
 
 ## Language features in stage 0
@@ -56,16 +56,16 @@ the executable form. Two decisions worth calling out here:
 | Drop | Scope-end drops, fields, temporaries, early exits, drop flags | L |
 | Heap | `Heap<T>` on C `malloc`/`free` | S |
 | Errors | `Option`, `Result<T, E>` with explicit `E`, `?` with `From`, `orelse` with a default value, `unwrap`, `expect`; panics abort | M |
-| Modules | Files as modules, `use` with braces and `as`, `priv`, re-exports from the package root, a prelude; one package with a minimal `burdin.toml` | M |
+| Modules | Files as modules, `use` with braces and `as`, `priv`, re-exports from the package root, a prelude; one package with a minimal `carrot.toml` | M |
 | Unsafe and C | `unsafe`/`unsafe fn`, `extern "C"` blocks and exported functions, `CPtr<T>` operations, `repr(C)` structs, used for libc and the LLVM C API | M |
 | Tests | `test` blocks with `[ignore]`, `[timeout(ms)]`, `[should_panic]`, and `[should_fail]` attributes, `assert` and `assert_eq` returning errors, a concurrent runner with captured output and per-test processes | M |
-| Diagnostics and driver | Spans, error codes (see `../tests/README.md`), `burdin build`, `run`, `test` | M |
+| Diagnostics and driver | Spans, error codes (see `../tests/README.md`), `carrot build`, `run`, `test` | M |
 
 Built-in operators on primitives are compiler built-ins. Indexing is built in for `List`, arrays, slices, and `Map`.
 
 ## Standard library in stage 0
 
-Written mostly in Burdin itself on top of `unsafe` and C's `malloc`, so it also tests the compiler.
+Written mostly in Carrot itself on top of `unsafe` and C's `malloc`, so it also tests the compiler.
 
 | Area | Contents |
 | --- | --- |
@@ -103,7 +103,7 @@ read back is identical. `read_to_string`/`write_file` treat the bytes as UTF-8 t
 | Extension methods, default and named arguments | Stage 1 |
 | Operator overloading, user-defined `Index` | Stage 1 |
 | Compile-time evaluation, const generics, `embed`, reflection derives (the `comptime` forms were later removed) | Stage 1, as an interpreter over the typed tree (no MIR; `const-eval.md`, CE1) |
-| `build.bd` | Stage 1 |
+| `build.ct` | Stage 1 |
 | Allocator parameters, `Arena`, `Shared<T>`, leak-detecting allocator | Stage 1 |
 | Tasks, channels, `select`, `Mutex`, atomics, `thread.spawn` | After stage 1 |
 | Bindgen for C and Rust | After stage 1 |
@@ -130,11 +130,11 @@ Each milestone is a vertical slice. It is done when every test in its folder (an
 | 8 | `m08_modules` | Files as modules, `use`, `priv`, `extern "C"`, `CPtr<T>` | Multi-file program runs; `priv` across packages rejected; libc call works |
 | 9 | `m09_stdlib` | `Option`, `Result`, `?`, `String`, `List`, `Map`, file I/O, processes | Word count and tokenizer pass |
 | 10 | `m10_test_runner` | `test` blocks and attributes, assert errors, per-test processes, driver commands | The runner reports passed, failed, and ignored counts correctly, including after an abort |
-| 11 | `m11_llvm` | LLVM C API from Burdin (a large, real C library through `extern`) | A Burdin program builds and verifies a function returning 42. Then stage 0 is complete and stage 1 starts |
+| 11 | `m11_llvm` | LLVM C API from Carrot (a large, real C library through `extern`) | A Carrot program builds and verifies a function returning 42. Then stage 0 is complete and stage 1 starts |
 
 ## After stage 1
 
 The compiler stays in Rust. Stage 1 adds the deferred core features (closures and iterators first) to the Rust compiler,
-with new milestones and tests written the same way as stage 0's. Rewriting the compiler in Burdin is not planned. It may
+with new milestones and tests written the same way as stage 0's. Rewriting the compiler in Carrot is not planned. It may
 be reconsidered once the language is more mature and at least its core features are complete; until then, nothing in
 the language or the compiler should be shaped around self-hosting.

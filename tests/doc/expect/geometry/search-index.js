@@ -1,4 +1,4 @@
-window.BURDIN_DOC_INDEX = [
+window.CARROT_DOC_INDEX = [
 {"n":"collections","p":"collections","k":"module","u":"collections/index.html","d":"Containers."},
 {"n":"Stack","p":"collections.Stack","k":"struct","u":"collections/struct.Stack.html","d":"A last-in, first-out stack."},
 {"n":"items","p":"collections.Stack.items","k":"field","u":"collections/struct.Stack.html#field.items","d":""},

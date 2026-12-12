@@ -1,0 +1,584 @@
+use anyerror.Error
+use fmt.{Debug, Display, Formatter}
+use fs.{create_dir, read_dir, remove_dir, remove_dir_all}
+use reactor.offload
+use rw.{BufRead, Read, Write}
+
+/// The portable kind of an I/O failure (`spec/errors.md`, ERR11): what went wrong, without the platform's own
+/// error code. An operating system code the compiler does not classify is `Other`; the code is still available
+/// through `IoError.os_code()`.
+///
+/// ```
+/// let kind = IoErrorKind.InvalidInput
+/// assert(kind == IoErrorKind.InvalidInput)
+/// assert(kind != IoErrorKind.Interrupted)
+/// ```
+enum IoErrorKind : Copy, Clone, Eq, Debug {
+    NotFound,
+    PermissionDenied,
+    AlreadyExists,
+    IsADirectory,
+    NotADirectory,
+    DirectoryNotEmpty,
+    InvalidInput,
+    InvalidData,
+    UnexpectedEof,
+    Interrupted,
+    BrokenPipe,
+    WouldBlock,
+    TimedOut,
+    ConnectionRefused,
+    ConnectionReset,
+    ConnectionAborted,
+    NotConnected,
+    AddrInUse,
+    AddrNotAvailable,
+    NetworkUnreachable,
+    HostUnreachable,
+    Unsupported,
+    ResourceBusy,
+    Other,
+}
+
+IoErrorKind : Display {
+    fn fmt(self, f: &mut Formatter) {
+        f.write_str(
+            match self {
+                IoErrorKind.NotFound => "not found",
+                IoErrorKind.PermissionDenied => "permission denied",
+                IoErrorKind.AlreadyExists => "already exists",
+                IoErrorKind.IsADirectory => "is a directory",
+                IoErrorKind.NotADirectory => "not a directory",
+                IoErrorKind.DirectoryNotEmpty => "directory not empty",
+                IoErrorKind.InvalidInput => "invalid input",
+                IoErrorKind.InvalidData => "invalid data",
+                IoErrorKind.UnexpectedEof => "unexpected end of file",
+                IoErrorKind.Interrupted => "interrupted",
+                IoErrorKind.BrokenPipe => "broken pipe",
+                IoErrorKind.WouldBlock => "would block",
+                IoErrorKind.TimedOut => "timed out",
+                IoErrorKind.ConnectionRefused => "connection refused",
+                IoErrorKind.ConnectionReset => "connection reset",
+                IoErrorKind.ConnectionAborted => "connection aborted",
+                IoErrorKind.NotConnected => "not connected",
+                IoErrorKind.AddrInUse => "address already in use",
+                IoErrorKind.AddrNotAvailable => "address not available",
+                IoErrorKind.NetworkUnreachable => "network unreachable",
+                IoErrorKind.HostUnreachable => "host unreachable",
+                IoErrorKind.Unsupported => "unsupported",
+                IoErrorKind.ResourceBusy => "resource busy",
+                IoErrorKind.Other => "other",
+            },
+        )
+    }
+}
+
+/// The error type of the I/O functions (`spec/errors.md`, ERR10). `kind` is the portable classification and
+/// `os_code` is the operating system's own code when the system reported the failure; `std` itself detects a
+/// few failures (such as removing a path that is not a directory) and stores `None` there. The reader and writer
+/// interfaces report the failures that no system call observed (`spec/stdlib.md`, "Readers and writers"); they
+/// carry no path and no code, and `kind()` classifies them too.
+///
+/// ```
+/// let err = IoError.Read { path: String.from("cfg.toml"), kind: IoErrorKind.NotFound, os_code: Option.None }
+/// assert_eq(err.kind(), IoErrorKind.NotFound)
+/// ```
+error enum IoError : Clone, Eq, Debug {
+    Read { path: String, kind: IoErrorKind, os_code: Option<i32> } "cannot read {path}: {kind}",
+    Write { path: String, kind: IoErrorKind, os_code: Option<i32> } "cannot write {path}: {kind}",
+    Run { command: String, kind: IoErrorKind, os_code: Option<i32> } "cannot run {command}: {kind}",
+    Net { op: String, addr: String, kind: IoErrorKind, os_code: Option<i32> } "cannot {op} {addr}: {kind}",
+    UnexpectedEof "unexpected end of input",
+    WriteZero "the writer accepted no bytes",
+    InvalidData "the bytes are not valid text",
+    Seek "seek to a position before the start",
+    InvalidInput "invalid open options",
+}
+
+IoError {
+    /// What went wrong, portably (`spec/errors.md`, ERR11).
+    ///
+    /// ```
+    /// match read_to_string("carrot-doc-no-such-file.txt") {
+    ///     Result.Ok(_) => assert(false),
+    ///     Result.Err(e) => assert_eq(e.kind(), IoErrorKind.NotFound),
+    /// }
+    /// ```
+    fn kind(&self): IoErrorKind {
+        match *self {
+            IoError.Read { path: _, kind, os_code: _ } => kind,
+            IoError.Write { path: _, kind, os_code: _ } => kind,
+            IoError.Run { command: _, kind, os_code: _ } => kind,
+            IoError.Net { op: _, addr: _, kind, os_code: _ } => kind,
+            IoError.UnexpectedEof => IoErrorKind.UnexpectedEof,
+            IoError.InvalidData => IoErrorKind.InvalidData,
+            IoError.WriteZero => IoErrorKind.Other,
+            IoError.Seek => IoErrorKind.InvalidInput,
+            IoError.InvalidInput => IoErrorKind.InvalidInput,
+        }
+    }
+
+    /// The operating system's own error code: `errno` on Linux and macOS, the Win32 error code on Windows. `None`
+    /// when `std` detected the failure itself and no system call reported it.
+    ///
+    /// ```
+    /// match read_to_string("carrot-doc-no-such-file.txt") {
+    ///     Result.Ok(_) => assert(false),
+    ///     Result.Err(e) => assert(e.os_code().is_some()),
+    /// }
+    /// ```
+    fn os_code(&self): Option<i32> {
+        match *self {
+            IoError.Read { path: _, kind: _, os_code } => os_code,
+            IoError.Write { path: _, kind: _, os_code } => os_code,
+            IoError.Run { command: _, kind: _, os_code } => os_code,
+            IoError.Net { op: _, addr: _, kind: _, os_code } => os_code,
+            IoError.UnexpectedEof
+                | IoError.WriteZero
+                | IoError.InvalidData
+                | IoError.Seek
+                | IoError.InvalidInput => Option.None,
+        }
+    }
+}
+
+// Files. The bytes come from the compiler's file primitives; the signatures and the error type are Carrot.
+
+/// Reads the whole file at `path` as text.
+///
+/// ```
+/// write_file("carrot-doc-read.txt", "text").unwrap()
+/// assert_eq(read_to_string("carrot-doc-read.txt").unwrap(), String.from("text"))
+/// remove_file("carrot-doc-read.txt").unwrap()
+/// ```
+fn read_to_string(path: str): Result<String, IoError> {
+    match offload(|| __read_to_string(path)) {
+        Result.Ok(text) => Result.Ok(text),
+        Result.Err(code) => Result.Err(IoError.Read {
+            path: path.to_string(),
+            kind: __io_kind(code),
+            os_code: Option.Some(code),
+        }),
+    }
+}
+
+/// Writes `text` to `path`, replacing what was there.
+///
+/// ```
+/// write_file("carrot-doc-write.txt", "hi").unwrap()
+/// assert_eq(read_to_string("carrot-doc-write.txt").unwrap(), String.from("hi"))
+/// remove_file("carrot-doc-write.txt").unwrap()
+/// ```
+fn write_file(path: str, text: str): Result<(), IoError> {
+    match offload(|| __write_file(path, text)) {
+        Result.Ok(_) => Result.Ok(()),
+        Result.Err(code) => Result.Err(IoError.Write {
+            path: path.to_string(),
+            kind: __io_kind(code),
+            os_code: Option.Some(code),
+        }),
+    }
+}
+
+// Streams (issue #410; spec/stdlib.md, "Streams"). A handle is a zero-sized value: the buffering state is the
+// runtime's, so every handle to one stream shares the same buffer.
+
+/// The handle to standard output. Its writes share the buffer `print` and `println` use, so their bytes stay in
+/// the order the program wrote them.
+///
+/// ```
+/// let mut out = stdout()
+/// out.write("ok\n".as_bytes()).unwrap()
+/// out.flush().unwrap()
+/// ```
+struct Stdout {}
+
+/// The handle to standard error. Writes are unbuffered and reach the operating system during the call.
+///
+/// ```
+/// let mut err = stderr()
+/// assert_eq(err.write("warning\n".as_bytes()).unwrap(), 8)
+/// ```
+struct Stderr {}
+
+/// The handle to standard input. The runtime reads it a block at a time.
+///
+/// ```
+/// let mut buf = List<u8>.new()
+/// assert_eq(stdin().read(&mut buf, 0).unwrap(), 0)
+/// ```
+struct Stdin {}
+
+/// The handle to standard output.
+///
+/// ```
+/// let mut out = stdout()
+/// out.write("hello\n".as_bytes()).unwrap()
+/// out.flush().unwrap()
+/// ```
+fn stdout(): Stdout {
+    Stdout {}
+}
+
+/// The handle to standard error.
+///
+/// ```
+/// let mut err = stderr()
+/// assert_eq(err.write("note\n".as_bytes()).unwrap(), 5)
+/// ```
+fn stderr(): Stderr {
+    Stderr {}
+}
+
+/// The handle to standard input.
+///
+/// ```
+/// let mut buf = List<u8>.new()
+/// assert_eq(stdin().read(&mut buf, 0).unwrap(), 0)
+/// ```
+fn stdin(): Stdin {
+    Stdin {}
+}
+
+Stdout {
+    /// Whether standard output is a terminal. A pipe or a file is not.
+    ///
+    /// ```
+    /// println("stdout is a terminal: {}", stdout().is_terminal())
+    /// ```
+    fn is_terminal(&self): bool {
+        __is_terminal(1)
+    }
+}
+
+Stdout : Write {
+    /// Appends `data` to the standard-output buffer, which `print` and `println` share, so the bytes stay in the
+    /// order the program wrote them. They reach the operating system when the buffer fills (or, on a terminal,
+    /// after a line), at `flush`, or at a flush point of `print`. All of `data` is taken, and a write error is
+    /// ignored, as `print` ignores one.
+    fn write(&mut self, data: [u8]): Result<usize, IoError> {
+        __stdout_write_bytes(data)
+        Result.Ok(data.len())
+    }
+
+    /// Writes everything the buffer holds now, including what `print` and `println` wrote.
+    fn flush(&mut self): Result<(), IoError> {
+        __stdout_flush()
+        Result.Ok(())
+    }
+}
+
+Stderr {
+    /// Whether standard error is a terminal.
+    ///
+    /// ```
+    /// println("stderr is a terminal: {}", stderr().is_terminal())
+    /// ```
+    fn is_terminal(&self): bool {
+        __is_terminal(2)
+    }
+}
+
+Stderr : Write {
+    /// Writes `data` unbuffered: the bytes reach the operating system during the call and appear before a later
+    /// panic message. All of `data` is taken, and a write error is ignored.
+    fn write(&mut self, data: [u8]): Result<usize, IoError> {
+        __stderr_write_bytes(data)
+        Result.Ok(data.len())
+    }
+
+    /// Does nothing, because standard error is not buffered.
+    fn flush(&mut self): Result<(), IoError> {
+        Result.Ok(())
+    }
+}
+
+Stdin {
+    /// Whether standard input is a terminal.
+    ///
+    /// ```
+    /// println("stdin is a terminal: {}", stdin().is_terminal())
+    /// ```
+    fn is_terminal(&self): bool {
+        __is_terminal(0)
+    }
+}
+
+/// The error of a failed standard-input read, from the operating system's code.
+priv fn stdin_error(code: i32): IoError {
+    IoError.Read { path: String.from("<stdin>"), kind: __io_kind(code), os_code: Option.Some(code) }
+}
+
+Stdin : Read {
+    /// Appends up to `max` bytes to `buf`. A read takes what the runtime has buffered, reading one block from the
+    /// operating system when the buffer is empty, so it returns as soon as some input is there and never waits for
+    /// `max` bytes. `Ok(0)` is the end of the input (or a `max` of 0). The bytes are copied in one block, after
+    /// `buf` has grown to hold them.
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        if max == 0 {
+            return Result.Ok(0)
+        }
+        let n = __stdin_read(*buf, max)
+        if n < 0 {
+            return Result.Err(stdin_error(__stdin_error()))
+        }
+        Result.Ok(n as usize)
+    }
+
+    /// Reads everything left, up to the end of the input. The bytes are not checked for UTF-8, like a file's.
+    fn read_to_string(&mut self): Result<String, IoError> {
+        match __stdin_read_to_string() {
+            Result.Ok(text) => Result.Ok(text),
+            Result.Err(code) => Result.Err(stdin_error(code)),
+        }
+    }
+}
+
+Stdin : BufRead {
+    /// Appends bytes to `buf` up to and including the first `delim`, or up to the end of the input. The runtime
+    /// searches each buffered block for `delim` and copies the bytes up to it in one block. On a read error the
+    /// bytes read before it stay in `buf`.
+    fn read_until(&mut self, delim: u8, buf: &mut List<u8>): Result<usize, IoError> {
+        let n = __stdin_read_until(delim, *buf)
+        if n < 0 {
+            return Result.Err(stdin_error(__stdin_error()))
+        }
+        Result.Ok(n as usize)
+    }
+
+    /// Reads one line without its terminator (a `\n`, or the `\r` of a `\r\n`). `Ok(None)` is the end of the
+    /// input; the last line may have no terminator. The bytes are not checked for UTF-8, like a file's.
+    fn read_line(&mut self): Result<Option<String>, IoError> {
+        match __stdin_read_line() {
+            Result.Ok(line) => Result.Ok(line),
+            Result.Err(code) => Result.Err(stdin_error(code)),
+        }
+    }
+}
+
+// Tests (issues #940, #1145). `tests/check_source_tests.py` runs them; every test starts in a fresh, empty working
+// directory (spec/test-runner.md), so the relative paths are private.
+
+test "a written file reads back" {
+    let path = "carrot_test_file_io.txt"
+    assert(write_file(path, "alpha\nbeta\n").is_ok())?
+    let text = read_to_string(path).unwrap()
+    assert_eq(text.len(), 11)? // 11 bytes: no newline translation on Windows
+    let i = text.find('\n').unwrap()
+    assert_eq(text[0..i], "alpha")?
+}
+
+test "reading a missing file is a NotFound error" {
+    match read_to_string("definitely_missing_file.ct") {
+        Result.Ok(_) => assert(false)?,
+        Result.Err(e) => assert(e.kind() == IoErrorKind.NotFound)?,
+    }
+}
+
+test "file I/O is byte for byte" {
+    // No newline translation on Windows, no normalization.
+    let path = "carrot_test_binary_io.txt"
+    assert(write_file(path, "a\r\nb\0c").is_ok())?
+    let text = read_to_string(path).unwrap()
+    assert_eq(text.len(), 6)?
+    assert_eq(text.find('\r'), Option.Some(1))?
+    assert_eq(text.find('\n'), Option.Some(2))?
+    assert_eq(text.find('\0'), Option.Some(4))?
+}
+
+test "an empty file reads back empty, and a write replaces the contents" {
+    assert(write_file("empty.txt", "").is_ok())?
+    assert_eq(read_to_string("empty.txt").unwrap().len(), 0)?
+    assert(write_file("twice.txt", "first, longer").is_ok())?
+    assert(write_file("twice.txt", "second").is_ok())?
+    assert_eq(read_to_string("twice.txt").unwrap().as_str(), "second")?
+}
+
+// Tests moved from tests/m24_stdlib (issue #1145).
+
+// The text of each kind is part of the stable `IoError` message (`spec/errors.md`, ERR11), and `Debug` comes
+// from the derive.
+
+test "io error kind display" {
+    testout.line(format("{}", IoErrorKind.NotFound))
+    testout.line(format("{}", IoErrorKind.PermissionDenied))
+    testout.line(format("{}", IoErrorKind.AlreadyExists))
+    testout.line(format("{}", IoErrorKind.IsADirectory))
+    testout.line(format("{}", IoErrorKind.NotADirectory))
+    testout.line(format("{}", IoErrorKind.DirectoryNotEmpty))
+    testout.line(format("{}", IoErrorKind.InvalidInput))
+    testout.line(format("{}", IoErrorKind.InvalidData))
+    testout.line(format("{}", IoErrorKind.UnexpectedEof))
+    testout.line(format("{}", IoErrorKind.Interrupted))
+    testout.line(format("{}", IoErrorKind.BrokenPipe))
+    testout.line(format("{}", IoErrorKind.WouldBlock))
+    testout.line(format("{}", IoErrorKind.TimedOut))
+    testout.line(format("{}", IoErrorKind.Other))
+    testout.line(format("{:?}", IoErrorKind.NotFound))
+    assert_eq(testout.taken(), testout.lines([
+            "not found",
+            "permission denied",
+            "already exists",
+            "is a directory",
+            "not a directory",
+            "directory not empty",
+            "invalid input",
+            "invalid data",
+            "unexpected end of file",
+            "interrupted",
+            "broken pipe",
+            "would block",
+            "timed out",
+            "other",
+            "NotFound",
+        ]))?
+}
+
+// `__io_kind` maps an operating system code to the portable kind with the target's table (`spec/errors.md`,
+// ERR11). The codes are the platform's own, so each case names the code that has the meaning on this host; a
+// code no table lists is `Other`. The function is pure, so it also evaluates at compile time.
+
+priv fn kind(code: i32): IoErrorKind {
+    __io_kind(code)
+}
+
+priv const EOF_IS_UNEXPECTED: bool = __io_kind(38) == IoErrorKind.UnexpectedEof
+
+priv const INTERRUPT_IS_INTERRUPTED: bool = __io_kind(4) == IoErrorKind.Interrupted
+
+test "io error kind mapping" {
+    testout.line(format("{}", kind(2) == IoErrorKind.NotFound)) // ENOENT / ERROR_FILE_NOT_FOUND
+    if target.os == target.Os.Windows {
+        testout.line(format("{}", kind(5) == IoErrorKind.PermissionDenied)) // ERROR_ACCESS_DENIED
+        testout.line(format("{}", kind(183) == IoErrorKind.AlreadyExists)) // ERROR_ALREADY_EXISTS
+        testout.line(format("{}", kind(267) == IoErrorKind.NotADirectory)) // ERROR_DIRECTORY
+        testout.line(format("{}", kind(145) == IoErrorKind.DirectoryNotEmpty)) // ERROR_DIR_NOT_EMPTY
+        testout.line(format("{}", kind(13) == IoErrorKind.InvalidData)) // ERROR_INVALID_DATA
+        testout.line(format("{}", EOF_IS_UNEXPECTED)) // ERROR_HANDLE_EOF
+    } else {
+        testout.line(format("{}", kind(13) == IoErrorKind.PermissionDenied)) // EACCES
+        testout.line(format("{}", kind(17) == IoErrorKind.AlreadyExists)) // EEXIST
+        testout.line(format("{}", kind(20) == IoErrorKind.NotADirectory)) // ENOTDIR
+        if target.os == target.Os.MacOs {
+            testout.line(format("{}", kind(66) == IoErrorKind.DirectoryNotEmpty)) // ENOTEMPTY
+            testout.line(format("{}", kind(92) == IoErrorKind.InvalidData)) // EILSEQ
+        } else {
+            testout.line(format("{}", kind(39) == IoErrorKind.DirectoryNotEmpty)) // ENOTEMPTY
+            testout.line(format("{}", kind(84) == IoErrorKind.InvalidData)) // EILSEQ
+        }
+        testout.line(format("{}", INTERRUPT_IS_INTERRUPTED)) // EINTR
+    }
+    testout.line(format("{}", kind(987654) == IoErrorKind.Other))
+    assert_eq(testout.taken(), testout.lines(["true", "true", "true", "true", "true", "true", "true", "true"]))?
+}
+
+// Every I/O failure carries the portable kind and, when a system call reported it, the raw OS code
+// (spec/errors.md, ERR10-ERR11). The exact code is the platform's own: `errno` on Linux and macOS, the Win32
+// error code on Windows. The reader and writer variants observe their failure themselves, so they have no code
+// and `kind()` classifies them.
+
+priv fn report(failure: &IoError) {
+    testout.line(format("{failure}"))
+    if failure.os_code().is_some() {
+        testout.line(format("{} some", failure.kind()))
+    } else {
+        testout.line(format("{} none", failure.kind()))
+    }
+}
+
+test "io error kinds" {
+    match read_to_string("missing.txt") {
+        Result.Ok(_) => testout.line(format("read succeeded")),
+        Result.Err(e) => {
+            // ENOENT and ERROR_FILE_NOT_FOUND are both 2.
+            assert(e.os_code() == Option.Some(2))?
+            report(&e)
+        }
+    }
+
+    write_file("plain", "x").unwrap()
+    match create_dir("plain") {
+        Result.Ok(_) => testout.line(format("create succeeded")),
+        Result.Err(e) => {
+            if target.os == target.Os.Windows {
+                assert(e.os_code() == Option.Some(183))? // ERROR_ALREADY_EXISTS
+            } else {
+                assert(e.os_code() == Option.Some(17))? // EEXIST
+            }
+            report(&e)
+        }
+    }
+
+    match read_dir("plain") {
+        Result.Ok(_) => testout.line(format("read_dir succeeded")),
+        Result.Err(e) => {
+            if target.os == target.Os.Windows {
+                assert(e.os_code() == Option.Some(267))? // ERROR_DIRECTORY
+            } else {
+                assert(e.os_code() == Option.Some(20))? // ENOTDIR
+            }
+            report(&e)
+        }
+    }
+
+    create_dir("d").unwrap()
+    write_file("d/f", "x").unwrap()
+    match remove_dir("d") {
+        Result.Ok(_) => testout.line(format("remove_dir succeeded")),
+        Result.Err(e) => {
+            if target.os == target.Os.Windows {
+                assert(e.os_code() == Option.Some(145))? // ERROR_DIR_NOT_EMPTY
+            } else if target.os == target.Os.MacOs {
+                assert(e.os_code() == Option.Some(66))? // ENOTEMPTY
+            } else {
+                assert(e.os_code() == Option.Some(39))? // ENOTEMPTY
+            }
+            report(&e)
+        }
+    }
+
+    // `std` itself sees that `plain` is not a directory: no system call failed, so there is no code.
+    match remove_dir_all("plain") {
+        Result.Ok(_) => testout.line(format("remove_dir_all succeeded")),
+        Result.Err(e) => {
+            assert(e.os_code().is_none())?
+            report(&e)
+        }
+    }
+
+    // `process.run` fails only when the shell cannot start, which a test cannot arrange portably, so the third
+    // variant is built directly (spec/errors.md, ERR10).
+    report(&IoError.Run { command: "no-such-command".to_string(), kind: IoErrorKind.Other, os_code: Option.None })
+
+    // The reader and writer failures of #409 and the option rejection of #702 carry no path and no OS code;
+    // `kind()` still classifies every one.
+    report(&IoError.UnexpectedEof)
+    report(&IoError.InvalidData)
+    report(&IoError.WriteZero)
+    report(&IoError.Seek)
+    report(&IoError.InvalidInput)
+    assert_eq(testout.taken(), testout.lines([
+            "cannot read missing.txt: not found",
+            "not found some",
+            "cannot write plain: already exists",
+            "already exists some",
+            "cannot read plain: not a directory",
+            "not a directory some",
+            "cannot write d: directory not empty",
+            "directory not empty some",
+            "cannot write plain: not a directory",
+            "not a directory none",
+            "cannot run no-such-command: other",
+            "other none",
+            "unexpected end of input",
+            "unexpected end of file none",
+            "the bytes are not valid text",
+            "invalid data none",
+            "the writer accepted no bytes",
+            "other none",
+            "seek to a position before the start",
+            "invalid input none",
+            "invalid open options",
+            "invalid input none",
+        ]))?
+}

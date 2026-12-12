@@ -2,13 +2,13 @@
 
 Stage 3's serialization framework (issues #297, #298, #299, and #300). This page settles the data model a format sees, the two
 sides (`Serialize`/`Deserialize` and the format-side `Serializer`/`Deserializer`), the error type and its path, the
-zero-copy story, and the compiler-generated derives. The framework core is ordinary Burdin in `std/src/serialize.bd`;
+zero-copy story, and the compiler-generated derives. The framework core is ordinary Carrot in `std/src/serialize.ct`;
 the format packages (json, toml, csv, yaml, xml) are ordinary packages under `packages/` that implement only the
 format side.
 
 The rule IDs are SER1-SER16, by the convention of the other stage pages. The tests are in `tests/s3_serialize/`. The
 `Serialize`/`Deserialize` derives are specified and implemented here (SER12). The rest of the page is true of the
-code in `std/src/serialize.bd` today.
+code in `std/src/serialize.ct` today.
 
 ## SER1. The data model
 
@@ -39,9 +39,9 @@ more values, and a struct variant's fields are written **positionally in declara
 part of the payload in v1; named variant fields are deferred, SER16). The declaration index is the variant's position
 in the `enum` declaration, from 0; it is metadata a format such as a binary encoding may use.
 
-## SER2. Which Burdin type is which shape
+## SER2. Which Carrot type is which shape
 
-| Burdin type | Shape |
+| Carrot type | Shape |
 | --- | --- |
 | `()` | unit |
 | `bool` | bool |
@@ -400,16 +400,16 @@ enum Shape: Serialize, Deserialize { Circle(f64), Empty }
 `: Serialize, Deserialize` is a **built-in derive**, not a user `derive` declaration. It must be, because of two
 language facts:
 
-- an impl block's type must be a struct or enum of the package (`crates/burdin_sema/src/impls.rs`), so `std` cannot
+- an impl block's type must be a struct or enum of the package (`crates/carrot_sema/src/impls.rs`), so `std` cannot
   write `impl i32: Serialize` or `impl List<T>: Serialize`; the compiler must provide those impls itself (SER14);
-- a user `derive` is checked as ordinary Burdin in the module of the applied type, and reflection has no way to
+- a user `derive` is checked as ordinary Carrot in the module of the applied type, and reflection has no way to
   construct a struct from a compile-time field list (`x.{name}` reads a field, it does not build one). The derive for
   `Deserialize` must synthesize the field reads and the constructor, which only the compiler can do.
 
 The derives are implemented in two places. `serialize` and `deserialize` are flags on `tir::Derives`
-(`crates/burdin_tir/src/defs.rs`), read by `BUILTIN_DERIVES` and `parse_derives`
-(`crates/burdin_sema/src/derives.rs`). `expand_derives` (`crates/burdin_syntax/src/derive.rs`) generates one impl
-block per name as ordinary Burdin source text and parses it with the same parser as a hand-written block, so a derived
+(`crates/carrot_tir/src/defs.rs`), read by `BUILTIN_DERIVES` and `parse_derives`
+(`crates/carrot_sema/src/derives.rs`). `expand_derives` (`crates/carrot_syntax/src/derive.rs`) generates one impl
+block per name as ordinary Carrot source text and parses it with the same parser as a hand-written block, so a derived
 impl is indistinguishable from a written one.
 
 The generated impls are:
@@ -726,7 +726,7 @@ structs, enums, fields, and variants.
    types). The generated impl emits direct calls (`fn(self.field)`, `fn(self.field, mut s)`, `fn(mut d)`), so the
    type checker verifies signatures and generic arguments with ordinary type errors (`E0003`, `E0004`).
 2. **Conversions (`#[from]`, `#[try_from]`, `#[into]`)** use associated methods `Self.from(v)`, `Self.try_from(v)`,
-   and `Target.from(self)`, matching Burdin's standard `Type.from(...)` convention.
+   and `Target.from(self)`, matching Carrot's standard `Type.from(...)` convention.
 3. **Enum representations**: externally tagged remains the default (SER8). `#[tag("t")]` writes a struct containing
    `t` plus the variant's named fields; `#[tag("t"), content("c")]` writes a struct containing `t` and (for non-unit
    variants) `c`; `#[untagged]` writes the payload directly and on deserialize tries each variant in order.

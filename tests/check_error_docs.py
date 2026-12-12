@@ -2,23 +2,23 @@
 """Checks the user-facing error-code reference (issue #437). Needs a built driver.
 Usage: tests/check_error_docs.py
 
-BURDIN selects the driver, like tests/run_tests.py; otherwise target/{debug,release}/burdin is used.
+CARROT selects the driver, like tests/run_tests.py; otherwise target/{debug,release}/carrot is used.
 
 What it checks:
   * docs/error-codes.md has exactly one section for every code in the tests/README.md registry, no extra
     codes, and no duplicate headings;
   * every section has a "How to fix" paragraph and at least one checked example;
-  * every `burdin` snippet on the page is inside an `error-example` or a `warning-example`, and the page has no
+  * every `carrot` snippet on the page is inside an `error-example` or a `warning-example`, and the page has no
     unchecked snippets;
   * every example is a complete program (or package) that the driver compiles and rejects with exactly the
     `//~ E0000` diagnostics marked in it, all of the section's code; a `warning-example` compiles successfully
-    and emits exactly the marked warnings; an example marked `mode=export` is rejected by `burdin bindgen
+    and emits exactly the marked warnings; an example marked `mode=export` is rejected by `carrot bindgen
     --export` instead, because that check runs after compilation;
   * the page is linked from README.md and from tests/README.md;
   * every diagnostic links to its entry (issue #644): the URL scheme is pinned here
     (`<root>/errors/<code>`, ending in the code), the page documents it, every JSON diagnostic of every example
-    carries exactly that URL, and `burdin explain <code>` prints it;
-  * `burdin explain <code>` prints every section, `burdin explain` lists every code, and an unknown code
+    carries exactly that URL, and `carrot explain <code>` prints it;
+  * `carrot explain <code>` prints every section, `carrot explain` lists every code, and an unknown code
     exits 2.
 """
 
@@ -50,8 +50,8 @@ if not DOCS.is_file():
     print(f"missing {DOCS}", file=sys.stderr)
     sys.exit(1)
 
-burdin = harness.require_burdin(
-    2, "error: compiler driver not found. Build it first or set BURDIN=/path/to/burdin"
+carrot = harness.require_carrot(
+    2, "error: compiler driver not found. Build it first or set CARROT=/path/to/carrot"
 )
 
 # A CRLF checkout must not break the line-by-line parser; read_text removes the carriage returns.
@@ -141,13 +141,13 @@ def check_example(directory: Path, code: str, target: str, mode: str, warning: b
         return
 
     if mode == "export":
-        command = [burdin, "bindgen", "--export", target, "--out", str(directory / "exports.h"), "--no-color",
+        command = [carrot, "bindgen", "--export", target, "--out", str(directory / "exports.h"), "--no-color",
                    "--diagnostic-format=short"]
         # `--out` takes a value, so the JSON run repeats the whole command rather than replacing its last argument.
-        json_command = [burdin, "bindgen", "--export", target, "--out", str(directory / "exports.json.h"),
+        json_command = [carrot, "bindgen", "--export", target, "--out", str(directory / "exports.json.h"),
                         "--diagnostic-format=json"]
     else:
-        command = [burdin, "test" if mode == "test" else "build", target, "--no-color", "--diagnostic-format=short"]
+        command = [carrot, "test" if mode == "test" else "build", target, "--no-color", "--diagnostic-format=short"]
         json_command = command[:-1] + ["--diagnostic-format=json"]
     result = harness.run(command, cwd=directory, merge=True)
     output = harness.text(harness.normalize(result.stdout))
@@ -233,7 +233,7 @@ def check_example(directory: Path, code: str, target: str, mode: str, warning: b
     examples += 1
 
 
-with harness.temporary_dir("burdin-error-docs-") as work:
+with harness.temporary_dir("carrot-error-docs-") as work:
     state = "idle"
     code = ""
     target = ""
@@ -280,11 +280,11 @@ with harness.temporary_dir("burdin-error-docs-") as work:
                 add_problem(f"docs/error-codes.md: fenced block outside an example: {line}")
 
         elif state == "await_fence":
-            if line == "```burdin":
+            if line == "```carrot":
                 state = "in_code"
             else:
                 add_problem(
-                    f"docs/error-codes.md: example {code} is not followed by a ```burdin fence"
+                    f"docs/error-codes.md: example {code} is not followed by a ```carrot fence"
                 )
                 state = "idle"
 
@@ -308,7 +308,7 @@ with harness.temporary_dir("burdin-error-docs-") as work:
                     harness.write_text(destination, "")
             else:
                 if not path:
-                    path = f"{code}.bd"
+                    path = f"{code}.ct"
                     files.append(path)
                     contents[path] = []
                 contents.setdefault(path, []).append(line)
@@ -325,48 +325,48 @@ with harness.temporary_dir("burdin-error-docs-") as work:
     if state != "idle":
         add_problem("docs/error-codes.md: unterminated example")
 
-# --- burdin explain ----------------------------------------------------------
+# --- carrot explain ----------------------------------------------------------
 
 
 def run_explain(*arguments):
-    return harness.run([burdin, "explain", *arguments], cwd=harness.ROOT)
+    return harness.run([carrot, "explain", *arguments], cwd=harness.ROOT)
 
 
 checks += 1
 listing = run_explain()
 if listing.returncode != 0:
-    add_problem(f"burdin explain (list) failed: {harness.text(listing.stderr).rstrip(chr(10))}")
+    add_problem(f"carrot explain (list) failed: {harness.text(listing.stderr).rstrip(chr(10))}")
 else:
     listing_out = harness.text(listing.stdout)
     for code in registry_codes:
         if f"{code}:" not in listing_out:
-            add_problem(f"burdin explain (list) omits {code}")
+            add_problem(f"carrot explain (list) omits {code}")
 
 for code in registry_codes:
     checks += 1
     explained = run_explain(code)
     if explained.returncode != 0:
-        add_problem(f"burdin explain {code} failed: {harness.text(explained.stderr).rstrip(chr(10))}")
+        add_problem(f"carrot explain {code} failed: {harness.text(explained.stderr).rstrip(chr(10))}")
         continue
     explained_out = harness.text(explained.stdout)
     if f"## {code}:" not in explained_out:
-        add_problem(f"burdin explain {code} does not print its heading")
+        add_problem(f"carrot explain {code} does not print its heading")
     if f"//~ {code}" not in explained_out:
-        add_problem(f"burdin explain {code} does not print its example")
+        add_problem(f"carrot explain {code} does not print its example")
     if f"Online: {URL_BASE}/errors/{code}" not in explained_out:
-        add_problem(f"burdin explain {code} does not print its link {URL_BASE}/errors/{code}")
+        add_problem(f"carrot explain {code} does not print its link {URL_BASE}/errors/{code}")
 
 checks += 1
 unknown = run_explain("E9999")
 if unknown.returncode != 2:
-    add_problem(f"burdin explain E9999: exit status {unknown.returncode}, expected 2")
+    add_problem(f"carrot explain E9999: exit status {unknown.returncode}, expected 2")
 elif "unknown error code" not in harness.text(unknown.stderr):
-    add_problem("burdin explain E9999: does not report an unknown code")
+    add_problem("carrot explain E9999: does not report an unknown code")
 
 checks += 1
 extra = run_explain("E0003", "extra")
 if extra.returncode != 2:
-    add_problem(f"burdin explain with two arguments: exit status {extra.returncode}, expected 2")
+    add_problem(f"carrot explain with two arguments: exit status {extra.returncode}, expected 2")
 
 print(f"Checked {checks} links, sections, and explanations; compiled {examples} examples")
 

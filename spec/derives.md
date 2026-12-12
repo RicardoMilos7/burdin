@@ -1,4 +1,4 @@
-# Burdin derives (stage 0)
+# Carrot derives (stage 0)
 
 A struct, enum, or error enum lists the interfaces it implements by itself after its name and generic parameters,
 the way an impl block names its interface (`grammar.md`, issue #825):
@@ -182,7 +182,7 @@ types' derived `Default`. Deriving `Default` and also writing `Type: Default` is
 
 `: Debug` implements `Debug`, the interface `{:?}` needs (`format.md`, FM4). The derive requires every
 field to implement `Debug` (E0130 at the field) and needs the same bound on a generic type's parameters. The
-compiler writes the impl block as ordinary Burdin source (`crates/burdin_syntax/src/derive.rs`) and parses it
+compiler writes the impl block as ordinary Carrot source (`crates/carrot_syntax/src/derive.rs`) and parses it
 with the same parser as a hand-written block, so a derived `Debug` and a written one behave identically:
 
 - a struct writes `Name { field: value, ... }`, every field in declaration order, or `Name` for a struct with no
@@ -210,15 +210,15 @@ either interface by hand instead (SER3).
 | --- | --- |
 | `Copy`, `Clone` | `m05_ownership/unit/src/copy_and_clone`, `m07_generics/unit/src/derives` |
 | `Eq`, `Ord` | `m07_generics/unit/src/derives`, `m07_generics/unit/src/derive_values` |
-| `Eq` on `List` | `std/src/list.bd`, `m24_stdlib/list_equality_needs_eq` |
+| `Eq` on `List` | `std/src/list.ct`, `m24_stdlib/list_equality_needs_eq` |
 | `Hash` | `m07_generics/unit/src/derives`, `m07_generics/unit/src/derive_values` |
 | `Default` | `m07_generics/unit/src/derives`, `m07_generics/unit/src/derive_values`, `m07_generics/unit/src/derive_enum_default`, `derive_enum_default_errors` (E0130) |
 | Requirement failures | `m07_generics/derive_field_not_eq` (E0130), `m05_ownership/copy_with_drop` (E0130) |
-| Interface coverage | `std/src/text.bd`, `std/src/list.bd`, `std/src/map.bd`, `std/src/option.bd`, `std/src/array.bd`, `std/src/range.bd`, `std/src/set.bd`, `std/src/time.bd`, `std/src/iter.bd`, `m24_stdlib/interfaces_missing` |
+| Interface coverage | `std/src/text.ct`, `std/src/list.ct`, `std/src/map.ct`, `std/src/option.ct`, `std/src/array.ct`, `std/src/range.ct`, `std/src/set.ct`, `std/src/time.ct`, `std/src/iter.ct`, `m24_stdlib/interfaces_missing` |
 | `Debug` | `m14_format/unit/src/debug_derive`, `m14_format/unit/src/debug_manual` |
 | Hand-written `Clone`, `Debug`, `Default`, `Hash`, and `Copy` rejected | `m07_generics/unit/src/builtin_impl_hand`, `m07_generics/builtin_impl_hand_errors` (E0007, E0130) |
 | Recursive types with derives | `m07_generics/unit/src/recursive_types`, `m07_generics/recursive_infinite` (E0009) |
-| `Serialize`, `Deserialize` | `std/src/serialize.bd` (`derive errors`) |
+| `Serialize`, `Deserialize` | `std/src/serialize.ct` (`derive errors`) |
 | `Drop` not derivable | `m05_ownership/drop_derive` (E0234) |
 | Interfaces with default methods | `m07_generics/unit/src/derive_default_interface`, `m07_generics/derive_default_bound` (E0141) |
 | Not derivable, unknown name | `m07_generics/derive_not_derivable` (E0234, E0002) |

@@ -3,14 +3,14 @@ title: Errors and absence
 description: Option, Result, the ? operator, error enums with messages, main returning Result, and panics.
 ---
 
-Burdin has no exceptions and no null. A value that might be missing is an `Option<T>`. An operation that might fail
+Carrot has no exceptions and no null. A value that might be missing is an `Option<T>`. An operation that might fail
 returns a `Result<T, E>`. The compiler makes you handle both, and a small set of operators keeps that handling short.
 
 ## Option: a value that may be missing
 
 `Option<T>` is either `Option.Some(value)` or `Option.None`:
 
-```burdin
+```carrot
 fn find_even(xs: [i32]): Option<i32> {
     for x in xs {
         if x % 2 == 0 {
@@ -32,7 +32,7 @@ fn main() {
 When you want a default, write `orelse` after the expression. It gives the value inside `Option.Some`, or the value after
 `orelse` for `Option.None`:
 
-```burdin
+```carrot
 fn find_even(xs: [i32]): Option<i32> {
     for x in xs {
         if x % 2 == 0 {
@@ -59,7 +59,7 @@ Use them when a missing value is a bug, not a normal case. `is_some()` and `is_n
 
 `Result<T, E>` is `Result.Ok(value)` or `Result.Err(error)`. A function that can fail says so in its return type:
 
-```burdin
+```carrot
 enum MathError {
     DivideByZero
 }
@@ -85,7 +85,7 @@ fn main() {
 Inside a function that returns `Result` or `Option`, a `?` after an expression means: if it is a failure, return that
 failure from this function now; otherwise, use the value. This replaces a `match` that only passes errors along:
 
-```burdin
+```carrot
 fn parse_pair(a: str, b: str): Result<i32, ParseIntError> {
     let x = i32.parse(a)?
     let y = i32.parse(b)?
@@ -108,7 +108,7 @@ differ, if the error type has a `From` conversion for the source error. Error en
 An `error enum` is an enum whose variants carry a message. The message is the text the variant prints, and `{0}` or a field
 name puts a value into it:
 
-```burdin
+```carrot
 error enum ConfigError {
     Missing(String) "missing key {0}"
     Range { key: String, value: i32 } "{key} is out of range: {value}"
@@ -126,7 +126,7 @@ enum with `?` from start to finish.
 keeps the original error, and `context` adds a message in front of it. Printing the error prints the messages from the
 outside in, then the original error:
 
-```burdin
+```carrot
 error enum ConfigError {
     Missing(String) "missing key {0}"
 }
@@ -155,7 +155,7 @@ is not the dynamic value, which is `AnyError`.
 
 `main` can return `Result<()>`. Then `?` works in `main`, and an error ends the program:
 
-```burdin
+```carrot
 error enum AppError {
     Bad(String) "bad input: {0}"
 }
@@ -181,7 +181,7 @@ The program prints `ok 5`, then prints the error message to standard error with 
 
 The return type can also be a type alias of a `Result` declared in the same file:
 
-```burdin
+```carrot
 type Outcome = Result<()>
 
 fn main(): Outcome {
@@ -192,7 +192,7 @@ fn main(): Outcome {
 
 ## Panics
 
-Some failures are bugs, and Burdin treats them that way. A panic stops the program, prints a message and a backtrace, and
+Some failures are bugs, and Carrot treats them that way. A panic stops the program, prints a message and a backtrace, and
 exits with a failure status. These are panics:
 
 - indexing past the end of an array or list

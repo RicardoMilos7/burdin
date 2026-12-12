@@ -1,7 +1,7 @@
 # Crypto
 
 The cryptography package (stage 3, issue #266; `packages/crypto`). It is an ordinary official package
-(`spec/packages.md`, PKG15-PKG18) written entirely in Burdin, so this page says which algorithms it provides, what each
+(`spec/packages.md`, PKG15-PKG18) written entirely in Carrot, so this page says which algorithms it provides, what each
 function accepts and reports, and which tests witness each rule. The rule IDs are CR1-CR14. The package documentation,
 `packages/crypto/README.md`, repeats the decisions for users.
 
@@ -15,10 +15,10 @@ fixtures under `tests/crypto/` and by the `test` items of `packages/crypto/src/`
 
 ## CR1. Native, not a C library (decision)
 
-Every algorithm is Burdin. The issue asked to decide native versus a C library, and this is the decision: no system
+Every algorithm is Carrot. The issue asked to decide native versus a C library, and this is the decision: no system
 library to find or link on any platform, no `unsafe`, no FFI, code that the checker and the test runner see, and an
 independent oracle (OpenSSL through Python) to test against. The costs are speed and the absence of hardware
-instructions. A program that needs them binds OpenSSL or libsodium with `burdin bindgen` (`spec/bindgen.md`).
+instructions. A program that needs them binds OpenSSL or libsodium with `carrot bindgen` (`spec/bindgen.md`).
 Witnessed by `packages/crypto` having no `extern` declaration.
 
 ## CR2. Types
@@ -101,15 +101,15 @@ group order (so a signature has one encoding). Witnessed by `tests/crypto/ed2551
 
 `random_bytes(count)` returns `count` bytes taken from the operating system's entropy source, 64 bits at a time,
 through `random_seed()` (`spec/stdlib.md`). It keeps no state, so there is nothing to seed. It is not available at
-compile time (`random_seed` is E0224 there). Witnessed by the `usage` test in `packages/crypto/src/crypto.bd` and the `random_bytes` test in
-`packages/crypto/src/util.bd` (the length only: random output has no fixed answer).
+compile time (`random_seed` is E0224 there). Witnessed by the `usage` test in `packages/crypto/src/crypto.ct` and the `random_bytes` test in
+`packages/crypto/src/util.ct` (the length only: random output has no fixed answer).
 
 ## CR12. Constant time
 
 The ChaCha20, Poly1305, X25519, Ed25519, and GHASH arithmetic uses fixed-width operations and masks, with no branch and
 no table index that depends on a secret; tag comparison is `constant_time_eq`. The AES S-box is indexed by secret data
 and is **not** constant time against a cache-timing attacker, and the documentation says so. The hashes branch only on
-the message length. These are properties of the source; Burdin does not promise that the compiler preserves them, and
+the message length. These are properties of the source; Carrot does not promise that the compiler preserves them, and
 nothing here tests timing.
 
 ## CR13. No panics

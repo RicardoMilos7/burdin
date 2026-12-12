@@ -1,0 +1,29 @@
+---
+import Layout from '../components/Layout.astro';
+import { getCollection } from 'astro:content';
+import { tuiGroups } from '../data/order';
+const docs = await getCollection('docs');
+const title = 'Terminal interfaces';
+const description = 'Build a terminal application in Carrot with the tui package.';
+---
+
+<Layout id="tui" frontmatter={{ title, description }}>
+	<p>
+		Use the <code>tui</code> package to draw a screen, handle input, and test the result in memory. Start with a
+		complete application or pick a task below.
+	</p>
+	{Object.entries(tuiGroups).map(([label, slugs]) => (
+		<section>
+			<h2>{label}</h2>
+			{slugs.map((slug) => {
+				const guide = docs.find((page) => page.id === 'guide/' + slug)!;
+				return (
+					<a class="lesson" href={import.meta.env.BASE_URL + guide.id + '/'}>
+						<strong>{guide.data.title}</strong>
+						<span>{guide.data.description}</span>
+					</a>
+				);
+			})}
+		</section>
+	))}
+</Layout>

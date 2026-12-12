@@ -2,7 +2,7 @@
 
 This file is the behavior of the `markdown` official package (issue #545): CommonMark 0.31.2 plus the GitHub
 Flavored Markdown extensions, a tree with a source span on every node, and a safe HTML renderer. It is an ordinary
-Burdin package in `packages/markdown`, reached with `use markdown` and no manifest entry (`packages.md`, PKG15). It
+Carrot package in `packages/markdown`, reached with `use markdown` and no manifest entry (`packages.md`, PKG15). It
 uses the `html` package for named character references, the sanitizer, and URL schemes.
 
 ```
@@ -47,7 +47,7 @@ struct Document {
   each paragraph's text, and an inline pass resolves emphasis with the delimiter stack, links and images with the
   bracket stack, and reference definitions collected in the first pass.
 - **MD2. Unicode.** Punctuation and whitespace are classed with the Unicode general categories of Unicode 17.0.0 (a table in
-  `chars.bd`); case folding of link labels is the specification's (`ß` and `ẞ` fold to `ss`). Entities use the HTML
+  `chars.ct`); case folding of link labels is the specification's (`ß` and `ẞ` fold to `ss`). Entities use the HTML
   Standard's table, through `html.entity`. Line endings `\n`, `\r\n`, and `\r` are all line endings; a NUL becomes U+FFFD.
 - **MD3. Block structure** is what the specification says: block quotes, bullet and ordered lists (tight and loose,
   a start number up to nine digits), ATX and setext headings, fenced and indented code, thematic breaks, and HTML blocks
@@ -103,11 +103,11 @@ struct Document {
 
 | Rule | Tests |
 | --- | --- |
-| MD1-MD6 | `tests/markdown/commonmark.json` (the 652 examples of the specification, CC-BY-SA), run by `tests/check_markdown.py`; `packages/markdown/src/tests.bd` |
-| MD7-MD9 | `tests/check_markdown.py` (spans of every example inside the source and the parent), the golden trees `tests/markdown/ast/*.md` with `.expected`, `packages/markdown/src/tests.bd` |
+| MD1-MD6 | `tests/markdown/commonmark.json` (the 652 examples of the specification, CC-BY-SA), run by `tests/check_markdown.py`; `packages/markdown/src/tests.ct` |
+| MD7-MD9 | `tests/check_markdown.py` (spans of every example inside the source and the parent), the golden trees `tests/markdown/ast/*.md` with `.expected`, `packages/markdown/src/tests.ct` |
 | MD10-MD11 | `tests/markdown/gfm.json` (the extension examples of the GFM specification); the golden trees `table`, `tasks`, `footnotes` |
-| MD12-MD14 | `tests/markdown/safe`, `escape`, and `sanitize` goldens; the `xss.md` corpus scanned as HTML; `packages/markdown/src/tests.bd` |
-| robustness | the `render` fuzz target in `packages/markdown/src/tests.bd`; deeply nested and hostile inputs |
+| MD12-MD14 | `tests/markdown/safe`, `escape`, and `sanitize` goldens; the `xss.md` corpus scanned as HTML; `packages/markdown/src/tests.ct` |
+| robustness | the `render` fuzz target in `packages/markdown/src/tests.ct`; deeply nested and hostile inputs |
 
-`python3 tests/check_markdown.py` runs them all, with the implicit `use markdown` load and the `burdin.lock` pins of
+`python3 tests/check_markdown.py` runs them all, with the implicit `use markdown` load and the `carrot.lock` pins of
 `markdown` and `html`; CI runs it on Linux, macOS, and Windows.

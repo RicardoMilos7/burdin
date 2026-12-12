@@ -3,7 +3,7 @@ name: Website
 # Builds the website in `website/`, checks it against the compiler built from this tree, and publishes it to
 # GitHub Pages. A pull request that touches the site is built and checked but never deployed; a push to main is
 # published, so the API reference the site carries always matches the standard library and packages beside it.
-# The compiler is built here for the same reason: `burdin doc` produces the API pages, and `bun run check:examples`
+# The compiler is built here for the same reason: `carrot doc` produces the API pages, and `bun run check:examples`
 # compiles and runs every program on the site.
 
 on:
@@ -12,6 +12,10 @@ on:
   pull_request:
     paths:
       - 'website/**'
+      - 'assets/**'
+      - 'docs/error-codes.md'
+      - 'docs/lints.md'
+      - 'tests/check_website.py'
       - 'editors/vscode/syntaxes/**'
       - 'packages/**'
       - 'std/**'
@@ -33,7 +37,7 @@ jobs:
     env:
       LLVM_SYS_211_PREFIX: /usr/lib/llvm-21
       # GitHub Pages serves a project site from /<repo>/; astro.config.mjs reads this as the base path.
-      BURDIN_SITE_BASE: /${{ github.event.repository.name }}/
+      CARROT_SITE_BASE: /${{ github.event.repository.name }}/
     steps:
       - uses: actions/checkout@v4
 
@@ -53,12 +57,12 @@ jobs:
         id: cache-llvm
         uses: actions/cache@v4
         with:
-          path: ~/.cache/burdin/llvm-21
+          path: ~/.cache/carrot/llvm-21
           key: ${{ runner.os }}-llvm-21-v4
 
       - name: Install LLVM 21
         run: |
-          cache=~/.cache/burdin/llvm-21
+          cache=~/.cache/carrot/llvm-21
           echo 'Acquire::Retries "5";' | sudo tee /etc/apt/apt.conf.d/80-retries > /dev/null
           if [ "${{ steps.cache-llvm.outputs.cache-hit }}" = "true" ]; then
             sudo rm -rf /usr/lib/llvm-21
@@ -104,33 +108,34 @@ jobs:
         working-directory: website
         run: bun install --frozen-lockfile
 
-      # `burdin doc` writes the API reference for the standard library and every official package into
+      # `carrot doc` writes the API reference for the standard library and every official package into
       # website/public/api (ignored by git). The compiler is the one built above, and the packages beside it are
       # this tree's.
       - name: Generate the API reference
         working-directory: website
         env:
-          BURDIN: ${{ github.workspace }}/target/debug/burdin
-          BURDIN_PACKAGES: ${{ github.workspace }}/packages
+          CARROT: ${{ github.workspace }}/target/debug/carrot
+          CARROT_PACKAGES: ${{ github.workspace }}/packages
         run: bun run api-docs
 
-      # Every example is compiled and run, and every Burdin block in the docs is checked, against this compiler.
+      # Every example is compiled and run, and every Carrot block in the docs is checked, against this compiler.
       - name: Check the examples and doc blocks
         working-directory: website
         env:
-          BURDIN: ${{ github.workspace }}/target/debug/burdin
+          CARROT: ${{ github.workspace }}/target/debug/carrot
         run: bun run check:examples
 
       # The base path goes on at the end, so the pages are written for /<repo>/ (`scripts/apply-base.mjs`).
       - name: Build the site
         working-directory: website
-        run: |
-          bun run build
-          node scripts/apply-base.mjs
+        run: bun run build:pages
 
-      - name: Check the links
+      - name: Check the links and theme
         working-directory: website
-        run: node scripts/check-links.mjs
+        run: bun run check:links
+
+      - name: Check documentation routes
+        run: python3 tests/check_website.py
 
       - name: Upload the site
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'

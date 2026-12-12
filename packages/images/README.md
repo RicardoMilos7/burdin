@@ -1,8 +1,8 @@
 # `images`
 
-Image decoding, encoding, format detection, and processing in pure Burdin (issues #267, #325, #326, #327, #617).
+Image decoding, encoding, format detection, and processing in pure Carrot (issues #267, #325, #326, #327, #617).
 
-```burdin
+```carrot
 use images
 use images.{Filter, Format, Image, Rgba}
 

@@ -1,9 +1,9 @@
 # compress
 
-Compression formats and checksums in pure Burdin (issue #265; `spec/compress.md`). It is an official package: it ships
+Compression formats and checksums in pure Carrot (issue #265; `spec/compress.md`). It is an official package: it ships
 with the compiler, and `use compress` loads it with no manifest entry. It links no C library.
 
-```burdin
+```carrot
 use compress
 use compress.gzip
 ```
@@ -34,7 +34,7 @@ the incremental `Crc32`, `Adler32`, `Xxh32`, and `Xxh64`.
 Every failure is a `CompressError`: `Corrupt`, `Truncated`, `Checksum`, `Unsupported`, or `Io`. Through `Read` and
 `Write` it becomes an `IoError` (`to_io`): a truncated stream is `IoError.UnexpectedEof`.
 
-```burdin
+```carrot
 use compress
 use compress.gzip
 use compress.{GzipReader, ZstdWriter}
@@ -60,7 +60,7 @@ fn main() {
 
 ## Decisions
 
-- **Pure Burdin, no C libraries.** Wrapping zlib, libzstd, and the others would be faster to write, but each is a
+- **Pure Carrot, no C libraries.** Wrapping zlib, libzstd, and the others would be faster to write, but each is a
   native dependency to build and link on every platform, and a C library's memory errors are outside what the
   compiler checks. The decoders are ports of the format specifications, checked against vectors written by the
   reference implementations (`tests/compress`).

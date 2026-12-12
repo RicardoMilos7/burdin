@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks the `regex` official package (stage 3, issue #264; spec/regex.md).
 
-Needs a built driver (BURDIN selects it, like tests/run_tests.py). BURDIN_PACKAGES points at a copy of this
+Needs a built driver (CARROT selects it, like tests/run_tests.py). CARROT_PACKAGES points at a copy of this
 repository's `packages/` folder, so nothing touches an installed compiler.
 
 What it checks:
@@ -12,7 +12,7 @@ What it checks:
     define the same way (no anchors, no backreferences, no quantified groups), with random ASCII texts, for every
     operation the runner exposes. A disagreement is reported with its row;
   * the whole golden file runs within a fixed time budget (RX1: the linear-time cases finish);
-  * `use regex` loads the package with no manifest entry, and `burdin.lock` pins it with `source = "official"` and the PKG7 checksum of its files;
+  * `use regex` loads the package with no manifest entry, and `carrot.lock` pins it with `source = "official"` and the PKG7 checksum of its files;
   * `--locked` accepts the pin, rejects a changed package by name, and a plain build re-pins it;
   * the package folder has its README and declares its name and version.
 """
@@ -40,7 +40,7 @@ def check(condition: bool, message: str) -> None:
         problems.append(message)
 
 
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 
 FIXTURES = harness.TESTS / "regex"
 PACKAGES = harness.ROOT / "packages"
@@ -306,28 +306,28 @@ def snapshot(directory: Path):
         path = directory / name
         return harness.read_bytes(path) if path.exists() else None
 
-    return read("burdin.toml"), read("burdin.lock")
+    return read("carrot.toml"), read("carrot.lock")
 
 
 # The package itself.
-manifest_text = harness.read_text(PACKAGES / "regex" / "burdin.toml")
+manifest_text = harness.read_text(PACKAGES / "regex" / "carrot.toml")
 check(re.search(r'^name = "regex"$', manifest_text, re.M) is not None, "packages/regex does not declare `name = \"regex\"`")
 check(re.search(r'^version = "\d+\.\d+\.\d+"$', manifest_text, re.M) is not None, "packages/regex has no version")
-check((PACKAGES / "regex" / "src" / "regex.bd").is_file(), "packages/regex has no src/regex.bd")
+check((PACKAGES / "regex" / "src" / "regex.ct").is_file(), "packages/regex has no src/regex.ct")
 readme = PACKAGES / "regex" / "README.md"
 check(readme.is_file() and "use regex" in harness.read_text(readme), "packages/regex/README.md is missing or does not show `use regex`")
-for source in sorted((PACKAGES / "regex" / "src").glob("*.bd")):
+for source in sorted((PACKAGES / "regex" / "src").glob("*.ct")):
     check('println("dbg' not in harness.read_text(source), f"{source.name} still prints debugging output")
 
-with harness.temporary_dir("burdin-regex-") as work:
+with harness.temporary_dir("carrot-regex-") as work:
     env = dict(os.environ)
-    env["BURDIN_HOME"] = str(work / "home")
+    env["CARROT_HOME"] = str(work / "home")
     official = work / "packages"
     shutil.copytree(PACKAGES, official)
-    env["BURDIN_PACKAGES"] = str(official)
+    env["CARROT_PACKAGES"] = str(official)
 
     def run_in(directory, *arguments, environment=None):
-        return harness.run([burdin, *arguments], cwd=directory, env=environment or env)
+        return harness.run([carrot, *arguments], cwd=directory, env=environment or env)
 
     def out(result):
         return harness.text(harness.normalize(result.stdout))
@@ -396,31 +396,31 @@ with harness.temporary_dir("burdin-regex-") as work:
 
     # The lockfile pins the package's files with the official source (PKG15, PKG17).
     app = work / "app"
-    write(app / "burdin.toml", MANIFEST)
-    write(app / "src" / "main.bd", "use regex.{Regex}\n\nfn main() {\n    println(\"{}\", Regex.new(\"a(b+)c\").unwrap().is_match(\"xabbc\"))\n}\n")
+    write(app / "carrot.toml", MANIFEST)
+    write(app / "src" / "main.ct", "use regex.{Regex}\n\nfn main() {\n    println(\"{}\", Regex.new(\"a(b+)c\").unwrap().is_match(\"xabbc\"))\n}\n")
     built_app = run_in(app, "build", ".")
     check(built_app.returncode == 0, f"the regex package did not build in an app: {err(built_app)[:600]}")
-    lock = harness.read_text(app / "burdin.lock")
-    check('source = "official"' in lock, "burdin.lock does not record the official source")
+    lock = harness.read_text(app / "carrot.lock")
+    check('source = "official"' in lock, "carrot.lock does not record the official source")
     checksum = tree_checksum(official / "regex")
-    check(f'checksum = "{checksum}"' in lock, "burdin.lock does not pin the regex package's files")
+    check(f'checksum = "{checksum}"' in lock, "carrot.lock does not pin the regex package's files")
     locked = run_in(app, "build", ".", "--locked")
     check(locked.returncode == 0, f"`--locked` rejected the fresh lockfile: {err(locked)[:300]}")
 
     # A changed package is a difference the lockfile reports by name, and a plain build re-pins it (PKG17).
     before = snapshot(app)
-    source_path = official / "regex" / "src" / "regex.bd"
+    source_path = official / "regex" / "src" / "regex.ct"
     write(source_path, harness.read_text(source_path) + "\n// changed\n")
     changed = run_in(app, "build", ".", "--locked")
     check(changed.returncode == 1, f"`--locked` accepted a changed regex package (status {changed.returncode})")
     check(
-        "`regex` is an official package whose files are not the ones burdin.lock pinned" in err(changed),
+        "`regex` is an official package whose files are not the ones carrot.lock pinned" in err(changed),
         f"`--locked` did not name the changed package: {err(changed)[:400]}",
     )
-    check(snapshot(app) == before, "`--locked` changed burdin.toml or burdin.lock")
+    check(snapshot(app) == before, "`--locked` changed carrot.toml or carrot.lock")
     repinned = run_in(app, "build", ".")
     check(repinned.returncode == 0, f"a plain build did not re-pin the changed package: {err(repinned)[:300]}")
-    check(f'checksum = "{tree_checksum(official / "regex")}"' in harness.read_text(app / "burdin.lock"), "the re-pin kept the old checksum")
+    check(f'checksum = "{tree_checksum(official / "regex")}"' in harness.read_text(app / "carrot.lock"), "the re-pin kept the old checksum")
     locked_again = run_in(app, "build", ".", "--locked")
     check(locked_again.returncode == 0, f"`--locked` rejected the re-pinned lockfile: {err(locked_again)[:300]}")
 

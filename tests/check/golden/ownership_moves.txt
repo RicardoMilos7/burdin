@@ -1,12 +1,12 @@
-fn take (ownership/moves.bd:6):
+fn take (ownership/moves.ct:6):
    6 | fn take(p: Point) {}
 
-fn total (ownership/moves.bd:8):
+fn total (ownership/moves.ct:8):
    8 | fn total(a: &Point, b: &Point): i32 {
    9 |     a.x + b.y
   10 | }
 
-fn main (ownership/moves.bd:12):
+fn main (ownership/moves.ct:12):
   12 | fn main() {
   13 |     let a = Point { x: 1, y: 2 }
   14 |     let b = a

@@ -1,7 +1,7 @@
 # The tui official package (#270)
 
 `use tui` loads the bundled package under the usual official-package resolution
-and lockfile rules. The library is written in Burdin and uses the standard
+and lockfile rules. The library is written in Carrot and uses the standard
 library plus the host's terminal APIs.
 
 ## TUI1. Sessions and input (#318)
@@ -13,7 +13,7 @@ the main screen instead. Dropping a session restores the saved modes and leaves
 the alternate screen or restores the saved cursor. Ordinary error returns run
 this cleanup. A session reserves the process-wide cleanup slot. A second open
 fails while it is active. Failed setup rolls back the terminal changes.
-The runtime invokes cleanup before reporting a Burdin panic (#1373).
+The runtime invokes cleanup before reporting a Carrot panic (#1373).
 Forced process termination can bypass it.
 
 Unix uses termios, poll, read, write and TIOCGWINSZ. Windows uses console modes,
@@ -83,7 +83,7 @@ scrolling (#1379–1382). See [navigation](../packages/tui/NAVIGATION.md).
 Charts fit legends to the remaining plot. Canvas shapes share the built-in
 coordinate transform. Calendar providers style visible dates (#1383–1386).
 See [maps and calendars](../packages/tui/MAPS.md), [style composition](../packages/tui/STYLE.md)
-and [Burdin branding and migration](../packages/tui/MIGRATION.md) (#1387–1388).
+and [Carrot branding and migration](../packages/tui/MIGRATION.md) (#1387–1388).
 
 ## TUI4. Event stream (#321)
 

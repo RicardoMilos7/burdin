@@ -2,19 +2,19 @@
 """Checks the documentation: relative links resolve, and the checked example and the documented driver
 contract still hold. Needs a built driver. Usage: tests/check_docs.py
 
-BURDIN selects the driver, like tests/run_tests.py; otherwise target/{debug,release}/burdin is used.
+CARROT selects the driver, like tests/run_tests.py; otherwise target/{debug,release}/carrot is used.
 
 What it checks:
   * every relative link in the repository's Markdown files points at a file, and every `#anchor`
     matches a heading (the website's Markdown is left out: its links are site addresses, checked on
     the built site by website/scripts/check-links.mjs);
-  * the `burdin` program marked `check-docs` in README.md compiles and prints the documented output;
+  * the `carrot` program marked `check-docs` in README.md compiles and prints the documented output;
   * `build` output naming, `-o`, `--emit-ir`, `--release`, `-g`, `--strip`, and `--link-lib` (including
     LLVM-C when llvm-config is available), and `--version`'s six metadata lines;
   * `run` passes arguments after `--` and the program's exit status through;
   * `test` prints the documented `FAIL` lines and summary and exits 1 on a failure;
   * diagnostics have the documented `path:LINE:COL: error[CODE]: message` shape;
-  * BURDIN_CC names the linker and its absence is reported.
+  * CARROT_CC names the linker and its absence is reported.
 """
 
 import os
@@ -98,12 +98,12 @@ def check_links() -> None:
 
 check_links()
 
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 
 
 def check_compiler_known_types() -> None:
     """Every `Ty` variant has a row in the compiler-known types table of spec/stdlib.md (issue #1017)."""
-    source = (harness.ROOT / "crates" / "burdin_tir" / "src" / "ty.rs").read_text(encoding="utf-8")
+    source = (harness.ROOT / "crates" / "carrot_tir" / "src" / "ty.rs").read_text(encoding="utf-8")
     body = re.search(r"^pub enum Ty \{(.*?)^\}", source, re.M | re.S).group(1)
     variants = re.findall(r"^    ([A-Z][A-Za-z0-9]*)\b", body, re.M)
     spec = (harness.ROOT / "spec" / "stdlib.md").read_text(encoding="utf-8")
@@ -117,7 +117,7 @@ check_compiler_known_types()
 
 
 def run_driver(*args, env=None):
-    return harness.run([burdin, *args], cwd=work, env=env)
+    return harness.run([carrot, *args], cwd=work, env=env)
 
 
 def expect_status(description: str, expected: int) -> None:
@@ -141,7 +141,7 @@ def expect_file(description: str, path) -> None:
         add_problem(f"{description}: expected file {path}")
 
 
-with harness.temporary_dir("burdin-docs-") as work:
+with harness.temporary_dir("carrot-docs-") as work:
     status = 0
     stdout = ""
     stderr = ""
@@ -177,144 +177,144 @@ with harness.temporary_dir("burdin-docs-") as work:
                 continue
             if line == "<!-- /check-docs -->":
                 inside = False
-            elif inside and line == "```burdin":
+            elif inside and line == "```carrot":
                 code = True
                 continue
             elif inside and line == "```":
                 code = False
             elif inside and code:
                 example.append(line)
-        harness.write_text(work / "hello.bd", "\n".join(example) + ("\n" if example else ""))
+        harness.write_text(work / "hello.ct", "\n".join(example) + ("\n" if example else ""))
         if not example:
-            add_problem("README.md: the check-docs example has no ```burdin block")
+            add_problem("README.md: the check-docs example has no ```carrot block")
         else:
-            drive("run", "hello.bd")
-            expect_status("README example (burdin run)", 0)
+            drive("run", "hello.ct")
+            expect_status("README example (carrot run)", 0)
             checks += 1
             if stdout != expected:
                 add_problem(f"README example: printed '{stdout}', expected '{expected}'")
 
             # build: default output name, -o, --emit-ir
-            drive("build", "hello.bd")
-            expect_status("burdin build", 0)
+            drive("build", "hello.ct")
+            expect_status("carrot build", 0)
             exe = work / "hello"
             if not exe.is_file():
                 exe = work / "hello.exe"
-            expect_file("burdin build (default output)", exe)
+            expect_file("carrot build (default output)", exe)
 
-            drive("build", "hello.bd", "-o", "custom_name")
-            expect_status("burdin build -o", 0)
+            drive("build", "hello.ct", "-o", "custom_name")
+            expect_status("carrot build -o", 0)
             custom = work / "custom_name"
             if not custom.is_file():
                 custom = work / "custom_name.exe"
-            expect_file("burdin build -o", custom)
+            expect_file("carrot build -o", custom)
 
-            drive("build", "hello.bd", "--emit-ir", "hello.ll")
-            expect_status("burdin build --emit-ir", 0)
-            expect_file("burdin build --emit-ir", work / "hello.ll")
+            drive("build", "hello.ct", "--emit-ir", "hello.ll")
+            expect_status("carrot build --emit-ir", 0)
+            expect_file("carrot build --emit-ir", work / "hello.ll")
             expect_contains(
-                "burdin build --emit-ir",
+                "carrot build --emit-ir",
                 "define",
                 harness.read_text(work / "hello.ll") if (work / "hello.ll").is_file() else "",
             )
 
             # --version: the build metadata the README documents.
             drive("--version")
-            expect_status("burdin --version", 0)
-            for prefix in ("burdin ", "channel: ", "target: ", "llvm: ", "commit: ", "profile: "):
-                expect_contains("burdin --version", prefix, stdout)
+            expect_status("carrot --version", 0)
+            for prefix in ("carrot ", "channel: ", "target: ", "llvm: ", "commit: ", "profile: "):
+                expect_contains("carrot --version", prefix, stdout)
 
             # -g and --strip: the documented build flags keep the program's behavior.
-            drive("build", "hello.bd", "-g", "-o", "hello_debug")
-            expect_status("burdin build -g", 0)
+            drive("build", "hello.ct", "-g", "-o", "hello_debug")
+            expect_status("carrot build -g", 0)
             debug_exe = work / "hello_debug"
             if not debug_exe.is_file():
                 debug_exe = work / "hello_debug.exe"
             drive_program(debug_exe)
-            expect_status("burdin build -g executable", 0)
+            expect_status("carrot build -g executable", 0)
             checks += 1
             if stdout != expected:
-                add_problem("burdin build -g executable: wrong output")
+                add_problem("carrot build -g executable: wrong output")
 
-            drive("build", "hello.bd", "--strip", "-o", "hello_stripped")
-            expect_status("burdin build --strip", 0)
+            drive("build", "hello.ct", "--strip", "-o", "hello_stripped")
+            expect_status("carrot build --strip", 0)
             stripped_exe = work / "hello_stripped"
             if not stripped_exe.is_file():
                 stripped_exe = work / "hello_stripped.exe"
             drive_program(stripped_exe)
-            expect_status("burdin build --strip executable", 0)
+            expect_status("carrot build --strip executable", 0)
             checks += 1
             if stdout != expected:
-                add_problem("burdin build --strip executable: wrong output")
+                add_problem("carrot build --strip executable: wrong output")
 
-            drive("build", "hello.bd", "--release", "-o", "hello_release")
-            expect_status("burdin build --release", 0)
+            drive("build", "hello.ct", "--release", "-o", "hello_release")
+            expect_status("carrot build --release", 0)
             release_exe = work / "hello_release"
             if not release_exe.is_file():
                 release_exe = work / "hello_release.exe"
             drive_program(release_exe)
-            expect_status("burdin build --release executable", 0)
+            expect_status("carrot build --release executable", 0)
             checks += 1
             if stdout != expected:
-                add_problem("burdin build --release executable: wrong output")
+                add_problem("carrot build --release executable: wrong output")
 
             # run: exit status passthrough and arguments after --
-            harness.write_text(work / "exit3.bd", "fn main() { process.exit(3) }\n")
-            drive("run", "exit3.bd")
-            expect_status("burdin run (exit status)", 3)
+            harness.write_text(work / "exit3.ct", "fn main() { process.exit(3) }\n")
+            drive("run", "exit3.ct")
+            expect_status("carrot run (exit status)", 3)
 
             harness.write_text(
-                work / "args.bd", "fn main() { println(env.args().len().to_string()) }\n"
+                work / "args.ct", "fn main() { println(env.args().len().to_string()) }\n"
             )
-            drive("run", "args.bd", "--", "x", "y")
-            expect_status("burdin run -- args", 0)
+            drive("run", "args.ct", "--", "x", "y")
+            expect_status("carrot run -- args", 0)
             checks += 1
             if stdout != "3":
-                add_problem(f"burdin run -- args: printed '{stdout}', expected '3'")
+                add_problem(f"carrot run -- args: printed '{stdout}', expected '3'")
 
             # --link-lib: a system library, and LLVM-C through llvm-config on Unix.
             if harness.PLATFORM in ("linux", "macos"):
-                drive("build", "hello.bd", "--link-lib", "m", "-o", "hello_m")
-                expect_status("burdin build --link-lib m", 0)
+                drive("build", "hello.ct", "--link-lib", "m", "-o", "hello_m")
+                expect_status("carrot build --link-lib m", 0)
                 llvm_config = harness.which("llvm-config")
                 prefix = os.environ.get("LLVM_SYS_211_PREFIX")
                 if llvm_config or (
                     prefix and os.access(Path(prefix) / "bin" / "llvm-config", os.X_OK)
                 ):
-                    drive("build", "hello.bd", "--link-lib", "LLVM-C", "-o", "hello_llvm")
-                    expect_status("burdin build --link-lib LLVM-C", 0)
+                    drive("build", "hello.ct", "--link-lib", "LLVM-C", "-o", "hello_llvm")
+                    expect_status("carrot build --link-lib LLVM-C", 0)
 
-            # BURDIN_CC is the linker; a missing one is reported with the variable's name.
+            # CARROT_CC is the linker; a missing one is reported with the variable's name.
             drive(
                 "build",
-                "hello.bd",
+                "hello.ct",
                 "-o",
                 "ignored",
-                env={**os.environ, "BURDIN_CC": "burdin-cc-that-does-not-exist"},
+                env={**os.environ, "CARROT_CC": "carrot-cc-that-does-not-exist"},
             )
-            expect_status("BURDIN_CC (missing linker)", 2)
-            expect_contains("BURDIN_CC (missing linker)", "BURDIN_CC", stderr)
+            expect_status("CARROT_CC (missing linker)", 2)
+            expect_contains("CARROT_CC (missing linker)", "CARROT_CC", stderr)
 
             # Diagnostics: cargo/gleam style by default, and path:LINE:COL: error[CODE]: message in short format.
-            harness.write_text(work / "bad.bd", 'fn main() {\n    let x: i32 = "hi"\n}\n')
-            drive("build", "bad.bd")
+            harness.write_text(work / "bad.ct", 'fn main() {\n    let x: i32 = "hi"\n}\n')
+            drive("build", "bad.ct")
             expect_status("diagnostics", 1)
             expect_contains("diagnostics", "error[E0003]", stderr)
-            expect_contains("diagnostics", "--> bad.bd:2:", stderr)
-            expect_contains("diagnostics", "error: could not compile bad.bd (1 error)", stderr)
-            drive("build", "bad.bd", "--diagnostic-format=short")
+            expect_contains("diagnostics", "--> bad.ct:2:", stderr)
+            expect_contains("diagnostics", "error: could not compile bad.ct (1 error)", stderr)
+            drive("build", "bad.ct", "--diagnostic-format=short")
             expect_status("diagnostics (short)", 1)
             checks += 1
-            if not stderr.startswith("bad.bd:2:"):
-                add_problem(f"diagnostics (short): no 'bad.bd:2:...' line: {stderr}")
+            if not stderr.startswith("bad.ct:2:"):
+                add_problem(f"diagnostics (short): no 'bad.ct:2:...' line: {stderr}")
 
             # test: the FAIL lines and the summary, with a failing test exiting 1.
             # The directory is `app` while the package is `demo`, so the default output `./demo` cannot
             # collide with the package directory.
             (work / "app" / "src").mkdir(parents=True)
-            harness.write_text(work / "app" / "burdin.toml", '[package]\nname = "demo"\n')
+            harness.write_text(work / "app" / "carrot.toml", '[package]\nname = "demo"\n')
             harness.write_text(
-                work / "app" / "src" / "main.bd",
+                work / "app" / "src" / "main.ct",
                 "fn main() {}\n"
                 "\n"
                 'test "first passes" {\n'
@@ -330,13 +330,13 @@ with harness.temporary_dir("burdin-docs-") as work:
                 "}\n",
             )
             drive("test", "app")
-            expect_status("burdin test", 1)
-            expect_contains("burdin test", "FAIL second one fails", stdout)
-            expect_contains("burdin test", "test result: 2 passed, 1 failed", stdout)
+            expect_status("carrot test", 1)
+            expect_contains("carrot test", "FAIL second one fails", stdout)
+            expect_contains("carrot test", "test result: 2 passed, 1 failed", stdout)
 
             # Tests are stripped from a normal build: an unknown name inside a test cannot fail it.
             harness.write_text(
-                work / "app" / "src" / "main.bd",
+                work / "app" / "src" / "main.ct",
                 "fn main() {}\n"
                 "\n"
                 'test "not checked by a build" {\n'
@@ -344,11 +344,11 @@ with harness.temporary_dir("burdin-docs-") as work:
                 "}\n",
             )
             drive("build", "app")
-            expect_status("burdin build (tests stripped)", 0)
+            expect_status("carrot build (tests stripped)", 0)
             demo = work / "demo"
             if not demo.is_file():
                 demo = work / "demo.exe"
-            expect_file("burdin build (package output name)", demo)
+            expect_file("carrot build (package output name)", demo)
 
 print(f"Checked {checks} links and driver behaviors")
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Conformance tests for `burdin profile` (`spec/profile.md`, issue #1348)."""
+"""Conformance tests for `carrot profile` (`spec/profile.md`, issue #1348)."""
 
 import json
 import os
@@ -14,12 +14,12 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def find_driver() -> Path:
-    exe = "burdin.exe" if sys.platform == "win32" else "burdin"
+    exe = "carrot.exe" if sys.platform == "win32" else "carrot"
     for profile in ("ci", "debug", "release"):
         candidate = ROOT / "target" / profile / exe
         if candidate.is_file():
             return candidate
-    raise SystemExit("burdin driver not found in target/{ci,debug,release}")
+    raise SystemExit("carrot driver not found in target/{ci,debug,release}")
 
 
 DRIVER = find_driver()
@@ -49,7 +49,7 @@ def parse_folded(text: str) -> list[tuple[list[str], int]]:
 
 
 def check_hot_cold(tmp: Path) -> None:
-    src = tmp / "hot_cold.bd"
+    src = tmp / "hot_cold.ct"
     src.write_text(
         """\
 fn cold(n: i64): i64 {
@@ -77,7 +77,7 @@ fn main() {
     # 1. Default backend (perf_event_open on Linux if permitted, else sigprof; sigprof on macOS; thread on Windows)
     folded_path = tmp / "hot.folded"
     res = run_profile([str(src), "-O0", "--format", "folded", "-o", str(folded_path)], cwd=tmp)
-    assert res.returncode == 0, f"burdin profile failed:\n{res.stderr}"
+    assert res.returncode == 0, f"carrot profile failed:\n{res.stderr}"
     stacks = parse_folded(folded_path.read_text())
     total = sum(c for _, c in stacks)
     hot_samples = sum(c for frames, c in stacks if any("hot" in f for f in frames))
@@ -90,7 +90,7 @@ fn main() {
         res_fb = run_profile(
             [str(src), "--format", "folded", "-o", str(fb_path)],
             cwd=tmp,
-            env={"BURDIN_PROFILE_BACKEND": "sigprof"},
+            env={"CARROT_PROFILE_BACKEND": "sigprof"},
         )
         assert res_fb.returncode == 0, f"sigprof fallback failed:\n{res_fb.stderr}"
         assert "backend: sigprof" in res_fb.stderr, f"expected sigprof backend in stderr:\n{res_fb.stderr}"
@@ -122,7 +122,7 @@ fn main() {
 
 
 def check_generics(tmp: Path) -> None:
-    src = tmp / "generics.bd"
+    src = tmp / "generics.ct"
     src.write_text(
         """\
 fn spin<T>(seed: i64, iters: i64): i64 {
@@ -145,11 +145,11 @@ fn main() {
     res = run_profile([str(src), "-O0", "--format", "folded", "-o", str(folded_path)], cwd=tmp)
     assert res.returncode == 0, f"generics profile failed:\n{res.stderr}"
     text = folded_path.read_text()
-    assert "spin<i64>" in text, f"expected Burdin generic syntax `spin<i64>` in:\n{text}"
+    assert "spin<i64>" in text, f"expected Carrot generic syntax `spin<i64>` in:\n{text}"
 
 
 def check_tasks(tmp: Path) -> None:
-    src = tmp / "tasks.bd"
+    src = tmp / "tasks.ct"
     src.write_text(
         """\
 use std.task
@@ -184,11 +184,11 @@ fn main() {
 """
     )
     folded_path = tmp / "tasks.folded"
-    env = {"BURDIN_PROFILE_BACKEND": "sigprof"} if sys.platform.startswith("linux") else None
+    env = {"CARROT_PROFILE_BACKEND": "sigprof"} if sys.platform.startswith("linux") else None
     res = run_profile([str(src), "-O0", "--format", "folded", "-o", str(folded_path)], cwd=tmp, env=env)
     assert res.returncode == 0, f"tasks profile failed:\n{res.stderr}"
     text = folded_path.read_text()
-    assert "burdin_rt_ctx_entry" not in text, f"scheduler frame leaked into task stack:\n{text}"
+    assert "carrot_rt_ctx_entry" not in text, f"scheduler frame leaked into task stack:\n{text}"
     assert "work_a" in text or "work_b" in text, f"expected task work functions in:\n{text}"
 
 
@@ -197,12 +197,12 @@ def check_perf_data(tmp: Path) -> None:
     perf_txt.write_text(
         """\
 myapp 1234 100.001: 1 cpu-clock:
-\t401000 burdin.hot+0x14 (/tmp/myapp)
-\t401200 burdin.main+0x20 (/tmp/myapp)
+\t401000 carrot.hot+0x14 (/tmp/myapp)
+\t401200 carrot.main+0x20 (/tmp/myapp)
 
 myapp 1234 100.002: 1 cpu-clock:
-\t401000 burdin.hot+0x14 (/tmp/myapp)
-\t401200 burdin.main+0x20 (/tmp/myapp)
+\t401000 carrot.hot+0x14 (/tmp/myapp)
+\t401200 carrot.main+0x20 (/tmp/myapp)
 
 """
     )
@@ -213,7 +213,7 @@ myapp 1234 100.002: 1 cpu-clock:
 
 
 def main() -> None:
-    with tempfile.TemporaryDirectory(prefix="burdin_profile_test_") as d:
+    with tempfile.TemporaryDirectory(prefix="carrot_profile_test_") as d:
         tmp = Path(d)
         check_hot_cold(tmp)
         check_generics(tmp)

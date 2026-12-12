@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Checks `burdin check`, the type-check-only command (stage 3, issue #237). Needs a built driver.
+"""Checks `carrot check`, the type-check-only command (stage 3, issue #237). Needs a built driver.
 Usage: tests/check_check.py [--bless]
 
-BURDIN selects the driver, like tests/run_tests.py; otherwise target/{debug,release}/burdin is used.
+CARROT selects the driver, like tests/run_tests.py; otherwise target/{debug,release}/carrot is used.
 
 What it checks (spec/check.md has the rules, CK1-CK8):
-  * every fixture under tests/check/ (a `.bd` file, or a package under tests/check/packages/) reports exactly the
+  * every fixture under tests/check/ (a `.ct` file, or a package under tests/check/packages/) reports exactly the
     diagnostics (file, line, code) its `//~ E0000` markers say, with the exit status its `//% exit:` directive says
     (default: 1 when it has markers, otherwise 0). A fixture without markers proves that nothing is reported, and
     that a clean check prints nothing at all;
   * the whole output of the failing fixtures (short format, no color) equals the golden file in tests/check/golden/
     (`--bless` rewrites the goldens from the driver's output; review the diff before committing it);
-  * the diagnostics of `burdin check` are the diagnostics of `burdin build`, line for line, for every failing
+  * the diagnostics of `carrot check` are the diagnostics of `carrot build`, line for line, for every failing
     fixture, and for every `compile-fail` conformance test (with `--tests` for `test-compile-fail`) the diagnostics
-    are exactly the test's `//~` markers; every conformance test that builds, runs, or passes `burdin test` is
+    are exactly the test's `//~` markers; every conformance test that builds, runs, or passes `carrot test` is
     accepted (exit 0). That is the contract: `check` stops exactly where code generation would start;
   * no code generation and no linking: a clean check succeeds with a linker that does not exist, writes no file,
     and rejects the options that only a build has (`-o`, `--emit-ir`, `--link-lib`);
@@ -26,7 +26,7 @@ What it checks (spec/check.md has the rules, CK1-CK8):
     summary with its counts, `files`, and `elapsed_ms` (masked in the golden), a clean program prints the summary
     alone, `--explain` adds no text trace, and the human format is unchanged.
 
-Fixture directives are comment lines at the top of a `.bd` file:
+Fixture directives are comment lines at the top of a `.ct` file:
     //% args: --const-steps 1000      extra command line arguments
     //% exit: 1                          the expected exit status
     //% stderr: some text                text the output must contain
@@ -95,14 +95,14 @@ def check(condition: bool, message: str) -> None:
         add_problem(message)
 
 
-burdin = harness.require_burdin(
-    2, "error: compiler driver not found. Build it first or set BURDIN=/path/to/burdin"
+carrot = harness.require_carrot(
+    2, "error: compiler driver not found. Build it first or set CARROT=/path/to/carrot"
 )
 
 
 def driver(command, args, cwd, env=None):
-    """Runs `burdin <command> <args>`; the merged output with carriage returns removed, and the exit status."""
-    result = harness.run([burdin, command, *args], cwd=cwd, env=env, merge=True)
+    """Runs `carrot <command> <args>`; the merged output with carriage returns removed, and the exit status."""
+    result = harness.run([carrot, command, *args], cwd=cwd, env=env, merge=True)
     return harness.text(harness.normalize(result.stdout)), result.returncode
 
 
@@ -177,7 +177,7 @@ def check_fixture(target: Path, args, want_exit, want_markers, want_text, name):
 
 # ----- the fixtures ---------------------------------------------------------------------------------------------
 
-sources = sorted(CHECK.glob("*.bd"))
+sources = sorted(CHECK.glob("*.ct"))
 check(len(sources) >= 8, f"tests/check has only {len(sources)} single-file fixtures")
 for path in sources:
     found = directives(path)
@@ -192,20 +192,20 @@ for path in sources:
     # The diagnostics are the build's: same lines, same order, from the same front end.
     if want_exit == 1:
         built, build_status = driver("build", [*COMMON, *args, "-o", "never-built", path.name], CHECK)
-        check(build_status == 1, f"{path.name}: `burdin build` exited {build_status}, expected 1")
+        check(build_status == 1, f"{path.name}: `carrot build` exited {build_status}, expected 1")
         want_lines = [scrub(l) for l in output.split("\n") if DIAGNOSTIC.match(scrub(l))]
         got_lines = [scrub(l) for l in built.split("\n") if DIAGNOSTIC.match(scrub(l))]
         check(want_lines == got_lines, f"{path.name}: `check` and `build` report different diagnostics")
         check(not (CHECK / "never-built").exists(), f"{path.name}: a failed build left an output file")
 
 # A constant that needs more steps than the budget: fine with the default budget, E0225 with a small one.
-output, status = driver("check", [*COMMON, "budget.bd"], CHECK)
-check(status == 0 and output == "", f"budget.bd: with the default budget, exit {status} and output {output!r}")
+output, status = driver("check", [*COMMON, "budget.ct"], CHECK)
+check(status == 0 and output == "", f"budget.ct: with the default budget, exit {status} and output {output!r}")
 
 for name, modes in sorted(PACKAGES.items()):
     package = CHECK / "packages" / name
     expected = set()
-    for path in sorted(package.rglob("*.bd")):
+    for path in sorted(package.rglob("*.ct")):
         expected |= markers(path)
     for args, want_exit, use_markers, text in modes:
         label = name + (".tests" if "--tests" in args else "")
@@ -230,14 +230,14 @@ def check_ownership_fixture(path: Path) -> None:
     compare_golden("ownership_" + name, output)
 
 
-ownership_fixtures = sorted(OWNERSHIP.glob("*.bd"))
+ownership_fixtures = sorted(OWNERSHIP.glob("*.ct"))
 check(len(ownership_fixtures) >= 5, f"tests/check/ownership has only {len(ownership_fixtures)} fixtures")
 for path in ownership_fixtures:
     check_ownership_fixture(path)
 
 # `--fn` names one function; the annotated source has that function only.
 output, status = driver(
-    "check", [*COMMON, "--explain-ownership", "--fn", "main", "ownership/moves.bd"], CHECK
+    "check", [*COMMON, "--explain-ownership", "--fn", "main", "ownership/moves.ct"], CHECK
 )
 check(status == 0, f"`--fn main`: exit {status}, expected 0\n{output}")
 headers = [line for line in output.splitlines() if line.startswith("fn ")]
@@ -245,7 +245,7 @@ check(len(headers) == 1, f"--fn main printed {len(headers)} functions, expected 
 compare_golden("ownership_fn_main", output)
 
 # `--format json` lists the events with their spans for other tools.
-output, status = driver("check", ["--explain-ownership", "--format", "json", "ownership/drops.bd"], CHECK)
+output, status = driver("check", ["--explain-ownership", "--format", "json", "ownership/drops.ct"], CHECK)
 check(status == 0, f"`--format json`: exit {status}, expected 0\n{output}")
 try:
     functions = json.loads(output)
@@ -263,7 +263,7 @@ if functions is not None:
 compare_golden("ownership_drops_json", output)
 
 # Every memory error code carries a `--explain` trace with its rule ID and the suggested fix.
-explain_fixtures = sorted(EXPLAIN.glob("*.bd"))
+explain_fixtures = sorted(EXPLAIN.glob("*.ct"))
 check(len(explain_fixtures) >= 9, f"tests/check/explain has only {len(explain_fixtures)} fixtures")
 for path in explain_fixtures:
     code = path.stem
@@ -278,13 +278,13 @@ for path in explain_fixtures:
     compare_golden("explain_" + code, output)
 
 # The human diagnostic itself carries the one-line pointer (the short format does not).
-output, status = driver("check", ["--no-color", "explain/E0100.bd"], CHECK)
-check(status == 1 and "run `burdin check --explain`" in output, f"the human diagnostic has no explanation note\n{output}")
+output, status = driver("check", ["--no-color", "explain/E0100.ct"], CHECK)
+check(status == 1 and "run `carrot check --explain`" in output, f"the human diagnostic has no explanation note\n{output}")
 
 # Ownership options need their command, and the usage says so.
-for bad in (["--fn", "main", "ok_program.bd"], ["--format", "json", "ok_program.bd"], ["--format", "x", "--explain-ownership", "ok_program.bd"]):
+for bad in (["--fn", "main", "ok_program.ct"], ["--format", "json", "ok_program.ct"], ["--format", "x", "--explain-ownership", "ok_program.ct"]):
     output, status = driver("check", bad, CHECK)
-    check(status == 2 and "usage:" in output, f"`burdin check {' '.join(bad)}` exited {status}, expected 2")
+    check(status == 2 and "usage:" in output, f"`carrot check {' '.join(bad)}` exited {status}, expected 2")
 
 # ----- the same front end as a build: the conformance suite -----------------------------------------------------
 
@@ -308,7 +308,7 @@ def conformance_cases():
 def check_conformance_case(case):
     root, kind, found, target, expected = case
     args = ["--no-color", "--diagnostic-format=short"]
-    if kind in ("burdin-test", "test-compile-fail"):
+    if kind in ("carrot-test", "test-compile-fail"):
         args.append("--tests")
     if run_tests.has_directive(found, b"release-only"):
         args.append("--release")
@@ -338,9 +338,9 @@ with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
 
 # ----- no code generation, no linking ---------------------------------------------------------------------------
 
-with harness.temporary_dir("burdin-check-") as work:
-    program = CHECK / "ok_program.bd"
-    env = dict(os.environ, BURDIN_CC=str(work / "no-such-linker"))
+with harness.temporary_dir("carrot-check-") as work:
+    program = CHECK / "ok_program.ct"
+    env = dict(os.environ, CARROT_CC=str(work / "no-such-linker"))
     output, status = driver("check", [str(program)], work, env=env)
     check(status == 0 and output == "", f"a clean check with no linker: exit {status}, output {output!r}")
     check(list(work.iterdir()) == [], f"a clean check wrote files: {[p.name for p in work.iterdir()]}")
@@ -349,12 +349,12 @@ with harness.temporary_dir("burdin-check-") as work:
     check(status == 0 and list(work.iterdir()) == [], "checking a package wrote files or needed a linker")
     for option in (["-o", "out"], ["--emit-ir", "out.ll"], ["--link-lib", "m"], ["--lto"], ["-g"], ["--strip"]):
         output, status = driver("check", [*option, str(program)], work)
-        check(status == 2, f"`burdin check {' '.join(option)}` exited {status}, expected 2")
-        check("unknown option" in output, f"`burdin check {' '.join(option)}` did not say the option is unknown")
+        check(status == 2, f"`carrot check {' '.join(option)}` exited {status}, expected 2")
+        check("unknown option" in output, f"`carrot check {' '.join(option)}` did not say the option is unknown")
 
 # ----- options and the command line -----------------------------------------------------------------------------
 
-output, status = driver("check", [*COMMON, "--release", "ok_program.bd"], CHECK)
+output, status = driver("check", [*COMMON, "--release", "ok_program.ct"], CHECK)
 check(status == 0 and output == "", f"`--release` on a clean program: exit {status}, output {output!r}")
 
 # ----- the machine-readable result (spec/check.md, CK12; issue #787) ------------------------------------------
@@ -405,7 +405,7 @@ def check_summary(name: str, output: str, want: dict):
 
 
 # A clean program: the summary alone, and exit 0.
-output, status = driver("check", ["--diagnostic-format=json", "ok_program.bd"], CHECK)
+output, status = driver("check", ["--diagnostic-format=json", "ok_program.ct"], CHECK)
 check(status == 0, f"json, clean program: exit {status}, expected 0")
 check(
     check_summary("json, clean program", output, {"errors": 0, "warnings": 0, "shown": 0, "limit": None, "files": 1})
@@ -415,7 +415,7 @@ check(
 )
 
 # A warning does not fail the check: it is one diagnostic, the summary counts it, and the exit status is 0.
-output, status = driver("check", ["--diagnostic-format=json", "ok_warning.bd"], CHECK)
+output, status = driver("check", ["--diagnostic-format=json", "ok_warning.ct"], CHECK)
 check(status == 0, f"json, warning-only program: exit {status}, expected 0")
 objects = check_summary("json, warning-only program", output, {"errors": 0, "warnings": 1, "shown": 1, "limit": None, "files": 1})
 if objects is not None:
@@ -425,7 +425,7 @@ if objects is not None:
     )
 
 # Four errors in one file: four diagnostic lines, then the summary with the counts; the exit status is 1.
-output, status = driver("check", ["--diagnostic-format=json", "err_types.bd"], CHECK)
+output, status = driver("check", ["--diagnostic-format=json", "err_types.ct"], CHECK)
 check(status == 1, f"json, failing program: exit {status}, expected 1")
 objects = check_summary("json, failing program", output, {"errors": 4, "warnings": 0, "shown": 4, "limit": None, "files": 1})
 if objects is not None:
@@ -440,7 +440,7 @@ if objects is not None:
 compare_golden("json_err_types", elapsed_masked(output))
 
 # `--error-limit` hides diagnostics, not counts: the summary still counts all four, and says how many were shown.
-output, status = driver("check", ["--diagnostic-format=json", "--error-limit", "2", "err_types.bd"], CHECK)
+output, status = driver("check", ["--diagnostic-format=json", "--error-limit", "2", "err_types.ct"], CHECK)
 check(status == 1, f"json, --error-limit: exit {status}, expected 1")
 check_summary("json, --error-limit", output, {"errors": 4, "warnings": 0, "shown": 2, "limit": 2, "files": 1})
 
@@ -448,7 +448,7 @@ check_summary("json, --error-limit", output, {"errors": 4, "warnings": 0, "shown
 package = CHECK / "packages" / "two_errors"
 output, status = driver("check", ["--diagnostic-format=json", package.relative_to(CHECK).as_posix()], CHECK)
 check(status == 1, f"json, package: exit {status}, expected 1")
-package_files = len(list((package / "src").rglob("*.bd")))
+package_files = len(list((package / "src").rglob("*.ct")))
 check(
     check_summary("json, package", output, {"errors": 2, "warnings": 0, "shown": 2, "limit": None, "files": package_files})
     is not None,
@@ -456,17 +456,17 @@ check(
 )
 
 # `--explain` prints a text trace, which would break the JSON lines: in JSON the trace is left out.
-output, status = driver("check", ["--diagnostic-format=json", "--explain", "explain/E0100.bd"], CHECK)
+output, status = driver("check", ["--diagnostic-format=json", "--explain", "explain/E0100.ct"], CHECK)
 check(status == 1 and "trace for" not in output, "json, --explain: a text trace was printed")
 check_summary("json, --explain", output, {"errors": 1, "warnings": 0, "shown": 1, "limit": None, "files": 1})
 
 # The human format is unchanged: a warning prints as before, and no summary line appears.
-output, status = driver("check", ["--no-color", "ok_warning.bd"], CHECK)
+output, status = driver("check", ["--no-color", "ok_warning.ct"], CHECK)
 check(status == 0 and "warning[E0215]" in output, "human, warning-only program: the warning is not printed")
 check("check-summary" not in output and "could not check" not in output, "human output has a summary")
 
 # A failure before the checks is a plain line: no JSON at all.
-output, status = driver("check", ["--diagnostic-format=json", "no-such-file.bd"], CHECK)
+output, status = driver("check", ["--diagnostic-format=json", "no-such-file.ct"], CHECK)
 check(status == 1 and "cannot open" in output, f"json, a missing target: exit {status}, output {output!r}")
 check(not any(line.startswith("{") for line in output.split("\n")), "json, a missing target: a JSON line was printed")
 
@@ -489,13 +489,13 @@ check(
 )
 
 # `--error-limit` caps what is shown and says so; the exit status is still 1.
-output, status = driver("check", [*COMMON, "--error-limit", "2", "err_types.bd"], CHECK)
+output, status = driver("check", [*COMMON, "--error-limit", "2", "err_types.ct"], CHECK)
 check(status == 1 and len(diagnostics(output)) == 2, "`--error-limit 2` did not show exactly two errors")
 check("2 more errors not shown" in output, "`--error-limit 2` did not say how many errors are hidden")
 
 # SARIF: a check is a build-like CI gate, so it writes one log even when the package is clean and nothing follows it
 # (spec/diagnostics.md, DG11).
-output, status = driver("check", ["--diagnostic-format=sarif", "ok_program.bd"], CHECK)
+output, status = driver("check", ["--diagnostic-format=sarif", "ok_program.ct"], CHECK)
 check(status == 0, f"sarif on a clean program: exit {status}, expected 0")
 try:
     log = json.loads(output)
@@ -505,7 +505,7 @@ except json.JSONDecodeError:
 if log is not None:
     check(log.get("version") == "2.1.0", f"sarif version is {log.get('version')!r}")
     check(log["runs"][0]["results"] == [], "a clean sarif log reports results")
-output, status = driver("check", ["--diagnostic-format=sarif", "err_move.bd"], CHECK)
+output, status = driver("check", ["--diagnostic-format=sarif", "err_move.ct"], CHECK)
 check(status == 1, f"sarif on a failing program: exit {status}, expected 1")
 try:
     results = json.loads(output)["runs"][0]["results"]
@@ -518,39 +518,39 @@ if results is not None:
 check("could not check" not in output, "the sarif log is followed by a summary")
 
 # Human output names the way to explain a code; the short format does not.
-output, status = driver("check", ["--no-color", "err_move.bd"], CHECK)
-check("burdin explain <code>" in output, "human output does not point to `burdin explain`")
-check("could not check err_move.bd (1 error)" in output, "human output does not end with the summary line")
+output, status = driver("check", ["--no-color", "err_move.ct"], CHECK)
+check("carrot explain <code>" in output, "human output does not point to `carrot explain`")
+check("could not check err_move.ct (1 error)" in output, "human output does not end with the summary line")
 
 # A missing target is an error of the package, not of the usage.
-output, status = driver("check", ["no-such-file.bd"], CHECK)
+output, status = driver("check", ["no-such-file.ct"], CHECK)
 check(status == 1 and "cannot open" in output, f"a missing target: exit {status}, output {output!r}")
 
 # Without a target the working directory is the target: outside a package it is an error of the package.
 output, status = driver("check", [], CHECK)
-check(status == 1 and "burdin.toml" in output, f"no target outside a package: exit {status}, output {output!r}")
+check(status == 1 and "carrot.toml" in output, f"no target outside a package: exit {status}, output {output!r}")
 
 # Usage errors exit 2 with the usage; `--help` prints it and exits 0.
 for bad, reason in [
-    (["a.bd", "b.bd"], "unexpected argument `b.bd`"),
-    (["--bogus", "a.bd"], "unknown option `--bogus`"),
-    (["--release=yes", "a.bd"], "takes no value"),
-    (["--const-steps", "0", "a.bd"], "positive number of steps"),
-    (["--diagnostic-format", "xml", "a.bd"], "unknown diagnostic format"),
+    (["a.ct", "b.ct"], "unexpected argument `b.ct`"),
+    (["--bogus", "a.ct"], "unknown option `--bogus`"),
+    (["--release=yes", "a.ct"], "takes no value"),
+    (["--const-steps", "0", "a.ct"], "positive number of steps"),
+    (["--diagnostic-format", "xml", "a.ct"], "unknown diagnostic format"),
 ]:
     output, status = driver("check", bad, CHECK)
-    check(status == 2, f"`burdin check {' '.join(bad)}` exited {status}, expected 2")
-    check(reason in output and "usage:" in output, f"`burdin check {' '.join(bad)}` did not say: {reason}")
+    check(status == 2, f"`carrot check {' '.join(bad)}` exited {status}, expected 2")
+    check(reason in output and "usage:" in output, f"`carrot check {' '.join(bad)}` did not say: {reason}")
 output, status = driver("check", ["--help"], CHECK)
-check(status == 0 and "burdin check [file.bd | package directory]" in output, "`burdin check --help` is wrong")
+check(status == 0 and "carrot check [file.ct | package directory]" in output, "`carrot check --help` is wrong")
 
 # ----- workspaces: `-p`, `--workspace`, `--exclude` (spec/check.md, CK14; issue #785) ---------------------------
 
 # tests/check/workspace is a virtual root: `app` uses the library `kit`, whose `double` has a mistake `app` reaches;
-# `kit` has no src/main.bd and a `test` block with a mistake of its own; `tool` is clean. A check may write a lockfile
+# `kit` has no src/main.ct and a `test` block with a mistake of its own; `tool` is clean. A check may write a lockfile
 # at the root, so it runs on a copy.
 WORKSPACE = CHECK / "workspace"
-with harness.temporary_dir("burdin-check-workspace-") as work:
+with harness.temporary_dir("carrot-check-workspace-") as work:
     root = work / "ws"
     shutil.copytree(WORKSPACE, root)
 
@@ -565,15 +565,15 @@ with harness.temporary_dir("burdin-check-workspace-") as work:
         output, status = driver("check", [*COMMON, *args], cwd)
         return scrub_workspace(output), status
 
-    APP = ("app/src/main.bd", 4, "E0003")
-    KIT = ("kit/src/kit.bd", 5, "E0003")
-    KIT_TEST = ("kit/src/kit.bd", 9, "E0003")
+    APP = ("app/src/main.ct", 4, "E0003")
+    KIT = ("kit/src/kit.ct", 5, "E0003")
+    KIT_TEST = ("kit/src/kit.ct", 9, "E0003")
 
     # `--workspace`: `app` is checked, with the mistake it reaches in `kit`; `kit` is skipped with a note.
     output, status = check_workspace(["--workspace", "."])
     check(status == 1, f"`check --workspace`: exit {status}, expected 1\n{output}")
     check(diagnostics(output) == {APP, KIT}, f"`check --workspace` reported {sorted(diagnostics(output))}")
-    check("note: skipped kit: it has no src/main.bd" in output, f"`check --workspace` did not skip kit:\n{output}")
+    check("note: skipped kit: it has no src/main.ct" in output, f"`check --workspace` did not skip kit:\n{output}")
     check("error: could not check app (2 errors)" in output, f"`check --workspace` closing line:\n{output}")
     compare_golden("workspace", output)
 
@@ -584,7 +584,7 @@ with harness.temporary_dir("burdin-check-workspace-") as work:
         diagnostics(output) >= {APP, KIT, KIT_TEST},
         f"`check --workspace --tests` reported {sorted(diagnostics(output))}",
     )
-    check(output.count("kit/src/kit.bd:5:13:") == 1, f"the shared mistake is not printed once:\n{output}")
+    check(output.count("kit/src/kit.ct:5:13:") == 1, f"the shared mistake is not printed once:\n{output}")
     check("note: skipped" not in output, "`--tests` skipped a member")
     check(output.count("error: could not check") == 1 and "could not check app, kit (" in output,
           f"`check --workspace --tests` closing line:\n{output}")
@@ -594,7 +594,7 @@ with harness.temporary_dir("burdin-check-workspace-") as work:
     output, status = check_workspace(["-p", "tool", "."])
     check(status == 0 and output == "", f"`check -p tool`: exit {status}, output {output!r}")
     output, status = check_workspace(["-p", "kit", "."])
-    check(status == 1 and "`kit` has no src/main.bd to check" in output, f"`check -p kit`: exit {status}\n{output}")
+    check(status == 1 and "`kit` has no src/main.ct to check" in output, f"`check -p kit`: exit {status}\n{output}")
     output, status = check_workspace(["-p", "kit", "--tests", "."])
     check(status == 1 and diagnostics(output) >= {KIT, KIT_TEST} and APP not in diagnostics(output),
           f"`check -p kit --tests`: exit {status}\n{output}")
@@ -606,7 +606,7 @@ with harness.temporary_dir("burdin-check-workspace-") as work:
     def found(output: str):
         return {(Path(path).name, line, code) for path, line, code in diagnostics(output)}
 
-    check(found(single) == found(own) == {("main.bd", 4, "E0003"), ("kit.bd", 5, "E0003")},
+    check(found(single) == found(own) == {("main.ct", 4, "E0003"), ("kit.ct", 5, "E0003")},
           f"`check -p app` and a check of app's directory differ:\n{single}\n---\n{own}")
 
     # `--exclude` leaves a member out; `-q` leaves out the skip note.
@@ -629,7 +629,7 @@ with harness.temporary_dir("burdin-check-workspace-") as work:
               "json, workspace: the lines are not three diagnostics and one summary")
         check("note: skipped" not in output, "json, workspace: a plain note was printed")
 
-    # The selection's usage errors, as for `burdin build`; and the options that read one program need one member.
+    # The selection's usage errors, as for `carrot build`; and the options that read one program need one member.
     for bad, reason in [
         (["-p", "nope", "."], "no member named `nope`"),
         (["-p", "app", "--workspace", "."], "cannot be used together"),
@@ -639,7 +639,7 @@ with harness.temporary_dir("burdin-check-workspace-") as work:
     ]:
         output, status = check_workspace(bad)
         check(status == 2 and reason in output and "usage:" in output,
-              f"`burdin check {' '.join(bad)}`: exit {status}, expected 2 with {reason!r}\n{output}")
+              f"`carrot check {' '.join(bad)}`: exit {status}, expected 2 with {reason!r}\n{output}")
 
     # Without a flag a virtual root is still not a package (WS8), and the error names `check` among the selectors.
     output, status = check_workspace(["."])
@@ -658,7 +658,7 @@ fixture_count = (
     + len(ownership_fixtures)
     + len(explain_fixtures)
 )
-print(f"Checked `burdin check` ({checks} checks, {fixture_count} fixtures, {len(cases)} conformance tests)")
+print(f"Checked `carrot check` ({checks} checks, {fixture_count} fixtures, {len(cases)} conformance tests)")
 
 if BLESS:
     print("Goldens rewritten; review the diff.")

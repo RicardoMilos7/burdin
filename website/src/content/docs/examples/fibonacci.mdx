@@ -3,18 +3,18 @@ title: Fibonacci
 description: "Fibonacci numbers, computed two ways: by recursion and by a loop that keeps the last two values."
 ---
 
-import { Code } from '@astrojs/starlight/components';
-import source from '../../../../examples/fibonacci.bd?raw';
+import Code from '../../../components/Code.astro';
+import source from '../../../../examples/fibonacci.ct?raw';
 import output from '../../../../examples/fibonacci.out?raw';
 
 The same sequence computed two ways. The recursive version reads like the definition; the loop version is fast enough for large inputs and shows mutable locals at work.
 
-<Code code={source} lang="burdin" title="fibonacci.bd" />
+<Code code={source} lang="carrot" title="fibonacci.ct" />
 
 ## Run it
 
 ```console
-$ burdin run fibonacci.bd
+$ carrot run fibonacci.ct
 ```
 
 ## Expected output
@@ -27,4 +27,4 @@ $ burdin run fibonacci.bd
 - `fib_loop(90)` fits in a `u64`. A larger input overflows it: in a debug build that is a panic, not a silent wrap. See [basics](/guide/basics/).
 - `for _ in 0..n` repeats `n` times without naming the counter.
 
-The source is in the repository at [`website/examples/fibonacci.bd`](https://github.com/RicardoMilos7/burdin/blob/main/website/examples/fibonacci.bd). The checker compares its output with the compiler every time the site is checked.
+The source is in the repository at [`website/examples/fibonacci.ct`](https://github.com/RicardoMilos7/burdin/blob/main/website/examples/fibonacci.ct). The checker compares its output with the compiler every time the site is checked.

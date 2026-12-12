@@ -3,7 +3,7 @@ GET http://example.test/
 GET http://example.test:8080/a?b=1 | Accept: text/html ; X-One: 1
 GET http://example.test/ | User-Agent: custom/1
 GET http://example.test/ | Host: virtual.test
-POST http://example.test/items | Content-Type: text/plain | name=burdin
+POST http://example.test/items | Content-Type: text/plain | name=carrot
 POST http://example.test/empty
 PUT http://example.test/doc | Content-Length: 99 ; Transfer-Encoding: chunked | stored
 DELETE http://example.test/doc

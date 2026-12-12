@@ -1,9 +1,9 @@
 # redis
 
-A Redis and Valkey client in pure Burdin (stage 3, issues #269 and #556; `spec/databases.md`, RD1-RD10). `use redis` loads it;
-no `burdin.toml` entry is needed. `rediss://` goes through `tls`, so a program that uses it links OpenSSL 3.
+A Redis and Valkey client in pure Carrot (stage 3, issues #269 and #556; `spec/databases.md`, RD1-RD10). `use redis` loads it;
+no `carrot.toml` entry is needed. `rediss://` goes through `tls`, so a program that uses it links OpenSSL 3.
 
-```burdin
+```carrot
 use redis
 use redis.{Cmd, Pipeline}
 
@@ -26,7 +26,7 @@ Redis connections.
 
 A script is sent by its SHA-1, and by its source only the first time a server sees it:
 
-```burdin
+```carrot
 use redis
 use redis.{Script}
 

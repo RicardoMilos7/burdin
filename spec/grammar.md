@@ -1,4 +1,4 @@
-# Burdin grammar (stage 0, plus stage 1 closures, iterators, formatting, and existentials)
+# Carrot grammar (stage 0, plus stage 1 closures, iterators, formatting, and existentials)
 
 This is the grammar the compiler accepts. It covers exactly the stage 0 subset plus milestone 12's closures,
 milestone 13's member names, milestone 14's string interpolation (the details are in `format.md`), milestone 15's
@@ -23,7 +23,7 @@ Source files are UTF-8. Line endings may be `\n` or `\r\n`.
 and `/* ... */` (block comments do not nest).
 
 **Shebang.** A file whose first two bytes are `#!` is a script: the whole first line is skipped like a comment, so
-`#!/usr/bin/env burdin run` is not part of the program (`spec/scripts.md`, SC1). `#!` anywhere else is E0300
+`#!/usr/bin/env carrot run` is not part of the program (`spec/scripts.md`, SC1). `#!` anywhere else is E0300
 (SC2); `#` is not otherwise part of the language.
 
 **Identifiers**: `[A-Za-z_][A-Za-z0-9_]*`, ASCII only. The single underscore `_` is the wildcard token, not an identifier.
@@ -133,7 +133,7 @@ MemberName    = IDENT | "any" | "impl" | "error" ;
    the type parameters it declares (`List<T>`), or a slice type (`fn [T].first(self)`, `fn [[T]].concat(self)`);
    `<...>` after the method name declares method-level parameters. `spec/extensions.md`, EX1. *)
 ExtensionItem = [ "unsafe" ] "fn" ( TypePath | "[" Type "]" ) "." MemberName [ GenericParams ] "(" [ ParamList ] ")" [ ":" Type ] [ WhereClause ] ( Block | ) ;
-                                                        (* without a Block, the declaration of a compiler-provided method, written for the tools in `std/src/builtins.bd`; in a program it is E0001. A free `fn` may omit its Block the same way. *)
+                                                        (* without a Block, the declaration of a compiler-provided method, written for the tools in `std/src/builtins.ct`; in a program it is E0001. A free `fn` may omit its Block the same way. *)
 ParamList     = Param { "," Param } [ "," ] ;
 Param         = SelfParam | IDENT ":" Type [ "=" Expr ] ;  (* owns its argument; `&T`/`&mut T` borrow it *)
 SelfParam     = [ "&" [ "mut" ] ] "self" ;             (* only as the first parameter, only inside impl/interface *)
@@ -221,10 +221,10 @@ TestItem      = "test" STRING [ TestAttrs ] Block ;
 TestAttrs     = "[" TestAttr { "," TestAttr } [ "," ] "]" ;
 TestAttr      = IDENT [ "(" ( INT | STRING ) ")" ] ;   (* ignore, timeout(ms), should_panic[(message)], should_fail *)
 
-(* `bench.md`, BN1. Only `burdin bench` declares and checks these; every other build strips them. *)
+(* `bench.md`, BN1. Only `carrot bench` declares and checks these; every other build strips them. *)
 BenchItem     = "bench" STRING Block ;
 
-(* `fuzz.md`, FZ1. Only `burdin fuzz` and `burdin test` declare these; every other build strips them. The signature
+(* `fuzz.md`, FZ1. Only `carrot fuzz` and `carrot test` declare these; every other build strips them. The signature
    is fixed by the checker: one read-only `[u8]` parameter and no result (E0173). *)
 FuzzItem      = "fuzz" IDENT [ GenericParams ] "(" [ ParamList ] ")" [ ":" Type ] [ WhereClause ] Block ;
 
@@ -272,7 +272,7 @@ An impl block may name the type through a type alias (`type-aliases.md` AL5).
 and alignment, reported by `Type.size()` and `Type.align()`. It may be used behind `CPtr<T>` in the C bridge; passing
 or returning it by value across the C ABI is E0162 (`stdlib.md`). `repr(...)` with another ABI is E0164.
 
-**`extern "C"`.** A block declares C functions; a single `extern "C" fn` with a body exports a Burdin function under
+**`extern "C"`.** A block declares C functions; a single `extern "C" fn` with a body exports a Carrot function under
 its plain C symbol. The signature rules are in `stdlib.md`; `...` is only allowed in a declaration, and a variadic
 parameter list on any other function is E0001. The convention must be `C` (E0162). A generic declaration in a block,
 a runtime-reserved symbol, and a second declaration of one symbol with a different signature are E0163; an exported
@@ -280,9 +280,9 @@ function's generic or variadic form is E0162. `blocking` before the declaration 
 a call runs on the helper pool and parks the calling task (`io.md`, IO4). It is allowed only in a block, not on a
 variadic declaration, and every declaration of one symbol must agree about it, or it is E0290.
 
-**Re-exports and module visibility.** Burdin has no `pub`: an item is public unless it is marked `priv`, and `pub`
-written before an item is E0001, with an edit that deletes it. A `use` in a package's root module (`src/<package>.bd`
-or `src/lib.bd`) re-exports what it imports, so another package names it through the root (`use crypto.HashAlg`);
+**Re-exports and module visibility.** Carrot has no `pub`: an item is public unless it is marked `priv`, and `pub`
+written before an item is E0001, with an edit that deletes it. A `use` in a package's root module (`src/<package>.ct`
+or `src/lib.ct`) re-exports what it imports, so another package names it through the root (`use crypto.HashAlg`);
 `priv use` imports without re-exporting. A `use` in any other module is private to that module. `use <package>` names
 a dependency's root module, and every other module of the dependency is reachable by its path (`use util.inner.extra`,
 `util.inner.extra()`). A re-export never widens a package-private item: the root may import a `priv` item of its
@@ -559,7 +559,7 @@ for byte; the domain of `str` is open, so it never makes a `match` exhaustive wi
 8. **Named arguments.** Inside an argument list (the `(...)` after a callee), an identifier followed by `:` names
    the parameter the argument fills: no expression of the grammar starts with `IDENT ":"`, so the look-ahead is
    unambiguous. `f(x: 1)` is a named argument, while `f(P { x: 1 })` passes a struct literal and `f(a.b)` passes
-   a path. The name is matched and checked in `burdin_sema` (`arguments.md`, AG4).
+   a path. The name is matched and checked in `carrot_sema` (`arguments.md`, AG4).
 9. **Loop labels** (`'outer: for ...`). `break 'outer` and `continue 'outer` name the nearest enclosing loop with that
    label in the same function body: a closure starts with no loops, so it cannot name one outside it (E0002, the label
    is not in scope there). A label no enclosing loop has is E0002, and a label that repeats the label of an enclosing
@@ -579,9 +579,9 @@ for byte; the domain of `str` is open, so it never makes a `match` exhaustive wi
     `if let` rules (`spec/memory-rules.md`, MV8). The loop ends when the value does not match, so it takes no `else`
     (E0001). It is a `while` for rules 8.9 and 8.10: a label names it, and a `break` with a value is E0003. An
     pattern that always matches is E0003, because the loop would never end (`let ... else` refuses its `else` on such a
-    pattern for the same reason). Witnesses: `tests/m02_basics/unit/src/while_let.bd`
-    (runs), `while_let_errors.bd` and `while_let_else.bd` (codes and lines), `tests/m05_ownership/unit/src/while_let_moves.bd`
-    (runs, drops per pass), and `while_let_moves_errors.bd` (a moved scrutinee is E0104).
+    pattern for the same reason). Witnesses: `tests/m02_basics/unit/src/while_let.ct`
+    (runs), `while_let_errors.ct` and `while_let_else.ct` (codes and lines), `tests/m05_ownership/unit/src/while_let_moves.ct`
+    (runs, drops per pass), and `while_let_moves_errors.ct` (a moved scrutinee is E0104).
 12. **Struct update and rest.** After a struct literal's fields, `..` followed by an expression is a base
     (`Pair { left: 1, ..other }`, `spec/struct-update.md`, SU1): it is the last item, with no separator after it, at
     most one (E0013), and no field after it (E0014). In a pattern the same token is the rest (`spec/rest-patterns.md`).
@@ -600,5 +600,5 @@ kept rather than skipped, so the statement keeps what was read: a dot with no me
 line that cannot continue it) is kept as `p`, and a call whose argument list stops at a later line that cannot start an
 expression (`f(a,` and then a `let`) is kept with the arguments read. Each is still one E0001. A call cut off by the
 block's own `}` is dropped with its statement. Tests: `a_dangling_dot_keeps_its_receiver` and
-`an_unclosed_call_is_kept_with_the_arguments_read` (`crates/burdin_syntax/src/parser/mod.rs`). The typed program of such a
+`an_unclosed_call_is_kept_with_the_arguments_read` (`crates/carrot_syntax/src/parser/mod.rs`). The typed program of such a
 tree is never run; it only answers tool queries (`spec/query.md`, QL10).

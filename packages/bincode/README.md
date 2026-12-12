@@ -4,9 +4,9 @@ Compact, fast, non-self-describing binary serialization on the serialization fra
 `spec/serialization.md`). Inspired by Rust's `bincode`, designed for caches, IPC, and on-disk state written and read by
 the same program.
 
-Use it with `use bincode`; no `burdin.toml` entry is needed.
+Use it with `use bincode`; no `carrot.toml` entry is needed.
 
-```burdin
+```carrot
 use bincode
 
 struct Point: Copy, Clone, Eq, Debug, Serialize, Deserialize {
@@ -24,7 +24,7 @@ fn main() {
 
 ## Surface
 
-```burdin
+```carrot
 fn to_bytes<T: Serialize>(value: &T): Result<List<u8>, DeError>
 fn to_bytes_with<T: Serialize>(value: &T, config: Config): Result<List<u8>, DeError>
 fn from_bytes<T: Deserialize>(bytes: [u8]): Result<T, DeError>
@@ -72,7 +72,7 @@ The wire layout is versioned (`WIRE_VERSION = 1`) and independent of compiler la
 
 ## Benchmarks
 
-Measured with `burdin run --release packages/bincode/benches/bench.bd` on a `Snapshot` struct containing 100 `User`
+Measured with `carrot run --release packages/bincode/benches/bench.ct` on a `Snapshot` struct containing 100 `User`
 records (each with `u64`, `String` name/email, `bool`, `f64`, an `enum Role`, and a `List<String>` of 3 tags), averaged
 over 500 iterations:
 
@@ -84,7 +84,7 @@ over 500 iterations:
 
 ### Parallel batch benchmarks
 
-Measured with `burdin run --release` on 20,000 `Record` structs (`u64`, `String` name/email, `bool`, `f64`):
+Measured with `carrot run --release` on 20,000 `Record` structs (`u64`, `String` name/email, `bool`, `f64`):
 
 | Mode | Encode (ms) | Encode speedup | Decode (ms) | Decode speedup |
 | --- | ---: | ---: | ---: | ---: |
@@ -97,5 +97,5 @@ Length-framed stream helpers `to_framed_bytes_par` / `from_framed_bytes_par` (an
 
 `tests/check_bincode.py` drives this package through fixture vectors in `tests/bincode/` (round-trip, exact wire bytes,
 limits, trailing optional fields, and malformed inputs), checks the implicit `use bincode` load, and verifies the
-official package pin. The `test` items in `src/bincode.bd` run via `burdin test packages/bincode` and
+official package pin. The `test` items in `src/bincode.ct` run via `carrot test packages/bincode` and
 `tests/check_source_tests.py`.

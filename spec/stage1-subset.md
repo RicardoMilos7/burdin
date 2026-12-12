@@ -1,4 +1,4 @@
-# Burdin stage 1 plan
+# Carrot stage 1 plan
 
 Stage 0 is complete: the Rust compiler implements the core subset, all 294 stage 0 conformance tests pass (the
 `m01_*` to `m11_*` folders; `tests/README.md` gives the count and the command), and the memory model is enforced (`spec/stage0-subset.md`, `spec/memory-rules.md`). Stage 1 grows the **same Rust compiler** with the
@@ -51,7 +51,7 @@ every stage 0 gap listed in "Fixes that ship with stage 1" has a registry code a
 | Operators | Overloadable arithmetic, comparison, unary, and `Index`/`IndexMut` through interfaces; built-in operators unchanged | M |
 | Constant evaluation | An interpreter over the typed tree (no MIR, decision 6), `const` evaluation, compile-time `if` conditions, a step budget (milestone 20 first shipped `comptime` forms too; they were removed, see the note below) | L |
 | Reflection and derives | `Self.fields`/`variants`/`name`/`size`/`align`, user-written derive bodies, const generics, `embed` | L |
-| Build scripts | `build.bd`, dependency grants, generated sources, invoking `bindgen` from the script | M |
+| Build scripts | `build.ct`, dependency grants, generated sources, invoking `bindgen` from the script | M |
 | Allocators | Allocator parameters, `Arena`, `Shared<T>`, leak-detecting allocator in tests, allocator-aware containers | L |
 | Standard library | `Set`, `Deque`, priority heap, Unicode helpers, path/time/random, formatting; the rest as projects need it | M |
 
@@ -70,9 +70,9 @@ folder and every earlier folder pass in debug and release.
 | 17 | `m17_arguments` | Default and named arguments on functions and methods | A call that omits a default; a call with reordered named arguments |
 | 18 | `m18_extension` | Extension methods, resolution order, shadowing diagnostics | An extension on `String` called with dot syntax; a method that shadows it |
 | 19 | `m19_operators` | Overloadable operators and `Index`/`IndexMut` through interfaces | A `Vec`-like type with `+` and `[]`; a built-in operator still behaving as before |
-| 20 | `m20_const` | The typed-tree interpreter (`burdin_interp`), const evaluation, compile-time `if`, step budget | A const table built at compile time; a loop past the budget rejected |
-| 21 | `m21_reflect` | Reflection members, user derive bodies, const generics, `embed` | A derive written in Burdin; `Matrix<T, const R: usize, const C: usize>` |
-| 22 | `m22_build` | `build.bd`, dependency grants, generated sources, `bindgen` invocation | A build script writes a generated module that the package imports |
+| 20 | `m20_const` | The typed-tree interpreter (`carrot_interp`), const evaluation, compile-time `if`, step budget | A const table built at compile time; a loop past the budget rejected |
+| 21 | `m21_reflect` | Reflection members, user derive bodies, const generics, `embed` | A derive written in Carrot; `Matrix<T, const R: usize, const C: usize>` |
+| 22 | `m22_build` | `build.ct`, dependency grants, generated sources, `bindgen` invocation | A build script writes a generated module that the package imports |
 | 23 | `m23_allocators` | Allocator parameters, `Arena`, `Shared<T>`, leak detection in tests, allocator-aware containers | A list with an arena allocator; a leaked allocation fails a test; `Shared<T>` outlives a scope |
 | 24+ | `m24_stdlib` | `Set`, `Deque`, priority heap, Unicode, paths, time, random, the serialization framework's foundation | The containers and text helpers the author's projects need, each with tests |
 
@@ -126,7 +126,7 @@ implementation), E0113 (`index_mut` through an immutable place), E0101 (moving o
 
 Milestone 20 is complete: `tests/m20_const` and every earlier folder pass in debug and release, and the rules are
 recorded in `spec/const-eval.md` CE1-CE11 (the decisions that the engine interprets the checked typed tree in its own
-crate, `burdin_interp`, between the memory checks and code generation, with no MIR; that a compile-time value
+crate, `carrot_interp`, between the memory checks and code generation, with no MIR; that a compile-time value
 crosses into the program only when its type is materializable; that `const` evaluation is the same engine; that
 evaluation is pure and deterministic; and that each evaluation has a step budget, `--const-steps N`). The new
 diagnostics were E0220 (invalid compile-time construct), E0221 (not materializable), E0222 (a panic during evaluation),
@@ -145,7 +145,7 @@ replaces `comptime if`, and a plain `for` over `Type.fields` or `Type.variants` 
 Milestone 21 is complete: `tests/m21_reflect` and every earlier folder pass in debug and release, and the rules are
 recorded in `spec/reflection.md` RFL1-RFL10, `spec/const-generics.md` CG1-CG9, `spec/const-eval.md` CE12,
 `spec/type-aliases.md` AL1-AL6, and `spec/impls.md` IM1-IM9. It did not split. The decisions: reflection is five compile-time members of every type, resolved by sema while a body is checked,
-with `for` over `Type.fields`/`variants` unrolled there (not in `burdin_interp`), because `x.{name}` needs
+with `for` over `Type.fields`/`variants` unrolled there (not in `carrot_interp`), because `x.{name}` needs
 the field's name to type; `x.{name}` is the computed field access syntax; a user derive is `derive Name { fn ... }`,
 syntax for the methods of an impl block that `struct T: Name` registers for the type; const generics put values in
 `Ty::Const` so instances and inference reuse the type machinery, with array lengths evaluated by sema (CG3); and
@@ -159,15 +159,15 @@ generics), and E0143 (overlapping impls). The `type-array-length`, `array-repeat
 `impl-builtin-hand` (#402), which applies to a plain type and a generic one alike.
 
 Milestone 22 is complete: `tests/m22_build` and every earlier folder pass in debug and release, and the rules are
-recorded in `spec/build-scripts.md` BS1-BS8. The decisions: `build.bd` is a standalone program at the package root,
+recorded in `spec/build-scripts.md` BS1-BS8. The decisions: `build.ct` is a standalone program at the package root,
 compiled by the driver in the build profile and run before the sources are read; the package's own script is trusted
 while a dependency's runs only when the entry package's manifest names it in `[build] allow` (E0260 otherwise); the
 script receives the package directory as its working directory and as `argv[1]`, the output directory
-`<package>/target/burdin/<profile>` as `argv[2]`, and the driver's directory first on `PATH`; every `.bd` under
+`<package>/target/carrot/<profile>` as `argv[2]`, and the driver's directory first on `PATH`; every `.ct` under
 `<out>/src` is a module of the package and a path that repeats a source module is E0262; a script failure is E0261
 at the entry source; the cache is a content key per package and profile over the script, the manifest, the compiler
 binary, the inputs listed in `<out>/inputs`, the script's `embed` files, and the generated outputs; and
-`burdin bindgen <header> --out <file>` is the C declaration generator a script may invoke; the full tool
+`carrot bindgen <header> --out <file>` is the C declaration generator a script may invoke; the full tool
 (`spec/bindgen.md`) landed with stage 3's issue #244 and a script uses it unchanged. A build script is native code
 with no OS sandbox; the grant is the trust boundary.
 
@@ -182,7 +182,7 @@ Global>`), resolved where the type is declared (E0271 otherwise), and a bare inh
 instance; `Arena` is a first-class bump allocator whose blocks are freed by reset and drop, not a second-class
 type, because ownership of the arena value keeps every safe buffer alive; `Shared<T>` is a non-atomic
 reference-counted cell now (atomic, with `Send`, since milestone 2.3), cloned by sharing and dropped once by its last
-owner; and a `burdin test` build allocates through a checking allocator whose live list reports leaks with the
+owner; and a `carrot test` build allocates through a checking allocator whose live list reports leaks with the
 source site the compiler recorded, failing an otherwise passing test. The new diagnostics are E0270, E0271, and
 E0272; there is no e9000 site for allocators.
 
@@ -205,11 +205,11 @@ registry code, a test, and a spec update **before** the code, per the working ru
    field are tracked; `let x = xs[i]` with a non-constant `i` is still E9000 because the checker cannot tell which
    element moves. Extend the move checker (or the typed tree) instead of rejecting the program.
 2. **C function pointers and unions.** `repr(C)` structs have a decided layout and cross the ABI through `CPtr<T>`;
-   function-pointer types and `union` declarations are still missing. `burdin bindgen` (`spec/bindgen.md`, BG6 and
+   function-pointer types and `union` declarations are still missing. `carrot bindgen` (`spec/bindgen.md`, BG6 and
    BG4) declares a function pointer as a `CPtr<CVoid>` and a union as a byte blob, so they remain stage 1/3 work for
-   Burdin programs that do not go through the bindings.
+   Carrot programs that do not go through the bindings.
 3. **Private modules.** There is no syntax for a private module, and there is no `pub`: every module of a
-   dependency is reachable by its path, and its root (`src/<package>.bd` or `src/lib.bd`) re-exports what it imports
+   dependency is reachable by its path, and its root (`src/<package>.ct` or `src/lib.ct`) re-exports what it imports
    unless the import is `priv use` (`m08_modules/reexports*`, `dependency_modules`). A `priv` marker on a module can
    refine this in stage 1 if a project needs it.
 4. **C ABI aggregates by value.** Passing or returning a `repr(C)` struct by value is E0162 because the platform
@@ -285,17 +285,17 @@ code; do not invent them inside the implementation.
    first-class bump allocator with 4096-byte blocks and `reset`, not a second-class type: every safe way to get a
    buffer makes the container own the arena. `Shared<T>` is a non-atomic reference-counted cell in stage 1 (the
    `Rc` option), and milestone 2.3 made it atomic and added `Send` and the concurrency rules (`spec/shared.md`). The leak-detecting
-   allocator is used by `burdin test` builds only: it records a 40-byte header with the source site the compiler
+   allocator is used by `carrot test` builds only: it records a 40-byte header with the source site the compiler
    assigned to the allocation, panics on a double free, and reports still-live blocks after an otherwise passing
    test (`test leak: ...`, `allocated at path:line:column`), failing it. The rules are `spec/allocators.md`
    AL1-AL10 and the tests are `tests/m23_allocators/`.
 
 6. **Compile-time execution — settled with milestone 20 (issue #158): interpret the typed tree.** The engine is
-   `burdin_interp`, an interpreter over `burdin_tir` that runs after the memory checks; there is no `burdin_mir`
+   `carrot_interp`, an interpreter over `carrot_tir` that runs after the memory checks; there is no `carrot_mir`
    (issue #159 is closed as not chosen, and a MIR stays on the "when wanted" list). The reasons are in
    `spec/const-eval.md`, CE1. The options that were considered:
-   - introduce `burdin_mir` at milestone 20 (typed tree to MIR to LLVM), the design's architecture;
-   - write an interpreter over `burdin_tir` first and add MIR later;
+   - introduce `carrot_mir` at milestone 20 (typed tree to MIR to LLVM), the design's architecture;
+   - write an interpreter over `carrot_tir` first and add MIR later;
    - evaluate only the subset of expression forms the tests need, rejecting the rest with E9000.
 
    The second option was taken without the "add MIR later" part. The interpreter shares the memory rules with
@@ -316,7 +316,7 @@ code; do not invent them inside the implementation.
 
 8. **Operator overloading and `Index` — settled with milestone 19.** The operator interfaces are the ordinary
    `std` interfaces `Add`, `Sub`, `Mul`, `Div`, `Rem`, `BitAnd`, `BitOr`, `BitXor`, `Neg`, `Not`, `Eq`,
-   `Ord`, `Index<T>`, and `IndexMut<T>`, declared in `std/src/ops.bd` and visible through the prelude. Each
+   `Ord`, `Index<T>`, and `IndexMut<T>`, declared in `std/src/ops.ct` and visible through the prelude. Each
    takes the same type on both sides and is implemented at most once per type. The stage 0 built-in rule, and a
    derived `Eq`/`Ord`, is always tried first; a user type falls back to its interface implementation, and a type
    parameter to its bounds. Comparisons use the `Eq`/`Ord` interfaces, which the `Eq`/`Ord` derives implement (issue #918). `Index<T>`/`IndexMut<T>` name the element type,
@@ -339,8 +339,8 @@ easier with them:
 
 - Tasks, `spawn`, `scope`, channels, `select`, `Mutex`, atomics, `thread.spawn`, the scheduler, cooperative
   preemption, and `Send`.
-- `burdin doc`, `add`, the language server, the lockfile, multiple-package workspaces, and the package registry.
-  (`burdin fmt` and `lint` have landed; `burdin bindgen` is `spec/bindgen.md`.)
+- `carrot doc`, `add`, the language server, the lockfile, multiple-package workspaces, and the package registry.
+  (`carrot fmt` and `lint` have landed; `carrot bindgen` is `spec/bindgen.md`.)
 - Doc tests, `bench` blocks, a custom debug backend, fallible allocation. (Declaration generation in comptime landed
   with issue #280 and was removed with `comptime`.) (`i128`/`u128` landed with issue #273; `spec/int128.md`.)
 - Declaration generation in comptime (new types or functions), doc tests, `bench` blocks, a custom debug backend.
@@ -366,8 +366,8 @@ exclusivity checker must learn about them.
 
 Milestone 2.1 is complete: `tests/s2_tasks` passes in debug and release. The decisions (task representation, stack
 size, `Send` timing, panic behavior, scoped borrows, threads) are `spec/tasks.md` TK1-TK12 and the checker rules are
-`spec/memory-rules.md` SK1-SK3. The scheduler is Burdin code in `std/src/task.bd` over about two dozen runtime
-primitives (`crates/burdin_codegen/src/taskrt/`). It was written for Linux, macOS, and Windows on x86-64 and arm64 and
+`spec/memory-rules.md` SK1-SK3. The scheduler is Carrot code in `std/src/task.ct` over about two dozen runtime
+primitives (`crates/carrot_codegen/src/taskrt/`). It was written for Linux, macOS, and Windows on x86-64 and arm64 and
 has been run only on Linux x86-64 so far; the CI jobs for the other platforms are the first run of the rest.
 
 Milestone 2.2 is complete: `tests/s2_channels` passes in debug and release, and its stress tests run repeatedly in CI.
@@ -389,20 +389,20 @@ Sockets, file operations, name resolution, and `blocking` extern calls look bloc
 a reactor (epoll on Linux, kqueue on macOS, an I/O completion port with `WSAPoll` on Windows) reports socket
 readiness and timers, and a small helper pool runs file operations, name lookups, and the compiler-generated thunk
 of a `blocking` extern. The surface is `std.net` (`TcpListener`, `TcpStream`, `UdpSocket`, `SocketAddr`,
-`lookup_host`), the reactor is `std/src/reactor.bd`, and the decisions are `spec/io.md` IO1-IO8. IPv6 and an
+`lookup_host`), the reactor is `std/src/reactor.ct`, and the decisions are `spec/io.md` IO1-IO8. IPv6 and an
 overlapped per-operation Windows path are later refinements.
 
 ### Stage 3: tooling and ecosystem
 
 | Area | Contents |
 | --- | --- |
-| Tooling | `burdin new`, `fmt` (opinionated, no options), `lint` (landed: `spec/lint.md`), `check` (landed: `spec/check.md`), bindgen for C headers (landed: `spec/bindgen.md`), `doc`, `add`, Rust interop through generated C-ABI shims |
+| Tooling | `carrot new`, `fmt` (opinionated, no options), `lint` (landed: `spec/lint.md`), `check` (landed: `spec/check.md`), bindgen for C headers (landed: `spec/bindgen.md`), `doc`, `add`, Rust interop through generated C-ABI shims |
 | Compiler | A query-based compiler library shared by the CLI and a language server; a lockfile; multiple-package workspaces; cached object files; a possibly faster debug backend |
 | Ecosystem | The serialization framework (`Serialize`/`Deserialize` derives and format packages), JSON/TOML/CSV, HTTP client and server, TLS, WebSockets, regex, compression, images, math, database drivers |
 | Standard library | What `m24` did not ship: the serialization framework's foundation and anything the author's projects still need. `Set`, `Deque`, `PriorityHeap`, the Unicode helpers, `Path`, time, and `Random` are in `std` already |
 
 The query-based compiler library has landed (`spec/query.md`, issue #241): the command line runs its front end
-through it, and the memo, the tool API, cancellation, and the budget are in place. The lockfile and `burdin add`
+through it, and the memo, the tool API, cancellation, and the budget are in place. The lockfile and `carrot add`
 have landed too (`spec/packages.md`, issues #238 and #239); cached object files landed too (`spec/target.md`, issue #243); the
 package registry is still open. The build tool's command surface is recorded in `spec/build-tool.md` (issue #338),
 and named build profiles (`dev`, `release`, `test`, `bench`, and custom) are in `spec/profiles.md` (issue #339).
@@ -432,7 +432,7 @@ written down.
 | Target-typed initializers: `.name`, `.name(args)`, and `.{ ... }` take their type from the expected type | landed outside the milestones (`tests/target_typing`); not a stage 1 milestone | `target-typing.md`, TT1-TT12 | #998 |
 | Inferred variants (`.Variant` in patterns and `.Variant { ... }`), and `Option`/`Result` variants only as `Option.Some` or `.Some` (the bare names are E0305) | landed outside the milestones (`tests/target_typing`); not a stage 1 milestone | `target-typing.md`, TT13-TT19 | #1069 |
 | Compiler-known types: the decision of which move into `std` (the table is in `stdlib.md`, "Compiler-known types") | decided; the moves are open | `stdlib.md`, "Compiler-known types" | #1017 |
-| Intrinsic markers for `std` declarations (`std/src/builtins.bd`, body-less `fn`) | landed; the lang-item registry waits for #1079 | `stdlib.md`, "Compiler-known types" | #1073 |
+| Intrinsic markers for `std` declarations (`std/src/builtins.ct`, body-less `fn`) | landed; the lang-item registry waits for #1079 | `stdlib.md`, "Compiler-known types" | #1073 |
 | Structs that hold views (blocks the borrowing iterators) | not planned: views stay out of struct fields | `stdlib.md`, "Compiler-known types" | #1074 |
 | Generic types that carry their arguments (prerequisite of the moves) | open | `stdlib.md`, "Compiler-known types" | #1079 |
 | Move the owning and range iterators into `std` | open | `stdlib.md`, "Compiler-known types" | #1075 |
@@ -452,6 +452,6 @@ written down.
   remaining E9000 site with the milestone and issue that remove it; `tests/check_e9000.py` fails when the list and
   the source disagree, or when a site names a milestone that has shipped.
 - Keep the stage 0 checks local (one body, signatures only) and keep the compiler free of LLVM before codegen. If
-  a MIR is ever introduced, put it between `burdin_tir` and `burdin_codegen`; the compile-time engine
-  (`burdin_interp`) depends only on `burdin_tir` and `burdin_diag`, like the checks.
+  a MIR is ever introduced, put it between `carrot_tir` and `carrot_codegen`; the compile-time engine
+  (`carrot_interp`) depends only on `carrot_tir` and `carrot_diag`, like the checks.
 - Update this file and the relevant spec files when a decision changes.

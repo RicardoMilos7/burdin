@@ -1,9 +1,9 @@
 # crypto
 
-Hashing and the common cryptographic algorithms, written in pure Burdin (issue #266; the behavior is
-`spec/crypto.md`). Use it with `use crypto`; no `burdin.toml` entry is needed.
+Hashing and the common cryptographic algorithms, written in pure Carrot (issue #266; the behavior is
+`spec/crypto.md`). Use it with `use crypto`; no `carrot.toml` entry is needed.
 
-```burdin
+```carrot
 use crypto.{sha256, hmac, HashAlg, chacha20_poly1305_seal, chacha20_poly1305_open, random_bytes}
 
 let digest = sha256("hello".as_bytes())                       // List<u8>
@@ -15,19 +15,19 @@ let sealed = chacha20_poly1305_seal(key.as_slice(), nonce.as_slice(), "header".a
 let plain = chacha20_poly1305_open(key.as_slice(), nonce.as_slice(), "header".as_bytes(), sealed.as_slice())?
 ```
 
-> **This is an experiment, not a security claim.** Burdin is a personal, AI-assisted language experiment. This
+> **This is an experiment, not a security claim.** Carrot is a personal, AI-assisted language experiment. This
 > package has had no audit, no formal verification, and no side-channel testing on real hardware. It is checked
 > against published test vectors and against OpenSSL, which proves it computes the right answers, not that it is safe
 > to protect anything you care about. Use a reviewed library for real secrets.
 
 ## Decision: native, not a C library
 
-The issue asked to decide native versus a C library. Every algorithm here is written in Burdin. Reasons: the package
+The issue asked to decide native versus a C library. Every algorithm here is written in Carrot. Reasons: the package
 then works on every platform the compiler does with no system library to find or link (OpenSSL is not on Windows
-by default); it needs no `unsafe` and no FFI; the code is ordinary Burdin that the checker, the formatter, and the
+by default); it needs no `unsafe` and no FFI; the code is ordinary Carrot that the checker, the formatter, and the
 test runner see; and a known-answer test against OpenSSL (through Python, in `tests/crypto/regenerate.py`) gives an
 independent oracle. The price is speed (see Performance) and the absence of hardware instructions (AES-NI, SHA
-extensions). A program that needs those can bind OpenSSL or libsodium through `burdin bindgen`.
+extensions). A program that needs those can bind OpenSSL or libsodium through `carrot bindgen`.
 
 ## Surface
 
@@ -116,7 +116,7 @@ constant_time_eq(a, b): bool        wipe(mut buf)        xor_bytes(a, b)        
   cache can recover a key (the classic cache-timing attack). The package says so in the code; use ChaCha20-Poly1305
   where that attacker matters. The hashes branch only on the message length, which is not secret in any use here.
 * **The compiler may not preserve it.** Constant-time code in a language whose optimizer is free to reorder is a
-  best effort, and `wipe` can be optimized away. Nothing in Burdin promises either.
+  best effort, and `wipe` can be optimized away. Nothing in Carrot promises either.
 * **Panics.** Wrong lengths, bad tags, and malformed signatures are `Result.Err` or `false`, never panics. Integer overflow
   would panic in a checked build, so the arithmetic uses `wrapping_*` throughout.
 

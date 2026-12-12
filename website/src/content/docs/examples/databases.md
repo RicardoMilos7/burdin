@@ -3,16 +3,16 @@ title: Databases
 description: One interface for SQLite, PostgreSQL, MySQL, and SQL Server, a connection pool, and clients for Redis and MongoDB.
 ---
 
-The compiler ships database drivers as official packages. A `use` line loads one; nothing goes in `burdin.toml`.
+The compiler ships database drivers as official packages. A `use` line loads one; nothing goes in `carrot.toml`.
 
 | Package | Database | How it connects |
 | --- | --- | --- |
 | `sqlite` | SQLite | the system's SQLite library, through the C bridge |
-| `postgres` | PostgreSQL | its wire protocol, written in Burdin |
-| `mysql` | MySQL and MariaDB | its wire protocol, written in Burdin |
-| `mssql` | SQL Server | TDS, written in Burdin |
-| `redis` | Redis and Valkey | RESP3 and RESP2 (streams, Lua scripts, pub/sub), written in Burdin |
-| `mongodb` | MongoDB | OP_MSG and BSON, written in Burdin |
+| `postgres` | PostgreSQL | its wire protocol, written in Carrot |
+| `mysql` | MySQL and MariaDB | its wire protocol, written in Carrot |
+| `mssql` | SQL Server | TDS, written in Carrot |
+| `redis` | Redis and Valkey | RESP3 and RESP2 (streams, Lua scripts, pub/sub), written in Carrot |
+| `mongodb` | MongoDB | OP_MSG and BSON, written in Carrot |
 
 The SQL drivers share the `db` package: the `Connection` interface, `Value`, `Rows`, one error type, and a
 connection pool. The network drivers need no client library, and TLS uses the `tls` package (OpenSSL 3). The
@@ -24,7 +24,7 @@ exact behavior is
 Code written against `Connection` works with any SQL driver. Each database keeps its own parameter syntax: `?` for
 SQLite and MySQL, `$1` for PostgreSQL, `@p1` for SQL Server.
 
-```burdin
+```carrot
 use db.{Connection, DbError, Value}
 use sqlite
 
@@ -54,7 +54,7 @@ as `Text`, in the form the server prints them, so nothing is rounded.
 `db.transaction` begins a transaction, runs the closure, and commits when it returns `Ok`. It rolls back when the
 closure returns `Err`.
 
-```burdin
+```carrot
 use db.{Connection, Value}
 use sqlite
 
@@ -80,7 +80,7 @@ This prints `moved: false` and `b has 0`: the second update breaks the `CHECK`, 
 `db.Pool` holds the connections of any driver: each driver's `Config` is a `Connector`. `get` lends a connection out,
 and dropping it returns the connection to the pool. A connection with an open transaction is rolled back first.
 
-```burdin
+```carrot
 use db.{Connection, Pool, PoolConfig, Value}
 use postgres
 
@@ -102,7 +102,7 @@ runs again, the driver skips parsing and planning.
 
 They are not SQL databases, so their clients have their own methods. They can still sit in a `db.Pool`.
 
-```burdin
+```carrot
 use mongodb
 use mongodb.{Bson, Document}
 use redis

@@ -9,9 +9,9 @@ This chapter covers the values a program works with: bindings, the built-in type
 
 A `let` introduces a name. Bindings are immutable unless you write `mut`:
 
-```burdin
+```carrot
 fn main() {
-    let name = "Burdin"
+    let name = "Carrot"
     let mut count = 0
     count = count + 1
     println("{name} has been run {count} time")
@@ -21,7 +21,7 @@ fn main() {
 Assigning to a name that was not declared `mut` is an error, so the compiler tells you which values can change. A
 name can be declared again with `let` (shadowing). The new name replaces the old one from that point on:
 
-```burdin
+```carrot
 fn main() {
     let input = "42"
     let input = i32.parse(input).unwrap()
@@ -31,7 +31,7 @@ fn main() {
 
 A type can be written after the name. It is needed when the compiler cannot infer it, or when you want a specific size:
 
-```burdin
+```carrot
 fn main() {
     let big: i64 = 5_000_000_000
     let flag: bool = true
@@ -41,7 +41,7 @@ fn main() {
 
 `const` declares a value known at compile time, with a required type. Constants are written in `SCREAMING_SNAKE_CASE`:
 
-```burdin
+```carrot
 const MAX_PLAYERS: i32 = 4
 
 fn main() {
@@ -80,7 +80,7 @@ knowing:
   (which returns an `Option`), and `saturating_add` are methods on each integer type.
 - **Division truncates toward zero.** `7 / 2` is `3`, and dividing by zero panics.
 
-```burdin
+```carrot
 fn main() {
     println("{7 / 2} {-7 / 2} {-7 % 3}")
     println("{(250 as u8).wrapping_add(10)}")
@@ -93,7 +93,7 @@ A compound assignment updates a place with an operator: `+=`, `-=`, `*=`, `/=`, 
 interface (`Add` for `+=`, and so on). On every type the right side runs first and the place is worked out once, so
 `xs[next()] += 1` calls `next` once:
 
-```burdin
+```carrot
 struct Meters {
     value: i32
 }
@@ -116,7 +116,7 @@ fn main() {
 
 Use `as` to convert between numeric types. It truncates or extends the value, and it never fails:
 
-```burdin
+```carrot
 fn main() {
     println("{1000 as u8} {-1 as u32} {3 as f64 / 2.0}")
 }
@@ -127,7 +127,7 @@ fn main() {
 Conditions are `bool`. There is no implicit conversion from a number to a `bool`, so `if n` is an error; write `if n != 0`.
 A `char` is written in single quotes, and `as` converts it to and from its code point:
 
-```burdin
+```carrot
 fn main() {
     let letter = 'a'
     println("{letter} is {letter as u32}")
@@ -139,7 +139,7 @@ fn main() {
 
 A tuple groups values of different types. Its fields are numbered from zero, and a `let` can take it apart:
 
-```burdin
+```carrot
 fn min_max(a: i32, b: i32): (i32, i32) {
     if a < b { (a, b) } else { (b, a) }
 }
@@ -157,7 +157,7 @@ fn main() {
 An array has a fixed length that is part of its type, `[i32; 3]`. A `let mut` array can be changed element by element.
 `[0; 8]` makes eight zeros:
 
-```burdin
+```carrot
 fn main() {
     let mut scores = [0; 3]
     scores[0] = 90
@@ -179,7 +179,7 @@ loops, which the next chapter covers, and in slices, which the [collections](/gu
 A block in braces has a value: its last expression, if the line has no `let`. `if` and `match` are blocks too, so they can
 be the value of a `let`:
 
-```burdin
+```carrot
 fn main() {
     let grade = 83
     let letter = if grade >= 90 { 'A' } else if grade >= 80 { 'B' } else { 'C' }

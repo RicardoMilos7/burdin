@@ -56,8 +56,8 @@ and current offset. Render the scrollbar after its associated widget.
 Run these commands from the repository root. Each example prints a buffer and can run in CI.
 
 ```sh
-burdin run packages/tui/examples/rich_text.bd
-burdin run packages/tui/examples/selectable_list.bd
-burdin run packages/tui/examples/table_scrollbar.bd
-burdin run packages/tui/examples/panels.bd
+carrot run packages/tui/examples/rich_text.ct
+carrot run packages/tui/examples/selectable_list.ct
+carrot run packages/tui/examples/table_scrollbar.ct
+carrot run packages/tui/examples/panels.ct
 ```

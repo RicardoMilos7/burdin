@@ -2,9 +2,9 @@
 """Checks the `rand` official package (stage 3, issue #570).
 
 Runs:
-  * `burdin test packages/rand` (debug and --release)
+  * `carrot test packages/rand` (debug and --release)
   * Fixture-driven conformance driver using `use rand` (verifying implicit
-    official-package resolution and `burdin.lock` pinning with `source = "official"`),
+    official-package resolution and `carrot.lock` pinning with `source = "official"`),
     known-answer stability vectors for Pcg32, Xoshiro256StarStar, ChaCha8Rng,
     ChaCha12Rng, and ChaCha20Rng, OsRng entropy checks, distributions, and
     List<T> shuffling/sampling.
@@ -113,52 +113,52 @@ fn main() {
 
 
 def main() -> int:
-    burdin = harness.require_burdin()
+    carrot = harness.require_carrot()
 
     # 1. Package unit tests in debug and release.
     for extra in ([], ["--release"]):
         label = "release" if extra else "debug"
         proc = subprocess.run(
-            [str(burdin), "test", str(PACKAGES / "rand"), *extra],
+            [str(carrot), "test", str(PACKAGES / "rand"), *extra],
             cwd=ROOT,
             capture_output=True,
             text=True,
         )
         check(
             proc.returncode == 0,
-            f"burdin test packages/rand ({label}) failed:\n{proc.stdout}{proc.stderr}",
+            f"carrot test packages/rand ({label}) failed:\n{proc.stdout}{proc.stderr}",
         )
 
     # 2. External package using `use rand` (implicit official package + lockfile pin).
-    with tempfile.TemporaryDirectory(prefix="burdin_rand_check_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="carrot_rand_check_") as tmp:
         pkg = Path(tmp) / "app"
         (pkg / "src").mkdir(parents=True)
-        (pkg / "burdin.toml").write_text(
+        (pkg / "carrot.toml").write_text(
             '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2027"\n',
             encoding="utf-8",
         )
-        (pkg / "src" / "main.bd").write_text(PROGRAM, encoding="utf-8")
+        (pkg / "src" / "main.ct").write_text(PROGRAM, encoding="utf-8")
 
         out_bin = pkg / ("app.exe" if sys.platform == "win32" else "app")
         build = subprocess.run(
-            [str(burdin), "build", str(pkg), "-o", str(out_bin)],
+            [str(carrot), "build", str(pkg), "-o", str(out_bin)],
             cwd=ROOT,
             capture_output=True,
             text=True,
         )
         check(
             build.returncode == 0,
-            f"burdin build with `use rand` failed:\n{build.stdout}{build.stderr}",
+            f"carrot build with `use rand` failed:\n{build.stdout}{build.stderr}",
         )
         if build.returncode != 0:
             return finish()
 
-        lock_path = pkg / "burdin.lock"
-        check(lock_path.exists(), "burdin.lock was not written")
+        lock_path = pkg / "carrot.lock"
+        check(lock_path.exists(), "carrot.lock was not written")
         if lock_path.exists():
             lock_text = lock_path.read_text(encoding="utf-8")
-            check('name = "rand"' in lock_text, 'burdin.lock missing `name = "rand"`')
-            check('source = "official"' in lock_text, 'burdin.lock missing `source = "official"`')
+            check('name = "rand"' in lock_text, 'carrot.lock missing `name = "rand"`')
+            check('source = "official"' in lock_text, 'carrot.lock missing `source = "official"`')
 
         # Known-answer vectors.
         vec_proc = subprocess.run(

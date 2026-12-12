@@ -12,7 +12,7 @@ on each draw, and the renderer sends only changed cells to the terminal.
 This example runs in a terminal, a pipe, or a test. It reserves one row for
 the footer and gives the rest to a titled paragraph.
 
-```burdin
+```carrot
 use tui.{Block, Constraint, Frame, Layout, Line, Paragraph, Terminal}
 
 fn main() {
@@ -46,7 +46,7 @@ Run this example in a terminal. Each press of Enter increments a counter.
 Press Escape or q to exit. The session owns raw mode and restores the
 console when it goes out of scope.
 
-```burdin
+```carrot
 use tui.{Event, Events, Frame, Input, KeyCode, Line, Session, Terminal}
 
 fn main(): Result<()> {
@@ -78,9 +78,9 @@ fn main(): Result<()> {
 The event stream also carries changes in viewport size. Each call to
 `draw_on` reads the new dimensions before running the drawing closure.
 See [terminal input and events](/guide/tui-terminal/) for ticks, worker
-messages and mouse input. The [counter example](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/counter.bd)
+messages and mouse input. The [counter example](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/counter.ct)
 redraws on keyboard input, timer ticks and messages from a worker. Try the
-[interactive explorer](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/explorer.bd)
+[interactive explorer](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/explorer.ct)
 to navigate a reusable list with arrow keys or a mouse wheel.
 
 ## Choose a viewport
@@ -93,7 +93,7 @@ to confine drawing to a specific rectangle.
 
 ## Verify a screen without a terminal
 
-```burdin
+```carrot
 use tui.{Block, Frame, Paragraph, Terminal, TestBackend}
 
 fn ui(frame: &mut Frame) {

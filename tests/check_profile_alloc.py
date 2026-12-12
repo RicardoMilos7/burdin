@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check `burdin run --profile-alloc` and `--profile-alloc-flamegraph` (issue #633)."""
+"""Check `carrot run --profile-alloc` and `--profile-alloc-flamegraph` (issue #633)."""
 
 from __future__ import annotations
 
@@ -13,12 +13,12 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def find_driver() -> Path:
-    exe = "burdin.exe" if os.name == "nt" else "burdin"
+    exe = "carrot.exe" if os.name == "nt" else "carrot"
     for profile in ("debug", "release"):
         candidate = ROOT / "target" / profile / exe
         if candidate.is_file():
             return candidate
-    raise SystemExit("burdin driver not found; run `cargo build -p burdin_driver` first")
+    raise SystemExit("carrot driver not found; run `cargo build -p carrot_driver` first")
 
 
 def run_driver(driver: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
@@ -33,14 +33,14 @@ def run_driver(driver: Path, args: list[str]) -> subprocess.CompletedProcess[str
 
 def main() -> int:
     driver = find_driver()
-    fixture = "tests/profile_alloc/known_sites.bd"
+    fixture = "tests/profile_alloc/known_sites.ct"
     golden_txt = (ROOT / "tests/profile_alloc/known_sites.golden.txt").read_text(encoding="utf-8")
     golden_folded = (ROOT / "tests/profile_alloc/known_sites.golden.folded").read_text(encoding="utf-8")
 
     # 1. Text report matches golden output.
     res = run_driver(driver, ["run", "--profile-alloc", fixture])
     if res.returncode != 0:
-        print(f"FAIL: burdin run --profile-alloc exited with {res.returncode}\n{res.stderr}", file=sys.stderr)
+        print(f"FAIL: carrot run --profile-alloc exited with {res.returncode}\n{res.stderr}", file=sys.stderr)
         return 1
     if res.stdout.replace("\r\n", "\n") != "ok\n":
         print(f"FAIL: unexpected stdout: {res.stdout!r}", file=sys.stderr)
@@ -68,10 +68,10 @@ def main() -> int:
             )
             return 1
 
-    # 3. Reject --profile-alloc on `burdin build`.
+    # 3. Reject --profile-alloc on `carrot build`.
     res3 = run_driver(driver, ["build", "--profile-alloc", fixture])
     if res3.returncode == 0:
-        print("FAIL: `burdin build --profile-alloc` should fail", file=sys.stderr)
+        print("FAIL: `carrot build --profile-alloc` should fail", file=sys.stderr)
         return 1
 
     print("check_profile_alloc: all checks passed")

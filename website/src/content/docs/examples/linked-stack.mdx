@@ -3,18 +3,18 @@ title: A persistent stack
 description: A generic stack in which each node holds the rest of the stack in a Heap, and push and pop consume the old stack.
 ---
 
-import { Code } from '@astrojs/starlight/components';
-import source from '../../../../examples/linked-stack.bd?raw';
+import Code from '../../../components/Code.astro';
+import source from '../../../../examples/linked-stack.ct?raw';
 import output from '../../../../examples/linked-stack.out?raw';
 
 A stack built from nodes, where each node holds the rest of the stack in a `Heap`. `push` and `pop` take the stack by value (`self`), so the old stack cannot be used after the change.
 
-<Code code={source} lang="burdin" title="linked-stack.bd" />
+<Code code={source} lang="carrot" title="linked-stack.ct" />
 
 ## Run it
 
 ```console
-$ burdin run linked-stack.bd
+$ carrot run linked-stack.ct
 ```
 
 ## Expected output
@@ -27,4 +27,4 @@ $ burdin run linked-stack.bd
 - `value: T` takes the value into the stack. A borrowed `&T` could not be stored, and the compiler says so. `len` takes `&self`, so it only reads the stack.
 - `match rest.pop()` moves the rest of the stack out of the popped node. See [ownership](/guide/ownership/) and [generics](/guide/generics-and-interfaces/).
 
-The source is in the repository at [`website/examples/linked-stack.bd`](https://github.com/RicardoMilos7/burdin/blob/main/website/examples/linked-stack.bd). The checker compares its output with the compiler every time the site is checked.
+The source is in the repository at [`website/examples/linked-stack.ct`](https://github.com/RicardoMilos7/burdin/blob/main/website/examples/linked-stack.ct). The checker compares its output with the compiler every time the site is checked.

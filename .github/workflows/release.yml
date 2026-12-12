@@ -104,7 +104,7 @@ jobs:
             echo "publish=$publish"
             echo "tag=$tag"
           } >> "$GITHUB_OUTPUT"
-          echo "Burdin $version ($channel), publish=$publish, tag=$tag"
+          echo "Carrot $version ($channel), publish=$publish, tag=$tag"
 
   build:
     needs: plan
@@ -148,8 +148,8 @@ jobs:
       run:
         shell: bash
     env:
-      BURDIN_VERSION: ${{ needs.plan.outputs.version }}
-      BURDIN_CHANNEL: ${{ needs.plan.outputs.channel }}
+      CARROT_VERSION: ${{ needs.plan.outputs.version }}
+      CARROT_CHANNEL: ${{ needs.plan.outputs.channel }}
     steps:
       - uses: actions/checkout@v4
 
@@ -226,7 +226,7 @@ jobs:
       - name: Upload the archive and checksum
         uses: actions/upload-artifact@v4
         with:
-          name: burdin-${{ needs.plan.outputs.version }}-${{ matrix.target }}
+          name: carrot-${{ needs.plan.outputs.version }}-${{ matrix.target }}
           path: dist/
           if-no-files-found: error
 
@@ -265,8 +265,8 @@ jobs:
 
       - name: Build twice and compare the archives
         env:
-          BURDIN_VERSION: ${{ needs.plan.outputs.version }}
-          BURDIN_CHANNEL: ${{ needs.plan.outputs.channel }}
+          CARROT_VERSION: ${{ needs.plan.outputs.version }}
+          CARROT_CHANNEL: ${{ needs.plan.outputs.channel }}
         run: python3 tests/build_release.py --target x86_64-unknown-linux-gnu --verify-reproducible
 
   release:
@@ -307,16 +307,16 @@ jobs:
           find artifacts -name 'SHA256SUMS.*' -exec cat {} \; | LC_ALL=C sort -k2 > dist/SHA256SUMS
           ( cd dist && sha256sum -c SHA256SUMS )
           # Six compiler archives, and for each target one archive per optional component (spec/toolchain.md TC10).
-          count=$(find dist -name "burdin-$VERSION-*.tar.gz" | wc -l | tr -d ' ')
+          count=$(find dist -name "carrot-$VERSION-*.tar.gz" | wc -l | tr -d ' ')
           [ "$count" -eq 6 ] || { echo "expected 6 compiler archives, found $count" >&2; exit 1; }
           for target in \
               x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu \
               x86_64-apple-darwin aarch64-apple-darwin \
               x86_64-pc-windows-msvc aarch64-pc-windows-msvc; do
-            test -f "dist/burdin-$VERSION-$target.tar.gz" \
+            test -f "dist/carrot-$VERSION-$target.tar.gz" \
               || { echo "missing archive for $target" >&2; exit 1; }
             for component in debuggers docs lsp std-src; do
-              test -f "dist/burdin-$component-$VERSION-$target.tar.gz" \
+              test -f "dist/carrot-$component-$VERSION-$target.tar.gz" \
                 || { echo "missing the $component component for $target" >&2; exit 1; }
             done
           done
@@ -324,20 +324,20 @@ jobs:
       - name: Install from the local bundle and run it
         run: |
           set -eu
-          BURDIN_RELEASE_DIR="$PWD/dist" BURDIN_VERSION="$VERSION" \
-            BURDIN_TARGET=x86_64-unknown-linux-gnu BURDIN_INSTALL_DIR="$PWD/installed/bin" \
+          CARROT_RELEASE_DIR="$PWD/dist" CARROT_VERSION="$VERSION" \
+            CARROT_TARGET=x86_64-unknown-linux-gnu CARROT_INSTALL_DIR="$PWD/installed/bin" \
             sh install.sh
-          installed/bin/burdin --version
-          printf 'fn main() {\n    println("installed release")\n}\n' > installed-smoke.bd
-          [ "$(installed/bin/burdin run installed-smoke.bd)" = "installed release" ]
-          # The installed burdin is the toolchain manager's proxy: the release is its default toolchain.
-          installed/bin/burdin toolchain list
-          installed/bin/burdin toolchain show
+          installed/bin/carrot --version
+          printf 'fn main() {\n    println("installed release")\n}\n' > installed-smoke.ct
+          [ "$(installed/bin/carrot run installed-smoke.ct)" = "installed release" ]
+          # The installed carrot is the toolchain manager's proxy: the release is its default toolchain.
+          installed/bin/carrot toolchain list
+          installed/bin/carrot toolchain show
 
       - name: Check the release pipeline against the installed compiler
         env:
-          BURDIN: ${{ github.workspace }}/installed/bin/burdin
-          BURDIN_VERSION: ${{ needs.plan.outputs.version }}
+          CARROT: ${{ github.workspace }}/installed/bin/carrot
+          CARROT_VERSION: ${{ needs.plan.outputs.version }}
         run: python3 tests/check_release.py
 
       - name: Create the GitHub release
@@ -346,7 +346,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          args=(--title "Burdin $VERSION" --generate-notes)
+          args=(--title "Carrot $VERSION" --generate-notes)
           if [ "$CHANNEL" = nightly ]; then args+=(--prerelease); fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" --clobber dist/*.tar.gz dist/SHA256SUMS
@@ -358,7 +358,7 @@ jobs:
         if: needs.plan.outputs.publish != 'true'
         run: |
           {
-            echo "## Burdin $VERSION ($CHANNEL) release dry run"
+            echo "## Carrot $VERSION ($CHANNEL) release dry run"
             echo
             echo "No release was created. The artifacts and checksums are attached to this run."
             echo

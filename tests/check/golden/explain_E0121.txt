@@ -1,8 +1,8 @@
-explain/E0121.bd:1:1: error[E0121]: this returns views of more than one parameter (`a`, `b`); a second-class result must derive from exactly one parameter
-error: could not check explain/E0121.bd (1 error)
+explain/E0121.ct:1:1: error[E0121]: this returns views of more than one parameter (`a`, `b`); a second-class result must derive from exactly one parameter
+error: could not check explain/E0121.ct (1 error)
 
-trace for explain/E0121.bd:1:1: error[E0121]: this returns views of more than one parameter (`a`, `b`); a second-class result must derive from exactly one parameter
+trace for explain/E0121.ct:1:1: error[E0121]: this returns views of more than one parameter (`a`, `b`); a second-class result must derive from exactly one parameter
   rule: spec/memory-rules.md RT3
   note: spec/memory-rules.md, RT4: a returned view must derive from at most one parameter
-  fails here: explain/E0121.bd:1:1
+  fails here: explain/E0121.ct:1:1
   fix: return a reference derived from one parameter only, or return an owned value instead. A static string literal is the one result that needs no parameter.

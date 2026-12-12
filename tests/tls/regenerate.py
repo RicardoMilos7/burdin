@@ -93,7 +93,7 @@ def main() -> None:
         sys.exit("the openssl command-line tool is required")
     OUT.mkdir(parents=True, exist_ok=True)
     HTTP_OUT.mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix="burdin-tls-"))
+    work = Path(tempfile.mkdtemp(prefix="carrot-tls-"))
     try:
         write(work / "index.txt", "")
         write(work / "serial", "01\n")

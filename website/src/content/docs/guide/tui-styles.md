@@ -7,7 +7,7 @@ A single function can theme different widgets and rich text values. The
 example below gives the panel a dark background and lets the label override
 the surrounding text’s weight while inheriting the row’s green foreground.
 
-```burdin
+```carrot
 use tui.{Block, Buffer, Color, Gauge, Line, Palette, Paragraph, Rect, Span, Style, Styled, Text, Widget}
 
 fn themed<T: Styled>(item: T, palette: Palette): T {

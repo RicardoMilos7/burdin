@@ -2,9 +2,9 @@
 """Checks the `charset` official package (stage 3, issue #544).
 
 Runs:
-  * `burdin test packages/charset` (debug and --release)
+  * `carrot test packages/charset` (debug and --release)
   * Fixture-driven conformance driver using `use charset` (verifying implicit
-    official-package resolution and `burdin.lock` pinning with `source = "official"`),
+    official-package resolution and `carrot.lock` pinning with `source = "official"`),
     round-trip and known-answer vectors across UTF-8, UTF-16LE/BE + BOM sniffing,
     UTF-32LE/BE, single-byte code pages, Shift_JIS, EUC-JP, GBK, GB18030, Big5,
     EUC-KR, streaming 1-byte chunk decoding, and replacement/fatal/HTML error modes.
@@ -109,9 +109,9 @@ def run(cmd: list[str], cwd: Path | None = None, env: dict[str, str] | None = No
 
 
 def main() -> int:
-    driver = str(harness.require_burdin())
+    driver = str(harness.require_carrot())
     env = os.environ.copy()
-    env["BURDIN_PACKAGES"] = str(PACKAGES)
+    env["CARROT_PACKAGES"] = str(PACKAGES)
 
     # 1. Package unit tests in debug and release
     for extra in ([], ["--release"]):
@@ -119,18 +119,18 @@ def main() -> int:
         label = " ".join(extra) if extra else "debug"
         check(
             res.returncode == 0,
-            f"burdin test packages/charset ({label}) failed:\n{res.stdout}\n{res.stderr}",
+            f"carrot test packages/charset ({label}) failed:\n{res.stdout}\n{res.stderr}",
         )
 
     # 2. Fixture-driven conformance program using implicit `use charset`
-    with tempfile.TemporaryDirectory(prefix="burdin_charset_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="carrot_charset_") as tmp:
         pkg = Path(tmp) / "app"
         (pkg / "src").mkdir(parents=True)
-        (pkg / "burdin.toml").write_text(
+        (pkg / "carrot.toml").write_text(
             '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2027"\n',
             encoding="utf-8",
         )
-        (pkg / "src" / "main.bd").write_text(PROGRAM, encoding="utf-8")
+        (pkg / "src" / "main.ct").write_text(PROGRAM, encoding="utf-8")
 
         exe = pkg / ("app.exe" if os.name == "nt" else "app")
         build = run([driver, "build", str(pkg), "-o", str(exe)], cwd=pkg, env=env)
@@ -139,13 +139,13 @@ def main() -> int:
             f"build with `use charset` failed:\n{build.stdout}\n{build.stderr}",
         )
 
-        lock_path = pkg / "burdin.lock"
-        check(lock_path.exists(), "burdin.lock was not created")
+        lock_path = pkg / "carrot.lock"
+        check(lock_path.exists(), "carrot.lock was not created")
         if lock_path.exists():
             lock_text = lock_path.read_text(encoding="utf-8")
             check(
                 'name = "charset"' in lock_text and 'source = "official"' in lock_text,
-                f"burdin.lock did not pin charset as official:\n{lock_text}",
+                f"carrot.lock did not pin charset as official:\n{lock_text}",
             )
 
         check(exe.exists(), f"built executable missing at {exe}")

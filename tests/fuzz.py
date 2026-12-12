@@ -4,7 +4,7 @@
 Every CI job replays the committed corpus through `cargo test --workspace`; this script runs a longer
 session and is called by the scheduled `fuzz` job. A found panic is written to fuzz-out/crashes/ and the
 exit status is 1; the job uploads that directory as an artifact. Commit a found input under
-crates/burdin_fuzz/corpus/syntax/ together with its fix: the replay test then fails if the panic comes
+crates/carrot_fuzz/corpus/syntax/ together with its fix: the replay test then fails if the panic comes
 back.
 
 Usage: tests/fuzz.py [OPTIONS]
@@ -42,9 +42,9 @@ command = [
     "run",
     "--release",
     "-p",
-    "burdin_fuzz",
+    "carrot_fuzz",
     "--bin",
-    "burdin-fuzz-syntax",
+    "carrot-fuzz-syntax",
     "--",
     *arguments,
 ]

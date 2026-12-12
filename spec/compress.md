@@ -1,7 +1,7 @@
 # Compress
 
 The compress package (stage 3, issue #265; `packages/compress`). It is an ordinary official package (`spec/packages.md`,
-PKG15-PKG18) written entirely in Burdin, so this page says what each format accepts, produces, and reports, and which
+PKG15-PKG18) written entirely in Carrot, so this page says what each format accepts, produces, and reports, and which
 tests witness each rule. The rule IDs are CMP1-CMP18. The package documentation, `packages/compress/README.md`,
 repeats the decisions for users.
 
@@ -11,7 +11,7 @@ cases in `tests/s3_compress/`, or by the `test` items and documentation examples
 
 ## CMP1. Scope (decision)
 
-The package is pure Burdin and links no C library (issue #265 weighed wrapping zlib, libzstd, and the others: each is a
+The package is pure Carrot and links no C library (issue #265 weighed wrapping zlib, libzstd, and the others: each is a
 native dependency on every platform, and a C library's memory errors are outside what the compiler checks). It
 provides:
 
@@ -70,7 +70,7 @@ are `Corrupt`; input that ends inside a block is `Truncated`.
 Deflate64 (`deflate64.decompress`, `Deflate64Reader`), PKWARE's extension that zip method 9 uses, is the same decoder
 with a 64 KiB window, distance codes 30 and 31 (base distances 32,769 and 49,153, with 14 extra bits), and length code
 285 standing for 3 plus 16 extra bits instead of 258. There is no Deflate64 encoder. Witnessed by the vectors 7-Zip
-writes (`far.d64` holds a match 34,000 bytes back, which plain DEFLATE rejects) and the `test` items in `deflate64.bd`.
+writes (`far.d64` holds a match 34,000 bytes back, which plain DEFLATE rejects) and the `test` items in `deflate64.ct`.
 
 ## CMP6. DEFLATE encoding
 

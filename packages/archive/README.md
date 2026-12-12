@@ -1,10 +1,10 @@
 # archive
 
-ZIP, tar, and RAR archives in pure Burdin (issue #265; `spec/archive.md`). It is an official package: it ships with
+ZIP, tar, and RAR archives in pure Carrot (issue #265; `spec/archive.md`). It is an official package: it ships with
 the compiler, and `use archive` loads it with no manifest entry. It uses the `compress` package for the compressed
 entries and the `crypto` package for encrypted ones.
 
-```burdin
+```carrot
 use archive
 use archive.{RarReader, TarReader, TarWriter, ZipArchive, ZipWriter}
 ```
@@ -21,7 +21,7 @@ A tar archive is read and written through any `Read` or `Write`, so a `.tar.gz` 
 `GzipReader`. Every reader has `unpack(dir)`, which refuses an entry whose path would land outside `dir` (an absolute
 path, a drive letter, or `..`). Every failure is an `ArchiveError`.
 
-```burdin
+```carrot
 use archive
 use archive.{TarReader, ZipArchive, ZipWriter}
 use compress

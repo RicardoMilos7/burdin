@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Checks the `template` official package (stage 3, issue #546; spec/template.md).
 
-Needs a built driver (BURDIN selects it, like tests/run_tests.py). BURDIN_PACKAGES points at a copy of this
+Needs a built driver (CARROT selects it, like tests/run_tests.py). CARROT_PACKAGES points at a copy of this
 repository's `packages/` folder, so nothing touches an installed compiler.
 
 What it checks:
-  * `burdin test packages/template`, debug and release: the unit tests and the doc tests;
+  * `carrot test packages/template`, debug and release: the unit tests and the doc tests;
   * the cases in tests/template/cases: each folder holds a `main.txt` (plain text) or `main.html` (HTML, escaped by
     context) with the templates it includes and extends, an optional `data.json` for the context, and an optional
     `lenient` marker (undefined variables print as nothing). The driver renders `main.*` and prints the result, or
@@ -13,7 +13,7 @@ What it checks:
   * the escaping corpus: every payload in tests/template/cases/xss/payloads.json is rendered into text, quoted and
     unquoted attributes, URLs, a script and a style, and the output is scanned as HTML for a script, an event handler
     attribute, or a `javascript:` URL (TP8);
-  * `use template` loads the package with no manifest entry, and `burdin.lock` pins it (and `html` and `json`, which
+  * `use template` loads the package with no manifest entry, and `carrot.lock` pins it (and `html` and `json`, which
     it uses) as official.
 
 `--bless` rewrites the `expected` files from the compiler's output; review the diff before committing.
@@ -118,7 +118,7 @@ def render(directory) -> str:
 c.check_files()
 c.run_package_tests()
 
-with harness.temporary_dir("burdin-template-") as work:
+with harness.temporary_dir("carrot-template-") as work:
     if c.build_driver(work):
         cases = sorted(p for p in CASES.iterdir() if p.is_dir() and p.name != "xss")
         c.check(len(cases) >= 35, f"tests/template/cases has {len(cases)} cases, wanted at least 35")

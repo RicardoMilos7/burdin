@@ -9,19 +9,19 @@ a plain `if`, the unrolled reflection loop, and `embed`. This page is the exact 
 ## CE1. The engine: the typed tree, interpreted (decision, issue #158)
 
 The compiler does **not** introduce a separate MIR so that compile-time behavior matches compiled behavior. The
-engine is an interpreter over the checked typed tree (`burdin_tir`), in its own crate, `burdin_interp`, which depends
-only on `burdin_tir` and `burdin_diag`. It runs after the memory checks and before code generation:
+engine is an interpreter over the checked typed tree (`carrot_tir`), in its own crate, `carrot_interp`, which depends
+only on `carrot_tir` and `carrot_diag`. It runs after the memory checks and before code generation:
 
 ```
-burdin_syntax -> burdin_sema -> burdin_check -> burdin_interp -> burdin_codegen
+carrot_syntax -> carrot_sema -> carrot_check -> carrot_interp -> carrot_codegen
 ```
 
-The same interpreter evaluates `const` and `static` initializers (CE2), the compile-time conditions of CE4, `burdin
-repl`, and `burdin test --interpret`. The reasons, recorded so the decision can be revisited:
+The same interpreter evaluates `const` and `static` initializers (CE2), the compile-time conditions of CE4, `carrot
+repl`, and `carrot test --interpret`. The reasons, recorded so the decision can be revisited:
 
 - Code generation reads the typed tree directly and is the larger half of the compiler. A MIR would mean lowering
   every construct twice (tree to MIR, MIR to LLVM) and moving drop elaboration and the parameter checks, which are
-  already correct over the tree. Issue #159 (introduce `burdin_mir`) is closed as not chosen; a MIR stays on the
+  already correct over the tree. Issue #159 (introduce `carrot_mir`) is closed as not chosen; a MIR stays on the
   "when wanted" list.
 - The interpreter shares the memory rules instead of re-deriving them: it only runs programs the memory checks
   accepted, it reads the tree's own ownership facts (parameter conventions, `own` parameters, owned and view
@@ -127,8 +127,8 @@ Rules:
   `Family`, `Vendor`, `Env`, `Endian`, `Profile`) are in the prelude like every other standard type.
 - A fact is a constant: calling one (`target.os()`) is E0003, with a machine-applicable suggestion that removes the
   parentheses; assigning one is E0005; a name the module does not declare is E0002.
-- `build.profile` is a `Profile`: `Dev`, `Release`, `Test`, or `Bench` for the four built-in profiles (`burdin build`
-  and `run` use `dev`, `--release` `release`, `burdin test` `test`, `burdin bench` `bench`), and `Custom` for a
+- `build.profile` is a `Profile`: `Dev`, `Release`, `Test`, or `Bench` for the four built-in profiles (`carrot build`
+  and `run` use `dev`, `--release` `release`, `carrot test` `test`, `carrot bench` `bench`), and `Custom` for a
   profile a manifest declares, whatever it inherits. `build.profile_name` is the profile's name as `--profile` spells
   it (`"staging"`). The enum has no payload because an enum cannot hold a `str` (E0120), so a condition on a custom
   profile reads `build.profile == Profile.Custom && build.profile_name == "staging"`. A tool that resolves no profile
@@ -136,13 +136,13 @@ Rules:
 - `build.debug` is the profile's `debug-assertions` setting: `true` for `dev` and `test`, `false` for `release` and
   `bench`, and what a custom profile sets or inherits. A per-package `debug-assertions` override changes which
   `debug_assert` calls run in that package, not the constant.
-- The facts are evaluated on the host but report the target, so `burdin check --target <triple>` checks the program as
+- The facts are evaluated on the host but report the target, so `carrot check --target <triple>` checks the program as
   it is for that platform. A different `--target`, profile, or feature set is a different build of the same source.
 
-Tests: `m20_const/const_if_platform.bd`, `const_target_values.bd`, `const_target_facts.bd`, `build_debug_on.bd`,
-`build_debug_off.bd`, `build_profile_dev.bd`, `build_profile_release.bd`, `build_profile_test.bd`,
-`target_fact_misuse.bd`, `suggest_target_fact_call.bd`; `tests/check_cross.py` (XC2);
-`s3_bench/build_profile_bench.bd`; `tests/check_profiles.py` (a custom profile); `tests/check_features.py` (the
+Tests: `m20_const/const_if_platform.ct`, `const_target_values.ct`, `const_target_facts.ct`, `build_debug_on.ct`,
+`build_debug_off.ct`, `build_profile_dev.ct`, `build_profile_release.ct`, `build_profile_test.ct`,
+`target_fact_misuse.ct`, `suggest_target_fact_call.ct`; `tests/check_cross.py` (XC2);
+`s3_bench/build_profile_bench.ct`; `tests/check_profiles.py` (a custom profile); `tests/check_features.py` (the
 `features` constants).
 
 ## CE5. Reflection loops
@@ -188,7 +188,7 @@ program.
 
 Every evaluation has a budget of steps: each evaluated expression, statement, loop iteration, and call is one step,
 and every element a `String`, `List`, or `Map` allocates is one more, so the budget bounds memory as well as time.
-The default is 10,000,000 steps per `const` and per compile-time condition; `burdin build`, `run`, and `test` accept
+The default is 10,000,000 steps per `const` and per compile-time condition; `carrot build`, `run`, and `test` accept
 `--const-steps N` to change it. Exceeding the budget is E0225 at the `const`. The same code covers a call depth beyond
 512 nested compile-time calls.
 
@@ -232,7 +232,7 @@ so the purity rule (CE6) is untouched.
   `[u8; N]`.
 - A file that is missing, a directory, or unreadable is E0240 at the path, naming the file; the build stops without
   a crash.
-- The compiler records every file `embed` read as an input of the build: `burdin build --emit-deps <file>` writes them,
+- The compiler records every file `embed` read as an input of the build: `carrot build --emit-deps <file>` writes them,
   one path per line, in the order they were first read, so a build system can rebuild when one changes.
 
 ```
@@ -277,9 +277,9 @@ fn pack<T>(x: T): [u8; 8] {
   evaluated once per instance, like an assertion in a generic body, but a false one is E0253 at the **call** that
   made the instance, and a panic is E0222 there.
 
-Tests: `m20_const/const_assert.bd` (passing assertions at module level, in a body, and per instance),
-`const_assert_invalid.bd` (E0226 with and without a message, in a body and in a failing instance, and E0224), and
-`const_assert_types.bd` (E0003, and E0002 for a local).
+Tests: `m20_const/const_assert.ct` (passing assertions at module level, in a body, and per instance),
+`const_assert_invalid.ct` (E0226 with and without a message, in a body and in a failing instance, and E0224), and
+`const_assert_types.ct` (E0003, and E0002 for a local).
 
 ## Diagnostics
 

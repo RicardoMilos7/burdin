@@ -3,7 +3,7 @@
 What the network database drivers share (stage 3, issue #269; `spec/databases.md`, DB9). `use dbnet` loads it; it is
 meant for drivers, not programs.
 
-```burdin
+```carrot
 use dbnet.{Stream, TlsMode, TlsOptions}
 
 fn open(host: str): Stream {

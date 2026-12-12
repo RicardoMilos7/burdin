@@ -1,26 +1,26 @@
 #!/usr/bin/env python3
-"""Checks `burdin lsp` from the driver and the editor files (stage 3, issue #242; spec/lsp.md).
+"""Checks `carrot lsp` from the driver and the editor files (stage 3, issue #242; spec/lsp.md).
 
-The JSON-RPC integration tests of the server are `cargo test -p burdin_lsp`; they start the crate's own `burdin-lsp`
+The JSON-RPC integration tests of the server are `cargo test -p carrot_lsp`; they start the crate's own `carrot-lsp`
 binary, which cannot run tests because it has no back end. This script covers what needs the real driver and what is
 not Rust.
 
-Needs a built driver for the second part. BURDIN selects it, like tests/run_tests.py.
+Needs a built driver for the second part. CARROT selects it, like tests/run_tests.py.
 
 What it checks:
   * the editor files (LS20): the VS Code manifest, grammar, and language configuration parse; the extension starts
-    `burdin lsp`; the settings it declares are exactly the ones spec/lsp.md (LS5) lists; the grammar's keywords are
-    exactly the lexer's (crates/burdin_syntax/src/token.rs), the reserved word included; the Zed extension's manifest
-    declares the `burdin` server for the `Burdin` language, the language takes `.bd` files, the extension starts
-    `burdin lsp` from `PATH`, and it pins `zed_extension_api` in a workspace of its own; the tree-sitter grammar's
+    `carrot lsp`; the settings it declares are exactly the ones spec/lsp.md (LS5) lists; the grammar's keywords are
+    exactly the lexer's (crates/carrot_syntax/src/token.rs), the reserved word included; the Zed extension's manifest
+    declares the `carrot` server for the `Carrot` language, the language takes `.ct` files, the extension starts
+    `carrot lsp` from `PATH`, and it pins `zed_extension_api` in a workspace of its own; the tree-sitter grammar's
     keywords are exactly the lexer's, its generated `src/` is present and not older than `grammar.js`, every node and
     field the queries name exists, and Zed's `highlights.scm` is a copy of the grammar's and is declared at a commit;
-  * `burdin lsp` (LS1, LS2): it initializes, publishes the diagnostics of an opened file with an error, and exits 0
+  * `carrot lsp` (LS1, LS2): it initializes, publishes the diagnostics of an opened file with an error, and exits 0
     after shutdown and exit; an unknown argument is a usage error (exit status 2);
   * the capabilities (LS18, LS22-LS24): type definition, resolving completion items and code actions, formatting as
     the user types, the file renames, and the refactoring commands are announced by the driver's server;
   * the test lenses (LS19): the lens above a passing test runs it through `workspace/executeCommand` with the real
-    `burdin test`, the answer counts it as passed, and the next lenses show `✓ passed`; the lens of a file runs every
+    `carrot test`, the answer counts it as passed, and the next lenses show `✓ passed`; the lens of a file runs every
     test, a failing one included, and the failing test's lens shows `✗ failed` with the reason.
 """
 
@@ -54,7 +54,7 @@ def check(condition: bool, message: str) -> bool:
 ROOT = harness.ROOT
 EDITOR = ROOT / "editors" / "vscode"
 ZED = ROOT / "editors" / "zed"
-TREE_SITTER = ROOT / "editors" / "tree-sitter-burdin"
+TREE_SITTER = ROOT / "editors" / "tree-sitter-carrot"
 SETTINGS = [
     "inlayHints.types",
     "inlayHints.parameterNames",
@@ -78,7 +78,7 @@ def load_json(path: Path):
 
 
 def lexer_keywords() -> set:
-    source = harness.read_text(ROOT / "crates" / "burdin_syntax" / "src" / "token.rs")
+    source = harness.read_text(ROOT / "crates" / "carrot_syntax" / "src" / "token.rs")
     body = source[source.index("pub fn keyword(") :]
     body = body[: body.index("_ => return None")]
     return set(re.findall(r'"([A-Za-z]+)" =>', body))
@@ -95,27 +95,32 @@ def grammar_keywords(grammar) -> set:
 
 def check_editor_files() -> None:
     manifest = load_json(EDITOR / "package.json")
-    grammar = load_json(EDITOR / "syntaxes" / "burdin.tmLanguage.json")
+    grammar = load_json(EDITOR / "syntaxes" / "carrot.tmLanguage.json")
     configuration = load_json(EDITOR / "language-configuration.json")
     extension = harness.read_text(EDITOR / "extension.js")
     check(configuration is not None, "language-configuration.json does not parse")
     if manifest is not None:
         declared = set(manifest["contributes"]["configuration"]["properties"])
-        expected = {f"burdin.{s}" for s in SETTINGS}
+        expected = {f"carrot.{s}" for s in SETTINGS}
         check(declared == expected, f"package.json settings {sorted(declared)} are not LS5's {sorted(expected)}")
         languages = manifest["contributes"]["languages"]
-        check(any(".bd" in l.get("extensions", []) for l in languages), "package.json: no language for `.bd`")
+        check(any(".ct" in l.get("extensions", []) for l in languages), "package.json: no language for `.ct`")
+        check((EDITOR / manifest.get("icon", "")).is_file(), "package.json: extension icon is missing")
+        carrot_language = next((language for language in languages if language.get("id") == "carrot"), {})
+        for theme in ("light", "dark"):
+            icon = carrot_language.get("icon", {}).get(theme, "")
+            check(bool(icon) and (EDITOR / icon).is_file(), f"package.json: {theme} language icon is missing")
         grammars = manifest["contributes"]["grammars"]
         check(
-            any((EDITOR / g["path"]).is_file() and g["scopeName"] == "source.burdin" for g in grammars),
+            any((EDITOR / g["path"]).is_file() and g["scopeName"] == "source.carrot" for g in grammars),
             "package.json: the grammar is missing",
         )
         commands = {c["command"] for c in manifest["contributes"]["commands"]}
-        check({"burdin.run", "burdin.debug", "burdin.searchReplace", "burdin.changeSignature", "burdin.moveItem"} <= commands, f"package.json: the client commands are missing: {commands}")
+        check({"carrot.run", "carrot.debug", "carrot.searchReplace", "carrot.changeSignature", "carrot.moveItem"} <= commands, f"package.json: the client commands are missing: {commands}")
         dependency = manifest.get("dependencies", {}).get("vscode-languageclient", "")
         check(re.fullmatch(r"\d+\.\d+\.\d+", dependency) is not None, f"vscode-languageclient is not pinned: {dependency!r}")
-    check('args: ["lsp"]' in extension, "extension.js does not start `burdin lsp`")
-    for command in ("burdin.run", "burdin.debug", "burdin.searchReplace", "burdin.changeSignature", "burdin.moveItem"):
+    check('args: ["lsp"]' in extension, "extension.js does not start `carrot lsp`")
+    for command in ("carrot.run", "carrot.debug", "carrot.searchReplace", "carrot.changeSignature", "carrot.moveItem"):
         check(f'registerCommand("{command}"' in extension, f"extension.js does not implement `{command}`")
     spec = harness.read_text(ROOT / "spec" / "lsp.md")
     for setting in SETTINGS:
@@ -140,36 +145,36 @@ def toml_value(text: str, table: str, key: str):
 
 def check_zed_files() -> None:
     manifest = harness.read_text(ZED / "extension.toml")
-    check(toml_value(manifest, "", "id") == '"burdin"', "editors/zed/extension.toml: the id is not `burdin`")
+    check(toml_value(manifest, "", "id") == '"carrot"', "editors/zed/extension.toml: the id is not `carrot`")
     check(toml_value(manifest, "", "schema_version") == "1", "editors/zed/extension.toml: schema_version is not 1")
     check(
-        toml_value(manifest, "language_servers.burdin", "languages") == '["Burdin"]',
-        "editors/zed/extension.toml: no `burdin` language server for the `Burdin` language",
+        toml_value(manifest, "language_servers.carrot", "languages") == '["Carrot"]',
+        "editors/zed/extension.toml: no `carrot` language server for the `Carrot` language",
     )
-    language = harness.read_text(ZED / "languages" / "burdin" / "config.toml")
-    check(toml_value(language, "", "name") == '"Burdin"', "editors/zed: the language is not named `Burdin`")
-    check(toml_value(language, "", "path_suffixes") == '["bd"]', "editors/zed: the language does not take `.bd` files")
+    language = harness.read_text(ZED / "languages" / "carrot" / "config.toml")
+    check(toml_value(language, "", "name") == '"Carrot"', "editors/zed: the language is not named `Carrot`")
+    check(toml_value(language, "", "path_suffixes") == '["ct"]', "editors/zed: the language does not take `.ct` files")
     cargo = harness.read_text(ZED / "Cargo.toml")
     check("\n[workspace]\n" in cargo, "editors/zed/Cargo.toml: not a workspace of its own")
     pin = toml_value(cargo, "dependencies", "zed_extension_api") or ""
     check(re.fullmatch(r'"=\d+\.\d+\.\d+"', pin) is not None, f"zed_extension_api is not pinned: {pin!r}")
     check((ZED / "Cargo.lock").is_file(), "editors/zed/Cargo.lock is missing")
     source = harness.read_text(ZED / "src" / "lib.rs")
-    check('const SERVER: &str = "burdin";' in source, "editors/zed/src/lib.rs: the server is not `burdin`")
-    check("worktree.which(SERVER)" in source, "editors/zed/src/lib.rs: does not find `burdin` on PATH")
-    check('vec!["lsp".to_string()]' in source, "editors/zed/src/lib.rs: does not start `burdin lsp`")
-    check('json!({ "burdin":' in source, "editors/zed/src/lib.rs: the workspace configuration is not under `burdin`")
-    check(toml_value(language, "", "grammar") == '"burdin"', "editors/zed: the language does not use the `burdin` grammar")
+    check('const SERVER: &str = "carrot";' in source, "editors/zed/src/lib.rs: the server is not `carrot`")
+    check("worktree.which(SERVER)" in source, "editors/zed/src/lib.rs: does not find `carrot` on PATH")
+    check('vec!["lsp".to_string()]' in source, "editors/zed/src/lib.rs: does not start `carrot lsp`")
+    check('json!({ "carrot":' in source, "editors/zed/src/lib.rs: the workspace configuration is not under `carrot`")
+    check(toml_value(language, "", "grammar") == '"carrot"', "editors/zed: the language does not use the `carrot` grammar")
     check(
-        toml_value(manifest, "grammars.burdin", "path") == '"editors/tree-sitter-burdin"',
-        "editors/zed/extension.toml: the `burdin` grammar is not editors/tree-sitter-burdin",
+        toml_value(manifest, "grammars.carrot", "path") == '"editors/tree-sitter-carrot"',
+        "editors/zed/extension.toml: the `carrot` grammar is not editors/tree-sitter-carrot",
     )
-    rev = toml_value(manifest, "grammars.burdin", "rev") or ""
+    rev = toml_value(manifest, "grammars.carrot", "rev") or ""
     check(re.fullmatch(r'"[0-9a-f]{40}"', rev) is not None, f"editors/zed/extension.toml: the grammar's rev is not a commit: {rev!r}")
     check(
-        harness.read_text(ZED / "languages" / "burdin" / "highlights.scm")
+        harness.read_text(ZED / "languages" / "carrot" / "highlights.scm")
         == harness.read_text(TREE_SITTER / "queries" / "highlights.scm"),
-        "editors/zed/languages/burdin/highlights.scm is not a copy of editors/tree-sitter-burdin/queries/highlights.scm",
+        "editors/zed/languages/carrot/highlights.scm is not a copy of editors/tree-sitter-carrot/queries/highlights.scm",
     )
 
 
@@ -184,7 +189,7 @@ def check_tree_sitter_files() -> None:
     grammar = harness.read_text(TREE_SITTER / "grammar.js")
     lexer, ours = lexer_keywords(), tree_sitter_keywords(grammar)
     check(ours == lexer, f"grammar.js keywords differ from the lexer's: missing {sorted(lexer - ours)}, extra {sorted(ours - lexer)}")
-    check((TREE_SITTER / "src" / "parser.c").is_file(), "editors/tree-sitter-burdin/src/parser.c is missing")
+    check((TREE_SITTER / "src" / "parser.c").is_file(), "editors/tree-sitter-carrot/src/parser.c is missing")
     generated = load_json(TREE_SITTER / "src" / "grammar.json")
     nodes = load_json(TREE_SITTER / "src" / "node-types.json")
     if generated is None or nodes is None:
@@ -193,7 +198,7 @@ def check_tree_sitter_files() -> None:
     check(lexer <= strings, f"src/grammar.json is older than grammar.js (regenerate it): missing {sorted(lexer - strings)}")
     named = {n["type"] for n in nodes if n["named"]}
     fields = {f for n in nodes for f in n.get("fields", {})}
-    queries = sorted((TREE_SITTER / "queries").glob("*.scm")) + sorted((ZED / "languages" / "burdin").glob("*.scm"))
+    queries = sorted((TREE_SITTER / "queries").glob("*.scm")) + sorted((ZED / "languages" / "carrot").glob("*.scm"))
     check(len(queries) >= 6, f"the tree-sitter queries are missing: {[q.name for q in queries]}")
     for query in queries:
         text = re.sub(r'"(?:[^"\\]|\\.)*"', '""', harness.read_text(query))
@@ -206,11 +211,11 @@ def check_tree_sitter_files() -> None:
 
 
 class Server:
-    """`burdin lsp` as a child process, with a reader thread."""
+    """`carrot lsp` as a child process, with a reader thread."""
 
-    def __init__(self, burdin: str, cwd: Path):
+    def __init__(self, carrot: str, cwd: Path):
         self.process = subprocess.Popen(
-            [burdin, "lsp"], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+            [carrot, "lsp"], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
         )
         self.messages = queue.Queue()
         self.kept = []
@@ -288,26 +293,26 @@ def execute(server: Server, lens: dict) -> dict:
     return server.request("workspace/executeCommand", {"command": command["command"], "arguments": command["arguments"]})
 
 
-def check_server(burdin: str) -> None:
-    usage = harness.run([burdin, "lsp", "--bogus"])
-    check(usage.returncode == 2, f"`burdin lsp --bogus` exited {usage.returncode}, expected 2")
+def check_server(carrot: str) -> None:
+    usage = harness.run([carrot, "lsp", "--bogus"])
+    check(usage.returncode == 2, f"`carrot lsp --bogus` exited {usage.returncode}, expected 2")
 
-    fixture = ROOT / "crates" / "burdin_lsp" / "tests" / "fixtures" / "geometry"
-    with harness.temporary_dir("burdin-lsp-") as work:
+    fixture = ROOT / "crates" / "carrot_lsp" / "tests" / "fixtures" / "geometry"
+    with harness.temporary_dir("carrot-lsp-") as work:
         package = work / "geometry"
         shutil.copytree(fixture, package)
-        main = package / "src" / "main.bd"
+        main = package / "src" / "main.ct"
         text = harness.read_text(main) + '\ntest "fails" {\n    assert_eq(total(2, 2), 5)?\n}\n'
         harness.write_text(main, text)
 
-        server = Server(burdin, work)
+        server = Server(carrot, work)
         initialized = server.request(
             "initialize",
             {
                 "processId": None,
                 "capabilities": {"window": {"workDoneProgress": True}},
                 "workspaceFolders": [{"uri": uri(package), "name": "geometry"}],
-                "initializationOptions": {"path": burdin, "diagnostics": {"debounceMs": 10}},
+                "initializationOptions": {"path": carrot, "diagnostics": {"debounceMs": 10}},
             },
         )
         check("result" in initialized, f"initialize failed: {initialized}")
@@ -320,11 +325,11 @@ def check_server(burdin: str) -> None:
         rename = announced.get("workspace", {}).get("fileOperations", {})
         check("willRename" in rename and "didRename" in rename, f"file operations are {rename}")
         commands = announced.get("executeCommandProvider", {}).get("commands", [])
-        for command in ["burdin.searchReplace", "burdin.changeSignature", "burdin.moveItem"]:
+        for command in ["carrot.searchReplace", "carrot.changeSignature", "carrot.moveItem"]:
             check(command in commands, f"the command {command} is not announced: {commands}")
         server.notify("initialized", {})
         broken = text.replace('let label = "área"', 'let label: i32 = "área"')
-        document = {"uri": uri(main), "languageId": "burdin", "version": 1, "text": broken}
+        document = {"uri": uri(main), "languageId": "carrot", "version": 1, "text": broken}
         server.notify("textDocument/didOpen", {"textDocument": document})
         published = server.wait_for("textDocument/publishDiagnostics", lambda p: p["uri"] == uri(main))
         codes = [d.get("code") for d in published["diagnostics"]]
@@ -340,10 +345,10 @@ def check_server(burdin: str) -> None:
         lenses = server.request("textDocument/codeLens", {"textDocument": {"uri": uri(main)}}).get("result") or []
         titles = lens_titles(lenses)
         check(titles[:1] == ["▶ Run 3 tests in file"], f"the lenses are {titles}")
-        one = next((l for l in lenses if l["command"]["command"] == "burdin.runTest"), None)
-        if check(one is not None, "no `burdin.runTest` lens"):
+        one = next((l for l in lenses if l["command"]["command"] == "carrot.runTest"), None)
+        if check(one is not None, "no `carrot.runTest` lens"):
             argv = one["command"]["arguments"][0]["argv"]
-            check(argv[0] == burdin and argv[1] == "test" and argv[3:] == ["--exact", "total adds"], f"the lens runs {argv}")
+            check(argv[0] == carrot and argv[1] == "test" and argv[3:] == ["--exact", "total adds"], f"the lens runs {argv}")
             ran = execute(server, one)
             result = ran.get("result") or {}
             check(
@@ -364,15 +369,15 @@ def check_server(burdin: str) -> None:
         failed = [t for t in lens_titles(lenses) if t.startswith("✗ failed")]
         check(len(failed) == 1, f"the failing test has no `✗ failed` lens: {lens_titles(lenses)}")
         code = server.exit_code()
-        check(code == 0, f"`burdin lsp` exited {code} after shutdown and exit, expected 0")
+        check(code == 0, f"`carrot lsp` exited {code} after shutdown and exit, expected 0")
 
 
 check_editor_files()
 check_zed_files()
 check_tree_sitter_files()
-check_server(harness.require_burdin())
+check_server(harness.require_carrot())
 
-print(f"Checked `burdin lsp` and the editor files ({checks} checks)")
+print(f"Checked `carrot lsp` and the editor files ({checks} checks)")
 
 if harness.report_problems(problems):
     sys.exit(1)

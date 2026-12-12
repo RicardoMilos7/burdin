@@ -1,4 +1,4 @@
-/* Unions, and the structs whose layout Burdin cannot spell field by field. */
+/* Unions, and the structs whose layout Carrot cannot spell field by field. */
 #include <stdint.h>
 
 union Number {

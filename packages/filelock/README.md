@@ -1,11 +1,11 @@
 # `filelock`
 
-Advisory file locks (issue #594). It is an official package: use it with `use filelock`; no `burdin.toml` entry is
+Advisory file locks (issue #594). It is an official package: use it with `use filelock`; no `carrot.toml` entry is
 needed. The behavior is `spec/filelock.md`.
 
 ## Usage
 
-```burdin
+```carrot
 use filelock.{FileLock, LockMode}
 
 fn main() {

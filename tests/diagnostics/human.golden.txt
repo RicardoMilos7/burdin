@@ -1,5 +1,5 @@
 error[E0100]: use of moved value `t`
-  --> tests/diagnostics/multi.bd:18:13
+  --> tests/diagnostics/multi.ct:18:13
    |
 16 |     let t = Thing { id: 1 }
    |         - `t` is declared here
@@ -10,11 +10,11 @@ error[E0100]: use of moved value `t`
    |
    = note: spec/memory-rules.md, MV1: moving a non-Copy value transfers
            ownership
-   = help: run `burdin check --explain` to trace the path to this error
+   = help: run `carrot check --explain` to trace the path to this error
 
 error[E0003]: this parameter of `bump` borrows its argument exclusively:
     expected `&mut Counter`, found `Counter`
-  --> tests/diagnostics/multi.bd:20:10
+  --> tests/diagnostics/multi.ct:20:10
    |
 20 |     bump(c)
    |          ^ write `&mut` to borrow it
@@ -26,10 +26,10 @@ help: borrow the argument exclusively
    |
 
 error[E0003]: expected `i32`, found `str`
-  --> tests/diagnostics/multi.bd:21:18
+  --> tests/diagnostics/multi.ct:21:18
    |
 21 |     let s: i32 = "añ𝄞"
    |                  ^^^^^ found `str`
    |
-error: could not check tests/diagnostics/multi.bd (3 errors)
-note: for an explanation of an error code, run `burdin explain <code>`
+error: could not check tests/diagnostics/multi.ct (3 errors)
+note: for an explanation of an error code, run `carrot explain <code>`

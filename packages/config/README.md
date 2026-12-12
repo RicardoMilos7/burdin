@@ -1,6 +1,6 @@
 # `config`
 
-Declarative layered configuration loading for Burdin (issue #542).
+Declarative layered configuration loading for Carrot (issue #542).
 
 Merges configuration from defaults, files (TOML, JSON, YAML, INI, `.env`), environment variables, and CLI flags into typed structs via `derive Config, Deserialize`.
 
@@ -16,7 +16,7 @@ Merges configuration from defaults, files (TOML, JSON, YAML, INI, `.env`), envir
 
 ## Example
 
-```burdin
+```carrot
 use config.{Config, Field}
 use std.serialize.rename
 

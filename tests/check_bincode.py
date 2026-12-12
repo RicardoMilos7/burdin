@@ -35,20 +35,20 @@ def run(cmd: list[str], cwd: Path | None = None, env: dict[str, str] | None = No
 
 
 def main() -> None:
-    burdin = harness.require_burdin()
+    carrot = harness.require_carrot()
     env = os.environ.copy()
-    env["BURDIN_PACKAGES"] = str(PACKAGES)
+    env["CARROT_PACKAGES"] = str(PACKAGES)
 
     # 1. Manifest, source, README, and benchmark presence
-    manifest_text = harness.read_text(PACKAGES / "bincode" / "burdin.toml")
+    manifest_text = harness.read_text(PACKAGES / "bincode" / "carrot.toml")
     check(re.search(r'^name = "bincode"$', manifest_text, re.M) is not None, 'packages/bincode must declare `name = "bincode"`')
-    check((PACKAGES / "bincode" / "src" / "bincode.bd").is_file(), "packages/bincode has no src/bincode.bd")
+    check((PACKAGES / "bincode" / "src" / "bincode.ct").is_file(), "packages/bincode has no src/bincode.ct")
     readme_text = harness.read_text(PACKAGES / "bincode" / "README.md")
     check("## Benchmarks" in readme_text, "packages/bincode/README.md must include a ## Benchmarks section")
-    check((PACKAGES / "bincode" / "benches" / "bench.bd").is_file(), "packages/bincode has no benches/bench.bd")
+    check((PACKAGES / "bincode" / "benches" / "bench.ct").is_file(), "packages/bincode has no benches/bench.ct")
 
     # 2. Package unit tests & doc tests
-    run([str(burdin), "test", str(PACKAGES / "bincode")], env=env)
+    run([str(carrot), "test", str(PACKAGES / "bincode")], env=env)
 
     # 3. Fixture-driven wire-format & round-trip test via implicit `use bincode`
     vectors_path = FIXTURES / "vectors.txt"
@@ -190,16 +190,16 @@ fn main() {
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
-        prog = tmp_path / "main.bd"
+        prog = tmp_path / "main.ct"
         prog.write_text(program, encoding="utf-8")
-        proc = run([str(burdin), "run", str(prog)], env=env)
+        proc = run([str(carrot), "run", str(prog)], env=env)
         check(proc.stdout.strip() == "ok", f"expected 'ok', got {proc.stdout!r}")
-        proc_rel = run([str(burdin), "run", "--release", str(prog)], env=env)
+        proc_rel = run([str(carrot), "run", "--release", str(prog)], env=env)
         check(proc_rel.stdout.strip() == "ok", f"release expected 'ok', got {proc_rel.stdout!r}")
 
         # 4. Doc generation includes the Benchmarks section from README.md
         doc_out = tmp_path / "doc"
-        run([str(burdin), "doc", str(PACKAGES / "bincode"), "-o", str(doc_out)], env=env)
+        run([str(carrot), "doc", str(PACKAGES / "bincode"), "-o", str(doc_out)], env=env)
         index_html = harness.read_text(doc_out / "index.html")
         check("Benchmarks" in index_html, "generated docs index.html does not include Benchmarks section from README.md")
 

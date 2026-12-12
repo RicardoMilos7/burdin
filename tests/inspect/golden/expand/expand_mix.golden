@@ -1,4 +1,4 @@
-// What `burdin expand` rewrites in one small program: a constant, a built-in derive, an operator, a default and a
+// What `carrot expand` rewrites in one small program: a constant, a built-in derive, an operator, a default and a
 // named argument, an extension call, a constant used in an expression and an `if` on a constant (spec/inspect.md, INS1-INS6).
 
 const SIZE: usize = 64

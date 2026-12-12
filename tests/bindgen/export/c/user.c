@@ -1,4 +1,4 @@
-/* Calls the Burdin exports through the generated header and reports what it saw. */
+/* Calls the Carrot exports through the generated header and reports what it saw. */
 #include <stdio.h>
 #include <string.h>
 
@@ -20,7 +20,7 @@ int run_c(void) {
     printf("segment_dx = %d\n", segment_dx(&s));
     fill(buffer, 4, 7);
     printf("fill = %d%d%d%d\n", buffer[0], buffer[1], buffer[2], buffer[3]);
-    char name[] = "burdin";
+    char name[] = "carrot";
     printf("name_length = %zu\n", name_length(name));
     printf("version = %d, offset = %d, name = %s", LIB_VERSION, LIB_OFFSET, LIB_NAME);
     printf("big = %llu\n", (unsigned long long)LIB_BIG);

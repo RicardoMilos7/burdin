@@ -1,10 +1,10 @@
 ---
 title: Coming from Go
-description: How Go's structs, interfaces, errors, and goroutines map onto Burdin, and where Burdin is stricter.
+description: How Go's structs, interfaces, errors, and goroutines map onto Carrot, and where Carrot is stricter.
 ---
 
-Go and Burdin share a lot of taste: small structs, methods on types, explicit errors, and concurrency with lightweight
-units of work. The biggest differences are in memory and in errors. Burdin has no garbage collector, so the compiler
+Go and Carrot share a lot of taste: small structs, methods on types, explicit errors, and concurrency with lightweight
+units of work. The biggest differences are in memory and in errors. Carrot has no garbage collector, so the compiler
 decides when every value is freed. It has no `nil` in ordinary code, and failures are values checked by the compiler, not
 pairs that you must remember to test.
 
@@ -44,9 +44,9 @@ func main() {
 }
 ```
 
-Burdin:
+Carrot:
 
-```burdin
+```carrot
 struct Stack {
     items: List<i32>
 }
@@ -81,7 +81,7 @@ value is still a value; a method call borrows it as the receiver says, so no `&`
 
 ## Vocabulary
 
-| Go | Burdin | Notes |
+| Go | Carrot | Notes |
 | --- | --- | --- |
 | `:=` | `let` | Declarations need `let`. |
 | `var x int` | `let mut x: i32` | |
@@ -116,10 +116,10 @@ value is still a value; a method call borrows it as the receiver says, so no `&`
 
 ## Errors
 
-Go returns errors as a second value and expects you to check them. Burdin returns a `Result`, and the compiler will not let
+Go returns errors as a second value and expects you to check them. Carrot returns a `Result`, and the compiler will not let
 you ignore it. A function that can fail says so in its return type, and the caller decides how to handle it:
 
-```burdin
+```carrot
 error enum ConfigError {
     Missing(String) "missing key {0}"
     Parse(ParseIntError) from "not a number: {0}"
@@ -146,9 +146,9 @@ The `from` in the error enum does the wrapping that Go programmers write by hand
 
 ## Interfaces
 
-In Go, a type satisfies an interface just by having its methods. In Burdin, the type says so in a block:
+In Go, a type satisfies an interface just by having its methods. In Carrot, the type says so in a block:
 
-```burdin
+```carrot
 interface Speaker {
     fn speak(&self): String
 }
@@ -178,7 +178,7 @@ The explicit form costs one line per pair, and it makes "what can this type do" 
 
 ## Memory without a collector
 
-Go allocates on the heap whenever a value escapes, and the collector frees it later. Burdin decides at compile time:
+Go allocates on the heap whenever a value escapes, and the collector frees it later. Carrot decides at compile time:
 
 - A value lives in the scope that declares it, and it is freed when that scope ends.
 - Passing a value to a function moves it there, unless its type is `Copy`. To lend it instead, the parameter is `&T` or
@@ -193,7 +193,7 @@ Go allocates on the heap whenever a value escapes, and the collector frees it la
 
 A goroutine is a task. The closure runs on a pool of worker threads, and `join()` waits for its result:
 
-```burdin
+```carrot
 fn main() {
     let results = Channel<i32>.unbounded()
     let out = results.clone()

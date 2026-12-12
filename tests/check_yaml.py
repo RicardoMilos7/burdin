@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks the `yaml` official package (stage 3, issue #258; spec/serialization.md).
 
-Needs a built driver (BURDIN selects it, like tests/run_tests.py). BURDIN_PACKAGES points at a copy of this
+Needs a built driver (CARROT selects it, like tests/run_tests.py). CARROT_PACKAGES points at a copy of this
 repository's `packages/` folder, so nothing touches an installed compiler.
 
 What it checks:
@@ -13,7 +13,7 @@ What it checks:
     an alias bomb and a document nested past the depth limit, and neither takes a noticeable time;
   * the same document with CRLF line breaks, and with a byte order mark, reads as the LF document does;
   * large documents (thousands of entries, in block and in single-line flow form) read in a reasonable time;
-  * `use yaml` loads the package with no manifest entry, and `burdin.lock` pins it
+  * `use yaml` loads the package with no manifest entry, and `carrot.lock` pins it
     with `source = "official"` and the PKG7 checksum of its files;
   * `--locked` accepts the pin, rejects a changed package by name, and a plain build re-pins it.
 """
@@ -38,7 +38,7 @@ def check(condition: bool, message: str) -> None:
         problems.append(message)
 
 
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 
 FIXTURES = harness.TESTS / "yaml"
 PACKAGES = harness.ROOT / "packages"
@@ -257,25 +257,25 @@ def snapshot(directory: Path):
         path = directory / name
         return harness.read_bytes(path) if path.exists() else None
 
-    return read("burdin.toml"), read("burdin.lock")
+    return read("carrot.toml"), read("carrot.lock")
 
 
-manifest_text = harness.read_text(PACKAGES / "yaml" / "burdin.toml")
+manifest_text = harness.read_text(PACKAGES / "yaml" / "carrot.toml")
 check(re.search(r'^name = "yaml"$', manifest_text, re.M) is not None, "packages/yaml does not declare `name = \"yaml\"`")
 check(re.search(r'^version = "\d+\.\d+\.\d+"$', manifest_text, re.M) is not None, "packages/yaml has no version")
-check((PACKAGES / "yaml" / "src" / "yaml.bd").is_file(), "packages/yaml has no src/yaml.bd")
+check((PACKAGES / "yaml" / "src" / "yaml.ct").is_file(), "packages/yaml has no src/yaml.ct")
 readme = PACKAGES / "yaml" / "README.md"
 check(readme.is_file() and "use yaml" in harness.read_text(readme), "packages/yaml/README.md is missing or does not show `use yaml`")
 
-with harness.temporary_dir("burdin-yaml-") as work:
+with harness.temporary_dir("carrot-yaml-") as work:
     env = dict(os.environ)
-    env["BURDIN_HOME"] = str(work / "home")
+    env["CARROT_HOME"] = str(work / "home")
     official = work / "packages"
     shutil.copytree(PACKAGES, official)
-    env["BURDIN_PACKAGES"] = str(official)
+    env["CARROT_PACKAGES"] = str(official)
 
     def run_in(directory, *arguments, environment=None):
-        return harness.run([burdin, *arguments], cwd=directory, env=environment or env)
+        return harness.run([carrot, *arguments], cwd=directory, env=environment or env)
 
     def out(result):
         return harness.text(harness.normalize(result.stdout))
@@ -284,12 +284,12 @@ with harness.temporary_dir("burdin-yaml-") as work:
         return harness.text(harness.normalize(result.stderr))
 
     app = work / "app"
-    write(app / "burdin.toml", MANIFEST)
-    write(app / "src" / "main.bd", PROGRAM)
+    write(app / "carrot.toml", MANIFEST)
+    write(app / "src" / "main.ct", PROGRAM)
     built = run_in(app, "build", ".")
     check(built.returncode == 0, f"the yaml package did not build: {err(built)[:400]}")
     binary = harness.executable_in(app, "yamlcheck")
-    check(binary.is_file(), "`burdin build .` did not produce the program")
+    check(binary.is_file(), "`carrot build .` did not produce the program")
 
     def run_program(mode, path):
         return harness.run([binary, mode, str(path)], cwd=app, env=env, timeout=120)
@@ -354,26 +354,26 @@ with harness.temporary_dir("burdin-yaml-") as work:
             check("  w0: 0" in lines and f"  w{count - 1}: {count - 1}" in lines, f"the big {label} document was not written back")
 
     # The lockfile pins the package's files with the official source (PKG15, PKG17).
-    lock = harness.read_text(app / "burdin.lock")
-    check('source = "official"' in lock, "burdin.lock does not record the official source")
+    lock = harness.read_text(app / "carrot.lock")
+    check('source = "official"' in lock, "carrot.lock does not record the official source")
     checksum = tree_checksum(official / "yaml")
-    check(f'checksum = "{checksum}"' in lock, "burdin.lock does not pin the yaml package's files")
+    check(f'checksum = "{checksum}"' in lock, "carrot.lock does not pin the yaml package's files")
     locked = run_in(app, "build", ".", "--locked")
     check(locked.returncode == 0, f"`--locked` rejected the fresh lockfile: {err(locked)[:300]}")
 
     # A changed package is a difference the lockfile reports by name, and a plain build re-pins it (PKG17).
     before = snapshot(app)
-    write(official / "yaml" / "src" / "yaml.bd", harness.read_text(official / "yaml" / "src" / "yaml.bd") + "\n// changed\n")
+    write(official / "yaml" / "src" / "yaml.ct", harness.read_text(official / "yaml" / "src" / "yaml.ct") + "\n// changed\n")
     changed = run_in(app, "build", ".", "--locked")
     check(changed.returncode == 1, f"`--locked` accepted a changed yaml package (status {changed.returncode})")
     check(
-        "`yaml` is an official package whose files are not the ones burdin.lock pinned" in err(changed),
+        "`yaml` is an official package whose files are not the ones carrot.lock pinned" in err(changed),
         f"`--locked` did not name the changed package: {err(changed)[:400]}",
     )
-    check(snapshot(app) == before, "`--locked` changed burdin.toml or burdin.lock")
+    check(snapshot(app) == before, "`--locked` changed carrot.toml or carrot.lock")
     repinned = run_in(app, "build", ".")
     check(repinned.returncode == 0, f"a plain build did not re-pin the changed package: {err(repinned)[:300]}")
-    check(f'checksum = "{tree_checksum(official / "yaml")}"' in harness.read_text(app / "burdin.lock"), "the re-pin kept the old checksum")
+    check(f'checksum = "{tree_checksum(official / "yaml")}"' in harness.read_text(app / "carrot.lock"), "the re-pin kept the old checksum")
     locked_again = run_in(app, "build", ".", "--locked")
     check(locked_again.returncode == 0, f"`--locked` rejected the re-pinned lockfile: {err(locked_again)[:300]}")
 

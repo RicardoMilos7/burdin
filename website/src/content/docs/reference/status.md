@@ -1,9 +1,9 @@
 ---
 title: Status and limitations
-description: What is finished in Burdin, which platforms it is tested on, and what it does not do yet.
+description: What is finished in Carrot, which platforms it is tested on, and what it does not do yet.
 ---
 
-Burdin is a native-compiled language with memory safety and no garbage collector. It is under active development and
+Carrot is a native-compiled language with memory safety and no garbage collector. It is under active development and
 makes no stability promise yet. Programs can change from one version to the next.
 
 ## Where the work stands
@@ -26,7 +26,7 @@ release builds on every change.
 
 | Platform | Support |
 | --- | --- |
-| Linux, x86-64 | Tested on every change, including the sanitizers and `burdin fuzz` |
+| Linux, x86-64 | Tested on every change, including the sanitizers and `carrot fuzz` |
 | macOS, arm64 (Apple Silicon) | Tested on every change, without the address, leak, and thread sanitizers and without fuzzing |
 | Windows, x86-64 (MSVC) | Tested on every change, without the LTO and PGO flags and without the sanitizers except `undefined` |
 | Linux, arm64 | Not tested. The compiler uses the host triple, but no job runs the suite |
@@ -42,7 +42,7 @@ The full matrix, with the test behind each row, is in
 - **Not for production.** The compiler, the standard library, and the tools are an experiment and may change without
   notice.
 - **Packages come from paths, git, and the official set.** There is no package registry. A dependency is a directory or a
-  git repository in `burdin.toml`. An official package is not declared at all: a `use` of its name loads it.
+  git repository in `carrot.toml`. An official package is not declared at all: a `use` of its name loads it.
 - **`Option.as_ref` is not provided.** A reference to a `match` binding is copied into a slot by the code generator, so
   `Option.Some(&v)` is accepted and then dangles. That is a compiler bug, recorded in the specification and not yet fixed.
 - **Statics cannot hold atomics or `Mutex`.** A `static` is built at compile time, and those types cannot be built then.
@@ -51,27 +51,27 @@ The full matrix, with the test behind each row, is in
   `s = t`.
 - **HTTPS is not in the `http` package.** The `tls` package is the way to secure a connection, and it needs OpenSSL 3 to
   link.
-- **The cryptography is a demonstration.** The `crypto` package implements the algorithms in pure Burdin and checks them
+- **The cryptography is a demonstration.** The `crypto` package implements the algorithms in pure Carrot and checks them
   against known answers. It is not a security claim, and it should not protect real data.
 - **Stack traces in `main` are rough.** An error returned from `fn main(): Result<T>` prints a trace that names an internal
   frame. The message itself is correct.
-- **Cross-compilation stops at the link.** `burdin build --target <triple>` writes the object file of any of the six
-  platforms and links it through a clang driver and sysroot you supply. Burdin does not install or find a cross
+- **Cross-compilation stops at the link.** `carrot build --target <triple>` writes the object file of any of the six
+  platforms and links it through a clang driver and sysroot you supply. Carrot does not install or find a cross
   toolchain, and the cross-built programs are not run in CI: the runtime's layouts for other platforms follow their C
   headers but are only checked on the host. `--sanitize`, profile-guided optimization, and Rust interop do not work
   with `--target`.
 - **Libraries are a first step.** A `[lib]` table builds a static or a shared library for C callers, on Linux as the
-  tested platform. The Windows and macOS artifacts are not yet tested in CI, and a Burdin program cannot link a built
+  tested platform. The Windows and macOS artifacts are not yet tested in CI, and a Carrot program cannot link a built
   artifact (it compiles the library's source). `--lto` and the sanitizers do not apply to a library, and there is no
   `root` key or per-profile `[lib]`. See [packages and modules](/guide/packages-and-modules/#libraries).
 - **Terminal rendering varies by host.** The [tui package](/guide/tui/) uses an integer layout algorithm and native console backends. Its widget options differ from Ratatui's, and it does not include Rust backend adapters or Ratatui artwork. Complex emoji widths depend on the terminal. Windows hosts can deliver pasted text as individual keys.
 - **LLVM 21 is required to build from source.** Prebuilt releases bundle or statically link LLVM 21, while building the
   compiler from source requires the LLVM 21 development libraries (development builds also load the LLVM 21 shared
-  library at run time unless built with `BURDIN_STATIC_LLVM=1`). The
+  library at run time unless built with `CARROT_STATIC_LLVM=1`). The
   [installation guide](/getting-started/installation/) describes each platform.
 
 ## Reporting a problem
 
 A problem with a program, a message, or a missing feature is worth reporting in the
 [issue tracker](https://github.com/RicardoMilos7/burdin/issues). Include the smallest program that shows the problem, the
-`burdin --version` output, and the platform.
+`carrot --version` output, and the platform.

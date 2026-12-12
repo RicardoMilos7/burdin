@@ -5,7 +5,7 @@ representation of `any Interface`, when a value is boxed, which interfaces may b
 safety), the meaning of `impl Interface` in a signature, and the downcast. It extends the stage 0 decisions; it does
 not replace any of them.
 
-In Burdin, `impl Shape` in a signature is one concrete type known at compile time, and `any Shape` is
+In Carrot, `impl Shape` in a signature is one concrete type known at compile time, and `any Shape` is
 a type the compiler places on the heap, so `List<any Shape>` works without a visible wrapper. This page makes that precise.
 
 The rules are numbered `AN1`-`AN15`, by the same convention as the other stage 1 rule sets. The tests are in
@@ -39,7 +39,7 @@ directly without becoming infinitely sized.
    pointer (every other receiver is already passed by address);
 4. every interface `I requires` is itself object-safe.
 
-`Display` and `Debug` (`std/src/fmt.bd`) are object-safe; `Iterator<T>` is not, because of its generic adapters.
+`Display` and `Debug` (`std/src/fmt.ct`) are object-safe; `Iterator<T>` is not, because of its generic adapters.
 
 A method whose signature mentions the interface's own type parameters is fine: `interface Store<T> { fn get(self): T }`
 is object-safe, and `any Store<i32>` fixes `T = i32`.
@@ -71,7 +71,7 @@ A borrow is not boxed. At edition 2027, `&place` or `&mut place` of a concrete t
 is allocated, and nothing is moved, so `greet(&dog)` leaves `dog` usable after the call. The place is borrowed for the
 call like any other borrowed argument: `&mut place` needs a mutable place (E0113) and excludes the call's other
 arguments from it (E0110). A borrow of a value that is not a place (`greet(&Dog.new())`) boxes the temporary, which is
-dropped at the end of the statement. Tests: `tests/edition2027/unit/src/any_views.bd`, `tests/edition2027/any_view_errors`.
+dropped at the end of the statement. Tests: `tests/edition2027/unit/src/any_views.ct`, `tests/edition2027/any_view_errors`.
 
 The value must implement `I` (E0141) and must be first-class: boxing a view (`str`, `[T]`, `&T`, `&mut T`, a closure
 with borrow captures, or a type containing one) is E0120, because the box would outlive the borrow. Boxing an
@@ -323,15 +323,15 @@ The executable form is `tests/m15_any/`. The programs that run are modules of th
 
 | Rule | Tests |
 | --- | --- |
-| AN1, AN5, AN7 | `any_basics.bd`, `any_return_and_field.bd`, `heterogeneous_list.bd`, `containers.bd`, `drop_glue.bd` |
-| AN2, AN12 | `object_safety.bd`, `requires_methods.bd`, `any_default_method.bd` |
-| AN3 | `any_return_and_field.bd`, `heterogeneous_list.bd`, `box_view.bd` (E0120), `not_implementing.bd` (E0141), `builtin_display_view.bd` (E0120), `moved_into_box.bd` (E0100) |
-| AN4 | `impl_parameter.bd`, `impl_method.bd`, `impl_not_parameter.bd` (E0201); the return-type run test is issue #926 |
-| AN5 | `any_basics.bd`, `generic_interface.bd`, `requires_methods.bd`, `any_default_method.bd`, `any_exclusivity.bd` (E0110/E0113), `unknown_any_method.bd` (E0002) |
-| AN6 | `downcast.bd`, `downcast_generic.bd`, `marker_interface.bd`, `not_implementing.bd` (E0141) |
-| AN8, AN9 | `display_any.bd`, `debug_any.bd`, `requires_methods.bd`, `not_interface.bd` (E0200) |
-| AN14 | `builtin_display_box.bd`, `builtin_debug_box.bd`, `builtin_display_downcast.bd`, `builtin_display_view.bd` (E0120) |
-| AN13 | `any_upcast.bd`, `any_upcast_not_required.bd` (E0003) |
-| AN15 | `match_any.bd`, `match_any_error.bd`, `match_any_nomatch.bd`, `match_any_no_catchall.bd` (E0006), `match_any_not_implementing.bd` (E0141), `match_any_misuse.bd` (E0003, E0100) |
-| AN11 | `drop_glue.bd`, `downcast.bd` (the runtime paths) |
-| Keyword member names (`grammar.md`, issue #933) | `keyword_member_declaration.bd`, `keyword_fn_name_free.bd`, `keyword_member_other.bd`, `any_item_removed.bd` |
+| AN1, AN5, AN7 | `any_basics.ct`, `any_return_and_field.ct`, `heterogeneous_list.ct`, `containers.ct`, `drop_glue.ct` |
+| AN2, AN12 | `object_safety.ct`, `requires_methods.ct`, `any_default_method.ct` |
+| AN3 | `any_return_and_field.ct`, `heterogeneous_list.ct`, `box_view.ct` (E0120), `not_implementing.ct` (E0141), `builtin_display_view.ct` (E0120), `moved_into_box.ct` (E0100) |
+| AN4 | `impl_parameter.ct`, `impl_method.ct`, `impl_not_parameter.ct` (E0201); the return-type run test is issue #926 |
+| AN5 | `any_basics.ct`, `generic_interface.ct`, `requires_methods.ct`, `any_default_method.ct`, `any_exclusivity.ct` (E0110/E0113), `unknown_any_method.ct` (E0002) |
+| AN6 | `downcast.ct`, `downcast_generic.ct`, `marker_interface.ct`, `not_implementing.ct` (E0141) |
+| AN8, AN9 | `display_any.ct`, `debug_any.ct`, `requires_methods.ct`, `not_interface.ct` (E0200) |
+| AN14 | `builtin_display_box.ct`, `builtin_debug_box.ct`, `builtin_display_downcast.ct`, `builtin_display_view.ct` (E0120) |
+| AN13 | `any_upcast.ct`, `any_upcast_not_required.ct` (E0003) |
+| AN15 | `match_any.ct`, `match_any_error.ct`, `match_any_nomatch.ct`, `match_any_no_catchall.ct` (E0006), `match_any_not_implementing.ct` (E0141), `match_any_misuse.ct` (E0003, E0100) |
+| AN11 | `drop_glue.ct`, `downcast.ct` (the runtime paths) |
+| Keyword member names (`grammar.md`, issue #933) | `keyword_member_declaration.ct`, `keyword_fn_name_free.ct`, `keyword_member_other.ct`, `any_item_removed.ct` |

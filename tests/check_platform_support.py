@@ -2,13 +2,13 @@
 """Checks the platform support matrix and its known limitations (issue #457). Needs a built driver.
 Usage: tests/check_platform_support.py
 
-BURDIN selects the driver, like tests/run_tests.py; otherwise target/{debug,release}/burdin[.exe] is used.
+CARROT selects the driver, like tests/run_tests.py; otherwise target/{debug,release}/carrot[.exe] is used.
 
 What it checks:
   * docs/platform-support.md exists and is linked from README.md (the documentation index);
   * the support matrix names the three CI jobs and the runner image each one uses, keeps the untested
     configurations marked untested, and names only tests and scripts that exist and run in CI;
-  * the row for the running host names the target triple `burdin --version` prints;
+  * the row for the running host names the target triple `carrot --version` prints;
   * the claims under "Known limitations" still match the code and the checks (the Windows DWARF/gdb
     skip, the skipped backtrace-name test, the LTO/PGO platform split, the size budgets, the binary-mode
     implementation, and the glibc backtrace and stack-guard calls);
@@ -46,8 +46,8 @@ if not DOC.is_file():
 doc = harness.read_text(DOC)
 workflow = harness.read_text(WORKFLOW)
 
-burdin = harness.require_burdin(
-    2, "error: compiler driver not found. Build it first or set BURDIN=/path/to/burdin"
+carrot = harness.require_carrot(
+    2, "error: compiler driver not found. Build it first or set CARROT=/path/to/carrot"
 )
 
 # --- The page and its links --------------------------------------------------
@@ -120,7 +120,7 @@ else:
     host_key = ""
 if host_key:
     host_name, host_arch = host_key.split("|", 1)
-    version = harness.run([burdin, "--version"])
+    version = harness.run([carrot, "--version"])
     target = ""
     for line in harness.text(version.stdout).split("\n"):
         if line.startswith("target: "):
@@ -128,7 +128,7 @@ if host_key:
             break
     check()
     if not target:
-        add_problem("burdin --version: no 'target:' line")
+        add_problem("carrot --version: no 'target:' line")
     else:
         row = next(
             (
@@ -149,7 +149,7 @@ if host_key:
             )
 
 # Every test the page names must exist, and every script it names must be a CI step.
-refs = sorted(set(re.findall(r"tests/[A-Za-z0-9_./-]+\.(?:py|sh|bd)", doc)))
+refs = sorted(set(re.findall(r"tests/[A-Za-z0-9_./-]+\.(?:py|sh|ct)", doc)))
 for ref in refs:
     check()
     if not (harness.ROOT / ref).exists():
@@ -184,7 +184,7 @@ check_claim(
     "Windows has no DWARF sections and the debug check skips them",
 )
 check_claim(
-    "tests/m02_basics/panic_backtrace_names.bd",
+    "tests/m02_basics/panic_backtrace_names.ct",
     "//@ skip-platform: windows",
     "named backtrace frames are not checked on Windows",
 )
@@ -199,32 +199,32 @@ check_claim(
     "the size budgets are enforced only on Linux and macOS",
 )
 check_claim(
-    "crates/burdin_codegen/src/runtime.rs",
+    "crates/carrot_codegen/src/runtime.rs",
     "_setmode",
     "the Windows standard handles are switched to binary mode",
 )
 check_claim(
-    "crates/burdin_codegen/src/runtime.rs",
+    "crates/carrot_codegen/src/runtime.rs",
     'b"rb\\0"',
     "files are opened in binary mode",
 )
 check_claim(
-    "crates/burdin_codegen/src/runtime.rs",
+    "crates/carrot_codegen/src/runtime.rs",
     'b"wb\\0"',
     "files are written in binary mode",
 )
 check_claim(
-    "crates/burdin_codegen/src/runtime.rs",
+    "crates/carrot_codegen/src/runtime.rs",
     "pthread_getattr_np",
     "the Linux stack guard uses glibc's pthread calls",
 )
 check_claim(
-    "crates/burdin_codegen/src/runtime.rs",
+    "crates/carrot_codegen/src/runtime.rs",
     "SetThreadStackGuarantee",
     "the Windows stack guard reserves room for its filter",
 )
 check_claim(
-    "crates/burdin_codegen/src/runtime.rs",
+    "crates/carrot_codegen/src/runtime.rs",
     "backtrace_symbols_fd",
     "symbolized backtraces use libc's backtrace calls",
 )
@@ -236,7 +236,7 @@ check_claim(
 
 # --- The checked example and binary-safe I/O ---------------------------------
 
-with harness.temporary_dir("burdin-platform-") as work:
+with harness.temporary_dir("carrot-platform-") as work:
     expected_matches = re.findall(
         r"^<!-- check-docs: stdout=(.*) -->$", doc, re.MULTILINE
     )
@@ -253,19 +253,19 @@ with harness.temporary_dir("burdin-platform-") as work:
                 continue
             if line == "<!-- /check-docs -->":
                 inside = False
-            elif inside and line == "```burdin":
+            elif inside and line == "```carrot":
                 code = True
                 continue
             elif inside and line == "```":
                 code = False
             elif inside and code:
                 example.append(line)
-        harness.write_text(work / "example.bd", "\n".join(example) + ("\n" if example else ""))
+        harness.write_text(work / "example.ct", "\n".join(example) + ("\n" if example else ""))
         check()
         if not example:
-            add_problem("docs/platform-support.md: the checked example has no ```burdin block")
+            add_problem("docs/platform-support.md: the checked example has no ```carrot block")
 
-        ran = harness.run([burdin, "run", "example.bd"], cwd=work)
+        ran = harness.run([carrot, "run", "example.ct"], cwd=work)
         check()
         if ran.returncode != 0:
             detail = "\n".join(harness.text(ran.stderr).split("\n")[:5])
@@ -281,7 +281,7 @@ with harness.temporary_dir("burdin-platform-") as work:
     # CRT would turn each LF into CRLF, and a round-trip through the same API would hide it; the byte count
     # does not. This is the check the Windows binary-mode row of the page refers to.
     harness.write_text(
-        work / "binary_io.bd",
+        work / "binary_io.ct",
         "fn main() {\n"
         '    match write_file("raw_bytes.bin", "a\\nb") {\n'
         "        Result.Ok(_) => {},\n"
@@ -295,7 +295,7 @@ with harness.temporary_dir("burdin-platform-") as work:
         '    println("b")\n'
         "}\n",
     )
-    ran = harness.run([burdin, "run", "binary_io.bd"], cwd=work)
+    ran = harness.run([carrot, "run", "binary_io.ct"], cwd=work)
     check()
     if ran.returncode != 0:
         detail = "\n".join(harness.text(ran.stderr).split("\n")[:5])

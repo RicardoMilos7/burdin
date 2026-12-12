@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Checks the black-box behavior of `burdin bench` (spec/bench.md, issues #251, #653, #654, #655): measurement,
+"""Checks the black-box behavior of `carrot bench` (spec/bench.md, issues #251, #653, #654, #655): measurement,
 statistics, the report formats, selection, baselines, and the profiler hook. Needs a built driver.
 Usage: tests/check_bench.py
 
-BURDIN selects the driver, like tests/run_tests.py. The fixtures under tests/bench/ are ordinary packages with
+CARROT selects the driver, like tests/run_tests.py. The fixtures under tests/bench/ are ordinary packages with
 no `//@` directives, so the conformance runner ignores them.
 
 What it checks:
@@ -46,7 +46,7 @@ def check(ok: bool, message: str) -> None:
         problems.append(message)
 
 
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 fixtures = harness.TESTS / "bench"
 
 # The interval is mean ± 1.96 · s / √n (spec/bench.md, BN5), so its lower bound can be negative for a noisy run with few
@@ -58,11 +58,11 @@ STATS_LINE = re.compile(
 
 
 def run(*args, cwd=None, timeout=None):
-    return harness.run([burdin, *args], cwd=cwd or Path.cwd(), timeout=timeout)
+    return harness.run([carrot, *args], cwd=cwd or Path.cwd(), timeout=timeout)
 
 
 def bench(*args, target=None, cwd=None, timeout=None):
-    """Runs `burdin bench` and returns (status, stdout, stderr)."""
+    """Runs `carrot bench` and returns (status, stdout, stderr)."""
     result = run("bench", str(target or fixtures / "basic"), *args, cwd=cwd, timeout=timeout)
     return (
         result.returncode,
@@ -71,10 +71,10 @@ def bench(*args, target=None, cwd=None, timeout=None):
     )
 
 
-with harness.temporary_dir("burdin-bench-") as work:
+with harness.temporary_dir("carrot-bench-") as work:
     # A copy of the fixtures keeps the baseline files of the run out of the repository's fixture trees; the
     # packages in tests/bench are also written to directly where the check only reads them.
-    for name in ("basic", "panics", "hangs", "broken", "deps", "single.bd"):
+    for name in ("basic", "panics", "hangs", "broken", "deps", "single.ct"):
         source = fixtures / name
         copied = work / name
         if source.is_dir():
@@ -172,7 +172,7 @@ with harness.temporary_dir("burdin-bench-") as work:
         area.get("module") == "geometry.shapes" and area.get("name") == "area",
         f"the module path is wrong: {area}",
     )
-    check(area.get("line") == 2 and area.get("file", "").endswith("shapes.bd"), f"the site is wrong: {area}")
+    check(area.get("line") == 2 and area.get("file", "").endswith("shapes.ct"), f"the site is wrong: {area}")
 
     # --- selection ------------------------------------------------------------------------------------------------
 
@@ -231,17 +231,17 @@ with harness.temporary_dir("burdin-bench-") as work:
 
     status, out, err = bench(target=work / "broken")
     check(status == 1, f"a compile error must fail the run, got exit {status}")
-    check("error[E0003]" in err and "main.bd:4" in err, f"the bench body error was not reported:\n{err}")
+    check("error[E0003]" in err and "main.ct:4" in err, f"the bench body error was not reported:\n{err}")
 
-    # A single .bd file is a one-module package; its bench has no module in its path.
-    status, out, err = bench("--list", target=work / "single.bd")
+    # A single .ct file is a one-module package; its bench has no module in its path.
+    status, out, err = bench("--list", target=work / "single.ct")
     check(status == 0 and out.split("\n")[:1] == ["only bench"], f"a single-file target did not list:\n{err}")
 
     # --- baselines ------------------------------------------------------------------------------------------------
 
     status, out, err = bench(*SMALL, "--save-baseline", "nightly", target=basic)
     check(status == 0, f"saving a baseline failed: exit {status}\n{err}")
-    saved = basic / "target" / "burdin" / "bench" / "nightly.json"
+    saved = basic / "target" / "carrot" / "bench" / "nightly.json"
     check(saved.is_file(), f"the baseline file was not written: {saved}")
     if saved.is_file():
         data = json.loads(saved.read_text())
@@ -264,7 +264,7 @@ with harness.temporary_dir("burdin-bench-") as work:
     # can exceed their change from a tiny baseline and they are within noise. The empty bench is left out too: it
     # measures about nothing, so against a tiny baseline it can be faster. A bench missing from the file is `new`,
     # which never fails a run (BN11).
-    tiny = basic / "target" / "burdin" / "bench" / "tiny.json"
+    tiny = basic / "target" / "carrot" / "bench" / "tiny.json"
     tiny.parent.mkdir(parents=True, exist_ok=True)
     entries = {path: {"iters": 1, "samples": [1], "median_ns": 0.001, "mean_ns": 0.001,
                       "ci_low_ns": 0.001, "ci_high_ns": 0.001, "mad_ns": 0.0}
@@ -286,12 +286,12 @@ with harness.temporary_dir("burdin-bench-") as work:
     status, out, err = bench("--baseline", "never-saved", target=basic)
     check(status == 2 and "no baseline named `never-saved`" in err, f"a missing baseline must be exit 2:\n{err}")
 
-    wrong = basic / "target" / "burdin" / "bench" / "wrong.json"
+    wrong = basic / "target" / "carrot" / "bench" / "wrong.json"
     wrong.write_text('{"version": 7, "benches": {}}')
     status, out, err = bench("--baseline", "wrong", target=basic)
     check(status == 2 and "version 7" in err, f"an unknown baseline version must be refused:\n{err}")
 
-    status, out, err = bench("--save-baseline", "x", target=work / "single.bd")
+    status, out, err = bench("--save-baseline", "x", target=work / "single.ct")
     check(status == 2 and "not a single file" in err, f"a single-file baseline must be exit 2:\n{err}")
 
     # `--fail-on-regression` needs a baseline to compare with.
@@ -323,37 +323,37 @@ with harness.temporary_dir("burdin-bench-") as work:
                           ("--sample-time", "2")):
         result = run("build", str(basic), option, value)
         check(
-            result.returncode == 2 and "only valid for `burdin bench`" in harness.text(result.stderr),
-            f"`burdin build {option} {value}` was not rejected",
+            result.returncode == 2 and "only valid for `carrot bench`" in harness.text(result.stderr),
+            f"`carrot build {option} {value}` was not rejected",
         )
     result = run("test", str(basic), "--warmup", "10")
     check(
-        result.returncode == 2 and "only valid for `burdin bench`" in harness.text(result.stderr),
-        "`burdin test --warmup` was not rejected",
+        result.returncode == 2 and "only valid for `carrot bench`" in harness.text(result.stderr),
+        "`carrot test --warmup` was not rejected",
     )
 
-    # Test-only options are rejected for `burdin bench`, and the shared ones are accepted.
+    # Test-only options are rejected for `carrot bench`, and the shared ones are accepted.
     for option in ("--ignored", "--failed", "--shard 1/2", "--junit out.xml", "--slow-threshold 5"):
-        argv = [burdin, "bench", str(basic), *option.split()]
+        argv = [carrot, "bench", str(basic), *option.split()]
         result = harness.run(argv, cwd=Path.cwd())
         check(
-            result.returncode == 2 and "only valid for `burdin test`" in harness.text(result.stderr),
-            f"`burdin bench {option}` was not rejected",
+            result.returncode == 2 and "only valid for `carrot test`" in harness.text(result.stderr),
+            f"`carrot bench {option}` was not rejected",
         )
     for option in ("--exact", "--skip x", "--format json", "--timeout 100"):
-        argv = [burdin, "bench", "--list", str(basic), *option.split()]
+        argv = [carrot, "bench", "--list", str(basic), *option.split()]
         result = harness.run(argv, cwd=Path.cwd())
-        check(result.returncode == 0, f"`burdin bench --list {option}` was rejected:\n{harness.text(result.stderr)}")
+        check(result.returncode == 0, f"`carrot bench --list {option}` was rejected:\n{harness.text(result.stderr)}")
 
     for bad, message in (("--sample-count", "0"), ("--warmup", "soon"), ("--profile-time", "-1"),
                          ("--fail-on-regression", "-2")):
         result = run("bench", str(basic), bad, message)
-        check(result.returncode == 2, f"`burdin bench {bad} {message}` was not rejected")
+        check(result.returncode == 2, f"`carrot bench {bad} {message}` was not rejected")
 
     result = run("bench", str(basic), "--", "an argument")
     check(
         result.returncode == 2 and "no program arguments" in harness.text(result.stderr),
-        "`burdin bench -- <args>` was not rejected",
+        "`carrot bench -- <args>` was not rejected",
     )
 
     # `--release` is the default and changes nothing (BN3).

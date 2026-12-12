@@ -1,9 +1,9 @@
 # toml
 
 TOML 1.0.0 reading and writing (stage 3, issue #256; `spec/toml.md`) on the serialization framework
-(`spec/serialization.md`). Use it with `use toml`; no `burdin.toml` entry is needed.
+(`spec/serialization.md`). Use it with `use toml`; no `carrot.toml` entry is needed.
 
-```burdin
+```carrot
 use toml
 
 let text = toml.to_string(config)?
@@ -98,7 +98,7 @@ of exactly one character. An enum is a string (a unit variant) or a table with e
 `tests/toml/spans` (each key and value with its position), `tests/toml/bad` (one malformed document per file with its
 exact message), `tests/toml/config` (reading a `Config` through the framework, one fixture per rule), and
 `tests/toml/write` (writing a `Config` and reading it back). The `test` items in
-`src/toml.bd` run the mapping and one test per rule inside the package (`tests/check_source_tests.py`).
+`src/toml.ct` run the mapping and one test per rule inside the package (`tests/check_source_tests.py`).
 
 
 ## Parallel batch encoding and decoding
@@ -109,7 +109,7 @@ For large batches of independent TOML documents, opt-in parallel helpers split w
 
 ### Benchmarks
 
-Measured with `burdin run --release` on 20,000 `Record` structs (`u64`, `String` name/email, `bool`, `f64`):
+Measured with `carrot run --release` on 20,000 `Record` structs (`u64`, `String` name/email, `bool`, `f64`):
 
 | Mode | Encode (ms) | Encode speedup | Decode (ms) | Decode speedup |
 | --- | ---: | ---: | ---: | ---: |

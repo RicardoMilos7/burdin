@@ -1,6 +1,6 @@
 # `template`
 
-A text and HTML template engine (issue #546). It is an official package: use it with `use template`; no `burdin.toml`
+A text and HTML template engine (issue #546). It is an official package: use it with `use template`; no `carrot.toml`
 entry is needed. The behavior is `spec/template.md`.
 
 ## Usage
@@ -26,7 +26,7 @@ and `templates/posts.html`:
 
 The program renders one of them; the output is escaped for where each value lands (the `&` in a URL, a `<` in a name):
 
-```burdin
+```carrot
 use template
 
 struct Post: Serialize {

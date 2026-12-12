@@ -1,7 +1,7 @@
 # `collections`
 
-Official extra data structures package for Burdin (stage 3, issue #577). Import it with `use collections` — no
-`burdin.toml` entry is required.
+Official extra data structures package for Carrot (stage 3, issue #577). Import it with `use collections` — no
+`carrot.toml` entry is required.
 
 ## Included data structures
 
@@ -26,25 +26,25 @@ Official extra data structures package for Burdin (stage 3, issue #577). Import 
 
 Runnable examples for every data structure live in `packages/collections/examples/`:
 
-- `examples/btree.bd`
-- `examples/index_map.bd`
-- `examples/small_list.bd`
-- `examples/bitset.bd`
-- `examples/ring_buffer.bd`
-- `examples/slot_map.bd`
-- `examples/arena_interner.bd`
-- `examples/cache.bd`
+- `examples/btree.ct`
+- `examples/index_map.ct`
+- `examples/small_list.ct`
+- `examples/bitset.ct`
+- `examples/ring_buffer.ct`
+- `examples/slot_map.ct`
+- `examples/arena_interner.ct`
+- `examples/cache.ct`
 
 Run any example with:
 
 ```sh
-BURDIN_PACKAGES=packages burdin run packages/collections/examples/btree.bd
+CARROT_PACKAGES=packages carrot run packages/collections/examples/btree.ct
 ```
 
 ## Testing
 
 ```sh
-burdin test packages/collections
-burdin test --release packages/collections
+carrot test packages/collections
+carrot test --release packages/collections
 python3 tests/check_collections.py
 ```

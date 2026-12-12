@@ -1,11 +1,14 @@
 ---
 title: Installation
-description: Install the Burdin compiler on Windows, Linux, or macOS, or build it from source.
+description: Install the Carrot compiler on Windows, Linux, or macOS, or build it from source.
 ---
 
-import { Tabs, TabItem, Aside, Steps } from '@astrojs/starlight/components';
+import Tabs from '../../../components/Tabs.astro';
+import TabItem from '../../../components/TabItem.astro';
+import Aside from '../../../components/Aside.astro';
+import Steps from '../../../components/Steps.astro';
 
-There are two ways to get `burdin`: download a published release with the installer, or build the compiler from source.
+Choose your operating system below to install Carrot. You can also build the compiler from source.
 The installers fetch a release from the [GitHub repository](https://github.com/RicardoMilos7/burdin). If the repository
 has no published release yet, use the source build below.
 
@@ -20,7 +23,7 @@ Open PowerShell and run:
 irm https://raw.githubusercontent.com/RicardoMilos7/burdin/main/install.ps1 | iex
 ```
 
-The script checks the release's `SHA256SUMS` file, installs `burdin` to `%LOCALAPPDATA%\Programs\burdin\bin`, and adds
+The script checks the release's `SHA256SUMS` file, installs `carrot` to `%LOCALAPPDATA%\Programs\carrot\bin`, and adds
 that folder to your user `PATH`. Open a new terminal afterwards.
 
 Linking a program also needs the Microsoft C++ build tools. Install **Build Tools for Visual Studio** with the
@@ -34,7 +37,7 @@ curl -fsSL https://raw.githubusercontent.com/RicardoMilos7/burdin/main/install.s
 ```
 
 The script checks the release's checksums, installs into `$HOME/.local/bin`, and adds that folder to your shell's
-`PATH` (`~/.bashrc`, `~/.zshrc`, or `~/.config/fish/config.fish`). Set `BURDIN_NO_MODIFY_PATH` to skip the `PATH` step.
+`PATH` (`~/.bashrc`, `~/.zshrc`, or `~/.config/fish/config.fish`). Set `CARROT_NO_MODIFY_PATH` to skip the `PATH` step.
 
 Programs are linked with the system C compiler driver, `cc`. On Ubuntu or Debian, `build-essential` provides it.
 
@@ -55,14 +58,14 @@ The installers accept a few environment variables:
 
 | Variable | Meaning |
 | --- | --- |
-| `BURDIN_VERSION` | Install a specific version instead of the latest. |
-| `BURDIN_CHANNEL=nightly` | Install the newest nightly build. |
-| `BURDIN_INSTALL_DIR` | Install somewhere other than the default folder. |
+| `CARROT_VERSION` | Install a specific version instead of the latest. |
+| `CARROT_CHANNEL=nightly` | Install the newest nightly build. |
+| `CARROT_INSTALL_DIR` | Install somewhere other than the default folder. |
 
 Check the installation:
 
 ```console
-$ burdin --version
+$ carrot --version
 ```
 
 ## Build from source
@@ -75,7 +78,7 @@ Building needs three things: the Rust toolchain, LLVM 21 with its development fi
 
    ```console
    $ git clone https://github.com/RicardoMilos7/burdin.git
-   $ cd burdin
+   $ cd carrot
    ```
 
 2. **Install Rust.** Install it with [rustup](https://rustup.rs). The repository pins its toolchain in
@@ -83,7 +86,7 @@ Building needs three things: the Rust toolchain, LLVM 21 with its development fi
 
 3. **Install LLVM 21.**
    - Ubuntu: `sudo apt install build-essential llvm-21-dev libpolly-21-dev clang-21 libzstd-dev zlib1g-dev`.
-   - Windows: download the official `clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz` archive, unpack it, and set `LLVM_SYS_211_PREFIX` to its folder. Put its `bin` folder on `PATH`, and build from a Visual Studio developer command prompt so that `cl` is available (or set `BURDIN_CC`).
+   - Windows: download the official `clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz` archive, unpack it, and set `LLVM_SYS_211_PREFIX` to its folder. Put its `bin` folder on `PATH`, and build from a Visual Studio developer command prompt so that `cl` is available (or set `CARROT_CC`).
    - macOS: install LLVM 21 and set `LLVM_SYS_211_PREFIX` to its prefix.
 
 4. **Build the compiler.**
@@ -92,13 +95,13 @@ Building needs three things: the Rust toolchain, LLVM 21 with its development fi
    $ cargo build
    ```
 
-   The compiler is `target/debug/burdin` (or `target\debug\burdin.exe` on Windows). For an optimized build, run
+   The compiler is `target/debug/carrot` (or `target\debug\carrot.exe` on Windows). For an optimized build, run
    `cargo build --release`.
 
 5. **Use it.** Either add the folder to your `PATH`, or call the binary by its path:
 
    ```console
-   $ ./target/debug/burdin --version
+   $ ./target/debug/carrot --version
    ```
 
 </Steps>

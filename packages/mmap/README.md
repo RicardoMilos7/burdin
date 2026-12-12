@@ -1,11 +1,11 @@
 # `mmap`
 
-Memory-mapped files (issue #594). It is an official package: use it with `use mmap`; no `burdin.toml` entry is
+Memory-mapped files (issue #594). It is an official package: use it with `use mmap`; no `carrot.toml` entry is
 needed. The behavior is `spec/mmap.md`.
 
 ## Usage
 
-```burdin
+```carrot
 use mmap.{Mmap, MmapMut}
 
 fn main() {

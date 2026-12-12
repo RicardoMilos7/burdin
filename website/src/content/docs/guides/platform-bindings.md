@@ -3,7 +3,7 @@ title: Platform bindings
 description: Raw OS C ABI bindings for Linux, macOS, and Windows.
 ---
 
-Burdin ships three separate official packages for low-level operating system bindings, generated with `burdin bindgen` and checked in per target:
+Carrot ships three separate official packages for low-level operating system bindings, generated with `carrot bindgen` and checked in per target:
 
 - `linux` — Linux POSIX and Linux-specific bindings (`files`, `sockets`, `signals`, `memory`, `threads`, `errno`)
 - `macos` — macOS / Darwin POSIX and kqueue bindings (`files`, `sockets`, `signals`, `memory`, `threads`, `errno`)
@@ -13,7 +13,7 @@ All `extern "C"` functions in these packages are raw bindings and require `unsaf
 
 ## Using `linux`
 
-```burdin
+```carrot
 use linux.files.{O_RDONLY, pollfd}
 
 fn main() {
@@ -24,7 +24,7 @@ fn main() {
 
 ## Using `macos`
 
-```burdin
+```carrot
 use macos.files.{AT_FDCWD, kevent_t}
 
 fn main() {
@@ -35,7 +35,7 @@ fn main() {
 
 ## Using `windows`
 
-```burdin
+```carrot
 use windows.fs.{OPEN_EXISTING, OVERLAPPED}
 
 fn main() {

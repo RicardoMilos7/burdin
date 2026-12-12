@@ -1,9 +1,9 @@
 # json
 
 JSON reading and writing on the serialization framework (issue #255; the framework is `spec/serialization.md`).
-Use it with `use json`; no `burdin.toml` entry is needed.
+Use it with `use json`; no `carrot.toml` entry is needed.
 
-```burdin
+```carrot
 use json
 
 let text = json.to_string(config)?
@@ -63,7 +63,7 @@ inside a string are all reports. Writing reports a value JSON has no form for in
 `tests/check_json.py` drives this package through fixture files: `tests/json/roundtrip` (parse and re-emit),
 `tests/json/pretty`, and `tests/json/bad` (one malformed document per file, with its exact message in an
 `.expected` file). The `test` items in
-`src/json.bd` run the same mapping inside the package (`tests/check_source_tests.py`).
+`src/json.ct` run the same mapping inside the package (`tests/check_source_tests.py`).
 
 
 ## Parallel batch and NDJSON encoding and decoding
@@ -75,7 +75,7 @@ For large batches of independent values or newline-delimited JSON (NDJSON) strea
 
 ### Benchmarks
 
-Measured with `burdin run --release` on 20,000 `Record` structs (`u64`, `String` name/email, `bool`, `f64`):
+Measured with `carrot run --release` on 20,000 `Record` structs (`u64`, `String` name/email, `bool`, `f64`):
 
 | Mode | Encode (ms) | Encode speedup | Decode (ms) | Decode speedup |
 | --- | ---: | ---: | ---: | ---: |

@@ -3,10 +3,10 @@ title: Strings and formatting
 description: String and str, building text, interpolation, format specifiers, and printing.
 ---
 
-Burdin has two text types. A `String` owns its characters and can grow. A `str` is a read-only view of text that lives
+Carrot has two text types. A `String` owns its characters and can grow. A `str` is a read-only view of text that lives
 somewhere else, such as a string literal or a `String` owned by someone else.
 
-```burdin
+```carrot
 fn shout(text: str): String {
     let mut out = String.from(text)
     out.push_str("!")
@@ -37,7 +37,7 @@ A function that only reads text takes a `str`. A `String` is passed to it as is,
 | Look at characters | `s.chars()`, a lazy iterator over the characters (`to_char_list()` for a list) |
 | Test | `s.contains("x")`, `s.starts_with("x")` |
 
-```burdin
+```carrot
 fn main() {
     let text = "  alpha, beta, gamma  "
     for part in text.trim().split(", ") {
@@ -53,7 +53,7 @@ fn main() {
 A `String` and a `str` compare directly, in either order, with `==`, `!=`, `<`, `<=`, `>`, and `>=`. The comparison is by
 the bytes of the text:
 
-```burdin
+```carrot
 fn main() {
     let name = String.from("ana")
     if name == "ana" {
@@ -69,9 +69,9 @@ Two `String` values, or two `str` values, compare the same way. Other pairs of d
 
 To join text, `String + str` returns a new `String` that holds both. Both operands stay usable:
 
-```burdin
+```carrot
 fn main() {
-    let first = String.from("Burdin")
+    let first = String.from("Carrot")
     let greeting = first + " language"
     println("{greeting} and {first}")
 }
@@ -88,9 +88,9 @@ that case instead.
 A string literal can contain `{...}`. Each hole is an expression, and its value is written into the string. A literal with at
 least one hole is a `String`; a literal with no hole is a `str`:
 
-```burdin
+```carrot
 fn main() {
-    let name = "Burdin"
+    let name = "Carrot"
     let version = 2
     println("Hello, {name} version {version + 1}!")
     println("{name.len()} letters")
@@ -104,7 +104,7 @@ does not exist is an error, not an empty string at run time.
 
 After a colon inside a hole, a specifier controls how the value is written:
 
-```burdin
+```carrot
 fn main() {
     let price = 3.14159
     let n = 42
@@ -139,7 +139,7 @@ The compiler rejects a specifier that does not make sense for the value, such as
 | `eprint(...)`, `eprintln(...)` | standard error | no, yes |
 | `format(...)` | a new `String`, and prints nothing | no |
 
-```burdin
+```carrot
 fn main() {
     let label = format("{:>4}|{:<4}|", 1, 2)
     println(label)
@@ -150,7 +150,7 @@ fn main() {
 Use `{:?}` to see a value the way the compiler sees it. Many standard types, and any type that derives `Debug`, have a debug
 form:
 
-```burdin
+```carrot
 struct Point: Debug {
     x: i32
     y: i32
@@ -165,7 +165,7 @@ fn main() {
 To control how your own type prints with `{}`, implement the `Display` interface. Its `fmt` method writes into a
 `Formatter` with `write_str`:
 
-```burdin
+```carrot
 struct Point {
     x: i32
     y: i32

@@ -5,11 +5,11 @@ artifact cache keeps the executables that `build`, `run`, and `test` link so an 
 This file is the exact behavior, with a rule ID for each point and the tests that cover it. The end-to-end rules are
 covered by `tests/check_target.py`, which runs a built driver with a deliberately broken linker: a build that hits the
 cache still succeeds, and a build that must link fails. The pure parts are unit tests in
-`crates/burdin_driver/src/artifact.rs`.
+`crates/carrot_driver/src/artifact.rs`.
 
 ## The layout
 
-**TG1. What lives where.** The output of a package's builds is `<package>/target/burdin/<profile>/`, where `<profile>`
+**TG1. What lives where.** The output of a package's builds is `<package>/target/carrot/<profile>/`, where `<profile>`
 is `debug` or `release`. Its entries are:
 
 - `bin/<name>[.exe]` and `bin/<name>.fingerprint`: the executable of `build` and `run`, and the fingerprint it was built
@@ -19,13 +19,13 @@ is `debug` or `release`. Its entries are:
 - `rust/<crate>/`: the Rust crates' shims (`spec/rust-interop.md`, RI8);
 - `test-failed.txt`: the record of failed tests that `--failed` reads (`spec/test-runner.md`).
 
-Inside a workspace the members share the root's `target/` (`spec/workspaces.md`, WS19). The benchmark baselines are the one exception: `target/burdin/bench/` is not per profile (`spec/bench.md`). Each kind of
+Inside a workspace the members share the root's `target/` (`spec/workspaces.md`, WS19). The benchmark baselines are the one exception: `target/carrot/bench/` is not per profile (`spec/bench.md`). Each kind of
 artifact has its own directory, so the program and the test binary of one package never overwrite each other. There is
 no `--target` option, so the directories are the only per-target split. Other entries under `target/` are not a
-contract. A new package's `.gitignore` lists `/target/` (`burdin new`).
+contract. A new package's `.gitignore` lists `/target/` (`carrot new`).
 Tests: `tests/check_target.py` (the layout, the profiles, and the kinds).
 
-**TG2. What is cached.** `build`, `run`, and `test` of a package directory (a directory with a `burdin.toml`) use the
+**TG2. What is cached.** `build`, `run`, and `test` of a package directory (a directory with a `carrot.toml`) use the
 cache. Every other build links into its output as it always did, without reading or writing the cache:
 
 - a build for another platform (`--target`, `spec/cross-compilation.md`, XC9), whose executable is not the host's;
@@ -34,14 +34,14 @@ cache. Every other build links into its output as it always did, without reading
 - a build with `--emit` or `--emit-ir`, which writes files of its own;
 - a build with `--pgo-use`, whose profile file is not an input the fingerprint reads;
 - `bench` and `fuzz` builds, which are not programs the user runs again;
-- a one-file target for `burdin build`. For `burdin run`, a script's binary is cached by content under
-  `$BURDIN_HOME/cache/scripts/` (`spec/scripts.md`, SC5), and a plain one-file target is cached by content under
-  `$BURDIN_HOME/cache/files/` (issue #1122).
+- a one-file target for `carrot build`. For `carrot run`, a script's binary is cached by content under
+  `$CARROT_HOME/cache/scripts/` (`spec/scripts.md`, SC5), and a plain one-file target is cached by content under
+  `$CARROT_HOME/cache/files/` (issue #1122).
 
 Tests: `tests/check_target.py` (`-g` links every time, and the cache is left alone); the unit test
 `only_build_and_test_of_a_package_are_cached`.
 
-**TG3. The fingerprint.** A fingerprint file is text. Its first line is `burdin-artifact-v3`, so a change to the format
+**TG3. The fingerprint.** A fingerprint file is text. Its first line is `carrot-artifact-v3`, so a change to the format
 makes every older fingerprint mismatch. Then come one line per input, in this order:
 
 - `compiler <identity>`: the compiler's version, commit, LLVM version, and its own file's length and modification time
@@ -56,8 +56,8 @@ makes every older fingerprint mismatch. Then come one line per input, in this or
 - `features <spec>`: the requested feature flags (`--no-default-features`, `--all-features`, and sorted `--features`);
 - `package <name> overflow-checks=<b> debug-assertions=<b>` for each per-package override, in the manifest's order;
 - `link-lib <name>` for each `--link-lib`, in the order given;
-- `manifest <sha256> <path>` for the `burdin.toml` of each package in the closure;
-- `dir <sha256> <path>` for the `src/` directory of each package in the closure (the SHA-256 of its sorted `.bd`
+- `manifest <sha256> <path>` for the `carrot.toml` of each package in the closure;
+- `dir <sha256> <path>` for the `src/` directory of each package in the closure (the SHA-256 of its sorted `.ct`
   relative paths), so adding or removing a module file invalidates the cache;
 - `source <sha256> <path>` for each source file on disk the front end read, hashed as it was checked, so the generated
   modules of a build script and the output of `bindgen` are sources too. Virtual in-memory modules (such as the
@@ -83,7 +83,7 @@ options, features, manifests, `src/` directory listings, source files, build inp
 the executable's `artifact` hash (issue #1122). When every line matches, the driver skips the front end, code
 generation, and linking, replays any recorded warnings to standard error (unless `-q`), and copies or runs the cached
 executable. Under `-v`, it prints `phase cache: the executable is up to date, so the front end, codegen, and link are
-skipped`. Whenever anything changed — including a new `.bd` file in `src/`, a manifest or source edit, a build input, a
+skipped`. Whenever anything changed — including a new `.ct` file in `src/`, a manifest or source edit, a build input, a
 profile or flag change, or a different compiler build — the full front end runs; a type error fails the build and leaves
 the cache untouched.
 Tests: `tests/check_target.py` (a fast hit skips the front end; a new module file forces a rebuild; warnings replay on a
@@ -124,30 +124,30 @@ Tests: `tests/check_target.py` (each case above, with the broken linker proving 
 `a_changed_executable_or_fingerprint_is_not_fresh`.
 
 **TG8. What is not an input.** These change the executable's bytes or the command's output, but not what the program
-does, so they do not rebuild: the linker (`BURDIN_CC`), the number of object files the code is split into
-(`BURDIN_CODEGEN_UNITS`), the thread count (`-j`), the compile-time step budget (a budget that is too small fails the
-front end, which always runs), the diagnostic options, the program's arguments, and `burdin.lock`. The lockfile's commits
-are checked out into the Burdin home and their files are sources, so the lockfile adds no input of its own.
-Tests: `tests/check_target.py` (a build with a broken `BURDIN_CC` still hits).
+does, so they do not rebuild: the linker (`CARROT_CC`), the number of object files the code is split into
+(`CARROT_CODEGEN_UNITS`), the thread count (`-j`), the compile-time step budget (a budget that is too small fails the
+front end, which always runs), the diagnostic options, the program's arguments, and `carrot.lock`. The lockfile's commits
+are checked out into the Carrot home and their files are sources, so the lockfile adds no input of its own.
+Tests: `tests/check_target.py` (a build with a broken `CARROT_CC` still hits).
 
 ## The object cache
 
 Issue #243. The artifact cache above skips code generation when nothing changed. The object cache makes a build that
-did change cheaper: each codegen unit's object file (`crates/burdin_codegen/src/split.rs`, issue #334) is kept under
+did change cheaper: each codegen unit's object file (`crates/carrot_codegen/src/split.rs`, issue #334) is kept under
 a hash of its module, so only the units whose code changed are optimized and compiled again. The linker still runs
 whenever the artifact cache misses. The decision on the parallel code generation model is that it stays as it is:
 code generation is whole-program (the typed tree is lowered to one LLVM module on one thread), the module is cut into
 units by function, and the units are compiled in parallel on `-j` threads. The object cache sits on top of that split;
 it does not change it.
 
-**TG11. Where.** A cacheable build (TG2) keeps the objects of its units in `<package>/target/burdin/<profile>/objects/<kind>/`
+**TG11. Where.** A cacheable build (TG2) keeps the objects of its units in `<package>/target/carrot/<profile>/objects/<kind>/`
 (`kind` is `bin` or `test`, as in TG1), one file per unit named `<key>.o` (`<key>.obj` with MSVC), where `<key>` is
 the 64-hex-digit hash of TG12. A build that is not cacheable never reads or writes it. So `-g`, `--emit`, `--pgo-use`,
 bench, fuzz, one-file targets, and every build that always uses one unit for its own reasons (`--lto`, `--sanitize`,
 `--pgo-generate`) do not use it.
 Tests: `tests/check_target.py` (the layout; a debug build writes no objects).
 
-**TG12. The key.** The key hashes, in order: the format (`burdin-object-v1`), the compiler's identity (TG3's
+**TG12. The key.** The key hashes, in order: the format (`carrot-object-v1`), the compiler's identity (TG3's
 `compiler` line), the optimization level, the target triple, and the unit's module as LLVM bitcode, taken after the
 unit has been cut out of the whole module and before the optimizer runs. That module is the whole input of the
 optimizer and the backend, so equal keys give equal objects. It contains the unit's own functions, a declaration of
@@ -181,7 +181,7 @@ in the module, so a result that changes changes the key of the units it reaches.
 
 ## Notes
 
-**TG9. Dependencies share no build output.** Git dependencies are shared through the Burdin home's checkouts (PKG3 in
+**TG9. Dependencies share no build output.** Git dependencies are shared through the Carrot home's checkouts (PKG3 in
 `spec/packages.md`). Code generation is whole-program, so no dependency has an object file of its own to share, and
 the build cache is per package. The object cache is per package too. The per-package build script cache (BS5) and the Rust shims (RI8) are unchanged. A
 cache of per-dependency objects is not built; it would need code generation that is separate per package.
@@ -190,6 +190,6 @@ cache of per-dependency objects is not built; it would need code generation that
 last publish wins; two builds of the same inputs publish the same program. A rename over an executable that another
 process is reading can fail on Windows; the build then copies its staged program to its output instead (TG5, TG6).
 
-**Not done.** There is no `burdin clean`, and staging files of interrupted builds are not removed. Bench, fuzz, and
+**Not done.** There is no `carrot clean`, and staging files of interrupted builds are not removed. Bench, fuzz, and
 debug builds are not cached (TG2). There is no `--offline` mode, and there are no workspaces or registries to publish
 to, so the parts of the issue's verification that name them do not apply to this compiler.

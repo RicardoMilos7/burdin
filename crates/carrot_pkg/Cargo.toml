@@ -1,0 +1,11 @@
+[package]
+name = "carrot_pkg"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+carrot_json.workspace = true
+carrot_query.workspace = true
+carrot_syntax.workspace = true
+carrot_sha256.workspace = true

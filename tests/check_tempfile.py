@@ -2,8 +2,8 @@
 """Checks the `tempfile` official package (stage 3, issue #594; spec/tempfile.md).
 
 Runs:
-  * `burdin test packages/tempfile` (debug and --release): the package's `test` items and doc tests.
-  * A conformance driver built with an implicit `use tempfile` (pinned as official in `burdin.lock`) that:
+  * `carrot test packages/tempfile` (debug and --release): the package's `test` items and doc tests.
+  * A conformance driver built with an implicit `use tempfile` (pinned as official in `carrot.lock`) that:
       - writes the tests/tempfile/sample.txt fixture through a `TempFile` and persists it, byte-for-byte (TMP5);
       - leaves a kept temporary file and directory whose permissions are owner-only on Linux and macOS (TMP2, TMP3);
       - removes temporary files and directories on drop (TMP4).
@@ -91,30 +91,30 @@ def field(output: str, name: str) -> str:
 
 
 def main() -> int:
-    driver = harness.require_burdin()
+    driver = harness.require_carrot()
 
     # 1. The package's tests and doc tests, debug and release.
     for flags in ([], ["--release"]):
         label = "release" if flags else "debug"
         res = run([driver, "test", PACKAGE, *flags])
-        check(res.returncode == 0, f"burdin test packages/tempfile ({label}) failed:\n{res.stdout}\n{res.stderr}")
+        check(res.returncode == 0, f"carrot test packages/tempfile ({label}) failed:\n{res.stdout}\n{res.stderr}")
 
-    with harness.temporary_dir("burdin-tempfile-check-") as td:
+    with harness.temporary_dir("carrot-tempfile-check-") as td:
         work = Path(td)
         pkg = work / "tempfile_check"
         (pkg / "src").mkdir(parents=True)
-        (pkg / "burdin.toml").write_text(
+        (pkg / "carrot.toml").write_text(
             '[package]\nname = "tempfile_check"\nversion = "0.1.0"\nedition = "2027"\n', encoding="utf-8"
         )
-        (pkg / "src" / "main.bd").write_text(PROGRAM, encoding="utf-8")
+        (pkg / "src" / "main.ct").write_text(PROGRAM, encoding="utf-8")
         binary = work / ("tempfile_check_bin.exe" if harness.PLATFORM == "windows" else "tempfile_check_bin")
         build = run([driver, "build", pkg, "-o", binary])
         check(build.returncode == 0, f"the conformance driver failed to build:\n{build.stdout}\n{build.stderr}")
         if build.returncode == 0:
-            lock = (pkg / "burdin.lock").read_text(encoding="utf-8") if (pkg / "burdin.lock").exists() else ""
+            lock = (pkg / "carrot.lock").read_text(encoding="utf-8") if (pkg / "carrot.lock").exists() else ""
             check(
                 'name = "tempfile"' in lock and 'source = "official"' in lock,
-                f"burdin.lock does not pin `tempfile` as official:\n{lock}",
+                f"carrot.lock does not pin `tempfile` as official:\n{lock}",
             )
 
             # TMP5: a persisted temporary file has exactly the bytes written, under the new name only.

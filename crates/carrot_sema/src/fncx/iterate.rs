@@ -1,0 +1,477 @@
+//! The iteration protocol: the compiler-known methods of the built-in iterators, the `Iterator<T>` default
+//! methods of built-in receivers, `sum`, the eager `List` helpers, and the lowering of `for` over a user type or
+//! an iterator value (`spec/iterators.md`).
+
+use super::{FnCx, LoopScope, error_expr, mk};
+use crate::generics::{Bound, Request, SYMBOLIC_CALL};
+use crate::globals::adt_key;
+use carrot_diag::{Code, Span};
+use carrot_syntax::ast;
+use carrot_tir::place::{is_place_expr, place_root};
+use carrot_tir::{self as tir, LocalId, LocalKind, Method, Pat, Ty};
+
+impl FnCx<'_> {
+    /// The protocol's methods on a receiver that is not an ordinary method of a user type: `next` on a built-in
+    /// iterator, `sum`, the eager `List` helpers, and the `Iterator<T>` default methods of any iterator. `None`
+    /// when none of them applies, so the ordinary built-in method table runs next.
+    pub(super) fn iterator_method(
+        &mut self,
+        recv: tir::Expr,
+        name: &ast::Ident,
+        explicit: &[ast::Type],
+        args: &[ast::Arg],
+        span: Span,
+        expect: Option<&Ty>,
+    ) -> Option<tir::Expr> {
+        let recv_ty = recv.ty.clone();
+        // A method of the receiver type's own table wins over an `Iterator` default of the same name
+        // (`spec/extensions.md`, EX3): `[T].last()` and `[T].to_list()` are the slice's own methods, and an array
+        // delegates to the same slice methods.
+        if crate::builtins::method(self.globals, &name.name, &recv_ty).is_some() {
+            return None;
+        }
+        if let Ty::Array(elem, _) = &recv_ty
+            && crate::builtins::method(self.globals, &name.name, &Ty::Slice(elem.clone())).is_some()
+        {
+            return None;
+        }
+        // A `std` extension method on a collection (`List.dedup`, `Map.update`, `[T].chunks`, `[T].contains`, ...)
+        // is the collection's own method and wins over `Iterable`/`Iterator` defaults of the same name (IT10, EX3).
+        if self.has_std_extension(&recv_ty, &name.name) {
+            return None;
+        }
+        if let Ty::Array(elem, _) = &recv_ty
+            && self.has_std_extension(&Ty::Slice(elem.clone()), &name.name)
+        {
+            return None;
+        }
+        let builtin_item = self.globals.builtin_iterator_item(&recv_ty, &self.bounds);
+        if name.name == "next" && args.is_empty() {
+            let item = builtin_item?;
+            if is_place_expr(&recv) && !self.place_mutable(&recv) {
+                let local = place_root(&recv).map(|root| self.locals[root.0].name.clone());
+                let whose = local.unwrap_or_else(|| "this receiver".to_string());
+                self.diags.error(
+                    Code::MUT_OF_IMMUTABLE,
+                    recv.span,
+                    format!("`next` changes its receiver, but `{whose}` is not mutable"),
+                );
+            }
+            return Some(mk(tir::ExprKind::Method(Method::IterNext, vec![recv]), self.globals.option_ty(item), span));
+        }
+        if name.name == "next_back" && args.is_empty() {
+            let item = self.globals.builtin_double_ended_item(&recv_ty, &self.bounds)?;
+            if is_place_expr(&recv) && !self.place_mutable(&recv) {
+                let local = place_root(&recv).map(|root| self.locals[root.0].name.clone());
+                let whose = local.unwrap_or_else(|| "this receiver".to_string());
+                self.diags.error(
+                    Code::MUT_OF_IMMUTABLE,
+                    recv.span,
+                    format!("`next_back` changes its receiver, but `{whose}` is not mutable"),
+                );
+            }
+            return Some(mk(
+                tir::ExprKind::Method(Method::IterNextBack, vec![recv]),
+                self.globals.option_ty(item),
+                span,
+            ));
+        }
+        // Direct chaining on any `Iterable` (`spec/iterators.md`, IT10): every lazy adapter and consumer of
+        // `Iterator<T>` is available directly on an `Iterable` by calling `iter()` first. An immutable slice `[T]`
+        // (which is both `Iterable` and `Iterator`) also takes a fresh view through `iter()`, so consumers taking
+        // `mut self` (`fold`, `find`, `count`, ...) work on an immutable slice as on a `List` or array.
+        let immutable_slice = matches!(recv_ty, Ty::Slice(_)) && is_place_expr(&recv) && !self.place_mutable(&recv);
+        if (self.globals.iterator_item(&recv_ty, &self.bounds).is_none() || immutable_slice)
+            && self.globals.iterable_item(&recv_ty, &self.bounds).is_some()
+            && self.is_iterable_adapter_or_consumer(&name.name, args)
+        {
+            if let Some(key) = adt_key(&recv_ty)
+                && !self.globals.methods.contains_key(&(key, "iter".to_string()))
+                && crate::builtins::method(self.globals, "iter", &recv_ty).is_none()
+            {
+                self.diags.error(
+                    Code::BOUND_NOT_SATISFIED,
+                    span,
+                    format!("`{recv_ty}` implements `Iterable` but has no `iter` method"),
+                );
+                return Some(self.args_then_error(args, span));
+            }
+            let recv_span = recv.span;
+            let iter_ident = ast::Ident { name: "iter".to_string(), span: recv_span };
+            let iter_expr = self.method_call_on_with(recv, &iter_ident, &[], &[], recv_span, None);
+            if iter_expr.ty == Ty::Error {
+                return Some(self.args_then_error(args, span));
+            }
+            if self.globals.iterator_item(&iter_expr.ty, &self.bounds).is_none() {
+                self.diags.error(
+                    Code::BOUND_NOT_SATISFIED,
+                    span,
+                    format!("`iter()` returns `{}`, which is not an `Iterator`", iter_expr.ty),
+                );
+                return Some(self.args_then_error(args, span));
+            }
+            return self.iterator_method(iter_expr, name, explicit, args, span, expect);
+        }
+        if crate::globals::ITERATOR_NUMBER_FNS.contains(&name.name.as_str())
+            && args.is_empty()
+            && let Some(item) = self.globals.iterator_item(&recv.ty, &self.bounds)
+        {
+            return Some(self.iterator_sum(recv, &item, &name.name, args, span));
+        }
+        // `min`, `max`, `eq`, and `cmp` need `T: Ord` (or `Eq`) on the interface's own item type, so they are
+        // functions in `std` that take the iterator; the compiler hands them the item type.
+        if let Some(item) = self.globals.iterator_item(&recv_ty, &self.bounds)
+            && let Some(g) = self.globals.iterator_item_fn(&name.name)
+        {
+            let seed = [("T".to_string(), item)];
+            return Some(self.generic_call_with_receiver_seeded(g, recv, &name.name, args, &seed, span));
+        }
+        // The adapters and consumers that need items of a particular shape (iterators, views, pairs, `Result`,
+        // `Option`) or a clonable/double-ended source are generic functions in `std` that take the iterator as their
+        // first argument (IT13).
+        if self.globals.iterator_item(&recv_ty, &self.bounds).is_some()
+            && let Some(g) = self.globals.iterator_adapter_fn(&name.name)
+        {
+            return Some(self.generic_call_with_receiver(g, recv, &name.name, args, span));
+        }
+        // An iterator has no impl block for the interface's defaults, whether it is built in or a user type, so
+        // the template is instantiated on demand. Registering the defaults on every instance instead would
+        // instantiate each adapter's own adapters without end (`take(1)` returns a `TakeIter` whose `take`
+        // returns another, and so on).
+        // A parallel-pipeline default is on demand for the same reason (spec/parallel.md, PR13): the interface's
+        // default of that name, for this receiver and its item type.
+        if let Some((iface, method, item)) = self.parallel_default(&recv_ty, &name.name) {
+            let key = (iface, method, recv_ty.clone(), vec![item.clone()]);
+            if let Some(info) = self.globals.builtin_method_templates.get(&key).cloned() {
+                return Some(self.generic_method_call(info, recv, &name.name, explicit, args, span, expect));
+            }
+            for a in args {
+                self.expr(&a.expr, None);
+            }
+            let iface_args = vec![item];
+            if self.check_instantiation_depth(&iface_args, Some(&recv_ty), span, "method", &name.name, None) {
+                self.globals.requests.borrow_mut().push(Request::BuiltinMethodTemplate {
+                    iface,
+                    method,
+                    self_ty: recv_ty,
+                    iface_args,
+                });
+            }
+            return Some(error_expr(span));
+        }
+        let item = self.globals.iterator_item(&recv_ty, &self.bounds)?;
+        let iface = self.globals.iterator_iface?;
+        let method = self.globals.interfaces[iface].methods.iter().position(|m| m.name == name.name)?;
+        if !self.globals.interfaces[iface].methods[method].has_default {
+            return None;
+        }
+        let key = (iface, method, recv_ty.clone(), vec![item.clone()]);
+        if let Some(info) = self.globals.builtin_method_templates.get(&key).cloned() {
+            return Some(self.generic_method_call(info, recv, &name.name, explicit, args, span, expect));
+        }
+        // The template is created on the next pass; still check the arguments so their own errors show now.
+        for a in args {
+            self.expr(&a.expr, None);
+        }
+        let iface_args = vec![item];
+        if self.check_instantiation_depth(&iface_args, Some(&recv_ty), span, "method", &name.name, None) {
+            self.globals.requests.borrow_mut().push(Request::BuiltinMethodTemplate {
+                iface,
+                method,
+                self_ty: recv_ty,
+                iface_args,
+            });
+        }
+        Some(error_expr(span))
+    }
+
+    /// The parallel-pipeline interface that declares a default method `name` for the concrete pipeline value `ty`,
+    /// with the method's index and the item type the value's impl names (spec/parallel.md, PR13). A type parameter is
+    /// not one: a call on it goes through its bound. `None` when no such default applies.
+    fn parallel_default(&self, ty: &Ty, name: &str) -> Option<(usize, usize, Ty)> {
+        if matches!(ty, Ty::Param(_)) {
+            return None;
+        }
+        self.globals.parallel_ifaces.iter().find_map(|&iface| {
+            let method = self.globals.interfaces[iface].methods.iter().position(|m| m.name == name)?;
+            if !self.globals.interfaces[iface].methods[method].has_default {
+                return None;
+            }
+            let item = self.globals.declared_item(ty, Some(iface), &self.bounds)?;
+            Some((iface, method, item))
+        })
+    }
+
+    /// Whether a standard-library extension method named `name` applies to `recv_ty`.
+    fn has_std_extension(&self, recv_ty: &Ty, name: &str) -> bool {
+        self.globals.std_modules.iter().any(|&m| {
+            self.globals.modules[m].extensions.get(name).is_some_and(|list| {
+                list.iter().any(|&idx| {
+                    crate::extensions::extension_applies(self.globals, &self.globals.extensions[idx], recv_ty)
+                })
+            })
+        })
+    }
+
+    /// Whether `name` is an `Iterator` adapter or consumer that applies directly to an `Iterable` by calling `iter()`
+    /// first (`spec/iterators.md`, IT10). `next` and `next_back` are excluded so an `Iterable` is never a cursor.
+    fn is_iterable_adapter_or_consumer(&self, name: &str, args: &[ast::Arg]) -> bool {
+        if crate::globals::ITERATOR_NUMBER_FNS.contains(&name) && args.is_empty() {
+            return true;
+        }
+        if self.globals.iterator_item_fn(name).is_some() {
+            return true;
+        }
+        if self.globals.iterator_adapter_fn(name).is_some() {
+            return true;
+        }
+        self.globals
+            .iterator_iface
+            .is_some_and(|iface| self.globals.interfaces[iface].methods.iter().any(|m| m.name == name && m.has_default))
+    }
+
+    /// Whether `name` on a value of type `ty` (through references) is the `collect` of an iterator or iterable, which
+    /// takes its target as an explicit type argument (`spec/iterators.md`, IT10, IT17). No method of its own may have
+    /// that name, so the call reaches the `Iterator<T>` default.
+    pub(super) fn iterator_collect(&self, ty: &Ty, name: &str) -> bool {
+        if name != "collect" {
+            return false;
+        }
+        let mut base = ty;
+        while let Ty::Ref { inner, .. } = base {
+            base = inner;
+        }
+        if matches!(base, Ty::Any(_) | Ty::Error) || crate::builtins::method(self.globals, name, base).is_some() {
+            return false;
+        }
+        if adt_key(base).is_some_and(|key| self.globals.methods.contains_key(&(key, name.to_string()))) {
+            return false;
+        }
+        self.globals.iterator_item(base, &self.bounds).is_some()
+            || self.globals.iterable_item(base, &self.bounds).is_some()
+    }
+
+    /// `List<String>.from_iter(it)` (`spec/iterators.md`, IT18): a `List<String>` also collects `str` items, copying
+    /// each into a `String` (issue #1019). One list cannot have two `from_iter` members, so the compiler picks the
+    /// `std` function by the item type of the iterator. `None` for every other type and name: `from` and `from_iter`
+    /// of a `List` or a `Map` are then ordinary associated functions of `std`.
+    pub(super) fn list_string_from_iter(
+        &mut self,
+        ty: &Ty,
+        name: &ast::Ident,
+        args: &[ast::Arg],
+        span: Span,
+    ) -> Option<tir::Expr> {
+        if name.name != "from_iter" || args.len() != 1 {
+            return None;
+        }
+        let (Ty::String, alloc) = self.globals.list_parts(ty)? else { return None };
+        if !alloc.is_global() {
+            return None;
+        }
+        let arg = self.expr(&args[0].expr, None);
+        let std_name = if self.globals.iterator_item(&arg.ty, &self.bounds) == Some(Ty::Str) {
+            "list_string_from_str_iter"
+        } else {
+            "list_from_iter"
+        };
+        let Some(g) = self.globals.std_generic(std_name) else {
+            self.diags.error(Code::UNKNOWN_NAME, name.span, format!("`{}` needs the standard library", name.name));
+            return Some(error_expr(span));
+        };
+        Some(self.generic_call_checked(g, name, args, vec![arg], span, Some(ty)))
+    }
+
+    /// `it.sum()` and `it.product()`: calls to `iter_sum` and `iter_product` in `std`, or to their `_views` forms for
+    /// an iterator of `&T` (spec/iterators.md, IT9). The compiler supplies `T` and keeps the check that the items are
+    /// integers or floats, so any other item is E0141 here rather than an unmet bound on a private `std` interface.
+    fn iterator_sum(&mut self, recv: tir::Expr, item: &Ty, method: &str, args: &[ast::Arg], span: Span) -> tir::Expr {
+        let (number, views) = match item {
+            Ty::Int(_) | Ty::Float(_) => (item.clone(), false),
+            Ty::Ref { inner, .. } if matches!(**inner, Ty::Int(_) | Ty::Float(_)) => ((**inner).clone(), true),
+            _ => {
+                self.diags.error(
+                    Code::BOUND_NOT_SATISFIED,
+                    span,
+                    format!("`{method}` needs an iterator of integers or floats, but this one yields `{item}`"),
+                );
+                return error_expr(span);
+            }
+        };
+        let std_name = if views { format!("iter_{method}_views") } else { format!("iter_{method}") };
+        let Some(g) = self.globals.std_generic(&std_name) else {
+            self.diags.error(Code::UNKNOWN_NAME, span, format!("`{method}` needs the standard library"));
+            return error_expr(span);
+        };
+        let seed = [("T".to_string(), number)];
+        self.generic_call_with_receiver_seeded(g, recv, method, args, &seed, span)
+    }
+
+    /// A compiler-made local (no user name can collide with `__iter`).
+    pub(super) fn declare_hidden(&mut self, name: &str, ty: Ty, mutable: bool, kind: LocalKind) -> LocalId {
+        let id = LocalId(self.locals.len());
+        let span = Span::new(carrot_diag::FileId(0), 0, 0);
+        self.locals.push(tir::Local {
+            name: name.to_string(),
+            ty,
+            mutable,
+            by_ref: false,
+            ref_param: false,
+            kind,
+            span,
+        });
+        id
+    }
+
+    /// `it.next()` for an iterator value: the built-in method, the user's `next`, or a symbolic call when the
+    /// receiver is a type parameter.
+    pub(super) fn iterator_next_call(&mut self, it: tir::Expr, item: &Ty, span: Span) -> tir::Expr {
+        let ret = self.globals.option_ty(item.clone());
+        if self.globals.builtin_iterator_item(&it.ty, &self.bounds).is_some() && adt_key(&it.ty).is_none() {
+            return mk(tir::ExprKind::Method(Method::IterNext, vec![it]), ret, span);
+        }
+        if let Ty::Param(_) = &it.ty {
+            return mk(tir::ExprKind::Call(SYMBOLIC_CALL, vec![it], Vec::new()), ret, span);
+        }
+        match adt_key(&it.ty).and_then(|key| self.globals.methods.get(&(key, "next".to_string())).copied()) {
+            Some(f) => mk(tir::ExprKind::Call(f, vec![it], Vec::new()), ret, span),
+            None => {
+                self.diags.error(
+                    Code::BOUND_NOT_SATISFIED,
+                    span,
+                    format!("`{}` does not provide the `next` method of `Iterator`", it.ty),
+                );
+                error_expr(span)
+            }
+        }
+    }
+
+    /// `for pattern in iterable` through the protocol: bind the iterator to a mutable local and loop over
+    /// `next()`. The body keeps the stage 0 loop semantics: its bindings drop each iteration, and `break` and
+    /// `continue` target the loop.
+    pub(super) fn protocol_for(
+        &mut self,
+        pattern: &ast::Pattern,
+        iterable: tir::Expr,
+        item: Ty,
+        body: &ast::Block,
+        label: Option<&ast::Ident>,
+        span: Span,
+    ) -> tir::Expr {
+        let iter_ty = iterable.ty.clone();
+        let it = self.declare_hidden("__iter", iter_ty.clone(), true, LocalKind::Owned);
+        self.scopes.push(Default::default());
+        self.loops.push(LoopScope::for_body(label));
+        let pat = self.pattern(pattern, &item, true);
+        if !self.exhaustive(&item, &[&pat]) {
+            self.diags.error(
+                Code::NON_EXHAUSTIVE,
+                pattern.span,
+                format!("this pattern does not match every value of `{item}`"),
+            );
+        }
+        let body = self.discard_block(body);
+        self.loops.pop();
+        self.scopes.pop();
+        let next = self.iterator_next_call(mk(tir::ExprKind::Local(it), iter_ty.clone(), span), &item, span);
+        let (scrutinee, owned_temp) = self.own_scrutinee_temp(next);
+        let arms = vec![
+            tir::Arm {
+                pat: Pat::Variant(1, vec![pat]),
+                guard: None,
+                body: mk(tir::ExprKind::Block(body), Ty::Unit, span),
+            },
+            tir::Arm {
+                pat: Pat::Variant(0, Vec::new()),
+                guard: None,
+                body: mk(tir::ExprKind::Break { label: None, value: None }, Ty::Never, span),
+            },
+        ];
+        let matched = mk(tir::ExprKind::Match(Box::new(scrutinee), arms), Ty::Unit, span);
+        let matched = self.wrap_scrutinee(matched, owned_temp, span);
+        // The label goes on the generated `loop`, the node the user's `break 'label`/`continue 'label` target;
+        // wrapping the whole block would leave codegen and the move checker without a loop to attach it to.
+        let looped = Self::with_label(
+            label,
+            mk(
+                tir::ExprKind::Loop(tir::Block { stmts: Vec::new(), tail: Some(Box::new(matched)), close: span }),
+                Ty::Unit,
+                span,
+            ),
+        );
+        let init = tir::Stmt::Let(Pat::Binding(it, self.bind_mode(&iter_ty, true)), iterable, None);
+        mk(
+            tir::ExprKind::Block(tir::Block { stmts: vec![init], tail: Some(Box::new(looped)), close: span }),
+            Ty::Unit,
+            span,
+        )
+    }
+
+    /// `for pattern in mut e`: the loop calls `e.iter_mut()` and walks the iterator it returns, whose items are
+    /// writable views (IT15). The collection is borrowed exclusively until the loop ends. The method is a
+    /// compiler-known one for `List`, arrays, and `Map`, and an ordinary `iter_mut(mut self)` method for a user
+    /// type; either way the result must be an `Iterator`.
+    pub(super) fn for_mut(
+        &mut self,
+        pattern: &ast::Pattern,
+        iter: &ast::Expr,
+        body: &ast::Block,
+        label: Option<&ast::Ident>,
+        span: Span,
+    ) -> tir::Expr {
+        let name = ast::Ident { name: "iter_mut".to_string(), span: iter.span };
+        let iterator = self.method_call(iter, &name, &[], &[], span, None);
+        if iterator.ty == Ty::Error {
+            // The iterable did not resolve; the body is still checked for its own errors.
+            self.scopes.push(Default::default());
+            self.loops.push(LoopScope::for_body(label));
+            let _ = self.pattern(pattern, &Ty::Error, true);
+            let _ = self.block(body, None);
+            self.loops.pop();
+            self.scopes.pop();
+            return error_expr(span);
+        }
+        let Some(item) = self.globals.iterator_item(&iterator.ty, &self.bounds) else {
+            self.diags.error(
+                Code::BOUND_NOT_SATISFIED,
+                span,
+                format!("`iter_mut()` returns `{}`, which is not an `Iterator`", iterator.ty),
+            );
+            return error_expr(span);
+        };
+        self.protocol_for(pattern, iterator, item, body, label, span)
+    }
+
+    /// The iterator a `for` over an `Iterable` starts: `value.iter()`, or a symbolic iterator for a type
+    /// parameter with the bound.
+    pub(super) fn for_iterator(&mut self, iter: &ast::Expr, iterable: tir::Expr, item: &Ty, span: Span) -> tir::Expr {
+        let param_name = match &iterable.ty {
+            Ty::Param(p) => Some(p.to_string()),
+            _ => None,
+        };
+        if let Some(pname) = param_name {
+            // Inside generic code the iterator's type cannot be named; an opaque type parameter carrying the
+            // `Iterator<T>` bound stands for it. The symbolic check discards the code.
+            let Some(iface) = self.globals.iterator_iface else {
+                self.diags.error(
+                    Code::TYPE_MISMATCH,
+                    span,
+                    "`for` over a type parameter needs the standard library's `Iterator` interface",
+                );
+                return error_expr(span);
+            };
+            let pseudo = format!("{pname}::iterator");
+            let ty = Ty::Param(pseudo.as_str().into());
+            self.bounds.push((pseudo, vec![Bound::User(iface, vec![item.clone()])]));
+            return mk(tir::ExprKind::Call(SYMBOLIC_CALL, vec![iterable], Vec::new()), ty, span);
+        }
+        // `iter` is a method of `Iterable`; an impl on a type without one was already reported there (E0140).
+        if let Some(key) = adt_key(&iterable.ty)
+            && !self.globals.methods.contains_key(&(key, "iter".to_string()))
+        {
+            return error_expr(span);
+        }
+        let name = ast::Ident { name: "iter".to_string(), span };
+        self.method_call(iter, &name, &[], &[], span, None)
+    }
+}

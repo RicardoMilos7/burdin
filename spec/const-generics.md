@@ -64,7 +64,7 @@ A call to a generic function infers a const parameter the way it infers a type p
 (`fn sum<const N: usize>(a: [i32; N])` called with `[1, 2, 3]` gives `N = 3`), from the arguments of a generic type
 (`m: Matrix<T, R, C>`), or from the expected type. A const parameter that nothing determines is E0252. A const
 argument can also be written in a call's explicit list, like a type argument: `len_of<3>([1, 2, 3])`
-(`arguments.md`, TA1; `tests/m07_generics/unit/src/explicit_type_args.bd`). A struct literal takes its arguments from its
+(`arguments.md`, TA1; `tests/m07_generics/unit/src/explicit_type_args.ct`). A struct literal takes its arguments from its
 annotation.
 
 A `str` const parameter is never inferred from a value argument: `route("/users")` does not give `PATH = "/users"`.
@@ -84,7 +84,7 @@ call of a function is not an array length; only a `where` predicate calls functi
 a method's const parameters (CG11 covers generic free functions), and unifying two different spellings of the same
 length (CG5) are not part of this milestone. An `impl` for one
 specific const value is part of it: `Grid<3> { ... }` covers the instances whose argument is 3, as `Stack<i32>`
-does for a type (`impls.md`, IM1-IM2; `tests/m21_reflect/const_impl_specific.bd`).
+does for a type (`impls.md`, IM1-IM2; `tests/m21_reflect/const_impl_specific.ct`).
 
 ## CG9. Errors
 

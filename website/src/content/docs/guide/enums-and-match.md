@@ -5,7 +5,7 @@ description: Enums with data, exhaustive match, patterns, guards, and when to us
 
 An enum is a type with a fixed set of variants. A variant can carry no data, a tuple of values, or named fields:
 
-```burdin
+```carrot
 enum Shape {
     Circle(f64)
     Rect { w: f64, h: f64 }
@@ -16,7 +16,7 @@ enum Shape {
 A `match` on the enum handles each variant. It must cover every variant, so adding a variant to an enum makes every
 `match` that misses it a compile-time error:
 
-```burdin
+```carrot
 enum Shape {
     Circle(f64)
     Rect { w: f64, h: f64 }
@@ -45,7 +45,7 @@ names.
 
 A pattern can be a literal, a name that binds a value, `_` for anything, a variant with sub-patterns, or a tuple of patterns:
 
-```burdin
+```carrot
 fn describe(pair: (i32, bool)): str {
     match pair {
         (0, _) => "zero",
@@ -74,7 +74,7 @@ the missing case when you forget it.
 `Option<T>` is `Option.Some(value)` or `Option.None`. `Result<T, E>` is `Result.Ok(value)` or `Result.Err(error)`. Both are ordinary enums, so they
 are matched the same way:
 
-```burdin
+```carrot
 fn parse_or_zero(text: str): i32 {
     match i32.parse(text) {
         Result.Ok(n) => n,
@@ -98,7 +98,7 @@ The [errors](/guide/errors/) chapter covers the shorter forms for these two type
 An enum can take type parameters, just as a struct can. A recursive enum must put the recursive part behind `Heap<T>`,
 because a value cannot contain itself directly:
 
-```burdin
+```carrot
 enum Tree {
     Leaf(i32)
     Node(Heap<Tree>, Heap<Tree>)
@@ -125,7 +125,7 @@ boxes out of `t`.
 A variant can start with a dot when the place expects its enum. This follows the rule for struct values, described in
 [structs and methods](/guide/structs-and-methods/#leaving-out-the-type-name):
 
-```burdin
+```carrot
 enum Color {
     Red
     Green
@@ -154,7 +154,7 @@ A variant with named fields can be built with a literal, and a generic enum's va
 arguments can be written on the enum, or left out and taken from the field values and the expected type, as a tuple
 variant takes them:
 
-```burdin
+```carrot
 enum Shape<T> {
     Dot
     Circle(T)

@@ -1,0 +1,386 @@
+// Command-line argument parsing (stage 3, issue #561, #1216; spec/args.md, ARG1-ARG16).
+//
+// A pure-Carrot official package with no compiler support. Commands are declared on structs and subcommand enums
+// using annotations (`#[Command]`, `#[Arg]`, `#[Count]`, `#[Positional]`, `#[Subcommand]`) and `derive Args`.
+// `T.parse_env()`, `T.parse_args(argv)`, and `T.try_parse(argv)` parse into `T: Args, Deserialize`; `T.command()`
+// returns the internal `Command` model for `--help`, shell completions (bash, zsh, fish, PowerShell), and manual pages
+// (roff).
+
+use arg
+use arg.{Arg, ArgKind}
+use command
+use command.{Command, exit_with, split_args}
+use complete
+use complete.Shell
+use de
+use derives
+use derives.{Arg, Args, Command, Count, Positional, Subcommand}
+use errors
+use errors.{ArgsError, ErrorKind}
+use help
+use man
+use man.ManPage
+use matches
+use matches.{Entry, FromArg, Matches, Source}
+use model
+use parse
+use util
+
+// The tests of the parser, in the package's sources (they run with `carrot test` and `tests/check_source_tests.py`).
+// The fixtures under `tests/args/` pin the error and help texts; these tests pin the rules.
+
+#[Command(name: "tool", version: "1.2.0")]
+priv struct Tool : Args, Deserialize {
+    #[Arg(short: 'v'), Count] verbose: u8,
+    #[Arg(short: 'x')] extra: bool,
+    #[Arg(short: 'j', default: "4")] jobs: u32,
+    #[Arg(short: 't')] tag: List<String>,
+    #[Arg(choices: "auto,always,never")] color: Option<String>,
+    #[Positional] files: List<String>,
+}
+
+priv fn run(cmd: &Command, line: str): Matches {
+    cmd.try_parse(&split_args(line)).unwrap()
+}
+
+priv fn kind_of(cmd: &Command, line: str): ErrorKind {
+    cmd.try_parse(&split_args(line)).unwrap_err().kind
+}
+
+test "long options take a value after a space or an equals sign" {
+    let a = Tool.try_parse(&split_args("--jobs 8")).unwrap()
+    let b = Tool.try_parse(&split_args("--jobs=8")).unwrap()
+    assert_eq(a.jobs, 8)?
+    assert_eq(b.jobs, 8)?
+}
+
+test "short options take a value joined or separate" {
+    assert_eq(Tool.try_parse(&split_args("-j 8")).unwrap().jobs, 8)?
+    assert_eq(Tool.try_parse(&split_args("-j8")).unwrap().jobs, 8)?
+    assert_eq(Tool.try_parse(&split_args("-j=8")).unwrap().jobs, 8)?
+}
+
+test "short flags cluster and a count counts" {
+    let t = Tool.try_parse(&split_args("-vvx")).unwrap()
+    assert_eq(t.verbose, 2)?
+    assert(t.extra)?
+    let n = Tool.try_parse(&split_args("-xvj3")).unwrap()
+    assert_eq(n.verbose, 1)?
+    assert_eq(n.jobs, 3)?
+}
+
+test "a double dash ends option parsing" {
+    let t = Tool.try_parse(&split_args("-v -- -x --jobs a")).unwrap()
+    assert_eq(t.verbose, 1)?
+    assert(!t.extra)?
+    assert_eq(t.files.len(), 3)?
+    assert_eq(t.jobs, 4)?
+}
+
+test "a repeated option collects its values in order" {
+    let t = Tool.try_parse(&split_args("-t a --tag b -tc")).unwrap()
+    assert_eq(t.tag.len(), 3)?
+    assert_eq(t.tag[0].as_str(), "a")?
+    assert_eq(t.tag[2].as_str(), "c")?
+}
+
+test "a default applies when the option is absent" {
+    let m = run(&Tool.command(), "")
+    assert_eq(m.value("jobs"), Option.Some("4".to_string()))?
+    assert_eq(m.source("jobs"), Option.Some(Source.Default))?
+    assert_eq(run(&Tool.command(), "-j 9").source("jobs"), Option.Some(Source.Cli))?
+}
+
+#[Command(name: "tool")]
+priv struct EnvJobsCli : Args, Deserialize {
+    #[Arg(env: "ARGS_TEST_JOBS_A", default: "4")] jobs: u32,
+}
+
+test "the command line beats the environment and the environment beats the default" {
+    env.set("ARGS_TEST_JOBS_A", "7").unwrap()
+    let from_env = run(&EnvJobsCli.command(), "")
+    assert_eq(from_env.value("jobs"), Option.Some("7".to_string()))?
+    assert_eq(from_env.source("jobs"), Option.Some(Source.Env))?
+    let from_line = run(&EnvJobsCli.command(), "--jobs 9")
+    assert_eq(from_line.value("jobs"), Option.Some("9".to_string()))?
+    assert_eq(from_line.source("jobs"), Option.Some(Source.Cli))?
+}
+
+#[Command(name: "tool")]
+priv struct EnvFlagCli : Args, Deserialize {
+    #[Arg(env: "ARGS_TEST_FLAG_ON")] on: bool,
+    #[Arg(env: "ARGS_TEST_FLAG_OFF")] off: bool,
+}
+
+test "an environment variable turns a flag on only when it is truthy" {
+    env.set("ARGS_TEST_FLAG_ON", "1").unwrap()
+    env.set("ARGS_TEST_FLAG_OFF", "0").unwrap()
+    let c = EnvFlagCli.try_parse(&split_args("")).unwrap()
+    assert(c.on)?
+    assert(!c.off)?
+}
+
+test "choices are checked and matched without regard to case" {
+    assert_eq(Tool.try_parse(&split_args("--color NEVER")).unwrap().color, Option.Some("never".to_string()))?
+    assert_eq(Tool.try_parse(&split_args("--color red")).unwrap_err().kind, ErrorKind.InvalidValue)?
+}
+
+#[Command(name: "tool")]
+priv struct RequiredCli : Args, Deserialize {
+    #[Positional] name: String,
+    to: String,
+}
+
+test "a required argument that is absent is an error" {
+    assert_eq(RequiredCli.try_parse(&split_args("x")).unwrap_err().kind, ErrorKind.MissingRequired)?
+    assert_eq(RequiredCli.try_parse(&split_args("--to y")).unwrap_err().kind, ErrorKind.MissingRequired)?
+    assert(RequiredCli.try_parse(&split_args("x --to y")).is_ok())?
+}
+
+#[Command(name: "tool")]
+priv struct EmptyCli : Args, Deserialize {
+    #[Arg(short: 'v')] verbose: bool,
+}
+
+test "unknown options, values, and arguments are errors with their own kinds" {
+    assert_eq(kind_of(&Tool.command(), "--nope"), ErrorKind.UnknownOption)?
+    assert_eq(kind_of(&Tool.command(), "-q"), ErrorKind.UnknownOption)?
+    assert_eq(kind_of(&Tool.command(), "--verbose=1"), ErrorKind.UnexpectedValue)?
+    assert_eq(kind_of(&Tool.command(), "--jobs"), ErrorKind.MissingOptionValue)?
+    assert_eq(kind_of(&Tool.command(), "--jobs 1 --jobs 2"), ErrorKind.RepeatedOption)?
+    assert_eq(kind_of(&EmptyCli.command(), "extra"), ErrorKind.UnexpectedArgument)?
+}
+
+test "an unknown option suggests the closest one" {
+    let e = Tool.try_parse(&split_args("--vebose")).unwrap_err()
+    assert_eq(e.hint, Option.Some("did you mean '--verbose'?".to_string()))?
+    let far = Tool.try_parse(&split_args("--zzzzzz")).unwrap_err()
+    assert(far.hint.is_none())?
+}
+
+test "help and version come back as errors that carry the text" {
+    let h = Tool.try_parse(&split_args("-h")).unwrap_err()
+    assert_eq(h.kind, ErrorKind.Help)?
+    assert(h.message.starts_with("Usage: tool"))?
+    assert_eq(h.exit_code(), 0)?
+    let v = Tool.try_parse(&split_args("--version")).unwrap_err()
+    assert_eq(v.kind, ErrorKind.Version)?
+    assert_eq(v.message.as_str(), "tool 1.2.0")?
+    assert_eq(EmptyCli.try_parse(&split_args("-V")).unwrap_err().kind, ErrorKind.UnknownOption)?
+}
+
+priv struct RemoteAddArgs : Args, Deserialize {
+    #[Positional] name: String,
+    fetch: bool,
+}
+
+priv enum RemoteSub : Args, Deserialize {
+    Add(RemoteAddArgs),
+}
+
+priv struct RemoteArgs : Args, Deserialize {
+    #[Subcommand] cmd: Option<RemoteSub>,
+}
+
+priv enum GitSub : Args, Deserialize {
+    Remote(RemoteArgs),
+}
+
+#[Command(name: "git")]
+priv struct NestedGit : Args, Deserialize {
+    #[Arg(short: 'v')] verbose: bool,
+    #[Subcommand] cmd: Option<GitSub>,
+}
+
+test "subcommands nest and own their arguments" {
+    let g = NestedGit.try_parse(&split_args("-v remote add origin --fetch")).unwrap()
+    assert(g.verbose)?
+    match g.cmd {
+        Option.Some(GitSub.Remote(r)) => match r.cmd {
+            Option.Some(RemoteSub.Add(a)) => {
+                assert_eq(a.name.as_str(), "origin")?
+                assert(a.fetch)?
+            }
+            _ => assert(false)?,
+        }
+        _ => assert(false)?,
+    }
+    assert_eq(NestedGit.try_parse(&split_args("remote adx")).unwrap_err().kind, ErrorKind.UnknownSubcommand)?
+}
+
+priv enum SmallSub : Args, Deserialize {
+    Add,
+}
+
+#[Command(name: "tool", subcommand_required: true)]
+priv struct RequiredSubCli : Args, Deserialize {
+    #[Subcommand] cmd: Option<SmallSub>,
+}
+
+#[Command(name: "tool")]
+priv struct OptionalSubCli : Args, Deserialize {
+    #[Subcommand] cmd: Option<SmallSub>,
+}
+
+test "a command that needs a subcommand reports its absence" {
+    assert_eq(RequiredSubCli.try_parse(&split_args("")).unwrap_err().kind, ErrorKind.MissingSubcommand)?
+    assert(OptionalSubCli.try_parse(&split_args("")).unwrap().cmd.is_none())?
+}
+
+#[Command(name: "tool")]
+priv struct NegCli : Args, Deserialize {
+    #[Positional] n: i32,
+}
+
+test "a negative number is a value, not an option" {
+    assert_eq(NegCli.try_parse(&split_args("-5")).unwrap().n, -5)?
+}
+
+#[Command(name: "tool")]
+priv struct TypedCli : Args, Deserialize {
+    n: Option<i64>,
+    x: Option<f64>,
+    b: Option<bool>,
+    c: Option<char>,
+}
+
+test "typed values convert and report what they could not read" {
+    let m = TypedCli.try_parse(&split_args("--n 12 --x 1.5 --b --c z")).unwrap()
+    assert_eq(m.n, Option.Some(12))?
+    assert_eq(m.x, Option.Some(1.5))?
+    assert_eq(m.b, Option.Some(true))?
+    assert_eq(m.c, Option.Some('z'))?
+    assert_eq(TypedCli.try_parse(&split_args("--n bad")).unwrap_err().kind, ErrorKind.InvalidValue)?
+    let empty = TypedCli.try_parse(&split_args("")).unwrap()
+    assert_eq(empty.n, Option.None)?
+}
+
+#[Command(name: "tool", about: "Does things")]
+priv struct HelpCli : Args, Deserialize {
+    #[Arg(short: 'j', value_name: "N", default: "4", env: "TOOL_JOBS", help: "Parallel jobs")] jobs: u32,
+    #[Arg(choices: "auto,never")] color: Option<String>,
+}
+
+test "the help lists arguments with their defaults, environment variables, and choices" {
+    let help = HelpCli.command().help()
+    assert(help.contains("Does things"))?
+    assert(help.contains("-j, --jobs <N>"))?
+    assert(help.contains("Parallel jobs [env: TOOL_JOBS] [default: 4]"))?
+    assert(help.contains("[possible values: auto, never]"))?
+    assert(help.contains("-h, --help"))?
+    assert(!help.contains("--version"))?
+}
+
+test "values convert from text" {
+    assert_eq(u8.from_arg("200").unwrap(), 200)?
+    assert(u8.from_arg("300").is_err())?
+    assert_eq(bool.from_arg("OFF").unwrap(), false)?
+    assert(bool.from_arg("maybe").is_err())?
+    assert(char.from_arg("ab").is_err())?
+}
+
+test "kebab and pascal names convert both ways" {
+    assert_eq(util.kebab("dry_run").as_str(), "dry-run")?
+    assert_eq(util.kebab("DryRun").as_str(), "dry-run")?
+    assert_eq(util.kebab("HTTPServer").as_str(), "http-server")?
+    assert_eq(util.pascal("dry-run").as_str(), "DryRun")?
+    assert_eq(util.edit_distance("kitten", "sitting"), 3)?
+    assert_eq(util.edit_distance("ab", "ba"), 1)?
+}
+
+// ----- derive Args ----------------------------------------------------------------------------------------------
+
+priv enum Color : Deserialize, Eq, Debug {
+    Auto,
+    Always,
+    HttpOnly,
+}
+
+priv struct Cli : Deserialize, Args {
+    #[Arg(short: 'v'), Count] verbose: u8,
+    dry_run: bool,
+    jobs: Option<u32>,
+    tags: List<String>,
+    #[Arg(default: "auto")] color: Color,
+    #[Positional] name: String,
+}
+
+test "derive Args reads a struct from the command line" {
+    let cli = Cli.try_parse(&split_args("-vv --dry-run --jobs 3 --tags a --tags b --color http-only x")).unwrap()
+    assert_eq(cli.verbose, 2)?
+    assert(cli.dry_run)?
+    assert_eq(cli.jobs, Option.Some(3))?
+    assert_eq(cli.tags.len(), 2)?
+    assert(cli.color == Color.HttpOnly)?
+    assert_eq(cli.name.as_str(), "x")?
+}
+
+test "derive Args leaves optional fields empty and applies defaults" {
+    let cli = Cli.try_parse(&split_args("x")).unwrap()
+    assert_eq(cli.verbose, 0)?
+    assert(!cli.dry_run)?
+    assert_eq(cli.jobs, Option.None)?
+    assert(cli.color == Color.Auto)?
+}
+
+test "derive Args reports a missing required field and a bad value" {
+    let missing = Cli.try_parse(&split_args("")).unwrap_err()
+    assert_eq(missing.kind, ErrorKind.MissingRequired)?
+    let bad = Cli.try_parse(&split_args("--jobs x y")).unwrap_err()
+    assert_eq(bad.kind, ErrorKind.InvalidValue)?
+    assert(bad.message.contains("--jobs"))?
+}
+
+priv struct Paint : Deserialize, Args {
+    color: Color,
+    #[Positional] name: String,
+}
+
+test "a value enum gets choices from its variants automatically" {
+    let paint = Paint.try_parse(&split_args("--color http-only x")).unwrap()
+    assert(paint.color == Color.HttpOnly)?
+    let wrong = Paint.try_parse(&split_args("--color purple x")).unwrap_err()
+    assert(wrong.message.contains("invalid value 'purple' for --color"))?
+    assert(wrong.message.contains("expected one of auto, always, http-only"))?
+}
+
+priv enum Action : Args, Deserialize {
+    Add(AddArgs),
+    ListAll,
+}
+
+priv struct AddArgs : Deserialize, Args {
+    name: String,
+    force: bool,
+}
+
+priv struct App : Deserialize, Args {
+    quiet: bool,
+    #[Subcommand] action: Option<Action>,
+}
+
+test "derive Args reads a subcommand into an enum variant" {
+    let add = App.try_parse(&split_args("--quiet add --name x --force")).unwrap()
+    assert(add.quiet)?
+    match add.action {
+        Option.Some(Action.Add(a)) => {
+            assert_eq(a.name.as_str(), "x")?
+            assert(a.force)?
+        }
+        _ => assert(false)?,
+    }
+    let list = App.try_parse(&split_args("list-all")).unwrap()
+    assert(!list.quiet)?
+    match list.action {
+        Option.Some(Action.ListAll) => {}
+        _ => assert(false)?,
+    }
+    let none = App.try_parse(&split_args("")).unwrap()
+    assert(none.action.is_none())?
+}
+
+test "a subcommand's own required argument is checked" {
+    let e = App.try_parse(&split_args("add")).unwrap_err()
+    assert_eq(e.kind, ErrorKind.MissingRequired)?
+    assert_eq(e.command.as_str(), "app add")?
+}

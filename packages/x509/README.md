@@ -1,10 +1,10 @@
 # x509
 
 Certificates, keys, CSRs, and CRLs: DER and PEM reading and writing, X.509 path validation (RFC 5280), and
-certificate generation for tests and local development, written in pure Burdin on top of `crypto` (issue #559; the
-behavior is `spec/x509.md`). Use it with `use x509`; no `burdin.toml` entry is needed.
+certificate generation for tests and local development, written in pure Carrot on top of `crypto` (issue #559; the
+behavior is `spec/x509.md`). Use it with `use x509`; no `carrot.toml` entry is needed.
 
-```burdin
+```carrot
 use x509.{CertificateBuilder, Certificate, Curve, Name, PrivateKey, TrustStore, VerifyOptions, verify_chain}
 
 // a root and a server certificate it signs
@@ -30,7 +30,7 @@ println("{}", leaf.to_pem())
 For a quick self-signed certificate, `generate_self_signed(["localhost", "127.0.0.1"], 30)` returns a P-256
 certificate valid for 30 days and its key.
 
-> **This is an experiment, not a security claim.** Burdin is a personal, AI-assisted language experiment. This
+> **This is an experiment, not a security claim.** Carrot is a personal, AI-assisted language experiment. This
 > package has had no audit. Private-key RSA and ECDSA operations are written in constant time in the source (without
 > compiler guarantees), while verification is variable time. It is checked against OpenSSL, which
 > proves it reads and writes what OpenSSL does and reaches the same verdicts on the tested paths, not that it is safe
@@ -83,4 +83,4 @@ first. A failure is an `X509Error` naming the certificate: `Expired`, `UnknownIs
 ## Testing
 
 `python3 tests/check_x509.py` runs about 160 fixture cases made by OpenSSL (`tests/x509/`) and checks that OpenSSL
-accepts what the package generates; `burdin test packages/x509` runs the package's own tests and examples.
+accepts what the package generates; `carrot test packages/x509` runs the package's own tests and examples.

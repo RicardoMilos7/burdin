@@ -10,11 +10,11 @@ SQLite, PostgreSQL, MySQL and MariaDB, Microsoft SQL Server, Redis, and MongoDB.
 | `db` | the interfaces, values, rows, errors, URLs, the pool, and the statement cache | — |
 | `dbnet` | the socket the network drivers share: buffering, timeouts, TLS, message bytes, SCRAM-SHA-256 | `std.net` and `tls` |
 | `sqlite` | SQLite 3 | the C bridge to the system's `libsqlite3` (`winsqlite3` on Windows) |
-| `postgres` | PostgreSQL 10 and later | the frontend/backend protocol 3.0, in Burdin |
-| `mysql` | MySQL 5.7 and 8, MariaDB 10.6 and later | the client/server protocol 4.1, in Burdin |
-| `mssql` | SQL Server 2016 and later | TDS 7.4 (and TDS 8.0 for strict encryption), in Burdin |
-| `redis` | Redis 6 and later, Valkey | RESP3, or RESP2, in Burdin |
-| `mongodb` | MongoDB 3.6 and later | OP_MSG and BSON, in Burdin |
+| `postgres` | PostgreSQL 10 and later | the frontend/backend protocol 3.0, in Carrot |
+| `mysql` | MySQL 5.7 and 8, MariaDB 10.6 and later | the client/server protocol 4.1, in Carrot |
+| `mssql` | SQL Server 2016 and later | TDS 7.4 (and TDS 8.0 for strict encryption), in Carrot |
+| `redis` | Redis 6 and later, Valkey | RESP3, or RESP2, in Carrot |
+| `mongodb` | MongoDB 3.6 and later | OP_MSG and BSON, in Carrot |
 
 Oracle is not covered: its protocol is not published, and its only client library (OCI, the Instant Client) cannot be
 installed by CI or shipped under the dependency policy (`docs/dependencies.md`).
@@ -23,10 +23,10 @@ installed by CI or shipped under the dependency policy (`docs/dependencies.md`).
 
 **The C bridge only where the database is a library.** The issue asked for the C bridge "where a C client exists".
 SQLite is a library, not a server: there is no protocol to speak, so `sqlite` links `libsqlite3` through `extern "C"`
-blocks, as `tls` links OpenSSL. Every server database is spoken to in Burdin instead, although C clients exist for
+blocks, as `tls` links OpenSSL. Every server database is spoken to in Carrot instead, although C clients exist for
 most (libpq, libmysqlclient, hiredis, mongo-c-driver; SQL Server has only ODBC). The reasons, in order:
 
-1. A C client blocks the thread in its own socket calls. A Burdin driver uses `std.net`, whose sockets go through the
+1. A C client blocks the thread in its own socket calls. A Carrot driver uses `std.net`, whose sockets go through the
    reactor (`spec/io.md`), so a task waiting on the database leaves the worker free for other tasks.
 2. No C client needs to be installed to build or run a program, on any of the six targets (`spec/cross-compilation.md`),
    and nothing has to be found by a build script. libmysqlclient is also GPL, which the dependency policy does not
@@ -34,7 +34,7 @@ most (libpq, libmysqlclient, hiredis, mongo-c-driver; SQL Server has only ODBC).
 3. One TLS implementation (`tls`) and one timeout model serve every driver, and every driver's errors are the same
    `db.DbError`.
 4. The protocols are documented, and each driver is tested against an in-process server that plays the protocol
-   byte for byte, so the tests need no database (`tests/s3_db`, and the `selftest.bd` of each package).
+   byte for byte, so the tests need no database (`tests/s3_db`, and the `selftest.ct` of each package).
 
 **Pooling is generic and lives in `db`** (DB6). A pool holds any `Connector`'s connections, so one implementation
 serves every driver, Redis and MongoDB included. **Statement caching is per connection** (DB7), because a prepared
@@ -245,12 +245,12 @@ routing keys by hash slot across a cluster are later steps (issue #556).
 
 ## Tests
 
-- Each package's `test` items and documentation examples: `burdin test packages/<name>`, run by
-  `tests/check_databases.py` and `tests/check_source_tests.py`. The network clients' `selftest.bd` run them against
+- Each package's `test` items and documentation examples: `carrot test packages/<name>`, run by
+  `tests/check_databases.py` and `tests/check_source_tests.py`. The network clients' `selftest.ct` run them against
   scripted servers in the same process.
 - `tests/s3_db/drivers`: SQLite end to end through a pool, and scripted PostgreSQL (cleartext and MD5, the extended
   protocol, the cache, an error) and MySQL (native password, a text result set, an OK, an error) servers. The expected
   password hashes were computed independently with Python's `hashlib`.
 - `tests/db_live/<name>`: each driver against a real server, compared with `tests/db_live/<name>.out`, when
-  `BURDIN_TEST_POSTGRES`, `BURDIN_TEST_MYSQL`, `BURDIN_TEST_MSSQL`, `BURDIN_TEST_REDIS`, or `BURDIN_TEST_MONGODB` is
+  `CARROT_TEST_POSTGRES`, `CARROT_TEST_MYSQL`, `CARROT_TEST_MSSQL`, `CARROT_TEST_REDIS`, or `CARROT_TEST_MONGODB` is
   set. The MySQL test prints the same lines for MySQL 8.4 and MariaDB 11.

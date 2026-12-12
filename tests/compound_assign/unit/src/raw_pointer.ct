@@ -1,0 +1,44 @@
+// Compound assignment through a raw C pointer: the place is the pointee, read and written once
+// (spec/compound-assignment.md, CA2). The pointer arithmetic is the one of
+// `tests/m08_modules/unit/src/cptr_operations.ct`, and `p += n` and `p -= n` move the pointer itself by `n` elements,
+// as `p = p + n` does (CA3).
+
+extern "C" {
+    fn malloc(size: CSize): CPtr<CVoid>
+    fn free(p: CPtr<CVoid>)
+}
+
+test "compound assignment through a raw C pointer" {
+    unsafe {
+        let raw = malloc(8)
+        let p = raw as CPtr<i32>
+        *p = 7
+        *p += 1
+        assert_eq(*p, 8)?
+        *(p + 1) = 4
+        *(p + 1) *= 6
+        assert_eq(*(p + 1), 24)?
+        *p -= 3
+        assert_eq(*p, 5)?
+        free(raw)
+    }
+}
+
+test "a raw C pointer moves by elements with += and -=" {
+    let xs = [10, 20, 30, 40, 50]
+    unsafe {
+        let mut p = &xs[0] as CPtr<i32>
+        p += 2
+        assert_eq(*p, 30)?
+        let two: u8 = 2
+        p += two
+        assert_eq(*p, 50)?
+        p -= 3
+        assert_eq(*p, 20)?
+        let back: i64 = -1
+        p += back
+        assert_eq(*p, 10)?
+        let start = &xs[0] as CPtr<i32>
+        assert_eq(p - start, 0)?
+    }
+}

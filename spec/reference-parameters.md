@@ -4,16 +4,16 @@
 the tools (#1272), the default edition and the conformance suite (#1273), and the website and the guides (#1274) are
 implemented; the next edition (#1275) is the one step left.** This file records the decision of issue #1250 and the plan that carries it out.
 Edition `2027` is the default (BP12): a one-file program, a script, and a package whose manifest names no edition
-follow the rules below, and `burdin new` writes `edition = "2027"`. A package at an earlier edition keeps the rules in
+follow the rules below, and `carrot new` writes `edition = "2027"`. A package at an earlier edition keeps the rules in
 `memory-rules.md` (CV1-CV4, RF6) and `grammar.md` (`Convention`): a parameter without a convention is a read-only
 borrow, `mut` is an exclusive borrow passed with the `mut` marker, and `own` moves. `std`, the official packages, and
 the conformance suite are written at edition 2027, except the tests whose subject is a rule before 2027 (the
 conventions as such, the `mut` marker, the deprecations, and the edition bridge), which name their edition in a
-`burdin.toml`; `burdin fix --migrate` (#1269) rewrites a package from 2026 to 2027.
+`carrot.toml`; `carrot fix --migrate` (#1269) rewrites a package from 2026 to 2027.
 
 ## Why
 
-Burdin today has two ways to borrow in a signature: the parameter conventions (read-only by default, `mut`, `own`)
+Carrot today has two ways to borrow in a signature: the parameter conventions (read-only by default, `mut`, `own`)
 and reference types (`&T`, `&mut T`, RF6), which are allowed as parameters but used almost nowhere. Two spellings for
 one idea cost every reader: a signature has to be read twice (convention and type), a returned view's origin rule
 (RT2) lists both, and the closure, `any`, and interface rules each repeat the convention table. The decision is to
@@ -89,7 +89,7 @@ argument of the same call that reaches it is a conflict (`f(c, c.n)`). A tempora
 is `Copy`.
 
 **BP11 C and Rust interop.** An `extern` function's parameters are by value as in C; pointers stay `CPtr<T>`.
-`burdin bindgen` output does not change, and the Rust interop shim maps a Rust `&T`/`&mut T` parameter to a Burdin
+`carrot bindgen` output does not change, and the Rust interop shim maps a Rust `&T`/`&mut T` parameter to a Carrot
 `&T`/`&mut T` parameter one for one.
 
 **BP12 Edition 2027.** The change reaches code through an edition (`fix.md`, FX11), not a flag day:
@@ -101,7 +101,7 @@ is `Copy`.
    `self` change meaning between the two editions, the deprecation warns on the read-only forms too: a bare
    parameter or receiver whose meaning is a read-only borrow gets the suggestion `&T`/`&self` (or no change for a
    `Copy` type that is not a view, BP13).
-3. `burdin fix --migrate` rewrites a package from 2026 to 2027 with those suggestions: signatures, receivers, and
+3. `carrot fix --migrate` rewrites a package from 2026 to 2027 with those suggestions: signatures, receivers, and
    call sites (BP13), then checks the result under 2027 and writes nothing if it does not compile.
 4. Packages at different editions call each other. A call is checked against the callee's signature in the
    compiler's internal form, which has one meaning whatever edition wrote it, and the call site is written in the
@@ -147,27 +147,27 @@ registry) and in the conformance steps of `.github/workflows/ci.yml`.
 
 | Rules | Tests |
 | --- | --- |
-| BP1 owned parameters, BP2 borrowed parameters | `unit/src/owned_params.bd`, `unit/src/borrowed_params.bd`; `reference_bodies` (E0005: writing through `&T`, assigning a parameter binding) |
-| BP3 call sites | `unit/src/call_sites.bd`; `call_site_errors` (E0003 and E0001 with their suggestions, each applied and the result checked); `exclusive_args` (E0113, E0110); `unit/src/generics_and_closures.bd` (a temporary borrowed through a function value and a closure); `unit/src/any_views.bd` and `any_view_errors` (a borrowed place viewed as an `any`) |
-| BP4 receivers | `unit/src/receivers.bd` (`self`, `&self`, `&mut self`, extension and interface methods, reborrowed receivers); `receiver_before_2027` (`&self` before 2027 is E0001) |
-| BP7 returned references | `unit/src/returned_refs.bd`; `owned_view` (E0122) |
-| BP8 generic code, BP10 closures and function values | `unit/src/generics_and_closures.bd` (`|x: &T|`, `Fn(&T): U`, the method value `Point.sum`, a `&mut` parameter or local reborrowed by a closure call, a function-value call, and an annotated `let`); `reborrow_errors` (another argument of the call reaching the reborrowed place) |
+| BP1 owned parameters, BP2 borrowed parameters | `unit/src/owned_params.ct`, `unit/src/borrowed_params.ct`; `reference_bodies` (E0005: writing through `&T`, assigning a parameter binding) |
+| BP3 call sites | `unit/src/call_sites.ct`; `call_site_errors` (E0003 and E0001 with their suggestions, each applied and the result checked); `exclusive_args` (E0113, E0110); `unit/src/generics_and_closures.ct` (a temporary borrowed through a function value and a closure); `unit/src/any_views.ct` and `any_view_errors` (a borrowed place viewed as an `any`) |
+| BP4 receivers | `unit/src/receivers.ct` (`self`, `&self`, `&mut self`, extension and interface methods, reborrowed receivers); `receiver_before_2027` (`&self` before 2027 is E0001) |
+| BP7 returned references | `unit/src/returned_refs.ct`; `owned_view` (E0122) |
+| BP8 generic code, BP10 closures and function values | `unit/src/generics_and_closures.ct` (`|x: &T|`, `Fn(&T): U`, the method value `Point.sum`, a `&mut` parameter or local reborrowed by a closure call, a function-value call, and an annotated `let`); `reborrow_errors` (another argument of the call reaching the reborrowed place) |
 | BP12 the `own`, `mut`, and marker errors | `convention_errors` (E0001 and E0002 with their suggestions) |
 | BP12 item 2, the 2026 deprecations | `deprecated_2026` (parameters and call sites, every suggestion applied and the result checked), `deprecated_2026_receivers` |
 | BP12 item 4, the bridge | `bridge/old_calls_new` (a 2026 package calls a 2027 one), `bridge/new_calls_old` (a 2027 package calls a 2026 one); each also implements the other edition's interface |
 | BP12 item 3, BP13 the mechanical rewrite | `tests/fix/migrate_2027` and `tests/check_fix.py`: the migrated package equals `after`, checks cleanly under 2027, and prints what the 2026 package printed; it covers a derive, `clone`, `==`, `match`, an assignment through a `&mut` parameter, `mem.swap`, a formatter, a `Heap` parameter, a raw pointer, an owned chain over a view, and a generic call that borrows |
-| BP13, BP14 as `std` needs them | `unit/src/std_conventions.bd`: a generic call that borrows reaches a `Copy` impl, an owned chain over a view is moved once (`collect` into a `Set` and a `Map`), a `Heap` parameter is read through its reference |
+| BP13, BP14 as `std` needs them | `unit/src/std_conventions.ct`: a generic call that borrows reaches a `Copy` impl, an owned chain over a view is moved once (`collect` into a `Set` and a `Map`), a `Heap` parameter is read through its reference |
 
 The official packages in `packages/` are at edition 2027 (#1271); the fixture copies in
 `tests/packages/official` stay at their editions and reach `std` through the bridge.
 
-**What the move of `std` (#1270) settled.** `std` is at edition 2027 (`std/burdin.toml`, `std_package()` in
-`burdin_query`), and a package at an older edition calls it through the bridge (BP12, item 4). The migration of `std`
-was `burdin fix --migrate` twice (2024 to 2026, 2026 to 2027) plus four one-line edits the compiler cannot make: a
+**What the move of `std` (#1270) settled.** `std` is at edition 2027 (`std/carrot.toml`, `std_package()` in
+`carrot_query`), and a package at an older edition calls it through the bridge (BP12, item 4). The migration of `std`
+was `carrot fix --migrate` twice (2024 to 2026, 2026 to 2027) plus four one-line edits the compiler cannot make: a
 function used as a value (`or_else(length_error)`), a copy out of a `&mut` (`let mut z = *state`), a view out of a
 `&mut [T]` (`xs: *self`), and a generic helper that returns a read-only `T` (`least<T: Ord + Copy>`). The interface
-declarations of `std` (`ops.bd`, `fmt.bd`, `iter.bd`, `rw.bd`, `serialize.bd`, `alloc.bd`, and the rest of BP9) are
-the migrated ones, and `std/src/builtins.bd`, which only the tools read, is written by hand in the same spelling. What
+declarations of `std` (`ops.ct`, `fmt.ct`, `iter.ct`, `rw.ct`, `serialize.ct`, `alloc.ct`, and the rest of BP9) are
+the migrated ones, and `std/src/builtins.ct`, which only the tools read, is written by hand in the same spelling. What
 the migration of `std` added to the rules above:
 
 - A view is `str`, a slice, or a reference, and only a view is read where it is written. An aggregate that holds a view
@@ -184,7 +184,7 @@ the migration of `std` added to the rules above:
 - Code the compiler generates for a derive, an `error` declaration, or a `derives` clause is written in the forms
   before 2027 whatever the package's edition and is never deprecated (BP12).
 - The examples in the doc comments of `std` and the official packages are written at edition 2027: a doc test is a
-  one-file program with no manifest, so it follows the default edition (#1273), and `burdin doc` shows the signature
+  one-file program with no manifest, so it follows the default edition (#1273), and `carrot doc` shows the signature
   as written at 2027.
 
 ## Diagnostics
@@ -202,24 +202,24 @@ Each step is one issue, with a `## Verification` section, and they land in this 
    checker gives a bare parameter and receiver their edition's meaning (BP1-BP4, BP7-BP10); the cross-edition call
    bridge (BP12, item 4); the 2026 deprecations and 2027 errors with suggestions. Conformance tests in a new
    `tests/edition2027/` folder; the existing suite stays at its editions and keeps passing.
-2. **`burdin fix --migrate` 2026 to 2027** (#1269) (BP13), tested on fixtures and on a copy of `std`.
+2. **`carrot fix --migrate` 2026 to 2027** (#1269) (BP13), tested on fixtures and on a copy of `std`.
 3. **`std` to edition 2027** (#1270), by the migration plus review of the interface signatures (BP9); the derives and the
    compiler-generated glue (`Drop`, `Clone`, iteration) follow.
-4. **The official packages to edition 2027** (#1271): done, every package by `burdin fix --migrate` alone; the one
+4. **The official packages to edition 2027** (#1271): done, every package by `carrot fix --migrate` alone; the one
    gap it found (`let t = s` of a `mut` parameter of a `Copy` type, now rewritten to `let t = *s`) is fixed in the
    migration and covered by `tests/fix/migrate_2027`.
-5. **The tools** (#1272): `burdin fmt`, `burdin lint` (its lints that talk about conventions), the language server's hover and
-   signature help, `burdin doc`, `burdin refactor` (change signature), the REPL, and the Rust interop shim (BP11).
-   Done where a tool writes code: `burdin lint`'s L0014 sees a `&T` parameter that is only cloned and says to take it
-   as `x: T` (`spec/lint.md`, LN24); `burdin refactor extract-function` writes `&T`/`&mut T` parameters and `&x`/
+5. **The tools** (#1272): `carrot fmt`, `carrot lint` (its lints that talk about conventions), the language server's hover and
+   signature help, `carrot doc`, `carrot refactor` (change signature), the REPL, and the Rust interop shim (BP11).
+   Done where a tool writes code: `carrot lint`'s L0014 sees a `&T` parameter that is only cloned and says to take it
+   as `x: T` (`spec/lint.md`, LN24); `carrot refactor extract-function` writes `&T`/`&mut T` parameters and `&x`/
    `&mut x` arguments (`spec/refactor.md`, RF10); the language server offers `&self`, `&mut self`, and `self`, writes
    a created function's parameters from the `&x`/`&mut x` its call passes and a created method's receiver as
    `&self` (`spec/lsp.md`), and shows `std`'s iterator methods with `self`. Each follows the edition of the package it
-   writes into (`Db::edition_of`). The formatter, hover, signature help, `burdin doc`, `burdin expand`, and change
+   writes into (`Db::edition_of`). The formatter, hover, signature help, `carrot doc`, `carrot expand`, and change
    signature print the declarations as they are written, and the Rust interop module passes Rust references as
    `CPtr<T>`, so none of them depends on the edition. The REPL runs at the default edition and moves with it (#1273).
-6. **The conformance suite and the default edition.** (#1273): done. Edition 2027 is the default, `burdin new` writes
-   it, and the suite is migrated by `burdin fix --migrate` and by hand where the tool stops (a function value whose
+6. **The conformance suite and the default edition.** (#1273): done. Edition 2027 is the default, `carrot new` writes
+   it, and the suite is migrated by `carrot fix --migrate` and by hand where the tool stops (a function value whose
    annotated type names the old spelling, a test runner's fixture parameter); the tests that pin the edition bridge,
    the conventions before 2027, and the deprecations name edition 2026 or 2024. The gaps the suite found are fixed in
    the compiler: a `str` argument made from a parameter that becomes `&String` is deprecated with the fix `*x` (IC1
@@ -227,7 +227,7 @@ Each step is one issue, with a `## Verification` section, and they land in this 
    interface's and is not deprecated in an impl, `assert_eq`/`assert_ne` compare values at every edition, an impl for a
    `Copy` type matches an interface whose `self` or `Self` parameter is by value (BP14), and a compile-time
    `drop(&mut self)` runs through its reference.
-7. **The website and the guides** (#1274) (`website/`, `bun run check:examples`), `README.md`, and the burdin skill:
+7. **The website and the guides** (#1274) (`website/`, `bun run check:examples`), `README.md`, and the carrot skill:
    done, every guide, example, and snippet is written at edition 2027.
 8. **The next edition** (#1275) removes the bridge and the reservation (BP12, item 5).
 

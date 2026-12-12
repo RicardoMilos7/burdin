@@ -12,18 +12,18 @@ reader and output writer while it is active.
   A failed size query returns zeroes.
 - Dropping the session disables reporting, resets ANSI styling, leaves the
   alternate screen, shows the cursor, and restores the saved console modes.
-  Burdin runs destructors on ordinary scope exits, including a return with `?`.
+  Carrot runs destructors on ordinary scope exits, including a return with `?`.
   If setup fails, the session rolls back the changes before returning the error.
   A second open while a session is active returns `TerminalError.Mode`.
 
 ## Panic recovery
 
-The Burdin runtime calls the same cleanup before printing a panic. It consumes
+The Carrot runtime calls the same cleanup before printing a panic. It consumes
 the saved modes once, even if an earlier return already dropped the session.
 Inline sessions restore the saved cursor position instead of switching screens.
 Try this intentional panic from a terminal with the standalone `tui` package.
 
-```burdin
+```carrot
 use tui.Session
 
 fn main(): Result<()> {
@@ -76,8 +76,8 @@ markers.
 Run the example in a terminal:
 
 ```sh
-burdin run packages/tui/examples/events.bd
+carrot run packages/tui/examples/events.ct
 ```
 
-[events.bd](examples/events.bd) demonstrates Ctrl-C and Escape handling, drawing,
+[events.ct](examples/events.ct) demonstrates Ctrl-C and Escape handling, drawing,
 timer ticks, resize events, and messages from a separate task.

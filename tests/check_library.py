@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Checks libraries: the `[lib]` table and the static and shared artifacts (spec/library.md, LB1-LB11).
 
-Needs a built driver (BURDIN selects it, like tests/run_tests.py) and a C compiler for the parts that link C
+Needs a built driver (CARROT selects it, like tests/run_tests.py) and a C compiler for the parts that link C
 programs. Each case copies a fixture from tests/library into a temporary directory first, so the header and the
 `target/` directory a build writes never touch the repository.
 
   * LB2: a `source` library (no `[lib]`, or `kind = "source"`) still fails `build` with "has no entry point";
   * LB3, LB6: a `static` and a `shared` library build to the artifact the table names, with the platform's file name,
-    and `burdin test` runs the library's test block;
-  * LB1, LB4: a `src/main.bd` next to a library kind, an unknown key, a `kind` that is unknown or not a string, a
+    and `carrot test` runs the library's test block;
+  * LB1, LB4: a `src/main.ct` next to a library kind, an unknown key, a `kind` that is unknown or not a string, a
     `c-header` on a `source` library, and a `c-header` that is not a relative path are E0265 at the line of the
     entry, from `build` and from `check`;
   * LB5: on Linux and macOS the static archive defines the two C exports and no other global symbol, so the `priv`
@@ -16,7 +16,7 @@ programs. Each case copies a fixture from tests/library into a temporary directo
   * LB6, LB7: on Linux a C program compiled against the header links the static library with `-lm` and the shared
     library by name, calls both exports, and gets their results; the text an export prints appears (the flush at
     exit);
-  * LB8: `c-header` writes the header `burdin bindgen --export` writes for the same package and name;
+  * LB8: `c-header` writes the header `carrot bindgen --export` writes for the same package and name;
   * LB9: `--lto` on a library is a usage error (exit status 2);
   * LB10: a workspace build writes the library member's artifact, builds the program member, and skips the `source`
     member with a note;
@@ -53,8 +53,8 @@ def output(result) -> str:
 
 
 def c_compiler():
-    """A `cc`-style compiler: the one `BURDIN_CC` names, or the first of cc, clang, and gcc on `PATH`."""
-    named = os.environ.get("BURDIN_CC")
+    """A `cc`-style compiler: the one `CARROT_CC` names, or the first of cc, clang, and gcc on `PATH`."""
+    named = os.environ.get("CARROT_CC")
     if named:
         return named
     for name in ("cc", "clang", "gcc"):
@@ -64,21 +64,21 @@ def c_compiler():
     return None
 
 
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 cc = c_compiler()
 
 
 def build(directory: Path, *extra: str, command: str = "build"):
-    return harness.run([burdin, command, str(directory), *extra], cwd=directory)
+    return harness.run([carrot, command, str(directory), *extra], cwd=directory)
 
 
 def copy_fixture(name: str, destination: Path) -> Path:
-    shutil.copytree(FIXTURES / name, destination, ignore=shutil.ignore_patterns("target", "include", "burdin.lock"))
+    shutil.copytree(FIXTURES / name, destination, ignore=shutil.ignore_patterns("target", "include", "carrot.lock"))
     return destination
 
 
 def write_manifest(root: Path, text: str) -> None:
-    harness.write_text(root / "burdin.toml", text)
+    harness.write_text(root / "carrot.toml", text)
 
 
 def lib_manifest(kind: str, extra: str = "") -> str:
@@ -136,7 +136,7 @@ def run_c_program(root: Path, library: Path, name: str, *extra: str):
     return harness.text(ran.stdout)
 
 
-with harness.temporary_dir("burdin-library-") as work:
+with harness.temporary_dir("carrot-library-") as work:
     # --- LB2: a source library is what it was --------------------------------------------------------------
     source = copy_fixture("static_ok", work / "source")
     write_manifest(source, '[package]\nname = "greet"\nversion = "0.1.0"\n')
@@ -148,18 +148,18 @@ with harness.temporary_dir("burdin-library-") as work:
     result = build(source, command="check")
     check(
         result.returncode == 1 and "has no entry point" in output(result),
-        "`burdin check` of a source library without `--tests` did not fail as it did before (spec/check.md)",
+        "`carrot check` of a source library without `--tests` did not fail as it did before (spec/check.md)",
     )
     result = build(source, "--tests", command="check")
-    check(result.returncode == 0, f"`burdin check --tests` of a source library exited {result.returncode}: {output(result)}")
-    result = harness.run([burdin, "test", str(source)], cwd=source)
-    check(result.returncode == 0, f"`burdin test` of a source library exited {result.returncode}: {output(result)}")
+    check(result.returncode == 0, f"`carrot check --tests` of a source library exited {result.returncode}: {output(result)}")
+    result = harness.run([carrot, "test", str(source)], cwd=source)
+    check(result.returncode == 0, f"`carrot test` of a source library exited {result.returncode}: {output(result)}")
 
     # --- LB3, LB5-LB8: a static library ----------------------------------------------------------------------
     static = copy_fixture("static_ok", work / "static")
     write_manifest(static, lib_manifest("static"))
     result = build(static)
-    check(result.returncode == 0, f"`burdin build` of a static library exited {result.returncode}: {output(result)}")
+    check(result.returncode == 0, f"`carrot build` of a static library exited {result.returncode}: {output(result)}")
     library = find_artifact(static, artifact_name("static"))
     check(library is not None, f"the static library {artifact_name('static')} was not written under target/")
     header = static / "include" / "greet.h"
@@ -168,27 +168,27 @@ with harness.temporary_dir("burdin-library-") as work:
         text = harness.read_text(header)
         check("greet_base" in text and "greet_print" in text, "the header does not declare the exports")
         check("hidden" not in text, "the header declares the `priv` export (LB5)")
-        # LB8: the header is the one `burdin bindgen --export` writes for the same package and file name.
+        # LB8: the header is the one `carrot bindgen --export` writes for the same package and file name.
         exported = work / "export" / "greet.h"
         exported.parent.mkdir()
-        result = harness.run([burdin, "bindgen", "--export", ".", "--out", str(exported)], cwd=static)
+        result = harness.run([carrot, "bindgen", "--export", ".", "--out", str(exported)], cwd=static)
         check(result.returncode == 0, f"`bindgen --export` exited {result.returncode}: {output(result)}")
         if exported.is_file():
-            check(harness.read_text(exported) == text, "the header differs from `burdin bindgen --export` (LB8)")
+            check(harness.read_text(exported) == text, "the header differs from `carrot bindgen --export` (LB8)")
     if library is not None and harness.PLATFORM in ("linux", "macos") and harness.which("nm"):
         names = defined_globals(library)
         # The task runtime's context switch is module assembly, which names its two symbols globally (LB12).
-        extra = {name for name in names - EXPORTS if not name.startswith("burdin_rt_ctx_")}
+        extra = {name for name in names - EXPORTS if not name.startswith("carrot_rt_ctx_")}
         check(
             EXPORTS <= names and not extra,
             f"the static library's global symbols are {sorted(names)}: the exports and {sorted(extra)} (LB5)",
         )
-    result = harness.run([burdin, "test", str(static)], cwd=static)
-    check(result.returncode == 0, f"`burdin test` of a static library exited {result.returncode}: {output(result)}")
-    result = harness.run([burdin, "run", str(static)], cwd=static)
+    result = harness.run([carrot, "test", str(static)], cwd=static)
+    check(result.returncode == 0, f"`carrot test` of a static library exited {result.returncode}: {output(result)}")
+    result = harness.run([carrot, "run", str(static)], cwd=static)
     check(
         result.returncode == 1 and "has no entry point" in output(result),
-        f"`burdin run` of a static library did not refuse it: exit {result.returncode}",
+        f"`carrot run` of a static library did not refuse it: exit {result.returncode}",
     )
     if library is not None and cc and harness.PLATFORM == "linux":
         ran = run_c_program(static, library, "static_prog", "-lm")
@@ -201,7 +201,7 @@ with harness.temporary_dir("burdin-library-") as work:
     shared = copy_fixture("static_ok", work / "shared")
     write_manifest(shared, lib_manifest("shared"))
     result = build(shared)
-    check(result.returncode == 0, f"`burdin build` of a shared library exited {result.returncode}: {output(result)}")
+    check(result.returncode == 0, f"`carrot build` of a shared library exited {result.returncode}: {output(result)}")
     library = find_artifact(shared, artifact_name("shared"))
     check(library is not None, f"the shared library {artifact_name('shared')} was not written under target/")
     if library is not None and cc and harness.PLATFORM == "linux":
@@ -259,17 +259,17 @@ with harness.temporary_dir("burdin-library-") as work:
             checked = build(root, command="check")
             check(
                 checked.returncode == 1 and "error[E0265]" in output(checked),
-                f"`burdin check` did not report the unknown key (E0265): {output(checked).strip()!r}",
+                f"`carrot check` did not report the unknown key (E0265): {output(checked).strip()!r}",
             )
 
-    # LB4: a static library next to a `src/main.bd` is E0265 at the `kind` line, from `build` and from `check`.
+    # LB4: a static library next to a `src/main.ct` is E0265 at the `kind` line, from `build` and from `check`.
     with_main = copy_fixture("with_main", work / "with-main")
     for command in ("build", "check"):
         result = build(with_main, command=command)
         message = output(result)
         check(
             result.returncode == 1 and "error[E0265]" in message and ":6:" in message,
-            f"`burdin {command}` of a library with a main: expected E0265 at line 6, got {message.strip()!r} (LB4)",
+            f"`carrot {command}` of a library with a main: expected E0265 at line 6, got {message.strip()!r} (LB4)",
         )
 
     # --- LB9: options a library cannot use -------------------------------------------------------------------
@@ -286,7 +286,7 @@ with harness.temporary_dir("burdin-library-") as work:
     shutil.copytree(FIXTURES / "workspace", workspace)
     greet = copy_fixture("static_ok", workspace / "greet")
     write_manifest(greet, lib_manifest("static"))
-    result = harness.run([burdin, "build"], cwd=workspace)
+    result = harness.run([carrot, "build"], cwd=workspace)
     message = output(result)
     check(result.returncode == 0, f"a workspace build exited {result.returncode}: {message}")
     check("skipped plain" in message, "the source member was not skipped with a note (LB10)")
@@ -302,7 +302,7 @@ with harness.temporary_dir("burdin-library-") as work:
     write_manifest(root, lib_manifest("shared"))
     result = build(root, "--locked")
     check(result.returncode == 0, f"`--locked` rejected a changed `[lib]` table (LB11): {output(result).strip()!r}")
-    check(not (root / "burdin.lock").exists(), "a package with no dependencies wrote a lockfile (LB11)")
+    check(not (root / "carrot.lock").exists(), "a package with no dependencies wrote a lockfile (LB11)")
 
 print(f"Checked libraries ({checks} checks)")
 

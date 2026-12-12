@@ -1,20 +1,20 @@
 # The standard library
 
-The standard library is written in Burdin and built into the compiler. This guide is the map: what each module holds,
+The standard library is written in Carrot and built into the compiler. This guide is the map: what each module holds,
 which spec section defines its behavior, and which conformance folder tests it. The API reference is generated from the
 doc comments in `std/src/` by the website's build (`website/scripts/build-api-docs.mjs`), so nothing generated is
 committed.
 
 ## Reading the reference
 
-- `burdin doc --std` renders the site, and `burdin doc --std --output-format json` prints the same API as JSON. The site lists every public item of every module, with its signature, its doc comment, and its examples.
+- `carrot doc --std` renders the site, and `carrot doc --std --output-format json` prints the same API as JSON. The site lists every public item of every module, with its signature, its doc comment, and its examples.
 - Every public item has a doc comment and at least one example. Each example is a standalone program, built and run
-  with the doc-test attributes (`ignore`, `no_run`, `should_panic`, `compile_fail`): `burdin doc --std` shows them, and
+  with the doc-test attributes (`ignore`, `no_run`, `should_panic`, `compile_fail`): `carrot doc --std` shows them, and
   `tests/check_std_docs.py` runs them.
 - Examples are shown with `fn main` left out; the checker wraps them in one and hoists their `use` lines and their
   top-level declarations above it.
 - Names that begin with `__` are compiler-internal: the language desugars `select` into calls to them. They stay public for that reason and are left out of the site (spec/doc.md, DC7).
-- A module is named as in `std/src/` (`src/iter.bd` is the `iter` module). Most names resolve unqualified: `Map`,
+- A module is named as in `std/src/` (`src/iter.ct` is the `iter` module). Most names resolve unqualified: `Map`,
   `swap`, `assert_eq`, `format`, and `read_to_string` need no `use`. The module name is a namespace for the calls that
   would clash, such as `thread.spawn` and `task.spawn`.
 
@@ -89,6 +89,6 @@ in) and run the gate:
 python3 tests/check_std_docs.py
 ```
 
-Generated files come from a template, not from their output: `std/src/int.bd` from `tests/gen_int_std.py`,
-`std/src/atomic.bd` from `tests/gen_atomic_std.py`. Their examples live in the template, so edit the template and
+Generated files come from a template, not from their output: `std/src/int.ct` from `tests/gen_int_std.py`,
+`std/src/atomic.ct` from `tests/gen_atomic_std.py`. Their examples live in the template, so edit the template and
 regenerate the file.

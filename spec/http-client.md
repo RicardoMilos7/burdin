@@ -2,7 +2,7 @@
 
 The `http` package (stage 3, issue #260, with #328 requests, responses, headers, and the body stream; #329 redirects,
 timeouts, and retries; #330 connection reuse and body framing; `packages/http`). The package is an ordinary official
-package (`spec/packages.md`, PKG15-PKG18) written in Burdin over `std`'s `TcpStream` (`spec/io.md`) and, for `https`,
+package (`spec/packages.md`, PKG15-PKG18) written in Carrot over `std`'s `TcpStream` (`spec/io.md`) and, for `https`,
 over the official `tls` package (`spec/tls.md`), which it imports with `use tls` and its default features (HC17). This page says what
 it sends, what it accepts, and which tests witness each rule. The rule IDs are HC1-HC17. The package documentation,
 `packages/http/README.md`, repeats the decisions for users.
@@ -36,7 +36,7 @@ reaches a real server on the Internet. `tests/check_http.py` runs all three.
 default port as nothing, `authority` is `host` or `host:port`, `target` is the path and query sent on the request line,
 and `origin` is the scheme, host, and port that decide whether two URLs are the same origin (HC12).
 
-Tests: `tests/http/url/basic.txt`; `ftp` and userinfo in `tests/s3_http/client/src/basics.bd`; what an `https` URL does
+Tests: `tests/http/url/basic.txt`; `ftp` and userinfo in `tests/s3_http/client/src/basics.ct`; what an `https` URL does
 when it is sent is HC17.
 
 ## HC2. Reference resolution
@@ -46,7 +46,7 @@ keeps the scheme, `/p` replaces the path and query, `?q` keeps the path and repl
 replaces the last segment of the base path. `.` and `..` segments are removed and `..` never goes above the root. A
 fragment in the reference is dropped. The result is checked like a parsed URL.
 
-Tests: `tests/http/join/references.txt`; the `locations` scenario of `redirects.bd`.
+Tests: `tests/http/join/references.txt`; the `locations` scenario of `redirects.ct`.
 
 ## HC3. Methods
 
@@ -54,7 +54,7 @@ Tests: `tests/http/join/references.txt`; the `locations` scenario of `redirects.
 case-sensitive and a method is a token: `parse` rejects anything else with `InvalidMethod`. `is_idempotent` is true for
 `GET`, `HEAD`, `PUT`, `DELETE`, `OPTIONS`, and `TRACE`; `POST`, `PATCH`, and every custom method are not. Retries (HC14) are limited to idempotent methods.
 
-Tests: the `request` fixtures; `post_not_retried` and `put_retried` in `retries.bd`.
+Tests: the `request` fixtures; `post_not_retried` and `put_retried` in `retries.ct`.
 
 ## HC4. Headers
 
@@ -65,7 +65,7 @@ contain a line break, NUL, or another control character except a tab, so a value
 `add` and `set` return `InvalidHeader` for that, and a request holding such a field is never sent (CRLF injection).
 A value is stored without its leading and trailing spaces and tabs.
 
-Tests: `tests/http/headers/fields.txt`; `bad header value` and `bad header name` in `basics.bd`, which also show that no
+Tests: `tests/http/headers/fields.txt`; `bad header value` and `bad header name` in `basics.ct`, which also show that no
 connection was made.
 
 ## HC5. Requests
@@ -74,7 +74,7 @@ connection was made.
 field, `body_text` and `body_bytes` set the body. A request whose URL or header is invalid is not sent: `send` returns
 the problem. `Client.get`, `head`, `delete`, `post`, and `put` build the request and send it.
 
-Tests: the `request` fixtures; `get_basic`, `post_body`, and `overrides` in `basics.bd`.
+Tests: the `request` fixtures; `get_basic`, `post_body`, and `overrides` in `basics.ct`.
 
 ## HC6. The request head
 
@@ -84,7 +84,7 @@ method is `POST`, `PUT`, or `PATCH`, and `Connection: close` when the client's p
 `Connection`; then a blank line. `Content-Length` and `Transfer-Encoding` the caller set are replaced, never sent twice.
 The body follows in the same write.
 
-Tests: `tests/http/request/wire.txt`; the `sent:` lines of `basics.bd`.
+Tests: `tests/http/request/wire.txt`; the `sent:` lines of `basics.ct`.
 
 ## HC7. The response head
 
@@ -94,7 +94,7 @@ space or tab (a folded line), a line without a colon, and a bad name are `BadRes
 more than 128 fields, is `BadResponse`. Interim `1xx` responses (`100 Continue`) are skipped and a `101` is an error.
 Bare line feeds are not accepted as line ends.
 
-Tests: `tests/http/head/heads.txt`; `garbage head` and `folded head` in `basics.bd`.
+Tests: `tests/http/head/heads.txt`; `garbage head` and `folded head` in `basics.ct`.
 
 ## HC8. Framing
 
@@ -106,7 +106,7 @@ plain digits that fit in 64 bits; otherwise the body runs to the end of the conn
 to its end is not reused.
 
 Tests: `tests/http/head/heads.txt` (framing for `GET` and `HEAD` per head), `tests/http/body/framing.txt`; `status 204`,
-`status 304`, `head`, `both lengths`, `two lengths`, `other coding`, and `close-delimited` in `basics.bd`.
+`status 304`, `head`, `both lengths`, `two lengths`, `other coding`, and `close-delimited` in `basics.ct`.
 
 ## HC9. Chunked bodies
 
@@ -117,7 +117,7 @@ hexadecimal, is missing, or does not fit in 64 bits, chunk data not followed by 
 result however the bytes are split across reads.
 
 Tests: `tests/http/body/framing.txt` (every case at read sizes 1, 3, and 100); `chunked`, `chunk size`, `chunk crlf`,
-and `chunk cut` in `basics.bd`.
+and `chunk cut` in `basics.ct`.
 
 ## HC10. Reading the body
 
@@ -129,16 +129,16 @@ reads and drops up to `limit` bytes and says whether the body ended. `Response.c
 the connection unless the body was read to its end (HC16).
 
 Tests: `tests/http/body/framing.txt`; `stream`, `truncated`, `truncated stream`, `body limit`, and `body limit later`
-in `basics.bd`.
+in `basics.ct`.
 
 ## HC11. The client
 
 `Client.new()` has these settings, all public fields: `connect_timeout` 10 s, `read_timeout` 30 s, `total_timeout`
 none, `follow_redirects` true, `max_redirects` 10 (clamped to 64), `max_retries` 2, `retry_backoff` 100 ms,
-`max_backoff` 2 s, `retry_on_503` false, `user_agent` `burdin-http/0.1`, `max_idle_per_host` 4, `idle_timeout` 30 s,
+`max_backoff` 2 s, `retry_on_503` false, `user_agent` `carrot-http/0.1`, `max_idle_per_host` 4, `idle_timeout` 30 s,
 and `max_body` 16 MiB. A clone of a client shares its pool (HC15) and its settings are then independent.
 
-Tests: the `clones_share` scenario of `pooling.bd`; every scenario sets the settings it depends on.
+Tests: the `clones_share` scenario of `pooling.ct`; every scenario sets the settings it depends on.
 
 ## HC12. Redirects
 
@@ -160,7 +160,7 @@ other (HC17); a redirect from `https` to `http` is followed too (the rules above
 the credentials, but a program that wants to refuse a downgrade sets `follow_redirects` to `false` and checks the
 `Location` itself.
 
-Tests: `redirects.bd`: `statuses_for_get` (each status), `method_matrix` (every method and status above, with the body
+Tests: `redirects.ct`: `statuses_for_get` (each status), `method_matrix` (every method and status above, with the body
 and header checks), `locations`, `limit`, `loops`, `cross_origin` (two servers), `not_followed`, `bad_locations`
 (which follows a redirect to an `https` URL and gets the connection refusal), and `redirect_with_body`; the `https`
 redirects are in `tests/s3_http/tls` (HC17).
@@ -179,10 +179,10 @@ For an `https` URL the TLS handshake is part of opening the connection: each wai
 `TLS handshake with host:port` (HC17).
 
 The expiry of `connect_timeout` is not tested with a real stalled connection: a loopback connect never stalls, so
-nothing deterministic can make one. Its plumbing is covered by the `connect timeout` test in `std/src/net.bd` (a connection
+nothing deterministic can make one. Its plumbing is covered by the `connect timeout` test in `std/src/net.ct` (a connection
 within the limit succeeds, and a refused one reports the refusal, not a timeout).
 
-Tests: `retries.bd`: `read_timeout`, `body_timeout`, `total_timeout`, `timeout_retried`, `connect_refused`.
+Tests: `retries.ct`: `read_timeout`, `body_timeout`, `total_timeout`, `timeout_retried`, `connect_refused`.
 
 ## HC14. Retries
 
@@ -195,7 +195,7 @@ on); and fewer than `max_retries` repeats were made. Each repeat waits `retry_ba
 `Retry-After` (at most `max_backoff`) or the backoff; when the repeats run out the `503` is the response.
 Errors that are not connection failures (a malformed response, a body error, a redirect error) are never retried.
 
-Tests: `retries.bd`: `get_retried`, `post_not_retried`, `put_retried`, `retries_exhausted`, `retry_503` (asked for, not
+Tests: `retries.ct`: `get_retried`, `post_not_retried`, `put_retried`, `retries_exhausted`, `retry_503` (asked for, not
 asked for, a `POST`, exhausted), `timeout_retried`, and `partial_head_not_retried`.
 
 ## HC15. Connection reuse
@@ -211,7 +211,7 @@ connection fails before any response byte, an idempotent request is repeated on 
 retry, and any other request returns the error (HC14). `max_idle_per_host = 0` turns reuse off and sends
 `Connection: close`. `idle_connections` counts the idle connections and `close_idle` closes them all.
 
-Tests: `pooling.bd`: `reuse`, `per_host`, `max_idle`, `no_pool`, `stale_probe`, `stale_race` (a `GET` repeated, a `POST`
+Tests: `pooling.ct`: `reuse`, `per_host`, `max_idle`, `no_pool`, `stale_probe`, `stale_race` (a `GET` repeated, a `POST`
 not), `idle_timeout`, and `clones_share`, each counting the connections the server accepted.
 
 ## HC16. Closing and keep-alive
@@ -224,8 +224,8 @@ the connection is never put back; `discard` can read a small remainder away firs
 server closing the connection after the response (`Connection: close`, `HTTP/1.0`, or a close-delimited body) makes the
 next request open a new one.
 
-Tests: `pooling.bd`: `unread_body` (the server sees the client close), `partial_then_discard`, `connection_close`,
-`http_10` (with and without `keep-alive`), `no_pool`; `basics.bd`: `close-delimited used two connections`.
+Tests: `pooling.ct`: `unread_body` (the server sees the client close), `partial_then_discard`, `connection_close`,
+`http_10` (with and without `keep-alive`), `no_pool`; `basics.ct`: `close-delimited used two connections`.
 
 ## HC17. `https`
 

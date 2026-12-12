@@ -1,10 +1,10 @@
-# Burdin standard library (stage 0)
+# Carrot standard library (stage 0)
 
 The names and signatures a stage 0 program may use. They are a language decision, not an implementation detail: a
 change here changes the tests and the compiler together. Issues #28, #29, #30, and #31 settled this surface; the
 tests named under each section witness it.
 
-Signatures are written in Burdin. A parameter without `mut` or `own` is read-only and borrowed for the call; `mut`
+Signatures are written in Carrot. A parameter without `mut` or `own` is read-only and borrowed for the call; `mut`
 takes `mut` at the call site; `own` moves and takes no marker (`memory-rules.md`, CV). `T` is a value type that can be
 stored (not a second-class view). The one implicit conversion applies throughout: a `String` passed where a `str`
 is expected is borrowed as a `str` (IC1).
@@ -18,9 +18,9 @@ a pair is `debug_tuple2`), and so do the formatters and the eager `List` methods
 
 A name beginning with `__` is never such a helper. It is one of three things: a compiler intrinsic, the primitive a
 `std` wrapper or an `unsafe` block calls and the compiler provides (`__alloc`, `__mutex_lock`, `__io_kind`;
-`crates/burdin_sema/src/builtins.rs` lists them); a name the compiler generates for its own locals and functions
-(`__f`, `__arg`, `__burdin_test_0`); or a public member that a program's own code reaches through the compiler, which
-the documentation leaves out (DC7). The last are the `select` protocol of `std/src/channel.bd` (`__select_new`,
+`crates/carrot_sema/src/builtins.rs` lists them); a name the compiler generates for its own locals and functions
+(`__f`, `__arg`, `__carrot_test_0`); or a public member that a program's own code reaches through the compiler, which
+the documentation leaves out (DC7). The last are the `select` protocol of `std/src/channel.ct` (`__select_new`,
 `__Select`, and the methods `__empty`, `__wrap`, `__take`, `__send_outcome`, `__try_recv_slot`, `__try_send_slot`,
 spec/channels.md, CH7) and the parallel protocol methods `__par_len` and `__par_get` (spec/parallel.md, PR5). A
 member of that kind stays public because a `select` expression or an implementation of a parallel interface in another
@@ -29,14 +29,14 @@ package must reach it.
 ## Compiler-known types (issue #1017)
 
 The guiding rule: the compiler's built-ins stay as small as possible, and everything the language can express is
-written in `std/*.bd`. A type or method is compiler-known only when the language cannot express it yet, and the
-reason is written down here. `tests/check_docs.py` fails when a `Ty` variant of `crates/burdin_tir/src/ty.rs` has no
+written in `std/*.ct`. A type or method is compiler-known only when the language cannot express it yet, and the
+reason is written down here. `tests/check_docs.py` fails when a `Ty` variant of `crates/carrot_tir/src/ty.rs` has no
 row below. Status: **stays** (a primitive, a layout, or a type-system form: it is not a library type), **moves** (the
 language can express it; the issue named moves it), or **blocked** (it needs the language feature named).
 
 | Type | Status | Reason, blocker, and issue |
 | --- | --- | --- |
-| `Ty::Unit`, `Ty::Bool`, `Ty::Char`, `Ty::Int`, `Ty::Float` | stays | Primitives with literals, `as` casts, and built-in operators. Their methods other than intrinsics are `std` extension methods already (`std/src/int.bd`, `float.bd`). |
+| `Ty::Unit`, `Ty::Bool`, `Ty::Char`, `Ty::Int`, `Ty::Float` | stays | Primitives with literals, `as` casts, and built-in operators. Their methods other than intrinsics are `std` extension methods already (`std/src/int.ct`, `float.ct`). |
 | `Ty::Str`, `Ty::String` | stays | Literals, the pointer-and-length layout, and the implicit `String` to `str` conversion (IC1). `String` is revisited once `List` has moved (#1077). |
 | `Ty::Fn` | stays | Closures are compiler-generated values of the `Fn`/`FnMut`/`FnOnce` interfaces. |
 | `Ty::Ref`, `Ty::Slice`, `Ty::Array` | stays | Views and layouts the borrow checker reasons about; only the intrinsics among their methods stay in the compiler. |
@@ -44,23 +44,23 @@ language can express it; the issue named moves it), or **blocked** (it needs the
 | `Ty::Struct`, `Ty::Enum` | stays | What `std` declares its own types with. |
 | `Ty::Any` | stays | A boxed value behind a vtable (`existentials.md`, AN1). |
 | `Ty::CPtr` | stays | The raw pointer every `std` collection is written over. |
-| `Ty::Option`, `Ty::Result` | moved | Done in #1017: `enum Option<T>` and `enum Result<T, E = AnyError>` are ordinary enums in `std/src/option.bd` (issue #1132), and their methods are written in Burdin in `std/src/option.bd` (`unwrap` and `expect` call `panic`, so a panic location points into `std`). The compiler finds them by name (`Globals::lang_option`, `lang_result`, and `EnumDef::lang`) for `?`, `orelse`, `context`, the built-ins that return them, and exhaustiveness. `Ty` has no variant for either. |
-| `Ty::CString` | moved | Done in #1017: `struct CString { ptr, len }` is an ordinary `std` struct in `std/src/cstring.bd` over `__alloc`/`__dealloc`, with `from`, `as_ptr`, `clone`, and `Drop` written in Burdin. `Ty` has no variant for it. |
-| `Ty::List`, `Ty::ListIntoIter` | moved | Done in #1017: `struct List<T, A: Allocator = Global> { ptr, len, cap, alloc }` and `struct ListIntoIter<T, A>` are ordinary generic `std` structs in `std/src/list.bd` over `CPtr<T>`, `__read`/`__write`, `__slice_raw`, and the allocator interface, with `Drop`, `Eq`, `Debug`, `Clone`, `Hash`, `Default`, and `Iterator<T>` written in Burdin. The compiler finds them by name (`Globals::lang_list`, `lang_list_into_iter`, and `StructDef::lang`) for array and list literals, `collect`, `for` loops, `==`, and the layout; its code generation keeps the faithful `{ptr, len, cap, alloc}` layout so the runtime's helpers still read it. `Ty` has no variant for either; the interpreter runs their methods on its native sequences so `const` evaluation still works. |
-| `Ty::Map` | moved | Done in #1017: `struct Map<K, V, A: Allocator = Global> { ptr: CPtr<(K, V, u64)>, len, cap, alloc }` is an ordinary `std` struct in `std/src/map.bd` (lang item `LangItem::Map`, found through `Globals::lang_map`); `Ty` has no variant for it. Its methods (`new`, `new_in`, `with_capacity`, `try_with_capacity`, `insert`, `get`, `get_mut`, `get_or`, `get_or_insert`, `remove`, `remove_entry`, `contains_key`, `retain`, `clear`, `reserve`, `try_reserve`, `shrink_to_fit`, `len`) are written in Burdin over `CPtr`, `__read`/`__write`, the allocator interface, and the `__hash_key` intrinsic (the structural hash glue). The table keeps the layout the runtime's helpers read (slots of `(key, value, hash)`, a zero hash marks an empty slot, FNV-1a with zero moved to one, linear probing, backward-shift deletion, a power-of-two size of at least eight, a 3/4 load factor), so iteration order is unchanged. Like `List`, drop, clone, and hash stay compiler glue over that layout (`==` and `{:?}` became `std` impl blocks in #1131, and the three iterators `iter`, `iter_mut`, `into_iter` became `std` code in #1130); the interpreter runs the methods natively on its `Value::Map`. |
+| `Ty::Option`, `Ty::Result` | moved | Done in #1017: `enum Option<T>` and `enum Result<T, E = AnyError>` are ordinary enums in `std/src/option.ct` (issue #1132), and their methods are written in Carrot in `std/src/option.ct` (`unwrap` and `expect` call `panic`, so a panic location points into `std`). The compiler finds them by name (`Globals::lang_option`, `lang_result`, and `EnumDef::lang`) for `?`, `orelse`, `context`, the built-ins that return them, and exhaustiveness. `Ty` has no variant for either. |
+| `Ty::CString` | moved | Done in #1017: `struct CString { ptr, len }` is an ordinary `std` struct in `std/src/cstring.ct` over `__alloc`/`__dealloc`, with `from`, `as_ptr`, `clone`, and `Drop` written in Carrot. `Ty` has no variant for it. |
+| `Ty::List`, `Ty::ListIntoIter` | moved | Done in #1017: `struct List<T, A: Allocator = Global> { ptr, len, cap, alloc }` and `struct ListIntoIter<T, A>` are ordinary generic `std` structs in `std/src/list.ct` over `CPtr<T>`, `__read`/`__write`, `__slice_raw`, and the allocator interface, with `Drop`, `Eq`, `Debug`, `Clone`, `Hash`, `Default`, and `Iterator<T>` written in Carrot. The compiler finds them by name (`Globals::lang_list`, `lang_list_into_iter`, and `StructDef::lang`) for array and list literals, `collect`, `for` loops, `==`, and the layout; its code generation keeps the faithful `{ptr, len, cap, alloc}` layout so the runtime's helpers still read it. `Ty` has no variant for either; the interpreter runs their methods on its native sequences so `const` evaluation still works. |
+| `Ty::Map` | moved | Done in #1017: `struct Map<K, V, A: Allocator = Global> { ptr: CPtr<(K, V, u64)>, len, cap, alloc }` is an ordinary `std` struct in `std/src/map.ct` (lang item `LangItem::Map`, found through `Globals::lang_map`); `Ty` has no variant for it. Its methods (`new`, `new_in`, `with_capacity`, `try_with_capacity`, `insert`, `get`, `get_mut`, `get_or`, `get_or_insert`, `remove`, `remove_entry`, `contains_key`, `retain`, `clear`, `reserve`, `try_reserve`, `shrink_to_fit`, `len`) are written in Carrot over `CPtr`, `__read`/`__write`, the allocator interface, and the `__hash_key` intrinsic (the structural hash glue). The table keeps the layout the runtime's helpers read (slots of `(key, value, hash)`, a zero hash marks an empty slot, FNV-1a with zero moved to one, linear probing, backward-shift deletion, a power-of-two size of at least eight, a 3/4 load factor), so iteration order is unchanged. Like `List`, drop, clone, and hash stay compiler glue over that layout (`==` and `{:?}` became `std` impl blocks in #1131, and the three iterators `iter`, `iter_mut`, `into_iter` became `std` code in #1130); the interpreter runs the methods natively on its `Value::Map`. |
 | `Ty::MapEntry` | removed | The entry API (`Map.entry`, `MapEntry`, `or_insert`, `or_insert_with`) is gone by decision: `get_or_insert`, `get_or_insert_with`, `update`, and `upsert` cover it. |
 | `Ty::Heap` | stays | Decided in #1017: `*h` is a place with partial-move and drop-flag rules (MV6) that a plain `std` struct cannot express, so `Heap<T>` stays a compiler primitive like references and slices. |
-| `Ty::ArrayIntoIter` | moved | Done in #1017: `struct ArrayIntoIter<T, const N: usize> { data: ManuallyDrop<[T; N]>, pos }` is an ordinary `std` struct in `std/src/array.bd` with `Drop` and `Iterator<T>` written in Burdin. `ManuallyDrop<T>` (in `std/src/mem.bd`) is a lang item (`LangItem::ManuallyDrop`): drop glue never drops its value, so the iterator drops only the elements it did not yield. `array.into_iter()` stays a compiler method (an array cannot be an extension receiver) that returns this struct. |
+| `Ty::ArrayIntoIter` | moved | Done in #1017: `struct ArrayIntoIter<T, const N: usize> { data: ManuallyDrop<[T; N]>, pos }` is an ordinary `std` struct in `std/src/array.ct` with `Drop` and `Iterator<T>` written in Carrot. `ManuallyDrop<T>` (in `std/src/mem.ct`) is a lang item (`LangItem::ManuallyDrop`): drop glue never drops its value, so the iterator drops only the elements it did not yield. `array.into_iter()` stays a compiler method (an array cannot be an extension receiver) that returns this struct. |
 | `Ty::RangeIter`, `Ty::Range` | moved | Done in #1017: `Range<T>`, `RangeInclusive<T>`, `RangeIter<T>`, and `RangeIterInclusive<T>` are ordinary `std` structs (lang items `Range`, `RangeInclusive`, `RangeIter`, `RangeIterInclusive`). A range literal builds the struct; the iterators step with the `__int_step(x, delta)` intrinsic, so they stop after the last value without overflowing; `for` over a range with a plain binding still lowers to a counted loop. |
 | `Ty::MapIntoIter` | moved | `struct MapIntoIter<K, V, A> { ptr, len, cap, pos, alloc }` in `std` (lang item `MapIntoIter`), a plain struct implementing `Iterator<(K, V)>` and `Drop`; `Map.into_iter`, `into_keys`, `into_values`, and `drain` produce it. |
-| `Ty::MapIter`, `Ty::MapIterMut`, `Ty::IterMut`, `Ty::SliceChunks`, `Ty::SliceWindows` | moved | Done in #1130, the `Chars` way (#1083): `MapEntries<S>`, `MapEntriesMut<S>`, `IterMut<S>`, `Chunks<S>`, `ChunksExact<S>`, and `Windows<S>` are ordinary `std` structs generic over the view of their source (`MapEntries<&Map<K, V>>`, `IterMut<&mut List<T>>`, `Chunks<[T]>`), so an instance is second-class (`memory-rules.md`, SC3) and keeps its source borrowed with no `CPtr` stored. Their items borrow the source, not the iterator (RT6); the mutable ones are `unsafe` impls, the promise that no element is yielded twice. `Map.iter`, `iter_mut`, and `List.iter_mut` are written in Burdin, `chunks`, `chunks_exact`, and `windows` are slice extension methods, and an array's `iter_mut()` builds an `IterMut<&mut [T; N]>` (lang item `IterMut`). `Ty` has no variant for any of them, and `__iter_mut_raw` is gone. |
-| `Ty::Chars` | removed | `str.chars()` and `String.chars()` return a `Chars<str>` (`std/src/text.bd`): an ordinary `std` struct generic over its text, `struct Chars<S> { text: S, front: usize, back: usize }`, with `Iterator<char>` and `DoubleEndedIterator<char>` written in Burdin (issue #1083). #1017 first made `chars()` return a `List<char>` copy, because a struct with a `str` field is E0120; a struct generic over its source may hold the view, and its `Chars<str>` instance is second-class (`memory-rules.md` SC3), so the iterator is lazy and allocates nothing. `to_char_list()` gives the list. |
+| `Ty::MapIter`, `Ty::MapIterMut`, `Ty::IterMut`, `Ty::SliceChunks`, `Ty::SliceWindows` | moved | Done in #1130, the `Chars` way (#1083): `MapEntries<S>`, `MapEntriesMut<S>`, `IterMut<S>`, `Chunks<S>`, `ChunksExact<S>`, and `Windows<S>` are ordinary `std` structs generic over the view of their source (`MapEntries<&Map<K, V>>`, `IterMut<&mut List<T>>`, `Chunks<[T]>`), so an instance is second-class (`memory-rules.md`, SC3) and keeps its source borrowed with no `CPtr` stored. Their items borrow the source, not the iterator (RT6); the mutable ones are `unsafe` impls, the promise that no element is yielded twice. `Map.iter`, `iter_mut`, and `List.iter_mut` are written in Carrot, `chunks`, `chunks_exact`, and `windows` are slice extension methods, and an array's `iter_mut()` builds an `IterMut<&mut [T; N]>` (lang item `IterMut`). `Ty` has no variant for any of them, and `__iter_mut_raw` is gone. |
+| `Ty::Chars` | removed | `str.chars()` and `String.chars()` return a `Chars<str>` (`std/src/text.ct`): an ordinary `std` struct generic over its text, `struct Chars<S> { text: S, front: usize, back: usize }`, with `Iterator<char>` and `DoubleEndedIterator<char>` written in Carrot (issue #1083). #1017 first made `chars()` return a `List<char>` copy, because a struct with a `str` field is E0120; a struct generic over its source may hold the view, and its `Chars<str>` instance is second-class (`memory-rules.md` SC3), so the iterator is lazy and allocates nothing. `to_char_list()` gives the list. |
 
-Every type, function, and method the compiler provides is declared once, without a body, in `std/src/builtins.bd`
+Every type, function, and method the compiler provides is declared once, without a body, in `std/src/builtins.ct`
 (`fn List<T>.push(mut self, own x: T)`, `enum Option<T> { Some(T) None }`), each with its `///` documentation. The
 compiler never loads that file, and a function or an extension method without a body in a program is E0001. The
 language server parses it like a standard-library module, so hover, completion, signature help, and go to definition
-read one source, and `crates/burdin_lsp/src/builtins.rs` has no table (issue #1017). Moving a type's representation out of
+read one source, and `crates/carrot_lsp/src/builtins.rs` has no table (issue #1017). Moving a type's representation out of
 the compiler (the rows marked "moves") replaces its declaration there with a real one.
 
 The compiler's own tables, measured before the work (the "after" column is filled by #1075-#1077, with the reason
@@ -68,14 +68,14 @@ for any row that stays):
 
 | Table | Before |
 | --- | --- |
-| `crates/burdin_sema/src/builtins.rs` (functions, types, and method signatures) | 1331 lines |
-| `crates/burdin_codegen/src/emit/builtins.rs` (code generation of the methods) | 2109 lines |
-| `crates/burdin_lsp/src/builtins.rs` (hand-written hover and completion rows) | 352 lines, 169 rows; now 80 lines and no rows (the declarations are `std/src/builtins.bd`, #1017) |
-| `Builtin` and `Method` in `crates/burdin_tir/src/ops.rs` | 98 and 98 variants |
+| `crates/carrot_sema/src/builtins.rs` (functions, types, and method signatures) | 1331 lines |
+| `crates/carrot_codegen/src/emit/builtins.rs` (code generation of the methods) | 2109 lines |
+| `crates/carrot_lsp/src/builtins.rs` (hand-written hover and completion rows) | 352 lines, 169 rows; now 80 lines and no rows (the declarations are `std/src/builtins.ct`, #1017) |
+| `Builtin` and `Method` in `crates/carrot_tir/src/ops.rs` | 98 and 98 variants |
 
 What each plan keeps in the compiler is the intrinsics (raw allocation, overflow-checked arithmetic, bit operations,
 atomics, context switch) and the layouts above, each declared in `std` as a body-less signature with an intrinsic
-marker so that `burdin doc`, `burdin lsp`, and `burdin expand` read one source (#1073).
+marker so that `carrot doc`, `carrot lsp`, and `carrot expand` read one source (#1073).
 
 ## Output
 
@@ -143,7 +143,7 @@ Stdin  { fn is_terminal(self): bool }
   (`let mut out = stdout()`); a temporary such as `stdout().write_line("x")` needs no binding.
 - `is_terminal` asks the operating system whether that stream is a terminal. It is false under the conformance
   runner, for a pipe, and for a file.
-- `burdin test` gives each test process a closed standard input (`test-runner.md`, Isolation), so a read sees the
+- `carrot test` gives each test process a closed standard input (`test-runner.md`, Isolation), so a read sees the
   end of the input and never waits for a person.
 - None of these runs at compile time: reaching one in a compile-time evaluation is E0224 (`const-eval.md`, CE6).
 
@@ -252,8 +252,8 @@ struct BufWriter<W: Write> {                         // Write, and Seek when W i
 - **`BytesMut`** implements `Write`: writing appends to the buffer. The standard-stream handles implement the
   interfaces too (see "Streams"). File handles are issue #702, which will implement `Read`, `Write`, and `Seek`.
 
-The tests are `std/src/rw.bd`, `m24_stdlib/rw_reader_needs_read`, `std/src/rw.bd`, `m24_stdlib/rw_allocations`, and
-`std/src/rw.bd`; the stream handles are covered by `m24_stdlib/io_stdout_handle`, `m24_stdlib/io_stdout_write_bytes`,
+The tests are `std/src/rw.ct`, `m24_stdlib/rw_reader_needs_read`, `std/src/rw.ct`, `m24_stdlib/rw_allocations`, and
+`std/src/rw.ct`; the stream handles are covered by `m24_stdlib/io_stdout_handle`, `m24_stdlib/io_stdout_write_bytes`,
 `m24_stdlib/io_stderr_write_bytes`, `m24_stdlib/io_stdin_read_line`, `m24_stdlib/io_stdin_read_to_string`, `m24_stdlib/io_stdin_read_bytes`, `m24_stdlib/io_stdin_blocks`, and
 `m24_stdlib/io_stdin_buffered_lines`.
 
@@ -286,7 +286,7 @@ truncate toward zero. `as` converts between numeric types (and `char` to an inte
 
 ### Integer functions (issue #704)
 
-Beyond the table above, every integer type has the functions below. They are written in Burdin (`std/src/int.bd`,
+Beyond the table above, every integer type has the functions below. They are written in Carrot (`std/src/int.ct`,
 generated by `tests/gen_int_std.py`), so each one exists once per type, as a thin wrapper where the work can be shared; `T` stands for the type, and `U` for its
 unsigned counterpart (`T` itself for the unsigned types). The compiler's own methods keep their names.
 
@@ -337,10 +337,10 @@ and then into one buffer of exactly the text's length that becomes the `String`,
 into the formatter, so they allocate nothing of their own (issue #1032, `spec/format.md` FM7). A value past 64 bits is cut into chunks with
 one 128-bit division each, and the digits of a chunk use 64-bit division. `parse_radix` reads the text's bytes in
 place and allocates nothing. `count_ones`, `leading_zeros`, and `trailing_zeros` are shared the same way and run
-without a loop over the bits. Tests: `std/src/int.bd` (every type's minimum and maximum in every radix
-from 2 to 36), `m24_stdlib/int_radix_allocations`, `std/src/int.bd`; benchmarks: `benches/std/src/int.bd`.
+without a loop over the bits. Tests: `std/src/int.ct` (every type's minimum and maximum in every radix
+from 2 to 36), `m24_stdlib/int_radix_allocations`, `std/src/int.ct`; benchmarks: `benches/std/src/int.ct`.
 
-`N` is the size of the type in bytes (1, 2, 4, or 8). The target is little-endian everywhere Burdin runs, so `ne` is
+`N` is the size of the type in bytes (1, 2, 4, or 8). The target is little-endian everywhere Carrot runs, so `ne` is
 `le`. The `from_*_bytes` functions are the one case of an associated function that is not `parse`: `T.name(...)` on an
 integer type looks `name` up as the std function `T_name`, and `T.NAME` as the std constant `T_NAME`. A name that
 does not exist is the usual `E0002`. The floating-point functions are below.
@@ -366,7 +366,7 @@ grammar check), so a float written with `to_string`, which is the shortest text 
 
 `f64` and `f32` have the functions below. `T` stands for either type. The compiler provides the ones that lower to
 an LLVM intrinsic or to a C math library call, as it does for the integer methods; the rest are extension methods in
-`std/src/float.bd` (`extensions.md`), so the prelude makes them visible everywhere.
+`std/src/float.ct` (`extensions.md`), so the prelude makes them visible everywhere.
 
 ```
 // Exactly rounded: the result is the IEEE 754 result. Compiled code and the constant-evaluation interpreter agree bit for bit.
@@ -435,7 +435,7 @@ The exact semantics:
 method is `E0002`, an unknown constant `E0002`, a wrong argument count `E0004`, and a wrong argument type `E0003`;
 `f64.pow` and `f64.cmp` are `E0002`, and the integer functions do not apply to floats.
 
-Tests: `std/src/float.bd`, `m24_stdlib/float_unknown_names`.
+Tests: `std/src/float.ct`, `m24_stdlib/float_unknown_names`.
 
 ## Conversions (issue #274)
 
@@ -494,8 +494,8 @@ same function for every integer source, written `T.try_from(v)` and returning `R
 
 Conversions from `char`, and a `try_from` for other primitive types, are not part of this section.
 
-Tests: `std/src/int.bd`, `m24_stdlib/try_from_bound_arity`, `m24_stdlib/try_from_bound_body_mismatch`, `m24_stdlib/try_from_bound_call`,
-`m24_stdlib/try_from_bound_no_bound`, `m24_stdlib/try_from_bound_projection`, `m24_stdlib/try_from_bound_wrong_source`; `std/src/int.bd`, `m24_stdlib/try_from_bad_return`, `m24_stdlib/try_from_missing_method`, `m24_stdlib/try_from_orphan`, `m24_stdlib/try_from_bad_source`,
+Tests: `std/src/int.ct`, `m24_stdlib/try_from_bound_arity`, `m24_stdlib/try_from_bound_body_mismatch`, `m24_stdlib/try_from_bound_call`,
+`m24_stdlib/try_from_bound_no_bound`, `m24_stdlib/try_from_bound_projection`, `m24_stdlib/try_from_bound_wrong_source`; `std/src/int.ct`, `m24_stdlib/try_from_bad_return`, `m24_stdlib/try_from_missing_method`, `m24_stdlib/try_from_orphan`, `m24_stdlib/try_from_bad_source`,
 `m24_stdlib/try_from_arity`, `m24_stdlib/try_from_duplicate`, `m24_stdlib/try_from_member_clash`, `m24_stdlib/try_from_int_float`, `m24_stdlib/try_from_int_arity`,
 `m24_stdlib/try_from_no_source`, `m24_stdlib/try_from_no_impl`, `m24_stdlib/try_from_derive`, `m24_stdlib/try_from_any`, `m24_stdlib/try_from_question_missing`.
 
@@ -548,9 +548,9 @@ same rules.
 - **FR8.** The bound's type argument may be a type parameter (`fn f<T: From<U>, U>(...)`); it is substituted when the
   function is instantiated, as any bound argument is.
 
-Tests: `std/src/int.bd`, `m24_stdlib/from_lossy`, `std/src/int.bd`, `m24_stdlib/from_literal_range`,
+Tests: `std/src/int.ct`, `m24_stdlib/from_lossy`, `std/src/int.ct`, `m24_stdlib/from_literal_range`,
 `m24_stdlib/from_arity`, `m24_stdlib/into_no_target`,
-`m24_stdlib/into_no_impl`, `std/src/int.bd`, `m24_stdlib/from_bound_call`, `m24_stdlib/from_bound_wrong_source`, `m24_stdlib/from_bound_no_bound`,
+`m24_stdlib/into_no_impl`, `std/src/int.ct`, `m24_stdlib/from_bound_call`, `m24_stdlib/from_bound_wrong_source`, `m24_stdlib/from_bound_no_bound`,
 `m24_stdlib/from_bound_arity`, `m24_stdlib/from_bound_into_no_bound`.
 
 ## Characters (issue #416)
@@ -588,7 +588,7 @@ Armenian, Hebrew, Arabic, Devanagari, Thai, Hiragana, Katakana, Hangul, CJK, and
 another script is not alphabetic and has no case. Case conversion maps one character to one character, so `ß` has no
 uppercase form here and `İ`/`ı` are unchanged; Latin-1, Latin Extended-A, Greek, and Cyrillic letters convert.
 
-Tests: `std/src/unicode.bd`.
+Tests: `std/src/unicode.ct`.
 
 ## Operators
 
@@ -649,7 +649,7 @@ struct String {
 ```
 
 `str` has the same read methods (`len`, `starts_with`, `find`, `find_str`, `as_str`, `chars`, `to_string`), without
-`push*`, `from`, or `clone`. `chars()` is an extension method (`text.bd`) on both: `fn str.chars(self): Chars<str>` (and
+`push*`, `from`, or `clone`. `chars()` is an extension method (`text.ct`) on both: `fn str.chars(self): Chars<str>` (and
 `fn String.chars(self): Chars<str>`) returns a lazy iterator over the Unicode scalar values (issue #1083). `Chars<S>` is an
 ordinary `std` struct, `struct Chars<S>: Clone { priv text: S, priv front: usize, priv back: usize }`, with
 `Iterator<char>` and `DoubleEndedIterator<char>` for `Chars<str>`: `next` decodes the UTF-8 at the front, `next_back` steps
@@ -718,7 +718,7 @@ array or a slice of `[u8]` checks only the range, since its elements are not cha
 an end is not a character boundary. `as_bytes()` is the byte view for byte-level work, and `is_char_boundary` tests a
 single offset.
 
-Tests: `std/src/text.bd`, and the compile-fail cases `m24_stdlib/string_bytes_second_class` (E0120) and
+Tests: `std/src/text.ct`, and the compile-fail cases `m24_stdlib/string_bytes_second_class` (E0120) and
 `m24_stdlib/string_view_as_text_unsafe` (E0161).
 ### String capacity and editing (issue #714)
 
@@ -764,9 +764,9 @@ texts and borrows both operands. The comparisons `==`, `!=`, `<`, `<=`, `>`, `>=
 `s += "x"` is E0003. `push_str`, `format`, the interpolated string literal, and `join` are the other ways to build text.
 The rule is `operators.md` OP14.
 
-Tests: `std/src/text.bd`, and the abort cases
-`std/src/text.bd` (a non-boundary insert), `std/src/text.bd` (a reversed range), and
-`std/src/text.bd` (a length past the end); `m24_stdlib/string_plus_unsupported` (E0003) pins `"a" + "b"`, and the
+Tests: `std/src/text.ct`, and the abort cases
+`std/src/text.ct` (a non-boundary insert), `std/src/text.ct` (a reversed range), and
+`std/src/text.ct` (a length past the end); `m24_stdlib/string_plus_unsupported` (E0003) pins `"a" + "b"`, and the
 mixed forms are in `m19_operators/string_str_operators` and `string_str_mixed_compile_fail`.
 
 ### Characters of a text (issue #193)
@@ -788,7 +788,7 @@ fn str.slice_chars(self, start: usize, end: usize): String   // by character ind
 fn List<char>.collect_string(self): String
 ```
 
-Tests: `std/src/text.bd` (a text with one-, two-, and three-byte characters), and the non-ASCII cases of
+Tests: `std/src/text.ct` (a text with one-, two-, and three-byte characters), and the non-ASCII cases of
 `string_*` and `char_*`.
 
 ### Text helpers (issues #415, #1019)
@@ -843,7 +843,7 @@ fn List<String>.join(self, sep: str): String
 When two standard modules extend different receivers under one name (`Option.replace`, `str.replace`), the prelude
 keeps all of them; a module's own declaration or `use` of that name still hides the prelude's.
 
-Tests: `std/src/text.bd`, `m24_stdlib/string_case_allocations`, `std/src/text.bd`,
+Tests: `std/src/text.ct`, `m24_stdlib/string_case_allocations`, `std/src/text.ct`,
 `m24_stdlib/string_split_alloc`, `m24_stdlib/string_split_borrow` (E0111), `m24_stdlib/string_split_escape` (E0122), `m24_stdlib/string_split_field` (E0120).
 
 ## Encodings (issues #414 and #543)
@@ -978,14 +978,14 @@ UTF-8 with U+FFFD. `url_decode` is `percent_decode_str`.
 
 | Rule | Tests |
 | --- | --- |
-| EN1 | `std/src/encoding.bd` (the buffer tests); `m24_stdlib/encoding_allocations`; the runner's `_to` checks on every fixture line in `tests/encoding` |
-| EN2 | `tests/encoding/errors.vec`; the error cases in `std/src/encoding.bd` and `m24_stdlib/encoding_allocations` |
-| EN3 | `tests/encoding/rfc4648.vec` (`hex`, `hex-upper`); `std/src/encoding.bd` |
-| EN4 | `tests/encoding/rfc4648.vec` (RFC 4648 section 10, binary inputs, MIME), `errors.vec`; `std/src/encoding.bd` |
-| EN5 | `tests/encoding/rfc4648.vec`, `crockford.vec`, `errors.vec`; `std/src/encoding.bd` |
-| EN6 | every `both` line of the hexadecimal, base64, and base32 schemes through the `_ct` functions; `std/src/encoding.bd` |
-| EN7 | `tests/encoding/base58.vec` (Bitcoin Core's vectors); `std/src/encoding.bd` |
-| EN8 | `tests/encoding/percent.vec` (every set on every ASCII byte); `std/src/encoding.bd` |
+| EN1 | `std/src/encoding.ct` (the buffer tests); `m24_stdlib/encoding_allocations`; the runner's `_to` checks on every fixture line in `tests/encoding` |
+| EN2 | `tests/encoding/errors.vec`; the error cases in `std/src/encoding.ct` and `m24_stdlib/encoding_allocations` |
+| EN3 | `tests/encoding/rfc4648.vec` (`hex`, `hex-upper`); `std/src/encoding.ct` |
+| EN4 | `tests/encoding/rfc4648.vec` (RFC 4648 section 10, binary inputs, MIME), `errors.vec`; `std/src/encoding.ct` |
+| EN5 | `tests/encoding/rfc4648.vec`, `crockford.vec`, `errors.vec`; `std/src/encoding.ct` |
+| EN6 | every `both` line of the hexadecimal, base64, and base32 schemes through the `_ct` functions; `std/src/encoding.ct` |
+| EN7 | `tests/encoding/base58.vec` (Bitcoin Core's vectors); `std/src/encoding.ct` |
+| EN8 | `tests/encoding/percent.vec` (every set on every ASCII byte); `std/src/encoding.ct` |
 
 `python3 tests/check_encoding.py` runs the fixtures through `tests/encoding/runner`, checks every fixture line against
 `tests/encoding/reference.py` (Python's `base64` module and an independent base58 and percent-encoder) and that the
@@ -1114,7 +1114,7 @@ storable, so `List<str>` and `List<&T>` are rejected (E0120).
 `List<T>` implements `Eq` when `T: Eq` (issue #928). Two lists are equal when they have the same length and
 their elements are equal in order: `[1, 2] != [2, 1]` and `[1] != [1, 1]`. Equal lists hash alike (`derives.md`,
 "Hash"). `List` has no `Ord`. `assert_eq` and `assert_ne` take lists of an `Eq` element type, and `contains` searches
-with the same `==`. Tests: `std/src/list.bd`, `m24_stdlib/list_equality_needs_eq`.
+with the same `==`. Tests: `std/src/list.ct`, `m24_stdlib/list_equality_needs_eq`.
 
 `List<T>` is `Iterable`, so every lazy `Iterator` adapter and consumer (`map`, `filter`, `fold`, `any`, `all`, `find`,
 `zip`, `rev`, `sum`, `to_list`, `collect`, ...) can be called directly on a list without `.iter()` (`iterators.md`,
@@ -1156,15 +1156,15 @@ the iterator the drain returned.
 `List<T>`/`ListIntoIter<T>` whatever `A` is. A stored allocator value cannot be duplicated, because `Allocator` does
 not require `Clone`; the source keeps its own allocator and the moved elements are freed through `Global`.
 
-Tests: `std/src/list.bd`,
-`m24_stdlib/list_leaks`, `std/src/list.bd`, `m24_stdlib/list_get_mut_immutable` (E0113), `m24_stdlib/list_extend_from_slice_needs_clone` (E0141),
+Tests: `std/src/list.ct`,
+`m24_stdlib/list_leaks`, `std/src/list.ct`, `m24_stdlib/list_get_mut_immutable` (E0113), `m24_stdlib/list_extend_from_slice_needs_clone` (E0141),
 `m24_stdlib/list_capacity_stored_allocator` (E0272), `m24_stdlib/list_with_capacity_in_not_allocator` (E0270), `m24_stdlib/list_drain_not_range`
-(E0003), `m24_stdlib/list_append_wrong_allocator` (E0003), `m24_stdlib/list_get_mut_borrow` (E0111), `std/src/list.bd`, and `std/src/list.bd`.
+(E0003), `m24_stdlib/list_append_wrong_allocator` (E0003), `m24_stdlib/list_get_mut_borrow` (E0111), `std/src/list.ct`, and `std/src/list.ct`.
 
 ## Slices (issue #710)
 
 A slice `[T]` is a borrowed view of contiguous elements: its reads are methods the compiler implements or
-extension methods in `std/src/slice.bd`, and the methods that write go through the compiler's element operations.
+extension methods in `std/src/slice.ct`, and the methods that write go through the compiler's element operations.
 An array `[T; N]` has the same methods through an implicit view: a method call whose receiver is an array first
 looks for a method of the array, then for a slice method or a slice extension, and takes `arr[0..N]` for that call.
 The view is a slice like any other, so it borrows the array and a mutating method needs the array binding to be
@@ -1217,7 +1217,7 @@ fn List<T>.as_slice(self): [T]
 
 `len`, `iter`, `get`, `last`, `to_list`, `swap`, `fill`, `copy_from_slice`, `clone_from_slice`, `chunks`,
 `chunks_exact`, and `windows` are compiler-implemented: they need element addresses or a checked view. The rest
-are extension methods in `std/src/slice.bd` (`spec/extensions.md`), visible through the prelude like the other
+are extension methods in `std/src/slice.ct` (`spec/extensions.md`), visible through the prelude like the other
 standard-library extensions. `[T]`'s own `last` and `to_list` win over the `Iterator` defaults of the same name:
 the slice's `last` is the view `Option<&T>`, and its `to_list` makes an owned `List<T>` of clones (the iterator
 defaults are reachable on an adapter chain, where the receiver is not a slice).
@@ -1247,11 +1247,11 @@ second-class (it holds the slice view), and `for chunk in xs.chunks(n)` binds ea
 compile time the read methods work (a slice is a copy of the values it views in the interpreter); the writing
 methods are E0224, because a compile-time view is not the storage it views.
 
-Tests: `std/src/slice.bd`, `m24_stdlib/slice_chunks_borrow` (E0111), `m24_stdlib/slice_split_at_mut_borrow` (E0111),
+Tests: `std/src/slice.ct`, `m24_stdlib/slice_chunks_borrow` (E0111), `m24_stdlib/slice_split_at_mut_borrow` (E0111),
 `m24_stdlib/slice_as_slice_borrow` (E0111), `m24_stdlib/slice_array_view_borrow` (E0111), `m24_stdlib/slice_fill_needs_clone` (E0141),
 `m24_stdlib/slice_to_list_needs_clone` (E0141), `m24_stdlib/slice_copy_needs_copy` (E0141), `m24_stdlib/slice_sort_needs_ord` (E0141),
 `m24_stdlib/slice_reverse_immutable` (E0113), `m24_stdlib/slice_view_immutable_list` (E0113), `m24_stdlib/slice_write_exclusivity` (E0110),
-`m24_stdlib/slice_const_write` (E0224), and `std/src/slice.bd` (the reads at compile time).
+`m24_stdlib/slice_const_write` (E0224), and `std/src/slice.ct` (the reads at compile time).
 
 ## `Map<K, V>`
 
@@ -1354,19 +1354,19 @@ smallest table that holds the entries (and frees the buffer of an empty map). A 
 `Map<K, V>` implements `Eq` (the same entries with equal values, whatever the insertion order),
 `Clone` (when `K` and `V` are `Clone`), `Debug` (when `K` and `V` are `Debug`, as `{k: v, ...}` in iteration
 order), and `Default` (an empty map; only for the default allocator). A struct that holds a `Map` derives each of
-these when its key and value types allow it. `Eq` and `Debug` are ordinary impl blocks in `std/src/map.bd`
+these when its key and value types allow it. `Eq` and `Debug` are ordinary impl blocks in `std/src/map.ct`
 (`Map<K, V, A> : Eq where K: Eq, V: Eq` and `Map<K, V, A> : Debug where K: Debug, V: Debug`), like `List`'s, so `==`,
 `{:?}`, a derive over a field, and a generic bound all go through them (issue #1131). Tests:
-`std/src/list.bd`.
+`std/src/list.ct`.
 
 ### Lookups take the key type (issue #1017)
 
 Every lookup takes the map's own key type: `get`, `get_mut`, `contains_key`, `remove`, and `remove_entry` on a
 `Map<String, V>` take a `String`, so `map.get("x".to_string())`. There is no borrowed-key lookup (`Map<String, V>.get`
-taking a `str`): a method has one signature and the language has no specialization, so the map is written in Burdin
+taking a `str`): a method has one signature and the language has no specialization, so the map is written in Carrot
 with `key: K` throughout (decided in #1017; it replaced the `str` lookups of #712).
 
-Tests: `std/src/map.bd`,
+Tests: `std/src/map.ct`,
 and the compile-fail case `m24_stdlib/map_get_or_needs_eq` (E0141), and
 `m24_stdlib/map_with_capacity_allocator` (E0272).
 
@@ -1418,7 +1418,7 @@ allocate their result once; `extend` and `extend_iter` reserve all of the incomi
 it otherwise. `intersection` and `is_disjoint` walk the smaller set, and `union` clones only the elements of `other`
 that `self` lacks.
 
-Tests: `std/src/set.bd`, `m24_stdlib/set_single_probe`,
+Tests: `std/src/set.ct`, `m24_stdlib/set_single_probe`,
 `m24_stdlib/set_needs_eq`.
 
 ## `Deque<T>` (issue #191)
@@ -1430,7 +1430,7 @@ the ends alternate (issue #1028). A half refill leaves at least half the element
 only elements that arrived, or were matched by pops, since that end was last refilled, so pushes and pops at both
 ends, in any mix, are amortized O(1). The lists keep their buffers, so a refill does not allocate. `from_list` adopts the list without copying it, `into_list` hands back the back list when it holds every
 element, and `extend` moves the list over with one reserve. The deque is built from `List` operations, not raw
-storage, so a `const` initializer and `burdin test --interpret` run it (`const-eval.md`). `List` is unchanged, and
+storage, so a `const` initializer and `carrot test --interpret` run it (`const-eval.md`). `List` is unchanged, and
 `Deque` always uses the default allocator.
 
 ```
@@ -1463,7 +1463,7 @@ bounds` past the end), `Eq` (same length and equal elements), `Debug` (`[1, 2, 3
 shared view `&X` satisfies an interface bound that `X` satisfies. `DequeIterMut<D, T>` needs `D: IndexMut<T> + DequeLen`,
 and a mutable view `&mut X` satisfies the bounds `X` does as well.
 
-Tests: `std/src/deque.bd`, `std/src/iter.bd`, `m24_stdlib/deque_balance`.
+Tests: `std/src/deque.ct`, `std/src/iter.ct`, `m24_stdlib/deque_balance`.
 
 ## `PriorityHeap<T>` (issue #192)
 
@@ -1505,8 +1505,8 @@ storage order. To get a min-heap, wrap the elements in `Reverse<T>`.
 in priority order, whatever their storage order. Elements that `Ord` ranks equal keep their push order, so an `Ord` that
 ignores a field can make two heaps with the same elements unequal. `Hash` is not implemented.
 
-Tests: `std/src/heap.bd`, `m24_stdlib/heap_needs_ord`, `m24_stdlib/heap_binary` (100,000 elements in O(n log n)
-comparisons and an O(n) build from a list); benchmarks: `benches/std/src/heap.bd`.
+Tests: `std/src/heap.ct`, `m24_stdlib/heap_needs_ord`, `m24_stdlib/heap_binary` (100,000 elements in O(n log n)
+comparisons and an O(n) build from a list); benchmarks: `benches/std/src/heap.ct`.
 
 ## `Once<T>` and `Lazy<T, F>` (issue #420)
 
@@ -1529,7 +1529,7 @@ when the cell is empty, so it runs at most once. `Lazy` runs its closure the fir
 result; `peek` never computes. The views `get`, `get_or_init`, `force`, and `peek` return keep the cell borrowed, and
 `force` and `get_or_init` take it `mut`, so a cell that is handed out cannot be forced again until the view is gone.
 
-**The static/global story.** Burdin has global variables, declared with `static` (immutable) and `static mut`
+**The static/global story.** Carrot has global variables, declared with `static` (immutable) and `static mut`
 (writable, in `unsafe` code only), with the rules in `globals.md` (issue #485). A `static` holds plain data: a scalar,
 `str`, or an aggregate of those, never a `String` or a collection (GL2). A value that owns memory, such as a cache or a
 `String` of configuration, is a value that lives in a local or a struct and is passed to whatever needs it, and `Once`
@@ -1581,10 +1581,10 @@ allocate one block each; `components` allocates its list once, at its final size
 `normalize` allocates its list of kept names and its result; `is_absolute`, `is_relative`, and `separator` allocate
 nothing. The pieces stay owned (`Option<String>`, `List<String>`, `Path`) rather than views of the path, so a result
 outlives the `Path` it came from. `m24_stdlib/path_allocations` pins these counts with `__alloc_count()`
-(`allocators.md`, AL9), and `benches/std/src/path.bd` measures `components`, `file_name`, `extension`, `parent`,
+(`allocators.md`, AL9), and `benches/std/src/path.ct` measures `components`, `file_name`, `extension`, `parent`,
 `join`, and `normalize`.
 
-Tests: `std/src/path.bd`, `m24_stdlib/path_allocations`.
+Tests: `std/src/path.ct`, `m24_stdlib/path_allocations`.
 
 ## Directories, metadata, and walking (issue #411)
 
@@ -1675,9 +1675,9 @@ in the error. `remove_dir_all` on a path that is not a directory has kind `NotAD
   read makes the whole walk fail.
 - `walk_glob` is `walk` filtered by `pattern`, matched against the whole relative path. `*` matches any run of
   characters inside one path segment, `?` matches one character inside a segment, and `**` matches across segments;
-  a `**` followed by a separator also matches no segment, so `**/*.bd` finds a top-level file too. Both `/` and `\`
+  a `**` followed by a separator also matches no segment, so `**/*.ct` finds a top-level file too. Both `/` and `\`
   are separators in a pattern. A character is a whole UTF-8 character, so `?` matches `é` once. A directory under
-  which no path can match is not read (`src/*.bd` reads only `root` and `src`), so a directory that cannot be read
+  which no path can match is not read (`src/*.ct` reads only `root` and `src`), so a directory that cannot be read
   fails the walk only when the pattern can reach into it.
 - The walk reads each directory lazily into one reused name buffer and builds every path in one reused buffer, so it
   allocates only the paths it returns: nothing for an entry `walk_glob` does not keep (issue #1021). It runs as one
@@ -1685,8 +1685,8 @@ in the error. `remove_dir_all` on a path that is not a directory has kind `NotAD
   entry's kind from the listing, as `read_dir_entries` does, and reads an entry's metadata only when the file system
   did not report a kind (issue #1127).
 
-Tests: `std/src/fs.bd`, `m24_stdlib/dir_glob_utf8`,
-`std/src/fs.bd`, `m24_stdlib/dir_entries_symlink`, `m24_stdlib/fs_allocations`.
+Tests: `std/src/fs.ct`, `m24_stdlib/dir_glob_utf8`,
+`std/src/fs.ct`, `m24_stdlib/dir_entries_symlink`, `m24_stdlib/fs_allocations`.
 
 ## Files and file handles (issue #702)
 
@@ -1756,7 +1756,7 @@ fn exists(path: str): bool
   `exists` is `Path.exists`.
 - Every operation is impure: a compile-time evaluation that reaches one fails with E0224.
 
-Tests: `std/src/fs.bd`, `m24_stdlib/file_const`.
+Tests: `std/src/fs.ct`, `m24_stdlib/file_const`.
 
 ## Time (issue #195)
 
@@ -1862,7 +1862,7 @@ ManualClock {
   system, so a compile-time evaluation that reaches one fails with E0224 (`const-eval.md`, CE6). The rest is pure and
   works in a `const`.
 
-Tests: the `test` items of `std/src/time.bd`, `m24_stdlib/time_const_impure`, `m24_stdlib/time_net_allocations`.
+Tests: the `test` items of `std/src/time.ct`, `m24_stdlib/time_const_impure`, `m24_stdlib/time_net_allocations`.
 
 ## Random numbers (issue #195)
 
@@ -1882,7 +1882,7 @@ Random {
 ```
 
 - **The generator.** `Random` is xoshiro256** with its 256 bits of state filled from the seed by SplitMix64. It is
-  written in Burdin and uses only wrapping integer arithmetic, so a seed gives the same numbers on every platform,
+  written in Carrot and uses only wrapping integer arithmetic, so a seed gives the same numbers on every platform,
   in every build profile, and at compile time. Every seed works, including 0, because SplitMix64 never leaves the
   state all zero for the four draws it makes. `clone` copies the state, so a clone replays the same numbers. It is a
   statistical generator, not a cryptographic one: its output must not be used for keys or tokens.
@@ -1902,7 +1902,7 @@ Random {
 - **Compile time.** `random_seed` and `from_entropy` fail with E0224 at compile time; `seeded` and every draw are
   pure and work there (`const-eval.md`, CE6).
 
-Tests: `std/src/random.bd` (known answers from an independent implementation), `std/src/random.bd`, `std/src/time.bd`, `m24_stdlib/time_const_impure`.
+Tests: `std/src/random.ct` (known answers from an independent implementation), `std/src/random.ct`, `std/src/time.ct`, `m24_stdlib/time_const_impure`.
 
 ## Roundout tests (issue #196)
 
@@ -2020,7 +2020,7 @@ order, issue #703). The decisions behind it:
 - A closure comparator or key function sees views of the values (`&T`), so the helpers return an owned `T`: `min`
   and friends cannot be called on two `str` views (E0121, a view cannot come from two parameters); use `String`.
 
-Tests: `std/src/cmp.bd`,
+Tests: `std/src/cmp.ct`,
 `reverse`, `m24_stdlib/cmp_float_has_no_cmp`, `m24_stdlib/cmp_needs_ord`.
 
 ## Hashing (issue #717)
@@ -2088,8 +2088,8 @@ and is not implemented by this section.
 The primitive behind `Hasher.write` is `x.hash_from(state)`: it is declared for exactly the types `x.hash()` is, it
 evaluates `x` once, and `x.hash()` is `x.hash_from(0xcbf29ce484222325)`.
 
-Tests: `std/src/hash.bd` (HS1, HS2), `std/src/hash.bd` (HS3), `std/src/hash.bd` (HS4), `std/src/hash.bd` (HS2, bounds),
-`std/src/hash.bd` (HS1), `std/src/hash.bd` (HS5, workaround), `std/src/hash.bd` (HS1), `m24_stdlib/hash_float`
+Tests: `std/src/hash.ct` (HS1, HS2), `std/src/hash.ct` (HS3), `std/src/hash.ct` (HS4), `std/src/hash.ct` (HS2, bounds),
+`std/src/hash.ct` (HS1), `std/src/hash.ct` (HS5, workaround), `std/src/hash.ct` (HS1), `m24_stdlib/hash_float`
 (HS2, E0141), `m24_stdlib/hash_float_derive` (HS2, E0130).
 
 ## `Option<T>` and `Result<T, E>`
@@ -2136,7 +2136,7 @@ The comparator receives two views; write `a.cmp(*b)` for whole elements, or comp
 comparator that is not a total order (it says both `a < b` and `b < a`, or is not transitive) cannot lose, duplicate, or
 corrupt an element and cannot panic or loop: the result is some permutation of the input, in an unspecified order.
 
-Tests: `std/src/sort.bd`, `m24_stdlib/sort_allocations`, `std/src/sort.bd`.
+Tests: `std/src/sort.ct`, `m24_stdlib/sort_allocations`, `std/src/sort.ct`.
 
 ### `Option` and `Result` combinators (issue #481)
 
@@ -2168,7 +2168,7 @@ A closure whose result mentions a type parameter that only the closure fixes
 type by itself (`or_else(|e| Result.Err(e.len()))`, which leaves the `Result.Ok` type open) needs a named function or a typed
 binding.
 
-Tests: `std/src/option.bd`,
+Tests: `std/src/option.ct`,
 `m24_stdlib/option_wrong_default`, `m12_closures/unit/src/closure_returns_generic_wrapper`.
 
 ### `List` convenience methods (issue #483)
@@ -2196,8 +2196,8 @@ protocol (`iterators.md`, IT10). `dedup_by_key` removes an element whose key `==
 Its key type `K` is a parameter of the method, as `sort_by_key`'s is, so the closure's result fixes it; a key type that
 does not support `==` (a struct that does not derive `Eq`) is E0141.
 
-Tests: `std/src/list.bd`, `m24_stdlib/list_dedup_by_key_needs_eq`, `std/src/list.bd`,
-`m24_stdlib/list_allocations`, `std/src/list.bd`.
+Tests: `std/src/list.ct`, `m24_stdlib/list_dedup_by_key_needs_eq`, `std/src/list.ct`,
+`m24_stdlib/list_allocations`, `std/src/list.ct`.
 
 ## Collecting and extending (issue #708)
 
@@ -2236,11 +2236,11 @@ Set<T, A>.extend_iter    Deque<T>.extend_iter    PriorityHeap<T>.extend_iter    
 `String.from_iter` accepts items of `char`, `str`, `String`, and `&String`; `String.extend_iter` takes `char` items, because
 an extension cannot pick its body by item type. A `Map` built from pairs keeps the last value of a repeated key.
 
-Tests: `std/src/iter.bd`,
-`m24_stdlib/collect_allocator`, `std/src/iter.bd`, `m24_stdlib/extend_iter`, `std/src/int.bd`, and the compile-fail cases
+Tests: `std/src/iter.ct`,
+`m24_stdlib/collect_allocator`, `std/src/iter.ct`, `m24_stdlib/extend_iter`, `std/src/int.ct`, and the compile-fail cases
 `m24_stdlib/collect_needs_target` (E0003), `m24_stdlib/collect_not_from_iterator` (E0141), `m24_stdlib/collect_allocator_target` (E0272, E0141),
 `m24_stdlib/collect_map_needs_eq` (E0141), `m24_stdlib/collect_view_target` (E0141), and `m24_stdlib/from_array_view_key` (E0120). The explicit target
-(`it.collect<C>()`) is `std/src/iter.bd` (runs), with the refusals in `m24_stdlib/collect_explicit_errors` (E0003 for
+(`it.collect<C>()`) is `std/src/iter.ct` (runs), with the refusals in `m24_stdlib/collect_explicit_errors` (E0003 for
 the arity and a closure value, E0141 for a target that is not `FromIterator`).
 
 ## Errors
@@ -2455,7 +2455,7 @@ directory. A change is visible to a child started with `process.run`.
 
 None of these runs at compile time: a compile-time evaluation that reaches one fails with E0224 (`const-eval.md`, CE6).
 
-Tests: `std/src/env.bd`, `m24_stdlib/env_bytes_unix`, `m24_stdlib/env_bytes_windows`, `std/src/env.bd`, `m24_stdlib/env_child_unix`, `m24_stdlib/env_bad_calls`,
+Tests: `std/src/env.ct`, `m24_stdlib/env_bytes_unix`, `m24_stdlib/env_bytes_windows`, `std/src/env.ct`, `m24_stdlib/env_child_unix`, `m24_stdlib/env_bad_calls`,
 `m24_stdlib/env_test_mode`, `m24_stdlib/env_allocations`.
 
 ### Child processes (issue #419)
@@ -2569,8 +2569,8 @@ Every fact is a constant of the platform the program is built for: the host's, o
 `if target.os == target.Os.Windows { ... }` (a compile-time condition) selects a platform branch (`const-eval.md`, CE4
 and CE4a). The values are reached through the module (`target.os`) or a `use` (`use target.{Os, os}`); unlike other
 standard values they are not in the prelude, while the six enums are. Before issue #398 `os` and `arch` were functions;
-`target.os()` is now E0003 with a suggestion that drops the parentheses. `tests/m20_const/const_if_platform.bd`,
-`const_target_values.bd`, `const_target_facts.bd`, `target_fact_misuse.bd`, `suggest_target_fact_call.bd`.
+`target.os()` is now E0003 with a suggestion that drops the parentheses. `tests/m20_const/const_if_platform.ct`,
+`const_target_values.ct`, `const_target_facts.ct`, `target_fact_misuse.ct`, `suggest_target_fact_call.ct`.
 
 ## The build
 
@@ -2581,13 +2581,13 @@ const build.profile_name: str               // its name: "dev", "release", "test
 const build.debug: bool                     // the profile's `debug-assertions` setting
 ```
 
-`build.profile` is `Dev` for `burdin build` and `run`, `Release` with `--release`, `Test` for `burdin test`, `Bench`
-for `burdin bench`, and `Custom` for a profile the manifest declares, whose name is `build.profile_name`.
+`build.profile` is `Dev` for `carrot build` and `run`, `Release` with `--release`, `Test` for `carrot test`, `Bench`
+for `carrot bench`, and `Custom` for a profile the manifest declares, whose name is `build.profile_name`.
 `build.debug` is `true` in the `dev` and `test` profiles and `false` in `release` and `bench`; a custom profile has what
 it sets or inherits (`profiles.md`). A per-package `debug-assertions` override does not change it. Like the target
 facts it is a constant, reached as `build.debug` or through `use build.debug`, and not in the prelude (`const-eval.md`,
-CE4a); `Profile` is in the prelude. `tests/m20_const/build_debug_on.bd`, `build_debug_off.bd`, `build_profile_dev.bd`,
-`build_profile_release.bd`, `build_profile_test.bd`, `s3_bench/build_profile_bench.bd`, and `tests/check_profiles.py`.
+CE4a); `Profile` is in the prelude. `tests/m20_const/build_debug_on.ct`, `build_debug_off.ct`, `build_profile_dev.ct`,
+`build_profile_release.ct`, `build_profile_test.ct`, `s3_bench/build_profile_bench.ct`, and `tests/check_profiles.py`.
 
 ## Memory helpers and assertions
 
@@ -2618,24 +2618,24 @@ with `assertion failed`; `assert_eq` panics with `assertion failed: the two valu
 `assert_ne` with `assertion failed: the two values are equal` when they are equal. The compiler compares the two
 values of `assert_eq` and `assert_ne` itself, as it does in a test, so at every edition each is written as a value and
 neither is moved (`assert_eq(x, 3)`, `assert_eq(s, t)` with `s` still usable after it); a reference on either side reads
-through (`assert_eq(&a, &b)`). `std/src/assert.bd` declares them with `&T` parameters at edition 2027.
+through (`assert_eq(&a, &b)`). `std/src/assert.ct` declares them with `&T` parameters at edition 2027.
 
 **Every assertion has a message form** (`assert(cond, "text {x}")`, `assert_eq(a, b, "text {x}")`,
 `assert_ne(a, b, "text {x}")`): the arguments after the condition (or the two values) are formatted exactly as
 `println`'s are (`format.md`, FM1-FM5), and a failing assertion panics with that text instead of the fixed one. The
 message is evaluated only when the assertion fails. A message whose format string is not a literal is E0194.
 
-**`assert_snapshot`** records the value's `Debug` text (its `Display` text with `display: true`) for `burdin test`,
+**`assert_snapshot`** records the value's `Debug` text (its `Display` text with `display: true`) for `carrot test`,
 which compares it with a snapshot kept in a file or, with a second argument `@"..."`, in the call itself; it never
-panics and returns `()`. Outside `burdin test` it only formats the value. The rules are
+panics and returns `()`. Outside `carrot test` it only formats the value. The rules are
 [`test-runner.md`](test-runner.md), SN1-SN9.
 
 **`debug_assert`, `debug_assert_eq`, and `debug_assert_ne`** behave like the assertions above in a debug build
-(`burdin build`/`run`/`test` without `--release`). A release build drops the call entirely: neither the condition nor
+(`carrot build`/`run`/`test` without `--release`). A release build drops the call entirely: neither the condition nor
 the values nor the message are evaluated, so side effects in them never run. They are the only assertions with this
-behavior, and they keep it in a `burdin test` build (a failure is a panic, which the runner reports as a failed test).
+behavior, and they keep it in a `carrot test` build (a failure is a panic, which the runner reports as a failed test).
 
-In a `burdin test` build, inside a `test` block or a function whose `Result` return type can propagate `AssertError`,
+In a `carrot test` build, inside a `test` block or a function whose `Result` return type can propagate `AssertError`,
 `assert`, `assert_eq`, and `assert_ne` resolve to `test_assert`, `test_assert_eq`, and `test_assert_ne`, which return
 `Result<(), AssertError>` instead of panicking (discarding that result is **E0306**): a failure is one of
 `AssertError.Failed`, `FailedMsg`, `FailedEq`, `FailedEqMsg`, `FailedNe`, or `FailedNeMsg`, where `condition` is the
@@ -2705,14 +2705,14 @@ the C bridge honest: unvalidated bytes are a pointer (`CStr`), and `CString` is 
 `extern "C" { fn name(params): ret }` declares a C function. Parameters are passed by value and may be integers,
 floats, or `CPtr<T>`; the result may be one of those or unit. Aggregates cross the ABI through `CPtr<T>` only: a
 struct declared `repr(C)` has C field order and alignment (`Type.size()` and `Type.align()` report them), but passing
-or returning one by value is E0162 because the platform by-value coercions are not implemented. A Burdin `bool` is a
+or returning one by value is E0162 because the platform by-value coercions are not implemented. A Carrot `bool` is a
 one-bit value while C `_Bool` is a one-byte integer, so use `u8` (0 or 1); C `char` is `CChar`. `mut`, `own`, `self`,
-generics, other ABIs, and a `main` or `burdin_*` symbol are rejected (E0162 for a type or convention, E0001 for the
+generics, other ABIs, and a `main` or `carrot_*` symbol are rejected (E0162 for a type or convention, E0001 for the
 syntax of an unsupported ABI). A symbol is declared once: a second declaration with the same signature reuses it, a
 different signature is an error. The extra arguments of a variadic declaration (`...`) are each checked against the
 C ABI; inside the body they are passed as written.
 
-`extern "C" fn name(params): ret { ... }` exports a Burdin function under its plain C symbol, so C code (or another
+`extern "C" fn name(params): ret { ... }` exports a Carrot function under its plain C symbol, so C code (or another
 module that declares it `extern "C"`) can call it. The signature follows the same rules as a declaration: ABI "C",
 `own` parameters, no generics, no `...`, no receiver, and only the C-ABI types above. A panic does not unwind across
 the boundary; it aborts like any other panic (`memory-rules.md`, DR10).
@@ -2753,7 +2753,7 @@ derived scalars call them too, while the derived containers are written out unti
 built-in types land (SER12, SER14). Map keys are `String` in v1. The test format is a small human-readable syntax
 (`Point { x: 1, y: 2 }`, `Shape.Circle(1.5)`, `[1, 2]`, `{ "k": 1 }`) with line-and-column errors.
 
-Tests: `std/src/serialize.bd`.
+Tests: `std/src/serialize.ct`.
 
 ## Interface coverage (issue #716)
 
@@ -2819,7 +2819,7 @@ fn thread.yield_now()
 Thread<T> { fn join(own self): T; fn is_finished(self): bool }          // Drop detaches an unjoined thread
 ```
 
-Tests: `std/src/task.bd`, `s2_tasks/unit/src/thread_spawn`, and the rest of the
+Tests: `std/src/task.ct`, `s2_tasks/unit/src/thread_spawn`, and the rest of the
 folder (`tasks.md` lists them by rule).
 
 ## Channels and `select` (issue #207)
@@ -2844,7 +2844,7 @@ Channel<T> {
 select { v = rx.recv() => ..., tx.send(x) => ..., default => ... }     // an expression; channels.md CH6-CH8
 ```
 
-Tests: `std/src/channel.bd`,
+Tests: `std/src/channel.ct`,
 `s2_channels/stress_mpmc`, and the rest of the folder (`channels.md` lists them by rule).
 
 ## Shared state: markers, atomics, and locks (issue #213)
@@ -2880,13 +2880,13 @@ RwLock<T> {
 }
 ```
 
-Tests: `std/src/sync.bd`, `s2_shared/unit/src/send_derived`, and the rest of the folder (`shared.md`
+Tests: `std/src/sync.ct`, `s2_shared/unit/src/send_derived`, and the rest of the folder (`shared.md`
 lists them by rule).
 
 ## Tests
 
-A module's own tests are `test` items at the end of its file (`std/src/list.bd` tests `List`, `std/src/time.bd` the
-time types), run by `tests/check_source_tests.py` with `burdin test std` (`spec/test-runner.md`, "Tests in the
+A module's own tests are `test` items at the end of its file (`std/src/list.ct` tests `List`, `std/src/time.ct` the
+time types), run by `tests/check_source_tests.py` with `carrot test std` (`spec/test-runner.md`, "Tests in the
 standard library"). The table names them as `std/src/<module>`, next to the conformance tests under `tests/`.
 
 | Area | Tests |
@@ -2895,55 +2895,55 @@ standard library"). The table names them as `std/src/<module>`, next to the conf
 | Operators and `Index` | `m19_operators/*` (`operators.md`) |
 | `String`, `str`, slicing, ordering | `std/src/text`, `m09_stdlib/unit/src/slice_inclusive`, `m06_conventions/unit/src/str_views`, `m06_conventions/unit/src/slice_views` |
 | `List` | `std/src/list`, `m06_conventions/for_borrows_list` |
-| Slices and arrays | `std/src/slice.bd`, `m24_stdlib/slice_chunks_borrow`, `m24_stdlib/slice_split_at_mut_borrow`, `m24_stdlib/slice_as_slice_borrow`, `m24_stdlib/slice_array_view_borrow`, `m24_stdlib/slice_fill_needs_clone`, `m24_stdlib/slice_to_list_needs_clone`, `m24_stdlib/slice_copy_needs_copy`, `m24_stdlib/slice_sort_needs_ord`, `m24_stdlib/slice_reverse_immutable`, `m24_stdlib/slice_view_immutable_list`, `m24_stdlib/slice_write_exclusivity`, `m24_stdlib/slice_const_write`, `std/src/slice.bd` |
-| `List` capacity, access, and bulk edits | `std/src/list.bd`, `m24_stdlib/list_leaks`, `std/src/list.bd`, `m24_stdlib/list_get_mut_immutable`, `m24_stdlib/list_extend_from_slice_needs_clone`, `m24_stdlib/list_capacity_stored_allocator`, `m24_stdlib/list_with_capacity_in_not_allocator`, `m24_stdlib/list_drain_not_range`, `m24_stdlib/list_append_wrong_allocator`, `m24_stdlib/list_get_mut_borrow`, `std/src/list.bd` |
+| Slices and arrays | `std/src/slice.ct`, `m24_stdlib/slice_chunks_borrow`, `m24_stdlib/slice_split_at_mut_borrow`, `m24_stdlib/slice_as_slice_borrow`, `m24_stdlib/slice_array_view_borrow`, `m24_stdlib/slice_fill_needs_clone`, `m24_stdlib/slice_to_list_needs_clone`, `m24_stdlib/slice_copy_needs_copy`, `m24_stdlib/slice_sort_needs_ord`, `m24_stdlib/slice_reverse_immutable`, `m24_stdlib/slice_view_immutable_list`, `m24_stdlib/slice_write_exclusivity`, `m24_stdlib/slice_const_write`, `std/src/slice.ct` |
+| `List` capacity, access, and bulk edits | `std/src/list.ct`, `m24_stdlib/list_leaks`, `std/src/list.ct`, `m24_stdlib/list_get_mut_immutable`, `m24_stdlib/list_extend_from_slice_needs_clone`, `m24_stdlib/list_capacity_stored_allocator`, `m24_stdlib/list_with_capacity_in_not_allocator`, `m24_stdlib/list_drain_not_range`, `m24_stdlib/list_append_wrong_allocator`, `m24_stdlib/list_get_mut_borrow`, `std/src/list.ct` |
 | `Map` | `std/src/map`, `m09_stdlib/unit/src/word_count` |
 | Iteration | `m13_iterators/*` (`iterators.md`); `m06_conventions/unit/src/return_aggregate_two_sources` and its error tests (RT3a) |
-| Tasks, scopes, and threads | `std/src/task.bd`, `s2_tasks/detach_runs`, `std/src/task.bd`, `s2_tasks/unit/src/thread_spawn`, `std/src/task.bd`, `s2_tasks/stress_many_tasks` |
-| Channels and `select` | `std/src/channel.bd`, `s2_channels/stress_mpmc`, `s2_channels/select_stress` |
-| Networking and asynchronous I/O | `std/src/net.bd`, `std/src/fs.bd`, `std/src/reactor.bd`, `std/src/time.bd`, `s2_io/file_fifo_offload`, `s2_io/stress_files`, `s2_io/stress_connections` (`io.md` lists them by rule) |
-| `Ordering`, `cmp`, `Reverse` | `std/src/cmp.bd`, `reverse` |
-| Hashing | `std/src/hash.bd`, `m24_stdlib/hash_float`, `m24_stdlib/hash_float_derive` |
+| Tasks, scopes, and threads | `std/src/task.ct`, `s2_tasks/detach_runs`, `std/src/task.ct`, `s2_tasks/unit/src/thread_spawn`, `std/src/task.ct`, `s2_tasks/stress_many_tasks` |
+| Channels and `select` | `std/src/channel.ct`, `s2_channels/stress_mpmc`, `s2_channels/select_stress` |
+| Networking and asynchronous I/O | `std/src/net.ct`, `std/src/fs.ct`, `std/src/reactor.ct`, `std/src/time.ct`, `s2_io/file_fifo_offload`, `s2_io/stress_files`, `s2_io/stress_connections` (`io.md` lists them by rule) |
+| `Ordering`, `cmp`, `Reverse` | `std/src/cmp.ct`, `reverse` |
+| Hashing | `std/src/hash.ct`, `m24_stdlib/hash_float`, `m24_stdlib/hash_float_derive` |
 | `Heap` | `m05_ownership/unit/src/heap_tree_eval` |
 | `Option`, `Result`, `?`, `orelse` | `std/src/option`, `m09_stdlib/unit/src/question_and_from`, `m16_errors/unit/src/dynamic_result`, `m16_errors/unit/src/orelse_closure` |
-| Characters of a text | `std/src/text.bd` |
-| Iterator consumers | `std/src/iter.bd`, `m24_stdlib/iter_min_needs_ord`, `std/src/iter.bd`, `m24_stdlib/iter_product_needs_number`, `m24_stdlib/iter_sum_overflow`, `m24_stdlib/iter_product_overflow`, `std/src/iter.bd` |
-| Iterator adapters | `std/src/iter.bd`, `m24_stdlib/iter_adapters_no_leaks`, `std/src/iter.bd`; errors `m24_stdlib/iter_zip_from_temporary`, `m24_stdlib/iter_zip_in_struct_field`, `m24_stdlib/iter_chain_in_collection`, `m24_stdlib/iter_chain_while_mutating_second`, `m24_stdlib/iter_zip_while_mutating_first`, `m24_stdlib/iter_rev_needs_double_ended`, `m24_stdlib/iter_rev_through_adapter`, `m24_stdlib/iter_cloned_needs_clone`, `m24_stdlib/iter_cloned_needs_views`, `m24_stdlib/iter_cycle_needs_clone`, `m24_stdlib/iter_chain_item_mismatch`, `m24_stdlib/iter_flatten_needs_iterators`, `m24_stdlib/iter_zip_needs_iterator` |
-| Sorting | `std/src/sort.bd`, `m24_stdlib/sort_allocations`, `std/src/sort.bd` |
-| Text helpers | `std/src/text.bd` |
-| String bytes, UTF-8, and checked slicing | `std/src/text.bd`, `m24_stdlib/string_bytes_second_class`, `m24_stdlib/string_view_as_text_unsafe` |
-| String capacity and editing | `std/src/text.bd`, `m24_stdlib/string_plus_unsupported` |
-| Map in-place operations | `std/src/map.bd`, `m24_stdlib/map_get_or_insert_borrow`, `m24_stdlib/map_get_mut_needs_eq` |
-| Map views, updates, and construction | `std/src/map.bd`, `map_borrowed_key`, `map_borrowed_key_type`, `m24_stdlib/map_get_or_needs_eq`, `m24_stdlib/map_with_capacity_allocator` |
-| Encodings | `std/src/encoding.bd`, `m24_stdlib/encoding_allocations`, `tests/encoding` (`tests/check_encoding.py`) |
-| Readers and writers | `std/src/rw.bd`, `m24_stdlib/rw_reader_needs_read`, `std/src/rw.bd` |
-| Byte buffers | `std/src/bytes.bd`, `std/src/sync.bd`, `m24_stdlib/bytes_allocations`, `m24_stdlib/shared_get_view_outlives` |
-| `Once` and `Lazy` | `std/src/lazy.bd` |
-| Integer functions | `std/src/int.bd`, `m24_stdlib/int_unknown_names`, `std/src/int.bd` |
-| Integer radix and parse range | `std/src/int.bd`, `m24_stdlib/int_radix_allocations`, `std/src/int.bd` |
-| Fallible conversions (`TryFrom`, `try_from`) | `std/src/int.bd`, and the `try_from_*` compile-fail cases |
-| Fallible allocation (`AllocError`, `try_` forms, AL11) | `std/src/alloc.bd`, `m24_stdlib/try_alloc_test_no_leak` |
-| Numeric `From`, `into`, and `as` (FR1-FR6) | `std/src/int.bd`, `m24_stdlib/from_lossy`, `m24_stdlib/from_arity`, `m24_stdlib/into_no_target`, `m24_stdlib/into_no_impl`, `std/src/int.bd`, `from_bound_*` |
-| Interface coverage | `std/src/text.bd`, `std/src/list.bd`, `std/src/map.bd`, `std/src/option.bd`, `std/src/array.bd`, `std/src/range.bd`, `std/src/set.bd`, `std/src/time.bd`, `std/src/iter.bd`, `m24_stdlib/interfaces_missing` |
-| Paths | `std/src/path.bd` |
-| Directories, metadata, and walking | `std/src/fs.bd`, `m24_stdlib/dir_glob_utf8`, `std/src/fs.bd`, `m24_stdlib/dir_entries_symlink`, `m24_stdlib/fs_allocations` |
-| Files and file handles | `std/src/fs.bd`, `m24_stdlib/file_const` |
-| Time | `std/src/time.bd`, `m24_stdlib/time_const_impure` |
-| Random numbers | `std/src/random.bd`, `std/src/time.bd`, `m24_stdlib/time_const_impure` |
-| Float parsing | `std/src/float.bd` |
-| Float functions | `std/src/float.bd`, `m24_stdlib/float_unknown_names` |
-| Characters | `std/src/unicode.bd` |
-| `PriorityHeap` | `std/src/heap.bd`, `m24_stdlib/heap_needs_ord`, `m24_stdlib/heap_binary` |
-| Mutable iteration | `std/src/iter.bd`, `m24_stdlib/iter_mut_mutates_collection`, `m24_stdlib/iter_mut_nested_loops`, `m24_stdlib/iter_mut_hold_past_loop`, `m24_stdlib/iter_mut_immutable`, `m24_stdlib/iter_mut_map_key_readonly`, `m24_stdlib/iter_mut_no_iter_mut`, `m24_stdlib/iter_mut_const` |
-| `Deque` | `std/src/deque.bd` |
-| `Set` | `std/src/set.bd`, `m24_stdlib/set_needs_eq` |
-| Roundout (containers, text, paths, time, random together) | `std/src/map.bd`, `std/src/list.bd`, `std/src/text.bd` |
-| `List` convenience methods | `std/src/list.bd` |
-| `Option` and `Result` combinators | `std/src/option.bd` |
-| Files, processes, environment | `std/src/io`, `m09_stdlib/env_args`, `m09_stdlib/exit_code`, `std/src/process`, `m16_errors/unit/src/std_errors`, `std/src/io.bd` |
-| Environment variables and the working directory | `std/src/env.bd`, `m24_stdlib/env_bytes_unix`, `m24_stdlib/env_bytes_windows`, `std/src/env.bd`, `m24_stdlib/env_child_unix`, `m24_stdlib/env_bad_calls`, `m24_stdlib/env_test_mode`, `m24_stdlib/env_allocations` |
+| Characters of a text | `std/src/text.ct` |
+| Iterator consumers | `std/src/iter.ct`, `m24_stdlib/iter_min_needs_ord`, `std/src/iter.ct`, `m24_stdlib/iter_product_needs_number`, `m24_stdlib/iter_sum_overflow`, `m24_stdlib/iter_product_overflow`, `std/src/iter.ct` |
+| Iterator adapters | `std/src/iter.ct`, `m24_stdlib/iter_adapters_no_leaks`, `std/src/iter.ct`; errors `m24_stdlib/iter_zip_from_temporary`, `m24_stdlib/iter_zip_in_struct_field`, `m24_stdlib/iter_chain_in_collection`, `m24_stdlib/iter_chain_while_mutating_second`, `m24_stdlib/iter_zip_while_mutating_first`, `m24_stdlib/iter_rev_needs_double_ended`, `m24_stdlib/iter_rev_through_adapter`, `m24_stdlib/iter_cloned_needs_clone`, `m24_stdlib/iter_cloned_needs_views`, `m24_stdlib/iter_cycle_needs_clone`, `m24_stdlib/iter_chain_item_mismatch`, `m24_stdlib/iter_flatten_needs_iterators`, `m24_stdlib/iter_zip_needs_iterator` |
+| Sorting | `std/src/sort.ct`, `m24_stdlib/sort_allocations`, `std/src/sort.ct` |
+| Text helpers | `std/src/text.ct` |
+| String bytes, UTF-8, and checked slicing | `std/src/text.ct`, `m24_stdlib/string_bytes_second_class`, `m24_stdlib/string_view_as_text_unsafe` |
+| String capacity and editing | `std/src/text.ct`, `m24_stdlib/string_plus_unsupported` |
+| Map in-place operations | `std/src/map.ct`, `m24_stdlib/map_get_or_insert_borrow`, `m24_stdlib/map_get_mut_needs_eq` |
+| Map views, updates, and construction | `std/src/map.ct`, `map_borrowed_key`, `map_borrowed_key_type`, `m24_stdlib/map_get_or_needs_eq`, `m24_stdlib/map_with_capacity_allocator` |
+| Encodings | `std/src/encoding.ct`, `m24_stdlib/encoding_allocations`, `tests/encoding` (`tests/check_encoding.py`) |
+| Readers and writers | `std/src/rw.ct`, `m24_stdlib/rw_reader_needs_read`, `std/src/rw.ct` |
+| Byte buffers | `std/src/bytes.ct`, `std/src/sync.ct`, `m24_stdlib/bytes_allocations`, `m24_stdlib/shared_get_view_outlives` |
+| `Once` and `Lazy` | `std/src/lazy.ct` |
+| Integer functions | `std/src/int.ct`, `m24_stdlib/int_unknown_names`, `std/src/int.ct` |
+| Integer radix and parse range | `std/src/int.ct`, `m24_stdlib/int_radix_allocations`, `std/src/int.ct` |
+| Fallible conversions (`TryFrom`, `try_from`) | `std/src/int.ct`, and the `try_from_*` compile-fail cases |
+| Fallible allocation (`AllocError`, `try_` forms, AL11) | `std/src/alloc.ct`, `m24_stdlib/try_alloc_test_no_leak` |
+| Numeric `From`, `into`, and `as` (FR1-FR6) | `std/src/int.ct`, `m24_stdlib/from_lossy`, `m24_stdlib/from_arity`, `m24_stdlib/into_no_target`, `m24_stdlib/into_no_impl`, `std/src/int.ct`, `from_bound_*` |
+| Interface coverage | `std/src/text.ct`, `std/src/list.ct`, `std/src/map.ct`, `std/src/option.ct`, `std/src/array.ct`, `std/src/range.ct`, `std/src/set.ct`, `std/src/time.ct`, `std/src/iter.ct`, `m24_stdlib/interfaces_missing` |
+| Paths | `std/src/path.ct` |
+| Directories, metadata, and walking | `std/src/fs.ct`, `m24_stdlib/dir_glob_utf8`, `std/src/fs.ct`, `m24_stdlib/dir_entries_symlink`, `m24_stdlib/fs_allocations` |
+| Files and file handles | `std/src/fs.ct`, `m24_stdlib/file_const` |
+| Time | `std/src/time.ct`, `m24_stdlib/time_const_impure` |
+| Random numbers | `std/src/random.ct`, `std/src/time.ct`, `m24_stdlib/time_const_impure` |
+| Float parsing | `std/src/float.ct` |
+| Float functions | `std/src/float.ct`, `m24_stdlib/float_unknown_names` |
+| Characters | `std/src/unicode.ct` |
+| `PriorityHeap` | `std/src/heap.ct`, `m24_stdlib/heap_needs_ord`, `m24_stdlib/heap_binary` |
+| Mutable iteration | `std/src/iter.ct`, `m24_stdlib/iter_mut_mutates_collection`, `m24_stdlib/iter_mut_nested_loops`, `m24_stdlib/iter_mut_hold_past_loop`, `m24_stdlib/iter_mut_immutable`, `m24_stdlib/iter_mut_map_key_readonly`, `m24_stdlib/iter_mut_no_iter_mut`, `m24_stdlib/iter_mut_const` |
+| `Deque` | `std/src/deque.ct` |
+| `Set` | `std/src/set.ct`, `m24_stdlib/set_needs_eq` |
+| Roundout (containers, text, paths, time, random together) | `std/src/map.ct`, `std/src/list.ct`, `std/src/text.ct` |
+| `List` convenience methods | `std/src/list.ct` |
+| `Option` and `Result` combinators | `std/src/option.ct` |
+| Files, processes, environment | `std/src/io`, `m09_stdlib/env_args`, `m09_stdlib/exit_code`, `std/src/process`, `m16_errors/unit/src/std_errors`, `std/src/io.ct` |
+| Environment variables and the working directory | `std/src/env.ct`, `m24_stdlib/env_bytes_unix`, `m24_stdlib/env_bytes_windows`, `std/src/env.ct`, `m24_stdlib/env_child_unix`, `m24_stdlib/env_bad_calls`, `m24_stdlib/env_test_mode`, `m24_stdlib/env_allocations` |
 | Child processes | `m24_stdlib/process_command`, `process_pipes`, `process_windows`, `process_bad_calls`, `process_test_mode`, `m20_const/purity_process` |
-| Memory helpers and assertions | `m09_stdlib/unit/src/std_helpers`, `std/src/mem.bd`, `m24_stdlib/mem_drop_moves`, `m24_stdlib/mem_take_needs_default`, `std/src/assert.bd`, `m24_stdlib/assert_needs_eq`, `m24_stdlib/assert_message_bad_args`, `std/src/assert.bd`, `m24_stdlib/debug_assert_release`, `m24_stdlib/debug_assert_aborts`, `m24_stdlib/debug_assert_eq_aborts`, `std/src/assert.bd`, `m24_stdlib/unimplemented_aborts`, `m10_test_runner/assert_messages_typed`, `m10_test_runner/*`, `m16_errors/assert_typed` |
+| Memory helpers and assertions | `m09_stdlib/unit/src/std_helpers`, `std/src/mem.ct`, `m24_stdlib/mem_drop_moves`, `m24_stdlib/mem_take_needs_default`, `std/src/assert.ct`, `m24_stdlib/assert_needs_eq`, `m24_stdlib/assert_message_bad_args`, `std/src/assert.ct`, `m24_stdlib/debug_assert_release`, `m24_stdlib/debug_assert_aborts`, `m24_stdlib/debug_assert_eq_aborts`, `std/src/assert.ct`, `m24_stdlib/unimplemented_aborts`, `m10_test_runner/assert_messages_typed`, `m10_test_runner/*`, `m16_errors/assert_typed` |
 | Error declarations and conversions | `m16_errors/error_keyword`, `m16_errors/unit/src/error_display`, `m16_errors/unit/src/error_message_specs`, `m16_errors/error_bad_template`, `error_bad_from`, `error_duplicate_from`, `m16_errors/unit/src/error_from_conversion`, `m16_errors/error_missing_conversion`, `error_not_display` |
 | Dynamic errors, `main`, assertions | `m16_errors/unit/src/dynamic_error_downcast`, `m16_errors/unit/src/error_context_chain`, `m16_errors/error_context_non_error`, `traces_debug`, `main_result_ok`, `main_result_err`, `main_result_typed`, `main_result_alias`, `assert_typed`, `m16_errors/unit/src/std_errors` |
 | C bridge | `m08_modules/extern_libc`, `m08_modules/unit/src/cstr_roundtrip`, `m08_modules/unit/src/cptr_operations`, `cptr_null_arguments`, `c_out_parameter`, `c_abi_structs`, `m08_modules/unit/src/cstring_clone`, `m08_modules/unit/src/cstr_is_an_alias`, `export_c_abi`, `m11_llvm/llvm_return_42` |

@@ -1,23 +1,23 @@
 # The REPL
 
-`burdin repl` is the interactive read-eval-print loop (stage 3; issue #578 and its sub-issues #580, #582, #584). It
+`carrot repl` is the interactive read-eval-print loop (stage 3; issue #578 and its sub-issues #580, #582, #584). It
 is built on the compile-time interpreter (`spec/const-eval.md`), which already evaluates the typed tree with a step
 budget, and it checks every input through the query-based compiler library (`spec/query.md`), so every diagnostic
-is the one `burdin build` reports. This file is the exact behavior, with a rule ID for each point and the tests
+is the one `carrot build` reports. This file is the exact behavior, with a rule ID for each point and the tests
 that cover it.
 
-The REPL lives in `crates/burdin_repl`; the driver calls it for `burdin repl` and hands it the two operations that
+The REPL lives in `crates/carrot_repl`; the driver calls it for `carrot repl` and hands it the two operations that
 need the LLVM back end, `:compile` and `:ir` (RP10), so the crate itself never links LLVM. The black-box tests are
-`tests/check_repl.py` with the golden sessions under `tests/repl/` (`BURDIN_UPDATE_GOLDEN=1` rewrites them), run
+`tests/check_repl.py` with the golden sessions under `tests/repl/` (`CARROT_UPDATE_GOLDEN=1` rewrites them), run
 by every CI job that has a built driver. The crate's unit tests cover the session text, the classifier, the
 highlighter, the history, and the editor's helpers.
 
 ## The session model
 
-**RP1. One growing program.** A session is a package held in memory with one module file, `main.bd`, plus the
+**RP1. One growing program.** A session is a package held in memory with one module file, `main.ct`, plus the
 embedded standard library. The file is regenerated from the accepted inputs after every input:
 
-```burdin
+```carrot
 fn main() {
 <the statements of every accepted statement input, in order>
 }
@@ -62,10 +62,10 @@ body** (E0100), with the note pointing at the move.
 Tests: `moved.session`, `lets.session`, `closure.session`.
 
 **RP5. An expression's value prints with `Debug`.** A bare expression of a non-unit type is not a statement in
-Burdin — the front end answers with exactly one type error at it (`expected (), found T`, E0003) — and that answer
+Carrot — the front end answers with exactly one type error at it (`expected (), found T`, E0003) — and that answer
 is the REPL's signal to print. The input's trailing expression is rewritten as
 
-```burdin
+```carrot
 let __repl_v =
 <the expression, verbatim, at its own columns>
 
@@ -91,7 +91,7 @@ Tests: `moved.session`, `type_error.session`, `panic_rollback.session`, `impure.
 
 **RP8. Diagnostics and the exit status.** Diagnostics render to standard error in the driver's formats and
 coloring (`--diagnostic-format`, `--color`, `--width`, `--error-limit`), against the session file; a diagnostic's
-line is its line in `main.bd` as RP1 lays it out. The process exits 0 when every input was accepted and 1 when any
+line is its line in `main.ct` as RP1 lays it out. The process exits 0 when every input was accepted and 1 when any
 input, meta-command, or evaluation failed. Standard output carries only what the session printed, meta-command
 answers, and REPL notes.
 Tests: every golden `.out`/`.err`/`.exit` triple.
@@ -104,11 +104,11 @@ typed tree; a type error in the expression is reported as the input would report
 four lines — the type, what the expression reads, the places it moves (as `local` or `local:field.index`), and what
 it borrows (`mut x` for an exclusive borrow). The moves and borrows are the checker's ownership events
 (`spec/check.md`, CK10) whose spans lie inside the probed expression, so the REPL shows the same facts as
-`burdin check --explain-ownership` and the language server.
+`carrot check --explain-ownership` and the language server.
 Tests: `type_meta.session`, `ownership.session`.
 
 **RP10. `:ir <fn>` and `:compile`.** These are the driver's: `:ir` builds the session with `--emit-ir` and prints
-the `define` block whose symbol the name matches (`burdin.add` for `fn add`; the back end drops what nothing
+the `define` block whose symbol the name matches (`carrot.add` for `fn add`; the back end drops what nothing
 reaches, so a function the session has not called prints as `unreachable`, like any dead code in a build).
 `:compile` builds the session as an ordinary one-file program and runs it as a child process with the terminal's
 streams, so its output appears in addition to the interpreted one; a compile failure is reported and marks the
@@ -117,36 +117,36 @@ Tests: `tests/check_repl.py` (`:ir` and `:compile`).
 
 **RP11. The other meta-commands.** `:help` prints the list; `:quit` leaves; `:reset` runs the drops of the live
 bindings, last-declared first (`spec/memory-rules.md`, DR1), so a user `Drop` implementation's side effects appear,
-and then starts the session over; `:explain <code>` prints the same reference text `burdin explain` prints (the
-page `burdin_diag` embeds, checked by `tests/check_error_docs.py`), and the code list with no argument; `:load
+and then starts the session over; `:explain <code>` prints the same reference text `carrot explain` prints (the
+page `carrot_diag` embeds, checked by `tests/check_error_docs.py`), and the code list with no argument; `:load
 <file>` parses a file as a module on its own — its errors report with its path and lines — and appends its content
 as one atomic item input. An unknown `:word` is an error.
 Tests: `drop_reset.session`, `explain.session`, `load.session`, `tests/check_repl.py`.
 
 ## Interactive mode
 
-**RP12. Only on a terminal.** When standard input is a terminal, `burdin repl` prints a banner and a prompt,
+**RP12. Only on a terminal.** When standard input is a terminal, `carrot repl` prints a banner and a prompt,
 edits lines with the keys below, keeps history, highlights, and completes. When it is not — a pipe, a file — all
 of that is off and there are no prompts, so a scripted session is exactly reproducible: that is the mode
 `tests/check_repl.py` pins.
 
-**RP13. The editor.** One line at a time in raw mode (`crates/burdin_repl/src/terminal.rs`: `libc`'s termios on
+**RP13. The editor.** One line at a time in raw mode (`crates/carrot_repl/src/terminal.rs`: `libc`'s termios on
 Unix, the console API on Windows): printable characters insert at the cursor, Backspace and Delete erase, the
 arrows and Home and End move, Up and Down walk the history (the draft in progress is kept), Tab completes, Enter
 submits, Ctrl-C abandons what is being typed and the whole pending input, Ctrl-D on an empty line leaves (on a
 line it deletes forward). The line is redrawn after every key, colored by the token classes of
-`editors/vscode/syntaxes/burdin.tmLanguage.json` — keywords and modifiers, `constant.language`, `constant.numeric`,
+`editors/vscode/syntaxes/carrot.tmLanguage.json` — keywords and modifiers, `constant.language`, `constant.numeric`,
 strings and characters, comments, primitive and declared types, call names, and reserved words — so what is colored
 is what an editor would color.
 Completion asks the query library: names in scope (the session's bindings with their types, the session module's
 items and `use` imports, the standard library's root, keywords, primitive types), and after a `.` the fields,
 variants, and methods of the receiver's type when the receiver is a session binding.
-History is one line per entry in `<burdin home>/repl_history`, the most recent 1000 kept, repeats and empty lines
-dropped. The Burdin home is `BURDIN_HOME` when set, else the platform's data directory for the user (RP14).
+History is one line per entry in `<carrot home>/repl_history`, the most recent 1000 kept, repeats and empty lines
+dropped. The Carrot home is `CARROT_HOME` when set, else the platform's data directory for the user (RP14).
 Multi-line input is RP2's, unchanged: the continuation prompt is `......> `.
 
-**RP14. Where state lives.** `BURDIN_HOME` when it is set; otherwise `$XDG_STATE_HOME/burdin` (or
-`~/.local/state/burdin`) on Linux, `~/Library/Application Support/burdin` on macOS, and `%APPDATA%\burdin` on
+**RP14. Where state lives.** `CARROT_HOME` when it is set; otherwise `$XDG_STATE_HOME/carrot` (or
+`~/.local/state/carrot`) on Linux, `~/Library/Application Support/carrot` on macOS, and `%APPDATA%\carrot` on
 Windows. The script cache (`spec/scripts.md`, SC6) lives under the same home.
 
 **RP15. The manual checklist.** The interactive features cannot be driven by a redirected standard input, so they

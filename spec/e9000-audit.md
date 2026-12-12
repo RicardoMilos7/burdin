@@ -10,7 +10,7 @@ its sites and their rows here disappear in the same change. The check fails when
 site, a row names a milestone that CI already runs, or a row names no issue. Each site in the source carries a
 trailing `// e9000: <id>` comment; the id is the first column below.
 
-The definition of the code in `burdin_diag/src/lib.rs` and the doc comments that mention it are the mechanism, not
+The definition of the code in `carrot_diag/src/lib.rs` and the doc comments that mention it are the mechanism, not
 sites. Sites removed in this audit (stage 0 diagnostics that had no future milestone) are recorded at the end of the
 page.
 
@@ -18,20 +18,20 @@ page.
 
 | ID | File | Construct | Owner | Issue |
 | --- | --- | --- | --- | --- |
-| `move-runtime-index-match` | `crates/burdin_check/src/moves.rs` | Matching a pattern that moves out of a non-`Copy` element through a runtime index (`match xs[i] { ... }`, non-constant `i`) | Stage 1 | #493 |
-| `move-runtime-index-place` | `crates/burdin_check/src/moves.rs` | Moving a non-`Copy` value through a runtime index (`let x = xs[i]`, non-constant `i`) | Stage 1 | #493 |
-| `declare-where-non-param` | `crates/burdin_sema/src/declare.rs` | A `where` predicate on something other than a type parameter or a projection of one (`where i32: Eq`, `where Vec<T>: Eq`) | Stage 1 | #394 |
-| `function-value` | `crates/burdin_sema/src/fncx/literals.rs` | Using a generic or `extern` function as a value | Stage 1 | #493 |
-| `unsupported-helper` | `crates/burdin_sema/src/fncx/mod.rs` | The shared `unsupported()` helper that reports the `E9000` sites in expression checking; not a construct | helper | - |
-| `pattern-constant` | `crates/burdin_sema/src/fncx/pattern.rs` | A constant used as a pattern | Stage 1 | #493 |
-| `pattern-or-binding` | `crates/burdin_sema/src/fncx/pattern.rs` | A binding inside an alternative of an or-pattern | Stage 1 | #493 |
-| `bound-non-path` | `crates/burdin_sema/src/generics.rs` | A bound that is not a type path (a tuple, reference, array, or other type form) | Stage 1 | #399 |
-| `bound-empty` | `crates/burdin_sema/src/generics.rs` | An empty bound path (a defensive branch; the parser cannot produce one today) | Stage 1 | #399 |
-| `bound-drop-from` | `crates/burdin_sema/src/generics.rs` | `Drop` used as a bound | Stage 1 | #399 |
-| `impl-where-concrete` | `crates/burdin_sema/src/impls.rs` | A `where` clause on a non-generic impl block | Stage 1 | #394 |
-| `impl-free-plain` | `crates/burdin_sema/src/impls.rs` | A free parameter (IM11) on an impl of a plain struct or enum | Stage 1 | #394 |
-| `impl-interface-path-kind` | `crates/burdin_sema/src/impls.rs` | An interface path that is not a type path | Stage 1 | #400 |
-| `impl-where-non-param` | `crates/burdin_sema/src/impls.rs` | A `where` predicate on something other than a type parameter or a projection of one in an impl block | Stage 1 | #394 |
+| `move-runtime-index-match` | `crates/carrot_check/src/moves.rs` | Matching a pattern that moves out of a non-`Copy` element through a runtime index (`match xs[i] { ... }`, non-constant `i`) | Stage 1 | #493 |
+| `move-runtime-index-place` | `crates/carrot_check/src/moves.rs` | Moving a non-`Copy` value through a runtime index (`let x = xs[i]`, non-constant `i`) | Stage 1 | #493 |
+| `declare-where-non-param` | `crates/carrot_sema/src/declare.rs` | A `where` predicate on something other than a type parameter or a projection of one (`where i32: Eq`, `where Vec<T>: Eq`) | Stage 1 | #394 |
+| `function-value` | `crates/carrot_sema/src/fncx/literals.rs` | Using a generic or `extern` function as a value | Stage 1 | #493 |
+| `unsupported-helper` | `crates/carrot_sema/src/fncx/mod.rs` | The shared `unsupported()` helper that reports the `E9000` sites in expression checking; not a construct | helper | - |
+| `pattern-constant` | `crates/carrot_sema/src/fncx/pattern.rs` | A constant used as a pattern | Stage 1 | #493 |
+| `pattern-or-binding` | `crates/carrot_sema/src/fncx/pattern.rs` | A binding inside an alternative of an or-pattern | Stage 1 | #493 |
+| `bound-non-path` | `crates/carrot_sema/src/generics.rs` | A bound that is not a type path (a tuple, reference, array, or other type form) | Stage 1 | #399 |
+| `bound-empty` | `crates/carrot_sema/src/generics.rs` | An empty bound path (a defensive branch; the parser cannot produce one today) | Stage 1 | #399 |
+| `bound-drop-from` | `crates/carrot_sema/src/generics.rs` | `Drop` used as a bound | Stage 1 | #399 |
+| `impl-where-concrete` | `crates/carrot_sema/src/impls.rs` | A `where` clause on a non-generic impl block | Stage 1 | #394 |
+| `impl-free-plain` | `crates/carrot_sema/src/impls.rs` | A free parameter (IM11) on an impl of a plain struct or enum | Stage 1 | #394 |
+| `impl-interface-path-kind` | `crates/carrot_sema/src/impls.rs` | An interface path that is not a type path | Stage 1 | #400 |
+| `impl-where-non-param` | `crates/carrot_sema/src/impls.rs` | A `where` predicate on something other than a type parameter or a projection of one in an impl block | Stage 1 | #394 |
 
 ## Why the owners differ
 

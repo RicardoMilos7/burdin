@@ -84,24 +84,24 @@ def run(args, cwd=None, env=None, timeout=None, merge: bool = False, stream: boo
     )
 
 
-def find_burdin():
-    value = os.environ.get("BURDIN")
+def find_carrot():
+    value = os.environ.get("CARROT")
     if value:
         return Path(value).resolve()
     candidates = []
     for profile in ("ci", "debug", "release"):
-        for name in ("burdin", "burdin.exe"):
+        for name in ("carrot", "carrot.exe"):
             candidate = ROOT / "target" / profile / name
             if candidate.is_file() and os.access(candidate, os.X_OK):
                 candidates.append(candidate)
     if candidates:
         return max(candidates, key=lambda p: p.stat().st_mtime_ns)
-    found = shutil.which("burdin")
+    found = shutil.which("carrot")
     return Path(found) if found else None
 
 
-def require_burdin(code: int = 1, message: str = "No driver found: build it with `cargo build` or set BURDIN") -> str:
-    path = find_burdin()
+def require_carrot(code: int = 1, message: str = "No driver found: build it with `cargo build` or set CARROT") -> str:
+    path = find_carrot()
     if path is None:
         print(message, file=sys.stderr)
         raise SystemExit(code)
@@ -159,7 +159,7 @@ def file_size(path) -> int:
 
 
 @contextlib.contextmanager
-def temporary_dir(prefix: str = "burdin-"):
+def temporary_dir(prefix: str = "carrot-"):
     path = Path(tempfile.mkdtemp(prefix=prefix))
     try:
         yield path

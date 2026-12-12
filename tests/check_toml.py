@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks the `toml` official package (stage 3, issue #256; spec/toml.md).
 
-Needs a built driver (BURDIN selects it, like tests/run_tests.py). BURDIN_PACKAGES points at a copy of this
+Needs a built driver (CARROT selects it, like tests/run_tests.py). CARROT_PACKAGES points at a copy of this
 repository's `packages/` folder, so nothing touches an installed compiler.
 
 What it checks:
@@ -12,7 +12,7 @@ What it checks:
   * `write` (writing a `Config` with `to_string`, reading it back) against `tests/toml/write/sample.expected`;
   * every valid `roundtrip` and `spans` fixture again with CRLF line endings, which must print the same output;
   * a malformed or mismatched fixture never aborts the process: the exit status is 0 and the error is text;
-  * `use toml` loads the package with no manifest entry, and `burdin.lock` pins it
+  * `use toml` loads the package with no manifest entry, and `carrot.lock` pins it
     with `source = "official"` and the PKG7 checksum of its files;
   * `--locked` accepts the pin, rejects a changed package by name, and a plain build re-pins it.
 """
@@ -37,7 +37,7 @@ def check(condition: bool, message: str) -> None:
         problems.append(message)
 
 
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 
 FIXTURES = harness.TESTS / "toml"
 PACKAGES = harness.ROOT / "packages"
@@ -230,26 +230,26 @@ def snapshot(directory: Path):
         path = directory / name
         return harness.read_bytes(path) if path.exists() else None
 
-    return read("burdin.toml"), read("burdin.lock")
+    return read("carrot.toml"), read("carrot.lock")
 
 
-manifest_text = harness.read_text(PACKAGES / "toml" / "burdin.toml")
+manifest_text = harness.read_text(PACKAGES / "toml" / "carrot.toml")
 check(re.search(r'^name = "toml"$', manifest_text, re.M) is not None, "packages/toml does not declare `name = \"toml\"`")
 check(re.search(r'^version = "\d+\.\d+\.\d+"$', manifest_text, re.M) is not None, "packages/toml has no version")
-check((PACKAGES / "toml" / "src" / "toml.bd").is_file(), "packages/toml has no src/toml.bd")
+check((PACKAGES / "toml" / "src" / "toml.ct").is_file(), "packages/toml has no src/toml.ct")
 readme = PACKAGES / "toml" / "README.md"
 check(readme.is_file() and "use toml" in harness.read_text(readme), "packages/toml/README.md is missing or does not show `use toml`")
 check((harness.ROOT / "spec" / "toml.md").is_file(), "spec/toml.md is missing")
 
-with harness.temporary_dir("burdin-toml-") as work:
+with harness.temporary_dir("carrot-toml-") as work:
     env = dict(os.environ)
-    env["BURDIN_HOME"] = str(work / "home")
+    env["CARROT_HOME"] = str(work / "home")
     official = work / "packages"
     shutil.copytree(PACKAGES, official)
-    env["BURDIN_PACKAGES"] = str(official)
+    env["CARROT_PACKAGES"] = str(official)
 
     def run_in(directory, *arguments, environment=None):
-        return harness.run([burdin, *arguments], cwd=directory, env=environment or env)
+        return harness.run([carrot, *arguments], cwd=directory, env=environment or env)
 
     def out(result):
         return harness.text(harness.normalize(result.stdout))
@@ -258,12 +258,12 @@ with harness.temporary_dir("burdin-toml-") as work:
         return harness.text(harness.normalize(result.stderr))
 
     app = work / "app"
-    write(app / "burdin.toml", MANIFEST)
-    write(app / "src" / "main.bd", PROGRAM)
+    write(app / "carrot.toml", MANIFEST)
+    write(app / "src" / "main.ct", PROGRAM)
     built = run_in(app, "build", ".")
     check(built.returncode == 0, f"the toml package did not build: {err(built)[:400]}")
     binary = harness.executable_in(app, "tomlcheck")
-    check(binary.is_file(), "`burdin build .` did not produce the program")
+    check(binary.is_file(), "`carrot build .` did not produce the program")
 
     def run_mode(mode: str, fixture: Path = None):
         arguments = [binary, mode] if fixture is None else [binary, mode, str(fixture)]
@@ -306,26 +306,26 @@ with harness.temporary_dir("burdin-toml-") as work:
             check(actual == wanted, f"write printed {actual!r}, expected {wanted!r}")
 
     # The lockfile pins the package's files with the official source (PKG15, PKG17).
-    lock = harness.read_text(app / "burdin.lock")
-    check('source = "official"' in lock, "burdin.lock does not record the official source")
+    lock = harness.read_text(app / "carrot.lock")
+    check('source = "official"' in lock, "carrot.lock does not record the official source")
     checksum = tree_checksum(official / "toml")
-    check(f'checksum = "{checksum}"' in lock, "burdin.lock does not pin the toml package's files")
+    check(f'checksum = "{checksum}"' in lock, "carrot.lock does not pin the toml package's files")
     locked = run_in(app, "build", ".", "--locked")
     check(locked.returncode == 0, f"`--locked` rejected the fresh lockfile: {err(locked)[:300]}")
 
     # A changed package is a difference the lockfile reports by name, and a plain build re-pins it (PKG17).
     before = snapshot(app)
-    write(official / "toml" / "src" / "toml.bd", harness.read_text(official / "toml" / "src" / "toml.bd") + "\n// changed\n")
+    write(official / "toml" / "src" / "toml.ct", harness.read_text(official / "toml" / "src" / "toml.ct") + "\n// changed\n")
     changed = run_in(app, "build", ".", "--locked")
     check(changed.returncode == 1, f"`--locked` accepted a changed toml package (status {changed.returncode})")
     check(
-        "`toml` is an official package whose files are not the ones burdin.lock pinned" in err(changed),
+        "`toml` is an official package whose files are not the ones carrot.lock pinned" in err(changed),
         f"`--locked` did not name the changed package: {err(changed)[:400]}",
     )
-    check(snapshot(app) == before, "`--locked` changed burdin.toml or burdin.lock")
+    check(snapshot(app) == before, "`--locked` changed carrot.toml or carrot.lock")
     repinned = run_in(app, "build", ".")
     check(repinned.returncode == 0, f"a plain build did not re-pin the changed package: {err(repinned)[:300]}")
-    check(f'checksum = "{tree_checksum(official / "toml")}"' in harness.read_text(app / "burdin.lock"), "the re-pin kept the old checksum")
+    check(f'checksum = "{tree_checksum(official / "toml")}"' in harness.read_text(app / "carrot.lock"), "the re-pin kept the old checksum")
     locked_again = run_in(app, "build", ".", "--locked")
     check(locked_again.returncode == 0, f"`--locked` rejected the re-pinned lockfile: {err(locked_again)[:300]}")
 

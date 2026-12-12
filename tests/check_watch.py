@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Checks `burdin watch` and `--watch` (stage 3, issue #632, `spec/watch.md`).
+"""Checks `carrot watch` and `--watch` (stage 3, issue #632, `spec/watch.md`).
 
-Needs a built driver. BURDIN selects it, like tests/run_tests.py.
+Needs a built driver. CARROT selects it, like tests/run_tests.py.
 
 What it checks:
-  * `burdin watch check <package>` runs once, then reruns when a source is edited to introduce an error and again
+  * `carrot watch check <package>` runs once, then reruns when a source is edited to introduce an error and again
     when it is fixed, printing the error and the success of each run;
-  * a file written under `target/` or `.git/`, `.git/`, and `burdin.lock` do not start a run;
+  * a file written under `target/` or `.git/`, `.git/`, and `carrot.lock` do not start a run;
   * the screen is cleared before each run unless `--no-clear`;
-  * `burdin build --watch` rebuilds without being triggered by its own executable, and a changed file inside a build
+  * `carrot build --watch` rebuilds without being triggered by its own executable, and a changed file inside a build
     script's declared directory input rebuilds too;
-  * `burdin test --watch` reruns the tests of the changed module and its dependents before the whole suite;
-  * `burdin watch run` restarts the program after a change and prints its new output, with the feature flags it was
+  * `carrot test --watch` reruns the tests of the changed module and its dependents before the whole suite;
+  * `carrot watch run` restarts the program after a change and prints its new output, with the feature flags it was
     given (`spec/packages.md`, PKG25);
   * the usage errors: `--no-clear` without `--watch`, a missing target, and an unknown directory.
 """
@@ -40,20 +40,20 @@ def check(condition: bool, message: str) -> None:
         add_problem(message)
 
 
-burdin = harness.require_burdin()
+carrot = harness.require_carrot()
 CLEAR = "\x1b[2J"
 WAITING = "watch: waiting for changes"
 TIMEOUT = 60.0
 
 
 class Watch:
-    """A running `burdin watch`: its merged output is collected on a thread."""
+    """A running `carrot watch`: its merged output is collected on a thread."""
 
     def __init__(self, args, cwd: Path):
         self.chunks = []
         self.lock = threading.Lock()
         self.process = subprocess.Popen(
-            [burdin, *args], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL
+            [carrot, *args], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL
         )
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.reader.start()
@@ -100,7 +100,7 @@ def write(path: Path, content: str) -> None:
 
 def make_package(root: Path, name: str, files: dict) -> Path:
     package = root / name
-    write(package / "burdin.toml", f'[package]\nname = "{name}"\nversion = "0.1.0"\n')
+    write(package / "carrot.toml", f'[package]\nname = "{name}"\nversion = "0.1.0"\n')
     for relative, content in files.items():
         write(package / "src" / relative, content)
     return package
@@ -114,9 +114,9 @@ def since(text: str, marker: str, start: int = 0) -> str:
 GOOD = 'fn main() {\n    println("one")\n}\n'
 BAD = 'fn main() {\n    let n: String = 1\n    println(n)\n}\n'
 
-with harness.temporary_dir("burdin-watch-") as work:
+with harness.temporary_dir("carrot-watch-") as work:
     # --- check: introduce an error, fix it, and ignore files that are not inputs ------------------------------------
-    pkg = make_package(work, "app", {"main.bd": GOOD})
+    pkg = make_package(work, "app", {"main.ct": GOOD})
     watcher = Watch(["watch", "check", str(pkg)], work)
     try:
         check(watcher.wait_runs(1), "the first run of `watch check` did not finish")
@@ -124,28 +124,28 @@ with harness.temporary_dir("burdin-watch-") as work:
         check("watch: check finished" in first, f"the clean first run is not reported:\n{first}")
         check(first.startswith(CLEAR), "the screen is not cleared before the first run")
 
-        write(pkg / "src" / "main.bd", BAD)
+        write(pkg / "src" / "main.ct", BAD)
         check(watcher.wait_runs(2), "the broken edit did not start a run")
-        second = since(watcher.output(), "watch: main.bd changed")
-        check("watch: main.bd changed, rerunning" in second, f"the change is not reported:\n{second}")
+        second = since(watcher.output(), "watch: main.ct changed")
+        check("watch: main.ct changed, rerunning" in second, f"the change is not reported:\n{second}")
         check("E0003" in second, f"the type error is not printed:\n{second}")
         check("watch: check failed with exit status 1" in second, f"the failed run is not reported:\n{second}")
 
-        write(pkg / "src" / "main.bd", GOOD)
+        write(pkg / "src" / "main.ct", GOOD)
         check(watcher.wait_runs(3), "the fix did not start a run")
         third = since(watcher.output(), "watch: check failed")
         check("watch: check finished" in third, f"the fixed run is not reported:\n{third}")
 
         # Files the command never reads: the target directory, version-control metadata, and the lock file.
         runs = watcher.waiting()
-        write(pkg / "target" / "burdin" / "noise.txt", "x")
+        write(pkg / "target" / "carrot" / "noise.txt", "x")
         write(pkg / ".git" / "HEAD", "ref: refs/heads/main\n")
-        write(pkg / "burdin.lock", "# lock\n")
+        write(pkg / "carrot.lock", "# lock\n")
         time.sleep(1.0)
-        check(watcher.waiting() == runs, "a file under target/, .git/, or burdin.lock started a run")
+        check(watcher.waiting() == runs, "a file under target/, .git/, or carrot.lock started a run")
 
         # A new source file is an input.
-        write(pkg / "src" / "extra.bd", "fn extra() {}\n")
+        write(pkg / "src" / "extra.ct", "fn extra() {}\n")
         check(watcher.wait_runs(runs + 1), "a new source file did not start a run")
         check(watcher.output().count(CLEAR) >= 4, "the screen is not cleared before each run")
     finally:
@@ -154,20 +154,20 @@ with harness.temporary_dir("burdin-watch-") as work:
     # --- --no-clear and the trailing-flag form ----------------------------------------------------------------------
     quiet = Watch(["check", str(pkg), "--watch", "--no-clear"], work)
     try:
-        check(quiet.wait_runs(1), "`burdin check --watch --no-clear` did not finish a run")
+        check(quiet.wait_runs(1), "`carrot check --watch --no-clear` did not finish a run")
         check(CLEAR not in quiet.output(), "`--no-clear` still cleared the screen")
     finally:
         quiet.stop()
 
     # --- build: the executable the build writes does not retrigger it ------------------------------------------------
-    built = make_package(work, "built", {"main.bd": GOOD})
+    built = make_package(work, "built", {"main.ct": GOOD})
     builder = Watch(["build", ".", "--watch", "--no-clear"], built)
     try:
-        check(builder.wait_runs(1), "`burdin build --watch` did not finish the first build")
+        check(builder.wait_runs(1), "`carrot build --watch` did not finish the first build")
         check("watch: build finished" in builder.output(), f"the build did not succeed:\n{builder.output()}")
         time.sleep(1.0)
         check(builder.waiting() == 1, "the build's own executable started another run")
-        write(built / "src" / "main.bd", 'fn main() {\n    println("two")\n}\n')
+        write(built / "src" / "main.ct", 'fn main() {\n    println("two")\n}\n')
         check(builder.wait_runs(2), "a source edit did not rebuild")
         exe = built / ("built" + (".exe" if os.name == "nt" else ""))
         ran = harness.run([str(exe)])
@@ -176,19 +176,19 @@ with harness.temporary_dir("burdin-watch-") as work:
         builder.stop()
 
     # --- build: a build script's declared directory input is watched --------------------------------------------------
-    scripted = make_package(work, "scripted", {"main.bd": GOOD})
+    scripted = make_package(work, "scripted", {"main.ct": GOOD})
     # The directory is outside the package, so only the script's declared input can make it watched.
     shared = work / "shared-include"
     write(shared / "value.h", "first\n")
     write(
-        scripted / "build.bd",
+        scripted / "build.ct",
         'fn main() {\n    println("the script ran")\n    let args = env.args()\n    let out = args[2]\n'
         '    match write_file("{out}/inputs", "../shared-include\\n") {\n        Result.Ok(_) => {}\n'
         '        Result.Err(_) => panic("cannot write the input list"),\n    }\n}\n',
     )
     script_watcher = Watch(["build", ".", "--watch", "--no-clear"], scripted)
     try:
-        check(script_watcher.wait_runs(1), "`burdin build --watch` with a build script did not finish the first build")
+        check(script_watcher.wait_runs(1), "`carrot build --watch` with a build script did not finish the first build")
         check("the script ran" in script_watcher.output(), "the first build did not run the build script")
         runs = script_watcher.waiting()
         write(shared / "value.h", "changed\n")
@@ -204,10 +204,10 @@ with harness.temporary_dir("burdin-watch-") as work:
         work,
         "suite",
         {
-            "main.bd": "fn main() {}\n",
-            "alpha.bd": 'fn one(): i32 {\n    1\n}\n\ntest "alpha one" {\n    assert_eq(one(), 1)?\n}\n',
-            "beta.bd": 'use alpha.one\n\nfn two(): i32 {\n    one() + 1\n}\n\ntest "beta two" {\n    assert_eq(two(), 2)?\n}\n',
-            "gamma.bd": 'fn three(): i32 {\n    3\n}\n\ntest "gamma three" {\n    assert_eq(three(), 3)?\n}\n',
+            "main.ct": "fn main() {}\n",
+            "alpha.ct": 'fn one(): i32 {\n    1\n}\n\ntest "alpha one" {\n    assert_eq(one(), 1)?\n}\n',
+            "beta.ct": 'use alpha.one\n\nfn two(): i32 {\n    one() + 1\n}\n\ntest "beta two" {\n    assert_eq(two(), 2)?\n}\n',
+            "gamma.ct": 'fn three(): i32 {\n    3\n}\n\ntest "gamma three" {\n    assert_eq(three(), 3)?\n}\n',
         },
     )
     tester = Watch(["watch", "test", str(testing), "--no-clear"], work)
@@ -216,10 +216,10 @@ with harness.temporary_dir("burdin-watch-") as work:
         first_run = tester.output()
         check("test result: 3 passed, 0 failed" in first_run, f"the first run did not run every test:\n{first_run}")
         check("tests of" not in first_run, "the first run was split")
-        write(testing / "src" / "alpha.bd", 'fn one(): i32 {\n    1\n}\n\ntest "alpha one" {\n    assert_eq(one(), 1)?\n}\n// edit\n')
+        write(testing / "src" / "alpha.ct", 'fn one(): i32 {\n    1\n}\n\ntest "alpha one" {\n    assert_eq(one(), 1)?\n}\n// edit\n')
         check(tester.wait_runs(2, 120), "the edit did not rerun the tests")
         check(tester.wait_until(lambda t: t.count("watch: test finished") >= 3), "the full suite did not run after the changed modules")
-        rerun = since(tester.output(), "watch: alpha.bd changed")
+        rerun = since(tester.output(), "watch: alpha.ct changed")
         check("running the tests of alpha., beta. first" in rerun, f"the changed modules are not named:\n{rerun}")
         split = rerun.find("watch: test finished")
         before = rerun[:split]
@@ -230,22 +230,22 @@ with harness.temporary_dir("burdin-watch-") as work:
         tester.stop()
 
     # --- run: the program restarts with the new source ---------------------------------------------------------------
-    app = make_package(work, "runner", {"main.bd": 'fn main() {\n    println("first")\n}\n'})
+    app = make_package(work, "runner", {"main.ct": 'fn main() {\n    println("first")\n}\n'})
     runner = Watch(["watch", "run", str(app), "--no-clear"], work)
     try:
         check(runner.wait_until(lambda t: "first" in t and "the program exited with exit status 0" in t), "`watch run` did not run the program")
-        write(app / "src" / "main.bd", 'fn main() {\n    println("second")\n}\n')
+        write(app / "src" / "main.ct", 'fn main() {\n    println("second")\n}\n')
         check(runner.wait_until(lambda t: "second" in t), f"the program was not restarted:\n{runner.output()}")
     finally:
         runner.stop()
 
     # Feature flags reach each run `watch` starts (spec/packages.md, PKG25).
     write(
-        work / "featured" / "burdin.toml",
+        work / "featured" / "carrot.toml",
         '[package]\nname = "featured"\nversion = "0.1.0"\n\n[features]\ndefault = []\nextra = []\n',
     )
     write(
-        work / "featured" / "src" / "main.bd",
+        work / "featured" / "src" / "main.ct",
         'use features.extra\n\nfn main() {\n    if extra {\n        println("with extra")\n    } else '
         '{\n        println("base")\n    }\n}\n',
     )
@@ -259,18 +259,18 @@ with harness.temporary_dir("burdin-watch-") as work:
         featured.stop()
 
     # --- usage errors -----------------------------------------------------------------------------------------------
-    flagless = harness.run([burdin, "check", str(pkg), "--no-clear"], cwd=work)
+    flagless = harness.run([carrot, "check", str(pkg), "--no-clear"], cwd=work)
     check(flagless.returncode == 2, f"`--no-clear` without `--watch` exited {flagless.returncode}, expected 2")
     check("--watch" in harness.text(flagless.stderr), "the `--no-clear` error does not name `--watch`")
-    missing = harness.run([burdin, "watch"], cwd=work)
-    check(missing.returncode == 2, f"`burdin watch` exited {missing.returncode}, expected 2")
-    absent = harness.run([burdin, "watch", "check", str(work / "nowhere")], cwd=work)
-    check(absent.returncode == 2, f"`burdin watch check nowhere` exited {absent.returncode}, expected 2")
-    helped = harness.run([burdin, "watch", "--help"], cwd=work)
-    check(helped.returncode == 0, f"`burdin watch --help` exited {helped.returncode}, expected 0")
-    check("burdin watch [check|build|test|run]" in harness.text(helped.stdout), "`burdin watch --help` lacks the usage")
+    missing = harness.run([carrot, "watch"], cwd=work)
+    check(missing.returncode == 2, f"`carrot watch` exited {missing.returncode}, expected 2")
+    absent = harness.run([carrot, "watch", "check", str(work / "nowhere")], cwd=work)
+    check(absent.returncode == 2, f"`carrot watch check nowhere` exited {absent.returncode}, expected 2")
+    helped = harness.run([carrot, "watch", "--help"], cwd=work)
+    check(helped.returncode == 0, f"`carrot watch --help` exited {helped.returncode}, expected 0")
+    check("carrot watch [check|build|test|run]" in harness.text(helped.stdout), "`carrot watch --help` lacks the usage")
 
-print(f"Checked `burdin watch` ({checks} checks)")
+print(f"Checked `carrot watch` ({checks} checks)")
 
 if harness.report_problems(problems):
     sys.exit(1)

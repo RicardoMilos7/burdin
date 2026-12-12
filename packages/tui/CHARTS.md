@@ -10,10 +10,10 @@ Run the examples from the repository root.
 
 | Command | Output |
 | --- | --- |
-| `burdin run packages/tui/examples/adaptive_charts.bd` | One chart at two widths, a custom track and a bar with units |
-| `burdin run packages/tui/examples/progress.bd` | Progress gauges, a sparkline, and a vertical bar chart |
-| `burdin run packages/tui/examples/plots.bd` | A multi-dataset chart next to a Braille canvas |
-| `burdin run packages/tui/examples/month.bd` | A February calendar with a Monday start |
+| `carrot run packages/tui/examples/adaptive_charts.ct` | One chart at two widths, a custom track and a bar with units |
+| `carrot run packages/tui/examples/progress.ct` | Progress gauges, a sparkline, and a vertical bar chart |
+| `carrot run packages/tui/examples/plots.ct` | A multi-dataset chart next to a Braille canvas |
+| `carrot run packages/tui/examples/month.ct` | A February calendar with a Monday start |
 
 ## Choose a widget
 
@@ -47,7 +47,7 @@ Run the examples from the repository root.
 
 ## Draw without a terminal
 
-```burdin
+```carrot
 use tui.{Buffer, Gauge, Rect, Widget}
 
 fn main() {
@@ -58,12 +58,12 @@ fn main() {
 }
 ```
 
-The snapshots in `src/charts.bd`, `src/canvas.bd`, and `src/calendar.bd`
-run with `burdin test packages/tui`.
+The snapshots in `src/charts.ct`, `src/canvas.ct`, and `src/calendar.ct`
+run with `carrot test packages/tui`.
 
 ## Grouped bars, legend placement, and missing samples
 
-Run `burdin run packages/tui/examples/grouped.bd` to see all three together.
+Run `carrot run packages/tui/examples/grouped.ct` to see all three together.
 
 - Build a `BarGroup.new().label("Monday").bar(Bar.new("Out", 7))` and append it
   with `BarChart.data(group)`. All groups share one scale. Use `bar_gap` within
@@ -82,7 +82,7 @@ Run `burdin run packages/tui/examples/grouped.bd` to see all three together.
 
 ## World map and canvas layers
 
-Run `burdin run packages/tui/examples/world.bd` to plot Bilbao on a world map.
+Run `carrot run packages/tui/examples/world.ct` to plot Bilbao on a world map.
 Use `Canvas.new((-180.0, 180.0), (-90.0, 90.0))` for the whole world.
 `world_map(style)` draws coastlines with longitude on X and latitude on Y,
 both in degrees. Narrower bounds clip the lines to a region. The outline
@@ -95,7 +95,7 @@ Styles follow the buffer's usual patch rules. Labels render over all layers.
 Import `WidgetRef` and call `map.render_ref(area, &mut buffer)` to reuse the
 drawing across frames or at different sizes.
 
-The bundled coordinates in `src/world_outline.bd` come from Natural Earth's
+The bundled coordinates in `src/world_outline.ct` come from Natural Earth's
 [public domain](https://www.naturalearthdata.com/about/terms-of-use/)
 [1:110m coastline](https://github.com/nvkelso/natural-earth-vector/blob/master/geojson/ne_110m_coastline.geojson).
 Each line was simplified separately with Douglas–Peucker at a tolerance of

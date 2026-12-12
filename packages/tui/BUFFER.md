@@ -55,19 +55,19 @@ Clear the old viewport first when its bounds extend outside the new rectangle.
 From the repository root, run the two-frame example in an ANSI terminal.
 
 ```sh
-burdin run packages/tui/examples/diff.bd
+carrot run packages/tui/examples/diff.ct
 ```
 
 ## Verification
 
-The source tests in `src/buffer.bd` and `src/style.bd` compare frame output
+The source tests in `src/buffer.ct` and `src/style.ct` compare frame output
 byte for byte and cover Unicode width, clipping, style composition, and wide
 cell overwrites. Run them with `python3 tests/check_source_tests.py tui` from
 the repository root. Add `--release` to run the optimized profile.
 
 ## Unicode data notice
 
-The range tables in `src/buffer.bd` use the Unicode 17.0 General Category,
+The range tables in `src/buffer.ct` use the Unicode 17.0 General Category,
 East Asian Width, Default Ignorable Code Point, and Extended Pictographic
 properties.
 
@@ -113,7 +113,7 @@ authorization of the copyright holder.
 
 ## Manual presentation and headless tests
 
-Use [manual.bd](examples/manual.bd) when drawing and output happen in
+Use [manual.ct](examples/manual.ct) when drawing and output happen in
 different functions. Call `get_frame()` once per frame. It clears the pending
 buffer and cursor request. `flush()` returns the pending ANSI string and can
 be repeated until the write succeeds. Call `swap_buffers()` once after that

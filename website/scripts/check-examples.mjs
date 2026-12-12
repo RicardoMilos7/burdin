@@ -1,15 +1,15 @@
-// Checks every Burdin program on the site against the compiler.
+// Checks every Carrot program on the site against the compiler.
 //
-//   1. examples/*.bd: each program is run. Its standard output must equal examples/<name>.out, and its
+//   1. examples/*.ct: each program is run. Its standard output must equal examples/<name>.out, and its
 //      exit status must equal examples/<name>.status (0 when that file is absent). A program's
 //      standard input comes from examples/<name>.in when that file exists.
-//   2. snippets/*.bd: each program must compile and run without error.
-//   3. The ```burdin code blocks in src/content/docs: each block must compile. A block without
+//   2. snippets/*.ct: each program must compile and run without error.
+//   3. The ```carrot code blocks in src/content/docs: each block must compile. A block without
 //      `fn main` gets an empty one appended, so a block of declarations is checked too. A block with
-//      `test` items is run with `burdin test`; any other block is type-checked with `burdin check`.
-//      A block whose info string says `fragment` (```burdin fragment) is not checked.
+//      `test` items is run with `carrot test`; any other block is type-checked with `carrot check`.
+//      A block whose info string says `fragment` (```carrot fragment) is not checked.
 //
-// The compiler is `burdin` on the PATH, or the path in the BURDIN environment variable.
+// The compiler is `carrot` on the PATH, or the path in the CARROT environment variable.
 // Usage: node scripts/check-examples.mjs
 
 import { spawnSync } from 'node:child_process';
@@ -19,8 +19,8 @@ import { basename, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
-const burdin = process.env.BURDIN || 'burdin';
-const workDir = mkdtempSync(join(tmpdir(), 'burdin-site-'));
+const carrot = process.env.CARROT || 'carrot';
+const workDir = mkdtempSync(join(tmpdir(), 'carrot-site-'));
 
 let failures = 0;
 let passed = 0;
@@ -59,8 +59,8 @@ function listFiles(dir, predicate) {
 	return found.sort();
 }
 
-function runBurdin(args, input) {
-	return spawnSync(burdin, args, { encoding: 'utf8', input: input ?? '', timeout: 60_000 });
+function runCarrot(args, input) {
+	return spawnSync(carrot, args, { encoding: 'utf8', input: input ?? '', timeout: 60_000 });
 }
 
 function outputOf(result) {
@@ -69,9 +69,9 @@ function outputOf(result) {
 
 // 1. Examples: run, compare the output and the exit status.
 const examplesDir = join(root, 'examples');
-for (const file of listFiles(examplesDir, (p) => extname(p) === '.bd')) {
+for (const file of listFiles(examplesDir, (p) => extname(p) === '.ct')) {
 	const name = relative(root, file);
-	const base = join(examplesDir, basename(file, '.bd'));
+	const base = join(examplesDir, basename(file, '.ct'));
 	const expectedOut = readOptional(`${base}.out`);
 	if (expectedOut === undefined) {
 		fail(name, `missing ${basename(base)}.out with the expected standard output`);
@@ -79,7 +79,7 @@ for (const file of listFiles(examplesDir, (p) => extname(p) === '.bd')) {
 	}
 	const expectedStatus = Number(readOptional(`${base}.status`)?.trim() ?? '0');
 	const stdin = readOptional(`${base}.in`) ?? '';
-	const result = runBurdin(['run', file], stdin);
+	const result = runCarrot(['run', file], stdin);
 	if (result.error) {
 		fail(name, String(result.error));
 		continue;
@@ -96,9 +96,9 @@ for (const file of listFiles(examplesDir, (p) => extname(p) === '.bd')) {
 
 // 2. Snippets: each must compile and run.
 const snippetsDir = join(root, 'snippets');
-for (const file of listFiles(snippetsDir, (p) => extname(p) === '.bd')) {
+for (const file of listFiles(snippetsDir, (p) => extname(p) === '.ct')) {
 	const name = relative(root, file);
-	const result = runBurdin(['run', file]);
+	const result = runCarrot(['run', file]);
 	if (result.status !== 0) {
 		fail(name, `exit status ${result.status}\n${outputOf(result)}`);
 	} else {
@@ -106,9 +106,9 @@ for (const file of listFiles(snippetsDir, (p) => extname(p) === '.bd')) {
 	}
 }
 
-// 3. Documentation: every ```burdin block (not marked `fragment`) must compile.
+// 3. Documentation: every ```carrot block (not marked `fragment`) must compile.
 const docsDir = join(root, 'src', 'content', 'docs');
-const blockPattern = /^```burdin([^\n]*)\n([\s\S]*?)^```[ \t]*$/gm;
+const blockPattern = /^```carrot([^\n]*)\n([\s\S]*?)^```[ \t]*$/gm;
 let blockIndex = 0;
 for (const file of listFiles(docsDir, (p) => /\.mdx?$/.test(p))) {
 	const text = readFileSync(file, 'utf8');
@@ -127,9 +127,9 @@ for (const file of listFiles(docsDir, (p) => /\.mdx?$/.test(p))) {
 		if (!hasMain) {
 			source = `${source}\nfn main() {}\n`;
 		}
-		const path = join(workDir, `block-${blockIndex}.bd`);
+		const path = join(workDir, `block-${blockIndex}.ct`);
 		writeFileSync(path, source);
-		const result = runBurdin([hasTests ? 'test' : 'check', path]);
+		const result = runCarrot([hasTests ? 'test' : 'check', path]);
 		if (result.status !== 0) {
 			fail(where, `exit status ${result.status}\n${outputOf(result)}`);
 		} else {
@@ -144,4 +144,4 @@ if (failures > 0) {
 	console.error(`${failures} check(s) failed, ${passed} passed.`);
 	process.exit(1);
 }
-console.log(`All ${passed} Burdin programs on the site check out.`);
+console.log(`All ${passed} Carrot programs on the site check out.`);

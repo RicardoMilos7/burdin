@@ -1,20 +1,20 @@
-# The Burdin extension for Zed (spec/lsp.md, LS20): the `Burdin` language for `.bd` files and the `burdin lsp`
-# language server. `burdin` must be on PATH (or `lsp.burdin.binary.path` must name it); src/lib.rs finds it.
-id = "burdin"
-name = "Burdin"
+# The Carrot extension for Zed (spec/lsp.md, LS20): the `Carrot` language for `.ct` files and the `carrot lsp`
+# language server. `carrot` must be on PATH (or `lsp.carrot.binary.path` must name it); src/lib.rs finds it.
+id = "carrot"
+name = "Carrot"
 version = "0.1.0"
 schema_version = 1
-authors = ["The Burdin authors"]
-description = "Burdin language support through the burdin lsp language server."
+authors = ["The Carrot authors"]
+description = "Carrot language support through the carrot lsp language server."
 repository = "https://github.com/RicardoMilos7/burdin"
 
-[language_servers.burdin]
-name = "Burdin"
-languages = ["Burdin"]
+[language_servers.carrot]
+name = "Carrot"
+languages = ["Carrot"]
 
-# The grammar is editors/tree-sitter-burdin in this repository, at the commit `rev`. Zed fetches it from Git, so after
+# The grammar is editors/tree-sitter-carrot in this repository, at the commit `rev`. Zed fetches it from Git, so after
 # changing the grammar, commit it and set `rev` to that commit (editors/README.md).
-[grammars.burdin]
+[grammars.carrot]
 repository = "https://github.com/RicardoMilos7/burdin"
-rev = "db6c1a66b544e8d6522e256d19e02579d30055fd"
-path = "editors/tree-sitter-burdin"
+rev = "b117dd497ffaf08e32302f30a2ceb8dd64201616"
+path = "editors/tree-sitter-carrot"

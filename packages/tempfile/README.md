@@ -1,11 +1,11 @@
 # `tempfile`
 
 Secure temporary files and directories (issue #594). It is an official package: use it with `use tempfile`; no
-`burdin.toml` entry is needed. The behavior is `spec/tempfile.md`.
+`carrot.toml` entry is needed. The behavior is `spec/tempfile.md`.
 
 ## Usage
 
-```burdin
+```carrot
 use tempfile.{TempDir, TempFile}
 
 fn main() {

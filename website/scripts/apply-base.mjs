@@ -4,7 +4,7 @@
 // This is the last pass: it only touches the files `astro build` wrote, and with the default base of `/` it does
 // nothing.
 //
-// Usage: node scripts/apply-base.mjs [base]   (or BURDIN_SITE_BASE)
+// Usage: node scripts/apply-base.mjs [base]   (or CARROT_SITE_BASE)
 
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const dist = join(root, 'dist');
-const base = (process.argv[2] || process.env.BURDIN_SITE_BASE || '/').replace(/\/+$/, '');
+const base = (process.argv[2] || process.env.CARROT_SITE_BASE || '/').replace(/\/+$/, '');
 
 if (!base) {
 	console.log('apply-base: base is `/`, nothing to do');

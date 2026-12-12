@@ -1,6 +1,6 @@
-# Fixes, `burdin fix`, and editions
+# Fixes, `carrot fix`, and editions
 
-This is the behavior of the one edit model the compiler, the linter, the language server, and `burdin fix` share, and of
+This is the behavior of the one edit model the compiler, the linter, the language server, and `carrot fix` share, and of
 the command that applies it. The tests are `tests/run_tests.py` (the `suggest:` and `fixed-error:` directives),
 `tests/check_fix.py`, `tests/check_lint.py`, and the language server's action tests.
 
@@ -17,17 +17,17 @@ A diagnostic may carry suggestions. Each suggestion is a message, at least one e
 
 An edit is a span and the text that takes its place. A suggestion's edits never overlap, and a suggestion that spans two
 files is not one fix. `Suggestion::is_machine_applicable` is the only question a tool asks.
-(`crates/burdin_diag/src/lib.rs`, `crates/burdin_diag/src/edit.rs`.)
+(`crates/carrot_diag/src/lib.rs`, `crates/carrot_diag/src/edit.rs`.)
 
 ## FX2 — One applier, one diff
 
-`burdin_diag::edit` holds the applier every tool uses: `apply_edits` for one suggestion, `apply_groups` for several
+`carrot_diag::edit` holds the applier every tool uses: `apply_edits` for one suggestion, `apply_groups` for several
 (all-or-none per group), `EditConflict` for two edits that overlap, `unified_diff` for what changed, and `inline_diff`
 for the diff lines the human renderer shows under a suggestion.
 
-## FX3 — `burdin fix <target>`
+## FX3 — `carrot fix <target>`
 
-`burdin fix` fixes a package directory or a single file:
+`carrot fix` fixes a package directory or a single file:
 
 1. It runs the front end and the linter and collects every machine-applicable suggestion of the entry package. A
    suggestion whose edit is outside the entry package (the standard library, a dependency, a generated module) is not
@@ -38,7 +38,7 @@ for the diff lines the human renderer shows under a suggestion.
    `fix: applied N fixes to M files`, and the diagnostics that remain. The exit status is 1 when an error remains and
    0 otherwise.
 
-`burdin lint --fix` runs the same loop (FX3, FX4) with the linter's level flags.
+`carrot lint --fix` runs the same loop (FX3, FX4) with the linter's level flags.
 
 ## FX4 — Rounds
 
@@ -54,26 +54,26 @@ line.
 ## FX6 — A round that makes things worse is undone
 
 When a round's fixes would raise the number of errors, the round is undone, a warning says so, and the loop stops. The
-result of `burdin fix` never has more errors than its input.
+result of `carrot fix` never has more errors than its input.
 
 ## FX7 — A dirty tree
 
-`burdin fix` writes only when the version-control working tree under the target has no uncommitted change. Otherwise it
+`carrot fix` writes only when the version-control working tree under the target has no uncommitted change. Otherwise it
 exits with status 2 and names the files; `--allow-dirty` writes anyway. Without `git`, or outside a repository, there is
 nothing to protect a review with and the check passes.
 
 ## FX8 — The touched files are formatted
 
-`burdin fix` formats every file it changed with `burdin fmt`. A file the formatter refuses keeps the fixed text.
+`carrot fix` formats every file it changed with `carrot fmt`. A file the formatter refuses keeps the fixed text.
 
 ## FX9 — `--dry-run`
 
-With `--dry-run`, `burdin fix` prints the unified diff of every change, writes nothing, and exits 0 (or 1 when an error
+With `--dry-run`, `carrot fix` prints the unified diff of every change, writes nothing, and exits 0 (or 1 when an error
 remains).
 
-## FX10 — `burdin fix --migrate`
+## FX10 — `carrot fix --migrate`
 
-`--migrate` needs a package directory, because an edition is recorded in its `burdin.toml`; a one-file target is refused
+`--migrate` needs a package directory, because an edition is recorded in its `carrot.toml`; a one-file target is refused
 with status 2. The command applies the package's fixes (FX3), then:
 
 1. If the package is already at the newest edition, it says so and changes nothing but what the fixes changed.
@@ -83,8 +83,8 @@ with status 2. The command applies the package's fixes (FX3), then:
 
 ## FX11 — Editions
 
-`[package] edition` in `burdin.toml` names the language edition. The compiler knows `2024`, `2026`, and `2027` (the newest,
-and the default for a manifest without the line and for a one-file target; issue #1273). `burdin new` writes the
+`[package] edition` in `carrot.toml` names the language edition. The compiler knows `2024`, `2026`, and `2027` (the newest,
+and the default for a manifest without the line and for a one-file target; issue #1273). `carrot new` writes the
 newest edition into the manifest it creates. An unknown edition is an error naming the
 known ones.
 
@@ -93,7 +93,7 @@ An edition is how a language change reaches code one release later:
 1. A form that edition *N+1* removes is deprecated in edition *N*: a warning (`E0301`) with a machine-applicable
    suggestion that writes the replacement.
 2. In edition *N+1* the form is an error (`E0002`) with the same suggestion.
-3. `burdin fix --migrate` applies the suggestions and moves the package to the edition that makes them errors.
+3. `carrot fix --migrate` applies the suggestions and moves the package to the edition that makes them errors.
 
 The deprecation one edition earlier is required. The policy, and what the release notes say about it, is in
 `docs/releasing.md`.
@@ -102,8 +102,8 @@ The first form on this path is `unimplemented`: deprecated from edition 2024 wit
 replacement, removed in edition 2026. The second is the parameter conventions: edition 2026 deprecates `own`, `mut`
 parameters and receivers, the `mut` argument marker, and the bare parameter and receiver whose meaning changes, and
 edition 2027 removes them (`spec/reference-parameters.md`, BP12 and BP13). Because 2027's syntax (`&self`) is not valid
-in 2026, `burdin fix --migrate` checks each round, and the migrated package, under the next edition rather than the
-current one; a plain `burdin fix` of a 2026 package keeps checking under 2026, so a round with a fix that 2026 does not
+in 2026, `carrot fix --migrate` checks each round, and the migrated package, under the next edition rather than the
+current one; a plain `carrot fix` of a 2026 package keeps checking under 2026, so a round with a fix that 2026 does not
 accept is reverted (FX6) and those fixes wait for `--migrate`.
 
 ## FX12 — Conformance test directives

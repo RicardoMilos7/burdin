@@ -1,6 +1,6 @@
-# Burdin formatting (stage 1, milestone 14)
+# Carrot formatting (stage 1, milestone 14)
 
-How a Burdin program turns values into text: string interpolation, the `Display` and `Debug` interfaces, format
+How a Carrot program turns values into text: string interpolation, the `Display` and `Debug` interfaces, format
 specifiers, `format`, and the output functions. The executable form of this page is `tests/m14_format/`; the rule
 ids below are what the tests name.
 
@@ -43,8 +43,8 @@ The type of a string literal depends only on whether it has a placeholder (issue
 
 So `"plain"` and `"a {n}"` differ in type, Copy-ness, storage, which methods they have, and whether they can be stored, and
 the difference is decided by the placeholders alone. A format call's format string is not an expression of either
-type; FM5 and FM6 check it. Tests: `tests/m14_format/unit/src/literal_type.bd` (the run rule: a `let`, a return, a field, a
-comparison, a format call, and a method call on each form) and `tests/m14_format/literal_type_mismatch.bd` (the same
+type; FM5 and FM6 check it. Tests: `tests/m14_format/unit/src/literal_type.ct` (the run rule: a `let`, a return, a field, a
+comparison, a format call, and a method call on each form) and `tests/m14_format/literal_type_mismatch.ct` (the same
 positions with the other type, which are E0003).
 
 ## FM2. Escapes, raw strings, and multi-line strings
@@ -106,7 +106,7 @@ interface Debug {
 - **Built in.** Integers, floats, `bool`, `char`, `str`, and `String` implement both. `()` and the compound types
   — tuples of 2, 3, or 4 elements, `Option<T>`, `Result<T, E>`, `List<T>`, `Heap<T>`, and `&T` — implement
   `Debug` when their parts do, and no `Display`. There are no impl blocks for the built-in types; the compiler
-  formats them with the `priv` helpers in `std/src/fmt.bd`.
+  formats them with the `priv` helpers in `std/src/fmt.ct`.
 - **With a block.** `Type: Display { fn fmt(self, mut f: Formatter) { ... } }` and `Type: Debug { ... }` on any
   struct or enum, generic or not (`Wrapper<T>: Display where T: Display`).
 - **Derived.** `struct T: Debug` writes the `Debug` impl: `Name { field: value, ... }` for a struct, `Variant` /
@@ -178,7 +178,7 @@ be a string literal (E0194).
 
 ## FM7. `Formatter`
 
-`Formatter` is the type the compiler builds the text in (`std/src/fmt.bd`). A `fmt` or `debug` body writes to it:
+`Formatter` is the type the compiler builds the text in (`std/src/fmt.ct`). A `fmt` or `debug` body writes to it:
 
 | Member | Meaning |
 | --- | --- |
@@ -200,7 +200,7 @@ library's helper formats it.
 
 The compiler lowers `"a {x} b"` to a block equivalent to
 
-```burdin
+```carrot
 {
     let mut f = Formatter.new()
     f.write_str("a ")
@@ -221,7 +221,7 @@ length (text, sign, prefix, and fill) before writing, so it grows the output at 
 `bool`, `char`, `str`, or `Debug` text into a fresh formatter therefore allocates only the output; a float also
 allocates the runtime's digit text (FM8). Counting characters for a width reads the bytes, and `pad` and `pad_plain`
 count nothing when there is no width or precision. Tests: `m24_stdlib/fmt_allocations`,
-`m24_stdlib/int_radix_allocations`; benchmarks: `benches/std/src/fmt.bd`.
+`m24_stdlib/int_radix_allocations`; benchmarks: `benches/std/src/fmt.ct`.
 
 ## FM8. Floats
 

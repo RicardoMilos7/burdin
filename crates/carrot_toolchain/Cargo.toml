@@ -1,0 +1,17 @@
+[package]
+name = "carrot_toolchain"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# The toolchain manager behind `carrot toolchain` and the `carrot` proxy that selects a toolchain for each command
+# (`spec/toolchain.md`). The release archive carries it as `carrot-toolchain`; the installers copy it to the bin
+# directory as `carrot` and `carrot-lsp`. It never links the compiler or LLVM: downloads go through `curl`, archives
+# are unpacked with `tar`, and the checksums are verified with `carrot_sha256`.
+[[bin]]
+name = "carrot-toolchain"
+path = "src/main.rs"
+
+[dependencies]
+carrot_json.workspace = true
+carrot_sha256.workspace = true

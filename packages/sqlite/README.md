@@ -1,10 +1,10 @@
 # sqlite
 
 SQLite through the C bridge (stage 3, issue #269; `spec/databases.md`, SQ1-SQ6). `use sqlite` loads it; no
-`burdin.toml` entry is needed. It links the system's SQLite: install `libsqlite3-dev` on Debian and Ubuntu (macOS has
+`carrot.toml` entry is needed. It links the system's SQLite: install `libsqlite3-dev` on Debian and Ubuntu (macOS has
 it, and Windows uses `winsqlite3` from the Windows SDK).
 
-```burdin
+```carrot
 use db.{Connection, Value}
 use sqlite
 
