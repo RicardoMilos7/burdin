@@ -50,6 +50,18 @@ fn main() {
 """
 
 
+def terminal_modes(fd):
+    """The termios settings a session must restore on `fd`."""
+    import termios
+
+    modes = termios.tcgetattr(fd)
+    if sys.platform == "darwin":
+        # The kernel sets PENDIN itself when a terminal returns to canonical mode, and keeps it
+        # until the next input is processed. It is not a setting the program can restore.
+        modes[3] &= ~termios.PENDIN
+    return modes
+
+
 def check(binary, action):
     import pty
     import select
@@ -58,12 +70,12 @@ def check(binary, action):
     master, slave = pty.openpty()
     output = slave
     try:
-        original = termios.tcgetattr(slave)
+        original = terminal_modes(slave)
         if action == "failed":
             # Still a tty, so setup changes termios before the first write fails.
             output = os.open(os.ttyname(slave), os.O_RDONLY | os.O_NOCTTY)
         result = subprocess.run([binary, action], stdin=slave, stdout=output, stderr=slave, timeout=10)
-        assert termios.tcgetattr(slave) == original, action
+        assert terminal_modes(slave) == original, action
         data = bytearray()
         while select.select([master], [], [], 0.1)[0]:
             data.extend(os.read(master, 4096))
