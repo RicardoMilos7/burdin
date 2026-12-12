@@ -28,7 +28,7 @@ fn main() {
 q to quit
 ```
 
-Start with [the counter](examples/counter.bd) for a live application.
+Start with [the counter](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/counter.bd) for a live application.
 Run `burdin run packages/tui/examples/counter.bd` from the repository root in an
 interactive terminal. Press `+` or `-` to change the value and `q` to quit.
 The application creates one session and one terminal, then redraws on each event.
@@ -64,11 +64,11 @@ list of constraints use `Layout.new(direction, rules.as_slice())`.
 Coordinates count terminal columns and rows, starting at zero. Rectangles
 exclude their right and bottom edges.
 
-- [Terminal sessions and events](TERMINAL.md) covers raw mode, task messages, ticks, resize, key, mouse, focus and paste events.
-- [Buffers and styles](BUFFER.md) explains Unicode width, color, modifiers and ANSI deltas.
-- [Text and widgets](WIDGETS.md) covers panels, wrapping, lists, tables and scrollbars.
-- [Navigation](NAVIGATION.md) covers selection, scrolling and highlighting.
-- [Charts, canvas and calendars](CHARTS.md) covers progress, datasets, drawing primitives and dates.
+- [Terminal sessions and events](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/TERMINAL.md) covers raw mode, task messages, ticks, resize, key, mouse, focus and paste events.
+- [Buffers and styles](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/BUFFER.md) explains Unicode width, color, modifiers and ANSI deltas.
+- [Text and widgets](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/WIDGETS.md) covers panels, wrapping, lists, tables and scrollbars.
+- [Navigation](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/NAVIGATION.md) covers selection, scrolling and highlighting.
+- [Charts, canvas and calendars](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/CHARTS.md) covers progress, datasets, drawing primitives and dates.
 
 ## Examples
 
@@ -77,38 +77,38 @@ four need a terminal. The others also work with redirected output.
 
 | Example | What to look for |
 | --- | --- |
-| [counter](examples/counter.bd) | Application messages, timer, keyboard and automatic resize |
-| [events](examples/events.bd) | Inspect decoded input and viewport changes |
-| [inline](examples/inline.bd) | Main-screen status and log insertion |
-| [explorer](examples/explorer.bd) | Reuse a list across frames and navigate with the keyboard or mouse wheel |
-| [dashboard](examples/dashboard.bd) | Nested layout, selected list and status panel |
-| [custom](examples/custom.bd) | Implement the `Widget` interface |
-| [popup](examples/popup.bd) | Reuse a borrowed label, dim a shadow, clear the background and paint an overlay |
-| [rich_text](examples/rich_text.bd) | Span styles, wide characters and alignment |
-| [selectable_list](examples/selectable_list.bd) | Keep the current selection on screen |
-| [table_scrollbar](examples/table_scrollbar.bd) | A table with a scroll indicator |
-| [navigation](examples/navigation.bd) | Navigate a table and highlight a cell |
-| [progress](examples/progress.bd) | Gauges, bars and a sparkline |
-| [grouped](examples/grouped.bd) | Bar groups and missing samples |
-| [plots](examples/plots.bd) | Compare datasets and draw a Braille canvas |
-| [world](examples/world.bd) | Draw a coastline and layer a labeled point over it |
-| [month](examples/month.bd) | Highlight a date in a calendar |
-| [diff](examples/diff.bd) | Write two ANSI frames directly |
-| [testing](examples/testing.bd) | Assert the screen and suppress unchanged output |
-| [manual](examples/manual.bd) | Preserve external cells and assert cursor and scrollback |
-| [layout](examples/layout.bd) | Overlap panels and reuse a [cached layout](LAYOUT.md) |
-| [operations](examples/operations.bd) | Query [backend capabilities](OPERATIONS.md) |
-| [styles](examples/styles.bd) | Apply a [palette](STYLE.md) across widgets |
-| [panels](examples/panels.bd) | Customize titles, tabs and scrollbars |
-| [responsive](examples/responsive.bd) | Fit multiline content to the available width |
-| [adaptive_charts](examples/adaptive_charts.bd) | Show a legend when it fits |
-| [maps](examples/maps.bd) | Compare [map detail levels](MAPS.md) |
-| [agenda](examples/agenda.bd) | Style calendar events |
-| [gallery](examples/gallery.bd) | Preview Burdin branding |
+| [counter](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/counter.bd) | Application messages, timer, keyboard and automatic resize |
+| [events](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/events.bd) | Inspect decoded input and viewport changes |
+| [inline](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/inline.bd) | Main-screen status and log insertion |
+| [explorer](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/explorer.bd) | Reuse a list across frames and navigate with the keyboard or mouse wheel |
+| [dashboard](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/dashboard.bd) | Nested layout, selected list and status panel |
+| [custom](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/custom.bd) | Implement the `Widget` interface |
+| [popup](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/popup.bd) | Reuse a borrowed label, dim a shadow, clear the background and paint an overlay |
+| [rich_text](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/rich_text.bd) | Span styles, wide characters and alignment |
+| [selectable_list](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/selectable_list.bd) | Keep the current selection on screen |
+| [table_scrollbar](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/table_scrollbar.bd) | A table with a scroll indicator |
+| [navigation](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/navigation.bd) | Navigate a table and highlight a cell |
+| [progress](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/progress.bd) | Gauges, bars and a sparkline |
+| [grouped](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/grouped.bd) | Bar groups and missing samples |
+| [plots](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/plots.bd) | Compare datasets and draw a Braille canvas |
+| [world](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/world.bd) | Draw a coastline and layer a labeled point over it |
+| [month](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/month.bd) | Highlight a date in a calendar |
+| [diff](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/diff.bd) | Write two ANSI frames directly |
+| [testing](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/testing.bd) | Assert the screen and suppress unchanged output |
+| [manual](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/manual.bd) | Preserve external cells and assert cursor and scrollback |
+| [layout](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/layout.bd) | Overlap panels and reuse a [cached layout](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/LAYOUT.md) |
+| [operations](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/operations.bd) | Query [backend capabilities](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/OPERATIONS.md) |
+| [styles](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/styles.bd) | Apply a [palette](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/STYLE.md) across widgets |
+| [panels](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/panels.bd) | Customize titles, tabs and scrollbars |
+| [responsive](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/responsive.bd) | Fit multiline content to the available width |
+| [adaptive_charts](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/adaptive_charts.bd) | Show a legend when it fits |
+| [maps](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/maps.bd) | Compare [map detail levels](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/MAPS.md) |
+| [agenda](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/agenda.bd) | Style calendar events |
+| [gallery](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/gallery.bd) | Preview Burdin branding |
 
 ## Coming from Ratatui
 
-See the [migration guide](MIGRATION.md) for API mappings and design differences.
+See the [migration guide](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/MIGRATION.md) for API mappings and design differences.
 
 `ListView` leaves the name `List` available for Burdin collections. A row holds
 styled `Line` values. A `Cell` is one screen cell. Use `render_stateful_widget`
@@ -116,7 +116,7 @@ with `&mut state` for widgets with a persistent selection. Use
 `render_widget_ref` for borrowed components that implement `WidgetRef`.
 The native backend uses POSIX terminal operations or the Windows console.
 The integer layout algorithm and the supported widget options are described
-in [the specification](../../spec/tui.md). Rust backend adapters and Ratatui
+in [the specification](https://github.com/RicardoMilos7/burdin/blob/main/spec/tui.md). Rust backend adapters and Ratatui
 branding assets are outside this package.
 
 Run `python3 tests/check_tui.py` for both test profiles, public examples, the
