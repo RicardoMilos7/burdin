@@ -37,13 +37,13 @@ Prebuilt binaries are published for six targets: Linux, macOS, and Windows on x8
 On Unix (Linux and macOS):
 
 ```console
-$ curl -fsSL https://raw.githubusercontent.com/RicardoMilos7/burdin/main/install.sh | sh
+$ curl -fsSL https://raw.githubusercontent.com/RicardoMilos7/carrot/main/install.sh | sh
 ```
 
 On Windows PowerShell:
 
 ```console
-> irm https://raw.githubusercontent.com/RicardoMilos7/burdin/main/install.ps1 | iex
+> irm https://raw.githubusercontent.com/RicardoMilos7/carrot/main/install.ps1 | iex
 ```
 
 Both `install.sh` and `install.ps1` verify the release `SHA256SUMS` before unpacking, install into `$HOME/.local/bin` (`%LOCALAPPDATA%\Programs\carrot\bin` on Windows) alongside the official `packages/` directory, and add the directory to `PATH` (pass `CARROT_NO_MODIFY_PATH=1` or `-NoModifyPath` to skip modifying `PATH`).
@@ -213,12 +213,12 @@ All compilation and checking commands accept `--diagnostic-format <human|short|j
 
 ## AI agent skill
 
-An official [Agent Skills](https://agentskills.io) package lives in [`skills/carrot/`](skills/carrot/SKILL.md) with concise guidance on Carrot's syntax, ownership and borrowing rules, strings, collections and iteration, command-line programs (the `args` package, stdin, environment, exit codes), testing with fixtures, the CLI workflow, the standard library, official packages, and C FFI. It links the [standard library API](https://ricardomilos7.github.io/burdin/api/) and the [language docs](https://ricardomilos7.github.io/burdin/), and every code block in it is compiled and run by `tests/check_skill.py`.
+An official [Agent Skills](https://agentskills.io) package lives in [`skills/carrot/`](skills/carrot/SKILL.md) with concise guidance on Carrot's syntax, ownership and borrowing rules, strings, collections and iteration, command-line programs (the `args` package, stdin, environment, exit codes), testing with fixtures, the CLI workflow, the standard library, official packages, and C FFI. It links the [standard library API](https://ricardomilos7.github.io/carrot/api/) and the [language docs](https://ricardomilos7.github.io/carrot/), and every code block in it is compiled and run by `tests/check_skill.py`.
 
 Install it with the `skills` CLI:
 
 ```console
-$ npx skills add RicardoMilos7/burdin
+$ npx skills add RicardoMilos7/carrot
 ```
 
 Or copy/symlink `skills/carrot` into your user or project skills directory (such as `~/.agents/skills/carrot` or `.agents/skills/carrot`).

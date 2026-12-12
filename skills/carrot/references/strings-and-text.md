@@ -1,7 +1,7 @@
 # Strings and Text
 
-API: [`str` and `String` in the std docs](https://ricardomilos7.github.io/burdin/api/);
-guide: [strings and formatting](https://ricardomilos7.github.io/burdin/guide/strings-and-formatting/).
+API: [`str` and `String` in the std docs](https://ricardomilos7.github.io/carrot/api/);
+guide: [strings and formatting](https://ricardomilos7.github.io/carrot/guide/strings-and-formatting/).
 
 ## `String` and `str`
 

@@ -1,8 +1,8 @@
 # Collections, Iteration, and Sorting
 
-API: [`List`, `Map`, `Set`, `Deque` in the std docs](https://ricardomilos7.github.io/burdin/api/);
-guide: [collections](https://ricardomilos7.github.io/burdin/guide/collections/) and
-[closures and iterators](https://ricardomilos7.github.io/burdin/guide/closures-and-iterators/).
+API: [`List`, `Map`, `Set`, `Deque` in the std docs](https://ricardomilos7.github.io/carrot/api/);
+guide: [collections](https://ricardomilos7.github.io/carrot/guide/collections/) and
+[closures and iterators](https://ricardomilos7.github.io/carrot/guide/closures-and-iterators/).
 
 ## The Collections
 

@@ -1,7 +1,7 @@
 # Toolchain, Packages, and Testing
 
-Docs: the [CLI reference](https://ricardomilos7.github.io/burdin/reference/cli/) and the
-[testing guide](https://ricardomilos7.github.io/burdin/guide/testing/); `carrot help <command>` lists every flag.
+Docs: the [CLI reference](https://ricardomilos7.github.io/carrot/reference/cli/) and the
+[testing guide](https://ricardomilos7.github.io/carrot/guide/testing/); `carrot help <command>` lists every flag.
 
 ## Package Layout and Modules
 

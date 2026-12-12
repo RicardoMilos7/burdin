@@ -1,6 +1,6 @@
 # Command-Line Programs
 
-API: [`io`, `env`, `process`, `fs`, and the `args` package in the std docs](https://ricardomilos7.github.io/burdin/api/).
+API: [`io`, `env`, `process`, `fs`, and the `args` package in the std docs](https://ricardomilos7.github.io/carrot/api/).
 The `args` package's full rules (ARG1-ARG16) are `spec/args.md` in the Carrot
 repository.
 

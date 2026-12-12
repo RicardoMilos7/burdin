@@ -1,6 +1,6 @@
 # Standard Library, Official Packages, and C FFI
 
-Look up exact signatures in the [standard library API](https://ricardomilos7.github.io/burdin/api/)
+Look up exact signatures in the [standard library API](https://ricardomilos7.github.io/carrot/api/)
 (or offline with `carrot std`) instead of guessing them.
 
 ## Prelude and Core Types

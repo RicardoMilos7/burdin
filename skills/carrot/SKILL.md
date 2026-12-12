@@ -24,19 +24,19 @@ signature from Rust or from compiler errors. Check the official docs first:
 
 | Source | Use it for |
 | --- | --- |
-| [Standard library API](https://ricardomilos7.github.io/burdin/api/) | Module, type, and method signatures of `std` and the official packages (`fs`, `io`, `env`, `process`, `List`, `Map`, `str`, `args`, `json`, ...) |
-| [Language docs](https://ricardomilos7.github.io/burdin/) | Syntax and semantics: the guide (ownership, strings, collections, errors, testing), examples, the CLI reference, and the language reference |
+| [Standard library API](https://ricardomilos7.github.io/carrot/api/) | Module, type, and method signatures of `std` and the official packages (`fs`, `io`, `env`, `process`, `List`, `Map`, `str`, `args`, `json`, ...) |
+| [Language docs](https://ricardomilos7.github.io/carrot/) | Syntax and semantics: the guide (ownership, strings, collections, errors, testing), examples, the CLI reference, and the language reference |
 | `carrot explain <CODE>` | The full explanation of a diagnostic, such as `carrot explain E0123` |
 | `carrot std` | The same standard library API, served offline on localhost by the installed compiler (matches its version exactly) |
 | `carrot doc --std --output-format json` | The standard library API as JSON, for searching signatures from a script |
 
-Useful guide pages: [ownership](https://ricardomilos7.github.io/burdin/guide/ownership/),
-[strings and formatting](https://ricardomilos7.github.io/burdin/guide/strings-and-formatting/),
-[collections](https://ricardomilos7.github.io/burdin/guide/collections/),
-[closures and iterators](https://ricardomilos7.github.io/burdin/guide/closures-and-iterators/),
-[errors](https://ricardomilos7.github.io/burdin/guide/errors/),
-[testing](https://ricardomilos7.github.io/burdin/guide/testing/), and the
-[CLI reference](https://ricardomilos7.github.io/burdin/reference/cli/). When the
+Useful guide pages: [ownership](https://ricardomilos7.github.io/carrot/guide/ownership/),
+[strings and formatting](https://ricardomilos7.github.io/carrot/guide/strings-and-formatting/),
+[collections](https://ricardomilos7.github.io/carrot/guide/collections/),
+[closures and iterators](https://ricardomilos7.github.io/carrot/guide/closures-and-iterators/),
+[errors](https://ricardomilos7.github.io/carrot/guide/errors/),
+[testing](https://ricardomilos7.github.io/carrot/guide/testing/), and the
+[CLI reference](https://ricardomilos7.github.io/carrot/reference/cli/). When the
 hosted docs and the installed compiler disagree, the compiler wins: it may be a
 different version (`carrot --version`), and `carrot std` shows its own API.
 
@@ -225,7 +225,7 @@ drifts from the shared one in edge cases and errors. Common cases:
 
 To check, search the API with `carrot std` or
 `carrot doc --std --output-format json`, browse the
-[API site](https://ricardomilos7.github.io/burdin/api/), and list the official
+[API site](https://ricardomilos7.github.io/carrot/api/), and list the official
 packages (the `packages/` folder next to the `carrot` executable, or in the
 repository).
 
@@ -235,7 +235,7 @@ exists, keep any workaround small, and file an issue in the Carrot repository
 describing the gap:
 
 ```sh
-gh issue create --repo RicardoMilos7/burdin \
+gh issue create --repo RicardoMilos7/carrot \
   --title "encoding: add <the missing piece>" \
   --label enhancement --label stdlib \
   --body "What is missing, the use case, and the workaround used meanwhile."
