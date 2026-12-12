@@ -38,7 +38,7 @@ outside a git checkout still reports where it came from.
 | `nightly` | the weekly schedule or a manual workflow run | `<manifest>-nightly.YYYYMMDD` | only when a manual run sets `publish`, as a prerelease |
 | `stable` | a push of a `vMAJOR.MINOR.PATCH` tag | exactly the manifest version | yes |
 
-- The scheduled workflow is a nightly **build** of all six targets. It uploads artifacts and checksums but never
+- The scheduled workflow is a nightly **build** of all five targets. It uploads artifacts and checksums but never
   creates a release, so the schedule cannot publish by accident.
 - A manual run defaults to `publish: false`. It builds, smoke-tests, verifies the checksums, writes them to the job
   summary, and uploads the bundle; that is the dry run.
@@ -83,13 +83,12 @@ range and the edition it was written against, and the resolver will enforce them
 
 ## Artifacts
 
-Six native targets are built, each on a hosted runner of the same architecture (there is no cross-compilation):
+Five native targets are built, each on a hosted runner of the same architecture (there is no cross-compilation):
 
 | Target | Runner |
 | --- | --- |
 | `x86_64-unknown-linux-gnu` | `ubuntu-24.04` |
 | `aarch64-unknown-linux-gnu` | `ubuntu-24.04-arm` |
-| `x86_64-apple-darwin` | `macos-15-intel` |
 | `aarch64-apple-darwin` | `macos-15` |
 | `x86_64-pc-windows-msvc` | `windows-2025` |
 | `aarch64-pc-windows-msvc` | `windows-11-arm` |
@@ -103,7 +102,7 @@ Each job runs `tests/build_release.py --target <triple> --out dist`, which
 4. writes `carrot-<version>-<target>.tar.gz`, one archive per optional component, and their SHA-256 checksums.
 
 The archive is uniform across platforms (`.tar.gz`, not `.zip`) so one packaging path and one installer shape cover
-all six. Its layout is:
+all five. Its layout is:
 
 ```
 carrot-<version>-<target>/
@@ -118,7 +117,7 @@ carrot-<version>-<target>/
 
 Each target also gets the optional components of `spec/toolchain.md` (TC10) as separate archives,
 `carrot-<component>-<version>-<target>.tar.gz` for `debuggers`, `docs`, `lsp`, and `std-src`, listed in the same
-`SHA256SUMS`. The release job requires all six compiler archives and every component archive.
+`SHA256SUMS`. The release job requires all five compiler archives and every component archive.
 
 **Runtime requirement.** Development builds link LLVM 21 as a shared library (the static Windows archives crash in a
 dynamic-CRT Rust binary). Release builds on Linux and macOS link it statically: `tests/build_release.py` sets
@@ -137,7 +136,7 @@ still needs the MSVC `cl`. A static Windows build is wired but unproven: `CARROT
 
 - Each build job writes `<archive>.sha256` and `SHA256SUMS.<target>` in the `sha256sum -c` format.
 - The release job concatenates the per-target files into one `SHA256SUMS`, verifies it with `sha256sum -c`, and
-  requires all six archives to be present before it does anything else.
+  requires all five archives to be present before it does anything else.
 - `install.sh` and `install.ps1` download `SHA256SUMS` and the archive, find the archive's entry, and compare the
   SHA-256 before extracting anything. A tampered archive, a release without a matching entry, and a target that is
   not one of the six are refused; `tests/check_release.py` proves the first two against a local release directory.
@@ -214,10 +213,10 @@ Release notes are generated automatically by GitHub (`gh release create --genera
 2. Run the full local gate: `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`,
    `cargo test --workspace`, `tests/run_tests.py` and `tests/run_tests.py --release`, `tests/check_release.py`, and
    `python3 tests/build_release.py --verify-reproducible`.
-3. Run the release workflow by hand with `publish: false` and inspect the six archives, `SHA256SUMS`, and the
+3. Run the release workflow by hand with `publish: false` and inspect the five archives, `SHA256SUMS`, and the
    reproducibility job. Install the Linux archive with `install.sh` and run `carrot build/run/test` on a sample
    package.
-4. Commit, tag `v<version>`, and push the tag. The workflow builds the six targets, verifies the checksums and
+4. Commit, tag `v<version>`, and push the tag. The workflow builds the five targets, verifies the checksums and
    reproducibility, generates the release notes from merged PRs, and creates the GitHub release. Re-running the workflow on the same tag
    uploads the assets again (`gh release upload --clobber`) instead of creating a second release.
 5. After publication, verify the installer one-liners on a clean machine and record the versions and checksums in
@@ -235,8 +234,8 @@ Every item below is automated; run it before the first real tag and after a chan
 | Reproducibility | `python3 tests/build_release.py --verify-reproducible` | `reproducible: <same SHA-256>` for two checkout paths |
 | Install rehearsal | `CARROT_RELEASE_DIR=$PWD/dist CARROT_VERSION=<v> CARROT_INSTALL_DIR=$PWD/bin sh install.sh` | the installed compiler prints `<v>`; a sample `build`, `run`, and `test` pass |
 | Checksum refusal | append a byte to the archive and rerun the installer | `checksum mismatch`, non-zero exit, nothing installed |
-| Dry run | Actions → Release → Run workflow, `publish` unchecked | six artifacts, a verified `SHA256SUMS`, no GitHub release |
-| Stable publish | push a `v<version>` tag whose version matches `Cargo.toml` | a GitHub release with six archives, `SHA256SUMS`, and changelog notes |
+| Dry run | Actions → Release → Run workflow, `publish` unchecked | five artifacts, a verified `SHA256SUMS`, no GitHub release |
+| Stable publish | push a `v<version>` tag whose version matches `Cargo.toml` | a GitHub release with five archives, `SHA256SUMS`, and changelog notes |
 
 The pipeline does not yet provide code signing, an SBOM or provenance attestation, a package-manager formula, a
 bundled LLVM runtime, or Windows PDB symbols. The arm64 Windows and Intel macOS runner labels are GitHub-hosted

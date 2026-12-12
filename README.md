@@ -32,7 +32,7 @@ The example above is verified by `tests/check_docs.py`.
 
 ## Installing a release
 
-Prebuilt binaries are published for six targets: Linux, macOS, and Windows on x86-64 and arm64.
+Prebuilt binaries are published for five targets: Linux and Windows on x86-64 and arm64, and macOS on arm64.
 
 On Unix (Linux and macOS):
 

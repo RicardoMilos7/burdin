@@ -571,7 +571,7 @@ if not (harness.ROOT / "docs" / "dependencies.md").is_file():
 elif "docs/dependencies.md" not in harness.read_text(harness.ROOT / "README.md"):
     add_problem("README.md: does not link docs/dependencies.md")
 
-# The release pipeline (issues #452-#456): the check must keep covering the six targets, the release workflow,
+# The release pipeline (issues #452-#456): the check must keep covering the five release targets, the release workflow,
 # the archive and checksum scripts, both installers, and the version policy.
 release_workflow = harness.ROOT / ".github" / "workflows" / "release.yml"
 if not release_workflow.is_file():
@@ -581,7 +581,6 @@ else:
     for target in (
         "x86_64-unknown-linux-gnu",
         "aarch64-unknown-linux-gnu",
-        "x86_64-apple-darwin",
         "aarch64-apple-darwin",
         "x86_64-pc-windows-msvc",
         "aarch64-pc-windows-msvc",
