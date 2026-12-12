@@ -1,0 +1,53 @@
+//! [dependencies]
+//! tui = { path = ".." }
+
+use tui.{
+    Alignment,
+    Axis,
+    Bar,
+    BarChart,
+    Block,
+    Buffer,
+    Chart,
+    Color,
+    Dataset,
+    Line,
+    LineGauge,
+    Rect,
+    Style,
+    Widget,
+    WidgetRef,
+}
+
+fn main() {
+    let accent = Style.new().fg(Color.Cyan).bold()
+    let samples = [(0.0, 0.3), (0.5, 0.7), (1.0, 0.5)]
+    let series = Dataset.new(samples[0..3]).name("Latency").style(accent)
+    let axis = Axis
+        .new((0.0, 1.0))
+        .label("0")
+        .label("1")
+        .labels_alignment(Alignment.Left)
+        .title_line(Line.raw("seconds").style(accent))
+    let chart = Chart
+        .new()
+        .block(Block.bordered().title("Requests"))
+        .x_axis(axis)
+        .dataset(series)
+        .legend_constraints(40, 50)
+    let widths: [usize; 2] = [16, 32]
+    for w in widths[0..2].iter() {
+        let mut buf = Buffer.empty(Rect.new(0, 0, w, 12))
+        chart.render_ref(Rect.new(0, 0, w, 8), &mut buf)
+        LineGauge
+            .new()
+            .label("Load")
+            .label_style(accent)
+            .percent(60)
+            .symbols("=", ".")
+            .render(Rect.new(0, 8, w, 1), &mut buf)
+        let bar = Bar.new("API", 42).text_value("42ms").value_style(accent)
+        BarChart.new().bar_width(6).bar(bar).render(Rect.new(0, 9, w, 3), &mut buf)
+        println(buf.plain())
+    }
+}

@@ -1,0 +1,48 @@
+use tui.{
+    Alignment,
+    Block,
+    BorderType,
+    Buffer,
+    Line,
+    Rect,
+    Scrollbar,
+    ScrollbarOrientation,
+    ScrollbarState,
+    ScrollbarSymbols,
+    Shadow,
+    ShadowShade,
+    StatefulWidget,
+    Style,
+    Tabs,
+    Widget,
+}
+
+fn main() {
+    let area = Rect.new(0, 0, 22, 4)
+    let mut buf = Buffer.empty(Rect.new(0, 0, 23, 5))
+    let accent = Style.new().bold()
+    let panel = Block
+        .bordered()
+        .border_type(BorderType.Dashed)
+        .border_style(accent)
+        .title("Tasks")
+        .title_line(Line.raw("2/8").alignment(Alignment.Right))
+        .shadow(Shadow.new().offset(1, 1).shade(ShadowShade.Light))
+    let inner = panel.inner(area)
+    panel.render(area, &mut buf)
+    Tabs
+        .new(List.from([Line.raw("Build"), Line.raw("Test")]))
+        .padding_left(Line.raw("["))
+        .padding_right(Line.raw("]"))
+        .highlight_style(accent)
+        .render(inner, &mut buf)
+    let edge = ScrollbarOrientation.HorizontalBottom
+    let mut state = ScrollbarState.new(8)
+    state.position = 1
+    let symbols = ScrollbarSymbols.arrows(edge)
+    let bar = Scrollbar.new(edge).symbol_set(symbols).thumb_style(accent)
+    let bar = bar.start_style(accent)
+    let bar = bar.end_style(accent)
+    bar.render_stateful(inner, &mut buf, &mut state)
+    println(buf.plain())
+}

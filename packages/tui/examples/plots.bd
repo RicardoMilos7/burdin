@@ -1,0 +1,34 @@
+//! [dependencies]
+//! tui = { path = ".." }
+
+use tui.{Axis, Buffer, Canvas, Chart, Color, Dataset, GraphType, Marker, Rect, Style, Widget}
+
+fn main() {
+    let mut buffer = Buffer.empty(Rect.new(0, 0, 52, 12))
+    let readings = [(0.0, 1.0), (1.0, 1.5), (2.0, 3.0), (3.0, 2.0), (4.0, 4.0)]
+    let samples = [(1.0, 0.6), (2.0, 2.5), (3.0, 1.4)]
+    Chart
+        .new()
+        .x_axis(Axis.new((0.0, 4.0)).title("Time").label("0").label("2").label("4"))
+        .y_axis(Axis.new((0.0, 4.0)).title("Load").label("0").label("2").label("4"))
+        .dataset(Dataset.new(samples[0..3]).name("Samples").graph_type(GraphType.Bar).marker(Marker.Bar))
+        .dataset(
+            Dataset
+                .new(readings[0..5])
+                .name("Trend")
+                .graph_type(GraphType.Line)
+                .marker(Marker.Braille)
+                .style(Style.new().fg(Color.Cyan)),
+        )
+        .render(Rect.new(0, 0, 25, 12), &mut buffer)
+
+    let mut canvas = Canvas.new((-3.0, 3.0), (-3.0, 3.0))
+    let style = Style.new().fg(Color.Magenta)
+    canvas.rectangle(-2.8, -2.6, 2.8, 2.6, style)
+    canvas.circle(0.0, 0.0, 2.1, style)
+    canvas.line(-4.0, -2.0, 4.0, 2.0, style)
+    canvas.point(0.0, 0.0, style)
+    canvas.label(-2.4, 2.1, "Braille", Style.new().bold())
+    canvas.render(Rect.new(27, 0, 25, 12), &mut buffer)
+    println(buffer.plain())
+}

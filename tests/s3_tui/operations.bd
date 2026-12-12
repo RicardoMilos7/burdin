@@ -1,0 +1,69 @@
+//@ run
+//> operations passed
+
+use tui.{AdvancedBackend, Capabilities, ClearType, Operation, Position, Size, TerminalError, apply_operation}
+
+struct Screen {
+    rows: [i32; 6],
+    calls: usize,
+}
+
+Screen : AdvancedBackend {
+    fn capabilities(&self): Capabilities {
+        Capabilities {
+            cursor_query: false,
+            pixels: false,
+            partial_clear: false,
+            insert_lines: true,
+            scroll_region: true,
+        }
+    }
+    fn operation_size(&self): Size {
+        Size.new(1, 6)
+    }
+    fn pixel_size(&self): Option<Size> {
+        Option.None
+    }
+    fn cursor_position(&mut self): Result<Option<Position>, TerminalError> {
+        Result.Ok(Option.None)
+    }
+    fn execute(&mut self, operation: Operation): Result<(), TerminalError> {
+        self.calls = self.calls + 1
+        let old = self.rows
+        match operation {
+            Operation.ScrollUp(top, end, lines) => {
+                for i in top..end {
+                    self.rows[i] = if i + lines < end { old[i + lines] } else { 0 }
+                }
+            }
+            Operation.ScrollDown(top, end, lines) => {
+                for i in top..end {
+                    self.rows[i] = if i >= top + lines { old[i - lines] } else { 0 }
+                }
+            }
+            Operation.InsertLines(row, lines) => assert_eq((row, lines), (5, 1)),
+            _ => assert(false),
+        }
+        Result.Ok(())
+    }
+}
+
+fn main(): Result<()> {
+    let mut screen = Screen { rows: [1, 2, 3, 4, 5, 6], calls: 0 }
+    assert(screen.pixel_size().is_none())
+    assert(screen.cursor_position()?.is_none())
+    assert(!apply_operation(&mut screen, Operation.Clear(ClearType.CurrentLine))?)
+    apply_operation(&mut screen, Operation.ScrollUp(1, 5, 1))?
+    assert_eq(screen.rows, [1, 3, 4, 5, 0, 6])
+    apply_operation(&mut screen, Operation.ScrollDown(1, 5, 2))?
+    assert_eq(screen.rows, [1, 0, 0, 3, 4, 6])
+    apply_operation(&mut screen, Operation.ScrollDown(4, 99, 99))?
+    assert_eq(screen.rows, [1, 0, 0, 3, 0, 0])
+    apply_operation(&mut screen, Operation.ScrollUp(3, 2, 1))?
+    apply_operation(&mut screen, Operation.ScrollUp(1, 5, 0))?
+    apply_operation(&mut screen, Operation.InsertLines(6, 1))?
+    apply_operation(&mut screen, Operation.InsertLines(5, 99))?
+    assert_eq(screen.calls, 4)
+    println("operations passed")
+    Result.Ok(())
+}

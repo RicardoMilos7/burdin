@@ -1,0 +1,297 @@
+//! An in-memory screen with optional bounded history and test diagnostics.
+priv use std.assert.AssertError
+
+priv use buffer.{Buffer, width}
+priv use frame.Backend
+priv use layout.{Position, Rect, Size}
+priv use operations.{AdvancedBackend, Capabilities, ClearType, Operation}
+priv use style.Style
+priv use terminal.TerminalError
+
+struct TestBackend {
+    screen: Size,
+    snapshot: String,
+    changes: String,
+    cursor: Option<Position>,
+    priv surface: Buffer,
+    priv history: Deque<Buffer>,
+    priv limit: usize,
+}
+
+priv fn mismatch(message: String): Result<(), AssertError> {
+    Result.Err(AssertError.FailedMsg {
+        condition: String.from("terminal output"),
+        message,
+        location: String.from("TestBackend"),
+    })
+}
+
+priv fn row_mismatch(kind: str, y: usize, expected: str, actual: str): Result<(), AssertError> {
+    let wanted = TestBackend.with_lines([expected])
+    let got = TestBackend.with_lines([actual])
+    for x in 0..wanted.screen.width.min(got.screen.width) {
+        let e = wanted.surface.cell(x, 0).unwrap()
+        let a = got.surface.cell(x, 0).unwrap()
+        if e.symbol() != a.symbol() {
+            return mismatch(format("{kind} cell ({x}, {y}) expected {:?}, got {:?}", e.symbol(), a.symbol()))
+        }
+    }
+    let x = wanted.screen.width.min(got.screen.width)
+    mismatch(format("{kind} cell ({x}, {y}) row length differs, expected {expected:?}, got {actual:?}"))
+}
+
+TestBackend {
+    /// Keep up to history_limit rows, discarding the oldest row when full.
+    fn new(width: usize, height: usize, history_limit: usize = 0): TestBackend {
+        let surface = Buffer.empty(Rect.new(0, 0, width, height))
+        let snapshot = surface.plain()
+        TestBackend {
+            screen: Size.new(width, height),
+            snapshot,
+            changes: String.new(),
+            cursor: Option.None,
+            surface,
+            history: Deque<Buffer>.new(),
+            limit: history_limit,
+        }
+    }
+
+    /// Initialize a rectangular screen, padding shorter lines with spaces.
+    fn with_lines<const N: usize>(lines: [str; N], history_limit: usize = 0): TestBackend {
+        let mut columns: usize = 0
+        for line in lines {
+            columns = columns.max(width(line))
+        }
+        let mut target = TestBackend.new(columns, N, history_limit)
+        for y in 0..N {
+            target.surface.set_string(0, y, lines[y], Style.new())
+        }
+        target.snapshot = target.surface.plain()
+        target
+    }
+
+    fn buffer(&self): &Buffer {
+        &self.surface
+    }
+    fn scrollback_len(&self): usize {
+        self.history.len()
+    }
+    fn scrollback_row(&self, index: usize): Option<&Buffer> {
+        self.history.get(index)
+    }
+    fn cursor_visible(&self): bool {
+        self.cursor.is_some()
+    }
+
+    fn resize(&mut self, columns: usize, rows: usize) {
+        let area = Rect.new(0, 0, columns, rows)
+        self.screen = area.dimensions()
+        self.surface.resize(area)
+        if let Option.Some(point) = self.cursor {
+            if !area.contains(point) {
+                self.cursor = Option.None
+            }
+        }
+        self.snapshot = self.surface.plain()
+    }
+
+    priv fn remember(&mut self, row: usize) {
+        if self.limit == 0 {
+            return
+        }
+        if self.history.len() == self.limit {
+            let _ = self.history.pop_front()
+        }
+        let mut saved = Buffer.empty(Rect.new(0, 0, self.screen.width, 1))
+        saved.copy_row(0, &self.surface, row)
+        self.history.push_back(saved)
+    }
+
+    priv fn scroll(&mut self, top: usize, end: usize, count: usize, up: bool) {
+        let bottom = end.min(self.screen.height)
+        let n = count.min(bottom.saturating_sub(top))
+        if n == 0 {
+            return
+        }
+        let mut next = self.surface.clone()
+        next.clear(Rect.new(0, top, self.screen.width, bottom - top))
+        if up && top == 0 {
+            for y in 0..n {
+                self.remember(y)
+            }
+        }
+        for y in top..(bottom - n) {
+            if up {
+                next.copy_row(y, &self.surface, y + n)
+            } else {
+                next.copy_row(y + n, &self.surface, y)
+            }
+        }
+        self.surface = next
+    }
+
+    /// Scroll the rows above an inline viewport and insert styled log rows.
+    fn insert_before(&mut self, viewport: Rect, entry: &Buffer) {
+        let bottom = viewport.y.min(self.screen.height)
+        let count = entry.area.height.min(bottom)
+        self.scroll(0, bottom, count, true)
+        for i in 0..count {
+            self.surface.copy_row(bottom - count + i, entry, entry.area.bottom() - count + i)
+        }
+        self.snapshot = self.surface.plain()
+    }
+
+    fn assert_buffer(&self, expected: &Buffer): Result<(), AssertError> {
+        if self.surface.area != expected.area {
+            return mismatch(format("expected area {:?}, got {:?}", expected.area, self.surface.area))
+        }
+        for y in 0..self.screen.height {
+            for x in 0..self.screen.width {
+                let a = self.surface.cell(x, y).unwrap()
+                let e = expected.cell(x, y).unwrap()
+                if a.symbol() != e.symbol() || !a.style.renders_as(e.style) {
+                    return mismatch(
+                        format(
+                            "cell ({x}, {y}) expected {:?} {:?}, got {:?} {:?}",
+                            e.symbol(),
+                            e.style,
+                            a.symbol(),
+                            a.style,
+                        ),
+                    )
+                }
+            }
+        }
+        Result.Ok(())
+    }
+
+    fn assert_cursor_position(&self, expected: Option<Position>): Result<(), AssertError> {
+        if self.cursor != expected {
+            return mismatch(format("expected cursor {expected:?}, got {:?}", self.cursor))
+        }
+        Result.Ok(())
+    }
+
+    fn assert_buffer_lines<const N: usize>(&self, lines: [str; N]): Result<(), AssertError> {
+        if N != self.screen.height {
+            return mismatch(format("expected {N} rows, got {}", self.screen.height))
+        }
+        for y in 0..N {
+            let mut row = Buffer.empty(Rect.new(0, 0, self.screen.width, 1))
+            row.copy_row(0, &self.surface, y)
+            let actual = row.plain()
+            if actual.as_str() != lines[y] {
+                return row_mismatch("screen", y, lines[y], actual.as_str())
+            }
+        }
+        Result.Ok(())
+    }
+
+    fn assert_scrollback_lines<const N: usize>(&self, lines: [str; N]): Result<(), AssertError> {
+        if N != self.history.len() {
+            return mismatch(format("expected {N} scrollback rows, got {}", self.history.len()))
+        }
+        for y in 0..N {
+            let actual = self.history[y].plain()
+            if actual.as_str() != lines[y] {
+                return row_mismatch("scrollback", y, lines[y], actual.as_str())
+            }
+        }
+        Result.Ok(())
+    }
+}
+
+TestBackend : Backend {
+    fn dimensions(&self): Size {
+        self.screen
+    }
+    fn present(&mut self, surface: &Buffer, delta: str, cursor: Option<Position>): Result<(), TerminalError> {
+        self.surface.paint_visible(surface)
+        self.snapshot = self.surface.plain()
+        self.changes = delta.to_string()
+        self.cursor = cursor
+        Result.Ok(())
+    }
+}
+
+TestBackend : AdvancedBackend {
+    fn capabilities(&self): Capabilities {
+        Capabilities { cursor_query: true, pixels: false, partial_clear: true, insert_lines: true, scroll_region: true }
+    }
+    fn operation_size(&self): Size {
+        self.screen
+    }
+    fn pixel_size(&self): Option<Size> {
+        Option.None
+    }
+    fn cursor_position(&mut self): Result<Option<Position>, TerminalError> {
+        Result.Ok(self.cursor)
+    }
+    fn execute(&mut self, op: Operation): Result<(), TerminalError> {
+        let h = self.screen.height
+        let w = self.screen.width
+        match op {
+            Operation.ScrollUp(top, end, count) => self.scroll(top, end, count, true),
+            Operation.ScrollDown(top, end, count) => self.scroll(top, end, count, false),
+            Operation.InsertLines(row, count) => self.scroll(row, h, count, false),
+            Operation.Clear(kind) => {
+                let p = self.cursor orelse Position.new(0, 0)
+                match kind {
+                    ClearType.CurrentLine => self.surface.clear(Rect.new(0, p.y, w, 1)),
+                    ClearType.LineStart => self.surface.clear(Rect.new(0, p.y, p.x + 1, 1)),
+                    ClearType.UntilNewLine => self.surface.clear(Rect.new(p.x, p.y, w, 1)),
+                    ClearType.BeforeCursor => {
+                        self.surface.clear(Rect.new(0, 0, w, p.y))
+                        self.surface.clear(Rect.new(0, p.y, p.x + 1, 1))
+                    }
+                    ClearType.AfterCursor => {
+                        self.surface.clear(Rect.new(p.x, p.y, w, 1))
+                        self.surface.clear(Rect.new(0, p.y + 1, w, h))
+                    }
+                }
+            }
+        }
+        self.snapshot = self.surface.plain()
+        Result.Ok(())
+    }
+}
+
+test "bounded scrollback, regional scrolling and inline insert preserve the status row" {
+    let mut target = TestBackend.with_lines(["A", "B", "C", "D"], 2)
+    target.execute(Operation.ScrollUp(1, 3, 1))?
+    target.assert_buffer_lines(["A", "C", " ", "D"])?
+    assert_eq(target.scrollback_len(), 0)?
+    let entry = TestBackend.with_lines(["X", "Y"])
+    target.insert_before(Rect.new(0, 3, 1, 1), entry.buffer())
+    target.assert_buffer_lines([" ", "X", "Y", "D"])?
+    target.assert_scrollback_lines(["A", "C"])?
+    target.execute(Operation.ScrollUp(0, 3, 1))?
+    target.assert_scrollback_lines(["C", " "])?
+    target.execute(Operation.InsertLines(1, 1))?
+    target.assert_buffer_lines(["X", " ", "Y", " "])?
+}
+
+test "screen assertions distinguish style differences and resize clips the cursor" {
+    let mut target = TestBackend.with_lines(["界!"])
+    let mut wanted = target.surface.clone()
+    wanted.set_style(Rect.new(2, 0, 1, 1), Style.new().bold())
+    let failure = target.assert_buffer(&wanted).unwrap_err()
+    match failure {
+        AssertError.FailedMsg { message, .. } => assert(message.as_str().contains("cell (2, 0)"))?,
+        _ => assert(false)?,
+    }
+    target.present(&wanted, "", Option.Some(Position.new(2, 0)))?
+    target.assert_buffer(&wanted)?
+    target.resize(1, 1)
+    target.assert_cursor_position(Option.None)?
+    target.assert_buffer_lines([" "])?
+}
+
+test "plain assertion errors count terminal columns after a wide glyph" {
+    let target = TestBackend.with_lines(["界!"])
+    let failure = target.assert_buffer_lines(["界?"]).unwrap_err()
+    match failure {
+        AssertError.FailedMsg { message, .. } => assert(message.as_str().contains("screen cell (2, 0)"))?,
+        _ => assert(false)?,
+    }
+}

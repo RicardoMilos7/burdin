@@ -1,0 +1,38 @@
+use std.time.Duration
+
+use tui.{
+    ClearType,
+    Event,
+    Events,
+    Input,
+    KeyCode,
+    Operation,
+    Position,
+    Session,
+    Size,
+    native_capabilities,
+    native_operation,
+    pixel_size,
+}
+
+fn main(): Result<()> {
+    let mut events = Events<String>.start(Session.open()?, Option.None)
+    assert(native_capabilities(events.session()).cursor_query)
+    assert(pixel_size(events.session()).is_none())
+    assert(events.cursor_position(Duration.from_millis(50))?.is_none())
+    events.session().write("ready")?
+    assert_eq(events.cursor_position(Duration.from_millis(3000))?, Option.Some(Position.new(8, 2)))
+    for expected in ['a', 'b'] {
+        match events.next().unwrap() {
+            Event.Input(Input.Key(key)) => assert_eq(key.code, KeyCode.Char(expected)),
+            _ => assert(false),
+        }
+    }
+    assert_eq(pixel_size(events.session()), Option.Some(Size.new(640, 480)))
+    native_operation(events.session(), Operation.Clear(ClearType.CurrentLine))?
+    native_operation(events.session(), Operation.ScrollUp(1, 5, 1))?
+    native_operation(events.session(), Operation.ScrollDown(1, 5, 2))?
+    native_operation(events.session(), Operation.InsertLines(5, 99))?
+    events.shutdown()
+    Result.Ok(())
+}

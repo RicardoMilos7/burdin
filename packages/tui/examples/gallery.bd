@@ -1,0 +1,12 @@
+use tui.{Buffer, BurdinLogo, BurdinMascot, Color, Rect, Style, Widget}
+
+fn main() {
+    let mut buf = Buffer.empty(Rect.new(0, 0, 19, 4))
+    let logo = BurdinLogo.new()
+    let mascot = BurdinMascot.new().style(Style.new().fg(Color.Cyan))
+    logo.render(Rect.new(0, 0, 10, 3), &mut buf)
+    mascot.render(Rect.new(12, 0, 7, 4), &mut buf)
+    logo.compact().render(Rect.new(0, 3, 3, 1), &mut buf)
+    mascot.compact().render(Rect.new(4, 3, 5, 1), &mut buf)
+    println(buf.plain())
+}

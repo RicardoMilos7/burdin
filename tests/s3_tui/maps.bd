@@ -1,0 +1,45 @@
+//@ run
+//> ┌─────────────┐
+//> │      ••     │
+//> │    ••  •••  │
+//> │••••••••••••X│
+//> │  •••       •│
+//> │             │
+//> └─────────────┘
+//> ┌─────────────┐
+//> │     •• •••• │
+//> │   ••     •  │
+//> │••••••••••••X│
+//> │  •••••••• ••│
+//> │             │
+//> └─────────────┘
+use tui.{Block, Buffer, Canvas, MapResolution, Marker, Rect, Shape, Style, Widget}
+
+struct Route {
+    latitude: f64,
+}
+
+Route : Shape {
+    fn draw(&self, canvas: &mut Canvas) {
+        canvas.line(-20.0, self.latitude, -3.0, self.latitude, Style.new())
+        canvas.label(-5.0, self.latitude, "X!", Style.new())
+    }
+}
+
+fn main() {
+    let area = Rect.new(0, 0, 15, 7)
+    let route = Route { latitude: 53.0 }
+    for detail in [MapResolution.Low, MapResolution.High] {
+        let mut buffer = Buffer.empty(area)
+        let mut map = Canvas
+            .new((-11.0, -5.0), (51.0, 55.0))
+            .marker(Marker.Dot)
+            .map_resolution(detail)
+            .block(Block.bordered())
+        map.world_map(Style.new())
+        map.layer()
+        map.draw(&route)
+        map.render(area, &mut buffer)
+        println(buffer.plain())
+    }
+}

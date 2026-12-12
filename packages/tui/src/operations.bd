@@ -1,0 +1,164 @@
+//! Optional operations outside the frame diff. Row ranges are zero-based and half-open.
+use std.target.{Os, os}
+priv use layout.{Position, Size}
+priv use terminal.{Session, TerminalError, viewport}
+
+enum ClearType : Copy, Clone, Eq, Debug {
+    AfterCursor,
+    BeforeCursor,
+    CurrentLine,
+    UntilNewLine,
+    LineStart,
+}
+
+enum Operation : Copy, Clone, Eq, Debug {
+    Clear(ClearType),
+    InsertLines(usize, usize),
+    ScrollUp(usize, usize, usize),
+    ScrollDown(usize, usize, usize),
+}
+
+struct Capabilities : Copy, Clone, Eq, Debug {
+    cursor_query: bool,
+    pixels: bool,
+    partial_clear: bool,
+    insert_lines: bool,
+    scroll_region: bool,
+}
+
+/// Implement alongside Backend for direct operations. execute receives a clipped request.
+interface AdvancedBackend {
+    fn capabilities(&self): Capabilities
+    fn operation_size(&self): Size
+    fn pixel_size(&self): Option<Size>
+    fn cursor_position(&mut self): Result<Option<Position>, TerminalError>
+    fn execute(&mut self, operation: Operation): Result<(), TerminalError>
+}
+
+Operation {
+    priv fn supported(self, caps: Capabilities): bool {
+        match self {
+            Operation.Clear(_) => caps.partial_clear,
+            Operation.InsertLines(_, _) => caps.insert_lines,
+            _ => caps.scroll_region,
+        }
+    }
+
+    priv fn clipped(self, height: usize): Option<Operation> {
+        match self {
+            Operation.Clear(_) => Option.Some(self),
+            Operation.InsertLines(row, count) => {
+                let lines = count.min(height.saturating_sub(row))
+                if lines == 0 {
+                    Option.None
+                } else {
+                    Option.Some(Operation.InsertLines(row, lines))
+                }
+            }
+            Operation.ScrollUp(top, end, count) => region(top, end.min(height), count, true),
+            Operation.ScrollDown(top, end, count) => region(top, end.min(height), count, false),
+        }
+    }
+}
+
+priv fn region(top: usize, end: usize, count: usize, up: bool): Option<Operation> {
+    let lines = count.min(end.saturating_sub(top))
+    if lines == 0 {
+        return Option.None
+    }
+    Option.Some(if up { Operation.ScrollUp(top, end, lines) } else { Operation.ScrollDown(top, end, lines) })
+}
+
+/// False asks the caller to redraw instead. Empty ranges are successful no-ops.
+fn apply_operation<B: AdvancedBackend>(backend: &mut B, operation: Operation): Result<bool, TerminalError> {
+    let request = operation.clipped(backend.operation_size().height) orelse return Result.Ok(true)
+    if !request.supported(backend.capabilities()) {
+        return Result.Ok(false)
+    }
+    backend.execute(request)?
+    Result.Ok(true)
+}
+
+priv struct Window repr(C) {
+    rows: u16,
+    columns: u16,
+    width: u16,
+    height: u16,
+}
+extern "C" {
+    priv fn ioctl(fd: i32, request: usize, ...): i32
+}
+
+/// Pixel dimensions of the whole viewport, when provided by the terminal driver.
+fn pixel_size(_session: &Session): Option<Size> {
+    if os == Os.Windows {
+        Option.None
+    } else {
+        let request: usize = if os == Os.MacOs { 1074295912 } else { 21523 }
+        let mut window = Window { rows: 0, columns: 0, width: 0, height: 0 }
+        if unsafe { ioctl(1, request, &mut window as CPtr<Window>) } != 0 || window.width == 0 || window.height == 0 {
+            return Option.None
+        }
+        Option.Some(Size.new(window.width as usize, window.height as usize))
+    }
+}
+
+fn native_capabilities(session: &Session): Capabilities {
+    Capabilities {
+        cursor_query: os != Os.Windows,
+        pixels: pixel_size(session).is_some(),
+        partial_clear: true,
+        insert_lines: true,
+        scroll_region: true,
+    }
+}
+
+priv const ESC: char = (27 as u32).to_char().unwrap()
+
+// DECSTBM rejects a one-row region. Erase that row directly instead.
+priv fn scroll(top: usize, end: usize, lines: usize, command: char): String {
+    let first = top + 1
+    if first == end {
+        return format("{ESC}7{ESC}[{first};1H{ESC}[2K{ESC}8")
+    }
+    format("{ESC}7{ESC}[{first};{end}r{ESC}[{first};1H{ESC}[{lines}{command}{ESC}[r{ESC}8")
+}
+
+priv fn encode(operation: Operation): String {
+    match operation {
+        Operation.Clear(kind) => {
+            let code = match kind {
+                ClearType.AfterCursor => "0J",
+                ClearType.BeforeCursor => "1J",
+                ClearType.CurrentLine => "2K",
+                ClearType.UntilNewLine => "0K",
+                ClearType.LineStart => "1K",
+            }
+            format("{ESC}[{code}")
+        }
+        Operation.InsertLines(row, lines) => format("{ESC}7{ESC}[{row + 1};1H{ESC}[{lines}L{ESC}8"),
+        Operation.ScrollUp(top, end, lines) => scroll(top, end, lines, 'M'),
+        Operation.ScrollDown(top, end, lines) => scroll(top, end, lines, 'L'),
+    }
+}
+
+fn native_operation(session: &Session, operation: Operation): Result<bool, TerminalError> {
+    let request = operation.clipped(viewport()?.height) orelse return Result.Ok(true)
+    if !request.supported(native_capabilities(session)) {
+        return Result.Ok(false)
+    }
+    session.write(encode(request).as_str())?
+    Result.Ok(true)
+}
+
+test "scroll margins bracket only the clipped rows and restore the cursor" {
+    assert_eq(encode(Operation.ScrollUp(1, 5, 2)), format("{ESC}7{ESC}[2;5r{ESC}[2;1H{ESC}[2M{ESC}[r{ESC}8"))?
+    assert_eq(encode(Operation.ScrollDown(1, 5, 1)), format("{ESC}7{ESC}[2;5r{ESC}[2;1H{ESC}[1L{ESC}[r{ESC}8"))?
+    assert_eq(encode(Operation.ScrollDown(4, 5, 1)), format("{ESC}7{ESC}[5;1H{ESC}[2K{ESC}8"))?
+    assert_eq(encode(Operation.InsertLines(2, 1)), format("{ESC}7{ESC}[3;1H{ESC}[1L{ESC}8"))?
+    assert_eq(encode(Operation.Clear(ClearType.AfterCursor)), format("{ESC}[0J"))?
+    assert_eq(encode(Operation.Clear(ClearType.BeforeCursor)), format("{ESC}[1J"))?
+    assert_eq(encode(Operation.Clear(ClearType.CurrentLine)), format("{ESC}[2K"))?
+    assert_eq(encode(Operation.Clear(ClearType.UntilNewLine)), format("{ESC}[0K"))?
+    assert_eq(encode(Operation.Clear(ClearType.LineStart)), format("{ESC}[1K"))?
+}

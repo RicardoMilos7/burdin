@@ -1,0 +1,26 @@
+// Reuse both views across a resize. A live application can use the frame area instead.
+use tui.{Buffer, Constraint, Flex, ListState, ListView, Rect, Row, StatefulWidgetRef, Table, TableState, Text, Wrap}
+
+fn main() {
+    let jobs = ListView
+        .from_texts(List.from([Text.raw("Build\nready"), Text.raw("Run all tests")]))
+        .wrap(Wrap { trim: true })
+        .highlight_symbol("› ")
+        .repeat_highlight_symbol(true)
+    let table = Table
+        .responsive(
+            List.from([Row.from_texts(List.from([Text.raw("Docs\nAPI"), Text.raw("done")]))]),
+            List.from([Constraint.Fill(1), Constraint.Length(5)]),
+        )
+        .flex(Flex.Start)
+        .header(Row.from_texts(List.from([Text.raw("Job"), Text.raw("State")])))
+    let mut list_state = ListState.new().with_selected(Option.Some(1))
+    let mut table_state = TableState.new()
+    for size in [12, 24] {
+        let columns = size as usize
+        let mut buf = Buffer.empty(Rect.new(0, 0, columns, 6))
+        jobs.render_stateful_ref(Rect.new(0, 0, columns, 3), &mut buf, &mut list_state)
+        table.render_stateful_ref(Rect.new(0, 3, columns, 3), &mut buf, &mut table_state)
+        println(buf.plain())
+    }
+}

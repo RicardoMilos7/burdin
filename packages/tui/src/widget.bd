@@ -1,0 +1,21 @@
+use buffer.Buffer
+use layout.Rect
+
+/// Paint a component into a region of the current frame.
+interface Widget {
+    fn render(self, area: Rect, buf: &mut Buffer)
+}
+
+/// Paint a component while retaining application-owned state between frames.
+interface StatefulWidget<S> {
+    fn render_stateful(self, area: Rect, buf: &mut Buffer, state: &mut S)
+}
+
+/// Paint borrowed content repeatedly without rebuilding or cloning it.
+interface WidgetRef {
+    fn render_ref(&self, area: Rect, buf: &mut Buffer)
+}
+
+interface StatefulWidgetRef<S> {
+    fn render_stateful_ref(&self, area: Rect, buf: &mut Buffer, state: &mut S)
+}

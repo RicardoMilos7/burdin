@@ -1,0 +1,27 @@
+//! [dependencies]
+//! tui = { path = ".." }
+
+use tui.{Bar, BarChart, Color, Frame, Gauge, LineGauge, Rect, Sparkline, Style, Terminal}
+
+fn main() {
+    let mut term = Terminal.new(31, 14)
+    let _ = term.draw(|frame: &mut Frame| {
+        let green = Style.new().fg(Color.Green)
+        let cyan = Style.new().fg(Color.Cyan)
+        frame.render_widget(Gauge.new().percent(65).gauge_style(green).use_unicode(true), Rect.new(0, 0, 30, 2))
+        frame.render_widget(LineGauge.new().percent(42).label("Upload").filled_style(cyan), Rect.new(0, 3, 30, 1))
+        let samples: [u64; 12] = [1, 3, 2, 8, 7, 4, 9, 6, 8, 10, 7, 4]
+        frame.render_widget(Sparkline.new().data(samples[0..12]).style(cyan), Rect.new(0, 5, 12, 3))
+        frame.render_widget(
+            BarChart
+                .new()
+                .bar_width(5)
+                .style(green)
+                .bar(Bar.new("Build", 8))
+                .bar(Bar.new("Test", 4))
+                .bar(Bar.new("Docs", 6)),
+            Rect.new(0, 9, 17, 5),
+        )
+    })
+    println(term.current_buffer().plain())
+}

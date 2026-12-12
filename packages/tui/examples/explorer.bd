@@ -1,0 +1,78 @@
+// Browse a small catalogue with arrows, j/k or the mouse wheel.
+use tui.{
+    Block,
+    Color,
+    Constraint,
+    Event,
+    Events,
+    Frame,
+    Input,
+    KeyCode,
+    Layout,
+    Line,
+    ListState,
+    ListView,
+    MouseKind,
+    Paragraph,
+    Session,
+    Style,
+    Terminal,
+    TerminalError,
+    Wrap,
+}
+
+fn main(): Result<()> {
+    browse()?
+    Result.Ok(())
+}
+
+fn browse(): Result<(), TerminalError> {
+    let events = Events<i32>.start(Session.open()?, Option.None)
+    let mut term = Terminal.new(0, 0)
+    let mut state = ListState.new().with_selected(Option.Some(0))
+    let sections = ListView
+        .new(List.from([Line.raw("Layout"), Line.raw("Text"), Line.raw("Charts")]))
+        .block(Block.bordered().title("Guide"))
+        .highlight_symbol("> ")
+        .highlight_style(Style.new().fg(Color.Cyan).bold())
+    let pages = [
+        "Split a rectangle into rows and columns. Use Fill to share remaining space.",
+        "A Span has one style. A Line combines spans. Text groups lines.",
+        "A Chart shows datasets on two axes. A Sparkline fits a history into one row.",
+    ]
+    loop {
+        term.draw_on(events.session(), |frame: &mut Frame| {
+            let rows = Layout.vertical([Constraint.Fill(1), Constraint.Length(1)]).split(frame.area())
+            let panes = Layout.horizontal([Constraint.Length(12), Constraint.Fill(1)]).split(rows[0])
+            frame.render_stateful_widget_ref(&sections, panes[0], &mut state)
+            let index = state.selected orelse 0
+            let detail = Paragraph.new(pages[index]).wrap(Wrap { trim: true }).block(Block.bordered().title("Details"))
+            frame.render_widget(detail, panes[1])
+            frame.render_widget(Line.raw("↑/↓ select   q quit"), rows[1])
+        })?
+        let event = events.next() orelse break
+        match event {
+            Event.Input(Input.Key(key)) => match key.code {
+                KeyCode.Escape => break,
+                KeyCode.Char('q') => break,
+                KeyCode.Char('c') => if key.modifiers.control { break }
+                KeyCode.Char('j') => state.select_next(),
+                KeyCode.Down => state.select_next(),
+                KeyCode.Char('k') => state.select_previous(),
+                KeyCode.Up => state.select_previous(),
+                KeyCode.Home => state.select_first(),
+                KeyCode.End => state.select_last(),
+                _ => {}
+            }
+            Event.Input(Input.Mouse(mouse)) => match mouse.kind {
+                MouseKind.ScrollUp => state.select_previous(),
+                MouseKind.ScrollDown => state.select_next(),
+                _ => {}
+            }
+            Event.InputError(reason) => return Result.Err(reason),
+            _ => {}
+        }
+    }
+    events.shutdown()
+    Result.Ok(())
+}

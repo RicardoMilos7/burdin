@@ -1,0 +1,41 @@
+// A headless output target that records clipped operations.
+use tui.{AdvancedBackend, Capabilities, Operation, Position, Size, TerminalError, apply_operation}
+
+struct Recorder {
+    requests: List<Operation>,
+}
+
+Recorder : AdvancedBackend {
+    fn capabilities(&self): Capabilities {
+        Capabilities {
+            cursor_query: false,
+            pixels: false,
+            partial_clear: false,
+            insert_lines: true,
+            scroll_region: true,
+        }
+    }
+    fn operation_size(&self): Size {
+        Size.new(20, 6)
+    }
+    fn pixel_size(&self): Option<Size> {
+        Option.None
+    }
+    fn cursor_position(&mut self): Result<Option<Position>, TerminalError> {
+        Result.Ok(Option.None)
+    }
+    fn execute(&mut self, operation: Operation): Result<(), TerminalError> {
+        self.requests.push(operation)
+        Result.Ok(())
+    }
+}
+
+fn main(): Result<()> {
+    let mut recorder = Recorder { requests: List<Operation>.new() }
+    apply_operation(&mut recorder, Operation.ScrollUp(1, 5, 1))?
+    apply_operation(&mut recorder, Operation.InsertLines(4, 10))?
+    for request in recorder.requests {
+        println("{request:?}")
+    }
+    Result.Ok(())
+}

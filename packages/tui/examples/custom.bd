@@ -1,0 +1,25 @@
+// A reusable widget that clips its label to the assigned columns.
+use tui.{Buffer, Color, Frame, Rect, Style, Terminal, Widget}
+
+struct Badge {
+    count: usize,
+}
+
+Badge : Widget {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        if area.is_empty() {
+            return
+        }
+        let label = format("[{} online]", self.count)
+        buf.set_stringn(area.x, area.y, label.as_str(), area.width, Style.new().fg(Color.Green).bold())
+    }
+}
+
+fn main() {
+    let mut terminal = Terminal.new(16, 1)
+    let _ = terminal.draw(|frame: &mut Frame| {
+        let area = frame.area()
+        frame.render_widget(Badge { count: 42 }, area)
+    })
+    println("{}", terminal.current_buffer().plain())
+}

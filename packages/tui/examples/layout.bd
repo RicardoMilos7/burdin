@@ -1,0 +1,22 @@
+use tui.{Buffer, Constraint, Layout, LayoutCache, Rect, Style}
+
+fn main() {
+    let area = Rect.new(4, 2, 7, 3)
+    let mut screen = Buffer.empty(area)
+    let mut cache = LayoutCache.new(4)
+    let horizontal = Layout.horizontal([Constraint.Length(4), Constraint.Length(4)]).overlap(1)
+    let vertical = Layout.vertical([Constraint.Fill(1), Constraint.Fill(1)]).overlap(1)
+    let cols = cache.split(&horizontal, area)
+    let rows = cache.split(&vertical, cols[1])
+    for point in cols[0].positions() {
+        screen.set_string(point.x, point.y, "A", Style.new())
+    }
+    for point in rows[0].positions() {
+        screen.set_string(point.x, point.y, "B", Style.new())
+    }
+    for point in rows[1].positions() {
+        screen.set_string(point.x, point.y, "C", Style.new())
+    }
+    let snapshot = screen.plain()
+    println("{snapshot}")
+}

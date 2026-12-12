@@ -1,0 +1,18 @@
+// A reproducible screen snapshot, usable even when stdout is a pipe.
+use tui.{Alignment, Block, Constraint, Frame, Layout, Line, ListState, ListView, Paragraph, Terminal}
+
+fn main() {
+    let mut term = Terminal.new(30, 6)
+    let mut selection = ListState.new()
+    selection.select(Option.Some(1))
+    let _ = term.draw(|frame: &mut Frame| {
+        let rows = Layout.vertical([Constraint.Length(1), Constraint.Fill(1)]).split(frame.area())
+        frame.render_widget(Paragraph.new("Build queue").alignment(Alignment.Center), rows[0])
+        let columns = Layout.horizontal([Constraint.Length(13), Constraint.Fill(1)]).split(rows[1])
+        let jobs = List.from([Line.raw("parse"), Line.raw("check"), Line.raw("link")])
+        let view = ListView.new(jobs).highlight_symbol("> ").block(Block.bordered().title("Jobs"))
+        frame.render_stateful_widget(view, columns[0], &mut selection)
+        frame.render_widget(Paragraph.new("Running\n2 of 3").block(Block.bordered().title("Status")), columns[1])
+    })
+    println("{}", term.current_buffer().plain())
+}

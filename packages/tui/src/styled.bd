@@ -1,0 +1,145 @@
+priv use text.{Line, Span, Text}
+
+priv use branding.{BurdinLogo, BurdinMascot}
+priv use calendar.{Calendar}
+priv use charts.{Axis, Bar, BarChart, Chart, Dataset, Gauge, LineGauge, Sparkline, SparklineBar}
+priv use shadow.{Shadow}
+priv use style.Style
+priv use widgets.{Block, ListView, Paragraph, Row, Table, Tabs}
+
+/// Replace the base style on a widget or rich text value.
+interface Styled {
+    fn with_style(self, style: Style): Self
+}
+
+Block : Styled {
+    fn with_style(self, style: Style): Block {
+        self.style(style)
+    }
+}
+
+Paragraph : Styled {
+    fn with_style(self, style: Style): Paragraph {
+        self.style(style)
+    }
+}
+
+Tabs : Styled {
+    fn with_style(self, style: Style): Tabs {
+        self.style(style)
+    }
+}
+
+ListView : Styled {
+    fn with_style(self, style: Style): ListView {
+        self.style(style)
+    }
+}
+
+Row : Styled {
+    fn with_style(self, style: Style): Row {
+        self.style(style)
+    }
+}
+
+Table : Styled {
+    fn with_style(self, style: Style): Table {
+        self.style(style)
+    }
+}
+
+Gauge : Styled {
+    fn with_style(self, style: Style): Gauge {
+        self.style(style)
+    }
+}
+
+LineGauge : Styled {
+    fn with_style(self, style: Style): LineGauge {
+        self.style(style)
+    }
+}
+
+SparklineBar : Styled {
+    fn with_style(self, style: Style): SparklineBar {
+        self.style(style)
+    }
+}
+
+Sparkline : Styled {
+    fn with_style(self, style: Style): Sparkline {
+        self.style(style)
+    }
+}
+
+Bar : Styled {
+    fn with_style(self, style: Style): Bar {
+        self.style(style)
+    }
+}
+
+BarChart : Styled {
+    fn with_style(self, style: Style): BarChart {
+        self.style(style)
+    }
+}
+
+Axis : Styled {
+    fn with_style(self, style: Style): Axis {
+        self.style(style)
+    }
+}
+
+Dataset : Styled {
+    fn with_style(self, style: Style): Dataset {
+        self.style(style)
+    }
+}
+
+Chart : Styled {
+    fn with_style(self, style: Style): Chart {
+        self.style(style)
+    }
+}
+
+Calendar : Styled {
+    fn with_style(self, style: Style): Calendar {
+        self.style(style)
+    }
+}
+
+Shadow : Styled {
+    fn with_style(self, style: Style): Shadow {
+        self.style(style)
+    }
+}
+
+Span : Styled {
+    fn with_style(self, style: Style): Span {
+        self.style(style)
+    }
+}
+
+Line : Styled {
+    fn with_style(self, style: Style): Line {
+        self.style(style)
+    }
+}
+
+Text : Styled {
+    fn with_style(self, style: Style): Text {
+        self.style(style)
+    }
+}
+
+BurdinLogo : Styled {
+    fn with_style(self, style: Style): BurdinLogo {
+        self.style(style)
+    }
+}
+
+BurdinMascot : Styled {
+    fn with_style(self, style: Style): BurdinMascot {
+        self.style(style)
+    }
+}

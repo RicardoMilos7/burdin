@@ -1,0 +1,1436 @@
+priv use text.Line
+
+/// Terminal gauges, sparklines, bar charts, and two-axis plots.
+priv use buffer.{Buffer, width}
+priv use canvas.{Canvas, Marker, valid_bounds}
+priv use layout.{Alignment, Direction, Rect}
+priv use style.{Color, Style}
+priv use widget.{Widget, WidgetRef}
+priv use widgets.{Block, Padding}
+
+/// Track presets for a line gauge.
+enum LineSet : Copy, Eq {
+    Normal,
+    Thick,
+    Double,
+    Ascii,
+}
+
+/// Bar resolution. Solid and ASCII round nonzero fractions up.
+enum BarSet : Copy, Eq {
+    Eighths,
+    Solid,
+    Ascii,
+}
+
+priv fn bar_symbol(symbols: BarSet, level: usize, horizontal: bool): str {
+    match symbols {
+        BarSet.Eighths => if horizontal { horizontal_block(level) } else { vertical_block(level) }
+        BarSet.Solid => "█",
+        BarSet.Ascii => "#",
+    }
+}
+
+priv fn chart_area(block: &Option<Block>, area: Rect, buf: &mut Buffer): Rect {
+    let area = area.intersection(buf.area)
+    if let Option.Some(panel) = *block {
+        panel.render_ref(area, buf)
+        panel.inner(area)
+    } else {
+        area
+    }
+}
+
+priv fn unit_ratio(ratio: f64): f64 {
+    if ratio.is_nan() {
+        0.0
+    } else {
+        ratio.clamp(0.0, 1.0)
+    }
+}
+
+priv fn progress_label(ratio: f64, custom: str): String {
+    if custom.is_empty() {
+        let percent = (ratio * 100.0).round() as u32
+        format("{percent}%")
+    } else {
+        String.from(custom)
+    }
+}
+
+priv fn vertical_block(level: usize): str {
+    let blocks = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
+    blocks[level.min(8)]
+}
+
+priv fn horizontal_block(level: usize): str {
+    let blocks = [" ", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█"]
+    blocks[level.min(8)]
+}
+
+/// Scale a value to terminal eighths without overflowing for large data values.
+priv fn eighths(value: u64, max: u64, cells: usize): u128 {
+    if max == 0 {
+        0
+    } else {
+        let scaled = value.min(max) as u128 * cells as u128
+        let divisor = max as u128
+        (scaled / divisor) * 8 + ((scaled % divisor) * 8) / divisor
+    }
+}
+
+priv fn vertical_bar(buf: &mut Buffer, area: Rect, levels: u128, style: Style, symbols: BarSet) {
+    for row in 0..area.height {
+        let level = levels.saturating_sub(row as u128 * 8).min(8) as usize
+        if level == 0 {
+            break
+        }
+        for col in 0..area.width {
+            buf.set_string(area.x + col, area.bottom() - 1 - row, bar_symbol(symbols, level, false), style)
+        }
+    }
+}
+
+/// A filled progress bar with a centered label.
+struct Gauge {
+    priv label_style: Style,
+    priv panel: Option<Block>,
+    priv ratio: f64,
+    priv label: String,
+    priv style: Style,
+    priv gauge_style: Style,
+    priv unicode: bool,
+}
+
+Gauge {
+    fn label_style(self, value: Style): Gauge {
+        Gauge { label_style: value, ..self }
+    }
+
+    fn block(self, value: Block): Gauge {
+        Gauge { panel: Option.Some(value), ..self }
+    }
+
+    fn new(): Gauge {
+        Gauge {
+            label_style: Style.new(),
+            panel: Option.None,
+            ratio: 0.0,
+            label: String.new(),
+            style: Style.new(),
+            gauge_style: Style.new(),
+            unicode: false,
+        }
+    }
+
+    fn ratio(self, ratio: f64): Gauge {
+        let mut gauge = self
+        gauge.ratio = unit_ratio(ratio)
+        gauge
+    }
+
+    fn percent(self, percent: u32): Gauge {
+        self.ratio(percent as f64 / 100.0)
+    }
+
+    fn label(self, label: str): Gauge {
+        let mut gauge = self
+        gauge.label = String.from(label)
+        gauge
+    }
+
+    fn style(self, style: Style): Gauge {
+        let mut gauge = self
+        gauge.style = style
+        gauge
+    }
+
+    fn gauge_style(self, style: Style): Gauge {
+        let mut gauge = self
+        gauge.gauge_style = style
+        gauge
+    }
+
+    /// Use one-eighth blocks between whole filled cells.
+    fn use_unicode(self, enabled: bool): Gauge {
+        let mut gauge = self
+        gauge.unicode = enabled
+        gauge
+    }
+}
+
+Gauge : Widget {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        self.render_ref(area, buf)
+    }
+}
+
+Gauge : WidgetRef {
+    fn render_ref(&self, area: Rect, buf: &mut Buffer) {
+        let area = chart_area(&self.panel, area, &mut *buf)
+        if area.is_empty() {
+            return
+        }
+        let fill = self.ratio * area.width as f64
+        let full = if self.unicode { fill.floor() } else { fill.round() } as usize
+        let partial = ((fill - fill.floor()) * 8.0).floor() as usize
+        let bar_style = self.style.patch(self.gauge_style)
+        for row in 0..area.height {
+            for col in 0..area.width {
+                let (glyph, style) = if col < full {
+                    ("█", bar_style)
+                } else if col == full && self.unicode && partial > 0 {
+                    (horizontal_block(partial), bar_style)
+                } else {
+                    (" ", self.style)
+                }
+                buf.set_string(area.x + col, area.y + row, glyph, style)
+            }
+        }
+        let label = progress_label(self.ratio, self.label)
+        let offset = area.width.saturating_sub(width(label)) / 2
+        buf.set_stringn(
+            area.x + offset,
+            area.y + area.height / 2,
+            label,
+            area.width - offset,
+            self.style.patch(self.label_style),
+        )
+    }
+}
+
+/// A one-row progress gauge with independently styled completed and remaining line segments.
+struct LineGauge {
+    priv filled: String,
+    priv unfilled: String,
+    priv label_style: Style,
+    priv panel: Option<Block>,
+    priv ratio: f64,
+    priv label: String,
+    priv style: Style,
+    priv filled_style: Style,
+    priv unfilled_style: Style,
+}
+
+LineGauge {
+    fn label_style(self, value: Style): LineGauge {
+        LineGauge { label_style: value, ..self }
+    }
+
+    fn block(self, value: Block): LineGauge {
+        LineGauge { panel: Option.Some(value), ..self }
+    }
+
+    fn line_set(self, symbols: LineSet): LineGauge {
+        match symbols {
+            LineSet.Normal => self.symbols("─", "─"),
+            LineSet.Thick => self.symbols("━", "━"),
+            LineSet.Double => self.symbols("═", "═"),
+            LineSet.Ascii => self.symbols("=", "-"),
+        }
+    }
+
+    fn symbols(self, filled: str, unfilled: str): LineGauge {
+        let mut gauge = self
+        gauge.filled = String.from(if width(filled) == 1 { filled } else { "━" })
+        gauge.unfilled = String.from(if width(unfilled) == 1 { unfilled } else { "─" })
+        gauge
+    }
+
+    fn new(): LineGauge {
+        LineGauge {
+            filled: String.from("━"),
+            unfilled: String.from("─"),
+            label_style: Style.new(),
+            panel: Option.None,
+            ratio: 0.0,
+            label: String.new(),
+            style: Style.new(),
+            filled_style: Style.new(),
+            unfilled_style: Style.new(),
+        }
+    }
+
+    fn ratio(self, ratio: f64): LineGauge {
+        let mut gauge = self
+        gauge.ratio = unit_ratio(ratio)
+        gauge
+    }
+
+    fn percent(self, percent: u32): LineGauge {
+        self.ratio(percent as f64 / 100.0)
+    }
+
+    fn label(self, label: str): LineGauge {
+        let mut gauge = self
+        gauge.label = String.from(label)
+        gauge
+    }
+
+    fn style(self, style: Style): LineGauge {
+        let mut gauge = self
+        gauge.style = style
+        gauge
+    }
+
+    fn filled_style(self, style: Style): LineGauge {
+        let mut gauge = self
+        gauge.filled_style = style
+        gauge
+    }
+
+    fn unfilled_style(self, style: Style): LineGauge {
+        let mut gauge = self
+        gauge.unfilled_style = style
+        gauge
+    }
+}
+
+LineGauge : Widget {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        self.render_ref(area, buf)
+    }
+}
+
+LineGauge : WidgetRef {
+    fn render_ref(&self, area: Rect, buf: &mut Buffer) {
+        let area = chart_area(&self.panel, area, &mut *buf)
+        if area.is_empty() {
+            return
+        }
+        let label = progress_label(self.ratio, self.label)
+        buf.set_stringn(area.x, area.y, label, area.width, self.style.patch(self.label_style))
+        let start = width(label).saturating_add(1)
+        if start >= area.width {
+            return
+        }
+        buf.set_string(area.x + start - 1, area.y, " ", self.style)
+        let completed = (self.ratio * (area.width - start) as f64).round() as usize
+        for col in start..area.width {
+            let (glyph, style) = if col - start < completed {
+                (self.filled.as_str(), self.style.patch(self.filled_style))
+            } else {
+                (self.unfilled.as_str(), self.style.patch(self.unfilled_style))
+            }
+            buf.set_string(area.x + col, area.y, glyph, style)
+        }
+    }
+}
+
+/// The order in which samples are placed across the sparkline.
+enum RenderDirection : Copy, Eq {
+    LeftToRight,
+    RightToLeft,
+}
+
+/// A sparkline sample with a distinct missing state and an optional style override.
+struct SparklineBar : Copy, Clone {
+    priv value: Option<u64>,
+    priv style: Style,
+}
+
+SparklineBar {
+    fn new(value: u64): SparklineBar {
+        SparklineBar { value: Option.Some(value), style: Style.new() }
+    }
+
+    fn missing(): SparklineBar {
+        SparklineBar { value: Option.None, style: Style.new() }
+    }
+
+    fn style(self, style: Style): SparklineBar {
+        SparklineBar { value: self.value, style: style }
+    }
+}
+
+/// Compact bottom-up series in eighth-cell blocks.
+struct Sparkline {
+    priv symbols: BarSet,
+    priv panel: Option<Block>,
+    priv data: List<SparklineBar>,
+    priv max: Option<u64>,
+    priv style: Style,
+    priv direction: RenderDirection,
+    priv absent_symbol: String,
+    priv absent_style: Style,
+}
+
+Sparkline {
+    fn bar_set(self, value: BarSet): Sparkline {
+        Sparkline { symbols: value, ..self }
+    }
+
+    fn block(self, value: Block): Sparkline {
+        Sparkline { panel: Option.Some(value), ..self }
+    }
+
+    fn new(): Sparkline {
+        Sparkline {
+            symbols: BarSet.Eighths,
+            panel: Option.None,
+            data: List<SparklineBar>.new(),
+            max: Option.None,
+            style: Style.new(),
+            direction: RenderDirection.LeftToRight,
+            absent_symbol: String.from(" "),
+            absent_style: Style.new(),
+        }
+    }
+
+    fn data(self, values: [u64]): Sparkline {
+        let mut sparkline = self
+        sparkline.data.clear()
+        for value in values.iter() {
+            sparkline.data.push(SparklineBar.new(value))
+        }
+        sparkline
+    }
+
+    /// Replace the series with samples that may be missing or styled individually.
+    fn bars(self, bars: [SparklineBar]): Sparkline {
+        let mut sparkline = self
+        sparkline.data = bars.to_list()
+        sparkline
+    }
+
+    fn max(self, max: u64): Sparkline {
+        let mut sparkline = self
+        sparkline.max = Option.Some(max)
+        sparkline
+    }
+
+    fn style(self, style: Style): Sparkline {
+        let mut sparkline = self
+        sparkline.style = style
+        sparkline
+    }
+
+    /// Start at the right edge, while keeping the original order of the supplied samples.
+    fn right_to_left(self, enabled: bool): Sparkline {
+        self.direction(if enabled { RenderDirection.RightToLeft } else { RenderDirection.LeftToRight })
+    }
+
+    fn direction(self, direction: RenderDirection): Sparkline {
+        let mut sparkline = self
+        sparkline.direction = direction
+        sparkline
+    }
+
+    /// Use a one-column symbol throughout a missing sample's column.
+    fn absent_value_symbol(self, symbol: str): Sparkline {
+        let mut sparkline = self
+        sparkline.absent_symbol = String.from(if width(symbol) == 1 { symbol } else { " " })
+        sparkline
+    }
+
+    fn absent_value_style(self, style: Style): Sparkline {
+        let mut sparkline = self
+        sparkline.absent_style = style
+        sparkline
+    }
+}
+
+Sparkline : Widget {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        self.render_ref(area, buf)
+    }
+}
+
+Sparkline : WidgetRef {
+    fn render_ref(&self, area: Rect, buf: &mut Buffer) {
+        let area = chart_area(&self.panel, area, &mut *buf)
+        if area.is_empty() {
+            return
+        }
+        let mut peak: u64 = 0
+        for bar in self.data.iter() {
+            peak = peak.max(bar.value orelse 0)
+        }
+        let peak = self.max orelse peak
+        for i in 0..area.width.min(self.data.len()) {
+            let x = match self.direction {
+                RenderDirection.LeftToRight => area.x + i,
+                RenderDirection.RightToLeft => area.right() - i - 1,
+            }
+            let bar = self.data[i]
+            match bar.value {
+                Option.Some(value) => vertical_bar(
+                    &mut *buf,
+                    Rect.new(x, area.y, 1, area.height),
+                    eighths(value, peak, area.height),
+                    self.style.patch(bar.style),
+                    self.symbols,
+                ),
+                Option.None => {
+                    let style = self.style.patch(self.absent_style)
+                    for y in area.y..area.bottom() {
+                        buf.set_stringn(x, y, self.absent_symbol, 1, style)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A named, optionally styled value in a bar chart.
+struct Bar {
+    priv text: String,
+    priv value_style: Style,
+    priv label: String,
+    priv value: u64,
+    priv style: Style,
+}
+
+Bar {
+    fn new(label: str, value: u64): Bar {
+        Bar {
+            text: String.new(),
+            value_style: Style.new(),
+            label: String.from(label),
+            value: value,
+            style: Style.new(),
+        }
+    }
+
+    fn text_value(self, text: str): Bar {
+        Bar { text: String.from(text), ..self }
+    }
+
+    fn value_style(self, style: Style): Bar {
+        Bar { value_style: style, ..self }
+    }
+
+    fn style(self, style: Style): Bar {
+        let mut bar = self
+        bar.style = style
+        bar
+    }
+}
+
+/// A series of adjacent bars with an optional shared label.
+struct BarGroup {
+    priv bars: List<Bar>,
+    priv label: String,
+}
+
+BarGroup {
+    fn new(): BarGroup {
+        BarGroup { bars: List<Bar>.new(), label: String.new() }
+    }
+
+    fn label(self, label: str): BarGroup {
+        let mut group = self
+        group.label = String.from(label)
+        group
+    }
+
+    fn bar(self, bar: Bar): BarGroup {
+        let mut group = self
+        group.bars.push(bar)
+        group
+    }
+}
+
+/// A vertical or horizontal bar chart with a shared scale.
+struct BarChart {
+    priv symbols: BarSet,
+    priv panel: Option<Block>,
+    priv groups: List<BarGroup>,
+    priv last_is_ungrouped: bool,
+    priv bar_width: usize,
+    priv bar_gap: usize,
+    priv group_gap: usize,
+    priv max: Option<u64>,
+    priv direction: Direction,
+    priv style: Style,
+    priv label_style: Style,
+}
+
+BarChart {
+    fn bar_set(self, value: BarSet): BarChart {
+        BarChart { symbols: value, ..self }
+    }
+
+    fn block(self, value: Block): BarChart {
+        BarChart { panel: Option.Some(value), ..self }
+    }
+
+    fn new(): BarChart {
+        BarChart {
+            symbols: BarSet.Eighths,
+            panel: Option.None,
+            groups: List<BarGroup>.new(),
+            last_is_ungrouped: false,
+            bar_width: 1,
+            bar_gap: 1,
+            group_gap: 1,
+            max: Option.None,
+            direction: Direction.Vertical,
+            style: Style.new(),
+            label_style: Style.new(),
+        }
+    }
+
+    fn bar(self, bar: Bar): BarChart {
+        let mut chart = self
+        if !chart.last_is_ungrouped {
+            chart.groups.push(BarGroup.new())
+            chart.last_is_ungrouped = true
+        }
+        let last = chart.groups.len() - 1
+        chart.groups[last].bars.push(bar)
+        chart
+    }
+
+    /// Append a group. Empty groups take up no space.
+    fn data(self, group: BarGroup): BarChart {
+        let mut chart = self
+        if !group.bars.is_empty() {
+            chart.groups.push(group)
+            chart.last_is_ungrouped = false
+        }
+        chart
+    }
+
+    /// Thickness measured in columns for vertical bars and rows for horizontal bars.
+    fn bar_width(self, width: usize): BarChart {
+        let mut chart = self
+        chart.bar_width = width.max(1)
+        chart
+    }
+
+    fn bar_gap(self, gap: usize): BarChart {
+        let mut chart = self
+        chart.bar_gap = gap
+        chart
+    }
+
+    /// Set the space between groups in columns or rows, according to the chart direction.
+    fn group_gap(self, gap: usize): BarChart {
+        let mut chart = self
+        chart.group_gap = gap
+        chart
+    }
+
+    fn max(self, max: u64): BarChart {
+        let mut chart = self
+        chart.max = Option.Some(max)
+        chart
+    }
+
+    fn direction(self, direction: Direction): BarChart {
+        let mut chart = self
+        chart.direction = direction
+        chart
+    }
+
+    fn style(self, style: Style): BarChart {
+        let mut chart = self
+        chart.style = style
+        chart
+    }
+
+    fn label_style(self, style: Style): BarChart {
+        let mut chart = self
+        chart.label_style = style
+        chart
+    }
+
+    priv fn vertical(&self, area: Rect, buf: &mut Buffer, peak: u64, labels: bool, group_labels: bool) {
+        let bar_height = area.height - (if labels { 1 } else { 0 }) - (if group_labels { 1 } else { 0 })
+        let mut col: usize = 0
+        for group in self.groups.iter() {
+            if col >= area.width {
+                break
+            }
+            let start = col
+            let mut end = col
+            for i in 0..group.bars.len() {
+                if i > 0 {
+                    col = col.saturating_add(self.bar_gap)
+                }
+                if col >= area.width {
+                    break
+                }
+                let bar = &group.bars[i]
+                let thickness = self.bar_width.min(area.width - col)
+                let slot = Rect.new(area.x + col, area.y, thickness, bar_height)
+                vertical_bar(
+                    &mut *buf,
+                    slot,
+                    eighths(bar.value, peak, bar_height),
+                    self.style.patch(bar.style),
+                    self.symbols,
+                )
+                if !bar.text.is_empty() {
+                    let offset: usize = slot.width.saturating_sub(width(bar.text)) / 2
+                    buf.set_stringn(
+                        slot.x + offset,
+                        slot.bottom() - 1,
+                        bar.text,
+                        slot.width - offset,
+                        self.style.patch(bar.value_style),
+                    )
+                }
+                if labels {
+                    let offset = thickness.saturating_sub(width(bar.label)) / 2
+                    buf.set_stringn(slot.x + offset, slot.bottom(), bar.label, thickness - offset, self.label_style)
+                }
+                col += thickness
+                end = col
+            }
+            if group_labels {
+                let span = end - start
+                let offset = span.saturating_sub(width(group.label)) / 2
+                buf.set_stringn(
+                    area.x + start + offset,
+                    area.bottom() - 1,
+                    group.label,
+                    span - offset,
+                    self.label_style,
+                )
+            }
+            col = col.saturating_add(self.group_gap)
+        }
+    }
+
+    priv fn horizontal(&self, area: Rect, buf: &mut Buffer, peak: u64, label_width: usize) {
+        let mut row: usize = 0
+        let inset = if label_width > 0 { label_width + 1 } else { 0 }
+        let bar_length = area.width - inset
+        for group in self.groups.iter() {
+            if row >= area.height {
+                break
+            }
+            for i in 0..group.bars.len() {
+                if i > 0 {
+                    row = row.saturating_add(self.bar_gap)
+                }
+                if row >= area.height {
+                    break
+                }
+                let bar = &group.bars[i]
+                let thickness = self.bar_width.min(area.height - row)
+                if label_width > 0 {
+                    buf.set_stringn(area.x, area.y + row + thickness / 2, bar.label, label_width, self.label_style)
+                }
+                let slot = Rect.new(area.x + inset, area.y + row, bar_length, thickness)
+                horizontal_bar(
+                    &mut *buf,
+                    slot,
+                    eighths(bar.value, peak, bar_length),
+                    self.style.patch(bar.style),
+                    self.symbols,
+                )
+                if !bar.text.is_empty() {
+                    buf.set_stringn(
+                        slot.x,
+                        slot.y + thickness / 2,
+                        bar.text,
+                        slot.width,
+                        self.style.patch(bar.value_style),
+                    )
+                }
+                row += thickness
+            }
+            if self.group_gap > 0 && row < area.height {
+                buf.set_stringn(area.x, area.y + row, group.label, area.width, self.label_style)
+            }
+            row = row.saturating_add(self.group_gap)
+        }
+    }
+}
+
+priv fn horizontal_bar(buf: &mut Buffer, area: Rect, levels: u128, style: Style, symbols: BarSet) {
+    for col in 0..area.width {
+        let level = levels.saturating_sub(col as u128 * 8).min(8) as usize
+        if level == 0 {
+            break
+        }
+        for row in 0..area.height {
+            buf.set_string(area.x + col, area.y + row, bar_symbol(symbols, level, true), style)
+        }
+    }
+}
+
+BarChart : Widget {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        self.render_ref(area, buf)
+    }
+}
+
+BarChart : WidgetRef {
+    fn render_ref(&self, area: Rect, buf: &mut Buffer) {
+        let area = chart_area(&self.panel, area, &mut *buf)
+        if area.is_empty() {
+            return
+        }
+        let mut peak: u64 = 0
+        let mut label_width: usize = 0
+        let mut has_group_labels = false
+        for group in self.groups.iter() {
+            has_group_labels = has_group_labels || !group.label.is_empty()
+            for bar in group.bars.iter() {
+                peak = peak.max(bar.value)
+                label_width = label_width.max(width(bar.label))
+            }
+        }
+        let peak = self.max orelse peak
+        match self.direction {
+            Direction.Vertical => {
+                let labels = label_width > 0 && area.height > 1
+                let group_labels = has_group_labels && area.height > (if labels { 2 } else { 1 })
+                self.vertical(area, &mut *buf, peak, labels, group_labels)
+            }
+            Direction.Horizontal => self.horizontal(
+                area,
+                &mut *buf,
+                peak,
+                label_width.min(area.width / 2).min(area.width.saturating_sub(2)),
+            ),
+        }
+    }
+}
+
+/// Bounds and evenly spaced labels for one axis of a chart.
+struct Axis {
+    priv bounds: (f64, f64),
+    priv labels: List<Line>,
+    priv title: Line,
+    priv alignment: Option<Alignment>,
+    priv style: Style,
+}
+
+Axis {
+    fn new(bounds: (f64, f64)): Axis {
+        Axis {
+            bounds: bounds,
+            labels: List<Line>.new(),
+            title: Line.raw(""),
+            alignment: Option.None,
+            style: Style.new(),
+        }
+    }
+
+    fn label(self, label: str): Axis {
+        self.label_line(Line.raw(label))
+    }
+
+    fn labels_alignment(self, alignment: Alignment): Axis {
+        Axis { alignment: Option.Some(alignment), ..self }
+    }
+
+    fn label_line(self, label: Line): Axis {
+        let mut axis = self
+        axis.labels.push(label)
+        axis
+    }
+
+    fn title(self, title: str): Axis {
+        self.title_line(Line.raw(title))
+    }
+
+    fn title_line(self, title: Line): Axis {
+        Axis { title, ..self }
+    }
+
+    fn style(self, style: Style): Axis {
+        let mut axis = self
+        axis.style = style
+        axis
+    }
+}
+
+/// How a dataset places its points on the plot.
+enum GraphType : Copy, Eq {
+    Scatter,
+    Line,
+    Bar,
+}
+
+/// A named series of coordinate pairs.
+struct Dataset {
+    priv data: List<(f64, f64)>,
+    priv name: String,
+    priv style: Style,
+    priv marker: Marker,
+    priv graph_type: GraphType,
+}
+
+Dataset {
+    fn new(data: [(f64, f64)]): Dataset {
+        Dataset {
+            data: data.to_list(),
+            name: String.new(),
+            style: Style.new(),
+            marker: Marker.Dot,
+            graph_type: GraphType.Scatter,
+        }
+    }
+
+    fn name(self, name: str): Dataset {
+        let mut dataset = self
+        dataset.name = String.from(name)
+        dataset
+    }
+
+    fn style(self, style: Style): Dataset {
+        let mut dataset = self
+        dataset.style = style
+        dataset
+    }
+
+    fn marker(self, marker: Marker): Dataset {
+        let mut dataset = self
+        dataset.marker = marker
+        dataset
+    }
+
+    fn graph_type(self, graph_type: GraphType): Dataset {
+        let mut dataset = self
+        dataset.graph_type = graph_type
+        dataset
+    }
+
+    priv fn plot(&self, area: Rect, buf: &mut Buffer, x: (f64, f64), y: (f64, f64)) {
+        let mut canvas = Canvas.new(x, y).marker(self.marker)
+        let baseline = ((0.0 as f64)).clamp(y.0, y.1)
+        for i in 0..self.data.len() {
+            let (x, y) = self.data[i]
+            match self.graph_type {
+                GraphType.Scatter => canvas.point(x, y, self.style),
+                GraphType.Line => {
+                    canvas.point(x, y, self.style)
+                    if i > 0 {
+                        let (prev_x, prev_y) = self.data[i - 1]
+                        canvas.line(prev_x, prev_y, x, y, self.style)
+                    }
+                }
+                GraphType.Bar => canvas.line(x, baseline, x, y, self.style),
+            }
+        }
+        canvas.render(area, &mut *buf)
+    }
+}
+
+/// Where a chart legend is anchored within the plot.
+enum LegendPosition : Copy, Eq {
+    Top,
+    TopRight,
+    TopLeft,
+    Left,
+    Right,
+    Bottom,
+    BottomRight,
+    BottomLeft,
+}
+
+/// A two-axis chart for scatter, line, and bar datasets.
+struct Chart {
+    priv style: Style,
+    priv panel: Option<Block>,
+    priv datasets: List<Dataset>,
+    priv x_axis: Axis,
+    priv y_axis: Axis,
+    priv legend: bool,
+    priv limits: (usize, usize),
+    priv legend_position: LegendPosition,
+}
+
+Chart {
+    fn style(self, value: Style): Chart {
+        Chart { style: value, ..self }
+    }
+
+    fn block(self, value: Block): Chart {
+        Chart { panel: Option.Some(value), ..self }
+    }
+
+    fn new(): Chart {
+        Chart {
+            style: Style.new(),
+            panel: Option.None,
+            datasets: List<Dataset>.new(),
+            x_axis: Axis.new((0.0, 1.0)),
+            y_axis: Axis.new((0.0, 1.0)),
+            legend: true,
+            limits: (50, 50),
+            legend_position: LegendPosition.TopRight,
+        }
+    }
+
+    fn dataset(self, dataset: Dataset): Chart {
+        let mut chart = self
+        chart.datasets.push(dataset)
+        chart
+    }
+
+    fn x_axis(self, axis: Axis): Chart {
+        let mut chart = self
+        chart.x_axis = axis
+        chart
+    }
+
+    fn y_axis(self, axis: Axis): Chart {
+        let mut chart = self
+        chart.y_axis = axis
+        chart
+    }
+
+    /// Maximum legend width and height as percentages of the plot.
+    fn legend_constraints(self, width: usize, height: usize): Chart {
+        Chart { limits: (width.min(100), height.min(100)), ..self }
+    }
+
+    fn legend(self, show: bool): Chart {
+        let mut chart = self
+        chart.legend = show
+        chart
+    }
+
+    /// Place the legend within the plot whenever its labels fit.
+    fn legend_position(self, position: LegendPosition): Chart {
+        let mut chart = self
+        chart.legend_position = position
+        chart
+    }
+
+    priv fn draw_legend(&self, area: Rect, buf: &mut Buffer) {
+        let mut legend_width: usize = 0
+        let mut count: usize = 0
+        for dataset in self.datasets.iter() {
+            if !dataset.name.is_empty() {
+                legend_width = legend_width.max(width(dataset.name))
+                count += 1
+            }
+        }
+        if legend_width == 0
+            || legend_width as u128 * 100 > area.width as u128 * self.limits.0 as u128
+            || count as u128 * 100 > area.height as u128 * self.limits.1 as u128 {
+            return
+        }
+        let free_x = area.width - legend_width
+        let free_y = area.height - count
+        let (dx, dy): (usize, usize) = match self.legend_position {
+            LegendPosition.Top => (free_x / 2, 0),
+            LegendPosition.TopRight => (free_x, 0),
+            LegendPosition.TopLeft => (0, 0),
+            LegendPosition.Left => (0, free_y / 2),
+            LegendPosition.Right => (free_x, free_y / 2),
+            LegendPosition.Bottom => (free_x / 2, free_y),
+            LegendPosition.BottomRight => (free_x, free_y),
+            LegendPosition.BottomLeft => (0, free_y),
+        }
+        let x = area.x + dx
+        let mut y = area.y + dy
+        for dataset in self.datasets.iter() {
+            if !dataset.name.is_empty() {
+                for col in 0..legend_width {
+                    buf.set_string(x + col, y, " ", dataset.style)
+                }
+                buf.set_stringn(x, y, dataset.name, legend_width, dataset.style)
+                y += 1
+            }
+        }
+    }
+
+    priv fn draw_y_labels(&self, plot: Rect, area: Rect, buf: &mut Buffer, label_width: usize) {
+        if label_width == 0 || self.y_axis.labels.is_empty() {
+            return
+        }
+        let last = self.y_axis.labels.len() - 1
+        let mut next_row: usize = 0
+        for index in 0..self.y_axis.labels.len() {
+            let offset = label_offset(index, last, plot.height)
+            if offset < next_row || (offset > 0 && offset == plot.height - 1 && index < last) {
+                continue
+            }
+            self.y_axis
+                .labels[index]
+                .draw(
+                    Rect.new(area.x, plot.bottom() - 1 - offset, label_width, 1),
+                    buf,
+                    self.y_axis.style,
+                    self.y_axis.alignment orelse Alignment.Right,
+                )
+            next_row = offset + 1
+        }
+    }
+
+    priv fn draw_x_labels(&self, plot: Rect, buf: &mut Buffer) {
+        if self.x_axis.labels.is_empty() {
+            return
+        }
+        let last = self.x_axis.labels.len() - 1
+        let last_width = self.x_axis.labels[last].width().min(plot.width)
+        let right = plot.width - last_width
+        let mut next_col: usize = 0
+        for index in 0..self.x_axis.labels.len() {
+            let label = &self.x_axis.labels[index]
+            let label_width = label.width().min(plot.width)
+            let col = label_offset(index, last, plot.width)
+            let anchor: usize = match self.x_axis.alignment orelse Alignment.Center {
+                Alignment.Left => 0,
+                Alignment.Center => label_width / 2,
+                Alignment.Right => label_width.saturating_sub(1),
+            }
+            let start = col.saturating_sub(anchor).min(plot.width - label_width)
+            let end = start + label_width
+            if start < next_col || (index > 0 && index < last && end >= right) {
+                continue
+            }
+            label.draw(
+                Rect.new(plot.x + start, plot.bottom() + 1, label_width, 1),
+                buf,
+                self.x_axis.style,
+                Alignment.Left,
+            )
+            next_col = end.saturating_add(1)
+        }
+    }
+}
+
+priv fn label_offset(index: usize, last: usize, size: usize): usize {
+    let divisor = last.max(1) as u128
+    ((index as u128 * (size - 1) as u128 + divisor / 2) / divisor) as usize
+}
+
+Chart : Widget {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        self.render_ref(area, buf)
+    }
+}
+
+Chart : WidgetRef {
+    fn render_ref(&self, area: Rect, buf: &mut Buffer) {
+        let area = chart_area(&self.panel, area, &mut *buf)
+        if area.is_empty() || !valid_bounds(self.x_axis.bounds) || !valid_bounds(self.y_axis.bounds) {
+            return
+        }
+        buf.set_style(area, self.style)
+        if area.width < 2 || area.height < 2 {
+            for dataset in self.datasets.iter() {
+                dataset.plot(area, &mut *buf, self.x_axis.bounds, self.y_axis.bounds)
+            }
+            return
+        }
+        let mut y_width: usize = 0
+        for label in self.y_axis.labels.iter() {
+            y_width = y_width.max(label.width())
+        }
+        let y_width = y_width.min(area.width / 3).min(area.width - 2)
+        let y_title = self.y_axis.title.width() > 0 && area.height >= 3
+        let reserved_top: usize = if y_title { 1 } else { 0 }
+        let remaining = area.height - reserved_top
+        let x_labels = self.x_axis.labels.len() > 0 && remaining >= 3
+        let x_title = self.x_axis.title.width() > 0 && remaining >= (if x_labels { 4 } else { 3 })
+        let reserved_bottom: usize = 1 + (if x_labels { 1 } else { 0 }) + (if x_title { 1 } else { 0 })
+        let plot = Rect.new(
+            area.x + y_width + 1,
+            area.y + reserved_top,
+            area.width - y_width - 1,
+            remaining - reserved_bottom,
+        )
+        for dataset in self.datasets.iter() {
+            dataset.plot(plot, &mut *buf, self.x_axis.bounds, self.y_axis.bounds)
+        }
+        for row in plot.y..plot.bottom() {
+            buf.set_string(plot.x - 1, row, "│", self.y_axis.style)
+        }
+        for col in plot.x..plot.right() {
+            buf.set_string(col, plot.bottom(), "─", self.x_axis.style)
+        }
+        buf.set_string(plot.x - 1, plot.bottom(), "└", self.x_axis.style)
+        self.draw_y_labels(plot, area, &mut *buf, y_width)
+        if x_labels {
+            self.draw_x_labels(plot, &mut *buf)
+        }
+        if y_title {
+            self.y_axis.title.draw(area, buf, self.y_axis.style, Alignment.Left)
+        }
+        if x_title {
+            self.x_axis.title.draw(
+                Rect.new(area.x, area.bottom() - 1, area.width, 1),
+                buf,
+                self.x_axis.style,
+                Alignment.Right,
+            )
+        }
+        if self.legend {
+            self.draw_legend(plot, &mut *buf)
+        }
+    }
+}
+
+test "gauges render clamped ratios, fractional blocks, and line tracks" {
+    let mut buf = Buffer.empty(Rect.new(0, 0, 10, 4))
+    Gauge.new().ratio(0.25).label("x").use_unicode(true).render(Rect.new(0, 0, 10, 2), &mut buf)
+    LineGauge.new().percent(50).label("go").render(Rect.new(0, 2, 10, 1), &mut buf)
+    Gauge.new().percent(500).label("x").render(Rect.new(0, 3, 10, 1), &mut buf)
+    assert_eq(buf.plain(), String.from("██▌       \n██▌ x     \ngo ━━━━───\n████x█████"))?
+}
+
+test "sparkline uses eighth blocks and supports right alignment" {
+    let area = Rect.new(0, 0, 5, 2)
+    let mut buf = Buffer.empty(area)
+    let samples: [u64; 4] = [0, 1, 4, 8]
+    Sparkline.new().data(samples[0..4]).right_to_left(true).render(area, &mut buf)
+    assert_eq(buf.plain(), String.from(" █   \n ██▂ "))?
+}
+
+test "vertical and horizontal bar charts scale to the same maximum" {
+    let area = Rect.new(0, 0, 6, 3)
+    let mut buf = Buffer.empty(area)
+    BarChart.new().bar_width(2).bar(Bar.new("A", 2)).bar(Bar.new("B", 8)).render(area, &mut buf)
+    assert_eq(buf.plain(), String.from("   ██ \n▄▄ ██ \nA  B  "))?
+    buf.reset()
+    BarChart
+        .new()
+        .direction(Direction.Horizontal)
+        .bar_gap(0)
+        .bar(Bar.new("A", 2))
+        .bar(Bar.new("B", 8))
+        .render(area, &mut buf)
+    assert_eq(buf.plain(), String.from("A █   \nB ████\n      "))?
+}
+
+test "chart shows axes and all three graph types" {
+    let area = Rect.new(0, 0, 7, 5)
+    let mut buf = Buffer.empty(area)
+    let scatter = [(0.0, 2.0)]
+    let line = [(1.0, 0.0), (2.0, 1.0)]
+    let bars = [(4.0, 1.0)]
+    Chart
+        .new()
+        .x_axis(Axis.new((0.0, 4.0)).label("0").label("4"))
+        .y_axis(Axis.new((0.0, 2.0)).label("0").label("2"))
+        .dataset(Dataset.new(scatter[0..1]))
+        .dataset(Dataset.new(line[0..2]).graph_type(GraphType.Line))
+        .dataset(Dataset.new(bars[0..1]).graph_type(GraphType.Bar).marker(Marker.Block))
+        .render(area, &mut buf)
+    assert_eq(buf.plain(), String.from("2│•    \n │  • █\n0│ •  █\n └─────\n  0   4"))?
+}
+
+test "chart skips crowded labels without moving the endpoints" {
+    let area = Rect.new(0, 0, 8, 3)
+    let mut buf = Buffer.empty(area)
+    Chart.new().x_axis(Axis.new((0.0, 3.0)).label("Low").label("One").label("Two").label("Top")).render(area, &mut buf)
+    assert_eq(buf.plain(), String.from("│       \n└───────\n Low Top"))?
+}
+
+test "sparkline styled samples distinguish zero from missing in either direction" {
+    let area = Rect.new(4, 2, 4, 2)
+    let mut buf = Buffer.empty(area)
+    let base = Style.new().fg(Color.Green).bg(Color.Blue)
+    let alert = Style.new().fg(Color.Red)
+    let absent = Style.new().dim()
+    let samples = [
+        SparklineBar.new(2).style(alert),
+        SparklineBar.missing(),
+        SparklineBar.new(0),
+        SparklineBar.new(4),
+    ]
+    Sparkline
+        .new()
+        .bars(samples[0..4])
+        .style(base)
+        .absent_value_symbol("·")
+        .absent_value_style(absent)
+        .direction(RenderDirection.RightToLeft)
+        .render(area, &mut buf)
+    assert_eq(buf.plain(), String.from("█ · \n█ ·█"))?
+    assert_eq(buf.cell(4, 2).unwrap().style, base)?
+    assert_eq(buf.cell(5, 3).unwrap().style, Style.new())?
+    assert_eq(buf.cell(6, 2).unwrap().style, base.patch(absent))?
+    assert_eq(buf.cell(7, 3).unwrap().style, base.patch(alert))?
+
+    buf.reset()
+    Sparkline
+        .new()
+        .bars(samples[0..4])
+        .direction(RenderDirection.LeftToRight)
+        .max(8)
+        .absent_value_symbol("·")
+        .render(area, &mut buf)
+    assert_eq(buf.plain(), String.from(" ·  \n▄· █"))?
+}
+
+test "vertical bar groups share a scale and separate group labels from bar labels" {
+    let area = Rect.new(3, 5, 12, 4)
+    let mut buf = Buffer.empty(area)
+    BarChart
+        .new()
+        .bar_width(2)
+        .group_gap(2)
+        .data(BarGroup.new().label("East").bar(Bar.new("A", 4)).bar(Bar.new("B", 8)))
+        .data(BarGroup.new().label("Ignored"))
+        .data(BarGroup.new().label("West").bar(Bar.new("C", 2)).bar(Bar.new("D", 8)))
+        .render(area, &mut buf)
+    assert_eq(buf.plain(), String.from("   ██     ██\n██ ██  ▄▄ ██\nA  B   C  D \nEast   West "))?
+}
+
+test "horizontal bar groups combine with individual bars and use the group gap for labels" {
+    let area = Rect.new(0, 0, 6, 8)
+    let mut buf = Buffer.empty(area)
+    BarChart
+        .new()
+        .direction(Direction.Horizontal)
+        .bar_gap(0)
+        .group_gap(2)
+        .bar(Bar.new("A", 2))
+        .data(BarGroup.new().label("Set").bar(Bar.new("B", 8)).bar(Bar.new("C", 4)))
+        .bar(Bar.new("D", 6))
+        .render(area, &mut buf)
+    assert_eq(buf.plain(), String.from("A █   \n      \n      \nB ████\nC ██  \nSet   \n      \nD ███ "))?
+}
+
+test "chart legend anchors named datasets at all eight positions inside the plot" {
+    let area = Rect.new(3, 5, 9, 7)
+    let mut buf = Buffer.empty(area)
+    let points: [(f64, f64); 0] = []
+    let positions: [(LegendPosition, usize, usize); 8] = [
+        (LegendPosition.TopLeft, 4, 5),
+        (LegendPosition.Top, 7, 5),
+        (LegendPosition.TopRight, 11, 5),
+        (LegendPosition.Left, 4, 7),
+        (LegendPosition.Right, 11, 7),
+        (LegendPosition.BottomLeft, 4, 9),
+        (LegendPosition.Bottom, 7, 9),
+        (LegendPosition.BottomRight, 11, 9),
+    ]
+    let style = Style.new().fg(Color.Cyan)
+    for (position, x, y) in positions[0..8].iter() {
+        buf.reset()
+        let first = Dataset.new(points[0..0]).name("A").style(style)
+        let unnamed = Dataset.new(points[0..0])
+        let last = Dataset.new(points[0..0]).name("B")
+        Chart.new().legend_position(position).dataset(first).dataset(unnamed).dataset(last).render(area, &mut buf)
+        assert(buf.cell(x, y).unwrap().symbol() == "A")?
+        assert(buf.cell(x, y + 1).unwrap().symbol() == "B")?
+        assert_eq(buf.cell(x, y).unwrap().style, style)?
+    }
+
+    buf.reset()
+    Chart
+        .new()
+        .legend(false)
+        .legend_position(LegendPosition.BottomRight)
+        .dataset(Dataset.new(points[0..0]).name("A"))
+        .render(area, &mut buf)
+    assert(buf.cell(11, 10).unwrap().symbol() == " ")?
+}
+
+test "padded gauges clip labels and tracks to the inner rectangle" {
+    let area = Rect.new(2, 1, 10, 5)
+    let mut buf = Buffer.empty(area)
+    let accent = Style.new().fg(Color.Red)
+    LineGauge
+        .new()
+        .block(Block.bordered().padding(Padding.uniform(1)))
+        .label("x")
+        .label_style(accent)
+        .percent(50)
+        .symbols("+", ".")
+        .render(area, &mut buf)
+    assert_eq(buf.plain(), String.from("┌────────┐\n│        │\n│ x ++.. │\n│        │\n└────────┘"))?
+    assert_eq(buf.cell(4, 3).unwrap().style, accent)?
+    buf.reset()
+    Gauge
+        .new()
+        .block(Block.bordered())
+        .label("long label")
+        .label_style(accent)
+        .use_unicode(true)
+        .ratio(0.3125)
+        .render(area, &mut buf)
+    assert_eq(buf.plain(), String.from("┌────────┐\n│██▌     │\n│long lab│\n│██▌     │\n└────────┘"))?
+    assert_eq(buf.cell(10, 3).unwrap().style, accent)?
+}
+
+test "symbol sets and independent bar text stay in their slots" {
+    let area = Rect.new(0, 0, 8, 3)
+    let mut buf = Buffer.empty(area)
+    let samples = [SparklineBar.new(1), SparklineBar.missing(), SparklineBar.new(8)]
+    Sparkline
+        .new()
+        .block(Block.bordered())
+        .bar_set(BarSet.Ascii)
+        .bars(samples[0..3])
+        .absent_value_symbol("?")
+        .render(area, &mut buf)
+    assert_eq(buf.plain(), String.from("┌──────┐\n│#?#   │\n└──────┘"))?
+    buf.reset()
+    let accent = Style.new().fg(Color.Red)
+    BarChart
+        .new()
+        .block(Block.bordered())
+        .bar_width(3)
+        .bar(Bar.new("", 4).text_value("42%").value_style(accent))
+        .bar(Bar.new("", 8).text_value("high"))
+        .render(area, &mut buf)
+    assert_eq(buf.plain(), String.from("┌──────┐\n│42% hi│\n└──────┘"))?
+    assert_eq(buf.cell(1, 1).unwrap().style, accent)?
+    buf.reset()
+    BarChart
+        .new()
+        .direction(Direction.Horizontal)
+        .bar_set(BarSet.Ascii)
+        .bar(Bar.new("A", 8).text_value("ok"))
+        .render(area, &mut buf)
+    assert_eq(buf.plain(), String.from("A ok####\n        \n        "))?
+}
+
+test "axis alignment anchors rich labels and preserves chart background" {
+    let area = Rect.new(0, 0, 15, 5)
+    let accent = Style.new().fg(Color.Red)
+    let base = Style.new().bg(Color.Blue)
+    let positions: [(Alignment, usize, usize); 3] = [
+        (Alignment.Left, 0, 9),
+        (Alignment.Center, 1, 8),
+        (Alignment.Right, 2, 7),
+    ]
+    for (align, y_col, x_col) in positions[0..3].iter() {
+        let mut buf = Buffer.empty(area)
+        let title = Line.raw("time").style(accent)
+        let middle = Line.raw("mid").style(accent)
+        let x = Axis.new((0.0, 1.0)).labels_alignment(align).label("0").label_line(middle).label("1").title_line(title)
+        let y = Axis.new((0.0, 1.0)).labels_alignment(align).label("a").label("top")
+        Chart.new().style(base).x_axis(x).y_axis(y).render(area, &mut buf)
+        assert(buf.cell(y_col, 1).unwrap().symbol() == "a")?
+        assert(buf.cell(x_col, 3).unwrap().symbol() == "m")?
+        assert_eq(buf.cell(x_col, 3).unwrap().style, base.patch(accent))?
+        assert_eq(buf.cell(14, 4).unwrap().style, base.patch(accent))?
+        assert_eq(buf.cell(5, 0).unwrap().style, base)?
+    }
+}
+
+test "legend limits follow the inner plot on resize" {
+    let points: [(f64, f64); 0] = []
+    let first = Dataset.new(points[0..0]).name("abc")
+    let second = Dataset.new(points[0..0]).name("def")
+    let chart = Chart.new().block(Block.bordered()).legend_constraints(75, 50).dataset(first).dataset(second)
+    let sizes: [(usize, usize, str); 5] = [(6, 7, " "), (7, 6, " "), (7, 7, "c"), (8, 8, "c"), (3, 3, " ")]
+    for (w, h, symbol) in sizes[0..5].iter() {
+        let area = Rect.new(0, 0, w, h)
+        let mut buf = Buffer.empty(area)
+        chart.render_ref(area, &mut buf)
+        assert(buf.cell(w - 2, 1).unwrap().symbol() == symbol)?
+    }
+    let area = Rect.new(0, 0, 6, 5)
+    let mut buf = Buffer.empty(area)
+    Chart
+        .new()
+        .block(Block.bordered())
+        .x_axis(Axis.new((0.0, 1.0)).label_line(Line.raw("abcdef")))
+        .render(area, &mut buf)
+    assert_eq(buf.plain(), String.from("┌────┐\n││   │\n│└───│\n│ abc│\n└────┘"))?
+}
+
+test "line presets and invalid custom glyphs respect one-column tracks" {
+    let area = Rect.new(0, 0, 6, 3)
+    let mut buf = Buffer.empty(area)
+    LineGauge.new().label("x").line_set(LineSet.Ascii).percent(50).render(Rect.new(0, 0, 6, 1), &mut buf)
+    LineGauge.new().label("x").symbols("界", "").percent(50).render(Rect.new(0, 1, 6, 1), &mut buf)
+    LineGauge.new().label("oversized").render(Rect.new(0, 2, 6, 1), &mut buf)
+    assert_eq(buf.plain(), String.from("x ==--\nx ━━──\noversi"))?
+}

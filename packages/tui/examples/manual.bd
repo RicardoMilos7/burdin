@@ -1,0 +1,19 @@
+use tui.{DiffOption, Position, Rect, Style, Terminal, TestBackend}
+
+fn main(): Result<()> {
+    let mut screen = TestBackend.with_lines(["A...", "idle"], 1)
+    let mut terminal = Terminal.new(4, 2)
+    let frame = terminal.get_frame()
+    frame.buffer.set_string(0, 0, "X123", Style.new())
+    frame.buffer.set_diff_option(0, 0, DiffOption.Skip)
+    frame.buffer.set_string(0, 1, "busy", Style.new().bold())
+    frame.set_cursor_position(Position.new(3, 1))
+    terminal.flush_with(&mut screen)?
+    screen.assert_buffer_lines(["A123", "busy"])?
+    screen.assert_cursor_position(Option.Some(Position.new(3, 1)))?
+    let entry = TestBackend.with_lines(["done"])
+    screen.insert_before(Rect.new(0, 1, 4, 1), entry.buffer())
+    screen.assert_scrollback_lines(["A123"])?
+    println(screen.snapshot)
+    Result.Ok(())
+}

@@ -110,11 +110,11 @@ fn a_bare_official_item_is_imported_by_a_quick_fix() {
     let (uri, text) = client.open(&root.join("src/main.bd"));
     client.diagnostics(&uri, |_| true);
     let edited =
-        text.replace("    println(", "    let made = Client.new()\n    let other = Widget.new()\n    println(");
+        text.replace("    println(", "    let made = Client.new()\n    let widget = Widget.new()\n    let other = NoSuchOfficialItem.new()\n    println(");
     client.change(&uri, 2, &edited);
     let found = client.diagnostics(&uri, |p| p.get("version").as_i64() == Some(2));
     let codes: Vec<&str> = found.iter().map(|d| d.get("code").as_str().unwrap()).collect();
-    assert_eq!(codes, ["E0002", "E0002"]);
+    assert_eq!(codes, ["E0002", "E0002", "E0002"]);
 
     let line = edited.lines().position(|l| l.contains("Client.new()")).unwrap() as u32;
     let fixes = actions(&mut client, &uri, burdin_lsp::text::range_json(line, 16, line, 16), Some("quickfix"));
@@ -134,15 +134,19 @@ fn a_bare_official_item_is_imported_by_a_quick_fix() {
     let fixed = after(&client, &edited, &fixes[0]);
     assert!(fixed.starts_with("use util.twice\nuse http.Client\n"), "{fixed}");
 
-    let other = edited.lines().position(|l| l.contains("Widget.new()")).unwrap() as u32;
+    let widget = edited.lines().position(|l| l.contains("Widget.new()")).unwrap() as u32;
+    let widget_fixes =
+        actions(&mut client, &uri, burdin_lsp::text::range_json(widget, 18, widget, 18), Some("quickfix"));
+    assert!(widget_fixes.iter().any(|a| a.get("title").as_str() == Some("import `tui.Widget`")), "{widget_fixes:?}");
+    let other = edited.lines().position(|l| l.contains("NoSuchOfficialItem.new()")).unwrap() as u32;
     let none = actions(&mut client, &uri, burdin_lsp::text::range_json(other, 16, other, 16), Some("quickfix"));
     assert!(none.iter().all(|a| !a.get("title").as_str().unwrap().starts_with("import")), "{none:?}");
 
-    // The fix leaves only the unknown `Widget`, on the line the `use` moved down by one.
+    // The fix leaves the unknown `Widget` and `NoSuchOfficialItem`, on the line the `use` moved down by one.
     client.change(&uri, 3, &fixed);
     let left = client.diagnostics(&uri, |p| p.get("version").as_i64() == Some(3));
-    assert_eq!(left.len(), 1, "{:?}", left.iter().map(Json::to_text).collect::<Vec<_>>());
-    assert_eq!(left[0].at(&["range", "start", "line"]).as_i64(), Some(other as i64 + 1));
+    assert_eq!(left.len(), 2, "{:?}", left.iter().map(Json::to_text).collect::<Vec<_>>());
+    assert_eq!(left[1].at(&["range", "start", "line"]).as_i64(), Some(other as i64 + 1));
     assert_eq!(client.shutdown(), 0);
 }
 

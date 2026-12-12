@@ -1,0 +1,40 @@
+//@ run
+//> ┌Jobs────┐
+//> │  Build │
+//> │> Test  │
+//> └────────┘
+//> unchanged: true
+
+// TUI1–TUI4. Replay a split Down key and render the new selection without a console.
+use tui.{Block, Frame, Input, InputParser, KeyCode, Line, ListState, ListView, Terminal}
+
+fn main() {
+    let mut keys = InputParser.new()
+    let prefix: [u8; 2] = [27, 91]
+    assert(keys.feed(prefix[0..2]).is_empty())
+    let mut state = ListState.new()
+    state.select_first()
+    for event in keys.feed("B".as_bytes()).into_iter() {
+        if let Input.Key(key) = event {
+            if key.code == KeyCode.Down {
+                state.select_next()
+            }
+        }
+    }
+    let view = ListView
+        .new(List.from([Line.raw("Build"), Line.raw("Test")]))
+        .block(Block.bordered().title("Jobs"))
+        .highlight_symbol("> ")
+    let mut term = Terminal.new(10, 4)
+    for pass in 0..2 {
+        let changes = term.draw(|frame: &mut Frame| {
+            let area = frame.area()
+            frame.render_stateful_widget_ref(&view, area, &mut state)
+        })
+        if pass == 0 {
+            println(term.current_buffer().plain())
+        } else {
+            println("unchanged: {}", changes.is_empty())
+        }
+    }
+}

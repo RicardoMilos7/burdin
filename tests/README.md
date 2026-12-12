@@ -69,6 +69,7 @@ tests/
                        mutual TLS, truncation, timeouts; its test certificates are committed under `src/certs` and made
                        by `tests/tls/regenerate.py`); needs OpenSSL's development files installed (`libssl-dev`,
                        `brew install openssl@3`)
+  s3_tui/              stage 3: replay terminal input, render a selected row, and compare consecutive frames (spec/tui.md)
   s3_db/               stage 3: the database packages (spec/databases.md): `s3_db/drivers` runs SQLite end to end
                        through a pool, and the postgres and mysql drivers against scripted servers in the same program
                        (logins with known password hashes, the extended protocol and its statement cache, result sets,

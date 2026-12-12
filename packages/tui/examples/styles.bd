@@ -1,0 +1,19 @@
+use tui.{Block, Buffer, Color, Gauge, Line, Palette, Paragraph, Rect, Span, Style, Styled, Text, Widget}
+
+fn themed<T: Styled>(item: T, palette: Palette): T {
+    item.with_style(palette.base())
+}
+
+fn main() {
+    let palette = Palette.dark()
+    let accent = Color.parse("#42dbba") orelse palette.accent
+    let ink = Style.new().bold().underlined().underline_color(accent)
+    let label = Span.raw("Ready").with_style(ink)
+    let line = Line.from_span(label).with_style(Style.new().green())
+    let body = Text.from_line(line).with_style(Style.new().not_bold())
+    let mut buffer = Buffer.empty(Rect.new(0, 0, 9, 4))
+    let panel = themed(Block.bordered(), palette)
+    themed(Paragraph.from_text(body), palette).block(panel).render(Rect.new(0, 0, 9, 3), &mut buffer)
+    themed(Gauge.new(), palette).render(Rect.new(0, 3, 9, 1), &mut buffer)
+    println(buffer.plain())
+}

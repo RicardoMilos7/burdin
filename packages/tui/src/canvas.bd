@@ -1,0 +1,497 @@
+/// A coordinate canvas for vector shapes, world coastlines, and text.
+priv use buffer.Buffer
+priv use layout.Rect
+priv use style.{Color, Style}
+priv use widget.{Widget, WidgetRef}
+priv use widgets.Block
+priv use world_detail.DETAIL
+priv use world_outline.{COASTLINE, COASTLINE_BREAK}
+
+/// The terminal glyph used to plot data in each cell.
+enum Marker : Copy, Eq {
+    Dot,
+    Block,
+    Bar,
+    Braille,
+    HalfBlock,
+}
+
+Marker {
+    priv fn resolution(self): (usize, usize) {
+        match self {
+            Marker.Braille => (2, 4),
+            Marker.HalfBlock => (1, 2),
+            _ => (1, 1),
+        }
+    }
+
+    priv fn bit(self, x: usize, y: usize): u32 {
+        match self {
+            Marker.Braille => {
+                let dots = [(1 as u32), 8, 2, 16, 4, 32, 64, 128]
+                dots[y * 2 + x]
+            }
+            Marker.HalfBlock => (1 as u32) << (y as u32),
+            _ => 1,
+        }
+    }
+}
+
+/// A reusable drawing recorded into the same coordinate system as built-in primitives.
+interface Shape {
+    fn draw(&self, canvas: &mut Canvas)
+}
+
+enum MapResolution : Copy, Eq {
+    Low,
+    High,
+}
+
+priv enum Command {
+    Point(f64, f64, Style),
+    Line(f64, f64, f64, f64, Style),
+    Rectangle(f64, f64, f64, f64, Style),
+    Circle(f64, f64, f64, Style),
+    WorldMap(Style),
+    Layer,
+    Label(f64, f64, String, Style),
+}
+
+/// Plot primitives into a rectangular viewport. X increases to the right and Y increases upward.
+struct Canvas {
+    priv x_bounds: (f64, f64),
+    priv y_bounds: (f64, f64),
+    priv marker: Marker,
+    priv panel: Option<Block>,
+    priv background: Option<Color>,
+    priv detail: MapResolution,
+    priv shapes: List<Command>,
+}
+
+Canvas {
+    /// Bounds are inclusive and must be finite and strictly increasing.
+    fn new(x_bounds: (f64, f64), y_bounds: (f64, f64)): Canvas {
+        Canvas {
+            x_bounds: x_bounds,
+            y_bounds: y_bounds,
+            marker: Marker.Braille,
+            panel: Option.None,
+            background: Option.None,
+            detail: MapResolution.Low,
+            shapes: List<Command>.new(),
+        }
+    }
+
+    fn draw<S: Shape>(&mut self, shape: &S) {
+        shape.draw(&mut *self)
+    }
+
+    fn background(self, color: Color): Canvas {
+        Canvas { background: Option.Some(color), ..self }
+    }
+
+    fn block(self, panel: Block): Canvas {
+        Canvas { panel: Option.Some(panel), ..self }
+    }
+
+    fn map_resolution(self, detail: MapResolution): Canvas {
+        Canvas { detail: detail, ..self }
+    }
+
+    fn marker(self, marker: Marker): Canvas {
+        let mut canvas = self
+        canvas.marker = marker
+        canvas
+    }
+
+    fn point(&mut self, x: f64, y: f64, style: Style) {
+        self.shapes.push(Command.Point(x, y, style))
+    }
+
+    fn line(&mut self, x0: f64, y0: f64, x1: f64, y1: f64, style: Style) {
+        self.shapes.push(Command.Line(x0, y0, x1, y1, style))
+    }
+
+    /// Draw an outline between opposite corners.
+    fn rectangle(&mut self, x0: f64, y0: f64, x1: f64, y1: f64, style: Style) {
+        self.shapes.push(Command.Rectangle(x0, y0, x1, y1, style))
+    }
+
+    /// Draw a circle in data coordinates. The two axes may have different terminal scales.
+    fn circle(&mut self, x: f64, y: f64, radius: f64, style: Style) {
+        self.shapes.push(Command.Circle(x, y, radius, style))
+    }
+
+    /// Draw a simplified world coastline. X is longitude and Y is latitude, in degrees.
+    fn world_map(&mut self, style: Style) {
+        self.shapes.push(Command.WorldMap(style))
+    }
+
+    /// Finish the current geometry layer. The next layer replaces any cells it touches.
+    fn layer(&mut self) {
+        self.shapes.push(Command.Layer)
+    }
+
+    /// Place text over the drawing, clipped to the right edge of the viewport.
+    fn label(&mut self, x: f64, y: f64, text: str, style: Style) {
+        self.shapes.push(Command.Label(x, y, String.from(text), style))
+    }
+}
+
+Canvas : Widget {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        self.render_ref(area, buf)
+    }
+}
+
+Canvas : WidgetRef {
+    fn render_ref(&self, area: Rect, buf: &mut Buffer) {
+        let mut area = area.intersection(buf.area)
+        if let Option.Some(panel) = self.panel {
+            panel.render_ref(area, &mut *buf)
+            area = panel.inner(area)
+        }
+        if let Option.Some(color) = self.background {
+            buf.clear(area)
+            buf.set_style(area, Style.new().bg(color))
+        }
+        if area.width == 0 || area.height == 0 || !valid_bounds(self.x_bounds) || !valid_bounds(self.y_bounds) {
+            return
+        }
+        let (cell_width, cell_height) = self.marker.resolution()
+        let count = area.width * area.height
+        let mut cells = List<PlotCell>.with_capacity(count)
+        for _ in 0..count {
+            cells.push(PlotCell { mask: 0, style: Style.new() })
+        }
+        let mut plot = Plot {
+            area: area,
+            marker: self.marker,
+            x_bounds: self.x_bounds,
+            y_bounds: self.y_bounds,
+            width: area.width * cell_width,
+            height: area.height * cell_height,
+            cells: cells,
+        }
+        for shape in self.shapes.iter() {
+            match shape {
+                Command.Point(x, y, style) => plot.point(x, y, style),
+                Command.Line(x0, y0, x1, y1, style) => plot.line(x0, y0, x1, y1, style),
+                Command.Rectangle(x0, y0, x1, y1, style) => {
+                    plot.line(x0, y0, x1, y0, style)
+                    plot.line(x1, y0, x1, y1, style)
+                    plot.line(x1, y1, x0, y1, style)
+                    plot.line(x0, y1, x0, y0, style)
+                }
+                Command.Circle(x, y, radius, style) => plot.circle(x, y, radius, style),
+                Command.WorldMap(style) => plot.world_map(style, self.detail),
+                Command.Layer => plot.flush(&mut *buf),
+                Command.Label(_, _, _, _) => {}
+            }
+        }
+        plot.flush(&mut *buf)
+        for shape in self.shapes.iter() {
+            if let Command.Label(x, y, label, style) = shape {
+                if let Option.Some((px, py)) = plot.pixel(x, y) {
+                    let col = px / cell_width
+                    buf.set_stringn(area.x + col, area.y + py / cell_height, label, area.width - col, style)
+                }
+            }
+        }
+    }
+}
+
+priv struct PlotCell : Copy {
+    mask: u32,
+    style: Style,
+}
+
+priv struct Plot {
+    area: Rect,
+    marker: Marker,
+    x_bounds: (f64, f64),
+    y_bounds: (f64, f64),
+    width: usize,
+    height: usize,
+    cells: List<PlotCell>,
+}
+
+fn valid_bounds(bounds: (f64, f64)): bool {
+    bounds.0.is_finite() && bounds.1.is_finite() && bounds.0 < bounds.1
+}
+
+priv fn fraction(value: f64, bounds: (f64, f64)): f64 {
+    let span = bounds.1 - bounds.0
+    let offset = value - bounds.0
+    if span.is_finite() && offset.is_finite() {
+        offset / span
+    } else {
+        (value * 0.5 - bounds.0 * 0.5) / (bounds.1 * 0.5 - bounds.0 * 0.5)
+    }
+}
+
+priv fn pixel_offset(fraction: f64, size: usize): usize {
+    (fraction * ((size - 1) as f64)).round() as usize
+}
+
+/// Intersect the interval of segment parameters with one axis of the normalized viewport.
+priv fn clip_axis(start: f64, delta: f64, interval: (f64, f64)): Option<(f64, f64)> {
+    if delta == 0.0 {
+        return if start >= 0.0 && start <= 1.0 { Option.Some(interval) } else { Option.None }
+    }
+    let a = -start / delta
+    let b = (1.0 - start) / delta
+    let lo = interval.0.max(a.min(b))
+    let hi = interval.1.min(a.max(b))
+    if lo <= hi {
+        Option.Some((lo, hi))
+    } else {
+        Option.None
+    }
+}
+
+Plot {
+    fn pixel(&self, x: f64, y: f64): Option<(usize, usize)> {
+        if !x.is_finite()
+            || !y.is_finite()
+            || x < self.x_bounds.0
+            || x > self.x_bounds.1
+            || y < self.y_bounds.0
+            || y > self.y_bounds.1 {
+            return Option.None
+        }
+        Option.Some(
+            (
+                pixel_offset(fraction(x, self.x_bounds), self.width),
+                pixel_offset(1.0 - fraction(y, self.y_bounds), self.height),
+            ),
+        )
+    }
+
+    fn dot(&mut self, x: usize, y: usize, style: Style) {
+        let (w, h) = self.marker.resolution()
+        let index = y / h * self.area.width + x / w
+        let cell = self.cells[index]
+        self.cells[index] = PlotCell { mask: cell.mask | self.marker.bit(x % w, y % h), style: style }
+    }
+
+    fn point(&mut self, x: f64, y: f64, style: Style) {
+        if let Option.Some((px, py)) = self.pixel(x, y) {
+            self.dot(px, py, style)
+        }
+    }
+
+    fn line(&mut self, x0: f64, y0: f64, x1: f64, y1: f64, style: Style) {
+        let x = fraction(x0, self.x_bounds)
+        let y = fraction(y0, self.y_bounds)
+        let dx = fraction(x1, self.x_bounds) - x
+        let dy = fraction(y1, self.y_bounds) - y
+        if !x.is_finite() || !y.is_finite() || !dx.is_finite() || !dy.is_finite() {
+            return
+        }
+        if let Option.Some(x_interval) = clip_axis(x, dx, (0.0, 1.0)) {
+            if let Option.Some((start, end)) = clip_axis(y, dy, x_interval) {
+                let ax = pixel_offset((x + start * dx).clamp(0.0, 1.0), self.width)
+                let ay = pixel_offset((1.0 - y - start * dy).clamp(0.0, 1.0), self.height)
+                let bx = pixel_offset((x + end * dx).clamp(0.0, 1.0), self.width)
+                let by = pixel_offset((1.0 - y - end * dy).clamp(0.0, 1.0), self.height)
+                self.segment(ax as i64, ay as i64, bx as i64, by as i64, style)
+            }
+        }
+    }
+
+    /// Integer Bresenham rasterization after clipping to the visible grid.
+    fn segment(&mut self, x0: i64, y0: i64, x1: i64, y1: i64, style: Style) {
+        let mut x = x0
+        let mut y = y0
+        let dx = (x1 - x0).abs()
+        let dy = -(y1 - y0).abs()
+        let sx: i64 = if x0 < x1 { 1 } else { -1 }
+        let sy: i64 = if y0 < y1 { 1 } else { -1 }
+        let mut decision = dx + dy
+        while true {
+            self.dot(x as usize, y as usize, style)
+            if x == x1 && y == y1 {
+                break
+            }
+            let twice = 2 * decision
+            if twice >= dy {
+                decision += dy
+                x += sx
+            }
+            if twice <= dx {
+                decision += dx
+                y += sy
+            }
+        }
+    }
+
+    fn circle(&mut self, x: f64, y: f64, radius: f64, style: Style) {
+        if !x.is_finite() || !y.is_finite() || !radius.is_finite() || radius < 0.0 {
+            return
+        }
+        if radius == 0.0 {
+            self.point(x, y, style)
+            return
+        }
+        // Sample both axes so steep and shallow arcs receive a dot per visible row or column.
+        for col in 0..self.width {
+            let t = (col as f64) / (self.width.saturating_sub(1).max(1) as f64)
+            let px = self.x_bounds.0 * (1.0 - t) + self.x_bounds.1 * t
+            let dx = (px - x) / radius
+            if dx.abs() <= 1.0 {
+                let dy = (1.0 - dx * dx).sqrt() * radius
+                self.point(px, y + dy, style)
+                self.point(px, y - dy, style)
+            }
+        }
+        for row in 0..self.height {
+            let t = (row as f64) / (self.height.saturating_sub(1).max(1) as f64)
+            let py = self.y_bounds.0 * (1.0 - t) + self.y_bounds.1 * t
+            let dy = (py - y) / radius
+            if dy.abs() <= 1.0 {
+                let dx = (1.0 - dy * dy).sqrt() * radius
+                self.point(x + dx, py, style)
+                self.point(x - dx, py, style)
+            }
+        }
+        self.point(x - radius, y, style)
+        self.point(x + radius, y, style)
+        self.point(x, y - radius, style)
+        self.point(x, y + radius, style)
+    }
+
+    fn world_map(&mut self, style: Style, detail: MapResolution) {
+        match detail {
+            MapResolution.Low => self.coast(COASTLINE[0..979], 1.0, style),
+            MapResolution.High => self.coast(DETAIL[0..2087], 10.0, style),
+        }
+    }
+
+    fn coast(&mut self, coastline: [(i16, i16)], scale: f64, style: Style) {
+        let mut previous: Option<(f64, f64)> = Option.None
+        for point in coastline.iter() {
+            if point.0 as f64 == COASTLINE_BREAK as f64 * scale {
+                previous = Option.None
+                continue
+            }
+            let x = point.0 as f64 / scale
+            let y = point.1 as f64 / scale
+            if let Option.Some((px, py)) = previous {
+                self.line(px, py, x, y, style)
+            }
+            previous = Option.Some((x, y))
+        }
+    }
+
+    fn flush(&mut self, buf: &mut Buffer) {
+        for row in 0..self.area.height {
+            for col in 0..self.area.width {
+                let index = row * self.area.width + col
+                let cell = self.cells[index]
+                if cell.mask == 0 {
+                    continue
+                }
+                let glyph = match self.marker {
+                    Marker.Dot => '•',
+                    Marker.Block => '█',
+                    Marker.Bar => '▄',
+                    Marker.Braille => (0x2800 + cell.mask).to_char().unwrap(),
+                    Marker.HalfBlock => if cell.mask == 3 { '█' } else if cell.mask == 1 { '▀' } else { '▄' }
+                }
+                let text = format("{glyph}")
+                buf.set_string(self.area.x + col, self.area.y + row, text, cell.style)
+                self.cells[index] = PlotCell { mask: 0, style: Style.new() }
+            }
+        }
+    }
+}
+
+test "canvas braille combines dots and labels stay inside the plot" {
+    let area = Rect.new(1, 1, 2, 1)
+    let mut buf = Buffer.empty(Rect.new(0, 0, 4, 3))
+    let mut canvas = Canvas.new((0.0, 3.0), (0.0, 3.0))
+    let style = Style.new()
+    canvas.point(0.0, 3.0, style)
+    canvas.point(1.0, 0.0, style)
+    canvas.point(-1.0, 2.0, style)
+    canvas.label(3.0, 1.0, "OK", style)
+    canvas.render(area, &mut buf)
+    assert_eq(buf.plain(), String.from("    \n ⢁O \n    "))?
+}
+
+test "canvas clips crossing lines and draws outlines" {
+    let area = Rect.new(0, 0, 5, 5)
+    let mut buf = Buffer.empty(area)
+    let mut canvas = Canvas.new((0.0, 4.0), (0.0, 4.0)).marker(Marker.Dot)
+    let style = Style.new()
+    canvas.rectangle(1.0, 1.0, 3.0, 3.0, style)
+    canvas.line(-20.0, 2.0, 20.0, 2.0, style)
+    canvas.render(area, &mut buf)
+    assert_eq(buf.plain(), String.from("     \n ••• \n•••••\n ••• \n     "))?
+}
+
+test "canvas plots the cardinal points of a circle and both half blocks" {
+    let area = Rect.new(0, 0, 3, 3)
+    let mut buf = Buffer.empty(area)
+    let mut circle = Canvas.new((0.0, 2.0), (0.0, 2.0)).marker(Marker.Block)
+    circle.circle(1.0, 1.0, 1.0, Style.new())
+    circle.render(area, &mut buf)
+    assert_eq(buf.plain(), String.from(" █ \n█ █\n █ "))?
+    let cell = Rect.new(0, 0, 1, 1)
+    let mut halves = Buffer.empty(cell)
+    let mut canvas = Canvas.new((0.0, 1.0), (0.0, 1.0)).marker(Marker.HalfBlock)
+    canvas.point(0.0, 0.0, Style.new())
+    canvas.point(0.0, 1.0, Style.new())
+    canvas.render(cell, &mut halves)
+    assert_eq(halves.plain(), String.from("█"))?
+}
+
+test "canvas layers replace touched masks, preserve other cells and keep labels on top" {
+    let area = Rect.new(0, 0, 3, 1)
+    let mut buf = Buffer.empty(area)
+    let mut canvas = Canvas.new((0.0, 2.0), (0.0, 1.0)).marker(Marker.HalfBlock)
+    let style = Style.new()
+    canvas.label(2.0, 1.0, "X", style)
+    canvas.line(0.0, 1.0, 2.0, 1.0, style)
+    canvas.layer()
+    canvas.point(0.0, 0.0, style)
+    canvas.point(2.0, 0.0, style)
+    canvas.render_ref(area, &mut buf)
+    assert_eq(buf.plain(), String.from("▄▀X"))?
+    let mut again = Buffer.empty(area)
+    canvas.render_ref(area, &mut again)
+    assert_eq(again.plain(), buf.plain())?
+}
+
+test "world map clips the Irish coast and leaves the open Atlantic blank" {
+    let area = Rect.new(0, 0, 3, 1)
+    let mut buf = Buffer.empty(area)
+    let mut coast = Canvas.new((-11.0, -9.0), (51.9, 52.1)).marker(Marker.Dot)
+    coast.world_map(Style.new())
+    coast.render(area, &mut buf)
+    assert_eq(buf.plain(), String.from(" • "))?
+    let mut ocean = Canvas.new((-40.0, -35.0), (24.0, 29.0))
+    ocean.world_map(Style.new())
+    ocean.render(area, &mut buf)
+    assert_eq(buf.plain(), String.from(" • "))?
+}
+
+test "canvas background clears only the block interior under shapes and labels" {
+    let area = Rect.new(0, 0, 5, 3)
+    let mut buf = Buffer.empty(area)
+    buf.set_string(1, 1, "old", Style.new())
+    let mut canvas = Canvas
+        .new((0.0, 2.0), (0.0, 1.0))
+        .marker(Marker.Dot)
+        .background(Color.Blue)
+        .block(Block.bordered())
+    canvas.point(0.0, 0.0, Style.new())
+    canvas.label(2.0, 0.0, "ab", Style.new())
+    canvas.render(area, &mut buf)
+    assert_eq(buf.plain(), String.from("┌───┐\n│• a│\n└───┘"))?
+    for x in 1..(4 as usize) {
+        assert_eq(buf.cell(x, 1).unwrap().style, Style.new().bg(Color.Blue))?
+    }
+    assert_eq(buf.cell(0, 1).unwrap().style, Style.new())?
+}

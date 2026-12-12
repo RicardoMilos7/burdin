@@ -1,0 +1,47 @@
+// Run this from an interactive terminal. Press Esc or Ctrl-C to exit.
+use std.task.spawn
+use std.time.Duration
+
+use tui.{Event, Events, Input, KeyCode, Session, TerminalError}
+
+fn main(): Result<()> {
+    run()?
+    Result.Ok(())
+}
+
+fn run(): Result<(), TerminalError> {
+    let session = Session.open()?
+    let events = Events<String>.start(session, Option.Some(Duration.from_millis(250)))
+    let sender = events.sender()
+    let worker = spawn(|| {
+        let _ = sender.send(String.from("Application task sent a message"))
+    })
+
+    let mut ticks: usize = 0
+    events.session().write("Press Esc or Ctrl-C to exit")?
+    while let Option.Some(event) = events.next() {
+        let message = match event {
+            Event.Input(Input.Key(key)) => {
+                if key.code == KeyCode.Escape || (key.modifiers.control && key.code == KeyCode.Char('c')) {
+                    break
+                }
+                format("Key: {key:?}")
+            }
+            Event.Input(input) => format("Input: {input:?}"),
+            Event.Resize(size) => format("Viewport: {size.width} × {size.height}"),
+            Event.Tick => {
+                ticks = ticks + 1
+                format("Tick {ticks}")
+            }
+            Event.Message(text) => text,
+            Event.InputError(failure) => return Result.Err(failure),
+        }
+        let esc = (27 as u32).to_char().unwrap()
+        events.session().move_to(0, 2)?
+        // Debug formatting keeps terminal control characters in incoming text inert.
+        events.session().write("{esc}[2K{message}")?
+    }
+    events.shutdown()
+    worker.join()
+    Result.Ok(())
+}

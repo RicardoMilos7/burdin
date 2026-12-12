@@ -1,0 +1,21 @@
+// Append a build message above a status line on the main screen.
+use tui.{Frame, Line, Session, Terminal, Viewport}
+
+fn main(): Result<()> {
+    let session = Session.open_inline()?
+    let mut term = Terminal.with_viewport(0, 0, Viewport.Inline(1))
+    term.draw_on(&session, |f: &mut Frame| {
+        let area = f.area()
+        f.render_widget(Line.raw("Building"), area)
+    })?
+    let entry = term.insert_before(1, |f: &mut Frame| {
+        let area = f.area()
+        f.render_widget(Line.raw("Compiled 3 modules"), area)
+    })
+    session.write(entry)?
+    term.draw_on(&session, |f: &mut Frame| {
+        let area = f.area()
+        f.render_widget(Line.raw("Finished"), area)
+    })?
+    Result.Ok(())
+}
