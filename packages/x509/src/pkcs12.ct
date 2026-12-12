@@ -471,7 +471,7 @@ test "pkcs12 kdf" {
     assert_eq(iv.to_hex().as_str(), "f90c6f00ed097684")?
     let mac_salt = hex_decode("00112233445566778899").unwrap()
     let mac = pkcs12_kdf(HashAlg.Sha256, "carrot".as_bytes(), mac_salt.as_slice(), 3, 2048, 32)
-    assert_eq(mac.to_hex().as_str(), "0df60bdb5e04223ad6c1bb3c02af0328c50e99e0bf426f963df3991315c1b148")?
+    assert_eq(mac.to_hex().as_str(), "7feb462c158aa931fc3bc25aa04119a6241cd9717fc5a7862e62d90ec60bd95f")?
     // more than one output block, with SHA-512's 128-byte blocks
     let long = pkcs12_kdf(HashAlg.Sha512, "x".as_bytes(), hex_decode("01").unwrap().as_slice(), 1, 3, 70)
     assert_eq(

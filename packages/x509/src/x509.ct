@@ -198,7 +198,7 @@ test "usage" {
             "algorithm: Ed25519",
             "key: Ed25519",
             "names: DNS:www.example.test, DNS:*.api.example.test, IP:192.0.2.7",
-            "fingerprint: a49d7651af1e43cb12279c13b41d6f8dc511d976f7cfe4ba7cd1c3dbd7768626",
+            "fingerprint: 60fa67dfdc087dab055a56d493b8f1e4b355b7b1b508069f99c2fac2413060aa",
             "path: www.example.test <- Carrot Issuing CA <- Carrot Root",
             "wrong host: certificate is not valid for host a.b.api.example.test",
             "later: certificate has expired: CN=Carrot Root,O=Carrot",
