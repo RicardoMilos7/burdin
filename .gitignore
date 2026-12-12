@@ -14,6 +14,7 @@
 *.lib
 *.ll
 !crates/carrot_codegen/src/taskrt/*.ll
+!crates/carrot_codegen/src/profrt/*.ll
 *.bc
 
 # Files the tests create in their working directory
