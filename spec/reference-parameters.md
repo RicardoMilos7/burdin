@@ -55,6 +55,10 @@ collection element of a concrete type, and a `static` may not be a reference or 
 generic type instantiated with a view (`Option<&T>`, `Chars<str>`) keeps the rules of SC3 and RT6. Nothing in this
 decision adds lifetime annotations, and the checker stays local to one function body.
 
+This is final for cursor-shaped code too (issue #1413): a lexer, a parser, or a pass over a table gets no lifetimes,
+no reference fields, and no new view type. It takes its input as a parameter and records positions as ids and spans.
+The generic instance of SC3 (`Cursor<str>`) stays as it is, a second-class value that cannot be stored.
+
 **BP6 `str` and `[T]`.** `str` and `[T]` are already borrowed view types: second-class, `Copy`, and written without
 `&` (RF4); `String` and `List<T>` (or an array) are the owned forms. They keep their spelling: `s: str` is a borrowed
 string slice, the counterpart of Rust's `&str`, and `xs: [T]` of `&[T]`. A `&str` is a reference to a view and is never

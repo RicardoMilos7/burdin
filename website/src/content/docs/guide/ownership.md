@@ -190,8 +190,8 @@ value into a plain `let` and use that.
 
 ## Views: str and slices
 
-`str` and `[T]` are views. They look at text or elements owned somewhere else, and they cannot be stored in a struct or
-returned from a function that has no owner for them. References follow the same rule. A function may return a view or a
+`str` and `[T]` are views. They look at text or elements owned somewhere else, and they cannot be written as the type of
+a struct field or an enum payload, or returned from a function that has no owner for them. References follow the same rule. A function may return a view or a
 reference derived from one of its borrowed parameters:
 
 ```carrot
@@ -232,6 +232,73 @@ note: for an explanation of an error code, run `carrot explain <code>`
 The fix is to return an owned `String`, which you build from the two inputs, or to take the inputs one at a time. A
 reference to a local variable, or to a parameter the function owns, cannot be returned at all, because the value is
 dropped when the function returns. The compiler reports that as E0122.
+
+## Cursors over borrowed input
+
+Carrot has no lifetimes, so a struct or an enum has no reference fields: `text: str` or `tokens: &List<Token>` in a
+declaration is error E0120. A lexer, a parser, or any other cursor keeps its *position*, takes the input as a parameter,
+and describes what it found with a span, a pair of offsets into that input:
+
+```carrot
+struct Span: Copy, Clone {
+    start: usize
+    end: usize
+}
+
+struct Lexer {
+    pos: usize
+}
+
+fn Lexer.next_word(&mut self, src: str): Option<Span> {
+    let bytes = src.as_bytes()
+    while self.pos < bytes.len() && bytes[self.pos] == 32 {
+        self.pos = self.pos + 1
+    }
+    if self.pos == bytes.len() {
+        return Option.None
+    }
+    let start = self.pos
+    while self.pos < bytes.len() && bytes[self.pos] != 32 {
+        self.pos = self.pos + 1
+    }
+    Option.Some(Span { start: start, end: self.pos })
+}
+
+fn main() {
+    let src = String.from("let x = 1")
+    let mut lexer = Lexer { pos: 0 }
+    let mut words: List<Span> = List.new()
+    while let Option.Some(span) = lexer.next_word(src) {
+        words.push(span)
+    }
+    for w in words {
+        println(src[w.start..w.end])
+    }
+}
+```
+
+Spans and ids (an index into a `List`) are plain values: they can be stored, returned, and collected, and they do not
+keep the input borrowed.
+
+A generic struct can hold a view for a shorter job. `Cursor<str>` is then a view itself: it works as a local, a parameter,
+or a return value, but it cannot be stored in a field with that type or in a collection.
+
+```carrot
+struct Cursor<S> {
+    src: S
+    pos: usize
+}
+
+fn start(src: str): Cursor<str> {
+    Cursor { src: src, pos: 0 }
+}
+
+fn main() {
+    let text = String.from("abc")
+    let c = start(text)
+    println("{c.pos} {c.src}")
+}
+```
 
 ## Drops
 
