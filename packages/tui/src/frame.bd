@@ -1,0 +1,383 @@
+priv use buffer.Buffer
+priv use layout.{Position, Rect, Size}
+priv use terminal.{Session, TerminalError}
+priv use widget.{StatefulWidget, StatefulWidgetRef, Widget, WidgetRef}
+
+/// Where to paint within the terminal. Inline reserves the bottom rows.
+enum Viewport : Copy, Clone, Eq, Debug {
+    Fullscreen,
+    Inline(usize),
+    Fixed(Rect),
+}
+
+Viewport {
+    fn area(self, screen: Rect): Rect {
+        match self {
+            Viewport.Fullscreen => screen,
+            Viewport.Inline(rows) => Rect.new(
+                screen.x,
+                screen.y + screen.height.saturating_sub(rows),
+                screen.width,
+                rows.min(screen.height),
+            ),
+            Viewport.Fixed(rect) => screen.intersection(rect),
+        }
+    }
+}
+
+/// A fresh drawing surface. Only the buffer contents and requested cursor are presented.
+struct Frame {
+    buffer: Buffer,
+    priv number: usize,
+    priv cursor: Option<Position>,
+}
+
+Frame {
+    fn area(&self): Rect {
+        self.buffer.area
+    }
+    fn count(&self): usize {
+        self.number
+    }
+    fn render_widget<W: Widget>(&mut self, component: W, area: Rect) {
+        component.render(area, &mut self.buffer)
+    }
+    fn render_stateful_widget<S, W: StatefulWidget<S>>(&mut self, component: W, area: Rect, state: &mut S) {
+        component.render_stateful(area, &mut self.buffer, &mut *state)
+    }
+    fn render_widget_ref<W: WidgetRef>(&mut self, component: &W, area: Rect) {
+        component.render_ref(area, &mut self.buffer)
+    }
+    fn render_stateful_widget_ref<S, W: StatefulWidgetRef<S>>(&mut self, component: &W, area: Rect, state: &mut S) {
+        component.render_stateful_ref(area, &mut self.buffer, &mut *state)
+    }
+    /// Request a visible cursor for this frame only.
+    fn set_cursor_position(&mut self, point: Position) {
+        self.cursor = if self.area().contains(point) { Option.Some(point) } else { Option.None }
+    }
+}
+
+/// A custom output target. Commit the complete surface or write the ANSI delta.
+interface Backend {
+    fn dimensions(&self): Size
+    fn present(&mut self, surface: &Buffer, delta: str, cursor: Option<Position>): Result<(), TerminalError>
+}
+
+priv use test_backend.TestBackend
+
+/// Two reusable buffers. The first draw and each resize repaint the viewport.
+struct Terminal {
+    priv front: Buffer,
+    priv back: Frame,
+    priv viewport: Viewport,
+    priv invalid: bool,
+    priv cursor: Option<Position>,
+}
+
+Terminal {
+    fn new(width: usize, height: usize): Terminal {
+        Terminal.with_viewport(width, height, Viewport.Fullscreen)
+    }
+    fn with_viewport(width: usize, height: usize, viewport: Viewport): Terminal {
+        let area = viewport.area(Rect.new(0, 0, width, height))
+        Terminal {
+            front: Buffer.empty(area),
+            back: Frame { buffer: Buffer.empty(area), number: 0, cursor: Option.None },
+            viewport: viewport,
+            invalid: true,
+            cursor: Option.None,
+        }
+    }
+    fn area(&self): Rect {
+        self.front.area
+    }
+    fn current_buffer(&self): &Buffer {
+        &self.front
+    }
+    fn frame_count(&self): usize {
+        self.back.number
+    }
+    fn resize(&mut self, width: usize, height: usize) {
+        let area = self.viewport.area(Rect.new(0, 0, width, height))
+        if area != self.front.area {
+            self.front = Buffer.empty(area)
+            self.back.buffer = Buffer.empty(area)
+            self.back.cursor = Option.None
+            self.invalid = true
+        }
+    }
+    /// Force a full repaint after another writer changes the screen.
+    fn invalidate(&mut self) {
+        self.invalid = true
+    }
+
+    /// Render to an ANSI string. An unchanged frame emits no bytes.
+    fn draw<F: FnMut(&mut Frame)>(&mut self, render: F): String {
+        self.begin()
+        let mut render = render
+        render(&mut self.back)
+        self.finish()
+    }
+
+    /// Keep the last completed buffer and frame number if rendering fails.
+    fn try_draw<E, F: FnMut(&mut Frame): Result<(), E>>(&mut self, render: F): Result<String, E> {
+        self.begin()
+        let mut render = render
+        render(&mut self.back)?
+        Result.Ok(self.finish())
+    }
+
+    priv fn begin(&mut self) {
+        self.back.buffer.reset()
+        self.back.cursor = Option.None
+    }
+
+    /// Reset the pending frame and borrow it for manual rendering.
+    fn get_frame(&mut self): &mut Frame {
+        self.begin()
+        &mut self.back
+    }
+
+    /// Build the pending update without committing it. Swap only after successful output.
+    fn flush(&self): String {
+        let mut output = if self.invalid { self.back.buffer.ansi() } else { self.front.diff(&self.back.buffer) }
+        let esc = 27 as u32 as char
+        match self.back.cursor {
+            Option.Some(point) => {
+                if output.len() != 0 || self.cursor != self.back.cursor || self.invalid {
+                    let x = point.x + 1
+                    let y = point.y + 1
+                    output.push_str(format("{esc}[{y};{x}H"))
+                }
+                if self.cursor.is_none() || self.invalid {
+                    output.push_str(format("{esc}[?25h"))
+                }
+            }
+            Option.None => if self.cursor.is_some() { output.push_str(format("{esc}[?25l")) }
+        }
+        output
+    }
+
+    /// Commit the pending frame as the next diff base.
+    fn swap_buffers(&mut self) {
+        self.cursor = self.back.cursor
+        self.invalid = false
+        std.mem.swap(&mut self.front, &mut self.back.buffer)
+        self.back.number = self.back.number.wrapping_add(1)
+    }
+
+    priv fn finish(&mut self): String {
+        let output = self.flush()
+        self.swap_buffers()
+        output
+    }
+
+    /// Copy an absolute-coordinate surface into a fresh frame, clipped to this viewport.
+    fn apply_buffer(&mut self, surface: &Buffer, cursor: Option<Position> = Option.None): String {
+        self.begin()
+        self.back.buffer.overlay(surface)
+        if let Option.Some(point) = cursor {
+            self.back.set_cursor_position(point)
+        }
+        self.finish()
+    }
+
+    /// Present a manually rendered frame. A failed write retains it for retry.
+    fn flush_with<B: Backend>(&mut self, backend: &mut B): Result<(), TerminalError> {
+        let delta = self.flush()
+        let result = backend.present(&self.back.buffer, delta, self.back.cursor)
+        if result.is_err() {
+            self.invalidate()
+        } else {
+            self.swap_buffers()
+        }
+        result
+    }
+
+    /// Scroll the rows above an inline viewport and insert a rendered log entry.
+    /// Returns ANSI output for the caller to write before the next draw.
+    fn insert_before<F: FnMut(&mut Frame)>(&mut self, height: usize, render: F): String {
+        if let Viewport.Inline(_) = self.viewport {
+            let area = self.area()
+            let rows = height.min(area.y)
+            if rows > 0 && area.width > 0 {
+                let rect = Rect.new(area.x, area.y - rows, area.width, rows)
+                let mut entry = Frame { buffer: Buffer.empty(rect), number: self.back.number, cursor: Option.None }
+                let mut render = render
+                render(&mut entry)
+                let esc = 27 as u32 as char
+                let mut output = String.new()
+                // DECSTBM needs at least two rows. A one-row region is overwritten in full.
+                if area.y > 1 {
+                    output.push_str(format("{esc}[1;{}r{esc}[{rows}S{esc}[r", area.y))
+                }
+                output.push_str(entry.buffer.ansi())
+                if let Option.Some(point) = self.cursor {
+                    output.push_str(format("{esc}[{};{}H", point.y + 1, point.x + 1))
+                }
+                return output
+            }
+        }
+        String.new()
+    }
+
+    /// Render to a custom target. Invalidate after failed output so the retry is self-contained.
+    fn draw_with<B: Backend, F: FnMut(&mut Frame)>(&mut self, backend: &mut B, render: F): Result<(), TerminalError> {
+        let dimensions = backend.dimensions()
+        self.resize(dimensions.width, dimensions.height)
+        let mut render = render
+        render(self.get_frame())
+        self.flush_with(&mut *backend)
+    }
+
+    /// Query the native size before rendering. Retry with a full repaint after a failed write.
+    fn draw_on<F: FnMut(&mut Frame)>(&mut self, session: &Session, render: F): Result<(), TerminalError> {
+        let dimensions = session.size()
+        if dimensions.width == 0 || dimensions.height == 0 {
+            return Result.Err(TerminalError.Size)
+        }
+        self.resize(dimensions.width, dimensions.height)
+        let mut render = render
+        render(self.get_frame())
+        let output = self.flush()
+        if !output.is_empty() {
+            if let Result.Err(reason) = session.write(output) {
+                self.invalidate()
+                return Result.Err(reason)
+            }
+        }
+        self.swap_buffers()
+        Result.Ok(())
+    }
+}
+
+priv use style.Style
+
+priv fn paint(frame: &mut Frame) {
+    frame.buffer.set_string(0, 0, "hi", Style.new())
+}
+
+test "frames erase omitted widgets, suppress identical paints and recover on invalidation" {
+    let mut term = Terminal.new(4, 1)
+    let first = term.draw(paint)
+    assert_eq(first.len() > 0, true)?
+    assert_eq(term.draw(paint).len(), 0)?
+    term.invalidate()
+    assert_eq(term.draw(paint), first)?
+    let removed = term.draw(|_f: &mut Frame| {})
+    assert_eq(removed.len() > 0, true)?
+    assert_eq(term.current_buffer().plain().as_str(), "    ")?
+    assert_eq(term.frame_count(), 4)?
+}
+
+test "viewport follows resize and cursor visibility lasts one frame" {
+    let mut term = Terminal.with_viewport(8, 5, Viewport.Inline(2))
+    assert_eq(term.area(), Rect.new(0, 3, 8, 2))?
+    term.resize(3, 1)
+    assert_eq(term.area(), Rect.new(0, 0, 3, 1))?
+    let shown = term.draw(|f: &mut Frame| { f.set_cursor_position(Position.new(2, 0)) })
+    assert_eq(shown.as_str().ends_with("[?25h"), true)?
+    let hidden = term.draw(|f: &mut Frame| { f.set_cursor_position(Position.new(3, 0)) })
+    assert_eq(hidden.as_str().ends_with("[?25l"), true)?
+}
+
+priv fn cancelled(frame: &mut Frame): Result<(), TerminalError> {
+    frame.buffer.set_string(0, 0, "cancel", Style.new())
+    Result.Err(TerminalError.Write)
+}
+
+test "a cancelled frame is never displayed or used as a diff base" {
+    let mut term = Terminal.new(0, 0)
+    let mut target = TestBackend.new(4, 1)
+    assert_eq(term.draw_with(&mut target, paint).is_ok(), true)?
+    assert_eq(target.snapshot.as_str(), "hi  ")?
+    assert_eq(term.try_draw(cancelled).is_err(), true)?
+    assert_eq(term.frame_count(), 1)?
+    assert_eq(term.current_buffer().plain().as_str(), "hi  ")?
+    assert_eq(term.draw_with(&mut target, paint).is_ok(), true)?
+    assert_eq(target.changes.len(), 0)?
+}
+
+test "inline log insertion preserves the status frame" {
+    let mut term = Terminal.with_viewport(4, 4, Viewport.Inline(1))
+    let _ = term.draw(|f: &mut Frame| { f.buffer.set_string(0, 3, "idle", Style.new()) })
+    let delta = term.insert_before(1, |f: &mut Frame| { f.buffer.set_string(0, 2, "done", Style.new()) })
+    let esc = 27 as u32 as char
+    assert_eq(delta, format("{esc}[1;3r{esc}[1S{esc}[r{esc}[0m{esc}[3;1Hdone"))?
+    assert_eq(term.current_buffer().plain().as_str(), "idle")?
+}
+
+priv struct InterruptedBackend {
+    fail: bool,
+    changes: String,
+}
+
+InterruptedBackend : Backend {
+    fn dimensions(&self): Size {
+        Size.new(4, 1)
+    }
+
+    fn present(&mut self, _surface: &Buffer, delta: str, _cursor: Option<Position>): Result<(), TerminalError> {
+        self.changes = delta.to_string()
+        if self.fail {
+            Result.Err(TerminalError.Write)
+        } else {
+            Result.Ok(())
+        }
+    }
+}
+
+test "a failed output is retried in full even with identical content" {
+    let mut term = Terminal.new(4, 1)
+    let mut target = InterruptedBackend { fail: true, changes: String.new() }
+    assert(term.draw_with(&mut target, paint).is_err())?
+    let first = target.changes.clone()
+    assert(!first.is_empty())?
+    target.fail = false
+    assert(term.draw_with(&mut target, paint).is_ok())?
+    assert_eq(target.changes, first)?
+    assert(term.draw_with(&mut target, paint).is_ok())?
+    assert(target.changes.is_empty())?
+}
+
+test "manual updates match draw and prebuilt buffers respect viewport coordinates" {
+    let mut term = Terminal.new(4, 1)
+    paint(term.get_frame())
+    let delta = term.flush()
+    assert_eq(term.frame_count(), 0)?
+    assert_eq(term.flush(), delta)?
+    term.swap_buffers()
+    assert_eq(term.frame_count(), 1)?
+    assert_eq(term.draw(paint).len(), 0)?
+    let mut surface = Buffer.empty(Rect.new(1, 0, 4, 1))
+    surface.set_string(1, 0, "abcd", Style.new())
+    let shown = term.apply_buffer(&surface, Option.Some(Position.new(2, 0)))
+    assert(shown.as_str().ends_with("[?25h"))?
+    assert_eq(term.current_buffer().plain().as_str(), " abc")?
+    let hidden = term.apply_buffer(&surface)
+    assert(hidden.as_str().ends_with("[?25l"))?
+}
+
+test "manual backend failure retains pending frame and last committed surface" {
+    let mut term = Terminal.new(4, 1)
+    let mut target = InterruptedBackend { fail: true, changes: String.new() }
+    paint(term.get_frame())
+    assert(term.flush_with(&mut target).is_err())?
+    assert_eq(term.current_buffer().plain().as_str(), "    ")?
+    assert_eq(term.frame_count(), 0)?
+    target.fail = false
+    assert(term.flush_with(&mut target).is_ok())?
+    assert_eq(term.current_buffer().plain().as_str(), "hi  ")?
+    assert_eq(term.frame_count(), 1)?
+}
+
+test "manual resize discards the pending cursor and repaints the new viewport" {
+    let mut term = Terminal.new(4, 1)
+    term.get_frame().set_cursor_position(Position.new(3, 0))
+    term.resize(2, 1)
+    let esc = 27 as u32 as char
+    assert_eq(term.flush(), format("{esc}[0m{esc}[1;1H  "))?
+    let mut automatic = Terminal.new(2, 1)
+    paint(term.get_frame())
+    assert_eq(term.flush(), automatic.draw(paint))?
+}

@@ -1,0 +1,24 @@
+//! [dependencies]
+//! tui = { path = ".." }
+
+use std.time.Weekday
+
+use tui.{Block, Buffer, Calendar, CalendarEvents, Color, Rect, Style, Widget}
+
+fn main() {
+    let mut events = CalendarEvents.new()
+    events.insert(2024, 3, 1, Style.new().fg(Color.Green))
+    let mut month = Calendar
+        .new(2024, 2)
+        .week_start(Weekday.Monday)
+        .show_surrounding(true)
+        .month_header_style(Style.new().bold())
+        .weekday_header_style(Style.new().fg(Color.Cyan))
+        .events(events)
+        .block(Block.bordered())
+    month.events_mut().insert(2024, 2, 29, Style.new().bg(Color.Blue))
+    let area = Rect.new(0, 0, month.width(), month.height())
+    let mut buffer = Buffer.empty(area)
+    month.render(area, &mut buffer)
+    println(buffer.plain())
+}

@@ -64,6 +64,7 @@ The full matrix, with the test behind each row, is in
   tested platform. The Windows and macOS artifacts are not yet tested in CI, and a Burdin program cannot link a built
   artifact (it compiles the library's source). `--lto` and the sanitizers do not apply to a library, and there is no
   `root` key or per-profile `[lib]`. See [packages and modules](/guide/packages-and-modules/#libraries).
+- **Terminal rendering varies by host.** The [tui package](/guide/tui/) uses an integer layout algorithm and native console backends. Its widget options differ from Ratatui's, and it does not include Rust backend adapters or Ratatui artwork. Complex emoji widths depend on the terminal. Windows hosts can deliver pasted text as individual keys.
 - **LLVM 21 is required to build from source.** Prebuilt releases bundle or statically link LLVM 21, while building the
   compiler from source requires the LLVM 21 development libraries (development builds also load the LLVM 21 shared
   library at run time unless built with `BURDIN_STATIC_LLVM=1`). The

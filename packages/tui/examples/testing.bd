@@ -1,0 +1,18 @@
+// Use the same render function to test the screen without taking over a terminal.
+use tui.{Block, Frame, Paragraph, Terminal, TestBackend}
+
+fn ui(frame: &mut Frame) {
+    let area = frame.area()
+    frame.render_widget(Paragraph.new("Ready").block(Block.bordered().title_bottom("v1")), area)
+}
+
+fn main(): Result<()> {
+    let mut backend = TestBackend.new(12, 3)
+    let mut terminal = Terminal.new(0, 0)
+    terminal.draw_with(&mut backend, ui)?
+    assert_eq(backend.snapshot.as_str(), "┌──────────┐\n│Ready     │\n└v1────────┘")
+    terminal.draw_with(&mut backend, ui)?
+    assert_eq(backend.changes.len(), 0)
+    println(backend.snapshot)
+    Result.Ok(())
+}

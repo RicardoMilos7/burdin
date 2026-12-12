@@ -260,6 +260,15 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         // A library has no test entry point either, so it is not a `burdin test` build (`spec/library.md`, LB6).
         let checking =
             !flags.library && program.main.is_none() && program.benches.is_empty() && program.fuzz_target.is_none();
+        // A linked package can supply this C ABI hook for cleanup before the panic diagnostic.
+        // Predeclare it so the runtime can call it before program bodies are emitted.
+        if program
+            .functions
+            .iter()
+            .any(|f| f.exported && f.name == "burdin_before_panic" && f.params.is_empty() && f.ret == Ty::Unit)
+        {
+            module.add_function("burdin_before_panic", cx.void_type().fn_type(&[], false), None);
+        }
         let rt = runtime::generate(
             cx,
             module,

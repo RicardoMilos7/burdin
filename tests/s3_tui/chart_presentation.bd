@@ -1,0 +1,26 @@
+//@ run
+//> ┌────────┐
+//> │x +++...│
+//> └────────┘
+//> ┌────────┐
+//> ││    CPU│
+//> │└───────│
+//> └────────┘
+
+use tui.{Block, Buffer, Chart, Dataset, LineGauge, Rect, Widget}
+
+fn main() {
+    let area = Rect.new(0, 0, 10, 7)
+    let mut buf = Buffer.empty(area)
+    LineGauge
+        .new()
+        .block(Block.bordered())
+        .label("x")
+        .percent(50)
+        .symbols("+", ".")
+        .render(Rect.new(0, 0, 10, 3), &mut buf)
+    let points: [(f64, f64); 0] = []
+    let cpu = Dataset.new(points[0..0]).name("CPU")
+    Chart.new().block(Block.bordered()).legend_constraints(50, 100).dataset(cpu).render(Rect.new(0, 3, 10, 4), &mut buf)
+    println(buf.plain())
+}

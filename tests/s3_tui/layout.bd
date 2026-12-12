@@ -1,0 +1,39 @@
+//@ run
+//> AAABBBB
+//> AAACCCC
+//> AAACCCC
+//> spacers 8,0 4,0
+
+use tui.{Buffer, Constraint, Layout, LayoutCache, Rect, Style}
+
+fn main() {
+    let area = Rect.new(4, 2, 7, 3)
+    let mut screen = Buffer.empty(area)
+    let mut cache = LayoutCache.new(2)
+    let horizontal = Layout.horizontal([Constraint.Length(4), Constraint.Length(4)]).overlap(1)
+    let vertical = Layout.vertical([Constraint.Fill(1), Constraint.Fill(1)]).overlap(1)
+    let (cols, x) = horizontal.split_with_spacers(area)
+    let (rows, y) = vertical.split_with_spacers(cols[1])
+    let cached = cache.split(&horizontal, area)
+    assert(cached[1] == cols[1])
+    for column in cols[0].columns() {
+        for p in column.positions() {
+            screen.set_string(p.x, p.y, "A", Style.new())
+        }
+    }
+    for i in 0..rows.len() {
+        let symbol = if i == 0 { "B" } else { "C" }
+        for row in rows[i].rows() {
+            for p in row.positions() {
+                screen.set_string(p.x, p.y, symbol, Style.new())
+            }
+        }
+    }
+    let snapshot = screen.plain()
+    println("{snapshot}")
+    let left = x[1].x
+    let width = x[1].width
+    let top = y[1].y
+    let height = y[1].height
+    println("spacers {left},{width} {top},{height}")
+}

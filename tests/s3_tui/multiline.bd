@@ -1,0 +1,91 @@
+//@ run
+//> navigation ok
+
+use tui.{
+    Buffer,
+    Color,
+    Constraint,
+    Flex,
+    ListDirection,
+    ListState,
+    ListView,
+    Rect,
+    Row,
+    StatefulWidgetRef,
+    Style,
+    Table,
+    TableState,
+    Text,
+    Wrap,
+}
+
+fn main() {
+    let red = Style.new().fg(Color.Red)
+    let list = ListView
+        .from_texts(List.from([Text.raw("A"), Text.raw(""), Text.raw("ab cd").style(red), Text.raw("1\n2\n3\n4")]))
+        .direction(ListDirection.BottomToTop)
+        .wrap(Wrap { trim: true })
+        .scroll_padding(1)
+        .highlight_symbol("界")
+        .repeat_highlight_symbol(true)
+    assert(list.len() == 4 && !list.is_empty())
+    let mut state = ListState.new().with_selected(Option.Some(2))
+    let narrow = Rect.new(0, 0, 5, 3)
+    let mut buf = Buffer.empty(narrow)
+    list.render_stateful_ref(narrow, &mut buf, &mut state)
+    assert(state.offset == 1)
+    assert(buf.plain() == "界ab \n界cd \n     ")
+    assert(buf.cell(2, 1).unwrap().style.renders_as(Style.new().bold().fg(Color.Red)))
+    state.select_next()
+    buf = Buffer.empty(narrow)
+    list.render_stateful_ref(narrow, &mut buf, &mut state)
+    assert(state.offset == 3 && buf.plain() == "界1  \n界2  \n界3  ")
+    state.select_previous()
+    let wide = Rect.new(0, 0, 8, 4)
+    buf = Buffer.empty(wide)
+    list.render_stateful_ref(wide, &mut buf, &mut state)
+    assert(state.offset == 1 && buf.cell(2, 2).unwrap().symbol() == "a")
+    ListView.from_texts(List.from([Text.raw("X")])).render_stateful_ref(narrow, &mut buf, &mut state)
+    assert(state.offset == 0 && state.selected.unwrap() == 0)
+
+    let table = Table
+        .responsive(
+            List.from(
+                [
+                    Row.from_texts(List.from([Text.raw("skip")])).height(3),
+                    Row.from_texts(List.from([Text.raw("界\nb"), Text.raw("12\n34")])).top_margin(1).bottom_margin(1),
+                ],
+            ),
+            List.from([Constraint.Fill(1), Constraint.Length(2)]),
+        )
+        .flex(Flex.Start)
+        .header(Row.from_texts(List.from([Text.raw("H\nh"), Text.raw("ID")])))
+        .footer(Row.from_texts(List.from([Text.raw("F")])))
+        .cell_highlight_style(red)
+    let mut selection = TableState.new()
+    selection.select_cell(Option.Some((1, 1)))
+    for size in [4, 7] {
+        let columns = size as usize
+        let area = Rect.new(0, 0, columns, 7)
+        buf = Buffer.empty(area)
+        table.render_stateful_ref(area, &mut buf, &mut selection)
+        assert(selection.offset == 1)
+        if columns == 4 {
+            assert(buf.plain() == "H ID\nh   \n    \n  12\nb 34\n    \nF   ")
+        } else {
+            assert(buf.plain() == "H    ID\nh      \n       \n界   12\nb    34\n       \nF      ")
+        }
+        assert(buf.cell(columns - 1, 4).unwrap().style.renders_as(Style.new().bold().fg(Color.Red)))
+    }
+    let tiny = Rect.new(0, 0, 5, 1)
+    buf = Buffer.empty(tiny)
+    Table
+        .responsive(
+            List.from([Row.from_texts(List.from([Text.raw("Z")])).top_margin(5)]),
+            List.from([Constraint.Length(1)]),
+        )
+        .flex(Flex.End)
+        .render_stateful_ref(tiny, &mut buf, &mut selection)
+    assert(buf.plain() == "    Z")
+    println("navigation ok")
+}

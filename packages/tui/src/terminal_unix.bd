@@ -1,0 +1,187 @@
+use std.io.{stdin, stdout}
+//! POSIX terminal operations for Linux and macOS.
+
+use std.target.{Os, os}
+
+priv use terminal.TerminalError
+
+// Linux glibc termios on x86_64/aarch64 and Darwin termios on its 64-bit targets.
+priv struct LinuxTermios : Copy repr(C) {
+    input: u32,
+    output: u32,
+    control: u32,
+    local: u32,
+    line: u8,
+    chars: [u8; 32],
+    input_speed: u32,
+    output_speed: u32,
+}
+
+priv struct DarwinTermios : Copy repr(C) {
+    input: u64,
+    output: u64,
+    control: u64,
+    local: u64,
+    chars: [u8; 20],
+    input_speed: u64,
+    output_speed: u64,
+}
+
+priv struct WinSize repr(C) {
+    rows: u16,
+    columns: u16,
+    pixel_x: u16,
+    pixel_y: u16,
+}
+
+priv struct PollFd repr(C) {
+    fd: i32,
+    events: i16,
+    ready: i16,
+}
+
+struct UnixMode : Copy {
+    priv saved: SavedMode,
+}
+
+priv enum SavedMode : Copy {
+    Linux(LinuxTermios),
+    Darwin(DarwinTermios),
+}
+
+extern "C" {
+    priv fn tcgetattr(fd: i32, mode: CPtr<CVoid>): i32
+    priv fn tcsetattr(fd: i32, action: i32, mode: CPtr<CVoid>): i32
+    priv fn cfmakeraw(mode: CPtr<CVoid>)
+    priv fn ioctl(fd: i32, request: usize, ...): i32
+    priv fn poll(fds: CPtr<PollFd>, count: usize, timeout: i32): i32
+    priv fn read(fd: i32, data: CPtr<u8>, count: usize): isize
+    priv fn write(fd: i32, data: CPtr<u8>, count: usize): isize
+    priv fn __errno_location(): CPtr<i32>
+    priv fn __error(): CPtr<i32>
+}
+
+fn open(): Result<UnixMode, TerminalError> {
+    if !stdin().is_terminal() || !stdout().is_terminal() {
+        return Result.Err(TerminalError.NotTerminal)
+    }
+    unsafe {
+        if os == Os.MacOs {
+            let mut original = DarwinTermios {
+                input: 0,
+                output: 0,
+                control: 0,
+                local: 0,
+                chars: [0; 20],
+                input_speed: 0,
+                output_speed: 0,
+            }
+            if tcgetattr(0, &mut original as CPtr<CVoid>) != 0 {
+                return Result.Err(TerminalError.Mode)
+            }
+            let mut raw = original
+            cfmakeraw(&mut raw as CPtr<CVoid>)
+            raw.chars[16] = 0 // VMIN
+            raw.chars[17] = 0 // VTIME
+            if tcsetattr(0, 0, &raw as CPtr<CVoid>) != 0 {
+                return Result.Err(TerminalError.Mode)
+            }
+            Result.Ok(UnixMode { saved: SavedMode.Darwin(original) })
+        } else {
+            let mut original = LinuxTermios {
+                input: 0,
+                output: 0,
+                control: 0,
+                local: 0,
+                line: 0,
+                chars: [0; 32],
+                input_speed: 0,
+                output_speed: 0,
+            }
+            if tcgetattr(0, &mut original as CPtr<CVoid>) != 0 {
+                return Result.Err(TerminalError.Mode)
+            }
+            let mut raw = original
+            cfmakeraw(&mut raw as CPtr<CVoid>)
+            raw.chars[6] = 0 // VMIN
+            raw.chars[5] = 0 // VTIME
+            if tcsetattr(0, 0, &raw as CPtr<CVoid>) != 0 {
+                return Result.Err(TerminalError.Mode)
+            }
+            Result.Ok(UnixMode { saved: SavedMode.Linux(original) })
+        }
+    }
+}
+
+fn restore(mode: UnixMode) {
+    unsafe { while interrupted_restore(mode) {} }
+}
+
+priv unsafe fn interrupted_restore(mode: UnixMode): bool {
+    let result = match mode.saved {
+        SavedMode.Linux(original) => tcsetattr(0, 0, &original as CPtr<CVoid>),
+        SavedMode.Darwin(original) => tcsetattr(0, 0, &original as CPtr<CVoid>),
+    }
+    result != 0 && interrupted()
+}
+
+fn size(): Result<(usize, usize), TerminalError> {
+    let request: usize = if os == Os.MacOs { 1074295912 } else { 21523 } // TIOCGWINSZ
+    let mut size = WinSize { rows: 0, columns: 0, pixel_x: 0, pixel_y: 0 }
+    if unsafe { ioctl(1, request, &mut size as CPtr<WinSize>) } != 0 || size.columns == 0 || size.rows == 0 {
+        return Result.Err(TerminalError.Size)
+    }
+    Result.Ok((size.columns as usize, size.rows as usize))
+}
+
+priv fn interrupted(): bool {
+    unsafe {
+        if os == Os.MacOs {
+            *__error() == 4
+        } else {
+            *__errno_location() == 4
+        }
+    }
+}
+
+fn read_input(into: &mut List<u8>): Result<(), TerminalError> {
+    let mut poll_fd = PollFd { fd: 0, events: 1, ready: 0 } // POLLIN
+    let ready = unsafe { poll(&mut poll_fd as CPtr<PollFd>, 1, 0) }
+    if ready < 0 && !interrupted() {
+        return Result.Err(TerminalError.Read)
+    }
+    if ready <= 0 {
+        return Result.Ok(())
+    }
+    if poll_fd.ready & 1 == 0 {
+        return Result.Err(TerminalError.Read)
+    }
+    let mut block: [u8; 512] = [0; 512]
+    let n = unsafe { read(0, &mut block[0] as CPtr<u8>, block.len()) }
+    if n < 0 && !interrupted() {
+        return Result.Err(TerminalError.Read)
+    }
+    if n <= 0 && poll_fd.ready & 16 != 0 { // POLLHUP
+        return Result.Err(TerminalError.Read)
+    }
+    if n > 0 {
+        for byte in block[0..n as usize] {
+            into.push(byte)
+        }
+    }
+    Result.Ok(())
+}
+
+fn write_output(data: str): Result<(), TerminalError> {
+    let bytes = data.as_bytes()
+    let mut offset: usize = 0
+    while offset < bytes.len() {
+        let n = unsafe { write(1, &bytes[offset] as CPtr<u8>, bytes.len() - offset) }
+        if n > 0 {
+            offset = offset + n as usize
+        } else if n == 0 || !interrupted() {
+            return Result.Err(TerminalError.Write)
+        }
+    }
+    Result.Ok(())
+}

@@ -1,0 +1,19 @@
+//! Draw a complete frame, then update just its changed cells.
+//! [dependencies]
+//! tui = { path = ".." }
+
+use tui.{Buffer, Color, Rect, Style}
+
+fn main() {
+    let area = Rect.new(0, 0, 18, 2)
+    let mut before = Buffer.empty(area)
+    let mut after = Buffer.empty(area)
+    let label = Style.new().bold()
+    before.set_string(0, 0, "Build", label)
+    after.set_string(0, 0, "Build", label)
+    before.set_string(0, 1, "Running", Style.new().fg(Color.Yellow))
+    after.set_string(0, 1, "Passed", Style.new().fg(Color.Green))
+
+    print(before.ansi())
+    print(before.diff(&after))
+}

@@ -1,0 +1,40 @@
+use tui.{
+    Block,
+    Buffer,
+    Clear,
+    Color,
+    Line,
+    Rect,
+    Row,
+    Scrollbar,
+    ScrollbarOrientation,
+    ScrollbarState,
+    StatefulWidget,
+    Style,
+    Table,
+    TableState,
+    Widget,
+}
+
+priv fn task(name: str, phase: str): Row {
+    Row.new(List.from([Line.raw(name), Line.raw(phase)]))
+}
+
+fn main() {
+    let area = Rect.new(0, 0, 26, 5)
+    let mut buffer = Buffer.empty(area)
+    Clear.new().render(area, &mut buffer)
+    let mut table = TableState.new()
+    table.select(Option.Some(2))
+    let rows = List.from([task("Read", "Done"), task("Compile", "Done"), task("Test", "Running")])
+    Table
+        .new(rows, List.from([13, 9]))
+        .header(task("Task", "Phase").style(Style.new().fg(Color.Cyan)))
+        .block(Block.bordered().title("Build"))
+        .render_stateful(area, &mut buffer, &mut table)
+    let mut scrollbar = ScrollbarState { content_length: 3, viewport_length: 2, position: table.offset }
+    Scrollbar
+        .new(ScrollbarOrientation.VerticalRight)
+        .render_stateful(Rect.new(0, 2, area.width, 2), &mut buffer, &mut scrollbar)
+    println(buffer.plain())
+}

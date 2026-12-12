@@ -1,0 +1,106 @@
+priv use buffer.Buffer
+priv use layout.Rect
+priv use style.Style
+priv use widget.Widget
+
+enum ShadowDirection : Copy, Clone, Eq {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+enum ShadowShade : Copy, Clone {
+    Light,
+    Medium,
+    Dark,
+    Solid,
+}
+
+struct Shadow : Copy, Clone {
+    priv dx: usize,
+    priv dy: usize,
+    priv direction_value: ShadowDirection,
+    priv effect: Style,
+    priv mark: Option<char>,
+}
+
+Shadow {
+    fn new(): Shadow {
+        Shadow {
+            dx: 2,
+            dy: 1,
+            direction_value: ShadowDirection.BottomRight,
+            effect: Style.new().dim(),
+            mark: Option.None,
+        }
+    }
+    fn offset(self, columns: usize, rows: usize): Shadow {
+        Shadow { dx: columns, dy: rows, ..self }
+    }
+    fn direction(self, direction_value: ShadowDirection): Shadow {
+        Shadow { direction_value, ..self }
+    }
+    fn style(self, effect: Style): Shadow {
+        Shadow { effect, ..self }
+    }
+    fn symbol(self, mark: str): Shadow {
+        let mut chars = mark.chars()
+        Shadow { mark: chars.next(), ..self }
+    }
+    fn shade(self, shade: ShadowShade): Shadow {
+        self.symbol(
+            match shade {
+                ShadowShade.Light => "░",
+                ShadowShade.Medium => "▒",
+                ShadowShade.Dark => "▓",
+                ShadowShade.Solid => "█",
+            },
+        )
+    }
+    // Clip negative coordinates before converting the translated area to a Rect.
+    priv fn exposed(&self, area: Rect, screen: Rect): Rect {
+        let left = self.direction_value == ShadowDirection.TopLeft || self.direction_value == ShadowDirection.BottomLeft
+        let up = self.direction_value == ShadowDirection.TopLeft || self.direction_value == ShadowDirection.TopRight
+        let x = if left { area.x.saturating_sub(self.dx) } else { area.x.saturating_add(self.dx) }
+        let y = if up { area.y.saturating_sub(self.dy) } else { area.y.saturating_add(self.dy) }
+        let w = if left { area.width.saturating_sub(self.dx.saturating_sub(area.x)) } else { area.width }
+        let h = if up { area.height.saturating_sub(self.dy.saturating_sub(area.y)) } else { area.height }
+        Rect.new(x, y, w, h).intersection(screen)
+    }
+    fn render_with<F: FnMut(usize, usize, &mut Buffer)>(&self, area: Rect, buf: &mut Buffer, paint: F) {
+        let mut paint = paint
+        let clip = self.exposed(area, buf.area)
+        for y in clip.y..clip.bottom() {
+            for x in clip.x..clip.right() {
+                if x < area.x || x >= area.right() || y < area.y || y >= area.bottom() {
+                    paint(x, y, buf)
+                }
+            }
+        }
+    }
+    fn draw(&self, area: Rect, buf: &mut Buffer) {
+        let symbol = if let Option.Some(c) = self.mark { format("{c}") } else { String.new() }
+        self.render_with(area, buf, |x: usize, y: usize, out: &mut Buffer| {
+            if symbol.is_empty() {
+                out.set_style(Rect.new(x, y, 1, 1), self.effect)
+            } else {
+                out.set_stringn(x, y, symbol, 1, self.effect)
+            }
+        })
+    }
+}
+Shadow : Widget {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        self.draw(area, buf)
+    }
+}
+
+test "popup shadow leaves content intact and clips at the screen boundary" {
+    let mut buf = Buffer.empty(Rect.new(0, 0, 5, 3))
+    buf.set_string(0, 1, "hello", Style.new())
+    Shadow.new().render(Rect.new(0, 0, 4, 2), &mut buf)
+    assert_eq(buf.plain().as_str(), "     \nhello\n     ")?
+    assert_eq(buf.cell(3, 1).unwrap().style, Style.new())?
+    assert_eq(buf.cell(4, 1).unwrap().style, Style.new().dim())?
+    assert_eq(buf.cell(2, 2).unwrap().style, Style.new().dim())?
+}

@@ -1,0 +1,119 @@
+//@ run
+//> ┌──┬══╗
+//> │  ║  ║
+//> └──┴══╝
+//> ┌A─B─XY┐
+//> └abcdef┘
+//> ┌
+//> [abc]│[d
+//> <#..>ef┘
+//> ▲..▲
+//> █..█
+//> │..│
+//> ▼..▼
+//> ***.
+//> *+-+
+//> .+-+
+
+use tui.{
+    Alignment,
+    Block,
+    BorderSet,
+    BorderType,
+    Buffer,
+    Line,
+    Rect,
+    Scrollbar,
+    ScrollbarOrientation,
+    ScrollbarState,
+    ScrollbarSymbols,
+    Shadow,
+    ShadowDirection,
+    StatefulWidget,
+    Style,
+    Tabs,
+    TitlePosition,
+    Widget,
+}
+
+fn main() {
+    let mut pair = Buffer.empty(Rect.new(0, 0, 7, 3))
+    Block.bordered().render(Rect.new(0, 0, 4, 3), &mut pair)
+    Block.bordered().border_type(BorderType.Double).merge_borders(true).render(Rect.new(3, 0, 4, 3), &mut pair)
+    println(pair.plain())
+    let area = Rect.new(0, 0, 8, 2)
+    let mut buf = Buffer.empty(area)
+    Block
+        .bordered()
+        .title("A")
+        .title("B")
+        .title_line(Line.raw("XYZ").alignment(Alignment.Right))
+        .title_position(TitlePosition.Bottom)
+        .title("abcdefg")
+        .title("lost")
+        .render(area, &mut buf)
+    println(buf.plain())
+    let one = Rect.new(0, 0, 1, 1)
+    let mut tiny = Buffer.empty(one)
+    Block.bordered().title("lost").render(one, &mut tiny)
+    println(tiny.plain())
+    Tabs
+        .new(List<Line>.new())
+        .labels(List.from([Line.raw("abc"), Line.raw("def")]))
+        .divider("│")
+        .padding_left(Line.raw("["))
+        .padding_right(Line.raw("]"))
+        .render(area, &mut buf)
+    let mut state = ScrollbarState.new(3)
+    let edge = ScrollbarOrientation.HorizontalBottom
+    let accent = Style.new().bold()
+    Scrollbar
+        .new(edge)
+        .symbol_set(ScrollbarSymbols.new("<", ">", ".", "#"))
+        .start_style(accent)
+        .end_style(Style.new().dim())
+        .render_stateful(Rect.new(0, 0, 5, 2), &mut buf, &mut state)
+    assert(buf.cell(0, 1).unwrap().style == accent)
+    assert(buf.cell(4, 1).unwrap().style == Style.new().dim())
+    println(buf.plain())
+    let square = Rect.new(0, 0, 4, 4)
+    let mut bars = Buffer.empty(square)
+    for row in 0..4 {
+        bars.set_string(0, row as usize, "....", Style.new())
+    }
+    for side in [ScrollbarOrientation.VerticalLeft, ScrollbarOrientation.VerticalRight] {
+        let symbols = ScrollbarSymbols.arrows(side)
+        let bar = Scrollbar.new(side).symbol_set(symbols)
+        bar.render_stateful(square, &mut bars, &mut state)
+    }
+    println(bars.plain())
+    let top = ScrollbarOrientation.HorizontalTop
+    let symbols = ScrollbarSymbols.arrows(top)
+    let bar = Scrollbar.new(top).symbol_set(symbols)
+    bar.render_stateful(one, &mut tiny, &mut state)
+    assert(tiny.plain().as_str() == "◀")
+    Scrollbar.new(top).start_symbol("!").without_caps().thumb_symbol("X").render_stateful(one, &mut tiny, &mut state)
+    assert(tiny.plain().as_str() == "X")
+    let mut empty = ScrollbarState.new(0)
+    Scrollbar.new(top).render_stateful(one, &mut tiny, &mut empty)
+    assert(tiny.plain().as_str() == "X")
+    let mut shadow = Buffer.empty(Rect.new(0, 0, 4, 3))
+    for row in 0..3 {
+        shadow.set_string(0, row as usize, "....", Style.new())
+    }
+    let panel = Rect.new(1, 1, 3, 2)
+    Block
+        .bordered()
+        .border_set(BorderSet.new("-", "|", "+", "+", "+", "+"))
+        .shadow(Shadow.new().direction(ShadowDirection.TopLeft).offset(1, 1).symbol("*"))
+        .render(panel, &mut shadow)
+    println(shadow.plain())
+    Shadow
+        .new()
+        .direction(ShadowDirection.TopLeft)
+        .offset(2, 2)
+        .render_with(panel, &mut shadow, |x: usize, y: usize, out: &mut Buffer| {
+            out.set_string(x, y, "!", Style.new())
+        })
+    assert(shadow.plain().as_str() == "!!*.\n*+-+\n.+-+")
+}

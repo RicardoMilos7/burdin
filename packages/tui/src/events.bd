@@ -1,0 +1,684 @@
+//! Terminal input decoding and the task-driven event stream.
+
+use std.channel.{Channel, TryRecv}
+priv use layout.Position
+use std.marker.Send
+use std.option.take
+use std.target.{Os, os}
+use std.task.{JoinHandle, spawn}
+use std.time.{Duration, Instant, sleep}
+
+priv use terminal.{Session, TerminalError, TerminalSize, viewport}
+priv use terminal_unix as unix
+priv use terminal_windows as windows
+
+/// A key's Shift, Alt, and Control modifiers.
+struct Modifiers : Copy, Clone, Eq, Debug {
+    shift: bool,
+    alt: bool,
+    control: bool,
+}
+
+Modifiers {
+    fn none(): Modifiers {
+        modifier_bits(0)
+    }
+}
+
+priv fn modifier_bits(bits: u32): Modifiers {
+    Modifiers { shift: bits & 1 != 0, alt: bits & 2 != 0, control: bits & 4 != 0 }
+}
+
+enum KeyCode : Copy, Clone, Eq, Debug {
+    Char(char),
+    Escape,
+    Enter,
+    Tab,
+    Backspace,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Insert,
+    Delete,
+    Function(u8),
+}
+
+struct Key : Copy, Clone, Eq, Debug {
+    code: KeyCode,
+    modifiers: Modifiers,
+}
+
+enum MouseButton : Copy, Clone, Eq, Debug {
+    Left,
+    Middle,
+    Right,
+    Other(u8),
+}
+
+enum MouseKind : Copy, Clone, Eq, Debug {
+    Press(MouseButton),
+    Release(MouseButton),
+    Drag(MouseButton),
+    Move,
+    ScrollUp,
+    ScrollDown,
+    ScrollLeft,
+    ScrollRight,
+}
+
+/// A mouse report in zero-based screen coordinates.
+struct Mouse : Copy, Clone, Eq, Debug {
+    kind: MouseKind,
+    x: usize,
+    y: usize,
+    modifiers: Modifiers,
+}
+
+enum Input : Eq, Debug {
+    Key(Key),
+    Mouse(Mouse),
+    Paste(String),
+    Focus(bool),
+}
+
+priv const ESC: u8 = 27
+priv const PASTE_END: [u8; 6] = [27, 91, 50, 48, 49, 126]
+
+/// Incrementally decodes UTF-8 and terminal escape sequences. A sequence can span calls to `feed`.
+struct InputParser {
+    priv pending: List<u8>,
+    priv pasted: List<u8>,
+    priv in_paste: bool,
+    priv report: Option<Position>,
+}
+
+InputParser {
+    fn new(): InputParser {
+        InputParser { pending: List<u8>.new(), pasted: List<u8>.new(), in_paste: false, report: Option.None }
+    }
+
+    /// Returns every event completed by this chunk.
+    fn feed(&mut self, data: [u8]): List<Input> {
+        for byte in data {
+            self.pending.push(byte)
+        }
+        let mut output = List<Input>.new()
+        let mut at: usize = 0
+        while at < self.pending.len() {
+            if self.in_paste {
+                let left = self.pending.len() - at
+                let mut matched: usize = 0
+                while matched < left && matched < PASTE_END.len() && self.pending[at + matched] == PASTE_END[matched] {
+                    matched = matched + 1
+                }
+                if matched == PASTE_END.len() {
+                    output.push(Input.Paste(String.from_utf8_lossy(self.pasted.as_slice())))
+                    self.pasted.clear()
+                    self.in_paste = false
+                    at = at + matched
+                } else if matched == left {
+                    break
+                } else {
+                    let byte = self.pending[at]
+                    self.pasted.push(byte)
+                    at = at + 1
+                }
+            } else {
+                let decoded = decode(self.pending[at..self.pending.len()])
+                if decoded.used == 0 {
+                    break
+                }
+                let sequence = self.pending[at..at + decoded.used]
+                if let Option.Some(point) = cursor_report(sequence) {
+                    self.report = Option.Some(point)
+                }
+                at = at + decoded.used
+                self.in_paste = decoded.paste
+                if let Option.Some(event) = decoded.event {
+                    output.push(event)
+                }
+            }
+        }
+        if at != 0 {
+            let mut rest = List<u8>.new()
+            for byte in self.pending[at..self.pending.len()] {
+                rest.push(byte)
+            }
+            self.pending = rest
+        }
+        output
+    }
+
+    /// Resolves an Escape key or ambiguous Alt chord after the inter-byte timeout.
+    fn flush_escape(&mut self): Option<Input> {
+        if self.in_paste || self.pending.len() == 0 || self.pending[0] != ESC {
+            return Option.None
+        }
+        let event = match self.pending.len() {
+            1 => Option.Some(key(KeyCode.Escape, 0)),
+            2 => character(self.pending[1..2], 2).event,
+            _ => Option.None,
+        }
+        self.pending.clear()
+        event
+    }
+}
+
+priv struct Decoded {
+    used: usize,
+    event: Option<Input>,
+    paste: bool,
+}
+
+priv fn key(code: KeyCode, mods: u32): Input {
+    Input.Key(Key { code: code, modifiers: modifier_bits(mods) })
+}
+
+priv fn decode(data: [u8]): Decoded {
+    if data[0] != ESC {
+        return character(data, 0)
+    }
+    if data.len() < 2 {
+        return Decoded { used: 0, event: Option.None, paste: false }
+    }
+    if data[1] == ESC {
+        return Decoded { used: 1, event: Option.Some(key(KeyCode.Escape, 0)), paste: false }
+    }
+    if data[1] == 79 { // SS3
+        if data.len() < 3 {
+            return Decoded { used: 0, event: Option.None, paste: false }
+        }
+        return Decoded { used: 3, event: letter_key(data[2], 0), paste: false }
+    }
+    if data[1] != 91 { // Alt plus a Unicode character
+        let mut result = character(data[1..data.len()], 2)
+        if result.used != 0 {
+            result.used = result.used + 1
+        }
+        return result
+    }
+    let mut end: usize = 2
+    while end < data.len() && end < 64 {
+        let byte = data[end]
+        if byte >= 64 && byte <= 126 {
+            let payload = data[2..end]
+            let paste = byte == 126 && payload.len() == 3 && payload[0] == 50 && payload[1] == 48 && payload[2] == 48
+            return Decoded { used: end + 1, event: csi(payload, byte), paste: paste }
+        }
+        if byte < 32 || byte > 63 {
+            return Decoded { used: end, event: Option.None, paste: false }
+        }
+        end = end + 1
+    }
+    Decoded { used: if end == 64 { end } else { 0 }, event: Option.None, paste: false }
+}
+
+priv fn character(data: [u8], mods: u32): Decoded {
+    let first = data[0]
+    let width: usize = if first < 128 {
+        1
+    } else if first >= 194 && first <= 223 {
+        2
+    } else if first >= 224 && first <= 239 {
+        3
+    } else if first >= 240 && first <= 244 {
+        4
+    } else {
+        1
+    }
+    let available = data.len().min(width)
+    for i in 1..available {
+        if data[i] & 192 != 128 {
+            return Decoded { used: 1, event: Option.Some(key(KeyCode.Char('�'), mods)), paste: false }
+        }
+    }
+    if available < width {
+        return Decoded { used: 0, event: Option.None, paste: false }
+    }
+    let event = if first < 128 {
+        scalar_event(first as u32, mods)
+    } else {
+        let text = String.from_utf8_lossy(data[0..width])
+        let mut chars = text.chars()
+        let c = chars.next().unwrap()
+        Option.Some(key(KeyCode.Char(c), mods))
+    }
+    Decoded { used: width, event: event, paste: false }
+}
+
+priv fn scalar_event(code: u32, mods: u32): Option<Input> {
+    match code {
+        8 => Option.Some(key(KeyCode.Backspace, mods)),
+        9 => Option.Some(key(KeyCode.Tab, mods)),
+        10 | 13 => Option.Some(key(KeyCode.Enter, mods)),
+        27 => Option.Some(key(KeyCode.Escape, mods)),
+        127 => Option.Some(key(KeyCode.Backspace, mods)),
+        _ => {
+            if code == 0 {
+                Option.Some(key(KeyCode.Char(' '), mods | 4))
+            } else if code < 27 {
+                Option.Some(key(KeyCode.Char((code + 96).to_char().unwrap()), mods | 4))
+            } else if code >= 28 && code <= 31 {
+                Option.Some(key(KeyCode.Char((code + 64).to_char().unwrap()), mods | 4))
+            } else {
+                let c = code.to_char() orelse return Option.None
+                Option.Some(key(KeyCode.Char(c), mods))
+            }
+        }
+    }
+}
+
+priv fn letter_key(final: u8, mods: u32): Option<Input> {
+    let code = match final {
+        65 => KeyCode.Up,
+        66 => KeyCode.Down,
+        67 => KeyCode.Right,
+        68 => KeyCode.Left,
+        70 => KeyCode.End,
+        72 => KeyCode.Home,
+        80 => KeyCode.Function(1),
+        81 => KeyCode.Function(2),
+        82 => KeyCode.Function(3),
+        83 => KeyCode.Function(4),
+        _ => return Option.None,
+    }
+    Option.Some(key(code, mods))
+}
+
+priv fn tilde_key(number: u32, mods: u32): Option<Input> {
+    let code = match number {
+        1 | 7 => KeyCode.Home,
+        2 => KeyCode.Insert,
+        3 => KeyCode.Delete,
+        4 | 8 => KeyCode.End,
+        5 => KeyCode.PageUp,
+        6 => KeyCode.PageDown,
+        11 => KeyCode.Function(1),
+        12 => KeyCode.Function(2),
+        13 => KeyCode.Function(3),
+        14 => KeyCode.Function(4),
+        15 => KeyCode.Function(5),
+        17 => KeyCode.Function(6),
+        18 => KeyCode.Function(7),
+        19 => KeyCode.Function(8),
+        20 => KeyCode.Function(9),
+        21 => KeyCode.Function(10),
+        23 => KeyCode.Function(11),
+        24 => KeyCode.Function(12),
+        _ => return Option.None,
+    }
+    Option.Some(key(code, mods))
+}
+
+priv fn parameters(data: [u8]): Option<[u32; 3]> {
+    let mut values: [u32; 3] = [0; 3]
+    let mut i: usize = 0
+    for byte in data {
+        if byte == 59 {
+            i = i + 1
+            if i == values.len() {
+                return Option.None
+            }
+        } else if byte >= 48 && byte <= 57 {
+            let digit = (byte - 48) as u32
+            if values[i] > (4294967295 - digit) / 10 {
+                return Option.None
+            }
+            values[i] = values[i] * 10 + digit
+        } else {
+            return Option.None
+        }
+    }
+    Option.Some(values)
+}
+
+// DEC private CPR is distinct from modified F3 (CSI 1 ; modifier R).
+priv fn cursor_report(data: [u8]): Option<Position> {
+    if data.len() < 7 || data[0] != ESC || data[1] != 91 || data[2] != 63 || data[data.len() - 1] != 82 {
+        return Option.None
+    }
+    let payload = data[3..data.len() - 1]
+    let values = parameters(payload) orelse return Option.None
+    if values[0] == 0 || values[1] == 0 || values[2] > 1 {
+        return Option.None
+    }
+    Option.Some(Position.new((values[1] - 1) as usize, (values[0] - 1) as usize))
+}
+
+priv fn csi(data: [u8], final: u8): Option<Input> {
+    if data.len() == 0 {
+        if final == 73 {
+            return Option.Some(Input.Focus(true))
+        }
+        if final == 79 {
+            return Option.Some(Input.Focus(false))
+        }
+        if final == 90 {
+            return Option.Some(key(KeyCode.Tab, 1))
+        }
+    } else if data[0] == 60 {
+        return mouse(data[1..data.len()], final)
+    }
+    let values = parameters(data) orelse return Option.None
+    let mods = values[1].saturating_sub(1)
+    if final == 117 {
+        scalar_event(values[0], mods)
+    } else if final == 126 && values[0] == 27 && values[2] != 0 {
+        scalar_event(values[2], mods)
+    } else if final == 126 {
+        tilde_key(values[0], mods)
+    } else {
+        letter_key(final, mods)
+    }
+}
+
+priv fn mouse(data: [u8], final: u8): Option<Input> {
+    if final != 77 && final != 109 {
+        return Option.None
+    }
+    let values = parameters(data) orelse return Option.None
+    let flags = values[0]
+    if values[1] == 0 || values[2] == 0 || flags > 191 {
+        return Option.None
+    }
+    let id = flags & 3
+    let button = if flags & 128 != 0 {
+        MouseButton.Other((id + 8) as u8)
+    } else {
+        match id {
+            0 => MouseButton.Left,
+            1 => MouseButton.Middle,
+            2 => MouseButton.Right,
+            _ => MouseButton.Other(3),
+        }
+    }
+    let kind = if flags & 64 != 0 {
+        match id {
+            0 => MouseKind.ScrollUp,
+            1 => MouseKind.ScrollDown,
+            2 => MouseKind.ScrollLeft,
+            _ => MouseKind.ScrollRight,
+        }
+    } else if flags & 32 != 0 {
+        if id == 3 && flags & 128 == 0 {
+            MouseKind.Move
+        } else {
+            MouseKind.Drag(button)
+        }
+    } else if final == 109 {
+        MouseKind.Release(button)
+    } else {
+        MouseKind.Press(button)
+    }
+    Option.Some(Input.Mouse(Mouse {
+            kind: kind,
+            x: (values[1] - 1) as usize,
+            y: (values[2] - 1) as usize,
+            modifiers: modifier_bits(flags >> 2),
+        }))
+}
+
+/// Terminal input, a resize, a timer wakeup, or a message sent by the application.
+enum Event<M> {
+    Input(Input),
+    Resize(TerminalSize),
+    Tick,
+    Message(M),
+    InputError(TerminalError),
+}
+
+/// A clonable handle for posting application messages from tasks or threads.
+struct EventSender<M: Send> {
+    priv queue: Channel<Event<M>>,
+}
+
+EventSender<M> {
+    /// Posts a message, waiting if the queue fills. Returns the message if the loop has shut down.
+    fn send(&self, message: M): Result<(), M> {
+        match self.queue.send(Event.Message(message)) {
+            Result.Ok(()) => Result.Ok(()),
+            Result.Err(Event.Message(value)) => Result.Err(value),
+            Result.Err(_) => panic("the event channel returned a different event"),
+        }
+    }
+}
+
+EventSender<M> : Clone {
+    fn clone(&self): EventSender<M> {
+        EventSender { queue: self.queue.clone() }
+    }
+}
+
+/// Owns a session and a task that reads input and reports timer ticks and resize changes.
+struct Events<M: Send> {
+    priv terminal: Session,
+    priv replies: Channel<Position>,
+    priv queue: Channel<Event<M>>,
+    priv worker: Option<JoinHandle<()>>,
+}
+
+Events<M> {
+    /// Starts reading from the session. A positive interval enables ticks.
+    fn start(session: Session, tick: Option<Duration>): Events<M> {
+        let queue = Channel<Event<M>>.bounded(128)
+        let replies = Channel<Position>.bounded(1)
+        let reports = replies.clone()
+        let producer = queue.clone()
+        let initial_size = viewport().ok()
+        let worker = spawn(|| { produce(producer, reports, initial_size, tick) })
+        Events { terminal: session, replies: replies, queue: queue, worker: Option.Some(worker) }
+    }
+
+    /// The session to use for drawing while the event task is active.
+    fn session(&self): &Session {
+        &self.terminal
+    }
+
+    /// Query through the sole input reader. Unsupported or timed out queries return None.
+    fn cursor_position(&mut self, timeout: Duration): Result<Option<Position>, TerminalError> {
+        if os == Os.Windows || timeout.is_zero() {
+            return Result.Ok(Option.None)
+        }
+        let _ = self.replies.try_recv()
+        let esc = (27 as u32).to_char().unwrap()
+        self.terminal.write("{esc}[?6n")?
+        let start = Instant.now()
+        while start.elapsed() < timeout {
+            if let TryRecv.Value(point) = self.replies.try_recv() {
+                return Result.Ok(Option.Some(point))
+            }
+            if self.queue.is_closed() {
+                return Result.Err(TerminalError.Read)
+            }
+            sleep(Duration.from_millis(1))
+        }
+        Result.Ok(Option.None)
+    }
+
+    /// Makes a handle that a producer can move into another task.
+    fn sender(&self): EventSender<M> {
+        EventSender { queue: self.queue.clone() }
+    }
+
+    /// Waits for the next event. Returns `None` once the closed queue has drained.
+    fn next(&self): Option<Event<M>> {
+        self.queue.recv()
+    }
+
+    /// Closes the queue, wakes waiting producers, joins the input task, and restores the terminal.
+    fn shutdown(self) {
+        drop(self)
+    }
+}
+
+Events<M> : Drop {
+    fn drop(&mut self) {
+        self.queue.close()
+        if let Option.Some(worker) = self.worker.take() {
+            worker.join()
+        }
+        while self.queue.recv().is_some() {}
+    }
+}
+
+priv fn produce<M: Send>(
+    queue: Channel<Event<M>>,
+    reports: Channel<Position>,
+    initial_size: Option<TerminalSize>,
+    tick: Option<Duration>,
+) {
+    let mut parser = InputParser.new()
+    let mut windows_state = windows.InputState.new()
+    let mut bytes = List<u8>.new()
+    let mut previous_size = initial_size
+    let mut last_input = Instant.now()
+    let mut last_tick = last_input
+    let pause = Duration.from_millis(10)
+    let escape_delay = Duration.from_millis(30)
+    while !queue.is_closed() {
+        bytes.clear()
+        let read = if os == Os.Windows {
+            windows.read_input(&mut windows_state, &mut bytes)
+        } else {
+            unix.read_input(&mut bytes)
+        }
+        if let Result.Err(failure) = read {
+            let _ = queue.send(Event.InputError(failure))
+            queue.close()
+            return
+        }
+        let now = Instant.now()
+        if bytes.len() != 0 {
+            last_input = now
+            let inputs = parser.feed(bytes.as_slice())
+            if let Option.Some(point) = parser.report.take() {
+                let _ = reports.try_send(point)
+            }
+            for event in inputs.into_iter() {
+                if queue.send(Event.Input(event)).is_err() {
+                    return
+                }
+            }
+        } else if now.duration_since(last_input) >= escape_delay {
+            if let Option.Some(event) = parser.flush_escape() {
+                if queue.send(Event.Input(event)).is_err() {
+                    return
+                }
+            }
+        }
+        if let Result.Ok(size) = viewport() {
+            if previous_size != Option.Some(size) {
+                previous_size = Option.Some(size)
+                if queue.send(Event.Resize(size)).is_err() {
+                    return
+                }
+            }
+        }
+        if let Option.Some(interval) = tick {
+            if !interval.is_zero() && now.duration_since(last_tick) >= interval {
+                last_tick = now
+                if queue.send(Event.Tick).is_err() {
+                    return
+                }
+            }
+        }
+        sleep(pause)
+    }
+}
+
+test "terminal decoder keeps split Unicode and modified keys" {
+    let mut parser = InputParser.new()
+    let leading_bytes: [u8; 2] = [240, 159]
+    assert(parser.feed(leading_bytes[0..leading_bytes.len()]).is_empty())?
+    let remaining_bytes: [u8; 14] = [152, 128, 27, 91, 49, 59, 54, 65, 27, 79, 80, 3, 27, 120]
+    let events = parser.feed(remaining_bytes[0..remaining_bytes.len()])
+    assert_eq(events.len(), 5)?
+    assert_eq(&events[0], &key(KeyCode.Char('😀'), 0))?
+    assert_eq(&events[1], &key(KeyCode.Up, 5))?
+    assert_eq(&events[2], &key(KeyCode.Function(1), 0))?
+    assert_eq(&events[3], &key(KeyCode.Char('c'), 4))?
+    assert_eq(&events[4], &key(KeyCode.Char('x'), 2))?
+    let escape: [u8; 1] = [27]
+    assert(parser.feed(escape[0..escape.len()]).is_empty())?
+    assert_eq(parser.flush_escape(), Option.Some(key(KeyCode.Escape, 0)))?
+    let alt_o: [u8; 2] = [27, 79]
+    assert(parser.feed(alt_o[0..alt_o.len()]).is_empty())?
+    assert_eq(parser.flush_escape(), Option.Some(key(KeyCode.Char('O'), 2)))?
+}
+
+test "terminal decoder keeps pasted escapes literal across chunks" {
+    let mut parser = InputParser.new()
+    let esc = (27 as u32).to_char().unwrap()
+    assert(parser.feed("{esc}[20".as_bytes()).is_empty())?
+    assert(parser.feed("0~first\n{esc}[I{esc}[201".as_bytes()).is_empty())?
+    assert(parser.flush_escape().is_none())?
+    let events = parser.feed("~{esc}[O".as_bytes())
+    assert_eq(events.len(), 2)?
+    assert_eq(&events[0], &Input.Paste(format("first\n{esc}[I")))?
+    assert_eq(&events[1], &Input.Focus(false))?
+}
+
+test "terminal decoder validates and decodes SGR mouse reports" {
+    let mut parser = InputParser.new()
+    let esc = (27 as u32).to_char().unwrap()
+    let events = parser.feed("{esc}[<0;0;1M{esc}[<5;12;34M{esc}[<0;12;34m{esc}[<67;1;1M".as_bytes())
+    assert_eq(events.len(), 3)?
+    let press = Mouse { kind: MouseKind.Press(MouseButton.Middle), x: 11, y: 33, modifiers: modifier_bits(1) }
+    let release = Mouse { kind: MouseKind.Release(MouseButton.Left), x: 11, y: 33, modifiers: modifier_bits(0) }
+    let scroll = Mouse { kind: MouseKind.ScrollRight, x: 0, y: 0, modifiers: modifier_bits(0) }
+    assert_eq(&events[0], &Input.Mouse(press))?
+    assert_eq(&events[1], &Input.Mouse(release))?
+    assert_eq(&events[2], &Input.Mouse(scroll))?
+}
+
+test "terminal decoder recovers after invalid bytes and unknown sequences" {
+    let mut parser = InputParser.new()
+    let malformed: [u8; 8] = [240, 97, 27, 91, 63, 49, 104, 98]
+    let events = parser.feed(malformed[0..malformed.len()])
+    assert_eq(events.len(), 3)?
+    assert_eq(&events[0], &key(KeyCode.Char('�'), 0))?
+    assert_eq(&events[1], &key(KeyCode.Char('a'), 0))?
+    assert_eq(&events[2], &key(KeyCode.Char('b'), 0))?
+}
+
+test "closing the event queue returns a message from a blocked producer" {
+    let queue = Channel<Event<String>>.bounded(1)
+    let sender = EventSender { queue: queue.clone() }
+    sender.send(String.from("first")).unwrap()
+    let started = Channel<()>.bounded(1)
+    let signal = started.clone()
+    let worker = spawn(|| {
+        signal.send(()).unwrap()
+        sender.send(String.from("second"))
+    })
+
+    started.recv().unwrap()
+    queue.close()
+    assert_eq(worker.join(), Result.Err(String.from("second")))?
+    match queue.recv().unwrap() {
+        Event.Message(value) => assert_eq(value, String.from("first"))?,
+        _ => assert(false)?,
+    }
+    assert(queue.recv().is_none())?
+}
+
+test "private cursor reports preserve keys, modified F3 and pasted replies" {
+    let esc = (27 as u32).to_char().unwrap()
+    let mut parser = InputParser.new()
+    let before = parser.feed("a{esc}[?3;".as_bytes())
+    assert_eq(&before[0], &key(KeyCode.Char('a'), 0))?
+    assert(parser.report.is_none())?
+    let after = parser.feed("9R{esc}[1;5Rb".as_bytes())
+    assert_eq(parser.report.take(), Option.Some(Position.new(8, 2)))?
+    assert_eq(after.len(), 2)?
+    assert_eq(&after[0], &key(KeyCode.Function(3), 4))?
+    assert_eq(&after[1], &key(KeyCode.Char('b'), 0))?
+    let paste = parser.feed("{esc}[?0;2R{esc}[200~{esc}[?2;2R{esc}[201~".as_bytes())
+    assert_eq(&paste[0], &Input.Paste(format("{esc}[?2;2R")))?
+    assert(parser.report.is_none())?
+}

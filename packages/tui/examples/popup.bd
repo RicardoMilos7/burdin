@@ -1,0 +1,18 @@
+use tui.{Alignment, Block, BorderType, Clear, Frame, Line, Paragraph, Rect, Shadow, Terminal}
+
+fn main() {
+    let mut term = Terminal.new(36, 7)
+    let background = Line.raw("alpha   beta   gamma   delta   omega")
+    let _ = term.draw(|frame: &mut Frame| {
+        let area = frame.area()
+        for row in 0..area.height {
+            frame.render_widget_ref(&background, Rect.new(0, row, area.width, 1))
+        }
+        let dialog = area.centered(22, 3)
+        frame.render_widget(Shadow.new(), dialog)
+        frame.render_widget(Clear.new(), dialog)
+        let panel = Block.bordered().border_type(BorderType.Rounded).title("Confirm")
+        frame.render_widget(Paragraph.new("Save changes?").alignment(Alignment.Center).block(panel), dialog)
+    })
+    println(term.current_buffer().plain())
+}

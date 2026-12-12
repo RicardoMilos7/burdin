@@ -1,0 +1,482 @@
+/// Terminal colors. `Reset` selects the terminal's default foreground or background.
+enum Color : Copy, Clone, Eq, Debug {
+    Reset,
+    Black,
+    Red,
+    Green,
+    Yellow,
+    Blue,
+    Magenta,
+    Cyan,
+    Gray,
+    DarkGray,
+    LightRed,
+    LightGreen,
+    LightYellow,
+    LightBlue,
+    LightMagenta,
+    LightCyan,
+    White,
+    Indexed(u8),
+    Rgb(u8, u8, u8),
+}
+
+Color {
+    /// Parse a terminal color name or exactly six hexadecimal digits after #.
+    fn parse(value: str): Option<Color> {
+        if let Option.Some(hex) = value.strip_prefix("#") {
+            if hex.len() == 6 {
+                if let Result.Ok(bytes) = hex_decode(hex) {
+                    return Option.Some(Color.Rgb(bytes[0], bytes[1], bytes[2]))
+                }
+            }
+            return Option.None
+        }
+        let name = value.to_ascii_lowercase()
+        match name.as_str() {
+            "reset" => Option.Some(Color.Reset),
+            "black" => Option.Some(Color.Black),
+            "red" => Option.Some(Color.Red),
+            "green" => Option.Some(Color.Green),
+            "yellow" => Option.Some(Color.Yellow),
+            "blue" => Option.Some(Color.Blue),
+            "magenta" => Option.Some(Color.Magenta),
+            "cyan" => Option.Some(Color.Cyan),
+            "gray" => Option.Some(Color.Gray),
+            "darkgray" => Option.Some(Color.DarkGray),
+            "lightred" => Option.Some(Color.LightRed),
+            "lightgreen" => Option.Some(Color.LightGreen),
+            "lightyellow" => Option.Some(Color.LightYellow),
+            "lightblue" => Option.Some(Color.LightBlue),
+            "lightmagenta" => Option.Some(Color.LightMagenta),
+            "lightcyan" => Option.Some(Color.LightCyan),
+            "white" => Option.Some(Color.White),
+
+            _ => Option.None,
+        }
+    }
+}
+
+/// Coordinated colors for a surface, its primary text and an accent.
+struct Palette : Copy, Clone, Eq, Debug {
+    surface: Color,
+    text: Color,
+    accent: Color,
+}
+
+Palette {
+    fn dark(): Palette {
+        Palette { surface: Color.Black, text: Color.Gray, accent: Color.LightCyan }
+    }
+    fn light(): Palette {
+        Palette { surface: Color.White, text: Color.Black, accent: Color.Blue }
+    }
+    fn base(self): Style {
+        Style.new().fg(self.text).bg(self.surface)
+    }
+}
+
+/// Text attributes that can be enabled or removed by a style patch.
+enum Modifier : Copy, Clone, Eq, Debug {
+    Bold,
+    Dim,
+    Italic,
+    Underlined,
+    SlowBlink,
+    RapidBlink,
+    Reversed,
+    Hidden,
+    CrossedOut,
+}
+
+Modifier {
+    priv fn bit(self): u16 {
+        match self {
+            Modifier.Bold => 1,
+            Modifier.Dim => 2,
+            Modifier.Italic => 4,
+            Modifier.Underlined => 8,
+            Modifier.SlowBlink => 16,
+            Modifier.RapidBlink => 32,
+            Modifier.Reversed => 64,
+            Modifier.Hidden => 128,
+            Modifier.CrossedOut => 256,
+        }
+    }
+}
+
+/// A composable foreground, background, and set of text attributes.
+struct Style : Copy, Clone, Eq, Debug {
+    priv foreground: Option<Color>,
+    priv background: Option<Color>,
+    priv underline: Option<Color>,
+    priv add: u16,
+    priv remove: u16,
+}
+
+Style {
+    /// An empty patch that leaves the base style intact.
+    fn new(): Style {
+        Style { foreground: Option.None, background: Option.None, underline: Option.None, add: 0, remove: 0 }
+    }
+
+    /// Restore the default colors and remove all attributes.
+    fn reset(): Style {
+        Style {
+            foreground: Option.Some(Color.Reset),
+            background: Option.Some(Color.Reset),
+            underline: Option.Some(Color.Reset),
+            add: 0,
+            remove: 511,
+        }
+    }
+
+    fn fg(self, color: Color): Style {
+        let mut style = self
+        style.foreground = Option.Some(color)
+        style
+    }
+
+    fn bg(self, color: Color): Style {
+        let mut style = self
+        style.background = Option.Some(color)
+        style
+    }
+
+    /// Set the underline ink independently of the underline attribute.
+    fn underline_color(self, color: Color): Style {
+        let mut style = self
+        style.underline = Option.Some(color)
+        style
+    }
+
+    fn black(self): Style {
+        self.fg(Color.Black)
+    }
+    fn on_black(self): Style {
+        self.bg(Color.Black)
+    }
+    fn red(self): Style {
+        self.fg(Color.Red)
+    }
+    fn on_red(self): Style {
+        self.bg(Color.Red)
+    }
+    fn green(self): Style {
+        self.fg(Color.Green)
+    }
+    fn on_green(self): Style {
+        self.bg(Color.Green)
+    }
+    fn yellow(self): Style {
+        self.fg(Color.Yellow)
+    }
+    fn on_yellow(self): Style {
+        self.bg(Color.Yellow)
+    }
+    fn blue(self): Style {
+        self.fg(Color.Blue)
+    }
+    fn on_blue(self): Style {
+        self.bg(Color.Blue)
+    }
+    fn magenta(self): Style {
+        self.fg(Color.Magenta)
+    }
+    fn on_magenta(self): Style {
+        self.bg(Color.Magenta)
+    }
+    fn cyan(self): Style {
+        self.fg(Color.Cyan)
+    }
+    fn on_cyan(self): Style {
+        self.bg(Color.Cyan)
+    }
+    fn gray(self): Style {
+        self.fg(Color.Gray)
+    }
+    fn on_gray(self): Style {
+        self.bg(Color.Gray)
+    }
+    fn dark_gray(self): Style {
+        self.fg(Color.DarkGray)
+    }
+    fn on_dark_gray(self): Style {
+        self.bg(Color.DarkGray)
+    }
+    fn light_red(self): Style {
+        self.fg(Color.LightRed)
+    }
+    fn on_light_red(self): Style {
+        self.bg(Color.LightRed)
+    }
+    fn light_green(self): Style {
+        self.fg(Color.LightGreen)
+    }
+    fn on_light_green(self): Style {
+        self.bg(Color.LightGreen)
+    }
+    fn light_yellow(self): Style {
+        self.fg(Color.LightYellow)
+    }
+    fn on_light_yellow(self): Style {
+        self.bg(Color.LightYellow)
+    }
+    fn light_blue(self): Style {
+        self.fg(Color.LightBlue)
+    }
+    fn on_light_blue(self): Style {
+        self.bg(Color.LightBlue)
+    }
+    fn light_magenta(self): Style {
+        self.fg(Color.LightMagenta)
+    }
+    fn on_light_magenta(self): Style {
+        self.bg(Color.LightMagenta)
+    }
+    fn light_cyan(self): Style {
+        self.fg(Color.LightCyan)
+    }
+    fn on_light_cyan(self): Style {
+        self.bg(Color.LightCyan)
+    }
+    fn white(self): Style {
+        self.fg(Color.White)
+    }
+    fn on_white(self): Style {
+        self.bg(Color.White)
+    }
+    fn not_bold(self): Style {
+        self.remove_modifier(Modifier.Bold)
+    }
+    fn not_dim(self): Style {
+        self.remove_modifier(Modifier.Dim)
+    }
+    fn not_italic(self): Style {
+        self.remove_modifier(Modifier.Italic)
+    }
+    fn not_underlined(self): Style {
+        self.remove_modifier(Modifier.Underlined)
+    }
+    fn not_slow_blink(self): Style {
+        self.remove_modifier(Modifier.SlowBlink)
+    }
+    fn not_rapid_blink(self): Style {
+        self.remove_modifier(Modifier.RapidBlink)
+    }
+    fn not_reversed(self): Style {
+        self.remove_modifier(Modifier.Reversed)
+    }
+    fn not_hidden(self): Style {
+        self.remove_modifier(Modifier.Hidden)
+    }
+    fn not_crossed_out(self): Style {
+        self.remove_modifier(Modifier.CrossedOut)
+    }
+
+    fn add_modifier(self, modifier: Modifier): Style {
+        let mut style = self
+        let bit = modifier.bit()
+        style.add = style.add | bit
+        style.remove = style.remove & !bit
+        style
+    }
+
+    fn remove_modifier(self, modifier: Modifier): Style {
+        let mut style = self
+        let bit = modifier.bit()
+        style.add = style.add & !bit
+        style.remove = style.remove | bit
+        style
+    }
+
+    fn bold(self): Style {
+        self.add_modifier(Modifier.Bold)
+    }
+    fn dim(self): Style {
+        self.add_modifier(Modifier.Dim)
+    }
+    fn italic(self): Style {
+        self.add_modifier(Modifier.Italic)
+    }
+    fn underlined(self): Style {
+        self.add_modifier(Modifier.Underlined)
+    }
+    fn slow_blink(self): Style {
+        self.add_modifier(Modifier.SlowBlink)
+    }
+    fn rapid_blink(self): Style {
+        self.add_modifier(Modifier.RapidBlink)
+    }
+    fn reversed(self): Style {
+        self.add_modifier(Modifier.Reversed)
+    }
+    fn hidden(self): Style {
+        self.add_modifier(Modifier.Hidden)
+    }
+    fn crossed_out(self): Style {
+        self.add_modifier(Modifier.CrossedOut)
+    }
+
+    /// Apply the colors and attribute changes specified by `other`.
+    fn patch(self, other: Style): Style {
+        Style {
+            foreground: if other.foreground.is_some() { other.foreground } else { self.foreground },
+            background: if other.background.is_some() { other.background } else { self.background },
+            underline: if other.underline.is_some() { other.underline } else { self.underline },
+            add: (self.add & !other.remove) | other.add,
+            remove: (self.remove & !other.add) | other.remove,
+        }
+    }
+
+    /// Compare the visible attributes of two cells.
+    fn renders_as(self, other: Style): bool {
+        self.add == other.add
+            && (self.foreground orelse Color.Reset) == (other.foreground orelse Color.Reset)
+            && (self.underline orelse Color.Reset) == (other.underline orelse Color.Reset)
+            && (self.background orelse Color.Reset) == (other.background orelse Color.Reset)
+    }
+}
+
+/// Append the SGR transition between two visible styles.
+fn write_style(out: &mut String, previous: Style, next: Style) {
+    if previous.renders_as(next) {
+        return
+    }
+    out.push(27 as u32 as char)
+    if next.renders_as(Style.new()) {
+        out.push_str("[0m")
+        return
+    }
+    let mut params = String.new()
+    let mut active = previous.add
+    let removed = active & !next.add
+    // Bold and dim share SGR 22. Both blink modes share SGR 25.
+    if (removed & 3) != 0 {
+        sgr(&mut params, 22)
+        active = active & !3
+    }
+    if (removed & 48) != 0 {
+        sgr(&mut params, 25)
+        active = active & !48
+    }
+    for (bit, code) in [(4 as u16, 23 as u8), (8, 24), (64, 27), (128, 28), (256, 29)] {
+        if (removed & bit) != 0 {
+            sgr(&mut params, code)
+        }
+    }
+    let added = next.add & !active
+    for (bit, code) in [(1 as u16, 1 as u8), (2, 2), (4, 3), (8, 4), (16, 5), (32, 6), (64, 7), (128, 8), (256, 9)] {
+        if (added & bit) != 0 {
+            sgr(&mut params, code)
+        }
+    }
+    let fg = next.foreground orelse Color.Reset
+    let bg = next.background orelse Color.Reset
+    if fg != (previous.foreground orelse Color.Reset) {
+        color_params(&mut params, fg, 30)
+    }
+    if bg != (previous.background orelse Color.Reset) {
+        color_params(&mut params, bg, 40)
+    }
+
+    let underline = next.underline orelse Color.Reset
+    if underline != (previous.underline orelse Color.Reset) {
+        color_params(&mut params, underline, 50)
+    }
+
+    out.push('[')
+    out.push_str(params)
+    out.push('m')
+}
+
+priv fn sgr(out: &mut String, value: u8) {
+    if out.len() > 0 {
+        out.push(';')
+    }
+    out.push_str(format("{value}"))
+}
+
+priv fn color_params(out: &mut String, color: Color, base: u8) {
+    // Named underline colors use the first sixteen indexed slots.
+    let index: u8 = match color {
+        Color.Reset => {
+            sgr(out, base + 9)
+            return
+        }
+        Color.Indexed(index) => {
+            sgr(out, base + 8)
+            sgr(out, 5)
+            sgr(out, index)
+            return
+        }
+        Color.Rgb(r, g, b) => {
+            sgr(out, base + 8)
+            sgr(out, 2)
+            sgr(out, r)
+            sgr(out, g)
+            sgr(out, b)
+            return
+        }
+        Color.Black => 0,
+        Color.Red => 1,
+        Color.Green => 2,
+        Color.Yellow => 3,
+        Color.Blue => 4,
+        Color.Magenta => 5,
+        Color.Cyan => 6,
+        Color.Gray => 7,
+        Color.DarkGray => 8,
+        Color.LightRed => 9,
+        Color.LightGreen => 10,
+        Color.LightYellow => 11,
+        Color.LightBlue => 12,
+        Color.LightMagenta => 13,
+        Color.LightCyan => 14,
+        Color.White => 15,
+    }
+    if base == 50 {
+        sgr(out, 58)
+        sgr(out, 5)
+        sgr(out, index)
+    } else if index < 8 {
+        sgr(out, base + index)
+    } else {
+        sgr(out, base + 60 + (index - 8))
+    }
+}
+
+test "style patches inherit colors and apply modifier changes in order" {
+    let base = Style.new().fg(Color.Yellow).bg(Color.Black).bold().italic()
+    let patch = Style.new().fg(Color.Reset).remove_modifier(Modifier.Bold).underlined()
+    let combined = base.patch(patch)
+    assert(combined.renders_as(Style.new().bg(Color.Black).italic().underlined()))?
+    assert(combined.patch(Style.new().bold()).renders_as(Style.new().bg(Color.Black).bold().italic().underlined()))?
+    assert(combined.patch(Style.reset()).renders_as(Style.new()))?
+}
+
+test "terminal names and strict six-digit RGB parsing" {
+    assert(Color.parse("LiGhTCyan").unwrap() == Color.LightCyan)?
+    assert(Color.parse("reset").unwrap() == Color.Reset)?
+    assert(Color.parse("#00aBff").unwrap() == Color.Rgb(0, 171, 255))?
+    for invalid in ["", " red", "unknown", "#abc", "#ff00gg", "#12345678", "123456", "#é1234"] {
+        assert(Color.parse(invalid).is_none())?
+    }
+}
+
+test "underline colors transition independently and fall back to ordinary underline" {
+    let esc = 27 as u32 as char
+    let base = Style.new().underlined().red().on_blue()
+    let named = base.underline_color(Color.LightGreen)
+    let rgb = named.patch(Style.new().underline_color(Color.Rgb(1, 2, 3)))
+    let indexed = rgb.underline_color(Color.Indexed(217))
+    let mut out = String.new()
+    write_style(&mut out, Style.new(), named)
+    write_style(&mut out, named, rgb)
+    write_style(&mut out, rgb, indexed)
+    write_style(&mut out, indexed, base)
+    write_style(&mut out, base, base.underline_color(Color.Reset))
+    assert_eq(out, format("{esc}[4;31;44;58;5;10m{esc}[58;2;1;2;3m{esc}[58;5;217m{esc}[59m"))?
+    assert(named.patch(Style.reset()).renders_as(Style.new()))?
+    assert(named.bold().patch(Style.new().not_bold().green()).renders_as(named.fg(Color.Green)))?
+}

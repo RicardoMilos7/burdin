@@ -1,0 +1,19 @@
+//! [dependencies]
+//! tui = { path = ".." }
+
+use std.time.Weekday
+
+use tui.{Buffer, Calendar, Color, Rect, Style, Widget}
+
+fn main() {
+    let area = Rect.new(0, 0, 20, 7)
+    let mut buffer = Buffer.empty(area)
+    Calendar
+        .new(2024, 2)
+        .week_start(Weekday.Monday)
+        .show_surrounding(true)
+        .header_style(Style.new().bold().fg(Color.Cyan))
+        .highlight(29, Style.new().bold().fg(Color.Yellow))
+        .render(area, &mut buffer)
+    println(buffer.plain())
+}

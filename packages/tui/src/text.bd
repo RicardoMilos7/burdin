@@ -1,0 +1,317 @@
+// Owned, styled terminal text.
+
+priv use buffer.{Buffer, next_glyph, width}
+priv use layout.{Alignment, Rect}
+priv use style.{Style}
+
+/// An owned run of text with one style.
+struct Span : Clone {
+    content: String,
+    priv appearance: Style,
+}
+
+Span {
+    fn raw(content: str): Span {
+        Span.styled(content, Style.new())
+    }
+
+    fn styled(content: str, style: Style): Span {
+        Span { content: content.to_string(), appearance: style }
+    }
+
+    fn style(self, style: Style): Span {
+        Span { appearance: style, ..self }
+    }
+
+    /// The number of terminal columns occupied by the text.
+    fn width(&self): usize {
+        width(self.content)
+    }
+}
+
+/// A row of spans with an optional alignment override.
+struct Line : Clone {
+    spans: List<Span>,
+    priv appearance: Style,
+    priv align: Option<Alignment>,
+}
+
+Line {
+    fn resolved_alignment(&self, fallback: Alignment): Alignment {
+        self.align orelse fallback
+    }
+
+    fn raw(content: str): Line {
+        Line.from_spans(List.from([Span.raw(content)]))
+    }
+
+    fn from_span(span: Span): Line {
+        Line.from_spans(List.from([span]))
+    }
+
+    fn from_spans(spans: List<Span>): Line {
+        Line { spans, appearance: Style.new(), align: Option.None }
+    }
+
+    fn style(self, style: Style): Line {
+        Line { appearance: style, ..self }
+    }
+
+    fn alignment(self, align: Alignment): Line {
+        Line { align: Option.Some(align), ..self }
+    }
+
+    fn width(&self): usize {
+        let mut columns: usize = 0
+        for span in self.spans.iter() {
+            columns += span.width()
+        }
+        columns
+    }
+
+    /// Paint the first row of the area, clipping at its right edge.
+    fn draw(&self, area: Rect, buf: &mut Buffer, style: Style, alignment: Alignment, skip: usize = 0) {
+        if area.width == 0 || area.height == 0 {
+            return
+        }
+        let columns = self.width().saturating_sub(skip)
+        let slack = if columns < area.width { area.width - columns } else { 0 }
+        let offset: usize = match self.align orelse alignment {
+            Alignment.Left => 0,
+            Alignment.Center => slack / 2,
+            Alignment.Right => slack,
+        }
+        let style = style.patch(self.appearance)
+        let mut x = area.x + offset
+        let mut hidden = skip
+        for span in self.spans.iter() {
+            let remaining = area.right() - x
+            if remaining == 0 {
+                break
+            }
+            let value = span.content.as_str()
+            let mut start: usize = 0
+            while hidden > 0 && start < value.len() {
+                let glyph = next_glyph(value, start)
+                start = glyph.end
+                // Leave the visible half of a clipped wide glyph empty.
+                x += glyph.columns.saturating_sub(hidden)
+                hidden = hidden.saturating_sub(glyph.columns)
+            }
+            if start == value.len() {
+                continue
+            }
+            let remaining = area.right() - x
+            let visible = value[start..value.len()]
+            buf.set_stringn(x, area.y, visible, remaining, style.patch(span.appearance))
+            let span_width = width(visible)
+            if span_width > remaining {
+                break
+            }
+            x += span_width
+        }
+    }
+}
+
+priv struct GlyphPosition : Copy {
+    span: usize,
+    start: usize,
+    end: usize,
+    width: usize,
+    whitespace: bool,
+}
+
+Line {
+    priv fn wrap_into(&self, columns: usize, trim: bool, out: &mut List<Line>) {
+        let mut glyphs = List<GlyphPosition>.new()
+        for index in 0..self.spans.len() {
+            let value = self.spans[index].content.as_str()
+            let mut cursor: usize = 0
+            while cursor < value.len() {
+                let glyph = next_glyph(value, cursor)
+                cursor = glyph.end
+                if glyph.columns > 0 && glyph.columns <= columns {
+                    glyphs.push(GlyphPosition {
+                        span: index,
+                        start: glyph.start,
+                        end: glyph.end,
+                        width: glyph.columns,
+                        whitespace: value[glyph.start..glyph.end].trim().len() == 0,
+                    })
+                }
+            }
+        }
+
+        let mut first: usize = 0
+        let mut emitted = false
+        while first < glyphs.len() {
+            if trim && glyphs[first].whitespace {
+                first += 1
+                continue
+            }
+            let mut stop = first
+            let mut last_break = first
+            let mut remaining = columns
+            while stop < glyphs.len() && glyphs[stop].width <= remaining {
+                remaining -= glyphs[stop].width
+                if glyphs[stop].whitespace {
+                    last_break = stop + 1
+                }
+                stop += 1
+            }
+            if stop < glyphs.len() && !glyphs[stop].whitespace && !glyphs[stop - 1].whitespace && last_break > first {
+                stop = last_break
+            }
+            let mut end = stop
+            if trim {
+                while end > first && glyphs[end - 1].whitespace {
+                    end -= 1
+                }
+            }
+            let mut spans = List<Span>.new()
+            while first < end {
+                let start = glyphs[first]
+                let mut last = start
+                first += 1
+                while first < end && glyphs[first].span == start.span && glyphs[first].start == last.end {
+                    last = glyphs[first]
+                    first += 1
+                }
+                let source = &self.spans[start.span]
+                let content = source.content.as_str()
+                spans.push(Span.styled(content[start.start..last.end], source.appearance))
+            }
+            out.push(Line { spans, appearance: self.appearance, align: self.align })
+            emitted = true
+            first = stop
+        }
+        if !emitted {
+            out.push(Line { spans: List<Span>.new(), appearance: self.appearance, align: self.align })
+        }
+    }
+}
+
+/// Owned lines of rich text.
+struct Text : Clone {
+    lines: List<Line>,
+    priv appearance: Style,
+    priv align: Alignment,
+}
+
+Text {
+    /// Split on newlines, preserving blank lines, including a final empty line.
+    fn raw(content: str): Text {
+        let mut lines = List<Line>.new()
+        for row in content.split_char('\n') {
+            lines.push(Line.raw(row.strip_suffix("\r") orelse row))
+        }
+        Text.from_lines(lines)
+    }
+
+    fn from_span(span: Span): Text {
+        Text.from_line(Line.from_span(span))
+    }
+
+    fn from_line(line: Line): Text {
+        Text.from_lines(List.from([line]))
+    }
+
+    fn from_lines(lines: List<Line>): Text {
+        Text { lines, appearance: Style.new(), align: Alignment.Left }
+    }
+
+    fn style(self, style: Style): Text {
+        Text { appearance: style, ..self }
+    }
+
+    fn alignment(self, align: Alignment): Text {
+        let mut text = self
+        text.set_alignment(align)
+        text
+    }
+
+    fn set_alignment(&mut self, align: Alignment) {
+        self.align = align
+    }
+
+    fn wrapped(&self, columns: usize, trim: bool): Text {
+        let mut lines = List<Line>.new()
+        if columns > 0 {
+            for line in self.lines.iter() {
+                line.wrap_into(columns, trim, &mut lines)
+            }
+        }
+        Text { lines, appearance: self.appearance, align: self.align }
+    }
+
+    fn width(&self): usize {
+        let mut columns: usize = 0
+        for line in self.lines.iter() {
+            let line_width = line.width()
+            if line_width > columns {
+                columns = line_width
+            }
+        }
+        columns
+    }
+
+    fn height(&self): usize {
+        self.lines.len()
+    }
+
+    /// Draw successive lines beginning at the given row offset.
+    fn draw(&self, area: Rect, buf: &mut Buffer, offset: usize, style: Style, columns: usize = 0) {
+        if offset >= self.height() {
+            return
+        }
+        let style = style.patch(self.appearance)
+        let mut row: usize = 0
+        while row < area.height && row < self.height() - offset {
+            self
+                .lines[offset + row]
+                .draw(Rect.new(area.x, area.y + row, area.width, 1), buf, style, self.align, columns)
+            row += 1
+        }
+    }
+}
+
+priv use widget.{Widget, WidgetRef}
+
+Span : WidgetRef {
+    fn render_ref(&self, area: Rect, buf: &mut Buffer) {
+        let clipped = area.intersection(buf.area)
+        if !clipped.is_empty() {
+            buf.set_stringn(clipped.x, clipped.y, self.content, clipped.width, self.appearance)
+        }
+    }
+}
+
+Line : WidgetRef {
+    fn render_ref(&self, area: Rect, buf: &mut Buffer) {
+        let clipped = area.intersection(buf.area)
+        self.draw(clipped, buf, Style.new(), Alignment.Left)
+    }
+}
+
+Text : WidgetRef {
+    fn render_ref(&self, area: Rect, buf: &mut Buffer) {
+        let clipped = area.intersection(buf.area)
+        self.draw(clipped, buf, 0, Style.new())
+    }
+}
+
+Span : Widget {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        self.render_ref(area, buf)
+    }
+}
+Line : Widget {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        self.render_ref(area, buf)
+    }
+}
+Text : Widget {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        self.render_ref(area, buf)
+    }
+}

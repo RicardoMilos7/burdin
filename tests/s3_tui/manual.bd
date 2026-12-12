@@ -1,0 +1,19 @@
+//@ run
+//> manual frames passed
+
+use tui.{Buffer, DiffOption, Rect, Style, Terminal}
+
+fn main() {
+    let mut surface = Buffer.empty(Rect.new(0, 0, 2, 1))
+    surface.set_string(0, 0, "界", Style.new())
+    let mut terminal = Terminal.new(2, 1)
+    assert(terminal.apply_buffer(&surface).as_str().contains("界"))
+    assert_eq(terminal.apply_buffer(&surface).len(), 0)
+    surface.set_diff_option(1, 0, DiffOption.Force)
+    assert(terminal.apply_buffer(&surface).as_str().contains("界"))
+    surface.set_diff_option(0, 0, DiffOption.Skip)
+    assert_eq(terminal.apply_buffer(&surface).len(), 0)
+    surface.set_diff_option(0, 0, DiffOption.Normal)
+    assert(terminal.apply_buffer(&surface).as_str().contains("界"))
+    println("manual frames passed")
+}

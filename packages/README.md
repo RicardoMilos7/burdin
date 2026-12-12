@@ -101,6 +101,7 @@ Official packages today:
 - `template` — a text and HTML template engine: interpolation, conditionals, loops, includes, inheritance, filters,
   contextual auto-escaping, and errors with the template name, line, and column (issue #546; `spec/template.md`,
   `packages/template/README.md`).
+- [`tui`](tui/README.md) — native terminal sessions, task-driven input, double-buffered rendering, layout, widgets, charts and headless tests (issue #270).
 - `watch` — cross-platform file and directory watching (`inotify` on Linux, `kqueue` on macOS,
   `ReadDirectoryChangesW` on Windows, and a polling fallback) with recursive watches, event debouncing, rename pairing,
   and `std.channel.Channel<Event>` delivery (issue #592; `packages/watch/README.md`).

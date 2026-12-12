@@ -2542,7 +2542,22 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let void = self.cx.void_type();
         let (i32_ty, i64_ty) = (self.i32(), self.i64());
         let ty = void.fn_type(&[self.ptr_ty.into(), self.usize_ty.into(), i32_ty.into(), i32_ty.into()], false);
+        // Synchronize publication of the cleanup snapshot with panics from other tasks.
+        if self.module.get_function("burdin_before_panic").is_some() {
+            let lock = self.module.add_global(self.i32(), None, "burdin_cleanup_lock");
+            lock.set_linkage(Linkage::Internal);
+            lock.set_initializer(&self.i32().const_zero());
+            self.function("burdin_cleanup_acquire", void.fn_type(&[], false));
+            self.lock_global("burdin_cleanup_lock")?;
+            self.b.build_return(None).map_err(llvm_err)?;
+            self.function("burdin_cleanup_release", void.fn_type(&[], false));
+            self.unlock_global("burdin_cleanup_lock")?;
+            self.b.build_return(None).map_err(llvm_err)?;
+        }
         let f = self.function("burdin_rt_panic_start", ty);
+        if let Some(cleanup) = self.module.get_function("burdin_before_panic") {
+            self.call(cleanup, &[])?;
+        }
         self.call(flush, &[])?;
         let stderr = i32_ty.const_int(2, false);
         self.call(write_all, &[stderr.into(), Self::ptr_param(f, 0).into(), Self::int_param(f, 1).into()])?;

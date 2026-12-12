@@ -1,0 +1,59 @@
+//! [dependencies]
+//! tui = { path = ".." }
+
+use tui.{
+    Bar,
+    BarChart,
+    BarGroup,
+    Buffer,
+    Chart,
+    Color,
+    Dataset,
+    LegendPosition,
+    Rect,
+    RenderDirection,
+    Sparkline,
+    SparklineBar,
+    Style,
+}
+
+fn main() {
+    let mut buffer = Buffer.empty(Rect.new(0, 0, 36, 10))
+    let delivered = Style.new().fg(Color.Cyan)
+    let returned = Style.new().fg(Color.Yellow)
+    let monday = BarGroup
+        .new()
+        .label("Monday")
+        .bar(Bar.new("Out", 7).style(delivered))
+        .bar(Bar.new("In", 2).style(returned))
+    let tuesday = BarGroup
+        .new()
+        .label("Tuesday")
+        .bar(Bar.new("Out", 5).style(delivered))
+        .bar(Bar.new("In", 3).style(returned))
+    BarChart.new().bar_width(3).group_gap(2).data(monday).data(tuesday).render(Rect.new(0, 0, 17, 7), &mut buffer)
+
+    let points = [(0.0, 0.25), (0.25, 0.5), (0.5, 0.75), (0.75, 0.5), (1.0, 0.75)]
+    Chart
+        .new()
+        .legend_position(LegendPosition.BottomRight)
+        .dataset(Dataset.new(points[0..5]).name("Load").style(delivered))
+        .render(Rect.new(18, 0, 18, 7), &mut buffer)
+
+    buffer.set_string(0, 8, "Recent load", Style.new())
+    let samples = [
+        SparklineBar.new(5).style(delivered),
+        SparklineBar.missing(),
+        SparklineBar.new(0),
+        SparklineBar.new(2),
+        SparklineBar.new(3),
+    ]
+    Sparkline
+        .new()
+        .bars(samples[0..5])
+        .direction(RenderDirection.RightToLeft)
+        .absent_value_symbol("·")
+        .absent_value_style(Style.new().dim())
+        .render(Rect.new(12, 8, 5, 2), &mut buffer)
+    println(buffer.plain())
+}

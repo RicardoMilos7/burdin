@@ -1,0 +1,6 @@
+         Build queue
+┌Jobs───────┐┌Status─────────┐
+│  parse    ││Running        │
+│> check    ││2 of 3         │
+│  link     ││               │
+└───────────┘└───────────────┘

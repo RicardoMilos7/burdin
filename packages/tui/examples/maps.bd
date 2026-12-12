@@ -1,0 +1,32 @@
+//! [dependencies]
+//! tui = { path = ".." }
+
+use tui.{Block, Buffer, Canvas, Color, MapResolution, Rect, Shape, Style, Widget}
+
+struct Port {
+    longitude: f64,
+    latitude: f64,
+}
+
+Port : Shape {
+    fn draw(&self, canvas: &mut Canvas) {
+        canvas.point(self.longitude, self.latitude, Style.new().fg(Color.Yellow))
+        canvas.label(self.longitude + 0.4, self.latitude, "Dublin", Style.new().bold())
+    }
+}
+
+fn main() {
+    let area = Rect.new(0, 0, 40, 14)
+    let mut buffer = Buffer.empty(area)
+    let mut map = Canvas
+        .new((-12.0, -3.0), (51.0, 56.0))
+        .map_resolution(MapResolution.High)
+        .background(Color.Blue)
+        .block(Block.bordered())
+    map.world_map(Style.new().fg(Color.Cyan))
+    map.layer()
+    let port = Port { longitude: -6.26, latitude: 53.35 }
+    map.draw(&port)
+    map.render(area, &mut buffer)
+    println(buffer.plain())
+}

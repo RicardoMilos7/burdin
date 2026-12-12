@@ -1,0 +1,46 @@
+// A task sends a startup message. Timer ticks and keys share the same queue.
+use std.task.spawn
+use std.time.Duration
+
+use tui.{Block, Event, Events, Frame, Input, KeyCode, Paragraph, Session, Terminal, TerminalError}
+
+fn main(): Result<()> {
+    run()?
+    Result.Ok(())
+}
+
+fn run(): Result<(), TerminalError> {
+    let events = Events<i32>.start(Session.open()?, Option.Some(Duration.from_millis(100)))
+    let sender = events.sender()
+    let worker = spawn(|| {
+        let _ = sender.send(1)
+    })
+    let mut term = Terminal.new(0, 0)
+    let mut count = 0
+    let mut ticks: usize = 0
+    loop {
+        let label = format("Count {count}\nTicks {ticks}\n+ / - change, q quits")
+        term.draw_on(events.session(), |frame: &mut Frame| {
+            let area = frame.area()
+            frame.render_widget(Paragraph.new(label.as_str()).block(Block.bordered().title("Counter")), area)
+        })?
+        let event = events.next() orelse break
+        match event {
+            Event.Input(Input.Key(key)) => match key.code {
+                KeyCode.Char('q') => break,
+                KeyCode.Escape => break,
+                KeyCode.Char('c') => if key.modifiers.control { break }
+                KeyCode.Char('+') => { count += 1 }
+                KeyCode.Char('-') => { count -= 1 }
+                _ => {}
+            }
+            Event.Tick => { ticks += 1 }
+            Event.Message(value) => { count += value }
+            Event.InputError(reason) => return Result.Err(reason),
+            _ => {}
+        }
+    }
+    events.shutdown()
+    worker.join()
+    Result.Ok(())
+}

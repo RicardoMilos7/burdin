@@ -1,0 +1,17 @@
+use tui.{Alignment, Block, Buffer, Color, Line, Paragraph, Rect, Span, Style, Text, Widget}
+
+fn main() {
+    let area = Rect.new(0, 0, 26, 4)
+    let mut buffer = Buffer.empty(area)
+    let line = Line.from_spans(List.from([
+            Span.styled("Ready", Style.new().fg(Color.Green).bold()),
+            Span.raw(" to render"),
+        ]))
+    let body = Text.from_lines(List.from([line, Line.raw("Terminal columns: 界")]))
+    Paragraph
+        .from_text(body)
+        .alignment(Alignment.Center)
+        .block(Block.bordered().title("Status"))
+        .render(area, &mut buffer)
+    println(buffer.plain())
+}

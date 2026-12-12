@@ -1,0 +1,16 @@
+//! [dependencies]
+//! tui = { path = ".." }
+
+use tui.{Buffer, Canvas, Color, Rect, Style, WidgetRef}
+
+fn main() {
+    let area = Rect.new(0, 0, 80, 20)
+    let mut buffer = Buffer.empty(area)
+    let mut map = Canvas.new((-180.0, 180.0), (-90.0, 90.0))
+    map.world_map(Style.new().fg(Color.Cyan))
+    map.layer()
+    map.point(-2.93, 43.26, Style.new().fg(Color.Red))
+    map.label(3.0, 43.26, "Bilbao", Style.new().bold())
+    map.render_ref(area, &mut buffer)
+    println(buffer.plain())
+}

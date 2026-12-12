@@ -1,0 +1,1841 @@
+priv use text.{Line, Span, Text}
+
+// Widgets draw into a caller-owned buffer. Stateful widgets keep navigation outside the view.
+
+priv use buffer.{Buffer, width}
+priv use layout.{Alignment, Constraint, Direction, Flex, Layout, Rect}
+priv use shadow.Shadow
+priv use style.{Color, Style}
+priv use widget.{StatefulWidget, StatefulWidgetRef, Widget, WidgetRef}
+
+/// Enabled sides of a block.
+struct Borders : Copy, Clone {
+    top: bool,
+    right: bool,
+    bottom: bool,
+    left: bool,
+}
+
+Borders {
+    fn all(): Borders {
+        Borders { top: true, right: true, bottom: true, left: true }
+    }
+
+    fn none(): Borders {
+        Borders { top: false, right: false, bottom: false, left: false }
+    }
+}
+
+/// Glyphs used to paint the selected border sides.
+enum BorderType : Copy, Clone {
+    Plain,
+    Rounded,
+    Double,
+    Thick,
+    Dashed,
+    QuadrantInside,
+    QuadrantOutside,
+}
+
+struct BorderSet : Clone {
+    top: String,
+    bottom: String,
+    left: String,
+    right: String,
+    top_left: String,
+    top_right: String,
+    bottom_left: String,
+    bottom_right: String,
+}
+BorderSet {
+    fn new(h: str, v: str, tl: str, tr: str, bl: str, br: str): BorderSet {
+        BorderSet {
+            top: h.to_string(),
+            bottom: h.to_string(),
+            left: v.to_string(),
+            right: v.to_string(),
+            top_left: tl.to_string(),
+            top_right: tr.to_string(),
+            bottom_left: bl.to_string(),
+            bottom_right: br.to_string(),
+        }
+    }
+}
+BorderType {
+    fn symbols(self): BorderSet {
+        match self {
+            BorderType.Plain => BorderSet.new("─", "│", "┌", "┐", "└", "┘"),
+            BorderType.Rounded => BorderSet.new("─", "│", "╭", "╮", "╰", "╯"),
+            BorderType.Double => BorderSet.new("═", "║", "╔", "╗", "╚", "╝"),
+            BorderType.Thick => BorderSet.new("━", "┃", "┏", "┓", "┗", "┛"),
+            BorderType.Dashed => BorderSet.new("╌", "╎", "┌", "┐", "└", "┘"),
+            BorderType.QuadrantInside => {
+                let mut set = BorderSet.new("▄", "▐", "▗", "▖", "▝", "▘")
+                set.bottom = String.from("▀")
+                set.right = String.from("▌")
+                set
+            }
+            BorderType.QuadrantOutside => {
+                let mut set = BorderSet.new("▀", "▌", "▛", "▜", "▙", "▟")
+                set.bottom = String.from("▄")
+                set.right = String.from("▐")
+                set
+            }
+        }
+    }
+}
+
+// Connectivity bits in clockwise order from north. Mixed weights join with a light stroke.
+priv fn connections(glyph: str): usize {
+    if glyph == "─" || glyph == "═" || glyph == "━" || glyph == "╌" {
+        return 10
+    }
+    if glyph == "│" || glyph == "║" || glyph == "┃" || glyph == "╎" {
+        return 5
+    }
+    if glyph == "┌" || glyph == "╔" || glyph == "┏" || glyph == "╭" {
+        return 6
+    }
+    if glyph == "┐" || glyph == "╗" || glyph == "┓" || glyph == "╮" {
+        return 12
+    }
+    if glyph == "└" || glyph == "╚" || glyph == "┗" || glyph == "╰" {
+        return 3
+    }
+    if glyph == "┘" || glyph == "╝" || glyph == "┛" || glyph == "╯" {
+        return 9
+    }
+    if glyph == "├" || glyph == "╠" || glyph == "┣" {
+        return 7
+    }
+    if glyph == "┤" || glyph == "╣" || glyph == "┫" {
+        return 13
+    }
+    if glyph == "┬" || glyph == "╦" || glyph == "┳" {
+        return 14
+    }
+    if glyph == "┴" || glyph == "╩" || glyph == "┻" {
+        return 11
+    }
+    if glyph == "┼" || glyph == "╬" || glyph == "╋" {
+        return 15
+    }
+    0
+}
+priv fn existing(buf: &Buffer, x: usize, y: usize): usize {
+    let cell = buf.cell(x, y) orelse return 0
+    connections(cell.symbol())
+}
+priv fn border_cell(buf: &mut Buffer, x: usize, y: usize, glyph: str, style: Style, merge: bool) {
+    if merge {
+        let before = existing(&*buf, x, y)
+        let next = connections(glyph)
+        if before != 0 && next != 0 && before != next {
+            let mask = before | next
+            let joint = match mask {
+                7 => "├",
+                13 => "┤",
+                14 => "┬",
+                11 => "┴",
+                _ => "┼",
+            }
+            buf.set_string(x, y, joint, style)
+            return
+        }
+    }
+    buf.set_stringn(x, y, glyph, 1, style)
+}
+enum TitlePosition : Copy, Clone, Eq {
+    Top,
+    Bottom,
+}
+
+/// Blank space between a block's border and its content.
+struct Padding : Copy, Clone {
+    left: usize,
+    right: usize,
+    top: usize,
+    bottom: usize,
+}
+
+Padding {
+    fn uniform(amount: usize): Padding {
+        Padding { left: amount, right: amount, top: amount, bottom: amount }
+    }
+}
+
+/// A styled region with optional borders and a rich title.
+struct Block : Clone {
+    priv sides: Borders,
+    priv glyphs: BorderSet,
+    priv merge: bool,
+    priv shade: Option<Shadow>,
+    priv position: TitlePosition,
+    priv inset: Padding,
+    priv heading: List<Line>,
+    priv foot: List<Line>,
+    priv title_align: Alignment,
+    priv title_appearance: Style,
+    priv appearance: Style,
+    priv border_appearance: Style,
+}
+
+Block {
+    fn new(): Block {
+        Block {
+            sides: Borders.none(),
+            glyphs: BorderType.Plain.symbols(),
+            merge: false,
+            shade: Option.None,
+            position: TitlePosition.Top,
+            inset: Padding.uniform(0),
+            heading: List<Line>.new(),
+            foot: List<Line>.new(),
+            title_align: Alignment.Left,
+            title_appearance: Style.new(),
+            appearance: Style.new(),
+            border_appearance: Style.new(),
+        }
+    }
+
+    fn bordered(): Block {
+        Block.new().borders(Borders.all())
+    }
+
+    fn borders(self, sides: Borders): Block {
+        Block { sides, ..self }
+    }
+
+    fn border_type(self, kind: BorderType): Block {
+        self.border_set(kind.symbols())
+    }
+    fn border_set(self, glyphs: BorderSet): Block {
+        Block { glyphs, ..self }
+    }
+    fn merge_borders(self, merge: bool): Block {
+        Block { merge, ..self }
+    }
+    fn shadow(self, shadow: Shadow): Block {
+        Block { shade: Option.Some(shadow), ..self }
+    }
+    fn title_position(self, position: TitlePosition): Block {
+        Block { position, ..self }
+    }
+
+    fn padding(self, inset: Padding): Block {
+        Block { inset, ..self }
+    }
+
+    fn title(self, title: str): Block {
+        self.title_line(Line.raw(title))
+    }
+
+    fn title_line(self, title: Line): Block {
+        if self.position == TitlePosition.Bottom {
+            return self.bottom_line(title)
+        }
+        self.top_line(title)
+    }
+    fn title_top(self, text: str): Block {
+        self.top_line(Line.raw(text))
+    }
+    fn top_line(self, line: Line): Block {
+        let mut panel = self
+        if line.width() > 0 {
+            panel.heading.push(line)
+        }
+        panel
+    }
+
+    fn title_bottom(self, text: str): Block {
+        self.bottom_line(Line.raw(text))
+    }
+
+    fn bottom_line(self, line: Line): Block {
+        let mut panel = self
+        if line.width() > 0 {
+            panel.foot.push(line)
+        }
+        panel
+    }
+
+    fn title_alignment(self, align: Alignment): Block {
+        Block { title_align: align, ..self }
+    }
+
+    fn title_style(self, style: Style): Block {
+        Block { title_appearance: style, ..self }
+    }
+
+    fn style(self, style: Style): Block {
+        Block { appearance: style, ..self }
+    }
+
+    fn border_style(self, style: Style): Block {
+        Block { border_appearance: style, ..self }
+    }
+
+    fn inner(&self, area: Rect): Rect {
+        let left = self.inset.left.saturating_add(self.sides.left as usize).min(area.width)
+        let right = self.inset.right.saturating_add(self.sides.right as usize)
+        let top = self.inset.top.saturating_add((self.sides.top || !self.heading.is_empty()) as usize).min(area.height)
+        let bottom = self.inset.bottom.saturating_add((self.sides.bottom || !self.foot.is_empty()) as usize)
+        Rect.new(
+            area.x.saturating_add(left),
+            area.y.saturating_add(top),
+            (area.width - left).saturating_sub(right),
+            (area.height - top).saturating_sub(bottom),
+        )
+    }
+
+    priv fn draw(&self, area: Rect, buf: &mut Buffer) {
+        if area.is_empty() {
+            return
+        }
+        let shade = &self.shade
+        if let Option.Some(shadow) = *shade {
+            shadow.draw(area, buf)
+        }
+        buf.set_style(area, self.appearance)
+        let style = self.appearance.patch(self.border_appearance)
+
+        let right = area.right() - 1
+        let bottom = area.bottom() - 1
+        let vertical_start = area.y + self.sides.top as usize
+        let vertical_end = area.bottom() - self.sides.bottom as usize
+        for y in vertical_start..vertical_end {
+            if self.sides.left {
+                border_cell(buf, area.x, y, self.glyphs.left, style, self.merge)
+            }
+            if self.sides.right && (!self.sides.left || right > area.x) {
+                border_cell(buf, right, y, self.glyphs.right, style, self.merge)
+            }
+        }
+        if self.sides.top {
+            for x in area.x..area.right() {
+                let glyph = if x == area.x && self.sides.left {
+                    self.glyphs.top_left.as_str()
+                } else if x == right && self.sides.right {
+                    self.glyphs.top_right.as_str()
+                } else {
+                    self.glyphs.top.as_str()
+                }
+                border_cell(buf, x, area.y, glyph, style, self.merge)
+            }
+        }
+        if self.sides.bottom && (!self.sides.top || bottom > area.y) {
+            for x in area.x..area.right() {
+                let glyph = if x == area.x && self.sides.left {
+                    self.glyphs.bottom_left.as_str()
+                } else if x == right && self.sides.right {
+                    self.glyphs.bottom_right.as_str()
+                } else {
+                    self.glyphs.bottom.as_str()
+                }
+                border_cell(buf, x, bottom, glyph, style, self.merge)
+            }
+        }
+        let left_margin = self.sides.left as usize
+        let right_margin = self.sides.right as usize
+        let title_width = area.width.saturating_sub(left_margin + right_margin)
+        let title_style = if self.sides.top { style } else { self.appearance }
+        let top = Rect.new(area.x + left_margin, area.y, title_width, 1)
+        self.draw_titles(&self.heading, top, buf, title_style)
+        if area.height > 1 || self.heading.is_empty() {
+            self.draw_titles(
+                &self.foot,
+                Rect.new(top.x, bottom, title_width, 1),
+                buf,
+                if self.sides.bottom { style } else { self.appearance },
+            )
+        }
+    }
+    priv fn draw_titles(&self, lines: &List<Line>, area: Rect, buf: &mut Buffer, base: Style) {
+        let mut left = area.x
+        let mut right = area.right()
+        for align in [Alignment.Left, Alignment.Right, Alignment.Center] {
+            let mut total: usize = 0
+            for i in 0..lines.len() {
+                if lines[i].resolved_alignment(self.title_align) == align {
+                    if total > 0 {
+                        total += 1
+                    }
+                    total += lines[i].width()
+                }
+            }
+            if total == 0 || left >= right {
+                continue
+            }
+            let mut x = match align {
+                Alignment.Left => left,
+                Alignment.Right => right.saturating_sub(total).max(left),
+                Alignment.Center => (area.x + area.width.saturating_sub(total) / 2)
+                    .min(right.saturating_sub(total))
+                    .max(left),
+            }
+            let start = x
+            for i in 0..lines.len() {
+                if x >= right {
+                    break
+                }
+                if lines[i].resolved_alignment(self.title_align) == align {
+                    let count = lines[i].width().min(right - x)
+                    lines[i].draw(Rect.new(x, area.y, count, 1), buf, base.patch(self.title_appearance), align)
+                    x = x.saturating_add(count).saturating_add(1)
+                }
+            }
+            if align == Alignment.Left {
+                left = x
+            } else {
+                right = start.saturating_sub(1)
+            }
+        }
+    }
+}
+
+Block : Widget {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        self.render_ref(area, buf)
+    }
+}
+
+Block : WidgetRef {
+    fn render_ref(&self, area: Rect, buf: &mut Buffer) {
+        let clipped = area.intersection(buf.area)
+        self.draw(clipped, buf)
+    }
+}
+
+priv fn draw_block(block: &Option<Block>, area: Rect, buf: &mut Buffer): Rect {
+    let area = area.intersection(buf.area)
+    if let Option.Some(panel) = *block {
+        panel.draw(area, buf)
+        panel.inner(area)
+    } else {
+        area
+    }
+}
+
+/// Word wrapping for a paragraph. Trim removes leading and trailing spaces on wrapped rows.
+struct Wrap : Copy, Clone {
+    trim: bool,
+}
+
+/// A block of rich text with an optional border and vertical scroll offset.
+struct Paragraph {
+    priv content: Text,
+    priv panel: Option<Block>,
+    priv appearance: Style,
+    priv offset: usize,
+    priv columns: usize,
+    priv wrapping: Option<Wrap>,
+}
+
+Paragraph {
+    fn new(content: str): Paragraph {
+        Paragraph.from_text(Text.raw(content))
+    }
+
+    fn from_text(content: Text): Paragraph {
+        Paragraph { content, panel: Option.None, appearance: Style.new(), offset: 0, columns: 0, wrapping: Option.None }
+    }
+
+    fn block(self, panel: Block): Paragraph {
+        Paragraph { panel: Option.Some(panel), ..self }
+    }
+
+    fn style(self, style: Style): Paragraph {
+        Paragraph { appearance: style, ..self }
+    }
+
+    fn alignment(self, align: Alignment): Paragraph {
+        let mut paragraph = self
+        paragraph.content.set_alignment(align)
+        paragraph
+    }
+
+    fn wrap(self, options: Wrap): Paragraph {
+        Paragraph { wrapping: Option.Some(options), ..self }
+    }
+
+    /// Skip rows and display columns after wrapping.
+    fn scroll(self, rows: usize, columns: usize = 0): Paragraph {
+        Paragraph { offset: rows, columns, ..self }
+    }
+
+    /// Unwrapped width including the block and padding, before scrolling.
+    fn line_width(&self): usize {
+        let width = self.content.width()
+        if let Option.Some(panel) = self.panel {
+            let inner = panel.inner(Rect.new(0, 0, usize.MAX, 0))
+            return width.saturating_add(usize.MAX - inner.width)
+        }
+        width
+    }
+
+    /// Rows needed at the given outer width, including block and padding.
+    fn line_count(&self, width: usize): usize {
+        if width == 0 {
+            return 0
+        }
+        let mut inner = Rect.new(0, 0, width, usize.MAX)
+        if let Option.Some(panel) = self.panel {
+            inner = panel.inner(inner)
+        }
+        let mut rows = self.content.height()
+        if let Option.Some(options) = self.wrapping {
+            rows = self.content.wrapped(inner.width, options.trim).height()
+        }
+        rows.saturating_add(usize.MAX - inner.height)
+    }
+}
+
+Paragraph : Widget {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        self.render_ref(area, buf)
+    }
+}
+
+Paragraph : WidgetRef {
+    fn render_ref(&self, area: Rect, buf: &mut Buffer) {
+        let inner = draw_block(&self.panel, area, buf)
+        buf.set_style(inner, self.appearance)
+        if let Option.Some(options) = self.wrapping {
+            let wrapped = self.content.wrapped(inner.width, options.trim)
+            wrapped.draw(inner, buf, self.offset, self.appearance, self.columns)
+        } else {
+            self.content.draw(inner, buf, self.offset, self.appearance, self.columns)
+        }
+    }
+}
+
+/// Reset cells within the supplied area.
+struct Clear {}
+
+Clear {
+    fn new(): Clear {
+        Clear {}
+    }
+}
+
+Clear : Widget {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        buf.clear(area)
+    }
+}
+
+/// A row of selectable labels, separated by a divider.
+struct Tabs {
+    priv titles: List<Line>,
+    priv panel: Option<Block>,
+    priv divider_text: String,
+    priv pad_left: Line,
+    priv pad_right: Line,
+    priv selected: usize,
+    priv appearance: Style,
+    priv highlight: Style,
+}
+
+Tabs {
+    fn new(titles: List<Line>): Tabs {
+        Tabs {
+            titles,
+            panel: Option.None,
+            divider_text: String.from(" │ "),
+            pad_left: Line.raw(""),
+            pad_right: Line.raw(""),
+            selected: 0,
+            appearance: Style.new(),
+            highlight: Style.new().bold(),
+        }
+    }
+
+    fn block(self, panel: Block): Tabs {
+        Tabs { panel: Option.Some(panel), ..self }
+    }
+
+    fn labels(self, titles: List<Line>): Tabs {
+        Tabs { titles, ..self }
+    }
+    fn padding_left(self, pad_left: Line): Tabs {
+        Tabs { pad_left, ..self }
+    }
+    fn padding_right(self, pad_right: Line): Tabs {
+        Tabs { pad_right, ..self }
+    }
+    fn select(self, index: usize): Tabs {
+        Tabs { selected: index, ..self }
+    }
+
+    fn divider(self, text: str): Tabs {
+        Tabs { divider_text: text.to_string(), ..self }
+    }
+
+    fn style(self, style: Style): Tabs {
+        Tabs { appearance: style, ..self }
+    }
+
+    fn highlight_style(self, style: Style): Tabs {
+        Tabs { highlight: style, ..self }
+    }
+}
+
+Tabs : Widget {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        self.render_ref(area, buf)
+    }
+}
+
+priv fn tab_line(line: &Line, x: usize, area: Rect, buf: &mut Buffer, style: Style): usize {
+    let count = line.width().min(area.right() - x)
+    line.draw(Rect.new(x, area.y, count, 1), buf, style, Alignment.Left)
+    x + count
+}
+Tabs : WidgetRef {
+    fn render_ref(&self, area: Rect, buf: &mut Buffer) {
+        let inner = draw_block(&self.panel, area, buf)
+        if inner.height == 0 {
+            return
+        }
+        buf.set_style(inner, self.appearance)
+        let mut x = inner.x
+        let right = inner.right()
+        let divider_width = width(self.divider_text)
+        for index in 0..self.titles.len() {
+            if x == right {
+                break
+            }
+            if index > 0 {
+                let remaining = right - x
+                buf.set_stringn(x, inner.y, self.divider_text, remaining, self.appearance)
+                if divider_width >= remaining {
+                    break
+                }
+                x += divider_width
+            }
+            let style = if index == self.selected { self.appearance.patch(self.highlight) } else { self.appearance }
+            x = tab_line(&self.pad_left, x, inner, buf, style)
+            x = tab_line(&self.titles[index], x, inner, buf, style)
+            x = tab_line(&self.pad_right, x, inner, buf, style)
+        }
+    }
+}
+
+// Walk backwards by complete items. An oversized selection starts at the viewport edge.
+
+priv fn visible_offset(selected: Option<usize>, offset: usize, heights: [usize], height: usize, padding: usize): usize {
+    if height == 0 || heights.is_empty() {
+        return offset.min(heights.len())
+    }
+    let mut start = offset.min(heights.len() - 1)
+    if let Option.Some(index) = selected {
+        let room = height.saturating_sub(heights[index])
+        let context = padding.min(room / 2)
+        start = start.min(index)
+        let mut used: usize = 0
+        let mut first = index
+        while first > 0 && heights[first - 1] <= room - used {
+            if used >= context && (first <= start || heights[first - 1] > (room - used).saturating_sub(context)) {
+                break
+            }
+            first -= 1
+            used += heights[first]
+        }
+        start = first
+    }
+    // Backfill when resizing or removing items leaves unused space at the end.
+    let mut remaining = height
+    let mut tail = heights.len()
+    while tail > start && heights[tail - 1] <= remaining {
+        tail -= 1
+        remaining -= heights[tail]
+    }
+    if tail == start {
+        while start > 0 && heights[start - 1] <= remaining {
+            start -= 1
+            remaining -= heights[start]
+        }
+    }
+    start
+}
+
+priv fn bounded_selection(selected: Option<usize>, count: usize): Option<usize> {
+    if count > 0 {
+        if let Option.Some(index) = selected {
+            return Option.Some(index.min(count - 1))
+        }
+    }
+    Option.None
+}
+
+priv fn next_selection(selected: Option<usize>): usize {
+    if let Option.Some(index) = selected {
+        index.saturating_add(1)
+    } else {
+        0
+    }
+}
+
+priv fn retreat_selection(selected: Option<usize>, amount: usize, fallback: usize): usize {
+    if let Option.Some(index) = selected {
+        index.saturating_sub(amount)
+    } else {
+        fallback
+    }
+}
+
+/// Selection and first visible item in a ListView.
+struct ListState : Copy {
+    selected: Option<usize>,
+    offset: usize,
+}
+
+ListState {
+    fn new(): ListState {
+        ListState { selected: Option.None, offset: 0 }
+    }
+
+    fn select(&mut self, index: Option<usize>) {
+        self.selected = index
+    }
+
+    fn with_offset(self, offset: usize): ListState {
+        ListState { offset, ..self }
+    }
+
+    fn with_selected(self, index: Option<usize>): ListState {
+        ListState { selected: index, ..self }
+    }
+
+    fn select_first(&mut self) {
+        self.select(Option.Some(0))
+    }
+
+    fn select_last(&mut self) {
+        self.select(Option.Some(usize.MAX))
+    }
+
+    fn select_next(&mut self) {
+        self.selected = Option.Some(next_selection(self.selected))
+    }
+
+    fn select_previous(&mut self) {
+        self.selected = Option.Some(retreat_selection(self.selected, 1, usize.MAX))
+    }
+
+    fn scroll_down_by(&mut self, amount: usize) {
+        self.selected = Option.Some((self.selected orelse 0).saturating_add(amount))
+    }
+
+    fn scroll_up_by(&mut self, amount: usize) {
+        self.selected = Option.Some(retreat_selection(self.selected, amount, 0))
+    }
+}
+
+/// Which vertical edge displays the first visible item.
+enum ListDirection : Copy, Eq {
+    TopToBottom,
+    BottomToTop,
+}
+
+/// When to reserve space in front of rows for the selection marker.
+enum HighlightSpacing : Copy, Eq {
+    Always,
+    WhenSelected,
+    Never,
+}
+
+HighlightSpacing {
+    priv fn marker_width(self, marker: str, selected: Option<usize>, available: usize): usize {
+        match self {
+            HighlightSpacing.Always => width(marker).min(available),
+            HighlightSpacing.WhenSelected => {
+                if selected.is_some() {
+                    width(marker).min(available)
+                } else {
+                    0
+                }
+            }
+            HighlightSpacing.Never => 0,
+        }
+    }
+}
+
+priv fn line_texts(lines: List<Line>): List<Text> {
+    let mut result = List<Text>.new()
+    for line in lines.into_iter() {
+        result.push(Text.from_lines(List.from([line])))
+    }
+    result
+}
+
+/// A scrollable list of rich, optionally wrapped items.
+struct ListView {
+    priv items: List<Text>,
+    priv wrapping: Option<Wrap>,
+    priv repeat: bool,
+    priv panel: Option<Block>,
+    priv appearance: Style,
+    priv highlight: Style,
+    priv marker: String,
+    priv order: ListDirection,
+    priv marker_spacing: HighlightSpacing,
+    priv padding: usize,
+}
+
+ListView {
+    fn new(items: List<Line>): ListView {
+        ListView.from_texts(line_texts(items))
+    }
+
+    fn len(&self): usize {
+        self.items.len()
+    }
+    fn is_empty(&self): bool {
+        self.items.is_empty()
+    }
+    fn wrap(self, options: Wrap): ListView {
+        ListView { wrapping: Option.Some(options), ..self }
+    }
+    fn repeat_highlight_symbol(self, repeat: bool): ListView {
+        ListView { repeat, ..self }
+    }
+
+    fn from_texts(items: List<Text>): ListView {
+        ListView {
+            items,
+            wrapping: Option.None,
+            repeat: false,
+            panel: Option.None,
+            appearance: Style.new(),
+            highlight: Style.new().bold(),
+            marker: String.new(),
+            order: ListDirection.TopToBottom,
+            marker_spacing: HighlightSpacing.Always,
+            padding: 0,
+        }
+    }
+
+    fn block(self, panel: Block): ListView {
+        ListView { panel: Option.Some(panel), ..self }
+    }
+
+    fn style(self, style: Style): ListView {
+        ListView { appearance: style, ..self }
+    }
+
+    fn highlight_style(self, style: Style): ListView {
+        ListView { highlight: style, ..self }
+    }
+
+    fn highlight_symbol(self, symbol: str): ListView {
+        ListView { marker: symbol.to_string(), ..self }
+    }
+
+    fn direction(self, direction: ListDirection): ListView {
+        ListView { order: direction, ..self }
+    }
+
+    fn highlight_spacing(self, spacing: HighlightSpacing): ListView {
+        ListView { marker_spacing: spacing, ..self }
+    }
+
+    fn scroll_padding(self, rows: usize): ListView {
+        ListView { padding: rows, ..self }
+    }
+}
+
+ListView : StatefulWidget<ListState> {
+    fn render_stateful(self, area: Rect, buf: &mut Buffer, state: &mut ListState) {
+        self.render_stateful_ref(area, buf, state)
+    }
+}
+
+ListView : StatefulWidgetRef<ListState> {
+    fn render_stateful_ref(&self, area: Rect, buf: &mut Buffer, state: &mut ListState) {
+        let inner = draw_block(&self.panel, area, buf)
+        buf.set_style(inner, self.appearance)
+        state.selected = bounded_selection(state.selected, self.items.len())
+        let marker_width = self.marker_spacing.marker_width(self.marker, state.selected, inner.width)
+        let columns = inner.width - marker_width
+        let mut wrapped = List<Text>.new()
+        let mut heights = List<usize>.new()
+        for item in self.items.iter() {
+            if let Option.Some(options) = self.wrapping {
+                let text = item.wrapped(columns, options.trim)
+                heights.push(text.height().max(1))
+                wrapped.push(text)
+            } else {
+                heights.push(item.height().max(1))
+            }
+        }
+        state.offset = visible_offset(state.selected, state.offset, heights.as_slice(), inner.height, self.padding)
+        let mut used: usize = 0
+        for index in state.offset..self.items.len() {
+            if used == inner.height {
+                break
+            }
+            let rows = heights[index].min(inner.height - used)
+            let y = match self.order {
+                ListDirection.TopToBottom => inner.y + used,
+                ListDirection.BottomToTop => inner.bottom() - used - rows,
+            }
+            let mut style = self.appearance
+            if state.selected == Option.Some(index) {
+                style = style.patch(self.highlight)
+                buf.set_style(Rect.new(inner.x, y, inner.width, rows), style)
+                if marker_width > 0 {
+                    for line in 0..rows {
+                        buf.set_stringn(inner.x, y + line, self.marker, marker_width, style)
+                        if !self.repeat {
+                            break
+                        }
+                    }
+                }
+            }
+            let content = Rect.new(inner.x + marker_width, y, columns, rows)
+            if wrapped.is_empty() {
+                self.items[index].draw(content, buf, 0, style)
+            } else {
+                wrapped[index].draw(content, buf, 0, style)
+            }
+            used += rows
+        }
+    }
+}
+
+ListView : Widget {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        let mut state = ListState.new()
+        self.render_stateful(area, buf, &mut state)
+    }
+}
+
+/// A row of rich cells, sized to the tallest cell by default.
+struct Row {
+    priv cells: List<Text>,
+    priv rows: usize,
+    priv above: usize,
+    priv below: usize,
+    priv appearance: Style,
+}
+
+Row {
+    fn new(cells: List<Line>): Row {
+        Row.from_texts(line_texts(cells))
+    }
+
+    fn from_texts(cells: List<Text>): Row {
+        let mut rows: usize = 1
+        for cell in cells.iter() {
+            rows = rows.max(cell.height())
+        }
+        Row { cells, rows, above: 0, below: 0, appearance: Style.new() }
+    }
+
+    fn height(self, rows: usize): Row {
+        Row { rows: rows.max(1), ..self }
+    }
+    fn top_margin(self, rows: usize): Row {
+        Row { above: rows, ..self }
+    }
+    fn bottom_margin(self, rows: usize): Row {
+        Row { below: rows, ..self }
+    }
+
+    priv fn extent(&self): usize {
+        self.rows.saturating_add(self.above).saturating_add(self.below)
+    }
+
+    fn style(self, style: Style): Row {
+        Row { appearance: style, ..self }
+    }
+}
+
+/// Selection and first visible data row in a Table.
+struct TableState : Copy {
+    selected: Option<usize>,
+    selected_column: Option<usize>,
+    offset: usize,
+}
+
+TableState {
+    fn new(): TableState {
+        TableState { selected: Option.None, selected_column: Option.None, offset: 0 }
+    }
+
+    fn select(&mut self, index: Option<usize>) {
+        self.selected = index
+    }
+
+    fn select_column(&mut self, index: Option<usize>) {
+        self.selected_column = index
+    }
+
+    fn select_cell(&mut self, cell: Option<(usize, usize)>) {
+        if let Option.Some((row, column)) = cell {
+            self.select(Option.Some(row))
+            self.select_column(Option.Some(column))
+        } else {
+            self.select(Option.None)
+            self.select_column(Option.None)
+        }
+    }
+
+    fn selected_cell(&self): Option<(usize, usize)> {
+        if let Option.Some(row) = self.selected {
+            if let Option.Some(column) = self.selected_column {
+                return Option.Some((row, column))
+            }
+        }
+        Option.None
+    }
+
+    fn with_offset(self, offset: usize): TableState {
+        TableState { offset, ..self }
+    }
+
+    fn with_selected(self, index: Option<usize>): TableState {
+        TableState { selected: index, ..self }
+    }
+
+    fn with_selected_column(self, index: Option<usize>): TableState {
+        TableState { selected_column: index, ..self }
+    }
+
+    fn select_first(&mut self) {
+        self.select(Option.Some(0))
+    }
+
+    fn select_last(&mut self) {
+        self.select(Option.Some(usize.MAX))
+    }
+
+    fn select_next(&mut self) {
+        self.selected = Option.Some(next_selection(self.selected))
+    }
+
+    fn select_previous(&mut self) {
+        self.selected = Option.Some(retreat_selection(self.selected, 1, usize.MAX))
+    }
+
+    fn select_first_column(&mut self) {
+        self.select_column(Option.Some(0))
+    }
+
+    fn select_last_column(&mut self) {
+        self.select_column(Option.Some(usize.MAX))
+    }
+
+    fn select_next_column(&mut self) {
+        self.selected_column = Option.Some(next_selection(self.selected_column))
+    }
+
+    fn select_previous_column(&mut self) {
+        self.selected_column = Option.Some(retreat_selection(self.selected_column, 1, usize.MAX))
+    }
+
+    fn scroll_down_by(&mut self, amount: usize) {
+        self.selected = Option.Some((self.selected orelse 0).saturating_add(amount))
+    }
+
+    fn scroll_up_by(&mut self, amount: usize) {
+        self.selected = Option.Some(retreat_selection(self.selected, amount, 0))
+    }
+
+    fn scroll_right_by(&mut self, amount: usize) {
+        self.selected_column = Option.Some((self.selected_column orelse 0).saturating_add(amount))
+    }
+
+    fn scroll_left_by(&mut self, amount: usize) {
+        self.selected_column = Option.Some(retreat_selection(self.selected_column, amount, 0))
+    }
+}
+
+/// Fixed or responsive columns with optional header and footer rows and selectable data cells.
+struct Table {
+    priv rows: List<Row>,
+    priv columns: List<usize>,
+    priv rules: List<Constraint>,
+    priv distribution: Flex,
+    priv heading: Option<Row>,
+    priv foot: Option<Row>,
+    priv panel: Option<Block>,
+    priv spacing: usize,
+    priv appearance: Style,
+    priv highlight: Style,
+    priv column_highlight: Style,
+    priv cell_highlight: Style,
+    priv marker: String,
+    priv marker_spacing: HighlightSpacing,
+    priv padding: usize,
+}
+
+Table {
+    fn new(rows: List<Row>, widths: List<usize>): Table {
+        Table {
+            rows,
+            columns: widths,
+            rules: List<Constraint>.new(),
+            distribution: Flex.Start,
+            heading: Option.None,
+            foot: Option.None,
+            panel: Option.None,
+            spacing: 1,
+            appearance: Style.new(),
+            highlight: Style.new().bold(),
+            column_highlight: Style.new(),
+            cell_highlight: Style.new(),
+            marker: String.new(),
+            marker_spacing: HighlightSpacing.WhenSelected,
+            padding: 0,
+        }
+    }
+
+    fn responsive(rows: List<Row>, rules: List<Constraint>): Table {
+        Table { rules, ..Table.new(rows, List<usize>.new()) }
+    }
+
+    fn flex(self, value: Flex): Table {
+        Table { distribution: value, ..self }
+    }
+
+    priv fn split_columns(&self, area: Rect, marker: usize): List<Rect> {
+        let content = Rect.new(area.x + marker, area.y, area.width - marker, area.height)
+        if !self.rules.is_empty() {
+            return Layout
+                .new(Direction.Horizontal, self.rules.as_slice())
+                .spacing(self.spacing)
+                .flex(self.distribution)
+                .split(content)
+        }
+        let mut columns = List<Rect>.new()
+        let mut x = content.x
+        for size in self.columns.iter() {
+            let width = size.min(content.right() - x)
+            columns.push(Rect.new(x, area.y, width, area.height))
+            x += width
+            x += self.spacing.min(content.right() - x)
+        }
+        columns
+    }
+
+    fn header(self, row: Row): Table {
+        Table { heading: Option.Some(row), ..self }
+    }
+
+    fn footer(self, row: Row): Table {
+        Table { foot: Option.Some(row), ..self }
+    }
+
+    fn block(self, panel: Block): Table {
+        Table { panel: Option.Some(panel), ..self }
+    }
+
+    fn column_spacing(self, spacing: usize): Table {
+        Table { spacing, ..self }
+    }
+
+    fn style(self, style: Style): Table {
+        Table { appearance: style, ..self }
+    }
+
+    fn highlight_style(self, style: Style): Table {
+        self.row_highlight_style(style)
+    }
+
+    fn row_highlight_style(self, style: Style): Table {
+        Table { highlight: style, ..self }
+    }
+
+    fn column_highlight_style(self, style: Style): Table {
+        Table { column_highlight: style, ..self }
+    }
+
+    fn cell_highlight_style(self, style: Style): Table {
+        Table { cell_highlight: style, ..self }
+    }
+
+    fn highlight_symbol(self, symbol: str): Table {
+        Table { marker: symbol.to_string(), ..self }
+    }
+
+    fn highlight_spacing(self, spacing: HighlightSpacing): Table {
+        Table { marker_spacing: spacing, ..self }
+    }
+
+    fn scroll_padding(self, rows: usize): Table {
+        Table { padding: rows, ..self }
+    }
+
+    priv fn draw_row(
+        &self,
+        row: &Row,
+        columns: [Rect],
+        area: Rect,
+        buf: &mut Buffer,
+        marker_width: usize,
+        selected: bool,
+        selected_column: Option<usize>,
+    ) {
+        // Preserve selected content before spending scarce rows on its top margin.
+        let available = if selected { area.height.saturating_sub(row.rows) } else { area.height }
+        let top = row.above.min(available)
+        if top == area.height {
+            return
+        }
+        let area = Rect.new(area.x, area.y + top, area.width, row.rows.min(area.height - top))
+        let mut style = self.appearance.patch(row.appearance)
+        if selected {
+            style = style.patch(self.highlight)
+        }
+        buf.set_style(area, style)
+        if selected && marker_width > 0 {
+            buf.set_stringn(area.x, area.y, self.marker, marker_width, style)
+        }
+        for index in 0..columns.len() {
+            let column = columns[index]
+            if column.width == 0 {
+                continue
+            }
+            let cell = Rect.new(column.x, area.y, column.width, area.height)
+            if index < row.cells.len() {
+                row.cells[index].draw(cell, buf, 0, style)
+            }
+            if selected_column == Option.Some(index) {
+                let highlight = if selected {
+                    self.column_highlight.patch(self.cell_highlight)
+                } else {
+                    self.column_highlight
+                }
+                buf.set_style(cell, highlight)
+            }
+        }
+    }
+}
+
+Table : StatefulWidget<TableState> {
+    fn render_stateful(self, area: Rect, buf: &mut Buffer, state: &mut TableState) {
+        self.render_stateful_ref(area, buf, state)
+    }
+}
+
+Table : StatefulWidgetRef<TableState> {
+    fn render_stateful_ref(&self, area: Rect, buf: &mut Buffer, state: &mut TableState) {
+        let inner = draw_block(&self.panel, area, buf)
+        buf.set_style(inner, self.appearance)
+        state.selected = bounded_selection(state.selected, self.rows.len())
+        state.selected_column = bounded_selection(state.selected_column, self.columns.len().max(self.rules.len()))
+        let marker_width = self.marker_spacing.marker_width(self.marker, state.selected, inner.width)
+        let columns = self.split_columns(inner, marker_width)
+        let mut y = inner.y
+        let mut bottom = inner.bottom()
+        let heading = &self.heading
+        if let Option.Some(header) = *heading {
+            if y < bottom {
+                let rows = header.extent().min(bottom - y)
+                self.draw_row(
+                    &header,
+                    columns.as_slice(),
+                    Rect.new(inner.x, y, inner.width, rows),
+                    buf,
+                    marker_width,
+                    false,
+                    Option.None,
+                )
+                y += rows
+            }
+        }
+        let foot = &self.foot
+        if let Option.Some(footer) = *foot {
+            if y < bottom {
+                let rows = footer.extent().min(bottom - y)
+                bottom -= rows
+                self.draw_row(
+                    &footer,
+                    columns.as_slice(),
+                    Rect.new(inner.x, bottom, inner.width, rows),
+                    buf,
+                    marker_width,
+                    false,
+                    Option.None,
+                )
+            }
+        }
+        let height = bottom - y
+        let mut heights = List<usize>.new()
+        for row in self.rows.iter() {
+            heights.push(row.extent())
+        }
+        state.offset = visible_offset(state.selected, state.offset, heights.as_slice(), height, self.padding)
+        for index in state.offset..self.rows.len() {
+            if y == bottom {
+                break
+            }
+            let rows = heights[index].min(bottom - y)
+            self.draw_row(
+                &self.rows[index],
+                columns.as_slice(),
+                Rect.new(inner.x, y, inner.width, rows),
+                buf,
+                marker_width,
+                state.selected == Option.Some(index),
+                state.selected_column,
+            )
+            y += rows
+        }
+    }
+}
+
+Table : Widget {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        let mut state = TableState.new()
+        self.render_stateful(area, buf, &mut state)
+    }
+}
+
+/// The edge used for a scrollbar's track.
+enum ScrollbarOrientation : Copy, Eq {
+    VerticalLeft,
+    VerticalRight,
+    HorizontalTop,
+    HorizontalBottom,
+}
+
+/// Move toward the start or end of the scrollable range.
+enum ScrollDirection : Copy, Eq {
+    Forward,
+    Backward,
+}
+
+/// Content length, viewport length, and first visible position in matching units.
+struct ScrollbarState : Copy {
+    content_length: usize,
+    viewport_length: usize,
+    position: usize,
+}
+
+ScrollbarState {
+    fn new(content_length: usize): ScrollbarState {
+        ScrollbarState { content_length, viewport_length: 1, position: 0 }
+    }
+
+    fn first(&mut self) {
+        self.position = 0
+    }
+
+    fn last(&mut self) {
+        self.position = self.max_position()
+    }
+
+    fn next(&mut self) {
+        self.position = self.position.saturating_add(1).min(self.max_position())
+    }
+
+    fn prev(&mut self) {
+        self.position = self.position.min(self.max_position()).saturating_sub(1)
+    }
+
+    fn scroll(&mut self, direction: ScrollDirection) {
+        match direction {
+            ScrollDirection.Forward => self.next(),
+            ScrollDirection.Backward => self.prev(),
+        }
+    }
+
+    priv fn max_position(&self): usize {
+        self.content_length.saturating_sub(self.viewport_length.max(1))
+    }
+}
+
+/// A scrollbar whose thumb represents the visible fraction of the content.
+struct ScrollbarSymbols : Clone {
+    start: String,
+    end: String,
+    track: String,
+    thumb: String,
+}
+ScrollbarSymbols {
+    fn new(start: str, end: str, track: str, thumb: str): ScrollbarSymbols {
+        ScrollbarSymbols {
+            start: start.to_string(),
+            end: end.to_string(),
+            track: track.to_string(),
+            thumb: thumb.to_string(),
+        }
+    }
+    fn arrows(edge: ScrollbarOrientation): ScrollbarSymbols {
+        if edge == ScrollbarOrientation.VerticalLeft || edge == ScrollbarOrientation.VerticalRight {
+            ScrollbarSymbols.new("▲", "▼", "│", "█")
+        } else {
+            ScrollbarSymbols.new("◀", "▶", "─", "█")
+        }
+    }
+}
+struct Scrollbar {
+    priv symbols: ScrollbarSymbols,
+    priv first: Style,
+    priv last: Style,
+
+    priv edge: ScrollbarOrientation,
+    priv track: Style,
+    priv thumb: Style,
+}
+
+Scrollbar {
+    fn new(edge: ScrollbarOrientation): Scrollbar {
+        Scrollbar {
+            edge,
+            symbols: ScrollbarSymbols.arrows(edge),
+            first: Style.new(),
+            last: Style.new(),
+            track: Style.new(),
+            thumb: Style.new().bold(),
+        }.without_caps()
+    }
+    fn symbol_set(self, symbols: ScrollbarSymbols): Scrollbar {
+        Scrollbar { symbols, ..self }
+    }
+    fn without_caps(self): Scrollbar {
+        self.start_symbol("").end_symbol("")
+    }
+    fn start_style(self, first: Style): Scrollbar {
+        Scrollbar { first, ..self }
+    }
+    fn end_style(self, last: Style): Scrollbar {
+        Scrollbar { last, ..self }
+    }
+
+    fn start_symbol(self, symbol: str): Scrollbar {
+        let mut bar = self
+        bar.symbols.start = symbol.to_string()
+        bar
+    }
+    fn end_symbol(self, symbol: str): Scrollbar {
+        let mut bar = self
+        bar.symbols.end = symbol.to_string()
+        bar
+    }
+    fn thumb_symbol(self, symbol: str): Scrollbar {
+        let mut bar = self
+        bar.symbols.thumb = symbol.to_string()
+        bar
+    }
+    fn track_symbol(self, symbol: str): Scrollbar {
+        let mut bar = self
+        bar.symbols.track = symbol.to_string()
+        bar
+    }
+    fn track_style(self, style: Style): Scrollbar {
+        Scrollbar { track: style, ..self }
+    }
+
+    fn thumb_style(self, style: Style): Scrollbar {
+        Scrollbar { thumb: style, ..self }
+    }
+}
+
+Scrollbar : StatefulWidget<ScrollbarState> {
+    fn render_stateful(self, area: Rect, buf: &mut Buffer, state: &mut ScrollbarState) {
+        self.render_stateful_ref(area, buf, state)
+    }
+}
+
+Scrollbar : StatefulWidgetRef<ScrollbarState> {
+    fn render_stateful_ref(&self, area: Rect, buf: &mut Buffer, state: &mut ScrollbarState) {
+        let area = area.intersection(buf.area)
+        if area.width == 0 || area.height == 0 || state.content_length == 0 || state.viewport_length == 0 {
+            return
+        }
+        let vertical = self.edge == ScrollbarOrientation.VerticalLeft || self.edge == ScrollbarOrientation.VerticalRight
+        let size = if vertical { area.height } else { area.width }
+        let first = (!self.symbols.start.is_empty()) as usize
+        let last = (!self.symbols.end.is_empty()) as usize
+        let length = size.saturating_sub(first + last)
+        let viewport = state.viewport_length.min(state.content_length)
+        let max_position = state.max_position()
+        state.position = state.position.min(max_position)
+        // The intermediate products can exceed a terminal coordinate or a content length.
+        let proportional = ((length as u128 * viewport as u128) / state.content_length as u128) as usize
+        let thumb_length = proportional.max(1).min(length)
+        let start: usize = if max_position == 0 {
+            0
+        } else {
+            (((length - thumb_length) as u128 * state.position as u128) / max_position as u128) as usize
+        }
+        let x = if self.edge == ScrollbarOrientation.VerticalRight { area.right() - 1 } else { area.x }
+        let y = if self.edge == ScrollbarOrientation.HorizontalBottom { area.bottom() - 1 } else { area.y }
+        for i in 0..size {
+            let (symbol, style) = if i < first {
+                (self.symbols.start.as_str(), self.first)
+            } else if i >= size - last {
+                (self.symbols.end.as_str(), self.last)
+            } else if i >= first + start && i - first - start < thumb_length {
+                (self.symbols.thumb.as_str(), self.thumb)
+            } else {
+                (self.symbols.track.as_str(), self.track)
+            }
+            let dx: usize = if vertical { 0 } else { i }
+            let dy: usize = if vertical { i } else { 0 }
+            buf.set_stringn(x + dx, y + dy, symbol, 1, style)
+        }
+    }
+}
+
+Scrollbar : Widget {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        let mut state = ScrollbarState.new(1)
+        self.render_stateful(area, buf, &mut state)
+    }
+}
+
+test "paragraph draws rich lines, alignment and borders" {
+    let area = Rect.new(4, 8, 8, 4)
+    let mut buf = Buffer.empty(area)
+    let rich = Line.from_spans(List.from([Span.styled("界", Style.new().fg(Color.Red)), Span.raw("!")]))
+    let content = Text.from_lines(List.from([rich, Line.raw("hi").alignment(Alignment.Right)]))
+    Paragraph
+        .from_text(content)
+        .alignment(Alignment.Center)
+        .style(Style.new().bg(Color.Blue))
+        .block(Block.bordered().title("T"))
+        .render(area, &mut buf)
+    assert_eq(buf.plain(), String.from("┌T─────┐\n│ 界!  │\n│    hi│\n└──────┘"))?
+    let cell = buf.cell(6, 9).unwrap()
+    assert(cell.style.renders_as(Style.new().fg(Color.Red).bg(Color.Blue)))?
+}
+
+test "paragraph scrolling preserves blank lines and clips a wide glyph" {
+    let area = Rect.new(0, 0, 4, 3)
+    let mut buf = Buffer.empty(area)
+    Paragraph.new("skip\r\n\nabc界!\nlast").scroll(1).render(area, &mut buf)
+    assert_eq(buf.plain(), String.from("    \nabc \nlast"))?
+    assert_eq(Text.raw("a\n").height(), 2)?
+}
+
+test "tabs limit labels to the available columns" {
+    let area = Rect.new(0, 0, 8, 1)
+    let mut buf = Buffer.empty(area)
+    Tabs
+        .new(List.from([Line.raw("One"), Line.raw("Two"), Line.raw("Three")]))
+        .divider("/")
+        .select(1)
+        .highlight_style(Style.new().fg(Color.Green))
+        .render(area, &mut buf)
+    assert_eq(buf.plain(), String.from("One/Two/"))?
+    assert(buf.cell(4, 0).unwrap().style.renders_as(Style.new().fg(Color.Green)))?
+}
+
+test "list state keeps its selection visible and clamps after items shrink" {
+    let area = Rect.new(0, 0, 6, 2)
+    let mut buf = Buffer.empty(area)
+    let mut state = ListState.new()
+    state.select(Option.Some(3))
+    ListView
+        .new(List.from([Line.raw("a"), Line.raw("b"), Line.raw("c"), Line.raw("d")]))
+        .highlight_symbol("> ")
+        .render_stateful(area, &mut buf, &mut state)
+    assert_eq(state.offset, 2)?
+    assert_eq(buf.plain(), String.from("  c   \n> d   "))?
+    buf.reset()
+    state.select(Option.None)
+    ListView.new(List.from([Line.raw("e")])).render_stateful(area, &mut buf, &mut state)
+    assert_eq(state.offset, 0)?
+    assert_eq(buf.plain(), String.from("e     \n      "))?
+}
+
+test "table reserves a header row and clips its columns independently" {
+    let area = Rect.new(0, 0, 8, 3)
+    let mut buf = Buffer.empty(area)
+    let mut state = TableState.new()
+    state.select(Option.Some(2))
+    Table
+        .new(
+            List.from([
+                Row.new(List.from([Line.raw("A"), Line.raw("1")])),
+                Row.new(List.from([Line.raw("BBBB"), Line.raw("22")])),
+                Row.new(List.from([Line.raw("C"), Line.raw("33333")])),
+            ]),
+            List.from([3, 5]),
+        )
+        .header(Row.new(List.from([Line.raw("Key"), Line.raw("Value")])))
+        .highlight_style(Style.new().fg(Color.Green))
+        .render_stateful(area, &mut buf, &mut state)
+    assert_eq(state.offset, 1)?
+    assert_eq(buf.plain(), String.from("Key Valu\nBBB 22  \nC   3333"))?
+    assert(buf.cell(3, 2).unwrap().style.renders_as(Style.new().fg(Color.Green)))?
+}
+
+test "scrollbar clips to the buffer and reaches the last track cell" {
+    let area = Rect.new(5, 6, 6, 2)
+    let mut buf = Buffer.empty(area)
+    let mut state = ScrollbarState { content_length: 60, viewport_length: 20, position: 99 }
+    Scrollbar
+        .new(ScrollbarOrientation.HorizontalBottom)
+        .render_stateful(
+            Rect.new(4, 6, 12, 2),
+            &mut buf,
+            &mut state,
+        )
+    assert_eq(state.position, 40)?
+    assert_eq(buf.plain(), String.from("      \n────██"))?
+}
+
+test "list navigation keeps padding and clamps selections across data changes" {
+    let area = Rect.new(0, 0, 2, 3)
+    let mut buf = Buffer.empty(area)
+    let items = List.from([Line.raw("a"), Line.raw("b"), Line.raw("c"), Line.raw("d"), Line.raw("e")])
+    let mut state = ListState.new().with_offset(1).with_selected(Option.Some(1))
+    state.select_next()
+    state.scroll_down_by(1)
+    ListView.new(items.clone()).scroll_padding(usize.MAX).render_stateful(area, &mut buf, &mut state)
+    assert_eq(state.selected.unwrap(), 3)?
+    assert_eq(state.offset, 2)?
+    assert_eq(buf.plain(), String.from("c \nd \ne "))?
+    state.scroll_up_by(usize.MAX)
+    ListView.new(items.clone()).scroll_padding(1).render_stateful(area, &mut buf, &mut state)
+    assert_eq(state.offset, 0)?
+    state.select(Option.None)
+    state.select_previous()
+    ListView.new(items).render_stateful(area, &mut buf, &mut state)
+    assert_eq(state.selected.unwrap(), 4)?
+    ListView.new(List<Line>.new()).render_stateful(area, &mut buf, &mut state)
+    assert(state.selected.is_none())?
+    assert_eq(state.offset, 0)?
+    state.scroll_down_by(2)
+    assert_eq(state.selected.unwrap(), 2)?
+}
+
+test "list direction anchors short lists and highlight spacing controls wide markers" {
+    let area = Rect.new(0, 0, 4, 3)
+    let mut buf = Buffer.empty(area)
+    let mut state = ListState.new()
+    let items = List.from([Line.raw("a"), Line.raw("b")])
+    ListView
+        .new(items.clone())
+        .direction(ListDirection.BottomToTop)
+        .highlight_symbol("界")
+        .highlight_spacing(HighlightSpacing.WhenSelected)
+        .render_stateful(area, &mut buf, &mut state)
+    assert_eq(buf.plain(), String.from("    \nb   \na   "))?
+    buf.reset()
+    state.select_first()
+    ListView
+        .new(items.clone())
+        .direction(ListDirection.BottomToTop)
+        .highlight_symbol("界")
+        .highlight_spacing(HighlightSpacing.WhenSelected)
+        .render_stateful(area, &mut buf, &mut state)
+    assert_eq(buf.plain(), String.from("    \n  b \n界a "))?
+    buf.reset()
+    ListView
+        .new(items)
+        .highlight_symbol("界")
+        .highlight_spacing(HighlightSpacing.Never)
+        .render_stateful(area, &mut buf, &mut state)
+    assert_eq(buf.plain(), String.from("a   \nb   \n    "))?
+    assert(buf.cell(0, 0).unwrap().style.renders_as(Style.new().bold()))?
+}
+
+test "table reserves pinned rows and combines row column and cell highlights" {
+    let area = Rect.new(0, 0, 7, 5)
+    let mut buf = Buffer.empty(area)
+    let mut state = TableState.new()
+    state.select_cell(Option.Some((2, 0)))
+    state.select_next_column()
+    let first = Row.new(List.from([Line.raw("a")]))
+    let data = Row.new(List.from([Line.raw("aa"), Line.raw("界")]))
+    let short = Row.new(List.from([Line.raw("z")]))
+    Table
+        .new(List.from([first, data, short, Row.new(List.from([Line.raw("y")]))]), List.from([2, 2]))
+        .header(Row.new(List.from([Line.raw("H"), Line.raw("I")])))
+        .footer(Row.new(List.from([Line.raw("F"), Line.raw("G")])))
+        .highlight_symbol(">")
+        .row_highlight_style(Style.new().fg(Color.Red))
+        .column_highlight_style(Style.new().fg(Color.Blue).bold())
+        .cell_highlight_style(Style.new().fg(Color.Green))
+        .scroll_padding(1)
+        .render_stateful(area, &mut buf, &mut state)
+    let (row, column) = state.selected_cell().unwrap()
+    assert_eq(row, 2)?
+    assert_eq(column, 1)?
+    assert_eq(state.offset, 1)?
+    assert_eq(buf.plain(), String.from(" H  I  \n aa 界 \n>z     \n y     \n F  G  "))?
+    assert(buf.cell(4, 0).unwrap().style.renders_as(Style.new()))?
+    assert(buf.cell(2, 2).unwrap().style.renders_as(Style.new().fg(Color.Red)))?
+    assert(buf.cell(5, 1).unwrap().style.renders_as(Style.new().fg(Color.Blue).bold()))?
+    assert(buf.cell(4, 2).unwrap().style.renders_as(Style.new().fg(Color.Green).bold()))?
+    assert(buf.cell(4, 4).unwrap().style.renders_as(Style.new()))?
+}
+
+test "table navigation clamps selections with a header consuming the viewport" {
+    let area = Rect.new(0, 0, 1, 1)
+    let mut buf = Buffer.empty(area)
+    let mut state = TableState.new().with_offset(usize.MAX)
+    state.select_last()
+    state.select_previous_column()
+    Table
+        .new(List.from([Row.new(List.from([Line.raw("r")]))]), List.from([1]))
+        .header(Row.new(List.from([Line.raw("h")])))
+        .footer(Row.new(List.from([Line.raw("f")])))
+        .render_stateful(area, &mut buf, &mut state)
+    assert_eq(buf.plain(), String.from("h"))?
+    let (row, column) = state.selected_cell().unwrap()
+    assert_eq(row, 0)?
+    assert_eq(column, 0)?
+    state.select_cell(Option.None)
+    assert(state.selected_cell().is_none())?
+}
+
+test "table can highlight a column without selecting a row" {
+    let area = Rect.new(0, 0, 3, 1)
+    let mut buf = Buffer.empty(area)
+    let mut state = TableState.new()
+    state.scroll_right_by(usize.MAX)
+    state.scroll_left_by(1)
+    Table
+        .new(List.from([Row.new(List.from([Line.raw("a"), Line.raw("b")]))]), List.from([1, 1]))
+        .highlight_symbol(">")
+        .column_highlight_style(Style.new().fg(Color.Cyan))
+        .render_stateful(area, &mut buf, &mut state)
+    assert_eq(state.selected_column.unwrap(), 1)?
+    assert(state.selected_cell().is_none())?
+    assert_eq(buf.plain(), String.from("a b"))?
+    assert(buf.cell(0, 0).unwrap().style.renders_as(Style.new()))?
+    assert(buf.cell(2, 0).unwrap().style.renders_as(Style.new().fg(Color.Cyan)))?
+}
+
+test "scrollbar steps saturate at the ends of the viewport-aware range" {
+    let mut state = ScrollbarState { content_length: 5, viewport_length: 3, position: 0 }
+    state.scroll(ScrollDirection.Backward)
+    assert_eq(state.position, 0)?
+    state.scroll(ScrollDirection.Forward)
+    assert_eq(state.position, 1)?
+    state.last()
+    state.next()
+    assert_eq(state.position, 2)?
+    state.prev()
+    assert_eq(state.position, 1)?
+    state.first()
+    assert_eq(state.position, 0)?
+    state.viewport_length = usize.MAX
+    state.last()
+    state.next()
+    assert_eq(state.position, 0)?
+    state.content_length = 0
+    state.position = usize.MAX
+    state.next()
+    assert_eq(state.position, 0)?
+}
+
+test "clear restores blanks and default style within a partial area" {
+    let area = Rect.new(0, 0, 5, 1)
+    let mut buf = Buffer.empty(area)
+    let red = Style.new().fg(Color.Red)
+    buf.set_string(0, 0, "a界bc", red)
+    Clear.new().render(Rect.new(2, 0, 2, 1), &mut buf)
+    assert_eq(buf.plain(), String.from("a   c"))?
+    assert_eq(buf.cell(1, 0).unwrap().style, Style.new())?
+    assert(buf.cell(4, 0).unwrap().style.renders_as(red))?
+}
+
+test "empty and one-cell widgets draw without indexing outside the area" {
+    let area = Rect.new(0, 0, 1, 1)
+    let mut buf = Buffer.empty(area)
+    let empty = Rect.new(2, 2, 4, 4)
+    Block.bordered().render(empty, &mut buf)
+    ListView.new(List<Line>.new()).render(empty, &mut buf)
+    let mut scrollbar = ScrollbarState.new(0)
+    Scrollbar.new(ScrollbarOrientation.VerticalRight).render_stateful(area, &mut buf, &mut scrollbar)
+    assert_eq(buf.plain(), String.from(" "))?
+    Paragraph.new("narrow").block(Block.bordered()).render(area, &mut buf)
+    assert_eq(buf.plain(), String.from("┌"))?
+}
+
+test "paragraph alignment builder preserves ownership of plain text" {
+    let area = Rect.new(0, 0, 9, 1)
+    let mut buf = Buffer.empty(area)
+    Paragraph.new("hello").alignment(Alignment.Center).render(area, &mut buf)
+    assert_eq(buf.plain(), String.from("  hello  "))?
+}
+
+test "paragraph scrolls by display columns across styled spans" {
+    let area = Rect.new(0, 0, 3, 2)
+    let mut buf = Buffer.empty(area)
+    let red = Style.new().fg(Color.Red)
+    let content = Text.from_lines(List.from([
+            Line.raw("skip"),
+            Line.from_spans(List.from([Span.raw("a"), Span.styled("界bc", red)])),
+            Line.raw("éxyz"),
+        ]))
+    Paragraph.from_text(content).scroll(1, 2).render(area, &mut buf)
+    assert_eq(buf.plain(), String.from(" bc\nyz "))?
+    assert(buf.cell(1, 0).unwrap().style.renders_as(red))?
+}
+
+test "paragraph measures wrapped rows and block before scrolling" {
+    let paragraph = Paragraph.new("abcdef").block(Block.bordered()).wrap(Wrap { trim: true }).scroll(1, 1)
+    assert_eq(paragraph.line_width(), 8)?
+    assert_eq(paragraph.line_count(5), 4)?
+    assert_eq(paragraph.line_count(0), 0)?
+    let area = Rect.new(0, 0, 5, 3)
+    let mut buf = Buffer.empty(area)
+    paragraph.render(area, &mut buf)
+    assert_eq(buf.cell(1, 1).unwrap().symbol(), "e")?
+}
+
+test "paragraph word wrapping preserves style and wide glyphs" {
+    let area = Rect.new(0, 0, 5, 4)
+    let mut buf = Buffer.empty(area)
+    let red = Style.new().fg(Color.Red)
+    let content = Text.from_lines(List.from([
+            Line.from_spans(List.from([Span.raw("  ab"), Span.styled(" 界界界x", red)])),
+        ]))
+    Paragraph.from_text(content).wrap(Wrap { trim: true }).render(area, &mut buf)
+    assert_eq(buf.plain(), String.from("ab   \n界界 \n界x  \n     "))?
+    assert(buf.cell(0, 1).unwrap().style.renders_as(red))?
+    Paragraph.new(" a b").wrap(Wrap { trim: false }).scroll(1).render(Rect.new(0, 3, 3, 1), &mut buf)
+    assert_eq(buf.cell(0, 3).unwrap().symbol(), "b")?
+}
+
+test "block supports partial borders, rounded corners and asymmetric padding" {
+    let area = Rect.new(0, 0, 8, 4)
+    let mut buf = Buffer.empty(area)
+    let block = Block
+        .new()
+        .borders(Borders { top: true, right: false, bottom: true, left: true })
+        .border_type(BorderType.Rounded)
+        .padding(Padding { left: 1, right: 2, top: 0, bottom: 0 })
+        .title("T")
+    assert_eq(block.inner(area), Rect.new(2, 1, 4, 2))?
+    Paragraph.new("text").block(block).render(area, &mut buf)
+    assert_eq(buf.plain(), String.from("╭T──────\n│ text  \n│       \n╰───────"))?
+}
+
+test "borrowed panels retain independent title alignment across draws" {
+    let area = Rect.new(0, 0, 9, 3)
+    let mut buffer = Buffer.empty(area)
+    let panel = Block
+        .bordered()
+        .title("A")
+        .title_alignment(Alignment.Center)
+        .bottom_line(Line.raw("ok").alignment(Alignment.Right))
+    panel.render_ref(area, &mut buffer)
+    assert_eq(buffer.plain().as_str(), "┌───A───┐\n│       │\n└─────ok┘")?
+    buffer.reset()
+    panel.render(area, &mut buffer)
+    assert_eq(buffer.cell(4, 0).unwrap().symbol(), "A")?
+}
+
+test "borrowed widgets keep their contents as selection moves" {
+    let area = Rect.new(0, 0, 4, 1)
+    let mut buffer = Buffer.empty(area)
+    let rows = ListView.new(List.from([Line.raw("one"), Line.raw("two")])).highlight_symbol(">")
+    let mut state = ListState.new()
+    state.select_first()
+    rows.render_stateful_ref(area, &mut buffer, &mut state)
+    assert_eq(buffer.plain().as_str(), ">one")?
+    state.select_next()
+    rows.render_stateful_ref(area, &mut buffer, &mut state)
+    assert_eq(buffer.plain().as_str(), ">two")?
+}

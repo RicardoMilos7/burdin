@@ -1,0 +1,20 @@
+//@ run
+//> Ready
+
+use tui.{Buffer, Color, Palette, Paragraph, Rect, Span, Style, Styled, Text, Widget}
+
+fn main() {
+    let area = Rect.new(0, 0, 5, 1)
+    let mut buf = Buffer.empty(area)
+    let label = Span.raw("Ready").with_style(Style.new().not_bold().on_blue())
+    let body = Text.from_span(label).with_style(Style.new().bold().red())
+    Paragraph.from_text(body).with_style(Palette.light().base()).render(area, &mut buf)
+    assert(buf.cell(0, 0).unwrap().style.renders_as(Style.new().fg(Color.Red).bg(Color.Blue)))
+    let mut changed = buf.clone()
+    changed.set_style(area, Style.new().underline_color(Color.Indexed(17)))
+    let esc = 27 as u32 as char
+    assert_eq(buf.diff(&changed), format("{esc}[1;1H{esc}[31;44;58;5;17mReady{esc}[0m"))
+    changed.set_style(area, Style.new().underline_color(Color.Reset))
+    assert(buf.diff(&changed).is_empty())
+    println(buf.plain())
+}

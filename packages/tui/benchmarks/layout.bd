@@ -1,0 +1,28 @@
+use std.time.Instant
+
+use tui.{Constraint, Layout, LayoutCache, Rect}
+fn measure(period: usize, capacity: usize) {
+    let outer = Layout.vertical([Constraint.Length(2), Constraint.Fill(1), Constraint.Length(1)])
+    let inner = Layout.horizontal(
+        [Constraint.Min(4), Constraint.Percentage(30), Constraint.Fill(2), Constraint.Fill(1)],
+    )
+    let mut cache = LayoutCache.new(capacity)
+    let start = Instant.now()
+    let mut checksum: usize = 0
+    for i in 0..(100000 as usize) {
+        let area = Rect.new(0, 0, 80 + i % period, 24)
+        let rows = cache.split(&outer, area)
+        let cols = cache.split(&inner, rows[1])
+        checksum = checksum + cols[2].width
+    }
+    let micros = start.elapsed().as_micros()
+    let entries = cache.len()
+    assert(entries <= capacity)
+    println("widths={period} capacity={capacity} entries={entries} us={micros} checksum={checksum}")
+}
+fn main() {
+    measure(1, 0)
+    measure(1, 8)
+    measure(64, 0)
+    measure(64, 8)
+}
