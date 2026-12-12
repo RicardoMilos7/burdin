@@ -238,7 +238,16 @@ pub fn load_for_tests(target: &Path) -> Result<Workspace, String> {
 /// The official packages a package imports are found in that text, not in the copy on disk, so a `use json` that has
 /// not been saved yet still loads `json` (`spec/packages.md`, PKG15).
 pub fn load_for_tests_with_texts(target: &Path, texts: &HashMap<String, String>) -> Result<Workspace, String> {
-    load_impl(target, false, true, &FeatureRequest::default(), texts, None)
+    load_for_tests_with_texts_and_features(target, texts, &FeatureRequest::default())
+}
+
+/// [`load_for_tests_with_texts`] with explicit feature selection (`request`, PKG29).
+pub fn load_for_tests_with_texts_and_features(
+    target: &Path,
+    texts: &HashMap<String, String>,
+    request: &FeatureRequest,
+) -> Result<Workspace, String> {
+    load_impl(target, false, true, request, texts, None)
 }
 
 /// Loads the packages `dirs` as the build's roots, for a command that selects members of a workspace

@@ -83,6 +83,12 @@ pub struct Config {
     /// The `burdin` command the test lenses run; empty means this executable when it is `burdin`, else `burdin` on
     /// `PATH`.
     pub path: String,
+    /// Package features to enable (`--features`, LS5).
+    pub features: Vec<String>,
+    /// Disable the entry package's `default` feature (`--no-default-features`, LS5).
+    pub no_default_features: bool,
+    /// Enable every declared feature and optional dependency (`--all-features`, LS5).
+    pub all_features: bool,
 }
 
 impl Default for Config {
@@ -96,6 +102,9 @@ impl Default for Config {
             formatting: true,
             code_lens: true,
             path: String::new(),
+            features: Vec::new(),
+            no_default_features: false,
+            all_features: false,
         }
     }
 }
@@ -117,7 +126,20 @@ impl Config {
         if let Some(path) = value.get("path").as_str() {
             c.path = path.to_string();
         }
+        if let Json::Arr(items) = value.get("features") {
+            c.features = items.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
+        }
+        c.no_default_features = flag(value.get("noDefaultFeatures"), c.no_default_features);
+        c.all_features = flag(value.get("allFeatures"), c.all_features);
         c
+    }
+
+    pub fn feature_request(&self) -> burdin_query::package::FeatureRequest {
+        burdin_query::package::FeatureRequest {
+            items: self.features.clone(),
+            no_default_features: self.no_default_features,
+            all_features: self.all_features,
+        }
     }
 }
 
@@ -806,7 +828,8 @@ impl Server {
     /// Loads (or reloads) the package at `root`. Returns its index.
     fn load_package(&mut self, root: &Path) -> Option<usize> {
         let texts: HashMap<String, String> = self.docs.iter().map(|(k, d)| (k.clone(), d.text.clone())).collect();
-        match Package::load(root, &texts, self.shared_indexes.clone()) {
+        let features = self.config.feature_request();
+        match Package::load(root, &texts, &features, self.shared_indexes.clone()) {
             Ok(mut package) => {
                 self.broken.remove(root);
                 // A new database counts its revisions from the start again: publish its first analysis.
@@ -842,9 +865,14 @@ impl Server {
         }
     }
 
-    /// Starts every database again from the files and the open documents (after an internal error).
+    /// Starts every database again from the files and the open documents (after an internal error or feature change).
     fn reload_all(&mut self) {
-        let roots: Vec<PathBuf> = self.packages.iter().map(|p| p.root.clone()).collect();
+        let mut roots: Vec<PathBuf> = self.packages.iter().map(|p| p.root.clone()).collect();
+        for root in self.broken.keys() {
+            if !roots.contains(root) {
+                roots.push(root.clone());
+            }
+        }
         for root in roots {
             self.load_package(&root);
         }
@@ -1119,8 +1147,13 @@ impl Server {
             return;
         }
         let lints_changed = new.lints != self.config.lints;
+        let features_changed = new.features != self.config.features
+            || new.no_default_features != self.config.no_default_features
+            || new.all_features != self.config.all_features;
         self.config = new;
-        if lints_changed {
+        if features_changed {
+            self.reload_all();
+        } else if lints_changed {
             // Publish again with or without the lints.
             self.published.clear();
         }

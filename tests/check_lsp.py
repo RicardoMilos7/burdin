@@ -63,6 +63,9 @@ SETTINGS = [
     "formatting.enabled",
     "codeLens.enabled",
     "path",
+    "features",
+    "noDefaultFeatures",
+    "allFeatures",
 ]
 
 
