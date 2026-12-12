@@ -36,7 +36,7 @@ The repository also has a Zed extension in `editors/zed`. Install it with **zed:
 palette and select that folder. Zed builds the extension to WebAssembly, so Rust must be installed through rustup. The
 extension highlights code with a tree-sitter grammar and starts `carrot lsp` when you open a `.ct` file.
 
-The Zed grammar is fetched from a pinned Git revision. The pin must be updated after the renamed grammar is published; until then, highlighting may not load. The included carrot outline is available for an icon theme.
+Zed fetches the grammar from a pinned Git revision. The included carrot outline is available for an icon theme.
 
 To use a particular `carrot` binary, set it in Zed's `settings.json`:
 

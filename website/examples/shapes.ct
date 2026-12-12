@@ -7,22 +7,30 @@ interface Shape {
 }
 
 struct Circle {
-    radius: f64
+    radius: f64,
 }
 
 struct Rect {
-    w: f64
-    h: f64
+    w: f64,
+    h: f64,
 }
 
-Circle: Shape {
-    fn area(&self): f64 { 3.14159 * self.radius * self.radius }
-    fn name(&self): String { String.from("circle") }
+Circle : Shape {
+    fn area(&self): f64 {
+        3.14159 * self.radius * self.radius
+    }
+    fn name(&self): String {
+        String.from("circle")
+    }
 }
 
-Rect: Shape {
-    fn area(&self): f64 { self.w * self.h }
-    fn name(&self): String { String.from("rect") }
+Rect : Shape {
+    fn area(&self): f64 {
+        self.w * self.h
+    }
+    fn name(&self): String {
+        String.from("rect")
+    }
 }
 
 fn describe<T: Shape>(shape: &T) {

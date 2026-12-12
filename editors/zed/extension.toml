@@ -16,5 +16,5 @@ languages = ["Carrot"]
 # changing the grammar, commit it and set `rev` to that commit (editors/README.md).
 [grammars.carrot]
 repository = "https://github.com/RicardoMilos7/burdin"
-rev = "db6c1a66b544e8d6522e256d19e02579d30055fd"
+rev = "b117dd497ffaf08e32302f30a2ceb8dd64201616"
 path = "editors/tree-sitter-carrot"

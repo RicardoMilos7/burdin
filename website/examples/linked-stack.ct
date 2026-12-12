@@ -2,8 +2,8 @@
 // stack by value (self), so the old stack cannot be used after the change.
 
 enum Stack<T> {
-    Empty
-    Node(T, Heap<Stack<T>>)
+    Empty,
+    Node(T, Heap<Stack<T>>),
 }
 
 Stack<T> {
@@ -43,7 +43,7 @@ fn main() {
             Option.Some((value, next)) => {
                 println("popped {value}")
                 rest = next
-            },
+            }
             Option.None => break,
         }
     }

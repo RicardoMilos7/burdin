@@ -3,15 +3,15 @@
 // with the message.
 
 error enum BankError {
-    UnknownAccount(String) "no account named {0}"
-    Insufficient { needed: i32, available: i32 } "needed {needed}, but only {available} is available"
-    BadAmount(i32) "amount must be positive, got {0}"
-    Parse(ParseIntError) from "not a number: {0}"
+    UnknownAccount(String) "no account named {0}",
+    Insufficient { needed: i32, available: i32 } "needed {needed}, but only {available} is available",
+    BadAmount(i32) "amount must be positive, got {0}",
+    Parse(ParseIntError) from "not a number: {0}",
 }
 
 struct Ledger {
-    names: List<String>
-    balances: List<i32>
+    names: List<String>,
+    balances: List<i32>,
 }
 
 Ledger {

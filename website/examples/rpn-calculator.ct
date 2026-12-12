@@ -2,16 +2,16 @@
 // evaluator returns Result, so a bad expression is an error value, not a crash.
 
 enum Token {
-    Num(i32)
-    Op(char)
+    Num(i32),
+    Op(char),
 }
 
 error enum CalcError {
-    Empty "the expression has no tokens"
-    BadToken(char) "unknown operator '{0}'"
-    StackUnderflow "not enough operands for an operator"
-    LeftoverValues(usize) "{0} values were left on the stack"
-    DivideByZero "division by zero"
+    Empty "the expression has no tokens",
+    BadToken(char) "unknown operator '{0}'",
+    StackUnderflow "not enough operands for an operator",
+    LeftoverValues(usize) "{0} values were left on the stack",
+    DivideByZero "division by zero",
 }
 
 fn tokenize(text: str): List<Token> {
@@ -39,7 +39,7 @@ fn apply(op: char, a: i32, b: i32): Result<i32, CalcError> {
             } else {
                 Result.Ok(a / b)
             }
-        },
+        }
         _ => Result.Err(CalcError.BadToken(op)),
     }
 }
@@ -54,10 +54,14 @@ fn evaluate(text: str): Result<i32, CalcError> {
         match token {
             Token.Num(n) => stack.push(n),
             Token.Op(op) => {
-                let Option.Some(b) = stack.pop() else { return Result.Err(CalcError.StackUnderflow) }
-                let Option.Some(a) = stack.pop() else { return Result.Err(CalcError.StackUnderflow) }
+                let Option.Some(b) = stack.pop() else {
+                    return Result.Err(CalcError.StackUnderflow)
+                }
+                let Option.Some(a) = stack.pop() else {
+                    return Result.Err(CalcError.StackUnderflow)
+                }
                 stack.push(apply(op, a, b)?)
-            },
+            }
         }
     }
     if stack.len() != 1 {

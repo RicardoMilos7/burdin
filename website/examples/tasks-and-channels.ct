@@ -17,9 +17,9 @@ fn main() {
     for part in 0..4 {
         let out = results.clone()
         handles.push(task.spawn(|| {
-            let partial = sum_range(part * 250, (part + 1) * 250)
-            let _queued = out.send(partial)
-        }))
+                let partial = sum_range(part * 250, (part + 1) * 250)
+                let _queued = out.send(partial)
+            }))
     }
 
     let mut total = 0
