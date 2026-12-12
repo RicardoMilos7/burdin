@@ -1,4 +1,4 @@
-//! Versions, toolchain names, and the six release targets (`spec/toolchain.md` TC1, TC2).
+//! Versions, toolchain names, and the five release targets (`spec/toolchain.md` TC1, TC2).
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -150,25 +150,23 @@ impl fmt::Display for ToolchainName {
     }
 }
 
-/// The six release targets (`docs/releasing.md`).
-pub const TARGETS: [&str; 6] = [
+/// The five release targets (`docs/releasing.md`).
+pub const TARGETS: [&str; 5] = [
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",
-    "x86_64-apple-darwin",
     "aarch64-apple-darwin",
     "x86_64-pc-windows-msvc",
     "aarch64-pc-windows-msvc",
 ];
 
-/// The release target this manager was built for, when it is one of the six.
+/// The release target this manager was built for, when it is one of the five.
 pub fn host_target() -> Option<&'static str> {
     let target = match (std::env::consts::ARCH, std::env::consts::OS) {
         ("x86_64", "linux") => TARGETS[0],
         ("aarch64", "linux") => TARGETS[1],
-        ("x86_64", "macos") => TARGETS[2],
-        ("aarch64", "macos") => TARGETS[3],
-        ("x86_64", "windows") => TARGETS[4],
-        ("aarch64", "windows") => TARGETS[5],
+        ("aarch64", "macos") => TARGETS[2],
+        ("x86_64", "windows") => TARGETS[3],
+        ("aarch64", "windows") => TARGETS[4],
         _ => return None,
     };
     Some(target)

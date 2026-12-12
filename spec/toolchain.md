@@ -19,7 +19,7 @@ stay as its bootstrap (TC13).
 The name is also the toolchain's directory. Anything else is refused with "`x` is not a toolchain". Versions order by
 SemVer: a prerelease sorts before its release, and numeric prerelease identifiers compare as numbers.
 
-**TC2. Targets.** The host target is one of the six release targets (`docs/releasing.md`), derived from the
+**TC2. Targets.** The host target is one of the five release targets (`docs/releasing.md`), derived from the
 manager's own architecture and operating system. On any other host the manager refuses to install.
 
 **TC3. Where state lives.** Under the Carrot home (`CARROT_HOME`, else the platform directory of `spec/repl.md` RP14):
@@ -103,7 +103,7 @@ a toolchain's components at the new version. The language server opens a standar
 `lib/std/src` when the `std-src` component has exactly the embedded text (found through `CARROT_TOOLCHAIN_DIR`), and
 otherwise writes it to its temporary directory as before.
 
-**TC11. Targets.** Every toolchain has its host target. `target list` prints the six release targets with
+**TC11. Targets.** Every toolchain has its host target. `target list` prints the five release targets with
 `(installed, host)` or `(not available)`; `target add <host>` says it is already installed; any other release target
 is refused until cross-compilation exists (issue #282): "cannot add the target T: cross-compilation is not available
 yet (issue #282)". The host cannot be removed. When cross-compilation lands, a target becomes a component carrying its

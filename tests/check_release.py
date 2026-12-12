@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Checks the release pipeline (issues #452-#456):
-  * .github/workflows/release.yml builds the six supported targets on native runners, smoke-tests each one,
+  * .github/workflows/release.yml builds the five supported targets on native runners, smoke-tests each one,
     uploads archives and per-target checksums, verifies reproducibility, and publishes only from a tag push or an
     explicit manual `publish`;
   * tests/build_release.py prints the manifest version, packages a versioned archive whose contents and checksum
@@ -109,13 +109,11 @@ with harness.temporary_dir("carrot-release-") as work:
             "workflow_dispatch:",
             "x86_64-unknown-linux-gnu",
             "aarch64-unknown-linux-gnu",
-            "x86_64-apple-darwin",
             "aarch64-apple-darwin",
             "x86_64-pc-windows-msvc",
             "aarch64-pc-windows-msvc",
             "ubuntu-24.04",
             "ubuntu-24.04-arm",
-            "macos-15-intel",
             "macos-15",
             "windows-2025",
             "windows-11-arm",

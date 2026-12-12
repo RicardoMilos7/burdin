@@ -1,6 +1,6 @@
 name: Release
 
-# Builds the six supported release targets natively, smoke-tests each one, packages versioned archives with SHA-256
+# Builds the five supported release targets natively, smoke-tests each one, packages versioned archives with SHA-256
 # checksums, verifies that the Linux archive is reproducible, and publishes a GitHub release only from a tag push or
 # from a manual run that explicitly asks to publish (issues #452-#456, docs/releasing.md).
 #
@@ -120,10 +120,6 @@ jobs:
             os: ubuntu-24.04-arm
             family: linux
             arch: arm64
-          - target: x86_64-apple-darwin
-            os: macos-15-intel
-            family: macos
-            arch: x64
           - target: aarch64-apple-darwin
             os: macos-15
             family: macos
@@ -306,12 +302,12 @@ jobs:
           find artifacts -name '*.tar.gz' -exec cp {} dist/ \;
           find artifacts -name 'SHA256SUMS.*' -exec cat {} \; | LC_ALL=C sort -k2 > dist/SHA256SUMS
           ( cd dist && sha256sum -c SHA256SUMS )
-          # Six compiler archives, and for each target one archive per optional component (spec/toolchain.md TC10).
+          # Five compiler archives, and for each target one archive per optional component (spec/toolchain.md TC10).
           count=$(find dist -name "carrot-$VERSION-*.tar.gz" | wc -l | tr -d ' ')
-          [ "$count" -eq 6 ] || { echo "expected 6 compiler archives, found $count" >&2; exit 1; }
+          [ "$count" -eq 5 ] || { echo "expected 5 compiler archives, found $count" >&2; exit 1; }
           for target in \
               x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu \
-              x86_64-apple-darwin aarch64-apple-darwin \
+              aarch64-apple-darwin \
               x86_64-pc-windows-msvc aarch64-pc-windows-msvc; do
             test -f "dist/carrot-$VERSION-$target.tar.gz" \
               || { echo "missing archive for $target" >&2; exit 1; }

@@ -350,7 +350,7 @@ fn target(toolchain: Option<&str>, args: &[String]) -> Outcome {
     let (triples, option) = split_option("target", &args[1..], "--toolchain")?;
     for triple in &triples {
         if !TARGETS.contains(&triple.as_str()) {
-            return Err(Failure::usage(format!("`{triple}` is not one of the six release targets")));
+            return Err(Failure::usage(format!("`{triple}` is not one of the five release targets")));
         }
     }
     let ctx = context()?;

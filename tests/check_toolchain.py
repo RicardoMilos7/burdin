@@ -506,7 +506,6 @@ with harness.temporary_dir("carrot-toolchain-") as work:
     targets = [
         "x86_64-unknown-linux-gnu",
         "aarch64-unknown-linux-gnu",
-        "x86_64-apple-darwin",
         "aarch64-apple-darwin",
         "x86_64-pc-windows-msvc",
         "aarch64-pc-windows-msvc",
@@ -530,7 +529,7 @@ with harness.temporary_dir("carrot-toolchain-") as work:
         "",
         f"cannot add the target {OTHER}: cross-compilation is not available yet (issue #282)",
     )
-    expect("target add unknown", run(["toolchain", "target", "add", "riscv64gc-unknown-linux-gnu"]), 2, "", "not one of the six")
+    expect("target add unknown", run(["toolchain", "target", "add", "riscv64gc-unknown-linux-gnu"]), 2, "", "not one of the five")
     expect("target remove the host", run(["toolchain", "target", "remove", HOST]), 1, "", "is the host target of stable")
 
     # --- HTTP through curl, with a resumed download (TC4, TC5) ---------------------------------------------------
