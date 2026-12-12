@@ -254,6 +254,16 @@ input {
 	line-height: 1;
 	letter-spacing: -0.055em;
 	margin-left: -0.055em;
+	white-space: nowrap;
+}
+.intro h1 img {
+	display: inline-block;
+	width: 1.1em;
+	height: 1.1em;
+	/* The logo's viewBox has wide side padding, so pull it toward the name. */
+	margin: 0 -0.25em 0 -0.2em;
+	vertical-align: -0.1em;
+	transform: rotate(9deg);
 }
 .intro p {
 	font-size: clamp(1.25rem, 2.1vw, 1.8rem);
@@ -286,17 +296,7 @@ input {
 	color: var(--sl-color-gray-2);
 }
 .garden {
-	position: relative;
 	min-width: 0;
-}
-.garden img {
-	position: absolute;
-	width: 27%;
-	height: auto;
-	right: 4%;
-	top: 0;
-	transform: translateY(-46%) rotate(9deg);
-	z-index: 1;
 }
 .window {
 	background: var(--carrot-code-bg);
@@ -603,7 +603,7 @@ blockquote,
 		padding: 3rem 0;
 	}
 	.garden {
-		margin: 4rem auto 0;
+		margin: 0 auto;
 		width: min(100%, 36rem);
 	}
 	.intro h1 {

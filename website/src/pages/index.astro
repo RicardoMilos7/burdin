@@ -12,7 +12,7 @@ const description =
 <Layout home frontmatter={{ title: 'Carrot programming language', description }}>
 	<section class="hero">
 		<div class="intro">
-			<h1>Carrot</h1>
+			<h1>Carrot<img src={base + 'logo.svg'} width="170" height="170" alt="" /></h1>
 			<p>A native programming language with value semantics and no garbage collector.</p>
 			<div class="actions">
 				<a href={base + 'getting-started/installation/'}>Install Carrot</a>
@@ -23,7 +23,6 @@ const description =
 			</small>
 		</div>
 		<div class="garden">
-			<img src={base + 'logo.svg'} width="170" height="170" alt="" />
 			<div class="window">
 				<Code code={source} title="garden.ct" lang="carrot" />
 				<div class="run">
