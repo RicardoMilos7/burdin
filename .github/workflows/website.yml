@@ -20,6 +20,7 @@ on:
       - 'packages/**'
       - 'std/**'
       - '.github/workflows/website.yml'
+      - '.github/workflows/ci.yml'
   workflow_dispatch:
 
 # A new push to a pull request cancels the run for the commit it replaces; runs on main are never cancelled, so a

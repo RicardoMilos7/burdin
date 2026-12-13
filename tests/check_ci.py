@@ -263,6 +263,42 @@ def check_deps_audit(job: str, block: str) -> None:
 
 jobs = {job: harness.workflow_job_block(text, job) for job in ("linux", "macos", "windows", "fuzz")}
 linux, macos, windows, fuzz = jobs["linux"], jobs["macos"], jobs["windows"], jobs["fuzz"]
+
+# Exercise the path classifier as well as the workflow wiring (issue #1459).
+import importlib.util
+spec = importlib.util.spec_from_file_location("ci_changes", harness.ROOT / ".github/scripts/ci_changes.py")
+if spec is None or spec.loader is None:
+    add_problem("ci.yml: missing change classifier")
+else:
+    classifier = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(classifier)
+    for paths, expected in (
+        (["README.md"], (False, True)),
+        (["spec/grammar.md", "skills/carrot/SKILL.md"], (False, True)),
+        (["website/index.md"], (False, False)),
+        (["crates/compiler/src/lib.rs"], (True, False)),
+        (["tests/test.ct", "docs/guide.md"], (True, True)),
+        ([".github/workflows/ci.yml"], (True, True)),
+        (["unknown.file"], (True, False)),
+    ):
+        if classifier.classify(paths) != expected:
+            add_problem(f"ci change classifier: wrong selection for {paths}")
+changes = harness.workflow_job_block(text, "changes")
+docs_job = harness.workflow_job_block(text, "docs")
+ci_ok = harness.workflow_job_block(text, "ci-ok")
+for phrase in ("fetch-depth: 0", "ci_changes.py", "steps.filter.outputs.code", "steps.filter.outputs.docs"):
+    if phrase not in changes:
+        add_problem(f"ci.yml: changes job missing {phrase}")
+for job in ("linux", "macos", "windows"):
+    if "needs: changes" not in jobs[job] or "if: needs.changes.outputs.code == 'true'" not in jobs[job]:
+        add_problem(f"ci.yml: {job} is not gated by changes")
+for phrase in ("needs: changes", "if: needs.changes.outputs.docs == 'true'", "tests/check_docs.py", "tests/check_skill.py", "tests/check_std_docs.py"):
+    if phrase not in docs_job:
+        add_problem(f"ci.yml: docs job missing {phrase}")
+for phrase in ("if: always()", "needs: [changes, docs, linux, macos, windows, fuzz]", "needs.changes.result", "needs.docs.result", "needs.linux.result", "needs.macos.result", "needs.windows.result", "needs.fuzz.result"):
+    if phrase not in ci_ok:
+        add_problem(f"ci.yml: ci-ok job missing {phrase}")
+
 for job, block in jobs.items():
     if not block.strip():
         add_problem(f"ci.yml: no {job} job")
