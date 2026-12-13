@@ -31,7 +31,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
     }
 
     /// Emits `emit` once on a fast `!in_task()` path (no safepoints) and once on an `in_task()` path (with
-    /// safepoints), gated by a single `carrot_rt_tls_get() != null` check at loop entry.
+    /// safepoints), gated by the current task pointer at loop entry.
     fn version_loop(&mut self, body: &tir::Block, mut emit: impl FnMut(&mut Self) -> GenResult<()>) -> GenResult<()> {
         if !self.should_version_loop(body) {
             return emit(self);
@@ -45,10 +45,31 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             .basic()
             .expect("carrot_rt_tls_get returns ptr")
             .into_pointer_value();
-        let in_task = self.builder.build_is_not_null(worker, "safepoint.in_task").map_err(llvm_err)?;
         let fast_bb = self.new_block("loop.notask");
         let polled_bb = self.new_block("loop.task");
         let done_bb = self.new_block("loop.version.end");
+        let worker_bb = self.new_block("safepoint.worker.present");
+        let has_worker = self.builder.build_is_not_null(worker, "safepoint.has_worker").map_err(llvm_err)?;
+        self.builder.build_conditional_branch(has_worker, worker_bb, fast_bb).map_err(llvm_err)?;
+        self.builder.position_at_end(worker_bb);
+        // Worker.current is the fifth pointer-sized field in `Worker repr(C)`. A worker record can remain
+        // installed on an OS thread after joining a task, so its presence alone does not mean this code is
+        // running inside a task (`std/src/task.ct`, `current_worker`).
+        let current_addr = unsafe {
+            self.builder.build_gep(
+                self.cx.i8_type(),
+                worker,
+                &[self.cx.i64_type().const_int(32, false)],
+                "safepoint.current.addr",
+            )
+        }
+        .map_err(llvm_err)?;
+        let current = self
+            .builder
+            .build_load(self.cx.ptr_type(AddressSpace::default()), current_addr, "safepoint.current")
+            .map_err(llvm_err)?;
+        let in_task =
+            self.builder.build_is_not_null(current.into_pointer_value(), "safepoint.in_task").map_err(llvm_err)?;
         self.builder.build_conditional_branch(in_task, polled_bb, fast_bb).map_err(llvm_err)?;
 
         let prev = self.safepoint_mode;
