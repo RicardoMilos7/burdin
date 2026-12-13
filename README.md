@@ -81,4 +81,4 @@ On Windows, the executable is `target\debug\carrot.exe`. See the [platform suppo
 | --- | --- |
 | Language design | [Grammar](spec/grammar.md) · [Memory rules](spec/memory-rules.md) · [Roadmap](spec/stage1-subset.md) |
 | Libraries and integrations | [Standard library](std/README.md) · [Official packages](packages/README.md) · [Editor setup](editors/README.md) · [Agent skill](skills/carrot/SKILL.md) |
-| Working on Carrot | [Contributor guide](AGENTS.md) · [Conformance tests](tests/README.md) · [Release policy](docs/releasing.md) |
+| Working on Carrot | [Contributor architecture](website/src/content/docs/guide/contributor-architecture.md) · [Contributor guide](AGENTS.md) · [Conformance tests](tests/README.md) · [Release policy](docs/releasing.md) |
