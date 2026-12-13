@@ -831,7 +831,7 @@ def main(argv) -> int:
             passed += 1
         else:
             print(f"FAIL  {case.rel}: {reason}")
-            if options["verbose"] and detail:
+            if (options["verbose"] or case.rel == "m11_llvm/llvm_return_42.ct") and detail:
                 for line in detail.rstrip("\n").split("\n"):
                     print(f"        {line}")
             failed += 1
