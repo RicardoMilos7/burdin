@@ -308,6 +308,7 @@ pub(crate) struct Runtime<'ctx> {
     pub file_write: FunctionValue<'ctx>,
     /// `(fd: i32, offset: i64, whence: i32) -> i64`: the new position, or -1.
     pub file_seek: FunctionValue<'ctx>,
+    pub file_size: FunctionValue<'ctx>,
     /// `(fd: i32) -> i32`: makes the file's contents durable; 0 on success.
     pub file_sync: FunctionValue<'ctx>,
     /// `(fd: i32, size: u64) -> i32`: sets the file's length; 0 on success.
@@ -1496,6 +1497,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             file_read: self.file_read(file_error_ptr)?,
             file_write: self.file_write(file_error_ptr)?,
             file_seek: self.file_seek(file_error_ptr)?,
+            file_size: self.file_size()?,
             file_sync: self.file_sync(file_error_ptr)?,
             file_set_len: self.file_set_len(file_error_ptr)?,
             file_close: self.file_close(file_error_ptr)?,
@@ -5333,6 +5335,44 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let stored = self.b.build_select(failed, code, i32_ty.const_zero(), "file.code").map_err(llvm_err)?;
         self.b.build_store(file_error, stored).map_err(llvm_err)?;
         self.b.build_return(Some(&n)).map_err(llvm_err)?;
+        Ok(f)
+    }
+
+    /// Size of an open regular file, or -1 when no useful size is available.
+    fn file_size(&mut self) -> GenResult<FunctionValue<'ctx>> {
+        let (i32_ty, i64_ty, ptr_ty) = (self.i32(), self.i64(), self.ptr_ty);
+        let f = self.function("carrot_rt_file_size", i64_ty.fn_type(&[i32_ty.into()], false));
+        let fd = Self::int_param(f, 0);
+        let symbol = if self.windows {
+            "_fstat64"
+        } else if self.darwin && !self.aarch64 {
+            "fstat$INODE64"
+        } else {
+            "fstat"
+        };
+        let stat = libc(self.module, symbol, i32_ty.fn_type(&[i32_ty.into(), ptr_ty.into()], false));
+        let buf = self.b.build_alloca(i64_ty.array_type(self.sys.stat_words), "stat.buf").map_err(llvm_err)?;
+        let status = self.call(stat, &[fd.into(), buf.into()])?.expect("fstat returns status").into_int_value();
+        let ok = self.b.build_int_compare(IntPredicate::EQ, status, i32_ty.const_zero(), "").map_err(llvm_err)?;
+        let fill = self.block(f, "size.fill");
+        let fail = self.block(f, "size.fail");
+        self.b.build_conditional_branch(ok, fill, fail).map_err(llvm_err)?;
+        self.b.position_at_end(fail);
+        self.b.build_return(Some(&i64_ty.const_all_ones())).map_err(llvm_err)?;
+        self.b.position_at_end(fill);
+        let mode_ptr = self.offset(buf, self.usize_ty.const_int(self.sys.stat_mode_offset, false))?;
+        let mode_ty = if self.sys.stat_mode_bytes == 2 { self.cx.i16_type() } else { i32_ty };
+        let mode = self.b.build_load(mode_ty, mode_ptr, "mode").map_err(llvm_err)?.into_int_value();
+        let kind = self.b.build_and(mode, mode_ty.const_int(S_IFMT, false), "").map_err(llvm_err)?;
+        let regular = self
+            .b
+            .build_int_compare(IntPredicate::EQ, kind, mode_ty.const_int(S_IFREG, false), "")
+            .map_err(llvm_err)?;
+        let size_ptr = self.offset(buf, self.usize_ty.const_int(self.sys.stat_size_offset, false))?;
+        let size = self.b.build_load(i64_ty, size_ptr, "size").map_err(llvm_err)?.into_int_value();
+        let result =
+            self.b.build_select(regular, size, i64_ty.const_all_ones(), "").map_err(llvm_err)?.into_int_value();
+        self.b.build_return(Some(&result)).map_err(llvm_err)?;
         Ok(f)
     }
 

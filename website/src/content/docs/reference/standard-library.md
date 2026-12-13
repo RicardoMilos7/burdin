@@ -7,6 +7,9 @@ The standard library is written in Carrot and ships with the compiler. Most of i
 core types (`String`, `List`, `Map`, `Option`, `Result`) and the output functions are part of every program. Names that
 live in a module are reached through it, as in `fs.read_to_string` or `time.now()`.
 
+`fs.read` reads a whole file as bytes. Inside a task, its open, reads, and close run together on the I/O helper pool,
+so the task parks once for the operation. The file size is a hint; reading continues to EOF if the file grows.
+
 The full names and signatures are in the
 [standard library specification](https://github.com/RicardoMilos7/burdin/blob/main/spec/stdlib.md). This page is the map:
 what each area is for, and the type to start with.

@@ -1336,17 +1336,40 @@ File : Drop {
 /// remove_file("carrot-doc-read-bytes.txt").unwrap()
 /// ```
 fn read(path: str): Result<List<u8>, IoError> {
-    let mut file = File.open(path)?
+    match offload(|| read_file_bytes(path)) {
+        Result.Ok(bytes) => Result.Ok(bytes),
+        Result.Err(code) => Result.Err(IoError.Read {
+            path: path.to_string(),
+            kind: io_error_kind(code),
+            os_code: io_error_code(code),
+        }),
+    }
+}
+
+/// Runs the entire read on one helper, capturing errors before closing the descriptor.
+priv fn read_file_bytes(path: str): Result<List<u8>, i32> {
+    let fd = match __file_open(path, true, false, false, false, false, false) {
+        Result.Ok(fd) => fd,
+        Result.Err(_) => return Result.Err(__file_error()),
+    }
     // The size is only a hint: a file that grew since is read on, growing the buffer like `read_to_end`.
-    let size = match metadata(path) {
-        Result.Ok(info) if info.is_file() => info.size as usize,
+    let size = match __file_size(fd) {
+        Result.Ok(size) => size as usize,
         _ => 0,
     }
     let mut bytes = List<u8>.with_capacity(size + 1)
     loop {
         let room = bytes.capacity() - bytes.len()
-        let n = file.read(&mut bytes, if room > 0 { room } else { COPY_CHUNK })?
+        let n = match __file_read(fd, bytes, if room > 0 { room } else { COPY_CHUNK }) {
+            Result.Ok(n) => n,
+            Result.Err(_) => {
+                let code = __file_error()
+                let _ = __file_close(fd)
+                return Result.Err(code)
+            }
+        }
         if n == 0 {
+            let _ = __file_close(fd)
             return Result.Ok(bytes)
         }
     }
@@ -2131,6 +2154,34 @@ test "file handles" {
 
 // File operations inside a task run on the helper pool and park the task, so the rest of the program runs while the
 // system works (spec/io.md, IO3).
+
+test "whole file read in task" {
+    let mut data = List<u8>.new()
+    data.push(0)
+    data.push(255)
+    data.push(65)
+    write("whole-read.bin", data[0..data.len()]).unwrap()
+    write("whole-read-empty.bin", data[0..0]).unwrap()
+    let fd = __file_open("whole-read.bin", true, false, false, false, false, false).unwrap()
+    assert_eq(__file_size(fd).unwrap(), 3)?
+    __file_close(fd).unwrap()
+    let reader = task.spawn(|| {
+        let bytes = read("whole-read.bin").unwrap()
+        let missing = match read("whole-read-missing.bin") {
+            Result.Err(IoError.Read { .. }) => true,
+            _ => false,
+        }
+        bytes.len() == 3
+            && bytes[0] == 0
+            && bytes[1] == 255
+            && bytes[2] == 65
+            && read("whole-read-empty.bin").unwrap().len() == 0
+            && missing
+    })
+    assert(reader.join())?
+    remove_file("whole-read.bin").unwrap()
+    remove_file("whole-read-empty.bin").unwrap()
+}
 
 test "file in task" {
     task.set_workers(1)

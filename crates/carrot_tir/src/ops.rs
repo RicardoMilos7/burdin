@@ -120,6 +120,8 @@ pub enum Builtin {
     FileWrite,
     /// `__file_seek(fd, offset, whence)`: moves the position and returns it (`whence` is 0, 1, or 2).
     FileSeek,
+    /// `__file_size(fd)`: size of a regular open file, or an error.
+    FileSize,
     /// `__file_sync(fd)`: makes the file's contents durable.
     FileSync,
     /// `__file_set_len(fd, size)`: truncates the file, or extends it with zeros.
