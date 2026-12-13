@@ -130,7 +130,10 @@ See [closures and iterators](/guide/closures-and-iterators/).
   `shuffle` for lists.
 - **Paths, directories, and files.** Path manipulation, directory listing (`read_dir`, `read_dir_iter` to read
   names one at a time, or `read_dir_entries` for `DirEntry` values that carry each entry's kind without a
-  `metadata` call), walking (`walk`, `walk_glob`), metadata, and file handles that read and write text and bytes.
+  `metadata` call; both iterators refill in batches under one `offload` and offer `next_batch(max)`), walking
+  (`walk`, `walk_glob`, and `walk_with`, which runs your visitor — returning `WalkAction.Continue`, `.Skip` to
+  prune a directory, or `.Stop` — inside the single offload, with no per-entry path allocation), metadata, and
+  file handles that read and write text and bytes.
 - **Environment and processes.** `env.get`, `env.set`, and the working directory, `process.exit`, and child processes.
 
 ## Networking
