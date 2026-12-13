@@ -2,7 +2,7 @@
 // fixtures (tests/bignum, run by tests/check_bignum.py) do not reach: operators on places, hashing, sorting,
 // compile-time format specifiers, and panics.
 
-use bigdecimal.BigDecimal
+use bigdecimal.{BigDecimal, DecimalContext}
 use bigint.BigInt
 use biguint.{BigUint, limbs_mul, schoolbook_mul}
 use decimal.Decimal
@@ -412,6 +412,100 @@ test "decimal limits" {
     assert_eq(Decimal.from_bits((1 as u128) << 96).unwrap().to_string().as_str(), "0.0")?
     assert_eq(Decimal.from_f64(f64.NAN), Option.None)?
     assert_eq(Decimal.parse("2.5").unwrap().to_f64(), 2.5)?
+}
+
+test "integer number theory and signed byte conversions" {
+    let large = BigUint.parse("1234567890123456789012345678901234567890").unwrap()
+    assert_eq(large.cbrt().pow(3) <= large, true)?
+    assert_eq(BigUint.from_u64(999).ilog2(), Option.Some(9))?
+    assert_eq(BigUint.from_u64(999).ilog10(), Option.Some(2))?
+    assert_eq(BigUint.zero().ilog2(), Option.None)?
+    assert_eq(BigUint.factorial(20).to_string().as_str(), "2432902008176640000")?
+    assert_eq(BigUint.comb(100, 50).to_string().as_str(), "100891344545564193334812497256")?
+    assert_eq(BigUint.comb(3, 5), BigUint.zero())?
+    assert(BigUint.parse("170141183460469231731687303715884105727").unwrap().is_probable_prime(12))?
+    assert(!BigUint.from_u64(561).is_probable_prime(12))?
+    assert(BigInt.from_i64(-9).nth_root(3).unwrap() == BigInt.from_i64(-3))?
+    assert_eq(BigInt.from_i64(-4).nth_root(2), Option.None)?
+    assert_eq(BigInt.from_i64(-42).to_signed_bytes_be().to_hex().as_str(), "d6")?
+    assert_eq(BigInt.from_i64(128).to_signed_bytes_be().to_hex().as_str(), "0080")?
+    let signed_be: List<u8> = [0xff as u8, 0x7f as u8].to_list()
+    let signed_le: List<u8> = [0x7f as u8, 0xff as u8].to_list()
+    assert_eq(BigInt.from_signed_bytes_be(signed_be.as_slice()), BigInt.from_i64(-129))?
+    assert_eq(BigInt.from_signed_bytes_le(signed_le.as_slice()), BigInt.from_i64(-129))?
+    let signed = BigInt.parse("-123456789012345678901234567890").unwrap()
+    assert_eq(BigInt.from_signed_bytes_be(signed.to_signed_bytes_be().as_slice()), signed)?
+    assert_eq(BigInt.from_signed_bytes_le(signed.to_signed_bytes_le().as_slice()), signed)?
+}
+
+test "rational approximations and continued fractions" {
+    let pi = Rational.from_f64(3.141592653589793).unwrap()
+    assert_eq(pi.limit_denominator(&BigUint.from_u64(1000)).to_string().as_str(), "355/113")?
+    let original = Rational.from_ratio_i64(415, 93).unwrap()
+    let terms = original.continued_fraction()
+    assert_eq(terms.len(), 4)?
+    assert_eq(terms[0], BigInt.from_i64(4))?
+    assert_eq(terms[1], BigInt.from_i64(2))?
+    assert_eq(terms[2], BigInt.from_i64(6))?
+    assert_eq(terms[3], BigInt.from_i64(7))?
+    assert_eq(Rational.from_continued_fraction(terms.as_slice()), Option.Some(original.clone()))?
+    let no_terms: List<BigInt> = List<BigInt>.new()
+    assert_eq(Rational.from_continued_fraction(no_terms.as_slice()), Option.None)?
+    assert(!Rational.from_ratio_i64(-1, 3).unwrap().is_positive())?
+    assert_eq(original.min(&Rational.zero()), Rational.zero())?
+    assert_eq(original.max(&Rational.zero()), original.clone())?
+    assert_eq(
+        Rational.from_ratio_i64(1, 2).unwrap().clamp(&Rational.zero(), &original),
+        Rational.from_ratio_i64(1, 2).unwrap(),
+    )?
+}
+
+test "decimal powers and context rounding" {
+    assert_eq(Decimal.from_i64(2).powi(10).unwrap(), Decimal.from_i64(1024))?
+    assert_eq(Decimal.from_i64(4).sqrt().unwrap(), Decimal.from_i64(2))?
+    assert_eq(Decimal.one().ln().unwrap().to_string().as_str(), "0")?
+    assert_eq(Decimal.zero().exp().unwrap().to_string().as_str(), "1")?
+    assert_eq(Decimal.parse("1.2345").unwrap().clamp(&Decimal.zero(), &Decimal.one()).to_string().as_str(), "1")?
+    assert_eq(Decimal.parse("1.245").unwrap().max_with(&Decimal.one()).to_string().as_str(), "1.245")?
+    let context = DecimalContext.new(3, RoundingMode.HalfUp)
+    let one = BigDecimal.from_i64(1)
+    let quarter = BigDecimal.parse("1.25").unwrap()
+    let third = BigDecimal.from_i64(3)
+    assert_eq(context.mul(&quarter, &one).to_string().as_str(), "1.25")?
+    assert_eq(context.div(&one, &third).unwrap().to_string().as_str(), "0.333")?
+}
+
+test "BigDecimal roots, constants, and transcendental functions" {
+    assert_eq(BigDecimal.pi(20).to_string().as_str(), "3.1415926535897932385")?
+    assert_eq(BigDecimal.from_i64(2).sqrt(20).unwrap().to_string().as_str(), "1.4142135623730950488")?
+    assert_eq(BigDecimal.from_i64(2).ln(20).unwrap().to_string().as_str(), "0.69314718055994530942")?
+    assert_eq(BigDecimal.from_i64(8).log2(20).unwrap(), BigDecimal.from_i64(3))?
+    assert_eq(BigDecimal.from_i64(1000).log10(20).unwrap(), BigDecimal.from_i64(3))?
+    assert_eq(BigDecimal.from_i64(2).powi(10, 20).unwrap().to_string().as_str(), "1024")?
+    assert_eq(BigDecimal.from_i64(-27).cbrt(20), BigDecimal.from_i64(-3))?
+    assert_eq(BigDecimal.from_i64(81).nth_root(4, 20).unwrap(), BigDecimal.from_i64(3))?
+    assert_eq(BigDecimal.from_i64(-9).nth_root(2, 20), Option.None)?
+    assert_eq(BigDecimal.zero().sin(20), BigDecimal.zero())?
+    assert_eq(BigDecimal.zero().cos(20), BigDecimal.from_i64(1))?
+    assert_eq(BigDecimal.zero().tan(20).unwrap(), BigDecimal.zero())?
+    assert_eq(BigDecimal.zero().ln(20), Option.None)?
+    assert_eq(BigDecimal.from_i64(2).asin(20), Option.None)?
+    assert_eq(BigDecimal.from_i64(2).nth_root(u32.MAX, 20), Option.None)?
+    let half_pi = BigDecimal.pi(32).div_with(&BigDecimal.from_i64(6), 36, RoundingMode.HalfEven).unwrap()
+    assert_eq(half_pi.sin(20), BigDecimal.parse("0.5").unwrap())?
+    assert_eq(BigDecimal.parse("0.5").unwrap().asin(20).unwrap().to_string().as_str(), "0.52359877559829887308")?
+    assert_eq(BigDecimal.parse("0.5").unwrap().acos(20).unwrap().to_string().as_str(), "1.0471975511965977462")?
+    assert_eq(BigDecimal.from_i64(1).atan(20).to_string().as_str(), "0.78539816339744830962")?
+    assert_eq(BigDecimal.parse("-1.25").unwrap().floor(), BigInt.from_i64(-2))?
+    assert_eq(BigDecimal.parse("-1.25").unwrap().ceil(), BigInt.from_i64(-1))?
+    assert_eq(BigDecimal.parse("-1.25").unwrap().trunc(), BigInt.from_i64(-1))?
+    assert_eq(BigDecimal.parse("-1.25").unwrap().fract().to_string().as_str(), "-0.25")?
+    let lower = BigDecimal.from_i64(0)
+    let upper = BigDecimal.from_i64(10)
+    let x = BigDecimal.from_i64(12)
+    assert_eq(x.min(&upper), upper)?
+    assert_eq(x.max(&lower), x)?
+    assert_eq(x.clamp(&lower, &upper), upper)?
 }
 
 #[should_panic]

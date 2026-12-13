@@ -203,4 +203,6 @@ packages are `json`, `bincode`, `toml`, `csv`, `yaml`, `xml`, `ini`, `dotenv`, `
 [databases](https://github.com/RicardoMilos7/carrot/blob/main/spec/databases.md), and
 [tls](https://github.com/RicardoMilos7/carrot/blob/main/spec/tls.md).
 
+For exact fractions and arbitrary-precision integer and decimal calculations, see the [bignum guide](/guide/bignum/).
+
 Use [tui](/guide/tui/) for interactive terminal applications. The [package specification](https://github.com/RicardoMilos7/carrot/blob/main/spec/tui.md) describes the layout, rendering and event rules.

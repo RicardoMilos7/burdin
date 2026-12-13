@@ -10,6 +10,78 @@ use errors.BigNumError
 use rational.Rational
 use round.RoundingMode
 
+/// A rounding policy for a sequence of BigDecimal calculations.
+struct DecimalContext : Copy, Clone {
+    precision: u32,
+    rounding: RoundingMode,
+}
+
+DecimalContext {
+    /// A context with the requested significant digits and rounding mode.
+    fn new(precision: u32, rounding: RoundingMode): DecimalContext {
+        DecimalContext { precision: if precision == 0 { 1 } else { precision }, rounding: rounding }
+    }
+
+    /// A 34-digit context rounded half to even.
+    fn default(): DecimalContext {
+        DecimalContext.new(34, RoundingMode.HalfEven)
+    }
+
+    /// Round a value to this context's precision and mode.
+    fn round(&self, value: &BigDecimal): BigDecimal {
+        value.round_sig(self.precision, self.rounding)
+    }
+
+    /// Add and round the result to this context.
+    fn add(&self, a: &BigDecimal, b: &BigDecimal): BigDecimal {
+        self.round(&(*a + *b))
+    }
+
+    /// Subtract and round the result to this context.
+    fn sub(&self, a: &BigDecimal, b: &BigDecimal): BigDecimal {
+        self.round(&(*a - *b))
+    }
+
+    /// Multiply and round the result to this context.
+    fn mul(&self, a: &BigDecimal, b: &BigDecimal): BigDecimal {
+        self.round(&(*a * *b))
+    }
+
+    /// Divide and round the quotient to this context, or return `None` for a zero divisor.
+    fn div(&self, a: &BigDecimal, b: &BigDecimal): Option<BigDecimal> {
+        if b.is_zero() {
+            return Option.None
+        }
+        let order = decimal_order(a) - decimal_order(b)
+        let scale = self.precision as i64 + 14 - order - 1
+        match a.div_with(b, scale, self.rounding) {
+            Option.Some(value) => Option.Some(self.round(&value)),
+            Option.None => Option.None,
+        }
+    }
+
+    /// Square root rounded to this context, or `None` for a negative input.
+    fn sqrt(&self, value: &BigDecimal): Option<BigDecimal> {
+        match value.sqrt(self.precision + 8) {
+            Option.Some(result) => Option.Some(self.round(&result)),
+            Option.None => Option.None,
+        }
+    }
+
+    /// Natural logarithm rounded to this context, or `None` outside its domain.
+    fn ln(&self, value: &BigDecimal): Option<BigDecimal> {
+        match value.ln(self.precision + 8) {
+            Option.Some(result) => Option.Some(self.round(&result)),
+            Option.None => Option.None,
+        }
+    }
+
+    /// Exponential rounded to this context.
+    fn exp(&self, value: &BigDecimal): BigDecimal {
+        self.round(&value.exp(self.precision + 8))
+    }
+}
+
 /// The fractional digits the `/` operator keeps beyond the operands' own scales.
 priv const DIV_EXTRA_DIGITS: i64 = 32
 
@@ -338,6 +410,15 @@ BigDecimal {
         if self.coeff.is_zero() {
             return BigDecimal.from_i64(1)
         }
+        if self.coeff.is_negative() {
+            let positive = (-*self).exp(digits + 8)
+            let ln10 = BigDecimal.from_i64(10).ln(digits + 24).unwrap()
+            let order = self.abs().div_with(&ln10, 0, RoundingMode.Ceiling).unwrap().to_bigint()
+            let extra = order.to_i64().unwrap()
+            let scale = digits as i64 + extra + 14
+            let reciprocal = BigDecimal.from_i64(1).div_with(&positive, scale, RoundingMode.HalfEven).unwrap()
+            return reciprocal.round_sig(digits, RoundingMode.HalfEven)
+        }
         let work_sig = digits + 14
         let work_scale = (digits as i64) + 14
         let limit = BigDecimal.parse("0.25").unwrap()
@@ -369,6 +450,339 @@ BigDecimal {
         sum.round_sig(digits, RoundingMode.HalfEven)
     }
 
+    /// Base-10 logarithm rounded to `digits` significant digits; returns `None` for zero or negative values.
+    fn log10(&self, digits: u32): Option<BigDecimal> {
+        match self.ln(digits + 14) {
+            Option.None => Option.None,
+            Option.Some(value) => {
+                let ln10 = BigDecimal.from_i64(10).ln(digits + 18).unwrap()
+                let scale = scale_for_significant(&value, digits + 12)
+                Option.Some(
+                    value
+                        .div_with(&ln10, scale, RoundingMode.HalfEven)
+                        .unwrap()
+                        .round_sig(digits, RoundingMode.HalfEven),
+                )
+            }
+        }
+    }
+
+    /// Base-2 logarithm rounded to `digits` significant digits; returns `None` for zero or negative values.
+    fn log2(&self, digits: u32): Option<BigDecimal> {
+        match self.ln(digits + 14) {
+            Option.None => Option.None,
+            Option.Some(value) => {
+                let ln2 = BigDecimal.from_i64(2).ln(digits + 18).unwrap()
+                let scale = scale_for_significant(&value, digits + 12)
+                Option.Some(
+                    value
+                        .div_with(&ln2, scale, RoundingMode.HalfEven)
+                        .unwrap()
+                        .round_sig(digits, RoundingMode.HalfEven),
+                )
+            }
+        }
+    }
+
+    /// `self` raised to the integer `exp`, rounded to `digits` significant digits; `None` is returned for zero to a
+    /// negative power.
+    fn powi(&self, exp: i32, digits: u32): Option<BigDecimal> {
+        if exp == 0 {
+            return Option.Some(BigDecimal.from_i64(1))
+        }
+        if self.is_zero() && exp < 0 {
+            return Option.None
+        }
+        let mut power = if exp < 0 { (-(exp as i64)) as u32 } else { exp as u32 }
+        let mut base = (*self).clone()
+        let mut result = BigDecimal.from_i64(1)
+        let work = digits + 10
+        while power > 0 {
+            if power & 1 == 1 {
+                result = (result * base.clone()).round_sig(work, RoundingMode.HalfEven)
+            }
+            power = power >> 1
+            if power > 0 {
+                base = (base.clone() * base).round_sig(work, RoundingMode.HalfEven)
+            }
+        }
+        if exp < 0 {
+            let scale = scale_for_significant(&result, digits + 12)
+            let reciprocal = BigDecimal.from_i64(1).div_with(&result, scale, RoundingMode.HalfEven).unwrap()
+            Option.Some(reciprocal.round_sig(digits, RoundingMode.HalfEven))
+        } else {
+            Option.Some(result.round_sig(digits, RoundingMode.HalfEven))
+        }
+    }
+
+    /// The `n`th real root, rounded to `digits` significant digits. Even roots of negative values return `None`;
+    /// `n == 0` panics.
+    fn nth_root(&self, n: u32, digits: u32): Option<BigDecimal> {
+        if n == 0 {
+            panic("BigDecimal.nth_root: the zeroth root")
+        }
+        if n > i32.MAX as u32 {
+            return Option.None
+        }
+        if self.is_zero() {
+            return Option.Some(BigDecimal.zero())
+        }
+        if self.is_negative() && n % 2 == 0 {
+            return Option.None
+        }
+        if n == 1 {
+            return Option.Some(self.round_sig(digits, RoundingMode.HalfEven))
+        }
+        let negative = self.is_negative()
+        let value = self.abs()
+        let order = decimal_order(&value)
+        let mut root_order = order / (n as i64)
+        if order > 0 && order % (n as i64) != 0 {
+            root_order = root_order + 1
+        }
+        let mut guess = BigDecimal.new(BigInt.one(), -root_order)
+        let work = digits + 12
+        let work_scale = (work as i64) - root_order + 2
+        let nm1 = BigDecimal.from_i64((n - 1) as i64)
+        let nn = BigDecimal.from_i64(n as i64)
+        let mut iteration: u32 = 0
+        while iteration < 1000 {
+            let divisor = guess.powi((n - 1) as i32, work).unwrap()
+            let quotient = value.div_with(&divisor, work_scale, RoundingMode.HalfEven).unwrap()
+            let next = (
+                (nm1.clone() * guess.clone() + quotient).div_with(&nn, work_scale, RoundingMode.HalfEven).unwrap()
+            ).round_sig(work, RoundingMode.HalfEven)
+            if next == guess {
+                let signed = if negative { -next } else { next }
+                return Option.Some(signed.round_sig(digits, RoundingMode.HalfEven))
+            }
+            guess = next
+            iteration = iteration + 1
+        }
+        Option.Some((if negative { -guess } else { guess }).round_sig(digits, RoundingMode.HalfEven))
+    }
+
+    /// Cube root rounded to `digits` significant digits.
+    fn cbrt(&self, digits: u32): BigDecimal {
+        self.nth_root(3, digits).unwrap()
+    }
+
+    /// The largest integer not above this value.
+    fn floor(&self): BigInt {
+        self.to_rational().floor()
+    }
+
+    /// The smallest integer not below this value.
+    fn ceil(&self): BigInt {
+        self.to_rational().ceil()
+    }
+
+    /// The integer part, rounded toward zero.
+    fn trunc(&self): BigInt {
+        self.to_bigint()
+    }
+
+    /// The fractional part, with the sign of this value.
+    fn fract(&self): BigDecimal {
+        *self - BigDecimal.from_bigint(self.trunc())
+    }
+
+    /// The smaller of this value and `other`.
+    fn min(&self, other: &BigDecimal): BigDecimal {
+        if *self <= *other {
+            (*self).clone()
+        } else {
+            (*other).clone()
+        }
+    }
+
+    /// The larger of this value and `other`.
+    fn max(&self, other: &BigDecimal): BigDecimal {
+        if *self >= *other {
+            (*self).clone()
+        } else {
+            (*other).clone()
+        }
+    }
+
+    /// This value limited to the inclusive interval `[lower, upper]`; panics when `lower > upper`.
+    fn clamp(&self, lower: &BigDecimal, upper: &BigDecimal): BigDecimal {
+        if *lower > *upper {
+            panic("BigDecimal.clamp: lower bound exceeds upper bound")
+        }
+        self.max(lower).min(upper)
+    }
+
+    /// Archimedes' constant rounded to `digits` significant digits.
+    fn pi(digits: u32): BigDecimal {
+        let scale = digits as i64 + 12
+        let a = atan_series(
+            BigDecimal.from_i64(1).div_with(&BigDecimal.from_i64(5), scale, RoundingMode.HalfEven).unwrap(),
+            scale,
+        )
+        let b = atan_series(
+            BigDecimal.from_i64(1).div_with(&BigDecimal.from_i64(239), scale, RoundingMode.HalfEven).unwrap(),
+            scale,
+        )
+        (a * BigDecimal.from_i64(16) - b * BigDecimal.from_i64(4)).round_sig(digits, RoundingMode.HalfEven)
+    }
+
+    /// Euler's number rounded to `digits` significant digits.
+    fn e(digits: u32): BigDecimal {
+        BigDecimal.from_i64(1).exp(digits)
+    }
+
+    /// Sine of an angle in radians, rounded to `digits` significant digits.
+    fn sin(&self, digits: u32): BigDecimal {
+        let (x, scale) = reduced_angle(self, digits)
+        let x2 = (x.clone() * x.clone()).round_dp_with(scale, RoundingMode.HalfEven)
+        let mut term = x.clone()
+        let mut sum = x
+        let mut n: i64 = 1
+        loop {
+            let denom = BigDecimal.from_i64((2 * n) * (2 * n + 1))
+            term = (term * -x2.clone()).div_with(&denom, scale, RoundingMode.HalfEven).unwrap()
+            if term.is_zero() {
+                break
+            }
+            sum = sum + term.clone()
+            n = n + 1
+        }
+        sum.round_sig(digits, RoundingMode.HalfEven).normalize()
+    }
+
+    /// Cosine of an angle in radians, rounded to `digits` significant digits.
+    fn cos(&self, digits: u32): BigDecimal {
+        let (x, scale) = reduced_angle(self, digits)
+        let x2 = (x.clone() * x).round_dp_with(scale, RoundingMode.HalfEven)
+        let mut term = BigDecimal.from_i64(1)
+        let mut sum = term.clone()
+        let mut n: i64 = 1
+        loop {
+            let denom = BigDecimal.from_i64((2 * n - 1) * (2 * n))
+            term = (term * -x2.clone()).div_with(&denom, scale, RoundingMode.HalfEven).unwrap()
+            if term.is_zero() {
+                break
+            }
+            sum = sum + term.clone()
+            n = n + 1
+        }
+        sum.round_sig(digits, RoundingMode.HalfEven).normalize()
+    }
+
+    /// Tangent of an angle in radians, rounded to `digits` significant digits; `None` is returned at a pole.
+    fn tan(&self, digits: u32): Option<BigDecimal> {
+        let numerator = self.sin(digits + 10)
+        let denominator = self.cos(digits + 10)
+        let tolerance = BigDecimal.new(BigInt.one(), digits as i64 + 6)
+        if denominator.is_zero() || denominator.abs() < tolerance {
+            return Option.None
+        }
+        let quotient = numerator
+            .div_with(&denominator, scale_for_significant(&numerator, digits + 14), RoundingMode.HalfEven)
+            .unwrap()
+        Option.Some(quotient.round_sig(digits, RoundingMode.HalfEven).normalize())
+    }
+
+    /// Arcsine in radians rounded to `digits` significant digits, or `None` outside `[-1, 1]`.
+    fn asin(&self, digits: u32): Option<BigDecimal> {
+        let one = BigDecimal.from_i64(1)
+        let negative_one = -one.clone()
+        if *self < negative_one || *self > one {
+            return Option.None
+        }
+        if *self == one {
+            return Option.Some(
+                BigDecimal
+                    .pi(digits + 4)
+                    .div_with(&BigDecimal.from_i64(2), digits as i64 + 12, RoundingMode.HalfEven)
+                    .unwrap()
+                    .round_sig(digits, RoundingMode.HalfEven),
+            )
+        }
+        if *self == negative_one {
+            return Option.Some(
+                -BigDecimal
+                    .pi(digits + 4)
+                    .div_with(&BigDecimal.from_i64(2), digits as i64 + 12, RoundingMode.HalfEven)
+                    .unwrap()
+                    .round_sig(digits, RoundingMode.HalfEven),
+            )
+        }
+        let radicand = one - (*self).clone() * (*self).clone()
+        let root = radicand.sqrt(digits + 12).unwrap()
+        let ratio = (*self).div_with(&root, scale_for_significant(self, digits + 16), RoundingMode.HalfEven).unwrap()
+        Option.Some(ratio.atan(digits + 8).round_sig(digits, RoundingMode.HalfEven))
+    }
+
+    /// Arccosine in radians rounded to `digits` significant digits, or `None` outside `[-1, 1]`.
+    fn acos(&self, digits: u32): Option<BigDecimal> {
+        match self.asin(digits + 8) {
+            Option.None => Option.None,
+            Option.Some(value) => {
+                let half_pi = BigDecimal
+                    .pi(digits + 12)
+                    .div_with(&BigDecimal.from_i64(2), digits as i64 + 18, RoundingMode.HalfEven)
+                    .unwrap()
+                Option.Some((half_pi - value).round_sig(digits, RoundingMode.HalfEven))
+            }
+        }
+    }
+
+    /// Arctangent in radians rounded to `digits` significant digits.
+    fn atan(&self, digits: u32): BigDecimal {
+        if self.is_zero() {
+            return BigDecimal.zero()
+        }
+        let negative = self.is_negative()
+        let x = self.abs()
+        let scale = digits as i64 + 14
+        let one = BigDecimal.from_i64(1)
+        let result = if x > one {
+            let reciprocal = one.div_with(&x, scale, RoundingMode.HalfEven).unwrap()
+            let small = atan_reduced(reciprocal, scale)
+            let half_pi = BigDecimal
+                .pi(digits + 16)
+                .div_with(&BigDecimal.from_i64(2), scale, RoundingMode.HalfEven)
+                .unwrap()
+            half_pi - small
+        } else {
+            atan_reduced(x, scale)
+        }
+        (if negative { -result } else { result }).round_sig(digits, RoundingMode.HalfEven)
+    }
+
+    /// `self` raised to a decimal exponent rounded to `digits` significant digits. Negative bases are supported only
+    /// for integral exponents; zero to a nonpositive exponent returns `None`.
+    fn powf(&self, exponent: &BigDecimal, digits: u32): Option<BigDecimal> {
+        if self.is_zero() {
+            if exponent.is_negative() || exponent.is_zero() {
+                return Option.None
+            }
+            return Option.Some(BigDecimal.zero())
+        }
+        if self.is_negative() {
+            if !exponent.fract().is_zero() {
+                return Option.None
+            }
+            let integer = exponent.to_bigint().to_i64()
+            return match integer {
+                Option.None => Option.None,
+                Option.Some(value) => {
+                    if value < i32.MIN as i64 || value > i32.MAX as i64 {
+                        Option.None
+                    } else {
+                        self.powi(value as i32, digits)
+                    }
+                }
+            }
+        }
+        match self.ln(digits + 16) {
+            Option.None => Option.None,
+            Option.Some(logarithm) => Option.Some((logarithm * *exponent).exp(digits)),
+        }
+    }
+
     /// Both coefficients at the larger scale.
     priv fn aligned_with(&self, other: &BigDecimal): (BigInt, BigInt, i64) {
         if self.scale == other.scale {
@@ -382,6 +796,72 @@ BigDecimal {
             (s, other.coeff.clone(), other.scale)
         }
     }
+}
+
+priv fn decimal_order(x: &BigDecimal): i64 {
+    if x.is_zero() {
+        0
+    } else {
+        x.coefficient().magnitude().to_str_radix(10).len() as i64 - 1 - x.scale()
+    }
+}
+
+priv fn scale_for_significant(x: &BigDecimal, digits: u32): i64 {
+    digits as i64 - decimal_order(x) - 1
+}
+
+priv fn atan_series(x: BigDecimal, scale: i64): BigDecimal {
+    let x2 = (x.clone() * x.clone()).round_dp_with(scale, RoundingMode.HalfEven)
+    let mut power = x.clone()
+    let mut sum = x
+    let mut denominator: i64 = 3
+    let mut subtract = true
+    loop {
+        power = (power.clone() * x2.clone()).round_dp_with(scale, RoundingMode.HalfEven)
+        if power.is_zero() {
+            break
+        }
+        let term = power.div_with(&BigDecimal.from_i64(denominator), scale, RoundingMode.HalfEven).unwrap()
+        if term.is_zero() {
+            break
+        }
+        sum = if subtract { sum - term } else { sum + term }
+        subtract = !subtract
+        denominator = denominator + 2
+    }
+    sum
+}
+
+priv fn atan_reduced(x: BigDecimal, scale: i64): BigDecimal {
+    let one = BigDecimal.from_i64(1)
+    let precision = if scale > 0 { (scale + 8) as u32 } else { 20 }
+    let tan_pi_8 = BigDecimal.from_i64(2).sqrt(precision).unwrap() - one.clone()
+    if x > tan_pi_8 {
+        let denominator = x.clone() + one.clone()
+        let numerator = x - one
+        let z = numerator.div_with(&denominator, scale, RoundingMode.HalfEven).unwrap()
+        let pi_quarter = BigDecimal
+            .pi(precision)
+            .div_with(&BigDecimal.from_i64(4), scale, RoundingMode.HalfEven)
+            .unwrap()
+        pi_quarter + atan_series(z, scale)
+    } else {
+        atan_series(x, scale)
+    }
+}
+
+priv fn reduced_angle(x: &BigDecimal, digits: u32): (BigDecimal, i64) {
+    let order = decimal_order(x)
+    let reduction_digits = digits + (if order > 0 { order as u32 } else { 0 }) + 16
+    let p = BigDecimal.pi(reduction_digits)
+    let period = p.clone() * BigDecimal.from_i64(2)
+    let mut reduced = *x % period
+    if reduced > p {
+        reduced = reduced - period
+    } else if reduced < -p {
+        reduced = reduced + period
+    }
+    (reduced, digits as i64 + 16)
 }
 
 priv fn pow10(n: i64): BigUint {
@@ -558,5 +1038,76 @@ BigDecimal : Display {
 BigDecimal : Debug {
     fn debug(&self, f: &mut Formatter) {
         f.write_str(self.to_string().as_str())
+    }
+}
+
+/// Decimal's transcendental operations use the BigDecimal algorithms and then fit the result to its 96-bit
+/// coefficient. The bounded type returns `None` when the result is out of range.
+Decimal {
+    /// `self` raised to `exp`, or `None` when the result does not fit or zero is raised to a negative exponent.
+    fn powi(&self, exp: i32): Option<Decimal> {
+        match BigDecimal.from_decimal(self).powi(exp, 36) {
+            Option.Some(value) => match value.to_decimal(RoundingMode.HalfEven) {
+                Option.Some(decimal) => Option.Some(decimal.normalize()),
+                Option.None => Option.None,
+            }
+            Option.None => Option.None,
+        }
+    }
+
+    /// Square root, or `None` for a negative value or an out-of-range result.
+    fn sqrt(&self): Option<Decimal> {
+        match BigDecimal.from_decimal(self).sqrt(36) {
+            Option.Some(value) => match value.to_decimal(RoundingMode.HalfEven) {
+                Option.Some(decimal) => Option.Some(decimal.normalize()),
+                Option.None => Option.None,
+            }
+            Option.None => Option.None,
+        }
+    }
+
+    /// Natural logarithm, or `None` for zero, a negative value, or an out-of-range result.
+    fn ln(&self): Option<Decimal> {
+        match BigDecimal.from_decimal(self).ln(36) {
+            Option.Some(value) => match value.to_decimal(RoundingMode.HalfEven) {
+                Option.Some(decimal) => Option.Some(decimal.normalize()),
+                Option.None => Option.None,
+            }
+            Option.None => Option.None,
+        }
+    }
+
+    /// Exponential, or `None` when the result does not fit.
+    fn exp(&self): Option<Decimal> {
+        match BigDecimal.from_decimal(self).exp(36).to_decimal(RoundingMode.HalfEven) {
+            Option.Some(decimal) => Option.Some(decimal.normalize()),
+            Option.None => Option.None,
+        }
+    }
+
+    /// The smaller of this value and `other`.
+    fn min_with(&self, other: &Decimal): Decimal {
+        if *self <= *other {
+            *self
+        } else {
+            *other
+        }
+    }
+
+    /// The larger of this value and `other`.
+    fn max_with(&self, other: &Decimal): Decimal {
+        if *self >= *other {
+            *self
+        } else {
+            *other
+        }
+    }
+
+    /// This value limited to the inclusive interval `[lower, upper]`; panics when `lower > upper`.
+    fn clamp(&self, lower: &Decimal, upper: &Decimal): Decimal {
+        if *lower > *upper {
+            panic("Decimal.clamp: lower bound exceeds upper bound")
+        }
+        self.max_with(lower).min_with(upper)
     }
 }

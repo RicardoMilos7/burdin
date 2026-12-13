@@ -490,11 +490,14 @@ PtyPair {
 
     /// Reads up to `max` bytes from the master descriptor into `buf`.
     ///
-    /// ```no_run
+    /// ```
     /// if target.os != Os.Windows {
     ///     let pair = PtyPair.open().unwrap()
+    ///     let _ = pair.write_master("hi\n".as_bytes()).unwrap()
     ///     let mut buf: List<u8> = List.new()
-    ///     let _n = pair.read_master(&mut buf, 64).unwrap()
+    ///     if pair.poll_master(1000).unwrap() {
+    ///         let _n = pair.read_master(&mut buf, 64).unwrap()
+    ///     }
     /// }
     /// ```
     fn read_master(&self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
@@ -550,7 +553,7 @@ PtyPair {
     /// if target.os != Os.Windows {
     ///     let pair = PtyPair.open().unwrap()
     ///     let args = ["hi"]
-    ///     let mut child = pair.spawn("echo", args[..]).unwrap()
+    ///     let mut child = pair.spawn("echo", args[0..1]).unwrap()
     ///     let _code = child.wait().unwrap()
     /// }
     /// ```
@@ -565,7 +568,7 @@ PtyPair {
     ///     let pair = PtyPair.open().unwrap()
     ///     let fd = pair.slave_fd()
     ///     let args = ["hi"]
-    ///     let mut child = pair.spawn_fds("echo", args[..], fd, fd, fd).unwrap()
+    ///     let mut child = pair.spawn_fds("echo", args[0..1], fd, fd, fd).unwrap()
     ///     let _code = child.wait().unwrap()
     /// }
     /// ```
@@ -618,7 +621,8 @@ PtyPair {
 /// ```
 /// if target.os != Os.Windows {
 ///     let pair = PtyPair.open().unwrap()
-///     let mut child = pair.spawn("echo", ["hi"]).unwrap()
+///     let args = ["hi"]
+///     let mut child = pair.spawn("echo", args[0..1]).unwrap()
 ///     let _code = child.wait().unwrap()
 /// }
 /// ```
@@ -634,8 +638,9 @@ PtyChild {
     /// if target.os != Os.Windows {
     ///     let pair = PtyPair.open().unwrap()
     ///     let args = ["hi"]
-    ///     let child = pair.spawn("echo", args[..]).unwrap()
+    ///     let mut child = pair.spawn("echo", args[0..1]).unwrap()
     ///     assert(child.pid() > 0)
+    ///     let _code = child.wait().unwrap()
     /// }
     /// ```
     fn pid(&self): i32 {
@@ -648,7 +653,7 @@ PtyChild {
     /// if target.os != Os.Windows {
     ///     let pair = PtyPair.open().unwrap()
     ///     let args = ["hi"]
-    ///     let mut child = pair.spawn("echo", args[..]).unwrap()
+    ///     let mut child = pair.spawn("echo", args[0..1]).unwrap()
     ///     let _code = child.wait().unwrap()
     /// }
     /// ```
