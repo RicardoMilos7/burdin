@@ -1,0 +1,6 @@
+
+if self < 0 {
+    let zero: @t@ = 0
+    return (zero.wrapping_sub(self)) as @u@
+}
+self as @u@

@@ -1,0 +1,4 @@
+#!/usr/bin/env carrot run
+fn main() {
+    process.exit(3)
+}

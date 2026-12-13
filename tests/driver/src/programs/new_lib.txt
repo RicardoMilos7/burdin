@@ -1,0 +1,11 @@
+// The root module of the library: other packages reach it as `use <name>`, and `carrot test` runs the
+// tests below.
+
+/// Adds two numbers.
+fn add(a: i32, b: i32): i32 {
+    a + b
+}
+
+test "add works" {
+    assert_eq(add(2, 3), 5)?
+}

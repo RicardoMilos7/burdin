@@ -321,7 +321,7 @@ shielded with `\&`. The pages are checked by groff when it is installed.
 
 ## Tests
 
-`tests/check_args.py` builds `tests/args/runner` against the package (a copy of `packages/`, selected with
+`carrot_test_driver check_args` builds `tests/args/runner` against the package (a copy of `packages/`, selected with
 `CARROT_PACKAGES`) and runs these fixtures; every fixture has a `.expected` file next to it:
 
 | Folder | Mode | Rules |
@@ -346,7 +346,7 @@ The check also covers, outside the fixtures:
 - `use args` with no manifest entry, and that `carrot.lock` pins it with `source = "official"` and a tree checksum that
   changes when a file of the package changes (PKG16-PKG18).
 
-The `test` items in `packages/args/src/args.ct` run in `tests/check_source_tests.py` (debug and release) and pin the
+The `test` items in `packages/args/src/args.ct` run in `carrot_test_driver check_source_tests` (debug and release) and pin the
 rules a fixture does not: clusters, counts, `--`, repeated options, defaults and the environment, choices, required
 arguments, negative numbers, `get`/`get_opt`/`get_all`, `FromArg`, `configure`, `validate`, the help text, kebab and
 Pascal case, and the derives. Every public item has a doc example, which the same run compiles and runs.

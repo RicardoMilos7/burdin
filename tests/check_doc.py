@@ -2,7 +2,7 @@
 """Checks `carrot doc` (issues #234, #467, #468, #469, #656, #657, #658). Needs a built driver.
 Usage: tests/check_doc.py [--update]
 
-CARROT selects the driver, like tests/run_tests.py; otherwise target/{debug,release}/carrot is used. `--update` rewrites
+CARROT selects the driver, like tests/driver; otherwise target/{debug,release}/carrot is used. `--update` rewrites
 the golden files under tests/doc/expect/ from the current output (review the diff before committing it).
 
 What it checks (spec/doc.md has the rules, DC1-DC28, and names the checks that cover each):

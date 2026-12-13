@@ -3,7 +3,7 @@
 `E9000` is the temporary "not implemented in this compiler yet" code. It is not in the registry: every error a
 program can cause on purpose has a permanent code, and `E9000` marks only a language construct (or a compiler limit
 that is not a language rule) whose milestone has not shipped. This page lists every remaining site, the construct it rejects, the milestone that owns it, and the
-issue that removes it. `tests/check_e9000.py` keeps the page and the compiler in agreement.
+issue that removes it. `carrot_test_driver check_e9000` keeps the page and the compiler in agreement.
 
 The rule is one sentence: **`E9000` is never used for a construct whose milestone is done.** When a milestone lands,
 its sites and their rows here disappear in the same change. The check fails when a site has no row, a row has no
@@ -63,7 +63,7 @@ When a feature lands, in the same change:
 2. remove its row from the table above;
 3. add the conformance test and the spec rule that the milestone requires.
 
-`tests/check_e9000.py` fails if steps 1 and 2 disagree, or if the row's milestone is the one that just shipped.
+`carrot_test_driver check_e9000` fails if steps 1 and 2 disagree, or if the row's milestone is the one that just shipped.
 
 ## Sites removed in this audit
 

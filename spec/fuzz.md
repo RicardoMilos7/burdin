@@ -4,7 +4,7 @@
 AddressSanitizer, links libFuzzer's `main`, and lets it search for inputs that crash the target (issue #618). A crash
 is a panic: a failed `assert`, an index out of bounds, an arithmetic overflow, or a memory error that
 AddressSanitizer reports (`spec/sanitizers.md`). The black-box check is
-[`tests/check_fuzz.py`](../tests/check_fuzz.py), with a package that has a planted bug in
+[`carrot_test_driver check_fuzz`](../tests/driver/src/checks16.ct), with a package that has a planted bug in
 [`tests/fuzz/planted/`](../tests/fuzz/planted).
 
 ## The item
@@ -54,8 +54,8 @@ AddressSanitizer reports (`spec/sanitizers.md`). The black-box check is
 | Behavior | Test |
 | --- | --- |
 | The signature rules and the duplicate name (FZ1) | `tests/m10_test_runner/fuzz_invalid.ct` |
-| A planted out-of-bounds read found by `carrot fuzz --max-time 60` (FZ3, FZ4) | `tests/fuzz/planted/src/main.ct`, `tests/check_fuzz.py` |
-| The saved crash, replayed by `carrot test --fuzz-replay` (FZ6) | `tests/fuzz/planted/fuzz/artifacts/header/crash-planted`, `tests/check_fuzz.py` |
-| Fuzz targets stripped from a build, and `--fuzz-replay` on a package with none | `tests/check_fuzz.py` |
+| A planted out-of-bounds read found by `carrot fuzz --max-time 60` (FZ3, FZ4) | `tests/fuzz/planted/src/main.ct`, `carrot_test_driver check_fuzz` |
+| The saved crash, replayed by `carrot test --fuzz-replay` (FZ6) | `tests/fuzz/planted/fuzz/artifacts/header/crash-planted`, `carrot_test_driver check_fuzz` |
+| Fuzz targets stripped from a build, and `--fuzz-replay` on a package with none | `carrot_test_driver check_fuzz` |
 | Formatting a target (FZ1) | `crates/carrot_fmt/tests/regressions.rs` |
-| The usage errors (FZ5) | `tests/check_fuzz.py` |
+| The usage errors (FZ5) | `carrot_test_driver check_fuzz` |

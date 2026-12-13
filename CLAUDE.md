@@ -129,81 +129,84 @@ If these disagree, stop and say so. Do not pick one silently.
 
 ## Commands
 
+The conformance runner is the Carrot test driver in `tests/driver/`: build it once with
+`target/ci/carrot build tests/driver -o target/carrot_test_driver`.
+
 ```
-python3 tests/run_tests.py               run the conformance tests against the compiler (Python 3; CARROT=path overrides the binary)
-python3 tests/run_tests.py m05 -v        only milestone 5, with diffs for failures
-python3 tests/check_tests.py             check test directives and error codes (Python 3; no compiler needed)
-python3 tests/check_e9000.py             check the E9000 audit against the compiler (no compiler needed)
-python3 tests/check_unit_tests.py        check the front-end unit tests and their CI coverage (no compiler needed)
-python3 tests/check_deps.py              audit the dependency pins and licenses (no compiler needed)
-python3 tests/check_docs.py              check documentation links and the driver contract (needs a built driver)
-python3 tests/check_skill.py             check every code block in the agent skill (skills/carrot) against the compiler
+target/carrot_test_driver               run the conformance tests against the compiler (CARROT=path overrides the compiler binary)
+target/carrot_test_driver m05 -v        only milestone 5, with diffs for failures
+target/carrot_test_driver check_tests             check test directives and error codes (Python 3; no compiler needed)
+target/carrot_test_driver check_e9000             check the E9000 audit against the compiler (no compiler needed)
+target/carrot_test_driver check_unit_tests        check the front-end unit tests and their CI coverage (no compiler needed)
+target/carrot_test_driver check_deps              audit the dependency pins and licenses (no compiler needed)
+target/carrot_test_driver check_docs              check documentation links and the driver contract (needs a built driver)
+target/carrot_test_driver check_skill             check every code block in the agent skill (skills/carrot) against the compiler
 python3 tests/check_debug_info.py        check -g, the line table, and a gdb breakpoint (needs a built driver)
 python3 tests/check_debug_printers.py    check the panic hook, symbolized frames, the gdb/lldb printers, the Natvis file, and `carrot debug`
 python3 tests/check_dap.py               check `carrot dap` against a stub backend
-python3 tests/check_codegen_opt.py       check drop-flag elimination, bounds-check elision, shared glue, and 64 KiB arrays
-python3 tests/check_build_flags.py       check --version, --strip's size budget, --lto, and PGO
-python3 tests/check_parallel.py          check parallel parsing and deterministic diagnostics
+target/carrot_test_driver check_codegen_opt       check drop-flag elimination, bounds-check elision, shared glue, and 64 KiB arrays
+target/carrot_test_driver check_build_flags       check --version, --strip's size budget, --lto, and PGO
+target/carrot_test_driver check_parallel          check parallel parsing and deterministic diagnostics
 python3 tests/check_diagnostics.py       check color, width, formats, error limits, and ordering (needs a built driver)
-python3 tests/check_error_docs.py        check the error-code reference and `carrot explain` (needs a built driver)
+target/carrot_test_driver check_error_docs        check the error-code reference and `carrot explain` (needs a built driver)
 python3 tests/check_test_runner.py       check `carrot test` attributes, parallelism, output, isolation, and discovery
-python3 tests/check_source_tests.py      run the `test` items in std/src and packages/*/src (--release too), in copies
-python3 tests/check_fuzz.py              check `carrot fuzz` and `carrot test --fuzz-replay` (needs clang and
+target/carrot_test_driver check_source_tests      run the `test` items in std/src and packages/*/src (--release too), in copies
+target/carrot_test_driver check_fuzz              check `carrot fuzz` and `carrot test --fuzz-replay` (needs clang and
                                          libFuzzer's runtime)
-python3 tests/check_interpret.py         check `carrot test --interpret`: one fixture per strict-check class,
+target/carrot_test_driver check_interpret         check `carrot test --interpret`: one fixture per strict-check class,
                                          and std code run in the interpreter
 python3 tests/check_lint.py              check `carrot lint`: the documented lints, the fixtures in tests/lint, `--fix`, levels, the manifest, and
                                          that std and every official package lint clean
-python3 tests/check_fix.py               check `carrot fix`: suggestions, rounds, conflicts, the dirty tree, and `--migrate`
-python3 tests/check_ssr.py               check `carrot ssr`: patterns, type constraints, resolution, search, and skipped matches
-python3 tests/check_refactor.py          check `carrot refactor`: every refactoring and its refusal
+target/carrot_test_driver check_fix               check `carrot fix`: suggestions, rounds, conflicts, the dirty tree, and `--migrate`
+target/carrot_test_driver check_ssr               check `carrot ssr`: patterns, type constraints, resolution, search, and skipped matches
+target/carrot_test_driver check_refactor          check `carrot refactor`: every refactoring and its refusal
 python3 tests/check_doc.py               check `carrot doc`: the site and its golden pages, links, JSON, coverage, and the output rules
-python3 tests/check_fmt.py               check `carrot fmt`: golden outputs, idempotence, --check, --stdin, --range, grouping
-python3 tests/check_sanitizers.py        check `--sanitize`: one program per bug class under tests/sanitize/
+target/carrot_test_driver check_fmt               check `carrot fmt`: golden outputs, idempotence, --check, --stdin, --range, grouping
+target/carrot_test_driver check_sanitizers        check `--sanitize`: one program per bug class under tests/sanitize/
                                          (needs clang and compiler-rt)
-python3 tests/check_build_scripts.py     check build-script caching, declared inputs, `--emit-deps`, and `bindgen`
-python3 tests/check_bindgen.py           check `carrot bindgen`: golden modules, compiled and run, wrappers, `--export`, and E0263
+target/carrot_test_driver check_build_scripts     check build-script caching, declared inputs, `--emit-deps`, and `bindgen`
+target/carrot_test_driver check_bindgen           check `carrot bindgen`: golden modules, compiled and run, wrappers, `--export`, and E0263
 python3 tests/check_rust_interop.py      check Rust interop: the fixture crate's golden shim and module, layout checks, `[rust.crates]` builds, and E0264 (needs cargo)
-python3 tests/check_new.py               check `carrot new`: the generated package, refusals, invalid names, and the command line
-python3 tests/check_packages.py          check `carrot add` and `carrot.lock`: path and git dependencies, golden files, `--locked`, checksums
-python3 tests/check_workspace.py         check workspaces: members, default members, excludes, the selection flags, inherited
+target/carrot_test_driver check_new               check `carrot new`: the generated package, refusals, invalid names, and the command line
+target/carrot_test_driver check_packages          check `carrot add` and `carrot.lock`: path and git dependencies, golden files, `--locked`, checksums
+target/carrot_test_driver check_workspace         check workspaces: members, default members, excludes, the selection flags, inherited
                                          fields, and one lockfile at the root
-python3 tests/check_features.py          check dependency tables, features, and targets: selection, unification, dev-dependencies, `cfg` tables, the generated `features` module, and the potential-graph lockfile
-python3 tests/check_json.py              check the `json` official package: the tests/json fixtures, the implicit `use json` load, and its official pin
-python3 tests/check_toml.py              check the `toml` official package: the tests/toml fixtures, the implicit `use toml` load, and its official pin
-python3 tests/check_crypto.py            check the `crypto` official package: ~500 known-answer vectors (tests/crypto), the error messages, the implicit `use crypto` load, and its official pin
-python3 tests/check_math.py              check the `math` official package: ~2,400 known-answer cases (tests/math), the runner, the implicit `use math` load, and its official pin
-python3 tests/check_bignum.py            check the `bignum` official package: ~5,000 known-answer cases (tests/bignum), the runner, the implicit `use bignum` load, and its official pin
-python3 tests/check_encoding.py          check std's encodings: the tests/encoding fixtures (RFC 4648, base58, percent sets, errors) and random vectors against Python
-python3 tests/check_compress.py          check the `compress` official package: ~550 reference vectors and checksums (tests/compress), round trips read by reference decoders, the implicit `use compress` load, and its official pin
-python3 tests/check_archive.py           check the `archive` official package: ~40 archives from Info-ZIP, 7-Zip, GNU tar, Python, and RAR (tests/archive), the writers read by Python, the implicit `use archive` load, and its official pin
-python3 tests/check_tempfile.py          check the `tempfile` official package: the persisted fixture (tests/tempfile), owner-only modes, removal on drop, and its official pin
-python3 tests/check_mmap.py              check the `mmap` official package: the mapped fixture's hash (tests/mmap), writable maps, truncation, the view-lifetime errors, and its official pin
-python3 tests/check_filelock.py          check the `filelock` official package: a holder, `try_lock`, and a waiting `lock` in three processes, and its official pin
-python3 tests/check_html.py              check the `html` official package: the golden trees (tests/html/tree), the sanitizer fixtures (tests/html/sanitize), and its official pin
-python3 tests/check_markdown.py          check the `markdown` official package: the 652 CommonMark and the GFM examples (tests/markdown), spans, golden trees, the safe modes, the XSS corpus, and its official pin
-python3 tests/check_template.py          check the `template` official package: the cases in tests/template/cases, the escaping corpus, the implicit `use template` load, and its official pin
-python3 tests/check_x509.py              check the `x509` official package: ~160 OpenSSL-made fixtures (tests/x509), generated objects read back by OpenSSL, the implicit `use x509` load, and its official pin
-python3 tests/check_args.py              check the `args` official package: the parse, derive, help, completion, and man-page fixtures (tests/args), exit statuses, shell syntax checks, the implicit `use args` load, and its official pin
-python3 tests/check_link.py              check the `[link]` manifest table: a dependency's libraries reach the link by name, target tables, and the manifest errors (needs a built driver)
-python3 tests/check_tls.py               check the `tls` official package: the committed test certificates, the conformance program (clients and servers over 127.0.0.1), the declared OpenSSL symbols, the README's examples, the implicit `use tls` load, and its official pin (needs OpenSSL 3 to link)
-python3 tests/check_databases.py         check the database packages: each package's tests (scripted servers included), the official pin, and the live tests in tests/db_live when CARROT_TEST_<DB> names a server (needs libsqlite3)
+target/carrot_test_driver check_features          check dependency tables, features, and targets: selection, unification, dev-dependencies, `cfg` tables, the generated `features` module, and the potential-graph lockfile
+target/carrot_test_driver check_json              check the `json` official package: the tests/json fixtures, the implicit `use json` load, and its official pin
+target/carrot_test_driver check_toml              check the `toml` official package: the tests/toml fixtures, the implicit `use toml` load, and its official pin
+target/carrot_test_driver check_crypto            check the `crypto` official package: ~500 known-answer vectors (tests/crypto), the error messages, the implicit `use crypto` load, and its official pin
+target/carrot_test_driver check_math              check the `math` official package: ~2,400 known-answer cases (tests/math), the runner, the implicit `use math` load, and its official pin
+target/carrot_test_driver check_bignum            check the `bignum` official package: ~5,000 known-answer cases (tests/bignum), the runner, the implicit `use bignum` load, and its official pin
+target/carrot_test_driver check_encoding          check std's encodings: the tests/encoding fixtures (RFC 4648, base58, percent sets, errors) and random vectors against Python
+target/carrot_test_driver check_compress          check the `compress` official package: ~550 reference vectors and checksums (tests/compress), round trips read by reference decoders, the implicit `use compress` load, and its official pin
+target/carrot_test_driver check_archive           check the `archive` official package: ~40 archives from Info-ZIP, 7-Zip, GNU tar, Python, and RAR (tests/archive), the writers read by Python, the implicit `use archive` load, and its official pin
+target/carrot_test_driver check_tempfile          check the `tempfile` official package: the persisted fixture (tests/tempfile), owner-only modes, removal on drop, and its official pin
+target/carrot_test_driver check_mmap              check the `mmap` official package: the mapped fixture's hash (tests/mmap), writable maps, truncation, the view-lifetime errors, and its official pin
+target/carrot_test_driver check_filelock          check the `filelock` official package: a holder, `try_lock`, and a waiting `lock` in three processes, and its official pin
+target/carrot_test_driver check_html              check the `html` official package: the golden trees (tests/html/tree), the sanitizer fixtures (tests/html/sanitize), and its official pin
+target/carrot_test_driver check_markdown          check the `markdown` official package: the 652 CommonMark and the GFM examples (tests/markdown), spans, golden trees, the safe modes, the XSS corpus, and its official pin
+target/carrot_test_driver check_template          check the `template` official package: the cases in tests/template/cases, the escaping corpus, the implicit `use template` load, and its official pin
+target/carrot_test_driver check_x509              check the `x509` official package: ~160 OpenSSL-made fixtures (tests/x509), generated objects read back by OpenSSL, the implicit `use x509` load, and its official pin
+target/carrot_test_driver check_args              check the `args` official package: the parse, derive, help, completion, and man-page fixtures (tests/args), exit statuses, shell syntax checks, the implicit `use args` load, and its official pin
+target/carrot_test_driver check_link              check the `[link]` manifest table: a dependency's libraries reach the link by name, target tables, and the manifest errors (needs a built driver)
+target/carrot_test_driver check_tls               check the `tls` official package: the committed test certificates, the conformance program (clients and servers over 127.0.0.1), the declared OpenSSL symbols, the README's examples, the implicit `use tls` load, and its official pin (needs OpenSSL 3 to link)
+target/carrot_test_driver check_databases         check the database packages: each package's tests (scripted servers included), the official pin, and the live tests in tests/db_live when CARROT_TEST_<DB> names a server (needs libsqlite3)
 python3 tests/check_toolchain.py         check the toolchain manager and the `carrot` proxy against fixture releases (needs rustc and curl)
 python3 tests/check_check.py             check `carrot check`: fixtures and goldens, equivalence with a build over the conformance suite, no codegen
-python3 tests/check_inspect.py           check `carrot expand` (goldens, and every m17/m19/m20/m21 expansion re-checked and run), `--emit`, `carrot asm`, `carrot bloat`, `check --print-instances`
-python3 tests/check_bench.py             check `carrot bench`: measurement, statistics, formats, selection, baselines, and `--profile-time`
+target/carrot_test_driver check_inspect           check `carrot expand` (goldens, and every m17/m19/m20/m21 expansion re-checked and run), `--emit`, `carrot asm`, `carrot bloat`, `check --print-instances`
+target/carrot_test_driver check_bench             check `carrot bench`: measurement, statistics, formats, selection, baselines, and `--profile-time`
 python3 tests/check_lsp.py               check `carrot lsp`: the driver's server, a test run through a lens, and the editor files
-python3 tests/check_repl.py              check `carrot repl`: the golden sessions, :ir, and :compile
-python3 tests/check_scripts.py           check single-file scripts: the shebang, the inline manifest, and the cache
+target/carrot_test_driver check_repl              check `carrot repl`: the golden sessions, :ir, and :compile
+target/carrot_test_driver check_scripts           check single-file scripts: the shebang, the inline manifest, and the cache
 python3 tests/check_watch.py             check `carrot watch`: reruns on edits, ignored files, `run` restarts, changed-modules-first `test`
 python3 tests/check_cli.py               check the command surface: every command's help, the golden command list, unknown commands
-python3 tests/check_verbosity.py          check `-q`/`--quiet` and `-v`/`--verbose` on build, run, and check: the golden quiet errors, the phases and codegen units
-python3 tests/check_profiles.py          check named build profiles: inheritance, settings, overflow, debug info, per-package overrides
-python3 tests/check_target.py            check the target directory's artifact cache: the layout, fingerprints, invalidation, the failure paths (spec/target.md)
-python3 tests/check_cross.py             check `--target`: the six targets' objects, the target facts, the per-platform runtime layouts, and the cross link (spec/cross-compilation.md)
+target/carrot_test_driver check_verbosity          check `-q`/`--quiet` and `-v`/`--verbose` on build, run, and check: the golden quiet errors, the phases and codegen units
+target/carrot_test_driver check_profiles          check named build profiles: inheritance, settings, overflow, debug info, per-package overrides
+target/carrot_test_driver check_target            check the target directory's artifact cache: the layout, fingerprints, invalidation, the failure paths (spec/target.md)
+target/carrot_test_driver check_cross             check `--target`: the six targets' objects, the target facts, the per-platform runtime layouts, and the cross link (spec/cross-compilation.md)
 python3 tests/check_release.py           check the release workflow, archives, checksums, installers, and version policy
 python3 tests/build_release.py           build, smoke-test, and package one release target (--verify-reproducible)
-python3 tests/check_platform_support.py  check the platform support page against CI and binary-safe output (needs a built driver)
+target/carrot_test_driver check_platform_support  check the platform support page against CI and binary-safe output (needs a built driver)
 python3 tests/fuzz.py                    long lexer/parser fuzzing session; the scheduled CI job runs it (issue #447)
 cargo test --workspace                   the Rust unit and integration tests, including `carrot_query` and the
                                          driver's parity test (`crates/carrot_driver/tests/parity.rs`)
@@ -214,7 +217,7 @@ cargo test -p carrot_dap                 the debug adapter's scripted-peer tests
 The test scripts are Python 3 and run unchanged on every platform (invoke them with `python3` on Unix and `python`
 on Windows); on Windows the shell scripts that remain (`install.sh` and the CI helpers) run from Git Bash. The
 conformance runner expects `carrot build`, `carrot run`, and `carrot test` as described at the top of
-`tests/run_tests.py`.
+`tests/driver`.
 
 ## Layout
 
@@ -309,11 +312,11 @@ editors/                  the VS Code extension (vscode/) and the Neovim and Hel
 debuggers/                the printers and visualizers (spec/debug.md, DBG6-DBG8): gdb (embedded in a `-g` binary),
                           lldb (written beside the session), and the Windows Natvis file
 install.sh, install.ps1   the one-line installers for Unix and Windows, with SHA-256 verification
-docs/                     the user-facing error-code reference (checked by tests/check_error_docs.py), the
+docs/                     the user-facing error-code reference (checked by carrot_test_driver check_error_docs), the
                           diagnostics-for-tools reference and the JSON schema (docs/diagnostics.md,
                           docs/diagnostic.schema.json, checked by tests/check_diagnostics.py), the lint
                           reference (docs/lints.md, checked by tests/check_lint.py), the platform
-                          support matrix and known limitations (checked by tests/check_platform_support.py), and the
+                          support matrix and known limitations (checked by carrot_test_driver check_platform_support), and the
                           version/release policy (docs/releasing.md)
 .github/workflows/        ci.yml (pull requests and main; each OS split into fourteen small parallel parts: Rust checks, command checks, and conformance groups) and release.yml (tag, nightly schedule, or manual dry run)
 spec/                     grammar, memory rules, standard-library surface, iteration protocol, derives, extension
@@ -339,7 +342,7 @@ rewrites it before code generation.
 Rust is pinned by `rust-toolchain.toml` to an exact stable version with the `clippy` and `rustfmt` components (currently
 `1.100.0`; edition 2024), so `cargo fmt --all --check` and `cargo clippy --all-targets -- -D warnings` give the same
 verdict on a clean machine. Bump the version deliberately, together with a `cargo fmt --all` pass;
-`tests/check_ci.py` fails if the pin, its components, or CI's verification step goes missing. **LLVM 21** through
+`carrot_test_driver check_ci` fails if the pin, its components, or CI's verification step goes missing. **LLVM 21** through
 `inkwell` 0.11 (feature `llvm21-1-no-llvm-linking`), and the system C compiler driver as the linker against libc (`cc`
 on Linux and macOS, MSVC `cl` on Windows; `CARROT_CC` overrides). `crates/carrot_codegen/build.rs` links the shared LLVM
 library on every platform: the static LLVM archives in the official Windows release are built with the static CRT and
@@ -350,7 +353,7 @@ conversions, and heap allocation as LLVM IR that calls libc directly.
 Platforms: Linux, macOS, Windows; x86-64 and arm64.
 
 External Rust crates are exact-pinned, committed in `Cargo.lock`, and reviewed in `tests/dependencies.txt`:
-`tests/check_deps.py` enforces the permissive-license policy and the pins (see `docs/dependencies.md`).
+`carrot_test_driver check_deps` enforces the permissive-license policy and the pins (see `docs/dependencies.md`).
 
 **Development happens in WSL Ubuntu 26.04 first** (decided). The repository stays on `F:`; build and test from WSL at
 `/mnt/f/projects/carrot-lang`. Packages: `build-essential llvm-21-dev libpolly-21-dev clang-21 libzstd-dev zlib1g-dev`, and
@@ -359,10 +362,10 @@ outer shell does not expand `$?`), and keep Windows entries out of `PATH` inside
 
 Windows builds are covered by the `windows` CI job (issue #12). Locally, install LLVM 21 from the official
 `clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz` archive, set `LLVM_SYS_211_PREFIX` to it, put its `bin` on `PATH`,
-and run from a Visual Studio Developer Command Prompt so `cl` is on `PATH` (or set `CARROT_CC`). `tests/run_tests.py`
+and run from a Visual Studio Developer Command Prompt so `cl` is on `PATH` (or set `CARROT_CC`). `tests/driver`
 runs with Python 3 from any shell, Git Bash included.
 
 Diagnostics that are not in the registry: `E9000` means "not implemented in this compiler yet". After stage 0 it marks
 constructs that belong to stage 1 or later; each one gets a real diagnostic when its milestone arrives. Every site is
 listed with its owning milestone and issue in [`spec/e9000-audit.md`](spec/e9000-audit.md), and
-`tests/check_e9000.py` fails when a site is unassigned or belongs to a milestone that has shipped.
+`carrot_test_driver check_e9000` fails when a site is unassigned or belongs to a milestone that has shipped.

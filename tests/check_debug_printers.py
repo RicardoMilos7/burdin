@@ -3,7 +3,7 @@
 frames (#572), the pretty-printers under gdb and lldb (#567), and the embedding of the gdb printers (#567).
 Needs a built driver; the debuggers themselves are optional and every missing one is recorded as a skip.
 
-CARROT selects the driver, like tests/run_tests.py; otherwise target/{debug,release}/carrot is used.
+CARROT selects the driver, like tests/driver; otherwise target/{debug,release}/carrot is used.
 
 What it checks today:
   * a `-g` build's panic prints `  #N  at <file>:<line> in <Carrot path>` frames, ends at the program's `main`,

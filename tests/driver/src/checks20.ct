@@ -1,0 +1,360 @@
+use std.fs
+
+// Driver checks, batch (issue #1446): website.
+
+use checks3.lower_ascii
+use genint.find_str_from
+use harness.{is_file, join_path, platform_name, read_bytes, read_text, repo_root}
+use jsonvalue.{Json, parse_json}
+
+fn os_rel(forward: str): String {
+    if platform_name().as_str() == "windows" {
+        return forward.replace("/", "\\")
+    }
+    forward.to_string()
+}
+
+fn walk_files(base: str): List<String> {
+    let mut files = List<String>.new()
+    match fs.walk(base) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let rel = entry.replace("\\", "/")
+                if is_file(join_path(base, rel.as_str()).as_str()) {
+                    files.push(rel)
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    files.sort()
+    files
+}
+
+fn ends_any(text: str, suffixes: &List<String>): bool {
+    for suffix in suffixes.iter() {
+        if text.ends_with(suffix.as_str()) {
+            return true
+        }
+    }
+    false
+}
+
+fn strip_suffix(text: str, suffix: str): String {
+    if text.ends_with(suffix) && text.len() >= suffix.len() {
+        return text.get(0, text.len() - suffix.len()).unwrap().to_string()
+    }
+    text.to_string()
+}
+
+fn last_slash(text: str): i64 {
+    let mut last: i64 = -1
+    let mut i: usize = 0
+    while i < text.len() {
+        if text.as_bytes()[i] == 47 {
+            last = i as i64
+        }
+        i = i + 1
+    }
+    last
+}
+
+fn parent_rel(rel: str): String {
+    let at = last_slash(rel)
+    if at < 0 {
+        return String.new()
+    }
+    rel.get(0, at as usize).unwrap().to_string()
+}
+
+fn base_rel(rel: str): String {
+    let at = last_slash(rel)
+    if at < 0 {
+        return rel.to_string()
+    }
+    rel.get((at as usize) + 1, rel.len()).unwrap().to_string()
+}
+
+fn rstrip_slashes(text: str): String {
+    let mut out = text.to_string()
+    while out.ends_with("/") {
+        let shortened = out.get(0, out.len() - 1).unwrap().to_string()
+        out = shortened
+    }
+    out
+}
+
+fn is_tag_boundary(text: str, at: usize): bool {
+    let next_at = at + 1
+    if next_at >= text.len() {
+        return true
+    }
+    let b = text.as_bytes()[next_at]
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 62 || b == 47
+}
+
+/// The value of attribute `name` in a tag (or document) fragment, or "" when absent.
+fn attr_value(text: str, name: str): String {
+    for quote in ['"', '\''] {
+        let mut needle = name.to_string()
+        needle.push('=')
+        needle.push(quote)
+        let quote_text = quote.to_string()
+        let mut from: usize = 0
+        loop {
+            let at = find_str_from(text, needle.as_str(), from)
+            if at < 0 {
+                break
+            }
+            let at_usize = at as usize
+            let boundary =
+                at_usize == 0
+                || {
+                    let b = text.as_bytes()[at_usize - 1]
+                    b == 32 || b == 9 || b == 10 || b == 13 || b == 62 || b == 47
+                }
+            if !boundary {
+                from = at_usize + 1
+                continue
+            }
+            let value_start = at_usize + needle.len()
+            let end = find_str_from(text, quote_text.as_str(), value_start)
+            if end < 0 {
+                return String.new()
+            }
+            return text.get(value_start, end as usize).unwrap().to_string()
+        }
+    }
+    String.new()
+}
+
+fn has_tag(lower_text: str, tag: str): bool {
+    let needle = format("<{}", tag)
+    let mut from: usize = 0
+    loop {
+        let at = find_str_from(lower_text, needle.as_str(), from)
+        if at < 0 {
+            return false
+        }
+        let at_usize = at as usize
+        if is_tag_boundary(lower_text, at_usize + needle.len() - 1) {
+            return true
+        }
+        from = at_usize + 1
+    }
+}
+
+fn landmarks(text: str): (bool, bool, List<String>) {
+    let lower = lower_ascii(text)
+    let has_main = has_tag(lower.as_str(), "main")
+    let has_heading = has_tag(lower.as_str(), "h1")
+    let mut links = List<String>.new()
+    let mut from: usize = 0
+    loop {
+        let at = find_str_from(lower.as_str(), "<a", from)
+        if at < 0 {
+            break
+        }
+        let at_usize = at as usize
+        if !is_tag_boundary(lower.as_str(), at_usize + 1) {
+            from = at_usize + 2
+            continue
+        }
+        let end = find_str_from(text, ">", at_usize)
+        if end < 0 {
+            break
+        }
+        let segment = text.get(at_usize, (end as usize) + 1).unwrap().to_string()
+        let href = attr_value(segment.as_str(), "href")
+        if href.len() > 0 {
+            links.push(href)
+        }
+        from = (end as usize) + 1
+    }
+    (has_main, has_heading, links)
+}
+
+fn svg_geometry(text: str): (String, List<String>) {
+    let view_box = attr_value(text, "viewBox")
+    let mut paths = List<String>.new()
+    let mut from: usize = 0
+    loop {
+        let at = find_str_from(text, "<path", from)
+        if at < 0 {
+            break
+        }
+        let at_usize = at as usize
+        if !is_tag_boundary(text, at_usize + 4) {
+            from = at_usize + 5
+            continue
+        }
+        let end = find_str_from(text, ">", at_usize)
+        if end < 0 {
+            break
+        }
+        let segment = text.get(at_usize, (end as usize) + 1).unwrap().to_string()
+        paths.push(attr_value(segment.as_str(), "d"))
+        from = (end as usize) + 1
+    }
+    (view_box, paths)
+}
+
+fn json_has_starlight_dependency(manifest: &Json): bool {
+    for group in ["dependencies", "devDependencies"] {
+        match manifest.get(group) {
+            Option.Some(Json.Obj(members)) => {
+                for member in members.iter() {
+                    if lower_ascii(member.key.as_str()).contains("starlight") {
+                        return true
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// `check_website`: the built site retains its documentation routes and landmarks.
+fn check_website(_args: &List<String>): i32 {
+    let root = repo_root()
+    let site = format("{}/website", root)
+    let docs_dir = format("{}/src/content/docs", site)
+    let dist_dir = format("{}/dist", site)
+    let mut problems = List<String>.new()
+
+    let manifest_text = read_text(format("{}/package.json", site).as_str())
+    match parse_json(manifest_text.as_str()) {
+        Option.Some(manifest) => {
+            if json_has_starlight_dependency(&manifest) {
+                problems.push("Starlight is still a direct dependency".to_string())
+            }
+        }
+        Option.None => {}
+    }
+
+    let mut sources = List<String>.from(["astro.config.mjs".to_string()])
+    let src_suffixes = List<String>.from(
+        [".astro".to_string(), ".ts".to_string(), ".js".to_string(), ".mjs".to_string(), ".mdx".to_string()],
+    )
+    for rel in walk_files(format("{}/src", site).as_str()).iter() {
+        if ends_any(rel.as_str(), &src_suffixes) {
+            sources.push(format("src/{}", rel))
+        }
+    }
+    for source in sources.iter() {
+        let full = format("{}/{}", site, source)
+        if is_file(full.as_str()) && read_text(full.as_str()).contains("@astrojs/starlight") {
+            problems.push(format("Starlight is still referenced by {}", os_rel(source.as_str())))
+        }
+    }
+
+    let doc_suffixes = List<String>.from([".md".to_string(), ".mdx".to_string()])
+    let mut doc_paths = List<String>.new()
+    for rel in walk_files(docs_dir.as_str()).iter() {
+        if ends_any(rel.as_str(), &doc_suffixes) {
+            doc_paths.push(rel.clone())
+        }
+    }
+    if doc_paths.is_empty() {
+        problems.push("No documentation sources found".to_string())
+    }
+    for rel in doc_paths.iter() {
+        let base = base_rel(rel.as_str())
+        let stem_rel = if base.ends_with(".mdx") {
+            strip_suffix(rel.as_str(), ".mdx")
+        } else {
+            strip_suffix(rel.as_str(), ".md")
+        }
+        let route = if base.as_str() == "index.md" || base.as_str() == "index.mdx" {
+            parent_rel(stem_rel.as_str())
+        } else {
+            stem_rel
+        }
+        let output_rel = if route.len() == 0 {
+            "dist/index.html".to_string()
+        } else {
+            format("dist/{}/index.html", route)
+        }
+        let output = format("{}/{}", site, output_rel)
+        if !is_file(output.as_str()) {
+            problems.push(
+                format(
+                    "Missing documentation route for {}: {}",
+                    os_rel(format("src/content/docs/{}", rel)),
+                    os_rel(output_rel.as_str()),
+                ),
+            )
+            continue
+        }
+        let page = landmarks(read_text(output.as_str()).as_str())
+        if !page.0 || !page.1 {
+            problems.push(format("{} lacks a main landmark or page heading", os_rel(output_rel.as_str())))
+        }
+    }
+
+    let tui_rel = "dist/tui/index.html"
+    let tui_path = format("{}/{}", site, tui_rel)
+    if !is_file(tui_path.as_str()) {
+        problems.push("Missing the dedicated TUI page: tui/index.html".to_string())
+    } else {
+        let page = landmarks(read_text(tui_path.as_str()).as_str())
+        if !page.0 || !page.1 {
+            problems.push("TUI page lacks a main landmark or page heading".to_string())
+        }
+        for rel in doc_paths.iter() {
+            let base = base_rel(rel.as_str())
+            if parent_rel(rel.as_str()).as_str() == "guide" && base.starts_with("tui") && base.ends_with(".md") {
+                let stem = strip_suffix(base.as_str(), ".md")
+                let target = format("/guide/{}", stem)
+                let mut linked = false
+                for link in page.2.iter() {
+                    let before_hash = match link.find('#') {
+                        Option.Some(at) => link.get(0, at).unwrap().to_string(),
+                        Option.None => link.clone(),
+                    }
+                    if rstrip_slashes(before_hash.as_str()).ends_with(target.as_str()) {
+                        linked = true
+                    }
+                }
+                if !linked {
+                    problems.push(format("TUI page does not link to {}", stem))
+                }
+            }
+        }
+    }
+
+    for route in ["index.html", "logo.svg", "social.png", "api/index.html"] {
+        if !is_file(format("{}/{}", dist_dir, route).as_str()) {
+            problems.push(format("Missing website asset or page: {}", route))
+        }
+    }
+    let logo_path = format("{}/logo.svg", dist_dir)
+    let shared_path = format("{}/assets/logo.svg", root)
+    if is_file(logo_path.as_str())
+        && is_file(shared_path.as_str())
+        && read_bytes(logo_path.as_str()) != read_bytes(shared_path.as_str()) {
+        problems.push("The built favicon does not match the shared Carrot logo".to_string())
+    }
+
+    let shared = svg_geometry(read_text(shared_path.as_str()).as_str())
+    if shared.1.len() != 6 {
+        problems.push("Expected three leaves and three root segments in the Carrot logo".to_string())
+    }
+    for icon in ["vscode/icons/carrot-dark.svg", "vscode/icons/carrot-light.svg", "zed/icons/carrot.svg"] {
+        let geometry = svg_geometry(read_text(format("{}/editors/{}", root, icon).as_str()).as_str())
+        if geometry.0.as_str() != shared.0.as_str() || geometry.1 != shared.1 {
+            problems.push(format("Editor icon does not match the shared logo geometry: {}", icon))
+        }
+    }
+
+    if !problems.is_empty() {
+        println("Website problems:")
+        for problem in problems.iter() {
+            println("  {}", problem)
+        }
+        return 1
+    }
+    println("Checked {} documentation routes, landmarks, and website assets", doc_paths.len())
+    0
+}

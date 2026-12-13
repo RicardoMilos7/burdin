@@ -1,0 +1,5 @@
+test "the sum" {
+    let x: i32 = 2147483647
+    let y: i32 = x + 1
+    assert_eq(y, -2147483648)?
+}

@@ -1,0 +1,8 @@
+use tls.{ClientConfig}
+
+fn main() {
+    match ClientConfig.new() {
+        Result.Ok(_) => println("configured"),
+        Result.Err(failure) => println("{failure}"),
+    }
+}

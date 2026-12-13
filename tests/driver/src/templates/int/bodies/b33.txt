@@ -1,0 +1,1 @@
+@bits@ - self.count_ones()

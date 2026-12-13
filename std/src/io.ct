@@ -356,7 +356,7 @@ Stdin : BufRead {
     }
 }
 
-// Tests (issues #940, #1145). `tests/check_source_tests.py` runs them; every test starts in a fresh, empty working
+// Tests (issues #940, #1145). `carrot_test_driver check_source_tests` runs them; every test starts in a fresh, empty working
 // directory (spec/test-runner.md), so the relative paths are private.
 
 test "a written file reads back" {

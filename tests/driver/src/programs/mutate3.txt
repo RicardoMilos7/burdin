@@ -1,0 +1,13 @@
+fn maybe_double(x: i32): Option<i32> {
+    let mut sum: i32 = 0
+    let mut i: i32 = 0
+    while i < 2 {
+        sum = sum + x
+        i = i + 1
+    }
+    Option.Some(sum)
+}
+
+test "checks option and loop" {
+    assert_eq(maybe_double(5), Option.Some(10))?
+}

@@ -1,0 +1,1249 @@
+use std.fs
+use std.process
+
+// Driver checks, batch (issue #1446): platform_support, error_docs.
+
+use harness.{
+    Checker,
+    find_carrot,
+    head_text,
+    is_file,
+    platform_name,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    write_text,
+}
+use jsonvalue.{parse_json}
+use runner.diff_lines
+
+fn carrot_or_exit32(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn carrot_ps(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("error: compiler driver not found. Build it first or set CARROT=/path/to/carrot")
+        process.exit(2)
+    }
+    carrot
+}
+
+fn code32(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn path_exists32(path: str): bool {
+    match fs.metadata(path) {
+        Result.Ok(_) => true,
+        Result.Err(_) => false,
+    }
+}
+
+fn find_from32(text: str, needle: str, from: usize): i64 {
+    if from >= text.len() {
+        return -1
+    }
+    match text.get(from, text.len()).unwrap().find_str(needle) {
+        Option.Some(off) => (from + off) as i64,
+        Option.None => -1,
+    }
+}
+
+// ---- check_platform_support -----------------------------------------------------------------------
+
+fn ps_tested_row(
+    checker: &mut Checker,
+    doc: str,
+    workflow: str,
+    os_name: str,
+    architecture: str,
+    job: str,
+    image: str,
+) {
+    checker.bump()
+    let prefix = format("| {} | {} | ", os_name, architecture)
+    let mut row = String.new()
+    for line in text_lines(doc) {
+        if line.starts_with(prefix.as_str()) && line.contains(" | Tested |") {
+            row = line.clone()
+        }
+    }
+    if row.len() == 0 {
+        checker.problems.push(format("docs/platform-support.md: no Tested row for {} {}", os_name, architecture))
+        return
+    }
+    checker.bump()
+    let marker = format("`{}`", job)
+    let marker_at = match row.find_str(marker.as_str()) {
+        Option.Some(at) => at as i64,
+        Option.None => -1,
+    }
+    let image_at = match row.find_str(image) {
+        Option.Some(at) => at as i64,
+        Option.None => -1,
+    }
+    if marker_at < 0 || image_at < 0 || marker_at > image_at {
+        checker.problems.push(
+            format(
+                "docs/platform-support.md: the {} {} row does not name the '{}' job on {}",
+                os_name,
+                architecture,
+                job,
+                image,
+            ),
+        )
+    }
+    checker.bump()
+    let mut image_found = false
+    for line in text_lines(workflow) {
+        if line.as_str() == format("    runs-on: {}", image).as_str() {
+            image_found = true
+        }
+    }
+    if !image_found {
+        checker.problems.push(format("ci.yml: no job runs on {} (the matrix says the {} job does)", image, job))
+    }
+}
+
+fn ps_claim(checker: &mut Checker, root: str, file: str, text: str, claim: str) {
+    checker.bump()
+    if !read_text(format("{}/{}", root, file).as_str()).contains(text) {
+        checker.problems.push(format("{}: no longer contains '{}' (the platform page says: {})", file, text, claim))
+    }
+}
+
+fn ps_refs(doc: str): List<String> {
+    let mut refs = List<String>.new()
+    let mut from: usize = 0
+    loop {
+        let at = find_from32(doc, "tests/", from)
+        if at < 0 {
+            break
+        }
+        let start = at as usize
+        let mut end = start
+        while end < doc.len() {
+            let b = doc.as_bytes()[end]
+            let ok =
+                (b >= 65 && b <= 90)
+                || (b >= 97 && b <= 122)
+                || (b >= 48 && b <= 57)
+                || b == 95
+                || b == 46
+                || b == 47
+                || b == 45
+            if !ok {
+                break
+            }
+            end = end + 1
+        }
+        let token = doc.get(start, end).unwrap().to_string()
+        if token.ends_with(".py") || token.ends_with(".sh") || token.ends_with(".ct") {
+            if !refs.contains(&token) {
+                refs.push(token)
+            }
+        }
+        from = end
+        if from <= start as usize {
+            from = start + 6
+        }
+    }
+    refs.sort()
+    refs
+}
+
+/// `check_platform_support` (issue #457): the platform matrix against CI and the claims against the code.
+/// The two build-flags claims name the driver source that now holds them (`checks18.ct`), and the
+/// milestone check looks for the milestone on a `carrot_test_driver` step (the runner invocation the
+/// workflow runs today) rather than the retired `tests/run_tests.py` spelling.
+fn check_platform_support(_args: &List<String>): i32 {
+    let root = repo_root()
+    let doc_path = format("{}/docs/platform-support.md", root)
+    if !is_file(doc_path.as_str()) {
+        eprintln("missing {}", doc_path)
+        return 1
+    }
+    let doc = read_text(doc_path.as_str())
+    let workflow = read_text(format("{}/.github/workflows/ci.yml", root).as_str())
+    let carrot = carrot_ps(root.as_str())
+    let mut checker = Checker.new()
+
+    checker.bump()
+    if !read_text(format("{}/README.md", root).as_str()).contains("docs/platform-support.md") {
+        checker.problems.push("README.md: does not link docs/platform-support.md".to_string())
+    }
+
+    ps_tested_row(&mut checker, doc.as_str(), workflow.as_str(), "Linux", "x86-64", "linux", "ubuntu-24.04")
+    ps_tested_row(&mut checker, doc.as_str(), workflow.as_str(), "macOS", "arm64", "macos", "macos-latest")
+    ps_tested_row(&mut checker, doc.as_str(), workflow.as_str(), "Windows", "x86-64", "windows", "windows-latest")
+
+    for spec in [("Linux", "arm64"), ("macOS", "x86-64"), ("Windows", "arm64")] {
+        checker.bump()
+        let mut found_row = false
+        for line in text_lines(doc.as_str()) {
+            if line.starts_with(format("| {} | {} | ", spec.0, spec.1).as_str()) && line.contains(" | Untested |") {
+                found_row = true
+            }
+        }
+        if !found_row {
+            checker.problems.push(format("docs/platform-support.md: no Untested row for {} {}", spec.0, spec.1))
+        }
+    }
+    checker.bump()
+    let mut unsupported_found = false
+    for line in text_lines(doc.as_str()) {
+        if line.starts_with("| other OS or 32-bit |") {
+            unsupported_found = true
+        }
+    }
+    if !unsupported_found {
+        checker.problems.push("docs/platform-support.md: no Unsupported row for other hosts".to_string())
+    }
+
+    let version_run = run_command(
+        carrot.as_str(),
+        &List<String>.from(["--version".to_string()]),
+        root.as_str(),
+        &List<String>.new(),
+        "",
+        1800,
+    )
+    let mut target = String.new()
+    for line in text_lines(strip_cr(version_run.stdout.as_str()).as_str()) {
+        if line.starts_with("target: ") {
+            target = line.get("target: ".len(), line.len()).unwrap().trim().to_string()
+        }
+    }
+    let mut host_name = String.new()
+    let mut host_arch = String.new()
+    {
+        let arch = match target.find('-') {
+            Option.Some(at) => target.get(0, at).unwrap().to_string(),
+            Option.None => String.new(),
+        }
+        let os_name = harness_platform32()
+        if os_name.as_str() == "linux" && arch.as_str() == "x86_64" {
+            host_name = "Linux".to_string()
+            host_arch = "x86-64".to_string()
+        } else if os_name.as_str() == "macos" && arch.as_str() == "aarch64" {
+            host_name = "macOS".to_string()
+            host_arch = "arm64".to_string()
+        } else if os_name.as_str() == "macos" && arch.as_str() == "x86_64" {
+            host_name = "macOS".to_string()
+            host_arch = "x86-64".to_string()
+        } else if os_name.as_str() == "linux" && arch.as_str() == "aarch64" {
+            host_name = "Linux".to_string()
+            host_arch = "arm64".to_string()
+        } else if os_name.as_str() == "windows" && arch.as_str() == "x86_64" {
+            host_name = "Windows".to_string()
+            host_arch = "x86-64".to_string()
+        } else if os_name.as_str() == "windows" && arch.as_str() == "aarch64" {
+            host_name = "Windows".to_string()
+            host_arch = "arm64".to_string()
+        }
+    }
+    if host_name.len() > 0 {
+        checker.bump()
+        if target.len() == 0 {
+            checker.problems.push("carrot --version: no 'target:' line".to_string())
+        } else {
+            let mut row = String.new()
+            for line in text_lines(doc.as_str()) {
+                if line.starts_with(format("| {} | {} | ", host_name, host_arch).as_str())
+                    && (line.contains(" | Tested |") || line.contains(" | Untested |")) {
+                    row = line.clone()
+                }
+            }
+            checker.bump()
+            if !row.contains(target.as_str()) {
+                checker.problems.push(
+                    format(
+                        "docs/platform-support.md: the {} {} row does not name the host triple '{}'",
+                        host_name,
+                        host_arch,
+                        target,
+                    ),
+                )
+            }
+        }
+    }
+
+    for ref_name in ps_refs(doc.as_str()).iter() {
+        checker.bump()
+        if !path_exists32(format("{}/{}", root, ref_name).as_str()) {
+            checker.problems.push(format("docs/platform-support.md: names a missing test: {}", ref_name))
+            continue
+        }
+        if ref_name.ends_with(".py") || ref_name.ends_with(".sh") {
+            checker.bump()
+            if !workflow.contains(ref_name.as_str()) {
+                checker.problems.push(format("ci.yml: does not run {} (the platform page says CI checks it)", ref_name))
+            }
+        }
+    }
+
+    let mut milestones = List<String>.new()
+    {
+        let mut from: usize = 0
+        loop {
+            let at = find_from32(doc.as_str(), "tests/m", from)
+            if at < 0 {
+                break
+            }
+            let pos = (at as usize) + "tests/".len()
+            let mut digits_end = pos + 1
+            while digits_end < doc.len() && doc.as_bytes()[digits_end] >= 48 && doc.as_bytes()[digits_end] <= 57 {
+                digits_end = digits_end + 1
+            }
+            if digits_end > pos + 1 && digits_end < doc.len() && doc.as_bytes()[digits_end] == 95 {
+                let milestone = doc.get(pos, digits_end).unwrap().to_string()
+                if !milestones.contains(&milestone) {
+                    milestones.push(milestone)
+                }
+                from = digits_end
+            } else {
+                from = pos + 1
+            }
+        }
+    }
+    milestones.sort()
+    for milestone in milestones.iter() {
+        checker.bump()
+        let mut runs_it = false
+        let workflow_lines = text_lines(workflow.as_str())
+        for line in workflow_lines.iter() {
+            if line.contains("carrot_test_driver") {
+                for token in line.split(" ") {
+                    if token.to_string().as_str() == milestone.as_str() {
+                        runs_it = true
+                    }
+                }
+            }
+        }
+        if !runs_it {
+            checker.problems.push(
+                format("ci.yml: no conformance step runs {} (the platform page relies on it)", milestone),
+            )
+        }
+    }
+
+    ps_claim(
+        &mut checker,
+        root.as_str(),
+        "tests/check_debug_info.py",
+        "the Windows linker kept no DWARF",
+        "Windows has no DWARF sections and the debug check skips them",
+    )
+    ps_claim(
+        &mut checker,
+        root.as_str(),
+        "tests/m02_basics/panic_backtrace_names.ct",
+        "//@ skip-platform: windows",
+        "named backtrace frames are not checked on Windows",
+    )
+    ps_claim(
+        &mut checker,
+        root.as_str(),
+        "tests/driver/src/checks18.ct",
+        "On MSVC those two options are rejected",
+        "LTO and PGO generation are not exercised with MSVC",
+    )
+    ps_claim(
+        &mut checker,
+        root.as_str(),
+        "tests/driver/src/checks18.ct",
+        "platform.as_str() == \"linux\" || platform.as_str() == \"macos\"",
+        "the size budgets are enforced only on Linux and macOS",
+    )
+    ps_claim(
+        &mut checker,
+        root.as_str(),
+        "crates/carrot_codegen/src/runtime.rs",
+        "_setmode",
+        "the Windows standard handles are switched to binary mode",
+    )
+    ps_claim(
+        &mut checker,
+        root.as_str(),
+        "crates/carrot_codegen/src/runtime.rs",
+        "b\"rb\\0\"",
+        "files are opened in binary mode",
+    )
+    ps_claim(
+        &mut checker,
+        root.as_str(),
+        "crates/carrot_codegen/src/runtime.rs",
+        "b\"wb\\0\"",
+        "files are written in binary mode",
+    )
+    ps_claim(
+        &mut checker,
+        root.as_str(),
+        "crates/carrot_codegen/src/runtime.rs",
+        "pthread_getattr_np",
+        "the Linux stack guard uses glibc's pthread calls",
+    )
+    ps_claim(
+        &mut checker,
+        root.as_str(),
+        "crates/carrot_codegen/src/runtime.rs",
+        "SetThreadStackGuarantee",
+        "the Windows stack guard reserves room for its filter",
+    )
+    ps_claim(
+        &mut checker,
+        root.as_str(),
+        "crates/carrot_codegen/src/runtime.rs",
+        "backtrace_symbols_fd",
+        "symbolized backtraces use libc's backtrace calls",
+    )
+    ps_claim(
+        &mut checker,
+        root.as_str(),
+        "tests/driver/src/checks14.ct",
+        "aarch64",
+        "check-platform.py recognizes Linux and Windows on arm64",
+    )
+
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let mut expected = String.new()
+    for line in text_lines(doc.as_str()) {
+        if line.starts_with("<!-- check-docs: stdout=") && line.ends_with(" -->") {
+            expected = line.get("<!-- check-docs: stdout=".len(), line.len() - " -->".len()).unwrap().to_string()
+        }
+    }
+    if expected.len() == 0 {
+        checker.problems.push("docs/platform-support.md: no 'check-docs' example with expected stdout".to_string())
+    } else {
+        let mut inside = false
+        let mut in_code = false
+        let mut example_lines = List<String>.new()
+        for line in text_lines(doc.as_str()) {
+            if line.starts_with("<!-- check-docs: stdout=") {
+                inside = true
+                continue
+            }
+            if line.as_str() == "<!-- /check-docs -->" {
+                inside = false
+            } else if inside && line.as_str() == "```carrot" {
+                in_code = true
+                continue
+            } else if inside && line.as_str() == "```" {
+                in_code = false
+            } else if inside && in_code {
+                example_lines.push(line.clone())
+            }
+        }
+        let mut example_text = String.new()
+        if !example_lines.is_empty() {
+            example_text = format("{}\n", example_lines.join("\n"))
+        }
+        write_text(format("{}/example.ct", work_path).as_str(), example_text.as_str())
+        checker.bump()
+        if example_lines.is_empty() {
+            checker.problems.push("docs/platform-support.md: the checked example has no ```carrot block".to_string())
+        }
+        let ran = run_command(
+            carrot.as_str(),
+            &List<String>.from(["run".to_string(), "example.ct".to_string()]),
+            work_path.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        checker.bump()
+        if ran.code != Option.Some(0) {
+            let detail_lines = text_lines(strip_cr(ran.stderr.as_str()).as_str())
+            let mut detail = List<String>.new()
+            let mut di: usize = 0
+            while di < detail_lines.len() && di < 5 {
+                detail.push(detail_lines[di].clone())
+                di = di + 1
+            }
+            checker.problems.push(
+                format(
+                    "the platform page's example did not run: exit status {}: {}",
+                    code32(ran.code),
+                    detail.join("\n"),
+                ),
+            )
+        }
+        checker.bump()
+        let output_text = strip_cr(ran.stdout.as_str())
+        let output_trimmed = {
+            let mut t = output_text
+            while t.ends_with("\n") {
+                let shortened = t.get(0, t.len() - 1).unwrap().to_string()
+                t = shortened
+            }
+            t
+        }
+        if output_trimmed.as_str() != expected.as_str() {
+            checker.problems.push(
+                format("the platform page's example printed '{}', expected '{}'", output_trimmed, expected),
+            )
+        }
+    }
+
+    let binary_src: str = embed("programs/ps_binary_io.txt")
+    write_text(format("{}/binary_io.ct", work_path).as_str(), binary_src)
+    let ran2 = run_command(
+        carrot.as_str(),
+        &List<String>.from(["run".to_string(), "binary_io.ct".to_string()]),
+        work_path.as_str(),
+        &List<String>.new(),
+        "",
+        1800,
+    )
+    checker.bump()
+    if ran2.code != Option.Some(0) {
+        let detail_lines = text_lines(strip_cr(ran2.stderr.as_str()).as_str())
+        let mut detail = List<String>.new()
+        let mut di: usize = 0
+        while di < detail_lines.len() && di < 5 {
+            detail.push(detail_lines[di].clone())
+            di = di + 1
+        }
+        checker.problems.push(
+            format("the binary I/O example did not run: exit status {}: {}", code32(ran2.code), detail.join("\n")),
+        )
+    }
+    checker.bump()
+    let out_size = ran2.stdout.len()
+    if out_size != 6 {
+        checker.problems.push(format("redirected stdout is {} bytes, expected 6: newline translation is on", out_size))
+    }
+    checker.bump()
+    let mut written_size: i64 = -1
+    match fs.metadata(format("{}/raw_bytes.bin", work_path).as_str()) {
+        Result.Ok(m) => { written_size = m.size as i64 }
+        Result.Err(_) => {}
+    }
+    if written_size != 3 {
+        checker.problems.push(
+            format("the written file is {} bytes, expected 3: newline translation is on", written_size),
+        )
+    }
+    checker.bump()
+    let raw_trimmed = {
+        let text = strip_cr(ran2.stdout.as_str())
+        let mut t = text
+        while t.ends_with("\n") {
+            let shortened = t.get(0, t.len() - 1).unwrap().to_string()
+            t = shortened
+        }
+        t
+    }
+    if raw_trimmed.as_str() != "3\na\nb" {
+        checker.problems.push(format("raw stdout is '{}', expected the lines 3, a, b", strip_cr(ran2.stdout.as_str())))
+    }
+
+    println("Checked the platform support page ({} checks)", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+fn harness_platform32(): String {
+    platform_name()
+}
+
+// ---- check_error_docs -----------------------------------------------------------------------------
+
+fn is_code_token32(text: str): bool {
+    if text.len() != 5 {
+        return false
+    }
+    let bytes = text.as_bytes().to_list()
+    if bytes[0] != 69 {
+        return false
+    }
+    let mut i: usize = 1
+    while i < 5 {
+        if bytes[i] < 48 || bytes[i] > 57 {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+fn registry_code_of(line: str): Option<String> {
+    if line.starts_with("| ") && line.len() >= 9 {
+        let token = line.get(2, 7).unwrap().to_string()
+        let rest = line.get(7, line.len()).unwrap().to_string()
+        if is_code_token32(token.as_str()) && rest.starts_with(" |") {
+            return Option.Some(token)
+        }
+    }
+    Option.None
+}
+
+fn doc_code_of(line: str): Option<String> {
+    if line.starts_with("## ") && line.len() >= 9 {
+        let token = line.get(3, 8).unwrap().to_string()
+        if is_code_token32(token.as_str()) && line.as_bytes()[8] == 58 {
+            return Option.Some(token)
+        }
+    }
+    Option.None
+}
+
+fn section_of32(docs_lines: &List<String>, code: str): String {
+    let mut section = List<String>.new()
+    let mut inside = false
+    for line in docs_lines.iter() {
+        if line.starts_with(format("## {}:", code).as_str()) {
+            inside = true
+            section.push(line.clone())
+            continue
+        }
+        if inside && line.starts_with("## ") {
+            break
+        }
+        if inside {
+            section.push(line.clone())
+        }
+    }
+    section.join("\n")
+}
+
+struct ExampleFile {
+    path: String,
+    lines: List<String>,
+}
+
+fn diag_marker_of(line: str): Option<String> {
+    let mut found: Option<String> = Option.None
+    let mut from: usize = 0
+    loop {
+        let at = find_from32(line, "//~ ", from)
+        if at < 0 {
+            break
+        }
+        let start = (at as usize) + "//~ ".len()
+        if start + 5 <= line.len() {
+            let token = line.get(start, start + 5).unwrap().to_string()
+            if is_code_token32(token.as_str()) {
+                found = Option.Some(token)
+            }
+        }
+        from = (at as usize) + 4
+    }
+    found
+}
+
+fn parse_diag_line32(line: str, severity: str): Option<(String, String, String)> {
+    let needle = format("{}[E", severity)
+    let at = match line.find_str(needle.as_str()) {
+        Option.Some(v) => v,
+        Option.None => return Option.None,
+    }
+    if at + needle.len() + 4 > line.len() {
+        return Option.None
+    }
+    let code = line.get(at + needle.len(), at + needle.len() + 4).unwrap().to_string()
+    if !is_code_token32(format("E{}", code).as_str()) {
+        return Option.None
+    }
+    let before = line.get(0, at).unwrap().trim_end().to_string()
+    let before2 = if before.ends_with(":") { before.get(0, before.len() - 1).unwrap().to_string() } else { before }
+    let col_at = match before2.rfind(':') {
+        Option.Some(v) => v,
+        Option.None => return Option.None,
+    }
+    let line_col = before2.get(0, col_at).unwrap().to_string()
+    let line_at = match line_col.rfind(':') {
+        Option.Some(v) => v,
+        Option.None => return Option.None,
+    }
+    let line_number = line_col.get(line_at + 1, line_col.len()).unwrap().to_string()
+    let mut digits_ok = line_number.len() > 0
+    for b in line_number.bytes() {
+        if b < 48 || b > 57 {
+            digits_ok = false
+        }
+    }
+    if !digits_ok {
+        return Option.None
+    }
+    let file = line_col.get(0, line_at).unwrap().to_string()
+    Option.Some((file, line_number, format("E{}", code)))
+}
+
+fn error_docs_example(
+    checker: &mut Checker,
+    carrot: str,
+    directory: str,
+    code: str,
+    target: str,
+    mode: str,
+    warning: bool,
+    files: &List<ExampleFile>,
+    examples_count: &mut i64,
+) {
+    for file in files.iter() {
+        let mut content = String.new()
+        for line in file.lines.iter() {
+            content.push_str(format("{}\n", line).as_str())
+        }
+        write_text(format("{}/{}", directory, file.path).as_str(), content.as_str())
+    }
+    if files.is_empty() {
+        checker.problems.push(format("example {}: no source files", code))
+        return
+    }
+    let mut target_path = target.to_string()
+    if target_path.len() == 0 {
+        if files.len() != 1 {
+            checker.problems.push(format("example {}: a multi-file example needs target=<path>", code))
+            return
+        }
+        target_path = files[0].path.clone()
+    }
+    if !path_exists32(format("{}/{}", directory, target_path).as_str()) {
+        checker.problems.push(format("example {}: target {} is not one of the example files", code, target_path))
+        return
+    }
+    let mut command = List<String>.new()
+    let mut json_command = List<String>.new()
+    if mode.as_str() == "export" {
+        command = List<String>.from(
+            [
+                carrot.to_string(),
+                "bindgen".to_string(),
+                "--export".to_string(),
+                target_path.clone(),
+                "--out".to_string(),
+                format("{}/exports.h", directory),
+                "--no-color".to_string(),
+                "--diagnostic-format=short".to_string(),
+            ],
+        )
+        json_command = List<String>.from(
+            [
+                carrot.to_string(),
+                "bindgen".to_string(),
+                "--export".to_string(),
+                target_path.clone(),
+                "--out".to_string(),
+                format("{}/exports.json.h", directory),
+                "--diagnostic-format=json".to_string(),
+            ],
+        )
+    } else {
+        let verb = if mode.as_str() == "test" { "test" } else { "build" }
+        command = List<String>.from(
+            [
+                carrot.to_string(),
+                verb.to_string(),
+                target_path.clone(),
+                "--no-color".to_string(),
+                "--diagnostic-format=short".to_string(),
+            ],
+        )
+        json_command = List<String>.from(
+            [
+                carrot.to_string(),
+                verb.to_string(),
+                target_path,
+                "--no-color".to_string(),
+                "--diagnostic-format=json".to_string(),
+            ],
+        )
+    }
+    let result = run_command(
+        carrot,
+        &command[1..command.len()].iter().cloned().collect(),
+        directory,
+        &List<String>.new(),
+        "",
+        1800,
+    )
+    let output_text = format("{}{}", strip_cr(result.stdout.as_str()), strip_cr(result.stderr.as_str()))
+    if warning {
+        if result.code != Option.Some(0) {
+            checker.problems.push(
+                format("warning example {}: compilation failed, but a warning example must compile", code),
+            )
+            return
+        }
+    } else if result.code == Option.Some(0) {
+        checker.problems.push(format("example {}: compiled successfully, but the section expects {}", code, code))
+        return
+    }
+    let mut expected = List<String>.new()
+    for file in files.iter() {
+        let source_path = format("{}/{}", directory, file.path)
+        if !is_file(source_path.as_str()) {
+            continue
+        }
+        let source_lines = text_lines(read_text(source_path.as_str()).as_str())
+        let mut number: usize = 0
+        for line in source_lines.iter() {
+            number = number + 1
+            match diag_marker_of(line.as_str()) {
+                Option.Some(marker) => { expected.push(format("{} {} {}", file.path, number, marker)) }
+                Option.None => {}
+            }
+        }
+    }
+    expected.sort()
+    if expected.is_empty() {
+        checker.problems.push(format("example {}: no //~ marker", code))
+        return
+    }
+    for entry in expected.iter() {
+        let marker_at = entry.rfind(' ').unwrap()
+        let marker = entry.get(marker_at + 1, entry.len()).unwrap().to_string()
+        let before_marker = entry.get(0, marker_at).unwrap().to_string()
+        let number_at = before_marker.rfind(' ').unwrap()
+        let number_text = before_marker.get(number_at + 1, before_marker.len()).unwrap().to_string()
+        let path_text = before_marker.get(0, number_at).unwrap().to_string()
+        if marker.as_str() != code {
+            checker.problems.push(
+                format("example {}: {}:{} marks {} instead of {}", code, path_text, number_text, marker, code),
+            )
+        }
+    }
+    let severity = if warning { "warning" } else { "error" }
+    let mut actual = List<String>.new()
+    for line in text_lines(output_text.as_str()).iter() {
+        match parse_diag_line32(line.as_str(), severity) {
+            Option.Some((actual_file_raw, line_number, marker)) => {
+                let mut actual_file = actual_file_raw.replace("\\", "/")
+                if actual_file.starts_with("./") {
+                    let stripped_file = actual_file.get(2, actual_file.len()).unwrap().to_string()
+                    actual_file = stripped_file
+                }
+                let mut matched = String.new()
+                for candidate in files.iter() {
+                    if actual_file.as_str() == candidate.path.as_str()
+                        || actual_file.ends_with(format("/{}", candidate.path).as_str()) {
+                        matched = candidate.path.clone()
+                    }
+                }
+                if matched.len() == 0 {
+                    checker.problems.push(format("example {}: diagnostic outside the example files: {}", code, line))
+                    continue
+                }
+                actual.push(format("{} {} {}", matched, line_number, marker))
+            }
+            Option.None => {}
+        }
+    }
+    actual.sort()
+    if expected != actual {
+        let diff_text = diff_lines(&expected, &actual)
+        let mut detail = diff_text.replace("\n", ";")
+        if detail.len() > 0 {
+            detail.push(';')
+        }
+        checker.problems.push(format("example {}: diagnostics differ from the //~ markers: {}", code, detail))
+    }
+    let json_result = run_command(
+        carrot,
+        &json_command[1..json_command.len()].iter().cloned().collect(),
+        directory,
+        &List<String>.new(),
+        "",
+        1800,
+    )
+    let json_text = format("{}{}", strip_cr(json_result.stdout.as_str()), strip_cr(json_result.stderr.as_str()))
+    let mut linked: i64 = 0
+    for line in text_lines(json_text.as_str()).iter() {
+        if line.len() == 0 || line.as_bytes()[0] != 123 {
+            continue
+        }
+        match parse_json(line.as_str()) {
+            Option.Some(obj) => {
+                let mut obj_type = String.new()
+                match obj.get("type") {
+                    Option.Some(v) => match v.as_str() {
+                        Option.Some(s) => { obj_type = s }
+                        Option.None => {}
+                    }
+                    Option.None => {}
+                }
+                if obj_type.as_str() != "diagnostic" {
+                    continue
+                }
+                linked = linked + 1
+                checker.bump()
+                let expected_url = format("https://ricardomilos7.github.io/burdin/errors/{}", code)
+                let mut url_ok = false
+                let mut url_shown = "None".to_string()
+                match obj.get("url") {
+                    Option.Some(v) => match v.as_str() {
+                        Option.Some(s) => {
+                            url_shown = format("{:?}", s)
+                            url_ok = s.as_str() == expected_url.as_str()
+                        }
+                        Option.None => {}
+                    }
+                    Option.None => {}
+                }
+                if !url_ok {
+                    checker.problems.push(
+                        format("example {}: a diagnostic has url {}, expected {:?}", code, url_shown, expected_url),
+                    )
+                }
+            }
+            Option.None => {
+                checker.problems.push(
+                    format("example {}: a JSON line does not parse: {}", code, head_text(line.as_str(), 100)),
+                )
+            }
+        }
+    }
+    if linked == 0 {
+        checker.problems.push(format("example {}: the JSON format printed no diagnostic", code))
+    }
+    *examples_count = *examples_count + 1
+}
+
+/// `check_error_docs` (issue #437): the error-code reference against the registry, its examples, and
+/// `carrot explain`.
+fn check_error_docs(_args: &List<String>): i32 {
+    let root = repo_root()
+    let docs_path = format("{}/docs/error-codes.md", root)
+    if !is_file(docs_path.as_str()) {
+        eprintln("missing {}", docs_path)
+        return 1
+    }
+    let carrot = carrot_ps(root.as_str())
+    let docs_text = read_text(docs_path.as_str())
+    let registry_text = read_text(format("{}/tests/README.md", root).as_str())
+    let docs_lines = text_lines(docs_text.as_str())
+    let mut checker = Checker.new()
+    let mut examples_count: i64 = 0
+
+    let mut registry_codes = List<String>.new()
+    for line in text_lines(registry_text.as_str()).iter() {
+        match registry_code_of(line.as_str()) {
+            Option.Some(code) => {
+                if !registry_codes.contains(&code) {
+                    registry_codes.push(code)
+                }
+            }
+            Option.None => {}
+        }
+    }
+    registry_codes.sort()
+    let mut doc_code_list = List<String>.new()
+    for line in docs_lines.iter() {
+        match doc_code_of(line.as_str()) {
+            Option.Some(code) => { doc_code_list.push(code) }
+            Option.None => {}
+        }
+    }
+    let mut doc_codes = List<String>.new()
+    for code in doc_code_list.iter() {
+        if !doc_codes.contains(&code) {
+            doc_codes.push(code.clone())
+        }
+    }
+    doc_codes.sort()
+    checker.bump()
+    if registry_codes != doc_codes {
+        checker.problems.push(
+            format(
+                "docs/error-codes.md and tests/README.md disagree about the codes: registry [{}], page [{}]",
+                registry_codes.join(" "),
+                doc_codes.join(" "),
+            ),
+        )
+    }
+    let mut duplicates = List<String>.new()
+    for code in doc_code_list.iter() {
+        let mut seen = 0
+        for other in doc_code_list.iter() {
+            if other.as_str() == code.as_str() {
+                seen = seen + 1
+            }
+        }
+        if seen > 1 && !duplicates.contains(&code) {
+            duplicates.push(code.clone())
+        }
+    }
+    duplicates.sort()
+    if !duplicates.is_empty() {
+        checker.problems.push(format("docs/error-codes.md: duplicate sections: {}", duplicates.join(" ")))
+    }
+
+    for code in registry_codes.iter() {
+        checker.bump()
+        let section = section_of32(&docs_lines, code.as_str())
+        if section.len() == 0 {
+            checker.problems.push(format("docs/error-codes.md: no section for {}", code))
+            continue
+        }
+        if !section.contains("**How to fix:**") {
+            checker.problems.push(format("docs/error-codes.md: {} has no '**How to fix:**' paragraph", code))
+        }
+        if !section.contains(format("error-example: {}", code).as_str())
+            && !section.contains(format("warning-example: {}", code).as_str()) {
+            checker.problems.push(format("docs/error-codes.md: {} has no checked example", code))
+        }
+    }
+
+    checker.bump()
+    if !docs_text.contains("https://ricardomilos7.github.io/burdin/errors/E") {
+        checker.problems.push(
+            "docs/error-codes.md: does not document the link scheme https://ricardomilos7.github.io/burdin/errors/<code>".to_string(),
+        )
+    }
+    checker.bump()
+    if !registry_text.contains("docs/error-codes.md") {
+        checker.problems.push("tests/README.md: does not link docs/error-codes.md".to_string())
+    }
+
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let mut state = "idle".to_string()
+    let mut current_code = String.new()
+    let mut current_target = String.new()
+    let mut current_mode = "build".to_string()
+    let mut current_kind = "error".to_string()
+    let mut files = List<ExampleFile>.new()
+    let mut current_path = String.new()
+    for line in docs_lines.iter() {
+        let state_now = state.clone()
+        if state_now.as_str() == "idle" {
+            let mut opener: Option<String> = Option.None
+            if line.starts_with("<!-- error-example:") {
+                opener = Option.Some("error".to_string())
+            } else if line.starts_with("<!-- warning-example:") {
+                opener = Option.Some("warning".to_string())
+            }
+            match opener {
+                Option.Some(kind) => {
+                    current_kind = kind.clone()
+                    let prefix = format("<!-- {}-example:", kind)
+                    let mut attrs = line.get(prefix.len(), line.len()).unwrap().trim().to_string()
+                    if attrs.ends_with("-->") {
+                        let attrs_trimmed = attrs.get(0, attrs.len() - 3).unwrap().trim().to_string()
+                        attrs = attrs_trimmed
+                    }
+                    let mut attr_parts = List<String>.new()
+                    for part in attrs.split(" ") {
+                        let trimmed = part.to_string().trim().to_string()
+                        if trimmed.len() > 0 {
+                            attr_parts.push(trimmed)
+                        }
+                    }
+                    current_code = if attr_parts.is_empty() { String.new() } else { attr_parts[0].clone() }
+                    current_target = String.new()
+                    current_mode = "build".to_string()
+                    let mut ai: usize = 1
+                    while ai < attr_parts.len() {
+                        let attribute = attr_parts[ai].clone()
+                        if attribute.starts_with("target=") {
+                            current_target = attribute.get("target=".len(), attribute.len()).unwrap().to_string()
+                        } else if attribute.as_str() == "mode=test" || attribute.as_str() == "mode=export" {
+                            current_mode = attribute.get("mode=".len(), attribute.len()).unwrap().to_string()
+                        } else {
+                            checker.problems.push(
+                                format("docs/error-codes.md: unknown example attribute: {}", attribute),
+                            )
+                        }
+                        ai = ai + 1
+                    }
+                    if !is_code_token32(current_code.as_str()) {
+                        checker.problems.push(format("docs/error-codes.md: example without a code: {}", line))
+                    }
+                    checker.bump()
+                    files = List<ExampleFile>.new()
+                    current_path = String.new()
+                    state = "await_fence".to_string()
+                }
+                Option.None => {
+                    if line.starts_with("```") {
+                        checker.problems.push(format("docs/error-codes.md: fenced block outside an example: {}", line))
+                    }
+                }
+            }
+        } else if state_now.as_str() == "await_fence" {
+            if line.as_str() == "```carrot" {
+                state = "in_code".to_string()
+            } else {
+                checker.problems.push(
+                    format("docs/error-codes.md: example {} is not followed by a ```carrot fence", current_code),
+                )
+                state = "idle".to_string()
+            }
+        } else if state_now.as_str() == "in_code" {
+            if line.as_str() == "```" {
+                state = "await_end".to_string()
+            } else if line.starts_with("// --- ") {
+                let mut path_value = line.get("// --- ".len(), line.len()).unwrap().to_string()
+                if path_value.ends_with(" ---") {
+                    let path_trimmed = path_value.get(0, path_value.len() - " ---".len()).unwrap().to_string()
+                    path_value = path_trimmed
+                }
+                if path_value.len() == 0 || path_value.starts_with("/") || path_value.contains("..") {
+                    checker.problems.push(
+                        format("docs/error-codes.md: example {} has an invalid path: {}", current_code, path_value),
+                    )
+                    current_path = String.new()
+                } else {
+                    let mut repeated = false
+                    for existing in files.iter() {
+                        if existing.path.as_str() == path_value.as_str() {
+                            repeated = true
+                        }
+                    }
+                    if repeated {
+                        checker.problems.push(
+                            format("docs/error-codes.md: example {} repeats the path {}", current_code, path_value),
+                        )
+                    }
+                    let example_dir = format("{}/example-{}", work_path, checker.checks)
+                    let destination = format("{}/{}", example_dir, path_value)
+                    let parent = match destination.rfind('/') {
+                        Option.Some(at) => destination.get(0, at).unwrap().to_string(),
+                        Option.None => String.new(),
+                    }
+                    if parent.len() > 0 {
+                        let _ = fs.create_dir_all(parent.as_str())
+                    }
+                    files.push(ExampleFile { path: path_value.clone(), lines: List<String>.new() })
+                    write_text(destination.as_str(), "")
+                    current_path = path_value
+                }
+            } else {
+                if current_path.len() == 0 {
+                    current_path = format("{}.ct", current_code)
+                    files.push(ExampleFile { path: current_path.clone(), lines: List<String>.new() })
+                }
+                let mut found_idx: i64 = -1
+                let mut scan_idx: usize = 0
+                while scan_idx < files.len() {
+                    if files[scan_idx].path.as_str() == current_path.as_str() {
+                        found_idx = scan_idx as i64
+                    }
+                    scan_idx = scan_idx + 1
+                }
+                if found_idx >= 0 {
+                    files[found_idx as usize].lines.push(line.clone())
+                } else {
+                    files.push(ExampleFile { path: current_path.clone(), lines: List<String>.from([line.clone()]) })
+                }
+            }
+        } else if state_now.as_str() == "await_end" {
+            if line.as_str() == format("<!-- /{}-example -->", current_kind).as_str() {
+                let example_dir = format("{}/example-{}", work_path, checker.checks)
+                let _ = fs.create_dir_all(example_dir.as_str())
+                error_docs_example(
+                    &mut checker,
+                    carrot.as_str(),
+                    example_dir.as_str(),
+                    current_code.as_str(),
+                    current_target.as_str(),
+                    current_mode.as_str(),
+                    current_kind.as_str() == "warning",
+                    &files,
+                    &mut examples_count,
+                )
+                state = "idle".to_string()
+            } else {
+                checker.problems.push(format("docs/error-codes.md: unexpected line after the example fence: {}", line))
+            }
+        }
+    }
+    if state.as_str() != "idle" {
+        checker.problems.push("docs/error-codes.md: unterminated example".to_string())
+    }
+
+    let run_explain = |args: &List<String>| run_command(
+        carrot.as_str(),
+        &{
+            let mut full = List<String>.from(["explain".to_string()])
+            for a in args.iter() {
+                full.push(a.clone())
+            }
+            full
+        },
+        root.as_str(),
+        &List<String>.new(),
+        "",
+        1800,
+    )
+
+    checker.bump()
+    let listing = run_explain(&List<String>.new())
+    if listing.code != Option.Some(0) {
+        checker.problems.push(format("carrot explain (list) failed: {}", strip_cr(listing.stderr.as_str()).trim_end()))
+    } else {
+        let listing_out = strip_cr(listing.stdout.as_str())
+        for code in registry_codes.iter() {
+            if !listing_out.contains(format("{}:", code).as_str()) {
+                checker.problems.push(format("carrot explain (list) omits {}", code))
+            }
+        }
+    }
+    for code in registry_codes.iter() {
+        checker.bump()
+        let explained = run_explain(&List<String>.from([code.clone()]))
+        if explained.code != Option.Some(0) {
+            checker.problems.push(
+                format("carrot explain {} failed: {}", code, strip_cr(explained.stderr.as_str()).trim_end()),
+            )
+            continue
+        }
+        let explained_out = strip_cr(explained.stdout.as_str())
+        if !explained_out.contains(format("## {}:", code).as_str()) {
+            checker.problems.push(format("carrot explain {} does not print its heading", code))
+        }
+        if !explained_out.contains(format("//~ {}", code).as_str()) {
+            checker.problems.push(format("carrot explain {} does not print its example", code))
+        }
+        if !explained_out.contains(format("Online: https://ricardomilos7.github.io/burdin/errors/{}", code).as_str()) {
+            checker.problems.push(
+                format(
+                    "carrot explain {} does not print its link https://ricardomilos7.github.io/burdin/errors/{}",
+                    code,
+                    code,
+                ),
+            )
+        }
+    }
+    checker.bump()
+    let unknown = run_explain(&List<String>.from(["E9999".to_string()]))
+    if unknown.code != Option.Some(2) {
+        checker.problems.push(format("carrot explain E9999: exit status {}, expected 2", code32(unknown.code)))
+    } else if !strip_cr(unknown.stderr.as_str()).contains("unknown error code") {
+        checker.problems.push("carrot explain E9999: does not report an unknown code".to_string())
+    }
+    checker.bump()
+    let extra = run_explain(&List<String>.from(["E0003".to_string(), "extra".to_string()]))
+    if extra.code != Option.Some(2) {
+        checker.problems.push(
+            format("carrot explain with two arguments: exit status {}, expected 2", code32(extra.code)),
+        )
+    }
+
+    println("Checked {} links, sections, and explanations; compiled {} examples", checker.checks, examples_count)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}

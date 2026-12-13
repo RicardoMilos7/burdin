@@ -103,11 +103,11 @@ struct Document {
 
 | Rule | Tests |
 | --- | --- |
-| MD1-MD6 | `tests/markdown/commonmark.json` (the 652 examples of the specification, CC-BY-SA), run by `tests/check_markdown.py`; `packages/markdown/src/tests.ct` |
-| MD7-MD9 | `tests/check_markdown.py` (spans of every example inside the source and the parent), the golden trees `tests/markdown/ast/*.md` with `.expected`, `packages/markdown/src/tests.ct` |
+| MD1-MD6 | `tests/markdown/commonmark.json` (the 652 examples of the specification, CC-BY-SA), run by `carrot_test_driver check_markdown`; `packages/markdown/src/tests.ct` |
+| MD7-MD9 | `carrot_test_driver check_markdown` (spans of every example inside the source and the parent), the golden trees `tests/markdown/ast/*.md` with `.expected`, `packages/markdown/src/tests.ct` |
 | MD10-MD11 | `tests/markdown/gfm.json` (the extension examples of the GFM specification); the golden trees `table`, `tasks`, `footnotes` |
 | MD12-MD14 | `tests/markdown/safe`, `escape`, and `sanitize` goldens; the `xss.md` corpus scanned as HTML; `packages/markdown/src/tests.ct` |
 | robustness | the `render` fuzz target in `packages/markdown/src/tests.ct`; deeply nested and hostile inputs |
 
-`python3 tests/check_markdown.py` runs them all, with the implicit `use markdown` load and the `carrot.lock` pins of
+`target/carrot_test_driver check_markdown` runs them all, with the implicit `use markdown` load and the `carrot.lock` pins of
 `markdown` and `html`; CI runs it on Linux, macOS, and Windows.

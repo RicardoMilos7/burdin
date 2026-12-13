@@ -103,7 +103,7 @@ The event reader handles cursor reports without discarding unrelated input.
 
 ## Verification
 
-Run `python3 tests/run_tests.py s3_tui` and repeat with `--release` for the
+Run `target/carrot_test_driver s3_tui` and repeat with `--release` for the
 [public API cases](../tests/s3_tui/). Run
 `python3 tests/check_tui.py` for the package and integration suite. The package source tests exercise TUI1–TUI4 in
 debug and release. The public examples exercise implicit loading, lockfile

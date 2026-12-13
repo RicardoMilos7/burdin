@@ -11,7 +11,7 @@ dependencies = []
 name = "tls"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:9cdc33ffec4cb1470670f364701bd14d26a7393f841e1e750758911dcbbdda98"
+checksum = "sha256:c05bd73a81b7a5bc7ba7b9d4950717b024c04d46b8890a0bbd5c2c47f245ecca"
 dependencies = ["openssl_link"]
 
 [[package]]

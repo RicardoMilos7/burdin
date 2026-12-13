@@ -201,3 +201,95 @@ def workflow_job_block(workflow_text: str, job: str) -> str:
 
 def count_lines_containing(data: bytes, needle: bytes) -> int:
     return sum(1 for line in data.split(b"\n") if needle in line)
+
+
+# --- the conformance runner, in Carrot (issue #1446) ---------------------------------------------
+#
+# `tests/driver` was ported to the Carrot driver in `tests/driver/` (built to
+# `target/carrot_test_driver`). The small pure helpers below moved here from it verbatim;
+# `tests/check_check.py` and `tests/check_diagnostics.py` still use them while they remain Python.
+# `find_test_driver` builds (or reuses) the driver binary for the checks that invoke the runner.
+
+MARKER_REGEX = re.compile(rb"//~ (E[0-9]{4})")
+KINDS = (b"run-abort", b"run", b"test-compile-fail", b"compile-fail", b"carrot-test", b"bench-compile-fail", b"carrot-bench")
+
+
+def host_platform() -> str:
+    return platform_name()
+
+
+def has_directive(directives, name: bytes) -> bool:
+    for d in directives:
+        if d == name or d.startswith(name + b" ") or d.startswith(name + b":"):
+            return True
+    return False
+
+
+def directive_values(directives, name: bytes):
+    prefix = name + b":"
+    values = []
+    for d in directives:
+        if d.startswith(prefix):
+            value = d[len(prefix):]
+            if value.startswith(b" "):
+                value = value[1:]
+            values.append(value)
+    return values
+
+
+def kind_of(directives) -> str:
+    if has_directive(directives, b"undecided"):
+        return "undecided"
+    for kind in KINDS:
+        if has_directive(directives, kind):
+            return kind.decode("ascii")
+    return "unknown"
+
+
+def expected_markers(lines):
+    markers = set()
+    for number, line in enumerate(lines, 1):
+        for match in MARKER_REGEX.finditer(line):
+            markers.add((number, match.group(1).decode("ascii")))
+    return markers
+
+
+def target_of(root: Path, tests_dir: Path) -> Path:
+    """The package directory (nearest ancestor with carrot.toml inside tests/), or the file itself."""
+    directory = root.parent
+    while directory != tests_dir and directory != directory.parent:
+        if (directory / "carrot.toml").is_file():
+            return directory
+        directory = directory.parent
+    return root
+
+
+def discover(tests_dir: Path):
+    """Every .ct file with a directive line, sorted by path."""
+    found = []
+    for path in sorted(tests_dir.rglob("*.ct"), key=lambda p: p.as_posix()):
+        if path.suffix != ".ct":
+            continue
+        data = path.read_bytes()
+        if any(line.startswith(b"//@ ") for line in normalize(data).split(b"\n")):
+            found.append(path)
+    return found
+
+
+def find_test_driver() -> str:
+    """The built Carrot test driver at `target/carrot_test_driver`, rebuilt when its sources are newer
+    than the binary. Needs a compiler driver (see `find_carrot`)."""
+    driver_dir = TESTS / "driver"
+    candidates = [ROOT / "target" / "carrot_test_driver.exe", ROOT / "target" / "carrot_test_driver"]
+    sources = [driver_dir / "carrot.toml", *sorted((driver_dir / "src").rglob("*"))]
+    newest_source = max((p.stat().st_mtime_ns for p in sources if p.is_file()), default=0)
+    for candidate in candidates:
+        if candidate.is_file() and candidate.stat().st_mtime_ns >= newest_source:
+            return str(candidate)
+    carrot = require_carrot()
+    out = ROOT / "target" / "carrot_test_driver"
+    built = run([carrot, "build", str(driver_dir), "-o", str(out)], cwd=ROOT, timeout=600)
+    if built.returncode != 0:
+        print(f"building the test driver failed:\n{text(built.stdout)}\n{text(built.stderr)}", file=sys.stderr)
+        raise SystemExit(1)
+    return str(out)

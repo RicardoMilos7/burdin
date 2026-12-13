@@ -1,0 +1,14 @@
+fn take(s: &String): i32 {
+    s.len() as i32
+}
+fn always(): i32 {
+    let s = String.from("always")
+    take(&s)
+}
+fn maybe(c: bool): i32 {
+    let s = String.from("maybe")
+    if c { take(&s) } else { 0 }
+}
+fn main() {
+    println((always() + maybe(false)).to_string())
+}

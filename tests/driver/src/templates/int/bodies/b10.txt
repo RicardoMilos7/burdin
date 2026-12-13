@@ -1,0 +1,2 @@
+let zero: @t@ = 0
+zero.wrapping_sub(self)

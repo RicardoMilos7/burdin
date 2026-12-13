@@ -1,0 +1,617 @@
+use std.fs
+use std.process
+
+// Driver checks, batch (issue #1446): x509.
+
+use checks2.copy_library
+use checks23.copy_tree_skip_db
+use checks3.lower_ascii
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    head_text,
+    is_file,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    which,
+    write_text,
+}
+use pkgcheck.tree_checksum
+
+fn carrot_or_exit28(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code28(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn py_list28(items: &List<String>): String {
+    let mut parts = List<String>.new()
+    for item in items.iter() {
+        parts.push(format("'{}'", item))
+    }
+    format("[{}]", parts.join(", "))
+}
+
+fn kat_lines28(fixtures: str, relative: str): List<String> {
+    let mut out = List<String>.new()
+    for line in text_lines(read_text(format("{}/{}", fixtures, relative).as_str()).as_str()) {
+        if line.trim().len() > 0 {
+            out.push(line.clone())
+        }
+    }
+    out
+}
+
+fn replace_first28(text: str, old: str, new: str): String {
+    match text.find_str(old) {
+        Option.Some(at) => {
+            let mut out = text.get(0, at).unwrap().to_string()
+            out.push_str(new)
+            out.push_str(text.get(at + old.len(), text.len()).unwrap())
+            out
+        }
+        Option.None => text.to_string(),
+    }
+}
+
+fn split_fields28(line: str): List<String> {
+    let mut out = List<String>.new()
+    for part in line.split("|") {
+        out.push(part.to_string())
+    }
+    out
+}
+
+fn executable_in28(directory: str, stem: str): String {
+    let plain = format("{}/{}", directory, stem)
+    if is_file(plain.as_str()) {
+        return plain
+    }
+    let with_exe = format("{}.exe", plain)
+    if is_file(with_exe.as_str()) {
+        return with_exe
+    }
+    plain
+}
+
+fn has_line_matching(text: str, predicate_kind: i32): bool {
+    // kind 1: ^name = "x509"$ ; kind 2: ^version = "\d+\.\d+\.\d+"$
+    for line in text_lines(text) {
+        if kind_matches(line.as_str(), predicate_kind) {
+            return true
+        }
+    }
+    false
+}
+
+fn kind_matches(line: str, kind: i32): bool {
+    if kind == 1 {
+        return line.as_str() == "name = \"x509\""
+    }
+    if !line.starts_with("version = \"") {
+        return false
+    }
+    let rest = line.get("version = \"".len(), line.len()).unwrap().to_string()
+    if !rest.ends_with("\"") {
+        return false
+    }
+    let body = rest.get(0, rest.len() - 1).unwrap().to_string()
+    let mut parts = 0
+    let mut digits = false
+    let mut ok = true
+    for b in body.bytes() {
+        if b >= 48 && b <= 57 {
+            digits = true
+        } else if b == 46 {
+            if !digits {
+                ok = false
+            }
+            parts = parts + 1
+            digits = false
+        } else {
+            ok = false
+        }
+    }
+    ok && digits && parts == 2
+}
+
+fn lock_records_x509(lock: str): bool {
+    let lines = text_lines(lock)
+    let mut i: usize = 0
+    while i + 2 < lines.len() {
+        if lines[i].as_str() == "name = \"x509\""
+            && lines[i + 1].starts_with("version = \"")
+            && lines[i + 2].as_str() == "source = \"official\"" {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+/// `check_x509` (issue #559): the x509 package fixtures, the generated chain under OpenSSL, and the pin.
+fn check_x509(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit28(root.as_str())
+    let fixtures = format("{}/tests/x509", root)
+    let packages = format("{}/packages", root)
+    let mut checker = Checker.new()
+
+    let known: List<(String, String, String, i64)> = List<(String, String, String, i64)>.from([
+        ("certs.kat".to_string(), "cert".to_string(), "certs".to_string(), 20),
+        ("crl.kat".to_string(), "crl".to_string(), "crl".to_string(), 4),
+        ("csr.kat".to_string(), "csr".to_string(), "csr".to_string(), 4),
+        ("der.kat".to_string(), "der".to_string(), "".to_string(), 40),
+        ("keys.kat".to_string(), "key".to_string(), "keys".to_string(), 40),
+        ("p12.kat".to_string(), "p12".to_string(), "p12".to_string(), 8),
+        ("verify.kat".to_string(), "verify".to_string(), "certs".to_string(), 25),
+    ])
+
+    let manifest_text = read_text(format("{}/packages/x509/carrot.toml", root).as_str())
+    checker.check(has_line_matching(manifest_text.as_str(), 1), "packages/x509 does not declare `name = \"x509\"`")
+    checker.check(has_line_matching(manifest_text.as_str(), 2), "packages/x509 has no version")
+    checker.check(is_file(format("{}/packages/x509/src/x509.ct", root).as_str()), "packages/x509 has no src/x509.ct")
+    let readme_path = format("{}/packages/x509/README.md", root)
+    let readme_text = if is_file(readme_path.as_str()) { read_text(readme_path.as_str()) } else { String.new() }
+    checker.check(readme_text.contains("use x509"), "packages/x509/README.md is missing or does not show `use x509`")
+    let readme_lower = lower_ascii(readme_text.as_str())
+    checker.check(
+        readme_lower.contains("experiment") && readme_lower.contains("constant time"),
+        "packages/x509/README.md does not say that the package is an experiment and not constant time",
+    )
+
+    let mut on_disk = List<String>.new()
+    match fs.read_dir(fixtures.as_str()) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let name = entry.replace("\\", "/")
+                if name.ends_with(".kat") {
+                    on_disk.push(name)
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    on_disk.sort()
+    let mut known_names = List<String>.new()
+    for spec in known.iter() {
+        known_names.push(spec.0.clone())
+    }
+    known_names.sort()
+    let mut only_disk = List<String>.new()
+    for name in on_disk.iter() {
+        if !known_names.contains(&name) {
+            only_disk.push(name.clone())
+        }
+    }
+    let mut only_here = List<String>.new()
+    for name in known_names.iter() {
+        if !on_disk.contains(&name) {
+            only_here.push(name.clone())
+        }
+    }
+    checker.check(
+        only_disk.is_empty() && only_here.is_empty(),
+        format(
+            "tests/x509 fixtures and this script disagree: only on disk {}, only here {}",
+            py_list28(&only_disk),
+            py_list28(&only_here),
+        ).as_str(),
+    )
+
+    let mut named = List<String>.new()
+    for spec in known.iter() {
+        for line in kat_lines28(fixtures.as_str(), spec.0.as_str()).iter() {
+            let fields = split_fields28(line.as_str())
+            let mut fi: usize = 1
+            while fi < fields.len() {
+                if fields[fi].len() > 0 && !named.contains(&fields[fi]) {
+                    named.push(fields[fi].clone())
+                }
+                fi = fi + 1
+            }
+        }
+    }
+    for folder in ["keys", "certs", "crl", "csr", "p12"] {
+        let folder_path = format("{}/{}", fixtures, folder)
+        let mut names = List<String>.new()
+        match fs.read_dir(folder_path.as_str()) {
+            Result.Ok(entries) => {
+                for entry in entries.iter() {
+                    names.push(entry.replace("\\", "/"))
+                }
+            }
+            Result.Err(_) => {}
+        }
+        names.sort()
+        for file_name in names.iter() {
+            let stem = match file_name.rfind('.') {
+                Option.Some(at) => file_name.get(0, at).unwrap().to_string(),
+                Option.None => file_name.clone(),
+            }
+            checker.check(
+                named.contains(&file_name) || named.contains(&stem),
+                format("tests/x509/{}/{} is not used by any fixture line", folder, file_name).as_str(),
+            )
+        }
+    }
+
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let official = format("{}/packages", work_path)
+    copy_tree_skip_db(packages.as_str(), official.as_str())
+    let envs = List<String>.from([format("CARROT_HOME={}/home", work_path), format("CARROT_PACKAGES={}", official)])
+    let run_in = |directory: &String, args: &List<String>| run_command(
+        carrot.as_str(),
+        args,
+        directory.as_str(),
+        &envs,
+        "",
+        1800,
+    )
+    let out_of = |result: &ProcOut| strip_cr(result.stdout.as_str())
+    let err_of = |result: &ProcOut| strip_cr(result.stderr.as_str())
+
+    let app = format("{}/app", work_path)
+    write_text(format("{}/carrot.toml", app).as_str(), "[package]\nname = \"x509kat\"\nversion = \"0.1.0\"\n")
+    write_text(
+        format("{}/src/main.ct", app).as_str(),
+        read_text(format("{}/runner/src/main.ct", fixtures).as_str()).as_str(),
+    )
+    let built = run_in(&app, &List<String>.from(["build".to_string(), ".".to_string()]))
+    checker.check(
+        built.code == Option.Some(0),
+        format("the x509 package or its runner did not build: {}", head_text(err_of(&built).as_str(), 600)).as_str(),
+    )
+    let binary = executable_in28(app.as_str(), "x509kat")
+    checker.check(is_file(binary.as_str()), "`carrot build .` did not produce the runner")
+
+    if is_file(binary.as_str()) {
+        let mut total: i64 = 0
+        for spec in known.iter() {
+            let lines = kat_lines28(fixtures.as_str(), spec.0.as_str())
+            checker.check(
+                lines.len() as i64 >= spec.3,
+                format("tests/x509/{} has too few cases ({}, want at least {})", spec.0, lines.len(), spec.3).as_str(),
+            )
+            let result = run_command(
+                binary.as_str(),
+                &List<String>.from([spec.1.clone(), format("{}/{}", fixtures, spec.0)]),
+                app.as_str(),
+                &envs,
+                "",
+                1800,
+            )
+            checker.check(
+                result.code == Option.Some(0),
+                format(
+                    "{} ended with status {}: {}",
+                    spec.0,
+                    code28(result.code),
+                    head_text(err_of(&result).as_str(), 300),
+                ).as_str(),
+            )
+            let report = {
+                let trimmed = out_of(&result).trim().to_string()
+                if trimmed.len() == 0 {
+                    List<String>.new()
+                } else {
+                    text_lines(trimmed.as_str())
+                }
+            }
+            let mut last_ok = false
+            if !report.is_empty() {
+                let last = report[report.len() - 1].clone()
+                if last.starts_with("cases=") && last.ends_with(" failures=0") {
+                    let digits = last.get(6, last.len() - " failures=0".len()).unwrap().to_string()
+                    let mut all_digits = digits.len() > 0
+                    for b in digits.bytes() {
+                        if b < 48 || b > 57 {
+                            all_digits = false
+                        }
+                    }
+                    last_ok = all_digits
+                }
+            }
+            if !last_ok {
+                let mut shown = List<String>.new()
+                for line in report.iter() {
+                    if line.contains("FAIL") && shown.len() < 3 {
+                        shown.push(line.clone())
+                    }
+                }
+                if shown.is_empty() && !report.is_empty() {
+                    shown.push(report[report.len() - 1].clone())
+                }
+                checker.problems.push(format("{}: {}", spec.0, py_list28(&shown)))
+                checker.bump()
+            } else {
+                checker.bump()
+            }
+            let mut passed = List<String>.new()
+            for line in report.iter() {
+                if line.ends_with(": ok") {
+                    let name = match line.find_str(": ") {
+                        Option.Some(at) => line.get(0, at).unwrap().to_string(),
+                        Option.None => line.clone(),
+                    }
+                    passed.push(name)
+                }
+            }
+            for line in lines.iter() {
+                let case_name = split_fields28(line.as_str())[0].clone()
+                checker.check(
+                    passed.contains(&case_name),
+                    format("{}: case `{}` did not pass", spec.0, case_name).as_str(),
+                )
+            }
+            total = total + lines.len() as i64
+        }
+        checker.check(total >= 150, format("only {} fixture cases in all", total).as_str())
+
+        for spec in [
+            ("der.kat", "der", "", "|0101ff|ok:true", "|0101ff|ok:false"),
+            ("verify.kat", "verify", "certs", "|ok:3", "|ok:2"),
+            ("keys.kat", "key", "keys", "|RSA 2048|", "|RSA 4096|"),
+        ] {
+            let mut chosen = String.new()
+            for line in kat_lines28(fixtures.as_str(), spec.0).iter() {
+                if line.contains(spec.3) && chosen.len() == 0 {
+                    chosen = line.clone()
+                }
+            }
+            let wrong = format("{}/wrong/{}", work_path, spec.0)
+            if spec.2.len() > 0 {
+                let target = format("{}/wrong/{}", work_path, spec.2)
+                let target_exists = match fs.metadata(target.as_str()) {
+                    Result.Ok(_) => true,
+                    Result.Err(_) => false,
+                }
+                if !target_exists {
+                    copy_library(format("{}/{}", fixtures, spec.2).as_str(), target.as_str())
+                }
+            }
+            write_text(wrong.as_str(), format("{}\n", replace_first28(chosen.as_str(), spec.3, spec.4)).as_str())
+            let broken = run_command(
+                binary.as_str(),
+                &List<String>.from([spec.1.to_string(), wrong]),
+                app.as_str(),
+                &envs,
+                "",
+                1800,
+            )
+            checker.check(
+                out_of(&broken).contains("FAIL") && !out_of(&broken).contains("failures=0"),
+                format("the runner did not report a wrong {} line", spec.0).as_str(),
+            )
+        }
+
+        let generated = format("{}/generated", work_path)
+        let _ = fs.create_dir_all(generated.as_str())
+        let made = run_command(
+            binary.as_str(),
+            &List<String>.from(["generate".to_string(), generated.clone(), format("{}/keys/rsa2048.pem", fixtures)]),
+            app.as_str(),
+            &envs,
+            "",
+            1800,
+        )
+        checker.check(
+            made.code == Option.Some(0),
+            format("`x509kat generate` failed: {}", head_text(err_of(&made).as_str(), 400)).as_str(),
+        )
+        checker.check(
+            out_of(&made).contains("generated: chain true revoked Revoked"),
+            format(
+                "the package did not accept its own chain or see its own CRL: {}",
+                head_text(out_of(&made).as_str(), 300),
+            ).as_str(),
+        )
+        if which("openssl").len() == 0 {
+            println("openssl command-line tool not found: skipping the check of generated objects against OpenSSL")
+        } else {
+            let openssl_run = |args: &List<String>| run_command("openssl", args, generated.as_str(), &envs, "", 1800)
+            let chain = List<String>.from(
+                [
+                    "verify".to_string(),
+                    "-attime".to_string(),
+                    "1893456000".to_string(),
+                    "-CAfile".to_string(),
+                    "root.pem".to_string(),
+                    "-untrusted".to_string(),
+                    "inter.pem".to_string(),
+                ],
+            )
+            let mut accepted_args = chain.clone()
+            for a in [
+                "-purpose".to_string(),
+                "sslserver".to_string(),
+                "-verify_hostname".to_string(),
+                "generated.example.test".to_string(),
+                "-verify_ip".to_string(),
+                "192.0.2.77".to_string(),
+                "leaf.pem".to_string(),
+            ] {
+                accepted_args.push(a.clone())
+            }
+            let accepted = openssl_run(&accepted_args)
+            checker.check(
+                accepted.code == Option.Some(0),
+                format("OpenSSL rejected the generated chain: {}{}", out_of(&accepted), err_of(&accepted)).as_str(),
+            )
+            let mut revoked_args = chain
+            for a in ["-crl_check".to_string(), "-CRLfile".to_string(), "crl.pem".to_string(), "leaf.pem".to_string()] {
+                revoked_args.push(a.clone())
+            }
+            let revoked = openssl_run(&revoked_args)
+            checker.check(
+                revoked.code != Option.Some(0)
+                    && format("{}{}", out_of(&revoked), err_of(&revoked)).contains("certificate revoked"),
+                format(
+                    "OpenSSL did not see the leaf revoked by the generated CRL: {}{}",
+                    out_of(&revoked),
+                    err_of(&revoked),
+                ).as_str(),
+            )
+            for spec in [("rsa_root.pem", true), ("pss.pem", true), ("self_signed.pem", false)] {
+                let mut vargs = List<String>.from(["verify".to_string()])
+                if spec.1 {
+                    vargs.push("-attime".to_string())
+                    vargs.push("1893456000".to_string())
+                }
+                vargs.push("-CAfile".to_string())
+                vargs.push(spec.0.to_string())
+                vargs.push(spec.0.to_string())
+                let result = openssl_run(&vargs)
+                checker.check(
+                    result.code == Option.Some(0),
+                    format(
+                        "OpenSSL rejected the generated {}: {}{}",
+                        spec.0,
+                        out_of(&result),
+                        err_of(&result),
+                    ).as_str(),
+                )
+            }
+            let local = openssl_run(
+                &List<String>.from(
+                    [
+                        "x509".to_string(),
+                        "-in".to_string(),
+                        "self_signed.pem".to_string(),
+                        "-noout".to_string(),
+                        "-checkhost".to_string(),
+                        "localhost".to_string(),
+                        "-checkip".to_string(),
+                        "::1".to_string(),
+                    ],
+                ),
+            )
+            checker.check(
+                out_of(&local).contains("does match certificate") && !out_of(&local).contains("NOT"),
+                format("OpenSSL did not match the self-signed certificate's names: {}", out_of(&local)).as_str(),
+            )
+            let csr = openssl_run(
+                &List<String>.from(
+                    [
+                        "req".to_string(),
+                        "-in".to_string(),
+                        "csr.pem".to_string(),
+                        "-verify".to_string(),
+                        "-noout".to_string(),
+                    ],
+                ),
+            )
+            checker.check(
+                csr.code == Option.Some(0),
+                format("OpenSSL rejected the generated CSR: {}", err_of(&csr)).as_str(),
+            )
+            for spec in [
+                ("leaf.key", ""),
+                ("leaf_encrypted.key", "-passin"),
+                ("ed25519.key", ""),
+                ("p384.key", ""),
+                ("p384_sec1.key", ""),
+                ("rsa_generated.key", ""),
+            ] {
+                let mut kargs = List<String>.from(["pkey".to_string(), "-in".to_string(), spec.0.to_string()])
+                if spec.1.len() > 0 {
+                    kargs.push(spec.1.to_string())
+                    kargs.push("pass:generated".to_string())
+                }
+                kargs.push("-check".to_string())
+                kargs.push("-noout".to_string())
+                let key = openssl_run(&kargs)
+                checker.check(
+                    key.code == Option.Some(0),
+                    format("OpenSSL rejected the generated {}: {}", spec.0, err_of(&key)).as_str(),
+                )
+            }
+            let wrong_password = openssl_run(
+                &List<String>.from(
+                    [
+                        "pkey".to_string(),
+                        "-in".to_string(),
+                        "leaf_encrypted.key".to_string(),
+                        "-passin".to_string(),
+                        "pass:other".to_string(),
+                        "-noout".to_string(),
+                    ],
+                ),
+            )
+            checker.check(
+                wrong_password.code != Option.Some(0),
+                "OpenSSL opened the generated encrypted key with the wrong password",
+            )
+            let p12_ok = openssl_run(
+                &List<String>.from(
+                    [
+                        "pkcs12".to_string(),
+                        "-in".to_string(),
+                        "bundle.p12".to_string(),
+                        "-info".to_string(),
+                        "-noout".to_string(),
+                        "-passin".to_string(),
+                        "pass:generated".to_string(),
+                    ],
+                ),
+            )
+            checker.check(
+                p12_ok.code == Option.Some(0),
+                format("OpenSSL rejected the generated bundle.p12: {}", err_of(&p12_ok)).as_str(),
+            )
+            let p12_bad = openssl_run(
+                &List<String>.from(
+                    [
+                        "pkcs12".to_string(),
+                        "-in".to_string(),
+                        "bundle.p12".to_string(),
+                        "-info".to_string(),
+                        "-noout".to_string(),
+                        "-passin".to_string(),
+                        "pass:other".to_string(),
+                    ],
+                ),
+            )
+            checker.check(
+                p12_bad.code != Option.Some(0),
+                "OpenSSL opened the generated bundle.p12 with the wrong password",
+            )
+        }
+    }
+
+    let lock = read_text(format("{}/carrot.lock", app).as_str())
+    checker.check(lock_records_x509(lock.as_str()), "carrot.lock does not record x509's official source")
+    checker.check(
+        lock.contains(format("checksum = \"{}\"", tree_checksum(format("{}/x509", official).as_str())).as_str()),
+        "carrot.lock does not pin the x509 package's files",
+    )
+    let locked = run_in(&app, &List<String>.from(["build".to_string(), ".".to_string(), "--locked".to_string()]))
+    checker.check(
+        locked.code == Option.Some(0),
+        format("`--locked` rejected the fresh lockfile: {}", head_text(err_of(&locked).as_str(), 300)).as_str(),
+    )
+
+    println("Checked the x509 package ({} checks)", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}

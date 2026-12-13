@@ -1,0 +1,37 @@
+empty file	
+only comments	// one%0A%0A%0A// two%0A/* three */%0A
+only blank lines	%0A%0A%0A
+no final newline	fn main() {}
+trailing white space	fn main() {   %0A    let x = 1   %0A}   %0A
+tabs	fn main() {%0A%09let x = 1%0A%09x%0A}%0A
+comment after open brace	fn main() { // c%0A    1%0A}%0A
+comment before closing brace	fn main() {%0A    1 // c%0A    // d%0A}%0A
+comment between arguments	fn main() {%0A    f(1, // a%0A      2, /* b */ 3)%0A}%0A
+comment before else	fn main() {%0A    if a {%0A        1%0A    } // c%0A    else {%0A        2%0A    }%0A}%0A
+comment in empty struct	struct S { // c%0A}%0A
+comment in empty fn	fn f() {%0A    // nothing%0A}%0A
+comment after arrow	fn main() {%0A    match x {%0A        1 => // c%0A            2,%0A        else => 3%0A    }%0A}%0A
+block comment between tokens	fn /* a */ main /* b */ ( /* c */ ) /* d */ { /* e */ }%0A
+multi-line block comment	fn main() {%0A    /* line one%0A       line two */%0A    1%0A}%0A
+nested generics	fn f(x: Map<String, List<Option<i32>>>): Map<String, List<Option<i32>>> { x }%0A
+shift and generics	fn main() {%0A    let a = 1 << 2 >> 3%0A    let b = List<List<i32>>.new()%0A}%0A
+closure in call	fn main() {%0A    run(|a, b| a + b, |c| { c })%0A}%0A
+statement starting with a paren	fn main() {%0A    let a = f%0A    (g)(a)%0A}%0A
+statement starting with ||	fn main() {%0A    let a = 1;%0A    || a%0A}%0A
+match arms	fn main() {%0A    match x {%0A        1 | 2 | 3 => a(),%0A        n if n > 5 => { b() }%0A        Some(v) => v,%0A        else => 0,%0A    }%0A}%0A
+long string	fn main() {%0A    let s = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"%0A}%0A
+string with braces	fn main() {%0A    let s = "{a} // not a comment /* nor this */"%0A}%0A
+raw multi-line string	fn main() {%0A    let s = "first%0Asecond"%0A}%0A
+empty blocks	fn f() {}%0Astruct S {}%0Aenum E {}%0AS {}%0A
+doc comment on a variant	enum E {%0A    /// doc%0A    A,%0A    /// doc%0A    B(i32),%0A}%0A
+very long chain	fn main() {%0A    let a = value.method_number_0(argument_0).method_number_1(argument_1).method_number_2(argument_2).method_number_3(argument_3).method_number_4(argument_4).method_number_5(argument_5).method_number_6(argument_6).method_number_7(argument_7).method_number_8(argument_8).method_number_9(argument_9).method_number_10(argument_10).method_number_11(argument_11)%0A}%0A
+deep nesting	fn main() {%0A    f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(1))))))))))))))))))))))))))))))%0A}%0A
+many operators	fn main() {%0A    let a = term_number_0 + term_number_1 + term_number_2 + term_number_3 + term_number_4 + term_number_5 + term_number_6 + term_number_7 + term_number_8 + term_number_9 + term_number_10 + term_number_11 + term_number_12 + term_number_13 + term_number_14 + term_number_15 + term_number_16 + term_number_17 + term_number_18 + term_number_19 + term_number_20 + term_number_21 + term_number_22 + term_number_23 + term_number_24 + term_number_25 + term_number_26 + term_number_27 + term_number_28 + term_number_29%0A}%0A
+use before comment	use a%0A// c%0Ause b%0A
+priv use only	priv use b%0Apriv use a%0A
+parenthesized type with a comment	fn main() {%0A    let d: (// comment%0A((((i32))))) = a%0A}%0A
+tuple field of an integer	fn main() {%0A    let a = 1.%0A        2%0A}%0A
+comments after priv	priv// a%0A// b%0A// c%0Afn f() {}%0A
+comment between = and value	fn main() {%0A    let total =%0A        // note%0A        b%0A}%0A
+two trailing line comments	fn main() {%0A    it.next( // one%0A) // two%0A}%0A
+windows path in string	fn main() {%0A    let s = "C:\\dir\\file"%0A}%0A

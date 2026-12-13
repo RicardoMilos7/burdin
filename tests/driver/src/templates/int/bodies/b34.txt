@@ -1,0 +1,1 @@
+@bits@ - int_bit_width(@bits_u128@)

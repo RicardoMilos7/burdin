@@ -1150,8 +1150,8 @@ fn sleep(d: Duration) {
     }
 }
 
-// Tests (issue #940). `tests/check_source_tests.py` runs them. The doc examples above are run by
-// tests/check_std_docs.py; these add the edges: empty and maximal values, the documented panics, and the calendar.
+// Tests (issue #940). `carrot_test_driver check_source_tests` runs them. The doc examples above are run by
+// carrot_test_driver check_std_docs; these add the edges: empty and maximal values, the documented panics, and the calendar.
 
 test "Duration: constructors and conversions agree" {
     assert(Duration.zero().is_zero())?

@@ -1,0 +1,215 @@
+// The smallest JSON reader the driver needs (issue #1446): field extraction from one diagnostic object
+// per line (`--diagnostic-format=json`), with the string escapes the driver itself emits. It is not a
+// general JSON parser — the packages under `packages/json` remain the JSON implementation for programs;
+// this only reads the compiler's own diagnostic lines back (codes, suggestions, and their edits).
+
+use std.unicode.to_char
+
+/// Reads the JSON string starting at the quote in `text[pos]`; returns its value and the offset just past
+/// the closing quote. Returns (`""`, pos) when there is no string there.
+fn read_string(text: str, pos: usize): (String, usize) {
+    if pos >= text.len() || text.as_bytes()[pos] != 34 {
+        return (String.new(), pos)
+    }
+    let mut out = String.new()
+    let mut i = pos + 1
+    while i < text.len() {
+        let b = text.as_bytes()[i]
+        if b == 34 {
+            return (out, i + 1)
+        }
+        if b == 92 {
+            if i + 1 >= text.len() {
+                break
+            }
+            let e = text.as_bytes()[i + 1]
+            if e == 110 {
+                out.push('\n')
+                i = i + 2
+            } else if e == 114 {
+                out.push('\r')
+                i = i + 2
+            } else if e == 116 {
+                out.push('\t')
+                i = i + 2
+            } else if e == 98 {
+                out.push((8 as u8) as char)
+                i = i + 2
+            } else if e == 102 {
+                out.push((12 as u8) as char)
+                i = i + 2
+            } else if e == 117 {
+                // four hex digits follow the `u`.
+                if i + 5 >= text.len() {
+                    break
+                }
+                let hex = text.get(i + 2, i + 6).unwrap()
+                let mut value: u32 = 0
+                let mut ok = true
+                for h in hex.bytes() {
+                    value = value * 16
+                    if h >= 48 && h <= 57 {
+                        value = value + (h - 48) as u32
+                    } else if h >= 97 && h <= 102 {
+                        value = value + (h - 87) as u32
+                    } else if h >= 65 && h <= 70 {
+                        value = value + (h - 55) as u32
+                    } else {
+                        ok = false
+                    }
+                }
+                if ok {
+                    match value.to_char() {
+                        Option.Some(c) => out.push(c),
+                        Option.None => out.push((65533 as u32).to_char().unwrap()),
+                    }
+                }
+                i = i + 6
+            } else {
+                // `\"`, `\\`, `\/` and anything else: the escaped byte itself (ASCII here).
+                out.push(e as char)
+                i = i + 2
+            }
+        } else {
+            // Copy one UTF-8 character byte-wise through a one-char slice would split it; copy the
+            // whole run up to the next quote or backslash instead.
+            let mut j = i
+            while j < text.len() {
+                let c = text.as_bytes()[j]
+                if c == 34 || c == 92 {
+                    break
+                }
+                j = j + 1
+            }
+            out.push_str(text.get(i, j).unwrap())
+            i = j
+        }
+    }
+    (out, i)
+}
+
+/// Finds `"key"` at or after `from`, then the `:` and the value after it. Returns (offset, found).
+priv fn field_at(text: str, key: str, from: usize): (usize, bool) {
+    let needle = format("\"{}\"", key)
+    let pos = from
+    loop {
+        match text.get(pos, text.len()).unwrap().find_str(needle.as_str()) {
+            Option.Some(off) => {
+                let mut i = pos + off + needle.len()
+                while i < text.len() {
+                    let b = text.as_bytes()[i]
+                    if b == 58 {
+                        i = i + 1
+                        break
+                    }
+                    if b == 32 || b == 9 {
+                        i = i + 1
+                    } else {
+                        break
+                    }
+                }
+                while i < text.len() && (text.as_bytes()[i] == 32 || text.as_bytes()[i] == 9) {
+                    i = i + 1
+                }
+                return (i, true)
+            }
+            Option.None => return (0, false),
+        }
+    }
+}
+
+/// The string value of `"key"` in `text` (searching from `from`), or `""` when absent or not a string.
+fn field_string(text: str, key: str, from: usize): String {
+    let (at, found) = field_at(text, key, from)
+    if !found {
+        return String.new()
+    }
+    read_string(text, at).0
+}
+
+/// The integer value of `"key"` in `text` at or after `from`, or -1 when absent.
+fn field_int(text: str, key: str, from: usize): i64 {
+    let (at, found) = field_at(text, key, from)
+    if !found {
+        return -1
+    }
+    let mut i = at
+    let mut negative = false
+    if i < text.len() && text.as_bytes()[i] == 45 {
+        negative = true
+        i = i + 1
+    }
+    let mut value: i64 = 0
+    let mut seen_any = false
+    while i < text.len() {
+        let b = text.as_bytes()[i]
+        if b >= 48 && b <= 57 {
+            value = value * 10 + (b - 48) as i64
+            seen_any = true
+            i = i + 1
+        } else {
+            break
+        }
+    }
+    if !seen_any {
+        return -1
+    }
+    if negative {
+        -value
+    } else {
+        value
+    }
+}
+
+/// The offset of `"key":` at or after `from`, or -1 (for cutting an array of objects apart without ever
+/// matching a key inside a string: the needle includes the quotes, and a string *value* containing
+/// `"key":` would still match — the diagnostic lines' messages are the only free text, and the arrays
+/// read here (suggestions, edits) hold structured fields before any such text).
+fn field_offset(text: str, key: str, from: usize): i64 {
+    let (at, found) = field_at(text, key, from)
+    if found {
+        at as i64
+    } else {
+        -1
+    }
+}
+
+/// Splits the array whose `[` is at `open` into its top-level `{...}` objects, as substrings.
+fn array_objects(text: str, open: usize): List<String> {
+    let mut out = List<String>.new()
+    let mut i = open
+    while i < text.len() {
+        let b = text.as_bytes()[i]
+        if b == 93 {
+            break
+        }
+        if b == 123 {
+            // One object: balance braces, skipping strings.
+            let start = i
+            let mut depth = 0
+            while i < text.len() {
+                let c = text.as_bytes()[i]
+                if c == 34 {
+                    let (_, next) = read_string(text, i)
+                    i = next
+                    continue
+                }
+                if c == 123 {
+                    depth = depth + 1
+                }
+                if c == 125 {
+                    depth = depth - 1
+                    if depth == 0 {
+                        i = i + 1
+                        break
+                    }
+                }
+                i = i + 1
+            }
+            out.push(text.get(start, i).unwrap().to_string())
+        } else {
+            i = i + 1
+        }
+    }
+    out
+}

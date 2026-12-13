@@ -1,0 +1,572 @@
+use std.atomic.AtomicUsize
+use std.channel.Channel
+use std.encoding.hex_encode
+use std.fs
+use std.thread
+use std.thread.Thread
+
+// Helpers shared by the checks of the official packages driven by fixtures (html, markdown, template):
+// the Carrot successor of `tests/pkgcheck.py` (issue #1446). `PackageCheck` copies `packages/` into a
+// scratch folder, builds a small driver program that uses the package with an implicit `use <name>` (the
+// program text comes from `src/programs/*.txt`, embedded), runs `carrot test` on the package in debug
+// and release, compares fixture outputs with their `.expected` goldens, and checks that `carrot.lock`
+// pins the package as official (PKG15, PKG17), including `--locked`.
+
+use crypto.{sha256}
+
+use harness.{
+    ProcOut,
+    find_carrot,
+    head_text,
+    is_dir,
+    is_file,
+    join_path,
+    read_bytes,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    text_lines,
+    write_text,
+}
+
+/// The checksum of a package tree (PKG7): `sha256:` and the SHA-256 of every file's path, a NUL, its
+/// length, a NUL, and its bytes, by path (`.git` and `target` entries excluded).
+struct PkgTestWork {
+    carrot: String,
+    root: String,
+    packages: String,
+    name: String,
+    runs: List<List<String>>,
+    counter: AtomicUsize,
+}
+
+fn tree_checksum(directory: str): String {
+    let mut files = List<String>.new()
+    match fs.walk(directory) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let rel = entry.replace("\\", "/")
+                let mut first = rel.clone()
+                match rel.find('/') {
+                    Option.Some(at) => { first = rel.get(0, at).unwrap().to_string() }
+                    Option.None => {}
+                }
+                if first.as_str() == ".git" || first.as_str() == "target" {
+                    continue
+                }
+                let full = join_path(directory, rel.as_str())
+                if is_file(full.as_str()) {
+                    files.push(rel)
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    files.sort()
+    let mut buffer = List<u8>.new()
+    for rel in files.iter() {
+        let data = read_bytes(join_path(directory, rel.as_str()).as_str())
+        for b in rel.bytes() {
+            buffer.push(b)
+        }
+        buffer.push(0)
+        for b in format("{}", data.len()).bytes() {
+            buffer.push(b)
+        }
+        buffer.push(0)
+        for b in data.iter() {
+            buffer.push(b)
+        }
+    }
+    let bytes: [u8] = buffer.as_slice()
+    format("sha256:{}", hex_encode(sha256(bytes).as_slice()))
+}
+
+fn copy_all(from: str, to: str) {
+    let _ = fs.create_dir_all(to)
+    match fs.walk(from) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let rel = entry.replace("\\", "/")
+                let src = join_path(from, rel.as_str())
+                let dst = join_path(to, rel.as_str())
+                match fs.metadata(src.as_str()) {
+                    Result.Ok(m) => {
+                        if m.is_dir() {
+                            let _ = fs.create_dir_all(dst.as_str())
+                        } else {
+                            let _ = fs.copy_file(src.as_str(), dst.as_str())
+                        }
+                    }
+                    Result.Err(_) => {}
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+}
+
+fn executable_in(directory: str, stem: str): String {
+    let plain = join_path(directory, stem)
+    if is_file(plain.as_str()) {
+        return plain
+    }
+    let with_exe = format("{}.exe", plain)
+    if is_file(with_exe.as_str()) {
+        return with_exe
+    }
+    plain
+}
+
+fn is_xyz(text: str): bool {
+    let mut digits = 0
+    let mut dots = 0
+    for b in text.bytes() {
+        if b >= 48 && b <= 57 {
+            digits = digits + 1
+        } else if b == 46 {
+            dots = dots + 1
+            digits = 0
+        } else {
+            return false
+        }
+    }
+    dots == 2 && digits > 0
+}
+
+/// The state of one package check: the copied packages tree, the driver program built against it, and
+/// the problems collected so far.
+struct PackageCheck {
+    name: String,
+    driver_name: String,
+    program: String,
+    manifest: String,
+    problems: List<String>,
+    checks: i64,
+    carrot: String,
+    root: String,
+    packages: String,
+    envs: List<String>,
+    app: String,
+    binary: String,
+    official: String,
+}
+
+PackageCheck {
+    fn new(name: str, program: str, extra_manifest: str): PackageCheck {
+        PackageCheck.new_with_driver(name, program, extra_manifest, format("{}check", name).as_str())
+    }
+
+    fn new_with_driver(name: str, program: str, extra_manifest: str, driver_name: str): PackageCheck {
+        let root = repo_root()
+        let carrot = find_carrot(root.as_str())
+        if carrot.len() == 0 {
+            eprintln("No driver found: build it with `cargo build` or set CARROT")
+            process_exit(1)
+        }
+        PackageCheck {
+            name: name.to_string(),
+            driver_name: driver_name.to_string(),
+            program: program.to_string(),
+            manifest: format(
+                "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nedition = \"2027\"\n{}",
+                driver_name,
+                extra_manifest,
+            ),
+            problems: List<String>.new(),
+            checks: 0,
+            carrot: carrot,
+            root: root.clone(),
+            packages: join_path(root.as_str(), "packages"),
+            envs: List<String>.new(),
+            app: String.new(),
+            binary: String.new(),
+            official: String.new(),
+        }
+    }
+
+    fn check(&mut self, condition: bool, message: str) {
+        self.checks = self.checks + 1
+        if !condition {
+            self.problems.push(message.to_string())
+        }
+    }
+
+    fn text_of(out: &ProcOut): String {
+        strip_cr(format("{}\n{}", out.stdout, out.stderr).as_str())
+    }
+
+    fn check_files(&mut self) {
+        let package = join_path(self.packages.as_str(), self.name.as_str())
+        let manifest = read_text(join_path(package.as_str(), "carrot.toml").as_str())
+        let mut has_name = false
+        let mut has_version = false
+        let manifest_lines = text_lines(manifest.as_str())
+        for line in manifest_lines.iter() {
+            if line.as_str() == format("name = \"{}\"", self.name).as_str() {
+                has_name = true
+            }
+            if line.starts_with("version = \"") && line.ends_with("\"") && line.len() > 11 {
+                let inner = line.get(11, line.len() - 1).unwrap().to_string()
+                if is_xyz(inner.as_str()) {
+                    has_version = true
+                }
+            }
+        }
+        let pkg_name = self.name.clone()
+        self.check(has_name, format("packages/{} does not declare its name", pkg_name).as_str())
+        self.check(has_version, format("packages/{} has no version", pkg_name).as_str())
+        let source = format("{}/src/{}.ct", package, self.name)
+        self.check(is_file(source.as_str()), format("packages/{} has no src/{}.ct", pkg_name, pkg_name).as_str())
+        let readme = join_path(package.as_str(), "README.md")
+        let readme_ok =
+            is_file(readme.as_str()) && read_text(readme.as_str()).contains(format("use {}", self.name).as_str())
+        self.check(
+            readme_ok,
+            format("packages/{}/README.md is missing or does not show `use {}`", pkg_name, pkg_name).as_str(),
+        )
+    }
+
+    fn run_package_tests(&mut self) {
+        let mut runs = List<List<String>>.new()
+        runs.push(List<String>.new())
+        runs.push(List<String>.from(["--release".to_string()]))
+        if is_dir(format("{}/{}/fuzz/corpus", self.packages, self.name).as_str()) {
+            runs.push(List<String>.from(["--fuzz-replay".to_string()]))
+        }
+        // The runs are independent compiler invocations: run them concurrently (one worker per run)
+        // and report in the original order.
+        let pkg_name = self.name.clone()
+        let state = Shared.new(PkgTestWork {
+            carrot: self.carrot.clone(),
+            root: self.root.clone(),
+            packages: self.packages.clone(),
+            name: pkg_name.clone(),
+            runs: runs.clone(),
+            counter: AtomicUsize.new(0),
+        })
+        let results_ch: Channel<(usize, ProcOut)> = Channel.unbounded()
+        let mut handles = List<Thread<()>>.new()
+        let mut w: usize = 0
+        while w < runs.len() {
+            let st = state.clone()
+            let ch = results_ch.clone()
+            handles.push(thread.spawn(|| {
+                    loop {
+                        let shared = st.get()
+                        let pos = shared.counter.fetch_add(1)
+                        if pos >= shared.runs.len() {
+                            break
+                        }
+                        let flags = shared.runs[pos].clone()
+                        let envs = List<String>.from([format("CARROT_PACKAGES={}", shared.packages)])
+                        let mut args = List<String>.new()
+                        args.push("test".to_string())
+                        args.push(format("{}/{}", shared.packages, shared.name))
+                        for flag in flags.iter() {
+                            args.push(flag.clone())
+                        }
+                        let out = run_command(shared.carrot.as_str(), &args, shared.root.as_str(), &envs, "", 1800)
+                        let _ = ch.send((pos, out))
+                    }
+                }))
+            w = w + 1
+        }
+        let mut outs = List<ProcOut>.new()
+        let mut ri: usize = 0
+        while ri < runs.len() {
+            outs.push(
+                ProcOut {
+                    code: Option.None,
+                    stdout: String.new(),
+                    stderr: String.new(),
+                    timed_out: false,
+                    spawn_error: String.new(),
+                    pid: 0,
+                    signal: Option.None,
+                },
+            )
+            ri = ri + 1
+        }
+        let mut received: usize = 0
+        while received < runs.len() {
+            match results_ch.recv() {
+                Option.Some((pos, out)) => {
+                    outs[pos] = out
+                    received = received + 1
+                }
+                Option.None => break,
+            }
+        }
+        for handle in handles.into_iter() {
+            let _ = handle.join()
+        }
+        let mut idx: usize = 0
+        while idx < runs.len() {
+            let label = if runs[idx].is_empty() { "debug".to_string() } else { runs[idx][0].replace("-", "") }
+            let out = outs[idx].clone()
+            let ok = out.code == Option.Some(0)
+            let msg = format(
+                "carrot test packages/{} ({}) failed:\n{}\n{}",
+                pkg_name,
+                label,
+                strip_cr(out.stdout.as_str()),
+                strip_cr(out.stderr.as_str()),
+            )
+            self.check(ok, msg.as_str())
+            idx = idx + 1
+        }
+    }
+
+    fn run_in(&self, directory: str, args: &List<String>): ProcOut {
+        run_command(self.carrot.as_str(), args, directory, &self.envs, "", 1800)
+    }
+
+    fn build_driver(&mut self, work: str): bool {
+        let official = join_path(work, "packages")
+        copy_all(self.packages.as_str(), official.as_str())
+        self.official = official.clone()
+        self.envs = List<String>.from([
+            format("CARROT_HOME={}/home", work),
+            format("CARROT_PACKAGES={}", official),
+        ])
+        let app = join_path(work, "app")
+        self.app = app.clone()
+        write_text(join_path(app.as_str(), "carrot.toml").as_str(), self.manifest.as_str())
+        write_text(format("{}/src/main.ct", app).as_str(), self.program.as_str())
+        let args = List<String>.from(["build".to_string(), ".".to_string()])
+        let built = self.run_in(app.as_str(), &args)
+        let pkg_name = self.name.clone()
+        let build_msg = format(
+            "the {} driver did not build: {}",
+            pkg_name,
+            head_text(strip_cr(built.stderr.as_str()).as_str(), 600),
+        )
+        self.check(built.code == Option.Some(0), build_msg.as_str())
+        self.binary = executable_in(app.as_str(), self.driver_name.as_str())
+        let ok = is_file(self.binary.as_str())
+        self.check(ok, "`carrot build .` did not produce the driver")
+        ok
+    }
+
+    fn run_driver(&mut self, args: &List<String>): ProcOut {
+        run_command(self.binary.as_str(), args, self.app.as_str(), &self.envs, "", 1800)
+    }
+
+    fn compare_fixtures(&mut self, mode: str, folder: str, suffix: str, minimum: i64, label: str) {
+        let mut fixtures = List<String>.new()
+        match fs.read_dir(folder) {
+            Result.Ok(names) => {
+                for entry in names.iter() {
+                    if entry.ends_with(suffix) {
+                        fixtures.push(entry.clone())
+                    }
+                }
+            }
+            Result.Err(_) => {}
+        }
+        fixtures.sort()
+        self.check(
+            fixtures.len() as i64 >= minimum,
+            format("{} has too few fixtures ({}, wanted {})", label, fixtures.len(), minimum).as_str(),
+        )
+        for fixture in fixtures.iter() {
+            let base = fixture.get(0, fixture.len() - suffix.len()).unwrap()
+            let expected = join_path(folder, format("{}.expected", base).as_str())
+            let have_expected = is_file(expected.as_str())
+            self.check(have_expected, format("{}/{} has no .expected file", label, fixture).as_str())
+            if !have_expected {
+                continue
+            }
+            let path = join_path(folder, fixture.as_str())
+            let args = List<String>.from([mode.to_string(), path])
+            let result = self.run_driver(&args)
+            self.check(
+                result.code == Option.Some(0),
+                format(
+                    "{}/{} ended with status {}: {}",
+                    label,
+                    fixture,
+                    code_of(&result),
+                    head_text(strip_cr(result.stderr.as_str()).as_str(), 300),
+                ).as_str(),
+            )
+            let wanted = read_text(expected.as_str())
+            self.check(
+                strip_cr(result.stdout.as_str()).as_str() == wanted.as_str(),
+                format(
+                    "{}/{} printed {}..., expected {}...",
+                    label,
+                    fixture,
+                    head_text(result.stdout.as_str(), 120),
+                    head_text(wanted.as_str(), 120),
+                ).as_str(),
+            )
+        }
+    }
+
+    fn check_lock(&mut self, pinned: &List<String>) {
+        let pkg_name = self.name.clone()
+        let lock = read_text(join_path(self.app.as_str(), "carrot.lock").as_str())
+        self.check(lock.contains("source = \"official\""), "carrot.lock does not record the official source")
+        let mut names = List<String>.from([self.name.clone()])
+        for name in pinned.iter() {
+            names.push(name.clone())
+        }
+        for name in names.iter() {
+            self.check(
+                lock.contains(format("name = \"{}\"", name).as_str()),
+                format("carrot.lock does not pin `{}`", name).as_str(),
+            )
+            let sum = tree_checksum(join_path(self.official.as_str(), name.as_str()).as_str())
+            self.check(
+                lock.contains(format("checksum = \"{}\"", sum).as_str()),
+                format("carrot.lock does not pin the {} package's files", name).as_str(),
+            )
+        }
+        let locked_args = List<String>.from(["build".to_string(), ".".to_string(), "--locked".to_string()])
+        let locked = self.run_in(self.app.as_str(), &locked_args)
+        self.check(
+            locked.code == Option.Some(0),
+            format(
+                "`--locked` rejected the fresh lockfile: {}",
+                head_text(strip_cr(locked.stderr.as_str()).as_str(), 300),
+            ).as_str(),
+        )
+        let source = format("{}/{}/src/{}.ct", self.official, self.name, self.name)
+        let changed_text = format("{}\n// changed\n", read_text(source.as_str()))
+        write_text(source.as_str(), changed_text.as_str())
+        let changed = self.run_in(self.app.as_str(), &locked_args)
+        self.check(
+            changed.code == Option.Some(1),
+            format("`--locked` accepted a changed {} package (status {})", pkg_name, code_of(&changed)).as_str(),
+        )
+        self.check(
+            strip_cr(changed.stderr.as_str()).contains(
+                format(
+                    "`{}` is an official package whose files are not the ones carrot.lock pinned",
+                    pkg_name,
+                ).as_str(),
+            ),
+            format(
+                "`--locked` did not name the changed package: {}",
+                head_text(strip_cr(changed.stderr.as_str()).as_str(), 400),
+            ).as_str(),
+        )
+        let plain_args = List<String>.from(["build".to_string(), ".".to_string()])
+        let repinned = self.run_in(self.app.as_str(), &plain_args)
+        self.check(
+            repinned.code == Option.Some(0),
+            format(
+                "a plain build did not re-pin the changed package: {}",
+                head_text(strip_cr(repinned.stderr.as_str()).as_str(), 300),
+            ).as_str(),
+        )
+    }
+
+    /// The full lockfile section of the json/toml/csv-style checks (PKG15, PKG17): the pin, a fresh
+    /// `--locked` build, a mutated package refused by name without touching the manifests, a re-pin,
+    /// and a final `--locked` acceptance.
+    fn check_lock_full(&mut self, pkg: str) {
+        let app = self.app.clone()
+        let lock = read_text(format("{}/carrot.lock", app).as_str())
+        self.check(lock.contains("source = \"official\""), "carrot.lock does not record the official source")
+        let checksum = tree_checksum(format("{}/{}", self.official, pkg).as_str())
+        self.check(
+            lock.contains(format("checksum = \"{}\"", checksum).as_str()),
+            format("carrot.lock does not pin the {} package's files", pkg).as_str(),
+        )
+        let locked_args = List<String>.from(["build".to_string(), ".".to_string(), "--locked".to_string()])
+        let locked = self.run_in(app.as_str(), &locked_args)
+        self.check(
+            locked.code == Option.Some(0),
+            format(
+                "`--locked` rejected the fresh lockfile: {}",
+                head_text(strip_cr(locked.stderr.as_str()).as_str(), 300),
+            ).as_str(),
+        )
+        let before = snapshot_of(app.as_str())
+        let source_path = format("{}/{}/src/{}.ct", self.official, pkg, pkg)
+        write_text(source_path.as_str(), format("{}\n// changed\n", read_text(source_path.as_str())).as_str())
+        let changed = self.run_in(app.as_str(), &locked_args)
+        self.check(
+            changed.code == Option.Some(1),
+            format("`--locked` accepted a changed {} package (status {})", pkg, code_of(&changed)).as_str(),
+        )
+        self.check(
+            strip_cr(changed.stderr.as_str()).contains(
+                format("`{}` is an official package whose files are not the ones carrot.lock pinned", pkg).as_str(),
+            ),
+            format(
+                "`--locked` did not name the changed package: {}",
+                head_text(strip_cr(changed.stderr.as_str()).as_str(), 400),
+            ).as_str(),
+        )
+        self.check(
+            same_snapshot(&before, &snapshot_of(app.as_str())),
+            "`--locked` changed carrot.toml or carrot.lock",
+        )
+        let plain_args = List<String>.from(["build".to_string(), ".".to_string()])
+        let repinned = self.run_in(app.as_str(), &plain_args)
+        self.check(
+            repinned.code == Option.Some(0),
+            format(
+                "a plain build did not re-pin the changed package: {}",
+                head_text(strip_cr(repinned.stderr.as_str()).as_str(), 300),
+            ).as_str(),
+        )
+        let new_checksum = tree_checksum(format("{}/{}", self.official, pkg).as_str())
+        self.check(
+            read_text(format("{}/carrot.lock", app).as_str()).contains(
+                format("checksum = \"{}\"", new_checksum).as_str(),
+            ),
+            "the re-pin kept the old checksum",
+        )
+        let locked_again = self.run_in(app.as_str(), &locked_args)
+        self.check(
+            locked_again.code == Option.Some(0),
+            format(
+                "`--locked` rejected the re-pinned lockfile: {}",
+                head_text(strip_cr(locked_again.stderr.as_str()).as_str(), 300),
+            ).as_str(),
+        )
+    }
+    fn finish(&mut self, title: str): i32 {
+        println("Checked the {} ({} checks)", title, self.checks)
+        if report_problems(&self.problems, true) == 1 {
+            return 1
+        }
+        println("No problems.")
+        0
+    }
+}
+
+fn snapshot_of(app: str): (bool, String, bool, String) {
+    let toml_path = format("{}/carrot.toml", app)
+    let lock_path = format("{}/carrot.lock", app)
+    let toml_exists = is_file(toml_path.as_str())
+    let lock_exists = is_file(lock_path.as_str())
+    (
+        toml_exists,
+        if toml_exists { read_text(toml_path.as_str()) } else { String.new() },
+        lock_exists,
+        if lock_exists { read_text(lock_path.as_str()) } else { String.new() },
+    )
+}
+
+fn same_snapshot(a: &(bool, String, bool, String), b: &(bool, String, bool, String)): bool {
+    a.0 == b.0 && a.1.as_str() == b.1.as_str() && a.2 == b.2 && a.3.as_str() == b.3.as_str()
+}
+
+fn code_of(out: &ProcOut): String {
+    match out.code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn process_exit(code: i32) {
+    std.process.exit(code)
+}

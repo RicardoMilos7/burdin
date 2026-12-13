@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks the build tool's command surface (`spec/build-tool.md`, issue #338).
 
-Needs a built driver. CARROT selects it, like tests/run_tests.py.
+Needs a built driver. CARROT selects it, like tests/driver.
 
 What it checks:
   * the root `--help` is the golden command list: every command in scope, its summary, and the order;

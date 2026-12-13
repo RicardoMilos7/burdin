@@ -1,0 +1,68 @@
+use charset.{Encoding, ErrorMode, decode_with_bom_sniffing, sniff_bom}
+
+fn main() {
+    let args = env.args()
+    let mode = args[1]
+
+    if mode.as_str() == "decode" {
+        let label = args[2]
+        let path = args[3]
+        let expected_path = args[4]
+        let enc = Encoding.for_label(label.as_str()).unwrap()
+        let raw = fs.read(path.as_str()).unwrap()
+        let expected = io.read_to_string(expected_path.as_str()).unwrap()
+
+        // One-shot decode
+        let (decoded, had_err) = enc.decode(raw.as_slice())
+        assert(!had_err)
+        assert_eq(decoded, expected)
+
+        // Streaming 1-byte chunk decode
+        let mut dec = enc.new_decoder()
+        let mut streamed = String.new()
+        let mut i: usize = 0
+        while i < raw.len() {
+            let is_last = i + 1 == raw.len()
+            let err = dec.decode_to_string(raw[i..i + 1], &mut streamed, is_last).unwrap()
+            assert(!err)
+            i = i + 1
+        }
+        assert_eq(streamed, expected)
+
+        // Re-encode and decode round-trip
+        let (reencoded, enc_err) = enc.encode(expected.as_str())
+        assert(!enc_err)
+        let (rt, rt_err) = enc.decode(reencoded.as_slice())
+        assert(!rt_err)
+        assert_eq(rt, expected)
+        println("ok decode")
+    } else if mode.as_str() == "bom" {
+        let path = args[2]
+        let expected_name = args[3]
+        let expected_path = args[4]
+        let raw = fs.read(path.as_str()).unwrap()
+        let expected = io.read_to_string(expected_path.as_str()).unwrap()
+
+        let (text, enc, had_err) = decode_with_bom_sniffing(raw.as_slice(), Encoding.Windows1252)
+        assert(!had_err)
+        assert_eq(enc.name(), expected_name.as_str())
+        assert_eq(text, expected)
+        println("ok bom")
+    } else if mode.as_str() == "errors" {
+        // Fatal decode error on invalid UTF-8
+        let bad_utf8: [u8; 2] = [0xFF, 0xFE]
+        assert(Encoding.Utf8.decode_fatal(bad_utf8[0..2]).is_err())
+        let (_, had_err) = Encoding.Utf8.decode(bad_utf8[0..2])
+        assert(had_err)
+
+        // HTML numeric-escape mode on Windows-1252
+        let (html, html_err) = Encoding.Windows1252.encode_html("A😀B")
+        assert(html_err)
+        let (html_str, _) = Encoding.Utf8.decode(html.as_slice())
+        assert_eq(html_str.as_str(), "A&#128512;B")
+
+        // Fatal encode error on unmappable character
+        assert(Encoding.Windows1252.encode_fatal("A😀B").is_err())
+        println("ok errors")
+    }
+}

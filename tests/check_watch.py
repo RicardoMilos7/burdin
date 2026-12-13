@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks `carrot watch` and `--watch` (stage 3, issue #632, `spec/watch.md`).
 
-Needs a built driver. CARROT selects it, like tests/run_tests.py.
+Needs a built driver. CARROT selects it, like tests/driver.
 
 What it checks:
   * `carrot watch check <package>` runs once, then reruns when a source is edited to introduce an error and again

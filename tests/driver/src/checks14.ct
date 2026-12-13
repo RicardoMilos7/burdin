@@ -1,0 +1,291 @@
+use std.process
+use std.target.{Arch, Os, arch, os}
+
+// Driver-level checks, batch (issue #1446): websocket, profile_alloc, platform.
+
+use harness.{
+    find_carrot,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    write_text,
+}
+
+fn carrot_or_exit14(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code14(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+/// `check_websocket` (issue #575-era fixture check).
+fn check_websocket(_args: &List<String>): i32 {
+    let root = repo_root()
+    let packages = format("{}/packages", root)
+    let ws_pkg = format("{}/websocket", packages)
+    let carrot = carrot_or_exit14(root.as_str())
+    let envs = List<String>.from([format("CARROT_PACKAGES={}", packages)])
+    for flags in [List<String>.new(), List<String>.from(["--release".to_string()])] {
+        let mut args = List<String>.from(["test".to_string()])
+        for flag in flags.iter() {
+            args.push(flag.clone())
+        }
+        args.push(ws_pkg.clone())
+        let out = run_command(carrot.as_str(), &args, root.as_str(), &envs, "", 1800)
+        if out.code != Option.Some(0) {
+            let joined = if flags.is_empty() { String.new() } else { "--release".to_string() }
+            eprintln("FAIL: carrot test {} packages/websocket", joined)
+            eprintln("{}", strip_cr(out.stdout.as_str()))
+            eprintln("{}", strip_cr(out.stderr.as_str()))
+            return 1
+        }
+    }
+    let echo_expected = "text: echo: hello websocket\nbinary len: 4\nfragmented: echo: chunk-1 chunk-2\npong: ping-payload\nclosed: 1000 goodbye\n"
+    let echo_args = List<String>.from(["run".to_string(), format("{}/examples/echo_server", ws_pkg)])
+    let echo_out = run_command(carrot.as_str(), &echo_args, root.as_str(), &envs, "", 1800)
+    if echo_out.code != Option.Some(0) || strip_cr(echo_out.stdout.as_str()).as_str() != echo_expected {
+        eprintln("FAIL: echo_server example")
+        eprintln(
+            "expected:\n{}\ngot:\n{}\nstderr:\n{}",
+            echo_expected,
+            strip_cr(echo_out.stdout.as_str()),
+            strip_cr(echo_out.stderr.as_str()),
+        )
+        return 1
+    }
+    let chat_expected = "client1 protocol: chat.v1\nclient2 protocol: chat.v1\nclient1 got: [ack] alice: hi\nclient2 got: [ack] bob: hello\n"
+    let chat_args = List<String>.from(["run".to_string(), format("{}/examples/chat_broadcast", ws_pkg)])
+    let chat_out = run_command(carrot.as_str(), &chat_args, root.as_str(), &envs, "", 1800)
+    if chat_out.code != Option.Some(0) || strip_cr(chat_out.stdout.as_str()).as_str() != chat_expected {
+        eprintln("FAIL: chat_broadcast example")
+        eprintln(
+            "expected:\n{}\ngot:\n{}\nstderr:\n{}",
+            chat_expected,
+            strip_cr(chat_out.stdout.as_str()),
+            strip_cr(chat_out.stderr.as_str()),
+        )
+        return 1
+    }
+    println("check_websocket: all checks passed (debug/release tests + 2 examples)")
+    0
+}
+
+/// `check_profile_alloc` (issue #633).
+fn check_profile_alloc(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit14(root.as_str())
+    let fixture = "tests/profile_alloc/known_sites.ct".to_string()
+    let golden_txt = read_text(format("{}/tests/profile_alloc/known_sites.golden.txt", root).as_str())
+    let golden_folded = read_text(format("{}/tests/profile_alloc/known_sites.golden.folded", root).as_str())
+    let no_envs = List<String>.new()
+    let res = run_command(
+        carrot.as_str(),
+        &List<String>.from(["run".to_string(), "--profile-alloc".to_string(), fixture.clone()]),
+        root.as_str(),
+        &no_envs,
+        "",
+        1800,
+    )
+    if res.code != Option.Some(0) {
+        eprintln("FAIL: carrot run --profile-alloc exited with {}\n{}", code14(res.code), strip_cr(res.stderr.as_str()))
+        return 1
+    }
+    if strip_cr(res.stdout.as_str()).as_str() != "ok\n" {
+        eprintln("FAIL: unexpected stdout: {}", res.stdout)
+        return 1
+    }
+    let actual_txt = strip_cr(res.stderr.as_str())
+    if actual_txt.as_str() != golden_txt.as_str() {
+        eprintln("FAIL: text report mismatch\n--- expected ---\n{}\n--- actual ---\n{}", golden_txt, actual_txt)
+        return 1
+    }
+    let work = temp_dir()
+    let folded_path = format("{}/alloc.folded", work.path())
+    let res2 = run_command(
+        carrot.as_str(),
+        &List<String>.from(
+            ["run".to_string(), "--profile-alloc-flamegraph".to_string(), folded_path.clone(), fixture.clone()],
+        ),
+        root.as_str(),
+        &no_envs,
+        "",
+        1800,
+    )
+    if res2.code != Option.Some(0) {
+        eprintln(
+            "FAIL: --profile-alloc-flamegraph exited with {}\n{}",
+            code14(res2.code),
+            strip_cr(res2.stderr.as_str()),
+        )
+        return 1
+    }
+    let actual_folded = read_text(folded_path.as_str())
+    if actual_folded.as_str() != golden_folded.as_str() {
+        eprintln(
+            "FAIL: folded flamegraph mismatch\n--- expected ---\n{}\n--- actual ---\n{}",
+            golden_folded,
+            actual_folded,
+        )
+        return 1
+    }
+    let res3 = run_command(
+        carrot.as_str(),
+        &List<String>.from(["build".to_string(), "--profile-alloc".to_string(), fixture]),
+        root.as_str(),
+        &no_envs,
+        "",
+        1800,
+    )
+    if res3.code == Option.Some(0) {
+        eprintln("FAIL: `carrot build --profile-alloc` should fail")
+        return 1
+    }
+    println("check_profile_alloc: all checks passed")
+    0
+}
+
+/// `check_platform` (issue #17): the emitted IR names the host triple and the linked
+/// executable's `usize`/`isize` are 64-bit.
+fn check_platform(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = find_carrot(root.as_str())
+    if carrot.len() == 0 {
+        eprintln("error: compiler driver not found. Build it first or set CARROT=/path/to/carrot")
+        return 2
+    }
+    let (system, machine, expected_arch, expected_os) = host_expectations()
+    let mut problems = List<String>.new()
+    let exe_name = if os == Os.Windows { "host.exe" } else { "host" }
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let host_program: str = embed("programs/platform_host.txt")
+    write_text(format("{}/host.ct", work_path).as_str(), host_program)
+    let no_envs = List<String>.new()
+    let build_args = List<String>.from([
+        "build".to_string(),
+        format("{}/host.ct", work_path),
+        "--emit-ir".to_string(),
+        format("{}/host.ll", work_path),
+        "-o".to_string(),
+        format("{}/{}", work_path, exe_name),
+    ])
+    let built = run_command(carrot.as_str(), &build_args, root.as_str(), &no_envs, "", 1800)
+    if built.code != Option.Some(0) {
+        eprintln("error: the compiler could not build for {}/{}", system, machine)
+        print("{}{}", strip_cr(built.stdout.as_str()), strip_cr(built.stderr.as_str()))
+        return 1
+    }
+    let mut triple = String.new()
+    for line in text_lines(read_text(format("{}/host.ll", work_path).as_str()).as_str()) {
+        if line.starts_with("target triple = \"") {
+            match line.get(17, line.len()).unwrap().find('"') {
+                Option.Some(at) => {
+                    triple = line.get(17, 17 + at).unwrap().to_string()
+                    break
+                }
+                Option.None => {}
+            }
+        }
+    }
+    if triple.len() == 0 {
+        problems.push("the emitted IR has no target triple".to_string())
+    } else {
+        if !triple.starts_with(format("{}-", expected_arch).as_str()) {
+            problems.push(
+                format("IR triple '{}' does not start with the host arch '{}'", triple, expected_arch),
+            )
+        }
+        if !triple.contains(expected_os) {
+            if triple.contains("apple-darwin") || triple.contains("apple-macos") {
+                if expected_os.as_str() != "apple-darwin" {
+                    problems.push(format("IR triple '{}' is not a {} target", triple, expected_os))
+                }
+            } else {
+                problems.push(format("IR triple '{}' is not a {} target", triple, expected_os))
+            }
+        }
+    }
+    let mut linker_target = String.new()
+    let link1 = run_command(
+        "cc",
+        &List<String>.from(["--print-target-triple".to_string()]),
+        root.as_str(),
+        &no_envs,
+        "",
+        1800,
+    )
+    let link_out = if link1.code == Option.Some(0) {
+        link1
+    } else {
+        run_command("cc", &List<String>.from(["-dumpmachine".to_string()]), root.as_str(), &no_envs, "", 1800)
+    }
+    if link_out.code == Option.Some(0) {
+        linker_target = link_out.stdout.trim().to_string()
+    }
+    if linker_target.len() > 0 && !linker_target.starts_with(format("{}-", expected_arch).as_str()) {
+        problems.push(
+            format("the linker cc targets '{}', not the host arch '{}'", linker_target, expected_arch),
+        )
+    }
+    let ran = run_command(
+        format("{}/{}", work_path, exe_name).as_str(),
+        &List<String>.new(),
+        root.as_str(),
+        &no_envs,
+        "",
+        1800,
+    )
+    let got = trim_trailing_newlines(strip_cr(ran.stdout.as_str()).as_str())
+    let want = "18446744073709551615\n9223372036854775807"
+    if ran.code != Option.Some(0) {
+        problems.push("the built program did not run on the host".to_string())
+    } else if got.as_str() != want {
+        problems.push(format("usize/isize are not 64-bit: expected '{}', got '{}'", want, got))
+    }
+    println("Checked host {}/{} (triple {}).", system, machine, triple)
+    if report_problems(&problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+fn trim_trailing_newlines(text: str): String {
+    let mut end = text.len()
+    while end > 0 && text.as_bytes()[end - 1] == 10 {
+        end = end - 1
+    }
+    text.get(0, end).unwrap().to_string()
+}
+
+fn host_expectations(): (String, String, String, String) {
+    if os == Os.MacOs {
+        if arch == Arch.Aarch64 {
+            return ("Darwin".to_string(), "arm64".to_string(), "arm64".to_string(), "apple-darwin".to_string())
+        }
+        return ("Darwin".to_string(), "x86_64".to_string(), "x86_64".to_string(), "apple-darwin".to_string())
+    }
+    if os == Os.Linux {
+        if arch == Arch.Aarch64 {
+            return ("Linux".to_string(), "aarch64".to_string(), "aarch64".to_string(), "linux".to_string())
+        }
+        return ("Linux".to_string(), "x86_64".to_string(), "x86_64".to_string(), "linux".to_string())
+    }
+    if arch == Arch.Aarch64 {
+        return ("Windows".to_string(), "ARM64".to_string(), "aarch64".to_string(), "windows".to_string())
+    }
+    ("Windows".to_string(), "AMD64".to_string(), "x86_64".to_string(), "windows".to_string())
+}

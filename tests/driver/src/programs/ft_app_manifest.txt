@@ -1,0 +1,12 @@
+[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+greet = { path = "../greet", default-features = false, features = ["loud"] }
+extra = { path = "../extra", optional = true }
+
+[features]
+default = ["fast"]
+fast = ["dep:extra"]
+slow = ["greet/polite"]

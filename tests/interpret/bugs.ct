@@ -1,4 +1,4 @@
-// One test per class of memory error the strict checks find, each at the line `tests/check_interpret.py` expects
+// One test per class of memory error the strict checks find, each at the line `carrot_test_driver check_interpret` expects
 // (spec/test-runner.md, IN2-IN5). A compiled run needs a sanitizer for most of these; the interpreter finds them
 // with no runtime and points at the line that did it.
 

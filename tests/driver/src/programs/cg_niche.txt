@@ -1,0 +1,15 @@
+struct Slot {
+    v: Option<Heap<i32>>
+}
+fn score(slot: &Slot): i32 {
+    match slot.v {
+        Option.Some(h) => (*h).clone(),
+        Option.None => 2,
+    }
+}
+fn main() {
+    let some = Slot { v: Option.Some(Heap.new(3)) }
+    let none = Slot { v: Option.None }
+    let cloned = Slot { v: some.v.clone() }
+    println("{score(&some) + score(&none) + score(&cloned)}")
+}

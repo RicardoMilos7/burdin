@@ -1,0 +1,162 @@
+use std.process
+
+// Fixture-package checks, sixth batch (issue #1446): config, args.
+
+use harness.{Checker, find_carrot, is_file, repo_root, run_command, run_command_r, strip_cr, temp_dir, write_text}
+
+fn carrot_or_exit11(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code11(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+/// `check_config` (issue #542).
+fn check_config(_args: &List<String>): i32 {
+    let program: str = embed("programs/config.txt")
+    let root = repo_root()
+    let fixtures = format("{}/tests/config", root)
+    let mut checker = Checker.new()
+    let carrot = carrot_or_exit11(root.as_str())
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    write_text(
+        format("{}/carrot.toml", work_path).as_str(),
+        "[package]\nname = \"configcheck\"\nversion = \"0.1.0\"\nedition = \"2027\"\n",
+    )
+    write_text(format("{}/src/main.ct", work_path).as_str(), program)
+    let envs = List<String>.from([format("CARROT_PACKAGES={}/packages", root)])
+    let exe = format("{}/configcheck", work_path)
+    let build_args = List<String>.from(["build".to_string(), "-o".to_string(), exe.clone()])
+    let build = run_command(carrot.as_str(), &build_args, work_path.as_str(), &envs, "", 1800)
+    checker.check(
+        build.code == Option.Some(0),
+        format(
+            "carrot build failed:\n{}\n{}",
+            strip_cr(build.stdout.as_str()),
+            strip_cr(build.stderr.as_str()),
+        ).as_str(),
+    )
+    if build.code != Option.Some(0) {
+        for problem in checker.problems.iter() {
+            eprintln("FAIL: {}", problem)
+        }
+        return 1
+    }
+    let exe_path = if is_file(exe.as_str()) { exe.clone() } else { format("{}.exe", exe) }
+    // Each mode: (args after the mode, expected stdout or provenance needles)
+    let defaults = run_config_mode(
+        &mut checker,
+        exe_path.as_str(),
+        &List<String>.from(["defaults".to_string(), fixtures.clone()]),
+        work_path.as_str(),
+        &envs,
+    )
+    checker.check(
+        defaults.as_str() == "default-app|false||127.0.0.1|8080|2",
+        format("defaults mismatch: got '{}'", defaults).as_str(),
+    )
+    let layered = run_config_mode(
+        &mut checker,
+        exe_path.as_str(),
+        &List<String>.from(["layered".to_string(), fixtures.clone()]),
+        work_path.as_str(),
+        &envs,
+    )
+    checker.check(
+        layered.as_str() == "toml-app|true|base,toml,json,yaml|192.168.1.5|9200|32",
+        format("layered mismatch: got '{}'", layered).as_str(),
+    )
+    let bad_toml = run_config_mode(
+        &mut checker,
+        exe_path.as_str(),
+        &List<String>.from(["bad_toml".to_string(), fixtures.clone()]),
+        work_path.as_str(),
+        &envs,
+    )
+    checker.check(
+        bad_toml.contains("server.listen_port") && bad_toml.contains("bad_port.toml") && bad_toml.contains("line 4"),
+        format("bad_toml error missing provenance: '{}'", bad_toml).as_str(),
+    )
+    let bad_json = run_config_mode(
+        &mut checker,
+        exe_path.as_str(),
+        &List<String>.from(["bad_json".to_string(), fixtures.clone()]),
+        work_path.as_str(),
+        &envs,
+    )
+    checker.check(
+        bad_json.contains("server.listen_port") && bad_json.contains("bad_port.json") && bad_json.contains("line 4"),
+        format("bad_json error missing provenance: '{}'", bad_json).as_str(),
+    )
+    let bad_env = run_config_mode(
+        &mut checker,
+        exe_path.as_str(),
+        &List<String>.from(["bad_env".to_string(), fixtures.clone()]),
+        work_path.as_str(),
+        &envs,
+    )
+    checker.check(
+        bad_env.contains("server.listen_port") && bad_env.contains("APP_SERVER__LISTEN_PORT"),
+        format("bad_env error missing provenance: '{}'", bad_env).as_str(),
+    )
+    let bad_cli = run_config_mode(
+        &mut checker,
+        exe_path.as_str(),
+        &List<String>.from(["bad_cli".to_string(), fixtures.clone()]),
+        work_path.as_str(),
+        &envs,
+    )
+    checker.check(
+        bad_cli.contains("server.listen_port") && bad_cli.contains("--port"),
+        format("bad_cli error missing provenance: '{}'", bad_cli).as_str(),
+    )
+    let watch_file = format("{}/watch.toml", work_path)
+    write_text(watch_file.as_str(), "name = \"init\"\n[server]\nlisten_port = 5555\n")
+    let watched = run_config_mode(
+        &mut checker,
+        exe_path.as_str(),
+        &List<String>.from(["watch".to_string(), fixtures, watch_file]),
+        work_path.as_str(),
+        &envs,
+    )
+    let expected_watch = "initial:5555\nunchanged:true\nreloaded:reloaded|7777\nfailed:true\npreserved:7777"
+    checker.check(
+        watched.as_str() == expected_watch,
+        format("watch mismatch:\ngot:\n{}\nexpected:\n{}", watched, expected_watch).as_str(),
+    )
+    if !checker.problems.is_empty() {
+        for problem in checker.problems.iter() {
+            eprintln("FAIL: {}", problem)
+        }
+        eprintln("check_config: {} failure(s) out of {} checks", checker.problems.len(), checker.checks)
+        return 1
+    }
+    println("check_config: {} checks passed", checker.checks)
+    0
+}
+
+fn run_config_mode(checker: &mut Checker, exe: str, args: &List<String>, cwd: str, envs: &List<String>): String {
+    let out = run_command_r(exe, args, cwd, envs, &List<String>.new(), "", 1800)
+    let mut shown = String.new()
+    for (index, arg) in args.iter().enumerate() {
+        if index > 0 {
+            shown.push_str(", ")
+        }
+        shown.push_str(format("'{}'", arg).as_str())
+    }
+    checker.check(
+        out.code == Option.Some(0),
+        format("mode ({}) failed (rc={}): {}", shown, code11(out.code), strip_cr(out.stderr.as_str())).as_str(),
+    )
+    out.stdout.trim().to_string()
+}

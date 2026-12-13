@@ -1,0 +1,12 @@
+fn main() {
+    if build.profile == Profile.Custom {
+        println("custom {build.profile_name}")
+    } else {
+        println("built-in {build.profile_name}")
+    }
+    if build.debug {
+        println("debug")
+    } else {
+        println("no debug")
+    }
+}

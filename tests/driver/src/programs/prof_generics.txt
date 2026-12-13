@@ -1,0 +1,14 @@
+fn spin<T>(seed: i64, iters: i64): i64 {
+    let mut acc: i64 = seed
+    let mut i: i64 = 0
+    while i < iters {
+        acc = (acc * 1664525 + 1013904223) ^ i
+        i += 1
+    }
+    return acc
+}
+
+fn main() {
+    let r = spin<i64>(1, 80_000_000)
+    println("{r}")
+}

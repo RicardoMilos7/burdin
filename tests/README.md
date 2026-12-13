@@ -55,15 +55,15 @@ tests/
                        it with `http = true`), run against a scripted server in the same program (spec/http-client.md)
   s3_math/             stage 3: the `math` package (spec/math.md): `compile_shape` (E0003 for mismatched matrix
                        shapes); its end-to-end and panic cases are `test` items in `packages/math/src/math.ct`, and its
-                       about 2,400 known-answer cases are in `tests/math/` and run by `tests/check_math.py`
+                       about 2,400 known-answer cases are in `tests/math/` and run by `carrot_test_driver check_math`
   s3_compress/         stage 3: the `compress` package (spec/compress.md): `streams` (vectors from the reference
                        encoders, every encoder and streaming writer, the checksums' published answers, and damage)
                        and `decode_only` (E0002 for an encoder a decode-only format does not have); its fixtures are in
-                       `tests/compress/` and run by `tests/check_compress.py`
+                       `tests/compress/` and run by `carrot_test_driver check_compress`
   s3_archive/          stage 3: the `archive` package (spec/archive.md): `roundtrip` (ZIP and tar written and read,
                        a `.tar.gz` through compress, a RAR 5 archive, and unsafe paths refused) and `read_only` (E0002:
                        RAR is written stored, so its options have no compression level); its archives from the reference tools are in `tests/archive/` and run
-                       by `tests/check_archive.py`
+                       by `carrot_test_driver check_archive`
   s3_tls/              stage 3: the `tls` package (spec/tls.md): `s3_tls/link` (the package's manifest links the system
                        OpenSSL 3 and a client runs over memory BIOs) and `s3_tls/conformance` (certificates, keys, and
                        configurations, then clients and servers in one process over 127.0.0.1: verification, versions,
@@ -75,7 +75,7 @@ tests/
                        through a pool, and the postgres and mysql drivers against scripted servers in the same program
                        (logins with known password hashes, the extended protocol and its statement cache, result sets,
                        and errors); needs the SQLite library (`libsqlite3-dev`); the live tests against real servers
-                       are `tests/db_live/` and run by `tests/check_databases.py`
+                       are `tests/db_live/` and run by `carrot_test_driver check_databases`
   target_typing/       target-typed initializers `.name`, `.name(args)`, and `.{ ... }`, whose type is the expected type
                        of their position (spec/target-typing.md): run and compile-fail programs
   edition2027/         edition 2027's reference parameters (spec/reference-parameters.md, BP1-BP14): `x: T` owns, `&T` and
@@ -106,7 +106,7 @@ Directives are line comments at any position in the root file.
 | `//@ test-compile-fail` | Like `compile-fail`, but the package is compiled in test mode (`carrot test`), so diagnostics inside `test` items and their attributes are reported. |
 | `//~ E0000` | At the end of a line: that line must carry that diagnostic. Several markers per file are allowed. |
 | `//@ carrot-test passed=N failed=M` | Run `carrot test` on the package. Counts must match. |
-| `//@ carrot-test passed=N failed=M ignored=I` | The same, with I tests marked `[ignore]`. `tests/check_tests.py` checks that N + M + I is the number of `test` items the file or package declares, so a test that is dropped or not discovered fails before anything runs. |
+| `//@ carrot-test passed=N failed=M ignored=I` | The same, with I tests marked `[ignore]`. `carrot_test_driver check_tests` checks that N + M + I is the number of `test` items the file or package declares, so a test that is dropped or not discovered fails before anything runs. |
 | `//@ failed-test: name` | That test must be reported as failed. May repeat. |
 | `//@ bench-compile-fail` | Like `compile-fail`, but the package is compiled in bench mode (`carrot bench`), so diagnostics inside `bench` items are reported (`spec/bench.md`). |
 | `//@ carrot-bench measured=N failed=M` | Run `carrot bench` on the package. Counts must match. |
@@ -126,7 +126,7 @@ Directives are line comments at any position in the root file.
 | `//@ fixed-error: E0000` | With `suggest`: one error the copy with the suggestions applied still reports. May repeat. Without any, the copy must check cleanly. |
 
 A file with no directive is outside the suite. The fixtures under `tests/interpret/` are like that: they are read
-by `tests/check_interpret.py`, and their `//~ interpret-error: <text>` markers name the line and message a
+by `carrot_test_driver check_interpret`, and their `//~ interpret-error: <text>` markers name the line and message a
 `carrot test --interpret` run must report (`spec/test-runner.md`, IN2-IN5). The conformance runner ignores them, as
 it ignores `tests/sanitize/` and `tests/fuzz/`.
 
@@ -142,15 +142,15 @@ stopping at the first error) and no others. The `test` item's attributes (`[igno
 The tests of the standard library and of the official packages live in their sources, next to the code they test:
 the tests of `List` are `test` items at the end of `std/src/list.ct`, the time types' are in `std/src/time.ct`, and the
 `regex` package's are in `packages/regex/src/regex.ct` (issues #940 and #941). A test's helpers are `priv`.
-`tests/check_source_tests.py` copies `std/` and each `packages/<name>/` to a temporary directory and runs their `test`
+`carrot_test_driver check_source_tests` copies `std/` and each `packages/<name>/` to a temporary directory and runs their `test`
 items with `carrot test`, in debug and with `--release`, under the checking allocator; it also fails when a test is
-not discovered. The doc examples are checked by `tests/check_std_docs.py` and the package scripts instead.
+not discovered. The doc examples are checked by `carrot_test_driver check_std_docs` and the package scripts instead.
 
 ```
-python3 tests/check_source_tests.py              # std and every official package that has tests
-python3 tests/check_source_tests.py std regex    # only these
-python3 tests/check_source_tests.py --release    # optimized
-python3 tests/check_source_tests.py --list       # the test count of each library
+target/carrot_test_driver check_source_tests              # std and every official package that has tests
+target/carrot_test_driver check_source_tests std regex    # only these
+target/carrot_test_driver check_source_tests --release    # optimized
+target/carrot_test_driver check_source_tests --list       # the test count of each library
 ```
 
 Most of the run-and-compare programs of `m24_stdlib`, `s3_serialize`, `s3_math`, `s3_crypto`, and `s3_regex` became
@@ -194,11 +194,11 @@ The rules for a conversion:
   and the `carrot test` fixtures that test the runner stay as they are.
 - The converted program is deleted in the same change, so nothing is checked twice.
 - The `run` programs of `m17_arguments`, `m19_operators`, `m20_const`, and `m21_reflect` also feed
-  `tests/check_inspect.py`, which expands each one, compiles the expansion, and compares its output with the
+  `carrot_test_driver check_inspect`, which expands each one, compiles the expansion, and compares its output with the
   program's. They stay programs until that check reads unit packages too.
 
 The folders with a unit package. *All* means every `run` and `run-abort` program has moved, so
-`tests/check_tests.py` reports a program left in the folder that has no `keep-run` reason; *new tests* means the
+`carrot_test_driver check_tests` reports a program left in the folder that has no `keep-run` reason; *new tests* means the
 package holds new tests while the folder's programs have not moved yet.
 
 | Folder | Unit package | Programs moved |
@@ -236,31 +236,35 @@ repeated stress runs; the rest of those folders moved into the std sources.
 
 ## Running the tests
 
+The conformance runner is a Carrot program (`tests/driver/`, issue #1446). Build it once after building
+the compiler, then invoke the binary (no Python needed for the suite or the ported checks):
+
 ```
-python3 tests/run_tests.py                # every test, debug profile (python on Windows)
-python3 tests/run_tests.py m05 m06        # only paths containing m05 or m06
-python3 tests/run_tests.py -v drop_order  # show diffs and compiler output for failures
-python3 tests/run_tests.py --release      # release profile (skips debug-only tests)
-python3 tests/run_tests.py --list         # list tests and their kinds
-python3 tests/run_tests.py -j 4           # four tests at a time (default: CPU count, at most 8)
-python3 tests/run_tests.py -n 20 s2_channels/stress   # run each selected test 20 times; one failing run fails it
-CARROT=/path/to/carrot python3 tests/run_tests.py  # choose the compiler driver
-python3 tests/check_tests.py              # check directives and error codes (no compiler needed)
-python3 tests/check_e9000.py              # check the E9000 audit and its milestone owners (no compiler needed)
-python3 tests/check_ci.py                 # check the CI workflow and the Rust toolchain pin (no compiler needed)
-python3 tests/check_platform.py           # check the host triple and 64-bit isize/usize (needs a built driver)
-python3 tests/check_platform_support.py   # check the platform support page against CI and binary-safe output (needs a built driver)
-python3 tests/check_docs.py               # check documentation links and the driver contract (needs a built driver)
-python3 tests/check_skill.py              # check the agent skill's code blocks against the compiler (needs a built driver)
-python3 tests/check_deps.py               # dependency, pin, and license audit (no compiler needed)
+target/ci/carrot build tests/driver -o target/carrot_test_driver
+target/carrot_test_driver                # every test, debug profile
+target/carrot_test_driver m05 m06        # only paths containing m05 or m06
+target/carrot_test_driver -v drop_order  # show diffs and compiler output for failures
+target/carrot_test_driver --release      # release profile (skips debug-only tests)
+target/carrot_test_driver --list         # list tests and their kinds
+target/carrot_test_driver -j 4           # four tests at a time (default: CPU count, at most 8)
+target/carrot_test_driver -n 20 s2_channels/stress   # run each selected test 20 times; one failing run fails it
+CARROT=/path/to/carrot target/carrot_test_driver  # choose the compiler driver
+target/carrot_test_driver check_tests              # check directives and error codes (no compiler needed)
+target/carrot_test_driver check_e9000              # check the E9000 audit and its milestone owners (no compiler needed)
+target/carrot_test_driver check_ci                 # check the CI workflow and the Rust toolchain pin (no compiler needed)
+target/carrot_test_driver check_platform           # check the host triple and 64-bit isize/usize (needs a built driver)
+target/carrot_test_driver check_platform_support   # check the platform support page against CI and binary-safe output (needs a built driver)
+target/carrot_test_driver check_docs               # check documentation links and the driver contract (needs a built driver)
+target/carrot_test_driver check_skill              # check the agent skill's code blocks against the compiler (needs a built driver)
+target/carrot_test_driver check_deps               # dependency, pin, and license audit (no compiler needed)
 python3 tests/check_debug_info.py         # -g: DWARF, line table, and a gdb breakpoint when gdb is installed
-python3 tests/check_codegen_opt.py        # drop-flag elimination, bounds-check elision, shared glue
-python3 tests/check_build_flags.py        # --version, --strip's budget, --lto, and PGO
-python3 tests/check_parallel.py           # parallel parsing and deterministic diagnostics
+target/carrot_test_driver check_codegen_opt        # drop-flag elimination, bounds-check elision, shared glue
+target/carrot_test_driver check_build_flags        # --version, --strip's budget, --lto, and PGO
+target/carrot_test_driver check_parallel           # parallel parsing and deterministic diagnostics
 python3 tests/check_diagnostics.py        # check color, width, formats, error limits, and ordering (needs a built driver)
-python3 tests/check_error_docs.py         # check the error-code reference and `carrot explain` (needs a built driver)
+target/carrot_test_driver check_error_docs         # check the error-code reference and `carrot explain` (needs a built driver)
 python3 tests/check_test_runner.py        # check `carrot test` attributes, parallelism, output, isolation, discovery
-python3 tests/check_build_scripts.py      # check build-script caching, declared inputs, --emit-deps, and bindgen
+target/carrot_test_driver check_build_scripts      # check build-script caching, declared inputs, --emit-deps, and bindgen
 python3 tests/check_check.py              # check `carrot check`: fixtures and goldens, the conformance suite, no codegen
 ```
 
@@ -277,18 +281,34 @@ and macOS),
 (`m02_basics/panic_flushes_stdout.ct`, `m09_stdlib/exit_code.ct`). The flags and code-generation effects have the
 four scripts above: they read the `--emit-ir` text (drop flags, bounds checks, glue) and compare parallel and
 sequential diagnostics. `CARROT_JOBS=1` forces sequential parsing for a comparison; the default is the machine's
-parallelism. `tests/check_parallel.py` also checks parallel code generation: the same executable with any `-j`, and
+parallelism. `carrot_test_driver check_parallel` also checks parallel code generation: the same executable with any `-j`, and
 the code-generation-heavy milestones with `CARROT_CODEGEN_UNITS=8`, which splits every program into eight units.
-`CARROT_CODEGEN_UNITS=8 python3 tests/run_tests.py` runs the whole suite that way.
+`CARROT_CODEGEN_UNITS=8 target/carrot_test_driver` runs the whole suite that way.
 
-The runner finds the driver in `CARROT`, then `target/{debug,release}/carrot`, then `PATH`. See the
+The runner finds the compiler driver in `CARROT`, then `target/{ci,debug,release}/carrot`, then `PATH`. See the
 [README command overview](../README.md#everyday-commands) for `carrot build`, `carrot run`, and `carrot test`.
-The runner expects the behavior summarized at the top of `run_tests.py`: diagnostics as
+The runner expects the driver contract summarized at the top of `tests/driver/src/runner.ct`: diagnostics as
 `path:LINE:COL: error[E0000]: message`, and a `test result: N passed, M failed` line plus `FAIL <name>` lines from
 `carrot test`. If the real driver differs, change the section marked in that file. The exit code is 0 only when every
-test passes. All the scripts under `tests/` are Python 3 (invoke them with `python3` on Unix and `python` on Windows).
-The runner runs tests in parallel by default; `-j N` sets the worker count, and results are printed in the same order
-either way.
+test passes. The runner runs tests in parallel by default; `-j N` sets the worker count, and results are printed in
+the same order either way.
+
+### The Python scripts that remain (issue #1446)
+
+The migration ports the harness in slices; per file, what remains and why (the full-suite verdicts above do
+not depend on any of these):
+
+| Python | Why it stays for now |
+| --- | --- |
+| `tests/check_*.py` (most of them) | Black-box checks of the driver's commands and of the official packages, not yet ported; they share `tests/harness.py`, which stays until the last one is ported. Each port deletes its script and moves its CI step to the driver, like `check_ci`, `check_deps`, `check_e9000`, `check_unit_tests`, `check_html`, `check_markdown`, `check_template`, and `check_source_tests` already have. |
+| `carrot_test_driver check_tests`, `carrot_test_driver gen_int_std`, `carrot_test_driver gen_atomic_std` | The directive validator imports the two std generators, so all three move together; the generators' templates still have to be transcribed to Carrot. |
+| `tests/*/regenerate.py`, `tests/encoding/reference.py` | Fixture generators that wrap external reference tools (OpenSSL, Info-ZIP/7-Zip/GNU tar, Python's `hashlib`/`zlib`): they produce committed fixtures and are not needed to run the suite. Each is replaced only with its fixture set. |
+| `tests/fuzz.py` | The long fuzzing-session driver for the scheduled CI job. |
+| `tests/build_release.py`, `tests/jsonschema_lite.py` | The release packager and a JSON-schema helper for the checks that validate diagnostic output. |
+| `tests/harness.py` | Shared by every Python check above; deleted with the last of them. |
+
+`tests/run_tests.py`, `tests/pkgcheck.py`, `carrot_test_driver bench_regression`, and the checks named in
+the first row are Carrot now (`tests/driver/src/`); their old names appear only in `git log`.
 
 ## Benchmarks
 
@@ -300,7 +320,7 @@ cargo bench -p carrot_bench -- --smoke            # the time budgets CI runs
 cargo bench -p carrot_bench -- lex                # only cases whose name contains `lex`
 cargo bench -p carrot_bench -- --save bench.txt   # record the medians as a baseline
 cargo bench -p carrot_bench -- --baseline bench.txt   # compare; exit 1 when a case is over the threshold
-python3 tests/bench_regression.py         # the advisory check CI runs
+target/carrot_test_driver bench_regression         # the advisory check CI runs
 ```
 
 `crates/carrot_bench` generates its inputs, so a size is the only parameter of a measurement. A baseline is a
@@ -313,7 +333,7 @@ platform.
 ## Dependencies and licenses
 
 [`dependencies.txt`](dependencies.txt) is the reviewed record of every external crate: one
-`name<TAB>version<TAB>license<TAB>why` line per crate in `Cargo.lock`. `tests/check_deps.py` fails when the
+`name<TAB>version<TAB>license<TAB>why` line per crate in `Cargo.lock`. `carrot_test_driver check_deps` fails when the
 lockfile and the record disagree, when a crate has no checksum, when a direct requirement is not an exact
 `=x.y.z` pin, or when a license is outside the permissive policy stated at the top of that file. It also
 re-reads each crate's license and proves the lockfile is current with `cargo metadata --locked --offline`;
@@ -324,11 +344,11 @@ every CI job sets, after `cargo build`). The policy and the review are
 ## Error codes
 
 The registry the tests use. The compiler adopts these numbers (or the tests are updated). Every code also has a
-user-facing entry in [the error-code reference](../docs/error-codes.md), which `tests/check_error_docs.py` checks
+user-facing entry in [the error-code reference](../docs/error-codes.md), which `carrot_test_driver check_error_docs` checks
 against this table and whose examples it compiles; `carrot explain <code>` prints the entry.
 
 `E9000` is not a registry code: it means "not implemented in this compiler yet". Every remaining site is assigned
-to a milestone in [`spec/e9000-audit.md`](../spec/e9000-audit.md), and `tests/check_e9000.py` fails when a site is
+to a milestone in [`spec/e9000-audit.md`](../spec/e9000-audit.md), and `carrot_test_driver check_e9000` fails when a site is
 unassigned, stale, or owned by a milestone that has shipped.
 
 | Code | Meaning |
@@ -446,20 +466,20 @@ are registered above.
 
 Every code in the registry above needs a `//~` marker in at least one conformance test. A code that cannot be
 witnessed by a compile-fail test (for example, a rule only a passing test can show) is listed here with the reason;
-`tests/check_tests.py` fails when a registered code is in neither place, and when a row
+`carrot_test_driver check_tests` fails when a registered code is in neither place, and when a row
 here names an unknown code, a code that already has a test, or no reason.
 
 | Code | Why it has no compile-fail test |
 | --- | --- |
 | E0215 | A warning, so compilation continues. `m18_extension/shadowed_method.ct`, `shadowed_builtin_method.ct`, and `shadowed_interface_method.ct` assert it with `//@ stderr: warning[E0215]`. |
-| E0263 | Reported by `carrot bindgen --export`, which checks a package after the compiler is done; the conformance runner only builds and runs programs. `tests/check_bindgen.py` runs the fixture in `tests/bindgen/export_invalid` and checks every report. |
-| E0265 | Reported by `carrot build` and `carrot check` from the package's manifest, before any source is checked for a library (spec/library.md, LB1 and LB4). The conformance runner builds programs, not library packages. `tests/check_library.py` runs the fixtures in `tests/library/with_main` and the invalid manifests and checks every report. |
-| E0301 | A warning, so compilation continues. `m24_stdlib/unimplemented_deprecated` asserts it with `//@ stderr: warning[E0301]`, and `tests/check_fix.py` migrates a package that uses the deprecated form. At edition 2026 it is also the deprecation of the parameter and receiver conventions and of the call sites edition 2027 changes (`edition2027/deprecated_2026`, `edition2027/deprecated_2026_receivers`, `tests/fix/migrate_2027`). |
+| E0263 | Reported by `carrot bindgen --export`, which checks a package after the compiler is done; the conformance runner only builds and runs programs. `carrot_test_driver check_bindgen` runs the fixture in `tests/bindgen/export_invalid` and checks every report. |
+| E0265 | Reported by `carrot build` and `carrot check` from the package's manifest, before any source is checked for a library (spec/library.md, LB1 and LB4). The conformance runner builds programs, not library packages. `carrot_test_driver check_library` runs the fixtures in `tests/library/with_main` and the invalid manifests and checks every report. |
+| E0301 | A warning, so compilation continues. `m24_stdlib/unimplemented_deprecated` asserts it with `//@ stderr: warning[E0301]`, and `carrot_test_driver check_fix` migrates a package that uses the deprecated form. At edition 2026 it is also the deprecation of the parameter and receiver conventions and of the call sites edition 2027 changes (`edition2027/deprecated_2026`, `edition2027/deprecated_2026_receivers`, `tests/fix/migrate_2027`). |
 
 ### Codes with suggestions
 
 The diagnostics that carry a suggestion (`spec/fix.md`, FX1 and FX12), and what it does. Every code here needs at
-least one `//@ suggest:` test, and every code in a `//@ suggest:` directive must be here; `tests/check_tests.py`
+least one `//@ suggest:` test, and every code in a `//@ suggest:` directive must be here; `carrot_test_driver check_tests`
 checks both. A machine-applicable suggestion is one `carrot fix` applies on its own.
 
 | Code | Suggestion | Applicability | Tests |
@@ -857,7 +877,7 @@ deliberately differs is recorded below.
 The counts in the table are the 134 tests issue #20 reviewed, a snapshot from 2026-11-14. Issue #21 then added the
 decision tests in the next section, and later issues added more to the same folders, so the table is not the current
 count. The current stage 0 count is 294: the tests in folders `m01_*` through `m11_*`, every kind (run, compile-fail,
-run-abort, carrot-test, test-compile-fail), decision tests included. `python3 tests/run_tests.py --list m01_ m02_ m03_
+run-abort, carrot-test, test-compile-fail), decision tests included. `target/carrot_test_driver --list m01_ m02_ m03_
 m04_ m05_ m06_ m07_ m08_ m09_ m10_ m11_` prints them; fixtures outside those folders are not counted.
 
 | Folder | Tests | What was reviewed |
@@ -1046,7 +1066,7 @@ illustrative fragment, the `Drop` declaration with `...`, is marked as such in d
   subset narrows the set. `m02_basics/unit/src/casts_and_numeric_methods.ct`.
 - **128-bit integers arrived after stage 0 (issue #273).** Stage 0 stops at `i64`/`u64`, as the stage 0 subset says.
   `i128` and `u128` are now implemented; the rules are in `spec/int128.md` (I128-1 to I128-13), and `tests/int128/`
-  and the two checks in `tests/check_bindgen.py` witness them.
+  and the two checks in `carrot_test_driver check_bindgen` witness them.
 - **File I/O is binary-safe.** No newline translation on Windows and no UTF-8 normalization. Decision 10;
   `std/src/io.ct`.
 - **`env.args()` puts the program name first.** The design names `std.env.args()` but not its contents. Decision 7;

@@ -1,0 +1,511 @@
+use std.fs
+
+// Fixture-package checks, fifth batch (issue #1446): toml, csv. Both follow the json template:
+// manifest checks, a fixture driver built against a copy of packages/, golden comparisons, and the
+// full lockfile section.
+
+use harness.{
+    ProcOut,
+    head_text,
+    is_file,
+    parent_dir,
+    read_bytes,
+    read_text,
+    repo_root,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    write_bytes,
+    write_text,
+}
+use pkgcheck.PackageCheck
+
+fn sorted_fixture_names(folder: str, suffix: str): List<String> {
+    let mut out = List<String>.new()
+    match fs.read_dir(folder) {
+        Result.Ok(names) => {
+            for name in names.iter() {
+                if name.ends_with(suffix) {
+                    out.push(name.clone())
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    out.sort()
+    out
+}
+
+fn with_crlf(data: &List<u8>): List<u8> {
+    let mut out = List<u8>.new()
+    for b in data.iter() {
+        if b == 10 {
+            out.push(13)
+        }
+        out.push(b)
+    }
+    out
+}
+
+fn strip_cr_bytes(data: &List<u8>): List<u8> {
+    let mut out = List<u8>.new()
+    for b in data.iter() {
+        if b != 13 {
+            out.push(b)
+        }
+    }
+    out
+}
+
+fn replace_lf(data: &List<u8>, ending: &List<u8>): List<u8> {
+    let mut out = List<u8>.new()
+    for b in data.iter() {
+        if b == 10 {
+            for e in ending.iter() {
+                out.push(e)
+            }
+        } else {
+            out.push(b)
+        }
+    }
+    out
+}
+
+fn run_mode_of(c: &mut PackageCheck, mode: str, fixture: str): ProcOut {
+    let args = if fixture.len() > 0 {
+        List<String>.from([mode.to_string(), fixture.to_string()])
+    } else {
+        List<String>.from([mode.to_string()])
+    }
+    c.run_driver(&args)
+}
+
+fn code_of2(code: Option<i32>): String {
+    match code {
+        Option.Some(v) => format("{}", v),
+        Option.None => "signal".to_string(),
+    }
+}
+
+/// `check_toml` (issue #256).
+fn check_toml(_args: &List<String>): i32 {
+    let program: str = embed("programs/toml.txt")
+    let root = repo_root()
+    let fixtures = format("{}/tests/toml", root)
+    let mut c = PackageCheck.new("toml", program, "")
+    c.check_files()
+    c.check(is_file(format("{}/spec/toml.md", root).as_str()), "spec/toml.md is missing")
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    if c.build_driver(work_path.as_str()) {
+        for spec in [("roundtrip", "roundtrip"), ("bad", "roundtrip"), ("spans", "spans"), ("config", "config")] {
+            let folder = format("{}/{}", fixtures, spec.0)
+            let names = sorted_fixture_names(folder.as_str(), ".toml")
+            c.check(names.len() >= 3, format("tests/toml/{} has too few fixtures ({})", spec.0, names.len()).as_str())
+            for fixture in names.iter() {
+                let base = fixture.get(0, fixture.len() - 5).unwrap().to_string()
+                let expected_path = format("{}/{}.expected", folder, base)
+                let have_expected = is_file(expected_path.as_str())
+                c.check(have_expected, format("toml/{}/{} has no .expected file", spec.0, fixture).as_str())
+                if !have_expected {
+                    continue
+                }
+                let wanted = read_text(expected_path.as_str())
+                let name = format("{}/{}", spec.0, fixture)
+                let fixture_path = format("{}/{}", folder, fixture)
+                let result = run_mode_of(&mut c, spec.1, fixture_path.as_str())
+                c.check(
+                    result.code == Option.Some(0),
+                    format(
+                        "{} ended with status {}: {}",
+                        name,
+                        code_of2(result.code),
+                        head_text(strip_cr(result.stderr.as_str()).as_str(), 300),
+                    ).as_str(),
+                )
+                c.check(
+                    strip_cr(result.stdout.as_str()).as_str() == wanted.as_str(),
+                    format("{} printed {}, expected {}", name, strip_cr(result.stdout.as_str()), wanted).as_str(),
+                )
+                if spec.0 == "roundtrip" || spec.0 == "spans" {
+                    let crlf_path = format("{}/crlf/{}", work_path, fixture)
+                    let parent = harness_parent(crlf_path.as_str())
+                    let _ = fs.create_dir_all(parent.as_str())
+                    write_bytes(crlf_path.as_str(), with_crlf(&read_bytes(fixture_path.as_str())).as_slice())
+                    let crlf_result = run_mode_of(&mut c, spec.1, crlf_path.as_str())
+                    c.check(
+                        strip_cr(crlf_result.stdout.as_str()).as_str() == wanted.as_str(),
+                        format(
+                            "{} with CRLF line endings printed {}",
+                            name,
+                            strip_cr(crlf_result.stdout.as_str()),
+                        ).as_str(),
+                    )
+                }
+            }
+        }
+        let write_expected = format("{}/write/sample.expected", fixtures)
+        c.check(is_file(write_expected.as_str()), "tests/toml/write/sample.expected is missing")
+        let written = run_mode_of(&mut c, "write", "")
+        c.check(
+            written.code == Option.Some(0),
+            format(
+                "write ended with status {}: {}",
+                code_of2(written.code),
+                head_text(strip_cr(written.stderr.as_str()).as_str(), 300),
+            ).as_str(),
+        )
+        if is_file(write_expected.as_str()) {
+            let wanted = read_text(write_expected.as_str())
+            c.check(
+                strip_cr(written.stdout.as_str()).as_str() == wanted.as_str(),
+                format("write printed {}, expected {}", strip_cr(written.stdout.as_str()), wanted).as_str(),
+            )
+        }
+    }
+    c.check_lock_full("toml")
+    c.finish("toml package")
+}
+
+fn harness_parent(path: str): String {
+    parent_dir(path)
+}
+
+/// `check_csv` (issue #542).
+fn check_csv(_args: &List<String>): i32 {
+    let program_raw: str = embed("programs/csv.txt")
+    let program = program_raw.trim_start().to_string()
+    let root = repo_root()
+    let fixtures = format("{}/tests/csv", root)
+    let mut c = PackageCheck.new("csv", program.as_str(), "")
+    c.check_files()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    if c.build_driver(work_path.as_str()) {
+        let converted_root = format("{}/converted", work_path)
+        for spec in [
+            ("roundtrip", "typed", ""),
+            ("semicolon", "semi", ""),
+            ("noheader", "noheader", ""),
+            ("crlf", "crlf", "crlf"),
+            ("raw", "rows", ""),
+            ("crlf_raw", "rows", "crlf"),
+            ("cr_raw", "rows", "cr"),
+            ("bad", "typed", ""),
+            ("bad_raw", "rows", ""),
+        ] {
+            let folder = format("{}/{}", fixtures, spec.0)
+            let names = sorted_fixture_names(folder.as_str(), ".csv")
+            c.check(names.len() >= 2, format("tests/csv/{} has too few fixtures ({})", spec.0, names.len()).as_str())
+            for fixture in names.iter() {
+                let base = fixture.get(0, fixture.len() - 4).unwrap().to_string()
+                let expected_path = format("{}/{}.expected", folder, base)
+                let have_expected = is_file(expected_path.as_str())
+                c.check(have_expected, format("{}/{} has no .expected file", spec.0, fixture).as_str())
+                if !have_expected {
+                    continue
+                }
+                let fixture_path = format("{}/{}", folder, fixture)
+                let source = if spec.2.len() > 0 {
+                    let converted = format("{}/{}/{}", converted_root, spec.0, fixture)
+                    let _ = fs.create_dir_all(harness_parent(converted.as_str()).as_str())
+                    let ending: List<u8> = if spec.2 == "crlf" { List<u8>.from([13, 10]) } else { List<u8>.from([13]) }
+                    let data = replace_lf(&strip_cr_bytes(&read_bytes(fixture_path.as_str())), &ending)
+                    write_bytes(converted.as_str(), data.as_slice())
+                    converted
+                } else {
+                    fixture_path
+                }
+                let result = run_mode_of(&mut c, spec.1, source.as_str())
+                let wanted = read_text(expected_path.as_str())
+                c.check(
+                    result.code == Option.Some(0),
+                    format(
+                        "{}/{} ended with status {}: {}",
+                        spec.0,
+                        fixture,
+                        code_of2(result.code),
+                        head_text(strip_cr(result.stderr.as_str()).as_str(), 300),
+                    ).as_str(),
+                )
+                c.check(
+                    strip_cr(result.stdout.as_str()).as_str() == wanted.as_str(),
+                    format(
+                        "{}/{} printed {}, expected {}",
+                        spec.0,
+                        fixture,
+                        strip_cr(result.stdout.as_str()),
+                        wanted,
+                    ).as_str(),
+                )
+            }
+        }
+    }
+    c.check_lock_full("csv")
+    c.finish("csv package")
+}
+
+/// `check_xml` (issue #552-era fixture check).
+fn check_xml(_args: &List<String>): i32 {
+    let program: str = embed("programs/xml.txt")
+    let root = repo_root()
+    let fixtures = format("{}/tests/xml", root)
+    let mut c = PackageCheck.new("xml", program, "")
+    c.check_files()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    if c.build_driver(work_path.as_str()) {
+        for spec in [
+            ("roundtrip", "compact", 6),
+            ("pretty", "pretty", 3),
+            ("bad", "compact", 20),
+            ("dom", "dom", 8),
+            ("dombad", "dombad", 30),
+            ("truncate", "truncate", 2),
+        ] {
+            let folder = format("{}/{}", fixtures, spec.0)
+            let names = sorted_fixture_names(folder.as_str(), ".xml")
+            c.check(
+                names.len() >= spec.2 as usize,
+                format("tests/xml/{} has too few fixtures ({})", spec.0, names.len()).as_str(),
+            )
+            for fixture in names.iter() {
+                let base = fixture.get(0, fixture.len() - 4).unwrap().to_string()
+                let expected_path = format("{}/{}.expected", folder, base)
+                let have_expected = is_file(expected_path.as_str())
+                c.check(have_expected, format("{}/{} has no .expected file", spec.0, fixture).as_str())
+                if !have_expected {
+                    continue
+                }
+                let args = List<String>.from([spec.1.to_string(), format("{}/{}", folder, fixture)])
+                let result = c.run_driver(&args)
+                let wanted = read_text(expected_path.as_str())
+                c.check(
+                    result.code == Option.Some(0),
+                    format(
+                        "{}/{} ended with status {}: {}",
+                        spec.0,
+                        fixture,
+                        code_of2(result.code),
+                        head_text(strip_cr(result.stderr.as_str()).as_str(), 300),
+                    ).as_str(),
+                )
+                c.check(
+                    strip_cr(result.stdout.as_str()).as_str() == wanted.as_str(),
+                    format(
+                        "{}/{} printed {}, expected {}",
+                        spec.0,
+                        fixture,
+                        strip_cr(result.stdout.as_str()),
+                        wanted,
+                    ).as_str(),
+                )
+            }
+        }
+    }
+    c.check_lock_full("xml")
+    c.finish("xml package")
+}
+
+/// `check_yaml` (issue #563-era fixture check).
+fn check_yaml(_args: &List<String>): i32 {
+    let program: str = embed("programs/yaml.txt")
+    let root = repo_root()
+    let fixtures = format("{}/tests/yaml", root)
+    let mut c = PackageCheck.new("yaml", program, "")
+    c.check_files()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    if c.build_driver(work_path.as_str()) {
+        for spec in [
+            ("roundtrip", "config"),
+            ("scalars", "config"),
+            ("anchors", "config"),
+            ("nested", "doc"),
+            ("bad", "config"),
+        ] {
+            let folder = format("{}/{}", fixtures, spec.0)
+            let names = sorted_fixture_names(folder.as_str(), ".yaml")
+            c.check(names.len() >= 5, format("tests/yaml/{} has too few fixtures ({})", spec.0, names.len()).as_str())
+            for fixture in names.iter() {
+                let base = fixture.get(0, fixture.len() - 5).unwrap().to_string()
+                let expected_path = format("{}/{}.expected", folder, base)
+                let have_expected = is_file(expected_path.as_str())
+                c.check(have_expected, format("{}/{} has no .expected file", spec.0, fixture).as_str())
+                if !have_expected {
+                    continue
+                }
+                let args = List<String>.from([spec.1.to_string(), format("{}/{}", folder, fixture)])
+                let result = c.run_driver(&args)
+                let wanted = read_text(expected_path.as_str())
+                let name = format("{}/{}", spec.0, fixture)
+                c.check(
+                    result.code == Option.Some(0),
+                    format(
+                        "{} ended with status {}: {}",
+                        name,
+                        code_of2(result.code),
+                        head_text(strip_cr(result.stderr.as_str()).as_str(), 300),
+                    ).as_str(),
+                )
+                c.check(
+                    strip_cr(result.stdout.as_str()).as_str() == wanted.as_str(),
+                    format("{} printed {}, expected {}", name, strip_cr(result.stdout.as_str()), wanted).as_str(),
+                )
+                c.check(
+                    !strip_cr(result.stdout.as_str()).contains("round trip"),
+                    format("{}: what the writer printed did not read back the same", name).as_str(),
+                )
+            }
+        }
+        for spec in [
+            ("roundtrip", "full.yaml", "config"),
+            ("scalars", "literal.yaml", "config"),
+            ("scalars", "folded.yaml", "config"),
+            ("scalars", "double_folded.yaml", "config"),
+            ("nested", "comments.yaml", "doc"),
+        ] {
+            let source = format("{}/{}/{}", fixtures, spec.0, spec.1)
+            let base = spec.1.get(0, spec.1.len() - 5).unwrap()
+            let wanted = read_text(format("{}/{}/{}.expected", fixtures, spec.0, base).as_str())
+            let raw = strip_cr_bytes(&read_bytes(source.as_str()))
+            let crlf_data = with_crlf(&raw)
+            let mut bom_data = List<u8>.from([239, 187, 191])
+            for b in raw.iter() {
+                bom_data.push(b)
+            }
+            for variant in [("crlf", crlf_data), ("bom", bom_data)] {
+                let variant_path = format("{}/{}-{}", work_path, variant.0, spec.1)
+                write_bytes(variant_path.as_str(), variant.1.as_slice())
+                let args = List<String>.from([spec.2.to_string(), variant_path])
+                let result = c.run_driver(&args)
+                c.check(
+                    result.code == Option.Some(0),
+                    format(
+                        "{} {}/{} ended with status {}: {}",
+                        variant.0,
+                        spec.0,
+                        spec.1,
+                        code_of2(result.code),
+                        head_text(strip_cr(result.stderr.as_str()).as_str(), 300),
+                    ).as_str(),
+                )
+                c.check(
+                    strip_cr(result.stdout.as_str()).as_str() == wanted.as_str(),
+                    format(
+                        "{} {}/{} printed {}, expected {}",
+                        variant.0,
+                        spec.0,
+                        spec.1,
+                        strip_cr(result.stdout.as_str()),
+                        wanted,
+                    ).as_str(),
+                )
+            }
+        }
+        // Large documents: thousands of entries in block form and in single-line flow form.
+        let count: i64 = 3000
+        let tail = "protocol: Http\nbackup: null\nnote: z\n"
+        let mut block = String.from("name: big\nservers:\n")
+        let mut i: i64 = 0
+        while i < count {
+            block.push_str(
+                format("  - host: h{}\n    port: {}\n    tls: true\n    ratio: 1.5\n", i, i % 60000).as_str(),
+            )
+            i = i + 1
+        }
+        block.push_str("weights:\n")
+        i = 0
+        while i < count {
+            block.push_str(format("  w{}: {}\n", i, i).as_str())
+            i = i + 1
+        }
+        block.push_str(tail)
+        let mut flow = String.new()
+        flow.push('{')
+        flow.push_str("name: big, servers: [")
+        i = 0
+        let mut first = true
+        while i < count {
+            if !first {
+                flow.push_str(", ")
+            }
+            first = false
+            flow.push_str(format("{{host: h{}, port: {}, tls: true, ratio: 1.5}}", i, i % 60000).as_str())
+            i = i + 1
+        }
+        flow.push_str("], weights: ")
+        flow.push('{')
+        i = 0
+        first = true
+        while i < count {
+            if !first {
+                flow.push_str(", ")
+            }
+            first = false
+            flow.push_str(format("w{}: {}", i, i).as_str())
+            i = i + 1
+        }
+        flow.push('}')
+        flow.push_str(", protocol: Http, backup: null, note: z")
+        flow.push('}')
+        flow.push_str("\n")
+        for spec in [("block", block), ("flow", flow)] {
+            let path = format("{}/big-{}.yaml", work_path, spec.0)
+            write_text(path.as_str(), spec.1.as_str())
+            let args = List<String>.from(["config".to_string(), path])
+            let result = c.run_driver(&args)
+            let lines = text_lines(strip_cr(result.stdout.as_str()).as_str())
+            let tail_lines = last_lines(&lines, 6)
+            c.check(
+                result.code == Option.Some(0),
+                format(
+                    "the big {} document ended with status {}: {}",
+                    spec.0,
+                    code_of2(result.code),
+                    head_text(strip_cr(result.stderr.as_str()).as_str(), 300),
+                ).as_str(),
+            )
+            c.check(
+                contains_line(&lines, format("name=\"big\" servers={} note=z", count).as_str()),
+                format("the big {} document read as {}", spec.0, tail_lines).as_str(),
+            )
+            c.check(
+                contains_line(&lines, format("weights={}", count).as_str()),
+                format("the big {} document lost map entries: {}", spec.0, tail_lines).as_str(),
+            )
+            c.check(
+                contains_line(&lines, "first=h0 0 true 1.5"),
+                format("the big {} document read its first server as {}", spec.0, tail_lines).as_str(),
+            )
+            c.check(
+                contains_line(&lines, "  w0: 0")
+                    && contains_line(&lines, format("  w{}: {}", count - 1, count - 1).as_str()),
+                format("the big {} document was not written back", spec.0).as_str(),
+            )
+        }
+    }
+    c.check_lock_full("yaml")
+    c.finish("yaml package")
+}
+
+fn contains_line(lines: &List<String>, needle: str): bool {
+    for line in lines.iter() {
+        if line.as_str() == needle {
+            return true
+        }
+    }
+    false
+}
+
+fn last_lines(lines: &List<String>, count: usize): String {
+    let mut out = List<String>.new()
+    let mut i: usize = 0
+    while i < lines.len() {
+        if i + count >= lines.len() {
+            out.push(lines[i].clone())
+        }
+        i = i + 1
+    }
+    out.join("\n")
+}

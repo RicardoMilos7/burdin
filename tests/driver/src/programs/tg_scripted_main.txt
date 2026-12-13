@@ -1,0 +1,5 @@
+use generated.N
+
+fn main() {
+    println("{}", N)
+}

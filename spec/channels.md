@@ -242,7 +242,7 @@ such method). `select` introduces no new error code (`select_type_errors`, `send
 * **The test runner's guarantees:** `std/src/channel.ct`, `s2_channels/stress_ping_pong_tasks`, `s2_channels/stress_mpmc`,
   `s2_channels/stress_close_race`, and `s2_channels/select_stress` would hang (and fail by timeout) on a lost wake-up and would fail their checks on
   a lost or doubled value. CI runs them in debug and release on every platform, and the dedicated step repeats them
-  (`tests/run_tests.py --repeat`).
+  (`tests/driver --repeat`).
 * **No deadlock detection.** If every task and thread is waiting for a channel nobody will use, the program hangs, as a
   program waiting on `join` forever does.
 

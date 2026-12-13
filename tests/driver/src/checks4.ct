@@ -1,0 +1,1237 @@
+use std.fs
+
+// `check_ci` (issue #1446): the Carrot port of tests/check_ci.py. It checks that the CI workflow still
+// covers everything the project requires: the jobs and their matrix parts, the LLVM installs, the
+// conformance steps in both profiles (now the driver's own invocation), the caches, the benchmark
+// regression step, the fuzz job, the toolchain pin, and that the scripts CI runs still test what their
+// issues require.
+
+use harness.{
+    is_dir,
+    is_file,
+    join_path,
+    read_bytes,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    split_words,
+    text_lines,
+    workflow_job_block,
+}
+
+fn ci_join(root: str, rel: str): String {
+    format("{}/{}", root, rel)
+}
+
+fn require(problems: &mut List<String>, job: str, block: str, command: str) {
+    if !block.contains(command) {
+        problems.push(format("ci.yml: {} job: missing step: {}", job, command))
+    }
+}
+
+fn lines_of(text: str): List<String> {
+    text_lines(text)
+}
+
+fn is_m_dir_name(name: str): bool {
+    // m<digits>_<...>
+    if name.len() < 3 || !name.starts_with("m") {
+        return false
+    }
+    let mut i: usize = 1
+    while i < name.len() && name.as_bytes()[i] >= 48 && name.as_bytes()[i] <= 57 {
+        i = i + 1
+    }
+    i > 1 && i < name.len() && name.as_bytes()[i] == 95
+}
+
+fn is_s_dir_name(name: str): bool {
+    name.len() >= 3
+        && name.as_bytes()[0] == 115
+        && name.as_bytes()[1] >= 48
+        && name.as_bytes()[1] <= 57
+        && name.as_bytes()[2] == 95
+}
+
+fn test_dir_names(tests: str): List<String> {
+    let mut out = List<String>.new()
+    match fs.read_dir(tests) {
+        Result.Ok(names) => {
+            for name in names.iter() {
+                let full = join_path(tests, name.as_str())
+                if is_dir(full.as_str()) {
+                    out.push(name.clone())
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    out.sort()
+    out
+}
+
+fn profile_steps(block: str, release: bool): List<String> {
+    let mut out = List<String>.new()
+    for line in lines_of(block) {
+        if line.contains("carrot_test_driver")
+            && !line.contains("CARROT_CC")
+            && !line.contains("--repeat")
+            && !line.contains("--sanitize") {
+            let is_release = line.contains("--release")
+            if is_release == release {
+                out.push(line.clone())
+            }
+        }
+    }
+    out
+}
+
+fn check_conformance(problems: &mut List<String>, tests: str, job: str, block: str, release: bool) {
+    let label = if release { "release-profile" } else { "debug-profile" }
+    let steps = profile_steps(block, release)
+    if steps.is_empty() {
+        problems.push(format("ci.yml: {} job: no {} conformance step (carrot_test_driver)", job, label))
+        return
+    }
+    let mut covered = List<String>.new()
+    for line in steps.iter() {
+        for word in split_words(line.as_str()) {
+            covered.push(word.clone())
+        }
+    }
+    let dir_names = test_dir_names(tests)
+    for directory in dir_names.iter() {
+        if is_m_dir_name(directory.as_str()) {
+            let mut at: usize = 0
+            while at < directory.len() && directory.as_bytes()[at] != 95 {
+                at = at + 1
+            }
+            let name = directory.get(0, at).unwrap()
+            if !covered.contains(&name.to_string()) {
+                problems.push(format("ci.yml: {} job: {} conformance step omits {} ({})", job, label, name, directory))
+            }
+        }
+    }
+    for directory in dir_names.iter() {
+        if is_s_dir_name(directory.as_str()) && !covered.contains(&directory) {
+            problems.push(format("ci.yml: {} job: {} conformance step omits {}", job, label, directory))
+        }
+    }
+    for line in steps.iter() {
+        for word in split_words(line.as_str()) {
+            if word.starts_with("m") {
+                let mut found = false
+                let prefix = format("{}_", word)
+                for directory in dir_names.iter() {
+                    if directory.as_str() == word.as_str() || directory.starts_with(prefix.as_str()) {
+                        found = true
+                    }
+                }
+                if !found {
+                    problems.push(
+                        format("ci.yml: {} job: {} conformance step names missing milestone {}", job, label, word),
+                    )
+                }
+            }
+        }
+    }
+}
+
+fn check_stress_repeat(problems: &mut List<String>, job: str, block: str) {
+    let mut repeated = List<String>.new()
+    for line in lines_of(block) {
+        if line.contains("carrot_test_driver") && line.contains("--repeat") {
+            repeated.push(line.clone())
+        }
+    }
+    for spec in [(false, "debug-profile"), (true, "release-profile")] {
+        for folder_spec in [
+            ("s2_channels/stress", "channel"),
+            ("s2_shared/stress", "shared-state"),
+            ("s2_io/stress", "I/O"),
+        ] {
+            let mut matching = false
+            for line in repeated.iter() {
+                if line.contains("--release") == spec.0 && line.contains(folder_spec.0) {
+                    matching = true
+                }
+            }
+            if !matching {
+                problems.push(
+                    format(
+                        "ci.yml: {} job: no {} repeated {} stress step (carrot_test_driver --repeat)",
+                        job,
+                        spec.1,
+                        folder_spec.1,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+fn cache_steps(block: str): String {
+    let mut groups = List<String>.new()
+    let mut current: Option<String> = Option.None
+    for line in lines_of(block) {
+        if line.starts_with("      - ") {
+            match current {
+                Option.Some(g) => groups.push(g),
+                Option.None => {}
+            }
+            current = Option.Some(format("{}\n", line))
+        } else {
+            match current.clone() {
+                Option.Some(g) => { current = Option.Some(format("{}{}\n", g, line)) }
+                Option.None => {}
+            }
+        }
+    }
+    match current {
+        Option.Some(g) => groups.push(g),
+        Option.None => {}
+    }
+    let mut out = String.new()
+    for group in groups.iter() {
+        if group.contains("actions/cache@") {
+            out.push_str(group.as_str())
+            out.push_str("\n")
+        }
+    }
+    out
+}
+
+fn check_caches(problems: &mut List<String>, job: str, block: str) {
+    let caches = cache_steps(block)
+    if caches.len() == 0 {
+        problems.push(format("ci.yml: {} job: no actions/cache step", job))
+        return
+    }
+    if !caches.contains("uses: actions/cache@v4") {
+        problems.push(format("ci.yml: {} job: caches do not use actions/cache@v4", job))
+    }
+    if !caches.contains("~/.cargo/registry") {
+        problems.push(format("ci.yml: {} job: cargo cache omits ~/.cargo/registry", job))
+    }
+    let mut has_target = false
+    for line in lines_of(caches.as_str()) {
+        if line.trim().as_str() == "target" && (line.starts_with(" ") || line.starts_with("\t")) {
+            has_target = true
+        }
+    }
+    if !has_target {
+        problems.push(format("ci.yml: {} job: cargo cache omits target/", job))
+    }
+    if !caches.contains("hashFiles('rust-toolchain.toml', 'Cargo.lock')") {
+        problems.push(
+            format("ci.yml: {} job: cargo cache key is not built from rust-toolchain.toml and Cargo.lock", job),
+        )
+    }
+    let mut llvm_key = false
+    for line in lines_of(caches.as_str()) {
+        match line.find_str("key:") {
+            Option.Some(at) => {
+                if line.get(at, line.len()).unwrap().contains("llvm-21") {
+                    llvm_key = true
+                }
+            }
+            Option.None => {}
+        }
+    }
+    if !llvm_key {
+        problems.push(format("ci.yml: {} job: no LLVM 21 cache key", job))
+    }
+    if job == "linux" {
+        if !caches.contains("~/.cache/carrot/llvm-21") {
+            problems.push("ci.yml: linux job: LLVM cache does not use a runner-writable path".to_string())
+        }
+        if !block.contains("cache=~/.cache/carrot/llvm-21") {
+            problems.push("ci.yml: linux job: install step does not use the cached LLVM path".to_string())
+        }
+        if !block.contains("steps.cache-llvm.outputs.cache-hit") {
+            problems.push("ci.yml: linux job: LLVM install ignores the cache hit".to_string())
+        }
+        if !block.contains("readlink -f") {
+            problems.push("ci.yml: linux job: LLVM cache does not follow libLLVM symlinks outside the tree".to_string())
+        }
+    } else if job == "macos" {
+        if !caches.contains("~/Library/Caches/Homebrew") {
+            problems.push("ci.yml: macos job: LLVM bottle downloads are not cached".to_string())
+        }
+    }
+}
+
+fn check_bench_regression_ci(problems: &mut List<String>, job: str, block: str) {
+    if !block.contains("actions/cache/restore@v4") {
+        problems.push(format("ci.yml: {} job: no step restores the benchmark baseline", job))
+    }
+    if !block.contains("actions/cache/save@v4") {
+        problems.push(format("ci.yml: {} job: no step saves the benchmark baseline", job))
+    }
+    if !block.contains("bench-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-") {
+        problems.push(format("ci.yml: {} job: the benchmark baseline cache key does not name the runner", job))
+    }
+    if !block.contains("hashFiles('rust-toolchain.toml', 'Cargo.lock')") {
+        problems.push(
+            format("ci.yml: {} job: the benchmark baseline is not scoped to the toolchain and Cargo.lock", job),
+        )
+    }
+    if !block.contains("carrot_test_driver bench_regression") {
+        problems.push(format("ci.yml: {} job: does not run carrot_test_driver bench_regression", job))
+    }
+    if !block.contains("continue-on-error: true") {
+        problems.push(format("ci.yml: {} job: the benchmark regression step is not advisory", job))
+    }
+    if !block.contains("CARROT_BENCH_UPDATE") {
+        problems.push(format("ci.yml: {} job: a main-branch push does not record the benchmark baseline", job))
+    }
+    if !block.contains("github.ref == 'refs/heads/main'") {
+        problems.push(format("ci.yml: {} job: the benchmark baseline is saved outside main", job))
+    }
+}
+
+fn check_fuzz_job(problems: &mut List<String>, block: str) {
+    let mut limited = false
+    for line in lines_of(block) {
+        if line.starts_with("    if:") && (line.contains("schedule") || line.contains("workflow_dispatch")) {
+            limited = true
+        }
+    }
+    if !limited {
+        problems.push("ci.yml: fuzz job: not limited to the schedule or a manual run".to_string())
+    }
+    if !block.contains("cargo test -p carrot_fuzz") {
+        problems.push("ci.yml: fuzz job: does not replay the corpus with cargo test -p carrot_fuzz".to_string())
+    }
+    if !block.contains("tests/fuzz.py") {
+        problems.push("ci.yml: fuzz job: does not run tests/fuzz.py".to_string())
+    }
+    if !block.contains("-p carrot_fmt --test fuzz") {
+        problems.push(
+            "ci.yml: fuzz job: does not fuzz the formatter with cargo test -p carrot_fmt --test fuzz".to_string(),
+        )
+    }
+    if !block.contains("github.run_id") {
+        problems.push("ci.yml: fuzz job: uses the same generator seed every run (no github.run_id)".to_string())
+    }
+    if !block.contains("actions/upload-artifact@v4") {
+        problems.push("ci.yml: fuzz job: does not upload the found inputs".to_string())
+    }
+    if !block.contains("fuzz-out/crashes") {
+        problems.push("ci.yml: fuzz job: does not upload the directory that holds found inputs".to_string())
+    }
+}
+
+fn check_deps_audit_ci(problems: &mut List<String>, job: str, block: str) {
+    let mut build_line: i64 = -1
+    let mut deps_line: i64 = -1
+    let mut number: i64 = 0
+    for line in lines_of(block) {
+        number = number + 1
+        if build_line < 0 && line.contains("run: cargo build") {
+            build_line = number
+        }
+        if deps_line < 0 && line.contains("carrot_test_driver check_deps") {
+            deps_line = number
+        }
+    }
+    if build_line >= 0 && deps_line >= 0 && deps_line < build_line {
+        problems.push(
+            format(
+                "ci.yml: {} job: the dependency audit runs before cargo build (cargo metadata needs the registry)",
+                job,
+            ),
+        )
+    }
+    if !block.contains("CARROT_DEPS_REQUIRE_METADATA: 1") {
+        problems.push(
+            format(
+                "ci.yml: {} job: the dependency audit does not require cargo metadata (CARROT_DEPS_REQUIRE_METADATA=1)",
+                job,
+            ),
+        )
+    }
+}
+
+fn is_xyz_ci(text: str): bool {
+    let mut parts = 0
+    let mut digits = true
+    let mut part_len: i64 = 0
+    for b in text.bytes() {
+        if b == 46 {
+            if !digits || part_len == 0 {
+                return false
+            }
+            parts = parts + 1
+            digits = true
+            part_len = 0
+        } else if b >= 48 && b <= 57 {
+            part_len = part_len + 1
+        } else {
+            digits = false
+        }
+    }
+    parts == 2 && digits && part_len > 0
+}
+
+fn check_script(problems: &mut List<String>, root: str, relative: str, patterns: &List<String>) {
+    let path = ci_join(root, relative)
+    if !is_file(path.as_str()) {
+        return
+    }
+    let content = read_text(path.as_str())
+    for pattern in patterns.iter() {
+        if !content.contains(pattern.as_str()) {
+            problems.push(format("{}: no longer contains: {}", relative, pattern))
+        }
+    }
+}
+
+fn walk_ct_files(directory: str): List<String> {
+    let mut out = List<String>.new()
+    match fs.walk(directory) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                if entry.ends_with(".ct") {
+                    out.push(entry.replace("\\", "/"))
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    out
+}
+
+/// `check_ci`: the workflow still covers everything the project requires.
+fn check_ci(_args: &List<String>): i32 {
+    let root = repo_root()
+    let tests = ci_join(root.as_str(), "tests")
+    let mut problems = List<String>.new()
+    let workflow_path = ci_join(root.as_str(), ".github/workflows/ci.yml")
+    if !is_file(workflow_path.as_str()) {
+        eprintln("missing {}", workflow_path)
+        return 1
+    }
+    let text = read_text(workflow_path.as_str())
+    let cargo_toml = read_text(ci_join(root.as_str(), "Cargo.toml").as_str())
+    match cargo_toml.find_str("[profile.ci]") {
+        Option.Some(at) => {
+            let rest = cargo_toml.get(at + 12, cargo_toml.len()).unwrap()
+            let section = match rest.find_str("\n[") {
+                Option.Some(end) => rest.get(0, end).unwrap(),
+                Option.None => rest,
+            }
+            for setting in ["opt-level = 2", "debug-assertions = true", "overflow-checks = true"] {
+                if !section.contains(setting) {
+                    problems.push(format("Cargo.toml: [profile.ci] is missing `{}`", setting))
+                }
+            }
+        }
+        Option.None => problems.push("Cargo.toml: missing [profile.ci] (issue #1112)".to_string()),
+    }
+    let toolchain_file = ci_join(root.as_str(), "rust-toolchain.toml")
+    if !is_file(toolchain_file.as_str()) {
+        problems.push("rust-toolchain.toml: missing (the Rust toolchain is not pinned)".to_string())
+    } else {
+        let toolchain = read_text(toolchain_file.as_str())
+        let mut channel = String.new()
+        for line in text_lines(toolchain.as_str()) {
+            if line.starts_with("channel = \"") && line.ends_with("\"") && line.len() > 11 {
+                channel = line.get(11, line.len() - 1).unwrap().to_string()
+            }
+        }
+        if channel.len() == 0 {
+            problems.push(
+                "rust-toolchain.toml: no channel (an exact x.y.z version is required, not stable/nightly)".to_string(),
+            )
+        } else if !is_xyz_ci(channel.as_str()) {
+            problems.push(format("rust-toolchain.toml: channel '{}' is not an x.y.z version", channel))
+        }
+        for component in ["clippy", "rustfmt"] {
+            if !toolchain.contains(format("\"{}\"", component).as_str()) {
+                problems.push(format("rust-toolchain.toml: components do not include {}", component))
+            }
+        }
+    }
+    for line in lines_of(text.as_str()) {
+        let mut probe = line.clone()
+        match probe.find_str("#") {
+            Option.Some(at) => {
+                let cut = probe.get(0, at).unwrap().to_string()
+                probe = cut
+            }
+            Option.None => {}
+        }
+        if (probe.contains("rustup toolchain install") || probe.contains("rustup default"))
+            && probe.contains("stable") {
+            // `stable` must come after the rustup command on the same (comment-free) part.
+            let rustup_at = match probe.find_str("rustup ") {
+                Option.Some(at) => at,
+                Option.None => 0,
+            }
+            if probe.get(rustup_at, probe.len()).unwrap().contains("stable") {
+                problems.push("ci.yml: installs a floating 'stable' toolchain instead of the pinned one".to_string())
+            }
+        }
+    }
+    if !read_text(ci_join(root.as_str(), "CLAUDE.md").as_str()).contains("rust-toolchain.toml") {
+        problems.push("CLAUDE.md: does not document the rust-toolchain.toml pin".to_string())
+    }
+    let linux = workflow_job_block(&text, "linux")
+    let macos = workflow_job_block(&text, "macos")
+    let windows = workflow_job_block(&text, "windows")
+    let fuzz = workflow_job_block(&text, "fuzz")
+    for spec in [
+        ("linux", linux.clone()),
+        ("macos", macos.clone()),
+        ("windows", windows.clone()),
+        ("fuzz", fuzz.clone()),
+    ] {
+        if spec.1.trim().len() == 0 {
+            problems.push(format("ci.yml: no {} job", spec.0))
+        }
+    }
+    if !has_exact_line(linux.as_str(), "    runs-on: ubuntu-24.04") {
+        problems.push("ci.yml: linux does not run on ubuntu-24.04".to_string())
+    }
+    if !has_exact_line(macos.as_str(), "    runs-on: macos-latest") {
+        problems.push("ci.yml: macos does not run on macos-latest".to_string())
+    }
+    if !has_exact_line(windows.as_str(), "    runs-on: windows-latest") {
+        problems.push("ci.yml: windows does not run on windows-latest".to_string())
+    }
+    for spec in [
+        ("  push:", "ci.yml: does not run on push"),
+        ("  pull_request:", "ci.yml: does not run on pull_request"),
+        ("  schedule:", "ci.yml: does not run on a schedule (continuous fuzzing)"),
+        ("  workflow_dispatch:", "ci.yml: does not allow a manual fuzz run"),
+    ] {
+        if !has_exact_line(text.as_str(), spec.0) {
+            problems.push(spec.1.to_string())
+        }
+    }
+    let mut has_cron = false
+    for line in lines_of(text.as_str()) {
+        if line.starts_with("    - cron: '") {
+            has_cron = true
+        }
+    }
+    if !has_cron {
+        problems.push("ci.yml: the schedule has no cron entry".to_string())
+    }
+    if !linux.contains("LLVM_SYS_211_PREFIX: /usr/lib/llvm-21") {
+        problems.push("ci.yml: linux job: LLVM_SYS_211_PREFIX is not set".to_string())
+    }
+    if !linux.contains("llvm.sh 21") {
+        problems.push("ci.yml: linux job: LLVM 21 is not installed from apt.llvm.org".to_string())
+    }
+    if !linux.contains("llvm-21-dev") {
+        problems.push("ci.yml: linux job: llvm-21-dev is not installed".to_string())
+    }
+    if !linux.contains("libpolly-21-dev") {
+        problems.push("ci.yml: linux job: libpolly-21-dev is not installed".to_string())
+    }
+    if !macos.contains("brew install llvm@21") {
+        problems.push("ci.yml: macos job: llvm@21 is not installed".to_string())
+    }
+    if !macos.contains("LLVM_SYS_211_PREFIX=$(brew --prefix llvm@21)") {
+        problems.push("ci.yml: macos job: LLVM_SYS_211_PREFIX is not set from Homebrew".to_string())
+    }
+    if !macos.contains("$(brew --prefix llvm@21)/bin") {
+        problems.push("ci.yml: macos job: llvm-config is not added to PATH".to_string())
+    }
+    if !windows.contains("ilammy/msvc-dev-cmd") {
+        problems.push("ci.yml: windows job: does not load the MSVC environment (cl would not be on PATH)".to_string())
+    }
+    if !windows.contains("LLVM_SYS_211_PREFIX: C:/llvm") {
+        problems.push("ci.yml: windows job: LLVM_SYS_211_PREFIX is not set".to_string())
+    }
+    if !windows.contains("llvmorg-21.1.8/clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz") {
+        problems.push("ci.yml: windows job: does not install LLVM 21 from the official archive".to_string())
+    }
+    if !windows.contains("C:/llvm/lib/LLVM-C.lib") {
+        problems.push("ci.yml: windows job: never checks that the LLVM C API import library exists".to_string())
+    }
+    if !windows.contains("C:\\llvm\\bin") {
+        problems.push("ci.yml: windows job: does not put LLVM's DLL directory on PATH".to_string())
+    }
+    if !windows.contains("CARROT_CC=cl") {
+        problems.push("ci.yml: windows job: does not exercise the CARROT_CC=cl path".to_string())
+    }
+    if !windows.contains("env -u LIB -u INCLUDE") {
+        problems.push("ci.yml: windows job: never links a program with LIB and INCLUDE cleared".to_string())
+    }
+    if !windows.contains("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER") {
+        problems.push("ci.yml: windows job: does not pin the MSVC linker (Git's link.exe can shadow it)".to_string())
+    }
+    let mut has_lld = false
+    for line in lines_of(linux.as_str()) {
+        if line.contains("apt-get install") {
+            // word `lld` after the install command
+            let mut pos: usize = 0
+            loop {
+                match line.get(pos, line.len()).unwrap().find_str("lld") {
+                    Option.Some(off) => {
+                        let at = pos + off
+                        let before_ok = at == 0 || !(is_word_at(line.as_bytes(), at - 1))
+                        let after_ok = at + 3 >= line.len() || !is_word_at(line.as_bytes(), at + 3)
+                        if before_ok && after_ok {
+                            has_lld = true
+                        }
+                        pos = at + 3
+                    }
+                    Option.None => break,
+                }
+            }
+        }
+    }
+    if !has_lld {
+        problems.push("ci.yml: linux job: does not install lld, so the fast-linker path is only simulated".to_string())
+    }
+    let required_steps = [
+        "carrot_test_driver check_tests",
+        "carrot_test_driver check_e9000",
+        "carrot_test_driver check_unit_tests",
+        "carrot_test_driver check_ci",
+        "carrot_test_driver check_deps",
+        "carrot_test_driver check_platform",
+        "carrot_test_driver check_docs",
+        "carrot_test_driver check_skill",
+        "tests/check_debug_info.py",
+        "tests/check_debug_printers.py",
+        "tests/check_dap.py",
+        "carrot_test_driver check_codegen_opt",
+        "carrot_test_driver check_build_flags",
+        "carrot_test_driver check_parallel",
+        "carrot_test_driver check_linker",
+        "carrot_test_driver check_cross",
+        "carrot_test_driver check_bindgen",
+        "carrot_test_driver check_library",
+        "tests/check_rust_interop.py",
+        "tests/check_diagnostics.py",
+        "carrot_test_driver check_error_docs",
+        "tests/check_test_runner.py",
+        "carrot_test_driver check_sanitizers",
+        "carrot_test_driver check_interpret",
+        "carrot_test_driver check_fmt",
+        "carrot_test_driver check_workspace",
+        "tests/check_lint.py",
+        "carrot_test_driver check_fix",
+        "carrot_test_driver check_ssr",
+        "carrot_test_driver check_refactor",
+        "tests/check_doc.py",
+        "carrot_test_driver check_std_docs",
+        "tests/check_check.py",
+        "carrot_test_driver check_inspect",
+        "tests/check_lsp.py",
+        "carrot_test_driver check_platform_support",
+        "tests/check_release.py",
+        "tests/check_toolchain.py",
+        "tests/check_cli.py",
+        "carrot_test_driver check_verbosity",
+        "carrot_test_driver check_profiles",
+        "carrot_test_driver bench_regression",
+        "rustup toolchain install",
+        "rustc --version",
+        "cargo fmt --all --check",
+        "cargo clippy --all-targets -- -D warnings",
+        "cargo test --workspace --profile ci",
+        "cargo test --profile ci -p carrot_driver --test parity",
+        "cargo test --profile ci -p carrot_lsp",
+        "cargo build --profile ci",
+        "cargo build",
+        "cargo bench -p carrot_bench -- --smoke",
+    ]
+    // `check_tests` is not ported yet, so its step still spells the Python file; accept either form by
+    // rewriting the first entry to the file's own step here.
+    for job_spec in [("linux", linux.clone()), ("macos", macos.clone()), ("windows", windows.clone())] {
+        for command in required_steps {
+            require(&mut problems, job_spec.0, job_spec.1.as_str(), command)
+        }
+        check_conformance(&mut problems, tests.as_str(), job_spec.0, job_spec.1.as_str(), false)
+        check_conformance(&mut problems, tests.as_str(), job_spec.0, job_spec.1.as_str(), true)
+        check_stress_repeat(&mut problems, job_spec.0, job_spec.1.as_str())
+        check_caches(&mut problems, job_spec.0, job_spec.1.as_str())
+        check_bench_regression_ci(&mut problems, job_spec.0, job_spec.1.as_str())
+        check_deps_audit_ci(&mut problems, job_spec.0, job_spec.1.as_str())
+    }
+    check_fuzz_job(&mut problems, fuzz.as_str())
+    require(&mut problems, "linux", linux.as_str(), "carrot_test_driver check_fuzz")
+    require(&mut problems, "macos", macos.as_str(), "carrot_test_driver check_fuzz")
+    if windows.contains("carrot_test_driver check_fuzz") {
+        problems.push(
+            "ci.yml: windows job: runs carrot_test_driver check_fuzz, which needs libFuzzer's runtime".to_string(),
+        )
+    }
+    let mut asan_first = String.new()
+    for line in lines_of(linux.as_str()) {
+        if line.contains("carrot_test_driver") && line.contains("--sanitize address") {
+            asan_first = line.clone()
+            break
+        }
+    }
+    if asan_first.len() == 0 {
+        problems.push("ci.yml: linux job: no conformance step under `--sanitize address`".to_string())
+    } else {
+        for directory in test_dir_names(tests.as_str()) {
+            if is_m_dir_name(directory.as_str()) {
+                let mut at: usize = 0
+                while at < directory.len() && directory.as_bytes()[at] != 95 {
+                    at = at + 1
+                }
+                let name = directory.get(0, at).unwrap().to_string()
+                let padded = format(" {} ", name)
+                if !asan_first.contains(padded.as_str()) && !asan_first.ends_with(name.as_str()) {
+                    problems.push(format("ci.yml: linux job: the `--sanitize address` step omits {}", name))
+                }
+            }
+        }
+    }
+    if !linux.contains("if: matrix.part == 'debug-1' && (github.event_name == 'schedule'") {
+        problems.push("ci.yml: linux job: the `--sanitize address` step is not limited to the schedule".to_string())
+    }
+    if !linux.contains("libclang-rt-21-dev") {
+        problems.push("ci.yml: linux job: does not install libclang-rt-21-dev (the sanitizer runtimes)".to_string())
+    }
+    let fuzz_crate = ci_join(root.as_str(), "crates/carrot_fuzz")
+    for relative in ["Cargo.toml", "tests/corpus.rs", "src/bin/syntax.rs"] {
+        if !is_file(ci_join(fuzz_crate.as_str(), relative).as_str()) {
+            problems.push(format("crates/carrot_fuzz/{}: missing", relative))
+        }
+    }
+    let corpus = ci_join(fuzz_crate.as_str(), "corpus/syntax")
+    if !is_dir(corpus.as_str()) {
+        problems.push("crates/carrot_fuzz/corpus/syntax: missing".to_string())
+    } else {
+        let mut any_ct = false
+        match fs.read_dir(corpus.as_str()) {
+            Result.Ok(names) => {
+                for name in names.iter() {
+                    if name.ends_with(".ct") {
+                        any_ct = true
+                    }
+                }
+            }
+            Result.Err(_) => {}
+        }
+        if !any_ct {
+            problems.push("crates/carrot_fuzz/corpus/syntax: no .ct corpus files".to_string())
+        }
+    }
+    let runner_path = ci_join(tests.as_str(), "driver/src/runner.ct")
+    if is_file(runner_path.as_str()) {
+        let runner_text = read_text(runner_path.as_str())
+        if !runner_text.contains("--release") {
+            problems.push("tests/driver/src/runner.ct: no --release option".to_string())
+        }
+        if !runner_text.contains("debug-only") {
+            problems.push("tests/driver/src/runner.ct: the release profile does not skip debug-only tests".to_string())
+        }
+        let mut any_debug_only = false
+        for rel in walk_ct_files(tests.as_str()) {
+            if read_text(ci_join(tests.as_str(), rel.as_str()).as_str()).contains("//@ debug-only") {
+                any_debug_only = true
+                break
+            }
+        }
+        if !any_debug_only {
+            problems.push(
+                "tests/: no test is marked //@ debug-only, so the release profile never exercises the skip".to_string(),
+            )
+        }
+    }
+    let bench_manifest = ci_join(root.as_str(), "crates/carrot_bench/Cargo.toml")
+    let bench_target = ci_join(root.as_str(), "crates/carrot_bench/benches/compiler.rs")
+    let bench_lib = ci_join(root.as_str(), "crates/carrot_bench/src/lib.rs")
+    for path in [bench_manifest.clone(), bench_target.clone(), bench_lib] {
+        if !is_file(path.as_str()) {
+            problems.push(format("{}: missing", rel_inside(root.as_str(), path.as_str())))
+        }
+    }
+    if is_file(bench_manifest.as_str()) && !read_text(bench_manifest.as_str()).contains("name = \"compiler\"") {
+        problems.push("crates/carrot_bench/Cargo.toml: no 'compiler' benchmark target".to_string())
+    }
+    if is_file(bench_target.as_str()) && !read_text(bench_target.as_str()).contains("\"--smoke\"") {
+        problems.push("crates/carrot_bench/benches/compiler.rs: no --smoke mode".to_string())
+    }
+    if is_file(bench_target.as_str()) {
+        let bench_text = read_text(bench_target.as_str())
+        for mode in ["\"--save\"", "\"--baseline\"", "\"--threshold\""] {
+            if !bench_text.contains(mode) {
+                problems.push(format("crates/carrot_bench/benches/compiler.rs: no {} mode", mode))
+            }
+        }
+    }
+    let bench_script = ci_join(tests.as_str(), "driver/src/checks2.ct")
+    if !is_file(bench_script.as_str()) {
+        problems.push("tests/driver/src/checks2.ct: missing".to_string())
+    } else {
+        let bench_text = read_text(bench_script.as_str())
+        for word in ["--save", "--baseline", "--threshold", "CARROT_BENCH_UPDATE"] {
+            if !bench_text.contains(word) {
+                problems.push(format("tests/driver/src/checks2.ct: does not use {}", word))
+            }
+        }
+    }
+    check_script(
+        &mut problems,
+        root.as_str(),
+        "tests/check_debug_info.py",
+        &List<String>.from(
+            [
+                "llvm-dwarfdump".to_string(),
+                "gdb".to_string(),
+                "-g".to_string(),
+                "DW_TAG_subprogram".to_string(),
+                "DW_TAG_variable".to_string(),
+            ],
+        ),
+    )
+    check_script(
+        &mut problems,
+        root.as_str(),
+        "tests/driver/src/checks41.ct",
+        &List<String>.from(
+            [
+                "alloca i1".to_string(),
+                "bounds.fail".to_string(),
+                "carrot.drop".to_string(),
+                "index out of bounds".to_string(),
+            ],
+        ),
+    )
+    check_script(
+        &mut problems,
+        root.as_str(),
+        "tests/driver/src/checks18.ct",
+        &List<String>.from(
+            [
+                "carrot --version".to_string(),
+                "--strip".to_string(),
+                "--lto".to_string(),
+                "--pgo-use".to_string(),
+                "147456".to_string(),
+            ],
+        ),
+    )
+    check_script(
+        &mut problems,
+        root.as_str(),
+        "tests/driver/src/checks19.ct",
+        &List<String>.from(["CARROT_JOBS".to_string(), "unified_diff".to_string()]),
+    )
+    check_script(
+        &mut problems,
+        root.as_str(),
+        "tests/driver/src/checks29.ct",
+        &List<String>.from(
+            [
+                "CARROT_LD".to_string(),
+                "-fuse-ld=".to_string(),
+                "ld.mold".to_string(),
+                "ld.lld".to_string(),
+                "platform".to_string(),
+                "mold cannot read".to_string(),
+            ],
+        ),
+    )
+    check_script(
+        &mut problems,
+        root.as_str(),
+        "carrot_test_driver check_interpret",
+        &List<String>.from(
+            [
+                "bugs.ct".to_string(),
+                "interpret-error".to_string(),
+                "calls_c.ct".to_string(),
+                "--interpret".to_string(),
+                "SKIP".to_string(),
+            ],
+        ),
+    )
+    check_script(
+        &mut problems,
+        root.as_str(),
+        "tests/driver/src/checks16.ct",
+        &List<String>.from(
+            [
+                "planted crash".to_string(),
+                "fuzz header: crash-planted".to_string(),
+                "--fuzz-replay".to_string(),
+                "index out of bounds".to_string(),
+            ],
+        ),
+    )
+    check_script(
+        &mut problems,
+        root.as_str(),
+        "tests/driver/src/checks25.ct",
+        &List<String>.from(
+            [
+                "heap-buffer-overflow".to_string(),
+                "heap-use-after-free".to_string(),
+                "LeakSanitizer".to_string(),
+                "ThreadSanitizer: data race".to_string(),
+                "null pointer dereference".to_string(),
+                "temporaries.ct".to_string(),
+            ],
+        ),
+    )
+    check_script(
+        &mut problems,
+        root.as_str(),
+        "tests/driver/src/checks39.ct",
+        &List<String>.from(
+            [
+                "--check".to_string(),
+                "--stdin".to_string(),
+                "--range".to_string(),
+                "idempotent".to_string(),
+                "TRICKY".to_string(),
+                "E0001".to_string(),
+            ],
+        ),
+    )
+    check_script(
+        &mut problems,
+        root.as_str(),
+        "tests/check_doc.py",
+        &List<String>.from(
+            [
+                "--output-format".to_string(),
+                "--private".to_string(),
+                "--coverage".to_string(),
+                "--deny-warnings".to_string(),
+                "D0001".to_string(),
+                "D0002".to_string(),
+                "missing_docs".to_string(),
+            ],
+        ),
+    )
+    check_script(
+        &mut problems,
+        root.as_str(),
+        "tests/driver/src/validators.ct",
+        &List<String>.from(
+            [
+                "e9000-audit.md".to_string(),
+                "Code::UNSUPPORTED".to_string(),
+                "// e9000:".to_string(),
+                "carrot_test_driver".to_string(),
+                "Stage 1".to_string(),
+            ],
+        ),
+    )
+    check_script(
+        &mut problems,
+        root.as_str(),
+        "tests/driver/src/checks32.ct",
+        &List<String>.from(
+            [
+                "docs/platform-support.md".to_string(),
+                "Untested".to_string(),
+                "check-docs".to_string(),
+                "stdout.len()".to_string(),
+            ],
+        ),
+    )
+    let deps_inventory = ci_join(tests.as_str(), "dependencies.txt")
+    if !is_file(deps_inventory.as_str()) {
+        problems.push("tests/dependencies.txt: missing (the reviewed dependency inventory)".to_string())
+    }
+    check_script(
+        &mut problems,
+        root.as_str(),
+        "tests/driver/src/validators.ct",
+        &List<String>.from(
+            [
+                "Cargo.lock".to_string(),
+                "dependencies.txt".to_string(),
+                "cargo metadata".to_string(),
+                "CARROT_DEPS_REQUIRE_METADATA".to_string(),
+                "checksum".to_string(),
+                "permissive".to_string(),
+                "exact".to_string(),
+            ],
+        ),
+    )
+    if is_file(deps_inventory.as_str()) {
+        let inventory = read_text(deps_inventory.as_str())
+        for crate_name in ["inkwell", "llvm-sys"] {
+            let mut found = false
+            for line in lines_of(inventory.as_str()) {
+                if line.starts_with(crate_name) && line.len() > crate_name.len() {
+                    let next = line.as_bytes()[crate_name.len()]
+                    if next == 32 || next == 9 {
+                        found = true
+                    }
+                }
+            }
+            if !found {
+                problems.push(format("tests/dependencies.txt: no {} entry", crate_name))
+            }
+        }
+        if !inventory.to_ascii_lowercase().contains("permissive") {
+            problems.push("tests/dependencies.txt: the license policy is no longer stated".to_string())
+        }
+    }
+    if !is_file(ci_join(root.as_str(), "docs/dependencies.md").as_str()) {
+        problems.push("docs/dependencies.md: missing (the dependency and license review)".to_string())
+    }
+    let release_workflow = ci_join(root.as_str(), ".github/workflows/release.yml")
+    if !is_file(release_workflow.as_str()) {
+        problems.push(".github/workflows/release.yml: missing".to_string())
+    } else {
+        let release_text = read_text(release_workflow.as_str())
+        for target in [
+            "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu",
+            "aarch64-apple-darwin",
+            "x86_64-pc-windows-msvc",
+            "aarch64-pc-windows-msvc",
+        ] {
+            if !release_text.contains(target) {
+                problems.push(format("release.yml: does not build {}", target))
+            }
+        }
+        if !release_text.contains("if: needs.plan.outputs.publish == 'true'") {
+            problems.push("release.yml: the publish step is not gated".to_string())
+        }
+    }
+    check_script(
+        &mut problems,
+        root.as_str(),
+        "tests/check_release.py",
+        &List<String>.from(
+            [
+                "SHA256SUMS".to_string(),
+                "install.sh".to_string(),
+                "install.ps1".to_string(),
+                "--generate-notes".to_string(),
+                "x86_64-unknown-linux-gnu".to_string(),
+                "docs/releasing.md".to_string(),
+                "channel:".to_string(),
+                "smoke_test".to_string(),
+                "--verify-reproducible".to_string(),
+            ],
+        ),
+    )
+    for relative in ["docs/releasing.md", "tests/build_release.py", "install.sh", "install.ps1"] {
+        if !is_file(ci_join(root.as_str(), relative).as_str()) {
+            problems.push(format("{}: missing", relative))
+        }
+    }
+    let mut has_llvm_c = false
+    for rel in walk_ct_files(ci_join(tests.as_str(), "m11_llvm").as_str()) {
+        if read_text(ci_join(ci_join(tests.as_str(), "m11_llvm").as_str(), rel.as_str()).as_str()).contains(
+            "//@ link-lib: LLVM-C",
+        ) {
+            has_llvm_c = true
+        }
+    }
+    if !has_llvm_c {
+        problems.push("tests/m11_llvm: no test uses //@ link-lib: LLVM-C".to_string())
+    }
+    let root_readme = ci_join(root.as_str(), "README.md")
+    if !is_file(root_readme.as_str()) {
+        problems.push("README.md: missing (the driver contract lives there)".to_string())
+    } else if !read_text(root_readme.as_str()).contains("check-docs") {
+        problems.push("README.md: does not mention carrot_test_driver check_docs".to_string())
+    }
+    let error_codes = ci_join(root.as_str(), "docs/error-codes.md")
+    if !is_file(error_codes.as_str()) {
+        problems.push("docs/error-codes.md: missing (the user-facing error-code reference)".to_string())
+    } else {
+        let doc_codes = codes_in_doc(read_text(error_codes.as_str()).as_str())
+        let registry_codes = codes_in_registry(read_text(ci_join(tests.as_str(), "README.md").as_str()).as_str())
+        if !same_string_lists(&doc_codes, &registry_codes) {
+            problems.push("docs/error-codes.md: codes do not match the tests/README.md registry".to_string())
+        }
+    }
+    let platform_page = ci_join(root.as_str(), "docs/platform-support.md")
+    if !is_file(platform_page.as_str()) {
+        problems.push(
+            "docs/platform-support.md: missing (the platform support matrix and known limitations)".to_string(),
+        )
+    } else if !read_text(root_readme.as_str()).contains("docs/platform-support.md") {
+        problems.push("README.md: does not link docs/platform-support.md".to_string())
+    }
+    check_scripts_exist(&mut problems, root.as_str())
+    println("Checked .github/workflows/ci.yml against tests/")
+    if report_problems(&problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+fn has_exact_line(text: str, exact: str): bool {
+    for line in lines_of(text) {
+        if line.as_str() == exact {
+            return true
+        }
+    }
+    false
+}
+
+fn is_word_at(bytes: [u8], at: usize): bool {
+    let b = bytes[at]
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+}
+
+fn rel_inside(root: str, path: str): String {
+    let root_norm = root.replace("\\", "/")
+    let path_norm = path.replace("\\", "/")
+    let prefix = format("{}/", root_norm)
+    if path_norm.starts_with(prefix.as_str()) {
+        return path_norm.get(prefix.len(), path_norm.len()).unwrap().to_string()
+    }
+    path_norm
+}
+
+fn codes_in_doc(text: str): List<String> {
+    let mut out = List<String>.new()
+    for line in text_lines(text) {
+        if line.starts_with("## E") && line.len() >= 8 {
+            let code = line.get(3, 8).unwrap().to_string()
+            if is_code_text(code.as_str()) && !out.contains(&code) {
+                out.push(code)
+            }
+        }
+    }
+    out.sort()
+    out
+}
+
+fn codes_in_registry(text: str): List<String> {
+    let mut out = List<String>.new()
+    for line in text_lines(text) {
+        if line.starts_with("| E") && line.len() >= 7 {
+            let code = line.get(2, 7).unwrap().to_string()
+            if is_code_text(code.as_str()) && !out.contains(&code) {
+                out.push(code)
+            }
+        }
+    }
+    out.sort()
+    out
+}
+
+fn is_code_text(text: str): bool {
+    if text.len() != 5 || !text.starts_with("E") {
+        return false
+    }
+    let mut i: usize = 1
+    while i < 5 {
+        let b = text.as_bytes()[i]
+        if b < 48 || b > 57 {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+fn same_string_lists(a: &List<String>, b: &List<String>): bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let mut i: usize = 0
+    while i < a.len() {
+        if a[i].as_str() != b[i].as_str() {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+/// Scripts CI invokes must exist (and the Python ones keep their executable bit and LF endings).
+/// Ported scripts are the driver sources that replaced them.
+fn check_scripts_exist(problems: &mut List<String>, root: str) {
+    let executable_scripts = [
+        "tests/check_diagnostics.py",
+        "tests/check_test_runner.py",
+        "tests/check_lint.py",
+        "tests/check_doc.py",
+        "tests/check_check.py",
+        "tests/check_lsp.py",
+        "tests/check_debug_info.py",
+        "tests/check_debug_printers.py",
+        "tests/check_dap.py",
+        "tests/check_rust_interop.py",
+        "tests/check_release.py",
+        "tests/check_toolchain.py",
+        "tests/check_cli.py",
+        "tests/build_release.py",
+        "tests/fuzz.py",
+        "tests/harness.py",
+        "install.sh",
+    ]
+    let driver_sources = [
+        "tests/driver/src/runner.ct",
+        "tests/driver/src/checks.ct",
+        "tests/driver/src/checks2.ct",
+        "tests/driver/src/checks3.ct",
+        "tests/driver/src/checks4.ct",
+        "tests/driver/src/checks5.ct",
+        "tests/driver/src/checks6.ct",
+        "tests/driver/src/checks14.ct",
+        "tests/driver/src/checks15.ct",
+        "tests/driver/src/checks16.ct",
+        "tests/driver/src/checks18.ct",
+        "tests/driver/src/checks19.ct",
+        "tests/driver/src/genint.ct",
+        "tests/driver/src/genatomic.ct",
+        "tests/driver/src/harness.ct",
+        "tests/driver/src/harness.ct",
+        "tests/driver/src/pkgcheck.ct",
+        "tests/driver/src/validators.ct",
+    ]
+    let empty_envs = List<String>.new()
+    for relative in executable_scripts {
+        let path = ci_join(root, relative)
+        if !is_file(path.as_str()) {
+            problems.push(format("{}: missing", relative))
+            continue
+        }
+        let git_args = List<String>.from(
+            ["-C".to_string(), root.to_string(), "ls-files".to_string(), "-s".to_string(), relative.to_string()],
+        )
+        let listing = run_command("git", &git_args, "", &empty_envs, "", 60)
+        let mut done = false
+        if listing.code == Option.Some(0) {
+            let fields = split_words(listing.stdout.as_str())
+            if !fields.is_empty() {
+                done = true
+                if fields[0].as_str() != "100755" {
+                    problems.push(format("{}: git mode {}, expected 100755", relative, fields[0]))
+                }
+            }
+        }
+        if !done {
+            match fs.metadata(path.as_str()) {
+                Result.Ok(m) => {
+                    if m.mode & 73 == 0 {
+                        problems.push(format("{}: not executable", relative))
+                    }
+                }
+                Result.Err(_) => {}
+            }
+        }
+        if read_bytes(path.as_str()).contains(&13) {
+            problems.push(format("{}: CRLF line endings", relative))
+        }
+    }
+    for relative in driver_sources {
+        let path = ci_join(root, relative)
+        if !is_file(path.as_str()) {
+            problems.push(format("{}: missing", relative))
+            continue
+        }
+        if read_bytes(path.as_str()).contains(&13) {
+            problems.push(format("{}: CRLF line endings", relative))
+        }
+    }
+}

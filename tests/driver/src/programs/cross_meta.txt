@@ -1,0 +1,4 @@
+fn main() {
+    let result = metadata("x")
+    println(result.is_ok().to_string())
+}

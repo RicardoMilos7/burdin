@@ -2,7 +2,7 @@
 """Checks `carrot check`, the type-check-only command (stage 3, issue #237). Needs a built driver.
 Usage: tests/check_check.py [--bless]
 
-CARROT selects the driver, like tests/run_tests.py; otherwise target/{debug,release}/carrot is used.
+CARROT selects the driver, like tests/harness.py; otherwise target/{debug,release}/carrot is used.
 
 What it checks (spec/check.md has the rules, CK1-CK8):
   * every fixture under tests/check/ (a `.ct` file, or a package under tests/check/packages/) reports exactly the
@@ -42,7 +42,6 @@ from pathlib import Path
 
 import harness
 import jsonschema_lite
-import run_tests
 
 problems = []
 checks = 0
@@ -293,15 +292,15 @@ TESTS = harness.TESTS
 
 def conformance_cases():
     cases = []
-    platform = run_tests.host_platform()
-    for root in run_tests.discover(TESTS):
-        lines = run_tests.normalize(root.read_bytes()).split(b"\n")
+    platform = harness.host_platform()
+    for root in harness.discover(TESTS):
+        lines = harness.normalize(root.read_bytes()).split(b"\n")
         found = [line[4:] for line in lines if line.startswith(b"//@ ")]
-        kind = run_tests.kind_of(found)
-        skip = {v.decode() for raw in run_tests.directive_values(found, b"skip-platform") for v in raw.split()}
+        kind = harness.kind_of(found)
+        skip = {v.decode() for raw in harness.directive_values(found, b"skip-platform") for v in raw.split()}
         if kind in ("undecided", "unknown") or platform in skip:
             continue
-        cases.append((root, kind, found, run_tests.target_of(root, TESTS), run_tests.expected_markers(lines)))
+        cases.append((root, kind, found, harness.target_of(root, TESTS), harness.expected_markers(lines)))
     return cases
 
 
@@ -310,7 +309,7 @@ def check_conformance_case(case):
     args = ["--no-color", "--diagnostic-format=short"]
     if kind in ("carrot-test", "test-compile-fail"):
         args.append("--tests")
-    if run_tests.has_directive(found, b"release-only"):
+    if harness.has_directive(found, b"release-only"):
         args.append("--release")
     output, status = driver("check", [*args, str(target)], harness.ROOT)
     rel = root.relative_to(TESTS).as_posix()

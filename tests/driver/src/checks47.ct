@@ -1,0 +1,593 @@
+use std.channel.{Channel, TryRecv}
+use std.process
+use std.process.{Child, Command, Stdio}
+use std.thread
+use std.thread.Thread
+use std.time.{Duration, sleep}
+
+// Driver checks, batch (issue #1446): watch (`carrot watch` and `--watch`).
+
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    kill_pid,
+    platform_name,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    write_text,
+}
+
+fn carrot_or_exit47(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code47(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn out47(result: &ProcOut): String {
+    strip_cr(result.stdout.as_str())
+}
+
+fn err47(result: &ProcOut): String {
+    strip_cr(result.stderr.as_str())
+}
+
+fn clear47(): String {
+    let mut v = List<u8>.new()
+    v.push(27)
+    format("{}[2J", String.from_utf8_lossy(v[0..v.len()]))
+}
+
+fn waiting_text47(): String {
+    "watch: waiting for changes".to_string()
+}
+
+fn count47(text: str, needle: str): i64 {
+    let mut count: i64 = 0
+    let mut from: usize = 0
+    loop {
+        if from + needle.len() > text.len() {
+            return count
+        }
+        match text.get(from, text.len()).unwrap().find_str(needle) {
+            Option.Some(off) => {
+                count = count + 1
+                from = from + off + needle.len()
+            }
+            Option.None => return count,
+        }
+    }
+}
+
+fn since47(text: str, marker: str): String {
+    match text.find_str(marker) {
+        Option.Some(at) => text.get(at, text.len()).unwrap().to_string(),
+        Option.None => String.new(),
+    }
+}
+
+struct Watch47 {
+    pid: i32,
+    child: Child,
+    ch: Channel<String>,
+    buffer: String,
+    handles: List<Thread<()>>,
+}
+
+fn quote47(text: str): String {
+    if platform_name().as_str() == "windows" {
+        // `cmd /c` receives this through the C runtime's argument quoting, which escapes inner
+        // quotes with backslashes that cmd then takes literally; so quote only when a space
+        // forces it (temp and driver paths on CI have none).
+        if text.contains(" ") || text.contains("\"") {
+            format("\"{}\"", text)
+        } else {
+            text.to_string()
+        }
+    } else {
+        format("\"{}\"", text.replace("\\", "\\\\").replace("\"", "\\\""))
+    }
+}
+
+fn start_watch47(carrot: str, args: &List<String>, cwd: str): Watch47 {
+    // Spawn through a shell with stderr merged into stdout (as Python's STDOUT does): `carrot watch`
+    // writes its clear-screen sequence to stdout with no newline, so a line reader on stdout alone
+    // would never deliver it; merged, each status line completes it. (A chunked pipe read would let
+    // this go away; see issue #1475.)
+    let mut command_line = quote47(carrot)
+    for a in args.iter() {
+        command_line.push(' ')
+        command_line.push_str(quote47(a.as_str()).as_str())
+    }
+    command_line.push_str(" 2>&1")
+    let windows = platform_name().as_str() == "windows"
+    let mut cmd = Command.new(if windows { "cmd" } else { "sh" })
+    cmd.arg(if windows { "/c" } else { "-c" })
+    cmd.arg(command_line.as_str())
+    if cwd.len() > 0 {
+        cmd.cwd(cwd)
+    }
+    cmd.stdin(Stdio.Null)
+    cmd.stdout(Stdio.Piped)
+    cmd.stderr(Stdio.Null)
+    let mut child = match cmd.spawn() {
+        Result.Ok(c) => c,
+        Result.Err(e) => {
+            eprintln("could not start carrot watch: {}", e)
+            process.exit(1)
+        }
+    }
+    let pid = child.id()
+    let ch: Channel<String> = Channel.unbounded()
+    let mut handles = List<Thread<()>>.new()
+    match child.stdout() {
+        Option.Some(out_pipe) => {
+            let ch_out = ch.clone()
+            handles.push(thread.spawn(|| {
+                    loop {
+                        match out_pipe.read_line() {
+                            Result.Ok(Option.Some(line)) => {
+                                let _ = ch_out.send(line)
+                            }
+                            _ => break,
+                        }
+                    }
+                }))
+        }
+        Option.None => {
+            eprintln("carrot watch has no stdout pipe")
+            process.exit(1)
+        }
+    }
+    Watch47 { pid: pid, child: child, ch: ch, buffer: String.new(), handles: handles }
+}
+
+fn drain47(w: &mut Watch47) {
+    loop {
+        match w.ch.try_recv() {
+            TryRecv.Value(line) => {
+                w.buffer.push_str(line.as_str())
+                w.buffer.push('\n')
+            }
+            TryRecv.Empty => return,
+            TryRecv.Closed => return,
+        }
+    }
+}
+
+fn output47(w: &mut Watch47): String {
+    drain47(w)
+    w.buffer.clone()
+}
+
+fn waiting47(w: &mut Watch47): i64 {
+    let text = output47(w)
+    count47(text.as_str(), waiting_text47().as_str())
+}
+
+fn wait_runs47(w: &mut Watch47, runs: i64, timeout_secs: i64): bool {
+    let mut tries: i64 = 0
+    let max_tries = timeout_secs * 20
+    while tries < max_tries {
+        if waiting47(w) >= runs {
+            return true
+        }
+        sleep(Duration.from_millis(50))
+        tries = tries + 1
+    }
+    waiting47(w) >= runs
+}
+
+fn wait_contains47(w: &mut Watch47, needle: str, timeout_secs: i64): bool {
+    let mut tries: i64 = 0
+    let max_tries = timeout_secs * 20
+    while tries < max_tries {
+        let text = output47(w)
+        if text.contains(needle) {
+            return true
+        }
+        sleep(Duration.from_millis(50))
+        tries = tries + 1
+    }
+    let text = output47(w)
+    text.contains(needle)
+}
+
+fn wait_both47(w: &mut Watch47, first: str, second: str, timeout_secs: i64): bool {
+    let mut tries: i64 = 0
+    let max_tries = timeout_secs * 20
+    while tries < max_tries {
+        let text = output47(w)
+        if text.contains(first) && text.contains(second) {
+            return true
+        }
+        sleep(Duration.from_millis(50))
+        tries = tries + 1
+    }
+    let text = output47(w)
+    text.contains(first) && text.contains(second)
+}
+
+fn stop47(w: &mut Watch47): String {
+    kill_pid(w.pid)
+    let _ = w.child.wait()
+    while !w.handles.is_empty() {
+        let mut handle = w.handles.pop().unwrap()
+        let _ = handle.join_timeout(Duration.from_secs(5))
+    }
+    output47(w)
+}
+
+fn write47(path: str, content: str) {
+    write_text(path, content)
+    sleep(Duration.from_millis(250))
+}
+
+fn watch_package47(dir: str, name: str) {
+    write47(
+        format("{}/carrot.toml", dir).as_str(),
+        format("[package]\nname = \"{}\"\nversion = \"0.1.0\"\n", name).as_str(),
+    )
+}
+
+/// `check_watch`: `carrot watch` and `--watch` against edited sources (issue #632).
+fn check_watch(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit47(root.as_str())
+    let mut checker = Checker.new()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let clear = clear47()
+    let no_envs = List<String>.new()
+
+    let good = "fn main() {{\n    println(\"one\")\n}}\n"
+    let bad = "fn main() {{\n    let n: String = 1\n    println(n)\n}}\n"
+
+    // check: introduce an error, fix it, and ignore files that are not inputs.
+    let pkg = format("{}/app", work_path)
+    watch_package47(pkg.as_str(), "app")
+    write47(format("{}/src/main.ct", pkg).as_str(), good)
+    {
+        let mut watcher = start_watch47(
+            carrot.as_str(),
+            &List<String>.from(["watch".to_string(), "check".to_string(), pkg.clone()]),
+            work_path.as_str(),
+        )
+        let first_ok = wait_runs47(&mut watcher, 1, 60)
+        checker.check(first_ok, "the first run of `watch check` did not finish")
+        let first = output47(&mut watcher)
+        checker.check(
+            first.contains("watch: check finished"),
+            format("the clean first run is not reported:\n{}", first).as_str(),
+        )
+        checker.check(first.starts_with(clear.as_str()), "the screen is not cleared before the first run")
+
+        write47(format("{}/src/main.ct", pkg).as_str(), bad)
+        let second_ok = wait_runs47(&mut watcher, 2, 60)
+        checker.check(second_ok, "the broken edit did not start a run")
+        let snapped = output47(&mut watcher)
+        let second = since47(snapped.as_str(), "watch: main.ct changed")
+        checker.check(
+            second.contains("watch: main.ct changed, rerunning"),
+            format("the change is not reported:\n{}", second).as_str(),
+        )
+        checker.check(second.contains("E0003"), format("the type error is not printed:\n{}", second).as_str())
+        checker.check(
+            second.contains("watch: check failed with exit status 1"),
+            format("the failed run is not reported:\n{}", second).as_str(),
+        )
+
+        write47(format("{}/src/main.ct", pkg).as_str(), good)
+        let third_ok = wait_runs47(&mut watcher, 3, 60)
+        checker.check(third_ok, "the fix did not start a run")
+        let snapped3 = output47(&mut watcher)
+        let third = since47(snapped3.as_str(), "watch: check failed")
+        checker.check(
+            third.contains("watch: check finished"),
+            format("the fixed run is not reported:\n{}", third).as_str(),
+        )
+
+        // Files the command never reads: the target directory, version-control metadata, and the lock file.
+        let runs = waiting47(&mut watcher)
+        write47(format("{}/target/carrot/noise.txt", pkg).as_str(), "x")
+        write47(format("{}/.git/HEAD", pkg).as_str(), "ref: refs/heads/main\n")
+        write47(format("{}/carrot.lock", pkg).as_str(), "# lock\n")
+        sleep(Duration.from_secs(1))
+        let after_noise = waiting47(&mut watcher)
+        checker.check(after_noise == runs, "a file under target/, .git/, or carrot.lock started a run")
+
+        // A new source file is an input.
+        write47(format("{}/src/extra.ct", pkg).as_str(), "fn extra() {{}}\n")
+        let new_ok = wait_runs47(&mut watcher, runs + 1, 60)
+        checker.check(new_ok, "a new source file did not start a run")
+        let all_output = output47(&mut watcher)
+        checker.check(count47(all_output.as_str(), clear.as_str()) >= 4, "the screen is not cleared before each run")
+        let _ = stop47(&mut watcher)
+    }
+
+    // --no-clear and the trailing-flag form.
+    {
+        let mut quiet = start_watch47(
+            carrot.as_str(),
+            &List<String>.from(["check".to_string(), pkg.clone(), "--watch".to_string(), "--no-clear".to_string()]),
+            work_path.as_str(),
+        )
+        let quiet_ok = wait_runs47(&mut quiet, 1, 60)
+        checker.check(quiet_ok, "`carrot check --watch --no-clear` did not finish a run")
+        let quiet_out = output47(&mut quiet)
+        checker.check(!quiet_out.contains(clear.as_str()), "`--no-clear` still cleared the screen")
+        let _ = stop47(&mut quiet)
+    }
+
+    // build: the executable the build writes does not retrigger it.
+    let built = format("{}/built", work_path)
+    watch_package47(built.as_str(), "built")
+    write47(format("{}/src/main.ct", built).as_str(), good)
+    {
+        let mut builder = start_watch47(
+            carrot.as_str(),
+            &List<String>.from(["build".to_string(), ".".to_string(), "--watch".to_string(), "--no-clear".to_string()]),
+            built.as_str(),
+        )
+        let build_ok = wait_runs47(&mut builder, 1, 60)
+        checker.check(build_ok, "`carrot build --watch` did not finish the first build")
+        let build_out = output47(&mut builder)
+        checker.check(
+            build_out.contains("watch: build finished"),
+            format("the build did not succeed:\n{}", build_out).as_str(),
+        )
+        sleep(Duration.from_secs(1))
+        let still_one = waiting47(&mut builder)
+        checker.check(still_one == 1, "the build's own executable started another run")
+        write47(format("{}/src/main.ct", built).as_str(), "fn main() {{\n    println(\"two\")\n}}\n")
+        let rebuild_ok = wait_runs47(&mut builder, 2, 60)
+        checker.check(rebuild_ok, "a source edit did not rebuild")
+        let exe_suffix = if platform_name().as_str() == "windows" { ".exe" } else { "" }
+        let exe = format("{}/built{}", built, exe_suffix)
+        let ran = run_command(exe.as_str(), &List<String>.new(), "", &no_envs, "", 1800)
+        checker.check(
+            out47(&ran).trim().as_str() == "two",
+            format("the rebuilt program printed {:?}", out47(&ran)).as_str(),
+        )
+        let _ = stop47(&mut builder)
+    }
+
+    // build: a build script's declared directory input is watched.
+    let scripted = format("{}/scripted", work_path)
+    watch_package47(scripted.as_str(), "scripted")
+    write47(format("{}/src/main.ct", scripted).as_str(), good)
+    let shared = format("{}/shared-include", work_path)
+    write47(format("{}/value.h", shared).as_str(), "first\n")
+    let build_ct: str = embed("programs/watch_build_ct.txt")
+    write47(format("{}/build.ct", scripted).as_str(), build_ct)
+    {
+        let mut script_watcher = start_watch47(
+            carrot.as_str(),
+            &List<String>.from(["build".to_string(), ".".to_string(), "--watch".to_string(), "--no-clear".to_string()]),
+            scripted.as_str(),
+        )
+        let script_ok = wait_runs47(&mut script_watcher, 1, 60)
+        checker.check(script_ok, "`carrot build --watch` with a build script did not finish the first build")
+        let script_out = output47(&mut script_watcher)
+        checker.check(script_out.contains("the script ran"), "the first build did not run the build script")
+        let runs = waiting47(&mut script_watcher)
+        write47(format("{}/value.h", shared).as_str(), "changed\n")
+        let dir_ok = wait_runs47(&mut script_watcher, runs + 1, 60)
+        checker.check(dir_ok, "a changed file inside a build script's declared directory input did not rebuild")
+        let _ = stop47(&mut script_watcher)
+    }
+
+    // test: the changed module and its dependents run first.
+    let testing = format("{}/suite", work_path)
+    watch_package47(testing.as_str(), "suite")
+    write47(format("{}/src/main.ct", testing).as_str(), "fn main() {{}}\n")
+    write47(
+        format("{}/src/alpha.ct", testing).as_str(),
+        "fn one(): i32 {{\n    1\n}}\n\ntest \"alpha one\" {{\n    assert_eq(one(), 1)?\n}}\n",
+    )
+    write47(
+        format("{}/src/beta.ct", testing).as_str(),
+        "use alpha.one\n\nfn two(): i32 {{\n    one() + 1\n}}\n\ntest \"beta two\" {{\n    assert_eq(two(), 2)?\n}}\n",
+    )
+    write47(
+        format("{}/src/gamma.ct", testing).as_str(),
+        "fn three(): i32 {{\n    3\n}}\n\ntest \"gamma three\" {{\n    assert_eq(three(), 3)?\n}}\n",
+    )
+    {
+        let mut tester = start_watch47(
+            carrot.as_str(),
+            &List<String>.from(["watch".to_string(), "test".to_string(), testing.clone(), "--no-clear".to_string()]),
+            work_path.as_str(),
+        )
+        let test_ok = wait_runs47(&mut tester, 1, 60)
+        checker.check(test_ok, "the first `watch test` run did not finish")
+        let first_run = output47(&mut tester)
+        checker.check(
+            first_run.contains("test result: 3 passed, 0 failed"),
+            format("the first run did not run every test:\n{}", first_run).as_str(),
+        )
+        checker.check(!first_run.contains("tests of"), "the first run was split")
+        write47(
+            format("{}/src/alpha.ct", testing).as_str(),
+            "fn one(): i32 {{\n    1\n}}\n\ntest \"alpha one\" {{\n    assert_eq(one(), 1)?\n}}\n// edit\n",
+        )
+        let edit_ok = wait_runs47(&mut tester, 2, 120)
+        checker.check(edit_ok, "the edit did not rerun the tests")
+        let finished_ok = wait_contains_count47(&mut tester, "watch: test finished", 3, 60)
+        checker.check(finished_ok, "the full suite did not run after the changed modules")
+        let snapped = output47(&mut tester)
+        let rerun = since47(snapped.as_str(), "watch: alpha.ct changed")
+        checker.check(
+            rerun.contains("running the tests of alpha., beta. first"),
+            format("the changed modules are not named:\n{}", rerun).as_str(),
+        )
+        let mut before = String.new()
+        let mut after = String.new()
+        match rerun.find_str("watch: test finished") {
+            Option.Some(split) => {
+                before = rerun.get(0, split).unwrap().to_string()
+                after = rerun.get(split, rerun.len()).unwrap().to_string()
+            }
+            Option.None => {
+                if rerun.len() > 0 {
+                    before = rerun.get(0, rerun.len() - 1).unwrap().to_string()
+                    after = rerun.get(rerun.len() - 1, rerun.len()).unwrap().to_string()
+                }
+            }
+        }
+        checker.check(
+            before.contains("2 passed, 0 failed, 1 filtered out"),
+            format("the first phase is not the two modules:\n{}", before).as_str(),
+        )
+        checker.check(
+            after.contains("3 passed, 0 failed"),
+            format("the second phase did not run the whole suite:\n{}", after).as_str(),
+        )
+        let _ = stop47(&mut tester)
+    }
+
+    // run: the program restarts with the new source.
+    let app = format("{}/runner", work_path)
+    watch_package47(app.as_str(), "runner")
+    write47(format("{}/src/main.ct", app).as_str(), "fn main() {{\n    println(\"first\")\n}}\n")
+    {
+        let mut runner = start_watch47(
+            carrot.as_str(),
+            &List<String>.from(["watch".to_string(), "run".to_string(), app.clone(), "--no-clear".to_string()]),
+            work_path.as_str(),
+        )
+        let ran_ok = wait_both47(&mut runner, "first", "the program exited with exit status 0", 60)
+        checker.check(ran_ok, "`watch run` did not run the program")
+        write47(format("{}/src/main.ct", app).as_str(), "fn main() {{\n    println(\"second\")\n}}\n")
+        let restarted_ok = wait_contains47(&mut runner, "second", 60)
+        let runner_out = output47(&mut runner)
+        checker.check(restarted_ok, format("the program was not restarted:\n{}", runner_out).as_str())
+        let _ = stop47(&mut runner)
+    }
+
+    // Feature flags reach each run `watch` starts (spec/packages.md, PKG25).
+    write47(
+        format("{}/featured/carrot.toml", work_path).as_str(),
+        "[package]\nname = \"featured\"\nversion = \"0.1.0\"\n\n[features]\ndefault = []\nextra = []\n",
+    )
+    write47(
+        format("{}/featured/src/main.ct", work_path).as_str(),
+        "use features.extra\n\nfn main() {{\n    if extra {{\n        println(\"with extra\")\n    }} else {{\n        println(\"base\")\n    }}\n}}\n",
+    )
+    {
+        let featured = format("{}/featured", work_path)
+        let mut featured_watcher = start_watch47(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "watch".to_string(),
+                    "run".to_string(),
+                    featured,
+                    "--features".to_string(),
+                    "extra".to_string(),
+                    "--no-clear".to_string(),
+                ],
+            ),
+            work_path.as_str(),
+        )
+        let both_ok = wait_both47(&mut featured_watcher, "with extra", "the program exited with exit status 0", 60)
+        let featured_out = output47(&mut featured_watcher)
+        checker.check(
+            both_ok,
+            format("`watch run --features extra` did not pass the flag to its run:\n{}", featured_out).as_str(),
+        )
+        let _ = stop47(&mut featured_watcher)
+    }
+
+    // Usage errors.
+    {
+        let flagless = run_command(
+            carrot.as_str(),
+            &List<String>.from(["check".to_string(), pkg, "--no-clear".to_string()]),
+            work_path.as_str(),
+            &no_envs,
+            "",
+            1800,
+        )
+        checker.check(
+            flagless.code == Option.Some(2),
+            format("`--no-clear` without `--watch` exited {}, expected 2", code47(flagless.code)).as_str(),
+        )
+        checker.check(err47(&flagless).contains("--watch"), "the `--no-clear` error does not name `--watch`")
+        let missing = run_command(
+            carrot.as_str(),
+            &List<String>.from(["watch".to_string()]),
+            work_path.as_str(),
+            &no_envs,
+            "",
+            1800,
+        )
+        checker.check(
+            missing.code == Option.Some(2),
+            format("`carrot watch` exited {}, expected 2", code47(missing.code)).as_str(),
+        )
+        let absent = run_command(
+            carrot.as_str(),
+            &List<String>.from(["watch".to_string(), "check".to_string(), format("{}/nowhere", work_path)]),
+            work_path.as_str(),
+            &no_envs,
+            "",
+            1800,
+        )
+        checker.check(
+            absent.code == Option.Some(2),
+            format("`carrot watch check nowhere` exited {}, expected 2", code47(absent.code)).as_str(),
+        )
+        let helped = run_command(
+            carrot.as_str(),
+            &List<String>.from(["watch".to_string(), "--help".to_string()]),
+            work_path.as_str(),
+            &no_envs,
+            "",
+            1800,
+        )
+        checker.check(
+            helped.code == Option.Some(0),
+            format("`carrot watch --help` exited {}, expected 0", code47(helped.code)).as_str(),
+        )
+        checker.check(
+            out47(&helped).contains("carrot watch [check|build|test|run]"),
+            "`carrot watch --help` lacks the usage",
+        )
+    }
+
+    println("Checked `carrot watch` ({} checks)", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+fn wait_contains_count47(w: &mut Watch47, needle: str, wanted: i64, timeout_secs: i64): bool {
+    let mut tries: i64 = 0
+    let max_tries = timeout_secs * 20
+    while tries < max_tries {
+        let text = output47(w)
+        if count47(text.as_str(), needle) >= wanted {
+            return true
+        }
+        sleep(Duration.from_millis(50))
+        tries = tries + 1
+    }
+    let text = output47(w)
+    count47(text.as_str(), needle) >= wanted
+}

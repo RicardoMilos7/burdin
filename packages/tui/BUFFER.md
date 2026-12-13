@@ -62,7 +62,7 @@ carrot run packages/tui/examples/diff.ct
 
 The source tests in `src/buffer.ct` and `src/style.ct` compare frame output
 byte for byte and cover Unicode width, clipping, style composition, and wide
-cell overwrites. Run them with `python3 tests/check_source_tests.py tui` from
+cell overwrites. Run them with `target/carrot_test_driver check_source_tests tui` from
 the repository root. Add `--release` to run the optimized profile.
 
 ## Unicode data notice

@@ -1,0 +1,7 @@
+fn greeting(): i32 {
+    42
+}
+
+test "greeting is 42" {
+    assert_eq(greeting(), 42)?
+}

@@ -1,0 +1,6 @@
+use generated.{COUNT_TWICE, WIDE, UNSIGNED, RATIO, GREETING, CAST, BOTH, FROM_ENUM}
+
+fn main() {
+    println("{} {} {} {:?}", COUNT_TWICE, WIDE, UNSIGNED, RATIO)
+    println("{} {} {} {}", GREETING, CAST, BOTH, FROM_ENUM)
+}

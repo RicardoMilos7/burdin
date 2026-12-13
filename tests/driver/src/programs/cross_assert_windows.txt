@@ -1,0 +1,5 @@
+const WINDOWS_ONLY: () = if target.os == target.Os.Windows { } else { panic("not windows") }
+
+fn main() {
+    println("ok")
+}

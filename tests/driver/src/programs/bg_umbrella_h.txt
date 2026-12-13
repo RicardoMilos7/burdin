@@ -1,0 +1,11 @@
+/* License header */
+#ifndef _UMBRELLA_H
+#define _UMBRELLA_H 1
+#include <stdint.h>
+#include "bits/sub.h"
+struct my_event {
+    int wd;
+    uint32_t len;
+    char name[];
+};
+#endif

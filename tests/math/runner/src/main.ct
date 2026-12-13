@@ -1,4 +1,4 @@
-// The known-answer runner behind tests/check_math.py (issue #268): `mathkat <mode> <fixture>`.
+// The known-answer runner behind carrot_test_driver check_math (issue #268): `mathkat <mode> <fixture>`.
 //
 // A fixture line is `name|op|fields...|expected` (tests/math/regenerate.py says what each op takes). The modes are
 // `num` (num.kat), `float` (scalar.kat and gamma.kat), `stats` (stats.kat), `vector` (vector.kat), `fixed` (matrix.kat,

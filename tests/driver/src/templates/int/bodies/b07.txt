@@ -1,0 +1,5 @@
+
+if other == 0 {
+    return Option.None
+}
+Option.Some(self / other)

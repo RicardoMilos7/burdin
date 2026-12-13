@@ -1,0 +1,640 @@
+use std.fs
+use std.process
+
+// Fixture-package checks, eighth batch (issue #1446): encoding, bignum.
+
+use checks13.kat_report_ok
+use checks2.copy_library
+use encref.{Mt19937, decode_only_schemes, encoding_schemes, hex_bytes, ref_encode, ref_generate, ref_line, ref_unescape}
+use harness.{
+    Checker,
+    find_carrot,
+    head_text,
+    is_file,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    write_text,
+}
+use pkgcheck.PackageCheck
+
+fn carrot_or_exit17(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code17(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn parse_vec_lines(text: &String): List<(i64, List<String>)> {
+    let mut out = List<(i64, List<String>)>.new()
+    let mut number: i64 = 0
+    let all = text_lines(text.as_str())
+    for line in all.iter() {
+        number = number + 1
+        if line.len() > 0 && !line.starts_with("#") {
+            let mut fields = List<String>.new()
+            for part in line.split("\t") {
+                fields.push(part.to_string())
+            }
+            out.push((number, fields))
+        }
+    }
+    out
+}
+
+fn report_last_ok(report: &List<String>): bool {
+    !report.is_empty() && kat_report_ok(report[report.len() - 1].as_str())
+}
+
+fn fail_summary(report: &List<String>): String {
+    let mut fails = List<String>.new()
+    for line in report.iter() {
+        if line.contains("FAIL") && fails.len() < 5 {
+            fails.push(line.clone())
+        }
+    }
+    if fails.is_empty() && !report.is_empty() {
+        fails.push(report[report.len() - 1].clone())
+    }
+    format("[{}]", fails.join(", "))
+}
+
+fn ok_names17(report: &List<String>): List<String> {
+    let mut out = List<String>.new()
+    for line in report.iter() {
+        if line.ends_with(": ok") {
+            out.push(line.get(0, line.len() - 4).unwrap().to_string())
+        }
+    }
+    out
+}
+
+/// `check_encoding` (issues #414, #543).
+fn check_encoding(_args: &List<String>): i32 {
+    let root = repo_root()
+    let fixtures = format("{}/tests/encoding", root)
+    let mut checker = Checker.new()
+    let carrot = carrot_or_exit17(root.as_str())
+    let fixture_files = [
+        ("rfc4648.vec", 130),
+        ("crockford.vec", 12),
+        ("base58.vec", 20),
+        ("percent.vec", 110),
+        ("errors.vec", 60),
+    ]
+    let mut on_disk = List<String>.new()
+    match fs.read_dir(fixtures.as_str()) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                if entry.ends_with(".vec") {
+                    on_disk.push(entry.clone())
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    on_disk.sort()
+    let mut known_names = List<String>.new()
+    for entry in fixture_files {
+        known_names.push(entry.0.to_string())
+    }
+    let mut same_set = on_disk.len() == known_names.len()
+    for name in known_names.iter() {
+        if !on_disk.contains(&name) {
+            same_set = false
+        }
+    }
+    let mut symmetric = List<String>.new()
+    for name in on_disk.iter() {
+        if !known_names.contains(&name) {
+            symmetric.push(name.clone())
+        }
+    }
+    for name in known_names.iter() {
+        if !on_disk.contains(&name) {
+            symmetric.push(name.clone())
+        }
+    }
+    symmetric.sort()
+    checker.check(
+        same_set,
+        format("tests/encoding fixtures and this script disagree: [{}]", symmetric.join(", ")).as_str(),
+    )
+
+    for (name, lines) in ref_generate().iter() {
+        let want = format("{}\n", lines.join("\n"))
+        checker.check(
+            read_text(format("{}/{}", fixtures, name).as_str()).as_str() == want.as_str(),
+            format("tests/encoding/{} is not what tests/encoding/reference.py writes; run it again", name).as_str(),
+        )
+    }
+
+    // Cross-check the committed fixtures against the reference encoders.
+    let schemes = encoding_schemes()
+    let decode_only = decode_only_schemes()
+    let mut committed = List<String>.new()
+    for name in on_disk.iter() {
+        let text = read_text(format("{}/{}", fixtures, name).as_str())
+        for (number, fields) in parse_vec_lines(&text) {
+            if fields.len() < 2 {
+                continue
+            }
+            let scheme = fields[0].clone()
+            let kind = fields[1].clone()
+            let known = schemes.contains(&scheme) || decode_only.contains(&scheme)
+            checker.check(known, format("tests/encoding/{}:{}: unknown scheme {}", name, number, scheme).as_str())
+            let kind_ok = kind.as_str() == "both" || kind.as_str() == "decode" || kind.as_str() == "error"
+            checker.check(kind_ok, format("tests/encoding/{}:{}: unknown kind {}", name, number, kind).as_str())
+            if fields.len() >= 4 {
+                committed.push(format("{}\t{}\t{}", scheme, fields[2], fields[3]))
+            }
+            if kind.as_str() == "both" && fields.len() >= 4 {
+                let expected = ref_encode(scheme.as_str(), &hex_bytes(fields[2].as_str()))
+                let fixture_text = ref_unescape(fields[3].as_str())
+                checker.check(
+                    expected.as_str() == fixture_text.as_str(),
+                    format(
+                        "tests/encoding/{}:{}: the reference writes {}, the fixture {}",
+                        name,
+                        number,
+                        expected,
+                        fields[3],
+                    ).as_str(),
+                )
+            }
+        }
+    }
+    for vector in [
+        ("base64", "666f6f626172", "Zm9vYmFy"),
+        ("base64", "666f6f62", "Zm9vYg=="),
+        ("base64", "666f6f6261", "Zm9vYmE="),
+        ("base32", "666f6f626172", "MZXW6YTBOI======"),
+        ("base32", "66", "MY======"),
+        ("base32hex", "666f6f626172", "CPNMUOJ1E8======"),
+        ("base32hex", "666f6f62", "CPNMUOG="),
+        ("hex-upper", "666f6f626172", "666F6F626172"),
+        ("base58", "61", "2g"),
+        ("base58", "626262", "a3gV"),
+        ("base58", "00eb15231dfceb60925886b67d065299925915aeb172c06647", "1NS17iag9jJgTHD1VXjvLCEnZuQ3rJDE9L"),
+        ("base58", "00000000000000000000", "1111111111"),
+    ] {
+        let key = format("{}\t{}\t{}", vector.0, vector.1, vector.2)
+        checker.check(
+            committed.contains(&key),
+            format("the published vector ({}, {}, {}) is not in tests/encoding", vector.0, vector.1, vector.2).as_str(),
+        )
+    }
+
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let app = format("{}/app", work_path)
+    copy_library(format("{}/runner", fixtures).as_str(), app.as_str())
+    let lock_in_runner = format("{}/carrot.lock", app)
+    if is_file(lock_in_runner.as_str()) {
+        let _ = fs.remove_file(lock_in_runner.as_str())
+    }
+    let envs = List<String>.from([format("CARROT_HOME={}/home", work_path)])
+    let build = run_command(
+        carrot.as_str(),
+        &List<String>.from(["build".to_string(), ".".to_string()]),
+        app.as_str(),
+        &envs,
+        "",
+        1800,
+    )
+    checker.check(
+        build.code == Option.Some(0),
+        format(
+            "the encoding runner did not build: {}",
+            head_text(strip_cr(build.stderr.as_str()).as_str(), 1200),
+        ).as_str(),
+    )
+    let mut binary = format("{}/encvec", app)
+    if !is_file(binary.as_str()) {
+        binary = format("{}/encvec.exe", app)
+    }
+    if build.code == Option.Some(0) && is_file(binary.as_str()) {
+        let mut total: i64 = 0
+        let mut sorted_files = List<(String, i64)>.new()
+        for entry in fixture_files {
+            sorted_files.push((entry.0.to_string(), entry.1 as i64))
+        }
+        let mut si: usize = 1
+        while si < sorted_files.len() {
+            let mut sj = si
+            while sj > 0 {
+                let left = sorted_files[sj - 1].0.clone()
+                let right = sorted_files[sj].0.clone()
+                if left.as_str() <= right.as_str() {
+                    break
+                }
+                let tmp = sorted_files[sj - 1].clone()
+                sorted_files[sj - 1] = sorted_files[sj].clone()
+                sorted_files[sj] = tmp
+                sj = sj - 1
+            }
+            si = si + 1
+        }
+        for entry in sorted_files.iter() {
+            let fixture_path = format("{}/{}", fixtures, entry.0)
+            let result = run_command(binary.as_str(), &List<String>.from([fixture_path]), app.as_str(), &envs, "", 1800)
+            let stdout = strip_cr(result.stdout.as_str())
+            let trimmed = stdout.trim().to_string()
+            let report = if trimmed.len() > 0 { text_lines(trimmed.as_str()) } else { List<String>.new() }
+            let matched = report_last_ok(&report)
+            checker.check(
+                result.code == Option.Some(0) && matched,
+                format(
+                    "tests/encoding/{}: {} {}",
+                    entry.0,
+                    fail_summary(&report),
+                    head_text(strip_cr(result.stderr.as_str()).as_str(), 300),
+                ).as_str(),
+            )
+            if matched {
+                let last_line = report[report.len() - 1].clone()
+                let cases = parse_cases_count(last_line.as_str())
+                checker.check(
+                    cases >= entry.1,
+                    format("tests/encoding/{}: only {} cases, want at least {}", entry.0, cases, entry.1).as_str(),
+                )
+                total = total + cases
+            }
+        }
+        // Seeded random inputs for every scheme, from the reference.
+        let mut rng = Mt19937.seeded(543)
+        let mut lines = List<String>.new()
+        let choice_chars = "ab Z09-._~!*'()%/?#&=+:;@[]{{}}|^`\"<>\\té日"
+        let choice_list = char_list(choice_chars)
+        for scheme in schemes.iter() {
+            let mut iteration: usize = 0
+            while iteration < 40 {
+                let size = rng.randrange(0, 200)
+                let data: List<u8> = if scheme.as_str() == "form" || scheme.starts_with("pct-") {
+                    let mut picked = String.new()
+                    let mut ci: u32 = 0
+                    while ci < size {
+                        let idx = rng.choice_index(choice_list.len())
+                        picked.push(choice_list[idx])
+                        ci = ci + 1
+                    }
+                    bytes_of(picked.as_str())
+                } else {
+                    let mut picked = List<u8>.new()
+                    let mut ci: u32 = 0
+                    while ci < size {
+                        picked.push(rng.randrange(0, 256) as u8)
+                        ci = ci + 1
+                    }
+                    picked
+                }
+                lines.push(ref_line(scheme.as_str(), &data))
+                iteration = iteration + 1
+            }
+        }
+        let randomized = format("{}/random.vec", work_path)
+        write_text(randomized.as_str(), format("{}\n", lines.join("\n")).as_str())
+        let result = run_command(
+            binary.as_str(),
+            &List<String>.from([randomized]),
+            app.as_str(),
+            &envs,
+            "",
+            1800,
+        )
+        let stdout = strip_cr(result.stdout.as_str())
+        checker.check(
+            result.code == Option.Some(0)
+                && stdout.trim().ends_with(format("cases={} failures=0", lines.len()).as_str()),
+            format("random vectors: [{}]", first_lines(stdout.as_str(), 5)).as_str(),
+        )
+        total = total + lines.len() as i64
+        checker.check(total >= 1000, format("only {} vectors in all", total).as_str())
+
+        let wrong = format("{}/wrong.vec", work_path)
+        write_text(wrong.as_str(), "base64\tboth\t666f6f626172\tZm9vYmFz\n")
+        let broken = run_command(binary.as_str(), &List<String>.from([wrong]), app.as_str(), &envs, "", 1800)
+        checker.check(
+            broken.code == Option.Some(1) && strip_cr(broken.stdout.as_str()).contains("FAIL"),
+            "the runner did not report a wrong vector",
+        )
+        let wrong_error = format("{}/wrong_error.vec", work_path)
+        write_text(wrong_error.as_str(), "hex\terror\t-\tabc\tInvalidCharacter {{ index: 0 }}\n")
+        let broken2 = run_command(binary.as_str(), &List<String>.from([wrong_error]), app.as_str(), &envs, "", 1800)
+        checker.check(
+            broken2.code == Option.Some(1) && strip_cr(broken2.stdout.as_str()).contains("FAIL"),
+            "the runner did not report a wrong error",
+        )
+    }
+
+    println("Checked the standard library's encodings ({} checks)", checker.checks)
+    if harness_report17(&checker.problems) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+/// `gen_encoding_reference`: rewrites the generated fixture files (the successor of
+/// `python3 tests/encoding/reference.py`).
+fn gen_encoding_reference(_args: &List<String>): i32 {
+    let root = repo_root()
+    for (name, lines) in ref_generate().iter() {
+        write_text(format("{}/tests/encoding/{}", root, name).as_str(), format("{}\n", lines.join("\n")).as_str())
+        println("wrote tests/encoding/{} ({} lines)", name, lines.len())
+    }
+    0
+}
+
+fn harness_report17(problems: &List<String>): i32 {
+    report_problems(problems, true)
+}
+
+fn parse_cases_count(line: str): i64 {
+    // `cases=<n> failures=0`
+    let mut i: usize = 6
+    let mut value: i64 = 0
+    while i < line.len() && line.as_bytes()[i] >= 48 && line.as_bytes()[i] <= 57 {
+        value = value * 10 + (line.as_bytes()[i] - 48) as i64
+        i = i + 1
+    }
+    value
+}
+
+fn first_lines(text: str, count: usize): String {
+    let mut out = List<String>.new()
+    for line in text_lines(text) {
+        if out.len() >= count {
+            break
+        }
+        out.push(line.clone())
+    }
+    out.join("\n")
+}
+
+fn char_list(text: str): List<char> {
+    let mut out = List<char>.new()
+    for ch in text.chars() {
+        out.push(ch)
+    }
+    out
+}
+
+fn bytes_of(text: str): List<u8> {
+    let mut out = List<u8>.new()
+    for b in text.bytes() {
+        out.push(b)
+    }
+    out
+}
+
+// ---- check_bignum --------------------------------------------------------------------------------
+
+/// `check_bignum` (issue #568-era fixture check). The regenerate.py --check half is not ported yet
+/// (it recomputes the fixtures with Python's exact rationals); everything else is.
+fn check_bignum(_args: &List<String>): i32 {
+    let root = repo_root()
+    let fixtures = format("{}/tests/bignum", root)
+    let program = read_text(format("{}/runner/src/main.ct", fixtures).as_str())
+    let mut c = PackageCheck.new_with_driver("bignum", program.as_str(), "", "bignumkat")
+    let manifest_text = read_text(format("{}/packages/bignum/carrot.toml", root).as_str())
+    let mut has_name = false
+    let mut has_version = false
+    for line in text_lines(manifest_text.as_str()) {
+        if line.as_str() == "name = \"bignum\"" {
+            has_name = true
+        }
+        if line.starts_with("version = \"") && line.ends_with("\"") && line.len() > 11 {
+            let inner = line.get(11, line.len() - 1).unwrap().to_string()
+            let mut digits = 0
+            let mut dots = 0
+            let mut ok = true
+            for b in inner.bytes() {
+                if b >= 48 && b <= 57 {
+                    digits = digits + 1
+                } else if b == 46 {
+                    if digits == 0 {
+                        ok = false
+                    }
+                    dots = dots + 1
+                    digits = 0
+                } else {
+                    ok = false
+                }
+            }
+            if ok && dots == 2 && digits > 0 {
+                has_version = true
+            }
+        }
+    }
+    c.check(has_name, "packages/bignum does not declare `name = \"bignum\"`")
+    c.check(has_version, "packages/bignum has no version")
+    for module in [
+        "bignum.ct",
+        "biguint.ct",
+        "bigint.ct",
+        "rational.ct",
+        "decimal.ct",
+        "bigdecimal.ct",
+        "round.ct",
+        "text.ct",
+        "errors.ct",
+    ] {
+        c.check(
+            is_file(format("{}/packages/bignum/src/{}", root, module).as_str()),
+            format("packages/bignum has no src/{}", module).as_str(),
+        )
+    }
+    let readme = format("{}/packages/bignum/README.md", root)
+    c.check(
+        is_file(readme.as_str()) && read_text(readme.as_str()).contains("use bignum"),
+        "packages/bignum/README.md is missing or does not show `use bignum`",
+    )
+    let known_names = ["biguint.kat", "bigint.kat", "rational.kat", "decimal.kat", "bigdecimal.kat"]
+    let mut on_disk = List<String>.new()
+    match fs.read_dir(fixtures.as_str()) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                if entry.ends_with(".kat") {
+                    on_disk.push(entry.clone())
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    on_disk.sort()
+    let mut same_set = on_disk.len() == known_names.len()
+    for name in known_names {
+        if !on_disk.contains(&name.to_string()) {
+            same_set = false
+        }
+    }
+    let only_disk = diff_sorted17(
+        &on_disk,
+        &List<String>.from(
+            [
+                "biguint.kat".to_string(),
+                "bigint.kat".to_string(),
+                "rational.kat".to_string(),
+                "decimal.kat".to_string(),
+                "bigdecimal.kat".to_string(),
+            ],
+        ),
+    )
+    let only_here = diff_sorted17(
+        &List<String>.from(
+            [
+                "biguint.kat".to_string(),
+                "bigint.kat".to_string(),
+                "rational.kat".to_string(),
+                "decimal.kat".to_string(),
+                "bigdecimal.kat".to_string(),
+            ],
+        ),
+        &on_disk,
+    )
+    c.check(
+        same_set,
+        format(
+            "tests/bignum fixtures and this script disagree: only on disk [{}], only here [{}]",
+            only_disk.join(", "),
+            only_here.join(", "),
+        ).as_str(),
+    )
+
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    if c.build_driver(work_path.as_str()) {
+        let mut total: i64 = 0
+        for entry in [
+            ("biguint.kat", "uint", 800),
+            ("bigint.kat", "int", 1200),
+            ("rational.kat", "rat", 700),
+            ("decimal.kat", "dec", 1200),
+            ("bigdecimal.kat", "bdec", 700),
+        ] {
+            let fixture_path = format("{}/{}", fixtures, entry.0)
+            let fixture_text = read_text(fixture_path.as_str())
+            let mut lines = List<String>.new()
+            for raw in text_lines(fixture_text.as_str()) {
+                if raw.trim().len() > 0 && !raw.starts_with("#") {
+                    lines.push(raw.clone())
+                }
+            }
+            c.check(
+                lines.len() as i64 >= entry.2 as i64,
+                format(
+                    "tests/bignum/{} has too few cases ({}, want at least {})",
+                    entry.0,
+                    lines.len(),
+                    entry.2,
+                ).as_str(),
+            )
+            let result = c.run_driver(&List<String>.from([entry.1.to_string(), fixture_path]))
+            let printed = strip_cr(result.stdout.as_str())
+            c.check(
+                result.code == Option.Some(0),
+                format(
+                    "{} ended with status {}: {}",
+                    entry.0,
+                    code17(result.code),
+                    head_text(strip_cr(result.stderr.as_str()).as_str(), 300),
+                ).as_str(),
+            )
+            let trimmed = printed.trim().to_string()
+            let report = if trimmed.len() > 0 { text_lines(trimmed.as_str()) } else { List<String>.new() }
+            let last_ok = !report.is_empty() && kat_report_ok(report[report.len() - 1].as_str())
+            c.check(last_ok, format("{}: {}", entry.0, fail_summary(&report)).as_str())
+            let passed = ok_names17(&report)
+            for line in lines.iter() {
+                let case_name = match line.find('|') {
+                    Option.Some(at) => line.get(0, at).unwrap().to_string(),
+                    Option.None => line.clone(),
+                }
+                c.check(passed.contains(&case_name), format("{}: case `{}` did not pass", entry.0, case_name).as_str())
+            }
+            total = total + lines.len() as i64
+        }
+        c.check(total >= 4800, format("only {} known-answer cases in all", total).as_str())
+        for spec in [("biguint.kat", "uint", "mul_40|"), ("decimal.kat", "dec", "div_3|")] {
+            let all_lines = text_lines(read_text(format("{}/{}", fixtures, spec.0).as_str()).as_str())
+            let mut found_line = String.new()
+            for raw in all_lines.iter() {
+                if raw.starts_with(spec.2) {
+                    found_line = raw.clone()
+                    break
+                }
+            }
+            let (head, expected) = rpartition_pipe17(found_line.as_str())
+            let last_char = expected.get(expected.len() - 1, expected.len()).unwrap()
+            let flipped_last = if last_char.as_str() == "1" { "2".to_string() } else { "1".to_string() }
+            let flipped = format("{}{}", expected.get(0, expected.len() - 1).unwrap(), flipped_last)
+            let wrong = format("{}/wrong_{}.kat", work_path, spec.1)
+            write_text(wrong.as_str(), format("{}|{}\n", head, flipped).as_str())
+            let broken = c.run_driver(&List<String>.from([spec.1.to_string(), wrong]))
+            let prefix_name = spec.2.get(0, spec.2.len() - 1).unwrap()
+            c.check(
+                strip_cr(broken.stdout.as_str()).contains("FAIL")
+                    && !strip_cr(broken.stdout.as_str()).contains("failures=0"),
+                format("the runner did not report a wrong `{}`", prefix_name).as_str(),
+            )
+        }
+    }
+    let lock_path = format("{}/carrot.lock", c.app)
+    let lock = if is_file(lock_path.as_str()) { read_text(lock_path.as_str()) } else { String.new() }
+    c.check(lock.contains("name = \"bignum\""), "carrot.lock does not name the bignum package")
+    c.check(lock.contains("source = \"official\""), "carrot.lock does not record the official source")
+    let locked = c.run_in(
+        c.app.as_str(),
+        &List<String>.from(["build".to_string(), ".".to_string(), "--locked".to_string()]),
+    )
+    c.check(
+        locked.code == Option.Some(0),
+        format(
+            "`--locked` rejected the fresh lockfile: {}",
+            head_text(strip_cr(locked.stderr.as_str()).as_str(), 300),
+        ).as_str(),
+    )
+    c.finish("bignum package")
+}
+
+fn diff_sorted17(a: &List<String>, b: &List<String>): List<String> {
+    let mut out = List<String>.new()
+    for item in a.iter() {
+        if !b.contains(&item) && !out.contains(&item) {
+            out.push(item.clone())
+        }
+    }
+    out
+}
+
+fn rpartition_pipe17(line: str): (String, String) {
+    let mut last: i64 = -1
+    let mut i: usize = 0
+    while i < line.len() {
+        if line.as_bytes()[i] == 124 {
+            last = i as i64
+        }
+        i = i + 1
+    }
+    if last < 0 {
+        return (line.to_string(), String.new())
+    }
+    (
+        line.get(0, last as usize).unwrap().to_string(),
+        line.get((last as usize) + 1, line.len()).unwrap().to_string(),
+    )
+}

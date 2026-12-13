@@ -1,0 +1,14 @@
+fn main() {
+    if target.os == target.Os.Linux {
+        println("OS_LINUX")
+    } else if target.os == target.Os.MacOs {
+        println("OS_MACOS")
+    } else {
+        println("OS_WINDOWS")
+    }
+    if target.arch == target.Arch.Aarch64 {
+        println("ARCH_AARCH64")
+    } else {
+        println("ARCH_X86_64")
+    }
+}

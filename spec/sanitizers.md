@@ -4,7 +4,7 @@
 Safe Carrot should never trigger one: the memory rules, the bounds checks, and the overflow checks already rule
 out what they look for. Their value is the code the language cannot check: `unsafe` blocks, raw `CPtr` arithmetic
 and dereferences, C libraries called through `extern "C"` and `carrot bindgen`, and the stage 2 task and thread
-runtime. The black-box checks are [`tests/check_sanitizers.py`](../tests/check_sanitizers.py), with one program per
+runtime. The black-box checks are [`carrot_test_driver check_sanitizers`](../tests/driver/src/checks25.ct), with one program per
 bug class in [`tests/sanitize/`](../tests/sanitize); a scheduled CI job runs the stage 0 and stage 1 conformance
 suite with `--sanitize=address`.
 
@@ -73,12 +73,12 @@ suite with `--sanitize=address`.
 
 | Behavior | Test |
 | --- | --- |
-| `address`: an `unsafe` out-of-bounds write, a C use after free; `leak` and `address`: a C leak | `tests/sanitize/heap_overflow.ct`, `use_after_free.ct`, `leak.ct`, `tests/check_sanitizers.py` |
-| `thread`: a data race between two threads | `tests/sanitize/data_race.ct`, `tests/check_sanitizers.py` |
-| `undefined`: a null and a misaligned `CPtr` dereference, release-mode overflow | `tests/sanitize/null_deref.ct`, `misaligned.ct`, `overflow.ct`, `tests/check_sanitizers.py` |
-| Statement temporaries a comparison, a borrowing method, a `for`, a closure call, or `hash` reads are freed (DR5): no leak under `address` or `leak` | `tests/sanitize/temporaries.ct`, `tests/check_sanitizers.py` |
-| `carrot build` and `carrot test` with `--sanitize` | `tests/sanitize/tests.ct`, `tests/check_sanitizers.py` |
-| Parsing, conflicts, and the platform table (SAN1-SAN2) | unit tests in `crates/carrot_driver/src/sanitize.rs`, `tests/check_sanitizers.py` |
-| The stage 0 and stage 1 suite under `address` | `python3 tests/run_tests.py --sanitize address m01 ... m24` (the scheduled `sanitize` part of the Linux CI job) |
-| `address`: a refused allocation is null, not an abort (SAN7a) | `tests/sanitize/refused_allocation.ct`, `tests/check_sanitizers.py`; `tests/m24_stdlib/try_alloc_*.ct` under the suite |
-| The guard's message is not expected under a sanitizer (SAN7b) | `//@ skip-sanitize: address leak thread` in `tests/m02_basics/stack_overflow_aborts.ct`, `tests/run_tests.py` |
+| `address`: an `unsafe` out-of-bounds write, a C use after free; `leak` and `address`: a C leak | `tests/sanitize/heap_overflow.ct`, `use_after_free.ct`, `leak.ct`, `carrot_test_driver check_sanitizers` |
+| `thread`: a data race between two threads | `tests/sanitize/data_race.ct`, `carrot_test_driver check_sanitizers` |
+| `undefined`: a null and a misaligned `CPtr` dereference, release-mode overflow | `tests/sanitize/null_deref.ct`, `misaligned.ct`, `overflow.ct`, `carrot_test_driver check_sanitizers` |
+| Statement temporaries a comparison, a borrowing method, a `for`, a closure call, or `hash` reads are freed (DR5): no leak under `address` or `leak` | `tests/sanitize/temporaries.ct`, `carrot_test_driver check_sanitizers` |
+| `carrot build` and `carrot test` with `--sanitize` | `tests/sanitize/tests.ct`, `carrot_test_driver check_sanitizers` |
+| Parsing, conflicts, and the platform table (SAN1-SAN2) | unit tests in `crates/carrot_driver/src/sanitize.rs`, `carrot_test_driver check_sanitizers` |
+| The stage 0 and stage 1 suite under `address` | `target/carrot_test_driver --sanitize address m01 ... m24` (the scheduled `sanitize` part of the Linux CI job) |
+| `address`: a refused allocation is null, not an abort (SAN7a) | `tests/sanitize/refused_allocation.ct`, `carrot_test_driver check_sanitizers`; `tests/m24_stdlib/try_alloc_*.ct` under the suite |
+| The guard's message is not expected under a sanitizer (SAN7b) | `//@ skip-sanitize: address leak thread` in `tests/m02_basics/stack_overflow_aborts.ct`, `tests/driver` |

@@ -11,7 +11,7 @@ how a program uses it. It has had no audit. (CR14)
 
 Failures are values: a `CryptoError` in a `Result`, or `false` from a verifier, never a panic and never a compiler
 diagnostic, so no registry code is involved (`tests/README.md`). The accepted behavior is pinned by the known-answer
-fixtures under `tests/crypto/` and by the `test` items of `packages/crypto/src/` (run by `tests/check_source_tests.py`).
+fixtures under `tests/crypto/` and by the `test` items of `packages/crypto/src/` (run by `carrot_test_driver check_source_tests`).
 
 ## CR1. Native, not a C library (decision)
 
@@ -120,12 +120,12 @@ corrupted input for every vector without a crash.
 
 ## CR14. Not a security claim
 
-See the top of this page. The README repeats it, and `tests/check_crypto.py` fails if the README stops saying so.
+See the top of this page. The README repeats it, and `carrot_test_driver check_crypto` fails if the README stops saying so.
 
 ## Tests
 
 | Rule | Tests |
 | --- | --- |
-| CR1-CR14 | `tests/crypto/` (about 500 known-answer vectors and the error scenarios), run by `tests/check_crypto.py` through `tests/crypto/runner`; CI runs the check |
-| CR2-CR11 | the `test` items of `packages/crypto/src/`, run by `tests/check_source_tests.py` |
+| CR1-CR14 | `tests/crypto/` (about 500 known-answer vectors and the error scenarios), run by `carrot_test_driver check_crypto` through `tests/crypto/runner`; CI runs the check |
+| CR2-CR11 | the `test` items of `packages/crypto/src/`, run by `carrot_test_driver check_source_tests` |
 | provenance | `tests/crypto/regenerate.py`: published vectors asserted against OpenSSL before any fixture is written |

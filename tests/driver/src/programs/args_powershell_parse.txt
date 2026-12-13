@@ -1,0 +1,1 @@
+$e = $null; $t = $null; [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'git.ps1'), [ref]$t, [ref]$e) | Out-Null; if ($e.Count -gt 0) { $e | ForEach-Object { $_.ToString() }; exit 1 }

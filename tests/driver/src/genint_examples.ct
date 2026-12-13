@@ -1,0 +1,284 @@
+fn int_example_lines(method: str, signed: bool): List<String> {
+    let key = if signed { format("{}#s", method) } else { format("{}#u", method) }
+    match key.as_str() {
+        "abs_diff" => List<String>.from(["let x: @t@ = 5".to_string(), "assert_eq(x.abs_diff(9), 4)".to_string()]),
+        "checked_div" => List<String>.from(
+            [
+                "let x: @t@ = 7".to_string(),
+                "assert_eq(x.checked_div(2), Option.Some(3))".to_string(),
+                "assert(x.checked_div(0).is_none())".to_string(),
+            ],
+        ),
+        "checked_neg#s" => List<String>.from(
+            ["let x: @t@ = 5".to_string(), "assert_eq(x.checked_neg(), Option.Some(-5))".to_string()],
+        ),
+        "checked_neg#u" => List<String>.from(
+            [
+                "let x: @t@ = 0".to_string(),
+                "assert_eq(x.checked_neg(), Option.Some(0))".to_string(),
+                "let y: @t@ = 1".to_string(),
+                "assert(y.checked_neg().is_none())".to_string(),
+            ],
+        ),
+        "checked_next_power_of_two" => List<String>.from(
+            ["let x: @t@ = 5".to_string(), "assert_eq(x.checked_next_power_of_two(), Option.Some(8))".to_string()],
+        ),
+        "checked_pow" => List<String>.from(
+            ["let x: @t@ = 3".to_string(), "assert_eq(x.checked_pow(3), Option.Some(27))".to_string()],
+        ),
+        "checked_rem" => List<String>.from(
+            [
+                "let x: @t@ = 7".to_string(),
+                "assert_eq(x.checked_rem(4), Option.Some(3))".to_string(),
+                "assert(x.checked_rem(0).is_none())".to_string(),
+            ],
+        ),
+        "checked_shl" => List<String>.from(
+            [
+                "let x: @t@ = 1".to_string(),
+                "assert_eq(x.checked_shl(2), Option.Some(4))".to_string(),
+                "assert(x.checked_shl(200).is_none())".to_string(),
+            ],
+        ),
+        "checked_shr" => List<String>.from(
+            [
+                "let x: @t@ = 8".to_string(),
+                "assert_eq(x.checked_shr(2), Option.Some(2))".to_string(),
+                "assert(x.checked_shr(200).is_none())".to_string(),
+            ],
+        ),
+        "count_ones" => List<String>.from(["let x: @t@ = 7".to_string(), "assert_eq(x.count_ones(), 3)".to_string()]),
+        "count_zeros" => List<String>.from(
+            ["let x: @t@ = 7".to_string(), "assert_eq(x.count_zeros(), @bits@ - 3)".to_string()],
+        ),
+        "div_euclid" => List<String>.from(["let x: @t@ = 7".to_string(), "assert_eq(x.div_euclid(2), 3)".to_string()]),
+        "ilog10" => List<String>.from(["let x: @t@ = 100".to_string(), "assert_eq(x.ilog10(), 2)".to_string()]),
+        "ilog2" => List<String>.from(["let x: @t@ = 8".to_string(), "assert_eq(x.ilog2(), 3)".to_string()]),
+        "is_negative" => List<String>.from(
+            [
+                "let x: @t@ = -3".to_string(),
+                "assert(x.is_negative())".to_string(),
+                "assert(!x.is_positive())".to_string(),
+            ],
+        ),
+        "is_positive" => List<String>.from(["let x: @t@ = 3".to_string(), "assert(x.is_positive())".to_string()]),
+        "is_power_of_two" => List<String>.from(
+            [
+                "let x: @t@ = 8".to_string(),
+                "assert(x.is_power_of_two())".to_string(),
+                "let y: @t@ = 6".to_string(),
+                "assert(!y.is_power_of_two())".to_string(),
+            ],
+        ),
+        "isqrt" => List<String>.from(["let x: @t@ = 17".to_string(), "assert_eq(x.isqrt(), 4)".to_string()]),
+        "leading_zeros" => List<String>.from(
+            ["let x: @t@ = 1".to_string(), "assert_eq(x.leading_zeros(), @bits@ - 1)".to_string()],
+        ),
+        "next_power_of_two" => List<String>.from(
+            ["let x: @t@ = 5".to_string(), "assert_eq(x.next_power_of_two(), 8)".to_string()],
+        ),
+        "overflowing_add" => List<String>.from(
+            ["let x: @t@ = 1".to_string(), "assert_eq(x.overflowing_add(2), (3, false))".to_string()],
+        ),
+        "overflowing_mul" => List<String>.from(
+            ["let x: @t@ = 3".to_string(), "assert_eq(x.overflowing_mul(4), (12, false))".to_string()],
+        ),
+        "overflowing_sub" => List<String>.from(
+            ["let x: @t@ = 5".to_string(), "assert_eq(x.overflowing_sub(2), (3, false))".to_string()],
+        ),
+        "pow" => List<String>.from(["let x: @t@ = 3".to_string(), "assert_eq(x.pow(3), 27)".to_string()]),
+        "rem_euclid" => List<String>.from(["let x: @t@ = 7".to_string(), "assert_eq(x.rem_euclid(4), 3)".to_string()]),
+        "reverse_bits" => List<String>.from(
+            ["let x: @t@ = 1".to_string(), "assert_eq(x.reverse_bits().reverse_bits(), 1)".to_string()],
+        ),
+        "rotate_left" => List<String>.from(
+            ["let x: @t@ = 1".to_string(), "assert_eq(x.rotate_left(1), 2)".to_string()],
+        ),
+        "rotate_right" => List<String>.from(
+            ["let x: @t@ = 2".to_string(), "assert_eq(x.rotate_right(1), 1)".to_string()],
+        ),
+        "saturating_add" => List<String>.from(
+            ["let x: @t@ = 2".to_string(), "assert_eq(x.saturating_add(3), 5)".to_string()],
+        ),
+        "saturating_mul" => List<String>.from(
+            ["let x: @t@ = 2".to_string(), "assert_eq(x.saturating_mul(3), 6)".to_string()],
+        ),
+        "saturating_pow" => List<String>.from(
+            ["let x: @t@ = 2".to_string(), "assert_eq(x.saturating_pow(3), 8)".to_string()],
+        ),
+        "saturating_sub" => List<String>.from(
+            ["let x: @t@ = 5".to_string(), "assert_eq(x.saturating_sub(2), 3)".to_string()],
+        ),
+        "signum" => List<String>.from(["let x: @t@ = -4".to_string(), "assert_eq(x.signum(), -1)".to_string()]),
+        "swap_bytes" => List<String>.from(
+            ["let x: @t@ = 1".to_string(), "assert_eq(x.swap_bytes().swap_bytes(), 1)".to_string()],
+        ),
+        "to_be_bytes" => List<String>.from(
+            ["let x: @t@ = 1".to_string(), "assert_eq(x.to_be_bytes()[@nb@ - 1], 1)".to_string()],
+        ),
+        "to_le_bytes" => List<String>.from(
+            ["let x: @t@ = 1".to_string(), "assert_eq(x.to_le_bytes()[0], 1)".to_string()],
+        ),
+        "to_ne_bytes" => List<String>.from(
+            ["let x: @t@ = 1".to_string(), "assert_eq(x.to_ne_bytes()[0], 1)".to_string()],
+        ),
+        "to_string_radix" => List<String>.from(
+            ["let x: @t@ = 11".to_string(), "assert_eq(x.to_string_radix(2), String.from(\"1011\"))".to_string()],
+        ),
+        "trailing_zeros" => List<String>.from(
+            ["let x: @t@ = 8".to_string(), "assert_eq(x.trailing_zeros(), 3)".to_string()],
+        ),
+        "unsigned_abs#s" => List<String>.from(
+            ["let x: @t@ = -4".to_string(), "assert_eq(x.unsigned_abs(), 4)".to_string()],
+        ),
+        "wrapping_neg" => List<String>.from(
+            ["let x: @t@ = 1".to_string(), "assert_eq(x.wrapping_neg().wrapping_neg(), 1)".to_string()],
+        ),
+        "wrapping_pow" => List<String>.from(
+            ["let x: @t@ = 2".to_string(), "assert_eq(x.wrapping_pow(3), 8)".to_string()],
+        ),
+        "wrapping_shl" => List<String>.from(
+            ["let x: @t@ = 1".to_string(), "assert_eq(x.wrapping_shl(3), 8)".to_string()],
+        ),
+        "wrapping_shr" => List<String>.from(
+            ["let x: @t@ = 16".to_string(), "assert_eq(x.wrapping_shr(2), 4)".to_string()],
+        ),
+        _ => match method {
+            "abs_diff" => List<String>.from(["let x: @t@ = 5".to_string(), "assert_eq(x.abs_diff(9), 4)".to_string()]),
+            "checked_div" => List<String>.from(
+                [
+                    "let x: @t@ = 7".to_string(),
+                    "assert_eq(x.checked_div(2), Option.Some(3))".to_string(),
+                    "assert(x.checked_div(0).is_none())".to_string(),
+                ],
+            ),
+            "checked_next_power_of_two" => List<String>.from(
+                ["let x: @t@ = 5".to_string(), "assert_eq(x.checked_next_power_of_two(), Option.Some(8))".to_string()],
+            ),
+            "checked_pow" => List<String>.from(
+                ["let x: @t@ = 3".to_string(), "assert_eq(x.checked_pow(3), Option.Some(27))".to_string()],
+            ),
+            "checked_rem" => List<String>.from(
+                [
+                    "let x: @t@ = 7".to_string(),
+                    "assert_eq(x.checked_rem(4), Option.Some(3))".to_string(),
+                    "assert(x.checked_rem(0).is_none())".to_string(),
+                ],
+            ),
+            "checked_shl" => List<String>.from(
+                [
+                    "let x: @t@ = 1".to_string(),
+                    "assert_eq(x.checked_shl(2), Option.Some(4))".to_string(),
+                    "assert(x.checked_shl(200).is_none())".to_string(),
+                ],
+            ),
+            "checked_shr" => List<String>.from(
+                [
+                    "let x: @t@ = 8".to_string(),
+                    "assert_eq(x.checked_shr(2), Option.Some(2))".to_string(),
+                    "assert(x.checked_shr(200).is_none())".to_string(),
+                ],
+            ),
+            "count_ones" => List<String>.from(
+                ["let x: @t@ = 7".to_string(), "assert_eq(x.count_ones(), 3)".to_string()],
+            ),
+            "count_zeros" => List<String>.from(
+                ["let x: @t@ = 7".to_string(), "assert_eq(x.count_zeros(), @bits@ - 3)".to_string()],
+            ),
+            "div_euclid" => List<String>.from(
+                ["let x: @t@ = 7".to_string(), "assert_eq(x.div_euclid(2), 3)".to_string()],
+            ),
+            "ilog10" => List<String>.from(["let x: @t@ = 100".to_string(), "assert_eq(x.ilog10(), 2)".to_string()]),
+            "ilog2" => List<String>.from(["let x: @t@ = 8".to_string(), "assert_eq(x.ilog2(), 3)".to_string()]),
+            "is_negative" => List<String>.from(
+                [
+                    "let x: @t@ = -3".to_string(),
+                    "assert(x.is_negative())".to_string(),
+                    "assert(!x.is_positive())".to_string(),
+                ],
+            ),
+            "is_positive" => List<String>.from(["let x: @t@ = 3".to_string(), "assert(x.is_positive())".to_string()]),
+            "is_power_of_two" => List<String>.from(
+                [
+                    "let x: @t@ = 8".to_string(),
+                    "assert(x.is_power_of_two())".to_string(),
+                    "let y: @t@ = 6".to_string(),
+                    "assert(!y.is_power_of_two())".to_string(),
+                ],
+            ),
+            "isqrt" => List<String>.from(["let x: @t@ = 17".to_string(), "assert_eq(x.isqrt(), 4)".to_string()]),
+            "leading_zeros" => List<String>.from(
+                ["let x: @t@ = 1".to_string(), "assert_eq(x.leading_zeros(), @bits@ - 1)".to_string()],
+            ),
+            "next_power_of_two" => List<String>.from(
+                ["let x: @t@ = 5".to_string(), "assert_eq(x.next_power_of_two(), 8)".to_string()],
+            ),
+            "overflowing_add" => List<String>.from(
+                ["let x: @t@ = 1".to_string(), "assert_eq(x.overflowing_add(2), (3, false))".to_string()],
+            ),
+            "overflowing_mul" => List<String>.from(
+                ["let x: @t@ = 3".to_string(), "assert_eq(x.overflowing_mul(4), (12, false))".to_string()],
+            ),
+            "overflowing_sub" => List<String>.from(
+                ["let x: @t@ = 5".to_string(), "assert_eq(x.overflowing_sub(2), (3, false))".to_string()],
+            ),
+            "pow" => List<String>.from(["let x: @t@ = 3".to_string(), "assert_eq(x.pow(3), 27)".to_string()]),
+            "rem_euclid" => List<String>.from(
+                ["let x: @t@ = 7".to_string(), "assert_eq(x.rem_euclid(4), 3)".to_string()],
+            ),
+            "reverse_bits" => List<String>.from(
+                ["let x: @t@ = 1".to_string(), "assert_eq(x.reverse_bits().reverse_bits(), 1)".to_string()],
+            ),
+            "rotate_left" => List<String>.from(
+                ["let x: @t@ = 1".to_string(), "assert_eq(x.rotate_left(1), 2)".to_string()],
+            ),
+            "rotate_right" => List<String>.from(
+                ["let x: @t@ = 2".to_string(), "assert_eq(x.rotate_right(1), 1)".to_string()],
+            ),
+            "saturating_add" => List<String>.from(
+                ["let x: @t@ = 2".to_string(), "assert_eq(x.saturating_add(3), 5)".to_string()],
+            ),
+            "saturating_mul" => List<String>.from(
+                ["let x: @t@ = 2".to_string(), "assert_eq(x.saturating_mul(3), 6)".to_string()],
+            ),
+            "saturating_pow" => List<String>.from(
+                ["let x: @t@ = 2".to_string(), "assert_eq(x.saturating_pow(3), 8)".to_string()],
+            ),
+            "saturating_sub" => List<String>.from(
+                ["let x: @t@ = 5".to_string(), "assert_eq(x.saturating_sub(2), 3)".to_string()],
+            ),
+            "signum" => List<String>.from(["let x: @t@ = -4".to_string(), "assert_eq(x.signum(), -1)".to_string()]),
+            "swap_bytes" => List<String>.from(
+                ["let x: @t@ = 1".to_string(), "assert_eq(x.swap_bytes().swap_bytes(), 1)".to_string()],
+            ),
+            "to_be_bytes" => List<String>.from(
+                ["let x: @t@ = 1".to_string(), "assert_eq(x.to_be_bytes()[@nb@ - 1], 1)".to_string()],
+            ),
+            "to_le_bytes" => List<String>.from(
+                ["let x: @t@ = 1".to_string(), "assert_eq(x.to_le_bytes()[0], 1)".to_string()],
+            ),
+            "to_ne_bytes" => List<String>.from(
+                ["let x: @t@ = 1".to_string(), "assert_eq(x.to_ne_bytes()[0], 1)".to_string()],
+            ),
+            "to_string_radix" => List<String>.from(
+                ["let x: @t@ = 11".to_string(), "assert_eq(x.to_string_radix(2), String.from(\"1011\"))".to_string()],
+            ),
+            "trailing_zeros" => List<String>.from(
+                ["let x: @t@ = 8".to_string(), "assert_eq(x.trailing_zeros(), 3)".to_string()],
+            ),
+            "wrapping_neg" => List<String>.from(
+                ["let x: @t@ = 1".to_string(), "assert_eq(x.wrapping_neg().wrapping_neg(), 1)".to_string()],
+            ),
+            "wrapping_pow" => List<String>.from(
+                ["let x: @t@ = 2".to_string(), "assert_eq(x.wrapping_pow(3), 8)".to_string()],
+            ),
+            "wrapping_shl" => List<String>.from(
+                ["let x: @t@ = 1".to_string(), "assert_eq(x.wrapping_shl(3), 8)".to_string()],
+            ),
+            "wrapping_shr" => List<String>.from(
+                ["let x: @t@ = 16".to_string(), "assert_eq(x.wrapping_shr(2), 4)".to_string()],
+            ),
+            _ => List<String>.new(),
+        }
+    }
+}

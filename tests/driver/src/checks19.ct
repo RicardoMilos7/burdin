@@ -1,0 +1,1345 @@
+use std.env
+use std.fs
+use std.process
+
+// Driver checks, batch (issue #1446): parallel, verbosity.
+
+use checks2.copy_library
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    head_text,
+    is_file,
+    platform_name,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    run_command_r,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    write_bytes,
+    write_text,
+}
+use runner.diff_lines
+
+fn carrot_or_exit19(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code19(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn first_lines19(text: str, count: usize): String {
+    let mut out = List<String>.new()
+    for line in text_lines(text) {
+        if out.len() >= count {
+            break
+        }
+        out.push(line.clone())
+    }
+    out.join("\n")
+}
+
+fn count_lines_containing(text: str, needle: str): i64 {
+    let mut count: i64 = 0
+    for line in text_lines(text) {
+        if line.contains(needle) {
+            count = count + 1
+        }
+    }
+    count
+}
+
+// ---- check_parallel -----------------------------------------------------------------------------
+
+fn make_par_package(directory: str, count: usize, body: str): bool {
+    let source_dir = format("{}/src", directory)
+    match fs.create_dir_all(source_dir.as_str()) {
+        Result.Err(_) => return false,
+        Result.Ok(_) => {}
+    }
+    write_bytes(
+        format("{}/carrot.toml", directory).as_str(),
+        "[package]\nname = \"app\"\n".as_bytes().to_list().as_slice(),
+    )
+    let mut uses = String.new()
+    let mut terms = List<String>.new()
+    let mut index: usize = 0
+    while index < count {
+        let name = format("m{:02}", index)
+        let mut module_text = String.from("fn f(): i32 ")
+        module_text.push('{')
+        module_text.push_str(format("\n    {}\n", body).as_str())
+        module_text.push('}')
+        module_text.push_str("\n")
+        write_text(format("{}/{}.ct", source_dir, name).as_str(), module_text.as_str())
+        uses.push_str(format("\nuse {}", name).as_str())
+        terms.push(format("{}.f()", name))
+        index = index + 1
+    }
+    let mut main_text = uses
+    main_text.push_str("\n\nfn main() ")
+    main_text.push('{')
+    main_text.push_str(format("\n    println(({}).to_string())\n", terms.join(" + ")).as_str())
+    main_text.push('}')
+    main_text.push_str("\n")
+    write_text(format("{}/main.ct", source_dir).as_str(), main_text.as_str())
+    true
+}
+
+fn make_codegen_package(directory: str, modules: usize, units: usize): bool {
+    let source_dir = format("{}/src", directory)
+    match fs.create_dir_all(source_dir.as_str()) {
+        Result.Err(_) => return false,
+        Result.Ok(_) => {}
+    }
+    write_bytes(
+        format("{}/carrot.toml", directory).as_str(),
+        "[package]\nname = \"big\"\n".as_bytes().to_list().as_slice(),
+    )
+    let chunk_template: str = embed("programs/par_chunk.txt")
+    let mut uses = String.new()
+    let mut terms = String.new()
+    let mut module: usize = 0
+    while module < modules {
+        let mut text = String.new()
+        let mut index: usize = 0
+        while index < units {
+            let n = format("M{}_{}", module, index)
+            text.push_str(chunk_template.replace("@n@", n.as_str()).as_str())
+            index = index + 1
+        }
+        text.push_str("fn total(): i64 ")
+        text.push('{')
+        text.push_str("\n    let mut a: i64 = 0\n")
+        let mut j: usize = 0
+        while j < units {
+            text.push_str(format("    a = a + foldM{}_{}(3)\n", module, j).as_str())
+            j = j + 1
+        }
+        text.push_str("    a\n")
+        text.push('}')
+        text.push_str("\n")
+        write_text(format("{}/m{}.ct", source_dir, module).as_str(), text.as_str())
+        uses.push_str(format("use m{}\n", module).as_str())
+        terms.push_str(format("    t = t + m{}.total()\n", module).as_str())
+        module = module + 1
+    }
+    let mut main_text = uses
+    main_text.push_str("fn main() ")
+    main_text.push('{')
+    main_text.push_str("\n    let mut t: i64 = 0\n")
+    main_text.push_str(terms.as_str())
+    main_text.push_str("    println(t.to_string())\n")
+    main_text.push('}')
+    main_text.push_str("\n")
+    write_text(format("{}/main.ct", source_dir).as_str(), main_text.as_str())
+    true
+}
+
+fn make_fmt_tree(directory: str) {
+    let _ = fs.create_dir_all(directory)
+    let mut index: usize = 0
+    while index < 12 {
+        let body = if index % 3 == 0 {
+            let mut s = format("fn f{}( ): i32 ", index)
+            s.push('{')
+            s.push_str(format(" {} ", index).as_str())
+            s.push('}')
+            s.push_str("\n")
+            s
+        } else {
+            let mut s = format("fn f{}(): i32 ", index)
+            s.push('{')
+            s.push_str(format("\n    {}\n", index).as_str())
+            s.push('}')
+            s.push_str("\n")
+            s
+        }
+        write_text(format("{}/f{:02}.ct", directory, index).as_str(), body.as_str())
+        index = index + 1
+    }
+    let mut broken_text = String.from("fn broken( ")
+    broken_text.push('{')
+    broken_text.push_str("\n")
+    write_text(format("{}/broken.ct", directory).as_str(), broken_text.as_str())
+}
+
+fn executable_in19(directory: str, stem: str): String {
+    let plain = format("{}/{}", directory, stem)
+    if is_file(plain.as_str()) {
+        return plain
+    }
+    let with_exe = format("{}.exe", plain)
+    if is_file(with_exe.as_str()) {
+        return with_exe
+    }
+    plain
+}
+
+fn test_driver_path(root: str, carrot: str): String {
+    let argv = env.args()
+    if !argv.is_empty() {
+        let program = argv[0].clone()
+        if is_file(program.as_str()) {
+            match fs.canonicalize(program.as_str()) {
+                Result.Ok(abs) => return abs,
+                Result.Err(_) => return program,
+            }
+        }
+    }
+    // Fall back to building it, like harness.find_test_driver.
+    let exe = format("{}/target/carrot_test_driver", root)
+    let exe_path = if is_file(format("{}.exe", exe).as_str()) { format("{}.exe", exe) } else { exe }
+    let driver_dir = format("{}/tests/driver", root)
+    let mut newest: u64 = 0
+    match fs.metadata(format("{}/carrot.toml", driver_dir).as_str()) {
+        Result.Ok(m) => {
+            if m.modified as u64 > newest {
+                newest = m.modified as u64
+            }
+        }
+        Result.Err(_) => {}
+    }
+    match fs.walk(format("{}/src", driver_dir).as_str()) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let full = format("{}/src/{}", driver_dir, entry.replace("\\", "/"))
+                match fs.metadata(full.as_str()) {
+                    Result.Ok(m) => {
+                        if m.modified as u64 > newest {
+                            newest = m.modified as u64
+                        }
+                    }
+                    Result.Err(_) => {}
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    let bin_modified = match fs.metadata(exe_path.as_str()) {
+        Result.Ok(m) => m.modified as u64,
+        Result.Err(_) => 0,
+    }
+    if is_file(exe_path.as_str()) && bin_modified >= newest {
+        return exe_path
+    }
+    let out = run_command(
+        carrot,
+        &List<String>.from(
+            ["build".to_string(), driver_dir, "-o".to_string(), format("{}/target/carrot_test_driver", root)],
+        ),
+        root,
+        &List<String>.new(),
+        "",
+        600,
+    )
+    if out.code != Option.Some(0) {
+        eprintln(
+            "building the test driver failed:\n{}\n{}",
+            strip_cr(out.stdout.as_str()),
+            strip_cr(out.stderr.as_str()),
+        )
+        process.exit(1)
+    }
+    exe_path
+}
+
+/// The first 20 lines of a unified diff of `sequential` against `parallel` (the Python check used
+/// `difflib.unified_diff(..., fromfile="sequential", tofile="parallel")`); the shared runner diff
+/// provides the hunks, only the file headers are renamed here.
+fn unified_diff(sequential: &List<String>, parallel: &List<String>): String {
+    let raw = diff_lines(sequential, parallel)
+    let mut lines = text_lines(raw.as_str())
+    if lines.len() >= 2 {
+        lines[0] = "--- sequential".to_string()
+        lines[1] = "+++ parallel".to_string()
+    }
+    let mut kept = List<String>.new()
+    let mut i: usize = 0
+    while i < lines.len() && i < 20 {
+        kept.push(lines[i].clone())
+        i = i + 1
+    }
+    kept.join("\n")
+}
+
+/// `check_parallel` (issues #421-#432 era determinism checks).
+fn check_parallel(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit19(root.as_str())
+    let mut checker = Checker.new()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let no_envs = List<String>.new()
+
+    if make_par_package(format("{}/good", work_path).as_str(), 24, "1") {
+        for jobs in ["1", "2", "8"] {
+            checker.bump()
+            let envs = List<String>.from([format("CARROT_JOBS={}", jobs)])
+            let result = run_command(
+                carrot.as_str(),
+                &List<String>.from(["run".to_string(), "good".to_string()]),
+                work_path.as_str(),
+                &envs,
+                "",
+                1800,
+            )
+            let output = result.stdout.trim().to_string()
+            if result.code != Option.Some(0) {
+                checker.problems.push(
+                    format(
+                        "CARROT_JOBS={}: exit status {}: {}",
+                        jobs,
+                        code19(result.code),
+                        first_lines19(strip_cr(result.stderr.as_str()), 5),
+                    ),
+                )
+            } else if output.as_str() != "24" {
+                checker.problems.push(format("CARROT_JOBS={}: printed '{}', expected '24'", jobs, output))
+            }
+        }
+    } else {
+        checker.problems.push("could not create the multi-module package".to_string())
+    }
+
+    if make_par_package(format("{}/bad", work_path), 12, "missing_name") {
+        let seq_envs = List<String>.from(["CARROT_JOBS=1".to_string()])
+        let par_envs = List<String>.from(["CARROT_JOBS=8".to_string()])
+        let sequential = run_command(
+            carrot.as_str(),
+            &List<String>.from(["build".to_string(), "bad".to_string()]),
+            work_path.as_str(),
+            &seq_envs,
+            "",
+            1800,
+        )
+        let parallel = run_command(
+            carrot.as_str(),
+            &List<String>.from(["build".to_string(), "bad".to_string()]),
+            work_path.as_str(),
+            &par_envs,
+            "",
+            1800,
+        )
+        checker.bump()
+        if sequential.code == Option.Some(0) || parallel.code == Option.Some(0) {
+            checker.problems.push(
+                format(
+                    "the failing package compiled (sequential {}, parallel {})",
+                    code19(sequential.code),
+                    code19(parallel.code),
+                ),
+            )
+        }
+        checker.bump()
+        if strip_cr(sequential.stderr.as_str()).as_str() != strip_cr(parallel.stderr.as_str()).as_str() {
+            let sequential_text = strip_cr(sequential.stderr.as_str())
+            let parallel_text = strip_cr(parallel.stderr.as_str())
+            let detail = unified_diff(&text_lines(sequential_text.as_str()), &text_lines(parallel_text.as_str()))
+            checker.problems.push(
+                format("diagnostics differ between sequential and parallel parsing: {}", detail),
+            )
+        }
+        checker.bump()
+        let sequential_errors = count_lines_containing(strip_cr(sequential.stderr.as_str()).as_str(), "error[E0002]")
+        if sequential_errors < 12 {
+            checker.problems.push("the sequential run did not report every module's error".to_string())
+        }
+        checker.bump()
+        let parallel_errors = count_lines_containing(strip_cr(parallel.stderr.as_str()), "error[E0002]")
+        if parallel_errors != sequential_errors {
+            checker.problems.push("the parallel run reported a different number of errors".to_string())
+        }
+    } else {
+        checker.problems.push("could not create the failing package".to_string())
+    }
+
+    // Parallel code generation: the same program and the same bytes with any -j.
+    let clean_removals = List<String>.from(["CARROT_JOBS".to_string(), "CARROT_CODEGEN_UNITS".to_string()])
+    if make_codegen_package(format("{}/big", work_path), 16, 12) {
+        for profile in [List<String>.new(), List<String>.from(["--release".to_string()])] {
+            let label = if profile.is_empty() { "debug" } else { "release" }
+            let mut binaries = List<List<u8>>.new()
+            for jobs in ["1", "2", "8"] {
+                checker.bump()
+                let out_name = format("big-{}-{}", label, jobs)
+                let out_path = format("{}/{}", work_path, out_name)
+                let mut args = List<String>.from(["build".to_string(), "big".to_string()])
+                for flag in profile.iter() {
+                    args.push(flag.clone())
+                }
+                args.push("-j".to_string())
+                args.push(jobs.to_string())
+                args.push("-o".to_string())
+                args.push(out_path)
+                let build = run_command_r(
+                    carrot.as_str(),
+                    &args,
+                    work_path.as_str(),
+                    &no_envs,
+                    &clean_removals,
+                    "",
+                    1800,
+                )
+                if build.code != Option.Some(0) {
+                    checker.problems.push(
+                        format(
+                            "{} -j {}: the build failed ({}): {}",
+                            label,
+                            jobs,
+                            code19(build.code),
+                            first_lines19(strip_cr(build.stderr.as_str()), 8),
+                        ),
+                    )
+                    continue
+                }
+                let exe = executable_in19(work_path.as_str(), out_name.as_str())
+                let result = run_command(exe.as_str(), &List<String>.new(), work_path.as_str(), &no_envs, "", 1800)
+                let output = strip_cr(result.stdout.as_str()).trim().to_string()
+                if result.code != Option.Some(0) || output.as_str() != "3264" {
+                    checker.problems.push(
+                        format(
+                            "{} -j {}: printed '{}' (status {}), expected '3264'",
+                            label,
+                            jobs,
+                            output,
+                            code19(result.code),
+                        ),
+                    )
+                }
+                binaries.push(read_bytes_of(exe.as_str()))
+            }
+            if platform_name().as_str() == "linux" && binaries.len() == 3 {
+                checker.bump()
+                let same = binaries[0] == binaries[1] && binaries[1] == binaries[2]
+                if !same {
+                    checker.problems.push(
+                        format("{}: the executable depends on -j (the codegen units must not)", label),
+                    )
+                }
+            }
+        }
+    } else {
+        checker.problems.push("could not create the codegen package".to_string())
+    }
+
+    // A forced split runs the code-generation-heavy milestones unchanged.
+    checker.bump()
+    let driver_bin = test_driver_path(root.as_str(), carrot.as_str())
+    let forced_envs = List<String>.from(["CARROT_CODEGEN_UNITS=8".to_string(), format("CARROT={}", carrot)])
+    let forced = run_command_r(
+        driver_bin.as_str(),
+        &List<String>.from(
+            ["m11_llvm".to_string(), "m12_closures".to_string(), "m15_any".to_string(), "s2_tasks".to_string()],
+        ),
+        root.as_str(),
+        &forced_envs,
+        &clean_removals,
+        "",
+        1800,
+    )
+    let forced_lines = text_lines(strip_cr(forced.stdout.as_str()))
+    let mut summary = List<String>.new()
+    let mut fail_lines = List<String>.new()
+    for line in forced_lines.iter() {
+        if line.contains(" passed, ") {
+            summary.push(line.clone())
+        }
+        if line.starts_with("FAIL") && fail_lines.len() < 10 {
+            fail_lines.push(line.clone())
+        }
+    }
+    if forced.code != Option.Some(0) || summary.is_empty() {
+        checker.problems.push(
+            format(
+                "CARROT_CODEGEN_UNITS=8: conformance tests failed: [{}] [{}]",
+                fail_lines.join(", "),
+                summary.join(", "),
+            ),
+        )
+    }
+
+    // -j is an option of every compiling command.
+    let one_program: str = embed("programs/one.txt")
+    write_text(format("{}/one.ct", work_path).as_str(), one_program.as_str())
+    let commands = [
+        List<String>.from(["build".to_string(), "one.ct".to_string(), "-o".to_string(), format("{}/one", work_path)]),
+        List<String>.from(["run".to_string(), "one.ct".to_string()]),
+        List<String>.from(["bench".to_string(), "one.ct".to_string()]),
+        List<String>.from(["check".to_string(), "one.ct".to_string()]),
+        List<String>.from(["lint".to_string(), "one.ct".to_string()]),
+        List<String>.from(["doc".to_string(), "one.ct".to_string(), "--coverage".to_string()]),
+        List<String>.from(["fmt".to_string(), "--check".to_string(), "one.ct".to_string()]),
+    ]
+    for command in commands.iter() {
+        for spec in [("-j3", false), ("--jobs=1", false), ("-j0", true), ("-jmany", true)] {
+            checker.bump()
+            let mut args = List<String>.from([command[0].clone(), spec.0.to_string()])
+            let mut ci: usize = 1
+            while ci < command.len() {
+                args.push(command[ci].clone())
+                ci = ci + 1
+            }
+            let result = run_command_r(carrot.as_str(), &args, work_path.as_str(), &no_envs, &clean_removals, "", 1800)
+            if (result.code == Option.Some(2)) != spec.1 {
+                let err_text_owned = strip_cr(result.stderr.as_str())
+                let err_lines = text_lines(err_text_owned.as_str())
+                let mut first_err_line = String.new()
+                if !err_lines.is_empty() {
+                    first_err_line = err_lines[0].clone()
+                }
+                checker.problems.push(
+                    format(
+                        "`carrot {} {}` exited with {}: {}",
+                        command[0],
+                        spec.0,
+                        code19(result.code),
+                        first_err_line,
+                    ),
+                )
+            }
+        }
+    }
+
+    // carrot fmt -j: the same report, files, and status with any thread count.
+    let mut runs: List<(Option<i32>, String, String, Option<i32>, String, String, List<List<u8>>)> = List<
+        (Option<i32>, String, String, Option<i32>, String, String, List<List<u8>>),
+    >.new()
+    let mut run_names = List<String>.new()
+    for jobs in ["1", "8"] {
+        let tree = format("{}/fmt-{}", work_path, jobs)
+        make_fmt_tree(tree.as_str())
+        run_names.push(tree.clone())
+        let check_run = run_command_r(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "fmt".to_string(),
+                    "--check".to_string(),
+                    "-j".to_string(),
+                    jobs.to_string(),
+                    "--color".to_string(),
+                    "never".to_string(),
+                    ".".to_string(),
+                ],
+            ),
+            tree.as_str(),
+            &no_envs,
+            &clean_removals,
+            "",
+            1800,
+        )
+        let write_run = run_command_r(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "fmt".to_string(),
+                    "-j".to_string(),
+                    jobs.to_string(),
+                    "--color".to_string(),
+                    "never".to_string(),
+                    ".".to_string(),
+                ],
+            ),
+            tree.as_str(),
+            &no_envs,
+            &clean_removals,
+            "",
+            1800,
+        )
+        let mut files = List<List<u8>>.new()
+        let mut fnames = List<String>.new()
+        match fs.read_dir(tree.as_str()) {
+            Result.Ok(entries) => {
+                for entry in entries.iter() {
+                    fnames.push(entry.clone())
+                }
+            }
+            Result.Err(_) => {}
+        }
+        fnames.sort()
+        for fname in fnames.iter() {
+            files.push(read_bytes_of(format("{}/{}", tree, fname).as_str()))
+        }
+        runs.push(
+            (
+                check_run.code,
+                strip_cr(check_run.stdout.as_str()),
+                strip_cr(check_run.stderr.as_str()),
+                write_run.code,
+                strip_cr(write_run.stdout.as_str()),
+                strip_cr(write_run.stderr.as_str()),
+                files,
+            ),
+        )
+    }
+    checker.bump()
+    if !same_fmt_runs(&runs[0], &runs[1]) {
+        checker.problems.push(
+            "`carrot fmt -j 1` and `-j 8` differ in output, status, or the files they wrote".to_string(),
+        )
+    }
+    checker.bump()
+    if runs[0].0 != Option.Some(2) || runs[0].3 != Option.Some(2) {
+        checker.problems.push(
+            format(
+                "fmt over a tree with a syntax error exited {} and {}, expected 2",
+                code19(runs[0].0),
+                code19(runs[0].3),
+            ),
+        )
+    }
+    checker.bump()
+    if count_lines_containing(runs[0].4.as_str(), ".ct") != 4 {
+        checker.problems.push("`carrot fmt` did not list exactly the four unformatted files".to_string())
+    }
+
+    println("Checked parallel compilation determinism ({} checks)", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+fn read_bytes_of(path: str): List<u8> {
+    match fs.read(path) {
+        Result.Ok(data) => data,
+        Result.Err(_) => List<u8>.new(),
+    }
+}
+
+fn same_fmt_runs(
+    a: &(Option<i32>, String, String, Option<i32>, String, String, List<List<u8>>),
+    b: &(Option<i32>, String, String, Option<i32>, String, String, List<List<u8>>),
+): bool {
+    a.0 == b.0
+        && a.1.as_str() == b.1.as_str()
+        && a.2.as_str() == b.2.as_str()
+        && a.3 == b.3
+        && a.4.as_str() == b.4.as_str()
+        && a.5.as_str() == b.5.as_str()
+        && a.6 == b.6
+}
+
+// ---- check_verbosity ----------------------------------------------------------------------------
+
+fn clean_env_removals(): List<String> {
+    List<String>.from(
+        [
+            "COLUMNS".to_string(),
+            "CARROT_JOBS".to_string(),
+            "CARROT_CODEGEN_UNITS".to_string(),
+            "NO_COLOR".to_string(),
+            "FORCE_HYPERLINK".to_string(),
+        ],
+    )
+}
+
+fn run_clean(carrot: str, args: &List<String>, cwd: str, extra_envs: &List<String>): ProcOut {
+    run_command_r(carrot, args, cwd, extra_envs, &clean_env_removals(), "", 1800)
+}
+
+fn fresh_fixture(root: str, work: str, name: str, label: str): String {
+    copy_library(format("{}/tests/verbosity/{}", root, name), format("{}/{}", work, label))
+    label.to_string()
+}
+
+fn normalize_verb(text: str, work: str): String {
+    let mut spellings = List<String>.new()
+    spellings.push(work.to_string())
+    match fs.canonicalize(work) {
+        Result.Ok(resolved) => {
+            spellings.push(resolved.clone())
+            spellings.push(resolved.replace("\\", "/"))
+        }
+        Result.Err(_) => {}
+    }
+    let mut out = text.to_string()
+    // Longest spelling first.
+    let mut i: usize = 1
+    while i < spellings.len() {
+        let mut j = i
+        while j > 0 && spellings[j - 1].len() < spellings[j].len() {
+            let tmp = spellings[j - 1].clone()
+            spellings[j - 1] = spellings[j].clone()
+            spellings[j] = tmp
+            j = j - 1
+        }
+        i = i + 1
+    }
+    for spelling in spellings.iter() {
+        if spelling.len() > 0 {
+            out = out.replace(spelling.as_str(), "<work>")
+        }
+    }
+    out.replace("\\", "/")
+}
+
+fn trailing_ms(line: str): f64 {
+    // The float before the trailing " ms".
+    if !line.ends_with(" ms") {
+        return -1.0
+    }
+    let body = line.get(0, line.len() - 3).unwrap()
+    let mut start = body.len()
+    while start > 0 {
+        let b = body.as_bytes()[start - 1]
+        if (b >= 48 && b <= 57) || b == 46 {
+            start = start - 1
+        } else {
+            break
+        }
+    }
+    parse_f64_verb(body.get(start, body.len()).unwrap())
+}
+
+fn parse_f64_verb(text: str): f64 {
+    match f64.parse(text.trim()) {
+        Result.Ok(v) => v,
+        Result.Err(_) => -1.0,
+    }
+}
+
+fn phases_of(stderr: str): List<String> {
+    let mut out = List<String>.new()
+    let lines = text_lines(stderr)
+    for line in lines.iter() {
+        if line.starts_with("phase ") {
+            match line.get(6, line.len()).unwrap().find_str(": ") {
+                Option.Some(at) => {
+                    let name = line.get(6, 6 + at).unwrap().to_string()
+                    let mut name_ok = name.len() > 0
+                    for b in name.bytes() {
+                        if !(b >= 97 && b <= 122 || b == 32) {
+                            name_ok = false
+                        }
+                    }
+                    if name_ok && trailing_ms(line.as_str()) >= 0.0 {
+                        out.push(name)
+                    }
+                }
+                Option.None => {}
+            }
+        }
+    }
+    out
+}
+
+fn phase_ms(stderr: str, wanted: str): Option<f64> {
+    let lines = text_lines(stderr)
+    for line in lines.iter() {
+        if line.starts_with("phase ") {
+            match line.get(6, line.len()).unwrap().find_str(": ") {
+                Option.Some(at) => {
+                    let name = line.get(6, 6 + at).unwrap().to_string()
+                    if name.as_str() == wanted {
+                        return Option.Some(trailing_ms(line.as_str()))
+                    }
+                }
+                Option.None => {}
+            }
+        }
+    }
+    Option.None
+}
+
+fn units_of(stderr: str): List<(i64, i64)> {
+    let mut out = List<(i64, i64)>.new()
+    let lines = text_lines(stderr)
+    for line in lines.iter() {
+        if line.starts_with("  codegen unit ") {
+            let rest = line.get(15, line.len()).unwrap().to_string()
+            let mut nums = List<i64>.new()
+            let mut current = String.new()
+            let mut seen_digit = false
+            for ch in rest.chars() {
+                if ch >= '0' && ch <= '9' {
+                    current.push(ch)
+                    seen_digit = true
+                } else {
+                    if seen_digit {
+                        nums.push(parse_i64_verb(current.as_str()))
+                        current = String.new()
+                        seen_digit = false
+                    }
+                }
+            }
+            if seen_digit {
+                nums.push(parse_i64_verb(current.as_str()))
+            }
+            if nums.len() >= 2 {
+                out.push((nums[0], nums[1]))
+            }
+        }
+    }
+    out
+}
+
+fn parse_i64_verb(text: str): i64 {
+    match i64.parse(text.trim()) {
+        Result.Ok(v) => v,
+        Result.Err(_) => 0,
+    }
+}
+
+fn subphases_of(stderr: str): List<(String, f64)> {
+    let patterns: List<(String, String)> = List<(String, String)>.from([
+        ("parse".to_string(), "  parse (".to_string()),
+        ("resolve".to_string(), "  resolve: ".to_string()),
+        ("check bodies".to_string(), "  check bodies (".to_string()),
+        ("memory checks".to_string(), "  memory checks: ".to_string()),
+        ("const eval".to_string(), "  const eval: ".to_string()),
+    ])
+    let mut out = List<(String, f64)>.new()
+    for line in text_lines(stderr) {
+        for (name, prefix) in patterns.iter() {
+            if line.starts_with(prefix.as_str()) {
+                let ms = trailing_ms(line.as_str())
+                if ms >= 0.0 {
+                    out.push((name.clone(), ms))
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `check_verbosity` (issues #1112-era -q/-v checks).
+fn check_verbosity(_args: &List<String>): i32 {
+    let root = repo_root()
+    let fixtures = format("{}/tests/verbosity", root)
+    let golden_dir = format("{}/golden", fixtures)
+    let carrot = carrot_or_exit19(root.as_str())
+    let mut checker = Checker.new()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let no_envs = List<String>.new()
+    let phases_expected = List<String>.from(
+        [
+            "dependencies".to_string(),
+            "load".to_string(),
+            "build scripts".to_string(),
+            "parse and check".to_string(),
+            "codegen".to_string(),
+            "link".to_string(),
+        ],
+    )
+
+    for command in ["build", "run", "check"] {
+        let result = run_clean(
+            carrot.as_str(),
+            &List<String>.from([command.to_string(), "--help".to_string()]),
+            root.as_str(),
+            &no_envs,
+        )
+        let text = strip_cr(result.stdout.as_str())
+        checker.check(
+            result.code == Option.Some(0),
+            format("`carrot {} --help` exited {}", command, code19(result.code)).as_str(),
+        )
+        checker.check(
+            text.contains("-q, --quiet") && text.contains("-v, --verbose"),
+            format("`carrot {} --help` lacks -q or -v", command).as_str(),
+        )
+    }
+
+    let warn = fresh_fixture(root.as_str(), work_path.as_str(), "warn", "warn")
+    let control = run_clean(
+        carrot.as_str(),
+        &List<String>.from(
+            [
+                "build".to_string(),
+                warn.clone(),
+                "-o".to_string(),
+                format("{}/control", work_path),
+                "--color".to_string(),
+                "never".to_string(),
+            ],
+        ),
+        work_path.as_str(),
+        &no_envs,
+    )
+    checker.check(
+        strip_cr(control.stderr.as_str()).contains("warning[E0215]"),
+        "the control build did not print the warning",
+    )
+    let quiet = run_clean(
+        carrot.as_str(),
+        &List<String>.from(
+            ["build".to_string(), warn.clone(), "-o".to_string(), format("{}/quiet", work_path), "-q".to_string()],
+        ),
+        work_path.as_str(),
+        &no_envs,
+    )
+    checker.check(
+        quiet.code == Option.Some(0),
+        format("`build -q` of a warning-only package exited {}", code19(quiet.code)).as_str(),
+    )
+    checker.check(
+        quiet.stdout.len() == 0 && quiet.stderr.len() == 0,
+        format("`build -q` printed output: {}", strip_cr(quiet.stderr.as_str())).as_str(),
+    )
+    checker.check(is_file(executable_in19(work_path.as_str(), "quiet").as_str()), "`build -q` wrote no executable")
+
+    let checkq = run_clean(
+        carrot.as_str(),
+        &List<String>.from(["check".to_string(), warn.clone(), "-q".to_string()]),
+        work_path.as_str(),
+        &no_envs,
+    )
+    checker.check(
+        checkq.code == Option.Some(0) && checkq.stderr.len() == 0,
+        format("`check -q` of a warning-only package printed {}", strip_cr(checkq.stderr.as_str())).as_str(),
+    )
+
+    let bad = fresh_fixture(root.as_str(), work_path.as_str(), "bad", "bad")
+    let failed = run_clean(
+        carrot.as_str(),
+        &List<String>.from(
+            [
+                "build".to_string(),
+                bad.clone(),
+                "-o".to_string(),
+                format("{}/bad-out", work_path),
+                "-q".to_string(),
+                "--color".to_string(),
+                "never".to_string(),
+                "--width".to_string(),
+                "0".to_string(),
+            ],
+        ),
+        work_path.as_str(),
+        &no_envs,
+    )
+    checker.check(
+        failed.code == Option.Some(1),
+        format("`build -q` of the failing package exited {}", code19(failed.code)).as_str(),
+    )
+    let stderr_norm = normalize_verb(strip_cr(failed.stderr.as_str()).as_str(), work_path.as_str())
+    let golden_build = read_text(format("{}/build-bad-quiet.txt", golden_dir).as_str())
+    checker.check(
+        stderr_norm.as_str() == golden_build.as_str(),
+        format("`build -q` errors are not the golden text:\n{}", stderr_norm).as_str(),
+    )
+    checker.check(!stderr_norm.contains("warning"), "`build -q` printed a warning next to the errors")
+
+    let failed_check = run_clean(
+        carrot.as_str(),
+        &List<String>.from(
+            [
+                "check".to_string(),
+                bad.clone(),
+                "-q".to_string(),
+                "--color".to_string(),
+                "never".to_string(),
+                "--width".to_string(),
+                "0".to_string(),
+            ],
+        ),
+        work_path.as_str(),
+        &no_envs,
+    )
+    let stderr_norm2 = normalize_verb(strip_cr(failed_check.stderr.as_str()).as_str(), work_path.as_str())
+    checker.check(
+        failed_check.code == Option.Some(1),
+        format("`check -q` of the failing package exited {}", code19(failed_check.code)).as_str(),
+    )
+    checker.check(
+        stderr_norm2.as_str() == read_text(format("{}/check-bad-quiet.txt", golden_dir).as_str()).as_str(),
+        format("`check -q` errors are not the golden text:\n{}", stderr_norm2).as_str(),
+    )
+
+    let as_json = run_clean(
+        carrot.as_str(),
+        &List<String>.from(
+            [
+                "build".to_string(),
+                bad.clone(),
+                "-o".to_string(),
+                format("{}/json-out", work_path),
+                "-q".to_string(),
+                "--diagnostic-format".to_string(),
+                "json".to_string(),
+            ],
+        ),
+        work_path.as_str(),
+        &no_envs,
+    )
+    let json_text = strip_cr(as_json.stderr.as_str())
+    checker.check(
+        json_text.contains("\"code\":\"E0002\""),
+        "`build -q --diagnostic-format json` lost the error",
+    )
+    checker.check(
+        !json_text.contains("E0215") && !json_text.contains("\"severity\":\"warning\""),
+        "`-q` JSON still carries the warning",
+    )
+    let as_sarif = run_clean(
+        carrot.as_str(),
+        &List<String>.from(
+            [
+                "build".to_string(),
+                warn,
+                "-o".to_string(),
+                format("{}/sarif-out", work_path),
+                "-q".to_string(),
+                "--diagnostic-format".to_string(),
+                "sarif".to_string(),
+            ],
+        ),
+        work_path.as_str(),
+        &no_envs,
+    )
+    let sarif_text = strip_cr(as_sarif.stderr.as_str())
+    checker.check(
+        as_sarif.code == Option.Some(0),
+        format("`build -q --diagnostic-format sarif` exited {}", code19(as_sarif.code)).as_str(),
+    )
+    checker.check(sarif_text.contains("\"results\":[]"), "the `-q` SARIF log of a warning-only package has results")
+    checker.check(!sarif_text.contains("\"ruleId\":\"E0215\""), "`-q` SARIF still lists the warning as a result")
+    let as_sarif_bad = run_clean(
+        carrot.as_str(),
+        &List<String>.from(
+            [
+                "build".to_string(),
+                bad.clone(),
+                "-o".to_string(),
+                format("{}/sarif-bad", work_path),
+                "-q".to_string(),
+                "--diagnostic-format".to_string(),
+                "sarif".to_string(),
+            ],
+        ),
+        work_path.as_str(),
+        &no_envs,
+    )
+    let sarif_bad_text = strip_cr(as_sarif_bad.stderr.as_str())
+    checker.check(
+        sarif_bad_text.contains("\"ruleId\":\"E0002\"") && !sarif_bad_text.contains("\"ruleId\":\"E0215\""),
+        "`-q` SARIF of the failing package is wrong",
+    )
+
+    let ran_dir = fresh_fixture(root.as_str(), work_path.as_str(), "clean", "clean-run")
+    let ran = run_clean(
+        carrot.as_str(),
+        &List<String>.from(["run".to_string(), ran_dir, "-q".to_string()]),
+        work_path.as_str(),
+        &no_envs,
+    )
+    checker.check(ran.code == Option.Some(0), format("`run -q` exited {}", code19(ran.code)).as_str())
+    checker.check(
+        ran.stdout.as_str() == "hello\n" && ran.stderr.len() == 0,
+        format("`run -q`: stdout {}, stderr {}", ran.stdout, strip_cr(ran.stderr.as_str())).as_str(),
+    )
+
+    let clean = fresh_fixture(root.as_str(), work_path.as_str(), "clean", "clean")
+    let verbose = run_clean(
+        carrot.as_str(),
+        &List<String>.from(
+            [
+                "build".to_string(),
+                clean.clone(),
+                "-o".to_string(),
+                format("{}/verbose-out", work_path),
+                "-v".to_string(),
+            ],
+        ),
+        work_path.as_str(),
+        &no_envs,
+    )
+    let verbose_err = strip_cr(verbose.stderr.as_str())
+    let verbose_lines = text_lines(verbose_err.as_str())
+    checker.check(verbose.code == Option.Some(0), format("`build -v` exited {}", code19(verbose.code)).as_str())
+    checker.check(verbose.stdout.len() == 0, "`build -v` printed on standard output")
+    let first_line = if verbose_lines.is_empty() { String.new() } else { verbose_lines[0].clone() }
+    checker.check(
+        first_line.as_str() == format("compiling {}", clean).as_str(),
+        format("`build -v` does not start with the compiling line: {}", first_line).as_str(),
+    )
+    let phases = phases_of(verbose_err.as_str())
+    checker.check(
+        same_string_list(&phases, &phases_expected),
+        format("`build -v` phases are [{}], expected [{}]", phases.join(", "), phases_expected.join(", ")).as_str(),
+    )
+    let units = units_of(verbose_err.as_str())
+    checker.check(
+        units.len() == 1 && units[0].0 == 1 && units[0].1 == 1,
+        format("`build -v` of an unsplit program: units {}", units.len()).as_str(),
+    )
+
+    let cached = run_clean(
+        carrot.as_str(),
+        &List<String>.from(
+            [
+                "build".to_string(),
+                clean.clone(),
+                "-o".to_string(),
+                format("{}/verbose-out2", work_path),
+                "-v".to_string(),
+            ],
+        ),
+        work_path.as_str(),
+        &no_envs,
+    )
+    let cached_err = strip_cr(cached.stderr.as_str())
+    checker.check(
+        cached.code == Option.Some(0),
+        format("the cached `build -v` exited {}", code19(cached.code)).as_str(),
+    )
+    let mut has_cache_phase = false
+    for line in text_lines(cached_err.as_str()) {
+        if line.starts_with("phase cache: ") {
+            has_cache_phase = true
+        }
+    }
+    checker.check(has_cache_phase, format("a fresh cached executable is not reported: {}", cached_err).as_str())
+    let cached_phases = phases_of(cached_err.as_str())
+    checker.check(
+        cached_phases.is_empty(),
+        format("a fast cache hit should skip the front end, got phases [{}]", cached_phases.join(", ")).as_str(),
+    )
+
+    let check_dir = fresh_fixture(root.as_str(), work_path.as_str(), "clean", "clean-check")
+    let check_verbose = run_clean(
+        carrot.as_str(),
+        &List<String>.from(["check".to_string(), check_dir, "-v".to_string()]),
+        work_path.as_str(),
+        &no_envs,
+    )
+    let check_err = strip_cr(check_verbose.stderr.as_str())
+    checker.check(
+        check_verbose.code == Option.Some(0),
+        format("`check -v` exited {}", code19(check_verbose.code)).as_str(),
+    )
+    let check_phases_expected = List<String>.from(
+        ["dependencies".to_string(), "load".to_string(), "build scripts".to_string(), "parse and check".to_string()],
+    )
+    let check_phases = phases_of(check_err.as_str())
+    checker.check(
+        same_string_list(&check_phases, &check_phases_expected),
+        format("`check -v` phases are [{}]", check_phases.join(", ")).as_str(),
+    )
+    let subs = subphases_of(check_err.as_str())
+    let mut sub_names = List<String>.new()
+    for (name, _) in subs.iter() {
+        sub_names.push(name.clone())
+    }
+    let expected_subs = List<String>.from(
+        [
+            "parse".to_string(),
+            "resolve".to_string(),
+            "check bodies".to_string(),
+            "memory checks".to_string(),
+            "const eval".to_string(),
+        ],
+    )
+    checker.check(
+        same_string_list(&sub_names, &expected_subs),
+        format(
+            "`check -v` sub-phases are [{}], expected [{}]:\n{}",
+            sub_names.join(", "),
+            expected_subs.join(", "),
+            check_err,
+        ),
+    )
+    match phase_ms(check_err.as_str(), "parse and check") {
+        Option.Some(total_ms) => {
+            if subs.len() == expected_subs.len() {
+                let mut sub_sum: f64 = 0.0
+                for (_, ms) in subs.iter() {
+                    sub_sum = sub_sum + ms
+                }
+                checker.check(
+                    sub_sum <= total_ms * 1.05 + 1.0 && sub_sum >= total_ms * 0.70 - 5.0,
+                    format(
+                        "`check -v` sub-phase sum {:.2} ms does not match parse and check {:.2} ms",
+                        sub_sum,
+                        total_ms,
+                    ),
+                )
+            }
+        }
+        Option.None => {}
+    }
+
+    let run_dir = fresh_fixture(root.as_str(), work_path.as_str(), "clean", "clean-run-verbose")
+    let ran_verbose = run_clean(
+        carrot.as_str(),
+        &List<String>.from(["run".to_string(), run_dir, "-v".to_string()]),
+        work_path.as_str(),
+        &no_envs,
+    )
+    checker.check(
+        ran_verbose.stdout.as_str() == "hello\n",
+        format("`run -v` changed the program's output: {}", ran_verbose.stdout).as_str(),
+    )
+    checker.check(
+        same_string_list(&phases_of(strip_cr(ran_verbose.stderr.as_str()).as_str()), &phases_expected),
+        "`run -v` does not print the phases of a run",
+    )
+
+    let failed_verbose = run_clean(
+        carrot.as_str(),
+        &List<String>.from(
+            ["build".to_string(), bad, "-o".to_string(), format("{}/bad-verbose", work_path), "-v".to_string()],
+        ),
+        work_path.as_str(),
+        &no_envs,
+    )
+    let failed_err = strip_cr(failed_verbose.stderr.as_str())
+    checker.check(
+        failed_verbose.code == Option.Some(1),
+        format("`build -v` of the failing package exited {}", code19(failed_verbose.code)).as_str(),
+    )
+    checker.check(
+        same_string_list(&phases_of(failed_err.as_str()), &phases_expected[0..4].iter().cloned().collect()),
+        format("`build -v` of a failing package: phases [{}]", phases_of(failed_err.as_str()).join(", ")).as_str(),
+    )
+    checker.check(
+        failed_err.contains("error[E0002]") && !failed_err.contains("phase codegen"),
+        "the failing `build -v` output is wrong",
+    )
+
+    let mut sequences = List<List<(i64, i64)>>.new()
+    for jobs in ["1", "8"] {
+        let units_dir = fresh_fixture(root.as_str(), work_path.as_str(), "units", format("units-{}", jobs).as_str())
+        let units_envs = List<String>.from(["CARROT_CODEGEN_UNITS=4".to_string()])
+        let result = run_clean(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "build".to_string(),
+                    units_dir,
+                    "-o".to_string(),
+                    format("{}/units-{}-out", work_path, jobs),
+                    "-v".to_string(),
+                    "-j".to_string(),
+                    jobs.to_string(),
+                ],
+            ),
+            work_path.as_str(),
+            &units_envs,
+        )
+        let units_err = strip_cr(result.stderr.as_str())
+        checker.check(
+            result.code == Option.Some(0),
+            format("`build -v -j {}` of the units package exited {}", jobs, code19(result.code)).as_str(),
+        )
+        let seq = units_of(units_err.as_str())
+        sequences.push(seq.clone())
+        checker.check(
+            same_string_list(&phases_of(units_err.as_str()), &phases_expected),
+            format("`build -v -j {}` phases are [{}]", jobs, phases_of(units_err.as_str()).join(", ")).as_str(),
+        )
+        checker.check(
+            seq.len() == 4
+                && seq[0].0 == 1
+                && seq[0].1 == 4
+                && seq[1].0 == 2
+                && seq[1].1 == 4
+                && seq[2].0 == 3
+                && seq[2].1 == 4
+                && seq[3].0 == 4
+                && seq[3].1 == 4,
+            format("`build -v -j {}` units are {}, expected four in unit order", jobs, seq.len()).as_str(),
+        )
+        let ran_units = run_command(
+            executable_in19(work_path.as_str(), format("units-{}-out", jobs).as_str()).as_str(),
+            &List<String>.new(),
+            work_path.as_str(),
+            &no_envs,
+            "",
+            1800,
+        )
+        checker.check(
+            strip_cr(ran_units.stdout.as_str()).trim().as_str() == "108",
+            format("the split units program (-j {}) printed the wrong result", jobs).as_str(),
+        )
+    }
+
+    checker.check(sequences.len() == 2 && sequences[0] == sequences[1], "codegen unit lines depend on -j")
+
+    let usage_cases = [
+        (List<String>.from(["build".to_string(), clean.clone(), "-q".to_string(), "-v".to_string()]), "conflict"),
+        (List<String>.from(["check".to_string(), clean.clone(), "-q".to_string(), "-v".to_string()]), "conflict"),
+        (List<String>.from(["test".to_string(), clean.clone(), "-q".to_string()]), "only valid for `carrot build`"),
+        (List<String>.from(["bench".to_string(), clean.clone(), "-q".to_string()]), "only valid for `carrot build`"),
+        (
+            List<String>.from(["fuzz".to_string(), clean.clone(), "target".to_string(), "-v".to_string()]),
+            "only valid for `carrot build`",
+        ),
+        (List<String>.from(["build".to_string(), clean, "--quiet=yes".to_string()]), "takes no value"),
+    ]
+    for usage in usage_cases.iter() {
+        let mut args = List<String>.from([carrot_text(carrot.as_str())])
+        for a in usage.0.iter() {
+            args.push(a.clone())
+        }
+        if usage.0[0].as_str() == "build" {
+            args.push("-o".to_string())
+            args.push("usage-out".to_string())
+        }
+        let result = run_clean(
+            carrot.as_str(),
+            &args[1..args.len()].iter().cloned().collect(),
+            work_path.as_str(),
+            &no_envs,
+        )
+        let stderr = strip_cr(result.stderr.as_str())
+        checker.check(
+            result.code == Option.Some(2),
+            format("`carrot {}` exited {}, expected 2", usage.0.join(" "), code19(result.code)).as_str(),
+        )
+        checker.check(
+            stderr.contains(usage.1),
+            format(
+                "`carrot {}` did not say `{}`: {}",
+                usage.0.join(" "),
+                usage.1,
+                head_text(stderr.as_str(), 200),
+            ),
+        )
+    }
+
+    if !checker.problems.is_empty() {
+        for problem in checker.problems.iter() {
+            println("FAIL: {}", problem)
+        }
+        println("{} of {} checks failed", checker.problems.len(), checker.checks)
+        return 1
+    }
+    println("verbosity: {} checks passed", checker.checks)
+    0
+}
+
+fn carrot_text(carrot: str): String {
+    carrot.to_string()
+}
+
+fn same_string_list(a: &List<String>, b: &List<String>): bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let mut i: usize = 0
+    while i < a.len() {
+        if a[i].as_str() != b[i].as_str() {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}

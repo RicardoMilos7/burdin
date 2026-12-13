@@ -3,7 +3,7 @@
 One engine serves the command line and the language server: it reads one analysis of a package, computes the new texts,
 and checks them before it hands them back. A refactoring that would not compile, or would change what the program does
 to a local variable, is refused with the reason and changes nothing. The crate is `crates/carrot_refactor`; the tests are
-`tests/check_ssr.py`, `tests/check_refactor.py`, `crates/carrot_refactor`'s unit tests, and the language server's action
+`carrot_test_driver check_ssr`, `carrot_test_driver check_refactor`, `crates/carrot_refactor`'s unit tests, and the language server's action
 tests.
 
 ## RF1 — A pattern is Carrot code with placeholders

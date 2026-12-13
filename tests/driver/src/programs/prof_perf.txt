@@ -1,0 +1,8 @@
+myapp 1234 100.001: 1 cpu-clock:
+	401000 carrot.hot+0x14 (/tmp/myapp)
+	401200 carrot.main+0x20 (/tmp/myapp)
+
+myapp 1234 100.002: 1 cpu-clock:
+	401000 carrot.hot+0x14 (/tmp/myapp)
+	401200 carrot.main+0x20 (/tmp/myapp)
+

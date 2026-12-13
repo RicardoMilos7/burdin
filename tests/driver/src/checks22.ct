@@ -1,0 +1,397 @@
+use std.env
+use std.fs
+use std.process
+
+// Driver checks, batch (issue #1446): repl, platform_bindings.
+
+use harness.{
+    Checker,
+    find_carrot,
+    head_text,
+    is_file,
+    platform_name,
+    read_bytes,
+    read_text,
+    repo_root,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    write_text,
+}
+
+fn carrot_or_exit22(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code22(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn env_present(name: str): bool {
+    match env.get(name) {
+        Option.Some(v) => v.len() > 0,
+        Option.None => false,
+    }
+}
+
+fn env_value(name: str): String {
+    match env.get(name) {
+        Option.Some(v) => v,
+        Option.None => String.new(),
+    }
+}
+
+fn normalize22(text: str): String {
+    strip_cr(text)
+}
+
+fn join22(dir: str, name: str): String {
+    format("{}/{}", dir, name)
+}
+
+fn has_suffix22(text: str, suffix: str): bool {
+    text.ends_with(suffix)
+}
+
+fn walk_top_files(base: str): List<String> {
+    let mut out = List<String>.new()
+    match fs.read_dir(base) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let name = entry.replace("\\", "/")
+                if is_file(join22(base, name.as_str()).as_str()) {
+                    out.push(name)
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    out.sort()
+    out
+}
+
+// ---- check_repl -----------------------------------------------------------------------------------
+
+fn run_repl_session(carrot: str, work: str, stdin_text: str, extra_envs: &List<String>): (Option<i32>, String, String) {
+    let mut envs = List<String>.from([format("CARROT_HOME={}/home", work)])
+    for e in extra_envs.iter() {
+        envs.push(e.clone())
+    }
+    let result = run_command(carrot, &List<String>.from(["repl".to_string()]), work, &envs, stdin_text, 1800)
+    (result.code, normalize22(result.stdout.as_str()), normalize22(result.stderr.as_str()))
+}
+
+fn count_equal_lines(text: str, wanted: str): i64 {
+    let mut count: i64 = 0
+    for part in text.split("\n") {
+        if part.to_string().as_str() == wanted {
+            count = count + 1
+        }
+    }
+    count
+}
+
+/// `check_repl` (issues #580, #582, #584): the golden repl sessions under tests/repl.
+fn check_repl(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit22(root.as_str())
+    let fixtures = format("{}/tests/repl", root)
+    let update = env_present("CARROT_UPDATE_GOLDEN")
+    let mut checker = Checker.new()
+    let no_extra = List<String>.new()
+
+    let mut sessions = List<String>.new()
+    for name in walk_top_files(fixtures.as_str()).iter() {
+        if has_suffix22(name.as_str(), ".session") {
+            sessions.push(name.clone())
+        }
+    }
+    checker.check(!sessions.is_empty(), "tests/repl has no .session fixtures")
+    for session_name in sessions.iter() {
+        let base = session_name.get(0, session_name.len() - ".session".len()).unwrap().to_string()
+        let session_text = String.from_utf8_lossy(
+            read_bytes(join22(fixtures.as_str(), session_name.as_str()).as_str()).as_slice(),
+        )
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        for extra in walk_top_files(fixtures.as_str()).iter() {
+            if !has_suffix22(extra.as_str(), ".session")
+                && !has_suffix22(extra.as_str(), ".out")
+                && !has_suffix22(extra.as_str(), ".err")
+                && !has_suffix22(extra.as_str(), ".exit") {
+                let _ = fs.copy_file(
+                    join22(fixtures.as_str(), extra.as_str()).as_str(),
+                    join22(work_path.as_str(), extra.as_str()).as_str(),
+                )
+            }
+        }
+        let (session_code, out, err) = run_repl_session(
+            carrot.as_str(),
+            work_path.as_str(),
+            session_text.as_str(),
+            &no_extra,
+        )
+        let status = match session_code {
+            Option.Some(c) => format("{}", c),
+            Option.None => "signal".to_string(),
+        }
+        if update {
+            write_text(join22(fixtures.as_str(), format("{}.out", base).as_str()).as_str(), out.as_str())
+            write_text(join22(fixtures.as_str(), format("{}.err", base).as_str()).as_str(), err.as_str())
+            write_text(
+                join22(fixtures.as_str(), format("{}.exit", base).as_str()).as_str(),
+                format("{}\n", status).as_str(),
+            )
+            continue
+        }
+        for spec in [("out", out.clone()), ("err", err), ("exit", status)] {
+            let golden_path = join22(fixtures.as_str(), format("{}.{}", base, spec.0).as_str())
+            if !is_file(golden_path.as_str()) {
+                checker.problems.push(
+                    format(
+                        "{}: missing golden tests/repl/{}.{} (CARROT_UPDATE_GOLDEN=1 writes it)",
+                        base,
+                        base,
+                        spec.0,
+                    ),
+                )
+                continue
+            }
+            let mut expected = read_text(golden_path.as_str())
+            if spec.0.as_str() == "exit" {
+                let trimmed = expected.trim().to_string()
+                expected = trimmed
+            }
+            if spec.1.as_str() != expected.as_str() {
+                checker.problems.push(
+                    format("{}.{} differs:\n--- expected\n{}\n--- actual\n{}", base, spec.0, expected, spec.1),
+                )
+            }
+        }
+        checker.bump()
+        if out.contains("carrot> ") || out.contains("Carrot REPL") {
+            checker.problems.push(format("{}: a non-interactive session printed a prompt or the banner", base))
+        }
+    }
+
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let session_text: str = embed("programs/repl_ir_session.txt")
+        let (_, out, _) = run_repl_session(carrot.as_str(), work_path.as_str(), session_text, &no_extra)
+        let mut define_found = false
+        for line in text_lines(out.as_str()) {
+            if line.starts_with("define ")
+                && line.contains("@carrot.add(")
+                && line.len() > 0
+                && line.as_bytes()[line.len() - 1] == 123 {
+                define_found = true
+            }
+        }
+        checker.check(define_found, format(":ir printed no define block for `add`:\n{}", out).as_str())
+        checker.check(out.contains("  %") || out.contains("ret i32"), format(":ir printed no body:\n{}", out).as_str())
+        checker.check(
+            count_equal_lines(out.as_str(), "3") == 2,
+            format(":compile did not run the session again:\n{}", out).as_str(),
+        )
+    }
+
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let envs = List<String>.from([format("CARROT_PACKAGES={}/tests/packages/official", root)])
+        let (code, out, err) = run_repl_session(carrot.as_str(), work_path.as_str(), "use shout.loud\nloud()\n", &envs)
+        checker.check(
+            code == Option.Some(0) && out.as_str() == "34\n",
+            format(
+                "an official package in a session did not load: exit {}, out {:?}, err {:?}",
+                code22(code),
+                out,
+                head_text(err.as_str(), 400),
+            ).as_str(),
+        )
+    }
+
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let (code, _, err) = run_repl_session(carrot.as_str(), work_path.as_str(), "let x =\n", &no_extra)
+        checker.check(
+            code == Option.Some(1),
+            format("a session ending on an incomplete input exited {}", code22(code)).as_str(),
+        )
+        checker.check(
+            err.contains("main.ct:") && err.contains("error["),
+            format("the incomplete input was not reported:\n{}", err).as_str(),
+        )
+    }
+
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let (code, _, err) = run_repl_session(carrot.as_str(), work_path.as_str(), ":bogus\n", &no_extra)
+        checker.check(code == Option.Some(1), "an unknown meta-command exited 0")
+        checker.check(err.contains("unknown meta-command"), "an unknown meta-command is not named")
+        let (help_code, help_out, _) = run_repl_session(carrot.as_str(), work_path.as_str(), ":help\n", &no_extra)
+        checker.check(help_code == Option.Some(0), "`:help` exited non-zero")
+        for word in [":type", ":ownership", ":explain", ":load", ":ir", ":compile", ":reset", ":quit"] {
+            checker.check(help_out.contains(word), format("`:help` does not list {}", word).as_str())
+        }
+    }
+
+    if !checker.problems.is_empty() {
+        for problem in checker.problems.iter() {
+            println("{}", problem)
+        }
+        println("{} problem(s) in {} checks", checker.problems.len(), checker.checks)
+        return 1
+    }
+    println("all {} REPL checks passed", checker.checks)
+    0
+}
+
+// ---- check_platform_bindings ----------------------------------------------------------------------
+
+fn carrot_pb(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("error: compiler driver not found. Build it first or set CARROT=/path/to/carrot")
+        process.exit(2)
+    }
+    carrot
+}
+
+fn c_layout_check(checker: &mut Checker, c_src: str) {
+    let tmp = temp_dir()
+    let tmp_path = tmp.path().to_string()
+    let c_file = format("{}/layout_check.c", tmp_path)
+    let exe_file = format("{}/layout_check", tmp_path)
+    write_text(c_file.as_str(), c_src)
+    let cc = run_command(
+        "cc",
+        &List<String>.from([c_file, "-o".to_string(), exe_file.clone()]),
+        tmp_path.as_str(),
+        &List<String>.new(),
+        "",
+        1800,
+    )
+    checker.check(
+        cc.code == Option.Some(0),
+        format("C layout check compile failed:\n{}", strip_cr(cc.stderr.as_str())).as_str(),
+    )
+    if cc.code == Option.Some(0) {
+        let run_c = run_command(
+            exe_file.as_str(),
+            &List<String>.new(),
+            tmp_path.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        checker.check(
+            run_c.code == Option.Some(0),
+            format("C layout check failed:\n{}", strip_cr(run_c.stderr.as_str())).as_str(),
+        )
+    }
+}
+
+/// `check_platform_bindings` (issue #599): the linux/macos/windows packages and their C layouts.
+fn check_platform_bindings(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_pb(root.as_str())
+    let packages = format("{}/packages", root)
+    let mut checker = Checker.new()
+    let envs = List<String>.from([format("CARROT_PACKAGES={}", packages)])
+
+    for pkg in ["linux", "macos", "windows"] {
+        let pkg_dir = format("{}/{}", packages, pkg)
+        checker.check(
+            is_file(format("{}/carrot.toml", pkg_dir).as_str()),
+            format("missing packages/{}/carrot.toml", pkg).as_str(),
+        )
+        checker.check(
+            is_file(format("{}/README.md", pkg_dir).as_str()),
+            format("missing packages/{}/README.md", pkg).as_str(),
+        )
+        for profile in ["debug", "release"] {
+            let mut args = List<String>.from(["test".to_string(), pkg_dir.clone()])
+            if profile.as_str() == "release" {
+                args.push("--release".to_string())
+            }
+            let res = run_command(carrot.as_str(), &args, root.as_str(), &envs, "", 1800)
+            checker.check(
+                res.code == Option.Some(0),
+                format(
+                    "carrot test packages/{} ({}) failed:\n{}\n{}",
+                    pkg,
+                    profile,
+                    strip_cr(res.stdout.as_str()),
+                    strip_cr(res.stderr.as_str()),
+                ).as_str(),
+            )
+        }
+    }
+
+    let platform = platform_name()
+    if platform.as_str() == "linux" {
+        let c_src: str = embed("programs/pb_linux.txt")
+        c_layout_check(&mut checker, c_src)
+    } else if platform.as_str() == "macos" {
+        let c_src: str = embed("programs/pb_macos.txt")
+        c_layout_check(&mut checker, c_src)
+    }
+
+    let tmp = temp_dir()
+    let tmp_path = tmp.path().to_string()
+    let linux_main: str = embed("programs/pb_use_linux.txt")
+    let macos_main: str = embed("programs/pb_use_macos.txt")
+    let windows_main: str = embed("programs/pb_use_windows.txt")
+    for spec in [("linux", linux_main), ("macos", macos_main), ("windows", windows_main)] {
+        let proj = format("{}/use_{}", tmp_path, spec.0)
+        write_text(
+            format("{}/carrot.toml", proj).as_str(),
+            format("[package]\nname = \"use_{}\"\nversion = \"0.1.0\"\nedition = \"2027\"\n", spec.0).as_str(),
+        )
+        write_text(format("{}/src/main.ct", proj).as_str(), spec.1)
+        let res = run_command(
+            carrot.as_str(),
+            &List<String>.from(["run".to_string(), proj.clone()]),
+            root.as_str(),
+            &envs,
+            "",
+            1800,
+        )
+        checker.check(
+            res.code == Option.Some(0),
+            format(
+                "implicit `use {}` failed:\n{}\n{}",
+                spec.0,
+                strip_cr(res.stdout.as_str()),
+                strip_cr(res.stderr.as_str()),
+            ).as_str(),
+        )
+        let lock = format("{}/carrot.lock", proj)
+        checker.check(
+            is_file(lock.as_str()) && read_text(lock.as_str()).contains("source = \"official\""),
+            format("carrot.lock did not pin official package `{}`", spec.0).as_str(),
+        )
+    }
+
+    if !checker.problems.is_empty() {
+        for problem in checker.problems.iter() {
+            eprintln("FAIL: {}", problem)
+        }
+        return 1
+    }
+    println("platform bindings checks passed ({} checks)", checker.checks)
+    0
+}

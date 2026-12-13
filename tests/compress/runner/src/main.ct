@@ -1,7 +1,7 @@
 use std.env
 use std.fs
 
-// The fixture runner behind tests/check_compress.py (issue #265; spec/compress.md, CMP18).
+// The fixture runner behind carrot_test_driver check_compress (issue #265; spec/compress.md, CMP18).
 //
 //     cmpkat kat <fixtures>                 decode every vector of vectors.txt, whole and through the streaming reader
 //     cmpkat checksums <fixtures>           compute every checksum of checksums.kat

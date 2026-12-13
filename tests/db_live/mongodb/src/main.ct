@@ -1,4 +1,4 @@
-// The mongodb driver against a real MongoDB server (spec/databases.md, MG1-MG9). tests/check_databases.py runs it with
+// The mongodb driver against a real MongoDB server (spec/databases.md, MG1-MG9). carrot_test_driver check_databases runs it with
 // CARROT_TEST_MONGODB set to a URL of a user that may drop and create collections in database `carrot`; the output is
 // compared with tests/db_live/mongodb.out.
 

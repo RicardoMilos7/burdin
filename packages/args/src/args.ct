@@ -26,7 +26,7 @@ use model
 use parse
 use util
 
-// The tests of the parser, in the package's sources (they run with `carrot test` and `tests/check_source_tests.py`).
+// The tests of the parser, in the package's sources (they run with `carrot test` and `carrot_test_driver check_source_tests`).
 // The fixtures under `tests/args/` pin the error and help texts; these tests pin the rules.
 
 #[Command(name: "tool", version: "1.2.0")]

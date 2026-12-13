@@ -1,0 +1,120 @@
+use config.{Config, Field, Format, ListMerge}
+use std.serialize.rename
+use std.env
+use std.fs
+
+struct ServerConfig : Config, Deserialize, Clone {
+    #[Field(default: "127.0.0.1", flag: "host")]
+    host: String
+
+    #[rename("listen_port")]
+    #[Field(default: "8080", flag: "port", short: 'p')]
+    port: u16
+
+    #[Field(default: "2", env: "CUSTOM_WORKERS")]
+    workers: u32
+}
+
+#[Config(env_prefix: "APP", env_separator: "__")]
+struct AppConfig : Config, Deserialize, Clone {
+    #[Field(default: "default-app")]
+    name: String
+
+    #[Field(default: "false", flag: "debug", short: 'd')]
+    debug: bool
+
+    #[Field(default: "[]", list_merge: "append")]
+    tags: List<String>
+
+    server: ServerConfig
+}
+
+fn join_tags(tags: &List<String>): String {
+    let mut out = String.new()
+    let mut i: usize = 0
+    while i < tags.len() {
+        if i > 0 {
+            out.push(',')
+        }
+        out.push_str(tags[i].as_str())
+        i = i + 1
+    }
+    out
+}
+
+fn main() {
+    let args = env.args()
+    let mode = args[1].as_str()
+    let dir = args[2].as_str()
+
+    if mode == "defaults" {
+        let cfg = AppConfig.loader().no_env().no_cli().load().unwrap()
+        println("{}|{}|{}|{}|{}|{}", cfg.name, cfg.debug, join_tags(&cfg.tags), cfg.server.host, cfg.server.port, cfg.server.workers)
+    } else if mode == "layered" {
+        let mut env_vars = List<(String, String)>.new()
+        env_vars.push((String.from("APP_SERVER__LISTEN_PORT"), String.from("9100")))
+        env_vars.push((String.from("CUSTOM_WORKERS"), String.from("32")))
+        let mut argv = List<String>.new()
+        argv.push(String.from("-p"))
+        argv.push(String.from("9200"))
+        argv.push(String.from("--host=192.168.1.5"))
+
+        let p_toml = format("{dir}/base.toml")
+        let p_json = format("{dir}/override.json")
+        let p_yaml = format("{dir}/override.yaml")
+        let p_ini = format("{dir}/override.ini")
+        let p_missing = format("{dir}/does_not_exist.toml")
+
+        let cfg = AppConfig.loader()
+            .file(p_toml.as_str())
+            .file(p_json.as_str())
+            .file(p_yaml.as_str())
+            .file(p_ini.as_str())
+            .file_optional(p_missing.as_str())
+            .env_vars(env_vars)
+            .argv(argv)
+            .load()
+            .unwrap()
+        println("{}|{}|{}|{}|{}|{}", cfg.name, cfg.debug, join_tags(&cfg.tags), cfg.server.host, cfg.server.port, cfg.server.workers)
+    } else if mode == "bad_toml" {
+        match AppConfig.loader().file(format("{dir}/bad_port.toml").as_str()).no_env().no_cli().load() {
+            Result.Ok(_) => println("UNEXPECTED_OK"),
+            Result.Err(err) => println("{err}"),
+        }
+    } else if mode == "bad_json" {
+        match AppConfig.loader().file(format("{dir}/bad_port.json").as_str()).no_env().no_cli().load() {
+            Result.Ok(_) => println("UNEXPECTED_OK"),
+            Result.Err(err) => println("{err}"),
+        }
+    } else if mode == "bad_env" {
+        let mut env_vars = List<(String, String)>.new()
+        env_vars.push((String.from("APP_SERVER__LISTEN_PORT"), String.from("abc")))
+        match AppConfig.loader().env_vars(env_vars).no_cli().load() {
+            Result.Ok(_) => println("UNEXPECTED_OK"),
+            Result.Err(err) => println("{err}"),
+        }
+    } else if mode == "bad_cli" {
+        let mut argv = List<String>.new()
+        argv.push(String.from("--port"))
+        argv.push(String.from("xyz"))
+        match AppConfig.loader().no_env().argv(argv).load() {
+            Result.Ok(_) => println("UNEXPECTED_OK"),
+            Result.Err(err) => println("{err}"),
+        }
+    } else if mode == "watch" {
+        let watch_file = args[3].as_str()
+        let mut watcher = AppConfig.loader().file(watch_file).no_env().no_cli().watch().unwrap()
+        let first = watcher.current()
+        println("initial:{}", first.server.port)
+        let unchanged = watcher.poll().unwrap()
+        println("unchanged:{}", unchanged.is_none())
+        let _ = fs.write(watch_file, "name = \"reloaded\"\n[server]\nlisten_port = 7777\n".as_bytes())
+        let reloaded = watcher.reload().unwrap()
+        println("reloaded:{}|{}", reloaded.name, reloaded.server.port)
+        // Corrupt the file and verify previous valid config is preserved
+        let _ = fs.write(watch_file, "name = \"broken\"\n[server]\nlisten_port = \"bad\"\n".as_bytes())
+        let err_res = watcher.reload()
+        println("failed:{}", err_res.is_err())
+        println("preserved:{}", watcher.current().server.port)
+    }
+}

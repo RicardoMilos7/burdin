@@ -1,0 +1,1 @@
+(self.wrapping_add(other), self.checked_add(other).is_none())

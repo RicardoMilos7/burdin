@@ -1,0 +1,4 @@
+fn main() {
+    debug_assert(false)
+    println("ok")
+}

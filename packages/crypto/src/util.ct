@@ -77,8 +77,8 @@ fn random_bytes(count: usize): List<u8> {
     out
 }
 
-// Tests (issue #941). `tests/check_source_tests.py` runs them; tests/crypto holds the published vectors that
-// tests/check_crypto.py runs, so these cover the round trips, the edges, and every documented error.
+// Tests (issue #941). `carrot_test_driver check_source_tests` runs them; tests/crypto holds the published vectors that
+// carrot_test_driver check_crypto runs, so these cover the round trips, the edges, and every documented error.
 
 test "constant_time_eq compares lengths and every byte" {
     assert(constant_time_eq("abc".as_bytes(), "abc".as_bytes()))?

@@ -310,7 +310,7 @@ to standard error when the program exits:
 stacks format (`frame1;frame2;... (<site>) <bytes>`) read by flame-graph viewers such as `flamegraph.pl`, `inferno`,
 and `speedscope`.
 
-Tests: `tests/profile_alloc/known_sites.ct` and `tests/check_profile_alloc.py`.
+Tests: `tests/profile_alloc/known_sites.ct` and `carrot_test_driver check_profile_alloc`.
 
 ## The error codes
 

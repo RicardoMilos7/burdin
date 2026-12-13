@@ -1,0 +1,47 @@
+use mmap.{Mmap, MmapMut}
+
+/// FNV-1a, 64 bits.
+fn fnv1a(bytes: [u8]): u64 {
+    let mut hash: u64 = 14695981039346656037
+    for b in bytes {
+        hash = hash ^ (b as u64)
+        hash = hash.wrapping_mul(1099511628211)
+    }
+    hash
+}
+
+fn main() {
+    let args = env.args()
+    let mode = args[1].as_str()
+    if mode == "map" {
+        let map = Mmap.open(args[2].as_str()).unwrap()
+        println("len {}", map.len())
+        println("fnv {}", fnv1a(map.as_slice()))
+        println("ok map")
+    } else if mode == "mapmut" {
+        let mut map = MmapMut.open(args[2].as_str()).unwrap()
+        let mut i: usize = 0
+        while i < map.len() {
+            map[i] = map[i] ^ 90
+            i = i + 1
+        }
+        map.flush().unwrap()
+        println("ok mapmut")
+    } else if mode == "truncate" {
+        let map = Mmap.open(args[2].as_str()).unwrap()
+        println("mapped {}", map.len())
+        io.stdout().flush().unwrap()
+        let mut options = fs.OpenOptions.new()
+        options.write(true)
+        let mut handle = options.open(args[2].as_str()).unwrap()
+        match handle.set_len(0) {
+            Result.Ok(()) => {
+                println("truncated")
+                io.stdout().flush().unwrap()
+                // The pages past the new end are gone: this read faults (MM5).
+                println("read {}", map[map.len() - 1])
+            }
+            Result.Err(e) => println("refused {:?}", e.kind()),
+        }
+    }
+}

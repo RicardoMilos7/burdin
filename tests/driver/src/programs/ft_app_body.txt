@@ -1,0 +1,29 @@
+use greet.answer
+use features.fast
+use features.slow
+use features.extra
+
+fn main() {
+    println("{answer()}")
+    if fast {
+        println("fast on")
+    } else {
+        println("fast off")
+    }
+    if slow {
+        println("slow on")
+    } else {
+        println("slow off")
+    }
+    if extra {
+        println("extra on")
+    } else {
+        println("extra off")
+    }
+}
+
+test "the selected features reach the test build" {
+    assert(!fast)?
+    assert(slow)?
+    assert_eq(answer(), 8)?
+}

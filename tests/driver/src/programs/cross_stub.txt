@@ -1,0 +1,34 @@
+use std.env
+use std.fs
+
+fn main() {
+    let args = env.args()
+    let record_path = match env.get("STUB_RECORD") {
+        Option.Some(v) => v,
+        Option.None => return,
+    }
+    let mut text = String.new()
+    let mut i: usize = 1
+    while i < args.len() {
+        text.push_str(args[i].as_str())
+        text.push('\n')
+        i = i + 1
+    }
+    text.push_str("--\n")
+    let _ = fs.append(record_path.as_str(), text.as_bytes().to_list().as_slice())
+    let mut out = String.new()
+    let mut j: usize = 1
+    while j < args.len() {
+        let arg = args[j].clone()
+        if arg.as_str() == "-o" && j + 1 < args.len() {
+            out = args[j + 1].clone()
+        } else if arg.starts_with("/Fe:") {
+            out = arg.get(4, arg.len()).unwrap().to_string()
+        }
+        j = j + 1
+    }
+    if out.len() > 0 {
+        let empty = List<u8>.new()
+        let _ = fs.write(out.as_str(), empty.as_slice())
+    }
+}

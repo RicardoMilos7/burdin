@@ -1,0 +1,866 @@
+use std.env
+use std.fs
+use std.process
+
+// Driver checks, batch (issue #1446): refactor, sanitizers.
+
+use checks2.{copy_library, tail_text}
+use checks23.{ssr_tree, ssr_tree_eq}
+use harness.{
+    Checker,
+    find_carrot,
+    platform_name,
+    repo_root,
+    report_problems,
+    run_command,
+    run_command_r,
+    strip_cr,
+    temp_dir,
+    write_text,
+}
+
+fn carrot_or_exit25(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code25(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn code_num25(code: Option<i32>): i64 {
+    match code {
+        Option.Some(c) => c as i64,
+        Option.None => -1,
+    }
+}
+
+// ---- check_refactor -------------------------------------------------------------------------------
+
+fn refactor_run(carrot: str, args: &List<String>, cwd: str): (Option<i32>, String, String) {
+    let result = run_command(carrot, args, cwd, &List<String>.new(), "", 1800)
+    (result.code, strip_cr(result.stdout.as_str()), strip_cr(result.stderr.as_str()))
+}
+
+fn refactor_expect_tree(checker: &mut Checker, refactor_root: str, case_name: str, actual_dir: str, update: bool) {
+    let expected_dir = format("{}/{}/after", refactor_root, case_name)
+    let actual = ssr_tree(actual_dir)
+    if update {
+        let _ = fs.remove_dir_all(expected_dir.as_str())
+        for file in actual.iter() {
+            write_text(format("{}/{}", expected_dir, file.rel).as_str(), file.text.as_str())
+        }
+        return
+    }
+    checker.check(
+        ssr_tree_eq(&ssr_tree(expected_dir.as_str()), &actual),
+        format("{}: the refactored package differs from tests/refactor/{}/after", case_name, case_name).as_str(),
+    )
+}
+
+fn refactor_copy_case(refactor_root: str, case_name: str, work: str): String {
+    let destination = format("{}/pkg", work)
+    copy_library(format("{}/{}/before", refactor_root, case_name).as_str(), destination.as_str())
+    destination
+}
+
+fn refactor_case(
+    checker: &mut Checker,
+    carrot: str,
+    refactor_root: str,
+    name: str,
+    args: &List<String>,
+    refusal: &List<String>,
+    refusal_text: str,
+    update: bool,
+) {
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let pkg = refactor_copy_case(refactor_root, name, work_path.as_str())
+    let before = ssr_tree(pkg.as_str())
+
+    let mut dry_args = List<String>.new()
+    for a in args.iter() {
+        dry_args.push(a.clone())
+    }
+    dry_args.push("--dry-run".to_string())
+    let (code, out, err) = refactor_run(carrot, &dry_args, work_path.as_str())
+    checker.check(code == Option.Some(0), format("{} --dry-run: exit status {}\n{}", name, code25(code), err).as_str())
+    checker.check(
+        out.contains("--- a/") && out.contains("+++ b/"),
+        format("{} --dry-run: no diff\n{}", name, out).as_str(),
+    )
+    checker.check(ssr_tree_eq(&before, &ssr_tree(pkg.as_str())), format("{} --dry-run: files changed", name).as_str())
+
+    let (code2, _, err2) = refactor_run(carrot, refusal, work_path.as_str())
+    checker.check(
+        code2 == Option.Some(1) && err2.contains("error:"),
+        format("{} refusal: exit status {}\n{}", name, code25(code2), err2).as_str(),
+    )
+    checker.check(
+        err2.contains(refusal_text),
+        format("{} refusal: the message does not explain:\n{}", name, err2).as_str(),
+    )
+    checker.check(ssr_tree_eq(&before, &ssr_tree(pkg.as_str())), format("{} refusal: files changed", name).as_str())
+
+    let (code3, _, err3) = refactor_run(carrot, args, work_path.as_str())
+    checker.check(code3 == Option.Some(0), format("{}: exit status {}\n{}", name, code25(code3), err3).as_str())
+    refactor_expect_tree(checker, refactor_root, name, pkg.as_str(), update)
+    let (code4, _, err4) = refactor_run(
+        carrot,
+        &List<String>.from(["check".to_string(), "pkg".to_string()]),
+        work_path.as_str(),
+    )
+    checker.check(
+        code4 == Option.Some(0),
+        format("{}: the result does not pass `carrot check`:\n{}", name, err4).as_str(),
+    )
+}
+
+/// `check_refactor` (issue #613): `carrot refactor` against the tests/refactor cases.
+fn check_refactor(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit25(root.as_str())
+    let refactor_root = format("{}/tests/refactor", root)
+    let update = match env.get("CARROT_UPDATE_GOLDEN") {
+        Option.Some(v) => v.as_str() == "1",
+        Option.None => false,
+    }
+    let mut checker = Checker.new()
+
+    refactor_case(
+        &mut checker,
+        carrot.as_str(),
+        refactor_root.as_str(),
+        "extract_variable",
+        &List<String>.from(
+            [
+                "refactor".to_string(),
+                "extract-variable".to_string(),
+                "pkg/src/main.ct:4:21-4:26".to_string(),
+                "--name".to_string(),
+                "scaled".to_string(),
+            ],
+        ),
+        &List<String>.from(
+            [
+                "refactor".to_string(),
+                "extract-variable".to_string(),
+                "pkg/src/main.ct:11:13-11:18".to_string(),
+                "--name".to_string(),
+                "twice".to_string(),
+            ],
+        ),
+        "loop",
+        update,
+    )
+    refactor_case(
+        &mut checker,
+        carrot.as_str(),
+        refactor_root.as_str(),
+        "extract_function",
+        &List<String>.from(
+            [
+                "refactor".to_string(),
+                "extract-function".to_string(),
+                "pkg/src/main.ct:4:5-5:23".to_string(),
+                "--name".to_string(),
+                "report".to_string(),
+            ],
+        ),
+        &List<String>.from(
+            [
+                "refactor".to_string(),
+                "extract-function".to_string(),
+                "pkg/src/main.ct:4:5-4:21".to_string(),
+                "--name".to_string(),
+                "sum".to_string(),
+            ],
+        ),
+        "binds `total`",
+        update,
+    )
+    refactor_case(
+        &mut checker,
+        carrot.as_str(),
+        refactor_root.as_str(),
+        "extract_function_2027",
+        &List<String>.from(
+            [
+                "refactor".to_string(),
+                "extract-function".to_string(),
+                "pkg/src/main.ct:6:5-8:43".to_string(),
+                "--name".to_string(),
+                "record".to_string(),
+            ],
+        ),
+        &List<String>.from(
+            [
+                "refactor".to_string(),
+                "extract-function".to_string(),
+                "pkg/src/main.ct:7:5-7:20".to_string(),
+                "--name".to_string(),
+                "keep".to_string(),
+            ],
+        ),
+        "binds `kept`",
+        update,
+    )
+    refactor_case(
+        &mut checker,
+        carrot.as_str(),
+        refactor_root.as_str(),
+        "inline_variable",
+        &List<String>.from(["refactor".to_string(), "inline-variable".to_string(), "pkg/src/main.ct:2:9".to_string()]),
+        &List<String>.from(["refactor".to_string(), "inline-variable".to_string(), "pkg/src/main.ct:8:9".to_string()]),
+        "2 times",
+        update,
+    )
+
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let pkg = refactor_copy_case(refactor_root.as_str(), "inline_function", work_path.as_str())
+        let before = ssr_tree(pkg.as_str())
+        let (code, out, err) = refactor_run(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "refactor".to_string(),
+                    "inline-function".to_string(),
+                    "pkg/src/main.ct:1:4".to_string(),
+                    "--dry-run".to_string(),
+                ],
+            ),
+            work_path.as_str(),
+        )
+        checker.check(
+            code == Option.Some(0) && out.contains("--- a/"),
+            format("inline_function --dry-run: {}\n{}", code25(code), err).as_str(),
+        )
+        checker.check(ssr_tree_eq(&before, &ssr_tree(pkg.as_str())), "inline_function --dry-run: files changed")
+        let (code2, _, err2) = refactor_run(
+            carrot.as_str(),
+            &List<String>.from(
+                ["refactor".to_string(), "inline-function".to_string(), "pkg/src/main.ct:5:4".to_string()],
+            ),
+            work_path.as_str(),
+        )
+        checker.check(
+            code2 == Option.Some(1) && err2.contains("called 2 times"),
+            format("inline_function refusal: {}\n{}", code25(code2), err2).as_str(),
+        )
+        checker.check(ssr_tree_eq(&before, &ssr_tree(pkg.as_str())), "inline_function refusal: files changed")
+        let (code3, _, err3) = refactor_run(
+            carrot.as_str(),
+            &List<String>.from(
+                ["refactor".to_string(), "inline-function".to_string(), "pkg/src/main.ct:1:4".to_string()],
+            ),
+            work_path.as_str(),
+        )
+        checker.check(
+            code3 == Option.Some(0),
+            format("inline_function: exit status {}\n{}", code25(code3), err3).as_str(),
+        )
+        refactor_expect_tree(&mut checker, refactor_root.as_str(), "inline_function", pkg.as_str(), update)
+        let (code4, _, err4) = refactor_run(
+            carrot.as_str(),
+            &List<String>.from(["check".to_string(), "pkg".to_string()]),
+            work_path.as_str(),
+        )
+        checker.check(
+            code4 == Option.Some(0),
+            format("inline_function: the result does not pass `carrot check`:\n{}", err4).as_str(),
+        )
+    }
+
+    refactor_case(
+        &mut checker,
+        carrot.as_str(),
+        refactor_root.as_str(),
+        "change_signature",
+        &List<String>.from(
+            [
+                "refactor".to_string(),
+                "change-signature".to_string(),
+                "pkg/src/main.ct:1:4".to_string(),
+                "--reorder".to_string(),
+                "height,width".to_string(),
+                "--rename".to_string(),
+                "width=w".to_string(),
+            ],
+        ),
+        &List<String>.from(
+            [
+                "refactor".to_string(),
+                "change-signature".to_string(),
+                "pkg/src/main.ct:1:4".to_string(),
+                "--remove".to_string(),
+                "width".to_string(),
+            ],
+        ),
+        "uses `width`",
+        update,
+    )
+    refactor_case(
+        &mut checker,
+        carrot.as_str(),
+        refactor_root.as_str(),
+        "move_item",
+        &List<String>.from(
+            [
+                "refactor".to_string(),
+                "move-item".to_string(),
+                "pkg/src/main.ct:1:4".to_string(),
+                "--to".to_string(),
+                "util".to_string(),
+            ],
+        ),
+        &List<String>.from(
+            [
+                "refactor".to_string(),
+                "move-item".to_string(),
+                "pkg/src/main.ct:1:4".to_string(),
+                "--to".to_string(),
+                "nowhere".to_string(),
+            ],
+        ),
+        "no module `nowhere`",
+        update,
+    )
+
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let pkg = refactor_copy_case(refactor_root.as_str(), "extract_variable", work_path.as_str())
+        let bad_main: str = embed("programs/refactor_bad_main.txt")
+        write_text(format("{}/src/main.ct", pkg).as_str(), bad_main)
+        let (code, _, err) = refactor_run(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "refactor".to_string(),
+                    "extract-variable".to_string(),
+                    "pkg/src/main.ct:2:17-2:21".to_string(),
+                    "--name".to_string(),
+                    "v".to_string(),
+                ],
+            ),
+            work_path.as_str(),
+        )
+        checker.check(
+            code == Option.Some(1) && err.contains("the package has errors"),
+            format("errors: {}\n{}", code25(code), err).as_str(),
+        )
+    }
+
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let _ = refactor_copy_case(refactor_root.as_str(), "extract_variable", work_path.as_str())
+        let (code, _, err) = refactor_run(
+            carrot.as_str(),
+            &List<String>.from(["refactor".to_string()]),
+            work_path.as_str(),
+        )
+        checker.check(
+            code == Option.Some(2) && err.contains("missing the refactoring") && err.contains("usage: carrot refactor"),
+            format("no kind: {}\n{}", code25(code), err).as_str(),
+        )
+        let (code2, _, err2) = refactor_run(
+            carrot.as_str(),
+            &List<String>.from(["refactor".to_string(), "rename-everything".to_string(), "pkg".to_string()]),
+            work_path.as_str(),
+        )
+        checker.check(
+            code2 == Option.Some(2) && err2.contains("unknown refactoring"),
+            format("bad kind: {}\n{}", code25(code2), err2).as_str(),
+        )
+        let (code3, _, err3) = refactor_run(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "refactor".to_string(),
+                    "extract-variable".to_string(),
+                    "pkg/src/main.ct".to_string(),
+                    "--name".to_string(),
+                    "x".to_string(),
+                ],
+            ),
+            work_path.as_str(),
+        )
+        checker.check(
+            code3 == Option.Some(2) && err3.contains("needs a position"),
+            format("no position: {}\n{}", code25(code3), err3).as_str(),
+        )
+        let (code4, _, err4) = refactor_run(
+            carrot.as_str(),
+            &List<String>.from(
+                ["refactor".to_string(), "extract-variable".to_string(), "pkg/src/main.ct:1:1".to_string()],
+            ),
+            work_path.as_str(),
+        )
+        checker.check(
+            code4 == Option.Some(2) && err4.contains("needs a range"),
+            format("no range: {}\n{}", code25(code4), err4).as_str(),
+        )
+        let (code5, _, err5) = refactor_run(
+            carrot.as_str(),
+            &List<String>.from(
+                ["refactor".to_string(), "extract-function".to_string(), "pkg/src/main.ct:1:1-1:2".to_string()],
+            ),
+            work_path.as_str(),
+        )
+        checker.check(
+            code5 == Option.Some(2) && err5.contains("needs --name"),
+            format("no name: {}\n{}", code25(code5), err5).as_str(),
+        )
+    }
+
+    if update {
+        println("rewrote the after trees under tests/refactor")
+    }
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("check_refactor: {} checks passed", checker.checks)
+    0
+}
+
+// ---- check_sanitizers -----------------------------------------------------------------------------
+
+fn sanitize_call(args: &List<String>, cwd: str, timeout: i64, removals: &List<String>): (i64, String, String) {
+    let program = args[0].clone()
+    let mut rest = List<String>.new()
+    let mut i: usize = 1
+    while i < args.len() {
+        rest.push(args[i].clone())
+        i = i + 1
+    }
+    let result = run_command_r(program.as_str(), &rest, cwd, &List<String>.new(), removals, "", timeout)
+    let code = if result.timed_out { 124 as i64 } else { code_num25(result.code) }
+    (code, strip_cr(result.stdout.as_str()), strip_cr(result.stderr.as_str()))
+}
+
+fn brief25(code: i64, err: str): String {
+    let stripped = err.trim()
+    let mut lines = List<String>.new()
+    for line in stripped.split("\n") {
+        let text = line.to_string()
+        let nonblank = text.trim().len() > 0
+        if nonblank {
+            lines.push(text)
+        }
+    }
+    if lines.is_empty() {
+        return format("exit {} with no standard error", code)
+    }
+    let mut shown = List<String>.new()
+    if lines.len() <= 12 {
+        for line in lines.iter() {
+            shown.push(line.clone())
+        }
+    } else {
+        let mut i: usize = 0
+        while i < 6 {
+            shown.push(lines[i].clone())
+            i = i + 1
+        }
+        shown.push("...".to_string())
+        let mut j = lines.len() - 6
+        while j < lines.len() {
+            shown.push(lines[j].clone())
+            j = j + 1
+        }
+    }
+    format("exit {}: {}", code, shown.join(" | "))
+}
+
+fn expect25(checker: &mut Checker, description: str, condition: bool, detail: str) {
+    checker.bump()
+    if !condition {
+        if detail.len() > 0 {
+            checker.problems.push(format("{}: {}", description, detail))
+        } else {
+            checker.problems.push(description.to_string())
+        }
+    }
+}
+
+fn tail_of(text: str, limit: usize): String {
+    tail_text(text, limit)
+}
+
+/// `check_sanitizers` (issue #620): `--sanitize` builds, reports, and usage errors.
+fn check_sanitizers(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit25(root.as_str())
+    let fixtures = format("{}/tests/sanitize", root)
+    let platform = platform_name()
+    let system = if platform.as_str() == "linux" {
+        "Linux"
+    } else if platform.as_str() == "macos" {
+        "Darwin"
+    } else if platform.as_str() == "windows" {
+        "Windows"
+    } else {
+        "unknown"
+    }
+    let supported = if platform.as_str() == "linux" {
+        List<String>.from(["address".to_string(), "thread".to_string(), "leak".to_string(), "undefined".to_string()])
+    } else {
+        List<String>.from(["undefined".to_string()])
+    }
+    let mut checker = Checker.new()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let no_removals = List<String>.new()
+    let no_args = List<String>.new()
+
+    let mut cases: List<(String, String, String, bool)> = List<(String, String, String, bool)>.from([
+        (
+            "heap_overflow".to_string(),
+            "address".to_string(),
+            "ERROR: AddressSanitizer: heap-buffer-overflow".to_string(),
+            false,
+        ),
+        (
+            "use_after_free".to_string(),
+            "address".to_string(),
+            "ERROR: AddressSanitizer: heap-use-after-free".to_string(),
+            false,
+        ),
+        ("leak".to_string(), "leak".to_string(), "ERROR: LeakSanitizer: detected memory leaks".to_string(), false),
+        ("data_race".to_string(), "thread".to_string(), "WARNING: ThreadSanitizer: data race".to_string(), false),
+        (
+            "null_deref".to_string(),
+            "undefined".to_string(),
+            "null_deref.ct:4:14: panic: null pointer dereference".to_string(),
+            false,
+        ),
+        (
+            "misaligned".to_string(),
+            "undefined".to_string(),
+            "misaligned.ct:12:9: panic: misaligned pointer dereference: `i64` needs 8-byte alignment".to_string(),
+            false,
+        ),
+        (
+            "overflow".to_string(),
+            "undefined".to_string(),
+            "overflow.ct:4:5: panic: attempt to add with overflow".to_string(),
+            true,
+        ),
+    ])
+    if platform.as_str() == "linux" {
+        cases.push(
+            (
+                "leak".to_string(),
+                "address".to_string(),
+                "ERROR: LeakSanitizer: detected memory leaks".to_string(),
+                false,
+            ),
+        )
+    }
+
+    for case in cases.iter() {
+        let (name, sanitizer, report, release) = (case.0.clone(), case.1.clone(), case.2.clone(), case.3)
+        let program = format("{}/{}.ct", fixtures, name)
+        let what = format("{} ({})", name, sanitizer)
+        if !supported.contains(&sanitizer) {
+            let (code, _, err) = sanitize_call(
+                &List<String>.from(
+                    [carrot.clone(), "run".to_string(), program.clone(), format("--sanitize={}", sanitizer)],
+                ),
+                work_path.as_str(),
+                300,
+                &no_removals,
+            )
+            expect25(
+                &mut checker,
+                format("{}: unsupported on {}", what, system).as_str(),
+                code == 2,
+                format("exit status {}", code).as_str(),
+            )
+            expect25(
+                &mut checker,
+                format("{}: unsupported on {}", what, system).as_str(),
+                err.contains("is not supported on"),
+                err.as_str(),
+            )
+            continue
+        }
+        if sanitizer.as_str() == "undefined" && name.as_str() != "null_deref" {
+            let mut run_args = List<String>.from([carrot.clone(), "run".to_string(), program.clone()])
+            if release {
+                run_args.push("--release".to_string())
+            }
+            let (code, out, err) = sanitize_call(&run_args, work_path.as_str(), 300, &no_removals)
+            expect25(
+                &mut checker,
+                format("{}: runs without the sanitizer", what).as_str(),
+                code == 0 && out.contains("finished"),
+                format("exit {}: {}", code, tail_of(err.as_str(), 800)).as_str(),
+            )
+        }
+        let exe = format("{}/{}-{}.out", work_path, name, sanitizer)
+        let mut build_args = List<String>.from([carrot.clone(), "build".to_string(), program])
+        if release {
+            build_args.push("--release".to_string())
+        }
+        build_args.push(format("--sanitize={}", sanitizer))
+        build_args.push("-o".to_string())
+        build_args.push(exe.clone())
+        let (code, _, err) = sanitize_call(&build_args, work_path.as_str(), 300, &no_removals)
+        expect25(
+            &mut checker,
+            format("{}: builds", what).as_str(),
+            code == 0,
+            format("exit status {}: {}", code, tail_of(err.as_str(), 1500)).as_str(),
+        )
+        if code == 0 {
+            let (run_code, _, run_err) = sanitize_call(
+                &List<String>.from([exe]),
+                work_path.as_str(),
+                60,
+                &no_removals,
+            )
+            expect25(
+                &mut checker,
+                format("{}: reported", what).as_str(),
+                run_code != 0,
+                brief25(run_code, run_err.as_str()).as_str(),
+            )
+            expect25(
+                &mut checker,
+                format("{}: reported", what).as_str(),
+                run_err.contains(report.as_str()),
+                brief25(run_code, run_err.as_str()).as_str(),
+            )
+        }
+    }
+
+    let mut sorted_supported = supported.clone()
+    sorted_supported.sort()
+    for sanitizer in sorted_supported.iter() {
+        let exe = format("{}/hello-{}.out", work_path, sanitizer)
+        let (code, _, err) = sanitize_call(
+            &List<String>.from(
+                [
+                    carrot.clone(),
+                    "build".to_string(),
+                    format("{}/hello.ct", fixtures),
+                    format("--sanitize={}", sanitizer),
+                    "-o".to_string(),
+                    exe.clone(),
+                ],
+            ),
+            work_path.as_str(),
+            300,
+            &no_removals,
+        )
+        expect25(
+            &mut checker,
+            format("hello ({}): builds", sanitizer).as_str(),
+            code == 0,
+            brief25(code, err.as_str()).as_str(),
+        )
+        if code == 0 {
+            let (run_code, run_out, run_err) = sanitize_call(
+                &List<String>.from([exe]),
+                work_path.as_str(),
+                60,
+                &no_removals,
+            )
+            expect25(
+                &mut checker,
+                format("hello ({}): runs clean", sanitizer).as_str(),
+                run_code == 0 && run_out.trim().as_str() == "finished",
+                brief25(run_code, run_err.as_str()).as_str(),
+            )
+        }
+    }
+
+    if supported.contains(&"address".to_string()) {
+        let exe = format("{}/refused_allocation.out", work_path)
+        let (code, _, err) = sanitize_call(
+            &List<String>.from(
+                [
+                    carrot.clone(),
+                    "build".to_string(),
+                    format("{}/refused_allocation.ct", fixtures),
+                    "--sanitize=address".to_string(),
+                    "-o".to_string(),
+                    exe.clone(),
+                ],
+            ),
+            work_path.as_str(),
+            300,
+            &no_removals,
+        )
+        expect25(&mut checker, "refused allocation (address): builds", code == 0, brief25(code, err.as_str()).as_str())
+        if code == 0 {
+            let removals = List<String>.from(["ASAN_OPTIONS".to_string()])
+            let (run_code, run_out, run_err) = sanitize_call(
+                &List<String>.from([exe]),
+                work_path.as_str(),
+                60,
+                &removals,
+            )
+            expect25(
+                &mut checker,
+                "refused allocation (address): reports out of memory",
+                run_code == 0 && run_out.as_str() == "out of memory\nfinished\n",
+                format("exit {}: {:?} {}", run_code, run_out, brief25(run_code, run_err.as_str())).as_str(),
+            )
+        }
+    }
+
+    let expected_temps = "false true\n2 2\n1\n2\n1\n2\nk 1\n8\ntrue\ntrue\nfinished\n"
+    for sanitizer in ["address", "leak"] {
+        if supported.contains(&sanitizer.to_string()) {
+            let (code, out, err) = sanitize_call(
+                &List<String>.from(
+                    [
+                        carrot.clone(),
+                        "run".to_string(),
+                        format("{}/temporaries.ct", fixtures),
+                        format("--sanitize={}", sanitizer),
+                    ],
+                ),
+                work_path.as_str(),
+                180,
+                &no_removals,
+            )
+            expect25(
+                &mut checker,
+                format("temporaries ({}): no report", sanitizer).as_str(),
+                code == 0 && out.as_str() == expected_temps,
+                format("exit {}: {}{}", code, out, tail_of(err.as_str(), 1500)).as_str(),
+            )
+        }
+    }
+
+    if supported.contains(&"address".to_string()) {
+        let exe = format("{}/heap_overflow.out", work_path)
+        let (code, _, err) = sanitize_call(
+            &List<String>.from(
+                [
+                    carrot.clone(),
+                    "build".to_string(),
+                    format("{}/heap_overflow.ct", fixtures),
+                    "--sanitize=address".to_string(),
+                    "-o".to_string(),
+                    exe.clone(),
+                ],
+            ),
+            work_path.as_str(),
+            300,
+            &no_removals,
+        )
+        expect25(&mut checker, "build --sanitize=address", code == 0, err.as_str())
+        if code == 0 {
+            let (run_code, _, run_err) = sanitize_call(
+                &List<String>.from([exe]),
+                work_path.as_str(),
+                60,
+                &no_removals,
+            )
+            expect25(
+                &mut checker,
+                "build --sanitize=address: the program reports",
+                run_code != 0 && run_err.contains("heap-buffer-overflow"),
+                brief25(run_code, run_err.as_str()).as_str(),
+            )
+        }
+        let (code2, out2, _) = sanitize_call(
+            &List<String>.from(
+                [carrot.clone(), "test".to_string(), format("{}/tests.ct", fixtures), "--sanitize=address".to_string()],
+            ),
+            work_path.as_str(),
+            300,
+            &no_removals,
+        )
+        expect25(&mut checker, "test --sanitize=address", code2 == 1, format("exit status {}", code2).as_str())
+        expect25(
+            &mut checker,
+            "test --sanitize=address",
+            out2.contains("test result: 1 passed, 1 failed"),
+            out2.as_str(),
+        )
+        expect25(&mut checker, "test --sanitize=address", out2.contains("FAIL writes past the end"), out2.as_str())
+        expect25(
+            &mut checker,
+            "test --sanitize=address",
+            out2.contains("heap-buffer-overflow"),
+            tail_of(out2.as_str(), 1500).as_str(),
+        )
+        let (code3, out3, err3) = sanitize_call(
+            &List<String>.from([carrot.clone(), "test".to_string(), format("{}/tests.ct", fixtures)]),
+            work_path.as_str(),
+            300,
+            &no_removals,
+        )
+        expect25(
+            &mut checker,
+            "test without --sanitize",
+            code3 == 0 && out3.contains("test result: 2 passed, 0 failed"),
+            format("{}{}", out3, err3).as_str(),
+        )
+    }
+
+    let program = format("{}/overflow.ct", fixtures)
+    for spec in [
+        (
+            List<String>.from(["run".to_string(), program.clone(), "--sanitize=memory".to_string()]),
+            "unknown sanitizer `memory`",
+        ),
+        (
+            List<String>.from(["run".to_string(), program.clone(), "--sanitize=thread,address".to_string()]),
+            "cannot be combined with `address` or `leak`",
+        ),
+        (
+            List<String>.from(["run".to_string(), program.clone(), "--sanitize=undefined,undefined".to_string()]),
+            "named twice",
+        ),
+        (
+            List<String>.from(
+                ["build".to_string(), program.clone(), "--sanitize=undefined".to_string(), "--lto".to_string()],
+            ),
+            "cannot be combined with `--lto`",
+        ),
+        (
+            List<String>.from(["bench".to_string(), program, "--sanitize=undefined".to_string()]),
+            "only valid for `carrot build`, `carrot run`, and `carrot test`",
+        ),
+    ] {
+        let mut full = List<String>.from([carrot.clone()])
+        for a in spec.0.iter() {
+            full.push(a.clone())
+        }
+        let mut tail_args = List<String>.new()
+        let mut tai: usize = 2
+        while tai < spec.0.len() {
+            tail_args.push(spec.0[tai].clone())
+            tai = tai + 1
+        }
+        let description = format("usage error for {}", tail_args.join(" "))
+        let (code, _, err) = sanitize_call(&full, work_path.as_str(), 300, &no_removals)
+        expect25(&mut checker, description.as_str(), code == 2, format("exit status {}", code).as_str())
+        expect25(&mut checker, description.as_str(), err.contains(spec.1), err.as_str())
+    }
+    let _ = no_args
+
+    println("Checked {} sanitizer behaviors", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}

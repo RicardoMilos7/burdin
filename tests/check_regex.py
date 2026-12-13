@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks the `regex` official package (stage 3, issue #264; spec/regex.md).
 
-Needs a built driver (CARROT selects it, like tests/run_tests.py). CARROT_PACKAGES points at a copy of this
+Needs a built driver (CARROT selects it, like tests/driver). CARROT_PACKAGES points at a copy of this
 repository's `packages/` folder, so nothing touches an installed compiler.
 
 What it checks:

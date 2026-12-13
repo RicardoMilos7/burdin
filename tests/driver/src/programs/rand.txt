@@ -1,0 +1,77 @@
+use rand.{
+    ChaCha12Rng,
+    ChaCha20Rng,
+    ChaCha8Rng,
+    Normal,
+    OsRng,
+    Pcg32,
+    WeightedIndex,
+    Xoshiro256StarStar,
+}
+
+fn main() {
+    let args = env.args()
+    let mode = args[1]
+
+    if mode.as_str() == "vectors" {
+        let mut pcg = Pcg32.new(42, 54)
+        println("pcg32_42_54 {:x} {:x} {:x} {:x}", pcg.next_u32(), pcg.next_u32(), pcg.next_u32(), pcg.next_u32())
+
+        let mut pcg_def = Pcg32.from_seed(42)
+        println(
+            "pcg32_seed42 {:x} {:x} {:x} {:x}",
+            pcg_def.next_u32(),
+            pcg_def.next_u32(),
+            pcg_def.next_u32(),
+            pcg_def.next_u32(),
+        )
+
+        let mut xosh = Xoshiro256StarStar.from_seed(42)
+        println(
+            "xoshiro_seed42 {:x} {:x} {:x} {:x}",
+            xosh.next_u64(),
+            xosh.next_u64(),
+            xosh.next_u64(),
+            xosh.next_u64(),
+        )
+
+        let mut c8 = ChaCha8Rng.from_u64(42)
+        println("chacha8_seed42 {:x} {:x} {:x} {:x}", c8.next_u32(), c8.next_u32(), c8.next_u32(), c8.next_u32())
+
+        let mut c12 = ChaCha12Rng.from_u64(42)
+        println("chacha12_seed42 {:x} {:x} {:x} {:x}", c12.next_u32(), c12.next_u32(), c12.next_u32(), c12.next_u32())
+
+        let mut c20 = ChaCha20Rng.from_u64(42)
+        println("chacha20_seed42 {:x} {:x} {:x} {:x}", c20.next_u32(), c20.next_u32(), c20.next_u32(), c20.next_u32())
+    } else if mode.as_str() == "smoke" {
+        // High-level API smoke test: ranges, distributions, weighted choice, shuffle, OsRng.
+        let mut r = rand.seeded(1234)
+        let n = r.range_i64(-50, 50).unwrap()
+        assert(n >= -50 && n < 50)
+
+        let norm = Normal.new(0.0, 1.0).unwrap()
+        let _ = norm.sample(&mut r)
+        let _ = r.exponential(1.5).unwrap()
+        let _ = r.poisson(4.0).unwrap()
+        let _ = r.binomial(10, 0.5).unwrap()
+        let _ = r.gamma(2.0, 1.0).unwrap()
+
+        let w: [f64; 3] = [1.0, 2.0, 7.0]
+        let wi = WeightedIndex.new(w[0..3]).unwrap()
+        assert(wi.sample(&mut r) < 3)
+
+        let mut items = List<i64>.new()
+        items.push(1)
+        items.push(2)
+        items.push(3)
+        items.push(4)
+        r.shuffle(&mut items)
+        assert_eq(items.len(), 4)
+        let picked = r.sample(items.as_slice(), 2)
+        assert_eq(picked.len(), 2)
+
+        let mut os = OsRng.new()
+        assert(os.next_u64() != os.next_u64())
+        println("ok smoke")
+    }
+}

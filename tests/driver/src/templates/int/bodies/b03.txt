@@ -1,0 +1,5 @@
+
+if other == 0 || @overflow_div@ {
+    return Option.None
+}
+Option.Some(self / other)

@@ -8,7 +8,7 @@ that cover it.
 
 The REPL lives in `crates/carrot_repl`; the driver calls it for `carrot repl` and hands it the two operations that
 need the LLVM back end, `:compile` and `:ir` (RP10), so the crate itself never links LLVM. The black-box tests are
-`tests/check_repl.py` with the golden sessions under `tests/repl/` (`CARROT_UPDATE_GOLDEN=1` rewrites them), run
+`carrot_test_driver check_repl` with the golden sessions under `tests/repl/` (`CARROT_UPDATE_GOLDEN=1` rewrites them), run
 by every CI job that has a built driver. The crate's unit tests cover the session text, the classifier, the
 highlighter, the history, and the editor's helpers.
 
@@ -113,22 +113,22 @@ reaches, so a function the session has not called prints as `unreachable`, like 
 `:compile` builds the session as an ordinary one-file program and runs it as a child process with the terminal's
 streams, so its output appears in addition to the interpreted one; a compile failure is reported and marks the
 session failed.
-Tests: `tests/check_repl.py` (`:ir` and `:compile`).
+Tests: `carrot_test_driver check_repl` (`:ir` and `:compile`).
 
 **RP11. The other meta-commands.** `:help` prints the list; `:quit` leaves; `:reset` runs the drops of the live
 bindings, last-declared first (`spec/memory-rules.md`, DR1), so a user `Drop` implementation's side effects appear,
 and then starts the session over; `:explain <code>` prints the same reference text `carrot explain` prints (the
-page `carrot_diag` embeds, checked by `tests/check_error_docs.py`), and the code list with no argument; `:load
+page `carrot_diag` embeds, checked by `carrot_test_driver check_error_docs`), and the code list with no argument; `:load
 <file>` parses a file as a module on its own — its errors report with its path and lines — and appends its content
 as one atomic item input. An unknown `:word` is an error.
-Tests: `drop_reset.session`, `explain.session`, `load.session`, `tests/check_repl.py`.
+Tests: `drop_reset.session`, `explain.session`, `load.session`, `carrot_test_driver check_repl`.
 
 ## Interactive mode
 
 **RP12. Only on a terminal.** When standard input is a terminal, `carrot repl` prints a banner and a prompt,
 edits lines with the keys below, keeps history, highlights, and completes. When it is not — a pipe, a file — all
 of that is off and there are no prompts, so a scripted session is exactly reproducible: that is the mode
-`tests/check_repl.py` pins.
+`carrot_test_driver check_repl` pins.
 
 **RP13. The editor.** One line at a time in raw mode (`crates/carrot_repl/src/terminal.rs`: `libc`'s termios on
 Unix, the console API on Windows): printable characters insert at the cursor, Backspace and Delete erase, the

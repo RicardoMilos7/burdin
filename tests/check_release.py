@@ -10,7 +10,7 @@
   * docs/releasing.md records the version scheme, channels, artifact protocol, reproducibility, and rehearsal;
   * `carrot --version` reports the version and channel the policy requires.
 
-Needs a built driver for the last section. CARROT selects it, like tests/run_tests.py.
+Needs a built driver for the last section. CARROT selects it, like tests/driver.
 """
 
 import hashlib

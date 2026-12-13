@@ -1,0 +1,1056 @@
+use std.encoding.hex_encode
+use std.fs
+use std.process
+
+use crypto.{sha256}
+
+// Driver checks, batch (issue #1446): archive.
+
+use checks2.copy_library
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    head_text,
+    is_dir,
+    is_file,
+    join_path,
+    platform_name,
+    read_bytes,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    which,
+    write_text,
+}
+use pkgcheck.tree_checksum
+
+fn carrot_or_exit30(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code30(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn python_binary30(): String {
+    let p3 = which("python3")
+    if p3.len() > 0 {
+        return p3
+    }
+    which("python")
+}
+
+fn sha_hex30(data: &List<u8>): String {
+    hex_encode(sha256(data.as_slice()).as_slice())
+}
+
+struct MemberInfo : Clone {
+    path: String,
+    size: i64,
+    hash: String,
+}
+
+fn members_equal30(a: &List<MemberInfo>, b: &List<MemberInfo>): bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for x in a.iter() {
+        let mut found = false
+        for y in b.iter() {
+            if y.path.as_str() == x.path.as_str() && y.size == x.size && y.hash.as_str() == x.hash.as_str() {
+                found = true
+            }
+        }
+        if !found {
+            return false
+        }
+    }
+    true
+}
+
+fn member_paths30(members: &List<MemberInfo>): List<String> {
+    let mut out = List<String>.new()
+    for m in members.iter() {
+        out.push(m.path.clone())
+    }
+    out.sort()
+    out
+}
+
+fn is_ascii30(text: str): bool {
+    for b in text.bytes() {
+        if b > 127 {
+            return false
+        }
+    }
+    true
+}
+
+fn on_disk30(members: &List<MemberInfo>): List<MemberInfo> {
+    if platform_name().as_str() != "windows" {
+        let mut copy = List<MemberInfo>.new()
+        for m in members.iter() {
+            copy.push(MemberInfo { path: m.path.clone(), size: m.size, hash: m.hash.clone() })
+        }
+        return copy
+    }
+    let mut out = List<MemberInfo>.new()
+    for m in members.iter() {
+        if is_ascii30(m.path.as_str()) {
+            out.push(MemberInfo { path: m.path.clone(), size: m.size, hash: m.hash.clone() })
+        }
+    }
+    out
+}
+
+fn files_under30(root: str): List<MemberInfo> {
+    let mut rels = List<String>.new()
+    match fs.walk(root) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let rel = entry.replace("\\", "/")
+                let full = join_path(root, rel.as_str())
+                let mut is_link = false
+                match fs.metadata(full.as_str()) {
+                    Result.Ok(m) => { is_link = m.is_symlink() }
+                    Result.Err(_) => {}
+                }
+                if !is_link && is_file(full.as_str()) {
+                    rels.push(rel)
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    rels.sort()
+    let mut out = List<MemberInfo>.new()
+    for rel in rels.iter() {
+        let data = read_bytes(join_path(root, rel.as_str()).as_str())
+        out.push(MemberInfo { path: rel.clone(), size: data.len() as i64, hash: sha_hex30(&data) })
+    }
+    out
+}
+
+struct ArchiveExpect : Clone {
+    name: String,
+    members: List<MemberInfo>,
+}
+
+struct ArchiveError {
+    name: String,
+    text: String,
+    password: String,
+    has_password: bool,
+}
+
+fn split_pipes30(line: str): List<String> {
+    let mut out = List<String>.new()
+    for part in line.split("|") {
+        out.push(part.to_string())
+    }
+    out
+}
+
+fn parse_int30(text: str): i64 {
+    let mut value: i64 = 0
+    let mut negative = false
+    for b in text.bytes() {
+        if b == 45 && value == 0 {
+            negative = true
+        } else if b >= 48 && b <= 57 {
+            value = value * 10 + (b as i64) - 48
+        }
+    }
+    if negative {
+        0 - value
+    } else {
+        value
+    }
+}
+
+fn count_occurrences30(text: str, needle: str): i64 {
+    let mut count: i64 = 0
+    let mut from: usize = 0
+    loop {
+        if from >= text.len() {
+            break
+        }
+        let slice = text.get(from, text.len()).unwrap().to_string()
+        match slice.find_str(needle) {
+            Option.Some(off) => {
+                count = count + 1
+                from = from + off + needle.len()
+            }
+            Option.None => break,
+        }
+    }
+    count
+}
+
+fn oracle_run30(python: str, ref_path: str, mode: str, path: str, cwd: str): (Option<i32>, String) {
+    if python.len() == 0 {
+        return (Option.None, String.new())
+    }
+    if mode.as_str() == "zipzstd" {
+        let result = run_command(
+            python,
+            &List<String>.from([ref_path.to_string(), "zipzstd".to_string(), "-".to_string()]),
+            cwd,
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        return (result.code, strip_cr(result.stdout.as_str()))
+    }
+    let result = run_command(
+        python,
+        &List<String>.from([ref_path.to_string(), mode.to_string(), path.to_string()]),
+        cwd,
+        &List<String>.new(),
+        "",
+        1800,
+    )
+    (result.code, strip_cr(result.stdout.as_str()))
+}
+
+struct OracleOut30 {
+    members: List<MemberInfo>,
+    dirs: List<String>,
+    testzip: String,
+    comment: String,
+}
+
+fn oracle_members30(out_text: str): OracleOut30 {
+    let mut members = List<MemberInfo>.new()
+    let mut dirs = List<String>.new()
+    let mut testzip = String.new()
+    let mut comment = String.new()
+    let all_lines = text_lines(out_text)
+    for line in all_lines.iter() {
+        let fields = {
+            let mut fl = List<String>.new()
+            for part in line.split("\t") {
+                fl.push(part.to_string())
+            }
+            fl
+        }
+        if fields.is_empty() {
+            continue
+        }
+        if fields[0].as_str() == "member" && fields.len() >= 4 {
+            members.push(
+                MemberInfo { path: fields[1].clone(), size: parse_int30(fields[2].as_str()), hash: fields[3].clone() },
+            )
+        } else if fields[0].as_str() == "dir" && fields.len() >= 2 {
+            dirs.push(fields[1].clone())
+        } else if fields[0].as_str() == "testzip" && fields.len() >= 2 {
+            testzip = fields[1].clone()
+        } else if fields[0].as_str() == "comment" && fields.len() >= 2 {
+            comment = fields[1].clone()
+        }
+    }
+    OracleOut30 { members: members, dirs: dirs, testzip: testzip, comment: comment }
+}
+
+/// `check_archive` (issue #265): the archive package against reference-written archives, and back.
+/// Python's zipfile/tarfile (and rarfile when installed) are invoked as the reference readers through
+/// `programs/archive_ref.txt`, the way the x509 check invokes OpenSSL; the fixture-regeneration oracle
+/// (`tests/archive/regenerate.py --check`) likewise still runs with the host Python.
+fn check_archive(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit30(root.as_str())
+    let fixtures = format("{}/tests/archive", root)
+    let archives = format("{}/archives", fixtures)
+    let packages = format("{}/packages", root)
+    let package_dir = format("{}/packages/archive", root)
+    let mut checker = Checker.new()
+
+    let manifest_text = read_text(format("{}/carrot.toml", package_dir).as_str())
+    let mut archive_name_ok = false
+    for line in text_lines(manifest_text.as_str()).iter() {
+        if line.as_str() == "name = \"archive\"" {
+            archive_name_ok = true
+        }
+    }
+    checker.check(archive_name_ok, "packages/archive does not declare `name = \"archive\"`")
+    let mut version_ok = false
+    for line in text_lines(manifest_text.as_str()) {
+        if line.starts_with("version = \"") && line.ends_with("\"") {
+            let body = line.get("version = \"".len(), line.len() - 1).unwrap().to_string()
+            let mut parts = 0
+            let mut digits = false
+            let mut ok = true
+            for b in body.bytes() {
+                if b >= 48 && b <= 57 {
+                    digits = true
+                } else if b == 46 {
+                    if !digits {
+                        ok = false
+                    }
+                    parts = parts + 1
+                    digits = false
+                } else {
+                    ok = false
+                }
+            }
+            if ok && digits && parts == 2 {
+                version_ok = true
+            }
+        }
+    }
+    checker.check(version_ok, "packages/archive has no version")
+    for module in [
+        "archive.ct",
+        "errors.ct",
+        "paths.ct",
+        "times.ct",
+        "tar.ct",
+        "zip.ct",
+        "rar.ct",
+        "rar5.ct",
+        "rar29.ct",
+        "ppmd7.ct",
+        "ppmd8.ct",
+        "hist.ct",
+        "blake2.ct",
+        "rarcrypt.ct",
+        "rar_writer.ct",
+    ] {
+        checker.check(
+            is_file(format("{}/src/{}", package_dir, module).as_str()),
+            format("packages/archive has no src/{}", module).as_str(),
+        )
+    }
+    let readme_path = format("{}/README.md", package_dir)
+    checker.check(
+        is_file(readme_path.as_str()) && read_text(readme_path.as_str()).contains("use archive"),
+        "packages/archive/README.md is missing or does not show `use archive`",
+    )
+
+    let python = python_binary30()
+    if python.len() > 0 {
+        let regenerated = run_command(
+            python.as_str(),
+            &List<String>.from([format("{}/regenerate.py", fixtures), "--check".to_string()]),
+            root.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        checker.check(
+            regenerated.code == Option.Some(0),
+            format(
+                "tests/archive fixtures are out of date: {}",
+                head_text(strip_cr(regenerated.stdout.as_str()).trim().as_str(), 300),
+            ).as_str(),
+        )
+    } else {
+        checker.check(false, "tests/archive fixtures are out of date: no python3 on PATH to run regenerate.py --check")
+    }
+
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let official = format("{}/packages", work_path)
+    copy_library(packages.as_str(), official.as_str())
+    let envs = List<String>.from([format("CARROT_HOME={}/home", work_path), format("CARROT_PACKAGES={}", official)])
+    let run_in = |directory: &String, args: &List<String>| run_command(
+        carrot.as_str(),
+        args,
+        directory.as_str(),
+        &envs,
+        "",
+        1800,
+    )
+    let out_of = |result: &ProcOut| strip_cr(result.stdout.as_str())
+    let err_of = |result: &ProcOut| strip_cr(result.stderr.as_str())
+
+    let archive_dir = format("{}/archive", official)
+    let tested = run_in(&archive_dir, &List<String>.from(["test".to_string(), ".".to_string()]))
+    let mut found = false
+    let mut passed_count: i64 = 0
+    let mut failed_count: i64 = 0
+    for line in text_lines(strip_cr(tested.stdout.as_str()).as_str()) {
+        match line.find_str("test result: ") {
+            Option.Some(at) => {
+                let rest = line.get(at + "test result: ".len(), line.len()).unwrap().to_string()
+                let mut p: i64 = 0
+                let mut fi: usize = 0
+                while fi < rest.len() && rest.as_bytes()[fi] >= 48 && rest.as_bytes()[fi] <= 57 {
+                    p = p * 10 + (rest.as_bytes()[fi] as i64) - 48
+                    fi = fi + 1
+                }
+                let after = rest.get(fi, rest.len()).unwrap().to_string()
+                if after.starts_with(" passed, ") {
+                    let rest2 = after.get(" passed, ".len(), after.len()).unwrap().to_string()
+                    let mut f: i64 = 0
+                    let mut fj: usize = 0
+                    while fj < rest2.len() && rest2.as_bytes()[fj] >= 48 && rest2.as_bytes()[fj] <= 57 {
+                        f = f * 10 + (rest2.as_bytes()[fj] as i64) - 48
+                        fj = fj + 1
+                    }
+                    if rest2.get(fj, rest2.len()).unwrap().starts_with(" failed") {
+                        found = true
+                        passed_count = p
+                        failed_count = f
+                    }
+                }
+            }
+            Option.None => {}
+        }
+    }
+    checker.check(
+        tested.code == Option.Some(0) && found && failed_count == 0,
+        format(
+            "`carrot test packages/archive` failed: {}",
+            {
+                let text = strip_cr(tested.stdout.as_str())
+                if text.len() > 1500 {
+                    text.get(text.len() - 1500, text.len()).unwrap().to_string()
+                } else {
+                    text
+                }
+            },
+        ).as_str(),
+    )
+    let summary_shown = if found { format("[({}, {})]", passed_count, failed_count) } else { "[]".to_string() }
+    checker.check(
+        found && passed_count >= 45,
+        format("`carrot test packages/archive` ran too few tests: {}", summary_shown).as_str(),
+    )
+
+    let app = format("{}/app", work_path)
+    write_text(format("{}/carrot.toml", app).as_str(), "[package]\nname = \"arckat\"\nversion = \"0.1.0\"\n")
+    write_text(
+        format("{}/src/main.ct", app).as_str(),
+        read_text(format("{}/runner/src/main.ct", fixtures).as_str()).as_str(),
+    )
+    let built = run_in(&app, &List<String>.from(["build".to_string(), ".".to_string(), "--release".to_string()]))
+    checker.check(
+        built.code == Option.Some(0),
+        format("the archive package or its runner did not build: {}", head_text(err_of(&built).as_str(), 800)).as_str(),
+    )
+    let binary = executable_in30(app.as_str(), "arckat")
+    checker.check(is_file(binary.as_str()), "`carrot build . --release` did not produce the runner")
+
+    if is_file(binary.as_str()) {
+        let runner = |args: &List<String>| run_command(binary.as_str(), args, work_path.as_str(), &envs, "", 1800)
+        let ref_script: str = embed("programs/archive_ref.txt")
+        let ref_path = format("{}/archive_ref.py", work_path)
+        write_text(ref_path.as_str(), ref_script)
+
+        let mut expects = List<ArchiveExpect>.new()
+        let mut passwords = List<(String, String)>.new()
+        let mut errors_list = List<ArchiveError>.new()
+        for line in text_lines(read_text(format("{}/expected.txt", fixtures).as_str()).as_str()).iter() {
+            if line.len() == 0 || line.starts_with("#") {
+                continue
+            }
+            let parts = split_pipes30(line.as_str())
+            if parts.len() < 2 {
+                continue
+            }
+            if parts[1].as_str() == "!error" {
+                errors_list.push(ArchiveError {
+                    name: parts[0].clone(),
+                    text: if parts.len() > 2 { parts[2].clone() } else { String.new() },
+                    password: if parts.len() > 3 { parts[3].clone() } else { String.new() },
+                    has_password: parts.len() > 3,
+                })
+            } else if parts[1].as_str() == "!password" {
+                if parts.len() > 2 {
+                    passwords.push((parts[0].clone(), parts[2].clone()))
+                }
+            } else if parts[1].as_str() == "!part" {
+                continue
+            } else if parts.len() >= 4 {
+                let mut entry: Option<usize> = Option.None
+                let mut eidx: usize = 0
+                while eidx < expects.len() {
+                    if expects[eidx].name.as_str() == parts[0].as_str() {
+                        entry = Option.Some(eidx)
+                    }
+                    eidx = eidx + 1
+                }
+                let member = MemberInfo {
+                    path: parts[1].clone(),
+                    size: parse_int30(parts[2].as_str()),
+                    hash: parts[3].clone(),
+                }
+                match entry {
+                    Option.Some(at) => { expects[at].members.push(member) }
+                    Option.None => {
+                        expects.push(ArchiveExpect { name: parts[0].clone(), members: List<MemberInfo>.from([member]) })
+                    }
+                }
+            }
+        }
+        sort_expects30(&mut expects)
+
+        for expect in expects.iter() {
+            let name = expect.name.clone()
+            let target = format("{}/unpacked/{}", work_path, name)
+            let mut password_args = List<String>.new()
+            for (pname, pword) in passwords.iter() {
+                if pname.as_str() == name.as_str() {
+                    password_args.push(pword.clone())
+                }
+            }
+            let mut xargs = List<String>.from(["x".to_string(), format("{}/{}", archives, name), target.clone()])
+            for a in password_args.iter() {
+                xargs.push(a.clone())
+            }
+            let result = runner(&xargs)
+            checker.check(
+                result.code == Option.Some(0) && out_of(&result).trim().as_str() == "ok",
+                format(
+                    "{}: unpacking failed: {} {}",
+                    name,
+                    head_text(out_of(&result).trim().as_str(), 300),
+                    head_text(err_of(&result).as_str(), 200),
+                ).as_str(),
+            )
+            let got = on_disk30(&files_under30(target.as_str()))
+            let want = on_disk30(&expect.members)
+            if !members_equal30(&got, &want) {
+                checker.check(
+                    false,
+                    format("{}: unpacked files differ: {:?}", name, archive_diff_paths30(&got, &want)).as_str(),
+                )
+            } else {
+                checker.bump()
+            }
+            if name.ends_with(".tar.gz") {
+                continue
+            }
+            let mut largs = List<String>.from(["l".to_string(), format("{}/{}", archives, name)])
+            for a in password_args.iter() {
+                largs.push(a.clone())
+            }
+            let listing = runner(&largs)
+            checker.check(
+                listing.code == Option.Some(0),
+                format("{}: listing failed: {}", name, head_text(out_of(&listing).as_str(), 300)).as_str(),
+            )
+            let mut listed = List<MemberInfo>.new()
+            let mut listed_times = List<i64>.new()
+            for line in text_lines(out_of(&listing).as_str()).iter() {
+                if line.len() > 0 {
+                    let row = split_pipes30(line.as_str())
+                    if row.len() >= 3 {
+                        listed.push(
+                            MemberInfo { path: row[0].clone(), size: parse_int30(row[1].as_str()), hash: String.new() },
+                        )
+                        listed_times.push(parse_int30(row[2].as_str()))
+                    }
+                }
+            }
+            let mut want_listed = List<MemberInfo>.new()
+            for m in expect.members.iter() {
+                if m.path.as_str() != "tree/readme-again.txt" {
+                    want_listed.push(MemberInfo { path: m.path.clone(), size: m.size, hash: String.new() })
+                }
+            }
+            let mut listing_same = listed.len() == want_listed.len()
+            if listing_same {
+                for x in listed.iter() {
+                    let mut found_member = false
+                    for y in want_listed.iter() {
+                        if y.path.as_str() == x.path.as_str() && y.size == x.size {
+                            found_member = true
+                        }
+                    }
+                    if !found_member {
+                        listing_same = false
+                    }
+                }
+            }
+            if !listing_same {
+                let mut diff_paths = List<String>.new()
+                for x in listed.iter() {
+                    let mut present = false
+                    for y in want_listed.iter() {
+                        if y.path.as_str() == x.path.as_str() {
+                            present = true
+                        }
+                    }
+                    if !present && diff_paths.len() < 5 {
+                        diff_paths.push(x.path.clone())
+                    }
+                }
+                for y in want_listed.iter() {
+                    let mut present = false
+                    for x in listed.iter() {
+                        if x.path.as_str() == y.path.as_str() {
+                            present = true
+                        }
+                    }
+                    if !present && diff_paths.len() < 5 {
+                        diff_paths.push(y.path.clone())
+                    }
+                }
+                checker.problems.push(format("{}: the listing differs: {:?}", name, diff_paths))
+                checker.bump()
+            } else {
+                checker.bump()
+            }
+            if !name.starts_with("rar4") && name.as_str() != "rar5-arm.rar" {
+                let mut times = List<i64>.new()
+                for t in listed_times.iter() {
+                    if !times.contains(&t) {
+                        times.push(t)
+                    }
+                }
+                times.sort()
+                let mut shown_times = List<i64>.new()
+                let mut ti: usize = 0
+                while ti < times.len() && ti < 3 {
+                    shown_times.push(times[ti])
+                    ti = ti + 1
+                }
+                checker.check(
+                    times.len() == 1 && times[0] == 1700000000,
+                    format("{}: modification times {:?}, want 1700000000", name, shown_times).as_str(),
+                )
+            }
+        }
+
+        let mut error_index: i64 = 0
+        for expected_error in errors_list.iter() {
+            let target = format("{}/refused/{}-{}", work_path, error_index, expected_error.name)
+            let mut xargs = List<String>.from(
+                ["x".to_string(), format("{}/{}", archives, expected_error.name), target],
+            )
+            if expected_error.has_password {
+                xargs.push(expected_error.password.clone())
+            }
+            let result = runner(&xargs)
+            let message = out_of(&result).trim().to_string()
+            checker.check(
+                result.code == Option.Some(1),
+                format(
+                    "{}: a refused archive unpacked (status {}, password {})",
+                    expected_error.name,
+                    code30(result.code),
+                    expected_error.password,
+                ).as_str(),
+            )
+            checker.check(
+                message.contains(expected_error.text.as_str()),
+                format(
+                    "{}: the error does not mention `{}`: {}",
+                    expected_error.name,
+                    expected_error.text,
+                    head_text(message.as_str(), 300),
+                ).as_str(),
+            )
+            error_index = error_index + 1
+        }
+        checker.check(
+            !is_file(format("{}/refused/evil.txt", work_path).as_str())
+                && !is_file(format("{}/evil.txt", work_path).as_str()),
+            "an unsafe path was written outside its destination",
+        )
+
+        let mut zip_members: List<MemberInfo> = List<MemberInfo>.new()
+        for e in expects.iter() {
+            if e.name.as_str() == "py-zip64.zip" {
+                zip_members = e.members.clone()
+            }
+        }
+        let found = runner(
+            &List<String>.from(
+                ["zipread".to_string(), format("{}/py-zip64.zip", archives), "tree/readme.txt".to_string()],
+            ),
+        )
+        let mut readme_size = String.new()
+        for m in zip_members.iter() {
+            if m.path.as_str() == "tree/readme.txt" {
+                readme_size = format("{}", m.size)
+            }
+        }
+        checker.check(
+            out_of(&found).trim().as_str() == readme_size.as_str(),
+            format("zipread did not find the entry by name: {}", head_text(out_of(&found).as_str(), 200)).as_str(),
+        )
+        let missing = runner(
+            &List<String>.from(
+                ["zipread".to_string(), format("{}/py-zip64.zip", archives), "tree/nothing.txt".to_string()],
+            ),
+        )
+        checker.check(
+            missing.code == Option.Some(1) && out_of(&missing).contains("no entry named"),
+            "zipread of a missing name was not NotFound",
+        )
+
+        let mut deflate_members = List<MemberInfo>.new()
+        for e in expects.iter() {
+            if e.name.as_str() == "py-deflate.zip" {
+                deflate_members = e.members.clone()
+            }
+        }
+        let members = on_disk30(&deflate_members)
+        let paths = member_paths30(&members)
+        let mut methods = List<String>.from(["stored".to_string(), "deflate".to_string(), "bzip2".to_string()])
+        let (_, zstd_cap) = oracle_run30(python.as_str(), ref_path.as_str(), "zipzstd", "", work_path.as_str())
+        if zstd_cap.trim().as_str() == "1" {
+            methods.push("zstd".to_string())
+        }
+        let source = format("{}/unpacked/py-deflate.zip", work_path)
+        for method in methods.iter() {
+            let written = format("{}/written-{}.zip", work_path, method)
+            let mut zargs = List<String>.from(
+                ["zipc".to_string(), written.clone(), method.clone(), "6".to_string(), source.clone()],
+            )
+            for pa in paths.iter() {
+                zargs.push(pa.clone())
+            }
+            let result = runner(&zargs)
+            checker.check(
+                result.code == Option.Some(0),
+                format("ZipWriter ({}) failed: {}", method, head_text(out_of(&result).as_str(), 300)).as_str(),
+            )
+            if result.code != Option.Some(0) {
+                continue
+            }
+            let (_, oracle_out) = oracle_run30(
+                python.as_str(),
+                ref_path.as_str(),
+                "zip",
+                written.as_str(),
+                work_path.as_str(),
+            )
+            let oracle_parsed = oracle_members30(oracle_out.as_str())
+            let got = oracle_parsed.members
+            let dirs = oracle_parsed.dirs
+            let testzip = oracle_parsed.testzip
+            let comment = oracle_parsed.comment
+            checker.check(
+                testzip.as_str() == "None",
+                format("zipfile finds a bad CRC in the {} archive", method).as_str(),
+            )
+            checker.check(
+                comment.as_str() == "b'written by the archive package'",
+                format("zipfile reads the {} archive's comment as {}", method, comment).as_str(),
+            )
+            checker.check(
+                members_equal30(&got, &members),
+                format(
+                    "zipfile reads the {} archive differently: {:?}",
+                    method,
+                    archive_diff_paths30(&got, &members),
+                ).as_str(),
+            )
+            checker.check(
+                dirs.len() == 1 && dirs[0].as_str() == "tree/",
+                format("the {} archive's directories are {:?}", method, dirs).as_str(),
+            )
+            let back_path = format("{}/back/{}", work_path, method)
+            let back = runner(&List<String>.from(["x".to_string(), written, back_path.clone()]))
+            checker.check(
+                back.code == Option.Some(0) && members_equal30(&files_under30(back_path.as_str()), &members),
+                format("the package does not read back its {} archive", method).as_str(),
+            )
+        }
+
+        let tarred = format("{}/written.tar", work_path)
+        let mut targs = List<String>.from(["tarc".to_string(), tarred.clone(), source.clone()])
+        for pa in paths.iter() {
+            targs.push(pa.clone())
+        }
+        let tar_result = runner(&targs)
+        checker.check(
+            tar_result.code == Option.Some(0),
+            format("TarWriter failed: {}", head_text(out_of(&tar_result).as_str(), 300)).as_str(),
+        )
+        if tar_result.code == Option.Some(0) {
+            let (_, oracle_out) = oracle_run30(
+                python.as_str(),
+                ref_path.as_str(),
+                "tar",
+                tarred.as_str(),
+                work_path.as_str(),
+            )
+            let got = oracle_members30(oracle_out.as_str()).members
+            checker.check(
+                members_equal30(&got, &members),
+                format(
+                    "tarfile reads the written tar differently: {:?}",
+                    archive_diff_paths30(&got, &members),
+                ).as_str(),
+            )
+            let back_path = format("{}/back/tar", work_path)
+            let back = runner(&List<String>.from(["x".to_string(), tarred, back_path.clone()]))
+            checker.check(
+                back.code == Option.Some(0) && members_equal30(&files_under30(back_path.as_str()), &members),
+                "the package does not read back its tar archive",
+            )
+        }
+
+        let mut rar_readers = List<String>.new()
+        for hash_name in ["crc32", "blake2"] {
+            let written = format("{}/written-{}.rar", work_path, hash_name)
+            let mut rargs = List<String>.from(
+                ["rarc".to_string(), written.clone(), hash_name.to_string(), source.clone()],
+            )
+            for pa in paths.iter() {
+                rargs.push(pa.clone())
+            }
+            let result = runner(&rargs)
+            checker.check(
+                result.code == Option.Some(0),
+                format("RarWriter ({}) failed: {}", hash_name, head_text(out_of(&result).as_str(), 300)).as_str(),
+            )
+            if result.code != Option.Some(0) {
+                continue
+            }
+            let back_path = format("{}/back/rar-{}", work_path, hash_name)
+            let back = runner(&List<String>.from(["x".to_string(), written.clone(), back_path.clone()]))
+            let got_back = files_under30(back_path.as_str())
+            checker.check(
+                back.code == Option.Some(0) && members_equal30(&got_back, &members),
+                format("the package does not read back its {} RAR archive", hash_name).as_str(),
+            )
+            let listing = runner(&List<String>.from(["l".to_string(), written.clone()]))
+            let mut times = List<i64>.new()
+            for line in text_lines(out_of(&listing).as_str()).iter() {
+                if line.len() > 0 {
+                    let row = split_pipes30(line.as_str())
+                    if row.len() >= 3 {
+                        let tval = parse_int30(row[2].as_str())
+                        if !times.contains(&tval) {
+                            times.push(tval)
+                        }
+                    }
+                }
+            }
+            times.sort()
+            let mut shown_times = List<i64>.new()
+            let mut ti: usize = 0
+            while ti < times.len() && ti < 3 {
+                shown_times.push(times[ti])
+                ti = ti + 1
+            }
+            checker.check(
+                times.len() == 1 && times[0] == 1700000000,
+                format("the written {} RAR archive lists the times {:?}", hash_name, shown_times).as_str(),
+            )
+            for tool in ["rar", "unrar"] {
+                let found_tool = which(tool)
+                if found_tool.len() > 0 {
+                    let tested_tool = run_command(
+                        found_tool.as_str(),
+                        &List<String>.from(["t".to_string(), "-idq".to_string(), written.clone()]),
+                        work_path.as_str(),
+                        &envs,
+                        "",
+                        1800,
+                    )
+                    checker.check(
+                        tested_tool.code == Option.Some(0),
+                        format(
+                            "`{}` t rejects the {} archive: {}",
+                            tool,
+                            hash_name,
+                            head_text(out_of(&tested_tool).as_str(), 300),
+                        ).as_str(),
+                    )
+                    if !rar_readers.contains(&tool.to_string()) {
+                        rar_readers.push(tool.to_string())
+                    }
+                }
+            }
+            if which("unar").len() > 0 {
+                let into = format("{}/unar-{}", work_path, hash_name)
+                let unpacked = run_command(
+                    "unar",
+                    &List<String>.from(["-q".to_string(), "-o".to_string(), into.clone(), written.clone()]),
+                    work_path.as_str(),
+                    &envs,
+                    "",
+                    1800,
+                )
+                checker.check(
+                    unpacked.code == Option.Some(0),
+                    format(
+                        "unar rejects the {} archive: {}",
+                        hash_name,
+                        head_text(err_of(&unpacked).as_str(), 300),
+                    ).as_str(),
+                )
+                let inner = format("{}/written-{}", into, hash_name)
+                let inner_root = if is_dir(inner.as_str()) { inner } else { into }
+                let mut unar_got = List<MemberInfo>.new()
+                for m in files_under30(inner_root.as_str()).iter() {
+                    if !m.path.ends_with("/") {
+                        unar_got.push(MemberInfo { path: m.path.clone(), size: m.size, hash: m.hash.clone() })
+                    }
+                }
+                checker.check(
+                    members_equal30(&unar_got, &members),
+                    format(
+                        "unar reads the {} archive differently: {:?}",
+                        hash_name,
+                        archive_diff_paths30(&unar_got, &members),
+                    ).as_str(),
+                )
+                if !rar_readers.contains(&"unar".to_string()) {
+                    rar_readers.push("unar".to_string())
+                }
+            }
+            let (rar_code, rar_out) = oracle_run30(
+                python.as_str(),
+                ref_path.as_str(),
+                "rar",
+                written.as_str(),
+                work_path.as_str(),
+            )
+            if rar_code == Option.Some(0) {
+                let got_rar = oracle_members30(rar_out.as_str()).members
+                checker.check(
+                    members_equal30(&got_rar, &members),
+                    format(
+                        "rarfile reads the {} archive differently: {:?}",
+                        hash_name,
+                        archive_diff_paths30(&got_rar, &members),
+                    ).as_str(),
+                )
+                if !rar_readers.contains(&"rarfile".to_string()) {
+                    rar_readers.push("rarfile".to_string())
+                }
+            }
+        }
+        rar_readers.sort()
+        println(
+            "RAR readers of RarWriter's archives here: {}",
+            if rar_readers.is_empty() { "only the package".to_string() } else { rar_readers.join(", ") },
+        )
+    }
+
+    let lock = read_text(format("{}/carrot.lock", app).as_str())
+    for name in ["archive", "charset", "compress", "crypto"] {
+        checker.check(
+            lock.contains(
+                format("checksum = \"{}\"", tree_checksum(format("{}/{}", official, name).as_str())).as_str(),
+            ),
+            format("carrot.lock does not pin the {} package's files", name).as_str(),
+        )
+    }
+    checker.check(
+        count_occurrences30(lock.as_str(), "source = \"official\"") == 4,
+        "carrot.lock does not record archive, charset, compress, and crypto as official",
+    )
+    let locked = run_in(
+        &app,
+        &List<String>.from(["build".to_string(), ".".to_string(), "--release".to_string(), "--locked".to_string()]),
+    )
+    checker.check(
+        locked.code == Option.Some(0),
+        format("`--locked` rejected the fresh lockfile: {}", head_text(err_of(&locked).as_str(), 300)).as_str(),
+    )
+    let module_path = format("{}/archive/src/archive.ct", official)
+    write_text(module_path.as_str(), format("{}\n// changed\n", read_text(module_path.as_str())).as_str())
+    let changed = run_in(
+        &app,
+        &List<String>.from(["build".to_string(), ".".to_string(), "--release".to_string(), "--locked".to_string()]),
+    )
+    checker.check(
+        changed.code == Option.Some(1),
+        format("`--locked` accepted a changed archive package (status {})", code30(changed.code)).as_str(),
+    )
+    checker.check(
+        err_of(&changed).contains("`archive` is an official package whose files are not the ones carrot.lock pinned"),
+        format("`--locked` did not name the changed package: {}", head_text(err_of(&changed).as_str(), 400)).as_str(),
+    )
+
+    println("Checked the archive package ({} checks)", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+fn executable_in30(directory: str, stem: str): String {
+    let plain = format("{}/{}", directory, stem)
+    if is_file(plain.as_str()) {
+        return plain
+    }
+    let with_exe = format("{}.exe", plain)
+    if is_file(with_exe.as_str()) {
+        return with_exe
+    }
+    plain
+}
+
+fn archive_diff_paths30(a: &List<MemberInfo>, b: &List<MemberInfo>): List<String> {
+    let mut out = List<String>.new()
+    for x in a.iter() {
+        let mut present = false
+        for y in b.iter() {
+            if y.path.as_str() == x.path.as_str() {
+                present = true
+            }
+        }
+        if !present && out.len() < 5 {
+            out.push(x.path.clone())
+        }
+    }
+    if out.is_empty() {
+        for x in a.iter() {
+            let mut same = false
+            for y in b.iter() {
+                if y.path.as_str() == x.path.as_str() && y.size == x.size && y.hash.as_str() == x.hash.as_str() {
+                    same = true
+                }
+            }
+            if !same && out.len() < 5 {
+                out.push(x.path.clone())
+            }
+        }
+    }
+    if out.is_empty() {
+        for y in b.iter() {
+            let mut present = false
+            for x in a.iter() {
+                if x.path.as_str() == y.path.as_str() {
+                    present = true
+                }
+            }
+            if !present && out.len() < 5 {
+                out.push(y.path.clone())
+            }
+        }
+    }
+    out
+}
+
+fn sort_expects30(items: &mut List<ArchiveExpect>) {
+    let mut i: usize = 1
+    while i < items.len() {
+        let mut j = i
+        let mut swapping = true
+        while j > 0 && swapping {
+            swapping = items[j - 1].name.clone() > items[j].name.clone()
+            if swapping {
+                let tmp = items[j - 1].clone()
+                items[j - 1] = items[j].clone()
+                items[j] = tmp
+                j = j - 1
+            }
+        }
+        i = i + 1
+    }
+}

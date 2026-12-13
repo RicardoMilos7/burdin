@@ -1,0 +1,1607 @@
+use std.atomic.AtomicUsize
+use std.channel.Channel
+use std.env
+use std.fs
+use std.thread
+use std.thread.Thread
+
+// The conformance test runner (issue #1446): the Carrot successor of `tests/run_tests.py`.
+// The test format is described in tests/README.md; the directives and expected outputs do not change.
+//
+// Usage: carrot_test_driver [options] [filter ...]
+//   -r, --release       use the release profile (tests marked debug-only are skipped)
+//   -v, --verbose       show diffs and compiler output for failures
+//   -l, --list          list the tests that would run, without running them
+//   -t, --timeout SEC   seconds allowed per test (default 30)
+//   -j, --jobs N        tests to run in parallel (default: the CPU count, at most 8; 1 is sequential)
+//   -n, --repeat N      run each selected test N times; a test fails when any run fails
+//   --sanitize LIST     build every `run` and `carrot-test` test with `--sanitize=LIST`
+//   -h, --help          show this help
+//   filter              run only tests whose path contains one of these strings
+//
+// Environment:
+//   CARROT             path to the compiler driver (default: target/{ci,debug,release}/carrot[.exe], then PATH)
+//   CARROT_TESTS_DIR   the tests directory (default: found from the working directory or the program path)
+
+use harness.{
+    ProcOut,
+    base_name,
+    diagnostic_lines,
+    diagnostic_pair,
+    find_carrot,
+    head_lines,
+    head_text,
+    is_digits,
+    is_file,
+    join_path,
+    parent_dir,
+    parse_i64,
+    path_exists,
+    platform_name,
+    read_bytes,
+    read_text,
+    run_command,
+    split_words,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    write_bytes,
+}
+use jsonmini.{array_objects, field_int, field_offset, field_string}
+
+fn usage_text(): String {
+    let mut out = String.new()
+    out.push_str("Conformance test runner for Carrot. The test format is described in tests/README.md.\n\n")
+    out.push_str("Usage: carrot_test_driver [options] [filter ...]\n")
+    out.push_str("  -r, --release       use the release profile (tests marked debug-only are skipped)\n")
+    out.push_str("  -v, --verbose       show diffs and compiler output for failures\n")
+    out.push_str("  -l, --list          list the tests that would run, without running them\n")
+    out.push_str("  -t, --timeout SEC   seconds allowed per test (default 30)\n")
+    out.push_str(
+        "  -j, --jobs N        tests to run in parallel (default: the CPU count, at most 8; 1 is sequential)\n",
+    )
+    out.push_str(
+        "  -n, --repeat N      run each selected test N times; a test fails when any run fails (for stress tests)\n",
+    )
+    out.push_str("  --sanitize LIST     build every `run` and `carrot-test` test with `--sanitize=LIST`\n")
+    out.push_str("  -h, --help          show this help\n")
+    out.push_str("  filter              run only tests whose path contains one of these strings")
+    out
+}
+
+struct Case : Clone {
+    rel: String,
+    root_path: String,
+    target: String,
+    kind: String,
+    directives: List<String>,
+    markers: List<String>,
+    expected_lines: List<String>,
+    expected_text: String,
+    base: String,
+    skip: String,
+}
+
+struct Verdict : Clone {
+    ok: bool,
+    reason: String,
+    detail: String,
+}
+
+struct Opts {
+    carrot: String,
+    release: bool,
+    timeout: i64,
+    sanitize: String,
+}
+
+fn pass(): Verdict {
+    Verdict { ok: true, reason: String.new(), detail: String.new() }
+}
+
+fn fail(reason: str, detail: str): Verdict {
+    Verdict { ok: false, reason: reason.to_string(), detail: detail.to_string() }
+}
+
+// ---- directives -------------------------------------------------------------------------------
+
+fn has_directive(directives: &List<String>, name: str): bool {
+    for d in directives.iter() {
+        if d.as_str() == name
+            || d.starts_with(format("{} ", name).as_str())
+            || d.starts_with(format("{}:", name).as_str()) {
+            return true
+        }
+    }
+    false
+}
+
+fn directive_values(directives: &List<String>, name: str): List<String> {
+    let mut out = List<String>.new()
+    let prefix = format("{}:", name)
+    for d in directives.iter() {
+        if d.starts_with(prefix.as_str()) {
+            let mut value = d.get(prefix.len(), d.len()).unwrap()
+            if value.starts_with(" ") {
+                value = value.get(1, value.len()).unwrap()
+            }
+            out.push(value.to_string())
+        }
+    }
+    out
+}
+
+fn first_value(directives: &List<String>, name: str): String {
+    let values = directive_values(directives, name)
+    if values.is_empty() {
+        return String.new()
+    }
+    values[0].clone()
+}
+
+fn kind_of(directives: &List<String>): String {
+    if has_directive(directives, "undecided") {
+        return "undecided".to_string()
+    }
+    for kind in [
+        "run-abort",
+        "run",
+        "test-compile-fail",
+        "compile-fail",
+        "carrot-test",
+        "bench-compile-fail",
+        "carrot-bench",
+    ] {
+        if has_directive(directives, kind) {
+            return kind.to_string()
+        }
+    }
+    "unknown".to_string()
+}
+
+// ---- discovery --------------------------------------------------------------------------------
+
+fn target_of(root: str, tests_dir: str): String {
+    let mut dir = parent_dir(root)
+    while dir.len() > 0 {
+        if dir.as_str() == tests_dir {
+            break
+        }
+        let candidate = join_path(dir.as_str(), "carrot.toml")
+        if is_file(candidate.as_str()) {
+            return dir.clone()
+        }
+        dir = parent_dir(dir.as_str())
+    }
+    root.to_string()
+}
+
+fn markers_of(lines: &List<String>): List<String> {
+    let mut out = List<String>.new()
+    let mut lineno: usize = 0
+    for line in lines.iter() {
+        lineno = lineno + 1
+        let mut pos: usize = 0
+        loop {
+            match line.get(pos, line.len()).unwrap().find_str("//~ ") {
+                Option.Some(off) => {
+                    let at = pos + off + 4
+                    if at + 5 <= line.len() && line.as_bytes()[at] == 69 {
+                        let digits = line.get(at + 1, at + 5).unwrap()
+                        if is_digits(digits) {
+                            let code = line.get(at, at + 5).unwrap()
+                            let entry = format("{} {}", lineno, code)
+                            if !out.contains(&entry) {
+                                out.push(entry)
+                            }
+                        }
+                    }
+                    pos = pos + off + 1
+                }
+                Option.None => break,
+            }
+        }
+    }
+    out
+}
+
+fn make_case(tests_dir: str, rel: str): Case {
+    let root_path = join_path(tests_dir, rel)
+    let lines = text_lines(read_text(root_path.as_str()).as_str())
+    let mut directives = List<String>.new()
+    let mut expected = List<String>.new()
+    for line in lines.iter() {
+        if line.starts_with("//@ ") {
+            directives.push(line.get(4, line.len()).unwrap().to_string())
+        }
+        if line.starts_with("//> ") {
+            expected.push(line.get(4, line.len()).unwrap().to_string())
+        }
+    }
+    let mut expected_text = String.new()
+    for line in expected.iter() {
+        expected_text.push_str(line.as_str())
+        expected_text.push_str("\n")
+    }
+    Case {
+        rel: rel.to_string(),
+        root_path: root_path.clone(),
+        target: target_of(root_path.as_str(), tests_dir),
+        kind: kind_of(&directives),
+        directives: directives,
+        markers: markers_of(&lines),
+        expected_lines: expected,
+        expected_text: expected_text,
+        base: base_name(root_path.as_str()),
+        skip: String.new(),
+    }
+}
+
+/// Every `.ct` file under `tests_dir` with a directive line, as POSIX relative paths, sorted.
+fn discover(tests_dir: str): List<String> {
+    let mut rels = List<String>.new()
+    match fs.walk(tests_dir) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                if entry.ends_with(".ct") {
+                    rels.push(entry.replace("\\", "/"))
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    rels.sort()
+    let mut out = List<String>.new()
+    for rel in rels.iter() {
+        let text = read_text(join_path(tests_dir, rel.as_str()).as_str())
+        for line in text_lines(text.as_str()) {
+            if line.starts_with("//@ ") {
+                out.push(rel.clone())
+                break
+            }
+        }
+    }
+    out
+}
+
+// ---- small text helpers -----------------------------------------------------------------------
+
+fn code_display(out: &ProcOut): String {
+    match out.code {
+        Option.Some(c) => format("{}", c),
+        Option.None => match out.signal {
+            Option.Some(s) => format("-{}", s),
+            Option.None => "signal".to_string(),
+        }
+    }
+}
+
+fn unescape_stdin(value: str): String {
+    let mut out = String.new()
+    let bytes = value.as_bytes().to_list()
+    let mut i: usize = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == 92 && i + 1 < bytes.len() {
+            let next = bytes[i + 1]
+            if next == 110 {
+                out.push('\n')
+                i = i + 2
+                continue
+            }
+            if next == 114 {
+                out.push('\r')
+                i = i + 2
+                continue
+            }
+            if next == 92 {
+                out.push('\\')
+                i = i + 2
+                continue
+            }
+        }
+        out.push(b as char)
+        i = i + 1
+    }
+    out
+}
+
+fn stdin_text(directives: &List<String>): String {
+    let mut out = String.new()
+    for value in directive_values(directives, "stdin") {
+        out.push_str(unescape_stdin(value.as_str()).as_str())
+        out.push_str("\n")
+    }
+    for value in directive_values(directives, "stdin-eof") {
+        out.push_str(unescape_stdin(value.as_str()).as_str())
+    }
+    out
+}
+
+/// A unified-diff-shaped report of `expected` against `actual` (3 lines of context, one hunk when the
+/// changes are close; the common case, one wrong line, is one hunk). Byte-for-byte difflib parity is not
+/// claimed: the verdict never depends on the diff's exact shape.
+fn diff_lines(expected: &List<String>, actual: &List<String>): String {
+    let n = expected.len()
+    let m = actual.len()
+    if n * m > 4000000 {
+        // Too large for the LCS table: show the first difference plainly.
+        let mut out = String.new()
+        let mut i: usize = 0
+        while i < n && i < m && expected[i].as_str() == actual[i].as_str() {
+            i = i + 1
+        }
+        out.push_str("--- expected\n+++ actual\n")
+        let mut k = i
+        while k < n && k < i + 20 {
+            out.push_str(format("-{}\n", expected[k]).as_str())
+            k = k + 1
+        }
+        k = i
+        while k < m && k < i + 20 {
+            out.push_str(format("+{}\n", actual[k]).as_str())
+            k = k + 1
+        }
+        return out
+    }
+    // LCS lengths over suffixes: lcs[i][j] for expected[i..], actual[j..], stored flat.
+    let width = m + 1
+    let mut lcs = List<usize>.new()
+    let mut t: usize = 0
+    while t < (n + 1) * width {
+        lcs.push(0)
+        t = t + 1
+    }
+    let mut i = n
+    while i > 0 {
+        i = i - 1
+        let mut j = m
+        while j > 0 {
+            j = j - 1
+            if expected[i].as_str() == actual[j].as_str() {
+                lcs[i * width + j] = lcs[(i + 1) * width + j + 1] + 1
+            } else if lcs[(i + 1) * width + j] >= lcs[i * width + j + 1] {
+                lcs[i * width + j] = lcs[(i + 1) * width + j]
+            } else {
+                lcs[i * width + j] = lcs[i * width + j + 1]
+            }
+        }
+    }
+    // The edit script as parallel op/line lists: op 32=' ', 45='-', 43='+'.
+    let mut ops = List<i32>.new()
+    let mut lines = List<String>.new()
+    i = 0
+    let mut j: usize = 0
+    while i < n && j < m {
+        if expected[i].as_str() == actual[j].as_str() {
+            ops.push(32)
+            lines.push(expected[i].clone())
+            i = i + 1
+            j = j + 1
+        } else if lcs[(i + 1) * width + j] >= lcs[i * width + j + 1] {
+            ops.push(45)
+            lines.push(expected[i].clone())
+            i = i + 1
+        } else {
+            ops.push(43)
+            lines.push(actual[j].clone())
+            j = j + 1
+        }
+    }
+    while i < n {
+        ops.push(45)
+        lines.push(expected[i].clone())
+        i = i + 1
+    }
+    while j < m {
+        ops.push(43)
+        lines.push(actual[j].clone())
+        j = j + 1
+    }
+    // Positions (in ops) of the changed lines; emit one hunk from 3 before the first to 3 after the last.
+    let mut first: i64 = -1
+    let mut last: i64 = -1
+    let mut k: usize = 0
+    while k < ops.len() {
+        if ops[k] != 32 {
+            if first < 0 {
+                first = k as i64
+            }
+            last = k as i64
+        }
+        k = k + 1
+    }
+    let mut out = String.new()
+    out.push_str("--- expected\n+++ actual\n")
+    if first < 0 {
+        return out
+    }
+    let start = if first - 3 > 0 { first - 3 } else { 0 } as usize
+    let mut end = (last + 4) as usize
+    if end > ops.len() {
+        end = ops.len()
+    }
+    // Header counts.
+    let mut e_start: usize = 0
+    let mut e_count: usize = 0
+    let mut a_start: usize = 0
+    let mut a_count: usize = 0
+    let mut p: usize = 0
+    while p < start {
+        if ops[p] != 43 {
+            e_start = e_start + 1
+        }
+        if ops[p] != 45 {
+            a_start = a_start + 1
+        }
+        p = p + 1
+    }
+    let e_line = e_start
+    let a_line = a_start
+    p = start
+    while p < end {
+        if ops[p] != 43 {
+            e_count = e_count + 1
+        }
+        if ops[p] != 45 {
+            a_count = a_count + 1
+        }
+        p = p + 1
+    }
+    // Line numbers in a hunk header are 1-based starts (0 when the count is 0, per unified diff).
+    let e_head = if e_count == 0 { e_start } else { e_start + 1 }
+    let a_head = if a_count == 0 { a_start } else { a_start + 1 }
+    let _ = e_line
+    let _ = a_line
+    out.push_str(format("@@ -{},{} +{},{} @@\n", e_head, e_count, a_head, a_count).as_str())
+    p = start
+    while p < end {
+        out.push((ops[p] as u8) as char)
+        out.push_str(lines[p].as_str())
+        out.push_str("\n")
+        p = p + 1
+    }
+    out
+}
+
+fn same_lines(a: &List<String>, b: &List<String>): bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let mut i: usize = 0
+    while i < a.len() {
+        if a[i].as_str() != b[i].as_str() {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+fn first_lines_of(text: str, limit: usize): String {
+    let mut joined = String.new()
+    let lines = text_lines(text)
+    let mut count: usize = 0
+    for line in lines.iter() {
+        if count >= limit {
+            break
+        }
+        if count > 0 {
+            joined.push_str("\n")
+        }
+        joined.push_str(line.as_str())
+        count = count + 1
+    }
+    joined
+}
+
+// ---- running one case -------------------------------------------------------------------------
+
+fn run_carrot(opts: &Opts, args: &List<String>, stdin: str): ProcOut {
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let envs = List<String>.from([format("CARROT_HOME={}/.carrot-home", work_path)])
+    let mut full = List<String>.new()
+    full.push(opts.carrot.clone())
+    for a in args.iter() {
+        full.push(a.clone())
+    }
+    // The caller's temp dir is the working directory, and the run_command temp handling in the Python
+    // runner removed it per test; here the TempDir drops at the end of this call instead.
+    run_command(opts.carrot.as_str(), args, work_path.as_str(), &envs, stdin, opts.timeout)
+}
+
+fn timeout_verdict(opts: &Opts, out: &ProcOut): Option<Verdict> {
+    if out.timed_out {
+        return Option.Some(fail(format("timed out after {}s", opts.timeout).as_str(), ""))
+    }
+    if out.spawn_error.len() > 0 {
+        return Option.Some(fail(format("cannot run the compiler: {}", out.spawn_error).as_str(), ""))
+    }
+    Option.None
+}
+
+fn test_run(case: &Case, opts: &Opts): Verdict {
+    let want_code_text = first_value(&case.directives, "exit-code")
+    let mut want_code: i64 = 0
+    if want_code_text.len() > 0 {
+        match parse_i64(want_code_text.as_str()) {
+            Option.Some(v) => want_code = v,
+            Option.None => return fail("invalid exit-code directive", ""),
+        }
+    }
+    let mut args = List<String>.new()
+    args.push("run".to_string())
+    args.push(case.target.clone())
+    if opts.release {
+        args.push("--release".to_string())
+    }
+    if opts.sanitize.len() > 0 {
+        args.push(format("--sanitize={}", opts.sanitize))
+    }
+    for lib in directive_values(&case.directives, "link-lib") {
+        args.push("--link-lib".to_string())
+        args.push(lib.clone())
+    }
+    args.push("--".to_string())
+    for word in split_words(first_value(&case.directives, "args").as_str()) {
+        args.push(word.clone())
+    }
+    let out = run_carrot(opts, &args, stdin_text(&case.directives).as_str())
+    match timeout_verdict(opts, &out) {
+        Option.Some(v) => return v,
+        Option.None => {}
+    }
+    let mut diagnostics = diagnostic_lines(out.stderr.as_str())
+    for line in diagnostic_lines(out.stdout.as_str()) {
+        diagnostics.push(line.clone())
+    }
+    if !diagnostics.is_empty() {
+        return fail("compilation failed", head_lines(diagnostics.join("\n").as_str(), 10).as_str())
+    }
+    if case.kind.as_str() == "run" {
+        let ok = match out.code {
+            Option.Some(c) => c as i64 == want_code,
+            Option.None => false,
+        }
+        if !ok {
+            return fail(
+                format("exit code {}, expected {}", code_display(&out), want_code).as_str(),
+                head_text(out.stderr.as_str(), 2000).as_str(),
+            )
+        }
+    } else if out.code == Option.Some(0) {
+        return fail("expected an abort but the program exited with 0", "")
+    }
+    for wanted in directive_values(&case.directives, "stderr") {
+        if wanted.len() > 0 && !out.stderr.contains(wanted.as_str()) {
+            return fail(
+                format("stderr does not contain: {}", wanted).as_str(),
+                head_text(out.stderr.as_str(), 2000).as_str(),
+            )
+        }
+    }
+    let actual_text = strip_cr(out.stdout.as_str())
+    if actual_text.as_str() != case.expected_text.as_str() {
+        let mut actual_lines = text_lines(actual_text.as_str())
+        if !actual_lines.is_empty() && actual_lines[actual_lines.len() - 1].len() == 0 {
+            let new_len = actual_lines.len() - 1
+            actual_lines.truncate(new_len)
+        }
+        return fail(
+            "stdout differs from the //> lines",
+            head_lines(diff_lines(&case.expected_lines, &actual_lines).as_str(), 40).as_str(),
+        )
+    }
+    pass()
+}
+
+fn test_compile_fail(case: &Case, opts: &Opts, mode: str): Verdict {
+    let mut args = List<String>.new()
+    args.push(mode.to_string())
+    args.push(case.target.clone())
+    args.push("--diagnostic-format=short".to_string())
+    if opts.release {
+        args.push("--release".to_string())
+    }
+    let out = run_carrot(opts, &args, "")
+    match timeout_verdict(opts, &out) {
+        Option.Some(v) => return v,
+        Option.None => {}
+    }
+    if out.code == Option.Some(0) {
+        return fail("compilation succeeded but errors were expected", "")
+    }
+    let merged = format("{}\n{}", strip_cr(out.stderr.as_str()), strip_cr(out.stdout.as_str()))
+    let needle = format("{}:", case.base)
+    let mut actual = List<String>.new()
+    for line in text_lines(merged.as_str()) {
+        if line.contains(needle.as_str()) {
+            let pair = diagnostic_pair(line.as_str())
+            if pair.len() > 0 && !actual.contains(&pair) {
+                actual.push(pair)
+            }
+        }
+    }
+    let mut expected = case.markers.clone()
+    expected.sort()
+    actual.sort()
+    if !same_lines(&expected, &actual) {
+        return fail(
+            "diagnostics differ from the //~ markers (- expected, + actual; format: LINE CODE)",
+            head_lines(diff_lines(&expected, &actual).as_str(), 30).as_str(),
+        )
+    }
+    pass()
+}
+
+/// Parses `passed=N failed=M (ignored=I)?` after the directive's first word; empty parts when absent.
+fn parse_counts_directive(directive: str, first: str): (String, String, String) {
+    let mut passed = String.new()
+    let mut failed = String.new()
+    let mut ignored = String.new()
+    for token in split_words(directive) {
+        if token.starts_with("passed=") {
+            passed = token.get(7, token.len()).unwrap().to_string()
+        } else if token.starts_with("measured=") {
+            passed = token.get(9, token.len()).unwrap().to_string()
+        } else if token.starts_with("failed=") {
+            failed = token.get(7, token.len()).unwrap().to_string()
+        } else if token.starts_with("ignored=") {
+            ignored = token.get(8, token.len()).unwrap().to_string()
+        }
+    }
+    let _ = first
+    (passed, failed, ignored)
+}
+
+fn find_summary(text: str, marker: str): (String, String, String) {
+    let mut passed = String.new()
+    let mut failed = String.new()
+    let mut ignored = String.new()
+    let mut found = false
+    for line in text_lines(text) {
+        match line.find_str(marker) {
+            Option.Some(at) => {
+                let mut i = at + marker.len()
+                let mut a = String.new()
+                while i < line.len() && is_digits(line.get(i, i + 1).unwrap()) {
+                    a.push(line.as_bytes()[i] as char)
+                    i = i + 1
+                }
+                let mut b = String.new()
+                // Skip to the first digit run after the first number (the second count).
+                let mut probe = i
+                while probe < line.len() && !is_digits(line.get(probe, probe + 1).unwrap()) {
+                    probe = probe + 1
+                }
+                i = probe
+                while i < line.len() && is_digits(line.get(i, i + 1).unwrap()) {
+                    b.push(line.as_bytes()[i] as char)
+                    i = i + 1
+                }
+                let mut c = String.new()
+                let mut after_failed = i
+                if line.get(i, line.len()).unwrap().starts_with(" failed") {
+                    after_failed = i + 7
+                }
+                if line.get(after_failed, line.len()).unwrap().starts_with(", ") {
+                    let mut k = after_failed + 2
+                    while k < line.len() && is_digits(line.get(k, k + 1).unwrap()) {
+                        c.push(line.as_bytes()[k] as char)
+                        k = k + 1
+                    }
+                    if !line.get(k, line.len()).unwrap().starts_with(" ignored") {
+                        c = String.new()
+                    }
+                }
+                if a.len() > 0 && b.len() > 0 {
+                    passed = a
+                    failed = b
+                    ignored = c
+                    found = true
+                }
+            }
+            Option.None => {}
+        }
+    }
+    if found {
+        (passed, failed, ignored)
+    } else {
+        (String.new(), String.new(), String.new())
+    }
+}
+
+fn test_carrot_test(case: &Case, opts: &Opts): Verdict {
+    let mut want: (String, String, String) = (String.new(), String.new(), String.new())
+    let mut have = false
+    for d in case.directives.iter() {
+        let counts = parse_counts_directive(d.as_str(), "carrot-test")
+        if counts.0.len() > 0 || counts.1.len() > 0 {
+            want = counts
+            have = true
+            break
+        }
+    }
+    if !have {
+        return fail("carrot-test directive is missing or malformed", "")
+    }
+    let mut args = List<String>.new()
+    args.push("test".to_string())
+    args.push(case.target.clone())
+    if opts.release {
+        args.push("--release".to_string())
+    }
+    if opts.sanitize.len() > 0 {
+        args.push(format("--sanitize={}", opts.sanitize))
+    }
+    let out = run_carrot(opts, &args, "")
+    match timeout_verdict(opts, &out) {
+        Option.Some(v) => return v,
+        Option.None => {}
+    }
+    let merged = strip_cr(format("{}\n{}", out.stdout, out.stderr).as_str())
+    let got = find_summary(merged.as_str(), "test result: ")
+    if got.0.len() == 0 {
+        return fail("no test summary line in the output", head_text(merged.as_str(), 2000).as_str())
+    }
+    let want_ignored = if want.2.len() > 0 { want.2.clone() } else { "0".to_string() }
+    let got_ignored = if got.2.len() > 0 { got.2.clone() } else { "0".to_string() }
+    if got.0 != want.0 || got.1 != want.1 || got_ignored != want_ignored {
+        return fail(
+            format(
+                "got {} passed, {} failed, {} ignored; expected {} passed, {} failed, {} ignored",
+                got.0,
+                got.1,
+                got_ignored,
+                want.0,
+                want.1,
+                want_ignored,
+            ).as_str(),
+            head_text(merged.as_str(), 2000).as_str(),
+        )
+    }
+    for name in directive_values(&case.directives, "failed-test") {
+        if name.len() > 0 && !merged.contains(format("FAIL {}", name).as_str()) {
+            return fail(
+                format("test not reported as failed: {}", name).as_str(),
+                head_text(merged.as_str(), 2000).as_str(),
+            )
+        }
+    }
+    pass()
+}
+
+fn test_carrot_bench(case: &Case, opts: &Opts): Verdict {
+    let mut want: (String, String, String) = (String.new(), String.new(), String.new())
+    let mut have = false
+    for d in case.directives.iter() {
+        if d.starts_with("carrot-bench ") {
+            let counts = parse_counts_directive(d.as_str(), "carrot-bench")
+            want = counts
+            have = true
+            break
+        }
+    }
+    if !have {
+        return fail("carrot-bench directive is missing or malformed", "")
+    }
+    let mut args = List<String>.new()
+    args.push("bench".to_string())
+    args.push(case.target.clone())
+    let out = run_carrot(opts, &args, "")
+    match timeout_verdict(opts, &out) {
+        Option.Some(v) => return v,
+        Option.None => {}
+    }
+    let merged = strip_cr(format("{}\n{}", out.stdout, out.stderr).as_str())
+    let got = find_summary(merged.as_str(), "bench result: ")
+    if got.0.len() == 0 {
+        return fail("no bench summary line in the output", head_text(merged.as_str(), 2000).as_str())
+    }
+    if got.0 != want.0 || got.1 != want.1 {
+        return fail(
+            format(
+                "got {} measured, {} failed; expected {} measured, {} failed",
+                got.0,
+                got.1,
+                want.0,
+                want.1,
+            ).as_str(),
+            head_text(merged.as_str(), 2000).as_str(),
+        )
+    }
+    for name in directive_values(&case.directives, "failed-bench") {
+        if name.len() > 0 && !merged.contains(format("FAIL {}", name).as_str()) {
+            return fail(
+                format("bench not reported as failed: {}", name).as_str(),
+                head_text(merged.as_str(), 2000).as_str(),
+            )
+        }
+    }
+    pass()
+}
+
+// ---- suggestions (`//@ suggest:`) -------------------------------------------------------------
+
+struct Edit : Clone {
+    file: String,
+    lo: i64,
+    hi: i64,
+    replacement: String,
+}
+
+struct Suggestion : Clone {
+    code: String,
+    applicability: String,
+    message: String,
+    edits: List<Edit>,
+}
+
+fn map_applicability(raw: str): String {
+    if raw == "machine" {
+        return "machine-applicable".to_string()
+    }
+    if raw == "manual" {
+        return "unspecified".to_string()
+    }
+    raw.to_string()
+}
+
+/// Parses one `//@ suggest: CODE applicability: message` directive; empty code when malformed.
+fn parse_suggest_directive(raw: str): (String, String, String) {
+    // CODE<space>applicability<colon><space>message
+    let mut i: usize = 0
+    while i < raw.len() && raw.as_bytes()[i] != 32 {
+        i = i + 1
+    }
+    if i >= raw.len() {
+        return (String.new(), String.new(), String.new())
+    }
+    let code = raw.get(0, i).unwrap()
+    let mut j = i + 1
+    while j < raw.len() && raw.as_bytes()[j] != 58 {
+        j = j + 1
+    }
+    if j >= raw.len() {
+        return (String.new(), String.new(), String.new())
+    }
+    let appl = raw.get(i + 1, j).unwrap()
+    let mut msg_at = j + 1
+    if msg_at < raw.len() && raw.as_bytes()[msg_at] == 32 {
+        msg_at = msg_at + 1
+    }
+    let message = raw.get(msg_at, raw.len()).unwrap()
+    if !(code.starts_with("E") || code.starts_with("L")) {
+        return (String.new(), String.new(), String.new())
+    }
+    (code.to_string(), appl.to_string(), message.to_string())
+}
+
+fn check_command_args(case: &Case): List<String> {
+    let mut args = List<String>.new()
+    args.push("check".to_string())
+    args.push(case.target.clone())
+    if case.kind.as_str() == "test-compile-fail" {
+        args.push("--tests".to_string())
+    }
+    args
+}
+
+fn copy_tree(from: str, to: str) {
+    match fs.metadata(from) {
+        Result.Ok(m) => {
+            if m.is_dir() {
+                let _ = fs.create_dir_all(to)
+                match fs.walk(from) {
+                    Result.Ok(entries) => {
+                        for entry in entries.iter() {
+                            let rel = entry.replace("\\", "/")
+                            let src = join_path(from, rel.as_str())
+                            let dst = join_path(to, rel.as_str())
+                            match fs.metadata(src.as_str()) {
+                                Result.Ok(em) => {
+                                    if em.is_dir() {
+                                        let _ = fs.create_dir_all(dst.as_str())
+                                    } else {
+                                        let _ = fs.copy_file(src.as_str(), dst.as_str())
+                                    }
+                                }
+                                Result.Err(_) => {}
+                            }
+                        }
+                    }
+                    Result.Err(_) => {}
+                }
+            } else {
+                let parent = parent_dir(to)
+                if parent.len() > 0 {
+                    let _ = fs.create_dir_all(parent.as_str())
+                }
+                let _ = fs.copy_file(from, to)
+            }
+        }
+        Result.Err(_) => {}
+    }
+}
+
+fn is_absolute_path(path: str): bool {
+    if path.starts_with("/") || path.starts_with("\\") {
+        return true
+    }
+    path.len() > 2 && path.as_bytes()[1] == 58
+}
+
+fn normalized(path: str): String {
+    path.replace("\\", "/")
+}
+
+/// The path inside the copied package an edit applies to, or the empty string plus a problem message.
+fn edit_relative(target: str, edit_file: str, target_is_dir: bool): (String, String) {
+    let mut path = edit_file.to_string()
+    if !is_absolute_path(edit_file) {
+        let base = if target_is_dir { target.to_string() } else { parent_dir(target) }
+        let joined = join_path(base.as_str(), edit_file)
+        if path_exists(joined.as_str()) {
+            path = joined
+        } else {
+            let cwd = match env.current_dir() {
+                Result.Ok(d) => d,
+                Result.Err(_) => String.new(),
+            }
+            path = join_path(cwd.as_str(), edit_file)
+        }
+    }
+    if !target_is_dir {
+        return (base_name(path.as_str()), String.new())
+    }
+    let target_norm = normalized(target)
+    let path_norm = normalized(path.as_str())
+    let prefix = format("{}/", target_norm)
+    if path_norm.starts_with(prefix.as_str()) {
+        return (path_norm.get(prefix.len(), path_norm.len()).unwrap().to_string(), String.new())
+    }
+    if path_norm.as_str() == target_norm.as_str() {
+        return (String.new(), String.new())
+    }
+    ("".to_string(), format("a suggestion edits a file outside the test: {}", edit_file))
+}
+
+fn apply_suggestions(target: str, copy_root: str, suggestions: &List<Suggestion>): String {
+    let target_is_dir = match fs.metadata(target) {
+        Result.Ok(m) => m.is_dir(),
+        Result.Err(_) => false,
+    }
+    let mut rels = List<String>.new()
+    let mut grouped: List<List<Edit>> = List<List<Edit>>.new()
+    for suggestion in suggestions.iter() {
+        for edit in suggestion.edits.iter() {
+            let (rel, problem) = edit_relative(target, edit.file.as_str(), target_is_dir)
+            if problem.len() > 0 {
+                return problem
+            }
+            let mut at: i64 = -1
+            let mut k: usize = 0
+            while k < rels.len() {
+                if rels[k].as_str() == rel.as_str() {
+                    at = k as i64
+                }
+                k = k + 1
+            }
+            if at < 0 {
+                rels.push(rel)
+                grouped.push(
+                    List<Edit>.from(
+                        [
+                            Edit {
+                                file: edit.file.clone(),
+                                lo: edit.lo,
+                                hi: edit.hi,
+                                replacement: edit.replacement.clone(),
+                            },
+                        ],
+                    ),
+                )
+            } else {
+                grouped[at as usize].push(
+                    Edit { file: edit.file.clone(), lo: edit.lo, hi: edit.hi, replacement: edit.replacement.clone() },
+                )
+            }
+        }
+    }
+    let mut g: usize = 0
+    while g < rels.len() {
+        let rel = rels[g].clone()
+        let mut edits = grouped[g].clone()
+        // Sort by byte_start (insertion sort; a diagnostic carries a handful of edits) and drop duplicates.
+        let mut i: usize = 1
+        while i < edits.len() {
+            let mut j = i
+            while j > 0 && edits[j - 1].lo > edits[j].lo {
+                let tmp = edits[j - 1].clone()
+                edits[j - 1] = edits[j].clone()
+                edits[j] = tmp
+                j = j - 1
+            }
+            i = i + 1
+        }
+        let destination = if target_is_dir { join_path(copy_root, rel.as_str()) } else { copy_root.to_string() }
+        let data = read_bytes(destination.as_str())
+        let mut out = List<u8>.new()
+        let mut cursor: i64 = 0
+        let mut seen = List<String>.new()
+        for edit in edits.iter() {
+            let key = format("{}:{}:{}", edit.lo, edit.hi, edit.replacement)
+            if seen.contains(&key) {
+                continue
+            }
+            seen.push(key)
+            if edit.lo < cursor {
+                return format("two suggestions overlap in {} at byte {}", rel, edit.lo)
+            }
+            let mut p = cursor as usize
+            while p < (edit.lo as usize) && p < data.len() {
+                out.push(data[p])
+                p = p + 1
+            }
+            for b in edit.replacement.bytes() {
+                out.push(b)
+            }
+            cursor = edit.hi
+        }
+        let mut p = cursor as usize
+        while p < data.len() {
+            out.push(data[p])
+            p = p + 1
+        }
+        write_bytes(destination.as_str(), out.as_slice())
+        g = g + 1
+    }
+    String.new()
+}
+
+fn test_suggestions(case: &Case, opts: &Opts): Verdict {
+    let mut wanted = List<String>.new()
+    for raw in directive_values(&case.directives, "suggest") {
+        let parsed = parse_suggest_directive(raw.as_str())
+        if parsed.0.len() == 0 {
+            return fail(format("invalid suggest directive: {}", raw).as_str(), "")
+        }
+        wanted.push(format("{} {} {}", parsed.0, parsed.1, parsed.2))
+    }
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let mut first_args = check_command_args(case)
+    first_args.push("--diagnostic-format=json".to_string())
+    let envs = List<String>.from([format("CARROT_HOME={}/.carrot-home", work_path)])
+    let out = run_command(opts.carrot.as_str(), &first_args, work_path.as_str(), &envs, "", opts.timeout)
+    match timeout_verdict(opts, &out) {
+        Option.Some(v) => return v,
+        Option.None => {}
+    }
+    let merged = format("{}\n{}", out.stdout, out.stderr)
+    let mut found = List<String>.new()
+    let mut suggestions = List<Suggestion>.new()
+    for line in text_lines(merged.as_str()) {
+        let mut first: usize = 0
+        while first < line.len() && (line.as_bytes()[first] == 32 || line.as_bytes()[first] == 9) {
+            first = first + 1
+        }
+        if first >= line.len() || line.as_bytes()[first] != 123 {
+            continue
+        }
+        if field_string(line.as_str(), "type", 0).as_str() != "diagnostic" {
+            continue
+        }
+        let code = field_string(line.as_str(), "code", 0)
+        let sugg_at = field_offset(line.as_str(), "suggestions", 0)
+        if sugg_at < 0 {
+            continue
+        }
+        match line.get(sugg_at as usize, line.len()).unwrap().find_str("[") {
+            Option.Some(open_off) => {
+                for obj in array_objects(line.as_str(), (sugg_at as usize) + open_off) {
+                    let appl = map_applicability(field_string(obj.as_str(), "applicability", 0).as_str())
+                    let message = field_string(obj.as_str(), "message", 0)
+                    found.push(format("{} {} {}", code, appl, message))
+                    let mut edits = List<Edit>.new()
+                    let edits_at = field_offset(obj.as_str(), "edits", 0)
+                    if edits_at >= 0 {
+                        match obj.get(edits_at as usize, obj.len()).unwrap().find_str("[") {
+                            Option.Some(eo) => {
+                                for eobj in array_objects(obj.as_str(), (edits_at as usize) + eo) {
+                                    edits.push(Edit {
+                                        file: field_string(eobj.as_str(), "file", 0),
+                                        lo: field_int(eobj.as_str(), "byte_start", 0),
+                                        hi: field_int(eobj.as_str(), "byte_end", 0),
+                                        replacement: field_string(eobj.as_str(), "replacement", 0),
+                                    })
+                                }
+                            }
+                            Option.None => {}
+                        }
+                    }
+                    suggestions.push(
+                        Suggestion { code: code.clone(), applicability: appl, message: message, edits: edits },
+                    )
+                }
+            }
+            Option.None => {}
+        }
+    }
+    wanted.sort()
+    found.sort()
+    if !same_lines(&wanted, &found) {
+        return fail(
+            "suggestions differ from the //@ suggest directives (- expected, + actual)",
+            diff_lines(&wanted, &found).as_str(),
+        )
+    }
+    let target_is_dir = match fs.metadata(case.target.as_str()) {
+        Result.Ok(m) => m.is_dir(),
+        Result.Err(_) => false,
+    }
+    let copy_root = if target_is_dir {
+        join_path(work_path.as_str(), "pkg")
+    } else {
+        join_path(work_path.as_str(), case.base.as_str())
+    }
+    copy_tree(case.target.as_str(), copy_root.as_str())
+    let problem = apply_suggestions(case.target.as_str(), copy_root.as_str(), &suggestions)
+    if problem.len() > 0 {
+        return fail(problem.as_str(), "")
+    }
+    let mut fixed_args = check_command_args(case)
+    // check_command_args names the original target; point it at the copy.
+    fixed_args[1] = copy_root
+    fixed_args.push("--diagnostic-format=short".to_string())
+    let fixed = run_command(opts.carrot.as_str(), &fixed_args, work_path.as_str(), &envs, "", opts.timeout)
+    if fixed.timed_out {
+        return fail(format("the fixed test timed out after {}s", opts.timeout).as_str(), "")
+    }
+    let fixed_merged = strip_cr(format("{}\n{}", fixed.stdout, fixed.stderr).as_str())
+    let mut codes = List<String>.new()
+    for line in text_lines(fixed_merged.as_str()) {
+        let pair = diagnostic_pair(line.as_str())
+        if pair.len() > 0 {
+            match pair.find(' ') {
+                Option.Some(at) => codes.push(pair.get(at + 1, pair.len()).unwrap().to_string()),
+                Option.None => {}
+            }
+        }
+    }
+    let mut expected_codes = List<String>.new()
+    for v in directive_values(&case.directives, "fixed-error") {
+        expected_codes.push(v.trim().to_string())
+    }
+    codes.sort()
+    expected_codes.sort()
+    if !same_lines(&codes, &expected_codes) {
+        let shown = if codes.is_empty() { "none".to_string() } else { codes.join(", ") }
+        let want = if expected_codes.is_empty() { "none".to_string() } else { expected_codes.join(", ") }
+        return fail(
+            format("after the suggestions apply, the errors are {}; expected {}", shown, want).as_str(),
+            head_text(fixed_merged.as_str(), 2000).as_str(),
+        )
+    }
+    if expected_codes.is_empty() && fixed.code != Option.Some(0) {
+        return fail("the fixed test does not check", head_text(fixed_merged.as_str(), 2000).as_str())
+    }
+    pass()
+}
+
+fn run_case_kind(case: &Case, opts: &Opts): Verdict {
+    if case.kind.as_str() == "run" || case.kind.as_str() == "run-abort" {
+        return test_run(case, opts)
+    }
+    if case.kind.as_str() == "compile-fail" {
+        return test_compile_fail(case, opts, "build")
+    }
+    if case.kind.as_str() == "test-compile-fail" {
+        return test_compile_fail(case, opts, "test")
+    }
+    if case.kind.as_str() == "bench-compile-fail" {
+        return test_compile_fail(case, opts, "bench")
+    }
+    if case.kind.as_str() == "carrot-test" {
+        return test_carrot_test(case, opts)
+    }
+    if case.kind.as_str() == "carrot-bench" {
+        return test_carrot_bench(case, opts)
+    }
+    fail("unknown test kind", "")
+}
+
+fn run_case(case: &Case, opts: &Opts): Verdict {
+    let result = run_case_kind(case, opts)
+    if result.ok && has_directive(&case.directives, "suggest") {
+        return test_suggestions(case, opts)
+    }
+    result
+}
+
+fn run_case_repeated(case: &Case, opts: &Opts, repeat: i64): Verdict {
+    let mut result = fail("no run", "")
+    let mut iteration: i64 = 1
+    while iteration <= repeat {
+        result = run_case(case, opts)
+        if !result.ok {
+            if repeat > 1 {
+                return fail(
+                    format("run {} of {}: {}", iteration, repeat, result.reason).as_str(),
+                    result.detail.as_str(),
+                )
+            }
+            return result
+        }
+        iteration = iteration + 1
+    }
+    result
+}
+
+// ---- the tests directory ------------------------------------------------------------------------
+
+fn tests_dir_from(ancestor: str): String {
+    let mut dir = ancestor.to_string()
+    loop {
+        if is_file(join_path(dir.as_str(), "tests/driver/src/main.ct").as_str()) {
+            return join_path(dir.as_str(), "tests")
+        }
+        let parent = parent_dir(dir.as_str())
+        if parent.len() == 0 || parent.as_str() == dir.as_str() {
+            return String.new()
+        }
+        dir = parent
+    }
+}
+
+/// The tests directory: `$CARROT_TESTS_DIR`, else found by walking up from the working directory,
+/// else from the program's own path (the driver lives at `tests/driver/carrot_test_driver`).
+fn find_tests_dir(): String {
+    match env.get("CARROT_TESTS_DIR") {
+        Option.Some(v) => {
+            if v.len() > 0 {
+                return v
+            }
+        }
+        Option.None => {}
+    }
+    let cwd = match env.current_dir() {
+        Result.Ok(d) => d,
+        Result.Err(_) => String.new(),
+    }
+    if cwd.len() > 0 {
+        let found = tests_dir_from(cwd.as_str())
+        if found.len() > 0 {
+            return found
+        }
+    }
+    let argv = env.args()
+    if !argv.is_empty() {
+        let program_dir = parent_dir(argv[0].as_str())
+        if program_dir.len() > 0 {
+            if base_name(program_dir.as_str()).as_str() == "driver"
+                && is_file(join_path(program_dir.as_str(), "src/main.ct").as_str()) {
+                return parent_dir(program_dir.as_str())
+            }
+            let found = tests_dir_from(program_dir.as_str())
+            if found.len() > 0 {
+                return found
+            }
+        }
+    }
+    join_path(cwd.as_str(), "tests")
+}
+
+fn pad_to(text: str, width: usize): String {
+    let mut out = text.to_string()
+    while out.len() < width {
+        out.push_str(" ")
+    }
+    out
+}
+
+fn usage_error(message: str): i32 {
+    eprintln("{}", message)
+    eprintln("{}", usage_text())
+    2
+}
+
+/// The conformance runner entry point: `argv` are the arguments after the program name (and after an
+/// optional `run-tests` subcommand the dispatcher in main.ct removed).
+fn conformance_main(argv: &List<String>): i32 {
+    let mut release = false
+    let mut verbose = false
+    let mut list_only = false
+    let mut timeout: i64 = 30
+    let mut jobs: i64 = 0
+    let mut repeat: i64 = 1
+    let mut sanitize = String.new()
+    let mut filters = List<String>.new()
+    let mut i: usize = 0
+    while i < argv.len() {
+        let arg = argv[i].clone()
+        if arg == "-r" || arg == "--release" {
+            release = true
+        } else if arg == "-v" || arg == "--verbose" {
+            verbose = true
+        } else if arg == "-l" || arg == "--list" {
+            list_only = true
+        } else if arg == "-h" || arg == "--help" {
+            println("{}", usage_text())
+            return 0
+        } else if arg == "-t"
+            || arg == "--timeout"
+            || arg == "-j"
+            || arg == "--jobs"
+            || arg == "-n"
+            || arg == "--repeat"
+            || arg == "--sanitize" {
+            if i + 1 >= argv.len() {
+                return usage_error(format("{} needs a value", arg).as_str())
+            }
+            let value = argv[i + 1].clone()
+            i = i + 1
+            if arg == "-t" || arg == "--timeout" {
+                match parse_i64(value.as_str()) {
+                    Option.Some(v) => {
+                        if v < 1 {
+                            return usage_error(format("invalid timeout: {}", value).as_str())
+                        }
+                        timeout = v
+                    }
+                    Option.None => return usage_error(format("invalid timeout: {}", value).as_str()),
+                }
+            } else if arg == "-j" || arg == "--jobs" {
+                match parse_i64(value.as_str()) {
+                    Option.Some(v) => {
+                        if v < 1 {
+                            return usage_error(format("invalid job count: {}", value).as_str())
+                        }
+                        jobs = v
+                    }
+                    Option.None => return usage_error(format("invalid job count: {}", value).as_str()),
+                }
+            } else if arg == "-n" || arg == "--repeat" {
+                match parse_i64(value.as_str()) {
+                    Option.Some(v) => {
+                        if v < 1 {
+                            return usage_error(format("invalid repeat count: {}", value).as_str())
+                        }
+                        repeat = v
+                    }
+                    Option.None => return usage_error(format("invalid repeat count: {}", value).as_str()),
+                }
+            } else {
+                sanitize = value
+            }
+        } else if arg.starts_with("--sanitize=") {
+            sanitize = arg.get(11, arg.len()).unwrap().to_string()
+        } else if arg.starts_with("-") {
+            return usage_error(format("unknown option: {}", arg).as_str())
+        } else {
+            filters.push(arg.clone()) // lint: allow(redundant_clone)
+        }
+        i = i + 1
+    }
+    if jobs == 0 {
+        let cpus = thread.available_parallelism() as i64
+        jobs = if cpus < 8 { cpus } else { 8 }
+        if jobs < 1 {
+            jobs = 1
+        }
+    }
+    let tests_dir = find_tests_dir()
+    // The repository root is the tests directory's parent, for finding the driver.
+    let repo_dir = parent_dir(tests_dir.as_str())
+    let mut carrot = String.new()
+    if !list_only {
+        carrot = find_carrot(repo_dir.as_str())
+        if carrot.len() == 0 {
+            eprintln("error: compiler driver not found. Build it first or set CARROT=/path/to/carrot")
+            return 2
+        }
+    }
+    let mut cases = List<Case>.new()
+    for rel in discover(tests_dir.as_str()) {
+        if !filters.is_empty() {
+            let mut matched = false
+            for f in filters.iter() {
+                if rel.contains(f.as_str()) {
+                    matched = true
+                }
+            }
+            if !matched {
+                continue
+            }
+        }
+        cases.push(make_case(tests_dir.as_str(), rel.as_str()))
+    }
+    if list_only {
+        for case in cases.iter() {
+            println("{} {}", pad_to(case.kind.as_str(), 13), case.rel)
+        }
+        return 0
+    }
+    let platform = platform_name()
+    let mut sanitizers = List<String>.new()
+    if sanitize.len() > 0 {
+        for part in sanitize.split(",") {
+            sanitizers.push(part.trim().to_string())
+        }
+    }
+    let mut ci: usize = 0
+    while ci < cases.len() {
+        let case = cases[ci].clone()
+        let mut skip = String.new()
+        if case.kind.as_str() == "undecided" {
+            skip = "undecided".to_string()
+        } else {
+            let mut skip_platform = false
+            for raw in directive_values(&case.directives, "skip-platform") {
+                for word in split_words(raw.as_str()) {
+                    if word.as_str() == platform.as_str() {
+                        skip_platform = true
+                    }
+                }
+            }
+            let mut skip_san = String.new()
+            for raw in directive_values(&case.directives, "skip-sanitize") {
+                for word in split_words(raw.as_str()) {
+                    if sanitizers.contains(&word) && skip_san.len() == 0 {
+                        skip_san = word.clone()
+                    }
+                }
+            }
+            if skip_platform {
+                skip = format("skip-platform: {}", platform)
+            } else if skip_san.len() > 0 {
+                skip = format("skip-sanitize: {}", skip_san)
+            } else if release && has_directive(&case.directives, "debug-only") {
+                skip = "debug-only".to_string()
+            } else if !release && has_directive(&case.directives, "release-only") {
+                skip = "release-only".to_string()
+            }
+        }
+        cases[ci].skip = skip
+        ci = ci + 1
+    }
+    let opts = Opts { carrot: carrot, release: release, timeout: timeout, sanitize: sanitize }
+    let mut runnable = List<usize>.new()
+    let mut ri: usize = 0
+    while ri < cases.len() {
+        if cases[ri].skip.len() == 0 && cases[ri].kind.as_str() != "unknown" {
+            runnable.push(ri)
+        }
+        ri = ri + 1
+    }
+    let mut verdicts = List<Verdict>.new()
+    if jobs == 1 || runnable.len() <= 1 {
+        for index in runnable.iter() {
+            verdicts.push(run_case_repeated(&cases[index], &opts, repeat))
+        }
+    } else {
+        verdicts = run_parallel(&cases, &runnable, &opts, jobs, repeat)
+    }
+    let mut passed: i64 = 0
+    let mut failed: i64 = 0
+    let mut skipped: i64 = 0
+    let mut failed_list = List<String>.new()
+    let mut verdict_at: usize = 0
+    let mut idx: usize = 0
+    while idx < cases.len() {
+        let case = cases[idx].clone()
+        if case.skip.len() > 0 {
+            println("SKIP  {} ({})", case.rel, case.skip)
+            skipped = skipped + 1
+            idx = idx + 1
+            continue
+        }
+        if case.kind.as_str() == "unknown" {
+            println("FAIL  {}: no test kind directive", case.rel)
+            failed = failed + 1
+            failed_list.push(case.rel.clone())
+            idx = idx + 1
+            continue
+        }
+        let verdict = verdicts[verdict_at].clone()
+        verdict_at = verdict_at + 1
+        if verdict.ok {
+            println("PASS  {}", case.rel)
+            passed = passed + 1
+        } else {
+            println("FAIL  {}: {}", case.rel, verdict.reason)
+            if verbose && verdict.detail.len() > 0 {
+                let detail = verdict.detail.as_str()
+                for line in detail.split("\n") {
+                    println("        {}", line)
+                }
+            }
+            failed = failed + 1
+            failed_list.push(case.rel.clone())
+        }
+        idx = idx + 1
+    }
+    println("")
+    println("{} passed, {} failed, {} skipped", passed, failed, skipped)
+    if failed > 0 {
+        println("Failed:")
+        for rel in failed_list.iter() {
+            println("  {}", rel)
+        }
+        return 1
+    }
+    0
+}
+
+/// The state the parallel workers share: the cases, the options, and the claim counter.
+struct WorkState {
+    cases: List<Case>,
+    runnable: List<usize>,
+    opts: Opts,
+    repeat: i64,
+    counter: AtomicUsize,
+}
+
+/// Runs the runnable cases on `jobs` worker threads with dynamic scheduling: a worker claims the next
+/// case from an atomic counter, so a slow case cannot strand a static chunk while the others idle (the
+/// Python runner's ThreadPoolExecutor schedules the same way). Results come back over a channel and are
+/// placed by position, so the report order is the discovery order either way.
+fn run_parallel(cases: &List<Case>, runnable: &List<usize>, opts: &Opts, jobs: i64, repeat: i64): List<Verdict> {
+    let mut verdicts = List<Verdict>.new()
+    let mut i: usize = 0
+    while i < runnable.len() {
+        verdicts.push(fail("no run", ""))
+        i = i + 1
+    }
+    let counter = AtomicUsize.new(0)
+    let state = Shared.new(WorkState {
+        cases: (*cases).clone(),
+        runnable: (*runnable).clone(),
+        opts: Opts {
+            carrot: opts.carrot.clone(),
+            release: opts.release,
+            timeout: opts.timeout,
+            sanitize: opts.sanitize.clone(),
+        },
+        repeat: repeat,
+        counter: counter,
+    })
+    let results: Channel<(usize, Verdict)> = Channel.unbounded()
+    let mut handles = List<Thread<()>>.new()
+    let mut w: i64 = 0
+    while w < jobs {
+        let st = state.clone()
+        let ch = results.clone()
+        handles.push(thread.spawn(|| {
+                loop {
+                    let shared = st.get()
+                    let pos = shared.counter.fetch_add(1)
+                    if pos >= shared.runnable.len() {
+                        break
+                    }
+                    let verdict = run_case_repeated(&shared.cases[shared.runnable[pos]], &shared.opts, shared.repeat)
+                    let _ = ch.send((pos, verdict))
+                }
+            }))
+        w = w + 1
+    }
+    let mut received: usize = 0
+    while received < runnable.len() {
+        match results.recv() {
+            Option.Some((pos, verdict)) => {
+                verdicts[pos] = verdict
+                received = received + 1
+            }
+            Option.None => break,
+        }
+    }
+    for handle in handles.into_iter() {
+        let _ = handle.join()
+    }
+    verdicts
+}
+
+fn run_case_repeated_index(cases: &List<Case>, opts: &Opts, index: usize, repeat: i64): Verdict {
+    run_case_repeated(&cases[index], opts, repeat)
+}

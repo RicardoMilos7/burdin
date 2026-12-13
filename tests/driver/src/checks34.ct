@@ -1,0 +1,1439 @@
+use std.fs
+use std.process
+use std.time.Instant
+
+// Driver checks, batch (issue #1446): profiles, bench.
+
+use checks2.copy_library
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    head_text,
+    is_file,
+    platform_name,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    write_text,
+}
+use jsonvalue.{Json, parse_json}
+
+fn carrot_or_exit34(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code34(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn out34(result: &ProcOut): String {
+    strip_cr(result.stdout.as_str())
+}
+
+fn err34(result: &ProcOut): String {
+    strip_cr(result.stderr.as_str())
+}
+
+// ---- check_profiles -------------------------------------------------------------------------------
+
+fn prof_package(root: str, name: str, main: str, manifest_extra: str): String {
+    let directory = format("{}/{}", root, name)
+    write_text(
+        format("{}/carrot.toml", directory).as_str(),
+        format("[package]\nname = \"{}\"\nversion = \"0.1.0\"\n{}", name, manifest_extra).as_str(),
+    )
+    write_text(format("{}/src/main.ct", directory).as_str(), main)
+    directory
+}
+
+fn prof_expect_ok(checker: &mut Checker, result: &ProcOut, what: str) {
+    checker.check(
+        result.code == Option.Some(0),
+        format("{} failed ({}): {}", what, code34(result.code), head_text(err34(result).as_str(), 500)).as_str(),
+    )
+}
+
+fn prof_expect_failure(checker: &mut Checker, result: &ProcOut, status: i64, needle: str, what: str) {
+    let actual = match result.code {
+        Option.Some(c) => c as i64,
+        Option.None => -1,
+    }
+    checker.check(actual == status, format("{} exited {}, expected {}", what, code34(result.code), status).as_str())
+    checker.check(
+        err34(result).contains(needle),
+        format("{} does not report `{}`:\n{}", what, needle, head_text(err34(result).as_str(), 600)).as_str(),
+    )
+}
+
+/// `check_profiles` (issue #339): named build profiles, `-O`, and their usage errors.
+fn check_profiles(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit34(root.as_str())
+    let mut checker = Checker.new()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let run34 = |args: &List<String>| run_command(
+        carrot.as_str(),
+        args,
+        work_path.as_str(),
+        &List<String>.new(),
+        "",
+        1800,
+    )
+
+    let overflow_main: str = embed("programs/prof_overflow.txt")
+    let overflow = prof_package(work_path.as_str(), "overflow", overflow_main, "")
+
+    let dev = run34(&List<String>.from(["run".to_string(), overflow.clone()]))
+    checker.check(dev.code != Option.Some(0), "the dev profile did not fail on overflow")
+    let dev_code = match dev.code {
+        Option.Some(c) => c as i64,
+        Option.None => -1,
+    }
+    prof_expect_failure(&mut checker, &dev, dev_code, "attempt to add with overflow", "the dev overflow run")
+
+    let release = run34(
+        &List<String>.from(["run".to_string(), overflow.clone(), "--profile".to_string(), "release".to_string()]),
+    )
+    prof_expect_ok(&mut checker, &release, "`--profile release`")
+    checker.check(
+        out34(&release).trim().as_str() == "-2147483648",
+        format("release printed {:?}", out34(&release)).as_str(),
+    )
+
+    let spelled = run34(&List<String>.from(["run".to_string(), overflow.clone(), "--release".to_string()]))
+    prof_expect_ok(&mut checker, &spelled, "`--release`")
+    checker.check(out34(&spelled).as_str() == out34(&release).as_str(), "`--release` and `--profile release` disagree")
+
+    let fast = prof_package(
+        work_path.as_str(),
+        "fast",
+        overflow_main,
+        "\n[profile.fast]\ninherits = \"dev\"\noverflow-checks = false\nopt-level = 3\n",
+    )
+    let custom = run34(
+        &List<String>.from(["run".to_string(), fast, "--profile".to_string(), "fast".to_string()]),
+    )
+    prof_expect_ok(&mut checker, &custom, "`--profile fast`")
+    checker.check(
+        out34(&custom).trim().as_str() == "-2147483648",
+        format("the custom profile printed {:?}", out34(&custom)).as_str(),
+    )
+
+    let profile_main: str = embed("programs/prof_profile_main.txt")
+    let named = prof_package(work_path.as_str(), "named", profile_main, "\n[profile.staging]\ninherits = \"release\"\n")
+    let staging = run34(
+        &List<String>.from(["run".to_string(), named, "--profile".to_string(), "staging".to_string()]),
+    )
+    prof_expect_ok(&mut checker, &staging, "`--profile staging`")
+    checker.check(
+        out34(&staging).as_str() == "custom staging\nno debug\n",
+        format("the staging profile printed {:?}", out34(&staging)).as_str(),
+    )
+
+    let debug_assert_main: str = embed("programs/prof_debug_assert.txt")
+    let asserts = prof_package(work_path.as_str(), "asserts", debug_assert_main, "")
+    let kept = run34(&List<String>.from(["run".to_string(), asserts.clone()]))
+    checker.check(
+        kept.code != Option.Some(0) && err34(&kept).contains("assertion failed"),
+        format("dev kept no assertion: {}", head_text(err34(&kept).as_str(), 300)).as_str(),
+    )
+    let dropped = run34(
+        &List<String>.from(["run".to_string(), asserts, "--profile".to_string(), "release".to_string()]),
+    )
+    prof_expect_ok(&mut checker, &dropped, "the release debug_assert run")
+    checker.check(out34(&dropped).trim().as_str() == "ok", format("release printed {:?}", out34(&dropped)).as_str())
+
+    let test_program: str = embed("programs/prof_test.txt")
+    let test_default = prof_package(work_path.as_str(), "testdefault", test_program, "")
+    let failing = run34(&List<String>.from(["test".to_string(), test_default]))
+    checker.check(failing.code != Option.Some(0), "the default test profile did not fail on overflow")
+    let test_wrap = prof_package(
+        work_path.as_str(),
+        "testwrap",
+        test_program,
+        "\n[profile.test]\noverflow-checks = false\n",
+    )
+    let passing = run34(&List<String>.from(["test".to_string(), test_wrap.clone()]))
+    prof_expect_ok(&mut checker, &passing, "`carrot test` with `[profile.test] overflow-checks = false`")
+    checker.check(out34(&passing).contains("1 passed"), format("`carrot test` printed {:?}", out34(&passing)).as_str())
+
+    {
+        let dep_dir = format("{}/perapp/dep", work_path)
+        write_text(format("{}/carrot.toml", dep_dir).as_str(), "[package]\nname = \"dep\"\nversion = \"0.1.0\"\n")
+        let dep_add: str = embed("programs/prof_dep_add.txt")
+        write_text(format("{}/src/dep.ct", dep_dir).as_str(), dep_add)
+        let app_dir = format("{}/perapp/app", work_path)
+        let perapp_toml: str = embed("programs/prof_perapp.toml")
+        write_text(format("{}/carrot.toml", app_dir).as_str(), perapp_toml)
+        let app_main: str = embed("programs/prof_app_main.txt")
+        write_text(format("{}/src/main.ct", app_dir).as_str(), app_main)
+        let mixed = run34(&List<String>.from(["run".to_string(), app_dir]))
+        checker.check(mixed.code != Option.Some(0), "the entry package's own overflow check disappeared")
+        checker.check(
+            out34(&mixed).trim().as_str() == "-2147483648",
+            format("the dependency did not wrap: {:?}", out34(&mixed)).as_str(),
+        )
+        checker.check(
+            err34(&mixed).contains("attempt to add with overflow"),
+            format("the entry package did not panic:\n{}", head_text(err34(&mixed).as_str(), 400)).as_str(),
+        )
+    }
+
+    {
+        let dep2_dir = format("{}/assertdep/dep", work_path)
+        write_text(format("{}/carrot.toml", dep2_dir).as_str(), "[package]\nname = \"dep\"\nversion = \"0.1.0\"\n")
+        let dep_check: str = embed("programs/prof_dep_check.txt")
+        write_text(format("{}/src/dep.ct", dep2_dir).as_str(), dep_check)
+        let app2_dir = format("{}/assertdep/app", work_path)
+        let assertdep_toml: str = embed("programs/prof_assertdep.toml")
+        write_text(format("{}/carrot.toml", app2_dir).as_str(), assertdep_toml)
+        let mut app2_main = String.from("fn main() ")
+        app2_main.push('{')
+        app2_main.push_str("\n    dep.check()\n    println(\"ok\")\n")
+        app2_main.push('}')
+        app2_main.push_str("\n")
+        write_text(format("{}/src/main.ct", app2_dir).as_str(), app2_main.as_str())
+        let dep_quiet = run34(&List<String>.from(["run".to_string(), app2_dir]))
+        prof_expect_ok(&mut checker, &dep_quiet, "a dependency with `debug-assertions = false`")
+        checker.check(
+            out34(&dep_quiet).trim().as_str() == "ok",
+            format("the dependency printed {:?}", out34(&dep_quiet)).as_str(),
+        )
+    }
+
+    let ir_program: str = embed("programs/prof_ir.txt")
+    let ir_package = prof_package(work_path.as_str(), "ir", ir_program, "")
+    let mut opt_ll = List<(String, String)>.new()
+    for profile in ["dev", "release", "dev2"] {
+        let target = format("{}/irbin-{}", work_path, profile)
+        let profile_arg = if profile.as_str() == "dev2" { "dev" } else { profile }
+        let built = run34(
+            &List<String>.from(
+                [
+                    "build".to_string(),
+                    ir_package.clone(),
+                    "--profile".to_string(),
+                    profile_arg.to_string(),
+                    "--emit".to_string(),
+                    "llvm-ir-opt".to_string(),
+                    "-o".to_string(),
+                    target.clone(),
+                ],
+            ),
+        )
+        prof_expect_ok(&mut checker, &built, format("`build --profile {}`", profile).as_str())
+        opt_ll.push((profile.to_string(), read_text(format("{}.opt.ll", target).as_str())))
+    }
+    let ir_of = |name: str| {
+        let mut found = String.new()
+        for (n, text) in opt_ll.iter() {
+            if n.as_str() == name {
+                found = text.clone()
+            }
+        }
+        found
+    }
+    checker.check(ir_of("dev").as_str() != ir_of("release").as_str(), "dev and release optimized IR are identical")
+    checker.check(ir_of("dev").as_str() == ir_of("dev2").as_str(), "two dev builds wrote different IR")
+
+    {
+        let mut traced_main = String.from("fn main() ")
+        traced_main.push('{')
+        traced_main.push_str("\n    println(\"ok\")\n")
+        traced_main.push('}')
+        traced_main.push_str("\n")
+        let traced = prof_package(
+            work_path.as_str(),
+            "traced",
+            traced_main.as_str(),
+            "\n[profile.traced]\ninherits = \"dev\"\ndebug = true\n",
+        )
+        let plain_ir = format("{}/plain.ll", work_path)
+        let traced_ir = format("{}/traced.ll", work_path)
+        let plain = run34(
+            &List<String>.from(
+                [
+                    "build".to_string(),
+                    traced.clone(),
+                    "--emit-ir".to_string(),
+                    plain_ir.clone(),
+                    "-o".to_string(),
+                    format("{}/plainbin", work_path),
+                ],
+            ),
+        )
+        prof_expect_ok(&mut checker, &plain, "the default IR build")
+        let with_debug = run34(
+            &List<String>.from(
+                [
+                    "build".to_string(),
+                    traced,
+                    "--profile".to_string(),
+                    "traced".to_string(),
+                    "--emit-ir".to_string(),
+                    traced_ir.clone(),
+                    "-o".to_string(),
+                    format("{}/tracedbin", work_path),
+                ],
+            ),
+        )
+        prof_expect_ok(&mut checker, &with_debug, "the `debug = true` IR build")
+        checker.check(!read_text(plain_ir.as_str()).contains("DILocation"), "the default build emitted debug metadata")
+        checker.check(read_text(traced_ir.as_str()).contains("DILocation"), "`debug = true` emitted no debug metadata")
+    }
+
+    let levels = prof_package(work_path.as_str(), "levels", ir_program, "")
+    let emit_opt = |package_dir: str, flags: &List<String>, name: str, checker: &mut Checker| {
+        let target = format("{}/levels-{}", work_path, name)
+        let mut args = List<String>.from(["build".to_string(), package_dir.to_string()])
+        for f in flags.iter() {
+            args.push(f.clone())
+        }
+        args.push("--emit".to_string())
+        args.push("llvm-ir-opt".to_string())
+        args.push("-o".to_string())
+        args.push(target.clone())
+        let built = run34(&args)
+        prof_expect_ok(checker, &built, format("`build {}`", flags.join(" ")).as_str())
+        read_text(format("{}.opt.ll", target).as_str())
+    }
+    let default_ir = emit_opt(levels.as_str(), &List<String>.new(), "default", &mut checker)
+    let o0_ir = emit_opt(levels.as_str(), &List<String>.from(["-O0".to_string()]), "o0", &mut checker)
+    let o2_ir = emit_opt(levels.as_str(), &List<String>.from(["-O2".to_string()]), "o2", &mut checker)
+    let o2_spaced_ir = emit_opt(
+        levels.as_str(),
+        &List<String>.from(["-O".to_string(), "2".to_string()]),
+        "o2s",
+        &mut checker,
+    )
+    checker.check(default_ir.as_str() == o0_ir.as_str(), "`-O0` is not the default `dev` IR")
+    checker.check(o2_ir.as_str() != o0_ir.as_str(), "`-O2` did not change the optimized IR")
+    checker.check(o2_ir.as_str() == o2_spaced_ir.as_str(), "`-O 2` and `-O2` wrote different IR")
+
+    let configured = prof_package(work_path.as_str(), "configured", ir_program, "\n[profile.dev]\nopt-level = 2\n")
+    let configured_ir = {
+        let target = format("{}/configured-default", work_path)
+        let built = run34(
+            &List<String>.from(
+                [
+                    "build".to_string(),
+                    configured.clone(),
+                    "--emit".to_string(),
+                    "llvm-ir-opt".to_string(),
+                    "-o".to_string(),
+                    target.clone(),
+                ],
+            ),
+        )
+        prof_expect_ok(&mut checker, &built, "`build ` with `[profile.dev] opt-level = 2`")
+        read_text(format("{}.opt.ll", target).as_str())
+    }
+    let configured_o2 = emit_opt(configured.as_str(), &List<String>.from(["-O2".to_string()]), "o2", &mut checker)
+    checker.check(configured_ir.as_str() == configured_o2.as_str(), "`[profile.dev] opt-level = 2` is not level 2")
+    let configured_o0 = emit_opt(configured.as_str(), &List<String>.from(["-O0".to_string()]), "o0", &mut checker)
+    checker.check(configured_ir.as_str() != configured_o0.as_str(), "`-O0` did not replace the manifest's level")
+    let configured_o0b = emit_opt(configured.as_str(), &List<String>.from(["-O0".to_string()]), "o0b", &mut checker)
+    let configured_test = emit_opt(
+        configured.as_str(),
+        &List<String>.from(["--profile".to_string(), "test".to_string()]),
+        "test",
+        &mut checker,
+    )
+    checker.check(
+        configured_o0b.as_str() == configured_test.as_str(),
+        "`-O0` is not the `test` profile's level 0 build",
+    )
+
+    let overflow_o3 = run34(&List<String>.from(["run".to_string(), overflow.clone(), "-O3".to_string()]))
+    checker.check(
+        overflow_o3.code != Option.Some(0) && err34(&overflow_o3).contains("attempt to add with overflow"),
+        format("`dev -O3` did not keep the overflow check:\n{}", head_text(err34(&overflow_o3).as_str(), 300)).as_str(),
+    )
+    let wrap_o0 = run34(
+        &List<String>.from(["run".to_string(), overflow.clone(), "--release".to_string(), "-O0".to_string()]),
+    )
+    prof_expect_ok(&mut checker, &wrap_o0, "`--release -O0`")
+    checker.check(
+        out34(&wrap_o0).trim().as_str() == "-2147483648",
+        format("`--release -O0` printed {:?}", out34(&wrap_o0)).as_str(),
+    )
+    let test_o1 = run34(&List<String>.from(["test".to_string(), test_wrap, "-O1".to_string()]))
+    prof_expect_ok(&mut checker, &test_o1, "`carrot test -O1`")
+    checker.check(
+        out34(&test_o1).contains("1 passed"),
+        format("`carrot test -O1` printed {:?}", out34(&test_o1)).as_str(),
+    )
+
+    prof_expect_failure(
+        &mut checker,
+        &run34(&List<String>.from(["build".to_string(), levels.clone(), "-O4".to_string()])),
+        2,
+        "needs an optimization level",
+        "`-O4`",
+    )
+    prof_expect_failure(
+        &mut checker,
+        &run34(&List<String>.from(["build".to_string(), levels.clone(), "-O".to_string()])),
+        2,
+        "needs an optimization level",
+        "`-O` with no level",
+    )
+    prof_expect_failure(
+        &mut checker,
+        &run34(&List<String>.from(["build".to_string(), levels, "-O1".to_string(), "-O2".to_string()])),
+        2,
+        "conflicts with `-O1`",
+        "`-O1 -O2`",
+    )
+
+    let unknown = run34(
+        &List<String>.from(["build".to_string(), overflow.clone(), "--profile".to_string(), "nope".to_string()]),
+    )
+    prof_expect_failure(&mut checker, &unknown, 2, "unknown profile `nope`", "an unknown profile")
+    checker.check(
+        err34(&unknown).contains("dev")
+            && err34(&unknown).contains("release")
+            && err34(&unknown).contains("test")
+            && err34(&unknown).contains("bench"),
+        format(
+            "the unknown profile does not list the built-ins:\n{}",
+            head_text(err34(&unknown).as_str(), 400),
+        ).as_str(),
+    )
+
+    prof_expect_failure(
+        &mut checker,
+        &run34(
+            &List<String>.from(
+                [
+                    "build".to_string(),
+                    overflow,
+                    "--release".to_string(),
+                    "--profile".to_string(),
+                    "fast".to_string(),
+                ],
+            ),
+        ),
+        2,
+        "conflicts with `--profile fast`",
+        "`--release --profile fast`",
+    )
+
+    let bad_opt = prof_package(
+        work_path.as_str(),
+        "badopt",
+        overflow_main,
+        "\n[profile.fast]\ninherits = \"dev\"\nopt-level = 9\n",
+    )
+    prof_expect_failure(
+        &mut checker,
+        &run34(&List<String>.from(["build".to_string(), bad_opt])),
+        1,
+        "opt-level",
+        "an out-of-range opt-level",
+    )
+
+    let bad_key = prof_package(
+        work_path.as_str(),
+        "badkey",
+        overflow_main,
+        "\n[profile.fast]\ninherits = \"dev\"\nthreads = 4\n",
+    )
+    prof_expect_failure(
+        &mut checker,
+        &run34(&List<String>.from(["build".to_string(), bad_key])),
+        1,
+        "not a profile setting",
+        "an unknown profile setting",
+    )
+
+    let unwind = prof_package(
+        work_path.as_str(),
+        "unwind",
+        overflow_main,
+        "\n[profile.fast]\ninherits = \"dev\"\npanic = \"unwind\"\n",
+    )
+    prof_expect_failure(
+        &mut checker,
+        &run34(&List<String>.from(["build".to_string(), unwind])),
+        1,
+        "only strategy",
+        "`panic = \"unwind\"`",
+    )
+
+    let cycle = prof_package(
+        work_path.as_str(),
+        "cycle",
+        overflow_main,
+        "\n[profile.a]\ninherits = \"b\"\n\n[profile.b]\ninherits = \"a\"\n",
+    )
+    prof_expect_failure(
+        &mut checker,
+        &run34(&List<String>.from(["build".to_string(), cycle, "--profile".to_string(), "a".to_string()])),
+        1,
+        "cycle",
+        "an inheritance cycle",
+    )
+
+    let narrowed = prof_package(
+        work_path.as_str(),
+        "narrowed",
+        overflow_main,
+        "\n[profile.fast]\ninherits = \"dev\"\n\n[profile.fast.package.other]\nopt-level = 3\n",
+    )
+    prof_expect_failure(
+        &mut checker,
+        &run34(
+            &List<String>.from(["build".to_string(), narrowed, "--profile".to_string(), "fast".to_string()]),
+        ),
+        1,
+        "setting of the whole build",
+        "a per-package opt-level",
+    )
+
+    let no_parent = prof_package(work_path.as_str(), "noparent", overflow_main, "\n[profile.fast]\nopt-level = 3\n")
+    prof_expect_failure(
+        &mut checker,
+        &run34(
+            &List<String>.from(["build".to_string(), no_parent, "--profile".to_string(), "fast".to_string()]),
+        ),
+        1,
+        "inherits",
+        "a custom profile without a parent",
+    )
+
+    let help_result = run34(&List<String>.from(["build".to_string(), "--help".to_string()]))
+    let help_text = out34(&help_result)
+    checker.check(help_text.contains("--profile <name>"), "`carrot build --help` does not document `--profile`")
+    checker.check(help_text.contains("-O <n>"), "`carrot build --help` does not document `-O`")
+
+    println("check_profiles: {} checks", checker.checks)
+    report_problems(&checker.problems, true)
+}
+
+// ---- check_bench ----------------------------------------------------------------------------------
+
+fn bench_stats_line_ok(line: str): bool {
+    if !line.ends_with(" outliers)") {
+        return false
+    }
+    let mean_at = match line.find_str(" (mean ") {
+        Option.Some(at) => at,
+        Option.None => return false,
+    }
+    let head = line.get(0, mean_at).unwrap().to_string()
+    let mut colon_at: usize = 0
+    let mut colon_found = false
+    {
+        let mut scan: usize = 0
+        while scan < head.len() {
+            if head.as_bytes()[scan] == 58 && scan + 1 < head.len() && head.as_bytes()[scan + 1] == 32 {
+                colon_at = scan
+                colon_found = true
+            }
+            scan = scan + 1
+        }
+    }
+    if !colon_found {
+        return false
+    }
+    if colon_at == 0 {
+        return false
+    }
+    let rest = head.get(colon_at + 2, head.len()).unwrap().to_string()
+    let space_at = match rest.find(' ') {
+        Option.Some(at) => at,
+        Option.None => return false,
+    }
+    let median_text = rest.get(0, space_at).unwrap().to_string()
+    let unit = rest.get(space_at + 1, rest.len()).unwrap().to_string()
+    if !(unit.as_str() == "ns" || unit.as_str() == "us" || unit.as_str() == "ms" || unit.as_str() == "s") {
+        return false
+    }
+    let mut digits_ok = median_text.len() > 0
+    for b in median_text.bytes() {
+        if !(b >= 48 && b <= 57 || b == 46) {
+            digits_ok = false
+        }
+    }
+    if !digits_ok {
+        return false
+    }
+    let tail = line.get(mean_at + " (mean ".len(), line.len()).unwrap().to_string()
+    if !tail.contains(", ci 95% ") || !tail.contains(", mad ") {
+        return false
+    }
+    true
+}
+
+fn bench_run(carrot: str, work: str, target: str, args: &List<String>): (Option<i32>, String, String) {
+    let mut full = List<String>.from(["bench".to_string(), target.to_string()])
+    for a in args.iter() {
+        full.push(a.clone())
+    }
+    let result = run_command(carrot, &full, work, &List<String>.new(), "", 1800)
+    (result.code, strip_cr_rstrip34(result.stdout.as_str()), strip_cr_rstrip34(result.stderr.as_str()))
+}
+
+fn strip_cr_rstrip34(text: str): String {
+    let text2 = strip_cr(text)
+    let mut end = text2.len()
+    while end > 0 && text2.as_bytes()[end - 1] == 10 {
+        end = end - 1
+    }
+    text2.get(0, end).unwrap().to_string()
+}
+
+fn json_events34(out_text: str): List<Json> {
+    let mut events = List<Json>.new()
+    for line in text_lines(out_text) {
+        if line.len() == 0 {
+            continue
+        }
+        match parse_json(line.as_str()) {
+            Option.Some(value) => { events.push(value) }
+            Option.None => {}
+        }
+    }
+    events
+}
+
+fn json_field34(event: &Json, key: str): Option<Json> {
+    event.get(key)
+}
+
+fn json_str34(event: &Json, key: str): String {
+    match event.get(key) {
+        Option.Some(v) => match v.as_str() {
+            Option.Some(s) => s,
+            Option.None => String.new(),
+        }
+        Option.None => String.new(),
+    }
+}
+
+fn json_i64_of(value: &Json): i64 {
+    match value.as_int() {
+        Option.Some(n) => n,
+        Option.None => match value.as_str() {
+            Option.Some(_) => -999,
+            Option.None => -1,
+        }
+    }
+}
+
+fn json_is_float34(value: &Json): bool {
+    let shown = value.show()
+    if shown.len() == 0 {
+        return false
+    }
+    let first = shown.as_bytes()[0]
+    if !(first >= 48 && first <= 57 || first == 45) {
+        return false
+    }
+    shown.contains(".") || shown.contains("e") || shown.contains("E")
+}
+
+/// `check_bench` (issues #251, #653-#655): `carrot bench` measurement, formats, selection, baselines.
+fn check_bench(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit34(root.as_str())
+    let fixtures = format("{}/tests/bench", root)
+    let mut checker = Checker.new()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+
+    for name in ["basic", "panics", "hangs", "broken", "deps"] {
+        copy_library(format("{}/{}", fixtures, name).as_str(), format("{}/{}", work_path, name).as_str())
+    }
+    let _ = fs.copy_file(format("{}/single.ct", fixtures).as_str(), format("{}/single.ct", work_path).as_str())
+    let basic = format("{}/basic", work_path)
+    let small = List<String>.from(
+        [
+            "--warmup".to_string(),
+            "30".to_string(),
+            "--sample-count".to_string(),
+            "5".to_string(),
+            "--sample-time".to_string(),
+            "5".to_string(),
+        ],
+    )
+
+    let (status, out_text, err_text) = bench_run(carrot.as_str(), work_path.as_str(), basic.as_str(), &small)
+    checker.check(
+        status == Option.Some(0),
+        format("the basic run failed: exit {}\n{}", code34(status), err_text).as_str(),
+    )
+    let mut stats = List<String>.new()
+    for line in text_lines(out_text.as_str()) {
+        if bench_stats_line_ok(line.as_str()) {
+            stats.push(line.clone())
+        }
+    }
+    checker.check(
+        stats.len() == 4,
+        format("the run printed {} statistics lines, expected 4:\n{}", stats.len(), out_text).as_str(),
+    )
+    let mut has_counts = false
+    for line in stats.iter() {
+        if line.starts_with("counts: ") {
+            has_counts = true
+        }
+    }
+    checker.check(has_counts, format("a statistics line does not name its bench:\n{}", out_text).as_str())
+    checker.check(
+        out_text.contains("bench result: 4 measured, 0 failed"),
+        format("the summary does not count every bench:\n{}", out_text).as_str(),
+    )
+    checker.check(!out_text.contains("FAIL"), format("a passing bench was reported as failed:\n{}", out_text).as_str())
+    checker.check(!out_text.contains("never runs in bench mode"), "the package's main ran in bench mode")
+    checker.check(!out_text.contains("a chatty bench prints"), "a passing bench's stdout was printed without --verbose")
+
+    {
+        let mut vargs = small.clone()
+        vargs.push("--verbose".to_string())
+        let (status2, out2, err2) = bench_run(carrot.as_str(), work_path.as_str(), basic.as_str(), &vargs)
+        checker.check(
+            status2 == Option.Some(0),
+            format("`--verbose` failed: exit {}\n{}", code34(status2), err2).as_str(),
+        )
+        checker.check(
+            out2.contains("---- bench \"chatty\" stdout ----") && out2.contains("a chatty bench prints"),
+            format("`--verbose` does not print the captured output:\n{}", out2).as_str(),
+        )
+    }
+
+    {
+        let mut jargs = small.clone()
+        jargs.push("--format".to_string())
+        jargs.push("json".to_string())
+        let (status3, out3, err3) = bench_run(carrot.as_str(), work_path.as_str(), basic.as_str(), &jargs)
+        let events = json_events34(out3.as_str())
+        let mut finished = List<Json>.new()
+        let mut started_list = List<Json>.new()
+        let mut summary_list = List<Json>.new()
+        let mut order = List<String>.new()
+        for event in events.iter() {
+            let kind = json_str34(&event, "event")
+            if kind.as_str() == "bench_finished" {
+                finished.push(event.clone())
+            } else if kind.as_str() == "suite_started" {
+                started_list.push(event.clone())
+            } else if kind.as_str() == "suite_finished" {
+                summary_list.push(event.clone())
+            } else if kind.as_str() == "bench_started" {
+                order.push(json_str34(&event, "name"))
+            }
+        }
+        checker.check(
+            status3 == Option.Some(0) && finished.len() == 4,
+            format("the JSON stream did not finish four benches: exit {}\n{}", code34(status3), err3).as_str(),
+        )
+        for event in finished.iter() {
+            let name = json_str34(&event, "name")
+            let samples = match event.get("samples") {
+                Option.Some(v) => match v.as_list() {
+                    Option.Some(items) => items,
+                    Option.None => List<Json>.new(),
+                }
+                Option.None => List<Json>.new(),
+            }
+            let mut samples_is_list = false
+            match event.get("samples") {
+                Option.Some(v) => match v.as_list() {
+                    Option.Some(_) => { samples_is_list = true }
+                    Option.None => {}
+                }
+                Option.None => {}
+            }
+            checker.check(
+                samples_is_list && samples.len() == 5,
+                format("{}: the event lists {} samples", name, samples.len()).as_str(),
+            )
+            let iters_ok = match event.get("iters") {
+                Option.Some(v) => json_i64_of(&v) >= 1,
+                Option.None => false,
+            }
+            checker.check(iters_ok, format("{}: the event has no iterations", name).as_str())
+            let mut totals_ok = true
+            for total in samples.iter() {
+                let bad = match total.as_int() {
+                    Option.Some(n) => n <= 0,
+                    Option.None => true,
+                }
+                if bad {
+                    totals_ok = false
+                }
+            }
+            checker.check(totals_ok, format("{}: a sample total is not a positive integer", name).as_str())
+            for field in ["median_ns", "mean_ns", "ci_low_ns", "ci_high_ns", "mad_ns"] {
+                let mut field_ok = false
+                match event.get(field) {
+                    Option.Some(v) => { field_ok = json_is_float34(&v) }
+                    Option.None => {}
+                }
+                checker.check(field_ok, format("{}: the event lacks {}", name, field).as_str())
+            }
+            let outliers_ok = match event.get("outliers") {
+                Option.Some(v) => json_i64_of(&v) <= samples.len() as i64,
+                Option.None => false,
+            }
+            checker.check(outliers_ok, format("{}: more outliers than samples", name).as_str())
+            let mut reason_none = true
+            match event.get("reason") {
+                Option.Some(Json.Null) => {}
+                Option.Some(_) => { reason_none = false }
+                Option.None => {}
+            }
+            checker.check(reason_none, format("{}: a passing bench carries a reason", name).as_str())
+            checker.check(
+                event.get("stdout").is_none() && event.get("stderr").is_none(),
+                format("{}: a passing bench carries captured output", name).as_str(),
+            )
+        }
+        checker.check(
+            started_list.len() == 1 && json_i64_of(&started_list[0].get("version").unwrap_or(Json.Null)) == 1,
+            "no versioned suite_started event",
+        )
+        checker.check(
+            started_list.len() == 1 && json_i64_of(&started_list[0].get("bench_count").unwrap_or(Json.Null)) == 4,
+            "suite_started does not count the benches",
+        )
+        checker.check(
+            summary_list.len() == 1
+                && json_i64_of(&summary_list[0].get("measured").unwrap_or(Json.Null)) == 4
+                && json_i64_of(&summary_list[0].get("failed").unwrap_or(Json.Null)) == 0,
+            format("the JSON summary disagrees with the run: {:?}", summary_list.len()).as_str(),
+        )
+        checker.check(
+            order.len() == 4
+                && order[0].as_str() == "area"
+                && order[1].as_str() == "counts"
+                && order[2].as_str() == "empty body"
+                && order[3].as_str() == "chatty",
+            format("the benches are not reported in discovery order: {:?}", order).as_str(),
+        )
+    }
+
+    {
+        let mut targs = List<String>.from(["--timeout".to_string(), "30000".to_string()])
+        for a in small.iter() {
+            targs.push(a.clone())
+        }
+        let (status4, _, err4) = bench_run(carrot.as_str(), work_path.as_str(), basic.as_str(), &targs)
+        checker.check(
+            status4 == Option.Some(0),
+            format("a generous timeout failed the run: exit {}\n{}", code34(status4), err4).as_str(),
+        )
+    }
+
+    {
+        let (status5, out5, err5) = bench_run(
+            carrot.as_str(),
+            work_path.as_str(),
+            basic.as_str(),
+            &List<String>.from(["--list".to_string()]),
+        )
+        checker.check(status5 == Option.Some(0), format("`--list` failed: exit {}\n{}", code34(status5), err5).as_str())
+        let lines5 = text_lines(out5.as_str())
+        checker.check(
+            lines5.len() == 5
+                && lines5[0].as_str() == "geometry.shapes.area"
+                && lines5[1].as_str() == "counts"
+                && lines5[2].as_str() == "empty body"
+                && lines5[3].as_str() == "chatty"
+                && lines5[4].as_str() == "4 benches",
+            format("the human listing is not the four full paths and a count:\n{}", out5).as_str(),
+        )
+    }
+
+    {
+        let (status6, out6, err6) = bench_run(
+            carrot.as_str(),
+            work_path.as_str(),
+            basic.as_str(),
+            &List<String>.from(["--list".to_string(), "--format".to_string(), "json".to_string()]),
+        )
+        let rows = json_events34(out6.as_str())
+        checker.check(
+            status6 == Option.Some(0) && rows.len() == 4,
+            format("the JSON listing is not four objects: exit {}\n{}", code34(status6), err6).as_str(),
+        )
+        let mut paths = List<String>.new()
+        let mut area_module_ok = false
+        let mut area_site_ok = false
+        for row in rows.iter() {
+            let pth = json_str34(&row, "path")
+            paths.push(pth.clone())
+            if pth.as_str() == "geometry.shapes.area" {
+                area_module_ok =
+                    json_str34(&row, "module").as_str() == "geometry.shapes"
+                    && json_str34(&row, "name").as_str() == "area"
+                let line_no = match row.get("line") {
+                    Option.Some(v) => json_i64_of(&v),
+                    Option.None => -1,
+                }
+                area_site_ok = line_no == 2 && json_str34(&row, "file").ends_with("shapes.ct")
+            }
+        }
+        paths.sort()
+        checker.check(
+            paths.len() == 4
+                && paths[0].as_str() == "chatty"
+                && paths[1].as_str() == "counts"
+                && paths[2].as_str() == "empty body"
+                && paths[3].as_str() == "geometry.shapes.area",
+            format("the JSON listing paths are wrong: {:?}", paths).as_str(),
+        )
+        checker.check(area_module_ok, "the module path is wrong")
+        checker.check(area_site_ok, "the site is wrong")
+    }
+
+    {
+        let (s1, o1, _) = bench_run(
+            carrot.as_str(),
+            work_path.as_str(),
+            basic.as_str(),
+            &List<String>.from(["--list".to_string(), "geo".to_string()]),
+        )
+        let l1 = text_lines(o1.as_str())
+        checker.check(
+            s1 == Option.Some(0) && !l1.is_empty() && l1[0].as_str() == "geometry.shapes.area",
+            format("a positional filter did not select:\n{}", o1).as_str(),
+        )
+        checker.check(
+            o1.contains("1 bench") && o1.contains("3 filtered out"),
+            format("the filtered-out count is wrong:\n{}", o1).as_str(),
+        )
+
+        let (s2, o2, _) = bench_run(
+            carrot.as_str(),
+            work_path.as_str(),
+            basic.as_str(),
+            &List<String>.from(["--list".to_string(), "--exact".to_string(), "geometry.shapes.area".to_string()]),
+        )
+        checker.check(
+            s2 == Option.Some(0) && o2.contains("1 bench"),
+            format("`--exact` with the whole path did not select:\n{}", o2).as_str(),
+        )
+
+        let (s3, o3, _) = bench_run(
+            carrot.as_str(),
+            work_path.as_str(),
+            basic.as_str(),
+            &List<String>.from(["--list".to_string(), "--exact".to_string(), "geometry".to_string()]),
+        )
+        let l3 = text_lines(o3.as_str())
+        checker.check(
+            s3 == Option.Some(0) && !l3.is_empty() && l3[l3.len() - 1].as_str() == "0 benches, 4 filtered out",
+            format("`--exact` on a prefix selected:\n{}", o3).as_str(),
+        )
+
+        let (s4, o4, _) = bench_run(
+            carrot.as_str(),
+            work_path.as_str(),
+            basic.as_str(),
+            &List<String>.from(
+                [
+                    "--list".to_string(),
+                    "--skip".to_string(),
+                    "chatty".to_string(),
+                    "--skip".to_string(),
+                    "empty".to_string(),
+                ],
+            ),
+        )
+        let l4 = text_lines(o4.as_str())
+        checker.check(
+            s4 == Option.Some(0) && !l4.is_empty() && l4[l4.len() - 1].as_str() == "2 benches, 2 filtered out",
+            format("`--skip` did not remove:\n{}", o4).as_str(),
+        )
+
+        let (s5, o5, e5) = bench_run(
+            carrot.as_str(),
+            work_path.as_str(),
+            basic.as_str(),
+            &List<String>.from(["--list".to_string(), "no such bench".to_string()]),
+        )
+        let l5 = text_lines(o5.as_str())
+        checker.check(
+            s5 == Option.Some(0),
+            format("a filter that matches nothing must exit 0, got {}", code34(s5)).as_str(),
+        )
+        checker.check(
+            !l5.is_empty() && l5[l5.len() - 1].as_str() == "0 benches, 4 filtered out",
+            format("a no-match listing is wrong:\n{}", o5).as_str(),
+        )
+        checker.check(
+            e5.contains("no bench matches the filters"),
+            format("the no-match note did not go to stderr:\n{}", e5).as_str(),
+        )
+    }
+
+    {
+        let app = format("{}/deps/app", work_path)
+        let (s1, o1, e1) = bench_run(carrot.as_str(), work_path.as_str(), app.as_str(), &small)
+        checker.check(
+            s1 == Option.Some(0) && o1.contains("app bench:") && o1.contains("bench result: 1 measured, 0 failed"),
+            format("the default run did not measure only the entry package:\n{}", o1).as_str(),
+        )
+        let _ = e1
+        let mut pargs = small.clone()
+        pargs.push("-p".to_string())
+        pargs.push("lib".to_string())
+        let (s2, o2, _) = bench_run(carrot.as_str(), work_path.as_str(), app.as_str(), &pargs)
+        checker.check(
+            s2 == Option.Some(0) && o2.contains("lib bench:") && !o2.contains("app bench:"),
+            format("`-p lib` did not measure only the dependency:\n{}", o2).as_str(),
+        )
+        let mut wargs = small.clone()
+        wargs.push("--workspace".to_string())
+        let (s3, o3, _) = bench_run(carrot.as_str(), work_path.as_str(), app.as_str(), &wargs)
+        checker.check(
+            s3 == Option.Some(0) && o3.contains("app::app bench:") && o3.contains("lib::lib bench:"),
+            format("`--workspace` did not qualify both packages' benches:\n{}", o3).as_str(),
+        )
+        let (s4, _, e4) = bench_run(
+            carrot.as_str(),
+            work_path.as_str(),
+            app.as_str(),
+            &List<String>.from(["--list".to_string(), "-p".to_string(), "nope".to_string()]),
+        )
+        checker.check(
+            s4 == Option.Some(2) && e4.contains("no package named `nope`"),
+            format("an unknown package must be a usage error:\n{}", e4).as_str(),
+        )
+    }
+
+    {
+        let (s1, o1, _) = bench_run(
+            carrot.as_str(),
+            work_path.as_str(),
+            format("{}/panics", work_path).as_str(),
+            &small,
+        )
+        checker.check(
+            s1 == Option.Some(1),
+            format("a panicking bench must fail the run, got exit {}", code34(s1)).as_str(),
+        )
+        let ended = if platform_name().as_str() == "windows" {
+            "the bench aborted (exit code 3)"
+        } else {
+            "the bench was terminated by a signal"
+        }
+        checker.check(
+            o1.contains(format("FAIL panics on purpose: {}", ended).as_str()),
+            format("the panic was not reported:\n{}", o1).as_str(),
+        )
+        checker.check(
+            o1.contains("---- bench \"panics on purpose\" stderr ----") && o1.contains("panic: boom"),
+            format("the panic output was not captured:\n{}", o1).as_str(),
+        )
+        checker.check(
+            o1.contains("still measured:"),
+            format("a good bench next to a failure was not measured:\n{}", o1).as_str(),
+        )
+        checker.check(
+            o1.contains("bench result: 1 measured, 1 failed"),
+            format("the failure summary is wrong:\n{}", o1).as_str(),
+        )
+
+        let mut hargs = List<String>.from(["--timeout".to_string(), "2000".to_string()])
+        for a in small.iter() {
+            hargs.push(a.clone())
+        }
+        let (s2, o2, _) = bench_run(carrot.as_str(), work_path.as_str(), format("{}/hangs", work_path).as_str(), &hargs)
+        checker.check(
+            s2 == Option.Some(1),
+            format("a hanging bench must fail the run, got exit {}", code34(s2)).as_str(),
+        )
+        checker.check(
+            o2.contains("FAIL hangs: timed out after 2000 ms"),
+            format("the timeout was not reported:\n{}", o2).as_str(),
+        )
+        checker.check(
+            o2.contains("bench result: 0 measured, 1 failed"),
+            format("the timeout summary is wrong:\n{}", o2).as_str(),
+        )
+
+        let (s3, _, e3) = bench_run(
+            carrot.as_str(),
+            work_path.as_str(),
+            format("{}/broken", work_path).as_str(),
+            &List<String>.new(),
+        )
+        checker.check(
+            s3 == Option.Some(1),
+            format("a compile error must fail the run, got exit {}", code34(s3)).as_str(),
+        )
+        checker.check(
+            e3.contains("error[E0003]") && e3.contains("main.ct:4"),
+            format("the bench body error was not reported:\n{}", e3).as_str(),
+        )
+
+        let (s4, o4, e4) = bench_run(
+            carrot.as_str(),
+            work_path.as_str(),
+            format("{}/single.ct", work_path).as_str(),
+            &List<String>.from(["--list".to_string()]),
+        )
+        let l4 = text_lines(o4.as_str())
+        checker.check(
+            s4 == Option.Some(0) && !l4.is_empty() && l4[0].as_str() == "only bench",
+            format("a single-file target did not list:\n{}", e4).as_str(),
+        )
+    }
+
+    {
+        let mut sargs = small.clone()
+        sargs.push("--save-baseline".to_string())
+        sargs.push("nightly".to_string())
+        let (s1, _, e1) = bench_run(carrot.as_str(), work_path.as_str(), basic.as_str(), &sargs)
+        checker.check(s1 == Option.Some(0), format("saving a baseline failed: exit {}\n{}", code34(s1), e1).as_str())
+        let saved = format("{}/target/carrot/bench/nightly.json", basic)
+        checker.check(is_file(saved.as_str()), format("the baseline file was not written: {}", saved).as_str())
+        if is_file(saved.as_str()) {
+            match parse_json(read_text(saved.as_str()).as_str()) {
+                Option.Some(data) => {
+                    let version_ok = match data.get("version") {
+                        Option.Some(v) => json_i64_of(&v) == 1,
+                        Option.None => false,
+                    }
+                    checker.check(version_ok, "the baseline has no version 1")
+                    let mut bench_keys = List<String>.new()
+                    let mut entry_ok = false
+                    match data.get("benches") {
+                        Option.Some(v) => match v.as_list() {
+                            Option.Some(_) => {}
+                            Option.None => match v.get("geometry.shapes.area") {
+                                Option.Some(entry) => {
+                                    entry_ok =
+                                        entry.get("median_ns").is_some()
+                                        && entry.get("samples").is_some()
+                                        && entry.get("iters").is_some()
+                                }
+                                Option.None => {}
+                            }
+                        }
+                        Option.None => {}
+                    }
+                    match data.get("benches") {
+                        Option.Some(Json.Obj(members)) => {
+                            for m in members.iter() {
+                                bench_keys.push(m.key.clone())
+                            }
+                        }
+                        _ => {}
+                    }
+                    bench_keys.sort()
+                    checker.check(
+                        bench_keys.len() == 4
+                            && bench_keys[0].as_str() == "chatty"
+                            && bench_keys[1].as_str() == "counts"
+                            && bench_keys[2].as_str() == "empty body"
+                            && bench_keys[3].as_str() == "geometry.shapes.area",
+                        format("the baseline is keyed by the wrong paths: {:?}", bench_keys).as_str(),
+                    )
+                    checker.check(entry_ok, "the entry lacks its numbers")
+                }
+                Option.None => { checker.check(false, "the baseline file is not JSON") }
+            }
+        }
+
+        let mut bargs = small.clone()
+        bargs.push("--baseline".to_string())
+        bargs.push("nightly".to_string())
+        let (s2, o2, e2) = bench_run(carrot.as_str(), work_path.as_str(), basic.as_str(), &bargs)
+        checker.check(
+            s2 == Option.Some(0),
+            format("comparing with the fresh baseline failed: exit {}\n{}", code34(s2), e2).as_str(),
+        )
+        checker.check(
+            count_occurrences34(o2.as_str(), "baseline nightly:") == 4,
+            format("every bench needs its comparison line:\n{}", o2).as_str(),
+        )
+        checker.check(
+            !o2.contains("new (not in the baseline)"),
+            format("a saved bench was reported as new:\n{}", o2).as_str(),
+        )
+
+        let tiny_path = format("{}/target/carrot/bench/tiny.json", basic)
+        let tiny_text: str = embed("programs/bench_tiny.json")
+        write_text(tiny_path.as_str(), tiny_text)
+        let mut targs = small.clone()
+        for a in ["--baseline".to_string(), "tiny".to_string(), "--fail-on-regression".to_string(), "50".to_string()] {
+            targs.push(a.clone())
+        }
+        let (s3, o3, _) = bench_run(carrot.as_str(), work_path.as_str(), basic.as_str(), &targs)
+        checker.check(s3 == Option.Some(1), format("a regressed run must exit 1, got {}", code34(s3)).as_str())
+        checker.check(
+            count_occurrences34(o3.as_str(), "FAIL") == 1 && o3.contains("regressed over the baseline tiny"),
+            format("the regressions were not reported:\n{}", o3).as_str(),
+        )
+        checker.check(
+            o3.contains("bench result: 3 measured, 1 failed"),
+            format("the regression summary is wrong:\n{}", o3).as_str(),
+        )
+        checker.check(
+            o3.contains("new (not in the baseline)"),
+            format("the missing bench was not reported as new:\n{}", o3).as_str(),
+        )
+
+        let mut gargs = small
+        gargs.push("--baseline".to_string())
+        gargs.push("tiny".to_string())
+        let (s4, o4, _) = bench_run(carrot.as_str(), work_path.as_str(), basic.as_str(), &gargs)
+        checker.check(
+            s4 == Option.Some(0),
+            format("a regressed run without the gate must exit 0, got {}", code34(s4)).as_str(),
+        )
+        checker.check(
+            o4.contains("slower (beyond noise)") && !o4.contains("FAIL"),
+            format("the comparison wording is wrong:\n{}", o4).as_str(),
+        )
+
+        let (s5, _, e5) = bench_run(
+            carrot.as_str(),
+            work_path.as_str(),
+            basic.as_str(),
+            &List<String>.from(["--baseline".to_string(), "never-saved".to_string()]),
+        )
+        checker.check(
+            s5 == Option.Some(2) && e5.contains("no baseline named `never-saved`"),
+            format("a missing baseline must be exit 2:\n{}", e5).as_str(),
+        )
+
+        let wrong_json: str = embed("programs/bench_wrong.json")
+        write_text(format("{}/target/carrot/bench/wrong.json", basic).as_str(), wrong_json)
+        let (s6, _, e6) = bench_run(
+            carrot.as_str(),
+            work_path.as_str(),
+            basic.as_str(),
+            &List<String>.from(["--baseline".to_string(), "wrong".to_string()]),
+        )
+        checker.check(
+            s6 == Option.Some(2) && e6.contains("version 7"),
+            format("an unknown baseline version must be refused:\n{}", e6).as_str(),
+        )
+
+        let (s7, _, e7) = bench_run(
+            carrot.as_str(),
+            work_path.as_str(),
+            format("{}/single.ct", work_path).as_str(),
+            &List<String>.from(["--save-baseline".to_string(), "x".to_string()]),
+        )
+        checker.check(
+            s7 == Option.Some(2) && e7.contains("not a single file"),
+            format("a single-file baseline must be exit 2:\n{}", e7).as_str(),
+        )
+
+        let (s8, _, e8) = bench_run(
+            carrot.as_str(),
+            work_path.as_str(),
+            basic.as_str(),
+            &List<String>.from(["--fail-on-regression".to_string(), "5".to_string()]),
+        )
+        checker.check(
+            s8 == Option.Some(2) && e8.contains("needs `--baseline <name>`"),
+            format("the gate without a baseline must be exit 2:\n{}", e8).as_str(),
+        )
+    }
+
+    {
+        let started = Instant.now()
+        let (s1, o1, e1) = bench_run(
+            carrot.as_str(),
+            work_path.as_str(),
+            basic.as_str(),
+            &List<String>.from(["counts".to_string(), "--profile-time".to_string(), "1".to_string()]),
+        )
+        let took = started.elapsed().as_secs_f64()
+        checker.check(
+            s1 == Option.Some(0) && o1.as_str() == "profiled counts for 1 s",
+            format("the profile run is wrong:\n{}\n{}", o1, e1).as_str(),
+        )
+        checker.check(took >= 0.9, format("the profile run stopped early: {:.2}s", took).as_str())
+
+        let (s2, _, e2) = bench_run(
+            carrot.as_str(),
+            work_path.as_str(),
+            basic.as_str(),
+            &List<String>.from(["--profile-time".to_string(), "1".to_string()]),
+        )
+        checker.check(
+            s2 == Option.Some(2) && e2.contains("several benches"),
+            format("profiling several benches must be exit 2:\n{}", e2).as_str(),
+        )
+
+        let (s3, _, e3) = bench_run(
+            carrot.as_str(),
+            work_path.as_str(),
+            basic.as_str(),
+            &List<String>.from(["no such bench".to_string(), "--profile-time".to_string(), "1".to_string()]),
+        )
+        checker.check(
+            s3 == Option.Some(2) && e3.contains("no bench"),
+            format("profiling no bench must be exit 2:\n{}", e3).as_str(),
+        )
+
+        let (s4, _, _) = bench_run(
+            carrot.as_str(),
+            work_path.as_str(),
+            basic.as_str(),
+            &List<String>.from(["counts".to_string(), "--profile-time".to_string(), "0".to_string()]),
+        )
+        checker.check(s4 == Option.Some(2), format("a zero profile time must be exit 2, got {}", code34(s4)).as_str())
+    }
+
+    {
+        for spec in [
+            ("--save-baseline", "x"),
+            ("--baseline", "x"),
+            ("--fail-on-regression", "5"),
+            ("--profile-time", "1"),
+            ("--warmup", "10"),
+            ("--sample-count", "3"),
+            ("--sample-time", "2"),
+        ] {
+            let result = run_command(
+                carrot.as_str(),
+                &List<String>.from(["build".to_string(), basic.clone(), spec.0.to_string(), spec.1.to_string()]),
+                work_path.as_str(),
+                &List<String>.new(),
+                "",
+                1800,
+            )
+            checker.check(
+                result.code == Option.Some(2) && err34(&result).contains("only valid for `carrot bench`"),
+                format("`carrot build {} {}` was not rejected", spec.0, spec.1).as_str(),
+            )
+        }
+        let test_result = run_command(
+            carrot.as_str(),
+            &List<String>.from(["test".to_string(), basic.clone(), "--warmup".to_string(), "10".to_string()]),
+            work_path.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        checker.check(
+            test_result.code == Option.Some(2) && err34(&test_result).contains("only valid for `carrot bench`"),
+            "`carrot test --warmup` was not rejected",
+        )
+
+        for option in ["--ignored", "--failed", "--shard 1/2", "--junit out.xml", "--slow-threshold 5"] {
+            let mut args = List<String>.from(["bench".to_string(), basic.clone()])
+            for part in option.split(" ") {
+                args.push(part.to_string())
+            }
+            let result = run_command(carrot.as_str(), &args, work_path.as_str(), &List<String>.new(), "", 1800)
+            checker.check(
+                result.code == Option.Some(2) && err34(&result).contains("only valid for `carrot test`"),
+                format("`carrot bench {}` was not rejected", option).as_str(),
+            )
+        }
+        for option in ["--exact", "--skip x", "--format json", "--timeout 100"] {
+            let mut args = List<String>.from(["bench".to_string(), "--list".to_string(), basic.clone()])
+            for part in option.split(" ") {
+                args.push(part.to_string())
+            }
+            let result = run_command(carrot.as_str(), &args, work_path.as_str(), &List<String>.new(), "", 1800)
+            checker.check(
+                result.code == Option.Some(0),
+                format("`carrot bench --list {}` was rejected:\n{}", option, err34(&result)).as_str(),
+            )
+        }
+
+        for spec in [
+            ("--sample-count", "0"),
+            ("--warmup", "soon"),
+            ("--profile-time", "-1"),
+            ("--fail-on-regression", "-2"),
+        ] {
+            let result = run_command(
+                carrot.as_str(),
+                &List<String>.from(["bench".to_string(), basic.clone(), spec.0.to_string(), spec.1.to_string()]),
+                work_path.as_str(),
+                &List<String>.new(),
+                "",
+                1800,
+            )
+            checker.check(
+                result.code == Option.Some(2),
+                format("`carrot bench {} {}` was not rejected", spec.0, spec.1).as_str(),
+            )
+        }
+
+        let dd_result = run_command(
+            carrot.as_str(),
+            &List<String>.from(["bench".to_string(), basic.clone(), "--".to_string(), "an argument".to_string()]),
+            work_path.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        checker.check(
+            dd_result.code == Option.Some(2) && err34(&dd_result).contains("no program arguments"),
+            "`carrot bench -- <args>` was not rejected",
+        )
+
+        let plain = run_command(
+            carrot.as_str(),
+            &List<String>.from(["bench".to_string(), "--list".to_string(), basic.clone()]),
+            work_path.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        let released = run_command(
+            carrot.as_str(),
+            &List<String>.from(["bench".to_string(), "--list".to_string(), basic, "--release".to_string()]),
+            work_path.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        checker.check(plain.code == Option.Some(0) && released.code == Option.Some(0), "`--release` was not accepted")
+        checker.check(plain.stdout.as_str() == released.stdout.as_str(), "`--release` changed the bench build")
+    }
+
+    println("Checked {} bench behaviors", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+fn count_occurrences34(text: str, needle: str): i64 {
+    let mut count: i64 = 0
+    let mut from: usize = 0
+    loop {
+        if from >= text.len() {
+            break
+        }
+        let slice = text.get(from, text.len()).unwrap().to_string()
+        match slice.find_str(needle) {
+            Option.Some(off) => {
+                count = count + 1
+                from = from + off + needle.len()
+            }
+            Option.None => break,
+        }
+    }
+    count
+}

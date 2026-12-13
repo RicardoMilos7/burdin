@@ -26,14 +26,14 @@ ones last; `carrot commands` lists every command alphabetically):
 | `refactor` | extract, inline, change a signature, or move an item | `spec/refactor.md` |
 | `doc` | generate documentation as a site, JSON, or a coverage report, and serve the site with `--serve` | `spec/doc.md` |
 | `std` | serve the standard library's documentation on localhost | `spec/doc.md`, DC27 |
-| `new` | create a package directory (`--lib` or `--bin`) | `tests/check_new.py` |
-| `init` | write a package into an existing directory | `tests/check_new.py` |
+| `new` | create a package directory (`--lib` or `--bin`) | `carrot_test_driver check_new` |
+| `init` | write a package into an existing directory | `carrot_test_driver check_new` |
 | `add` | add a path, git, or official dependency and update `carrot.lock` | `spec/packages.md` |
 | `remove` | remove a dependency from `carrot.toml` and update `carrot.lock` | `spec/packages.md`, PKG55 |
 | `clean` | remove a package's build output, and with `--cache` the caches | `spec/packages.md`, PKG19 |
 | `package` | write the package's reproducible archive to `target/package` | `spec/packages.md`, PKG20-PKG22 |
 | `vendor` | copy the git dependencies into `vendor/` for offline builds | `spec/packages.md`, PKG23-PKG24 |
-| `install` | build and install a package's binary targets into `<root>/bin` | `spec/packages.md`, `tests/check_install.py` |
+| `install` | build and install a package's binary targets into `<root>/bin` | `spec/packages.md`, `carrot_test_driver check_install` |
 | `update` | update one or all dependencies in `carrot.lock` within their requirements | `spec/packages.md`, PKG44 |
 | `tree` | print the dependency tree of a package | `spec/packages.md`, PKG45 |
 | `metadata` | emit machine-readable JSON metadata for editors and tooling | `spec/packages.md`, PKG46 |
@@ -270,6 +270,6 @@ Tests: `crates/carrot_driver/tests/build_tool_issues.rs` (`target_selection_flag
   option, `new`'s page is golden, `--out` writes one file per page, and groff accepts them without warnings
   (BT9).
 
-`tests/check_verbosity.py` checks BT8 with the fixture packages under `tests/verbosity/`: the quiet output of a
+`carrot_test_driver check_verbosity` checks BT8 with the fixture packages under `tests/verbosity/`: the quiet output of a
 warning-only package and of a failing one (golden text under `tests/verbosity/golden/`), in every format; the phases
 and the codegen units of `-v` with `-j 1` and `-j 8`; the cached-executable line; and the usage errors.

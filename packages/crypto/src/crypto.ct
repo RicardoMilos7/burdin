@@ -47,7 +47,7 @@ use util.{constant_time_eq, random_bytes, wipe, xor_bytes}
 
 // The `crypto` package end to end (issue #266): a hash, a MAC, a key derivation, authenticated encryption, a key
 // agreement, a signature, and the errors, through the public surface only. The known-answer vectors are in
-// tests/crypto and are checked by tests/check_crypto.py; this case shows the calls a program makes.
+// tests/crypto and are checked by carrot_test_driver check_crypto; this case shows the calls a program makes.
 
 priv fn filled(n: usize, start: u8): List<u8> {
     let mut out = List<u8>.new()

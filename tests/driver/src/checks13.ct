@@ -1,0 +1,485 @@
+use std.fs
+
+// Fixture-package checks, seventh batch (issue #1446): crypto, math. Both build the committed
+// runner program from tests/<pkg>/runner/src/main.ct against a copy of packages/ and run it over
+// the known-answer fixtures.
+
+use harness.{head_text, is_file, read_text, repo_root, strip_cr, temp_dir, text_lines, write_text}
+use pkgcheck.PackageCheck
+
+fn kat_report_ok(last_line: str): bool {
+    // `cases=<digits> failures=0` exactly.
+    if !last_line.starts_with("cases=") {
+        return false
+    }
+    let rest = last_line.get(6, last_line.len()).unwrap()
+    let mut i: usize = 0
+    while i < rest.len() && rest.as_bytes()[i] >= 48 && rest.as_bytes()[i] <= 57 {
+        i = i + 1
+    }
+    if i == 0 {
+        return false
+    }
+    rest.get(i, rest.len()).unwrap().as_str() == " failures=0"
+}
+
+fn ok_names(report_lines: &List<String>): List<String> {
+    let mut out = List<String>.new()
+    for line in report_lines.iter() {
+        if line.ends_with(": ok") {
+            out.push(line.get(0, line.len() - 4).unwrap().to_string())
+        }
+    }
+    out
+}
+
+fn fail_lines(report_lines: &List<String>, limit: usize): String {
+    let mut out = List<String>.new()
+    for line in report_lines.iter() {
+        if line.contains("FAIL") && out.len() < limit {
+            out.push(line.clone())
+        }
+    }
+    if out.is_empty() && !report_lines.is_empty() {
+        out.push(report_lines[report_lines.len() - 1].clone())
+    }
+    format("[{}]", out.join(", "))
+}
+
+fn manifest_checks(c: &mut PackageCheck, root: str, pkg: str) {
+    let manifest_text = read_text(format("{}/packages/{}/carrot.toml", root, pkg).as_str())
+    let mut has_name = false
+    let mut has_version = false
+    for line in text_lines(manifest_text.as_str()) {
+        if line.as_str() == format("name = \"{}\"", pkg).as_str() {
+            has_name = true
+        }
+        if line.starts_with("version = \"") && line.ends_with("\"") && line.len() > 11 {
+            let inner = line.get(11, line.len() - 1).unwrap().to_string()
+            let mut digits = 0
+            let mut dots = 0
+            let mut ok = true
+            for b in inner.bytes() {
+                if b >= 48 && b <= 57 {
+                    digits = digits + 1
+                } else if b == 46 {
+                    if digits == 0 {
+                        ok = false
+                    }
+                    dots = dots + 1
+                    digits = 0
+                } else {
+                    ok = false
+                }
+            }
+            if ok && dots == 2 && digits > 0 {
+                has_version = true
+            }
+        }
+    }
+    c.check(has_name, format("packages/{} does not declare `name = \"{}\"", pkg, pkg).as_str())
+    c.check(has_version, format("packages/{} has no version", pkg).as_str())
+}
+
+fn known_answers_crypto(): List<(String, String, i64)> {
+    let mut out = List<(String, String, i64)>.new()
+    for algorithm in [
+        "md5",
+        "sha1",
+        "sha224",
+        "sha256",
+        "sha384",
+        "sha512",
+        "sha3_224",
+        "sha3_256",
+        "sha3_384",
+        "sha3_512",
+    ] {
+        out.push((format("hash/{}.kat", algorithm), "hash".to_string(), 11))
+        out.push((format("hmac/{}.kat", algorithm), "hmac".to_string(), 11))
+    }
+    out.push(("hash/sha256_million.kat".to_string(), "hash".to_string(), 1))
+    out.push(("hash/shake.kat".to_string(), "shake".to_string(), 18))
+    for algorithm in ["sha1", "sha256", "sha384", "sha512", "sha3_256"] {
+        out.push((format("hkdf/{}.kat", algorithm), "hkdf".to_string(), 5))
+        out.push((format("pbkdf2/{}.kat", algorithm), "pbkdf2".to_string(), 6))
+    }
+    for entry in [
+        ("chacha20/rfc8439.kat", "chacha20", 1),
+        ("chacha20/derived.kat", "chacha20", 18),
+        ("chacha20/hchacha20.kat", "hchacha20", 1),
+        ("poly1305/rfc8439.kat", "poly1305", 1),
+        ("poly1305/derived.kat", "poly1305", 11),
+        ("aead/chacha20poly1305.kat", "aead", 17),
+        ("aead/xchacha20poly1305.kat", "aead", 16),
+        ("aead/aesgcm.kat", "aead", 50),
+        ("aes/ecb.kat", "aes_ecb", 3),
+        ("aes/ctr.kat", "aes_ctr", 26),
+        ("aes/cbc.kat", "aes_cbc", 25),
+        ("x25519/dh.kat", "x25519_dh", 8),
+        ("x25519/public.kat", "x25519_public", 6),
+        ("ed25519/sign.kat", "ed25519", 18),
+        ("errors/scenarios.kat", "errors", 28),
+    ] {
+        out.push((entry.0.to_string(), entry.1.to_string(), entry.2 as i64))
+    }
+    sort_kat_entries(&mut out)
+    out
+}
+
+fn sort_kat_entries(entries: &mut List<(String, String, i64)>) {
+    let mut i: usize = 1
+    while i < entries.len() {
+        let mut j = i
+        while j > 0 {
+            let left = entries[j - 1].0.clone()
+            let right = entries[j].0.clone()
+            if left.as_str() <= right.as_str() {
+                break
+            }
+            let tmp = entries[j - 1].clone()
+            entries[j - 1] = entries[j].clone()
+            entries[j] = tmp
+            j = j - 1
+        }
+        i = i + 1
+    }
+}
+
+fn on_disk_kats(fixtures: str): List<String> {
+    let mut out = List<String>.new()
+    match fs.walk(fixtures) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                if entry.ends_with(".kat") {
+                    out.push(entry.replace("\\", "/"))
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    out.sort()
+    out
+}
+
+fn diff_sorted(a: &List<String>, b: &List<String>): List<String> {
+    let mut out = List<String>.new()
+    for item in a.iter() {
+        if !b.contains(&item) && !out.contains(&item) {
+            out.push(item.clone())
+        }
+    }
+    out
+}
+
+/// `check_crypto` (issue #549-era fixture check).
+fn check_crypto(_args: &List<String>): i32 {
+    let root = repo_root()
+    let fixtures = format("{}/tests/crypto", root)
+    let program = read_text(format("{}/runner/src/main.ct", fixtures).as_str())
+    let mut c = PackageCheck.new_with_driver("crypto", program.as_str(), "", "cryptokat")
+    manifest_checks(&mut c, root.as_str(), "crypto")
+    c.check(is_file(format("{}/packages/crypto/src/crypto.ct", root).as_str()), "packages/crypto has no src/crypto.ct")
+    let readme = format("{}/packages/crypto/README.md", root)
+    let readme_text = read_text(readme.as_str())
+    c.check(
+        is_file(readme.as_str()) && readme_text.contains("use crypto"),
+        "packages/crypto/README.md is missing or does not show `use crypto`",
+    )
+    c.check(
+        is_file(readme.as_str()) && readme_text.to_ascii_lowercase().contains("experiment"),
+        "packages/crypto/README.md does not say that the package is an experiment, not a security claim",
+    )
+    let known = known_answers_crypto()
+    let mut known_rels = List<String>.new()
+    for entry in known.iter() {
+        known_rels.push(entry.0.clone())
+    }
+    let on_disk = on_disk_kats(fixtures.as_str())
+    let only_disk = diff_sorted(&on_disk, &known_rels)
+    let only_here = diff_sorted(&known_rels, &on_disk)
+    c.check(
+        only_disk.is_empty() && only_here.is_empty(),
+        format(
+            "tests/crypto fixtures and this script disagree: only on disk [{}], only here [{}]",
+            only_disk.join(", "),
+            only_here.join(", "),
+        ).as_str(),
+    )
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    if c.build_driver(work_path.as_str()) {
+        let mut total: i64 = 0
+        for entry in known.iter() {
+            let relative = entry.0.clone()
+            let fixture_path = format("{}/{}", fixtures, relative)
+            let mut lines = List<String>.new()
+            for raw in text_lines(read_text(fixture_path.as_str()).as_str()) {
+                if raw.trim().len() > 0 {
+                    lines.push(raw.clone())
+                }
+            }
+            c.check(
+                lines.len() as i64 >= entry.2,
+                format(
+                    "tests/crypto/{} has too few vectors ({}, want at least {})",
+                    relative,
+                    lines.len(),
+                    entry.2,
+                ).as_str(),
+            )
+            let args = List<String>.from([entry.1.clone(), fixture_path])
+            let result = c.run_driver(&args)
+            let printed = strip_cr(result.stdout.as_str())
+            c.check(
+                result.code == Option.Some(0),
+                format(
+                    "{} ended with status {}: {}",
+                    relative,
+                    code_of(result.code),
+                    head_text(strip_cr(result.stderr.as_str()).as_str(), 300),
+                ).as_str(),
+            )
+            let trimmed = printed.trim().to_string()
+            let report = if trimmed.len() > 0 { text_lines(trimmed.as_str()) } else { List<String>.new() }
+            let last_ok = !report.is_empty() && kat_report_ok(report[report.len() - 1].as_str())
+            c.check(last_ok, format("{}: {}", relative, fail_lines(&report, 3)).as_str())
+            let names = ok_names(&report)
+            for line in lines.iter() {
+                let vec_name = match line.find('|') {
+                    Option.Some(at) => line.get(0, at).unwrap().to_string(),
+                    Option.None => line.clone(),
+                }
+                c.check(names.contains(&vec_name), format("{}: vector `{}` did not pass", relative, vec_name).as_str())
+            }
+            total = total + lines.len() as i64
+        }
+        c.check(total >= 450, format("only {} known-answer vectors in all", total).as_str())
+        // The runner must notice a wrong vector.
+        let sha_lines = text_lines(read_text(format("{}/hash/sha256.kat", fixtures).as_str()).as_str())
+        let original = sha_lines[1].clone()
+        let (head, digest) = rpartition_pipe(original.as_str())
+        let flipped_first = if digest.starts_with("0") { "1" } else { "0" }
+        let flipped = format("{}{}", flipped_first, digest.get(1, digest.len()).unwrap())
+        let wrong = format("{}/wrong.kat", work_path)
+        write_text(wrong.as_str(), format("{}|{}\n", head, flipped).as_str())
+        let broken = c.run_driver(&List<String>.from(["hash".to_string(), wrong]))
+        let broken_out = strip_cr(broken.stdout.as_str())
+        c.check(
+            broken_out.contains("FAIL") && !broken_out.contains("failures=0"),
+            "the runner did not report a wrong digest",
+        )
+    }
+    c.check_lock_full("crypto")
+    c.finish("crypto package")
+}
+
+fn rpartition_pipe(line: str): (String, String) {
+    let mut last: i64 = -1
+    let mut i: usize = 0
+    while i < line.len() {
+        if line.as_bytes()[i] == 124 {
+            last = i as i64
+        }
+        i = i + 1
+    }
+    if last < 0 {
+        return (line.to_string(), String.new())
+    }
+    (
+        line.get(0, last as usize).unwrap().to_string(),
+        line.get((last as usize) + 1, line.len()).unwrap().to_string(),
+    )
+}
+
+fn code_of(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+/// `check_math` (issue #568-era fixture check).
+fn check_math(_args: &List<String>): i32 {
+    let root = repo_root()
+    let fixtures = format("{}/tests/math", root)
+    let program = read_text(format("{}/runner/src/main.ct", fixtures).as_str())
+    let mut c = PackageCheck.new_with_driver("math", program.as_str(), "", "mathkat")
+    manifest_checks(&mut c, root.as_str(), "math")
+    for module in ["math.ct", "num.ct", "special.ct", "stats.ct", "vector.ct", "matrix.ct", "dyn_matrix.ct"] {
+        c.check(
+            is_file(format("{}/packages/math/src/{}", root, module).as_str()),
+            format("packages/math has no src/{}", module).as_str(),
+        )
+    }
+    let readme = format("{}/packages/math/README.md", root)
+    c.check(
+        is_file(readme.as_str()) && read_text(readme.as_str()).contains("use math"),
+        "packages/math/README.md is missing or does not show `use math`",
+    )
+
+    let mut mentions_f32 = false
+    match fs.read_dir(format("{}/packages/math/src", root).as_str()) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                if entry.ends_with(".ct")
+                    && read_text(format("{}/packages/math/src/{}", root, entry).as_str()).contains("f32") {
+                    mentions_f32 = true
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    c.check(!mentions_f32, "packages/math mentions f32, which spec/math.md (MA1) leaves out")
+    // Every fixture file is accounted for. (The regenerate.py --check half of the Python check is
+    // not ported yet: it needs the 60-digit Decimal oracles in tests/math/regenerate.py.)
+    let known_names = List<String>.from(
+        [
+            "num.kat".to_string(),
+            "scalar.kat".to_string(),
+            "gamma.kat".to_string(),
+            "stats.kat".to_string(),
+            "vector.kat".to_string(),
+            "matrix.kat".to_string(),
+            "linalg.kat".to_string(),
+        ],
+    )
+    let mut on_disk = List<String>.new()
+    match fs.read_dir(fixtures.as_str()) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                if entry.ends_with(".kat") {
+                    on_disk.push(entry.clone())
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    on_disk.sort()
+    let mut same_set = on_disk.len() == known_names.len()
+    for name in known_names.iter() {
+        if !on_disk.contains(&name) {
+            same_set = false
+        }
+    }
+    let only_disk = diff_sorted(&on_disk, &known_names)
+    let only_here = diff_sorted(&known_names, &on_disk)
+    c.check(
+        same_set,
+        format(
+            "tests/math fixtures and this script disagree: only on disk [{}], only here [{}]",
+            only_disk.join(", "),
+            only_here.join(", "),
+        ).as_str(),
+    )
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    if c.build_driver(work_path.as_str()) {
+        let mut total: i64 = 0
+        for entry in [
+            ("num.kat", "num", 2000),
+            ("scalar.kat", "float", 15),
+            ("gamma.kat", "float", 40),
+            ("stats.kat", "stats", 100),
+            ("vector.kat", "vector", 50),
+            ("matrix.kat", "fixed", 40),
+            ("linalg.kat", "dyn", 80),
+        ] {
+            let fixture_path = format("{}/{}", fixtures, entry.0)
+            let fixture_text = read_text(fixture_path.as_str())
+            let mut lines = List<String>.new()
+            for raw in text_lines(fixture_text.as_str()) {
+                if raw.trim().len() > 0 && !raw.starts_with("#") {
+                    lines.push(raw.clone())
+                }
+            }
+            c.check(
+                lines.len() as i64 >= entry.2 as i64,
+                format(
+                    "tests/math/{} has too few cases ({}, want at least {})",
+                    entry.0,
+                    lines.len(),
+                    entry.2,
+                ).as_str(),
+            )
+            let args = List<String>.from([entry.1.to_string(), fixture_path])
+            let result = c.run_driver(&args)
+            let printed = strip_cr(result.stdout.as_str())
+            c.check(
+                result.code == Option.Some(0),
+                format(
+                    "{} ended with status {}: {}",
+                    entry.0,
+                    code_of(result.code),
+                    head_text(strip_cr(result.stderr.as_str()).as_str(), 300),
+                ).as_str(),
+            )
+            let trimmed = printed.trim().to_string()
+            let report = if trimmed.len() > 0 { text_lines(trimmed.as_str()) } else { List<String>.new() }
+            let last_ok = !report.is_empty() && kat_report_ok(report[report.len() - 1].as_str())
+            c.check(last_ok, format("{}: {}", entry.0, fail_lines(&report, 5)).as_str())
+            let passed = ok_names(&report)
+            for line in lines.iter() {
+                let case_name = match line.find('|') {
+                    Option.Some(at) => line.get(0, at).unwrap().to_string(),
+                    Option.None => line.clone(),
+                }
+                c.check(passed.contains(&case_name), format("{}: case `{}` did not pass", entry.0, case_name).as_str())
+            }
+            total = total + lines.len() as i64
+        }
+        c.check(total >= 2400, format("only {} known-answer cases in all", total).as_str())
+        // The runner must notice a wrong answer.
+        let num_lines = text_lines(read_text(format("{}/num.kat", fixtures).as_str()).as_str())
+        let mut gcd_line = String.new()
+        for raw in num_lines.iter() {
+            if raw.starts_with("gcd_12_18|") {
+                gcd_line = raw.clone()
+                break
+            }
+        }
+        let (head, expected) = rpartition_pipe(gcd_line.as_str())
+        let wrong_value = parse_i64_of(expected.as_str()) + 1
+        let wrong = format("{}/wrong.kat", work_path)
+        write_text(wrong.as_str(), format("{}|{}\n", head, wrong_value).as_str())
+        let broken = c.run_driver(&List<String>.from(["num".to_string(), wrong]))
+        c.check(
+            strip_cr(broken.stdout.as_str()).contains("FAIL")
+                && !strip_cr(broken.stdout.as_str()).contains("failures=0"),
+            "the runner did not report a wrong gcd",
+        )
+        let gamma_lines = text_lines(read_text(format("{}/gamma.kat", fixtures).as_str()).as_str())
+        let mut gamma_line = String.new()
+        for raw in gamma_lines.iter() {
+            if raw.starts_with("gamma_5.0|") {
+                gamma_line = raw.clone()
+                break
+            }
+        }
+        let (ghead, gexpected) = rpartition_pipe(gamma_line.as_str())
+        let wrong_float = parse_f64_of(gexpected.as_str()) * 1.001
+        let wrong_float_path = format("{}/wrong_float.kat", work_path)
+        write_text(wrong_float_path.as_str(), format("{}|{}\n", ghead, wrong_float).as_str())
+        let broken_float = c.run_driver(&List<String>.from(["float".to_string(), wrong_float_path]))
+        c.check(
+            strip_cr(broken_float.stdout.as_str()).contains("FAIL"),
+            "the runner did not report a gamma that is 0.1% off",
+        )
+    }
+    c.check_lock_full("math")
+    c.finish("math package")
+}
+
+fn parse_i64_of(text: str): i64 {
+    match i64.parse(text.trim()) {
+        Result.Ok(v) => v,
+        Result.Err(_) => 0,
+    }
+}
+
+fn parse_f64_of(text: str): f64 {
+    match f64.parse(text.trim()) {
+        Result.Ok(v) => v,
+        Result.Err(_) => 0.0,
+    }
+}

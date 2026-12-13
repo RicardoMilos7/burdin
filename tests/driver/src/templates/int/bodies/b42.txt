@@ -1,0 +1,9 @@
+
+if self <= 1 {
+    return Option.Some(1)
+}
+let top = @bits@ - (self - 1).leading_zeros()
+if top >= @bits@ {
+    return Option.None
+}
+Option.Some(1 << top)

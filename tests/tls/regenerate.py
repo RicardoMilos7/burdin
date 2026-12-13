@@ -3,7 +3,7 @@
 tests/s3_http/tls/src/certs (stage 3, issues #262 and #260; spec/tls.md, spec/http-client.md).
 
 Needs the `openssl` command-line tool (3.x). Run it when a certificate must change; the output is committed, so the
-conformance tests and `tests/check_tls.py` need no tool to run. Every key made here is a throw-away test key, and the
+conformance tests and `carrot_test_driver check_tls` need no tool to run. Every key made here is a throw-away test key, and the
 files are the only place those keys live: nothing here is a secret.
 
 What it writes (PEM):

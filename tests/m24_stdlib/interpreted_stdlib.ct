@@ -1,7 +1,7 @@
 //@ carrot-test passed=5 failed=0
 
 // The standard library in `test` blocks, so the same code runs compiled in the conformance suite and interpreted by
-// `carrot test --interpret` in `tests/check_interpret.py` (spec/test-runner.md, IN1).
+// `carrot test --interpret` in `carrot_test_driver check_interpret` (spec/test-runner.md, IN1).
 
 test "strings" {
     let mut s = String.from("Hello")

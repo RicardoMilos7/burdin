@@ -5,7 +5,7 @@ The JSON-RPC integration tests of the server are `cargo test -p carrot_lsp`; the
 binary, which cannot run tests because it has no back end. This script covers what needs the real driver and what is
 not Rust.
 
-Needs a built driver for the second part. CARROT selects it, like tests/run_tests.py.
+Needs a built driver for the second part. CARROT selects it, like tests/driver.
 
 What it checks:
   * the editor files (LS20): the VS Code manifest, grammar, and language configuration parse; the extension starts

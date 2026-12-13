@@ -288,7 +288,7 @@ Tests: `check_doc.py` (the standard library section: the overview and its module
 command line section: `--std` with a target, with `-p`, with `--workspace`, and with `-o` and `--coverage`).
 
 **DC25. The standard library's documentation.** Every public item of the standard library has a doc comment and at
-least one example, and every example runs. `tests/check_std_docs.py` reads `carrot doc --std --output-format json` and
+least one example, and every example runs. `carrot_test_driver check_std_docs` reads `carrot doc --std --output-format json` and
 checks three things: each entry has a doc comment (always required); each entry has a Carrot example, and an entry that
 lacks one is listed in `tests/std_docs/no_example.txt`, a list that may only shrink and is written with
 `--write-baseline`; and each example is built and run with the doc-test attributes (spec/test-runner.md, DC6). The

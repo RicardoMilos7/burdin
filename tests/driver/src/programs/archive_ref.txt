@@ -1,0 +1,44 @@
+import hashlib
+import sys
+import tarfile
+import zipfile
+
+mode, path = sys.argv[1], sys.argv[2]
+
+if mode == "zipzstd":
+    print(1 if hasattr(zipfile, "ZIP_ZSTANDARD") else 0)
+    sys.exit(0)
+
+if mode == "zip":
+    with zipfile.ZipFile(path) as z:
+        bad = z.testzip()
+        print("testzip\t" + ("None" if bad is None else bad))
+        print("comment\t" + repr(z.comment))
+        for i in z.infolist():
+            if i.is_dir():
+                print("dir\t" + i.filename)
+            else:
+                print("member\t%s\t%d\t%s" % (i.filename, i.file_size, hashlib.sha256(z.read(i)).hexdigest()))
+    sys.exit(0)
+
+if mode == "tar":
+    with tarfile.open(path) as t:
+        for m in t.getmembers():
+            if m.isfile():
+                print("member\t%s\t%d\t%s" % (m.name, m.size, hashlib.sha256(t.extractfile(m).read()).hexdigest()))
+    sys.exit(0)
+
+if mode == "rar":
+    try:
+        import rarfile
+    except ImportError:
+        sys.exit(3)
+    with rarfile.RarFile(path) as r:
+        for i in r.infolist():
+            if i.is_dir():
+                print("dir\t" + i.filename)
+            else:
+                print("member\t%s\t%d\t%s" % (i.filename, i.file_size, hashlib.sha256(r.read(i)).hexdigest()))
+    sys.exit(0)
+
+sys.exit(2)

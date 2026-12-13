@@ -94,11 +94,11 @@ of exactly one character. An enum is a string (a unit variant) or a table with e
 
 ## Tests
 
-`tests/check_toml.py` drives this package through fixture files: `tests/toml/roundtrip` (parse, then render),
+`carrot_test_driver check_toml` drives this package through fixture files: `tests/toml/roundtrip` (parse, then render),
 `tests/toml/spans` (each key and value with its position), `tests/toml/bad` (one malformed document per file with its
 exact message), `tests/toml/config` (reading a `Config` through the framework, one fixture per rule), and
 `tests/toml/write` (writing a `Config` and reading it back). The `test` items in
-`src/toml.ct` run the mapping and one test per rule inside the package (`tests/check_source_tests.py`).
+`src/toml.ct` run the mapping and one test per rule inside the package (`carrot_test_driver check_source_tests`).
 
 
 ## Parallel batch encoding and decoding

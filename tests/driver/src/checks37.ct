@@ -1,0 +1,846 @@
+use std.fs
+use std.process
+
+// Driver checks, batch (issue #1446): cross.
+
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    is_file,
+    platform_name,
+    read_bytes,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    run_command_r,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    write_text,
+}
+
+fn carrot_or_exit37(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code37(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn out37(result: &ProcOut): String {
+    strip_cr(result.stdout.as_str())
+}
+
+fn err37(result: &ProcOut): String {
+    strip_cr(result.stderr.as_str())
+}
+
+fn variable37(prefix: str, triple: str): String {
+    format("{}_{}", prefix, triple.replace("-", "_").to_uppercase())
+}
+
+fn machine_of37(data: &List<u8>, kind: str): i64 {
+    if kind.as_str() == "elf" {
+        if data.len() >= 20 && data[0] == 127 && data[1] == 69 && data[2] == 76 && data[3] == 70 {
+            return (data[18] as i64) + (data[19] as i64) * 256
+        }
+        return -1
+    }
+    if kind.as_str() == "macho" {
+        if data.len() >= 8 && data[0] == 207 && data[1] == 250 && data[2] == 237 && data[3] == 254 {
+            return (data[4] as i64) + (data[5] as i64) * 256 + (data[6] as i64) * 65536 + (data[7] as i64) * 16777216
+        }
+        return -1
+    }
+    if data.len() >= 2 {
+        return (data[0] as i64) + (data[1] as i64) * 256
+    }
+    -1
+}
+
+fn invocations37(record: str): List<List<String>> {
+    let mut calls = List<List<String>>.new()
+    if !is_file(record.as_str()) {
+        return calls
+    }
+    let mut current = List<String>.new()
+    for line in text_lines(read_text(record).as_str()).iter() {
+        if line.as_str() == "--" {
+            if !current.is_empty() {
+                calls.push(current.clone())
+                current = List<String>.new()
+            }
+        } else {
+            current.push(line.clone())
+        }
+    }
+    calls
+}
+
+fn stat_words37(ir: str): String {
+    match ir.find_str("%stat.buf = alloca [") {
+        Option.Some(at) => {
+            let rest = ir.get(at + "%stat.buf = alloca [".len(), ir.len()).unwrap().to_string()
+            match rest.find_str(" x i64]") {
+                Option.Some(end) => rest.get(0, end).unwrap().to_string(),
+                Option.None => "?".to_string(),
+            }
+        }
+        Option.None => "?".to_string(),
+    }
+}
+
+fn cross_removals37(): List<String> {
+    let mut removals = List<String>.from(
+        ["CARROT_LD".to_string(), "CARROT_CC".to_string(), "CARROT_SYSROOT".to_string(), "CARROT_AR".to_string()],
+    )
+    for triple in [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-apple-darwin",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "aarch64-pc-windows-msvc",
+    ] {
+        removals.push(variable37("CARROT_CC", triple))
+        removals.push(variable37("CARROT_SYSROOT", triple))
+        removals.push(variable37("CARROT_AR", triple))
+    }
+    removals
+}
+
+fn declared37(
+    checker: &mut Checker,
+    carrot: str,
+    work: str,
+    triple: str,
+    base_envs: &List<String>,
+    removals: &List<String>,
+): String {
+    let out_path = format("{}/meta-{}", work, triple)
+    let built = run_command_r(
+        carrot,
+        &List<String>.from(
+            [
+                "build".to_string(),
+                "meta.ct".to_string(),
+                "--target".to_string(),
+                triple.to_string(),
+                "--emit".to_string(),
+                "llvm-ir".to_string(),
+                "-o".to_string(),
+                out_path.clone(),
+            ],
+        ),
+        work,
+        base_envs,
+        removals,
+        "",
+        1800,
+    )
+    checker.check(
+        built.code == Option.Some(0),
+        format("{}: metadata build failed: {}", triple, err37(&built)).as_str(),
+    )
+    let ir_path = format("{}.ll", out_path)
+    if is_file(ir_path.as_str()) {
+        read_text(ir_path.as_str())
+    } else {
+        String.new()
+    }
+}
+
+/// `check_cross` (issue #282): cross-compilation targets, object formats, and the link command. The
+/// compiler-driver stand-in is a small Carrot program (`programs/cross_stub.txt`) built once here, the
+/// Carrot successor of the Python stub the original check wrote.
+fn check_cross(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit37(root.as_str())
+    let mut checker = Checker.new()
+    let windows_host = platform_name().as_str() == "windows"
+
+    let mut host = String.new()
+    {
+        let version_run = run_command(
+            carrot.as_str(),
+            &List<String>.from(["--version".to_string()]),
+            root.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        let mut target = String.new()
+        for line in text_lines(out37(&version_run).as_str()) {
+            if line.starts_with("target: ") {
+                target = line.get("target: ".len(), line.len()).unwrap().trim().to_string()
+            }
+        }
+        host = target
+    }
+
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let stubs = format("{}/stubs", work_path)
+    let _ = fs.create_dir_all(stubs.as_str())
+    let stub_src: str = embed("programs/cross_stub.txt")
+    write_text(format("{}/stub_cc.ct", stubs).as_str(), stub_src)
+    let exe_suffix = if windows_host { ".exe" } else { "" }
+    let stub = format("{}/cross-cc{}", stubs, exe_suffix)
+    let stub_build = run_command(
+        carrot.as_str(),
+        &List<String>.from(["build".to_string(), format("{}/stub_cc.ct", stubs), "-o".to_string(), stub.clone()]),
+        work_path.as_str(),
+        &List<String>.new(),
+        "",
+        1800,
+    )
+    if stub_build.code != Option.Some(0) {
+        checker.problems.push(format("the cross stub did not build: {}", err37(&stub_build)))
+    }
+
+    let record = format("{}/record.txt", work_path)
+    let removals = cross_removals37()
+    let base_envs = List<String>.from([format("STUB_RECORD={}", record), format("CARROT_CC={}", stub)])
+    let build37 = |source: str, triple: str, flags: &List<String>, envs: &List<String>| {
+        let mut args = List<String>.from(
+            ["build".to_string(), source.to_string(), "--target".to_string(), triple.to_string()],
+        )
+        for f in flags.iter() {
+            args.push(f.clone())
+        }
+        run_command_r(carrot.as_str(), &args, work_path.as_str(), envs, &removals, "", 1800)
+    }
+
+    let mut hello_text = String.from("fn main() ")
+    hello_text.push('{')
+    hello_text.push_str("\n    println(\"hello\")\n")
+    hello_text.push('}')
+    hello_text.push_str("\n")
+    write_text(format("{}/hello.ct", work_path).as_str(), hello_text.as_str())
+    let marks_src: str = embed("programs/cross_marks.txt")
+    write_text(format("{}/marks.ct", work_path).as_str(), marks_src)
+    let meta_src: str = embed("programs/cross_meta.txt")
+    write_text(format("{}/meta.ct", work_path).as_str(), meta_src)
+
+    {
+        let unknown = run_command(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "build".to_string(),
+                    "hello.ct".to_string(),
+                    "--target".to_string(),
+                    "riscv64-unknown-linux-gnu".to_string(),
+                ],
+            ),
+            work_path.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        let err_text = err37(&unknown)
+        checker.check(
+            unknown.code == Option.Some(2),
+            format("an unknown triple: expected a usage error (2), got {}", code37(unknown.code)).as_str(),
+        )
+        checker.check(
+            err_text.contains("`riscv64-unknown-linux-gnu` is not a target this compiler supports"),
+            format("unknown triple message: {}", err_text).as_str(),
+        )
+        checker.check(
+            err_text.contains("aarch64-apple-darwin"),
+            "the unknown-triple message does not list the supported targets",
+        )
+
+        for command in ["run", "test", "bench"] {
+            let refused = run_command(
+                carrot.as_str(),
+                &List<String>.from([command.to_string(), "hello.ct".to_string(), "--target".to_string(), host.clone()]),
+                work_path.as_str(),
+                &List<String>.new(),
+                "",
+                1800,
+            )
+            checker.check(
+                refused.code == Option.Some(2),
+                format("`{} --target`: expected a usage error, got {}", command, code37(refused.code)).as_str(),
+            )
+            checker.check(
+                err37(&refused).contains("only valid for `carrot build` and `carrot check`"),
+                format("`{} --target`: {}", command, err37(&refused)).as_str(),
+            )
+        }
+
+        let sanitized = run_command(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "build".to_string(),
+                    "hello.ct".to_string(),
+                    "--target".to_string(),
+                    "aarch64-unknown-linux-gnu".to_string(),
+                    "--sanitize".to_string(),
+                    "undefined".to_string(),
+                ],
+            ),
+            work_path.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        checker.check(sanitized.code == Option.Some(2), "`--target` with `--sanitize` is a usage error")
+        let missing = run_command(
+            carrot.as_str(),
+            &List<String>.from(["build".to_string(), "hello.ct".to_string(), "--target".to_string()]),
+            work_path.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        checker.check(missing.code == Option.Some(2), "`--target` without a value is a usage error")
+    }
+
+    let targets: List<(String, String, i64, String, String)> = List<(String, String, i64, String, String)>.from([
+        ("x86_64-unknown-linux-gnu".to_string(), "elf".to_string(), 62, "Linux".to_string(), "X86_64".to_string()),
+        ("aarch64-unknown-linux-gnu".to_string(), "elf".to_string(), 183, "Linux".to_string(), "Aarch64".to_string()),
+        ("x86_64-apple-darwin".to_string(), "macho".to_string(), 16777223, "MacOs".to_string(), "X86_64".to_string()),
+        ("aarch64-apple-darwin".to_string(), "macho".to_string(), 16777228, "MacOs".to_string(), "Aarch64".to_string()),
+        ("x86_64-pc-windows-msvc".to_string(), "coff".to_string(), 34404, "Windows".to_string(), "X86_64".to_string()),
+        (
+            "aarch64-pc-windows-msvc".to_string(),
+            "coff".to_string(),
+            43620,
+            "Windows".to_string(),
+            "Aarch64".to_string(),
+        ),
+    ])
+
+    for spec in targets.iter() {
+        let (triple, kind, machine, _, _) = (spec.0.clone(), spec.1.clone(), spec.2, spec.3.clone(), spec.4.clone())
+        let out_path = format("{}/hello-{}", work_path, triple)
+        let _ = fs.remove_file(record.as_str())
+        let built = build37(
+            "hello.ct",
+            triple.as_str(),
+            &List<String>.from(["--emit".to_string(), "obj,asm".to_string(), "-o".to_string(), out_path.clone()]),
+            &base_envs,
+        )
+        checker.check(built.code == Option.Some(0), format("{}: build failed: {}", triple, err37(&built)).as_str())
+        let suffix = if kind.as_str() == "coff" { ".obj" } else { ".o" }
+        let obj_path = format("{}{}", out_path, suffix)
+        checker.check(is_file(obj_path.as_str()), format("{}: --emit obj wrote no object", triple).as_str())
+        if is_file(obj_path.as_str()) {
+            let found_machine = machine_of37(&read_bytes(obj_path.as_str()), kind.as_str())
+            checker.check(
+                found_machine == machine,
+                format(
+                    "{}: the object is not {} for machine {:#x} (found {:#x})",
+                    triple,
+                    kind,
+                    machine,
+                    found_machine,
+                ).as_str(),
+            )
+        }
+        checker.check(
+            is_file(format("{}.s", out_path).as_str()),
+            format("{}: --emit asm wrote no assembly", triple).as_str(),
+        )
+    }
+
+    for spec in targets.iter() {
+        let (triple, _, _, os_name, arch_name) = (
+            spec.0.clone(),
+            spec.1.clone(),
+            spec.2,
+            spec.3.clone(),
+            spec.4.clone(),
+        )
+        let out_path = format("{}/marks-{}", work_path, triple)
+        let built = build37(
+            "marks.ct",
+            triple.as_str(),
+            &List<String>.from(["--emit".to_string(), "llvm-ir".to_string(), "-o".to_string(), out_path.clone()]),
+            &base_envs,
+        )
+        checker.check(
+            built.code == Option.Some(0),
+            format("{}: marks build failed: {}", triple, err37(&built)).as_str(),
+        )
+        let ir_path = format("{}.ll", out_path)
+        let ir = if is_file(ir_path.as_str()) { read_text(ir_path.as_str()) } else { String.new() }
+        let wanted = format("OS_{}", os_name.to_uppercase())
+        for other in ["OS_LINUX", "OS_MACOS", "OS_WINDOWS"] {
+            checker.check(
+                ir.contains(other) == (other.as_str() == wanted.as_str()),
+                format(
+                    "{}: the IR {} {}",
+                    triple,
+                    if other.as_str() == wanted.as_str() { "lacks" } else { "has" },
+                    other,
+                ).as_str(),
+            )
+        }
+        let wanted_arch = if arch_name.as_str() == "Aarch64" { "ARCH_AARCH64" } else { "ARCH_X86_64" }
+        checker.check(ir.contains(wanted_arch), format("{}: the IR lacks {}", triple, wanted_arch).as_str())
+        checker.check(
+            ir.contains("ARCH_X86_64") != ir.contains("ARCH_AARCH64"),
+            format("{}: both architectures' branches were kept", triple).as_str(),
+        )
+        checker.check(
+            ir.contains(format("target triple = \"{}\"", triple).as_str()),
+            format("{}: the module's triple is not the target's", triple).as_str(),
+        )
+    }
+
+    {
+        let assert_windows_src: str = embed("programs/cross_assert_windows.txt")
+        write_text(format("{}/assert_windows.ct", work_path).as_str(), assert_windows_src)
+        let windows_check = run_command(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "check".to_string(),
+                    "assert_windows.ct".to_string(),
+                    "--target".to_string(),
+                    "x86_64-pc-windows-msvc".to_string(),
+                ],
+            ),
+            work_path.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        checker.check(
+            windows_check.code == Option.Some(0),
+            format("check --target windows: {}", err37(&windows_check)).as_str(),
+        )
+        let linux_check = run_command(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "check".to_string(),
+                    "assert_windows.ct".to_string(),
+                    "--target".to_string(),
+                    "aarch64-unknown-linux-gnu".to_string(),
+                ],
+            ),
+            work_path.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        checker.check(linux_check.code != Option.Some(0), "check --target linux: the Windows-only const passed")
+        let bad_check = run_command(
+            carrot.as_str(),
+            &List<String>.from(
+                ["check".to_string(), "hello.ct".to_string(), "--target".to_string(), "nope".to_string()],
+            ),
+            work_path.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        checker.check(bad_check.code == Option.Some(2), "check --target with an unknown triple is a usage error")
+    }
+
+    {
+        let linux_ir = declared37(
+            &mut checker,
+            carrot.as_str(),
+            work_path.as_str(),
+            "aarch64-unknown-linux-gnu",
+            &base_envs,
+            &removals,
+        )
+        checker.check(
+            linux_ir.contains("@lstat(") && !linux_ir.contains("@_stat64"),
+            "linux: the metadata call is not `lstat`",
+        )
+        let intel_mac = declared37(
+            &mut checker,
+            carrot.as_str(),
+            work_path.as_str(),
+            "x86_64-apple-darwin",
+            &base_envs,
+            &removals,
+        )
+        checker.check(
+            intel_mac.contains("@\"lstat$INODE64\""),
+            "x86-64 macOS: the metadata call is not `lstat$INODE64`",
+        )
+        let arm_mac = declared37(
+            &mut checker,
+            carrot.as_str(),
+            work_path.as_str(),
+            "aarch64-apple-darwin",
+            &base_envs,
+            &removals,
+        )
+        checker.check(
+            arm_mac.contains("@lstat(") && !arm_mac.contains("INODE64"),
+            "arm64 macOS: the metadata call is not plain `lstat`",
+        )
+        let windows_ir = declared37(
+            &mut checker,
+            carrot.as_str(),
+            work_path.as_str(),
+            "x86_64-pc-windows-msvc",
+            &base_envs,
+            &removals,
+        )
+        checker.check(windows_ir.contains("@_stat64("), "windows: the metadata call is not `_stat64`")
+        let x86_linux = declared37(
+            &mut checker,
+            carrot.as_str(),
+            work_path.as_str(),
+            "x86_64-unknown-linux-gnu",
+            &base_envs,
+            &removals,
+        )
+        checker.check(
+            stat_words37(linux_ir.as_str()).as_str() == "16",
+            format("arm64 linux: `struct stat` is {} words, not 16", stat_words37(linux_ir.as_str())).as_str(),
+        )
+        checker.check(
+            stat_words37(x86_linux.as_str()).as_str() == "18",
+            format("x86-64 linux: `struct stat` is {} words, not 18", stat_words37(x86_linux.as_str())).as_str(),
+        )
+        checker.check(
+            stat_words37(intel_mac.as_str()).as_str() == "18",
+            format("macOS: `struct stat` is {} words, not 18", stat_words37(intel_mac.as_str())).as_str(),
+        )
+        checker.check(
+            stat_words37(windows_ir.as_str()).as_str() == "7",
+            format("windows: `struct _stat64` is {} words, not 7", stat_words37(windows_ir.as_str())).as_str(),
+        )
+    }
+
+    {
+        let sysroot = format("{}/sysroot", work_path)
+        for spec in targets.iter() {
+            let (triple, _, _, os_name, _) = (spec.0.clone(), spec.1.clone(), spec.2, spec.3.clone(), spec.4.clone())
+            if triple.as_str() == host.as_str() {
+                continue
+            }
+            let _ = fs.remove_file(record.as_str())
+            let _ = fs.remove_file(format("{}/hello.exe", work_path).as_str())
+            let _ = fs.remove_file(format("{}/hello", work_path).as_str())
+            let envs = List<String>.from(
+                [
+                    format("STUB_RECORD={}", record),
+                    format("{}={}", variable37("CARROT_CC", triple.as_str()), stub),
+                    "CARROT_CC=/definitely-not-a-compiler".to_string(),
+                    format("{}={}", variable37("CARROT_SYSROOT", triple.as_str()), sysroot),
+                ],
+            )
+            let built = run_command_r(
+                carrot.as_str(),
+                &List<String>.from(
+                    ["build".to_string(), "hello.ct".to_string(), "--target".to_string(), triple.clone()],
+                ),
+                work_path.as_str(),
+                &envs,
+                &removals,
+                "",
+                1800,
+            )
+            checker.check(built.code == Option.Some(0), format("{}: link failed: {}", triple, err37(&built)).as_str())
+            let calls = invocations37(record.as_str())
+            checker.check(
+                calls.len() == 1,
+                format("{}: expected one compiler invocation, saw {}", triple, calls.len()).as_str(),
+            )
+            if calls.len() != 1 {
+                continue
+            }
+            let args = calls[0].clone()
+            checker.check(
+                args.contains(&format("--target={}", triple)),
+                format("{}: the link does not pass --target: {:?}", triple, args).as_str(),
+            )
+            checker.check(
+                args.contains(&format("--sysroot={}", sysroot)),
+                format("{}: the link does not pass the sysroot: {:?}", triple, args).as_str(),
+            )
+            checker.check(
+                args.contains(&"-fuse-ld=lld".to_string()),
+                format("{}: the link does not use lld: {:?}", triple, args).as_str(),
+            )
+            if os_name.as_str() == "Windows" {
+                checker.check(
+                    !args.contains(&"-lm".to_string()),
+                    format("{}: a Windows link names -lm", triple).as_str(),
+                )
+                checker.check(
+                    args.contains(&"-lkernel32".to_string()) && args.contains(&"-lws2_32".to_string()),
+                    format("{}: a Windows link lacks the system libraries", triple).as_str(),
+                )
+                checker.check(
+                    is_file(format("{}/hello.exe", work_path).as_str()),
+                    format("{}: the executable is not named hello.exe", triple).as_str(),
+                )
+                let mut has_exe_out = false
+                for a in args.iter() {
+                    if a.ends_with("hello.exe") {
+                        has_exe_out = true
+                    }
+                }
+                checker.check(has_exe_out, format("{}: the output is not hello.exe: {:?}", triple, args).as_str())
+            } else {
+                checker.check(
+                    args.contains(&"-lm".to_string()),
+                    format("{}: the link does not name -lm: {:?}", triple, args).as_str(),
+                )
+                checker.check(
+                    is_file(format("{}/hello", work_path).as_str()),
+                    format("{}: the executable is not named hello", triple).as_str(),
+                )
+            }
+        }
+
+        let _ = fs.remove_file(record.as_str())
+        let generic_triple = if host.as_str() != "aarch64-unknown-linux-gnu" {
+            "aarch64-unknown-linux-gnu"
+        } else {
+            "x86_64-apple-darwin"
+        }
+        let generic = build37("hello.ct", generic_triple, &List<String>.new(), &base_envs)
+        checker.check(generic.code == Option.Some(0), format("CARROT_CC: {}", err37(&generic)).as_str())
+        checker.check(invocations37(record.as_str()).len() == 1, "CARROT_CC was not used for a cross link")
+
+        let _ = fs.remove_file(record.as_str())
+        let cross_triple = if host.as_str() != "aarch64-unknown-linux-gnu" {
+            "aarch64-unknown-linux-gnu"
+        } else {
+            "x86_64-unknown-linux-gnu"
+        }
+        let envs2 = List<String>.from(
+            [
+                format("STUB_RECORD={}", record),
+                format("CARROT_CC={}", stub),
+                "CARROT_LD=mold".to_string(),
+                format("CARROT_SYSROOT={}", sysroot),
+            ],
+        )
+        let other = build37("hello.ct", cross_triple, &List<String>.new(), &envs2)
+        let calls2 = invocations37(record.as_str())
+        checker.check(
+            other.code == Option.Some(0) && callsocheck37(calls2.len()),
+            format("CARROT_LD: {}", err37(&other)).as_str(),
+        )
+        if !calls2.is_empty() {
+            checker.check(
+                calls2[0].contains(&"-fuse-ld=mold".to_string()),
+                format("CARROT_LD=mold was not passed: {:?}", calls2[0]).as_str(),
+            )
+            checker.check(calls2[0].contains(&format("--sysroot={}", sysroot)), "CARROT_SYSROOT was not passed")
+        }
+    }
+
+    if !windows_host {
+        let clang_cl_dir = format("{}/clang-cl-stub", work_path)
+        let _ = fs.create_dir_all(clang_cl_dir.as_str())
+        let clang_cl = format("{}/clang-cl{}", clang_cl_dir, exe_suffix)
+        let _ = fs.copy_file(stub.as_str(), clang_cl.as_str())
+        let _ = fs.remove_file(record.as_str())
+        let envs3 = List<String>.from(
+            [
+                format("STUB_RECORD={}", record),
+                format("CARROT_CC={}", clang_cl),
+                format("CARROT_SYSROOT={}", format("{}/sysroot", work_path)),
+            ],
+        )
+        let built_cl = build37("hello.ct", "aarch64-pc-windows-msvc", &List<String>.new(), &envs3)
+        let calls3 = invocations37(record.as_str())
+        checker.check(
+            built_cl.code == Option.Some(0) && calls3.len() == 1,
+            format("clang-cl: {}", err37(&built_cl)).as_str(),
+        )
+        if !calls3.is_empty() {
+            let args3 = calls3[0].clone()
+            checker.check(
+                args3.contains(&"--target=aarch64-pc-windows-msvc".to_string()),
+                format("clang-cl: no --target: {:?}", args3).as_str(),
+            )
+            let mut has_winsysroot = false
+            let mut has_fe = false
+            let mut has_fuse = false
+            for a in args3.iter() {
+                if a.as_str() == "/winsysroot" {
+                    has_winsysroot = true
+                }
+                if a.starts_with("/Fe:") {
+                    has_fe = true
+                }
+                if a.starts_with("-fuse-ld") {
+                    has_fuse = true
+                }
+            }
+            let sysroot3 = format("{}/sysroot", work_path)
+            checker.check(
+                has_winsysroot && args3.contains(&sysroot3),
+                format("clang-cl: no /winsysroot: {:?}", args3).as_str(),
+            )
+            checker.check(has_fe, format("clang-cl: the MSVC link arguments are missing: {:?}", args3).as_str())
+            checker.check(!has_fuse, "clang-cl: a -fuse-ld flag was passed")
+        }
+
+        let absent = if host.as_str() != "aarch64-apple-darwin" {
+            "aarch64-apple-darwin"
+        } else {
+            "x86_64-apple-darwin"
+        }
+        let empty_dir = format("{}/empty-path", work_path)
+        let _ = fs.create_dir_all(empty_dir.as_str())
+        let lonely_envs = List<String>.from([format("PATH={}", empty_dir)])
+        let lonely = run_command_r(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "build".to_string(),
+                    "hello.ct".to_string(),
+                    "--target".to_string(),
+                    absent.to_string(),
+                    "--emit".to_string(),
+                    "obj".to_string(),
+                    "-o".to_string(),
+                    "lonely".to_string(),
+                ],
+            ),
+            work_path.as_str(),
+            &lonely_envs,
+            &removals,
+            "",
+            1800,
+        )
+        let lonely_err = err37(&lonely)
+        checker.check(lonely.code != Option.Some(0), "a cross link without a linker succeeded")
+        checker.check(
+            lonely_err.contains(variable37("CARROT_CC", absent).as_str())
+                && lonely_err.contains(variable37("CARROT_SYSROOT", absent).as_str()),
+            format("no-linker error: {}", lonely_err).as_str(),
+        )
+        checker.check(
+            is_file(format("{}/lonely.o", work_path).as_str()),
+            "the object of a build whose link failed was not kept",
+        )
+
+        let failing = format("{}/failing", work_path)
+        write_text(failing.as_str(), "#!/bin/sh\necho 'cross link boom' >&2\nexit 1\n")
+        let _ = run_command(
+            "chmod",
+            &List<String>.from(["755".to_string(), failing.clone()]),
+            work_path.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        let fail_envs = List<String>.from([format("CARROT_CC={}", failing)])
+        let broken = build37("hello.ct", "aarch64-unknown-linux-gnu", &List<String>.new(), &fail_envs)
+        let broken_err = err37(&broken)
+        checker.check(
+            broken.code != Option.Some(0) && broken_err.contains("cross link boom"),
+            format("failing cross linker: {}", broken_err).as_str(),
+        )
+        checker.check(
+            broken_err.contains("CARROT_SYSROOT_AARCH64_UNKNOWN_LINUX_GNU"),
+            "the failed cross link does not name the sysroot variable",
+        )
+    }
+
+    {
+        let native = format("{}/native", work_path)
+        let built_native = run_command_r(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "build".to_string(),
+                    "hello.ct".to_string(),
+                    "--target".to_string(),
+                    host.clone(),
+                    "-o".to_string(),
+                    native.clone(),
+                ],
+            ),
+            work_path.as_str(),
+            &List<String>.new(),
+            &removals,
+            "",
+            1800,
+        )
+        checker.check(
+            built_native.code == Option.Some(0),
+            format("--target {}: {}", host, err37(&built_native)).as_str(),
+        )
+        let native_exe = if windows_host { format("{}.exe", native) } else { native }
+        let ran_native = run_command(
+            native_exe.as_str(),
+            &List<String>.new(),
+            work_path.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        checker.check(
+            out37(&ran_native).trim().as_str() == "hello",
+            format("--target {}: the program printed {:?}", host, out37(&ran_native)).as_str(),
+        )
+
+        let package_dir = format("{}/pkg", work_path)
+        write_text(format("{}/carrot.toml", package_dir).as_str(), "[package]\nname = \"pkg\"\nversion = \"0.1.0\"\n")
+        write_text(format("{}/src/main.ct", package_dir).as_str(), hello_text.as_str())
+        let cross_pkg = run_command_r(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "build".to_string(),
+                    package_dir.clone(),
+                    "--target".to_string(),
+                    "aarch64-unknown-linux-gnu".to_string(),
+                    "-o".to_string(),
+                    format("{}/pkg-out", work_path),
+                ],
+            ),
+            work_path.as_str(),
+            &base_envs,
+            &removals,
+            "",
+            1800,
+        )
+        checker.check(cross_pkg.code == Option.Some(0), format("package cross build: {}", err37(&cross_pkg)).as_str())
+        checker.check(
+            !is_dir_path(format("{}/target/carrot/dev/bin", package_dir).as_str()),
+            "a cross build wrote to the artifact cache",
+        )
+    }
+
+    if !checker.problems.is_empty() {
+        let _ = report_problems(&checker.problems, true)
+        println("{} problem(s) in {} checks", checker.problems.len(), checker.checks)
+        return 1
+    }
+    println("all {} cross-compilation checks passed", checker.checks)
+    0
+}
+
+fn callsocheck37(count: usize): bool {
+    count == 1
+}
+
+fn is_dir_path(path: str): bool {
+    match fs.metadata(path) {
+        Result.Ok(m) => m.is_dir(),
+        Result.Err(_) => false,
+    }
+}

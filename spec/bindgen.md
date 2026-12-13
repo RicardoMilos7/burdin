@@ -332,7 +332,7 @@ a header can be written.
 | `export/expected.h` | the golden export header |
 | `export_invalid/` | five declarations a C header cannot spell, one E0263 each |
 
-`tests/check_bindgen.py` runs all of it: it generates each golden, compiles the generated module and runs its
+`carrot_test_driver check_bindgen` runs all of it: it generates each golden, compiles the generated module and runs its
 layout-check constants, builds the wrappers with the system C compiler and calls them through `--link-lib`, compiles a C
 program and a C++ program against the export header, and on Linux builds a C shared library that calls the Carrot
 exports and checks what it prints. It also checks the failure paths: a missing header and an unknown option exit 2,

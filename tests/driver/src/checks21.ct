@@ -1,0 +1,807 @@
+use std.fs
+use std.process
+use std.process.{Command, Stdio}
+use std.thread
+use std.time.{Duration, sleep}
+
+// Driver checks, batch (issue #1446): install, scripts, filelock.
+
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    head_text,
+    is_dir,
+    is_file,
+    kill_pid,
+    platform_name,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    write_text,
+}
+
+fn carrot_or_exit21(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code21(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn exe_suffix21(): String {
+    if platform_name().as_str() == "windows" {
+        ".exe".to_string()
+    } else {
+        String.new()
+    }
+}
+
+fn executable_in21(directory: str, stem: str): String {
+    let plain = format("{}/{}", directory, stem)
+    if is_file(plain.as_str()) {
+        return plain
+    }
+    let with_exe = format("{}.exe", plain)
+    if is_file(with_exe.as_str()) {
+        return with_exe
+    }
+    plain
+}
+
+fn run_binary21(path: str, cwd: str): ProcOut {
+    run_command(path, &List<String>.new(), cwd, &List<String>.new(), "", 1800)
+}
+
+/// Runs `git` in `cwd` with inherited stdout/stderr, like the Python check's `subprocess.run(..., check=True)`
+/// (its warnings, when the host git rewrites line endings, reach the check's own stderr).
+fn git_inherit21(args: &List<String>, cwd: str) {
+    let mut cmd = Command.new("git")
+    for arg in args.iter() {
+        cmd.arg(arg.as_str())
+    }
+    cmd.cwd(cwd)
+    match cmd.spawn() {
+        Result.Ok(mut child) => {
+            let _ = child.wait()
+        }
+        Result.Err(_) => {}
+    }
+}
+
+// ---- check_install --------------------------------------------------------------------------------
+
+fn check_install(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit21(root.as_str())
+    let exe = exe_suffix21()
+    let mut checker = Checker.new()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let home = format("{}/home", work_path)
+    let root_dir = format("{}/root", work_path)
+    let envs = List<String>.from([format("CARROT_HOME={}", home), "CARROT_NO_MODIFY_PATH=1".to_string()])
+    let run_carrot = |args: &List<String>, cwd: &String| run_command(
+        carrot.as_str(),
+        args,
+        cwd.as_str(),
+        &envs,
+        "",
+        1800,
+    )
+
+    let pkg = format("{}/multi", work_path)
+    write_text(
+        format("{}/carrot.toml", pkg).as_str(),
+        "[package]\nname = \"multi\"\nversion = \"0.2.0\"\n\n[[bin]]\nname = \"delta\"\npath = \"src/custom_delta.ct\"\n",
+    )
+    let helpers: str = embed("programs/install_helpers.txt")
+    write_text(format("{}/src/helpers.ct", pkg).as_str(), helpers)
+    let main_src: str = embed("programs/install_main.txt")
+    write_text(format("{}/src/main.ct", pkg).as_str(), main_src)
+    let alpha_src: str = embed("programs/install_alpha.txt")
+    write_text(format("{}/src/bin/alpha.ct", pkg).as_str(), alpha_src)
+    let gamma_src: str = embed("programs/install_gamma.txt")
+    write_text(format("{}/src/bin/gamma/main.ct", pkg).as_str(), gamma_src)
+    let delta_src: str = embed("programs/install_delta.txt")
+    write_text(format("{}/src/custom_delta.ct", pkg).as_str(), delta_src)
+
+    let build_dir = format("{}/build_out", work_path)
+    let _ = fs.create_dir_all(build_dir.as_str())
+    let built = run_carrot(&List<String>.from(["build".to_string(), pkg.clone()]), &build_dir)
+    checker.check(
+        built.code == Option.Some(0),
+        format(
+            "`carrot build` multi-bin failed: {}",
+            head_text(strip_cr(built.stderr.as_str()).as_str(), 500),
+        ).as_str(),
+    )
+    for spec in [("multi", "hello main"), ("alpha", "hello alpha"), ("gamma", "gamma"), ("delta", "delta")] {
+        let exe_path = format("{}/{}{}", build_dir, spec.0, exe)
+        let exe_name = format("{}{}", spec.0, exe)
+        checker.check(is_file(exe_path.as_str()), format("`carrot build` did not write {}", exe_name).as_str())
+        if is_file(exe_path.as_str()) {
+            let ran = run_binary21(exe_path.as_str(), work_path.as_str())
+            checker.check(
+                ran.code == Option.Some(0) && strip_cr(ran.stdout.as_str()).trim().as_str() == spec.1,
+                format("{} printed {:?}", exe_name, strip_cr(ran.stdout.as_str())).as_str(),
+            )
+        }
+    }
+
+    let inst = run_carrot(
+        &List<String>.from(
+            [
+                "install".to_string(),
+                "--path".to_string(),
+                pkg.clone(),
+                "--bin".to_string(),
+                "alpha".to_string(),
+                "--version".to_string(),
+                "0.2.0".to_string(),
+            ],
+        ),
+        &work_path,
+    )
+    checker.check(
+        inst.code == Option.Some(0),
+        format("`carrot install --path` failed: {}", head_text(strip_cr(inst.stderr.as_str()).as_str(), 500)).as_str(),
+    )
+    checker.check(
+        strip_cr(inst.stdout.as_str()).contains("Compiling alpha (release)...")
+            && strip_cr(inst.stdout.as_str()).contains("Installed alpha ->"),
+        format("expected progress messages in stdout, got:\n{}", strip_cr(inst.stdout.as_str())).as_str(),
+    )
+    let alpha_installed = format("{}/bin/alpha{}", home, exe)
+    checker.check(is_file(alpha_installed.as_str()), "installed binary missing in CARROT_HOME/bin")
+    checker.check(
+        strip_cr(inst.stderr.as_str()).contains("be sure to add"),
+        format("expected PATH warning in stderr, got:\n{}", strip_cr(inst.stderr.as_str())).as_str(),
+    )
+    if is_file(alpha_installed.as_str()) {
+        let ran = run_binary21(alpha_installed.as_str(), work_path.as_str())
+        checker.check(
+            ran.code == Option.Some(0) && strip_cr(ran.stdout.as_str()).trim().as_str() == "hello alpha",
+            format("installed alpha printed {:?}", strip_cr(ran.stdout.as_str())).as_str(),
+        )
+    }
+
+    let reinst = run_carrot(
+        &List<String>.from(
+            ["install".to_string(), "--path".to_string(), pkg.clone(), "--bin".to_string(), "alpha".to_string()],
+        ),
+        &work_path,
+    )
+    checker.check(
+        reinst.code == Option.Some(1),
+        format("expected exit 1 without --force, got {}", code21(reinst.code)).as_str(),
+    )
+    checker.check(
+        strip_cr(reinst.stderr.as_str()).contains("--force"),
+        format("expected --force hint in stderr: {}", strip_cr(reinst.stderr.as_str())).as_str(),
+    )
+
+    let forced = run_carrot(
+        &List<String>.from(
+            [
+                "install".to_string(),
+                "--path".to_string(),
+                pkg.clone(),
+                "--bin".to_string(),
+                "alpha".to_string(),
+                "--force".to_string(),
+            ],
+        ),
+        &work_path,
+    )
+    checker.check(
+        forced.code == Option.Some(0),
+        format("`carrot install --force` failed: {}", strip_cr(forced.stderr.as_str())).as_str(),
+    )
+
+    let quiet_inst = run_carrot(
+        &List<String>.from(
+            [
+                "install".to_string(),
+                "--path".to_string(),
+                pkg.clone(),
+                "--bin".to_string(),
+                "alpha".to_string(),
+                "--force".to_string(),
+                "--quiet".to_string(),
+            ],
+        ),
+        &work_path,
+    )
+    checker.check(
+        quiet_inst.code == Option.Some(0),
+        format("`carrot install --quiet` failed: {}", strip_cr(quiet_inst.stderr.as_str())).as_str(),
+    )
+    checker.check(
+        strip_cr(quiet_inst.stdout.as_str()).trim().len() == 0,
+        format("expected empty stdout with --quiet, got:\n{}", strip_cr(quiet_inst.stdout.as_str())).as_str(),
+    )
+
+    let bad_ver = run_carrot(
+        &List<String>.from(
+            [
+                "install".to_string(),
+                "--path".to_string(),
+                pkg.clone(),
+                "--version".to_string(),
+                "9.9.9".to_string(),
+                "--force".to_string(),
+            ],
+        ),
+        &work_path,
+    )
+    checker.check(
+        bad_ver.code == Option.Some(1),
+        format("expected exit 1 on --version mismatch, got {}", code21(bad_ver.code)).as_str(),
+    )
+    checker.check(
+        strip_cr(bad_ver.stderr.as_str()).contains("0.2.0"),
+        format("expected actual version in error: {}", strip_cr(bad_ver.stderr.as_str())).as_str(),
+    )
+
+    let inst_root = run_carrot(
+        &List<String>.from(
+            [
+                "install".to_string(),
+                "--path".to_string(),
+                pkg,
+                "--bins".to_string(),
+                "--root".to_string(),
+                root_dir.clone(),
+            ],
+        ),
+        &work_path,
+    )
+    checker.check(
+        inst_root.code == Option.Some(0),
+        format(
+            "`carrot install --root --bins` failed: {}",
+            head_text(strip_cr(inst_root.stderr.as_str()).as_str(), 500),
+        ).as_str(),
+    )
+    for name in ["multi", "alpha", "gamma", "delta"] {
+        checker.check(
+            is_file(format("{}/bin/{}{}", root_dir, name, exe).as_str()),
+            format("missing {} in --root/bin", name).as_str(),
+        )
+    }
+
+    let listed = run_carrot(
+        &List<String>.from(["install".to_string(), "--list".to_string(), "--root".to_string(), root_dir]),
+        &work_path,
+    )
+    checker.check(
+        listed.code == Option.Some(0),
+        format("`carrot install --list` failed: {}", strip_cr(listed.stderr.as_str())).as_str(),
+    )
+    checker.check(
+        strip_cr(listed.stdout.as_str()).contains("multi v0.2.0")
+            && strip_cr(listed.stdout.as_str()).contains(format("alpha{}", exe).as_str()),
+        format("unexpected --list output:\n{}", strip_cr(listed.stdout.as_str())).as_str(),
+    )
+
+    let git_src = format("{}/git_tool", work_path)
+    write_text(format("{}/carrot.toml", git_src).as_str(), "[package]\nname = \"git_tool\"\nversion = \"0.1.0\"\n")
+    let git_main: str = embed("programs/install_git_tool.txt")
+    write_text(format("{}/src/main.ct", git_src).as_str(), git_main)
+    git_inherit21(&List<String>.from(["init".to_string(), "-q".to_string()]), git_src.as_str())
+    git_inherit21(
+        &List<String>.from(["config".to_string(), "user.email".to_string(), "test@example.com".to_string()]),
+        git_src.as_str(),
+    )
+    git_inherit21(
+        &List<String>.from(["config".to_string(), "user.name".to_string(), "Test".to_string()]),
+        git_src.as_str(),
+    )
+    git_inherit21(&List<String>.from(["add".to_string(), ".".to_string()]), git_src.as_str())
+    git_inherit21(
+        &List<String>.from(["commit".to_string(), "-q".to_string(), "-m".to_string(), "init".to_string()]),
+        git_src.as_str(),
+    )
+    git_inherit21(&List<String>.from(["tag".to_string(), "v0.1.0".to_string()]), git_src.as_str())
+    let git_url = format("file:///{}", git_src.replace("\\", "/"))
+    let inst_git = run_carrot(
+        &List<String>.from(
+            ["install".to_string(), "--git".to_string(), git_url.clone(), "--tag".to_string(), "v0.1.0".to_string()],
+        ),
+        &work_path,
+    )
+    checker.check(
+        inst_git.code == Option.Some(0),
+        format(
+            "`carrot install --git` failed: {}",
+            head_text(strip_cr(inst_git.stderr.as_str()).as_str(), 500),
+        ).as_str(),
+    )
+    checker.check(
+        strip_cr(inst_git.stdout.as_str()).contains(format("Fetching {}...", git_url).as_str())
+            && strip_cr(inst_git.stdout.as_str()).contains("Compiling git_tool (release)...")
+            && strip_cr(inst_git.stdout.as_str()).contains("Installed git_tool ->"),
+        format("expected git progress messages in stdout, got:\n{}", strip_cr(inst_git.stdout.as_str())).as_str(),
+    )
+    let git_exe = format("{}/bin/git_tool{}", home, exe)
+    checker.check(is_file(git_exe.as_str()), "git_tool binary missing in CARROT_HOME/bin")
+    if is_file(git_exe.as_str()) {
+        let ran = run_binary21(git_exe.as_str(), work_path.as_str())
+        checker.check(
+            ran.code == Option.Some(0) && strip_cr(ran.stdout.as_str()).trim().as_str() == "from git",
+            format("git_tool printed {:?}", strip_cr(ran.stdout.as_str())).as_str(),
+        )
+    }
+
+    let no_reg = run_carrot(&List<String>.from(["install".to_string(), "some_pkg".to_string()]), &work_path)
+    checker.check(
+        no_reg.code == Option.Some(1) && strip_cr(no_reg.stderr.as_str()).contains("no package registry"),
+        format("unexpected registry error: {}", strip_cr(no_reg.stderr.as_str())).as_str(),
+    )
+
+    let dot_err = run_carrot(&List<String>.from(["install".to_string(), ".".to_string()]), &work_path)
+    checker.check(
+        dot_err.code == Option.Some(2) && strip_cr(dot_err.stderr.as_str()).contains("--path ."),
+        format("unexpected `.` error: {}", strip_cr(dot_err.stderr.as_str())).as_str(),
+    )
+
+    let no_args = run_carrot(&List<String>.from(["install".to_string()]), &work_path)
+    checker.check(
+        no_args.code == Option.Some(2),
+        format("expected exit 2 with no args, got {}", code21(no_args.code)).as_str(),
+    )
+
+    println("check_install: {} checks", checker.checks)
+    report_problems(&checker.problems, true)
+}
+
+// ---- check_scripts --------------------------------------------------------------------------------
+
+fn count_script_cache_entries(home: str): i64 {
+    let base = format("{}/cache/scripts", home)
+    let mut count: i64 = 0
+    match fs.walk(base.as_str()) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let rel = entry.replace("\\", "/")
+                let mut base_name = rel.clone()
+                match rel.rfind('/') {
+                    Option.Some(at) => { base_name = rel.get(at + 1, rel.len()).unwrap().to_string() }
+                    Option.None => {}
+                }
+                if base_name.starts_with("script") && is_file(format("{}/{}", base, rel).as_str()) {
+                    count = count + 1
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    count
+}
+
+/// `check_scripts` (issue #586): single-file scripts, caching, and fragment errors.
+fn check_scripts(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit21(root.as_str())
+    let mut checker = Checker.new()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let home = format("{}/home", work_path)
+    let envs = List<String>.from([format("CARROT_HOME={}", home)])
+    let run_sc = |args: &List<String>, cwd: &String, extra: &List<String>| {
+        let mut merged = List<String>.new()
+        for e in envs.iter() {
+            merged.push(e.clone())
+        }
+        for e in extra.iter() {
+            merged.push(e.clone())
+        }
+        run_command(carrot.as_str(), args, cwd.as_str(), &merged, "", 1800)
+    }
+    let no_extra = List<String>.new()
+    let broken_linker = List<String>.from(["CARROT_CC=/definitely-not-a-compiler".to_string()])
+
+    let simple_hi: str = embed("programs/scripts_simple_hi.txt")
+    write_text(format("{}/simple.ct", work_path).as_str(), simple_hi)
+    let first = run_sc(&List<String>.from(["run".to_string(), "simple.ct".to_string()]), &work_path, &no_extra)
+    checker.check(
+        first.code == Option.Some(0),
+        format("`carrot run simple.ct` failed: {}", head_text(strip_cr(first.stderr.as_str()).as_str(), 400)).as_str(),
+    )
+    checker.check(strip_cr(first.stdout.as_str()).as_str() == "simple says hi\n", "the script's output differs")
+    let cached_count = if is_dir(format("{}/cache/scripts", home).as_str()) {
+        count_script_cache_entries(home.as_str())
+    } else {
+        0
+    }
+    checker.check(
+        cached_count == 1,
+        format("a shebang script left {} cache entries, expected one", cached_count).as_str(),
+    )
+
+    let again = run_sc(&List<String>.from(["run".to_string(), "simple.ct".to_string()]), &work_path, &broken_linker)
+    checker.check(again.code == Option.Some(0), "an unchanged script did not run from the cache")
+    checker.check(strip_cr(again.stdout.as_str()).as_str() == "simple says hi\n", "the cached run's output differs")
+
+    // Touching without changing keeps the hit: rewrite the same bytes (a new mtime, the same content).
+    write_text(format("{}/simple.ct", work_path).as_str(), simple_hi)
+    let touched = run_sc(&List<String>.from(["run".to_string(), "simple.ct".to_string()]), &work_path, &broken_linker)
+    checker.check(touched.code == Option.Some(0), "touching the script without changing it broke the cache hit")
+
+    let simple_bye: str = embed("programs/scripts_simple_bye.txt")
+    write_text(format("{}/simple.ct", work_path).as_str(), simple_bye)
+    let changed = run_sc(&List<String>.from(["run".to_string(), "simple.ct".to_string()]), &work_path, &broken_linker)
+    checker.check(changed.code != Option.Some(0), "a changed script did not rebuild")
+    checker.check(strip_cr(changed.stderr.as_str()).contains("linker"), "the rebuild failure does not name the linker")
+
+    write_text(format("{}/greet/carrot.toml", work_path).as_str(), "[package]\nname = \"greet\"\n")
+    let greet_src: str = embed("programs/scripts_greet.txt")
+    write_text(format("{}/greet/src/greet.ct", work_path).as_str(), greet_src)
+    let dep_script: str = embed("programs/scripts_dep.txt")
+    write_text(format("{}/script.ct", work_path).as_str(), dep_script)
+    let with_dep = run_sc(
+        &List<String>.from(["run".to_string(), "script.ct".to_string(), "--".to_string(), "an argument".to_string()]),
+        &work_path,
+        &no_extra,
+    )
+    checker.check(
+        with_dep.code == Option.Some(0),
+        format(
+            "the script with a dependency failed: {}",
+            head_text(strip_cr(with_dep.stderr.as_str()).as_str(), 400),
+        ).as_str(),
+    )
+    checker.check(
+        strip_cr(with_dep.stdout.as_str()).as_str() == "hello from a dependency from an argument\n",
+        format("the dependency script printed {:?}", strip_cr(with_dep.stdout.as_str())).as_str(),
+    )
+
+    let greet_changed: str = embed("programs/scripts_greet_changed.txt")
+    write_text(format("{}/greet/src/greet.ct", work_path).as_str(), greet_changed)
+    let stale = run_sc(&List<String>.from(["run".to_string(), "script.ct".to_string()]), &work_path, &broken_linker)
+    checker.check(stale.code != Option.Some(0), "changing a dependency did not invalidate the cached binary")
+    let rebuilt = run_sc(
+        &List<String>.from(["run".to_string(), "script.ct".to_string(), "--".to_string(), "an argument".to_string()]),
+        &work_path,
+        &no_extra,
+    )
+    checker.check(rebuilt.code == Option.Some(0), "the rebuilt dependency script failed")
+    checker.check(
+        strip_cr(rebuilt.stdout.as_str()).contains("a changed dependency"),
+        "the rebuild did not pick up the dependency change",
+    )
+
+    let built = run_sc(
+        &List<String>.from(["build".to_string(), "script.ct".to_string(), "-o".to_string(), "script-out".to_string()]),
+        &work_path,
+        &no_extra,
+    )
+    checker.check(
+        built.code == Option.Some(0),
+        format(
+            "`carrot build script.ct` failed: {}",
+            head_text(strip_cr(built.stderr.as_str()).as_str(), 400),
+        ).as_str(),
+    )
+    checker.check(
+        is_file(executable_in21(work_path.as_str(), "script-out").as_str()),
+        "`carrot build script.ct` wrote no executable",
+    )
+    let checked = run_sc(&List<String>.from(["check".to_string(), "script.ct".to_string()]), &work_path, &no_extra)
+    checker.check(
+        checked.code == Option.Some(0),
+        format(
+            "`carrot check script.ct` failed: {}",
+            head_text(strip_cr(checked.stderr.as_str()).as_str(), 400),
+        ).as_str(),
+    )
+
+    let plain_home = format("{}/plain-home", work_path)
+    let plain_envs = List<String>.from([format("CARROT_HOME={}", plain_home)])
+    let plain_src: str = embed("programs/scripts_plain.txt")
+    write_text(format("{}/plain.ct", work_path).as_str(), plain_src)
+    let ran_plain = run_command(
+        carrot.as_str(),
+        &List<String>.from(["run".to_string(), "plain.ct".to_string()]),
+        work_path.as_str(),
+        &plain_envs,
+        "",
+        1800,
+    )
+    checker.check(ran_plain.code == Option.Some(0), "a plain one-file target failed to run")
+    checker.check(
+        !is_dir(format("{}/cache/scripts", plain_home).as_str()),
+        "a plain one-file target was cached as a script",
+    )
+
+    let bad_src: str = embed("programs/scripts_bad_manifest.txt")
+    write_text(format("{}/bad_manifest.ct", work_path).as_str(), bad_src)
+    let bad_result = run_sc(
+        &List<String>.from(["run".to_string(), "bad_manifest.ct".to_string()]),
+        &work_path,
+        &no_extra,
+    )
+    checker.check(
+        bad_result.code == Option.Some(1),
+        format("a bad fragment exited {}, expected 1", code21(bad_result.code)).as_str(),
+    )
+    checker.check(
+        strip_cr(bad_result.stderr.as_str()).contains("bad_manifest.ct:2"),
+        "the fragment error does not name its line",
+    )
+
+    let sectioned_src: str = embed("programs/scripts_sectioned.txt")
+    write_text(format("{}/sectioned.ct", work_path).as_str(), sectioned_src)
+    let sectioned_result = run_sc(
+        &List<String>.from(["run".to_string(), "sectioned.ct".to_string()]),
+        &work_path,
+        &no_extra,
+    )
+    checker.check(sectioned_result.code == Option.Some(1), "a script manifest with another section was accepted")
+    checker.check(
+        strip_cr(sectioned_result.stderr.as_str()).contains("[dependencies]"),
+        "the section error does not name [dependencies]",
+    )
+
+    let misplaced_src: str = embed("programs/scripts_misplaced.txt")
+    write_text(format("{}/misplaced.ct", work_path).as_str(), misplaced_src)
+    let misplaced_result = run_sc(
+        &List<String>.from(["build".to_string(), "misplaced.ct".to_string()]),
+        &work_path,
+        &no_extra,
+    )
+    checker.check(misplaced_result.code == Option.Some(1), "a misplaced shebang was accepted")
+    checker.check(
+        strip_cr(misplaced_result.stderr.as_str()).contains("E0300"),
+        "a misplaced shebang does not report E0300",
+    )
+    checker.check(
+        strip_cr(misplaced_result.stderr.as_str()).contains("misplaced.ct:2:1"),
+        "E0300 does not point at the shebang line",
+    )
+
+    let exit_src: str = embed("programs/scripts_exit.txt")
+    write_text(format("{}/exit.ct", work_path).as_str(), exit_src)
+    let exit_result = run_sc(&List<String>.from(["run".to_string(), "exit.ct".to_string()]), &work_path, &no_extra)
+    checker.check(
+        exit_result.code == Option.Some(3),
+        format("a script's exit status came back as {}, expected 3", code21(exit_result.code)).as_str(),
+    )
+
+    if !checker.problems.is_empty() {
+        for problem in checker.problems.iter() {
+            println("{}", problem)
+        }
+        println("{} problem(s) in {} checks", checker.problems.len(), checker.checks)
+        return 1
+    }
+    println("all {} script checks passed", checker.checks)
+    0
+}
+
+// ---- check_filelock -------------------------------------------------------------------------------
+
+struct WaiterOut {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+fn check_locks21(checker: &mut Checker, binary: str, work: str, root: str) {
+    let lock_path = format("{}/shared.lock", work)
+    let mut holder_cmd = Command.new(binary)
+    holder_cmd.arg("hold")
+    holder_cmd.arg(lock_path.as_str())
+    holder_cmd.stdin(Stdio.Piped)
+    holder_cmd.stdout(Stdio.Piped)
+    holder_cmd.stderr(Stdio.Piped)
+    let mut holder = match holder_cmd.spawn() {
+        Result.Ok(child) => child,
+        Result.Err(e) => {
+            checker.problems.push(format("could not start the lock holder: {}", e))
+            return
+        }
+    }
+    let holder_pid = holder.id()
+    let holder_stdin = holder.stdin()
+    let holder_stderr = holder.stderr()
+    let holder_out = match holder.stdout() {
+        Option.Some(out) => out,
+        Option.None => {
+            checker.problems.push("the lock holder has no stdout pipe".to_string())
+            kill_pid(holder_pid)
+            let _ = holder.wait()
+            return
+        }
+    }
+    let mut first = String.new()
+    match holder_out.read_line() {
+        Result.Ok(Option.Some(line)) => { first = line }
+        _ => {}
+    }
+    checker.check(first.as_str() == "locked", format("the holder did not report its lock: {:?}", first).as_str())
+    for wanted in ["shared", "exclusive"] {
+        let tried = run_command(
+            binary,
+            &List<String>.from(["try".to_string(), lock_path.clone(), wanted.to_string()]),
+            root,
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        checker.check(
+            tried.code == Option.Some(0) && strip_cr(tried.stdout.as_str()).trim().as_str() == "busy",
+            format(
+                "try_lock ({}) while another process holds the lock: {:?} {:?}",
+                wanted,
+                strip_cr(tried.stdout.as_str()),
+                strip_cr(tried.stderr.as_str()),
+            ).as_str(),
+        )
+    }
+
+    let mut waiter_cmd = Command.new(binary)
+    waiter_cmd.arg("wait")
+    waiter_cmd.arg(lock_path.as_str())
+    waiter_cmd.stdout(Stdio.Piped)
+    waiter_cmd.stderr(Stdio.Piped)
+    let waiter_child = match waiter_cmd.spawn() {
+        Result.Ok(child) => child,
+        Result.Err(e) => {
+            checker.problems.push(format("could not start the lock waiter: {}", e))
+            kill_pid(holder_pid)
+            let _ = holder.wait()
+            return
+        }
+    }
+    let mut waiter_handle = waiter_child
+    let mut handle = thread.spawn(|| {
+        match waiter_handle.wait_with_output() {
+            Result.Ok(out) => WaiterOut { code: out.status.code(), stdout: out.stdout, stderr: out.stderr },
+            Result.Err(e) => WaiterOut { code: Option.None, stdout: String.new(), stderr: format("{}", e) },
+        }
+    })
+    sleep(Duration.from_millis(500))
+    checker.check(
+        handle.join_timeout(Duration.from_millis(1)).is_none(),
+        "FileLock.lock returned while another process held the lock",
+    )
+
+    match holder_stdin {
+        Option.Some(stream) => {
+            let _ = stream.write("\n")
+        }
+        Option.None => {}
+    }
+    let mut rest = String.new()
+    match holder_out.read_line() {
+        Result.Ok(Option.Some(line)) => { rest = line }
+        _ => {}
+    }
+    let holder_status = holder.wait()
+    let mut holder_err_text = String.new()
+    match holder_stderr {
+        Option.Some(stream) => {
+            match stream.read_to_string() {
+                Result.Ok(text) => { holder_err_text = text }
+                Result.Err(_) => {}
+            }
+        }
+        Option.None => {}
+    }
+    let holder_code = match holder_status {
+        Result.Ok(status) => status.code(),
+        Result.Err(_) => Option.None,
+    }
+    checker.check(
+        holder_code == Option.Some(0) && rest.as_str() == "ok hold",
+        format("the holder failed: {:?} {:?}", rest, strip_cr(holder_err_text.as_str())).as_str(),
+    )
+
+    let waiter_out = handle.join()
+    checker.check(
+        waiter_out.code == Option.Some(0)
+            && strip_cr(waiter_out.stdout.as_str()).trim().as_str() == "acquired Exclusive",
+        format(
+            "the waiter did not get the lock after the holder released it: {:?} {:?}",
+            strip_cr(waiter_out.stdout.as_str()),
+            strip_cr(waiter_out.stderr.as_str()),
+        ).as_str(),
+    )
+
+    let tried_after = run_command(
+        binary,
+        &List<String>.from(["try".to_string(), lock_path, "exclusive".to_string()]),
+        root,
+        &List<String>.new(),
+        "",
+        1800,
+    )
+    checker.check(
+        strip_cr(tried_after.stdout.as_str()).trim().as_str() == "acquired",
+        format("try_lock after every holder exited: {:?}", strip_cr(tried_after.stdout.as_str())).as_str(),
+    )
+}
+
+/// `check_filelock` (issue #594): the filelock package tests and a three-process lock exercise.
+fn check_filelock(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit21(root.as_str())
+    let mut checker = Checker.new()
+    let package_dir = format("{}/packages/filelock", root)
+    for flags in [List<String>.new(), List<String>.from(["--release".to_string()])] {
+        let label = if flags.is_empty() { "debug" } else { "release" }
+        let mut args = List<String>.from(["test".to_string(), package_dir.clone()])
+        for flag in flags.iter() {
+            args.push(flag.clone())
+        }
+        let res = run_command(carrot.as_str(), &args, root.as_str(), &List<String>.new(), "", 1800)
+        checker.check(
+            res.code == Option.Some(0),
+            format(
+                "carrot test packages/filelock ({}) failed:\n{}\n{}",
+                label,
+                strip_cr(res.stdout.as_str()),
+                strip_cr(res.stderr.as_str()),
+            ).as_str(),
+        )
+    }
+
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let pkg = format("{}/filelock_check", work_path)
+    write_text(
+        format("{}/carrot.toml", pkg).as_str(),
+        "[package]\nname = \"filelock_check\"\nversion = \"0.1.0\"\nedition = \"2027\"\n",
+    )
+    let program: str = embed("programs/filelock_program.txt")
+    write_text(format("{}/src/main.ct", pkg).as_str(), program)
+    let binary = format("{}/filelock_check_bin{}", work_path, exe_suffix21())
+    let build = run_command(
+        carrot.as_str(),
+        &List<String>.from(["build".to_string(), pkg.clone(), "-o".to_string(), binary.clone()]),
+        root.as_str(),
+        &List<String>.new(),
+        "",
+        1800,
+    )
+    checker.check(
+        build.code == Option.Some(0),
+        format(
+            "the conformance driver failed to build:\n{}\n{}",
+            strip_cr(build.stdout.as_str()),
+            strip_cr(build.stderr.as_str()),
+        ).as_str(),
+    )
+    if build.code == Option.Some(0) {
+        let lock_path = format("{}/carrot.lock", pkg)
+        let lock_text = if is_file(lock_path.as_str()) { read_text(lock_path.as_str()) } else { String.new() }
+        checker.check(
+            lock_text.contains("name = \"filelock\"") && lock_text.contains("source = \"official\""),
+            format("carrot.lock does not pin `filelock` as official:\n{}", lock_text).as_str(),
+        )
+        check_locks21(&mut checker, binary.as_str(), work_path.as_str(), root.as_str())
+    }
+
+    if !checker.problems.is_empty() {
+        for problem in checker.problems.iter() {
+            eprintln("FAIL: {}", problem)
+        }
+        eprintln("check_filelock: {}/{} checks failed", checker.problems.len(), checker.checks)
+        return 1
+    }
+    println("check_filelock: {0}/{0} checks passed", checker.checks)
+    0
+}

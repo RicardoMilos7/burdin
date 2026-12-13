@@ -1,0 +1,496 @@
+use std.fs
+use std.process
+
+// Driver checks, batch (issue #1446): codegen_opt.
+
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    is_file,
+    platform_name,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    which,
+    write_bytes,
+    write_text,
+}
+
+fn carrot_or_exit41(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code41(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn out41(result: &ProcOut): String {
+    strip_cr(result.stdout.as_str())
+}
+
+fn err41(result: &ProcOut): String {
+    strip_cr(result.stderr.as_str())
+}
+
+fn rstrip_nl41(text: str): String {
+    let mut end = text.len()
+    while end > 0 && text.as_bytes()[end - 1] == 10 {
+        end = end - 1
+    }
+    text.get(0, end).unwrap().to_string()
+}
+
+fn expect_count41(checker: &mut Checker, description: str, path: str, pattern: str, expected: i64) {
+    checker.bump()
+    let mut count: i64 = 0
+    if is_file(path) {
+        for line in text_lines(read_text(path).as_str()).iter() {
+            if line.contains(pattern) {
+                count = count + 1
+            }
+        }
+    }
+    if count != expected {
+        checker.problems.push(format("{}: {} occurrences of '{}', expected {}", description, count, pattern, expected))
+    }
+}
+
+fn executable_in41(directory: str, stem: str): String {
+    let plain = format("{}/{}", directory, stem)
+    if is_file(plain.as_str()) {
+        return plain
+    }
+    let with_exe = format("{}.exe", plain)
+    if is_file(with_exe.as_str()) {
+        return with_exe
+    }
+    plain
+}
+
+fn build41(
+    checker: &mut Checker,
+    carrot: str,
+    work: str,
+    source: str,
+    emit_ir_file: str,
+    out_name: str,
+    label: str,
+): bool {
+    let mut args = List<String>.from(["build".to_string(), source.to_string()])
+    if emit_ir_file.len() > 0 {
+        args.push("--emit-ir".to_string())
+        args.push(emit_ir_file.to_string())
+    }
+    args.push("-o".to_string())
+    args.push(out_name.to_string())
+    let built = run_command(carrot, &args, work, &List<String>.new(), "", 1800)
+    if built.code != Option.Some(0) {
+        checker.problems.push(format("carrot build {}: {}", label, rstrip_nl41(err41(&built).as_str())))
+        return false
+    }
+    true
+}
+
+fn run_output41(work: str, exe_name: str): String {
+    let exe = executable_in41(work, exe_name)
+    let ran = run_command(exe.as_str(), &List<String>.new(), work, &List<String>.new(), "", 1800)
+    rstrip_nl41(out41(&ran).as_str())
+}
+
+fn file_size41(path: str): i64 {
+    match fs.metadata(path) {
+        Result.Ok(m) => m.size as i64,
+        Result.Err(_) => -1,
+    }
+}
+
+/// `check_codegen_opt` (issues #426-#428, #1156, #1415): drop-flag elimination, bounds-check elision,
+/// glue deduplication, wide-enum dispatch, the `Option<Heap<T>>` niche, and 64 KiB arrays. The large-array
+/// build runs under a shell wrapper applying the same 4 GiB address-space limit on Linux, timed with
+/// `/usr/bin/time` for the peak-RSS report where that tool exists.
+fn check_codegen_opt(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit41(root.as_str())
+    let mut checker = Checker.new()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let platform = platform_name()
+
+    {
+        let src: str = embed("programs/cg_flags.txt")
+        write_text(format("{}/flags.ct", work_path).as_str(), src)
+        if build41(&mut checker, carrot.as_str(), work_path.as_str(), "flags.ct", "flags.ll", "flags", "flags.ct") {
+            expect_count41(
+                &mut checker,
+                "drop-flag elimination",
+                format("{}/flags.ll", work_path).as_str(),
+                "alloca i1,",
+                2,
+            )
+            expect_count41(
+                &mut checker,
+                "drop-flag elimination (temporary)",
+                format("{}/flags.ll", work_path).as_str(),
+                "tmp.live = alloca i1",
+                1,
+            )
+            checker.bump()
+            let output = run_output41(work_path.as_str(), "flags")
+            if output.as_str() != "6" {
+                checker.problems.push(format("drop-flag elimination changed the output: '{}', expected '6'", output))
+            }
+        }
+    }
+
+    {
+        let src: str = embed("programs/cg_bounds.txt")
+        write_text(format("{}/bounds.ct", work_path).as_str(), src)
+        if build41(&mut checker, carrot.as_str(), work_path.as_str(), "bounds.ct", "bounds.ll", "bounds", "bounds.ct") {
+            expect_count41(
+                &mut checker,
+                "bounds-check elision (loop and constant index)",
+                format("{}/bounds.ll", work_path).as_str(),
+                "bounds.fail",
+                0,
+            )
+            checker.bump()
+            let output = run_output41(work_path.as_str(), "bounds")
+            if output.as_str() != "12" {
+                checker.problems.push(format("bounds-check elision changed the output: '{}', expected '12'", output))
+            }
+        }
+    }
+
+    {
+        let src: str = embed("programs/cg_oob.txt")
+        write_text(format("{}/oob.ct", work_path).as_str(), src)
+        checker.bump()
+        let ran = run_command(
+            carrot.as_str(),
+            &List<String>.from(["run".to_string(), "oob.ct".to_string()]),
+            work_path.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        if ran.code == Option.Some(0) {
+            checker.problems.push("out-of-range indexing did not panic".to_string())
+        } else if !err41(&ran).contains("index out of bounds") {
+            let detail_lines = text_lines(err41(&ran).as_str())
+            let mut detail = List<String>.new()
+            let mut di: usize = 0
+            while di < detail_lines.len() && di < 5 {
+                detail.push(detail_lines[di].clone())
+                di = di + 1
+            }
+            checker.problems.push(format("out-of-range indexing did not report a bounds panic: {}", detail.join("\n")))
+        }
+    }
+
+    {
+        let src: str = embed("programs/cg_glue.txt")
+        write_text(format("{}/glue.ct", work_path).as_str(), src)
+        if build41(&mut checker, carrot.as_str(), work_path.as_str(), "glue.ct", "glue.ll", "glue", "glue.ct") {
+            expect_count41(
+                &mut checker,
+                "glue deduplication",
+                format("{}/glue.ll", work_path).as_str(),
+                "define internal void @carrot.drop",
+                1,
+            )
+            checker.bump()
+            let output = run_output41(work_path.as_str(), "glue")
+            if output.as_str() != "2\n2" {
+                checker.problems.push(format("glue deduplication changed the output: '{}'", output))
+            }
+            checker.bump()
+            let size = file_size41(executable_in41(work_path.as_str(), "glue").as_str())
+            if size < 0 {
+                println("glue fixture executable: ? bytes, 1 shared drop-glue function for 2 types")
+            } else {
+                println("glue fixture executable: {} bytes, 1 shared drop-glue function for 2 types", size)
+            }
+        }
+    }
+
+    {
+        let src: str = embed("programs/cg_dropglue.txt")
+        write_text(format("{}/dropglue.ct", work_path).as_str(), src)
+        checker.bump()
+        if build41(&mut checker, carrot.as_str(), work_path.as_str(), "dropglue.ct", "", "dropglue", "dropglue.ct") {
+            let output = run_output41(work_path.as_str(), "dropglue")
+            let expected = "end true true\ndrop Alpha(1)\ndrop Beta(2)"
+            if output.as_str() != expected {
+                checker.problems.push(
+                    format("drop-glue sharing changed the output: '{}', expected '{}'", output, expected),
+                )
+            }
+        }
+    }
+
+    {
+        let mut enum_lines = List<String>.from(["enum Wide {{".to_string()])
+        let mut arm_lines = List<String>.new()
+        let mut vi: i64 = 0
+        while vi < 64 {
+            if vi % 2 == 0 {
+                enum_lines.push(format("    V{}(i32)", vi))
+                arm_lines.push(format("        Wide.V{}(x) => x as i64,", vi))
+            } else {
+                enum_lines.push(format("    V{}(String)", vi))
+                arm_lines.push(format("        Wide.V{}(x) => x.len() as i64,", vi))
+            }
+            vi = vi + 1
+        }
+        enum_lines.push("}}".to_string())
+        let mut wide_src = format(
+            "{}\nfn describe(e: &Wide): i64 {{\n    match *e {{\n{}\n    }}\n}}\n",
+            enum_lines.join("\n"),
+            arm_lines.join("\n"),
+        )
+        wide_src.push_str("fn main() ")
+        wide_src.push('{')
+        wide_src.push_str(
+            format(
+                "\n    let a = Wide.V1(String.from(\"abcd\"))\n    let b = Wide.V2(5)\n    let c = Wide.V3(String.from(\"xy\"))\n    println(\"{{describe(&a) + describe(&b) + describe(&c)}}\")\n",
+            ).as_str(),
+        )
+        wide_src.push('}')
+        wide_src.push_str("\n")
+        write_text(format("{}/wide.ct", work_path).as_str(), wide_src.as_str())
+        if build41(&mut checker, carrot.as_str(), work_path.as_str(), "wide.ct", "wide.ll", "wide", "wide.ct") {
+            let ir = read_text(format("{}/wide.ll", work_path).as_str())
+            let mut functions = List<String>.new()
+            for chunk in ir.split("\ndefine ") {
+                let text = chunk.to_string()
+                if text.contains("@carrot.describe(")
+                    || text.contains("@carrot.main(")
+                    || text.contains("@carrot.drop") {
+                    functions.push(text)
+                }
+            }
+            let mut describe = String.new()
+            let mut enum_drops = List<String>.new()
+            let mut main_fn = String.new()
+            for f in functions.iter() {
+                if f.contains("@carrot.describe(") && describe.len() == 0 {
+                    describe = f.clone()
+                }
+                if f.contains("enum.drop") {
+                    enum_drops.push(f.clone())
+                }
+                if f.contains("@carrot.main(") && main_fn.len() == 0 {
+                    main_fn = f.clone()
+                }
+            }
+            checker.bump()
+            if !describe.contains("switch i32") || describe.contains("icmp eq i32 %tag") {
+                checker.problems.push(
+                    "wide match: describe does not dispatch on the tag with one switch (compare chain found)".to_string(),
+                )
+            }
+            checker.bump()
+            if enum_drops.len() != 1 || main_fn.contains("enum.drop") {
+                checker.problems.push(
+                    format(
+                        "wide enum drop: expected the per-variant drop switch in exactly one glue function and none inlined in main, found {} glue functions and main={}",
+                        enum_drops.len(),
+                        main_fn.contains("enum.drop"),
+                    ),
+                )
+            }
+            checker.bump()
+            let output = run_output41(work_path.as_str(), "wide")
+            if output.as_str() != "11" {
+                checker.problems.push(format("wide-enum fixture changed the output: '{}', expected '11'", output))
+            }
+        }
+    }
+
+    {
+        let src: str = embed("programs/cg_niche.txt")
+        write_text(format("{}/niche.ct", work_path).as_str(), src)
+        if build41(&mut checker, carrot.as_str(), work_path.as_str(), "niche.ct", "niche.ll", "niche", "niche.ct") {
+            let ir = read_text(format("{}/niche.ll", work_path).as_str())
+            let mut main_fn = String.new()
+            for chunk in ir.split("\ndefine ") {
+                if main_fn.len() == 0 && chunk.to_string().contains("@carrot.main(") {
+                    main_fn = chunk.to_string()
+                }
+            }
+            checker.bump()
+            let mut niche_needle = String.from("alloca ")
+            niche_needle.push('{')
+            niche_needle.push_str(" {{ ptr ")
+            niche_needle.push('}')
+            niche_needle.push_str(" ")
+            niche_needle.push('}')
+            let mut niche_wrong = String.new()
+            niche_wrong.push('{')
+            niche_wrong.push_str(" i32, [1 x i64] ")
+            niche_wrong.push('}')
+            if !main_fn.contains(niche_needle.as_str()) || main_fn.contains(niche_wrong.as_str()) {
+                checker.problems.push(
+                    format("niche: Option<Heap<i32>> is not laid out as a single pointer (expected {})", niche_needle),
+                )
+            }
+            checker.bump()
+            let output = run_output41(work_path.as_str(), "niche")
+            if output.as_str() != "8" {
+                checker.problems.push(
+                    format("niche fixture changed the output: '{}', expected '8' (3 + 2 + 3)", output),
+                )
+            }
+        }
+    }
+
+    {
+        let src: str = embed("programs/cg_large.txt")
+        write_text(format("{}/large.ct", work_path).as_str(), src)
+        let mut data_bytes = List<u8>.new()
+        let mut ki: i64 = 0
+        while ki < 65536 {
+            data_bytes.push((ki % 251) as u8)
+            ki = ki + 1
+        }
+        write_bytes(format("{}/data.bin", work_path).as_str(), data_bytes.as_slice())
+
+        checker.bump()
+        let use_as_limit = platform.as_str() == "linux"
+        let time_bin = which("/usr/bin/time")
+        let time_flag = if platform.as_str() == "macos" { "-l" } else { "-v" }
+        let mut wrapper_program = carrot.clone()
+        let mut wrapper_args = List<String>.from(
+            ["build".to_string(), "large.ct".to_string(), "-o".to_string(), "large".to_string()],
+        )
+        if platform.as_str() != "windows" {
+            let mut script = String.from("#!/bin/sh\n")
+            if use_as_limit {
+                script.push_str("ulimit -v 4194304\n")
+            }
+            script.push_str(format("exec \"{}\" \"$@\" #\n", carrot))
+            if time_bin.len() > 0 {
+                script = String.from("#!/bin/sh\n")
+                if use_as_limit {
+                    script.push_str("ulimit -v 4194304\n")
+                }
+                script.push_str(format("exec \"{}\" {} \"{}\" \"$@\" #\n", time_bin, time_flag, carrot))
+            }
+            let wrapper_path = format("{}/large-wrapper.sh", work_path)
+            write_text(wrapper_path.as_str(), script.as_str())
+            let _ = run_command(
+                "chmod",
+                &List<String>.from(["755".to_string(), wrapper_path.clone()]),
+                work_path.as_str(),
+                &List<String>.new(),
+                "",
+                1800,
+            )
+            wrapper_program = wrapper_path
+            wrapper_args = List<String>.from(
+                ["build".to_string(), "large.ct".to_string(), "-o".to_string(), "large".to_string()],
+            )
+        }
+        let built = run_command(
+            wrapper_program.as_str(),
+            &wrapper_args,
+            work_path.as_str(),
+            &List<String>.new(),
+            "",
+            300,
+        )
+        if built.timed_out {
+            checker.problems.push("carrot build large.ct: timed out after 300 s".to_string())
+        } else if built.code != Option.Some(0) {
+            let detail_lines = text_lines(err41(&built).as_str())
+            let mut detail = List<String>.new()
+            let mut di: usize = 0
+            while di < detail_lines.len() && di < 5 {
+                detail.push(detail_lines[di].clone())
+                di = di + 1
+            }
+            let limit_note = if use_as_limit { " (address space limited to 4 GiB)" } else { "" }
+            checker.problems.push(
+                format("carrot build large.ct{} failed ({}): {}", limit_note, code41(built.code), detail.join("\n")),
+            )
+        } else {
+            if platform.as_str() != "windows" && time_bin.len() > 0 {
+                checker.bump()
+                let mut peak_bytes: i64 = -1
+                for line in text_lines(built.stderr.as_str()).iter() {
+                    match line.find_str("Maximum resident set size") {
+                        Option.Some(at) => {
+                            let rest = line.get(at + "Maximum resident set size".len(), line.len()).unwrap().to_string()
+                            let mut value: i64 = 0
+                            let mut any_digit = false
+                            for b in rest.bytes() {
+                                if b >= 48 && b <= 57 {
+                                    value = value * 10 + (b as i64) - 48
+                                    any_digit = true
+                                }
+                            }
+                            if any_digit {
+                                peak_bytes = if platform.as_str() == "macos" { value } else { value * 1024 }
+                            }
+                        }
+                        Option.None => {}
+                    }
+                }
+                if peak_bytes >= 0 {
+                    println("large-array fixture: peak resident memory {} MiB", peak_bytes / 1048576)
+                    if peak_bytes > 536870912 {
+                        checker.problems.push(
+                            format(
+                                "building 64 KiB arrays used {} MiB, expected at most 512 MiB",
+                                peak_bytes / 1048576,
+                            ),
+                        )
+                    }
+                }
+            }
+            checker.bump()
+            let ran = run_command(
+                executable_in41(work_path.as_str(), "large").as_str(),
+                &List<String>.new(),
+                work_path.as_str(),
+                &List<String>.new(),
+                "",
+                1800,
+            )
+            let output = rstrip_nl41(out41(&ran).as_str())
+            let expected = "0 1 1 24 7 7\n1 2 65536\n2 3 77\n5 6 3\n7 4"
+            if ran.code != Option.Some(0) {
+                checker.problems.push(
+                    format(
+                        "large arrays: exited {} (stderr: {:?}, stdout: {:?})",
+                        code41(ran.code),
+                        err41(&ran).trim(),
+                        output,
+                    ),
+                )
+            } else if output.as_str() != expected {
+                checker.problems.push(format("large arrays: output '{}', expected '{}'", output, expected))
+            }
+        }
+    }
+
+    println("Checked code-generation optimizations ({} checks)", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}

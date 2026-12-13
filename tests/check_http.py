@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks the `http` official package (stage 3, issues #260, #328, #329, #330; spec/http-client.md).
 
-Needs a built driver (CARROT selects it, like tests/run_tests.py). CARROT_PACKAGES points at a copy of this
+Needs a built driver (CARROT selects it, like tests/driver). CARROT_PACKAGES points at a copy of this
 repository's `packages/` folder, so nothing touches an installed compiler.
 
 What it checks:
@@ -11,7 +11,7 @@ What it checks:
     (the Content-Length, chunked, and close-delimited decoders over every read size, HC8 to HC10);
   * the conformance program `tests/s3_http/client`, which runs the client against a scripted server in the same
     process (requests, redirects, timeouts, retries, and connection reuse, HC11 to HC16): its output is compared with
-    the `//>` lines of its `src/main.ct`, the way tests/run_tests.py does;
+    the `//>` lines of its `src/main.ct`, the way tests/driver does;
   * the conformance program `tests/s3_http/tls`, the same over TLS with the test certificates (`https`, HC17); `http`
     imports `tls`, so building any program that uses `http` needs OpenSSL 3 to link (spec/tls.md, TLS7);
   * `use http` loads the package with no manifest entry, and `carrot.lock` pins it

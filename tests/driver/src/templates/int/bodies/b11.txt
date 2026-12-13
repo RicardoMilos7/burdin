@@ -1,0 +1,5 @@
+
+if n >= @bits@ {
+    return Option.None
+}
+Option.Some(self << n)

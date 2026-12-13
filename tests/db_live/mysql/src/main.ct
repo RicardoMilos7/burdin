@@ -1,4 +1,4 @@
-// The mysql driver against a real MySQL or MariaDB server (spec/databases.md, MY1-MY9). tests/check_databases.py
+// The mysql driver against a real MySQL or MariaDB server (spec/databases.md, MY1-MY9). carrot_test_driver check_databases
 // runs it with CARROT_TEST_MYSQL set to a URL of a user that may create tables and users; the output is compared with
 // tests/db_live/mysql.out, the same for both servers.
 

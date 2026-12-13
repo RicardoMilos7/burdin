@@ -1,0 +1,831 @@
+use std.fs
+use std.process
+use std.time.{Duration, sleep}
+
+// Driver checks, batch (issue #1446): fmt.
+
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    is_file,
+    read_bytes,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    temp_dir,
+    text_lines,
+    write_bytes,
+    write_text,
+}
+
+fn carrot_or_exit39(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code39(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn fmt_run(carrot: str, args: &List<String>, cwd: str, stdin_text: str): ProcOut {
+    run_command(carrot, args, cwd, &List<String>.new(), stdin_text, 1800)
+}
+
+fn stdout_raw(result: &ProcOut): String {
+    result.stdout.clone()
+}
+
+fn stderr_raw(result: &ProcOut): String {
+    result.stderr.clone()
+}
+
+fn first_difference39(expected: str, actual: str): String {
+    let expected_lines = text_lines(expected)
+    let actual_lines = text_lines(actual)
+    let mut i: usize = 0
+    while i < expected_lines.len() && i < actual_lines.len() {
+        if expected_lines[i].as_str() != actual_lines[i].as_str() {
+            return format("line {}: expected {:?}, got {:?}", i + 1, expected_lines[i], actual_lines[i])
+        }
+        i = i + 1
+    }
+    format("expected {} lines, got {}", expected_lines.len(), actual_lines.len())
+}
+
+fn has_cr(bytes_data: &List<u8>): bool {
+    for b in bytes_data.iter() {
+        if b == 13 {
+            return true
+        }
+    }
+    false
+}
+
+fn percent_decode39(text: str): String {
+    let mut out = String.new()
+    let mut i: usize = 0
+    while i < text.len() {
+        if text.as_bytes()[i] == 37 && i + 2 < text.len() {
+            let hi = hex_val39(text.as_bytes()[i + 1])
+            let lo = hex_val39(text.as_bytes()[i + 2])
+            if hi >= 0 && lo >= 0 {
+                out.push(((hi * 16 + lo) as u8) as char)
+                i = i + 3
+                continue
+            }
+        }
+        out.push(text.as_bytes()[i] as char)
+        i = i + 1
+    }
+    out
+}
+
+fn hex_val39(b: u8): i64 {
+    if b >= 48 && b <= 57 {
+        return (b as i64) - 48
+    }
+    if b >= 65 && b <= 70 {
+        return (b as i64) - 55
+    }
+    if b >= 97 && b <= 102 {
+        return (b as i64) - 87
+    }
+    -1
+}
+
+fn modified_ns39(path: str): i64 {
+    match fs.metadata(path) {
+        Result.Ok(m) => m.modified,
+        Result.Err(_) => -1,
+    }
+}
+
+/// `check_fmt` (issues #229, #460-#463, #659, #660): `carrot fmt` fixtures, directories, ranges, tricky sources.
+fn check_fmt(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit39(root.as_str())
+    let fixtures = format("{}/tests/fmt", root)
+    let mut checker = Checker.new()
+
+    let mut input_names = List<String>.new()
+    match fs.read_dir(fixtures.as_str()) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let name = entry.replace("\\", "/")
+                if name.ends_with(".input") {
+                    input_names.push(name)
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    input_names.sort()
+    checker.check(input_names.len() >= 8, format("tests/fmt has only {} fixtures", input_names.len()).as_str())
+
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let format_stdin = |source: str, extra: &List<String>| {
+        let mut args = List<String>.from(["fmt".to_string(), "--stdin".to_string()])
+        for e in extra.iter() {
+            args.push(e.clone())
+        }
+        run_command(carrot.as_str(), &args, work_path.as_str(), &List<String>.new(), source, 1800)
+    }
+    let no_extra = List<String>.new()
+
+    for input_name in input_names.iter() {
+        let stem = input_name.get(0, input_name.len() - ".input".len()).unwrap().to_string()
+        let golden_path = format("{}/{}.golden", fixtures, stem)
+        if !is_file(golden_path.as_str()) {
+            checker.problems.push(format("{}: there is no {}.golden", stem, stem))
+            continue
+        }
+        let source_bytes = read_bytes(format("{}/{}", fixtures, input_name).as_str())
+        let golden_bytes = read_bytes(golden_path.as_str())
+        let source = String.from_utf8_lossy(source_bytes.as_slice())
+        let golden = String.from_utf8_lossy(golden_bytes.as_slice())
+        checker.check(
+            !has_cr(&source_bytes) && !has_cr(&golden_bytes),
+            format("{}: fixtures use LF line endings", stem).as_str(),
+        )
+        checker.check(
+            golden.ends_with("\n") && !golden.ends_with("\n\n"),
+            format("{}: the golden text ends with one newline", stem).as_str(),
+        )
+
+        let result = format_stdin(source.as_str(), &no_extra)
+        let got = result.stdout.clone()
+        checker.check(
+            result.code == Option.Some(0),
+            format(
+                "{}: --stdin exited {}: {}",
+                stem,
+                code39(result.code),
+                head_text39(result.stderr.as_str()),
+            ).as_str(),
+        )
+        checker.check(
+            got.as_str() == golden.as_str(),
+            format(
+                "{}: --stdin output differs from {}.golden: {}",
+                stem,
+                stem,
+                first_difference39(golden.as_str(), got.as_str()),
+            ).as_str(),
+        )
+        checker.check(
+            result.stderr.len() == 0,
+            format("{}: --stdin wrote to standard error: {}", stem, head_text39(result.stderr.as_str())).as_str(),
+        )
+
+        let again_result = format_stdin(golden.as_str(), &no_extra)
+        checker.check(
+            again_result.stdout.as_str() == golden.as_str(),
+            format(
+                "{}: formatting is not idempotent: {}",
+                stem,
+                first_difference39(golden.as_str(), again_result.stdout.as_str()),
+            ).as_str(),
+        )
+
+        let target = format("{}/{}.ct", work_path, stem)
+        write_bytes(target.as_str(), source_bytes.as_slice())
+        let fmt_result = fmt_run(
+            carrot.as_str(),
+            &List<String>.from(["fmt".to_string(), target.clone()]),
+            work_path.as_str(),
+            "",
+        )
+        checker.check(
+            fmt_result.code == Option.Some(0),
+            format("{}: `carrot fmt <file>` exited {}", stem, code39(fmt_result.code)).as_str(),
+        )
+        checker.check(
+            fmt_result.stdout.trim().as_str() == target.as_str(),
+            format("{}: the changed file is listed: {:?}", stem, fmt_result.stdout).as_str(),
+        )
+        checker.check(
+            read_text(target.as_str()).as_str() == golden.as_str(),
+            format("{}: the file was not rewritten to the golden text", stem).as_str(),
+        )
+        let before_mtime = modified_ns39(target.as_str())
+        sleep(Duration.from_millis(20))
+        let fmt_result2 = fmt_run(
+            carrot.as_str(),
+            &List<String>.from(["fmt".to_string(), target.clone()]),
+            work_path.as_str(),
+            "",
+        )
+        checker.check(
+            fmt_result2.code == Option.Some(0) && fmt_result2.stdout.len() == 0,
+            format("{}: a second run lists {:?}", stem, fmt_result2.stdout).as_str(),
+        )
+        checker.check(
+            modified_ns39(target.as_str()) == before_mtime,
+            format("{}: a formatted file was written again", stem).as_str(),
+        )
+
+        let pending = format("{}/{}.pending.ct", work_path, stem)
+        write_bytes(pending.as_str(), source_bytes.as_slice())
+        let check_result = fmt_run(
+            carrot.as_str(),
+            &List<String>.from(["fmt".to_string(), "--check".to_string(), pending.clone()]),
+            work_path.as_str(),
+            "",
+        )
+        if source.as_str() == golden.as_str() {
+            checker.check(
+                check_result.code == Option.Some(0),
+                format("{}: --check on formatted source exited {}", stem, code39(check_result.code)).as_str(),
+            )
+        } else {
+            checker.check(
+                check_result.code == Option.Some(1),
+                format("{}: --check on unformatted source exited {}", stem, code39(check_result.code)).as_str(),
+            )
+            checker.check(
+                check_result.stdout.trim().as_str() == pending.as_str(),
+                format("{}: --check lists {:?}", stem, check_result.stdout).as_str(),
+            )
+        }
+        checker.check(
+            read_text(pending.as_str()).as_str() == source.as_str(),
+            format("{}: --check wrote to the file", stem).as_str(),
+        )
+        let check_golden = fmt_run(
+            carrot.as_str(),
+            &List<String>.from(["fmt".to_string(), "--check".to_string(), target]),
+            work_path.as_str(),
+            "",
+        )
+        checker.check(
+            check_golden.code == Option.Some(0) && check_golden.stdout.len() == 0,
+            format("{}: --check on the golden text: {:?}", stem, check_golden.stdout).as_str(),
+        )
+        let stdin_check = format_stdin(source.as_str(), &List<String>.from(["--check".to_string()]))
+        let expected_code = if source.as_str() == golden.as_str() { 0 } else { 1 }
+        checker.check(
+            stdin_check.code == Option.Some(expected_code),
+            format("{}: --stdin --check exited {}", stem, code39(stdin_check.code)).as_str(),
+        )
+
+        let crlf_source = source.replace("\n", "\r\n")
+        let crlf_result = format_stdin(crlf_source.as_str(), &no_extra)
+        let expected_crlf = golden.replace("\n", "\r\n")
+        checker.check(
+            crlf_result.stdout.as_str() == expected_crlf.as_str(),
+            format(
+                "{}: a CRLF source does not come back as CRLF: {}",
+                stem,
+                first_difference39(expected_crlf.as_str(), crlf_result.stdout.as_str()),
+            ).as_str(),
+        )
+    }
+
+    let unformatted: str = embed("programs/fmt_unformatted.txt")
+    let formatted: str = embed("programs/fmt_formatted.txt")
+
+    {
+        let dir_work = temp_dir()
+        let dpath = dir_work.path().to_string()
+        let package = format("{}/app", dpath)
+        write_text(
+            format("{}/carrot.toml", package).as_str(),
+            "[package]\nname = \"app\"\n\n[dependencies]\njson = {{ path = \"../json\" }}\n",
+        )
+        write_text(format("{}/json/carrot.toml", dpath).as_str(), "[package]\nname = \"json\"\n")
+        write_text(format("{}/json/src/json.ct", dpath).as_str(), "fn parse() {{}}\n")
+        write_text(format("{}/src/main.ct", package).as_str(), "use shapes\nuse json\nuse io\n\nfn main() {{}}\n")
+        write_text(format("{}/src/shapes.ct", package).as_str(), unformatted)
+        write_text(format("{}/src/deep/inner.ct", package).as_str(), unformatted)
+        write_text(format("{}/target/skipped.ct", package).as_str(), unformatted)
+        write_text(format("{}/.hidden/skipped.ct", package).as_str(), unformatted)
+        write_text(format("{}/src/notes.txt", package).as_str(), "not a source")
+
+        let package_result = fmt_run(
+            carrot.as_str(),
+            &List<String>.from(["fmt".to_string(), "--check".to_string(), package.clone()]),
+            dpath.as_str(),
+            "",
+        )
+        checker.check(
+            package_result.code == Option.Some(1),
+            format("package --check exited {}", code39(package_result.code)).as_str(),
+        )
+        let listed = text_lines(package_result.stdout.as_str())
+        checker.check(
+            listed.len() >= 3
+                && listed[0].replace("\\", "/").as_str() ==
+                    format("{}/src/deep/inner.ct", package).replace("\\", "/").as_str()
+                && listed[1].replace("\\", "/").as_str() ==
+                    format("{}/src/main.ct", package).replace("\\", "/").as_str()
+                && listed[2].replace("\\", "/").as_str() ==
+                    format("{}/src/shapes.ct", package).replace("\\", "/").as_str(),
+            format(
+                "package --check lists the files in sorted order, skipping target and hidden directories: {:?}",
+                listed,
+            ).as_str(),
+        )
+        checker.check(
+            !package_result.stderr.contains("1 file") && package_result.stderr.contains("3 files would be reformatted"),
+            format("the --check summary: {:?}", package_result.stderr).as_str(),
+        )
+
+        let expected_diff: str = embed("programs/fmt_expected_diff.txt")
+        for diff_flags in [
+            List<String>.from(["--diff".to_string()]),
+            List<String>.from(["--check".to_string(), "--diff".to_string()]),
+        ] {
+            let mut dargs = List<String>.from(["fmt".to_string()])
+            for f in diff_flags.iter() {
+                dargs.push(f.clone())
+            }
+            dargs.push(package.clone())
+            let diff_res = run_command(carrot.as_str(), &dargs, package.as_str(), &List<String>.new(), "", 1800)
+            checker.check(
+                diff_res.code == Option.Some(1),
+                format("package {} exited {}", diff_flags.join(" "), code39(diff_res.code)).as_str(),
+            )
+            checker.check(
+                diff_res.stderr.contains("3 files would be reformatted"),
+                format("the --diff summary: {:?}", diff_res.stderr).as_str(),
+            )
+            checker.check(
+                diff_res.stdout.as_str() == expected_diff,
+                format(
+                    "{} golden diff mismatch:\n{}",
+                    diff_flags.join(" "),
+                    first_difference39(expected_diff, diff_res.stdout.as_str()),
+                ).as_str(),
+            )
+            checker.check(
+                read_text(format("{}/src/shapes.ct", package).as_str()).as_str() == unformatted,
+                "--diff wrote to the file",
+            )
+        }
+
+        let fmt_package = fmt_run(
+            carrot.as_str(),
+            &List<String>.from(["fmt".to_string(), package.clone()]),
+            dpath.as_str(),
+            "",
+        )
+        checker.check(
+            fmt_package.code == Option.Some(0),
+            format("package fmt exited {}", code39(fmt_package.code)).as_str(),
+        )
+        checker.check(
+            read_text(format("{}/src/main.ct", package).as_str()).as_str() ==
+                "use io\n\nuse json\n\nuse shapes\n\nfn main() {{}}\n",
+            "the package's use declarations are grouped: standard library, dependencies from carrot.toml, the package",
+        )
+        checker.check(
+            read_text(format("{}/src/shapes.ct", package).as_str()).as_str() == formatted,
+            "a package file is formatted",
+        )
+        checker.check(
+            read_text(format("{}/target/skipped.ct", package).as_str()).as_str() == unformatted,
+            "`target` is skipped",
+        )
+        checker.check(
+            read_text(format("{}/.hidden/skipped.ct", package).as_str()).as_str() == unformatted,
+            "a hidden directory is skipped",
+        )
+        let recheck = fmt_run(
+            carrot.as_str(),
+            &List<String>.from(["fmt".to_string(), "--check".to_string(), package.clone()]),
+            dpath.as_str(),
+            "",
+        )
+        checker.check(recheck.code == Option.Some(0), "a formatted package passes --check")
+        let diff_clean = fmt_run(
+            carrot.as_str(),
+            &List<String>.from(["fmt".to_string(), "--diff".to_string(), package.clone()]),
+            dpath.as_str(),
+            "",
+        )
+        checker.check(
+            diff_clean.code == Option.Some(0) && diff_clean.stdout.len() == 0 && diff_clean.stderr.len() == 0,
+            "a formatted package passes --diff with empty output",
+        )
+
+        let stdin_diff = format_stdin(unformatted, &List<String>.from(["--diff".to_string()]))
+        checker.check(
+            stdin_diff.code == Option.Some(1),
+            format("--stdin --diff exited {}", code39(stdin_diff.code)).as_str(),
+        )
+        let expected_stdin_diff = "--- a/<stdin>\n+++ b/<stdin>\n@@ -1,2 +1,3 @@\n-fn  main( ){{let x=1\n+fn main() {{\n+    let x = 1\n }}\n"
+        checker.check(
+            stdin_diff.stdout.as_str() == expected_stdin_diff,
+            format("--stdin --diff output: {:?}", stdin_diff.stdout).as_str(),
+        )
+        let stdin_named = format_stdin(
+            unformatted,
+            &List<String>.from(["--diff".to_string(), "--stdin-filepath".to_string(), "src/shapes.ct".to_string()]),
+        )
+        checker.check(
+            stdin_named.code == Option.Some(1)
+                && stdin_named.stdout.starts_with("--- a/src/shapes.ct\n+++ b/src/shapes.ct\n"),
+            format("--stdin --diff --stdin-filepath header: {:?}", stdin_named.stdout).as_str(),
+        )
+        let stdin_clean = format_stdin(formatted, &List<String>.from(["--diff".to_string()]))
+        checker.check(
+            stdin_clean.code == Option.Some(0) && stdin_clean.stdout.len() == 0,
+            "--stdin --diff on formatted source exits 0 with no output",
+        )
+
+        let loose = format("{}/loose", dpath)
+        write_text(format("{}/a.ct", loose).as_str(), unformatted)
+        let loose_result = fmt_run(
+            carrot.as_str(),
+            &List<String>.from(["fmt".to_string(), "--check".to_string()]),
+            loose.as_str(),
+            "",
+        )
+        checker.check(
+            loose_result.code == Option.Some(1) && loose_result.stdout.contains("a.ct"),
+            format("no path means the current directory: {:?}", loose_result.stdout).as_str(),
+        )
+
+        let grouped = format_stdin(
+            "use shapes\nuse json\nuse io\n",
+            &List<String>.from(["--stdin-filepath".to_string(), format("{}/src/main.ct", package)]),
+        )
+        checker.check(
+            grouped.stdout.as_str() == "use io\n\nuse json\n\nuse shapes\n",
+            format("--stdin-filepath groups by its package: {:?}", grouped.stdout).as_str(),
+        )
+        let ungrouped = format_stdin("use shapes\nuse json\nuse io\n", &no_extra)
+        checker.check(
+            ungrouped.stdout.as_str() == "use io\n\nuse json\nuse shapes\n",
+            format("without a package every non-std name is the package's: {:?}", ungrouped.stdout).as_str(),
+        )
+
+        let excl = format("{}/excluded_pkg", dpath)
+        write_text(
+            format("{}/carrot.toml", excl).as_str(),
+            "[package]\nname = \"excluded_pkg\"\n\n[fmt]\nexclude = [\"src/vendor\", \"src/**/gen_*.ct\", \"src/gen/*.ct\"]\n",
+        )
+        write_text(format("{}/src/main.ct", excl).as_str(), unformatted)
+        write_text(format("{}/src/vendor/vendored.ct", excl).as_str(), unformatted)
+        write_text(format("{}/src/gen_types.ct", excl).as_str(), unformatted)
+        write_text(format("{}/src/gen/bindings.ct", excl).as_str(), unformatted)
+        let excl_check = fmt_run(
+            carrot.as_str(),
+            &List<String>.from(["fmt".to_string(), "--check".to_string(), excl.clone()]),
+            dpath.as_str(),
+            "",
+        )
+        checker.check(
+            excl_check.code == Option.Some(1)
+                && excl_check.stdout.trim().replace("\\", "/").as_str() ==
+                    format("{}/src/main.ct", excl).replace("\\", "/").as_str(),
+            format("[fmt] exclude --check listed: {:?}", excl_check.stdout).as_str(),
+        )
+        let excl_fmt = fmt_run(
+            carrot.as_str(),
+            &List<String>.from(["fmt".to_string(), excl.clone()]),
+            dpath.as_str(),
+            "",
+        )
+        checker.check(
+            excl_fmt.code == Option.Some(0)
+                && excl_fmt.stdout.trim().replace("\\", "/").as_str() ==
+                    format("{}/src/main.ct", excl).replace("\\", "/").as_str(),
+            format("[fmt] exclude fmt listed: {:?}", excl_fmt.stdout).as_str(),
+        )
+        checker.check(
+            read_text(format("{}/src/main.ct", excl).as_str()).as_str() == formatted,
+            "[fmt] exclude formats non-excluded files",
+        )
+        checker.check(
+            read_text(format("{}/src/vendor/vendored.ct", excl).as_str()).as_str() == unformatted,
+            "[fmt] exclude skips excluded dir",
+        )
+        checker.check(
+            read_text(format("{}/src/gen_types.ct", excl).as_str()).as_str() == unformatted,
+            "[fmt] exclude skips globbed file",
+        )
+        checker.check(
+            read_text(format("{}/src/gen/bindings.ct", excl).as_str()).as_str() == unformatted,
+            "[fmt] exclude skips wildcard dir file",
+        )
+        let excl_sub = fmt_run(
+            carrot.as_str(),
+            &List<String>.from(["fmt".to_string(), "--check".to_string(), format("{}/src", excl)]),
+            dpath.as_str(),
+            "",
+        )
+        checker.check(excl_sub.code == Option.Some(0), "[fmt] exclude applies when walking a subdirectory")
+
+        let bad_excl = format("{}/bad_excl", dpath)
+        let _ = fs.create_dir_all(bad_excl.as_str())
+        write_text(
+            format("{}/carrot.toml", bad_excl).as_str(),
+            "[package]\nname = \"bad\"\n[fmt]\nexclude = [\"/abs\"]\n",
+        )
+        write_text(format("{}/a.ct", bad_excl).as_str(), formatted)
+        let bad_result = fmt_run(
+            carrot.as_str(),
+            &List<String>.from(["fmt".to_string(), "--check".to_string(), bad_excl]),
+            dpath.as_str(),
+            "",
+        )
+        checker.check(bad_result.code == Option.Some(2), "invalid [fmt] exclude pattern exits 2")
+    }
+
+    {
+        let err_work = temp_dir()
+        let epath = err_work.path().to_string()
+        let broken = format("{}/broken.ct", epath)
+        let good = format("{}/good.ct", epath)
+        write_text(broken.as_str(), "fn main( {{\n")
+        write_text(good.as_str(), unformatted)
+        let result = fmt_run(
+            carrot.as_str(),
+            &List<String>.from(["fmt".to_string(), broken.clone(), good.clone(), "--no-color".to_string()]),
+            epath.as_str(),
+            "",
+        )
+        checker.check(
+            result.code == Option.Some(2),
+            format("a syntax error exits 2, got {}", code39(result.code)).as_str(),
+        )
+        checker.check(
+            result.stderr.contains("error[E0001]"),
+            format(
+                "a syntax error is reported with the compiler's diagnostic: {:?}",
+                head_text39(result.stderr.as_str()),
+            ).as_str(),
+        )
+        checker.check(result.stderr.contains("syntax errors"), "the error says the file was not formatted")
+        checker.check(read_text(broken.as_str()).as_str() == "fn main( {{\n", "a file with a syntax error is untouched")
+        checker.check(read_text(good.as_str()).as_str() == formatted, "the other files are still formatted")
+        checker.check(
+            result.stdout.trim().as_str() == good.as_str(),
+            format("only the changed file is listed: {:?}", result.stdout).as_str(),
+        )
+
+        let partial = format("{}/partial.ct", epath)
+        write_text(partial.as_str(), "fn  before( ){{1}}\n\nfn  broken( {{\n\nfn  after( ){{2}}\n")
+        let partial_res = fmt_run(
+            carrot.as_str(),
+            &List<String>.from(["fmt".to_string(), partial.clone(), "--no-color".to_string()]),
+            epath.as_str(),
+            "",
+        )
+        checker.check(
+            partial_res.code == Option.Some(2),
+            format("partial syntax error exits 2, got {}", code39(partial_res.code)).as_str(),
+        )
+        checker.check(partial_res.stderr.contains("error[E0001]"), "partial syntax error reports diagnostic")
+        let partial_expected: str = embed("programs/fmt_partial_expected.txt")
+        checker.check(
+            read_text(partial.as_str()).as_str() == partial_expected,
+            format(
+                "partial syntax error formats valid items and keeps broken item: {:?}",
+                read_text(partial.as_str()),
+            ).as_str(),
+        )
+
+        let stdin_broken = format_stdin("fn main( {{\n", &List<String>.from(["--no-color".to_string()]))
+        checker.check(
+            stdin_broken.code == Option.Some(2) && stdin_broken.stdout.len() == 0,
+            "--stdin with a syntax error exits 2 and prints no source",
+        )
+        checker.check(
+            stdin_broken.stderr.contains("error[E0001]") && stdin_broken.stderr.contains("<stdin>"),
+            "the error names <stdin>",
+        )
+        let stdin_named = format_stdin(
+            "fn main( {{\n",
+            &List<String>.from(
+                [
+                    "--stdin-filepath".to_string(),
+                    "named.ct".to_string(),
+                    "--diagnostic-format".to_string(),
+                    "short".to_string(),
+                ],
+            ),
+        )
+        checker.check(
+            stdin_named.stderr.contains("named.ct:"),
+            format("--stdin-filepath names the source: {:?}", head_text39(stdin_named.stderr.as_str())).as_str(),
+        )
+
+        for spec in [
+            (List<String>.from(["--range".to_string(), "0:1".to_string(), good.clone()]), "--range without --stdin"),
+            (
+                List<String>.from(["--stdin-filepath".to_string(), "x.ct".to_string(), good.clone()]),
+                "--stdin-filepath without --stdin",
+            ),
+            (List<String>.from(["--bogus".to_string()]), "an unknown option"),
+            (List<String>.from([format("{}/missing.ct", epath)]), "a missing path"),
+            (List<String>.from(["--stdin".to_string(), good]), "--stdin with a file"),
+            (List<String>.from(["--stdin".to_string(), "--range".to_string(), "5".to_string()]), "a malformed range"),
+            (List<String>.from(["--stdin".to_string(), "--range".to_string(), "9:3".to_string()]), "a backwards range"),
+        ] {
+            let mut args = List<String>.from(["fmt".to_string()])
+            for a in spec.0.iter() {
+                args.push(a.clone())
+            }
+            let usage_result = run_command(carrot.as_str(), &args, epath.as_str(), &List<String>.new(), "", 1800)
+            checker.check(
+                usage_result.code == Option.Some(2),
+                format("{} exits 2, got {}", spec.1, code39(usage_result.code)).as_str(),
+            )
+            checker.check(
+                usage_result.stdout.len() == 0,
+                format("{} prints nothing to standard output", spec.1).as_str(),
+            )
+        }
+
+        let invalid_utf8 = format_stdin("��", &no_extra)
+        checker.check(invalid_utf8.code == Option.Some(2), "invalid UTF-8 on standard input exits 2")
+    }
+
+    {
+        let range_src: str = embed("programs/fmt_range_src.txt")
+        let range_expected: str = embed("programs/fmt_range_expected.txt")
+        let start = range_src.find_str("fn  b").unwrap()
+        let range_arg = format("{}:{}", start, start + 3)
+        let ranged = format_stdin(range_src, &List<String>.from(["--range".to_string(), range_arg.clone()]))
+        checker.check(
+            ranged.stdout.as_str() == range_expected,
+            format("--range formats only the items it touches: {:?}", ranged.stdout).as_str(),
+        )
+        checker.check(
+            ranged.stdout.as_str() ==
+                format_stdin(
+                    ranged.stdout.as_str(),
+                    &List<String>.from(["--range".to_string(), range_arg]),
+                ).stdout.as_str(),
+            "a range is idempotent",
+        )
+        let empty_range = format_stdin(range_src, &List<String>.from(["--range".to_string(), "0:0".to_string()]))
+        checker.check(
+            empty_range.stdout.starts_with("fn a() ") && empty_range.stdout.contains("fn  b( ){{2}}"),
+            format("an empty range touches the item at its offset: {:?}", empty_range.stdout).as_str(),
+        )
+        let past_range = format_stdin(
+            range_src,
+            &List<String>.from(["--range".to_string(), format("{}:{}", range_src.len() + 50, range_src.len() + 60)]),
+        )
+        checker.check(past_range.stdout.as_str() == range_src, "a range past the end changes nothing")
+        let use_range_src = "use b\nuse a\n\nfn  f( ){{1}}\n"
+        let use_ranged = format_stdin(use_range_src, &List<String>.from(["--range".to_string(), "0:3".to_string()]))
+        checker.check(
+            use_ranged.stdout.as_str() == use_range_src,
+            format("a range does not sort `use` declarations: {:?}", use_ranged.stdout).as_str(),
+        )
+
+        let sub_src: str = embed("programs/fmt_subrange_src.txt")
+        let sub_expected: str = embed("programs/fmt_subrange_expected.txt")
+        let sub_lo = sub_src.find_str("let  b=2").unwrap()
+        let sub_hi = sub_lo + "let  b=2".len()
+        let sub_ranged = format_stdin(
+            sub_src,
+            &List<String>.from(["--range".to_string(), format("{}:{}", sub_lo, sub_hi)]),
+        )
+        checker.check(
+            sub_ranged.stdout.as_str() == sub_expected,
+            format(
+                "--range formats only the overlapping statement inside a function: {:?}",
+                sub_ranged.stdout,
+            ).as_str(),
+        )
+    }
+
+    {
+        // The TRICKY sources (tests/fmt tricky corpus): stable, comment-preserving, width-bounded formatting.
+        let tricky_text: str = embed("programs/fmt_tricky.txt")
+        for line in text_lines(tricky_text).iter() {
+            if line.len() == 0 {
+                continue
+            }
+            let tab_at = match line.find('\t') {
+                Option.Some(at) => at,
+                Option.None => continue,
+            }
+            let tricky_name = percent_decode39(line.get(0, tab_at).unwrap())
+            let tricky_source = percent_decode39(line.get(tab_at + 1, line.len()).unwrap())
+            let result = format_stdin(tricky_source.as_str(), &no_extra)
+            let out_text = result.stdout.clone()
+            checker.check(
+                result.code == Option.Some(0),
+                format(
+                    "tricky `{}`: exit {}: {}",
+                    tricky_name,
+                    code39(result.code),
+                    head_text39(result.stderr.as_str()),
+                ).as_str(),
+            )
+            if result.code != Option.Some(0) {
+                continue
+            }
+            let again = format_stdin(out_text.as_str(), &no_extra)
+            checker.check(
+                again.stdout.as_str() == out_text.as_str(),
+                format(
+                    "tricky `{}`: not idempotent: {}",
+                    tricky_name,
+                    first_difference39(out_text.as_str(), again.stdout.as_str()),
+                ).as_str(),
+            )
+            let mut has_trailing = false
+            let mut too_wide = false
+            for out_line in text_lines(out_text.as_str()).iter() {
+                if out_line.as_str() != out_line.trim_end().as_str() {
+                    // trim_end trims all whitespace; compare against rstrip of spaces/tabs only via ends check below
+                    if out_line.ends_with(" ") || out_line.ends_with("\t") {
+                        has_trailing = true
+                    }
+                }
+                if out_line.len() > 120 && !out_line.contains("\"") {
+                    too_wide = true
+                }
+            }
+            checker.check(
+                !has_trailing,
+                format("tricky `{}`: trailing white space in the output", tricky_name).as_str(),
+            )
+            checker.check(
+                out_text.len() == 0 || (out_text.ends_with("\n") && !out_text.ends_with("\n\n")),
+                format("tricky `{}`: the output ends with one newline", tricky_name).as_str(),
+            )
+            checker.check(!too_wide, format("tricky `{}`: a line is wider than 120 columns", tricky_name).as_str())
+            for comment in [
+                "// one",
+                "// two",
+                "// note",
+                "// a",
+                "// b",
+                "/* three */",
+                "// c",
+                "// d",
+                "/* a */",
+                "/* b */",
+                "/* c */",
+                "/* d */",
+                "/* e */",
+                "// a",
+                "// nothing",
+            ] {
+                if tricky_source.contains(comment) {
+                    checker.check(
+                        out_text.contains(comment),
+                        format("tricky `{}`: the comment {:?} was lost", tricky_name, comment).as_str(),
+                    )
+                }
+            }
+        }
+        let empty_result = format_stdin("", &no_extra)
+        checker.check(empty_result.stdout.len() == 0, "an empty file stays empty")
+        let blanks_result = format_stdin("\n\n\n", &no_extra)
+        checker.check(blanks_result.stdout.len() == 0, "a file of blank lines becomes empty")
+    }
+
+    {
+        let std_result = run_command(
+            carrot.as_str(),
+            &List<String>.from(
+                ["fmt".to_string(), "--check".to_string(), format("{}/std", root), format("{}/packages", root)],
+            ),
+            root.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        checker.check(
+            std_result.code == Option.Some(0),
+            format(
+                "std/ and packages/ are not formatted: run `carrot fmt std packages` (for std/src/int.ct and std/src/atomic.ct, fix the generator in tests/): {}",
+                head_text39(std_result.stdout.as_str()),
+            ).as_str(),
+        )
+    }
+
+    println("Checked carrot fmt ({} checks)", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+fn head_text39(text: str): String {
+    let bytes = text.as_bytes()
+    if bytes.len() <= 200 {
+        return text.to_string()
+    }
+    text.get(0, 200).unwrap().to_string()
+}

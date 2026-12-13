@@ -6,9 +6,9 @@ format accepts, produces, and reports, and which tests witness each rule. The ru
 documentation, `packages/archive/README.md`, repeats the decisions for users. The rule IDs run to ARC16; encryption
 uses the `crypto` package (`spec/crypto.md`).
 
-Every rule is witnessed by the archives under `tests/archive/` (run by `tests/check_archive.py`), by the conformance
+Every rule is witnessed by the archives under `tests/archive/` (run by `carrot_test_driver check_archive`), by the conformance
 cases in `tests/s3_archive/`, or by the `test` items and documentation examples in `packages/archive/src` (run by
-`tests/check_source_tests.py`).
+`carrot_test_driver check_source_tests`).
 
 ## ARC1. Scope (decision)
 
@@ -162,7 +162,7 @@ and AES), encrypted RAR entries and headers, and multi-volume RAR sets. It also 
 and damaged and refused archives: bad CRCs, a bad tar header, a truncated tar, unsafe paths, and encrypted archives
 opened without their password and with a wrong one. `expected.txt` lists what each must unpack to (with its password
 and its other volumes), or the error it must give. `--check` needs only the standard library; RAR, 7-Zip, and pyppmd
-are needed only to write the archives again. `tests/check_archive.py` unpacks and lists every archive with the runner
+are needed only to write the archives again. `carrot_test_driver check_archive` unpacks and lists every archive with the runner
 in `tests/archive/runner`, checks the writers' output with Python and with the RAR readers installed, and checks the
 official pins; `tests/s3_archive/roundtrip` is the conformance case.
 
@@ -172,5 +172,5 @@ official pins; `tests/s3_archive/roundtrip` is the conformance case.
 stored (method 0), then the end header in `finish`. A file header carries the size, the Unix mode with its type bits
 (host Unix), the modification time as a Windows FILETIME record, and the CRC-32, or a BLAKE2sp hash record instead
 (`RarOptions.blake2`, as `rar -htb` writes). Names use `/`; a trailing `/` is dropped, and a directory gets the
-directory flag. RAR 7 (`rar t`), unrar, unar, and rarfile read what it writes (`tests/check_archive.py` runs those it
+directory flag. RAR 7 (`rar t`), unrar, unar, and rarfile read what it writes (`carrot_test_driver check_archive` runs those it
 finds), and so does `RarReader`.

@@ -766,7 +766,7 @@ structs, enums, fields, and variants.
 | `yaml/` | SER1-SER10 in YAML (`packages/yaml`): a round trip, aliases and their bound, a refused tag, and the error message of malformed input |
 
 `tests/json/` holds the format package's own fixtures (`roundtrip`, `pretty`, and one malformed document per file in
-`bad`, each with its `.expected` message); `tests/check_json.py` runs them against the package. `tests/toml/` does the
-same for TOML (`roundtrip`, `spans`, `bad`, `config`, and `write`), and `tests/check_toml.py` runs it. `tests/yaml/` and
-`tests/check_yaml.py` do the same for `packages/yaml`, whose safe YAML subset is listed in its README.
-`tests/xml/` and `tests/check_xml.py` do the same for `packages/xml`, whose mapping of types to elements is in its README.
+`bad`, each with its `.expected` message); `carrot_test_driver check_json` runs them against the package. `tests/toml/` does the
+same for TOML (`roundtrip`, `spans`, `bad`, `config`, and `write`), and `carrot_test_driver check_toml` runs it. `tests/yaml/` and
+`carrot_test_driver check_yaml` do the same for `packages/yaml`, whose safe YAML subset is listed in its README.
+`tests/xml/` and `carrot_test_driver check_xml` do the same for `packages/xml`, whose mapping of types to elements is in its README.

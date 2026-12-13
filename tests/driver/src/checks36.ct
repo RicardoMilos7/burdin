@@ -1,0 +1,720 @@
+use std.fs
+use std.process
+
+// Driver checks, batch (issue #1446): new.
+
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    head_text,
+    is_dir,
+    is_file,
+    join_path,
+    read_bytes,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    write_text,
+}
+
+fn carrot_or_exit36(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code36(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn out36(result: &ProcOut): String {
+    strip_cr(result.stdout.as_str())
+}
+
+fn err36(result: &ProcOut): String {
+    strip_cr(result.stderr.as_str())
+}
+
+fn files_under36(directory: str): List<String> {
+    let mut rels = List<String>.new()
+    match fs.walk(directory) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let rel = entry.replace("\\", "/")
+                if is_file(join_path(directory, rel.as_str()).as_str()) {
+                    rels.push(rel)
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    rels.sort()
+    rels
+}
+
+fn dir_names36(directory: str): List<String> {
+    let mut names = List<String>.new()
+    match fs.read_dir(directory) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                names.push(entry.replace("\\", "/"))
+            }
+        }
+        Result.Err(_) => {}
+    }
+    names.sort()
+    names
+}
+
+/// `check_new` (issues #228, #354): `carrot new` and `carrot init` layouts, contents, and refusals.
+fn check_new(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit36(root.as_str())
+    let mut checker = Checker.new()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let new_cmd = |run_dir: &String, args: &List<String>| {
+        let mut full = List<String>.from(["new".to_string()])
+        for a in args.iter() {
+            full.push(a.clone())
+        }
+        run_command(carrot.as_str(), &full, run_dir.as_str(), &List<String>.new(), "", 1800)
+    }
+    let init_cmd = |run_dir: &String, args: &List<String>| {
+        let mut full = List<String>.from(["init".to_string()])
+        for a in args.iter() {
+            full.push(a.clone())
+        }
+        run_command(carrot.as_str(), &full, run_dir.as_str(), &List<String>.new(), "", 1800)
+    }
+    let manifest_text: str = embed("programs/new_manifest.txt")
+    let main_text: str = embed("programs/new_main.txt")
+    let gitignore_text = "/target/\n/app\n/app.exe\n"
+    let lib_gitignore = "/target/\n"
+
+    {
+        let created = new_cmd(&work_path, &List<String>.from(["app".to_string()]))
+        checker.check(
+            created.code == Option.Some(0),
+            format("`carrot new app` failed: {}", head_text(err36(&created).as_str(), 400)).as_str(),
+        )
+        checker.check(
+            out36(&created).as_str() == "Created package `app` in app\n",
+            format("`carrot new app` printed {:?}", out36(&created)).as_str(),
+        )
+        let app = format("{}/app", work_path)
+        let app_files = files_under36(app.as_str())
+        checker.check(
+            app_files.len() == 3
+                && app_files[0].as_str() == ".gitignore"
+                && app_files[1].as_str() == "carrot.toml"
+                && app_files[2].as_str() == "src/main.ct",
+            format("`carrot new app` created {:?}", app_files).as_str(),
+        )
+        if is_dir(app.as_str()) {
+            checker.check(
+                read_text(format("{}/carrot.toml", app).as_str()).as_str() == manifest_text,
+                "carrot.toml has unexpected contents",
+            )
+            checker.check(
+                read_text(format("{}/src/main.ct", app).as_str()).as_str() == main_text,
+                "src/main.ct has unexpected contents",
+            )
+            checker.check(
+                read_text(format("{}/.gitignore", app).as_str()).as_str() == gitignore_text,
+                ".gitignore has unexpected contents",
+            )
+            checker.check(
+                !has_byte36(&read_bytes(format("{}/carrot.toml", app).as_str()), 13)
+                    && !has_byte36(&read_bytes(format("{}/src/main.ct", app).as_str()), 13),
+                "a generated file has CRLF line endings",
+            )
+
+            let ran = run_command(
+                carrot.as_str(),
+                &List<String>.from(["run".to_string(), app.clone()]),
+                work_path.as_str(),
+                &List<String>.new(),
+                "",
+                1800,
+            )
+            checker.check(
+                ran.code == Option.Some(0),
+                format("`carrot run app` failed: {}", head_text(err36(&ran).as_str(), 400)).as_str(),
+            )
+            checker.check(
+                out36(&ran).trim().as_str() == "hello, world",
+                format("`carrot run app` printed {:?}", out36(&ran)).as_str(),
+            )
+            let tested = run_command(
+                carrot.as_str(),
+                &List<String>.from(["test".to_string(), app.clone()]),
+                work_path.as_str(),
+                &List<String>.new(),
+                "",
+                1800,
+            )
+            checker.check(
+                tested.code == Option.Some(0),
+                format("`carrot test app` failed: {}", head_text(err36(&tested).as_str(), 400)).as_str(),
+            )
+            let built = run_command(
+                carrot.as_str(),
+                &List<String>.from(["build".to_string(), ".".to_string(), "--release".to_string()]),
+                app.as_str(),
+                &List<String>.new(),
+                "",
+                1800,
+            )
+            checker.check(
+                built.code == Option.Some(0),
+                format("`carrot build .` failed: {}", head_text(err36(&built).as_str(), 400)).as_str(),
+            )
+            let mut left = List<String>.new()
+            for entry in files_under36(app.as_str()).iter() {
+                if entry.as_str() != ".gitignore"
+                    && entry.as_str() != "carrot.toml"
+                    && entry.as_str() != "src/main.ct"
+                    && !entry.starts_with("target/") {
+                    left.push(entry.clone())
+                }
+            }
+            checker.check(left.len() == 1, format("`carrot build .` left {:?}, expected one executable", left).as_str())
+            let ignored_lines = text_lines36(read_text(format("{}/.gitignore", app).as_str()).as_str())
+            let mut all_ignored = true
+            for entry in left.iter() {
+                if !ignored_lines.contains(&format("/{}", entry)) {
+                    all_ignored = false
+                }
+            }
+            checker.check(all_ignored, format("the .gitignore does not cover the built executable {:?}", left).as_str())
+        }
+
+        let again = new_cmd(&work_path, &List<String>.from(["app".to_string()]))
+        checker.check(
+            again.code == Option.Some(2),
+            format("`carrot new app` over an existing package exited {}, expected 2", code36(again.code)).as_str(),
+        )
+        checker.check(err36(&again).contains("already exists"), "the refusal does not say the path already exists")
+        if is_dir(app.as_str()) {
+            checker.check(
+                read_text(format("{}/carrot.toml", app).as_str()).as_str() == manifest_text,
+                "a refused `new` changed carrot.toml",
+            )
+        }
+
+        let mine = format("{}/mine", work_path)
+        write_text(format("{}/src/main.ct", mine).as_str(), "my own program\n")
+        let refused = new_cmd(&work_path, &List<String>.from(["mine".to_string()]))
+        checker.check(
+            refused.code == Option.Some(2),
+            format("`carrot new` over a non-empty directory exited {}, expected 2", code36(refused.code)).as_str(),
+        )
+        let mine_files = files_under36(mine.as_str())
+        checker.check(
+            mine_files.len() == 1 && mine_files[0].as_str() == "src/main.ct",
+            "a refused `new` added files to an existing directory",
+        )
+        checker.check(
+            read_text(format("{}/src/main.ct", mine).as_str()).as_str() == "my own program\n",
+            "a refused `new` overwrote a file",
+        )
+
+        let empty = format("{}/empty", work_path)
+        let _ = fs.create_dir_all(empty.as_str())
+        let refused2 = new_cmd(&work_path, &List<String>.from(["empty".to_string()]))
+        checker.check(
+            refused2.code == Option.Some(2),
+            format("`carrot new` over an empty directory exited {}, expected 2", code36(refused2.code)).as_str(),
+        )
+        checker.check(files_under36(empty.as_str()).is_empty(), "a refused `new` added files to an empty directory")
+
+        let file_path = format("{}/file", work_path)
+        write_text(file_path.as_str(), "not a directory\n")
+        let refused3 = new_cmd(&work_path, &List<String>.from(["file".to_string()]))
+        checker.check(
+            refused3.code == Option.Some(2),
+            format("`carrot new` over a file exited {}, expected 2", code36(refused3.code)).as_str(),
+        )
+        checker.check(
+            read_text(file_path.as_str()).as_str() == "not a directory\n",
+            "a refused `new` changed an existing file",
+        )
+
+        let nested = new_cmd(&work_path, &List<String>.from(["tools/cli".to_string()]))
+        checker.check(
+            nested.code == Option.Some(0),
+            format("`carrot new tools/cli` failed: {}", head_text(err36(&nested).as_str(), 400)).as_str(),
+        )
+        let nested_manifest = format("{}/tools/cli/carrot.toml", work_path)
+        checker.check(
+            is_file(nested_manifest.as_str()) && read_text(nested_manifest.as_str()).contains("name = \"cli\""),
+            "`carrot new tools/cli` did not name the package `cli`",
+        )
+
+        for spec in [
+            ("my-app", "not a valid package name"),
+            ("2fast", "not a valid package name"),
+            ("fn", "reserved word"),
+            ("std", "standard library"),
+            ("..", "cannot take a package name"),
+        ] {
+            let before = dir_names36(work_path.as_str())
+            let result = new_cmd(&work_path, &List<String>.from([spec.0.to_string()]))
+            checker.check(
+                result.code == Option.Some(2),
+                format("`carrot new {}` exited {}, expected 2", spec.0, code36(result.code)).as_str(),
+            )
+            checker.check(
+                err36(&result).contains(spec.1),
+                format("`carrot new {}` did not say: {}", spec.0, spec.1).as_str(),
+            )
+            checker.check(
+                dir_names36(work_path.as_str()) == before,
+                format("`carrot new {}` created something", spec.0).as_str(),
+            )
+        }
+
+        let missing = new_cmd(&work_path, &List<String>.new())
+        checker.check(
+            missing.code == Option.Some(2),
+            format("`carrot new` without a name exited {}, expected 2", code36(missing.code)).as_str(),
+        )
+        checker.check(err36(&missing).contains("usage:"), "`carrot new` without a name does not print the usage")
+        let extra = new_cmd(&work_path, &List<String>.from(["one".to_string(), "two".to_string()]))
+        checker.check(
+            extra.code == Option.Some(2),
+            format("`carrot new one two` exited {}, expected 2", code36(extra.code)).as_str(),
+        )
+        checker.check(!path_exists36(format("{}/one", work_path).as_str()), "`carrot new one two` created a package")
+        let unknown = new_cmd(&work_path, &List<String>.from(["--bogus".to_string()]))
+        checker.check(
+            unknown.code == Option.Some(2),
+            format("`carrot new --bogus` exited {}, expected 2", code36(unknown.code)).as_str(),
+        )
+        let helped = new_cmd(&work_path, &List<String>.from(["--help".to_string()]))
+        checker.check(
+            helped.code == Option.Some(0),
+            format("`carrot new --help` exited {}, expected 0", code36(helped.code)).as_str(),
+        )
+        checker.check(out36(&helped).contains("carrot new <name>"), "`carrot new --help` does not print the usage")
+    }
+
+    {
+        let lib_work = temp_dir()
+        let lib_path = lib_work.path().to_string()
+        let lib_text: str = embed("programs/new_lib.txt")
+        let user_program: str = embed("programs/new_user.txt")
+        let created = new_cmd(&lib_path, &List<String>.from(["--lib".to_string(), "greet".to_string()]))
+        checker.check(
+            created.code == Option.Some(0),
+            format("`carrot new --lib greet` failed: {}", head_text(err36(&created).as_str(), 400)).as_str(),
+        )
+        checker.check(
+            out36(&created).as_str() == "Created library package `greet` in greet\n",
+            format("`carrot new --lib` printed {:?}", out36(&created)).as_str(),
+        )
+        let greet = format("{}/greet", lib_path)
+        let greet_files = files_under36(greet.as_str())
+        checker.check(
+            greet_files.len() == 3
+                && greet_files[0].as_str() == ".gitignore"
+                && greet_files[1].as_str() == "carrot.toml"
+                && greet_files[2].as_str() == "src/lib.ct",
+            format("`carrot new --lib greet` created {:?}", greet_files).as_str(),
+        )
+        if is_dir(greet.as_str()) {
+            checker.check(
+                read_text(format("{}/carrot.toml", greet).as_str()).as_str() ==
+                    "[package]\nname = \"greet\"\nversion = \"0.1.0\"\nedition = \"2027\"\n",
+                "a library's carrot.toml has unexpected contents",
+            )
+            checker.check(
+                read_text(format("{}/src/lib.ct", greet).as_str()).as_str() == lib_text,
+                "src/lib.ct has unexpected contents",
+            )
+            checker.check(
+                read_text(format("{}/.gitignore", greet).as_str()).as_str() == lib_gitignore,
+                "a library's .gitignore has unexpected contents",
+            )
+            let tested = run_command(
+                carrot.as_str(),
+                &List<String>.from(["test".to_string(), greet.clone()]),
+                lib_path.as_str(),
+                &List<String>.new(),
+                "",
+                1800,
+            )
+            checker.check(
+                tested.code == Option.Some(0),
+                format("`carrot test greet` failed: {}", head_text(err36(&tested).as_str(), 400)).as_str(),
+            )
+            checker.check(
+                out36(&tested).contains("1 passed, 0 failed"),
+                format("`carrot test greet` printed {:?}", out36(&tested)).as_str(),
+            )
+            let built_lib = run_command(
+                carrot.as_str(),
+                &List<String>.from(["build".to_string(), greet]),
+                lib_path.as_str(),
+                &List<String>.new(),
+                "",
+                1800,
+            )
+            checker.check(
+                built_lib.code == Option.Some(1),
+                format("`carrot build greet` exited {}, expected 1", code36(built_lib.code)).as_str(),
+            )
+            checker.check(
+                err36(&built_lib).contains("package `greet` has no entry point")
+                    && err36(&built_lib).replace("\\", "/").contains("src/main.ct"),
+                format(
+                    "`carrot build greet` did not report the missing entry point: {}",
+                    head_text(err36(&built_lib).as_str(), 400),
+                ).as_str(),
+            )
+
+            let program_created = new_cmd(&lib_path, &List<String>.from(["app".to_string()]))
+            checker.check(
+                program_created.code == Option.Some(0),
+                format("`carrot new app` failed: {}", head_text(err36(&program_created).as_str(), 400)).as_str(),
+            )
+            let app2 = format("{}/app", lib_path)
+            let added = run_command(
+                carrot.as_str(),
+                &List<String>.from(["add".to_string(), "--path".to_string(), "../greet".to_string()]),
+                app2.as_str(),
+                &List<String>.new(),
+                "",
+                1800,
+            )
+            checker.check(
+                added.code == Option.Some(0),
+                format("`carrot add --path ../greet` failed: {}", head_text(err36(&added).as_str(), 400)).as_str(),
+            )
+            write_text(format("{}/src/main.ct", app2).as_str(), user_program)
+            let ran_user = run_command(
+                carrot.as_str(),
+                &List<String>.from(["run".to_string(), app2]),
+                lib_path.as_str(),
+                &List<String>.new(),
+                "",
+                1800,
+            )
+            checker.check(
+                ran_user.code == Option.Some(0),
+                format("a program using the library failed: {}", head_text(err36(&ran_user).as_str(), 400)).as_str(),
+            )
+            checker.check(
+                out36(&ran_user).trim().as_str() == "5",
+                format("a program using the library printed {:?}", out36(&ran_user)).as_str(),
+            )
+        }
+        let flags = new_cmd(
+            &lib_path,
+            &List<String>.from(["--lib".to_string(), "--bin".to_string(), "both".to_string()]),
+        )
+        checker.check(
+            flags.code == Option.Some(2),
+            format("`carrot new --lib --bin` exited {}, expected 2", code36(flags.code)).as_str(),
+        )
+        checker.check(
+            err36(&flags).contains("cannot be used together"),
+            "`carrot new --lib --bin` did not say the flags conflict",
+        )
+        checker.check(
+            !path_exists36(format("{}/both", lib_path).as_str()),
+            "`carrot new --lib --bin` created a package",
+        )
+        let explicit = new_cmd(&lib_path, &List<String>.from(["--bin".to_string(), "tool".to_string()]))
+        checker.check(
+            out36(&explicit).as_str() == "Created package `tool` in tool\n",
+            format("`carrot new --bin` printed {:?}", out36(&explicit)).as_str(),
+        )
+        checker.check(
+            is_file(format("{}/tool/src/main.ct", lib_path).as_str()),
+            "`carrot new --bin` did not create src/main.ct",
+        )
+        let refused_lib = new_cmd(&lib_path, &List<String>.from(["--lib".to_string(), "greet".to_string()]))
+        checker.check(
+            refused_lib.code == Option.Some(2),
+            format(
+                "`carrot new --lib` over an existing package exited {}, expected 2",
+                code36(refused_lib.code),
+            ).as_str(),
+        )
+    }
+
+    {
+        let init_work = temp_dir()
+        let iwork = init_work.path().to_string()
+        let proj = format("{}/proj", iwork)
+        write_text(format("{}/README.md", proj).as_str(), "notes\n")
+        let mut helper_text = String.from("fn helper() ")
+        helper_text.push('{')
+        helper_text.push('}')
+        helper_text.push_str("\n")
+        write_text(format("{}/src/helper.ct", proj).as_str(), helper_text.as_str())
+        let initialized = init_cmd(&iwork, &List<String>.from(["proj".to_string()]))
+        checker.check(
+            initialized.code == Option.Some(0),
+            format("`carrot init proj` failed: {}", head_text(err36(&initialized).as_str(), 400)).as_str(),
+        )
+        checker.check(
+            out36(&initialized).as_str() == "Initialized package `proj` in proj\n",
+            format("`carrot init proj` printed {:?}", out36(&initialized)).as_str(),
+        )
+        let proj_files = files_under36(proj.as_str())
+        checker.check(
+            proj_files.len() == 5
+                && proj_files[0].as_str() == ".gitignore"
+                && proj_files[1].as_str() == "README.md"
+                && proj_files[2].as_str() == "carrot.toml"
+                && proj_files[3].as_str() == "src/helper.ct"
+                && proj_files[4].as_str() == "src/main.ct",
+            format("`carrot init proj` left {:?}", proj_files).as_str(),
+        )
+        if is_dir(proj.as_str()) {
+            checker.check(
+                read_text(format("{}/README.md", proj).as_str()).as_str() == "notes\n",
+                "`carrot init` changed README.md",
+            )
+            checker.check(
+                read_text(format("{}/src/helper.ct", proj).as_str()).as_str() == helper_text.as_str(),
+                "`carrot init` changed src/helper.ct",
+            )
+            checker.check(
+                read_text(format("{}/src/main.ct", proj).as_str()).as_str() == main_text,
+                "`carrot init` wrote unexpected src/main.ct",
+            )
+            checker.check(
+                read_text(format("{}/carrot.toml", proj).as_str()).as_str() ==
+                    "[package]\nname = \"proj\"\nversion = \"0.1.0\"\nedition = \"2027\"\n",
+                "`carrot init` wrote unexpected carrot.toml",
+            )
+            checker.check(
+                read_text(format("{}/.gitignore", proj).as_str()).as_str() == "/target/\n/proj\n/proj.exe\n",
+                "`carrot init` wrote unexpected .gitignore",
+            )
+            let ran_proj = run_command(
+                carrot.as_str(),
+                &List<String>.from(["run".to_string(), proj]),
+                iwork.as_str(),
+                &List<String>.new(),
+                "",
+                1800,
+            )
+            checker.check(
+                ran_proj.code == Option.Some(0) && out36(&ran_proj).trim().as_str() == "hello, world",
+                format("`carrot run proj` printed {:?}", out36(&ran_proj)).as_str(),
+            )
+        }
+
+        let here = format("{}/here", iwork)
+        let _ = fs.create_dir_all(here.as_str())
+        let library_init = init_cmd(&here, &List<String>.from(["--lib".to_string()]))
+        checker.check(
+            library_init.code == Option.Some(0),
+            format("`carrot init --lib` failed: {}", head_text(err36(&library_init).as_str(), 400)).as_str(),
+        )
+        checker.check(
+            out36(&library_init).as_str() == "Initialized library package `here` in .\n",
+            format("`carrot init --lib` printed {:?}", out36(&library_init)).as_str(),
+        )
+        let here_files = files_under36(here.as_str())
+        checker.check(
+            here_files.len() == 3
+                && here_files[0].as_str() == ".gitignore"
+                && here_files[1].as_str() == "carrot.toml"
+                && here_files[2].as_str() == "src/lib.ct",
+            format("`carrot init --lib` created {:?}", here_files).as_str(),
+        )
+        let here_tested = run_command(
+            carrot.as_str(),
+            &List<String>.from(["test".to_string(), ".".to_string()]),
+            here.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        checker.check(
+            here_tested.code == Option.Some(0) && out36(&here_tested).contains("1 passed, 0 failed"),
+            format("the initialized library's tests failed: {}", head_text(out36(&here_tested).as_str(), 300)).as_str(),
+        )
+
+        let inner = format("{}/outer/inner", iwork)
+        let _ = fs.create_dir_all(inner.as_str())
+        let parent_init = init_cmd(&inner, &List<String>.from(["..".to_string()]))
+        checker.check(
+            parent_init.code == Option.Some(0),
+            format("`carrot init ..` failed: {}", head_text(err36(&parent_init).as_str(), 400)).as_str(),
+        )
+        checker.check(
+            out36(&parent_init).as_str() == "Initialized package `outer` in ..\n",
+            format("`carrot init ..` printed {:?}", out36(&parent_init)).as_str(),
+        )
+        checker.check(
+            is_file(format("{}/outer/carrot.toml", iwork).as_str()),
+            "`carrot init ..` did not write into the parent",
+        )
+
+        let both = format("{}/both", iwork)
+        let mut lib_ct = String.from("fn f() ")
+        lib_ct.push('{')
+        lib_ct.push('}')
+        lib_ct.push_str("\n")
+        write_text(format("{}/src/lib.ct", both).as_str(), lib_ct.as_str())
+        let kept = init_cmd(&iwork, &List<String>.from(["both".to_string()]))
+        checker.check(
+            kept.code == Option.Some(0),
+            format("`carrot init` beside a library root failed: {}", head_text(err36(&kept).as_str(), 400)).as_str(),
+        )
+        checker.check(
+            is_file(format("{}/src/main.ct", both).as_str()),
+            "`carrot init` beside a library root did not write src/main.ct",
+        )
+
+        for spec in [
+            ("carrot.toml", List<String>.new(), 0),
+            ("src/main.ct", List<String>.new(), 1),
+            (".gitignore", List<String>.new(), 2),
+            ("src/lib.ct", List<String>.from(["--lib".to_string()]), 3),
+        ] {
+            let (clash, flags, index) = (spec.0.clone(), spec.1.clone(), spec.2)
+            let target = format("{}/clash{}", iwork, index)
+            let _ = fs.create_dir_all(format("{}/src", target).as_str())
+            write_text(format("{}/{}", target, clash).as_str(), "mine\n")
+            let mut iargs = flags
+            iargs.push(format("clash{}", index))
+            let refused_init = init_cmd(&iwork, &iargs)
+            checker.check(
+                refused_init.code == Option.Some(2),
+                format("`carrot init` over {} exited {}, expected 2", clash, code36(refused_init.code)).as_str(),
+            )
+            checker.check(
+                err36(&refused_init).contains("already exists")
+                    && err36(&refused_init).replace("\\", "/").contains(clash.as_str()),
+                format(
+                    "the refusal over {} did not name it: {}",
+                    clash,
+                    head_text(err36(&refused_init).as_str(), 300),
+                ).as_str(),
+            )
+            checker.check(
+                read_text(format("{}/{}", target, clash).as_str()).as_str() == "mine\n",
+                format("a refused `init` changed {}", clash).as_str(),
+            )
+            let clash_files = files_under36(target.as_str())
+            checker.check(
+                clash_files.len() == 1 && clash_files[0].as_str() == clash.as_str(),
+                format("a refused `init` over {} wrote {:?}", clash, clash_files).as_str(),
+            )
+        }
+
+        let missing_init = init_cmd(&iwork, &List<String>.from(["missing".to_string()]))
+        checker.check(
+            missing_init.code == Option.Some(2) && err36(&missing_init).contains("does not exist"),
+            format("`carrot init missing` gave {:?}", head_text(err36(&missing_init).as_str(), 200)).as_str(),
+        )
+        checker.check(
+            !path_exists36(format("{}/missing", iwork).as_str()),
+            "`carrot init missing` created the directory",
+        )
+        write_text(format("{}/afile", iwork).as_str(), "x\n")
+        let as_file = init_cmd(&iwork, &List<String>.from(["afile".to_string()]))
+        checker.check(
+            as_file.code == Option.Some(2) && err36(&as_file).contains("is not a directory"),
+            format("`carrot init afile` gave {:?}", head_text(err36(&as_file).as_str(), 200)).as_str(),
+        )
+        checker.check(
+            read_text(format("{}/afile", iwork).as_str()).as_str() == "x\n",
+            "a refused `init` changed a file",
+        )
+        let blocked = format("{}/blocked", iwork)
+        let _ = fs.create_dir_all(blocked.as_str())
+        write_text(format("{}/src", blocked).as_str(), "not a directory\n")
+        let refused_blocked = init_cmd(&iwork, &List<String>.from(["blocked".to_string()]))
+        checker.check(
+            refused_blocked.code == Option.Some(2),
+            format("`carrot init` over a `src` file exited {}, expected 2", code36(refused_blocked.code)).as_str(),
+        )
+        let blocked_files = files_under36(blocked.as_str())
+        checker.check(
+            blocked_files.len() == 1 && blocked_files[0].as_str() == "src",
+            format("`carrot init` over a `src` file wrote {:?}", blocked_files).as_str(),
+        )
+        let bad_dir = format("{}/my-app", iwork)
+        let _ = fs.create_dir_all(bad_dir.as_str())
+        let refused_bad = init_cmd(&iwork, &List<String>.from(["my-app".to_string()]))
+        checker.check(
+            refused_bad.code == Option.Some(2) && err36(&refused_bad).contains("not a valid package name"),
+            format("`carrot init my-app` gave {:?}", head_text(err36(&refused_bad).as_str(), 200)).as_str(),
+        )
+        checker.check(files_under36(bad_dir.as_str()).is_empty(), "a refused `init` of an invalid name wrote files")
+
+        let flags_init = init_cmd(
+            &iwork,
+            &List<String>.from(["--lib".to_string(), "--bin".to_string(), "proj".to_string()]),
+        )
+        checker.check(
+            flags_init.code == Option.Some(2) && err36(&flags_init).contains("cannot be used together"),
+            "`carrot init --lib --bin` was not refused",
+        )
+        let extra_init = init_cmd(&iwork, &List<String>.from(["proj".to_string(), "other".to_string()]))
+        checker.check(
+            extra_init.code == Option.Some(2) && err36(&extra_init).contains("unexpected argument `other`"),
+            "`carrot init proj other` was not refused",
+        )
+        let unknown_init = init_cmd(&iwork, &List<String>.from(["--bogus".to_string()]))
+        checker.check(
+            unknown_init.code == Option.Some(2),
+            format("`carrot init --bogus` exited {}, expected 2", code36(unknown_init.code)).as_str(),
+        )
+        let helped_init = init_cmd(&iwork, &List<String>.from(["--help".to_string()]))
+        checker.check(
+            helped_init.code == Option.Some(0) && out36(&helped_init).contains("carrot init"),
+            "`carrot init --help` does not print the usage",
+        )
+    }
+
+    println("Checked `carrot new` and `carrot init` ({} checks)", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+fn has_byte36(data: &List<u8>, needle: u8): bool {
+    for b in data.iter() {
+        if b == needle {
+            return true
+        }
+    }
+    false
+}
+
+fn text_lines36(text: str): List<String> {
+    let mut out = List<String>.new()
+    for part in text.split("\n") {
+        out.push(part.to_string())
+    }
+    out
+}
+
+fn path_exists36(path: str): bool {
+    match fs.metadata(path) {
+        Result.Ok(_) => true,
+        Result.Err(_) => false,
+    }
+}

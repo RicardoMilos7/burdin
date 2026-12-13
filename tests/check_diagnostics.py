@@ -3,7 +3,7 @@
 Usage: tests/check_diagnostics.py
        CARROT_UPDATE_GOLDEN=1 tests/check_diagnostics.py   rewrite the golden files in tests/diagnostics/
 
-CARROT selects the driver, like tests/run_tests.py; otherwise target/{debug,release}/carrot is used.
+CARROT selects the driver, like tests/harness.py; otherwise target/{debug,release}/carrot is used.
 
 What it checks:
   * default output is plain when stderr is not a terminal, and --color=always/--no-color/NO_COLOR behave as
@@ -35,7 +35,6 @@ from pathlib import Path
 
 import harness
 import jsonschema_lite
-import run_tests
 
 problems = []
 checks = 0
@@ -58,7 +57,7 @@ FIXTURES = harness.TESTS / "diagnostics"
 SCHEMA = json.loads(harness.read_text(harness.ROOT / "docs" / "diagnostic.schema.json"))
 SARIF_SCHEMA = json.loads(harness.read_text(FIXTURES / "sarif-subset.schema.json"))
 UPDATE_GOLDEN = bool(os.environ.get("CARROT_UPDATE_GOLDEN"))
-# The stable root of the hosted reference (issue #644); `tests/check_error_docs.py` pins it too.
+# The stable root of the hosted reference (issue #644); `carrot_test_driver check_error_docs` pins it too.
 URL_BASE = "https://ricardomilos7.github.io/burdin"
 
 DIAGNOSTIC = re.compile(rb"^(?:error|warning)\[[EL][0-9]{4}\]:")
@@ -506,13 +505,13 @@ with harness.temporary_dir("carrot-diagnostics-") as work:
     # Every compile-fail conformance test: the JSON stream validates against the schema (issue #642).
     cases = []
     seen = set()
-    for path in run_tests.discover(harness.TESTS):
-        lines = run_tests.normalize(path.read_bytes()).split(b"\n")
+    for path in harness.discover(harness.TESTS):
+        lines = harness.normalize(path.read_bytes()).split(b"\n")
         directives = [line[4:] for line in lines if line.startswith(b"//@ ")]
-        kind = run_tests.kind_of(directives)
+        kind = harness.kind_of(directives)
         if kind not in ("compile-fail", "test-compile-fail"):
             continue
-        target = run_tests.target_of(path, harness.TESTS)
+        target = harness.target_of(path, harness.TESTS)
         mode = "test" if kind == "test-compile-fail" else "build"
         if (target, mode) not in seen:
             seen.add((target, mode))

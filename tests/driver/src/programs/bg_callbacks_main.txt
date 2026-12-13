@@ -1,0 +1,7 @@
+use generated.{Visitor, visit_fn}
+
+fn main() {
+    let callback: visit_fn = unsafe { CPtr.null() }
+    let empty = unsafe { callback.is_null() }
+    println("{} {}", Visitor.size(), empty)
+}

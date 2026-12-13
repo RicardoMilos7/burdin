@@ -449,7 +449,7 @@ written down.
   and release. Extend the CI milestone list in `.github/workflows/ci.yml` only when a milestone is finished.
 - Every error gets a code in the registry in `tests/README.md` before the code that reports it. Do not use E9000 for
   a construct that a stage 1 milestone is about to implement. [`e9000-audit.md`](e9000-audit.md) lists every
-  remaining E9000 site with the milestone and issue that remove it; `tests/check_e9000.py` fails when the list and
+  remaining E9000 site with the milestone and issue that remove it; `carrot_test_driver check_e9000` fails when the list and
   the source disagree, or when a site names a milestone that has shipped.
 - Keep the stage 0 checks local (one body, signatures only) and keep the compiler free of LLVM before codegen. If
   a MIR is ever introduced, put it between `carrot_tir` and `carrot_codegen`; the compile-time engine

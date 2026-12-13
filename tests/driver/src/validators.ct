@@ -1,0 +1,1214 @@
+use std.env
+use std.fs
+
+// The no-compiler validators (issue #1446): `check_unit_tests` and `check_e9000`, ported from the
+// Python scripts of the same names. They read the repository as text and fail on a list of problems.
+
+use harness.{
+    is_digits,
+    is_dir,
+    is_file,
+    path_exists,
+    read_text,
+    rel_inside,
+    repo_root,
+    report_problems,
+    run_command,
+    split_words,
+    text_lines,
+    which,
+    workflow_job_block,
+}
+use jsonmini.{array_objects, field_string}
+
+fn env_get(name: str): Option<String> {
+    env.get(name)
+}
+
+fn join(root: str, rel: str): String {
+    format("{}/{}", root, rel)
+}
+
+fn has_unit_tests(path: str): bool {
+    if !is_file(path) {
+        return false
+    }
+    let content = read_text(path)
+    content.contains("#[cfg(test)]") && content.contains("#[test]")
+}
+
+fn crate_has_unit_tests(root: str, crate_name: str): bool {
+    let source = join(root, format("crates/{}/src", crate_name).as_str())
+    if !is_dir(source.as_str()) {
+        return false
+    }
+    match fs.walk(source.as_str()) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                if entry.ends_with(".rs") {
+                    let full = format("{}/{}", source, entry)
+                    if has_unit_tests(full.as_str()) {
+                        return true
+                    }
+                }
+            }
+            false
+        }
+        Result.Err(_) => false,
+    }
+}
+
+/// `check_unit_tests` (issue #45): every front-end crate and every CI job keeps its unit tests.
+fn check_unit_tests(_args: &List<String>): i32 {
+    let root = repo_root()
+    let mut problems = List<String>.new()
+    for crate_name in [
+        "carrot_diag",
+        "carrot_syntax",
+        "carrot_tir",
+        "carrot_sema",
+        "carrot_check",
+        "carrot_lint",
+        "carrot_doc",
+    ] {
+        let dir = join(root.as_str(), format("crates/{}", crate_name).as_str())
+        if !is_dir(dir.as_str()) {
+            problems.push(format("crates/{}: missing", crate_name))
+        } else if !crate_has_unit_tests(root.as_str(), crate_name) {
+            problems.push(format("crates/{}: no unit tests (#[cfg(test)] module with a #[test])", crate_name))
+        }
+    }
+    for relative in [
+        "crates/carrot_syntax/src/lexer.rs",
+        "crates/carrot_syntax/src/parser/mod.rs",
+        "crates/carrot_sema/src/generics.rs",
+        "crates/carrot_tir/src/exhaust.rs",
+    ] {
+        if !has_unit_tests(join(root.as_str(), relative).as_str()) {
+            problems.push(format("{}: missing unit tests", relative))
+        }
+    }
+    let workflow = join(root.as_str(), ".github/workflows/ci.yml")
+    if !is_file(workflow.as_str()) {
+        problems.push(".github/workflows/ci.yml: missing".to_string())
+    } else {
+        let text = read_text(workflow.as_str())
+        for job in ["linux", "macos", "windows"] {
+            let block = workflow_job_block(&text, job)
+            if block.trim().len() == 0 {
+                problems.push(format("ci.yml: no {} job", job))
+            } else if !block.contains("cargo test --workspace") {
+                problems.push(format("ci.yml: {} job: does not run cargo test --workspace", job))
+            }
+        }
+    }
+    if report_problems(&problems, false) == 1 {
+        return 1
+    }
+    println("Unit tests: every front-end crate and every CI job is covered.")
+    0
+}
+
+// ---- check_e9000 --------------------------------------------------------------------------------
+
+struct ERow : Clone {
+    file: String,
+    construct: String,
+    owner: String,
+    issue: String,
+}
+
+/// An owned copy of a string map's value, or the empty string (the borrow ends inside this call).
+fn map_value(map: &Map<String, String>, key: &String): String {
+    match map.get(key) {
+        Option.Some(v) => (*v).clone(),
+        Option.None => String.new(),
+    }
+}
+
+/// A count map's value, or 0.
+fn map_count(map: &Map<String, i64>, key: &String): i64 {
+    match map.get(key) {
+        Option.Some(v) => *v,
+        Option.None => 0,
+    }
+}
+
+fn is_id_byte(b: u8): bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 45
+}
+
+fn is_word_byte(b: u8): bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+}
+
+/// Whether the line carries an E9000 site: `Code::UNSUPPORTED` as a word, or `.unsupported(`.
+fn has_e9000_site(line: str): bool {
+    let needle = "Code::UNSUPPORTED"
+    let mut pos: usize = 0
+    loop {
+        match line.get(pos, line.len()).unwrap().find_str(needle) {
+            Option.Some(off) => {
+                let after = pos + off + needle.len()
+                if after >= line.len() || !is_word_byte(line.as_bytes()[after]) {
+                    return true
+                }
+                pos = pos + off + 1
+            }
+            Option.None => break,
+        }
+    }
+    line.contains(".unsupported(")
+}
+
+/// The `// e9000: <id>` marker id on the line, or the empty string.
+fn e9000_marker(line: str): String {
+    let mut pos: usize = 0
+    loop {
+        match line.get(pos, line.len()).unwrap().find_str("//") {
+            Option.Some(off) => {
+                let mut i = pos + off + 2
+                while i < line.len() && (line.as_bytes()[i] == 32 || line.as_bytes()[i] == 9) {
+                    i = i + 1
+                }
+                if line.get(i, line.len()).unwrap().starts_with("e9000:") {
+                    i = i + 6
+                    while i < line.len() && (line.as_bytes()[i] == 32 || line.as_bytes()[i] == 9) {
+                        i = i + 1
+                    }
+                    let start = i
+                    while i < line.len() && is_id_byte(line.as_bytes()[i]) {
+                        i = i + 1
+                    }
+                    if i > start {
+                        return line.get(start, i).unwrap().to_string()
+                    }
+                }
+                pos = pos + off + 1
+            }
+            Option.None => return String.new(),
+        }
+    }
+}
+
+fn strip_backticks(text: str): String {
+    let mut start: usize = 0
+    let mut end = text.len()
+    while start < end && text.as_bytes()[start] == 96 {
+        start = start + 1
+    }
+    while end > start && text.as_bytes()[end - 1] == 96 {
+        end = end - 1
+    }
+    text.get(start, end).unwrap().to_string()
+}
+
+fn sorted_row_keys(rows: &Map<String, ERow>): List<String> {
+    let mut out = List<String>.new()
+    for (k, _) in rows.iter() {
+        out.push((*k).clone())
+    }
+    out.sort()
+    out
+}
+
+/// The finished stage 1 milestones (`m12`..`m24`) named on runner lines of the workflow.
+fn finished_milestones(workflow_text: &String): List<String> {
+    let mut out = List<String>.new()
+    for line in text_lines(workflow_text.as_str()) {
+        let mut first: usize = 0
+        while first < line.len() && (line.as_bytes()[first] == 32 || line.as_bytes()[first] == 9) {
+            first = first + 1
+        }
+        if first < line.len() && line.as_bytes()[first] == 35 {
+            continue
+        }
+        if !line.contains("run_tests.py") && !line.contains("carrot_test_driver") {
+            continue
+        }
+        let mut i: usize = 0
+        while i + 2 < line.len() {
+            if line.as_bytes()[i] == 109
+                && (i == 0 || !is_word_byte(line.as_bytes()[i - 1]))
+                && line.as_bytes()[i + 1] >= 48
+                && line.as_bytes()[i + 1] <= 57
+                && line.as_bytes()[i + 2] >= 48
+                && line.as_bytes()[i + 2] <= 57
+                && (i + 3 >= line.len() || !is_word_byte(line.as_bytes()[i + 3])) {
+                let number = ((line.as_bytes()[i + 1] - 48) * 10 + (line.as_bytes()[i + 2] - 48)) as i64
+                if number >= 12 && number <= 24 {
+                    let name = format("m{}", number)
+                    if !out.contains(&name) {
+                        out.push(name)
+                    }
+                }
+                i = i + 3
+            } else {
+                i = i + 1
+            }
+        }
+    }
+    out
+}
+
+/// `check_e9000` (issue #84): every `Code::UNSUPPORTED` site is assigned in spec/e9000-audit.md.
+fn check_e9000(_args: &List<String>): i32 {
+    let root = repo_root()
+    let mut problems = List<String>.new()
+    let mut checks: i64 = 0
+    let mut sites = Map<String, String>.new()
+    let crates_dir = join(root.as_str(), "crates")
+    let mut files = List<String>.new()
+    match fs.walk(crates_dir.as_str()) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                if entry.ends_with(".rs") {
+                    files.push(entry.replace("\\", "/"))
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    files.sort()
+    for rel in files.iter() {
+        let path = join(crates_dir.as_str(), rel.as_str())
+        let full_rel = rel_inside(root.as_str(), path.as_str())
+        let lines = text_lines(read_text(path.as_str()).as_str())
+        let mut number: usize = 0
+        for line in lines.iter() {
+            number = number + 1
+            let mut first: usize = 0
+            while first < line.len() && (line.as_bytes()[first] == 32 || line.as_bytes()[first] == 9) {
+                first = first + 1
+            }
+            if first + 1 < line.len() && line.as_bytes()[first] == 47 && line.as_bytes()[first + 1] == 47 {
+                continue
+            }
+            let has_site = has_e9000_site(line.as_str())
+            let marker = e9000_marker(line.as_str())
+            if has_site && marker.len() == 0 {
+                problems.push(format("{}:{}: E9000 site has no `// e9000: <id>` marker", full_rel, number))
+            } else if marker.len() > 0 && !has_site {
+                problems.push(format("{}:{}: `// e9000: {}` is not on an E9000 site", full_rel, number, marker))
+            }
+            if has_site && marker.len() > 0 {
+                let duplicate = map_value(&sites, &marker)
+                if duplicate.len() > 0 {
+                    problems.push(
+                        format("{}:{}: duplicate e9000 id `{}` (already at {})", full_rel, number, marker, duplicate),
+                    )
+                }
+                sites.insert(marker, format("{}:{}", full_rel, number))
+            }
+        }
+    }
+    let audit = join(root.as_str(), "spec/e9000-audit.md")
+    if !is_file(audit.as_str()) {
+        eprintln("missing {}", rel_inside(root.as_str(), audit.as_str()))
+        return 1
+    }
+    let audit_lines = text_lines(read_text(audit.as_str()).as_str())
+    let mut in_sites = false
+    let mut rows = Map<String, ERow>.new()
+    for line in audit_lines.iter() {
+        let trimmed = line.trim()
+        if !in_sites {
+            if trimmed == "## Sites" {
+                in_sites = true
+            }
+            continue
+        }
+        if trimmed.starts_with("## ") {
+            break
+        }
+        if !trimmed.starts_with("|") {
+            continue
+        }
+        let mut body_start: usize = 0
+        let mut body_end = trimmed.len()
+        while body_start < body_end && trimmed.as_bytes()[body_start] == 124 {
+            body_start = body_start + 1
+        }
+        while body_end > body_start && trimmed.as_bytes()[body_end - 1] == 124 {
+            body_end = body_end - 1
+        }
+        let body = trimmed.get(body_start, body_end).unwrap()
+        let mut cells = List<String>.new()
+        for cell in body.split("|") {
+            cells.push(cell.trim().to_string())
+        }
+        if cells.len() != 5 {
+            problems.push(format("spec/e9000-audit.md: table row has {} columns, expected 5: {}", cells.len(), trimmed))
+            continue
+        }
+        let ident = strip_backticks(cells[0].as_str())
+        let mut all_dash = ident.len() > 0
+        for b in ident.bytes() {
+            if b != 45 {
+                all_dash = false
+            }
+        }
+        if ident.as_str() == "ID" || ident.len() == 0 || all_dash {
+            continue
+        }
+        if rows.contains_key(&ident) {
+            problems.push(format("spec/e9000-audit.md: duplicate row for `{}`", ident))
+            continue
+        }
+        rows.insert(ident, ERow {
+            file: strip_backticks(cells[1].as_str()),
+            construct: cells[2].clone(),
+            owner: cells[3].clone(),
+            issue: cells[4].clone(),
+        })
+    }
+    if !in_sites {
+        problems.push("spec/e9000-audit.md: missing the `## Sites` section".to_string())
+    }
+    checks = checks + 1
+    let mut site_ids = List<String>.new()
+    for (k, _) in sites.iter() {
+        site_ids.push((*k).clone())
+    }
+    site_ids.sort()
+    let row_ids = sorted_row_keys(&rows)
+    for ident in site_ids.iter() {
+        if !rows.contains_key(&ident) {
+            problems.push(format("spec/e9000-audit.md: no row for site `{}` ({})", ident, sites.get(&ident).unwrap()))
+        }
+    }
+    for ident in row_ids.iter() {
+        if !sites.contains_key(&ident) {
+            problems.push(format("spec/e9000-audit.md: row `{}` has no E9000 site (remove the row)", ident))
+        }
+    }
+    for ident in row_ids.iter() {
+        checks = checks + 1
+        let row = rows.get(&ident).unwrap().clone()
+        if row.construct.len() == 0 {
+            problems.push(format("spec/e9000-audit.md: `{}` has no construct", ident))
+        }
+        if row.owner.as_str() == "helper" {
+            if row.issue.as_str() != "-" {
+                problems.push(format("spec/e9000-audit.md: `{}` is the helper and must use `-` as its issue", ident))
+            }
+        } else {
+            let mut issue_ok = row.issue.len() > 2 && row.issue.starts_with("#")
+            if issue_ok {
+                for b in row.issue.bytes().skip(1) {
+                    if b < 48 || b > 57 {
+                        issue_ok = false
+                    }
+                }
+            }
+            // `#[0-9]+` fullmatch: `#` then digits (at least one).
+            if row.issue.len() < 2 || !row.issue.starts_with("#") {
+                issue_ok = false
+            }
+            if !issue_ok {
+                problems.push(format("spec/e9000-audit.md: `{}` has no issue link (got `{}`)", ident, row.issue))
+            }
+            if row.owner.as_str() == "Stage 1" {
+                // fine
+            } else if row.owner.len() == 3
+                && row.owner.as_bytes()[0] == 109
+                && row.owner.as_bytes()[1] >= 48
+                && row.owner.as_bytes()[1] <= 57
+                && row.owner.as_bytes()[2] >= 48
+                && row.owner.as_bytes()[2] <= 57 {
+                let number = ((row.owner.as_bytes()[1] - 48) * 10 + (row.owner.as_bytes()[2] - 48)) as i64
+                if number < 12 || number > 24 {
+                    problems.push(
+                        format(
+                            "spec/e9000-audit.md: `{}` names {}, which is not a stage 1 milestone",
+                            ident,
+                            row.owner,
+                        ),
+                    )
+                }
+            } else {
+                problems.push(format("spec/e9000-audit.md: `{}` has unknown owner `{}`", ident, row.owner))
+            }
+        }
+        match sites.get(&ident) {
+            Option.Some(site) => {
+                let mut cut: usize = site.len()
+                let mut i: usize = site.len()
+                while i > 0 {
+                    i = i - 1
+                    if site.as_bytes()[i] == 58 {
+                        cut = i
+                        break
+                    }
+                }
+                let source_file = site.get(0, cut).unwrap()
+                if row.file.as_str() != source_file {
+                    problems.push(
+                        format(
+                            "spec/e9000-audit.md: `{}` says `{}`, but the site is in `{}`",
+                            ident,
+                            row.file,
+                            source_file,
+                        ),
+                    )
+                }
+            }
+            Option.None => {}
+        }
+    }
+    // Finished milestones.
+    let mut finished = finished_milestones(&read_text(join(root.as_str(), ".github/workflows/ci.yml").as_str()))
+    // Milestone 24 is open-ended: CI running its folder does not mean it is done.
+    let mut fi: usize = 0
+    while fi < finished.len() {
+        let name = finished[fi].clone()
+        if name.as_str() == "m24" {
+            let _removed = finished.remove(fi)
+        } else {
+            fi = fi + 1
+        }
+    }
+    if !finished.is_empty() {
+        for ident in row_ids.iter() {
+            let row = rows.get(&ident).unwrap().clone()
+            if finished.contains(&row.owner) {
+                problems.push(
+                    format(
+                        "spec/e9000-audit.md: `{}` is owned by {}, which CI already runs; remove the site and the row",
+                        ident,
+                        row.owner,
+                    ),
+                )
+            }
+        }
+    }
+    let mut stage_one_done = true
+    let mut mnum: i64 = 12
+    while mnum <= 24 {
+        if !finished.contains(&format("m{}", mnum)) {
+            stage_one_done = false
+        }
+        mnum = mnum + 1
+    }
+    if stage_one_done {
+        for ident in row_ids.iter() {
+            let row = rows.get(&ident).unwrap().clone()
+            if row.owner.as_str() == "Stage 1" {
+                problems.push(
+                    format(
+                        "spec/e9000-audit.md: `{}` is owned by Stage 1, which is done; remove the site and the row",
+                        ident,
+                    ),
+                )
+            }
+        }
+    }
+    // The registry stays free of E9000, and the audit stays linked.
+    let registry = read_text(join(root.as_str(), "tests/README.md").as_str())
+    match registry.find_str("## Error codes") {
+        Option.Some(at) => {
+            let rest = registry.get(at + 14, registry.len()).unwrap()
+            let table = match rest.find_str("### Codes without a compile-fail test") {
+                Option.Some(end) => rest.get(0, end).unwrap(),
+                Option.None => rest,
+            }
+            checks = checks + 1
+            for line in text_lines(table) {
+                if line.starts_with("| E9000 |") {
+                    problems.push(
+                        "tests/README.md: E9000 is in the registry; it is temporary and must stay out".to_string(),
+                    )
+                }
+            }
+        }
+        Option.None => {}
+    }
+    for relative in ["spec/stage1-subset.md", "CLAUDE.md", "tests/README.md"] {
+        let path = join(root.as_str(), relative)
+        checks = checks + 1
+        if !path_exists(path.as_str()) || !read_text(path.as_str()).contains("e9000-audit.md") {
+            problems.push(format("{}: does not link spec/e9000-audit.md", relative))
+        }
+    }
+    let _ = checks
+    // Summary by owner, in sorted owner order.
+    let mut owners = List<String>.new()
+    let mut counts = Map<String, i64>.new()
+    for (_, row) in rows.iter() {
+        let current = map_count(&counts, &row.owner)
+        if current == 0 {
+            owners.push(row.owner.clone())
+            counts.insert(row.owner.clone(), 1)
+        } else {
+            counts.insert(row.owner.clone(), current + 1)
+        }
+    }
+    owners.sort()
+    let mut parts = List<String>.new()
+    for owner in owners.iter() {
+        parts.push(format("{} {}", owner, counts.get(&owner).unwrap()))
+    }
+    let mut n_sites: i64 = 0
+    for _ in sites.iter() {
+        n_sites = n_sites + 1
+    }
+    println("Checked {} E9000 sites in {} audit rows ({}).", n_sites, row_ids.len(), parts.join(", "))
+    if report_problems(&problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+// ---- check_deps ---------------------------------------------------------------------------------
+
+struct Pkg : Clone {
+    name: String,
+    version: String,
+    source: String,
+    checksum: String,
+}
+
+struct AuditRow : Clone {
+    name: String,
+    version: String,
+    license: String,
+}
+
+struct Pin : Clone {
+    file: String,
+    dep: String,
+    req: String,
+}
+
+fn lock_field(line: str, field: str): String {
+    let prefix = format("{} = \"", field)
+    if line.starts_with(prefix.as_str()) && line.ends_with("\"") && line.len() > prefix.len() {
+        return line.get(prefix.len(), line.len() - 1).unwrap().to_string()
+    }
+    String.new()
+}
+
+fn allowed_license(token: str): bool {
+    for ok in [
+        "MIT",
+        "MIT-0",
+        "Apache-2.0",
+        "BSD-2-Clause",
+        "BSD-3-Clause",
+        "ISC",
+        "0BSD",
+        "Zlib",
+        "BSL-1.0",
+        "Unlicense",
+        "CC0-1.0",
+        "Unicode-3.0",
+        "Unicode-DFS-2016",
+    ] {
+        if token == ok {
+            return true
+        }
+    }
+    false
+}
+
+fn licenses_allowed(expression_in: str): bool {
+    let mut expression = expression_in.to_string()
+    let mut opens: i64 = 0
+    let mut closes: i64 = 0
+    for b in expression.bytes() {
+        if b == 40 {
+            opens = opens + 1
+        }
+        if b == 41 {
+            closes = closes + 1
+        }
+    }
+    if opens != closes {
+        return false
+    }
+    if expression.contains("WITH") {
+        if expression.contains("Apache-2.0 WITH LLVM-exception") {
+            expression = expression.replace("Apache-2.0 WITH LLVM-exception", "Apache-2.0")
+        } else {
+            return false
+        }
+    }
+    expression = expression.replace("(", "").replace(")", "")
+    let mut rounds: i64 = 0
+    while rounds < 4 {
+        let updated = expression.replace(" AND ", " ").replace(" OR ", " ")
+        if updated.as_str() == expression.as_str() {
+            break
+        }
+        expression = updated
+        rounds = rounds + 1
+    }
+    if expression.contains("AND") || expression.contains("OR") {
+        return false
+    }
+    let words = split_words(expression.as_str())
+    if words.is_empty() {
+        return false
+    }
+    for word in words.iter() {
+        if !allowed_license(word.as_str()) {
+            return false
+        }
+    }
+    true
+}
+
+fn is_crate_name(text: str): bool {
+    if text.len() == 0 {
+        return false
+    }
+    for b in text.bytes() {
+        let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 45
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+fn is_xyz_version(text: str): bool {
+    let parts = split_words(text.replace(".", " ").as_str())
+    if parts.len() != 3 {
+        return false
+    }
+    for part in parts.iter() {
+        if !is_digits(part.as_str()) {
+            return false
+        }
+    }
+    true
+}
+
+fn key_of(name: str, version: str): String {
+    format("{}@{}", name, version)
+}
+
+/// The value of `version = "..."` on the line, searching from `from`, or the empty string.
+fn version_on_line(line: str, from: usize): String {
+    match line.get(from, line.len()).unwrap().find_str("version") {
+        Option.Some(off) => {
+            let mut i = from + off + 7
+            while i < line.len() && (line.as_bytes()[i] == 32 || line.as_bytes()[i] == 9) {
+                i = i + 1
+            }
+            if i >= line.len() || line.as_bytes()[i] != 61 {
+                return String.new()
+            }
+            i = i + 1
+            while i < line.len() && (line.as_bytes()[i] == 32 || line.as_bytes()[i] == 9) {
+                i = i + 1
+            }
+            if i >= line.len() || line.as_bytes()[i] != 34 {
+                return String.new()
+            }
+            let start = i + 1
+            let mut j = start
+            while j < line.len() && line.as_bytes()[j] != 34 {
+                j = j + 1
+            }
+            line.get(start, j).unwrap().to_string()
+        }
+        Option.None => String.new(),
+    }
+}
+
+/// `<name> = "..."` or `<name> = {` at the line's start: the name, and whether it opens a table.
+fn dep_name_on_line(line: str): (String, bool, bool) {
+    let mut i: usize = 0
+    while i < line.len() {
+        let b = line.as_bytes()[i]
+        let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 45
+        if !ok {
+            break
+        }
+        i = i + 1
+    }
+    if i == 0 {
+        return (String.new(), false, false)
+    }
+    let name = line.get(0, i).unwrap().to_string()
+    while i < line.len() && (line.as_bytes()[i] == 32 || line.as_bytes()[i] == 9) {
+        i = i + 1
+    }
+    if i >= line.len() || line.as_bytes()[i] != 61 {
+        return (String.new(), false, false)
+    }
+    i = i + 1
+    while i < line.len() && (line.as_bytes()[i] == 32 || line.as_bytes()[i] == 9) {
+        i = i + 1
+    }
+    if i >= line.len() {
+        return (String.new(), false, false)
+    }
+    if line.as_bytes()[i] == 34 {
+        return (name, true, false)
+    }
+    if line.as_bytes()[i] == 123 {
+        return (name, false, true)
+    }
+    (String.new(), false, false)
+}
+
+fn first_quoted(line: str): String {
+    match line.find('"') {
+        Option.Some(at) => {
+            let mut j = at + 1
+            while j < line.len() && line.as_bytes()[j] != 34 {
+                j = j + 1
+            }
+            line.get(at + 1, j).unwrap().to_string()
+        }
+        Option.None => String.new(),
+    }
+}
+
+fn is_dep_section(section: str): bool {
+    for name in ["dependencies", "dev-dependencies", "build-dependencies", "workspace.dependencies"] {
+        if section == name {
+            return true
+        }
+    }
+    section.ends_with(".dependencies")
+        || section.ends_with(".dev-dependencies")
+        || section.ends_with(".build-dependencies")
+}
+
+/// `check_deps` (issue #449): the dependency and license audit.
+fn check_deps(_args: &List<String>): i32 {
+    let root = repo_root()
+    let mut problems = List<String>.new()
+    let mut checks: i64 = 0
+    let lock_path = join(root.as_str(), "Cargo.lock")
+    if !is_file(lock_path.as_str()) {
+        eprintln("missing {}", lock_path)
+        return 1
+    }
+    let audit_path = join(root.as_str(), "tests/dependencies.txt")
+    if !is_file(audit_path.as_str()) {
+        eprintln("missing {}", audit_path)
+        return 1
+    }
+    let empty_envs = List<String>.new()
+    let git_args = List<String>.from(["-C".to_string(), root.clone(), "rev-parse".to_string(), "--git-dir".to_string()])
+    let git_out = run_command("git", &git_args, "", &empty_envs, "", 60)
+    if git_out.spawn_error.len() == 0 && git_out.code == Option.Some(0) {
+        checks = checks + 1
+        let tracked_args = List<String>.from(
+            [
+                "-C".to_string(),
+                root.clone(),
+                "ls-files".to_string(),
+                "--error-unmatch".to_string(),
+                "Cargo.lock".to_string(),
+            ],
+        )
+        let tracked = run_command("git", &tracked_args, "", &empty_envs, "", 60)
+        if tracked.code != Option.Some(0) {
+            problems.push("Cargo.lock: not tracked by git (the pin must be committed)".to_string())
+        }
+    }
+    let mut packages = List<Pkg>.new()
+    let mut current = Pkg { name: String.new(), version: String.new(), source: String.new(), checksum: String.new() }
+    let mut have_current = false
+    for line in text_lines(read_text(lock_path.as_str()).as_str()) {
+        if line.as_str() == "[[package]]" {
+            if have_current {
+                packages.push(current.clone())
+            }
+            current = Pkg { name: String.new(), version: String.new(), source: String.new(), checksum: String.new() }
+            have_current = false
+            continue
+        }
+        let name = lock_field(line.as_str(), "name")
+        if name.len() > 0 {
+            current.name = name
+            have_current = true
+            continue
+        }
+        let version = lock_field(line.as_str(), "version")
+        if version.len() > 0 {
+            current.version = version
+            have_current = true
+            continue
+        }
+        let source = lock_field(line.as_str(), "source")
+        if source.len() > 0 {
+            current.source = source
+            have_current = true
+            continue
+        }
+        let checksum = lock_field(line.as_str(), "checksum")
+        if checksum.len() > 0 {
+            current.checksum = checksum
+            have_current = true
+        }
+    }
+    if have_current {
+        packages.push(current)
+    }
+    if packages.is_empty() {
+        problems.push("Cargo.lock: no packages (is it empty or malformed?)".to_string())
+    }
+    let registry_source = "registry+https://github.com/rust-lang/crates.io-index"
+    let mut external = List<Pkg>.new()
+    let mut workspace = List<String>.new()
+    for package in packages.iter() {
+        if package.name.len() == 0 {
+            continue
+        }
+        if package.source.len() == 0 {
+            workspace.push(package.name.clone())
+            continue
+        }
+        checks = checks + 1
+        if package.source.as_str() != registry_source {
+            problems.push(
+                format("Cargo.lock: {} {} comes from {}, not crates.io", package.name, package.version, package.source),
+            )
+        }
+        if package.checksum.len() == 0 {
+            problems.push(format("Cargo.lock: {} {} has no checksum (it is not pinned)", package.name, package.version))
+        }
+        external.push(package.clone())
+    }
+    for name in workspace.iter() {
+        let dir = join(root.as_str(), format("crates/{}", name).as_str())
+        if !is_dir(dir.as_str()) {
+            problems.push(format("Cargo.lock: workspace package {} has no crates/{} directory", name, name))
+        }
+    }
+    let crates_dir = join(root.as_str(), "crates")
+    match fs.read_dir(crates_dir.as_str()) {
+        Result.Ok(names) => {
+            let mut sorted = names
+            sorted.sort()
+            for entry in sorted.iter() {
+                let full = join(crates_dir.as_str(), entry.as_str())
+                if is_dir(full.as_str()) {
+                    checks = checks + 1
+                    if !workspace.contains(&entry) {
+                        problems.push(
+                            format(
+                                "crates/{}: not a workspace package in Cargo.lock (run cargo build after adding it)",
+                                entry,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    // The reviewed inventory.
+    let mut audit_rows = List<AuditRow>.new()
+    let mut raw_keys = List<String>.new()
+    for line in text_lines(read_text(audit_path.as_str()).as_str()) {
+        if line.len() == 0 || line.starts_with("#") {
+            continue
+        }
+        // Split at the first three tabs at most (the reason may itself contain tabs).
+        let mut fields = List<String>.new()
+        let mut start: usize = 0
+        let mut tabs: i64 = 0
+        let mut i: usize = 0
+        while i < line.len() {
+            if line.as_bytes()[i] == 9 && tabs < 3 {
+                fields.push(line.get(start, i).unwrap().to_string())
+                start = i + 1
+                tabs = tabs + 1
+            }
+            i = i + 1
+        }
+        fields.push(line.get(start, line.len()).unwrap().to_string())
+        while fields.len() < 4 {
+            fields.push(String.new())
+        }
+        let name = fields[0].clone()
+        let version = fields[1].clone()
+        let license_text = fields[2].clone()
+        let role = fields[3].clone()
+        raw_keys.push(key_of(name.as_str(), version.as_str()))
+        checks = checks + 1
+        if name.len() == 0 || version.len() == 0 || license_text.len() == 0 || role.len() == 0 {
+            problems.push(
+                format(
+                    "tests/dependencies.txt: '{}' needs four tab-separated fields (name, version, license, why)",
+                    name,
+                ),
+            )
+            continue
+        }
+        if !is_crate_name(name.as_str()) {
+            problems.push(format("tests/dependencies.txt: invalid crate name '{}'", name))
+        }
+        if !is_xyz_version(version.as_str()) {
+            problems.push(format("tests/dependencies.txt: {}: '{}' is not an exact x.y.z version", name, version))
+        }
+        if !licenses_allowed(license_text.as_str()) {
+            problems.push(
+                format("tests/dependencies.txt: {}: license '{}' is not in the permissive policy", name, license_text),
+            )
+        }
+        audit_rows.push(AuditRow { name: name, version: version, license: license_text })
+    }
+    let mut lock_keys = List<String>.new()
+    for package in external.iter() {
+        lock_keys.push(key_of(package.name.as_str(), package.version.as_str()))
+    }
+    let mut sorted_audit = raw_keys.clone()
+    sorted_audit.sort()
+    let mut seen = List<String>.new()
+    for key in sorted_audit.iter() {
+        if seen.contains(&key) {
+            problems.push(format("tests/dependencies.txt: duplicate entry: {}", key.replace("@", " ")))
+        }
+        seen.push(key.clone())
+    }
+    for key in sorted_difference(&raw_keys, &lock_keys) {
+        problems.push(format("tests/dependencies.txt: {} is not in Cargo.lock", key.replace("@", " ")))
+    }
+    for key in sorted_difference(&lock_keys, &raw_keys) {
+        problems.push(format("Cargo.lock: {} is not reviewed in tests/dependencies.txt", key.replace("@", " ")))
+    }
+    // Exact pins in the manifests.
+    let mut manifests = List<String>.new()
+    manifests.push("Cargo.toml".to_string())
+    match fs.read_dir(crates_dir.as_str()) {
+        Result.Ok(names) => {
+            let mut sorted = names
+            sorted.sort()
+            for entry in sorted.iter() {
+                let rel = format("crates/{}/Cargo.toml", entry)
+                if is_file(join(root.as_str(), rel.as_str()).as_str()) {
+                    manifests.push(rel)
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    let mut pins = List<Pin>.new()
+    for rel in manifests.iter() {
+        let text = read_text(join(root.as_str(), rel.as_str()).as_str())
+        let lines = text_lines(text.as_str())
+        let mut section = String.new()
+        let mut dependency = String.new()
+        let mut number: usize = 0
+        for line in lines.iter() {
+            if number == 0 {
+                section = String.new()
+                dependency = String.new()
+                number = number + 1
+                continue
+            }
+            number = number + 1
+            let mut first: usize = 0
+            while first < line.len() && (line.as_bytes()[first] == 32 || line.as_bytes()[first] == 9) {
+                first = first + 1
+            }
+            if first < line.len() && line.as_bytes()[first] == 35 {
+                continue
+            }
+            if first < line.len() && line.as_bytes()[first] == 91 {
+                let mut header = line.trim().to_string()
+                while header.starts_with("[") {
+                    let stripped = header.get(1, header.len()).unwrap().to_string()
+                    header = stripped
+                }
+                while header.ends_with("]") {
+                    let stripped = header.get(0, header.len() - 1).unwrap().to_string()
+                    header = stripped
+                }
+                section = header
+                dependency = String.new()
+                continue
+            }
+            if !is_dep_section(section.as_str()) {
+                continue
+            }
+            if dependency.len() > 0 {
+                let requirement = version_on_line(line.as_str(), 0)
+                if requirement.len() > 0 || line.contains("version") {
+                    pins.push(Pin { file: rel.clone(), dep: dependency.clone(), req: requirement })
+                }
+                if line.find_byte(125).is_some() {
+                    dependency = String.new()
+                }
+                continue
+            }
+            let (dep_name, quoted, table) = dep_name_on_line(line.as_str())
+            if quoted {
+                pins.push(Pin { file: rel.clone(), dep: dep_name.clone(), req: first_quoted(line.as_str()) })
+                dependency = String.new()
+                continue
+            }
+            if table {
+                dependency = dep_name.clone()
+                let requirement = version_on_line(line.as_str(), 0)
+                if requirement.len() > 0 || line.contains("version") {
+                    pins.push(Pin { file: rel.clone(), dep: dep_name, req: requirement })
+                }
+                if line.find_byte(125).is_some() {
+                    dependency = String.new()
+                }
+            }
+        }
+    }
+    if pins.is_empty() {
+        problems.push(
+            "Cargo.toml: no external dependency was found to pin (the manifest parser may be out of date)".to_string(),
+        )
+    }
+    for pin in pins.iter() {
+        checks = checks + 1
+        if !pin.req.starts_with("=") {
+            problems.push(format("{}: {}: '{}' is not an exact pin (write '=x.y.z')", pin.file, pin.dep, pin.req))
+            continue
+        }
+        let version = pin.req.get(1, pin.req.len()).unwrap()
+        if !is_xyz_version(version) {
+            problems.push(format("{}: {}: '{}' is not an exact =x.y.z pin", pin.file, pin.dep, pin.req))
+            continue
+        }
+        if !lock_keys.contains(&key_of(pin.dep.as_str(), version)) {
+            problems.push(
+                format("{}: {} is pinned to {}, which is not the version in Cargo.lock", pin.file, pin.dep, version),
+            )
+        }
+    }
+    // The crates' own metadata (optional, mandatory in CI).
+    let mut metadata_note = String.new()
+    let cargo = which("cargo")
+    if cargo.len() == 0 {
+        metadata_note = "cargo is not on PATH".to_string()
+    } else {
+        let meta_args = List<String>.from(
+            [
+                "metadata".to_string(),
+                "--locked".to_string(),
+                "--offline".to_string(),
+                "--format-version".to_string(),
+                "1".to_string(),
+            ],
+        )
+        let meta = run_command(cargo.as_str(), &meta_args, root.as_str(), &empty_envs, "", 600)
+        if meta.code == Option.Some(0) {
+            match meta.stdout.find_str("\"packages\":") {
+                Option.Some(at) => {
+                    match meta.stdout.get(at, meta.stdout.len()).unwrap().find_str("[") {
+                        Option.Some(open_off) => {
+                            let mut metadata_licenses = List<String>.new()
+                            for obj in array_objects(meta.stdout.as_str(), at + open_off) {
+                                let license = field_string(obj.as_str(), "license", 0)
+                                if license.len() > 0 {
+                                    metadata_licenses.push(
+                                        format(
+                                            "{}@{}@{}",
+                                            field_string(obj.as_str(), "name", 0),
+                                            field_string(obj.as_str(), "version", 0),
+                                            license,
+                                        ),
+                                    )
+                                }
+                            }
+                            let mut audit_licenses = List<String>.new()
+                            for row in audit_rows.iter() {
+                                audit_licenses.push(format("{}@{}@{}", row.name, row.version, row.license))
+                            }
+                            metadata_licenses.sort()
+                            audit_licenses.sort()
+                            let mut left: usize = 0
+                            let mut right: usize = 0
+                            while left < audit_licenses.len() || right < metadata_licenses.len() {
+                                if right >= metadata_licenses.len()
+                                    || (
+                                        left < audit_licenses.len()
+                                            && audit_licenses[left].as_str() < metadata_licenses[right].as_str()
+                                    ) {
+                                    problems.push(
+                                        format(
+                                            "tests/dependencies.txt: license does not match the crate metadata: {}",
+                                            audit_licenses[left],
+                                        ),
+                                    )
+                                    left = left + 1
+                                } else if left >= audit_licenses.len()
+                                    || metadata_licenses[right].as_str() < audit_licenses[left].as_str() {
+                                    problems.push(
+                                        format(
+                                            "tests/dependencies.txt: license does not match the crate metadata: {}",
+                                            metadata_licenses[right],
+                                        ),
+                                    )
+                                    right = right + 1
+                                } else {
+                                    left = left + 1
+                                    right = right + 1
+                                }
+                            }
+                            if metadata_licenses.len() != external.len() {
+                                problems.push(
+                                    format(
+                                        "cargo metadata: {} licensed packages, but Cargo.lock has {} external crates (is the metadata parser out of date?)",
+                                        metadata_licenses.len(),
+                                        external.len(),
+                                    ),
+                                )
+                            }
+                        }
+                        Option.None => {
+                            metadata_note = "cargo metadata --locked --offline produced unexpected output".to_string()
+                        }
+                    }
+                }
+                Option.None => {
+                    metadata_note = "cargo metadata --locked --offline produced unexpected output".to_string()
+                }
+            }
+        } else {
+            let first_line = text_lines(meta.stderr.as_str())
+            if first_line.is_empty() {
+                metadata_note = "cargo metadata --locked --offline failed".to_string()
+            } else {
+                metadata_note = format("cargo metadata --locked --offline failed: {}", first_line[0])
+            }
+        }
+    }
+    if metadata_note.len() > 0 {
+        match env_get("CARROT_DEPS_REQUIRE_METADATA") {
+            Option.Some(v) => {
+                if v.as_str() == "1" {
+                    problems.push(format("{} (CARROT_DEPS_REQUIRE_METADATA=1)", metadata_note))
+                } else {
+                    eprintln("note: {}; the license fields were not re-verified against the crates", metadata_note)
+                }
+            }
+            Option.None => {
+                eprintln("note: {}; the license fields were not re-verified against the crates", metadata_note)
+            }
+        }
+    }
+    println("Checked {} dependency records and pins in Cargo.lock, the manifests, and tests/dependencies.txt", checks)
+    if report_problems(&problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+/// The sorted set difference `a - b` (as `"name@version"` keys).
+fn sorted_difference(a: &List<String>, b: &List<String>): List<String> {
+    let mut out = List<String>.new()
+    for item in a.iter() {
+        if !b.contains(&item) && !out.contains(&item) {
+            out.push(item.clone())
+        }
+    }
+    out.sort()
+    out
+}

@@ -4,7 +4,7 @@
 selects.
 This page is the reference for the two formats that tools read: `json`, for editors and scripts, and `sarif`, for CI and
 code-scanning services. The behavior is specified in [`spec/diagnostics.md`](../spec/diagnostics.md) and checked by
-`tests/check_diagnostics.py` and `tests/check_error_docs.py`.
+`tests/check_diagnostics.py` and `carrot_test_driver check_error_docs`.
 
 | Format | For | Output |
 | --- | --- | --- |
@@ -166,5 +166,5 @@ it and keeps a golden copy of the results for a fixture with a moved value, a mi
 - `tests/check_diagnostics.py`: the schema against every failing conformance test, the goldens
   (`tests/diagnostics/multi.golden.json`, `multi.golden.sarif`, `composite.golden.json`), the columns in all three
   units, SARIF for `build` and `lint`, and the hyperlinks (`CARROT_UPDATE_GOLDEN=1` rewrites the goldens).
-- `tests/check_error_docs.py`: the link scheme, the `url` of every diagnostic of every example, and `carrot explain`.
+- `carrot_test_driver check_error_docs`: the link scheme, the `url` of every diagnostic of every example, and `carrot explain`.
 - The unit tests of `crates/carrot_diag` (`json.rs`, `sarif.rs`, and the rendering tests in `lib.rs`).

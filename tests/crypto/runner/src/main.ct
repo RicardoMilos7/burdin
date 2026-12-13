@@ -1,4 +1,4 @@
-// The known-answer runner behind tests/check_crypto.py (issue #266): `cryptokat <mode> <fixture>`.
+// The known-answer runner behind carrot_test_driver check_crypto (issue #266): `cryptokat <mode> <fixture>`.
 //
 // A fixture line is `name|field|field|...`, every field lowercase hex (`-` is empty, `x<count>:<hex>` repeats a
 // chunk) except where the mode says otherwise. The last field is the expected value. For each line the runner prints

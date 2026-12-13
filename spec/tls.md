@@ -171,7 +171,7 @@ Tests: `tests/s3_tls/conformance` sections "verification" (`expired`, `unknown a
 Tests: `tests/s3_tls/conformance` section "certificates, keys, and configurations" (`root`, `der round trip`,
 `duplicate`, `garbage der`, `chain`, `bundle`, `plain text`, `empty text`, `a key is not a certificate`, `file`,
 `missing file`, the key cases, `encrypted key`, `server mismatched key`, `server empty chain`, the client configuration
-cases). `tests/check_tls.py` checks the committed fixtures with the `openssl` tool.
+cases). `carrot_test_driver check_tls` checks the committed fixtures with the `openssl` tool.
 
 ## TLS5. The stream
 
@@ -317,14 +317,14 @@ configuration, not undefined behavior).
 Hand-written declarations replace a generated module because the subset is small, because the macros that matter
 (`SSL_set_tlsext_host_name`, `SSL_CTX_set_min_proto_version`) are not functions a header walker can bind, and because the
 `long` parameters need the platform rule written at the top of `openssl.ct` (a `long` parameter is passed as 64 bits and
-a `long` result is read as 32, which is all these functions return). `tests/check_tls.py` checks that every function the file declares is exported by
+a `long` result is read as 32, which is all these functions return). `carrot_test_driver check_tls` checks that every function the file declares is exported by
 the installed `libssl` and `libcrypto` (`nm -D`; skipped where `nm` or a Unix library is missing), so a mistyped name is
 caught by CI for the functions no test happens to call. It does not compare parameter lists with the headers: OpenSSL
 declares many of these through macros, so a signature typo is caught only by a test that calls the function.
 
 Tests: `tests/s3_tls/link` (Linux and macOS: links the system OpenSSL through the manifest alone and runs) and
 `tests/s3_tls/link_windows` (Windows: links SChannel through the manifest alone and reports it through `tls.backend()`);
-the `[link]` table itself: `tests/check_link.py`; the OpenSSL link and the feature-off branch: `tests/check_tls.py`
+the `[link]` table itself: `carrot_test_driver check_link`; the OpenSSL link and the feature-off branch: `carrot_test_driver check_tls`
 (a program that uses `tls` links `-lssl` and `-lcrypto` and configures TLS, and the package itself checks with
 `--tests --no-default-features`). On Windows the feature has no effect (TLS1a), so the link-line check runs on Unix
 only.
@@ -351,18 +351,18 @@ only.
 
 ## Tests
 
-`tests/s3_tls/link` and `tests/s3_tls/conformance` run in the conformance suite (`python3 tests/run_tests.py s3_tls`) on
+`tests/s3_tls/link` and `tests/s3_tls/conformance` run in the conformance suite (`target/carrot_test_driver s3_tls`) on
 every platform CI covers, after the job installs OpenSSL. `conformance` runs clients and servers in one process over
 `127.0.0.1:0` (about 130 output lines, compared with the `//>` lines of its `src/main.ct`). Its certificates are
 committed under `tests/s3_tls/conformance/src/certs` and read with `embed`; they are made by `tests/tls/regenerate.py`
 with the `openssl` command-line tool (a test authority, an intermediate, leaves with long validity, an expired leaf, a
 wrong-host leaf, a self-signed leaf, a client leaf, and an encrypted key). The keys are throw-away test keys, committed
-on purpose so that no tool is needed to run the tests. `tests/check_tls.py` checks the fixtures with the `openssl`
+on purpose so that no tool is needed to run the tests. `carrot_test_driver check_tls` checks the fixtures with the `openssl`
 tool, runs the conformance program, checks the declared symbols, the README's examples, the implicit load, and the pin.
-The manifest table is checked by `tests/check_link.py`.
+The manifest table is checked by `carrot_test_driver check_link`.
 
 The valid certificates are valid from one year before the day `tests/tls/regenerate.py` made them (it signs everything
 with `openssl ca`, which takes both dates) until 100 years after it, so a machine whose clock or time zone is off by days
-still verifies them; `tests/check_tls.py` checks that each starts at least 300 days in the past. The `http` package's tests
+still verifies them; `carrot_test_driver check_tls` checks that each starts at least 300 days in the past. The `http` package's tests
 (`tests/s3_http/tls`, `spec/http-client.md`, HC17) keep copies of the files they use, which the script writes too and
-`tests/check_tls.py` compares.
+`carrot_test_driver check_tls` compares.

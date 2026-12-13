@@ -1,0 +1,5 @@
+
+match self.checked_pow(exp) {
+    Option.Some(v) => v,
+    Option.None => @t@_MAX,
+}

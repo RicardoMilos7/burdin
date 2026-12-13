@@ -1,0 +1,16 @@
+struct Item {
+    name: String,
+    count: i32,
+}
+fn main() {
+    let mut items = List<Item>.new()
+    for i in 0..20 {
+        items.push(Item { name: String.from("item").clone(), count: i })
+    }
+    let mut map = Map<String, i32>.new()
+    for item in items {
+        map.insert(item.name.clone(), item.count)
+    }
+    println(items.len().to_string())
+    println(map.len().to_string())
+}

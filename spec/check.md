@@ -95,7 +95,7 @@ Tests: the exit status of every fixture, the missing target, the usage-error che
 **CK9. `--print-instances`.** After a clean check the command prints the monomorphization report (`spec/inspect.md`,
 INS12-INS15) to standard output; `--format json` makes it one JSON object. A check with errors prints the diagnostics and
 no report, and `--format` without `--print-instances` is a usage error.
-Tests: `tests/check_inspect.py` (`check_print_instances`).
+Tests: `carrot_test_driver check_inspect` (`check_print_instances`).
 
 ## Ownership events and annotations
 
@@ -224,7 +224,7 @@ directory): `--workspace` with and without `--tests` (goldens `workspace.txt`, `
 error printed once, `-p` of a clean member (silent), of a library (the error, and with `--tests` the golden
 `workspace_kit.tests.txt`), `--exclude`, a member's directory as the target, the JSON summary, the usage errors, and
 the parser test in `crates/carrot_driver/src/check.rs` (`workspace_selection_flags_are_read`); the virtual root without
-a flag in `tests/check_workspace.py`.
+a flag in `carrot_test_driver check_workspace`.
 
 ## Choices that are not obvious
 

@@ -1,0 +1,6 @@
+use generated.{Number, Packed, Flags, Header, Wide, Anonymous, Plain, Holder}
+
+fn main() {
+    println("{} {} {} {}", Number.size(), Packed.size(), Flags.size(), Holder.size())
+    println("{} {}", Plain.align(), Anonymous.size())
+}

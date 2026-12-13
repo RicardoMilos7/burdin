@@ -312,6 +312,6 @@ tests.
   positive that turned up (generated names, `test` bodies, writes inside closures, slices) was fixed
   and now has a fixture.
 - **Lint codes are not error codes.** `L0000`-`L0027` are not in the `E` registry of `tests/README.md`, so
-  `tests/check_tests.py` and `docs/error-codes.md` do not know them; `docs/lints.md` is their registry.
+  `carrot_test_driver check_tests` and `docs/error-codes.md` do not know them; `docs/lints.md` is their registry.
 - **Not part of this issue.** Editor integration of the suggestions (the LSP) is stage 3 work of its own. `missing_docs`
   (L0017, LN33) came with `carrot doc` (issue #657); it shares the machinery here.

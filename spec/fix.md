@@ -1,8 +1,8 @@
 # Fixes, `carrot fix`, and editions
 
 This is the behavior of the one edit model the compiler, the linter, the language server, and `carrot fix` share, and of
-the command that applies it. The tests are `tests/run_tests.py` (the `suggest:` and `fixed-error:` directives),
-`tests/check_fix.py`, `tests/check_lint.py`, and the language server's action tests.
+the command that applies it. The tests are `tests/driver` (the `suggest:` and `fixed-error:` directives),
+`carrot_test_driver check_fix`, `tests/check_lint.py`, and the language server's action tests.
 
 ## FX1 — A suggestion is a list of edits with an applicability
 
@@ -118,7 +118,7 @@ The test format (`tests/README.md`) has two directives for suggestions:
 `//@ suggest:` names a code, an applicability, and the beginning of the suggestion's message that must be offered.
 `//@ fixed-error:` names a code that must still be reported after every machine-applicable suggestion was applied. The
 runner applies each suggestion to the case's file and checks that the result compiles, or that exactly the
-`fixed-error` codes remain. `tests/check_tests.py` checks the directives, and the registry in `tests/README.md` lists
+`fixed-error` codes remain. `carrot_test_driver check_tests` checks the directives, and the registry in `tests/README.md` lists
 which codes offer suggestions.
 
 ## FX13 — What the compiler suggests

@@ -127,7 +127,7 @@ malformation is a report. Writing reports a value or a tree XML has no form for.
 
 ## Tests
 
-`tests/check_xml.py` drives this package through fixture files: `tests/xml/roundtrip` (parse into a derived type and
+`carrot_test_driver check_xml` drives this package through fixture files: `tests/xml/roundtrip` (parse into a derived type and
 write it back), `tests/xml/pretty`, `tests/xml/bad` (one bad document per file, with its exact message in an
 `.expected` file), `tests/xml/dom` (the DOM: namespaces, entities, positions), `tests/xml/dombad` (parse errors,
 including DOCTYPE and entity attacks), and `tests/xml/truncate` (every prefix of a document, and every single-character

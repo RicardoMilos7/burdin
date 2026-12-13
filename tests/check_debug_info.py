@@ -4,7 +4,7 @@
 Linux, from the .dSYM bundle on macOS) and gdb and lldb, when they are installed, to prove a breakpoint on a
 Carrot line, a local read, and the `<optimized out>` of a moved or dropped local work.
 
-CARROT selects the driver, like tests/run_tests.py; otherwise target/{debug,release}/carrot is used.
+CARROT selects the driver, like tests/driver; otherwise target/{debug,release}/carrot is used.
 
 What it checks:
   * `carrot build -g` produces an executable whose output is unchanged;

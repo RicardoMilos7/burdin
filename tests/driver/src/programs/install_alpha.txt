@@ -1,0 +1,2 @@
+use helpers
+fn main() { helpers.greet("alpha") }

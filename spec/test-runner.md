@@ -134,7 +134,7 @@ a module that binds one of those names itself keeps its own. A normal build stri
 assertions, so the embedded library is unchanged. A test's helper types and functions are `priv`, so they never reach
 the prelude. The doc tests of `std` are named `<owner> (line N)`; `carrot test std --skip "(line "` runs only the
 `test` items. An official package's tests live in its sources the same way (`packages/crypto/src/`), and
-`tests/check_source_tests.py` runs both in a copy of each library.
+`carrot_test_driver check_source_tests` runs both in a copy of each library.
 
 ### The full path
 
@@ -534,10 +534,10 @@ example is an ordinary program with no dispatcher to return an error.
 | The `carrot doc` fixture's example runs green | `tests/check_test_runner.py` (the `tests/doc/geometry` doc test) |
 | Snapshots: file and inline matches, a changed and a missing snapshot with a diff and a `.snap.new`, `--review`, `--bless` rewriting a file and an inline literal, and a stale snapshot (SN1-SN8, #616) | `tests/runner/snapshots/`, `tests/check_test_runner.py`, unit tests in `crates/carrot_driver/src/test_runner/snapshots.rs` |
 | An inline snapshot outside `assert_snapshot`, bad `assert_snapshot` arguments (E0172) | `tests/m10_test_runner/snapshot_invalid.ct` (`//@ test-compile-fail`) |
-| `--interpret`: an out-of-bounds store, use after free, double free, uninitialized read, misaligned store, and leak, each at its line (IN2-IN5) | `tests/interpret/bugs.ct`, `tests/check_interpret.py` |
-| `--interpret`: correct code, std containers, iterators, and closures pass; a C test and an environment test are skipped with the reason (IN1, IN6) | `tests/interpret/passing.ct`, `tests/interpret/calls_c.ct`, `tests/check_interpret.py` |
-| `--interpret`: ordinary test files give the verdicts a compiled run gives, std code included | `tests/m10_test_runner/all_pass.ct`, `assert_messages_typed.ct`, `helper_propagation.ct`, `tests/m24_stdlib/interpreted_stdlib.ct`, `tests/check_interpret.py` |
-| `--interpret` combined with `--fuzz-replay`, `--sanitize`, `--bless`, or another command (IN1) | `tests/check_interpret.py` |
+| `--interpret`: an out-of-bounds store, use after free, double free, uninitialized read, misaligned store, and leak, each at its line (IN2-IN5) | `tests/interpret/bugs.ct`, `carrot_test_driver check_interpret` |
+| `--interpret`: correct code, std containers, iterators, and closures pass; a C test and an environment test are skipped with the reason (IN1, IN6) | `tests/interpret/passing.ct`, `tests/interpret/calls_c.ct`, `carrot_test_driver check_interpret` |
+| `--interpret`: ordinary test files give the verdicts a compiled run gives, std code included | `tests/m10_test_runner/all_pass.ct`, `assert_messages_typed.ct`, `helper_propagation.ct`, `tests/m24_stdlib/interpreted_stdlib.ct`, `carrot_test_driver check_interpret` |
+| `--interpret` combined with `--fuzz-replay`, `--sanitize`, `--bless`, or another command (IN1) | `carrot_test_driver check_interpret` |
 
 ## Testing enhancements (#1217–#1236)
 
@@ -550,7 +550,7 @@ example is an ordinary program with no dispatcher to return an error.
 - **Property tests (#1223):** `#[property(cases: N)]`, `std.testing.Gen`, and `interface Arbitrary` with `arbitrary` and `shrink` implementations.
 - **Virtual time & deterministic exploration (#1224):** `#[virtual_time]` enabling instant virtual `Instant.now()` / `sleep` and `testing.advance(d)`; `#[deterministic(seed: n)]` with `--explore N`.
 - **Compile-fail tests (#1225):** `#[should_not_compile(code: "...", message: "...")]` checked independently via the compiler front end without breaking other tests.
-- **Mutation testing (#1226):** `carrot test --mutate` mutating checked TIR of user functions (excluding `#[no_mutate]`, std, and tests), with `--mutate-timeout`, `--format json`, and `--mutate-baseline` (`tests/check_mutate.py`).
+- **Mutation testing (#1226):** `carrot test --mutate` mutating checked TIR of user functions (excluding `#[no_mutate]`, std, and tests), with `--mutate-timeout`, `--format json`, and `--mutate-baseline` (`carrot_test_driver check_mutate`).
 - **Scheduling (#1227):** parallel by default; `--sequential` (`-j 1`), `#[serial]` (global exclusive lock), `#[serial(within_module)]`, `--fail-fast[=N]`, and `--shuffle[=seed]`.
 - **Nested test groups (#1228):** `group "name" { ... }` with inherited annotations (tags accumulate, inner overrides outer), tree paths (`group::test`), JSON `groups` array, and JUnit `classname`. `use` is disallowed inside groups.
 - **Dynamic subtests (#1229):** `test "name" (t: &mut TestContext)` with `t.run(...)`, `t.run_nested(...)`, `t.skip(...)`, `t.cleanup(...)`, and `t.log(...)`.

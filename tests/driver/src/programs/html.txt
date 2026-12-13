@@ -1,0 +1,18 @@
+use html
+
+fn main() {
+    let args = env.args()
+    let text = String.from_utf8(fs.read(args[2].as_str()).unwrap()).unwrap()
+    let mode = args[1].as_str()
+    if mode == "tree" {
+        print(html.parse(text.as_str()).dump())
+    } else if mode == "sanitize" {
+        println(html.sanitize(text.as_str()))
+    } else if mode == "resanitize" {
+        println(html.sanitize(html.sanitize(text.as_str()).as_str()))
+    } else if mode == "reparse" {
+        let first = html.parse(text.as_str())
+        let again = html.parse(first.to_html().as_str())
+        println("{}", first.dump() == again.dump())
+    }
+}

@@ -25,5 +25,5 @@ dependencies = []
 name = "toml"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:72ba7b87c7c2db1a39a026aa4bc2025278e35392504b2c9632e267760931b53a"
+checksum = "sha256:0cb8d0892352ec862a4281efc9e390ebc5912304acdd452531e1c0689633db6a"
 dependencies = []

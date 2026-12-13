@@ -1,0 +1,5 @@
+fn main() {
+    let xs = [1, 2, 3]
+    let i: usize = 5
+    println(xs[i].to_string())
+}

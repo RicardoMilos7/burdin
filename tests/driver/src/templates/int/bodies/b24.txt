@@ -1,0 +1,5 @@
+
+if self > other {
+    return (self.wrapping_sub(other)) as @u@
+}
+(other.wrapping_sub(self)) as @u@

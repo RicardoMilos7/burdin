@@ -1,0 +1,814 @@
+use std.atomic.AtomicUsize
+use std.channel.Channel
+use std.env
+use std.fs
+use std.process
+use std.thread
+use std.thread.Thread
+
+// Driver-level checks, batch (issue #1446): interpret, skill, images.
+
+use checks2.copy_library
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    is_file,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    run_command_r,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    write_text,
+}
+
+fn carrot_or_exit15(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("error: compiler driver not found. Build it first or set CARROT=/path/to/carrot")
+        process.exit(2)
+    }
+    carrot
+}
+
+fn code15(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+// ---- check_interpret ----------------------------------------------------------------------------
+
+fn interpret_run(carrot: str, args: &List<String>, tests: str): ProcOut {
+    run_command(carrot, args, tests, &List<String>.new(), "", 600)
+}
+
+fn parse_report_line(line: str): (i64, String) {
+    // `<path>.ct:<line>:<col>: <text>` -> (line, text); (-1, "") when it does not match.
+    match line.find_str(".ct:") {
+        Option.Some(at) => {
+            let mut i = at + 4
+            let mut number: i64 = 0
+            let mut seen_digit = false
+            while i < line.len() && line.as_bytes()[i] >= 48 && line.as_bytes()[i] <= 57 {
+                number = number * 10 + (line.as_bytes()[i] - 48) as i64
+                seen_digit = true
+                i = i + 1
+            }
+            if !seen_digit || i >= line.len() || line.as_bytes()[i] != 58 {
+                return (-1, String.new())
+            }
+            i = i + 1
+            let mut col_any = false
+            while i < line.len() && line.as_bytes()[i] >= 48 && line.as_bytes()[i] <= 57 {
+                col_any = true
+                i = i + 1
+            }
+            if !col_any || i + 1 >= line.len() || line.as_bytes()[i] != 58 || line.as_bytes()[i + 1] != 32 {
+                return (-1, String.new())
+            }
+            (number, line.get(i + 2, line.len()).unwrap().to_string())
+        }
+        Option.None => (-1, String.new()),
+    }
+}
+
+fn is_report_line(line: str): bool {
+    parse_report_line(line).0 >= 0
+}
+
+fn interpret_markers(path: str): List<(i64, String)> {
+    let mut out = List<(i64, String)>.new()
+    let mut number: i64 = 0
+    for line in text_lines(read_text(path).as_str()) {
+        number = number + 1
+        match line.find_str("//~ interpret-error: ") {
+            Option.Some(at) => { out.push((number, line.get(at + 20, line.len()).unwrap().trim().to_string())) }
+            Option.None => {}
+        }
+    }
+    out
+}
+
+fn expect15(checker: &mut Checker, description: str, condition: bool, detail: str) {
+    let message = if detail.len() > 0 { format("{}: {}", description, detail) } else { description.to_string() }
+    checker.check(condition, message.as_str())
+}
+
+/// `check_interpret` (issue #622).
+fn check_interpret(_args: &List<String>): i32 {
+    let root = repo_root()
+    let tests = format("{}/tests", root)
+    let fixtures = format("{}/interpret", tests)
+    let carrot = {
+        let found = find_carrot(root.as_str())
+        if found.len() == 0 {
+            eprintln("No driver found: build it with `cargo build` or set CARROT")
+            process.exit(1)
+        }
+        found
+    }
+    let mut checker = Checker.new()
+    let bugs_path = format("{}/bugs.ct", fixtures)
+    let bugs = interpret_run(
+        carrot.as_str(),
+        &List<String>.from(["test".to_string(), bugs_path.clone(), "--interpret".to_string()]),
+        tests.as_str(),
+    )
+    let bugs_out = strip_cr(bugs.stdout.as_str())
+    let bugs_err = strip_cr(bugs.stderr.as_str())
+    expect15(
+        &mut checker,
+        "bugs: the run fails",
+        bugs.code == Option.Some(1),
+        format("exit status {}: {}{}", code15(bugs.code), bugs_out, bugs_err).as_str(),
+    )
+    let mut reports = List<String>.new()
+    for line in text_lines(bugs_out.as_str()) {
+        if is_report_line(line.as_str()) {
+            reports.push(line.clone())
+        }
+    }
+    let expected = interpret_markers(bugs_path.as_str())
+    expect15(
+        &mut checker,
+        "bugs: every planted bug has a marker",
+        expected.len() == 6,
+        format("{}", expected.len()).as_str(),
+    )
+    expect15(&mut checker, "bugs: one report per bug", reports.len() == expected.len(), reports.join("\n").as_str())
+    let mut mi: usize = 0
+    while mi < expected.len() && mi < reports.len() {
+        let (line_no, text) = expected[mi].clone()
+        let (got_line, got_text) = parse_report_line(reports[mi].as_str())
+        expect15(
+            &mut checker,
+            format("bugs: line {} reports `{}`", line_no, text).as_str(),
+            got_line == line_no && got_text.starts_with(text.as_str()),
+            reports[mi].as_str(),
+        )
+        mi = mi + 1
+    }
+    for name in ["out of bounds", "use after free", "double free", "uninitialized read", "misaligned", "leak"] {
+        expect15(
+            &mut checker,
+            format("bugs: {} fails", name).as_str(),
+            bugs_out.contains(format("FAIL {}", name).as_str()),
+            bugs_out.as_str(),
+        )
+    }
+    expect15(
+        &mut checker,
+        "bugs: the summary counts them",
+        bugs_out.contains("test result: 0 passed, 6 failed"),
+        bugs_out.as_str(),
+    )
+
+    let passing = interpret_run(
+        carrot.as_str(),
+        &List<String>.from(["test".to_string(), format("{}/passing.ct", fixtures), "--interpret".to_string()]),
+        tests.as_str(),
+    )
+    let passing_out = strip_cr(passing.stdout.as_str())
+    let passing_err = strip_cr(passing.stderr.as_str())
+    expect15(
+        &mut checker,
+        "passing: exit 0",
+        passing.code == Option.Some(0),
+        format("exit status {}: {}{}", code15(passing.code), passing_out, passing_err).as_str(),
+    )
+    expect15(
+        &mut checker,
+        "passing: every test runs",
+        passing_out.contains("test result: 3 passed, 0 failed"),
+        passing_out.as_str(),
+    )
+
+    let calls_c = interpret_run(
+        carrot.as_str(),
+        &List<String>.from(["test".to_string(), format("{}/calls_c.ct", fixtures), "--interpret".to_string()]),
+        tests.as_str(),
+    )
+    let calls_out = strip_cr(calls_c.stdout.as_str())
+    let calls_err = strip_cr(calls_c.stderr.as_str())
+    expect15(
+        &mut checker,
+        "calls_c: exit 0",
+        calls_c.code == Option.Some(0),
+        format("exit status {}: {}{}", code15(calls_c.code), calls_out, calls_err).as_str(),
+    )
+    expect15(
+        &mut checker,
+        "calls_c: the C test is skipped with its reason",
+        calls_out.contains("SKIP asks C for the process id (calling the C function `getpid`)"),
+        calls_out.as_str(),
+    )
+    expect15(
+        &mut checker,
+        "calls_c: the environment test is skipped",
+        calls_out.contains("SKIP reads the environment ("),
+        calls_out.as_str(),
+    )
+    expect15(
+        &mut checker,
+        "calls_c: the other test runs",
+        calls_out.contains("test result: 1 passed, 0 failed, 2 skipped"),
+        calls_out.as_str(),
+    )
+
+    for spec in [
+        ("m10_test_runner/all_pass.ct", "test result: 3 passed, 0 failed", List<String>.new()),
+        ("m10_test_runner/assert_messages_typed.ct", "test result: 4 passed, 0 failed", List<String>.new()),
+        (
+            "m10_test_runner/helper_propagation.ct",
+            "test result: 1 passed, 1 failed",
+            List<String>.from(["FAIL helper fails".to_string()]),
+        ),
+        ("m12_closures/closure_in_test.ct", "", List<String>.new()),
+        ("m24_stdlib/interpreted_stdlib.ct", "test result: 5 passed, 0 failed", List<String>.new()),
+    ] {
+        let out = interpret_run(
+            carrot.as_str(),
+            &List<String>.from(["test".to_string(), format("{}/{}", tests, spec.0), "--interpret".to_string()]),
+            tests.as_str(),
+        )
+        let stdout = strip_cr(out.stdout.as_str())
+        let stderr = strip_cr(out.stderr.as_str())
+        if spec.1.len() > 0 {
+            expect15(
+                &mut checker,
+                format("{}: the same summary", spec.0).as_str(),
+                stdout.contains(spec.1),
+                format("{}{}", stdout, stderr).as_str(),
+            )
+        }
+        expect15(
+            &mut checker,
+            format("{}: the exit status matches the failures", spec.0).as_str(),
+            (out.code == Option.Some(1)) == !spec.2.is_empty(),
+            format("exit {}: {}", code15(out.code), stdout).as_str(),
+        )
+        for failed_line in spec.2.iter() {
+            expect15(
+                &mut checker,
+                format("{}: {}", spec.0, failed_line).as_str(),
+                stdout.contains(failed_line.as_str()),
+                stdout.as_str(),
+            )
+        }
+    }
+
+    for usage in [
+        (
+            List<String>.from(["build".to_string(), format("{}/passing.ct", fixtures), "--interpret".to_string()]),
+            "only valid for `carrot test`",
+        ),
+        (
+            List<String>.from(
+                [
+                    "test".to_string(),
+                    format("{}/passing.ct", fixtures),
+                    "--interpret".to_string(),
+                    "--fuzz-replay".to_string(),
+                ],
+            ),
+            "choose one",
+        ),
+        (
+            List<String>.from(
+                [
+                    "test".to_string(),
+                    format("{}/passing.ct", fixtures),
+                    "--interpret".to_string(),
+                    "--sanitize=address".to_string(),
+                ],
+            ),
+            "does not apply",
+        ),
+        (
+            List<String>.from(
+                [
+                    "test".to_string(),
+                    format("{}/passing.ct", fixtures),
+                    "--interpret".to_string(),
+                    "--bless".to_string(),
+                ],
+            ),
+            "cannot write snapshots",
+        ),
+    ] {
+        let out = interpret_run(carrot.as_str(), &usage.0, tests.as_str())
+        let stderr = strip_cr(out.stderr.as_str())
+        let description = format("usage error for `carrot {}`", usage.0.join(" "))
+        expect15(
+            &mut checker,
+            description.as_str(),
+            out.code == Option.Some(2),
+            format("exit status {}: {}", code15(out.code), stderr).as_str(),
+        )
+        expect15(&mut checker, description.as_str(), stderr.contains(usage.1), stderr.as_str())
+    }
+
+    println("Checked {} interpreter behaviors", checker.checks)
+    if harness_report(&checker.problems) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+fn harness_report(problems: &List<String>): i32 {
+    report_problems(problems, true)
+}
+
+// ---- check_skill --------------------------------------------------------------------------------
+
+struct SkillBlock : Clone {
+    where_: String,
+    info: List<String>,
+    source: String,
+}
+
+struct SkillWork {
+    blocks: List<SkillBlock>,
+    carrot: String,
+    envs: List<String>,
+    work: String,
+    counter: AtomicUsize,
+}
+
+struct SkillResult : Clone {
+    counted: bool,
+    problems: List<String>,
+    command: String,
+    where_: String,
+}
+
+fn skill_files(root: str): List<String> {
+    let skill = format("{}/skills/carrot", root)
+    let mut out = List<String>.new()
+    let main_file = format("{}/SKILL.md", skill)
+    if is_file(main_file.as_str()) {
+        out.push(main_file)
+    }
+    let refs = format("{}/references", skill)
+    let mut names = List<String>.new()
+    match fs.read_dir(refs.as_str()) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                if entry.ends_with(".md") {
+                    names.push(entry.clone())
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    names.sort()
+    for name in names.iter() {
+        out.push(format("{}/{}", refs, name))
+    }
+    out
+}
+
+fn skill_blocks(path: str, relative: str): List<SkillBlock> {
+    let text = read_text(path)
+    let lines = text_lines(text.as_str())
+    let mut out = List<SkillBlock>.new()
+    let mut i: usize = 0
+    while i < lines.len() {
+        let line = lines[i].clone()
+        if !line.starts_with("```carrot") {
+            i = i + 1
+            continue
+        }
+        let info_text = line.get(9, line.len()).unwrap().to_string()
+        let mut info = List<String>.new()
+        for word in info_text.split_whitespace() {
+            info.push(word.to_string())
+        }
+        let where_ = format("{}:{}", relative, i + 1)
+        let mut source = String.new()
+        i = i + 1
+        while i < lines.len() {
+            let content = lines[i].clone()
+            let trimmed_end = content.trim_end()
+            if trimmed_end.as_str() == "```" {
+                break
+            }
+            source.push_str(content.as_str())
+            source.push_str("\n")
+            i = i + 1
+        }
+        out.push(SkillBlock { where_: where_, info: info, source: source })
+        i = i + 1
+    }
+    out
+}
+
+fn has_main_fn(source: str): bool {
+    let mut pos: usize = 0
+    loop {
+        match source.get(pos, source.len()).unwrap().find_str("fn") {
+            Option.Some(off) => {
+                let mut j = pos + off + 2
+                let before_ok =
+                    pos + off == 0
+                    || {
+                        let b = source.as_bytes()[pos + off - 1]
+                        !(b >= 65 && b <= 90 || b >= 97 && b <= 122 || b >= 48 && b <= 57 || b == 95)
+                    }
+                while j < source.len() && (source.as_bytes()[j] == 32 || source.as_bytes()[j] == 9) {
+                    j = j + 1
+                }
+                if before_ok && source.get(j, source.len()).unwrap().starts_with("main") {
+                    let mut k = j + 4
+                    while k < source.len() && (source.as_bytes()[k] == 32 || source.as_bytes()[k] == 9) {
+                        k = k + 1
+                    }
+                    if k < source.len() && source.as_bytes()[k] == 40 {
+                        return true
+                    }
+                }
+                pos = pos + off + 2
+            }
+            Option.None => return false,
+        }
+    }
+}
+
+fn has_test_item(source: str): bool {
+    let owned_lines = text_lines(source)
+    for line in owned_lines.iter() {
+        let trimmed = line.trim_start().to_string()
+        if trimmed.starts_with("test") {
+            let mut j: usize = 4
+            let mut saw_ws = false
+            while j < trimmed.len() && (trimmed.as_bytes()[j] == 32 || trimmed.as_bytes()[j] == 9) {
+                saw_ws = true
+                j = j + 1
+            }
+            if saw_ws && j < trimmed.len() && trimmed.as_bytes()[j] == 34 {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn is_error_code_word(word: str): bool {
+    if word.len() != 5 || !word.starts_with("E") {
+        return false
+    }
+    let mut i: usize = 1
+    while i < 5 {
+        let b = word.as_bytes()[i]
+        if b < 48 || b > 57 {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+fn check_one_block(work: &SkillWork, index: usize, block: &SkillBlock): SkillResult {
+    let mut problems = List<String>.new()
+    for word in block.info.iter() {
+        if word.as_str() == "fragment" {
+            return SkillResult {
+                counted: false,
+                problems: problems,
+                command: String.new(),
+                where_: block.where_.clone(),
+            }
+        }
+    }
+    let mut expected = List<String>.new()
+    for word in block.info.iter() {
+        if is_error_code_word(word.as_str()) {
+            expected.push(word.clone())
+        }
+    }
+    let fails = block.info.contains(&"fails".to_string())
+    if fails && expected.is_empty() {
+        problems.push(format("{}: a `fails` block names no error code (```carrot fails E0123)", block.where_))
+        return SkillResult { counted: true, problems: problems, command: String.new(), where_: block.where_.clone() }
+    }
+    let has_main = has_main_fn(block.source.as_str())
+    let has_tests = has_test_item(block.source.as_str())
+    let mut source = block.source.clone()
+    if !has_main {
+        source.push_str("\nfn main() ")
+        source.push('{')
+        source.push('}')
+        source.push_str("\n")
+    }
+    let folder = format("{}/block-{}", work.work, index + 1)
+    let _ = fs.create_dir_all(folder.as_str())
+    let path = format("{}/main.ct", folder)
+    write_text(path.as_str(), source.as_str())
+    let command = if fails { "check" } else if has_tests { "test" } else if has_main { "run" } else { "check" }
+    let out = run_command_r(
+        work.carrot.as_str(),
+        &List<String>.from([command.to_string(), path]),
+        folder.as_str(),
+        &work.envs,
+        &List<String>.new(),
+        "first line\nsecond line\n",
+        300,
+    )
+    let output = format("{}{}", strip_cr(out.stdout.as_str()), strip_cr(out.stderr.as_str()))
+    if fails {
+        if out.code == Option.Some(0) {
+            problems.push(format("{}: expected {}, but the block compiles", block.where_, expected.join(", ")))
+        } else {
+            for code in expected.iter() {
+                if !output.contains(code.as_str()) {
+                    problems.push(format("{}: expected {}, got:\n{}", block.where_, code, output.trim_end()))
+                }
+            }
+        }
+    } else if out.code != Option.Some(0) {
+        problems.push(
+            format(
+                "{}: `carrot {}` exited with status {}:\n{}",
+                block.where_,
+                command,
+                code15(out.code),
+                output.trim_end(),
+            ),
+        )
+    }
+    SkillResult { counted: true, problems: problems, command: command.to_string(), where_: block.where_.clone() }
+}
+
+/// `check_skill` (issue #1288).
+fn check_skill(args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = find_carrot(root.as_str())
+    if carrot.len() == 0 {
+        eprintln("error: compiler driver not found. Build it first or set CARROT=/path/to/carrot")
+        return 2
+    }
+    let mut verbose = false
+    for arg in args.iter() {
+        if arg.as_str() == "-v" {
+            verbose = true
+        }
+    }
+    let mut envs = List<String>.new()
+    match env.get("CARROT_PACKAGES") {
+        Option.Some(_) => {}
+        Option.None => envs.push(format("CARROT_PACKAGES={}/packages", root)),
+    }
+    envs.push("NO_COLOR=1".to_string())
+    let mut all_blocks = List<SkillBlock>.new()
+    for path in skill_files(root.as_str()) {
+        let relative = path.get(root.len() + 1, path.len()).unwrap().replace("\\", "/")
+        let path_blocks = skill_blocks(path.as_str(), relative.as_str())
+        for block in path_blocks.iter() {
+            all_blocks.push(block.clone())
+        }
+    }
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let state = Shared.new(SkillWork {
+        blocks: all_blocks.clone(),
+        carrot: carrot,
+        envs: envs,
+        work: work_path,
+        counter: AtomicUsize.new(0),
+    })
+    let results_ch: Channel<(usize, SkillResult)> = Channel.unbounded()
+    let workers = {
+        let cpus = thread.available_parallelism()
+        let want = if all_blocks.len() < 4 { all_blocks.len() } else { 4 }
+        if cpus < want {
+            cpus
+        } else {
+            want
+        }
+    }
+    let mut handles = List<Thread<()>>.new()
+    let mut w: usize = 0
+    while w < workers && w < all_blocks.len() {
+        let st = state.clone()
+        let ch = results_ch.clone()
+        handles.push(thread.spawn(|| {
+                loop {
+                    let shared = st.get()
+                    let pos = shared.counter.fetch_add(1)
+                    if pos >= shared.blocks.len() {
+                        break
+                    }
+                    let block = shared.blocks[pos].clone()
+                    let result = check_one_block(shared, pos, &block)
+                    let _ = ch.send((pos, result))
+                }
+            }))
+        w = w + 1
+    }
+    let mut results = List<SkillResult>.new()
+    let mut ri: usize = 0
+    while ri < all_blocks.len() {
+        results.push(
+            SkillResult { counted: false, problems: List<String>.new(), command: String.new(), where_: String.new() },
+        )
+        ri = ri + 1
+    }
+    let mut received: usize = 0
+    while received < all_blocks.len() {
+        match results_ch.recv() {
+            Option.Some((pos, result)) => {
+                results[pos] = result
+                received = received + 1
+            }
+            Option.None => break,
+        }
+    }
+    for handle in handles.into_iter() {
+        let _ = handle.join()
+    }
+    let mut problems = List<String>.new()
+    let mut checked: i64 = 0
+    for result in results.iter() {
+        if result.counted {
+            checked = checked + 1
+        }
+        for problem in result.problems.iter() {
+            problems.push(problem.clone())
+        }
+        if verbose && result.command.len() > 0 {
+            println("{}: carrot {}", result.where_, result.command)
+        }
+    }
+    if checked == 0 {
+        problems.push("skills/carrot: no ```carrot code block was found".to_string())
+    }
+    if harness_report(&problems) == 1 {
+        return 1
+    }
+    if problems.is_empty() {
+        println("All {} Carrot code blocks in the skill check out.", checked)
+    }
+    0
+}
+
+// ---- check_images --------------------------------------------------------------------------------
+
+/// `check_images` (issue #580-era fixture check).
+fn check_images(_args: &List<String>): i32 {
+    let program: str = embed("programs/images_main.txt")
+    let root = repo_root()
+    let packages = format("{}/packages", root)
+    let mut checker = Checker.new()
+    let carrot = carrot_or_exit15(root.as_str())
+    let manifest_text = read_text(format("{}/images/carrot.toml", packages).as_str())
+    let mut has_name = false
+    let mut has_version = false
+    for line in text_lines(manifest_text.as_str()) {
+        if line.as_str() == "name = \"images\"" {
+            has_name = true
+        }
+        if line.starts_with("version = \"") && line.ends_with("\"") && line.len() > 11 {
+            let inner = line.get(11, line.len() - 1).unwrap().to_string()
+            let mut digits = 0
+            let mut dots = 0
+            let mut ok = true
+            for b in inner.bytes() {
+                if b >= 48 && b <= 57 {
+                    digits = digits + 1
+                } else if b == 46 {
+                    if digits == 0 {
+                        ok = false
+                    }
+                    dots = dots + 1
+                    digits = 0
+                } else {
+                    ok = false
+                }
+            }
+            if ok && dots == 2 && digits > 0 {
+                has_version = true
+            }
+        }
+    }
+    checker.check(has_name, "packages/images does not declare `name = \"images\"`")
+    checker.check(has_version, "packages/images has no version")
+    for module in [
+        "images.ct",
+        "errors.ct",
+        "color.ct",
+        "image.ct",
+        "ops.ct",
+        "zlib.ct",
+        "png.ct",
+        "jpeg.ct",
+        "qoi.ct",
+        "pnm.ct",
+        "bmp.ct",
+        "ico.ct",
+        "tiff.ct",
+        "gif.ct",
+        "webp.ct",
+        "tests.ct",
+    ] {
+        checker.check(
+            is_file(format("{}/images/src/{}", packages, module).as_str()),
+            format("packages/images has no src/{}", module).as_str(),
+        )
+    }
+    let readme = format("{}/images/README.md", packages)
+    checker.check(
+        is_file(readme.as_str()) && read_text(readme.as_str()).contains("use images"),
+        "packages/images/README.md is missing or does not show `use images`",
+    )
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let official = format("{}/packages", work_path)
+    copy_library(packages.as_str(), official.as_str())
+    let envs = List<String>.from([format("CARROT_HOME={}/home", work_path), format("CARROT_PACKAGES={}", official)])
+    let no_removals = List<String>.new()
+    let test_out = run_command_r(
+        carrot.as_str(),
+        &List<String>.from(["test".to_string(), format("{}/images", official)]),
+        work_path.as_str(),
+        &envs,
+        &no_removals,
+        "",
+        1800,
+    )
+    checker.check(
+        test_out.code == Option.Some(0),
+        format(
+            "carrot test packages/images failed:\n{}\n{}",
+            strip_cr(test_out.stdout.as_str()),
+            strip_cr(test_out.stderr.as_str()),
+        ).as_str(),
+    )
+    for ex in ["basic_processing", "format_converter", "gif_animation"] {
+        let ex_dir = format("{}/images/examples/{}", official, ex)
+        checker.check(
+            is_file(format("{}/carrot.toml", ex_dir).as_str()),
+            format("missing example manifest {}", ex).as_str(),
+        )
+        let out = run_command_r(
+            carrot.as_str(),
+            &List<String>.from(["run".to_string(), ex_dir]),
+            work_path.as_str(),
+            &envs,
+            &no_removals,
+            "",
+            1800,
+        )
+        checker.check(
+            out.code == Option.Some(0),
+            format(
+                "example {} failed:\n{}\n{}",
+                ex,
+                strip_cr(out.stdout.as_str()),
+                strip_cr(out.stderr.as_str()),
+            ),
+        )
+    }
+    let app = format("{}/app", work_path)
+    write_text(
+        format("{}/carrot.toml", app).as_str(),
+        "[package]\nname = \"imgapp\"\nversion = \"0.1.0\"\nedition = \"2027\"\n",
+    )
+    write_text(format("{}/src/main.ct", app).as_str(), program)
+    let run_out = run_command_r(
+        carrot.as_str(),
+        &List<String>.from(["run".to_string(), ".".to_string()]),
+        app.as_str(),
+        &envs,
+        &no_removals,
+        "",
+        1800,
+    )
+    checker.check(
+        run_out.code == Option.Some(0) && strip_cr(run_out.stdout.as_str()).trim().as_str() == "4x4",
+        format(
+            "implicit use images failed: {} {}",
+            strip_cr(run_out.stdout.as_str()),
+            strip_cr(run_out.stderr.as_str()),
+        ).as_str(),
+    )
+    let lock_path = format("{}/carrot.lock", app)
+    let lock_ok =
+        is_file(lock_path.as_str())
+        && read_text(lock_path.as_str()).contains("name = \"images\"")
+        && read_text(lock_path.as_str()).contains("source = \"official\"")
+    checker.check(lock_ok, "carrot.lock did not pin official package `images`")
+    if !checker.problems.is_empty() {
+        for problem in checker.problems.iter() {
+            eprintln("FAIL: {}", problem)
+        }
+        return 1
+    }
+    println("check_images: {} checks passed", checker.checks)
+    0
+}

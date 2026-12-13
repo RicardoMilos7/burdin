@@ -1,0 +1,17 @@
+
+let mut n: @u@ = @cond_expr@
+let mut result: @u@ = 0
+let mut bit: @u@ = 1 << @arg@
+while bit > n {
+    bit = bit >> 2
+}
+while bit != 0 {
+    if n >= result + bit {
+        n = n - (result + bit)
+        result = (result >> 1) + bit
+    } else {
+        result = result >> 1
+    }
+    bit = bit >> 2
+}
+result@cond_expr@

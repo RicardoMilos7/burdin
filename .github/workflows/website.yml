@@ -15,7 +15,7 @@ on:
       - 'assets/**'
       - 'docs/error-codes.md'
       - 'docs/lints.md'
-      - 'tests/check_website.py'
+      - 'tests/driver/**'
       - 'editors/vscode/syntaxes/**'
       - 'packages/**'
       - 'std/**'
@@ -100,6 +100,9 @@ jobs:
       - name: Build the compiler
         run: cargo build
 
+      - name: Build the test driver
+        run: target/debug/carrot build tests/driver -o target/carrot_test_driver
+
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
@@ -135,7 +138,7 @@ jobs:
         run: bun run check:links
 
       - name: Check documentation routes
-        run: python3 tests/check_website.py
+        run: target/carrot_test_driver check_website
 
       - name: Upload the site
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'

@@ -1,0 +1,11 @@
+
+if self <= 0 {
+    panic("ilog10 of a number that is not positive")
+}
+let mut v = self
+let mut n: u32 = 0
+while v >= 10 {
+    v = v / 10
+    n = n + 1
+}
+n

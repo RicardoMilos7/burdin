@@ -211,7 +211,7 @@ Release notes are generated automatically by GitHub (`gh release create --genera
 1. Set `[workspace.package] version` in `Cargo.toml` to `<version>`, then run a build so `Cargo.lock` records the
    new workspace versions, and commit both.
 2. Run the full local gate: `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`,
-   `cargo test --workspace`, `tests/run_tests.py` and `tests/run_tests.py --release`, `tests/check_release.py`, and
+   `cargo test --workspace`, `tests/driver` and `tests/driver --release`, `tests/check_release.py`, and
    `python3 tests/build_release.py --verify-reproducible`.
 3. Run the release workflow by hand with `publish: false` and inspect the five archives, `SHA256SUMS`, and the
    reproducibility job. Install the Linux archive with `install.sh` and run `carrot build/run/test` on a sample

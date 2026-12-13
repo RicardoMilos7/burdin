@@ -4,7 +4,7 @@ A package with `src/lib.ct` and no `src/main.ct` is a library: today `carrot bui
 point", and nothing it compiles can be linked by another program (issue #1000). The `[lib]` table of `carrot.toml`
 says what a build of the library writes: nothing (the default, today's behavior), a static archive, or a shared
 library, for callers written in C or any language with a C ABI. This page is the rule set, with a rule ID for each
-point and the tests that cover it (`tests/check_library.py`, fixtures in `tests/library/`).
+point and the tests that cover it (`carrot_test_driver check_library`, fixtures in `tests/library/`).
 
 The pieces: the manifest table is read by the package loader (`crates/carrot_query/src/package.rs`, which keeps the
 raw entries); the driver validates it and reports E0265 (`crates/carrot_driver/src/library.rs`); the artifact is
@@ -117,7 +117,7 @@ executable's is, with the tool's output.
 
 ## Tests
 
-`tests/check_library.py` builds the fixtures in `tests/library/` with the driver and checks, for each rule:
+`carrot_test_driver check_library` builds the fixtures in `tests/library/` with the driver and checks, for each rule:
 
 - LB1-LB4: a `source` library still fails `build` with "has no entry point" (LB2); a static and a shared library build
   (LB3, with the file names of the table, checked on the host's platform); each invalid `[lib]` entry, a `main` next to a

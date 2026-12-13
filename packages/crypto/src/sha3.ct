@@ -403,8 +403,8 @@ fn shake256(data: [u8], out_len: usize): List<u8> {
     h.finish()
 }
 
-// Tests (issue #941). `tests/check_source_tests.py` runs them; the known answers come from Python's hashlib, and
-// tests/crypto holds the full published vectors that tests/check_crypto.py runs.
+// Tests (issue #941). `carrot_test_driver check_source_tests` runs them; the known answers come from Python's hashlib, and
+// tests/crypto holds the full published vectors that carrot_test_driver check_crypto runs.
 
 test "the SHA-3 fixed-length hashes" {
     assert_eq(sha3_224("".as_bytes()).to_hex().as_str(), "6b4e03423667dbb73b6e15454f0eb1abd4597f9a1b078e3f5b5a6bc7")?

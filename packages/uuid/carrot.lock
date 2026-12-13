@@ -6,14 +6,14 @@ version = 1
 name = "crypto"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:d4fa52ecd64e9fc90b2ebe499f5dbc18c8250f0ece70e417aad36f0f118e2142"
+checksum = "sha256:87b30fc338f17c7eea90480eca6bc088859d92f94cc51f9c8da996c191731001"
 dependencies = []
 
 [[package]]
 name = "rand"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:b3949e845980516535ddd251fa39a904d0d9586aa13007e854043053915c8dca"
+checksum = "sha256:c59b9b7d0ed325d676700bf67a5b196ee78921f9c48154052db62e9f8a99257c"
 dependencies = []
 
 [[package]]

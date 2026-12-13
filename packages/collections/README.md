@@ -46,5 +46,5 @@ CARROT_PACKAGES=packages carrot run packages/collections/examples/btree.ct
 ```sh
 carrot test packages/collections
 carrot test --release packages/collections
-python3 tests/check_collections.py
+target/carrot_test_driver check_collections
 ```

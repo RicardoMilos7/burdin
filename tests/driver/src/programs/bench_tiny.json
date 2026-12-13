@@ -1,0 +1,1 @@
+{"version": 1, "benches": {"geometry.shapes.area": {"iters": 1, "samples": [1], "median_ns": 0.001, "mean_ns": 0.001, "ci_low_ns": 0.001, "ci_high_ns": 0.001, "mad_ns": 0.0}}}

@@ -5,9 +5,9 @@ PKG15-PKG18) written entirely in Carrot, so this page says what each format acce
 tests witness each rule. The rule IDs are CMP1-CMP18. The package documentation, `packages/compress/README.md`,
 repeats the decisions for users.
 
-Every rule is witnessed by the fixtures under `tests/compress/` (run by `tests/check_compress.py`), by the conformance
+Every rule is witnessed by the fixtures under `tests/compress/` (run by `carrot_test_driver check_compress`), by the conformance
 cases in `tests/s3_compress/`, or by the `test` items and documentation examples in `packages/compress/src` (run by
-`tests/check_source_tests.py`).
+`carrot_test_driver check_source_tests`).
 
 ## CMP1. Scope (decision)
 
@@ -77,7 +77,7 @@ writes (`far.d64` holds a match 34,000 bytes back, which plain DEFLATE rejects) 
 `level` 0 writes stored blocks; 1-9 find matches with hash chains over the 32 KiB window, with zlib's search limits per
 level, greedily at 1-3 and lazily at 4-9, and write each block stored, with fixed codes, or with dynamic codes,
 whichever is smallest.
-The output is read by zlib (`tests/check_compress.py` decodes every encoder's output with Python's `zlib`).
+The output is read by zlib (`carrot_test_driver check_compress` decodes every encoder's output with Python's `zlib`).
 
 ## CMP7. zlib
 
@@ -117,7 +117,7 @@ window larger than 2 GiB.
 chains over the window, greedily at levels 1-2 and with one step of lazy evaluation above; literals are Huffman-coded
 when that is smaller, sequences use the predefined FSE tables or tables built for the block, whichever costs less, and
 a block that would not shrink is stored raw. The encoder is simpler than the reference's, so its ratio is lower at a given
-level; its output is read by the reference decoder (`tests/check_compress.py`, through `compression.zstd` or
+level; its output is read by the reference decoder (`carrot_test_driver check_compress`, through `compression.zstd` or
 `zstandard`).
 
 ## CMP13. Brotli decoding
@@ -156,5 +156,5 @@ reference implementations (Python's `gzip`, `zlib`, `bz2`, and `lzma`, the `gzip
 `python-snappy`, `brotli`, and `ncompress` bindings of the reference C libraries, and 7-Zip for Deflate64) at several
 levels and options, 20 damaged vectors, and the checksum answers. `--check` needs only the standard library. The runner in `tests/compress/runner` decodes every vector whole
 and streamed, computes every checksum, and round-trips every input through every encoder and writer;
-`tests/check_compress.py` runs it, has the reference decoders read what the encoders wrote, and checks that a damaged
+`carrot_test_driver check_compress` runs it, has the reference decoders read what the encoders wrote, and checks that a damaged
 copy of a vector and a wrong answer are noticed. `tests/s3_compress/streams` is the conformance case.

@@ -1,0 +1,48 @@
+use dotenv
+
+struct Config : Deserialize, Eq, Debug {
+    host: String,
+    port: u16,
+    debug: bool,
+    base: String,
+    data_dir: String,
+    fallback: String,
+    escaped: String,
+    literal: String,
+    multiline: String,
+}
+
+fn main() {
+    let args = env.args()
+    let mode = args[1]
+    let path = args[2]
+
+    if mode.as_str() == "parse" {
+        let m = dotenv.parse_file(path.as_str()).unwrap()
+        assert_eq((*m.get(&String.from("HOST")).unwrap()).clone(), String.from("127.0.0.1"))
+        assert_eq((*m.get(&String.from("PORT")).unwrap()).clone(), String.from("8080"))
+        assert_eq((*m.get(&String.from("DEBUG")).unwrap()).clone(), String.from("true"))
+        assert_eq((*m.get(&String.from("DATA_DIR")).unwrap()).clone(), String.from("/opt/carrot/data"))
+        assert_eq((*m.get(&String.from("FALLBACK")).unwrap()).clone(), String.from("fallback_value"))
+        assert_eq((*m.get(&String.from("ESCAPED")).unwrap()).clone(), String.from("hello\nworld\t$raw"))
+        assert_eq((*m.get(&String.from("LITERAL")).unwrap()).clone(), String.from("no $BASE expansion\\n"))
+        assert_eq((*m.get(&String.from("MULTILINE")).unwrap()).clone(), String.from("line 1\nline 2\nline 3"))
+        println("ok parse")
+    } else if mode.as_str() == "load" {
+        // HOST is pre-set by the test harness; PORT is unset.
+        let count = dotenv.load_file(path.as_str()).unwrap()
+        assert(count >= 1)
+        assert_eq(env.get("HOST"), Option.Some(String.from("preset.host")))
+        assert_eq(env.get("PORT"), Option.Some(String.from("8080")))
+        assert_eq(env.get("DATA_DIR"), Option.Some(String.from("/opt/carrot/data")))
+        println("ok load")
+    } else if mode.as_str() == "deserialize" {
+        let cfg = dotenv.from_file<Config>(path.as_str()).unwrap()
+        assert_eq(cfg.host, String.from("127.0.0.1"))
+        assert_eq(cfg.port, 8080)
+        assert_eq(cfg.debug, true)
+        assert_eq(cfg.data_dir, String.from("/opt/carrot/data"))
+        assert_eq(cfg.fallback, String.from("fallback_value"))
+        println("ok deserialize")
+    }
+}

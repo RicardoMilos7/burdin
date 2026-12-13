@@ -1,0 +1,9 @@
+
+let r = self % other
+if r < 0 {
+    if other > 0 {
+        return r + other
+    }
+    return r - other
+}
+r

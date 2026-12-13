@@ -1,5 +1,5 @@
 // Temporaries that a statement borrows and nobody owns must be freed at the end of the statement (DR5). Each line
-// below leaked its temporary until `--sanitize=address` found it (issue #620); tests/check_sanitizers.py runs this
+// below leaked its temporary until `--sanitize=address` found it (issue #620); carrot_test_driver check_sanitizers runs this
 // program under `address` and `leak` and expects no report.
 
 struct Holder: Clone, Hash {

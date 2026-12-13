@@ -216,5 +216,5 @@ byte zero of the text, even when a search starts later. Witnessed by the `RX14 t
 - `tests/check_regex.py` builds the runner against `packages/regex` through `CARROT_PACKAGES`, compares every golden row,
   generates random patterns and texts of the subset in which Python's `re` and this package agree, and compares their
   output row by row with `re` as the oracle. It also checks the implicit load, the official pin, and `--locked`.
-- The `test` items of `packages/regex/src/` (run by `tests/check_source_tests.py`): the `usage` test covers the public
+- The `test` items of `packages/regex/src/` (run by `carrot_test_driver check_source_tests`): the `usage` test covers the public
   surface with a fixed expected output.

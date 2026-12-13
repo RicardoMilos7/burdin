@@ -1,0 +1,8 @@
+use collections.{BTreeMap, BitSet, IndexMap, LruCache, RingBuffer, SlotMap, SmallList, StringInterner}
+
+fn main() {
+    let mut m = BTreeMap<i32, i32>.new()
+    let _ = m.insert(2, 20)
+    let _ = m.insert(1, 10)
+    println("ok {}", *m.first_key().unwrap())
+}

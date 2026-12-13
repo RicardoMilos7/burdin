@@ -3,7 +3,7 @@
 adds Carrot behavior at four points. The backend is a Python stub (`CARROT_DAP_BACKEND`), so the check needs no
 debugger; the same augmentations are unit-tested against a scripted peer in `crates/carrot_dap/tests/protocol.rs`.
 
-CARROT selects the driver, like tests/run_tests.py; otherwise target/{debug,release}/carrot is used.
+CARROT selects the driver, like tests/driver; otherwise target/{debug,release}/carrot is used.
 
 What it checks:
   * the `initialize` response advertises the `panic` exception filter next to the backend's own filters;

@@ -2,7 +2,7 @@
 """Checks `carrot lint` (issues #230, #231, #232, #233, #464, #465, #466, #661). Needs a built driver.
 Usage: tests/check_lint.py
 
-CARROT selects the driver, like tests/run_tests.py; otherwise target/{debug,release}/carrot is used.
+CARROT selects the driver, like tests/driver; otherwise target/{debug,release}/carrot is used.
 
 What it checks (spec/lint.md has the rules, LN1-LN32, and names the fixtures that cover each):
   * docs/lints.md has exactly one section for every lint `carrot lint --list` prints, each with a "How to fix"

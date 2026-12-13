@@ -1,0 +1,10 @@
+
+let v: @u@ = @to_u@
+let mut r: @u@ = 0
+let mut i: u32 = 0
+while i < @nbytes@ {
+    let shift: u32 = 8 * i
+    r = (r << 8) | ((v >> shift) & 255)
+    i = i + 1
+}
+r as @t@

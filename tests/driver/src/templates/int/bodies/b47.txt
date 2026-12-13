@@ -1,0 +1,5 @@
+
+match int_parse_radix(s, radix, @cond_expr@, @t@_MAX as u128) {
+    Result.Ok(v) => Result.Ok(v as @t@),
+    Result.Err(e) => Result.Err(e),
+}

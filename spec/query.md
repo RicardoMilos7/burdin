@@ -70,7 +70,7 @@ The answer of a database that has been edited all along is the answer of a fresh
 - `crates/carrot_driver/tests/parity.rs` runs every conformance test that must fail to compile (`//@ compile-fail`
   and `//@ test-compile-fail`) through the `carrot` binary and through `Db::open`, and requires the same set of
   `(file, line, code)` error diagnostics. Packages whose build script or grants fail are the driver's build phase
-  and are covered by `tests/check_build_scripts.py`.
+  and are covered by `carrot_test_driver check_build_scripts`.
 
 ## What an edit makes the database redo
 
@@ -183,7 +183,7 @@ a generated package (`generate_package`): `query/SIZE` is one keystroke-sized ed
 a full analysis, and `query-cold/SIZE` is the first analysis of the same package. `small`, `medium`, and `large` use
 one, two, and four modules. The run also prints how many bodies one keystroke rechecked. `--smoke` runs the same
 path with generous time budgets and fails unless exactly one body is rechecked, and the cases are part of the
-baseline comparison of `tests/bench_regression.py`.
+baseline comparison of `carrot_test_driver bench_regression`.
 
 **QL10. Position queries beside a syntax error** (issue #1015). A file with a syntax error has a partial tree: the parser
 recovers at the statement (it skips to the end of the line) and at the item (it skips to the next item keyword), and keeps

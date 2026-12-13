@@ -1,0 +1,6 @@
+import sys
+import tarfile
+
+with tarfile.open(sys.argv[1]) as tar:
+    for m in tar.getmembers():
+        print("%s\t%d\t%d\t%d\t%d\t%s\t%s" % (m.name, m.mode, m.mtime, m.uid, m.gid, m.uname, m.gname))

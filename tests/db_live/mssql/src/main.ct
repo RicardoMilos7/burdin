@@ -1,4 +1,4 @@
-// The mssql driver against a real SQL Server (spec/databases.md, MS1-MS9). tests/check_databases.py runs it with
+// The mssql driver against a real SQL Server (spec/databases.md, MS1-MS9). carrot_test_driver check_databases runs it with
 // CARROT_TEST_MSSQL set to a URL of a login that may create tables in its database; the output is compared with
 // tests/db_live/mssql.out.
 

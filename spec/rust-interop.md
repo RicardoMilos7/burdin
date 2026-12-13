@@ -197,7 +197,7 @@ Tests:
   `#[no_mangle]` functions, nested modules, structs by value) and `rust_shim_test` (`carrot test`) are conformance tests.
 - `tests/m22_build/rust_missing_crate`, `rust_unpinned`, `rust_toolchain_missing`, `rust_toolchain_inexact`, and
   `rust_missing_grant` are the E0264 and E0260 packages.
-- `docs/error-codes.md` carries the E0264 example, which `tests/check_error_docs.py` runs.
+- `docs/error-codes.md` carries the E0264 example, which `carrot_test_driver check_error_docs` runs.
 - Unit tests in `carrot_rustgen` (rustdoc parsing, classification, naming), `carrot_driver` (the option parser,
   version checks, source discovery, native-library parsing), and `carrot_query` (the manifest tables).
 

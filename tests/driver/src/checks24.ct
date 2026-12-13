@@ -1,0 +1,485 @@
+use std.env
+use std.fs
+use std.process
+
+// Driver checks, batch (issue #1446): package_docs.
+
+use harness.{Checker, find_carrot, is_file, read_text, repo_root, run_command, strip_cr, temp_dir, text_lines}
+use jsonvalue.{Json, parse_json}
+
+fn carrot_pd(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("error: compiler driver not found. Build it first or set CARROT=/path/to/carrot")
+        process.exit(2)
+    }
+    carrot
+}
+
+fn json_str_or(value: &Json, fallback: str): String {
+    match value.as_str() {
+        Option.Some(s) => s,
+        Option.None => fallback.to_string(),
+    }
+}
+
+fn json_field_str(item: &Json, key: str): String {
+    match item.get(key) {
+        Option.Some(v) => json_str_or(&v, ""),
+        Option.None => String.new(),
+    }
+}
+
+fn json_field_bool(item: &Json, key: str): bool {
+    match item.get(key) {
+        Option.Some(v) => match v.as_bool() {
+            Option.Some(b) => b,
+            Option.None => false,
+        }
+        Option.None => false,
+    }
+}
+
+fn json_field_list(item: &Json, key: str): List<Json> {
+    match item.get(key) {
+        Option.Some(v) => match v.as_list() {
+            Option.Some(items) => items,
+            Option.None => List<Json>.new(),
+        }
+        Option.None => List<Json>.new(),
+    }
+}
+
+fn span_file_line(item: &Json): String {
+    match item.get("span") {
+        Option.Some(span) => {
+            let file = match span.get("file") {
+                Option.Some(v) => json_str_or(&v, "?"),
+                Option.None => "?".to_string(),
+            }
+            let line = match span.get("line") {
+                Option.Some(v) => match v.as_int() {
+                    Option.Some(n) => format("{}", n),
+                    Option.None => "?".to_string(),
+                }
+                Option.None => "?".to_string(),
+            }
+            format("{}:{}", file, line)
+        }
+        Option.None => "??:?".to_string(),
+    }
+}
+
+fn package_version24(folder: str): String {
+    let text = read_text(format("{}/carrot.toml", folder).as_str())
+    for line in text_lines(text.as_str()) {
+        if line.starts_with("version") {
+            let rest = line.get("version".len(), line.len()).unwrap().to_string()
+            let trimmed = rest.trim_start().to_string()
+            if trimmed.starts_with("=") {
+                let after_eq = trimmed.get(1, trimmed.len()).unwrap().to_string()
+                let value = after_eq.trim_start().to_string()
+                if value.starts_with("\"") {
+                    let body = value.get(1, value.len()).unwrap().to_string()
+                    match body.find('"') {
+                        Option.Some(at) => return body.get(0, at).unwrap().to_string(),
+                        Option.None => {}
+                    }
+                }
+            }
+        }
+    }
+    String.new()
+}
+
+struct SigEntry {
+    label: String,
+    signature: String,
+}
+
+fn parse_surface(text: str): List<SigEntry> {
+    let mut rows = List<SigEntry>.new()
+    let mut in_surface = false
+    let surface_lines = text_lines(text)
+    for line in surface_lines.iter() {
+        let trimmed = line.trim().to_string()
+        if trimmed.as_str() == "## Surface" {
+            in_surface = true
+            continue
+        }
+        if in_surface && line.starts_with("## ") {
+            break
+        }
+        if !in_surface {
+            continue
+        }
+        if line.starts_with("|") {
+            let mut parts = List<String>.new()
+            for part in line.split("|") {
+                parts.push(part.to_string())
+            }
+            if parts.len() < 3 {
+                continue
+            }
+            let key_part = parts[1].clone()
+            let sig_part = parts[2].clone()
+            let key = key_part.trim().to_string()
+            let sig = sig_part.trim().to_string()
+            if key.starts_with("`")
+                && key.ends_with("`")
+                && key.len() >= 2
+                && sig.starts_with("`")
+                && sig.ends_with("`") {
+                rows.push(SigEntry {
+                    label: key.get(1, key.len() - 1).unwrap().to_string(),
+                    signature: sig.get(1, sig.len() - 1).unwrap().to_string(),
+                })
+            }
+        }
+    }
+    rows
+}
+
+fn find_sig(rows: &List<SigEntry>, label: str): Option<String> {
+    let mut found: Option<String> = Option.None
+    for row in rows.iter() {
+        if row.label.as_str() == label {
+            found = Option.Some(row.signature.clone())
+        }
+    }
+    found
+}
+
+fn package_docs_check(checker: &mut Checker, root: str, carrot: str, folder: str, name: str, envs: &List<String>) {
+    let tmp = temp_dir()
+    let out_path = format("{}/{}.json", tmp.path().to_string(), name)
+    let doc_run = run_command(
+        carrot,
+        &List<String>.from(
+            [
+                "doc".to_string(),
+                folder.to_string(),
+                "--output-format".to_string(),
+                "json".to_string(),
+                "-o".to_string(),
+                out_path.clone(),
+            ],
+        ),
+        root,
+        envs,
+        "",
+        1800,
+    )
+    if doc_run.code != Option.Some(0) {
+        checker.problems.push(
+            format(
+                "{}: `carrot doc` failed with status {}: {}",
+                name,
+                match doc_run.code {
+                    Option.Some(c) => format("{}", c),
+                    Option.None => "signal".to_string(),
+                },
+                strip_cr(doc_run.stderr.as_str()).trim(),
+            ),
+        )
+        return
+    }
+    let doc = match parse_json(read_text(out_path.as_str()).as_str()) {
+        Option.Some(v) => v,
+        Option.None => {
+            checker.problems.push(format("{}: `carrot doc` wrote unparseable JSON", name))
+            return
+        }
+    }
+
+    let mut undocumented = List<String>.new()
+    let mut no_example = List<String>.new()
+    let mut broken = List<String>.new()
+    let mut expected_sigs = List<SigEntry>.new()
+    let mut count: i64 = 0
+
+    for module in json_field_list(&doc, "modules").iter() {
+        let module_name = json_field_str(&module, "name")
+        for item in json_field_list(&module, "items").iter() {
+            if json_field_bool(&item, "private") {
+                continue
+            }
+            let kind = json_field_str(&item, "kind")
+            if kind.as_str() == "module" {
+                continue
+            }
+            let item_name = json_field_str(&item, "name")
+            let label = format("{}.{}", module_name, item_name)
+            count = count + 1
+            checker.bump()
+            expected_sigs.push(SigEntry { label: label.clone(), signature: json_field_str(&item, "signature") })
+            let docs = json_field_str(&item, "docs")
+            if docs.trim().len() == 0 {
+                undocumented.push(format("{} ({})", label, span_file_line(&item)))
+            } else if kind.as_str() == "struct"
+                || kind.as_str() == "enum"
+                || kind.as_str() == "error enum"
+                || kind.as_str() == "interface"
+                || kind.as_str() == "function" {
+                if !docs.contains("```") {
+                    no_example.push(label.clone())
+                }
+            }
+            for link in json_field_list(&item, "links").iter() {
+                if json_field_str(&link, "status").as_str() == "broken" {
+                    broken.push(
+                        format("{}: [{}] -> {}", label, json_field_str(&link, "text"), json_field_str(&link, "target")),
+                    )
+                }
+            }
+            for method in json_field_list(&item, "methods").iter() {
+                if json_field_bool(&method, "private") {
+                    continue
+                }
+                if json_field_str(&method, "kind").as_str() != "method" {
+                    continue
+                }
+                let mut has_span = false
+                match method.get("span") {
+                    Option.Some(_) => { has_span = true }
+                    Option.None => {}
+                }
+                if !has_span {
+                    continue
+                }
+                let method_label = format("{}.{}.{}", module_name, item_name, json_field_str(&method, "name"))
+                count = count + 1
+                checker.bump()
+                expected_sigs.push(
+                    SigEntry { label: method_label.clone(), signature: json_field_str(&method, "signature") },
+                )
+                let method_docs = json_field_str(&method, "docs")
+                if method_docs.trim().len() == 0 {
+                    undocumented.push(format("{} ({})", method_label, span_file_line(&method)))
+                } else if !method_docs.contains("```") {
+                    no_example.push(method_label.clone())
+                }
+                for link in json_field_list(&method, "links").iter() {
+                    if json_field_str(&link, "status").as_str() == "broken" {
+                        broken.push(
+                            format(
+                                "{}: [{}] -> {}",
+                                method_label,
+                                json_field_str(&link, "text"),
+                                json_field_str(&link, "target"),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+    for module in json_field_list(&doc, "modules").iter() {
+        let module_name = json_field_str(&module, "name")
+        for link in json_field_list(&module, "links").iter() {
+            if json_field_str(&link, "status").as_str() == "broken" {
+                broken.push(
+                    format(
+                        "{}: [{}] -> {}",
+                        module_name,
+                        json_field_str(&link, "text"),
+                        json_field_str(&link, "target"),
+                    ),
+                )
+            }
+        }
+    }
+
+    for entry in undocumented.iter() {
+        checker.problems.push(format("{}: undocumented public item {}", name, entry))
+    }
+    for entry in no_example.iter() {
+        checker.problems.push(format("{}: public item {} has no example", name, entry))
+    }
+    for entry in broken.iter() {
+        checker.problems.push(format("{}: broken link in {}", name, entry))
+    }
+
+    let version = package_version24(folder)
+    let page = format("{}/docs/packages/{}.md", root, name)
+    checker.bump()
+    if !is_file(page.as_str()) {
+        checker.problems.push(format("{}: no reference page at docs/packages/{}.md", name, name))
+    } else {
+        let text = read_text(page.as_str())
+        checker.bump()
+        if !text.contains(format("`{}`", version).as_str()) && !text.contains(format("version {}", version).as_str()) {
+            checker.problems.push(format("{}: docs/packages/{}.md does not name version {}", name, name, version))
+        }
+        checker.bump()
+        if !text.contains(format("use {}", name).as_str()) {
+            checker.problems.push(format("{}: docs/packages/{}.md does not show `use {}`", name, name, name))
+        }
+        let surface = parse_surface(text.as_str())
+        for expected_entry in expected_sigs.iter() {
+            checker.bump()
+            match find_sig(&surface, expected_entry.label.as_str()) {
+                Option.None => {
+                    checker.problems.push(
+                        format(
+                            "{}: docs/packages/{}.md is missing `{}` (`{}`)",
+                            name,
+                            name,
+                            expected_entry.label,
+                            expected_entry.signature,
+                        ),
+                    )
+                }
+                Option.Some(actual_sig) => {
+                    if actual_sig.as_str() != expected_entry.signature.as_str() {
+                        checker.problems.push(
+                            format(
+                                "{}: docs/packages/{}.md signature for `{}` is `{}`, expected `{}`",
+                                name,
+                                name,
+                                expected_entry.label,
+                                actual_sig,
+                                expected_entry.signature,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        let mut extras = List<String>.new()
+        for row in surface.iter() {
+            let mut known = false
+            for expected_entry in expected_sigs.iter() {
+                if row.label.as_str() == expected_entry.label.as_str() {
+                    known = true
+                }
+            }
+            if !known && !extras.contains(&row.label) {
+                extras.push(row.label.clone())
+            }
+        }
+        extras.sort()
+        for extra in extras.iter() {
+            checker.bump()
+            checker.problems.push(
+                format("{}: docs/packages/{}.md lists `{}`, which is not a public item", name, name, extra),
+            )
+        }
+    }
+
+    println(
+        "{}: {} public items, {} undocumented, {} without an example, {} broken links",
+        name,
+        count,
+        undocumented.len(),
+        no_example.len(),
+        broken.len(),
+    )
+
+    let test_run = run_command(
+        carrot,
+        &List<String>.from(["test".to_string(), "--doc".to_string()]),
+        folder,
+        envs,
+        "",
+        1800,
+    )
+    checker.bump()
+    if test_run.code != Option.Some(0) {
+        let mut summary = List<String>.new()
+        for line in text_lines(
+            format("{}{}", strip_cr(test_run.stdout.as_str()), strip_cr(test_run.stderr.as_str())).as_str(),
+        ) {
+            if (line.starts_with("FAIL") || line.starts_with("----")) && summary.len() < 10 {
+                summary.push(line.clone())
+            }
+        }
+        checker.problems.push(format("{}: doc tests failed (`carrot test --doc`): {}", name, summary.join("; ")))
+    } else {
+        println("{}: doc tests pass", name)
+    }
+}
+
+/// `check_package_docs` (issue #939): documentation coverage of every official package.
+fn check_package_docs(args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_pd(root.as_str())
+    let packages = format("{}/packages", root)
+    let mut checker = Checker.new()
+
+    let mut names = List<String>.new()
+    let mut argi: usize = 0
+    while argi < args.len() {
+        let a = args[argi].clone()
+        let is_self = a.as_str() == "check_package_docs"
+        if !(argi == 0 && is_self) {
+            names.push(a)
+        }
+        argi = argi + 1
+    }
+
+    let mut found = List<String>.new()
+    match fs.read_dir(packages.as_str()) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let folder_name = entry.replace("\\", "/")
+                if is_file(format("{}/{}/carrot.toml", packages, folder_name).as_str()) {
+                    found.push(folder_name)
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    found.sort()
+    let mut selected = found.clone()
+    if !names.is_empty() {
+        selected = List<String>.new()
+        let mut missing = List<String>.new()
+        for want in names.iter() {
+            let mut present = false
+            for folder_name in found.iter() {
+                if folder_name.as_str() == want.as_str() {
+                    selected.push(folder_name.clone())
+                    present = true
+                }
+            }
+            if !present && !missing.contains(&want) {
+                missing.push(want.clone())
+            }
+        }
+        missing.sort()
+        for name in missing.iter() {
+            checker.problems.push(format("{}: no official package of that name in packages/", name))
+        }
+    }
+
+    let mut envs = List<String>.new()
+    match env.get("CARROT_PACKAGES") {
+        Option.Some(_) => {}
+        Option.None => { envs.push(format("CARROT_PACKAGES={}", packages)) }
+    }
+
+    for folder_name in selected.iter() {
+        package_docs_check(
+            &mut checker,
+            root.as_str(),
+            carrot.as_str(),
+            format("{}/{}", packages, folder_name).as_str(),
+            folder_name.as_str(),
+            &envs,
+        )
+    }
+
+    if !checker.problems.is_empty() {
+        println("")
+        for problem in checker.problems.iter() {
+            println("error: {}", problem)
+        }
+    }
+    println("\n{} checks, {} problems", checker.checks, checker.problems.len())
+    if checker.problems.is_empty() {
+        0
+    } else {
+        1
+    }
+}

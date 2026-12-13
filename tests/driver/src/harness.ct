@@ -1,0 +1,879 @@
+// Shared helpers for the Carrot test driver (issue #1446).
+//
+// This is the Carrot successor of `tests/harness.py`: running a command with captured output, a timeout,
+// standard input, an environment and a working directory; finding the compiler driver and other tools on
+// PATH; temporary directories; and the text helpers the conformance runner and the ported `check_*` scripts
+// share. Output is text (the compiled `carrot` driver and the test programs it runs speak text on their
+// diagnostic and result lines); a byte-exact need reads the file itself with `read_bytes`.
+
+use std.env
+use std.fs
+use std.process.{Command, Stdio}
+use std.target.{Os, os}
+use std.thread
+use std.time.Duration
+
+use tempfile.TempDir
+
+/// The host platform as the directives spell it: `linux`, `macos`, or `windows`.
+fn platform_name(): String {
+    if os == Os.Linux {
+        return "linux".to_string()
+    }
+    if os == Os.MacOs {
+        return "macos".to_string()
+    }
+    if os == Os.Windows {
+        return "windows".to_string()
+    }
+    "unknown".to_string()
+}
+
+/// Whether a path exists and is a file, following a symlink the way Python's `Path.is_file` does
+/// (`metadata` reports the entry itself, so a linked tool such as rustup's `cargo` reads as a link).
+fn is_file(path: str): bool {
+    match fs.metadata(path) {
+        Result.Ok(m) => {
+            if m.is_file() {
+                return true
+            }
+            if m.is_symlink() {
+                match fs.canonicalize(path) {
+                    Result.Ok(target) => match fs.metadata(target.as_str()) {
+                        Result.Ok(tm) => return tm.is_file(),
+                        Result.Err(_) => return false,
+                    }
+                    Result.Err(_) => return false,
+                }
+            }
+            false
+        }
+        Result.Err(_) => false,
+    }
+}
+
+/// Whether a path exists and is a directory, following a symlink.
+fn is_dir(path: str): bool {
+    match fs.metadata(path) {
+        Result.Ok(m) => {
+            if m.is_dir() {
+                return true
+            }
+            if m.is_symlink() {
+                match fs.canonicalize(path) {
+                    Result.Ok(target) => match fs.metadata(target.as_str()) {
+                        Result.Ok(tm) => return tm.is_dir(),
+                        Result.Err(_) => return false,
+                    }
+                    Result.Err(_) => return false,
+                }
+            }
+            false
+        }
+        Result.Err(_) => false,
+    }
+}
+
+/// Whether a path exists (file, directory, or link).
+fn path_exists(path: str): bool {
+    match fs.metadata(path) {
+        Result.Ok(_) => true,
+        Result.Err(_) => false,
+    }
+}
+
+/// The last path segment of `path` (both separators count, on every platform: the tests tree is spelled
+/// with `/` by the runner's relative paths and by the operating system alike).
+fn base_name(path: str): String {
+    let bytes = path.as_bytes()
+    let mut last: i64 = -1
+    let mut i: usize = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == 47 || b == 92 {
+            last = i as i64
+        }
+        i = i + 1
+    }
+    if last < 0 {
+        return path.to_string()
+    }
+    path.get((last as usize) + 1, path.len()).unwrap().to_string()
+}
+
+/// The directory part of `path`, or the empty string when there is none.
+fn parent_dir(path: str): String {
+    let bytes = path.as_bytes()
+    let mut last: i64 = -1
+    let mut i: usize = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == 47 || b == 92 {
+            last = i as i64
+        }
+        i = i + 1
+    }
+    if last <= 0 {
+        return String.new()
+    }
+    path.get(0, last as usize).unwrap().to_string()
+}
+
+/// Joins two path pieces with `/`. Windows accepts `/` in every path the driver hands to the operating
+/// system or to the compiler, and the relative paths the runner prints are POSIX either way.
+fn join_path(dir: str, name: str): String {
+    if dir.len() == 0 {
+        return name.to_string()
+    }
+    if dir.ends_with("/") || dir.ends_with("\\") {
+        return format("{}{}", dir, name)
+    }
+    format("{}/{}", dir, name)
+}
+
+/// Joins with the operating system's separator (for paths that end up in messages a golden file compares).
+fn join_os(dir: str, name: str): String {
+    if os == Os.Windows {
+        if dir.ends_with("\\") {
+            return format("{}{}", dir, name)
+        }
+        return format("{}\\{}", dir, name)
+    }
+    join_path(dir, name)
+}
+
+/// `path` with every carriage return removed (the Python harness's `normalize`: text files check out
+/// with CRLF on Windows and the comparison must not see it).
+fn strip_cr(text: str): String {
+    text.replace("\r", "")
+}
+
+/// The file's bytes with carriage returns removed, decoded as UTF-8 with replacement (never fails).
+fn read_text(path: str): String {
+    match fs.read(path) {
+        Result.Ok(data) => String.from_utf8_lossy(without_cr_bytes(&data).as_slice()),
+        Result.Err(_) => String.new(),
+    }
+}
+
+fn without_cr_bytes(data: &List<u8>): List<u8> {
+    let mut out = List<u8>.new()
+    for b in data.iter() {
+        if b != 13 {
+            out.push(b)
+        }
+    }
+    out
+}
+
+/// The raw bytes of a file, or an empty list when it cannot be read.
+fn read_bytes(path: str): List<u8> {
+    match fs.read(path) {
+        Result.Ok(data) => data,
+        Result.Err(_) => List<u8>.new(),
+    }
+}
+
+/// Writes bytes to a file, creating parent directories first.
+fn write_bytes(path: str, data: [u8]) {
+    let parent = parent_dir(path)
+    if parent.len() > 0 {
+        let _ = fs.create_dir_all(parent.as_str())
+    }
+    let _ = fs.write(path, data)
+}
+
+/// Writes text (UTF-8, no translation) to a file, creating parent directories first.
+fn write_text(path: str, text: str) {
+    write_bytes(path, text.as_bytes().to_list().as_slice())
+}
+
+/// The lines of `text` split at `\n` (a trailing newline yields a final empty line, like Python's split).
+fn text_lines(text: str): List<String> {
+    let mut out = List<String>.new()
+    for part in text.split("\n") {
+        out.push(part.to_string())
+    }
+    out
+}
+
+/// The first `limit` bytes of `text`, decoded lossily (the Python runner's `head_bytes`).
+fn head_text(text: str, limit: usize): String {
+    let bytes = text.as_bytes()
+    if bytes.len() <= limit {
+        return text.to_string()
+    }
+    String.from_utf8_lossy(bytes.to_list()[0..limit])
+}
+
+/// The first `limit` lines of `text`, joined with `\n`.
+fn head_lines(text: str, limit: usize): String {
+    let mut out = String.new()
+    let mut count: usize = 0
+    for line in text_lines(text) {
+        if count >= limit {
+            break
+        }
+        if count > 0 {
+            out.push_str("\n")
+        }
+        out.push_str(line.as_str())
+        count = count + 1
+    }
+    out
+}
+
+/// Parses a whole string as an `i64`, digits and one leading `-` only (the directives' integers).
+fn parse_i64(text: str): Option<i64> {
+    if text.len() == 0 {
+        return Option.None
+    }
+    match i64.parse(text) {
+        Result.Ok(v) => Option.Some(v),
+        Result.Err(_) => Option.None,
+    }
+}
+
+/// Whether `text` is nonempty and all ASCII digits.
+fn is_digits(text: str): bool {
+    if text.len() == 0 {
+        return false
+    }
+    for b in text.bytes() {
+        if b < 48 || b > 57 {
+            return false
+        }
+    }
+    true
+}
+
+/// The whitespace-separated words of `text`.
+fn split_words(text: str): List<String> {
+    let mut out = List<String>.new()
+    for word in text.split_whitespace() {
+        out.push(word.to_string())
+    }
+    out
+}
+
+/// A fresh empty temporary directory, removed when the returned handle drops.
+fn temp_dir(): TempDir {
+    match TempDir.new() {
+        Result.Ok(dir) => dir,
+        Result.Err(_) => panic("cannot create a temporary directory"),
+    }
+}
+
+/// Finds `tool` on PATH (with an `.exe` spelling on Windows), or the empty string.
+fn which(tool: str): String {
+    // A Windows process block can carry both `PATH` and `Path` with different values (cmd's and the
+    // shell's); the exact-name lookup finds only one, so try the spellings in turn.
+    for spelling in ["PATH", "Path", "path"] {
+        match env.get(spelling) {
+            Option.Some(v) => {
+                let found = which_in(v.as_str(), tool)
+                if found.len() > 0 {
+                    return found
+                }
+            }
+            Option.None => {}
+        }
+    }
+    String.new()
+}
+
+fn which_in(path_var: str, tool: str): String {
+    let sep = if os == Os.Windows { ";" } else { ":" }
+    for entry in path_var.split(sep) {
+        if entry.len() == 0 {
+            continue
+        }
+        let candidate = join_path(entry, tool)
+        if is_file(candidate.as_str()) {
+            return candidate
+        }
+        if os == Os.Windows {
+            let with_exe = format("{}.exe", candidate)
+            if is_file(with_exe.as_str()) {
+                return with_exe
+            }
+        }
+    }
+    String.new()
+}
+
+/// The compiler driver: `$CARROT`, else the newest `target/{ci,debug,release}/carrot[.exe]` under `root`,
+/// else `carrot` on PATH. The empty string when there is none.
+fn find_carrot(root: str): String {
+    match env.get("CARROT") {
+        Option.Some(value) => {
+            if value.len() > 0 {
+                match fs.canonicalize(value.as_str()) {
+                    Result.Ok(abs) => return abs,
+                    Result.Err(_) => return value,
+                }
+            }
+        }
+        Option.None => {}
+    }
+    let mut best = String.new()
+    let mut best_time: i64 = -1
+    for profile in ["ci", "debug", "release"] {
+        for name in ["carrot", "carrot.exe"] {
+            let candidate = join_path(root, format("target/{}/{}", profile, name).as_str())
+            match fs.metadata(candidate.as_str()) {
+                Result.Ok(m) => {
+                    if m.is_file() && m.modified > best_time {
+                        best_time = m.modified
+                        best = candidate
+                    }
+                }
+                Result.Err(_) => {}
+            }
+        }
+    }
+    if best.len() > 0 {
+        return best
+    }
+    which("carrot")
+}
+
+/// How one captured command ended.
+struct ProcOut : Clone {
+    /// The exit code, or `None` when a signal ended the child (Unix) or it never started.
+    code: Option<i32>,
+    /// Everything the child wrote to standard output.
+    stdout: String,
+    /// Everything the child wrote to standard error.
+    stderr: String,
+    /// The command overran `timeout_secs` and was killed.
+    timed_out: bool,
+    /// Why the command could not be started or read; empty on a normal run.
+    spawn_error: String,
+    /// The child's process id (0 when it never started); for the checks that manage a server themselves.
+    pid: i32,
+    /// The signal that ended the child, when one did (Unix only).
+    signal: Option<i32>,
+}
+
+priv struct CapOut {
+    code: Option<i32>,
+    signal: Option<i32>,
+    stdout: String,
+    stderr: String,
+    failure: String,
+}
+
+/// Kills the process `pid` outright: `taskkill /F` on Windows (there is no std killer), `kill -9` elsewhere.
+fn kill_pid(pid: i32) {
+    if pid <= 0 {
+        return
+    }
+    let mut c = Command.new(if os == Os.Windows { "taskkill" } else { "kill" })
+    if os == Os.Windows {
+        c.arg("/PID")
+        c.arg(format("{}", pid).as_str())
+        c.arg("/F")
+    } else {
+        c.arg("-9")
+        c.arg(format("{}", pid).as_str())
+    }
+    let _ = c.output()
+}
+
+/// Runs `program` with `args` in `cwd` (the current directory when empty), the `KEY=value` entries of
+/// `envs` added to the inherited environment, `stdin_text` on its standard input, and `timeout_secs`
+/// seconds before the child is killed and reported as timed out. Standard output and error are captured
+/// separately (binary output is decoded lossily as UTF-8: the driver contract is text).
+///
+/// The input is written before the output is read, so `stdin_text` should stay small (the conformance
+/// directives' few lines); a command that fills its output pipe while the driver is still writing would
+/// wait for the timeout.
+fn run_command(
+    program: str,
+    args: &List<String>,
+    cwd: str,
+    envs: &List<String>,
+    stdin_text: str,
+    timeout_secs: i64,
+): ProcOut {
+    run_command_r(program, args, cwd, envs, &List<String>.new(), stdin_text, timeout_secs)
+}
+
+/// Like `run_command`, with `removals` taken out of the child's inherited environment.
+fn run_command_r(
+    program: str,
+    args: &List<String>,
+    cwd: str,
+    envs: &List<String>,
+    removals: &List<String>,
+    stdin_text: str,
+    timeout_secs: i64,
+): ProcOut {
+    let mut cmd = Command.new(program)
+    for a in args.iter() {
+        cmd.arg(a.as_str())
+    }
+    if cwd.len() > 0 {
+        cmd.cwd(cwd)
+    }
+    for removal in removals.iter() {
+        cmd.env_remove(removal.as_str())
+    }
+    for entry in envs.iter() {
+        match entry.find('=') {
+            Option.Some(at) => {
+                let key = entry.get(0, at).unwrap()
+                let value = entry.get(at + 1, entry.len()).unwrap()
+                cmd.env(key, value)
+            }
+            Option.None => { cmd.env(entry.as_str(), "") }
+        }
+    }
+    cmd.stdin(Stdio.Piped)
+    cmd.stdout(Stdio.Piped)
+    cmd.stderr(Stdio.Piped)
+    let mut child = match cmd.spawn() {
+        Result.Ok(child) => child,
+        Result.Err(e) => {
+            return ProcOut {
+                code: Option.None,
+                stdout: String.new(),
+                stderr: String.new(),
+                timed_out: false,
+                spawn_error: format("{}", e),
+                pid: 0,
+                signal: Option.None,
+            }
+        }
+    }
+    let pid = child.id()
+    let input = stdin_text.to_string()
+    let mut handle = thread.spawn(|| {
+        match child.stdin() {
+            Option.Some(stream) => {
+                let _ = stream.write(input.as_str())
+            }
+            Option.None => {}
+        }
+        match child.wait_with_output() {
+            Result.Ok(out) => CapOut {
+                code: out.status.code(),
+                signal: out.status.signal(),
+                stdout: out.stdout,
+                stderr: out.stderr,
+                failure: String.new(),
+            },
+            Result.Err(e) => CapOut {
+                code: Option.None,
+                signal: Option.None,
+                stdout: String.new(),
+                stderr: String.new(),
+                failure: format("{}", e),
+            },
+        }
+    })
+    let timeout = if timeout_secs < 1 { Duration.from_secs(30) } else { Duration.from_secs(timeout_secs as u64) }
+    match handle.join_timeout(timeout) {
+        Option.Some(done) => ProcOut {
+            code: done.code,
+            stdout: done.stdout,
+            stderr: done.stderr,
+            timed_out: false,
+            spawn_error: done.failure,
+            pid: pid,
+            signal: done.signal,
+        },
+        Option.None => {
+            kill_pid(pid)
+            let done = handle.join()
+            ProcOut {
+                code: done.code,
+                stdout: done.stdout,
+                stderr: done.stderr,
+                timed_out: true,
+                spawn_error: done.failure,
+                pid: pid,
+                signal: done.signal,
+            }
+        }
+    }
+}
+
+/// Runs a command the Python harness way: captured output, inherited environment plus `envs`, no timeout
+/// unless `timeout_secs` is positive. Used by the ported checks.
+fn run_tool(program: str, args: &List<String>, cwd: str, envs: &List<String>, timeout_secs: i64): ProcOut {
+    if timeout_secs > 0 {
+        return run_command(program, args, cwd, envs, "", timeout_secs)
+    }
+    // No timeout: still go through the timed path with a generous bound so a wedged tool cannot hang CI.
+    run_command(program, args, cwd, envs, "", 3600)
+}
+
+/// The lines of `text` that carry a diagnostic (`error[E####]:` or `warning[E####]:` in any casing the
+/// driver prints), for the "compilation failed" report.
+fn diagnostic_lines(text: str): List<String> {
+    let mut out = List<String>.new()
+    for line in text_lines(text) {
+        if has_error_code(line.as_str()) {
+            out.push(line.clone())
+        }
+    }
+    out
+}
+
+/// Whether `text` contains `error[E` followed by four digits and `]` (the runner's diagnostic line test).
+fn has_error_code(text: str): bool {
+    let mut at: usize = 0
+    loop {
+        match text.get(at, text.len()).unwrap().find_str("error[E") {
+            Option.Some(off) => {
+                let start = at + off + 8
+                if start + 5 <= text.len() {
+                    let code = text.get(start, start + 4).unwrap()
+                    let after = text.get(start + 4, start + 5).unwrap()
+                    if is_digits(code) && after == "]" {
+                        return true
+                    }
+                }
+                at = at + off + 1
+            }
+            Option.None => return false,
+        }
+    }
+}
+
+/// The `LINE CODE` pair of a short-format diagnostic line (`path:LINE:COL: error[E####]: ...`), or the
+/// empty string when the line carries none. The last `: error[` on the line is the diagnostic's (the
+/// Python regex is greedy the same way).
+fn diagnostic_pair(line: str): String {
+    let mut search_from: usize = 0
+    let mut found_at: usize = 0
+    let mut found = false
+    loop {
+        match line.get(search_from, line.len()).unwrap().find_str(": error[E") {
+            Option.Some(off) => {
+                found_at = search_from + off
+                found = true
+                search_from = found_at + 1
+            }
+            Option.None => break,
+        }
+    }
+    if !found {
+        return String.new()
+    }
+    // The code: `E` + four digits + `]` (`: error[E` is 9 bytes, so `E` sits at offset 8).
+    let code_start = found_at + 8
+    if code_start + 6 > line.len() {
+        return String.new()
+    }
+    if line.get(code_start + 5, code_start + 6).unwrap() != "]" {
+        return String.new()
+    }
+    if !is_digits(line.get(code_start + 1, code_start + 5).unwrap()) {
+        return String.new()
+    }
+    let code = line.get(code_start, code_start + 5).unwrap()
+    // Backwards over `:COL` and `:LINE`, the two numeric fields before ` error[`.
+    let mut pos = found_at
+    let mut col_digits = 0
+    while pos > 0 {
+        let b = line.as_bytes()[pos - 1]
+        if b >= 48 && b <= 57 {
+            col_digits = col_digits + 1
+            pos = pos - 1
+        } else {
+            break
+        }
+    }
+    if col_digits == 0 || pos == 0 || line.as_bytes()[pos - 1] != 58 {
+        return String.new()
+    }
+    pos = pos - 1
+    let line_end = pos
+    let mut line_digits = 0
+    while pos > 0 {
+        let b = line.as_bytes()[pos - 1]
+        if b >= 48 && b <= 57 {
+            line_digits = line_digits + 1
+            pos = pos - 1
+        } else {
+            break
+        }
+    }
+    if line_digits == 0 {
+        return String.new()
+    }
+    let number = line.get(pos, line_end).unwrap()
+    format("{} {}", number, code)
+}
+
+/// A usable LLVM 21 tool: `$LLVM_SYS_211_PREFIX/bin/<name>-21`, then `<name>-21`, then the prefix's
+/// plain spelling, then `<name>` on PATH (the Python harness's `find_llvm_tool`).
+fn find_llvm_tool(name: str): String {
+    let prefix = match env.get("LLVM_SYS_211_PREFIX") {
+        Option.Some(v) => v,
+        Option.None => String.new(),
+    }
+    let mut candidates = List<String>.new()
+    if prefix.len() > 0 {
+        candidates.push(format("{}/bin/{}-21", prefix, name))
+    }
+    candidates.push(format("{}-21", name))
+    if prefix.len() > 0 {
+        candidates.push(format("{}/bin/{}", prefix, name))
+    }
+    candidates.push(name.to_string())
+    for candidate in candidates.iter() {
+        let found = if candidate.contains("/") {
+            if is_file(candidate.as_str()) {
+                candidate.clone()
+            } else {
+                String.new()
+            }
+        } else {
+            which(candidate.as_str())
+        }
+        if found.len() > 0 {
+            return found
+        }
+        if os == Os.Windows {
+            let with_exe = format("{}.exe", candidate)
+            let found_exe = if with_exe.contains("/") {
+                if is_file(with_exe.as_str()) {
+                    with_exe.clone()
+                } else {
+                    String.new()
+                }
+            } else {
+                which(with_exe.as_str())
+            }
+            if found_exe.len() > 0 {
+                return found_exe
+            }
+        }
+    }
+    String.new()
+}
+
+/// The repository root: `$CARROT_TESTS_DIR`'s parent, else found by walking up from the working
+/// directory (or the program's path) to the directory whose `tests/driver/src/main.ct` exists, else the
+/// working directory. The checks take every path relative to this root, as the Python harness did.
+fn repo_root(): String {
+    match env.get("CARROT_TESTS_DIR") {
+        Option.Some(v) => {
+            if v.len() > 0 {
+                return parent_dir(v.as_str())
+            }
+        }
+        Option.None => {}
+    }
+    let cwd = match env.current_dir() {
+        Result.Ok(d) => d,
+        Result.Err(_) => String.new(),
+    }
+    let mut starts = List<String>.new()
+    if cwd.len() > 0 {
+        starts.push(cwd.clone())
+    }
+    let argv = env.args()
+    if !argv.is_empty() {
+        let program_dir = parent_dir(argv[0].as_str())
+        if program_dir.len() > 0 {
+            starts.push(program_dir)
+        }
+    }
+    for start in starts.iter() {
+        let mut dir = start.clone()
+        loop {
+            if is_file(join_path(dir.as_str(), "tests/driver/src/main.ct").as_str()) {
+                return dir
+            }
+            let parent = parent_dir(dir.as_str())
+            if parent.len() == 0 || parent.as_str() == dir.as_str() {
+                break
+            }
+            dir = parent
+        }
+    }
+    if cwd.len() > 0 {
+        return cwd
+    }
+    ".".to_string()
+}
+
+/// The lines of one workflow job: from `  <job>:` to the next job at the same indentation (the Python
+/// harness's `workflow_job_block`).
+fn workflow_job_block(text: &String, job: str): String {
+    let lines = text_lines(text.as_str())
+    let mut start: i64 = -1
+    let mut i: usize = 0
+    while i < lines.len() {
+        if lines[i].as_str() == format("  {}:", job).as_str() {
+            start = i as i64
+        }
+        i = i + 1
+    }
+    if start < 0 {
+        return String.new()
+    }
+    let mut out = String.new()
+    let mut k = (start as usize) + 1
+    while k < lines.len() {
+        let line = lines[k].clone()
+        if is_job_heading(line.as_str()) {
+            break
+        }
+        if k > (start as usize) + 1 {
+            out.push_str("\n")
+        }
+        out.push_str(line.as_str())
+        k = k + 1
+    }
+    out
+}
+
+fn is_job_heading(line: str): bool {
+    // `  name:` and nothing else, the name being [A-Za-z0-9_-]+.
+    if line.len() < 4 || !line.starts_with("  ") || line.as_bytes()[2] == 32 {
+        return false
+    }
+    if !line.ends_with(":") {
+        return false
+    }
+    let mut i: usize = 2
+    while i < line.len() - 1 {
+        let b = line.as_bytes()[i]
+        let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 45
+        if !ok {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+/// `path` relative to `root` with `/` separators (the Python harness's `rel`).
+fn rel_inside(root: str, path: str): String {
+    let root_norm = root.replace("\\", "/")
+    let path_norm = path.replace("\\", "/")
+    let prefix = format("{}/", root_norm)
+    if path_norm.starts_with(prefix.as_str()) {
+        return path_norm.get(prefix.len(), path_norm.len()).unwrap().to_string()
+    }
+    path_norm
+}
+
+/// The sorted keys of a string map.
+fn sorted_keys(map: &Map<String, String>): List<String> {
+    let mut out = List<String>.new()
+    for (k, _) in map.iter() {
+        out.push((*k).clone())
+    }
+    out.sort()
+    out
+}
+
+/// Runs the compiler driver: `carrot <args>` in `cwd` with `envs` added to the environment, output
+/// captured, no standard input. The workhorse of the ported checks.
+fn run_carrot(carrot: str, args: &List<String>, cwd: str, envs: &List<String>): ProcOut {
+    run_command(carrot, args, cwd, envs, "", 1800)
+}
+
+/// The combined captured text of a run (stdout then stderr, carriage returns removed): the Python
+/// harness checks' `text(stdout) + text(stderr)` messages.
+fn combined_text(out: &ProcOut): String {
+    format("{}\n{}", strip_cr(out.stdout.as_str()), strip_cr(out.stderr.as_str()))
+}
+
+/// Whether the run ended with status 0.
+fn succeeded(out: &ProcOut): bool {
+    out.code == Option.Some(0)
+}
+
+/// The problem collector every ported check shares (the Python scripts' `problems`/`checks` pair).
+struct Checker {
+    problems: List<String>,
+    checks: i64,
+}
+
+Checker {
+    fn new(): Checker {
+        Checker { problems: List<String>.new(), checks: 0 }
+    }
+
+    fn check(&mut self, condition: bool, message: str) {
+        self.checks = self.checks + 1
+        if !condition {
+            self.problems.push(message.to_string())
+        }
+    }
+
+    fn problem(&mut self, message: str) {
+        self.checks = self.checks + 1
+        self.problems.push(message.to_string())
+    }
+
+    /// Counts one check without recording a problem (the Python scripts' bare `checks += 1`).
+    fn bump(&mut self) {
+        self.checks = self.checks + 1
+    }
+
+    /// The bespoke finish many checks use: `FAIL: <problem>` lines and a failed count on stderr, or
+    /// `<name>: <checks> checks passed` on stdout.
+    fn finish_bespoke(&self, name: str): i32 {
+        if !self.problems.is_empty() {
+            for problem in self.problems.iter() {
+                eprintln("FAIL: {}", problem)
+            }
+            eprintln("{}: {}/{} failed", name, self.problems.len(), self.checks)
+            return 1
+        }
+        println("{}: {} checks passed", name, self.checks)
+        0
+    }
+}
+
+/// The dt_check finish format (datetime/log): FAIL lines plus a failed count, or
+/// `<name>: <checks>/<checks> checks passed`.
+fn checker_finish_dt(checker: &Checker, name: str): i32 {
+    if !checker.problems.is_empty() {
+        for problem in checker.problems.iter() {
+            eprintln("FAIL: {}", problem)
+        }
+        eprintln("{}: {}/{} checks failed", name, checker.problems.len(), checker.checks)
+        return 1
+    }
+    println("{}: {}/{} checks passed", name, checker.checks, checker.checks)
+    0
+}
+
+/// The counted finish (rand/uuid): `<p> failure(s) out of <c> checks.` on stderr, or
+/// `<name> check passed (<c> checks).` on stdout.
+fn checker_finish_counted(checker: &Checker, name: str): i32 {
+    if !checker.problems.is_empty() {
+        for problem in checker.problems.iter() {
+            eprintln("FAIL: {}", problem)
+        }
+        eprintln("{} failure(s) out of {} checks.", checker.problems.len(), checker.checks)
+        return 1
+    }
+    println("{} check passed ({} checks).", name, checker.checks)
+    0
+}
+
+/// Prints the common `Problems:` report and returns the exit code (0 or 1), like `report_problems`.
+fn report_problems(problems: &List<String>, blank_line: bool): i32 {
+    if problems.is_empty() {
+        return 0
+    }
+    if blank_line {
+        println("")
+    }
+    println("Problems:")
+    for problem in problems.iter() {
+        println("  {}", problem)
+    }
+    1
+}

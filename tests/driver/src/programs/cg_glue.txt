@@ -1,0 +1,8 @@
+struct A { s: String }
+struct B { s: String }
+fn main() {
+    let a = Heap.new(A { s: String.from("aa") })
+    let b = Heap.new(B { s: String.from("bb") })
+    println((*a).s.len().to_string())
+    println((*b).s.len().to_string())
+}

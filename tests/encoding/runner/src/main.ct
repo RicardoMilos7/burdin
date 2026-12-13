@@ -1,4 +1,4 @@
-// The fixture runner of `std`'s encodings (issues #414 and #543; tests/check_encoding.py). It reads one fixture file of
+// The fixture runner of `std`'s encodings (issues #414 and #543; carrot_test_driver check_encoding). It reads one fixture file of
 // tab-separated lines (`scheme`, `both`/`decode`/`error`, the bytes in hexadecimal, the text, and for `error` the
 // expected error) and checks each through the standard library: a `both` line encodes and decodes, also through the
 // constant-time functions and the `_to` forms where the scheme has them. It prints `FAIL` lines and then

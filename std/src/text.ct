@@ -1460,7 +1460,7 @@ fn String.extend_iter<I: Iterator<char>>(&mut self, iter: I) {
     }
 }
 
-// Tests (issues #940, #1145). `tests/check_source_tests.py` runs them. They cover the compiler's own `String` and
+// Tests (issues #940, #1145). `carrot_test_driver check_source_tests` runs them. They cover the compiler's own `String` and
 // `str` methods too, which have no Carrot source of their own (`std/src/builtins.ct` is not compiled).
 
 test "String building, searching, slicing, and cloning" {

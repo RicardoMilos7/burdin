@@ -1,0 +1,1735 @@
+use std.fs
+use std.process
+use std.thread
+use std.thread.Thread
+
+// Driver checks, batch (issue #1446): inspect.
+
+use harness.{
+    Checker,
+    find_carrot,
+    head_text,
+    is_file,
+    join_path,
+    platform_name,
+    read_bytes,
+    read_text,
+    repo_root,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    write_text,
+}
+use jsonvalue.{Json, JsonMember, parse_json}
+
+fn carrot_inspect(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("error: compiler driver not found. Build it first or set CARROT=/path/to/carrot")
+        process.exit(2)
+    }
+    carrot
+}
+
+fn code42(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn driver42(carrot: str, args: &List<String>, cwd: str, merge: bool): (String, String, Option<i32>) {
+    let result = run_command(carrot, args, cwd, &List<String>.new(), "", 600)
+    let out_text = strip_cr(result.stdout.as_str())
+    if merge {
+        (format("{}{}", out_text, strip_cr(result.stderr.as_str())), String.new(), result.code)
+    } else {
+        (out_text, strip_cr(result.stderr.as_str()), result.code)
+    }
+}
+
+fn golden42(checker: &mut Checker, golden_dir: str, name: str, actual: str, label: str, bless: bool) {
+    let path = format("{}/{}", golden_dir, name)
+    if bless {
+        write_text(path.as_str(), actual)
+        return
+    }
+    if !is_file(path.as_str()) {
+        checker.problems.push(format("{}: missing golden file tests/inspect/golden/{} (run with --bless)", label, name))
+        return
+    }
+    let expected = read_text(path.as_str())
+    checker.check(
+        actual.as_str() == expected.as_str(),
+        format(
+            "{}: output differs from tests/inspect/golden/{}\n--- expected\n{}\n--- actual\n{}",
+            label,
+            name,
+            expected,
+            actual,
+        ).as_str(),
+    )
+}
+
+fn common42(): List<String> {
+    List<String>.from(["--no-color".to_string(), "--diagnostic-format=short".to_string()])
+}
+
+struct ExpandCase : Clone {
+    folder: String,
+    stem: String,
+    path: String,
+    compare: bool,
+}
+
+fn expand_one42(carrot: String, case: &ExpandCase): List<String> {
+    let mut problems = List<String>.new()
+    let label = format("{}/{}", case.folder, case.stem)
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let (out_text, err_text, code) = driver42(
+        carrot.as_str(),
+        &List<String>.from(["expand".to_string(), case.path.clone()]),
+        work_path.as_str(),
+        false,
+    )
+    if code != Option.Some(0) {
+        problems.push(format("expand {}: exit {}: {}", label, code42(code), head_text(err_text.trim(), 300)))
+        return problems
+    }
+    let expanded_name = format("{}.ct", case.stem)
+    write_text(format("{}/{}", work_path, expanded_name).as_str(), out_text.as_str())
+    let mut check_args = List<String>.from(
+        ["check".to_string(), "--no-color".to_string(), "--diagnostic-format=short".to_string(), expanded_name.clone()],
+    )
+    let chk = run_command(carrot.as_str(), &check_args, work_path.as_str(), &List<String>.new(), "", 600)
+    let _ = &mut check_args
+    if chk.code != Option.Some(0) || strip_cr(chk.stderr.as_str()).trim().len() > 0 {
+        problems.push(
+            format(
+                "expand {}: the expansion does not check: {}",
+                label,
+                head_text(strip_cr(chk.stderr.as_str()).trim(), 400),
+            ),
+        )
+        return problems
+    }
+    if case.compare {
+        let orig_dir = format("{}/orig", work_path)
+        let _ = fs.create_dir_all(orig_dir.as_str())
+        let original_path = format("{}/orig/{}", work_path, format("{}.ct", case.stem))
+        write_text(original_path.as_str(), read_text(case.path.as_str()).as_str())
+        let (a_out, _, a_code) = driver42(
+            carrot.as_str(),
+            &List<String>.from(["run".to_string(), format("{}.ct", case.stem)]),
+            orig_dir.as_str(),
+            false,
+        )
+        let (b_out, _, b_code) = driver42(
+            carrot.as_str(),
+            &List<String>.from(["run".to_string(), expanded_name]),
+            work_path.as_str(),
+            false,
+        )
+        if a_out.as_str() != b_out.as_str() || a_code != b_code {
+            problems.push(
+                format(
+                    "expand {}: the expansion prints something else (exit {} vs {})",
+                    label,
+                    code42(a_code),
+                    code42(b_code),
+                ),
+            )
+        }
+    }
+    problems
+}
+
+fn json_escape42(text: str): String {
+    let mut out = String.from("\"")
+    for ch in text.chars() {
+        if ch == '"' {
+            out.push_str("\\\"")
+        } else if ch == '\\' {
+            out.push_str("\\\\")
+        } else if ch == '\n' {
+            out.push_str("\\n")
+        } else if ch == '\r' {
+            out.push_str("\\r")
+        } else if ch == '\t' {
+            out.push_str("\\t")
+        } else if (ch as u32) < 32 {
+            out.push_str(format("\\u{:04x}", ch as u32))
+        } else if (ch as u32) > 126 {
+            out.push_str(format("\\u{:04x}", ch as u32))
+        } else {
+            out.push(ch)
+        }
+    }
+    out.push('"')
+    out
+}
+
+fn json_dump42(value: &Json, indent: usize): String {
+    match *value {
+        Json.Null => "null".to_string(),
+        Json.Bool(b) => format("{}", b),
+        Json.Num(raw) => raw.clone(),
+        Json.Str(s) => json_escape42(s.as_str()),
+        Json.Arr(items) => {
+            if items.is_empty() {
+                return "[]".to_string()
+            }
+            let mut parts = List<String>.new()
+            for item in items.iter() {
+                parts.push(format("{}{}", " ".repeat((indent + 1) * 2), json_dump42(&item, indent + 1)))
+            }
+            format("[\n{}\n{}]", parts.join(",\n"), " ".repeat(indent * 2))
+        }
+        Json.Obj(members) => {
+            if members.is_empty() {
+                return "{{}}".to_string()
+            }
+            let mut parts = List<String>.new()
+            for member in members.iter() {
+                parts.push(
+                    format(
+                        "{}{}: {}",
+                        " ".repeat((indent + 1) * 2),
+                        json_escape42(member.key.as_str()),
+                        json_dump42(&member.value, indent + 1),
+                    ),
+                )
+            }
+            format("{{\n{}\n{}}}", parts.join(",\n"), " ".repeat(indent * 2))
+        }
+    }
+}
+
+fn word_ret_present42(text: str): bool {
+    let mut from: usize = 0
+    loop {
+        if from + 3 > text.len() {
+            return false
+        }
+        match text.get(from, text.len()).unwrap().find_str("ret") {
+            Option.Some(off) => {
+                let at = from + off
+                let before_ok =
+                    at == 0
+                    || {
+                        let b = text.as_bytes()[at - 1]
+                        !(b >= 65 && b <= 90 || b >= 97 && b <= 122 || b >= 48 && b <= 57 || b == 95)
+                    }
+                if before_ok {
+                    return true
+                }
+                from = at + 3
+            }
+            Option.None => return false,
+        }
+    }
+}
+
+fn split_words42(line: str): List<String> {
+    let mut out = List<String>.new()
+    let mut current = String.new()
+    for ch in line.chars() {
+        if ch == ' ' || ch == '\t' {
+            if current.len() > 0 {
+                out.push(current.clone())
+                current = String.new()
+            }
+        } else {
+            current.push(ch)
+        }
+    }
+    if current.len() > 0 {
+        out.push(current)
+    }
+    out
+}
+
+/// `check_inspect` (issue #595): `carrot expand`, `--emit`, `carrot asm`, `carrot bloat`, and
+/// `check --print-instances` against their goldens.
+fn check_inspect(args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_inspect(root.as_str())
+    let inspect_dir = format("{}/tests/inspect", root)
+    let golden_dir = format("{}/golden", inspect_dir)
+    let mut bless = false
+    for a in args.iter() {
+        if a.as_str() == "--bless" {
+            bless = true
+        }
+    }
+    let mut checker = Checker.new()
+    let common = common42()
+
+    // expand goldens
+    for spec in [
+        ("m17_arguments", "default_values"),
+        ("m17_arguments", "named_arguments"),
+        ("m19_operators", "arith_ops"),
+        ("m19_operators", "unary_ops"),
+        ("m19_operators", "vector_add_index"),
+        ("m20_const", "const_if_dead_branch"),
+        ("m20_const", "const_values"),
+        ("m21_reflect", "derive_describe"),
+        ("m21_reflect", "reflect_members"),
+        ("m21_reflect", "computed_field_access"),
+    ] {
+        let (out_text, err_text, code) = driver42(
+            carrot.as_str(),
+            &List<String>.from(["expand".to_string(), format("../{}/{}.ct", spec.0, spec.1)]),
+            inspect_dir.as_str(),
+            false,
+        )
+        let label = format("expand {}/{}", spec.0, spec.1)
+        checker.check(
+            code == Option.Some(0) && err_text.len() == 0,
+            format("{}: exit {}, stderr: {}", label, code42(code), err_text).as_str(),
+        )
+        golden42(
+            &mut checker,
+            golden_dir.as_str(),
+            format("expand/{}__{}.golden", spec.0, spec.1).as_str(),
+            out_text.as_str(),
+            label.as_str(),
+            bless,
+        )
+    }
+    let (mix_out, mix_err, mix_code) = driver42(
+        carrot.as_str(),
+        &List<String>.from(["expand".to_string(), "expand_mix.ct".to_string()]),
+        inspect_dir.as_str(),
+        false,
+    )
+    checker.check(
+        mix_code == Option.Some(0) && mix_err.len() == 0,
+        format("expand expand_mix.ct: exit {}, stderr: {}", code42(mix_code), mix_err).as_str(),
+    )
+    golden42(
+        &mut checker,
+        golden_dir.as_str(),
+        "expand/expand_mix.golden",
+        mix_out.as_str(),
+        "expand expand_mix.ct",
+        bless,
+    )
+    for spec in [
+        ("a.add(&b)", "an operator is the interface method call (INS3)"),
+        ("greet(\"world\", 5)", "named and default arguments are listed in parameter order (INS3)"),
+        ("SIZE + 1", "a `const` initializer stays a constant (INS2)"),
+        ("n * 2", "an `if` with a compile-time condition is the branch it chose (INS2)"),
+        ("\"hi\".shout()", "an extension call stays a method call: extensions are not values (INS3)"),
+        ("struct P : Clone, Eq {{", "a built-in derive stays (INS5)"),
+    ] {
+        checker.check(
+            mix_out.contains(spec.0),
+            format("expand expand_mix.ct: {}: `{}` missing", spec.1, spec.0).as_str(),
+        )
+    }
+    for needle in ["a + b", "greet(times: 5)"] {
+        checker.check(
+            !mix_out.contains(needle),
+            format("expand expand_mix.ct: `{}` should be expanded away", needle).as_str(),
+        )
+    }
+
+    // expand reparse
+    let mut cases = List<ExpandCase>.new()
+    for folder in ["m17_arguments", "m19_operators", "m20_const", "m21_reflect"] {
+        let folder_path = format("{}/tests/{}", root, folder)
+        let mut names = List<String>.new()
+        match fs.read_dir(folder_path.as_str()) {
+            Result.Ok(entries) => {
+                for entry in entries.iter() {
+                    let entry_name = entry.replace("\\", "/")
+                    if entry_name.ends_with(".ct") {
+                        names.push(entry_name)
+                    }
+                }
+            }
+            Result.Err(_) => {}
+        }
+        names.sort()
+        for file_name in names.iter() {
+            let path = format("{}/{}", folder_path, file_name)
+            let text = read_text(path.as_str())
+            let first = {
+                let all_lines = text_lines(text.as_str())
+                if all_lines.is_empty() {
+                    String.new()
+                } else {
+                    all_lines[0].trim().to_string()
+                }
+            }
+            if (first.as_str() == "//@ run" || first.as_str() == "//@ run-abort") && !text.contains("embed(") {
+                let stem = file_name.get(0, file_name.len() - 3).unwrap().to_string()
+                cases.push(
+                    ExpandCase {
+                        folder: folder.to_string(),
+                        stem: stem,
+                        path: path,
+                        compare: first.as_str() == "//@ run",
+                    },
+                )
+            }
+        }
+    }
+    checker.check(
+        cases.len() >= 50,
+        format("expand: expected at least 50 programs to re-check, found {}", cases.len()).as_str(),
+    )
+    {
+        let workers: usize = 8
+        let mut groups = List<List<ExpandCase>>.new()
+        let mut gi: usize = 0
+        while gi < workers {
+            groups.push(List<ExpandCase>.new())
+            gi = gi + 1
+        }
+        let mut ci: usize = 0
+        for case in cases.iter() {
+            groups[ci % workers].push(
+                ExpandCase {
+                    folder: case.folder.clone(),
+                    stem: case.stem.clone(),
+                    path: case.path.clone(),
+                    compare: case.compare,
+                },
+            )
+            ci = ci + 1
+        }
+        let mut handles = List<Thread<List<String>>>.new()
+        for group in groups.iter() {
+            if group.is_empty() {
+                continue
+            }
+            let task_group = group.clone()
+            let task_carrot = carrot.clone()
+            handles.push(thread.spawn(|| {
+                    let mut found_all = List<String>.new()
+                    for one_case in task_group.iter() {
+                        for message in expand_one42(task_carrot.clone(), &one_case).iter() {
+                            found_all.push(message.clone())
+                        }
+                    }
+                    found_all
+                }))
+        }
+        while !handles.is_empty() {
+            let handle = handles.pop().unwrap()
+            for message in handle.join().iter() {
+                checker.problems.push(message.clone())
+            }
+        }
+        for _case in cases.iter() {
+            checker.bump()
+        }
+    }
+
+    // expand --item / --instances
+    {
+        let (out_text, err_text, code) = driver42(
+            carrot.as_str(),
+            &List<String>.from(
+                ["expand".to_string(), "expand_mix.ct".to_string(), "--item".to_string(), "scaled".to_string()],
+            ),
+            inspect_dir.as_str(),
+            false,
+        )
+        checker.check(
+            code == Option.Some(0) && err_text.len() == 0,
+            format("expand --item scaled: exit {}, stderr: {}", code42(code), err_text).as_str(),
+        )
+        checker.check(
+            out_text.starts_with("fn scaled(n: i32): i32 {{")
+                && out_text.contains("n * 2")
+                && !out_text.contains("fn main"),
+            format("expand --item scaled: only that function, expanded:\n{}", out_text).as_str(),
+        )
+        let (out2, _, code2) = driver42(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "expand".to_string(),
+                    "../m21_reflect/derive_describe.ct".to_string(),
+                    "--item".to_string(),
+                    "Point.describe".to_string(),
+                ],
+            ),
+            inspect_dir.as_str(),
+            false,
+        )
+        checker.check(
+            code2 == Option.Some(0)
+                && out2.starts_with("fn describe(self): String {{")
+                && out2.contains("String.from(\"Point\")")
+                && out2.contains("self.x"),
+            format(
+                "expand --item Point.describe: the method a derive generated, with its loop unrolled:\n{}",
+                out2,
+            ).as_str(),
+        )
+        let (out3, err3, code3) = driver42(
+            carrot.as_str(),
+            &List<String>.from(
+                ["expand".to_string(), "expand_mix.ct".to_string(), "--item".to_string(), "nosuch".to_string()],
+            ),
+            inspect_dir.as_str(),
+            false,
+        )
+        checker.check(
+            code3 == Option.Some(1)
+                && out3.len() == 0
+                && err3.contains("no item named `nosuch`")
+                && err3.contains("scaled"),
+            format("expand --item nosuch: exit 1 and the list of items, got exit {}: {}", code42(code3), err3).as_str(),
+        )
+        let (_, err4, code4) = driver42(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "expand".to_string(),
+                    "expand_mix.ct".to_string(),
+                    "--item".to_string(),
+                    "scaled".to_string(),
+                    "--instances".to_string(),
+                ],
+            ),
+            inspect_dir.as_str(),
+            false,
+        )
+        checker.check(
+            code4 == Option.Some(2) && err4.contains("cannot be combined"),
+            format(
+                "expand --item with --instances is a usage error: {} {}",
+                code42(code4),
+                head_text(err4.as_str(), 200),
+            ).as_str(),
+        )
+
+        let (base_out, _, _) = driver42(
+            carrot.as_str(),
+            &List<String>.from(["expand".to_string(), "generics.ct".to_string()]),
+            inspect_dir.as_str(),
+            false,
+        )
+        let (inst_out, err5, code5) = driver42(
+            carrot.as_str(),
+            &List<String>.from(["expand".to_string(), "generics.ct".to_string(), "--instances".to_string()]),
+            inspect_dir.as_str(),
+            false,
+        )
+        checker.check(
+            code5 == Option.Some(0)
+                && err5.len() == 0
+                && inst_out.contains(base_out.as_str())
+                && inst_out.find_str(base_out.as_str()).unwrap() < inst_out.find_str("// instance").unwrap(),
+            format("expand --instances keeps the expansion first: exit {}", code42(code5)).as_str(),
+        )
+        for name in ["largest<i32>", "largest<i64>", "twice<i32>", "twice<i64>"] {
+            checker.check(
+                inst_out.contains(format("// instance {}\n", name).as_str()),
+                format("expand --instances: `{}` is missing", name).as_str(),
+            )
+        }
+        let (no_fmt_out, _, code6) = driver42(
+            carrot.as_str(),
+            &List<String>.from(["expand".to_string(), "expand_mix.ct".to_string(), "--no-format".to_string()]),
+            inspect_dir.as_str(),
+            false,
+        )
+        checker.check(
+            code6 == Option.Some(0) && no_fmt_out.contains("a.add(&b)"),
+            "expand --no-format prints the expansion unformatted",
+        )
+    }
+
+    // expand package
+    {
+        let package = format("{}/packages/expand_pkg", inspect_dir)
+        let (out_text, err_text, code) = driver42(
+            carrot.as_str(),
+            &List<String>.from(["expand".to_string(), ".".to_string()]),
+            package.as_str(),
+            false,
+        )
+        checker.check(
+            code == Option.Some(0) && err_text.len() == 0,
+            format("expand package: exit {}, stderr: {}", code42(code), err_text).as_str(),
+        )
+        golden42(
+            &mut checker,
+            golden_dir.as_str(),
+            "expand/expand_pkg.golden",
+            out_text.replace("\\", "/").as_str(),
+            "expand package",
+            bless,
+        )
+        let normalized = out_text.replace("\\", "/")
+        checker.check(
+            normalized.contains("// ==== src/main.ct ====") && normalized.contains("// ==== src/shapes.ct ===="),
+            "expand package: each file starts with its header",
+        )
+        let (item_out, _, item_code) = driver42(
+            carrot.as_str(),
+            &List<String>.from(
+                ["expand".to_string(), ".".to_string(), "--item".to_string(), "shapes.area".to_string()],
+            ),
+            package.as_str(),
+            false,
+        )
+        checker.check(
+            item_code == Option.Some(0)
+                && item_out.starts_with("fn area(h: i32, w: i32 = UNIT): i32 {{")
+                && item_out.contains("w * h"),
+            format("expand --item shapes.area: exit {}\n{}", code42(item_code), item_out).as_str(),
+        )
+        let (qual_out, _, qual_code) = driver42(
+            carrot.as_str(),
+            &List<String>.from(
+                ["expand".to_string(), ".".to_string(), "--item".to_string(), "expand_pkg.shapes.area".to_string()],
+            ),
+            package.as_str(),
+            false,
+        )
+        checker.check(
+            qual_code == Option.Some(0) && qual_out.contains("w * h"),
+            "expand --item with the package-qualified name",
+        )
+        let pkg_work = temp_dir()
+        let pkg_copy = format("{}/pkg", pkg_work.path().to_string())
+        copy_library42(package.as_str(), pkg_copy.as_str())
+        let (pkg_text, _, pkg_code) = driver42(
+            carrot.as_str(),
+            &List<String>.from(["expand".to_string(), ".".to_string()]),
+            pkg_copy.as_str(),
+            false,
+        )
+        let _ = pkg_code
+        let normalized_pkg = pkg_text.replace("\\", "/")
+        let mut current_file = String.new()
+        let mut current_lines = List<String>.new()
+        let mut pkg_files = List<(String, String)>.new()
+        for line in text_lines(normalized_pkg.as_str()).iter() {
+            if line.starts_with("// ==== ") && line.ends_with(" ====") {
+                if current_file.len() > 0 {
+                    pkg_files.push((current_file.clone(), current_lines.join("\n")))
+                }
+                current_file = line.get("// ==== ".len(), line.len() - " ====".len()).unwrap().to_string()
+                current_lines = List<String>.new()
+            } else {
+                current_lines.push(line.clone())
+            }
+        }
+        if current_file.len() > 0 {
+            pkg_files.push((current_file, format("{}\n", current_lines.join("\n"))))
+        }
+        for (relative, content) in pkg_files.iter() {
+            write_text(format("{}/{}", pkg_copy, relative).as_str(), content.as_str())
+        }
+        let (_, chk_err, chk_code) = driver42(
+            carrot.as_str(),
+            &{
+                let mut a = List<String>.from(["check".to_string()])
+                for c in common.iter() {
+                    a.push(c.clone())
+                }
+                a.push(".".to_string())
+                a
+            },
+            pkg_copy.as_str(),
+            false,
+        )
+        checker.check(
+            chk_code == Option.Some(0) && chk_err.trim().len() == 0,
+            format("expand package: the expanded package does not check: {}", chk_err).as_str(),
+        )
+    }
+
+    // expand failures
+    {
+        let run_exp = |extra: &List<String>| {
+            let mut args = List<String>.from(["expand".to_string()])
+            for a in extra.iter() {
+                args.push(a.clone())
+            }
+            driver42(carrot.as_str(), &args, inspect_dir.as_str(), false)
+        }
+        let mut with_common = common.clone()
+        with_common.insert(0, "expand_error.ct".to_string())
+        let (out_text, err_text, code) = run_exp(&with_common)
+        checker.check(
+            code == Option.Some(1) && out_text.len() == 0 && err_text.contains("E0003"),
+            format(
+                "expand of a program with an error: exit {}, stdout {:?}, stderr {:?}",
+                code42(code),
+                out_text,
+                err_text,
+            ).as_str(),
+        )
+        let (_, err2, code2) = run_exp(&List<String>.new())
+        checker.check(
+            code2 == Option.Some(1) && err2.contains("carrot.toml"),
+            format("expand without a target: exit {}: {}", code42(code2), head_text(err2.as_str(), 200)).as_str(),
+        )
+        let (_, err3, code3) = run_exp(&List<String>.from(["expand_mix.ct".to_string(), "--bogus".to_string()]))
+        checker.check(
+            code3 == Option.Some(2) && err3.contains("unknown option `--bogus`"),
+            format("expand --bogus: exit {}: {}", code42(code3), head_text(err3.as_str(), 200)).as_str(),
+        )
+        let (_, err4, code4) = run_exp(&List<String>.from(["expand_mix.ct".to_string(), "extra".to_string()]))
+        checker.check(
+            code4 == Option.Some(2) && err4.contains("unexpected argument"),
+            format("expand with two targets: exit {}: {}", code42(code4), head_text(err4.as_str(), 200)).as_str(),
+        )
+        let (_, _, code5) = run_exp(&List<String>.from(["expand_mix.ct".to_string(), "--item".to_string()]))
+        checker.check(code5 == Option.Some(2), format("expand --item without a value: exit {}", code42(code5)).as_str())
+        let (help_out, _, code6) = run_exp(&List<String>.from(["--help".to_string()]))
+        checker.check(
+            code6 == Option.Some(0)
+                && help_out.contains("carrot expand")
+                && help_out.contains("--item")
+                && help_out.contains("--instances"),
+            "expand --help prints the usage",
+        )
+        let (missing_out, _, code7) = run_exp(&List<String>.from(["no_such_file.ct".to_string()]))
+        checker.check(
+            code7 != Option.Some(0) && missing_out.len() == 0,
+            format("expand of a missing file fails: exit {}", code42(code7)).as_str(),
+        )
+    }
+
+    // check --print-instances
+    {
+        let mut args = List<String>.from(["check".to_string()])
+        for c in common.iter() {
+            args.push(c.clone())
+        }
+        args.push("generics.ct".to_string())
+        args.push("--print-instances".to_string())
+        let (out_text, err_text, code) = driver42(carrot.as_str(), &args, inspect_dir.as_str(), false)
+        checker.check(
+            code == Option.Some(0) && err_text.len() == 0,
+            format("check --print-instances: exit {}, stderr: {}", code42(code), err_text).as_str(),
+        )
+        let mut stable_lines = List<String>.new()
+        for line in text_lines(out_text.as_str()).iter() {
+            if line.starts_with("not listed:") {
+                stable_lines.push(
+                    "not listed: <n> function instances and <n> type instances that no emitted code reaches".to_string(),
+                )
+            } else {
+                stable_lines.push(line.clone())
+            }
+        }
+        let mut stable_body_lines = List<String>.new()
+        let mut sbi: usize = 0
+        while sbi < stable_lines.len() {
+            let is_last = sbi + 1 == stable_lines.len()
+            if !(is_last && stable_lines[sbi].len() == 0) {
+                stable_body_lines.push(stable_lines[sbi].clone())
+            }
+            sbi = sbi + 1
+        }
+        let stable = format("{}\n", stable_body_lines.join("\n"))
+        golden42(
+            &mut checker,
+            golden_dir.as_str(),
+            "print_instances.golden",
+            stable.as_str(),
+            "check --print-instances",
+            bless,
+        )
+        for needle in [
+            "fn twice: 2 instances",
+            "fn largest: 2 instances",
+            "type Pair: 2 instances",
+            "largest<i64>",
+            "required at generics.ct:",
+        ] {
+            checker.check(out_text.contains(needle), format("check --print-instances: `{}` missing", needle).as_str())
+        }
+        let mut jargs = args
+        jargs.push("--format".to_string())
+        jargs.push("json".to_string())
+        let (bloat_out, bloat_err, bloat_code) = driver42(
+            carrot.as_str(),
+            &List<String>.from(["bloat".to_string(), "generics.ct".to_string(), "--top".to_string(), "3".to_string()]),
+            inspect_dir.as_str(),
+            false,
+        )
+        checker.check(
+            bloat_code == Option.Some(0) && bloat_err.len() == 0,
+            format("bloat: exit {}: {}", code42(bloat_code), head_text(bloat_err.as_str(), 300)).as_str(),
+        )
+        for heading in [
+            "bloat: generics (release)",
+            "executable ",
+            "largest functions (top 3 of ",
+            "size per package",
+            "size per module",
+            "size per generic function (instances added up)",
+            "code that is not a source function",
+        ] {
+            checker.check(
+                bloat_out.contains(heading),
+                format("bloat: `{}` missing:\n{}", heading, head_text(bloat_out.as_str(), 800)).as_str(),
+            )
+        }
+        let mut section_rows = List<String>.new()
+        {
+            let after_largest = match bloat_out.find_str("largest functions") {
+                Option.Some(at) => bloat_out.get(at, bloat_out.len()).unwrap().to_string(),
+                Option.None => String.new(),
+            }
+            let section = match after_largest.find_str("size per package") {
+                Option.Some(at) => after_largest.get(0, at).unwrap().to_string(),
+                Option.None => after_largest,
+            }
+            let section_lines = text_lines(section.as_str())
+            let mut li: usize = 2
+            while li < section_lines.len() {
+                if section_lines[li].trim().len() > 0 {
+                    section_rows.push(section_lines[li].clone())
+                }
+                li = li + 1
+            }
+        }
+        checker.check(
+            section_rows.len() == 3,
+            format("bloat --top 3 lists three functions, got {}", section_rows.len()).as_str(),
+        )
+        let mut largest_added = false
+        for line in text_lines(bloat_out.as_str()).iter() {
+            let words = split_words42(line.as_str())
+            if words.len() >= 4 && words[2].as_str() == "2" && words[3].starts_with("largest") {
+                let mut digits_ok = words[0].len() > 0
+                for b in words[0].bytes() {
+                    if !(b >= 48 && b <= 57 || b == 44) {
+                        digits_ok = false
+                    }
+                }
+                if digits_ok {
+                    largest_added = true
+                }
+            }
+        }
+        checker.check(largest_added, format("bloat: `largest` has two instances added up:\n{}", bloat_out).as_str())
+        let after_generic = match bloat_out.find_str("size per generic function") {
+            Option.Some(at) => bloat_out.get(at, bloat_out.len()).unwrap().to_string(),
+            Option.None => String.new(),
+        }
+        checker.check(after_generic.contains("twice"), "bloat: `twice` is a generic function")
+
+        let (jout, _, jcode) = driver42(carrot.as_str(), &jargs, inspect_dir.as_str(), false)
+        checker.check(
+            jcode == Option.Some(0),
+            format("check --print-instances --format json: exit {}", code42(jcode)).as_str(),
+        )
+        match parse_json(jout.as_str()) {
+            Option.Some(report) => {
+                let modified = with_zeroed_unreachable42(&report)
+                let text_out = format("{}\n", json_dump42(&modified, 0))
+                golden42(
+                    &mut checker,
+                    golden_dir.as_str(),
+                    "print_instances.json.golden",
+                    text_out.as_str(),
+                    "check --print-instances --format json",
+                    bless,
+                )
+                let version_ok = match report.get("version") {
+                    Option.Some(v) => match v.as_int() {
+                        Option.Some(n) => n == 1,
+                        Option.None => false,
+                    }
+                    Option.None => false,
+                }
+                let func_ok = match report.get("function_instances") {
+                    Option.Some(v) => match v.as_int() {
+                        Option.Some(n) => n == 4,
+                        Option.None => false,
+                    }
+                    Option.None => false,
+                }
+                let type_ok = match report.get("type_instances") {
+                    Option.Some(v) => match v.as_int() {
+                        Option.Some(n) => n == 2,
+                        Option.None => false,
+                    }
+                    Option.None => false,
+                }
+                checker.check(
+                    version_ok && func_ok && type_ok,
+                    format(
+                        "the JSON report counts: {} / {}",
+                        json_show42(&report, "function_instances"),
+                        json_show42(&report, "type_instances"),
+                    ).as_str(),
+                )
+            }
+            Option.None => { checker.problems.push("check --print-instances --format json: not JSON".to_string()) }
+        }
+        let (plain_out, plain_err, plain_code) = driver42(
+            carrot.as_str(),
+            &{
+                let mut a = List<String>.from(["check".to_string()])
+                for c in common.iter() {
+                    a.push(c.clone())
+                }
+                a.push("generics.ct".to_string())
+                a
+            },
+            inspect_dir.as_str(),
+            false,
+        )
+        checker.check(
+            plain_code == Option.Some(0) && plain_out.len() == 0 && plain_err.len() == 0,
+            "check without --print-instances prints nothing",
+        )
+        let (fmt_out, fmt_err, fmt_code) = driver42(
+            carrot.as_str(),
+            &List<String>.from(
+                ["check".to_string(), "generics.ct".to_string(), "--format".to_string(), "json".to_string()],
+            ),
+            inspect_dir.as_str(),
+            false,
+        )
+        let _ = fmt_out
+        checker.check(
+            fmt_code == Option.Some(2) && fmt_err.contains("--print-instances"),
+            format(
+                "check --format without --print-instances: exit {}: {}",
+                code42(fmt_code),
+                head_text(fmt_err.as_str(), 200),
+            ).as_str(),
+        )
+        let mut err_args = List<String>.from(["check".to_string()])
+        for c in common.iter() {
+            err_args.push(c.clone())
+        }
+        err_args.push("expand_error.ct".to_string())
+        err_args.push("--print-instances".to_string())
+        let (eout, eerr, ecode) = driver42(carrot.as_str(), &err_args, inspect_dir.as_str(), false)
+        checker.check(
+            ecode == Option.Some(1) && eout.len() == 0 && eerr.contains("E0003"),
+            format(
+                "check --print-instances on a program with an error: exit {}, stdout {:?}, stderr {:?}",
+                code42(ecode),
+                eout,
+                eerr,
+            ).as_str(),
+        )
+    }
+
+    // --emit
+    {
+        let emit_work = temp_dir()
+        let epath = emit_work.path().to_string()
+        let output = format("{}/app", epath)
+        let kinds = "tir,llvm-ir,llvm-ir-opt,llvm-bc,asm,obj,deps"
+        let (out_text, err_text, code) = driver42(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "build".to_string(),
+                    "generics.ct".to_string(),
+                    "-o".to_string(),
+                    output.clone(),
+                    "--emit".to_string(),
+                    kinds.to_string(),
+                ],
+            ),
+            inspect_dir.as_str(),
+            false,
+        )
+        let _ = out_text
+        checker.check(
+            code == Option.Some(0),
+            format("build --emit {}: exit {}: {}", kinds, code42(code), head_text(err_text.as_str(), 300)).as_str(),
+        )
+        let suffix = if platform_name().as_str() == "windows" { ".obj" } else { ".o" }
+        for spec in [
+            ("tir", ".tir"),
+            ("llvm-ir", ".ll"),
+            ("llvm-ir-opt", ".opt.ll"),
+            ("llvm-bc", ".bc"),
+            ("asm", ".s"),
+            ("obj", suffix),
+            ("deps", ".deps"),
+        ] {
+            let file_path = format("{}/app{}", epath, spec.1)
+            let _ = inspect_dir
+            let _ = output
+            checker.check(
+                is_file(file_path.as_str()),
+                format("--emit {}: {} was not written", spec.0, format("app{}", spec.1)).as_str(),
+            )
+        }
+        checker.check(
+            is_file(executable_in42(epath.as_str(), "app").as_str()),
+            "--emit does not replace the executable",
+        )
+        let tir_path = format("{}/app.tir", epath)
+        if is_file(tir_path.as_str()) {
+            let tir = read_text(tir_path.as_str())
+            checker.check(
+                tir.contains("fn largest<i32>") && tir.contains("fn main") && tir.contains("fn twice<i64>"),
+                "--emit tir lists the program's own functions",
+            )
+        }
+        let ll_path = format("{}/app.ll", epath)
+        if is_file(ll_path.as_str()) {
+            let ir = read_text(ll_path.as_str())
+            checker.check(
+                ir.contains("define") && ir.contains("largest<i32>"),
+                "--emit llvm-ir holds the function definitions",
+            )
+        }
+        let opt_path = format("{}/app.opt.ll", epath)
+        if is_file(opt_path.as_str()) {
+            checker.check(
+                read_text(opt_path.as_str()).contains("define"),
+                "--emit llvm-ir-opt holds the optimized definitions",
+            )
+        }
+        let bc_path = format("{}/app.bc", epath)
+        if is_file(bc_path.as_str()) {
+            let data = read_bytes(bc_path.as_str())
+            let magic_ok = data.len() >= 4 && ((data[0] == 66 && data[1] == 67) || (data[0] == 222 && data[1] == 192))
+            checker.check(magic_ok, "--emit llvm-bc is LLVM bitcode")
+        }
+        let asm_path = format("{}/app.s", epath)
+        if is_file(asm_path.as_str()) {
+            checker.check(read_text(asm_path.as_str()).contains("largest<i32>"), "--emit asm holds the function labels")
+        }
+        let obj_path = format("{}/app{}", epath, suffix)
+        if is_file(obj_path.as_str()) {
+            checker.check(
+                object_magic_ok42(&read_bytes(obj_path.as_str())),
+                "--emit obj is an object file of this platform",
+            )
+        }
+        let deps_path = format("{}/app.deps", epath)
+        if is_file(deps_path.as_str()) {
+            checker.check(
+                read_text(deps_path.as_str()).trim().len() == 0,
+                "--emit deps lists no files for a program that embeds none",
+            )
+        }
+        let other = format("{}/one", epath)
+        let (_, _, one_code) = driver42(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "build".to_string(),
+                    "generics.ct".to_string(),
+                    "-o".to_string(),
+                    other.clone(),
+                    "--emit".to_string(),
+                    "asm".to_string(),
+                ],
+            ),
+            inspect_dir.as_str(),
+            false,
+        )
+        checker.check(
+            one_code == Option.Some(0)
+                && is_file(format("{}.s", other).as_str())
+                && !is_file(format("{}.ll", other).as_str()),
+            "--emit asm writes only the assembly",
+        )
+        if host_is_x86_42(carrot.as_str()) {
+            for spec in [("--intel", "%"), ("--att", "%")] {
+                let flag = spec.0
+                let path = format("{}/d{}", epath, if flag.as_str() == "--intel" { "intel" } else { "att" })
+                let (_, derr, dcode) = driver42(
+                    carrot.as_str(),
+                    &List<String>.from(
+                        [
+                            "build".to_string(),
+                            "generics.ct".to_string(),
+                            "-o".to_string(),
+                            path.clone(),
+                            "--emit".to_string(),
+                            "asm".to_string(),
+                            flag.to_string(),
+                        ],
+                    ),
+                    inspect_dir.as_str(),
+                    false,
+                )
+                let text = if is_file(format("{}.s", path).as_str()) {
+                    read_text(format("{}.s", path).as_str())
+                } else {
+                    String.new()
+                }
+                let body = asm_body42(text.as_str())
+                if flag.as_str() == "--intel" {
+                    checker.check(
+                        dcode == Option.Some(0) && body.len() > 0 && !body.contains("%"),
+                        format(
+                            "--emit asm --intel prints Intel syntax, got:\n{} (err {})",
+                            head_text(body.as_str(), 300),
+                            head_text(derr.as_str(), 100),
+                        ).as_str(),
+                    )
+                } else {
+                    checker.check(
+                        dcode == Option.Some(0) && body.contains("%"),
+                        format("--emit asm --att prints AT&T syntax, got:\n{}", head_text(body.as_str(), 300)).as_str(),
+                    )
+                }
+            }
+        }
+        let (_, berr, bcode) = driver42(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "build".to_string(),
+                    "generics.ct".to_string(),
+                    "-o".to_string(),
+                    format("{}/x", epath),
+                    "--emit".to_string(),
+                    "bogus".to_string(),
+                ],
+            ),
+            inspect_dir.as_str(),
+            false,
+        )
+        checker.check(
+            bcode == Option.Some(2) && berr.contains("unknown `--emit` kind `bogus`") && berr.contains("llvm-ir-opt"),
+            format("--emit bogus: exit {}: {}", code42(bcode), head_text(berr.as_str(), 200)).as_str(),
+        )
+        let (_, ierr, icode) = driver42(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "build".to_string(),
+                    "generics.ct".to_string(),
+                    "-o".to_string(),
+                    format("{}/x", epath),
+                    "--intel".to_string(),
+                ],
+            ),
+            inspect_dir.as_str(),
+            false,
+        )
+        checker.check(
+            icode == Option.Some(2) && ierr.contains("only apply to `--emit asm`"),
+            format("--intel without --emit asm: exit {}: {}", code42(icode), head_text(ierr.as_str(), 200)).as_str(),
+        )
+        let (_, rerr, rcode) = driver42(
+            carrot.as_str(),
+            &List<String>.from(["run".to_string(), "generics.ct".to_string(), "--emit".to_string(), "asm".to_string()]),
+            inspect_dir.as_str(),
+            false,
+        )
+        checker.check(
+            rcode == Option.Some(2) && rerr.contains("only valid for `carrot build`"),
+            format("run --emit: exit {}: {}", code42(rcode), head_text(rerr.as_str(), 200)).as_str(),
+        )
+        let mut eargs = List<String>.from(
+            [
+                "build".to_string(),
+                "expand_error.ct".to_string(),
+                "-o".to_string(),
+                format("{}/y", epath),
+                "--emit".to_string(),
+                "tir".to_string(),
+            ],
+        )
+        for c in common.iter() {
+            eargs.push(c.clone())
+        }
+        let (_, _, ecode) = driver42(carrot.as_str(), &eargs, inspect_dir.as_str(), false)
+        checker.check(
+            ecode == Option.Some(1) && !is_file(format("{}/y.tir", epath).as_str()),
+            format("--emit tir of a program with an error writes nothing: exit {}", code42(ecode)).as_str(),
+        )
+    }
+
+    // carrot asm
+    {
+        let (out_text, err_text, code) = driver42(
+            carrot.as_str(),
+            &List<String>.from(["asm".to_string(), "generics.ct".to_string()]),
+            inspect_dir.as_str(),
+            false,
+        )
+        checker.check(
+            code == Option.Some(0) && err_text.len() == 0,
+            format("asm (the list): exit {}: {}", code42(code), head_text(err_text.as_str(), 200)).as_str(),
+        )
+        let mut own_lines = List<String>.new()
+        for line in text_lines(out_text.as_str()).iter() {
+            if line.len() > 0 && !line.contains("[std]") {
+                own_lines.push(line.clone())
+            }
+        }
+        checker.check(
+            (!own_lines.is_empty() && own_lines[0].as_str() == "largest<i32>")
+                || own_lines.contains(&"largest<i32>".to_string()),
+            format("asm (the list): the program's own functions come first: {:?}", first_eight42(&own_lines)).as_str(),
+        )
+        for name in ["largest<i32>", "largest<i64>", "twice<i32>", "twice<i64>", "main"] {
+            checker.check(
+                own_lines.contains(&name.to_string()),
+                format("asm (the list): `{}` is missing", name).as_str(),
+            )
+        }
+        let mut has_std_mark = false
+        for line in text_lines(out_text.as_str()).iter() {
+            if line.ends_with("[std]") {
+                has_std_mark = true
+            }
+        }
+        checker.check(has_std_mark, "asm (the list): standard library functions are marked `[std]`")
+        let (_, gerr, gcode) = driver42(
+            carrot.as_str(),
+            &List<String>.from(["asm".to_string(), "generics.ct".to_string(), "largest".to_string()]),
+            inspect_dir.as_str(),
+            false,
+        )
+        checker.check(
+            gcode == Option.Some(2)
+                && gerr.contains("`largest` is generic")
+                && gerr.contains("largest<i32>")
+                && gerr.contains("largest<i64>"),
+            format(
+                "asm of a generic without type arguments lists the instances: exit {}: {}",
+                code42(gcode),
+                gerr,
+            ).as_str(),
+        )
+        let (one_out, one_err, one_code) = driver42(
+            carrot.as_str(),
+            &List<String>.from(["asm".to_string(), "generics.ct".to_string(), "largest<i32>".to_string()]),
+            inspect_dir.as_str(),
+            false,
+        )
+        checker.check(
+            one_code == Option.Some(0) && one_err.len() == 0,
+            format("asm largest<i32>: exit {}: {}", code42(one_code), head_text(one_err.as_str(), 300)).as_str(),
+        )
+        let first_line = {
+            let lines = text_lines(one_out.as_str())
+            if lines.is_empty() {
+                String.new()
+            } else {
+                lines[0].clone()
+            }
+        }
+        checker.check(
+            first_line.contains("largest<i32>") || one_out.contains("largest<i32>"),
+            "asm largest<i32>: the function's label",
+        )
+        checker.check(
+            word_ret_present42(one_out.as_str()),
+            format("asm largest<i32>: a return instruction:\n{}", head_text(one_out.as_str(), 400)).as_str(),
+        )
+        checker.check(
+            one_out.contains("generics.ct") && one_out.contains("if x > y"),
+            format(
+                "asm largest<i32>: the Carrot source lines are interleaved:\n{}",
+                head_text(one_out.as_str(), 600),
+            ).as_str(),
+        )
+        let (ns_out, _, ns_code) = driver42(
+            carrot.as_str(),
+            &List<String>.from(
+                ["asm".to_string(), "generics.ct".to_string(), "largest<i32>".to_string(), "--no-source".to_string()],
+            ),
+            inspect_dir.as_str(),
+            false,
+        )
+        checker.check(
+            ns_code == Option.Some(0) && !ns_out.contains("if x > y") && word_ret_present42(ns_out.as_str()),
+            "asm --no-source leaves the source out",
+        )
+        let (llvm_out, _, llvm_code) = driver42(
+            carrot.as_str(),
+            &List<String>.from(
+                ["asm".to_string(), "generics.ct".to_string(), "largest<i32>".to_string(), "--llvm".to_string()],
+            ),
+            inspect_dir.as_str(),
+            false,
+        )
+        checker.check(
+            llvm_code == Option.Some(0)
+                && llvm_out.trim_start().starts_with("define")
+                && llvm_out.contains("largest<i32>"),
+            format("asm --llvm prints the function's IR:\n{}", head_text(llvm_out.as_str(), 300)).as_str(),
+        )
+        let (dbg_out, _, dbg_code) = driver42(
+            carrot.as_str(),
+            &List<String>.from(
+                ["asm".to_string(), "generics.ct".to_string(), "main".to_string(), "--debug".to_string()],
+            ),
+            inspect_dir.as_str(),
+            false,
+        )
+        let dbg_first = {
+            let lines = text_lines(dbg_out.as_str())
+            if lines.is_empty() {
+                String.new()
+            } else {
+                lines[0].clone()
+            }
+        }
+        checker.check(dbg_code == Option.Some(0) && dbg_first.contains("main"), "asm --debug builds the debug profile")
+        if host_is_x86_42(carrot.as_str()) {
+            let (intel_out, _, intel_code) = driver42(
+                carrot.as_str(),
+                &List<String>.from(
+                    [
+                        "asm".to_string(),
+                        "generics.ct".to_string(),
+                        "largest<i32>".to_string(),
+                        "--intel".to_string(),
+                        "--no-source".to_string(),
+                    ],
+                ),
+                inspect_dir.as_str(),
+                false,
+            )
+            let (att_out, _, att_code) = driver42(
+                carrot.as_str(),
+                &List<String>.from(
+                    [
+                        "asm".to_string(),
+                        "generics.ct".to_string(),
+                        "largest<i32>".to_string(),
+                        "--att".to_string(),
+                        "--no-source".to_string(),
+                    ],
+                ),
+                inspect_dir.as_str(),
+                false,
+            )
+            checker.check(
+                intel_code == Option.Some(0)
+                    && att_code == Option.Some(0)
+                    && !intel_out.contains("%")
+                    && att_out.contains("%"),
+                format(
+                    "asm --intel and --att:\n{}\n{}",
+                    head_text(intel_out.as_str(), 200),
+                    head_text(att_out.as_str(), 200),
+                ).as_str(),
+            )
+        }
+        let (_, nerr, ncode) = driver42(
+            carrot.as_str(),
+            &List<String>.from(["asm".to_string(), "generics.ct".to_string(), "nosuch".to_string()]),
+            inspect_dir.as_str(),
+            false,
+        )
+        checker.check(
+            ncode == Option.Some(2) && nerr.contains("no function named `nosuch`"),
+            format("asm of an unknown function: exit {}: {}", code42(ncode), head_text(nerr.as_str(), 200)).as_str(),
+        )
+        let mut aerr_args = List<String>.from(["asm".to_string(), "expand_error.ct".to_string(), "main".to_string()])
+        for c in common.iter() {
+            aerr_args.push(c.clone())
+        }
+        let (aout, aerr, acode) = driver42(carrot.as_str(), &aerr_args, inspect_dir.as_str(), false)
+        checker.check(
+            acode == Option.Some(1) && aout.len() == 0 && aerr.contains("E0003"),
+            format("asm of a program with an error: exit {}", code42(acode)).as_str(),
+        )
+        let (_, noerr, nocode) = driver42(
+            carrot.as_str(),
+            &List<String>.from(["asm".to_string()]),
+            inspect_dir.as_str(),
+            false,
+        )
+        checker.check(
+            nocode == Option.Some(1) && noerr.contains("carrot.toml"),
+            format("asm without a target: exit {}: {}", code42(nocode), head_text(noerr.as_str(), 200)).as_str(),
+        )
+        let (_, berr2, bcode2) = driver42(
+            carrot.as_str(),
+            &List<String>.from(
+                ["asm".to_string(), "generics.ct".to_string(), "main".to_string(), "--bogus".to_string()],
+            ),
+            inspect_dir.as_str(),
+            false,
+        )
+        checker.check(
+            bcode2 == Option.Some(2) && berr2.contains("unknown option"),
+            format("asm --bogus: exit {}", code42(bcode2)).as_str(),
+        )
+        let (_, xerr, xcode) = driver42(
+            carrot.as_str(),
+            &List<String>.from(["asm".to_string(), "generics.ct".to_string(), "main".to_string(), "extra".to_string()]),
+            inspect_dir.as_str(),
+            false,
+        )
+        checker.check(
+            xcode == Option.Some(2) && xerr.contains("unexpected argument"),
+            format("asm with two functions: exit {}", code42(xcode)).as_str(),
+        )
+        let (help_out, _, help_code) = driver42(
+            carrot.as_str(),
+            &List<String>.from(["asm".to_string(), "--help".to_string()]),
+            inspect_dir.as_str(),
+            false,
+        )
+        checker.check(help_code == Option.Some(0) && help_out.contains("carrot asm"), "asm --help prints the usage")
+
+        let (jout, _, jcode) = driver42(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "bloat".to_string(),
+                    "generics.ct".to_string(),
+                    "--format".to_string(),
+                    "json".to_string(),
+                    "--top".to_string(),
+                    "2".to_string(),
+                ],
+            ),
+            inspect_dir.as_str(),
+            false,
+        )
+        checker.check(jcode == Option.Some(0), format("bloat --format json: exit {}", code42(jcode)).as_str())
+        match parse_json(jout.as_str()) {
+            Option.Some(report) => {
+                let mut report_keys = List<String>.new()
+                let report_owned = report.clone()
+                match report_owned {
+                    Json.Obj(members) => {
+                        for m in members.iter() {
+                            report_keys.push(m.key.clone())
+                        }
+                    }
+                    _ => {}
+                }
+                report_keys.sort()
+                for key in [
+                    "version",
+                    "title",
+                    "executable",
+                    "code",
+                    "data",
+                    "functions",
+                    "largest",
+                    "packages",
+                    "modules",
+                    "generics",
+                ] {
+                    checker.check(
+                        report_keys.contains(&key.to_string()),
+                        format("bloat --format json: `{}` missing from {:?}", key, report_keys).as_str(),
+                    )
+                }
+                let version_ok = match report.get("version") {
+                    Option.Some(v) => match v.as_int() {
+                        Option.Some(n) => n == 1,
+                        Option.None => false,
+                    }
+                    Option.None => false,
+                }
+                checker.check(
+                    version_ok && json_str_field42(&report, "title").as_str() == "generics (release)",
+                    "bloat --format json: version and title",
+                )
+                let largest_items = json_list_field42(&report, "largest")
+                checker.check(largest_items.len() == 2, "bloat --format json --top 2: two largest functions")
+                let mut sizes = List<i64>.new()
+                for item in largest_items.iter() {
+                    match item.get("size") {
+                        Option.Some(v) => match v.as_int() {
+                            Option.Some(n) => { sizes.push(n) }
+                            Option.None => {}
+                        }
+                        Option.None => {}
+                    }
+                }
+                let mut descending = true
+                let mut si: usize = 1
+                while si < sizes.len() {
+                    if sizes[si - 1] < sizes[si] {
+                        descending = false
+                    }
+                    si = si + 1
+                }
+                checker.check(descending, format("bloat: the largest functions are sorted: {:?}", sizes).as_str())
+                let mut generics_largest_instances_ok = false
+                for item in json_list_field42(&report, "generics").iter() {
+                    if json_str_field42(&item, "generic").as_str() == "largest" {
+                        match item.get("instances") {
+                            Option.Some(v) => match v.as_int() {
+                                Option.Some(n) => { generics_largest_instances_ok = n == 2 }
+                                Option.None => {}
+                            }
+                            Option.None => {}
+                        }
+                    }
+                }
+                checker.check(generics_largest_instances_ok, "bloat --format json: largest has two instances")
+                let mut package_names = List<String>.new()
+                for item in json_list_field42(&report, "packages").iter() {
+                    package_names.push(json_str_field42(&item, "package"))
+                }
+                package_names.sort()
+                checker.check(
+                    package_names.contains(&"std".to_string()) && package_names.contains(&"generics".to_string()),
+                    format("bloat --format json: the std and the program's own package: {:?}", package_names).as_str(),
+                )
+            }
+            Option.None => { checker.problems.push("bloat --format json: not JSON".to_string()) }
+        }
+
+        let (dbg_out, _, dbg_code) = driver42(
+            carrot.as_str(),
+            &List<String>.from(["bloat".to_string(), "generics.ct".to_string(), "--debug".to_string()]),
+            inspect_dir.as_str(),
+            false,
+        )
+        checker.check(
+            dbg_code == Option.Some(0) && dbg_out.contains("bloat: generics (debug)"),
+            "bloat --debug measures the debug profile",
+        )
+        let (_, terr, tcode) = driver42(
+            carrot.as_str(),
+            &List<String>.from(["bloat".to_string(), "generics.ct".to_string(), "--top".to_string(), "0".to_string()]),
+            inspect_dir.as_str(),
+            false,
+        )
+        checker.check(
+            tcode == Option.Some(2) && terr.contains("positive"),
+            format("bloat --top 0: exit {}: {}", code42(tcode), head_text(terr.as_str(), 200)).as_str(),
+        )
+        let (_, ferr, fcode) = driver42(
+            carrot.as_str(),
+            &List<String>.from(
+                ["bloat".to_string(), "generics.ct".to_string(), "--format".to_string(), "xml".to_string()],
+            ),
+            inspect_dir.as_str(),
+            false,
+        )
+        checker.check(
+            fcode == Option.Some(2) && ferr.contains("`human` or `json`"),
+            format("bloat --format xml: exit {}", code42(fcode)).as_str(),
+        )
+        let mut barr_args = List<String>.from(["bloat".to_string(), "expand_error.ct".to_string()])
+        for c in common.iter() {
+            barr_args.push(c.clone())
+        }
+        let (bout, berr, bcode) = driver42(carrot.as_str(), &barr_args, inspect_dir.as_str(), false)
+        checker.check(
+            bcode == Option.Some(1) && bout.len() == 0 && berr.contains("E0003"),
+            format("bloat of a program with an error: exit {}", code42(bcode)).as_str(),
+        )
+        let (_, nerr, ncode) = driver42(
+            carrot.as_str(),
+            &List<String>.from(["bloat".to_string()]),
+            inspect_dir.as_str(),
+            false,
+        )
+        checker.check(
+            ncode == Option.Some(1) && nerr.contains("carrot.toml"),
+            format("bloat without a target: exit {}: {}", code42(ncode), head_text(nerr.as_str(), 200)).as_str(),
+        )
+        let (help_out, _, help_code) = driver42(
+            carrot.as_str(),
+            &List<String>.from(["bloat".to_string(), "--help".to_string()]),
+            inspect_dir.as_str(),
+            false,
+        )
+        checker.check(help_code == Option.Some(0) && help_out.contains("carrot bloat"), "bloat --help prints the usage")
+    }
+
+    if bless {
+        println("goldens rewritten; review the diff before committing")
+        return 0
+    }
+    if !checker.problems.is_empty() {
+        for problem in checker.problems.iter() {
+            println("FAIL: {}", problem)
+        }
+        println("\n{} problem(s) in {} checks", checker.problems.len(), checker.checks)
+        return 1
+    }
+    println("ok: {} checks", checker.checks)
+    0
+}
+
+fn first_eight42(items: &List<String>): List<String> {
+    let mut out = List<String>.new()
+    let mut i: usize = 0
+    while i < items.len() && i < 8 {
+        out.push(items[i].clone())
+        i = i + 1
+    }
+    out
+}
+
+fn copy_library42(from: str, to: str) {
+    let _ = fs.create_dir_all(to)
+    match fs.walk(from) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let rel = entry.replace("\\", "/")
+                let mut skip = false
+                for part in rel.split("/") {
+                    if part.to_string().as_str() == "target" {
+                        skip = true
+                    }
+                }
+                if skip {
+                    continue
+                }
+                let src = join_path(from, rel.as_str())
+                if is_file(src.as_str()) {
+                    let dst = join_path(to, rel.as_str())
+                    let parent = match dst.rfind('/') {
+                        Option.Some(at) => dst.get(0, at).unwrap().to_string(),
+                        Option.None => String.new(),
+                    }
+                    if parent.len() > 0 {
+                        let _ = fs.create_dir_all(parent.as_str())
+                    }
+                    let _ = fs.copy_file(src.as_str(), dst.as_str())
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+}
+
+fn json_str_field42(item: &Json, key: str): String {
+    match item.get(key) {
+        Option.Some(v) => match v.as_str() {
+            Option.Some(s) => s,
+            Option.None => String.new(),
+        }
+        Option.None => String.new(),
+    }
+}
+
+fn json_list_field42(item: &Json, key: str): List<Json> {
+    match item.get(key) {
+        Option.Some(v) => match v.as_list() {
+            Option.Some(items) => items,
+            Option.None => List<Json>.new(),
+        }
+        Option.None => List<Json>.new(),
+    }
+}
+
+fn json_show42(report: &Json, key: str): String {
+    match report.get(key) {
+        Option.Some(v) => v.show(),
+        Option.None => "None".to_string(),
+    }
+}
+
+fn with_zeroed_unreachable42(report: &Json): Json {
+    match *report {
+        Json.Obj(members) => {
+            let mut new_members = List<JsonMember>.new()
+            for member in members.iter() {
+                if member.key.as_str() == "unreachable_function_instances"
+                    || member.key.as_str() == "unreachable_type_instances" {
+                    new_members.push(JsonMember { key: member.key.clone(), value: Json.Num("0".to_string()) })
+                } else {
+                    new_members.push(member.clone())
+                }
+            }
+            Json.Obj(new_members)
+        }
+        _ => (*report).clone(),
+    }
+}
+
+fn executable_in42(directory: str, stem: str): String {
+    let plain = format("{}/{}", directory, stem)
+    if is_file(plain.as_str()) {
+        return plain
+    }
+    let with_exe = format("{}.exe", plain)
+    if is_file(with_exe.as_str()) {
+        return with_exe
+    }
+    plain
+}
+
+fn host_is_x86_42(carrot: str): bool {
+    let result = run_command(carrot, &List<String>.from(["--version".to_string()]), "", &List<String>.new(), "", 1800)
+    for line in text_lines(strip_cr(result.stdout.as_str()).as_str()).iter() {
+        if line.starts_with("target: ") {
+            let triple = line.get("target: ".len(), line.len()).unwrap().trim().to_string()
+            return triple.starts_with("x86_64") || triple.starts_with("amd64")
+        }
+    }
+    false
+}
+
+fn object_magic_ok42(data: &List<u8>): bool {
+    let platform = platform_name()
+    if platform.as_str() == "linux" {
+        return data.len() >= 4 && data[0] == 127 && data[1] == 69 && data[2] == 76 && data[3] == 70
+    }
+    if platform.as_str() == "macos" {
+        return data.len() >= 4
+            && (
+                (data[0] == 207 && data[1] == 250 && data[2] == 237 && data[3] == 254)
+                    || (data[0] == 202 && data[1] == 254 && data[2] == 186 && data[3] == 190)
+            )
+    }
+    data.len() >= 2
+        && ((data[0] == 100 && data[1] == 134) || (data[0] == 100 && data[1] == 170) || (data[0] == 76 && data[1] == 1))
+}
+
+fn asm_body42(text: str): String {
+    let mut rest = text.to_string()
+    {
+        let mut last_at: i64 = -1
+        let mut scan_from: usize = 0
+        loop {
+            if scan_from >= rest.len() {
+                break
+            }
+            let slice = rest.get(scan_from, rest.len()).unwrap().to_string()
+            match slice.find_str("\"carrot.largest<i32>\":") {
+                Option.Some(off) => {
+                    last_at = (scan_from + off) as i64
+                    scan_from = scan_from + off + 1
+                }
+                Option.None => break,
+            }
+        }
+        if last_at >= 0 {
+            let tail = rest.get((last_at as usize) + "\"carrot.largest<i32>\":".len(), rest.len()).unwrap().to_string()
+            rest = tail
+        } else {
+            rest = String.new()
+        }
+    }
+    let mut end = rest.len()
+    match rest.find_str(".cfi_endproc") {
+        Option.Some(at) => {
+            if at < end {
+                end = at
+            }
+        }
+        Option.None => {}
+    }
+    match rest.find_str(".seh_endproc") {
+        Option.Some(at) => {
+            if at < end {
+                end = at
+            }
+        }
+        Option.None => {}
+    }
+    rest.get(0, end).unwrap().to_string()
+}

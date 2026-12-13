@@ -1,0 +1,810 @@
+// Generates std/src/int.ct (issue #1446 successor of tests/gen_int_std.py): one copy of each integer
+// function per type, from the templates in `templates/int/` (extracted from the Python generator's
+// f-strings) plus the hand-written tests the current file holds after the tests marker. The header's
+// `use` lines are merged with the imports the tests need, as the Python `merge_uses` did.
+
+use genint_examples.int_example_lines
+use harness.{is_file, read_text, repo_root, write_bytes}
+
+const TESTS_MARKER: str = "// Tests, written by hand: tests/gen_int_std.py keeps everything from this line on."
+const WIDTH: usize = 120
+
+fn unsigned_of(name: str): String {
+    if name.starts_with("i") {
+        return format("u{}", name.get(1, name.len()).unwrap())
+    }
+    name.to_string()
+}
+
+fn subst_type(text: str, t: str, u: str, bits: i64, nbytes: i64): String {
+    let mut out = text.to_string()
+    out = out.replace("@t@", t)
+    out = out.replace("@u@", u)
+    out = out.replace("@bits@", format("{}", bits).as_str())
+    out = out.replace("@nbytes@", format("{}", nbytes).as_str())
+    out = out.replace("@nb@", format("{}", nbytes).as_str())
+    out
+}
+
+fn strip_newlines(text: str): String {
+    let mut start: usize = 0
+    let mut end = text.len()
+    while start < end && text.as_bytes()[start] == 10 {
+        start = start + 1
+    }
+    while end > start && text.as_bytes()[end - 1] == 10 {
+        end = end - 1
+    }
+    text.get(start, end).unwrap().to_string()
+}
+
+/// `[a, b]` in a function body when it fits on one line, otherwise one element per line.
+fn array_literal(items: &List<String>): String {
+    let one_line = format("[{}]", items.join(", "))
+    let mut probe = String.from("    ")
+    probe.push_str(one_line.as_str())
+    if probe.len() <= WIDTH {
+        return one_line
+    }
+    let mut out = String.from("[\n")
+    for item in items.iter() {
+        out.push_str(format("    {},\n", item).as_str())
+    }
+    out.push_str("]")
+    out
+}
+
+/// `prefix a | b | c` when it fits, otherwise broken after each `|` as `carrot fmt` writes it.
+fn or_chain(items: &List<String>, prefix: str): String {
+    let mut probe = String.from("    ")
+    probe.push_str(prefix)
+    probe.push_str(items.join(" | ").as_str())
+    if probe.len() <= WIDTH {
+        return format("{}{}", prefix, items.join(" | "))
+    }
+    if prefix.len() > 0 {
+        let mut out = prefix.trim_end().to_string()
+        out.push_str("\n")
+        let mut first = true
+        for item in items.iter() {
+            if !first {
+                out.push_str(" |\n")
+            }
+            first = false
+            out.push_str(format("    {}", item).as_str())
+        }
+        return out
+    }
+    let mut out = items[0].clone()
+    let mut i: usize = 1
+    while i < items.len() {
+        out.push_str(" |\n")
+        out.push_str(format("    {}", items[i]).as_str())
+        i = i + 1
+    }
+    out
+}
+
+struct IntGen {
+    lines: List<String>,
+    t: String,
+    u: String,
+    bits: i64,
+    nbytes: i64,
+    signed: bool,
+}
+
+IntGen {
+    fn new(t: str, bits: i64, signed: bool): IntGen {
+        IntGen {
+            lines: List<String>.new(),
+            t: t.to_string(),
+            u: unsigned_of(t),
+            bits: bits,
+            nbytes: bits / 8,
+            signed: signed,
+        }
+    }
+
+    fn subst(&self, text: str): String {
+        subst_type(text, self.t.as_str(), self.u.as_str(), self.bits, self.nbytes)
+    }
+
+    fn w(&mut self, line: str) {
+        self.lines.push(line.to_string())
+    }
+
+    fn body_lines(&mut self, body: str) {
+        let stripped = strip_newlines(body)
+        for line in stripped.split("\n") {
+            if line.trim().len() > 0 {
+                self.w(format("    {}", line).as_str())
+            } else {
+                self.w("")
+            }
+        }
+    }
+
+    fn emit(&mut self, sig: str, doc: str, body: str) {
+        let sig2 = self.subst(sig)
+        let doc2 = self.subst(doc)
+        let body2 = self.subst(body)
+        self.w(format("/// {}", doc2).as_str())
+        let mut at: usize = 0
+        while at < sig2.len() && sig2.as_bytes()[at] != 40 {
+            at = at + 1
+        }
+        let method = sig2.get(0, at).unwrap()
+        let example = int_example_lines(method, self.signed)
+        if !example.is_empty() {
+            self.w("///")
+            self.w("/// ```")
+            for line in example.iter() {
+                let shown = self.subst(line.as_str())
+                if shown.len() > 0 {
+                    self.w(format("/// {}", shown).as_str())
+                } else {
+                    self.w("///")
+                }
+            }
+            self.w("/// ```")
+        }
+        let tname = self.t.clone()
+        self.w(format("fn {}.{} {{", tname, sig2).as_str())
+        self.body_lines(body2.as_str())
+        self.w(format("}}").as_str())
+        self.w("")
+    }
+
+    fn emit_sfn(&mut self, name: str, params: str, ret: str, doc: str, body: str) {
+        let tname2 = self.t.clone()
+        let params2 = self.subst(params)
+        let ret2 = self.subst(ret)
+        let doc2 = self.subst(doc)
+        let body2 = self.subst(body)
+        self.w(format("/// {}", doc2).as_str())
+        let header_line = format("priv fn {}_{}({}): {} {{", tname2, name, params2, ret2)
+        self.w(header_line.as_str())
+        self.body_lines(body2.as_str())
+        self.w(format("}}").as_str())
+        self.w("")
+    }
+}
+
+fn signed_mag(bits: i64): String {
+    // 2^(bits-1) - 1 as u128: MAX >> (129 - bits)... for bits=8: MAX >> 121 = 127.
+    let mag = u128_max() >> (129 - bits) as u32
+    format("{}", mag)
+}
+
+fn unsigned_max(bits: i64): String {
+    if bits >= 128 {
+        return format("{}", u128_max())
+    }
+    let top: u128 = (1 as u128) << (bits as u32)
+    format("{}", top - 1)
+}
+
+fn u128_max(): u128 {
+    !0
+}
+
+fn replace_first(text: str, needle: str, value: str): String {
+    match text.find_str(needle) {
+        Option.Some(at) => {
+            let mut out = String.new()
+            out.push_str(text.get(0, at).unwrap())
+            out.push_str(value)
+            out.push_str(text.get(at + needle.len(), text.len()).unwrap())
+            out
+        }
+        Option.None => text.to_string(),
+    }
+}
+
+/// One integer type's generated text (the Python `gen`).
+fn gen_int_type(t: str, bits: i64, signed: bool): String {
+    let mut g = IntGen.new(t, bits, signed)
+    let u = g.u.clone()
+    let nbytes = g.nbytes
+    g.w(format("// ---- {} ----", t).as_str())
+    g.w("")
+    if signed {
+        g.w(format("priv const {}_MIN: {} = -{} - 1", t, t, signed_mag(bits)).as_str())
+        g.w(format("priv const {}_MAX: {} = {}", t, t, signed_mag(bits)).as_str())
+    } else {
+        g.w(format("priv const {}_MIN: {} = 0", t, t).as_str())
+        g.w(format("priv const {}_MAX: {} = {}", t, t, unsigned_max(bits)).as_str())
+    }
+    g.w(format("priv const {}_BITS: u32 = {}", t, bits).as_str())
+    g.w("")
+
+    let b00: str = embed("templates/int/bodies/b00.txt")
+    let b01: str = embed("templates/int/bodies/b01.txt")
+    let b02: str = embed("templates/int/bodies/b02.txt")
+    g.emit(
+        "pow(self, exp: u32): @t@",
+        "`self` to the power `exp`. Overflow panics in a debug build and wraps in a release build, like `*`.",
+        b00,
+    )
+    g.emit("wrapping_pow(self, exp: u32): @t@", "`self` to the power `exp`, wrapping around on overflow.", b01)
+    g.emit("checked_pow(self, exp: u32): Option<@t@>", "`self` to the power `exp`, or `None` on overflow.", b02)
+
+    if signed {
+        let overflow_div = format("(self == {}_MIN && other == -1)", t)
+        let b03: str = embed("templates/int/bodies/b03.txt")
+        let b04: str = embed("templates/int/bodies/b04.txt")
+        let b05: str = embed("templates/int/bodies/b05.txt")
+        let b06: str = embed("templates/int/bodies/b06.txt")
+        g.emit(
+            "checked_div(self, other: @t@): Option<@t@>",
+            "`self / other`, or `None` when `other` is 0 or the quotient overflows.",
+            b03.replace("@overflow_div@", overflow_div.as_str()).as_str(),
+        )
+        g.emit(
+            "checked_rem(self, other: @t@): Option<@t@>",
+            "`self % other`, or `None` when `other` is 0 or the division overflows.",
+            b04.replace("@overflow_div@", overflow_div.as_str()).as_str(),
+        )
+        g.emit("checked_neg(self): Option<@t@>", "`-self`, or `None` for the minimum value.", b05)
+        g.emit("wrapping_neg(self): @t@", "`-self`, wrapping around for the minimum value.", b06)
+    } else {
+        let b07: str = embed("templates/int/bodies/b07.txt")
+        let b08: str = embed("templates/int/bodies/b08.txt")
+        let b09: str = embed("templates/int/bodies/b09.txt")
+        let b10: str = embed("templates/int/bodies/b10.txt")
+        g.emit("checked_div(self, other: @t@): Option<@t@>", "`self / other`, or `None` when `other` is 0.", b07)
+        g.emit("checked_rem(self, other: @t@): Option<@t@>", "`self % other`, or `None` when `other` is 0.", b08)
+        g.emit("checked_neg(self): Option<@t@>", "`-self`: `Some(0)` for 0 and `None` for every other value.", b09)
+        g.emit("wrapping_neg(self): @t@", "`-self`, wrapping around (two's complement).", b10)
+    }
+
+    let b11: str = embed("templates/int/bodies/b11.txt")
+    let b12: str = embed("templates/int/bodies/b12.txt")
+    let b13: str = embed("templates/int/bodies/b13.txt")
+    let b14: str = embed("templates/int/bodies/b14.txt")
+    g.emit(
+        "checked_shl(self, n: u32): Option<@t@>",
+        "`self << n`, or `None` when `n` is the number of bits or more.",
+        b11,
+    )
+    g.emit(
+        "checked_shr(self, n: u32): Option<@t@>",
+        "`self >> n`, or `None` when `n` is the number of bits or more.",
+        b12,
+    )
+    g.emit("wrapping_shl(self, n: u32): @t@", "`self << (n % bits)`.", b13)
+    g.emit("wrapping_shr(self, n: u32): @t@", "`self >> (n % bits)`.", b14)
+
+    let mut sat_add = String.new()
+    let mut sat_sub = String.new()
+    let mut sat_mul = String.new()
+    let mut sat_pow = String.new()
+    if signed {
+        let a: str = embed("templates/int/sat_add_s.txt")
+        let s: str = embed("templates/int/sat_sub_s.txt")
+        let m: str = embed("templates/int/sat_mul_s.txt")
+        let p: str = embed("templates/int/sat_pow_s.txt")
+        sat_add = a.to_string()
+        sat_sub = s.to_string()
+        sat_mul = m.to_string()
+        sat_pow = p.to_string()
+    } else {
+        let a: str = embed("templates/int/sat_add_u.txt")
+        let s: str = embed("templates/int/sat_sub_u.txt")
+        let p: str = embed("templates/int/sat_pow_u.txt")
+        sat_add = a.to_string()
+        sat_sub = s.to_string()
+        sat_mul = sat_add.replace("checked_add", "checked_mul")
+        sat_pow = p.to_string()
+    }
+    g.emit(
+        "saturating_add(self, other: @t@): @t@",
+        "`self + other`, clamped to the range of the type.",
+        sat_add.as_str(),
+    )
+    g.emit(
+        "saturating_sub(self, other: @t@): @t@",
+        "`self - other`, clamped to the range of the type.",
+        sat_sub.as_str(),
+    )
+    g.emit(
+        "saturating_mul(self, other: @t@): @t@",
+        "`self * other`, clamped to the range of the type.",
+        sat_mul.as_str(),
+    )
+    g.emit(
+        "saturating_pow(self, exp: u32): @t@",
+        "`self` to the power `exp`, clamped to the range of the type.",
+        sat_pow.as_str(),
+    )
+
+    let b19: str = embed("templates/int/bodies/b19.txt")
+    let b20: str = embed("templates/int/bodies/b20.txt")
+    let b21: str = embed("templates/int/bodies/b21.txt")
+    g.emit("overflowing_add(self, other: @t@): (@t@, bool)", "`self + other` wrapped, and whether it overflowed.", b19)
+    g.emit("overflowing_sub(self, other: @t@): (@t@, bool)", "`self - other` wrapped, and whether it overflowed.", b20)
+    g.emit("overflowing_mul(self, other: @t@): (@t@, bool)", "`self * other` wrapped, and whether it overflowed.", b21)
+
+    if signed {
+        let b22: str = embed("templates/int/bodies/b22.txt")
+        let b23: str = embed("templates/int/bodies/b23.txt")
+        let b24: str = embed("templates/int/bodies/b24.txt")
+        let b25: str = embed("templates/int/bodies/b25.txt")
+        let b26: str = embed("templates/int/bodies/b26.txt")
+        let b27: str = embed("templates/int/bodies/b27.txt")
+        let b28: str = embed("templates/int/bodies/b28.txt")
+        g.emit(
+            "div_euclid(self, other: @t@): @t@",
+            "The quotient rounded so that the remainder is never negative. Division by 0 panics.",
+            b22,
+        )
+        g.emit("rem_euclid(self, other: @t@): @t@", "The remainder, never negative. Division by 0 panics.", b23)
+        g.emit("abs_diff(self, other: @t@): @u@", "The distance between `self` and `other`, as the unsigned type.", b24)
+        g.emit(
+            "unsigned_abs(self): @u@",
+            "The absolute value as the unsigned type, so the minimum value is representable.",
+            b25,
+        )
+        g.emit("signum(self): @t@", "`-1`, `0`, or `1` by the sign of `self`.", b26)
+        g.emit("is_positive(self): bool", "Whether `self` is greater than 0.", b27)
+        g.emit("is_negative(self): bool", "Whether `self` is less than 0.", b28)
+    } else {
+        let b29: str = embed("templates/int/bodies/b29.txt")
+        let b30: str = embed("templates/int/bodies/b30.txt")
+        let b31: str = embed("templates/int/bodies/b31.txt")
+        g.emit("div_euclid(self, other: @t@): @t@", "`self / other`. Division by 0 panics.", b29)
+        g.emit("rem_euclid(self, other: @t@): @t@", "`self % other`. Division by 0 panics.", b30)
+        g.emit("abs_diff(self, other: @t@): @t@", "The distance between `self` and `other`.", b31)
+    }
+
+    let to_u = if signed { format("self as {}", u) } else { "self".to_string() }
+    let bits_u128 = if signed { format("(self as {}) as u128", u) } else { "self as u128".to_string() }
+    let b32: str = embed("templates/int/bodies/b32.txt")
+    let b33: str = embed("templates/int/bodies/b33.txt")
+    let b34: str = embed("templates/int/bodies/b34.txt")
+    let b35: str = embed("templates/int/bodies/b35.txt")
+    let b36: str = embed("templates/int/bodies/b36.txt")
+    let b37: str = embed("templates/int/bodies/b37.txt")
+    g.emit("count_ones(self): u32", "The number of 1 bits.", b32.replace("@bits_u128@", bits_u128.as_str()).as_str())
+    g.emit("count_zeros(self): u32", "The number of 0 bits.", b33)
+    g.emit(
+        "leading_zeros(self): u32",
+        "The number of 0 bits before the first 1 bit, from the top.",
+        b34.replace("@bits_u128@", bits_u128.as_str()).as_str(),
+    )
+    g.emit(
+        "trailing_zeros(self): u32",
+        "The number of 0 bits after the last 1 bit, from the bottom.",
+        b35.replace("@bits_u128@", bits_u128.as_str()).as_str(),
+    )
+    g.emit(
+        "rotate_left(self, n: u32): @t@",
+        "The bits rotated left by `n % bits` places.",
+        b36.replace("@to_u@", to_u.as_str()).as_str(),
+    )
+    g.emit(
+        "rotate_right(self, n: u32): @t@",
+        "The bits rotated right by `n % bits` places.",
+        b37.replace("@to_u@", to_u.as_str()).as_str(),
+    )
+
+    if nbytes == 1 {
+        let b38: str = embed("templates/int/bodies/b38.txt")
+        g.emit("swap_bytes(self): @t@", "The bytes in the opposite order. A type of one byte is unchanged.", b38)
+    } else {
+        let b39: str = embed("templates/int/bodies/b39.txt")
+        g.emit(
+            "swap_bytes(self): @t@",
+            "The bytes in the opposite order.",
+            b39.replace("@to_u@", to_u.as_str()).as_str(),
+        )
+    }
+    let b40: str = embed("templates/int/bodies/b40.txt")
+    g.emit("reverse_bits(self): @t@", "The bits in the opposite order.", b40.replace("@to_u@", to_u.as_str()).as_str())
+
+    if !signed {
+        let b41: str = embed("templates/int/bodies/b41.txt")
+        let b42: str = embed("templates/int/bodies/b42.txt")
+        let b43: str = embed("templates/int/bodies/b43.txt")
+        g.emit("is_power_of_two(self): bool", "Whether exactly one bit is set.", b41)
+        g.emit(
+            "checked_next_power_of_two(self): Option<@t@>",
+            "The smallest power of two that is at least `self`, or `None` when it does not fit.",
+            b42,
+        )
+        g.emit(
+            "next_power_of_two(self): @t@",
+            "The smallest power of two that is at least `self`. It panics when the result does not fit.",
+            b43,
+        )
+    }
+
+    // isqrt
+    let sqrt_base: str = embed("templates/int/sqrt_body.txt")
+    let self_as_u = if signed { format("self as {}", u) } else { "self".to_string() }
+    let tail_cast = if signed { format(" as {}", t) } else { String.new() }
+    let mut sqrt_text = replace_first(sqrt_base, "@cond_expr@", self_as_u.as_str())
+    sqrt_text = replace_first(sqrt_text.as_str(), "@cond_expr@", tail_cast.as_str())
+    sqrt_text = sqrt_text.replace("@arg@", format("{}", bits - 2).as_str())
+    let sqrt_body = if signed {
+        let wrapped: str = embed("templates/int/sqrt_body_s.txt")
+        wrapped.replace("@sqrt_body@", sqrt_text.as_str())
+    } else {
+        sqrt_text
+    }
+    let isqrt_doc = format(
+        "The integer square root: the greatest `r` with `r * r <= self`.{}",
+        if signed { " A negative `self` panics." } else { "" },
+    )
+    g.emit("isqrt(self): @t@", isqrt_doc.as_str(), sqrt_body.as_str())
+
+    let b45: str = embed("templates/int/bodies/b45.txt")
+    let b46: str = embed("templates/int/bodies/b46.txt")
+    let neg_note = if signed { " or negative" } else { "" }
+    g.emit(
+        "ilog2(self): u32",
+        format("The base 2 logarithm rounded down. A `self` that is 0{} panics.", neg_note).as_str(),
+        b45.replace("@arg@", format("{}", bits - 1).as_str()).as_str(),
+    )
+    g.emit(
+        "ilog10(self): u32",
+        format("The base 10 logarithm rounded down. A `self` that is 0{} panics.", neg_note).as_str(),
+        b46,
+    )
+
+    let b47: str = embed("templates/int/bodies/b47.txt")
+    let parse_doc = format(
+        "The number in the text in base `radix` (2 to 36; any other radix panics). {}Any failure (no digits, a character that is not a digit of the base, or a value out of range) is `ParseIntError.Invalid`.",
+        if signed { "An optional leading `-` is allowed. " } else { "" },
+    )
+    let signed_bool = if signed { "true" } else { "false" }
+    g.emit_sfn(
+        "parse_radix",
+        "s: str, radix: u32",
+        "Result<@t@, ParseIntError>",
+        parse_doc.as_str(),
+        b47.replace("@cond_expr@", signed_bool).as_str(),
+    )
+
+    let b48: str = embed("templates/int/bodies/b48.txt")
+    let to_string_args = if signed {
+        "self < 0, self.unsigned_abs() as u128, radix"
+    } else {
+        "false, self as u128, radix"
+    }
+    g.emit(
+        "to_string_radix(self, radix: u32): String",
+        "The number written in base `radix` (2 to 36, lowercase digits; any other radix panics), with a leading `-` when negative.",
+        b48.replace("@to_string_args@", to_string_args).as_str(),
+    )
+
+    let mut le_items_list = List<String>.new()
+    let mut be_items_list = List<String>.new()
+    let mut bi: i64 = 0
+    while bi < nbytes {
+        le_items_list.push(format("((v >> {}) & 255) as u8", 8 * bi))
+        be_items_list.push(format("((v >> {}) & 255) as u8", 8 * (nbytes - 1 - bi)))
+        bi = bi + 1
+    }
+    let le_items = array_literal(&le_items_list)
+    let be_items = array_literal(&be_items_list)
+    let b49: str = embed("templates/int/bodies/b49.txt")
+    let b50: str = embed("templates/int/bodies/b50.txt")
+    let b51: str = embed("templates/int/bodies/b51.txt")
+    g.emit(
+        "to_le_bytes(self): [u8; @nbytes@]",
+        "The bytes in little-endian order.",
+        b49.replace("@to_u@", to_u.as_str()).replace("@le_items@", le_items.as_str()).as_str(),
+    )
+    g.emit(
+        "to_be_bytes(self): [u8; @nbytes@]",
+        "The bytes in big-endian order.",
+        b50.replace("@to_u@", to_u.as_str()).replace("@be_items@", be_items.as_str()).as_str(),
+    )
+    g.emit(
+        "to_ne_bytes(self): [u8; @nbytes@]",
+        "The bytes in the byte order of the target, which is little-endian on every supported platform.",
+        b51,
+    )
+
+    let mut from_le_list = List<String>.new()
+    let mut from_be_list = List<String>.new()
+    if nbytes == 1 {
+        from_le_list.push(format("(b[0] as {}) << 0", u))
+        from_be_list.push(format("(b[0] as {}) << 0", u))
+    } else {
+        let mut fi: i64 = 0
+        while fi < nbytes {
+            from_le_list.push(format("((b[{}] as {}) << {})", fi, u, 8 * fi))
+            from_be_list.push(format("((b[{}] as {}) << {})", fi, u, 8 * (nbytes - 1 - fi)))
+            fi = fi + 1
+        }
+    }
+    let le_body = if signed {
+        format("{}\nv as {}", or_chain(&from_le_list, format("let v: {} = ", u).as_str()), t)
+    } else {
+        or_chain(&from_le_list, "")
+    }
+    let be_body = if signed {
+        format("{}\nv as {}", or_chain(&from_be_list, format("let v: {} = ", u).as_str()), t)
+    } else {
+        or_chain(&from_be_list, "")
+    }
+    g.emit_sfn(
+        "from_le_bytes",
+        "b: [u8; @nbytes@]",
+        "@t@",
+        "The value whose little-endian bytes are `b`.",
+        le_body.as_str(),
+    )
+    g.emit_sfn(
+        "from_be_bytes",
+        "b: [u8; @nbytes@]",
+        "@t@",
+        "The value whose big-endian bytes are `b`.",
+        be_body.as_str(),
+    )
+    let b54: str = embed("templates/int/bodies/b54.txt")
+    g.emit_sfn("from_ne_bytes", "b: [u8; @nbytes@]", "@t@", "The value whose native-endian bytes are `b`.", b54)
+
+    g.lines.join("\n")
+}
+
+/// `use m.{a, b}` -> (module, names); `use m.a` -> (module, [a]); anything else -> empty module.
+fn use_names(line: str): (String, List<String>) {
+    if !line.starts_with("use ") {
+        return (String.new(), List<String>.new())
+    }
+    let mut i: usize = 4
+    while i < line.len() {
+        let b = line.as_bytes()[i]
+        let ok = (b >= 97 && b <= 122) || b == 95
+        if !ok {
+            break
+        }
+        i = i + 1
+    }
+    if i == 4 || i >= line.len() || line.as_bytes()[i] != 46 {
+        return (String.new(), List<String>.new())
+    }
+    let module = line.get(4, i).unwrap().to_string()
+    let rest = line.get(i + 1, line.len()).unwrap()
+    let mut names = List<String>.new()
+    if rest.len() > 1 && rest.as_bytes()[0] == 123 && rest.as_bytes()[rest.len() - 1] == 125 {
+        let inner = rest.get(1, rest.len() - 1).unwrap()
+        for part in inner.split(",") {
+            names.push(part.trim().to_string())
+        }
+        return (module, names)
+    }
+    let mut j: usize = 0
+    while j < rest.len() {
+        let b = rest.as_bytes()[j]
+        let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+        if !ok {
+            break
+        }
+        j = j + 1
+    }
+    if j == 0 || j != rest.len() {
+        return (String.new(), List<String>.new())
+    }
+    names.push(rest.to_string())
+    (module, names)
+}
+
+fn merge_uses(header: str, current: str): String {
+    let mut modules = List<String>.new()
+    let mut names_list = List<List<String>>.new()
+    for line in current.split("\n") {
+        let (module, names) = use_names(line)
+        if module.len() == 0 {
+            continue
+        }
+        let mut at: i64 = -1
+        let mut k: usize = 0
+        while k < modules.len() {
+            if modules[k].as_str() == module.as_str() {
+                at = k as i64
+            }
+            k = k + 1
+        }
+        if at < 0 {
+            modules.push(module)
+            names_list.push(names)
+        } else {
+            for name in names.iter() {
+                if !names_list[at as usize].contains(&name) {
+                    names_list[at as usize].push(name.clone())
+                }
+            }
+        }
+    }
+    let header_lines = text_lines_of(header)
+    let mut uses = List<usize>.new()
+    let mut hi: usize = 0
+    while hi < header_lines.len() {
+        let (module, _) = use_names(header_lines[hi].as_str())
+        if module.len() > 0 {
+            uses.push(hi)
+        }
+        hi = hi + 1
+    }
+    if uses.is_empty() {
+        return header.to_string()
+    }
+    // have: the header's own names merged with the wanted ones.
+    let mut have_modules = List<String>.new()
+    let mut have_names = List<List<String>>.new()
+    for idx in uses.iter() {
+        let (module, names) = use_names(header_lines[idx].as_str())
+        have_modules.push(module)
+        have_names.push(names)
+    }
+    for wanted_idx in 0..modules.len() {
+        let module = modules[wanted_idx].clone()
+        let mut at: i64 = -1
+        let mut k: usize = 0
+        while k < have_modules.len() {
+            if have_modules[k].as_str() == module.as_str() {
+                at = k as i64
+            }
+            k = k + 1
+        }
+        if at < 0 {
+            have_modules.push(module)
+            have_names.push(names_list[wanted_idx].clone())
+        } else {
+            for name in names_list[wanted_idx].iter() {
+                if !have_names[at as usize].contains(&name) {
+                    have_names[at as usize].push(name.clone())
+                }
+            }
+        }
+    }
+    // Sort modules by name; names by (lowercase, original).
+    let mut order = List<usize>.new()
+    let mut oi: usize = 0
+    while oi < have_modules.len() {
+        order.push(oi)
+        oi = oi + 1
+    }
+    sort_indices_by_module(&mut order, &have_modules)
+    let mut rendered = List<String>.new()
+    for idx in order.iter() {
+        let names = sort_names(&have_names[idx])
+        if names.len() == 1 {
+            rendered.push(format("use {}.{}", have_modules[idx], names[0]))
+        } else {
+            rendered.push(format("use {}.{{{}}}", have_modules[idx], names.join(", ")))
+        }
+    }
+    let mut out = List<String>.new()
+    let mut li: usize = 0
+    while li < uses[0] {
+        out.push(header_lines[li].clone())
+        li = li + 1
+    }
+    for line in rendered.iter() {
+        out.push(line.clone())
+    }
+    li = uses[uses.len() - 1] + 1
+    while li < header_lines.len() {
+        out.push(header_lines[li].clone())
+        li = li + 1
+    }
+    out.join("\n")
+}
+
+fn sort_indices_by_module(order: &mut List<usize>, modules: &List<String>) {
+    let mut i: usize = 1
+    while i < order.len() {
+        let mut j = i
+        while j > 0 && modules[order[j - 1]].as_str() > modules[order[j]].as_str() {
+            let tmp = order[j - 1]
+            order[j - 1] = order[j]
+            order[j] = tmp
+            j = j - 1
+        }
+        i = i + 1
+    }
+}
+
+fn sort_names(names: &List<String>): List<String> {
+    let mut out = (*names).clone()
+    let mut i: usize = 1
+    while i < out.len() {
+        let mut j = i
+        while j > 0 {
+            let a = out[j - 1].clone()
+            let b = out[j].clone()
+            let la = a.to_ascii_lowercase()
+            let lb = b.to_ascii_lowercase()
+            let before = la.as_str() < lb.as_str() || (la.as_str() == lb.as_str() && a.as_str() < b.as_str())
+            if before {
+                break
+            }
+            out[j - 1] = b
+            out[j] = a
+            j = j - 1
+        }
+        i = i + 1
+    }
+    out
+}
+
+fn text_lines_of(text: str): List<String> {
+    let mut out = List<String>.new()
+    for part in text.split("\n") {
+        out.push(part.to_string())
+    }
+    out
+}
+
+fn int_out_path(): String {
+    format("{}/std/src/int.ct", repo_root())
+}
+
+/// The generated text of std/src/int.ct.
+fn render_int(): String {
+    let header_embed: str = embed("templates/int/header.txt")
+    let out_path = int_out_path()
+    let current = if is_file(out_path.as_str()) { read_text(out_path.as_str()) } else { String.new() }
+    let marker_at = find_str_from(current.as_str(), format("{}\n", TESTS_MARKER).as_str(), 0)
+    let header = if marker_at >= 0 { merge_uses(header_embed, current.as_str()) } else { header_embed.to_string() }
+    let mut parts = List<String>.new()
+    for spec in [
+        ("i8", 8, true),
+        ("i16", 16, true),
+        ("i32", 32, true),
+        ("i64", 64, true),
+        ("i128", 128, true),
+        ("isize", 64, true),
+        ("u8", 8, false),
+        ("u16", 16, false),
+        ("u32", 32, false),
+        ("u64", 64, false),
+        ("u128", 128, false),
+        ("usize", 64, false),
+    ] {
+        parts.push(gen_int_type(spec.0, spec.1 as i64, spec.2))
+    }
+    let mut text = format("{}\n{}", header, parts.join("\n"))
+    if marker_at >= 0 {
+        text.push_str("\n")
+        text.push_str(current.get(marker_at as usize, current.len()).unwrap())
+    }
+    text
+}
+
+fn find_str_from(text: str, needle: str, from: usize): i64 {
+    match text.get(from, text.len()).unwrap().find_str(needle) {
+        Option.Some(off) => (from + off) as i64,
+        Option.None => -1,
+    }
+}
+
+/// `gen_int_std [--check]` (issue #704): rewrite std/src/int.ct, or only verify it.
+fn gen_int_std(args: &List<String>): i32 {
+    let rendered = render_int()
+    let out_path = int_out_path()
+    let mut check_only = false
+    for arg in args.iter() {
+        if arg.as_str() == "--check" {
+            check_only = true
+        }
+    }
+    if check_only {
+        let current = if is_file(out_path.as_str()) { read_text(out_path.as_str()) } else { String.new() }
+        if current.as_str() != rendered.as_str() {
+            eprintln("std/src/int.ct is out of date: run carrot_test_driver gen_int_std")
+            return 1
+        }
+        println("std/src/int.ct is up to date.")
+        return 0
+    }
+    write_bytes(out_path.as_str(), rendered.as_bytes().to_list().as_slice())
+    println("wrote {}", out_path)
+    0
+}

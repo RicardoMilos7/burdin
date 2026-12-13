@@ -141,8 +141,8 @@ Rules:
 
 Tests: `m20_const/const_if_platform.ct`, `const_target_values.ct`, `const_target_facts.ct`, `build_debug_on.ct`,
 `build_debug_off.ct`, `build_profile_dev.ct`, `build_profile_release.ct`, `build_profile_test.ct`,
-`target_fact_misuse.ct`, `suggest_target_fact_call.ct`; `tests/check_cross.py` (XC2);
-`s3_bench/build_profile_bench.ct`; `tests/check_profiles.py` (a custom profile); `tests/check_features.py` (the
+`target_fact_misuse.ct`, `suggest_target_fact_call.ct`; `carrot_test_driver check_cross` (XC2);
+`s3_bench/build_profile_bench.ct`; `carrot_test_driver check_profiles` (a custom profile); `carrot_test_driver check_features` (the
 `features` constants).
 
 ## CE5. Reflection loops

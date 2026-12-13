@@ -4,7 +4,7 @@ Every Carrot diagnostic carries a code from the registry in [`tests/README.md`](
 This page explains each code, shows a program that triggers it, and says how to fix it. Errors stop compilation;
 E0215 is a warning and does not.
 
-The page and its examples are checked by `tests/check_error_docs.py` in CI: the codes must match the registry
+The page and its examples are checked by `carrot_test_driver check_error_docs` in CI: the codes must match the registry
 exactly, every `carrot` snippet below is a complete program that the check compiles and expects to fail with
 exactly the marked diagnostics, and `carrot explain <code>` (which reads this page) must print every entry. The
 `//~ E0000` comment at the end of a line marks the line the diagnostic is reported on. An example marked
