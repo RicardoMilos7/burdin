@@ -333,7 +333,7 @@ jobs:
       # diagnostics, private items, the JSON schema, the coverage report, and the output directory.
       - name: Check carrot doc
         if: matrix.part == 'tools-lang'
-        run: python3 tests/check_doc.py
+        run: target/carrot_test_driver check_doc
 
       # The standard library's documentation (issue #938): every public item documented and given an example,
       # and every example compiled and run.
@@ -984,7 +984,7 @@ jobs:
       # diagnostics, private items, the JSON schema, the coverage report, and the output directory.
       - name: Check carrot doc
         if: matrix.part == 'tools-lang'
-        run: python3 tests/check_doc.py
+        run: target/carrot_test_driver check_doc
 
       # The standard library's documentation (issue #938): every public item documented and given an example,
       # and every example compiled and run.
@@ -1703,7 +1703,7 @@ jobs:
 
       - name: Check carrot doc
         if: matrix.part == 'tools-lang'
-        run: python tests/check_doc.py
+        run: target/carrot_test_driver check_doc
 
       # The standard library's documentation (issue #938): every public item documented and given an example,
       # and every example compiled and run.

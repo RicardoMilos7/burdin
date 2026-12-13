@@ -529,7 +529,7 @@ example is an ordinary program with no dispatcher to return an error.
 | Doc tests: extraction, wrapping, hoisting, and the line-true padding | `tests/runner/doctests/`, unit tests in `crates/carrot_driver/src/test_runner/doc_tests.rs` |
 | Doc tests: a failure reports the doc comment's file and line (#650) | `tests/check_test_runner.py` (`tests/runner/doctests/`) |
 | Doc-test attributes: `ignore`, `no_run`, `should_panic`, `compile_fail`, `compile_fail E0003`, unknown warns (#651) | `tests/runner/doctests/`, unit tests in `doc_tests.rs` |
-| Hidden `# ` setup lines are compiled and hidden (#652) | `crates/carrot_doc/src/markdown.rs` (unit tests), `tests/doc/geometry`, `tests/check_doc.py`, `tests/check_test_runner.py` |
+| Hidden `# ` setup lines are compiled and hidden (#652) | `crates/carrot_doc/src/markdown.rs` (unit tests), `tests/doc/geometry`, `carrot_test_driver check_doc`, `tests/check_test_runner.py` |
 | Doc tests: `--doc`, one-file targets, a package without an importable root | `tests/runner/doctest_one.ct`, `tests/runner/doctests-bin/`, `tests/check_test_runner.py` |
 | The `carrot doc` fixture's example runs green | `tests/check_test_runner.py` (the `tests/doc/geometry` doc test) |
 | Snapshots: file and inline matches, a changed and a missing snapshot with a diff and a `.snap.new`, `--review`, `--bless` rewriting a file and an inline literal, and a stale snapshot (SN1-SN8, #616) | `tests/runner/snapshots/`, `tests/check_test_runner.py`, unit tests in `crates/carrot_driver/src/test_runner/snapshots.rs` |

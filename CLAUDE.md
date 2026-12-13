@@ -160,7 +160,7 @@ target/carrot_test_driver check_lint              check `carrot lint`: the docum
 target/carrot_test_driver check_fix               check `carrot fix`: suggestions, rounds, conflicts, the dirty tree, and `--migrate`
 target/carrot_test_driver check_ssr               check `carrot ssr`: patterns, type constraints, resolution, search, and skipped matches
 target/carrot_test_driver check_refactor          check `carrot refactor`: every refactoring and its refusal
-python3 tests/check_doc.py               check `carrot doc`: the site and its golden pages, links, JSON, coverage, and the output rules
+target/carrot_test_driver check_doc               check `carrot doc`: the site and its golden pages, links, JSON, coverage, and the output rules
 target/carrot_test_driver check_fmt               check `carrot fmt`: golden outputs, idempotence, --check, --stdin, --range, grouping
 target/carrot_test_driver check_sanitizers        check `--sanitize`: one program per bug class under tests/sanitize/
                                          (needs clang and compiler-rt)

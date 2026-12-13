@@ -56,6 +56,7 @@ use checks6.{check_bincode, check_cbor, check_collections, check_msgpack}
 use checks60.check_regex
 use checks61.check_check
 use checks62.check_lint
+use checks63.check_doc
 use checks7.{check_datetime, check_dotenv, check_ini, check_log}
 use checks8.{check_charset, check_rand, check_tempfile, check_uuid}
 use checks9.{check_json, check_protobuf}
@@ -392,6 +393,9 @@ fn dispatch(name: str, args: &List<String>): i32 {
     }
     if name == "check_lint" {
         return check_lint(args)
+    }
+    if name == "check_doc" {
+        return check_doc(args)
     }
     eprintln("unknown check: {}", name)
     let script = format("{}/tests/{}.py", repo_root(), name)

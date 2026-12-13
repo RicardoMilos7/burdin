@@ -61,7 +61,7 @@ target/carrot_test_driver check_testing_features  check testing enhancements (#1
 target/carrot_test_driver check_source_tests      run the `test` items in std/src and packages/*/src (--release too), in copies
 target/carrot_test_driver check_lint              check `carrot lint`: the documented lints, the fixtures in tests/lint, `--fix`, levels, the manifest, and
                                          that std and every official package lint clean
-python3 tests/check_doc.py               check `carrot doc`: the site and its golden pages, links and their diagnostics, JSON, coverage, and output
+target/carrot_test_driver check_doc               check `carrot doc`: the site and its golden pages, links and their diagnostics, JSON, coverage, and output
 target/carrot_test_driver check_fmt               check `carrot fmt`: golden outputs, idempotence, --check, --stdin, --range, grouping
 target/carrot_test_driver check_build_scripts     check build-script caching, declared inputs, `--emit-deps`, and `bindgen`
 target/carrot_test_driver check_bindgen           check `carrot bindgen`: golden modules, compiled and run, wrappers, `--export`, and E0263

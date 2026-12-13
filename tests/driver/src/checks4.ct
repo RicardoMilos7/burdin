@@ -620,7 +620,7 @@ fn check_ci(_args: &List<String>): i32 {
         "carrot_test_driver check_fix",
         "carrot_test_driver check_ssr",
         "carrot_test_driver check_refactor",
-        "tests/check_doc.py",
+        "carrot_test_driver check_doc",
         "carrot_test_driver check_std_docs",
         "carrot_test_driver check_check",
         "carrot_test_driver check_inspect",
@@ -896,7 +896,7 @@ fn check_ci(_args: &List<String>): i32 {
     check_script(
         &mut problems,
         root.as_str(),
-        "tests/check_doc.py",
+        "tests/driver/src/checks63.ct",
         &List<String>.from(
             [
                 "--output-format".to_string(),
@@ -1152,7 +1152,6 @@ fn same_string_lists(a: &List<String>, b: &List<String>): bool {
 fn check_scripts_exist(problems: &mut List<String>, root: str) {
     let executable_scripts = [
         "tests/check_test_runner.py",
-        "tests/check_doc.py",
         "tests/check_release.py",
         "tests/check_toolchain.py",
         "tests/build_release.py",

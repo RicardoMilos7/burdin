@@ -9,10 +9,10 @@ and depends only on `carrot_diag` and `carrot_syntax`; the driver (`crates/carro
 package, prints the diagnostics, and writes the files. It does not run the type checker over the API it documents, and
 it is not part of `carrot build` or `carrot test`.
 
-Every behavior below is covered by `tests/check_doc.py`, which runs the fixtures under `tests/doc/` and compares the
+Every behavior below is covered by `carrot_test_driver check_doc`, which runs the fixtures under `tests/doc/` and compares the
 output with the golden files under `tests/doc/expect/`. A fixture is a `.ct` file or a package directory; its `//~`
 markers name the exact diagnostics, by line, that must be reported, and its `//% args:` line sets the command line.
-`python3 tests/check_doc.py --update` rewrites the golden files. The unit tests in `crates/carrot_syntax/src/docs.rs`
+`target/carrot_test_driver check_doc --update` rewrites the golden files. The unit tests in `crates/carrot_syntax/src/docs.rs`
 (which comment belongs to which declaration) and `crates/carrot_doc/src/tests.rs` (Markdown, links, signatures) cover
 the pieces that are easier to check in isolation.
 

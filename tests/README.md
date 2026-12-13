@@ -1015,7 +1015,7 @@ illustrative fragment, the `Drop` declaration with `...`, is marked as such in d
   `run_tests.py`).
 - **`carrot doc` has two codes of its own.** `D0001` (an intra-doc link that names nothing) and `D0002` (a link to a
   `priv` item) are warnings the documentation generator reports, and neither is part of the `E` registry or the lint
-  codes; the fixtures under `tests/doc/links/` mark them with `//~ D0001`, and `tests/check_doc.py` (not
+  codes; the fixtures under `tests/doc/links/` mark them with `//~ D0001`, and `carrot_test_driver check_doc` (not
   `run_tests.py`) runs them. The JSON schema version is `format_version: 1`.
 
 ### Errors and testing
