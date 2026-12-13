@@ -307,14 +307,16 @@ priv fn expire_timers(r: CPtr<Reactor>) {
         __mutex_unlock((*r).lock)
         while !due.is_null() {
             let next = (*due).next
-            if (*due).fd >= 0 {
-                __io_unwatch((*r).io, (*due).fd)
+            let fd = (*due).fd
+            let waiter = (*due).waiter
+            if fd >= 0 {
+                __io_unwatch((*r).io, fd)
             }
             sched_lock()
-            waiter_notify((*due).waiter)
-            if (*due).fd == -2 {
+            if fd == -2 {
                 (*due).kind = 1
             }
+            waiter_notify(waiter)
             sched_unlock()
             due = next
         }
