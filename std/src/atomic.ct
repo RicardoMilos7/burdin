@@ -12,6 +12,8 @@
 // by borrowing it in a scope (`task.scope`) or by putting it in a `Shared` (`Shared.new(AtomicUsize.new(0))`).
 
 use marker.{Send, Sync}
+use mem.drop
+use sync.Shared
 
 /// A flag that tasks and threads can read and write without a lock.
 ///
@@ -1239,3 +1241,187 @@ AtomicUsize : Drop {
 unsafe AtomicUsize : Send {}
 
 unsafe AtomicUsize : Sync {}
+
+priv struct AtomicPtrCell<T> {
+    lock: u32,
+    value: Option<Shared<T>>,
+}
+
+priv fn opt_shared_eq<T>(a: &Option<Shared<T>>, b: &Option<Shared<T>>): bool {
+    match *a {
+        Option.None => match *b {
+            Option.None => true,
+            Option.Some(_) => false,
+        }
+        Option.Some(sa) => match *b {
+            Option.None => false,
+            Option.Some(sb) => Shared<T>.ptr_eq(&sa, &sb),
+        }
+    }
+}
+
+/// An atomic cell holding an optional `Shared<T>` pointer (`spec/shared.md`, SH7).
+///
+/// `load` returns a cloned `Shared<T>` handle so the referenced value stays alive as long as the caller holds the
+/// returned handle, even if another thread concurrently calls `store`, `swap`, or `compare_exchange`. `store` drops
+/// the replaced `Shared<T>`; `swap` and a successful `compare_exchange` return the previous `Option<Shared<T>>` to the
+/// caller, who owns and drops it. Every operation is sequentially consistent.
+///
+/// ```
+/// let p = AtomicPtr.new(Option.Some(Shared.new(10)))
+/// let cur = p.load()
+/// assert_eq(*cur.unwrap().get(), 10)
+/// let old = p.swap(Option.Some(Shared.new(20)))
+/// assert_eq(*old.unwrap().get(), 10)
+/// assert_eq(*p.load().unwrap().get(), 20)
+/// ```
+struct AtomicPtr<T> {
+    cell: CPtr<AtomicPtrCell<T>>,
+}
+
+AtomicPtr<T> {
+    /// A new atomic pointer holding `value`.
+    ///
+    /// ```
+    /// let p = AtomicPtr.new(Option.Some(Shared.new(7)))
+    /// assert_eq(*p.load().unwrap().get(), 7)
+    /// ```
+    fn new(value: Option<Shared<T>>): AtomicPtr<T> {
+        unsafe {
+            let cell = __alloc(AtomicPtrCell<T>.size(), 8) as CPtr<AtomicPtrCell<T>>
+            __atomic_store_u32(&(*cell).lock as CPtr<u32>, 0)
+            __write(&(*cell).value as CPtr<Option<Shared<T>>>, value)
+            AtomicPtr { cell: cell }
+        }
+    }
+
+    /// A new atomic pointer holding `Option.None`.
+    ///
+    /// ```
+    /// let p = AtomicPtr<i32>.null()
+    /// assert(p.load().is_none())
+    /// ```
+    fn null(): AtomicPtr<T> {
+        AtomicPtr<T>.new(Option<Shared<T>>.None)
+    }
+
+    /// Clones and returns the current `Option<Shared<T>>` handle.
+    ///
+    /// ```
+    /// let p = AtomicPtr.new(Option.Some(Shared.new(3)))
+    /// assert_eq(*p.load().unwrap().get(), 3)
+    /// ```
+    fn load(&self): Option<Shared<T>> {
+        unsafe {
+            let lock = &(*self.cell).lock as CPtr<u32>
+            while __atomic_cas_u32(lock, 0, 1) != 0 {
+                __thread_yield()
+            }
+            let slot = &(*self.cell).value as CPtr<Option<Shared<T>>>
+            let out = match __read(slot) {
+                Option.Some(s) => {
+                    let cloned = s.clone()
+                    __write(slot, Option.Some(s))
+                    Option.Some(cloned)
+                }
+                Option.None => {
+                    __write(slot, Option.None)
+                    Option.None
+                }
+            }
+            __atomic_store_u32(lock, 0)
+            out
+        }
+    }
+
+    /// Replaces the stored handle with `value` and drops the previous handle.
+    ///
+    /// ```
+    /// let p = AtomicPtr<i32>.null()
+    /// p.store(Option.Some(Shared.new(5)))
+    /// assert_eq(*p.load().unwrap().get(), 5)
+    /// ```
+    fn store(&self, value: Option<Shared<T>>) {
+        let _old = self.swap(value)
+    }
+
+    /// Replaces the stored handle with `value` and returns the previous handle.
+    ///
+    /// ```
+    /// let p = AtomicPtr.new(Option.Some(Shared.new(1)))
+    /// let old = p.swap(Option.Some(Shared.new(2)))
+    /// assert_eq(*old.unwrap().get(), 1)
+    /// assert_eq(*p.load().unwrap().get(), 2)
+    /// ```
+    fn swap(&self, value: Option<Shared<T>>): Option<Shared<T>> {
+        unsafe {
+            let lock = &(*self.cell).lock as CPtr<u32>
+            while __atomic_cas_u32(lock, 0, 1) != 0 {
+                __thread_yield()
+            }
+            let slot = &(*self.cell).value as CPtr<Option<Shared<T>>>
+            let old = __read(slot)
+            __write(slot, value)
+            __atomic_store_u32(lock, 0)
+            old
+        }
+    }
+
+    /// Replaces the stored handle with `new` if it points to the same `Shared` allocation as `current` (or both are
+    /// `None`). Returns `Ok(old)` with the replaced handle on success, or `Err(actual)` with a clone of the current
+    /// handle on mismatch.
+    ///
+    /// ```
+    /// let a = Shared.new(1)
+    /// let b = Shared.new(2)
+    /// let p = AtomicPtr.new(Option.Some(a.clone()))
+    /// let cur = Option.Some(a)
+    /// assert(p.compare_exchange(&cur, Option.Some(b)).is_ok())
+    /// assert_eq(*p.load().unwrap().get(), 2)
+    /// ```
+    fn compare_exchange(
+        &self,
+        current: &Option<Shared<T>>,
+        new: Option<Shared<T>>,
+    ): Result<Option<Shared<T>>, Option<Shared<T>>> {
+        unsafe {
+            let lock = &(*self.cell).lock as CPtr<u32>
+            while __atomic_cas_u32(lock, 0, 1) != 0 {
+                __thread_yield()
+            }
+            let slot = &(*self.cell).value as CPtr<Option<Shared<T>>>
+            if opt_shared_eq(&(*self.cell).value, current) {
+                let old = __read(slot)
+                __write(slot, new)
+                __atomic_store_u32(lock, 0)
+                return Result.Ok(old)
+            }
+            let actual = match __read(slot) {
+                Option.Some(s) => {
+                    let cloned = s.clone()
+                    __write(slot, Option.Some(s))
+                    Option.Some(cloned)
+                }
+                Option.None => {
+                    __write(slot, Option.None)
+                    Option.None
+                }
+            }
+            __atomic_store_u32(lock, 0)
+            Result.Err(actual)
+        }
+    }
+}
+
+AtomicPtr<T> : Drop {
+    fn drop(&mut self) {
+        unsafe {
+            drop(__read(&(*self.cell).value as CPtr<Option<Shared<T>>>))
+            __dealloc(self.cell as CPtr<u8>, AtomicPtrCell<T>.size(), 8)
+        }
+    }
+}
+
+unsafe AtomicPtr<T> : Send where T: Send + Sync {}
+
+unsafe AtomicPtr<T> : Sync where T: Send + Sync {}

@@ -37,6 +37,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             RtOp::MutexFree => "carrot_rt_mutex_free",
             RtOp::CondNew => "carrot_rt_cond_new",
             RtOp::CondWait => "carrot_rt_cond_wait",
+            RtOp::CondWaitTimeout => "carrot_rt_cond_wait_timeout",
             RtOp::CondSignal => "carrot_rt_cond_signal",
             RtOp::CondBroadcast => "carrot_rt_cond_broadcast",
             RtOp::CondFree => "carrot_rt_cond_free",
