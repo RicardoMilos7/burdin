@@ -118,6 +118,11 @@ Rational {
         self.num.is_negative()
     }
 
+    /// Whether this value is strictly greater than zero.
+    fn is_positive(&self): bool {
+        self.num > BigInt.zero()
+    }
+
     /// -1, 0, or 1.
     fn signum(&self): i32 {
         self.num.signum()
@@ -187,6 +192,142 @@ Rational {
     /// `self - self.trunc()`, with the sign of `self`.
     fn fract(&self): Rational {
         *self - Rational.from_integer(self.trunc())
+    }
+
+    /// The smaller of this value and `other`.
+    fn min(&self, other: &Rational): Rational {
+        if *self <= *other {
+            (*self).clone()
+        } else {
+            (*other).clone()
+        }
+    }
+
+    /// The larger of this value and `other`.
+    fn max(&self, other: &Rational): Rational {
+        if *self >= *other {
+            (*self).clone()
+        } else {
+            (*other).clone()
+        }
+    }
+
+    /// This value limited to the inclusive interval `[lower, upper]`; panics when `lower > upper`.
+    fn clamp(&self, lower: &Rational, upper: &Rational): Rational {
+        if *lower > *upper {
+            panic("Rational.clamp: lower bound exceeds upper bound")
+        }
+        self.max(lower).min(upper)
+    }
+
+    /// The closest rational whose positive denominator is at most `max_denominator`.
+    ///
+    /// Uses the continued-fraction convergents and the final semiconvergent, matching Python's
+    /// `Fraction.limit_denominator`. A bound of zero panics because no rational has that denominator.
+    fn limit_denominator(&self, max_denominator: &BigUint): Rational {
+        if max_denominator.is_zero() {
+            panic("Rational.limit_denominator: maximum denominator must be positive")
+        }
+        if self.den <= *max_denominator {
+            return (*self).clone()
+        }
+
+        let negative = self.num.is_negative()
+        let mut n = self.num.magnitude()
+        let mut d = self.den.clone()
+        let mut p0 = BigUint.zero()
+        let mut q0 = BigUint.one()
+        let mut p1 = BigUint.one()
+        let mut q1 = BigUint.zero()
+        loop {
+            if d.is_zero() {
+                break
+            }
+            let a = n / d
+            let q2 = q0 + a * q1
+            if q2 > *max_denominator {
+                break
+            }
+            let p2 = p0 + a * p1
+            p0 = p1
+            p1 = p2
+            q0 = q1
+            q1 = q2
+            let r = n % d
+            n = d
+            d = r
+        }
+
+        // The first fraction is the last admissible semiconvergent. The second is the last full convergent.
+        let k = (*max_denominator - q0) / q1
+        let p_a = p0 + k * p1
+        let q_a = q0 + k * q1
+        let p_b = p1
+        let q_b = q1
+        let a = Rational
+            .new(
+                BigInt.from_sign_magnitude(negative, p_a),
+                BigInt.from_biguint(q_a),
+            )
+            .unwrap()
+        let b = Rational
+            .new(
+                BigInt.from_sign_magnitude(negative, p_b),
+                BigInt.from_biguint(q_b),
+            )
+            .unwrap()
+        if (*self - a).abs() <= (*self - b).abs() {
+            a
+        } else {
+            b
+        }
+    }
+
+    /// The canonical simple continued fraction, with a possibly signed first term and positive later terms.
+    fn continued_fraction(&self): List<BigInt> {
+        let mut terms = List<BigInt>.new()
+        let mut n = self.num.clone()
+        let mut d = BigInt.from_biguint(self.den.clone())
+        loop {
+            let a = n.div_floor(&d)
+            terms.push(a.clone())
+            let r = n - a * d
+            if r.is_zero() {
+                break
+            }
+            n = d
+            d = r
+        }
+        terms
+    }
+
+    /// Builds a rational from a simple continued fraction, or `None` for an empty or noncanonical sequence.
+    ///
+    /// The first term may have either sign; later terms must be positive.
+    fn from_continued_fraction(terms: [BigInt]): Option<Rational> {
+        if terms.is_empty() {
+            return Option.None
+        }
+        for i in 1..terms.len() {
+            if terms[i] <= BigInt.zero() {
+                return Option.None
+            }
+        }
+        let mut p0 = BigInt.zero()
+        let mut p1 = BigInt.one()
+        let mut q0 = BigInt.one()
+        let mut q1 = BigInt.zero()
+        let mut i: usize = 0
+        while i < terms.len() {
+            let p = terms[i] * p1 + p0
+            let q = terms[i] * q1 + q0
+            p0 = p1
+            p1 = p
+            q0 = q1
+            q1 = q
+            i = i + 1
+        }
+        Rational.new(p1, q1)
     }
 
     /// The nearest `f64` (ties to even) for a value in the normal range; a value far below `f64.MIN_POSITIVE` may

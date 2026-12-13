@@ -465,6 +465,119 @@ BigUint {
         }
     }
 
+    /// The integer cube root, rounded down.
+    fn cbrt(&self): BigUint {
+        self.nth_root(3)
+    }
+
+    /// The greatest `e` such that `2^e <= self`, or `None` for zero.
+    fn ilog2(&self): Option<u32> {
+        if self.is_zero() {
+            Option.None
+        } else {
+            Option.Some((self.bits() - 1) as u32)
+        }
+    }
+
+    /// The greatest `e` such that `10^e <= self`, or `None` for zero.
+    fn ilog10(&self): Option<u32> {
+        if self.is_zero() {
+            return Option.None
+        }
+        Option.Some((self.to_str_radix(10).len() - 1) as u32)
+    }
+
+    /// `n!`, with the empty product `0!` equal to one.
+    fn factorial(n: u32): BigUint {
+        let mut out = BigUint.one()
+        let mut i: u32 = 2
+        while i <= n {
+            out = out * BigUint.from_u64(i as u64)
+            if i == n {
+                break
+            }
+            i = i + 1
+        }
+        out
+    }
+
+    /// The binomial coefficient `n choose k`, or zero when `k > n`.
+    fn binomial(n: u32, k: u32): BigUint {
+        if k > n {
+            return BigUint.zero()
+        }
+        let count = if k < n - k { k } else { n - k }
+        let mut out = BigUint.one()
+        let mut i: u32 = 1
+        while i <= count {
+            // This order keeps each division exact and avoids constructing n!.
+            out = (out * BigUint.from_u64((n - count + i) as u64)) / BigUint.from_u64(i as u64)
+            if i == count {
+                break
+            }
+            i = i + 1
+        }
+        out
+    }
+
+    /// Alias for `binomial(n, k)`.
+    fn comb(n: u32, k: u32): BigUint {
+        BigUint.binomial(n, k)
+    }
+
+    /// Miller-Rabin probable-prime test using `rounds` deterministic witnesses starting at 2.
+    ///
+    /// Zero and one are not prime; two and three are prime. Each witness pass rejects composites but cannot prove
+    /// primality for arbitrary-size values.
+    fn is_probable_prime(&self, rounds: u32): bool {
+        let two = BigUint.from_u64(2)
+        let three = BigUint.from_u64(3)
+        if *self < two {
+            return false
+        }
+        if *self == two || *self == three {
+            return true
+        }
+        if self.is_even() {
+            return false
+        }
+        let n_minus_one = *self - BigUint.one()
+        let mut d = n_minus_one.clone()
+        let mut shifts: u32 = 0
+        while d.is_even() {
+            d = d.shr(1)
+            shifts = shifts + 1
+        }
+        let witness_count = rounds
+        let mut i: u32 = 0
+        while i < witness_count {
+            let mut a = BigUint.from_u64(2 + i as u64)
+            if a >= n_minus_one {
+                a = a % (n_minus_one - BigUint.one()) + two
+            }
+            let mut x = a.mod_pow(&d, self)
+            if x.is_one() || x == n_minus_one {
+                i = i + 1
+                continue
+            }
+            let mut j: u32 = 1
+            let mut passed = false
+            while j < shifts {
+                x = (x.clone() * x) % *self
+                if x == n_minus_one {
+                    passed = true
+                    break
+                }
+                j = j + 1
+            }
+            if !passed {
+                return false
+            }
+            i = i + 1
+        }
+        true
+    }
+
     /// Parses decimal digits (no sign).
     ///
     /// ```
