@@ -1,6 +1,6 @@
 // The known-answer runner behind carrot_test_driver check_bignum (issue #568): `bignumkat <mode> <fixture>`.
 //
-// A fixture line is `name|op|arguments...|expected` (tests/bignum/regenerate.py says what each op takes). The modes
+// A fixture line is `name|op|arguments...|expected` (carrot_test_driver regen_bignum says what each op takes). The modes
 // are `uint` (biguint.kat), `int` (bigint.kat), `rat` (rational.kat), `dec` (decimal.kat), and `bdec`
 // (bigdecimal.kat). Every argument is read with the package's own parser and every result is printed as text, so a
 // case passes when the text is exactly the expected one. For each line the runner prints `name: ok` or

@@ -61,6 +61,7 @@ use checks64.check_toolchain
 use checks65.check_test_runner
 use checks66.check_release
 use checks67.{regen_tls, regen_uuid, regen_x509}
+use checks68.{regen_bignum, regen_crypto}
 use checks7.{check_datetime, check_dotenv, check_ini, check_log}
 use checks8.{check_charset, check_rand, check_tempfile, check_uuid}
 use checks9.{check_json, check_protobuf}
@@ -418,6 +419,12 @@ fn dispatch(name: str, args: &List<String>): i32 {
     }
     if name == "regen_x509" {
         return regen_x509(args)
+    }
+    if name == "regen_crypto" {
+        return regen_crypto(args)
+    }
+    if name == "regen_bignum" {
+        return regen_bignum(args)
     }
     eprintln("unknown check: {}", name)
     let script = format("{}/tests/{}.py", repo_root(), name)

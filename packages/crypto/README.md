@@ -25,7 +25,7 @@ let plain = chacha20_poly1305_open(key.as_slice(), nonce.as_slice(), "header".as
 The issue asked to decide native versus a C library. Every algorithm here is written in Carrot. Reasons: the package
 then works on every platform the compiler does with no system library to find or link (OpenSSL is not on Windows
 by default); it needs no `unsafe` and no FFI; the code is ordinary Carrot that the checker, the formatter, and the
-test runner see; and a known-answer test against OpenSSL (through Python, in `tests/crypto/regenerate.py`) gives an
+test runner see; and a known-answer test against OpenSSL (through Python, in `carrot_test_driver regen_crypto`) gives an
 independent oracle. The price is speed (see Performance) and the absence of hardware instructions (AES-NI, SHA
 extensions). A program that needs those can bind OpenSSL or libsodium through `carrot bindgen`.
 
@@ -146,6 +146,6 @@ auth protocols build on this package and belong in a later one.
 ## Tests
 
 `tests/crypto/` holds about 500 known-answer vectors, each either published (RFC 4231, 5869, 6070, 7748, 8032, 8439,
-FIPS 180, 197, and 202, NIST SP 800-38A and 800-38D) or produced by OpenSSL; `tests/crypto/regenerate.py` writes them
+FIPS 180, 197, and 202, NIST SP 800-38A and 800-38D) or produced by OpenSSL; `carrot_test_driver regen_crypto` writes them
 and asserts the published ones. `carrot_test_driver check_crypto` runs them through the package, and the `test` items in
 `src/` run the calls a program makes (`carrot_test_driver check_source_tests`).

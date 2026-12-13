@@ -1,4 +1,6 @@
-#!/usr/bin/env python3
+# Embedded oracle for `regen_crypto` (issue #1446): the tests/crypto/regenerate.py generator,
+# computing every vector with OpenSSL through Python's hashlib/hmac/cryptography so the fixtures
+# stay independent of the Carrot crypto package. argv[1] is the tests/crypto directory.
 """Regenerates the known-answer fixtures under tests/crypto/ (stage 3, issue #266; spec/crypto.md).
 
 Not part of CI: it needs the `cryptography` package, and the fixtures are committed. It exists so every vector has a
@@ -16,6 +18,7 @@ Run it from the repository root: python3 tests/crypto/regenerate.py
 """
 
 import hashlib
+import sys
 import hmac as hmac_mod
 import shutil
 from pathlib import Path
@@ -27,7 +30,7 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(sys.argv[1])
 
 
 def hx(b: bytes) -> str:

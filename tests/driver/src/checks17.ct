@@ -18,6 +18,7 @@ use harness.{
     strip_cr,
     temp_dir,
     text_lines,
+    which,
     write_text,
 }
 use pkgcheck.PackageCheck
@@ -403,8 +404,8 @@ fn bytes_of(text: str): List<u8> {
 
 // ---- check_bignum --------------------------------------------------------------------------------
 
-/// `check_bignum` (issue #568-era fixture check). The regenerate.py --check half is not ported yet
-/// (it recomputes the fixtures with Python's exact rationals); everything else is.
+/// `check_bignum` (issue #568-era fixture check). The fixture-regeneration half runs the embedded
+/// oracle snippet (`programs/bignum_gen.txt`, Python's exact rationals) with `--check`.
 fn check_bignum(_args: &List<String>): i32 {
     let root = repo_root()
     let fixtures = format("{}/tests/bignum", root)
@@ -463,6 +464,33 @@ fn check_bignum(_args: &List<String>): i32 {
         is_file(readme.as_str()) && read_text(readme.as_str()).contains("use bignum"),
         "packages/bignum/README.md is missing or does not show `use bignum`",
     )
+    {
+        let mut python = which("python3")
+        if python.len() == 0 {
+            python = which("python")
+        }
+        if python.len() == 0 {
+            c.check(false, "tests/bignum fixtures are out of date: no python3 on PATH to run the bignum oracle snippet")
+        } else {
+            let holder = temp_dir()
+            let script_path = format("{}/bignum_gen.py", holder.path().to_string())
+            let snippet: str = embed("programs/bignum_gen.txt")
+            write_text(script_path.as_str(), snippet)
+            let result = run_command(
+                python.as_str(),
+                &List<String>.from([script_path, fixtures.clone(), "--check".to_string()]),
+                root.as_str(),
+                &List<String>.new(),
+                "",
+                1800,
+            )
+            let out_text = head_text(strip_cr(result.stdout.as_str()).trim(), 300)
+            c.check(
+                result.code == Option.Some(0),
+                format("tests/bignum fixtures are out of date: {}", out_text).as_str(),
+            )
+        }
+    }
     let known_names = ["biguint.kat", "bigint.kat", "rational.kat", "decimal.kat", "bigdecimal.kat"]
     let mut on_disk = List<String>.new()
     match fs.read_dir(fixtures.as_str()) {

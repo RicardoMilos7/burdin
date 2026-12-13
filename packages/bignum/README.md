@@ -59,5 +59,5 @@ divisor.
 
 `carrot test packages/bignum` runs the property tests against `i64`/`u64`, Karatsuba against schoolbook
 multiplication, and the behaviors of hashing, sorting, and panics. `target/carrot_test_driver check_bignum` runs about 5,000
-known-answer cases in `tests/bignum/*.kat`, which `tests/bignum/regenerate.py` computes independently with Python's
+known-answer cases in `tests/bignum/*.kat`, which `carrot_test_driver regen_bignum` computes independently with Python's
 integers and fractions.

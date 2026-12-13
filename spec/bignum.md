@@ -128,7 +128,7 @@ Parsing returns `Result<T, BigNumError>`:
 | BN7 | `tests/bignum/bigdecimal.kat` |
 | BN8-BN9 | the `parse`, `fromradix`, and `fmt` cases of every fixture; `format specifiers on every type`, `radix conversion round trips` |
 
-`tests/bignum/regenerate.py` computes every expected answer independently (Python integers and `fractions.Fraction`,
+`carrot_test_driver regen_bignum` computes every expected answer independently (Python integers and `fractions.Fraction`,
 with BN6-BN8 transcribed), and `carrot_test_driver check_bignum` runs the fixtures through `tests/bignum/runner`, checks that
 the runner notices a wrong answer, and checks the official pin in `carrot.lock`. CI runs it on Linux, macOS, and
 Windows.

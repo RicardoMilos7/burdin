@@ -128,4 +128,4 @@ See the top of this page. The README repeats it, and `carrot_test_driver check_c
 | --- | --- |
 | CR1-CR14 | `tests/crypto/` (about 500 known-answer vectors and the error scenarios), run by `carrot_test_driver check_crypto` through `tests/crypto/runner`; CI runs the check |
 | CR2-CR11 | the `test` items of `packages/crypto/src/`, run by `carrot_test_driver check_source_tests` |
-| provenance | `tests/crypto/regenerate.py`: published vectors asserted against OpenSSL before any fixture is written |
+| provenance | `carrot_test_driver regen_crypto`: published vectors asserted against OpenSSL before any fixture is written |
