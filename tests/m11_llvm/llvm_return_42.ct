@@ -122,7 +122,17 @@ fn main() {
         let llvm_target = LLVMGetTargetFromName(target_name.as_ptr())
         if !llvm_target.is_null() {
             eprintln("llvm test: target looked up")
-            let machine = LLVMCreateTargetMachine(llvm_target, triple.as_ptr(), CPtr.null(), CPtr.null(), 0, 0, 0)
+            let cpu = CString.from("")
+            let features = CString.from("")
+            let machine = LLVMCreateTargetMachine(
+                llvm_target,
+                triple.as_ptr(),
+                cpu.as_ptr(),
+                features.as_ptr(),
+                2,
+                0,
+                0,
+            )
             eprintln("llvm test: machine created")
             let data_layout = LLVMCreateTargetDataLayout(machine)
             eprintln("llvm test: data layout created")
