@@ -1074,6 +1074,8 @@ fn driver_main() -> ExitCode {
         "install" => return install::run(rest),
         "update" => return pkg_query::run_update(rest),
         "tree" => return pkg_query::run_tree(rest),
+        "audit" => return pkg_query::run_audit(rest),
+        "deny" => return pkg_query::run_deny(rest),
         "metadata" => return pkg_query::run_metadata(rest),
         "login" => return registry::run_login(rest),
         "publish" => return registry::run_publish(rest),

@@ -377,6 +377,8 @@ pub(crate) fn command() -> Command {
             install(),
             update_cmd(),
             tree_cmd(),
+            audit_cmd(),
+            deny_cmd(),
             metadata_cmd(),
             login_cmd(),
             publish_cmd(),
@@ -1360,6 +1362,36 @@ fn tree_cmd() -> Command {
                 .help("Dependency edges to include (default: normal)"),
         ])
         .after_help("Prints the resolved dependency graph as a tree (spec/packages.md, PKG45).")
+}
+
+fn audit_cmd() -> Command {
+    Command::new("audit")
+        .about("Audit dependencies for known vulnerabilities, yanked versions, or unsafe code")
+        .override_usage("carrot audit [<dir>] [--db <path-or-url>] [--offline] [--no-fetch] [--unsafe] [--json]")
+        .args([
+            package_dir(),
+            Arg::new("db").long("db").value_name("path-or-url").help("Advisory database path or git URL"),
+            flag("offline", "Use the cached advisory database without fetching"),
+            flag("no-fetch", "Do not fetch updates to the cached advisory database"),
+            flag("unsafe", "Report unsafe blocks, raw-pointer ops, extern \"C\", native libs, and build scripts"),
+            flag("json", "Emit machine-readable JSON output"),
+            Arg::new("ignore").long("ignore").value_name("id").action(ArgAction::Append).help("Ignore an advisory ID"),
+        ])
+        .after_help("Checks carrot.lock against an advisory database (spec/packages.md, PKG46-PKG48).")
+}
+
+fn deny_cmd() -> Command {
+    Command::new("deny")
+        .about("Check dependency licenses, sources, bans, and duplicate versions against [policy]")
+        .override_usage("carrot deny [<dir>] [--licenses] [--sources] [--bans] [--json]")
+        .args([
+            package_dir(),
+            flag("licenses", "Check only [policy.licenses]"),
+            flag("sources", "Check only [policy.sources]"),
+            flag("bans", "Check only [policy.bans]"),
+            flag("json", "Emit machine-readable JSON output"),
+        ])
+        .after_help("Enforces workspace/package [policy] rules in carrot.toml (spec/packages.md, PKG49).")
 }
 
 fn metadata_cmd() -> Command {

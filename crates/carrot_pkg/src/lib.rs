@@ -14,7 +14,9 @@
 
 pub mod add;
 pub mod archive;
+pub mod audit;
 pub mod cache;
+pub mod deny;
 pub mod git;
 pub mod metadata;
 pub mod registry;
@@ -23,6 +25,7 @@ pub mod semver_check;
 pub mod solver;
 pub mod source;
 pub mod tree;
+pub mod unsafe_report;
 pub mod update;
 pub mod vendor;
 pub use carrot_sha256 as sha256;
