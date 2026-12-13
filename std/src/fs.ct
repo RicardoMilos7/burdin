@@ -377,6 +377,23 @@ fn walk_glob(root: str, pattern: str): Result<List<String>, IoError> {
 }
 
 /// What a `walk_with` visitor asks the walk to do next.
+///
+/// ```
+/// create_dir_all("carrot-doc-walk-action/sub").unwrap()
+/// write("carrot-doc-walk-action/a.txt", "x".as_bytes()).unwrap()
+/// write("carrot-doc-walk-action/sub/b.txt", "y".as_bytes()).unwrap()
+/// let mut files = 0
+/// walk_with("carrot-doc-walk-action", |path, name, kind, depth| {
+///     if kind == FileKind.Dir && depth >= 1 && path.len() > 0 && name.len() > 0 {
+///         return WalkAction.Skip
+///     }
+///     files = files + 1
+///     WalkAction.Continue
+/// }).unwrap()
+/// assert_eq(files, 1)
+/// assert(WalkAction.Stop != WalkAction.Continue)
+/// remove_dir_all("carrot-doc-walk-action").unwrap()
+/// ```
 enum WalkAction : Copy, Clone, Eq, Debug {
     /// Keep walking: descend into a directory, and visit the next entry.
     Continue,
