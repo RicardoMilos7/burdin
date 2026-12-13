@@ -328,6 +328,8 @@ impl Lexer<'_> {
             b't' => '\t',
             b'\\' => '\\',
             b'0' => '\0',
+            b'x' => return self.hex_escape(esc_lo),
+            b'u' => return self.unicode_escape(esc_lo, quote),
             c if c == quote => quote as char,
             _ => {
                 let hi = (self.pos).min(self.src.len());
@@ -337,6 +339,89 @@ impl Lexer<'_> {
             }
         };
         Some(value)
+    }
+
+    fn hex_escape(&mut self, esc_lo: usize) -> Option<char> {
+        let mut val: u32 = 0;
+        for _ in 0..2 {
+            let b = self.peek(0);
+            if let Some(d) = (b as char).to_digit(16) {
+                val = (val << 4) | d;
+                self.pos += 1;
+            } else {
+                let hi = self.pos.min(self.src.len());
+                self.error(esc_lo, hi, "numeric character escape is too short; expected two hex digits after `\\x`");
+                return None;
+            }
+        }
+        if val > 0x7F {
+            self.error(
+                esc_lo,
+                self.pos,
+                "out of range hex escape; `\\x` escapes must be in `0x00..=0x7F`, use `\\u{...}` for non-ASCII characters",
+            );
+            return None;
+        }
+        char::from_u32(val)
+    }
+
+    fn unicode_escape(&mut self, esc_lo: usize, quote: u8) -> Option<char> {
+        if self.peek(0) != b'{' {
+            let hi = self.pos.min(self.src.len());
+            self.error(esc_lo, hi, "expected `{` after `\\u`");
+            return None;
+        }
+        self.pos += 1;
+        let mut val: u32 = 0;
+        let mut digits: usize = 0;
+        let mut overflow = false;
+        loop {
+            if self.pos >= self.src.len() {
+                self.error(esc_lo, self.pos, "unterminated unicode escape; expected `}`");
+                return None;
+            }
+            let b = self.src[self.pos];
+            if b == b'}' {
+                self.pos += 1;
+                break;
+            }
+            if b == b'\n' || b == quote {
+                self.error(esc_lo, self.pos, "unterminated unicode escape; expected `}`");
+                return None;
+            }
+            if b == b'_' && digits > 0 {
+                self.pos += 1;
+                continue;
+            }
+            if let Some(d) = (b as char).to_digit(16) {
+                self.pos += 1;
+                digits += 1;
+                if digits <= 6 {
+                    val = (val << 4) | d;
+                } else {
+                    overflow = true;
+                }
+            } else {
+                self.pos += 1;
+                self.error(esc_lo, self.pos, "invalid character in unicode escape; expected hex digit or `}`");
+                return None;
+            }
+        }
+        if digits == 0 {
+            self.error(esc_lo, self.pos, "empty unicode escape; expected 1 to 6 hex digits inside `\\u{...}`");
+            return None;
+        }
+        if overflow {
+            self.error(esc_lo, self.pos, "overlong unicode escape; expected at most 6 hex digits inside `\\u{...}`");
+            return None;
+        }
+        match char::from_u32(val) {
+            Some(ch) => Some(ch),
+            None => {
+                self.error(esc_lo, self.pos, format!("invalid unicode scalar value `\\u{{{val:x}}}`"));
+                None
+            }
+        }
     }
 
     fn string(&mut self, lo: usize) -> Result<(), Fatal> {
@@ -899,9 +984,63 @@ mod tests {
     #[test]
     fn char_literals_handle_escapes_and_unicode() {
         assert_eq!(
-            kinds(r"'a' '\n' '\\' '\'' 'é' '\0'"),
-            vec![Char('a'), Char('\n'), Char('\\'), Char('\''), Char('é'), Char('\0'), Eof]
+            kinds(r"'a' '\n' '\\' '\'' 'é' '\0' '\x1b' '\x7F' '\u{1b}' '\u{e9}' '\u{1F600}'"),
+            vec![
+                Char('a'),
+                Char('\n'),
+                Char('\\'),
+                Char('\''),
+                Char('é'),
+                Char('\0'),
+                Char('\x1b'),
+                Char('\x7f'),
+                Char('\x1b'),
+                Char('é'),
+                Char('\u{1F600}'),
+                Eof,
+            ]
         );
+    }
+
+    #[test]
+    fn hex_and_unicode_escapes_in_strings() {
+        assert_eq!(kinds(r#""\x1b[2J\x1b[3J\x1b[H""#), vec![Str("\x1b[2J\x1b[3J\x1b[H".into()), Eof]);
+        assert_eq!(kinds(r#""\u{1b}\u{00e9}\u{1F600}\u{0}""#), vec![Str("\x1bé\u{1F600}\0".into()), Eof]);
+    }
+
+    #[test]
+    fn invalid_hex_and_unicode_escapes_report_errors() {
+        let (_, d1) = lex_all(r#""\x1""#);
+        assert_eq!(d1.len(), 1);
+        assert!(d1.iter().next().unwrap().message.contains("expected two hex digits"));
+
+        let (_, d2) = lex_all(r#""\x80""#);
+        assert_eq!(d2.len(), 1);
+        assert!(d2.iter().next().unwrap().message.contains("out of range hex escape"));
+
+        let (_, d3) = lex_all(r#""\u1234""#);
+        assert_eq!(d3.len(), 1);
+        assert!(d3.iter().next().unwrap().message.contains("expected `{` after `\\u`"));
+
+        let (_, d4) = lex_all(r#""\u{}""#);
+        assert_eq!(d4.len(), 1);
+        assert!(d4.iter().next().unwrap().message.contains("empty unicode escape"));
+
+        let (_, d5) = lex_all(r#""\u{d800}""#);
+        assert_eq!(d5.len(), 1);
+        assert!(d5.iter().next().unwrap().message.contains("invalid unicode scalar value"));
+
+        let (_, d6) = lex_all(r#""\u{110000}""#);
+        assert_eq!(d6.len(), 1);
+        assert!(d6.iter().next().unwrap().message.contains("invalid unicode scalar value"));
+
+        let (_, d7) = lex_all(r#""\u{1234567}""#);
+        assert_eq!(d7.len(), 1);
+        assert!(d7.iter().next().unwrap().message.contains("overlong unicode escape"));
+
+        let (_, d8) = lex_all(r#""\u{1b""#);
+        assert_eq!(d8.len(), 1);
+        assert!(d8.iter().next().unwrap().message.contains("unterminated unicode escape"));
     }
 
     #[test]

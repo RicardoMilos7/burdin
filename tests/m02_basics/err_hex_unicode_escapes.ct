@@ -1,0 +1,12 @@
+//@ compile-fail
+
+fn main() {
+    let a = "\x1" //~ E0001
+    let b = "\x80" //~ E0001
+    let c = "\u1234" //~ E0001
+    let d = "\u{}" //~ E0001
+    let e = "\u{d800}" //~ E0001
+    let f = "\u{110000}" //~ E0001
+    let g = '\xzz' //~ E0001
+    let h = '\u{1234567}' //~ E0001
+}

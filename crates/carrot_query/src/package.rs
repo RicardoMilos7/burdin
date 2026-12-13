@@ -521,7 +521,7 @@ fn load_impl(
 /// The standard library, embedded in the driver so that every program has it without a manifest entry.
 /// A project that declares its own `std` package keeps it instead.
 fn std_package() -> PackageFiles {
-    let sources: [(&str, &'static str); 49] = [
+    let sources: [(&str, &'static str); 50] = [
         ("alloc", include_str!("../../../std/src/alloc.ct")),
         ("io", include_str!("../../../std/src/io.ct")),
         ("fs", include_str!("../../../std/src/fs.ct")),
@@ -569,6 +569,7 @@ fn std_package() -> PackageFiles {
         ("testing", include_str!("../../../std/src/testing.ct")),
         ("reflect", include_str!("../../../std/src/reflect.ct")),
         ("cstring", include_str!("../../../std/src/cstring.ct")),
+        ("pty", include_str!("../../../std/src/pty.ct")),
         ("range", include_str!("../../../std/src/range.ct")),
         ("array", include_str!("../../../std/src/array.ct")),
     ];

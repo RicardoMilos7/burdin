@@ -1,0 +1,24 @@
+//@ run
+//@ keep-run: exercises filesystem chmod and copy_file permission preservation (#1473)
+//> 5
+//> ok
+
+use std.fs.{copy_file, metadata, remove_file, set_permissions, write}
+use std.target.{Os, os}
+
+fn main() {
+    let src = "carrot-test-chmod-src.txt"
+    let dst = "carrot-test-chmod-dst.txt"
+    write(src, "hello".as_bytes()).unwrap()
+    set_permissions(src, 0o755).unwrap()
+    let n = copy_file(src, dst).unwrap()
+    println("{n}")
+    if os != Os.Windows {
+        let m = metadata(dst).unwrap()
+        assert((m.mode & 0o111) != 0)
+    }
+    set_permissions(dst, 0o644).unwrap()
+    remove_file(src).unwrap()
+    remove_file(dst).unwrap()
+    println("ok")
+}

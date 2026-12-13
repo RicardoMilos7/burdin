@@ -909,6 +909,72 @@ ChildStdout {
         }
     }
 
+    /// Reads up to `max` available bytes into `buf`, returning the number of bytes read (`0` at EOF). Unlike
+    /// `read_line`, this returns as soon as at least one byte is available in the pipe, so partial lines without a
+    /// trailing newline can be observed immediately.
+    ///
+    /// ```
+    /// let mut c = if target.os == Os.Windows {
+    ///     let mut cmd = Command.new("cmd")
+    ///     cmd.arg("/c")
+    ///     cmd.arg("echo hi")
+    ///     cmd
+    /// } else {
+    ///     let mut cmd = Command.new("sh")
+    ///     cmd.arg("-c")
+    ///     cmd.arg("echo hi")
+    ///     cmd
+    /// }
+    /// c.stdout(Stdio.Piped)
+    /// let mut child = c.spawn().unwrap()
+    /// let out = child.stdout().unwrap()
+    /// let mut buf: List<u8> = List.new()
+    /// assert(out.read(&mut buf, 64).unwrap() > 0)
+    /// assert(child.wait().unwrap().success())
+    /// ```
+    fn read(&self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        let fd = self.handle as i32
+        let buf_ptr = unsafe { (&mut *buf) as CPtr<List<u8>> }
+        match unsafe { __file_read(fd, *buf_ptr, max) } {
+            Result.Ok(n) => Result.Ok(n),
+            Result.Err(_) => {
+                let code = __file_error()
+                Result.Err(IoError.Read {
+                    path: String.from("<stdout>"),
+                    kind: failure_kind(code),
+                    os_code: failure_code(code),
+                })
+            }
+        }
+    }
+
+    /// Reads up to `max` available bytes and decodes them as UTF-8 (replacing invalid sequences). Returns an empty
+    /// string at EOF.
+    ///
+    /// ```
+    /// let mut c = if target.os == Os.Windows {
+    ///     let mut cmd = Command.new("cmd")
+    ///     cmd.arg("/c")
+    ///     cmd.arg("echo hi")
+    ///     cmd
+    /// } else {
+    ///     let mut cmd = Command.new("sh")
+    ///     cmd.arg("-c")
+    ///     cmd.arg("echo hi")
+    ///     cmd
+    /// }
+    /// c.stdout(Stdio.Piped)
+    /// let mut child = c.spawn().unwrap()
+    /// let out = child.stdout().unwrap()
+    /// assert(out.read_chunk(64).unwrap().len() > 0)
+    /// assert(child.wait().unwrap().success())
+    /// ```
+    fn read_chunk(&self, max: usize): Result<String, IoError> {
+        let mut buf: List<u8> = List.with_capacity(max)
+        let _ = self.read(&mut buf, max)?
+        Result.Ok(String.from_utf8_lossy(buf.as_slice()))
+    }
+
     /// Takes the raw descriptor out without closing it.
     priv fn into_raw(&mut self): usize {
         replace(&mut self.handle, 0)
@@ -1017,6 +1083,72 @@ ChildStderr {
                 os_code: failure_code(code),
             }),
         }
+    }
+
+    /// Reads up to `max` available bytes into `buf`, returning the number of bytes read (`0` at EOF). Unlike
+    /// `read_line`, this returns as soon as at least one byte is available in the pipe, so partial lines without a
+    /// trailing newline can be observed immediately.
+    ///
+    /// ```
+    /// let mut c = if target.os == Os.Windows {
+    ///     let mut cmd = Command.new("cmd")
+    ///     cmd.arg("/c")
+    ///     cmd.arg("echo hi 1>&2")
+    ///     cmd
+    /// } else {
+    ///     let mut cmd = Command.new("sh")
+    ///     cmd.arg("-c")
+    ///     cmd.arg("echo hi 1>&2")
+    ///     cmd
+    /// }
+    /// c.stderr(Stdio.Piped)
+    /// let mut child = c.spawn().unwrap()
+    /// let err = child.stderr().unwrap()
+    /// let mut buf: List<u8> = List.new()
+    /// assert(err.read(&mut buf, 64).unwrap() > 0)
+    /// assert(child.wait().unwrap().success())
+    /// ```
+    fn read(&self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        let fd = self.handle as i32
+        let buf_ptr = unsafe { (&mut *buf) as CPtr<List<u8>> }
+        match unsafe { __file_read(fd, *buf_ptr, max) } {
+            Result.Ok(n) => Result.Ok(n),
+            Result.Err(_) => {
+                let code = __file_error()
+                Result.Err(IoError.Read {
+                    path: String.from("<stderr>"),
+                    kind: failure_kind(code),
+                    os_code: failure_code(code),
+                })
+            }
+        }
+    }
+
+    /// Reads up to `max` available bytes and decodes them as UTF-8 (replacing invalid sequences). Returns an empty
+    /// string at EOF.
+    ///
+    /// ```
+    /// let mut c = if target.os == Os.Windows {
+    ///     let mut cmd = Command.new("cmd")
+    ///     cmd.arg("/c")
+    ///     cmd.arg("echo hi 1>&2")
+    ///     cmd
+    /// } else {
+    ///     let mut cmd = Command.new("sh")
+    ///     cmd.arg("-c")
+    ///     cmd.arg("echo hi 1>&2")
+    ///     cmd
+    /// }
+    /// c.stderr(Stdio.Piped)
+    /// let mut child = c.spawn().unwrap()
+    /// let err = child.stderr().unwrap()
+    /// assert(err.read_chunk(64).unwrap().len() > 0)
+    /// assert(child.wait().unwrap().success())
+    /// ```
+    fn read_chunk(&self, max: usize): Result<String, IoError> {
+        let mut buf: List<u8> = List.with_capacity(max)
+        let _ = self.read(&mut buf, max)?
+        Result.Ok(String.from_utf8_lossy(buf.as_slice()))
     }
 
     /// Takes the raw descriptor out without closing it.

@@ -1,0 +1,43 @@
+//@ run
+//@ keep-run: spawns child processes to test chunked pipe reads (#1475)
+//> 5
+//> hello
+//> ok
+
+use std.process.{Command, Stdio}
+use std.target.{Os, os}
+
+fn shell(unix: str, windows: str): Command {
+    if os == Os.Windows {
+        let mut c = Command.new("cmd")
+        c.arg("/c")
+        c.arg(windows)
+        c
+    } else {
+        let mut c = Command.new("sh")
+        c.arg("-c")
+        c.arg(unix)
+        c
+    }
+}
+
+fn main() {
+    let mut c = shell("printf 'hello'", "set /p =hello<nul")
+    c.stdout(Stdio.Piped)
+    let mut child = c.spawn().unwrap()
+    let out = child.stdout().unwrap()
+    let mut buf: List<u8> = List.new()
+    let n = out.read(&mut buf, 64).unwrap()
+    println("{n}")
+    println("{String.from_utf8_lossy(buf.as_slice())}")
+    let _ = child.wait().unwrap()
+
+    let mut c2 = shell("printf 'err' 1>&2", "set /p =err<nul 1>&2")
+    c2.stderr(Stdio.Piped)
+    let mut child2 = c2.spawn().unwrap()
+    let err = child2.stderr().unwrap()
+    let chunk = err.read_chunk(64).unwrap()
+    assert(chunk == "err")
+    let _ = child2.wait().unwrap()
+    println("ok")
+}
