@@ -29,6 +29,7 @@ ones last; `carrot commands` lists every command alphabetically):
 | `new` | create a package directory (`--lib` or `--bin`) | `tests/check_new.py` |
 | `init` | write a package into an existing directory | `tests/check_new.py` |
 | `add` | add a path, git, or official dependency and update `carrot.lock` | `spec/packages.md` |
+| `remove` | remove a dependency from `carrot.toml` and update `carrot.lock` | `spec/packages.md`, PKG55 |
 | `clean` | remove a package's build output, and with `--cache` the caches | `spec/packages.md`, PKG19 |
 | `package` | write the package's reproducible archive to `target/package` | `spec/packages.md`, PKG20-PKG22 |
 | `vendor` | copy the git dependencies into `vendor/` for offline builds | `spec/packages.md`, PKG23-PKG24 |
@@ -65,12 +66,7 @@ These Cargo commands are in the plan, each owned by its issue. Until that lands,
 
 | Cargo command | Carrot plan |
 | --- | --- |
-| `remove` | issue #360 |
 | `owner`, `logout`, `uninstall`, `info` | issue #473 |
-| feature selection (`--features`, `--all-features`) | issue #340 |
-| workspace member selection | issues #342 and #240 |
-| `--lib`/`--bin`/`--example`/`--test`/`--bench` target selection | issue #355 |
-| semver compatibility checking | issue #359 |
 | build timing reports | issue #472 |
 | `--quiet` and a global `--verbose` output control (the `-v` of `test` and `bench` shows passing output) | issue #799 |
 
@@ -85,8 +81,10 @@ is still missing.
 - **No proc-macros, `links`/`-sys` native-build protocol, or Cargo `build.rs` conventions.** A package's generated
   code comes from `build.ct` (`spec/build-scripts.md`) or from `carrot bindgen`; there is no other native build
   hook.
-- **No registry client in the compiler.** Dependencies come from a path, a git repository, or the packages bundled
-  with the compiler (`spec/packages.md`). The registry and its authentication are later issues (#252, #361).
+- **No HTTP registry client.** Dependencies come from a path, a git repository, or the packages bundled with the
+  compiler (`spec/packages.md`, PKG2). The registry of PKG56 is a directory of JSON index files and tar archives;
+  `publish`/`search`/`yank`/`login` speak to it, an `http(s)://` registry is refused by name, and consuming a
+  registry package as a dependency is not part of v1.
 - **No `RUSTFLAGS`-style arbitrary compiler flags in config.** The build tool reads `carrot.toml`,
   `.carrot/config.toml` / `<CARROT_HOME>/config.toml`, and the documented environment variables in BT5.
 - **No formatting configuration.** `carrot fmt` has one style and no options (`spec/fmt.md`).
@@ -116,7 +114,7 @@ is still missing.
   `carrot watch` reads the options after its command word as that command's options.
 - Each command has a short alias, which the command accepts wherever its name is accepted and which help shows.
   `carrot r app` is `carrot run app`. The aliases are: `b` build, `r` run, `t` test, `c` check, `n` new, `i` init,
-  `a` add, `f` fmt, `l` lint, `fx` fix, `d` doc, `bn` bench, `w` watch, `rp` repl, `dbg` debug, `fz` fuzz,
+  `a` add, `rm` remove, `f` fmt, `l` lint, `fx` fix, `d` doc, `bn` bench, `w` watch, `rp` repl, `dbg` debug, `fz` fuzz,
   `cl` clean, `s` ssr, `rf` refactor, `xp` expand, `as` asm, `bl` bloat, `ex` explain, `pk` package, `v` vendor,
   `in` install, `up` update, `tr` tree, `md` metadata, `lg` login, `pb` publish, `yk` yank, `sr` search, `bg` bindgen, and `h` help. `std`, `lsp`, `dap`, `commands`, `completions`, and `man` have none.
 - Long options accept `--option value` and `--option=value`. A flag that takes no value rejects `--flag=value`.
@@ -222,6 +220,39 @@ A package directory may contain auxiliary targets alongside `src/` (issue #349):
 
 When the package has `src/lib.ct`, each auxiliary target is compiled against the package as a normal library
 dependency, so it imports the package's public API via standard `use <package>.<item>` syntax.
+
+## BT11. Target selection
+
+`build`, `run`, `test`, and `check` select targets — the parts of a package a command acts on — with flags
+(issue #355). The defaults, and the per-target error reporting when several targets are built or checked:
+
+- **Defaults.** `build` builds the package's binary targets (every one when it has several `[[bin]]` or
+  `src/bin/` targets, else `src/main.ct`), or its `[lib]` artifact when it is a library package. `run` runs
+  exactly one program. `check` checks the default target. `test` runs the unit tests, the integration tests of
+  BT10, and the doc tests.
+- **`--bin <name>` / existence errors.** `build --bin`, `run --bin`, and `check --bin` act on one named binary
+  target; an unknown name lists the package's binaries with the closest suggested (PKG58). `build --bins` and
+  `check --bins` take every binary (for `build` that is also the default when there are several).
+- **`--lib`.** `build --lib` builds only a `[lib]` package's artifact and refuses a package without one;
+  `check --lib` checks only the library the way `--tests` checks a library; `test --lib` runs only the
+  library's own `test` blocks, skipping integration and doc tests. `test --doc` and `test --test <name>` keep
+  their meanings (BT10).
+- **`--all-targets`.** `build --all-targets` builds the binaries, the examples, and a `[lib]` artifact;
+  integration tests and benches are not build products (they are built by `test` and `bench`). `check
+  --all-targets` checks the binaries, the examples, the integration tests, and the benches — the library's
+  modules are covered by those checks, and a library-only package is checked as its library. With
+  `--all-targets`, every target is attempted even when an earlier one failed: each target's diagnostics print
+  as its own check prints them (prefixed by a `checking <target> (<package>)` line in human formats), and the
+  run ends with `error: \`carrot build --all-targets\`: <n> of <total> targets failed: <labels>` (likewise for
+  `check`), exiting 1. `-o` cannot combine with `--all-targets`.
+- **Conflicts are usage errors (exit 2).** `--bin` with `--bins`, either with `--example`/`--examples`,
+  `--all-targets` with any single-kind selector, `--lib` with `--bin`/`--bins`, `run` with `--bins`,
+  `--all-targets`, or `--lib`, and `test --lib` with `--doc`/`--test` cannot be combined.
+- **Workspace selection composes.** With `-p`/`--workspace`, the selection flags apply to every selected
+  member in workspace order.
+
+Tests: `crates/carrot_driver/tests/build_tool_issues.rs` (`target_selection_flags`,
+`test_lib_runs_only_the_library_tests`), `crates/carrot_driver/tests/build_tool_layout_config.rs` (BT10).
 
 ## Tests
 

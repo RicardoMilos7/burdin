@@ -41,6 +41,14 @@ struct CheckArgs {
     /// `-O<n>`: the optimization level that replaces the profile's `opt-level` (`spec/profiles.md`, BP4).
     opt_level: Option<crate::profile::OptLevel>,
     tests: bool,
+    /// `--all-targets`: check every target of the package (BT11).
+    all_targets: bool,
+    /// `--bin <name>`: check only this binary target (BT11).
+    bin_target: Option<String>,
+    /// `--bins`: check every binary target (BT11).
+    bins: bool,
+    /// `--lib`: check only the library target (BT11); checked like `--tests`.
+    lib_only: bool,
     /// `--locked`: refuse to update `carrot.lock`.
     locked: bool,
     /// `--features`, `--no-default-features`, and `--all-features` (`spec/packages.md`, PKG31).
@@ -100,6 +108,17 @@ fn parse(argv: &[String]) -> Result<CheckArgs, String> {
                 crate::profile::set_opt_level(&mut args.opt_level, crate::profile::parse_opt_level(&value)?)?;
             }
             "--tests" => args.tests = flag_without_value(a, inline)?,
+            "--all-targets" => args.all_targets = flag_without_value(a, inline)?,
+            "--bin" => args.bin_target = Some(option_value(&mut it, inline, a, "a binary target name")?),
+            "--bins" => args.bins = flag_without_value(a, inline)?,
+            "--lib" => args.lib_only = flag_without_value(a, inline)?,
+            "--frozen" => {
+                let frozen = flag_without_value(a, inline)?;
+                args.locked = frozen;
+                if frozen {
+                    args.offline = true;
+                }
+            }
             "-p" | "--package" => args.packages.push(option_value(&mut it, inline, a, "a package name")?),
             "--workspace" => args.workspace = flag_without_value(a, inline)?,
             "--exclude" => args.exclude.push(option_value(&mut it, inline, a, "a member name")?),
@@ -152,6 +171,32 @@ fn parse(argv: &[String]) -> Result<CheckArgs, String> {
     }
     if args.verbose && args.diagnostics.quiet {
         return Err("`--quiet` and `--verbose` conflict: choose one".to_string());
+    }
+    // Target selection (BT11, issue #355).
+    if args.bin_target.is_some() && args.bins {
+        return Err(
+            "`--bin <name>` and `--bins` cannot be used together: one names a target, the other takes all of them"
+                .to_string(),
+        );
+    }
+    if args.lib_only && (args.bin_target.is_some() || args.bins) {
+        return Err("`--lib` and `--bin`/`--bins` cannot be used together: select one kind of target".to_string());
+    }
+    if args.all_targets && (args.bin_target.is_some() || args.bins || args.lib_only) {
+        return Err(
+            "`--all-targets` already selects every target: it cannot combine with `--bin`, `--bins`, or `--lib`"
+                .to_string(),
+        );
+    }
+    if args.all_targets && args.tests {
+        return Err("`--all-targets` already checks the test targets: it cannot combine with `--tests`".to_string());
+    }
+    if (args.all_targets || args.bins || args.bin_target.is_some())
+        && (args.print_instances || args.explain_ownership || args.explain)
+    {
+        return Err("`--all-targets`, `--bins`, and `--bin` check several programs: they cannot combine with \
+             `--print-instances`, `--explain-ownership`, or `--explain`, which look at one program"
+            .to_string());
     }
     args.target = target.ok_or("missing target file")?;
     if args.release {
@@ -210,7 +255,7 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
         emit_ir: None,
         emit: None,
         link_libs: &[],
-        mode: if args.tests { EntryMode::Test } else { EntryMode::Build },
+        mode: if args.tests || args.lib_only { EntryMode::Test } else { EntryMode::Build },
         diagnostics: &args.diagnostics,
         const_steps: args.const_steps,
         emit_deps: None,
@@ -226,14 +271,183 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
         verbose: args.verbose,
     };
     match scope {
-        Scope::Standalone => check_one(&args.target, &args.target, &args, &options, started),
-        Scope::Members { members, named, .. } => check_members(&members, &named, &args, &options, started),
+        Scope::Standalone => {
+            if args.all_targets || args.bins || args.bin_target.is_some() {
+                let flag_word = if args.all_targets {
+                    "--all-targets"
+                } else if args.bins {
+                    "--bins"
+                } else {
+                    "--bin"
+                };
+                check_target_list(&args.target, &args.target, flag_word, &args, &options, started)
+            } else if args.lib_only && !has_library_target(&args.target) {
+                eprintln!(
+                    "error: {} has no library target to check with `--lib`: there is no src/lib.ct, no \
+                     src/<package>.ct, and no `[lib]` table",
+                    args.target.display()
+                );
+                ExitCode::from(1)
+            } else {
+                check_one(&args.target, &args.target, &args, &options, started)
+            }
+        }
+        Scope::Members { members, named, .. } => {
+            if args.all_targets || args.bins || args.bin_target.is_some() {
+                let flag_word = if args.all_targets {
+                    "--all-targets"
+                } else if args.bins {
+                    "--bins"
+                } else {
+                    "--bin"
+                };
+                let mut failed = false;
+                for member in &members {
+                    let code =
+                        check_target_list(&member.dir, Path::new(&member.name), flag_word, &args, &options, started);
+                    if code != ExitCode::SUCCESS {
+                        failed = true;
+                    }
+                }
+                if failed { ExitCode::from(1) } else { ExitCode::SUCCESS }
+            } else {
+                check_members(&members, &named, &args, &options, started)
+            }
+        }
+    }
+}
+
+/// Whether `dir` has a library target `--lib` can check (BT11): a `src/lib.ct`, a `src/<package>.ct`, or a
+/// `[lib]` table.
+fn has_library_target(dir: &Path) -> bool {
+    if crate::library::dir_is_library(dir) || dir.join("src/lib.ct").is_file() {
+        return true;
+    }
+    let manifest_path = dir.join("carrot.toml");
+    match carrot_query::package::parse_manifest(&manifest_path) {
+        Ok(manifest) => dir.join("src").join(format!("{}.ct", manifest.name)).is_file(),
+        Err(_) => false,
+    }
+}
+
+/// One target of `carrot check --all-targets`/`--bins`/`--bin` (BT11): a directory to check, the binary to
+/// select in it, and the entry mode that target is checked in.
+struct CheckTarget {
+    label: String,
+    dir: PathBuf,
+    bin: Option<String>,
+    mode: EntryMode,
+}
+
+/// Checks the targets the selection flags name, in order, continuing past a failure: each target's own
+/// diagnostics are printed by its check, and a closing line names the targets that failed (BT11).
+fn check_target_list(
+    target: &Path,
+    label: &Path,
+    flag_word: &str,
+    args: &CheckArgs,
+    options: &CompileOptions,
+    started: Instant,
+) -> ExitCode {
+    let mut targets: Vec<CheckTarget> = Vec::new();
+    if let Some(ref bin) = args.bin_target {
+        targets.push(CheckTarget {
+            label: format!("bin {bin}"),
+            dir: target.to_path_buf(),
+            bin: Some(bin.clone()),
+            mode: EntryMode::Build,
+        });
+    } else {
+        let bins = match crate::package_bin_targets(target) {
+            Ok(bins) => bins,
+            Err(message) => {
+                eprintln!("error: {message}");
+                return ExitCode::from(1);
+            }
+        };
+        if args.bins || args.all_targets {
+            for bin in &bins {
+                targets.push(CheckTarget {
+                    label: format!("bin {}", bin.name),
+                    dir: target.to_path_buf(),
+                    bin: Some(bin.name.clone()),
+                    mode: EntryMode::Build,
+                });
+            }
+        }
+        if args.all_targets {
+            let stage_root =
+                carrot_query::workspace::target_dir(target).join("carrot").join(&options.profile.dir).join("targets");
+            for (kind, mode) in [
+                (crate::targets::TargetKind::Example, EntryMode::Build),
+                (crate::targets::TargetKind::Test, EntryMode::Test),
+                (crate::targets::TargetKind::Bench, EntryMode::Bench),
+            ] {
+                for discovered in crate::targets::discover(target, kind) {
+                    let label = format!("{} {}", kind.label(), discovered.name);
+                    match crate::targets::stage_wrapper(target, &discovered, &stage_root) {
+                        Ok(staged) => targets.push(CheckTarget { label, dir: staged, bin: None, mode }),
+                        Err(message) => eprintln!("error: {message}"),
+                    }
+                }
+            }
+            if targets.is_empty() && crate::library::dir_is_library(target) {
+                targets.push(CheckTarget {
+                    label: "lib".to_string(),
+                    dir: target.to_path_buf(),
+                    bin: None,
+                    mode: EntryMode::Test,
+                });
+            }
+        }
+    }
+    if targets.is_empty() {
+        let what = if args.bins { "binary targets" } else { "targets" };
+        eprintln!("error: {} has no {what} to check with `{flag_word}`", label.display());
+        return ExitCode::from(1);
+    }
+    let human = matches!(args.diagnostics.format, DiagnosticFormat::Human | DiagnosticFormat::Short);
+    let many = targets.len() > 1;
+    let mut failed: Vec<String> = Vec::new();
+    for check in &targets {
+        if many && human && !args.diagnostics.quiet {
+            eprintln!("checking {} ({})", check.label, label.display());
+        }
+        let mut one = options.clone();
+        one.mode = check.mode;
+        let code = check_one_bin(&check.dir, Path::new(&check.label), args, &one, started, check.bin.as_deref());
+        if code != ExitCode::SUCCESS {
+            failed.push(check.label.clone());
+        }
+    }
+    if failed.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        eprintln!(
+            "error: `carrot check {flag_word}`: {} of {} targets failed: {}",
+            failed.len(),
+            targets.len(),
+            failed.join(", ")
+        );
+        ExitCode::from(1)
     }
 }
 
 /// Checks one package or file and prints its report. `label` names it in the closing line.
 fn check_one(target: &Path, label: &Path, args: &CheckArgs, options: &CompileOptions, started: Instant) -> ExitCode {
-    let front = match front_end(target, options, &SourceOverrides::new()) {
+    check_one_bin(target, label, args, options, started, None)
+}
+
+/// [`check_one`] for one binary target of a package (`--bin`/`--bins`/`--all-targets`, BT11).
+fn check_one_bin(
+    target: &Path,
+    label: &Path,
+    args: &CheckArgs,
+    options: &CompileOptions,
+    started: Instant,
+    bin: Option<&str>,
+) -> ExitCode {
+    let front = match crate::front_end_bin(target, options, &SourceOverrides::new(), bin) {
         Ok(front) => front,
         Err(code) => return code,
     };
@@ -298,8 +512,9 @@ fn check_members(
         !args.diagnostics.quiet && matches!(args.diagnostics.format, DiagnosticFormat::Human | DiagnosticFormat::Short);
     let mut entries = Vec::new();
     for member in members {
-        // `--tests` checks a library the way `carrot test` loads it, so every member has something to check (CK5).
-        if args.tests || has_entry(&member.dir) {
+        // `--tests` (and `--lib`, checked the same way) checks a library the way `carrot test` loads it, so
+        // every member has something to check (CK5, BT11).
+        if args.tests || args.lib_only || has_entry(&member.dir) {
             entries.push(member);
         } else if named.contains(&member.name) {
             eprintln!(

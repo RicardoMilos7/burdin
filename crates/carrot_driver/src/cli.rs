@@ -292,6 +292,7 @@ const ALIASES: &[(&str, &str)] = &[
     ("new", "n"),
     ("init", "i"),
     ("add", "a"),
+    ("remove", "rm"),
     ("fmt", "f"),
     ("lint", "l"),
     ("fix", "fx"),
@@ -348,6 +349,7 @@ pub(crate) fn command() -> Command {
             new(),
             init(),
             add(),
+            remove(),
             // Keep the code tidy.
             fmt(),
             lint(),
@@ -492,7 +494,12 @@ fn debug_info() -> Arg {
 }
 
 fn locked() -> Arg {
-    flag("locked", "Fail instead of writing carrot.lock when it does not match the manifests (spec/packages.md)")
+    flag(
+        "locked",
+        "Fail instead of writing carrot.lock when it does not match the manifests (spec/packages.md, PKG52); \
+         --frozen is --locked plus --offline",
+    )
+    .visible_alias("frozen")
 }
 
 /// `--features`: the features the package enables (`spec/packages.md`, PKG29). It may repeat.
@@ -571,6 +578,15 @@ fn build() -> Command {
             .arg(Arg::new("output").short('o').value_name("output").help("Where to write the executable"))
             .arg(option("example", "name", "Build the named example under examples/"))
             .arg(flag("examples", "Build all examples under examples/"))
+            .args([
+                option("bin", "name", "Build only the named binary target (spec/build-tool.md, BT11)"),
+                flag("bins", "Build every binary target (the default when a package has several)"),
+                flag("lib", "Build only the library target: a `[lib]` package's artifact (BT11)"),
+                flag(
+                    "all-targets",
+                    "Build every target: the binaries, the examples, and a `[lib]` package's artifact (BT11)",
+                ),
+            ])
             .args(member_selection())
             .args([
                 release("Build with optimizations"),
@@ -626,6 +642,7 @@ fn run() -> Command {
             )
             .arg(target_or_here())
             .arg(option("example", "name", "Build and run the named example under examples/"))
+            .arg(option("bin", "name", "Build and run the named binary target (spec/build-tool.md, BT11)"))
             .args(member_selection())
             .arg(
                 Arg::new("program-args")
@@ -725,6 +742,10 @@ fn test() -> Command {
                     flag("failed", "Run only the tests that failed in the previous run"),
                     option("shard", "i/n", "Run the i-th of n deterministic slices of the selected tests"),
                     flag("doc", "Run only the doc tests: the Carrot code blocks of doc comments"),
+                    flag(
+                        "lib",
+                        "Run only the library's own tests: the `test` blocks under src/, no integration or doc tests (BT11)",
+                    ),
                     option("test", "name", "Run only the named integration test under tests/"),
                     flag("fuzz-replay", "Also run each fuzz target on every input saved under fuzz/artifacts/<name>/"),
                     flag(
@@ -890,6 +911,15 @@ fn check() -> Command {
             )
             .arg(target_or_here())
             .arg(option("example", "name", "Build and run the named example under examples/"))
+            .args([
+                option("bin", "name", "Check only the named binary target (spec/build-tool.md, BT11)"),
+                flag("bins", "Check every binary target"),
+                flag("lib", "Check only the library target, as `--tests` checks a library (BT11)"),
+                flag(
+                    "all-targets",
+                    "Check every target: the binaries, examples, integration tests, and benches (BT11)",
+                ),
+            ])
             .args(member_selection())
             .args([
                 release("Check the way `carrot build --release` does"),
@@ -1212,6 +1242,16 @@ fn add() -> Command {
             option("branch", "branch", "With --git: the branch to pin (default: the repository's default branch)"),
             option("tag", "tag", "With --git: the tag to pin"),
             option("rev", "commit", "With --git: the commit to pin"),
+            flag("dev", "Declare in [dev-dependencies] instead of [dependencies] (spec/packages.md, PKG55)"),
+            flag("optional", "Declare `optional = true`: loaded only when a feature enables it (PKG55)"),
+            option("version", "req", "A SemVer version requirement written beside the source (PKG38)"),
+            option(
+                "features",
+                "list",
+                "Features of the dependency to enable, separated by commas or spaces; may repeat (PKG25)",
+            )
+            .action(ArgAction::Append),
+            flag("no-default-features", "Declare `default-features = false` for the dependency (PKG25)"),
             option(
                 "manifest-path",
                 "path",
@@ -1221,7 +1261,26 @@ fn add() -> Command {
         .after_help(
             "The dependency and the whole graph are resolved and carrot.lock is written; a git dependency is pinned to \
              the commit its branch, tag, or rev names now. An official package (one bundled with the compiler) is not \
-             declared: `use <name>` loads it. On failure neither file changes. The behavior is spec/packages.md.",
+             declared: `use <name>` loads it. There is no `--build` table: a package's `build.ct` uses its normal \
+             `[dependencies]`, so `--build` is refused with that explanation (PKG55). `carrot remove <name>` undoes \
+             an add. On failure neither file changes. The behavior is spec/packages.md.",
+        )
+}
+
+fn remove() -> Command {
+    Command::new("remove")
+        .about("Remove a dependency from carrot.toml and update carrot.lock")
+        .override_usage("carrot remove <name> [--manifest-path <path>]")
+        .arg(Arg::new("name").value_name("name").required(true).help("The name `use` reaches the dependency by"))
+        .args([option(
+            "manifest-path",
+            "path",
+            "The carrot.toml to edit, or its directory (default: the nearest one at or above the working directory)",
+        )])
+        .after_help(
+            "Deletes the dependency's one line — in [dependencies], [dev-dependencies], a target table, or \
+             [patch] — resolves the graph again, and rewrites carrot.lock. Every other line, comment, and blank \
+             line stays. On failure neither file changes. The behavior is spec/packages.md (PKG55).",
         )
 }
 
@@ -1336,7 +1395,8 @@ fn publish_cmd() -> Command {
             package_dir(),
             Arg::new("registry").long("registry").value_name("registry").help("Registry directory or URL"),
             Arg::new("token").long("token").value_name("token").help("Authentication token (overrides CARROT_REGISTRY_TOKEN)"),
-            flag("dry-run", "Validate and package without uploading to the registry"),
+            flag("dry-run", "Validate and package without uploading: list the files that would be uploaded (PKG53)"),
+            flag("allow-dirty", "Publish even when the working tree has uncommitted changes (PKG53)"),
         ])
         .after_help("Checks metadata, builds the reproducible archive, and publishes it to the registry (spec/packages.md, PKG48).")
 }

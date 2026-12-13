@@ -35,7 +35,7 @@ pub(crate) fn run(args: &Args) -> ExitCode {
         eprintln!("error: {message}");
         return ExitCode::from(2);
     }
-    if let Err(code) = crate::sync_dependencies(&args.target, args.locked, args.offline) {
+    if let Err(code) = crate::sync_dependencies(&args.target, args.locked, args.offline, args.diagnostics.quiet) {
         return code;
     }
     let workspace = match crate::package::load_selected(&args.target, EntryMode::Fuzz, &args.features) {

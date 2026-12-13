@@ -224,9 +224,10 @@ fn issue_347_login_publish_yank_and_search() {
     let pkg = root.join("mylib");
     write_file(
         &pkg.join("carrot.toml"),
-        "[package]\nname = \"mylib\"\nversion = \"0.1.0\"\ndescription = \"A tiny test library\"\n",
+        "[package]\nname = \"mylib\"\nversion = \"0.1.0\"\ndescription = \"A tiny test library\"\nlicense = \"MIT\"\nrepository = \"https://example.com/mylib\"\n",
     );
     write_file(&pkg.join("src/lib.ct"), "fn hello() -> i64 { 42 }\n");
+    write_file(&pkg.join("README.md"), "# mylib\n");
 
     // `publish --dry-run` works without authentication.
     let dry = carrot(&["publish", "--dry-run"], &pkg, &home, &[]);

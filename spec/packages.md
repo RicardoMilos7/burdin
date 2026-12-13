@@ -5,8 +5,10 @@ repository (`git`), or from the official packages that ship with the compiler (`
 records the exact packages a build used, so the same checkout builds the same program tomorrow and on another
 machine. `carrot add` edits the manifest and the lockfile together (stage 3; issues
 #238 and #239). Features, dev-dependencies, and platform-specific dependencies (issues #340 and #341) select which of
-those dependencies a build loads (PKG19-PKG33). This file is the exact behavior, with a rule ID for each point and the
-tests that cover it.
+those dependencies a build loads (PKG19-PKG33). The manifest schema (PKG51), lockfile versioning and merges
+(PKG52), publish checks (PKG53), the semver lint (PKG54), `carrot remove` and the `carrot add` tables (PKG55),
+the registry index (PKG56), `[patch]` overrides (PKG57), and the actionable-error rules (PKG58) are issues
+#355-#361, #364, and #383. This file is the exact behavior, with a rule ID for each point and the tests that cover it.
 
 The pieces live where the behavior belongs: the manifest parser and the lockfile format in the package loader
 (`crates/carrot_query/src/package.rs`, `crates/carrot_query/src/lockfile.rs`), which reads a git dependency from the
@@ -46,8 +48,9 @@ tests (`dependency_forms`).
 **PKG2. A git dependency.** `name = { git = "<url>" }` builds the repository's default branch; at most one of
 `branch = "<b>"`, `tag = "<t>"`, and `rev = "<commit>"` picks another commit. The repository's root is the package.
 `path` and `git` together, two references, a reference without `git`, an empty URL, and a table with neither source
-are errors naming the manifest line; a table with only `version` says that there is no package registry yet. Keys
-the compiler does not know are ignored, so a newer manifest loads. A script's inline manifest (`spec/scripts.md`,
+are errors naming the manifest line; a table with only `version` says that there is no package registry yet. An
+unknown key in a dependency table is an error naming it, with the closest known key as a suggestion (PKG51): a
+manifest written for a newer compiler therefore fails here rather than being half-read. A script's inline manifest (`spec/scripts.md`,
 SC3) and `[rust.crates]` take only paths. Tests: the loader's unit tests (`git_dependency_forms`,
 `invalid_dependency_tables_are_rejected`, `scripts_and_rust_crates_take_only_paths`).
 
@@ -118,13 +121,15 @@ checkout whose checksum differs from the lockfile's is an error, with or without
 checkout so it is fetched again. Tests: `tests/check_packages.py`, `crates/carrot_pkg/tests/git.rs`, `resolve.rs`
 (`checksums_cover_paths_and_contents_but_not_build_output`).
 
-**PKG8. `--locked`.** `carrot build`, `run`, `test`, `bench`, and `check` take `--locked`: a lockfile that would
-change is an error (exit status 1) that names every difference, and nothing is written:
+**PKG8. `--locked` and `--frozen`.** `carrot build`, `run`, `test`, `bench`, and `check` take `--locked`: a
+lockfile that would change is an error (exit status 1) that names every difference, and nothing is written.
+`--frozen` is `--locked` plus `--offline` (PKG52): the build may neither rewrite the lockfile nor touch the
+network:
 
 ```text
-error: carrot.lock is out of date with carrot.toml, and --locked forbids updating it:
+error: carrot.lock is out of date with carrot.toml, and --locked/--frozen forbids updating it:
   - `greet` is version 0.2.0 but carrot.lock records 0.1.0
-run the command without --locked to update carrot.lock
+run the command without --locked, or run `carrot update`, to update carrot.lock
 ```
 
 The differences are a package missing from the lockfile, a package no longer in the graph, a changed version, a
@@ -147,9 +152,14 @@ does not know are ignored. Tests: `lockfile.rs` (`malformed_lockfiles_are_reject
 ## `carrot add`
 
 ```text
-carrot add [<name>] --path <dir> [--manifest-path <path>]
-carrot add [<name>] --git <url> [--branch <b> | --tag <t> | --rev <commit>] [--manifest-path <path>]
+carrot add [<name>] --path <dir> [--dev] [--optional] [--version <req>] [--features <list>]
+             [--no-default-features] [--manifest-path <path>]
+carrot add [<name>] --git <url> [--branch <b> | --tag <t> | --rev <commit>] [--dev] [--optional]
+             [--version <req>] [--features <list>] [--no-default-features] [--manifest-path <path>]
+carrot remove <name> [--manifest-path <path>]
 ```
+
+The table and extras flags are PKG55; `remove` is defined there too.
 
 **PKG11. The command line.** Exactly one of `--path` and `--git`; at most one of `--branch`, `--tag`, and `--rev`,
 and only with `--git`. `<name>` is the `use` name and defaults to the dependency's package name; it must be an
@@ -336,8 +346,8 @@ of a test build, and the dependencies of its own platform. The lockfile does not
 or `[target.'cfg(<predicate>)'.dev-dependencies]` (the builds on the platforms the predicate holds for, PKG27). An entry
 takes the source of PKG1-PKG2 (an official package is not a dependency source; PKG15), and the optional keys
 `optional = true|false` (default `false`),
-`default-features = true|false` (default `true`), and `features = ["a", "b"]` (default none). Other keys are ignored.
-A name may be declared once per manifest, in any table: a second declaration is an error naming its line. `optional`
+`default-features = true|false` (default `true`), and `features = ["a", "b"]` (default none). Other keys are
+errors naming the key, with the closest known key suggested (PKG51). A name may be declared once per manifest, in any table: a second declaration is an error naming its line. `optional`
 on a dev-dependency is an error, because a feature cannot enable a dev-dependency. A `features` list or a
 `default-features` key is checked when the dependency is active (PKG30). Tests: the loader's unit tests
 (`dependency_tables_are_parsed`), `tests/check_features.py`.
@@ -547,10 +557,11 @@ the `resolve` graph for editors and tooling. Tests: `crates/carrot_driver/tests/
 `<CARROT_HOME>/credentials.toml` (outside any repository, mode `0600` on Unix). CI environments may set
 `CARROT_REGISTRY_TOKEN` instead. Tests: `crates/carrot_driver/tests/build_tool_pkgs.rs`.
 
-**PKG48. `carrot publish`.** `carrot publish [<dir>] [--registry <dir>] [--token <token>] [--dry-run]` validates
-package metadata (`[package] version` as valid SemVer), builds the reproducible archive (PKG20-PKG22), verifies
+**PKG48. `carrot publish`.** `carrot publish [<dir>] [--registry <dir>] [--token <token>] [--dry-run]
+[--allow-dirty]` validates the publish metadata of PKG53 (`[package] version` as valid SemVer, a description and
+a license), builds the reproducible archive (PKG20-PKG22), runs the semver lint of PKG54, verifies
 authentication, rejects duplicate versions, and writes the archive and index entry to the registry. Tests:
-`crates/carrot_driver/tests/build_tool_pkgs.rs`.
+`crates/carrot_driver/tests/build_tool_pkgs.rs`, `crates/carrot_driver/tests/build_tool_issues.rs`.
 
 **PKG49. `carrot yank`.** `carrot yank <name>@<version> [--undo] [--registry <dir>] [--token <token>]` marks a
 published version as yanked (or unyanked with `--undo`) in the registry index. Tests:
@@ -559,10 +570,127 @@ published version as yanked (or unyanked with `--undo`) in the registry index. T
 **PKG50. `carrot search`.** `carrot search [<query>] [--limit <n>] [--registry <dir>]` searches the registry index for
 non-yanked packages matching `<query>` by name or description. Tests: `crates/carrot_driver/tests/build_tool_pkgs.rs`.
 
+**PKG51. The manifest schema.** `carrot.toml` is parsed as the TOML subset this section defines, by the parser in
+`crates/carrot_query/src/package.rs` (`parse_manifest_text`, `parse_document`). The hand-written minimal parser
+and its unknown-key shortcuts are gone: an unknown section, an unknown key, a second definition of a section, or
+a value of the wrong type is an error naming the manifest line, with the closest known name as a suggestion
+(PKG58). The sections are `[package]`, `[dependencies]`, `[dev-dependencies]`, `[features]`, `[build]`, `[link]`,
+`[lint]`, `[lib]`, `[rust]`, `[rust.crates]`, `[fmt]`, `[test]`, `[workspace]`, `[workspace.package]`,
+`[workspace.dependencies]`, `[patch]` (PKG57), `[profile.<name>]` (and its `.package.<pkg>` form), the
+`[target.'cfg(...)'.<kind>]` tables of PKG25/PKG27/PKG34, and the `[[bin]]` array. `[package]` has the keys
+`name`, `version`, `edition`, `license`, `authors`, `description`, `repository`, `homepage`, `readme`,
+`keywords`, `categories`, `include`, and `exclude`; `name`, `version`, `edition`, `license`, `description`,
+`repository`, `homepage`, and `readme` are quoted strings, the rest arrays of quoted strings. `[build]` has only
+`allow`, `[fmt]` only `exclude`, `[test]` only `tags`, `exclude-tags`, `parallel`, and `jobs`, `[rust]` only
+`toolchain`, `[link]` only `libs` (PKG34), `[workspace]` only `members`, `exclude`, and `default-members`, and
+`[[bin]]` only `name` and `path`. The tables whose keys are names in their own right — `[dependencies]` and its
+kin, `[features]`, `[lint]`, `[lib]`, and `[rust.crates]` — stay open in their keys and are validated for those
+keys by their own rules, as before; a dependency table's *value* keys are closed (PKG2, PKG25). `[workspace.package]`
+may hold only the four inheritable keys (WS15). A value may span lines when its brackets are open (an array or
+inline table over several lines is one logical line, reported at its first line); comments run to the end of a
+line outside a string. Top-level dotted keys other than `name.workspace = true` are not part of the subset.
+There is no `toml` crate dependency: the parser is the language's own, shared by the loader, the resolver, and
+the tools that read a manifest without loading a package (`manifest_patches`, `manifest_profiles`). Tests: the
+loader's unit tests (`manifest_schema_is_strict_with_spans_and_suggestions`,
+`comments_are_ignored_but_unknown_sections_are_errors`), `crates/carrot_driver/tests/build_tool_issues.rs`.
+
+**PKG52. Lockfile versioning, merges, and `--frozen`.** The lockfile format version is `1` (PKG5): a lockfile
+with another version is refused and never overwritten. Rendering is deterministic — packages sorted by name,
+one `[[package]]` per package — so two lockfiles of one graph are the same text. When requirements change, the
+next sync rewrites the lockfile (PKG6) unless `--locked` or `--frozen` forbids it (PKG8): `--frozen` is
+`--locked` plus `--offline`, the reproducible-build flag pair. A merge of two lockfiles is read as one graph:
+identical records for a package coalesce, a second bare `version = 1` header is kept once, and text merge
+conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`) are an error naming the line and the way out. Two different
+records for one package are a conflict, reported with both records; the resolution is to keep one record and run
+`carrot update`, never a silent pick. Whether to commit the lockfile: commit it for applications and workspace
+roots (it is their reproducibility record); a library's lockfile is harmless to commit and is ignored by the
+resolver of a package that depends on the library, which pins its own graph. Tests: `lockfile.rs`
+(`merged_lockfiles_coalesce_identical_records`, `malformed_lockfiles_are_rejected_with_a_line`),
+`crates/carrot_driver/tests/build_tool_issues.rs`.
+
+**PKG53. Publish checks and package metadata.** `carrot publish` requires, as errors naming the manifest line to
+add: a valid SemVer `[package] version` (PKG48), a non-empty `description`, and a non-empty `license`. A
+`repository` is a warning when missing or empty; a `readme` key must name a file that exists (an error), and a
+missing `README.md` with no `readme` key is a warning. `[package] include`/`exclude` select the archive's files
+as for `carrot package` (PKG21). Before packaging, the working tree must be clean: if the package directory is
+in a git repository with uncommitted changes under it, the publish refuses, lists them (at most five, then a
+count), and names `--allow-dirty`; a directory that is not a repository has nothing to be dirty against. A
+version already in the registry — yanked or not — is rejected as a duplicate (PKG48). `--dry-run` writes nothing
+to the registry and lists exactly what would be uploaded: the `Verified <name>@<version> (<checksum>)` line,
+then `Would publish <n> file(s) to <registry>:` (or `(no registry is configured)`) and one indented relative
+path per archived file, followed by any warnings on standard error. Tests:
+`crates/carrot_driver/tests/build_tool_pkgs.rs`, `crates/carrot_driver/tests/build_tool_issues.rs`.
+
+**PKG54. Semver compatibility checking.** When a registry is configured and holds an earlier version of the
+package being published, `carrot publish` compares the package's public API with that version's archive and
+warns — it never fails the publish. The public API is the top-level declarations that are not `priv`: functions
+by normalized signature, structs by field names and types, enums by variants, type aliases, and constants by
+type (`crates/carrot_pkg/src/semver_check.rs`). Breaking means an item removed, a signature changed, a struct
+field removed or retyped, or an enum variant removed or changed. The warning names the bump kind: a patch bump
+(`1.2.3` -> `1.2.4`, and any `0.x` patch bump) or a minor bump at `>= 1.0` may not hide a breaking change; a
+major bump, and a `0.x` minor bump, may. The previous version compared against is the greatest published
+version below the one being published; with none, there is no warning. Tests: `semver_check.rs` unit tests,
+`crates/carrot_driver/tests/build_tool_issues.rs`.
+
+**PKG55. `carrot remove` and the `carrot add` tables.** `carrot remove <name> [--manifest-path <path>]` (alias
+`rm`) deletes the one manifest line declaring `name` — in `[dependencies]`, `[dev-dependencies]`, a
+`[target.'cfg(...)'.<kind>]` dependency table, `[workspace.dependencies]`, or `[patch]` — preserving every
+other line, comment, and blank line and the file's line endings, then re-resolves the graph and rewrites
+`carrot.lock` when the graph pins anything or a lockfile exists, printing `Removed dependency \`<name>\` (from
+[<section>])`. Removing a `[patch]` entry goes through the same edit. An undeclared name is an error listing the
+declared dependencies with the closest suggested (PKG58); an official package's error says to remove the `use`
+instead. A failed remove changes neither file. `carrot add` takes `--dev` (declare in `[dev-dependencies]`),
+`--optional`, `--version <req>`, `--features <list>` (repeatable), and `--no-default-features`, for both
+`--path` and `--git` sources; the extras are written into the one inline table. `--dev` with `--optional` is an
+error, and an unparsable `--version` is an error before anything is written. There is no `--build`: a package's
+`build.ct` is part of the package and uses its normal `[dependencies]`, so `--build` is refused with that
+explanation rather than inventing a build-dependency table. Tests: `add.rs` unit tests,
+`crates/carrot_driver/tests/build_tool_issues.rs`.
+
+**PKG56. The registry index and authentication.** A registry is a directory (a `file://` URL names one too):
+`index/<name>.json` holds a JSON array of `{name, version, checksum, description, yanked, archive}` entries
+and `archives/<name>-<version>.tar` the reproducible archive of PKG20-PKG22. An `http://`/`https://` registry
+is refused with that description and the directory form as the alternative; a sparse-HTTP index is a later
+format, not this one. Authentication resolves in this order: `--token`, `CARROT_REGISTRY_TOKEN`, the token
+`carrot login` saved for the registry (or `default`) in `<CARROT_HOME>/credentials.toml` (mode `0600` on Unix,
+outside any repository), then `[registry] token` in the config of PKG43/BT5. The client commands that query the
+index are `carrot search` (PKG50), `carrot yank` (PKG49), and the duplicate-version check of `carrot publish`;
+consuming a registry package as a dependency is not part of v1 — a `version`-only dependency is still the error
+of PKG2, and `carrot add <name>` by name still says there is no registry to look it up in beyond these commands.
+Tests: `crates/carrot_driver/tests/build_tool_pkgs.rs`, `crates/carrot_driver/tests/build_tool_issues.rs`
+(the HTTP refusal).
+
+**PKG57. Dependency overrides: `[patch]`.** A `[patch]` table in the entry package's manifest, or in its
+workspace root's (a virtual root's is read on its own), replaces a dependency wherever the graph reaches it:
+`name = { path = "../fork" }` or `name = { git = "<url>", tag = "<t>" }`, keyed by package name. It matches a
+dependency by its `use` name or by the name of the package its own source resolves to; the patched package must
+really be that package, or resolution fails naming both. A patch entry takes only a `path` or `git` source —
+`optional`, `default-features`, `features`, and `version` belong to the dependency it replaces. The same entry
+from the entry package and its root is one override; two different sources for one package are ambiguous and an
+error naming both manifests. The lockfile records the override: the package's entry carries `source = "patch"`
+(and, for a git patch, its `git`/`commit`/`checksum`), and a patched graph is pinned even when it is otherwise
+path-only (PKG6, PKG52). An entry no dependency reaches is a warning printed by the sync (`warning: \`[patch]\`
+entry \`<name>\` ... is not used`), suppressed by `-q`; resolution still succeeds. The loader applies the same
+override (it is how the patched package is found to load), so resolver and loader cannot disagree. Tests:
+`resolve.rs` (`a_patch_replaces_a_dependency_and_unused_patches_warn`),
+`crates/carrot_driver/tests/build_tool_issues.rs`, `lockfile.rs` (`a_patched_package_round_trips`).
+
+**PKG58. Actionable errors and suggestions.** The build tool's errors explain the cause and name the command that
+fixes it, in the compiler's diagnostic style (a span where the format has one, never a bare `file:line:` in
+prose). The cases: a typo'd manifest key or section suggests the closest known name (`did_you_mean` in
+`carrot_query::package`, editing distance two or a shared prefix); a missing dependency path names the manifest,
+the path, and `carrot remove <name>`; a wrong binary, example, test, or bench target name lists the available
+targets with the closest suggested; a stale lockfile names every difference and ends with the update command
+(PKG8); a version conflict names every dependent and requirement (PKG41); an undeclared `carrot remove` name
+lists the declared dependencies with the closest suggested (PKG55); a merge-conflicted lockfile says to keep one
+record and run `carrot update` (PKG52); a publish missing metadata names the exact manifest line to add (PKG53).
+Tests: the unit tests of each owning module and `crates/carrot_driver/tests/build_tool_issues.rs`.
+
 ## Not yet
 
 - Official packages in a script's inline manifest.
-- `carrot add --dev`, `--optional`, and `--target`: the manifest edit for the tables of PKG25 is by hand for now.
+- `carrot add --target 'cfg(...)'`: declaring into a target table is by hand for now (the `--dev` table of
+  PKG55 is written for you).
 - Weak features (`dep?/feature`), and a resolver that does not unify features across the graph.
 - A git dependency whose package is in a subdirectory of the repository.
 - Compressed archives, and `--offline` for `carrot add`. Vendoring copies no path packages.

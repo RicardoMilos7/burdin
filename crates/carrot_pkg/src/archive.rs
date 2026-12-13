@@ -21,6 +21,8 @@ pub struct Packaged {
     pub path: PathBuf,
     /// How many files it holds.
     pub files: usize,
+    /// The relative paths it holds, in archive order: what a dry-run publish lists (PKG53).
+    pub names: Vec<String>,
     /// `sha256:` and the hexadecimal SHA-256 of the archive's bytes.
     pub checksum: String,
 }
@@ -49,7 +51,8 @@ pub fn package(dir: &Path) -> Result<Packaged, String> {
     std::fs::write(&path, &bytes).map_err(|e| format!("cannot write {}: {e}", source_path_text(&path)))?;
     let mut hasher = carrot_sha256::Sha256::new();
     hasher.update(&bytes);
-    Ok(Packaged { path, files: entries.len(), checksum: format!("sha256:{}", hasher.finish_hex()) })
+    let names = entries.iter().map(|(relative, _)| relative.clone()).collect();
+    Ok(Packaged { path, files: entries.len(), names, checksum: format!("sha256:{}", hasher.finish_hex()) })
 }
 
 /// The files of the package in `dir` that its manifest selects, as `(relative path, file)` sorted by the relative
@@ -159,6 +162,42 @@ pub fn tar(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
     }
     out.resize(out.len() + 1024, 0);
     Ok(out)
+}
+
+/// Reads a USTAR archive as `(path, contents)` pairs: the inverse of [`tar`], for the registry client and the
+/// semver-compatibility check (PKG54, PKG56). Only regular files are returned; a truncated or malformed archive
+/// is an error naming the offset.
+pub fn read_tar(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    fn field(block: &[u8], range: std::ops::Range<usize>) -> &[u8] {
+        let raw = &block[range];
+        let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+        &raw[..end]
+    }
+    let mut entries = Vec::new();
+    let mut at = 0usize;
+    while at + 512 <= bytes.len() {
+        let block = &bytes[at..at + 512];
+        if block.iter().all(|&b| b == 0) {
+            break;
+        }
+        let name = String::from_utf8_lossy(field(block, 0..100)).into_owned();
+        let prefix = String::from_utf8_lossy(field(block, 345..500)).into_owned();
+        let path = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
+        let size_text = String::from_utf8_lossy(field(block, 124..136));
+        let size = usize::from_str_radix(size_text.trim(), 8)
+            .map_err(|_| format!("archive entry `{path}` at offset {at} has a malformed size"))?;
+        let start = at + 512;
+        let end = start.checked_add(size).ok_or_else(|| format!("archive entry `{path}` is too large"))?;
+        if end > bytes.len() {
+            return Err(format!("archive entry `{path}` at offset {at} is truncated"));
+        }
+        entries.push((path, bytes[start..end].to_vec()));
+        at = start + size.div_ceil(512) * 512;
+    }
+    if at > bytes.len() && !bytes.is_empty() {
+        return Err("archive is truncated".to_string());
+    }
+    Ok(entries)
 }
 
 /// The 512-byte header of a regular file of `size` bytes at `path` (PKG22).

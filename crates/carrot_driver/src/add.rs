@@ -12,6 +12,16 @@ struct AddArgs {
     git: Option<String>,
     references: Vec<GitRef>,
     manifest: Option<PathBuf>,
+    /// `--dev`: declare in `[dev-dependencies]` (PKG55).
+    dev: bool,
+    /// `--optional` (PKG55).
+    optional: bool,
+    /// `--version <req>` (PKG38).
+    version: Option<String>,
+    /// `--features <list>`, each split on commas and spaces (PKG25).
+    features: Vec<String>,
+    /// `--no-default-features` (PKG25).
+    no_default_features: bool,
 }
 
 /// `carrot add`. Exit status 2 for a usage error, 1 when the dependency cannot be added; on failure neither
@@ -41,7 +51,16 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
         (None, None) => unreachable!("parse requires `--path` or `--git`"),
         (Some(_), Some(_)) => unreachable!("parse refuses both sources"),
     };
-    let request = Request { manifest_dir, name: args.name, source };
+    let request = Request {
+        manifest_dir,
+        name: args.name,
+        source,
+        dev: args.dev,
+        optional: args.optional,
+        version: args.version,
+        features: args.features,
+        default_features: !args.no_default_features,
+    };
     match carrot_pkg::add::add(&request) {
         Ok(added) => {
             let verb = if added.replaced { "Replaced" } else { "Added" };
@@ -79,6 +98,19 @@ fn parse(argv: &[String], official: &[String]) -> Result<Option<AddArgs>, String
             "--branch" => args.references.push(GitRef::Branch(value("a branch name")?)),
             "--tag" => args.references.push(GitRef::Tag(value("a tag name")?)),
             "--rev" => args.references.push(GitRef::Rev(value("a commit")?)),
+            "--dev" => args.dev = true,
+            "--optional" => args.optional = true,
+            "--version" => args.version = Some(value("a version requirement")?),
+            "--features" => {
+                let list = value("a features list")?;
+                args.features.extend(carrot_query::features::split_request(&list));
+            }
+            "--no-default-features" => args.no_default_features = true,
+            "--build" => {
+                return Err("`--build` is not supported: a package's `build.ct` is part of the package and uses its \
+                     normal `[dependencies]`, so there is no build-dependency table to declare into (PKG55)"
+                    .to_string());
+            }
             "--manifest-path" => args.manifest = Some(PathBuf::from(value("a path")?)),
             option if option.starts_with('-') => return Err(format!("unknown option `{option}`")),
             _ if args.name.is_none() => args.name = Some(raw.clone()),
@@ -120,7 +152,7 @@ fn parse(argv: &[String], official: &[String]) -> Result<Option<AddArgs>, String
 
 /// The directory of the manifest to edit: `--manifest-path` (a `carrot.toml` or its directory), or the nearest
 /// directory at or above the working directory that has one.
-fn manifest_dir(given: Option<&Path>) -> Result<PathBuf, String> {
+pub(crate) fn manifest_dir(given: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(path) = given {
         let dir = if path.file_name().is_some_and(|n| n == "carrot.toml") {
             path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf()
@@ -183,6 +215,22 @@ mod tests {
         assert!(parse(&argv(&["json", "--tag", "v1"]), &official).unwrap_err().contains("only to `--git`"));
         // With a source, the name is just the `use` name.
         assert!(parse(&argv(&["yaml", "--path", "../y"]), &official).is_ok());
+    }
+
+    #[test]
+    fn table_and_extras_flags_parse() {
+        let args = parse_plain(&["kit", "--path", "../kit", "--dev", "--version", "^1.2", "--features", "a,b c"])
+            .unwrap()
+            .unwrap();
+        assert!(args.dev && !args.optional && !args.no_default_features);
+        assert_eq!(args.version.as_deref(), Some("^1.2"));
+        assert_eq!(args.features, ["a", "b", "c"]);
+        let args = parse_plain(&["--path", "../kit", "--optional", "--no-default-features"]).unwrap().unwrap();
+        assert!(args.optional && args.no_default_features);
+        // `--build` is refused with the reason (PKG55): there is no build-dependency table.
+        let error = parse_plain(&["--path", "../kit", "--build"]).unwrap_err();
+        assert!(error.contains("`--build` is not supported"), "{error}");
+        assert!(error.contains("`build.ct`"), "{error}");
     }
 
     #[test]

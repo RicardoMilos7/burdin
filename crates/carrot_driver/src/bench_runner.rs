@@ -176,7 +176,7 @@ pub(crate) fn run(args: &Args) -> ExitCode {
         single.scope = crate::workspace::Scope::Standalone;
         return run(&single);
     }
-    if let Err(code) = crate::sync_dependencies(&args.target, args.locked, args.offline) {
+    if let Err(code) = crate::sync_dependencies(&args.target, args.locked, args.offline, args.diagnostics.quiet) {
         return code;
     }
     let workspace = match crate::test_runner::load_selection(args, EntryMode::Bench) {

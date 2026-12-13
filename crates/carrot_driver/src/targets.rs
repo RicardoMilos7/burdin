@@ -93,7 +93,12 @@ pub(crate) fn find_by_name(pkg_dir: &Path, kind: TargetKind, name: &str) -> Resu
         ))
     } else {
         let names: Vec<&str> = all.iter().map(|t| t.name.as_str()).collect();
-        Err(format!("no {} `{name}` found (available: {})", kind.label(), names.join(", ")))
+        Err(format!(
+            "no {} `{name}` found{} (available: {})",
+            kind.label(),
+            package::suggestion_text(name, &names),
+            names.join(", ")
+        ))
     }
 }
 

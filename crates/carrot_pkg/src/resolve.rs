@@ -32,6 +32,8 @@ pub struct Resolution {
     /// Whether any package came from git or is official: a graph of path packages alone has nothing to pin, so it
     /// needs no lockfile until one exists (PKG6).
     pub has_pinned: bool,
+    /// Warnings the resolution produced (PKG57: an unused `[patch]` entry), printed by `sync_with` unless quiet.
+    pub warnings: Vec<String>,
 }
 
 /// What `sync` did.
@@ -52,11 +54,13 @@ pub struct Mode {
     pub locked: bool,
     /// `--offline`: a git package is read from the git cache or `vendor/`, and nothing is fetched (PKG24).
     pub offline: bool,
+    /// `-q`/`--quiet`: resolution warnings (PKG57) are not printed.
+    pub quiet: bool,
 }
 
 /// [`sync_with`] for a build that is not offline.
 pub fn sync(dir: &Path, locked: bool) -> Result<Synced, String> {
-    sync_with(dir, Mode { locked, offline: false })
+    sync_with(dir, Mode { locked, offline: false, quiet: false })
 }
 
 /// Resolves the graph of the package in `dir` against its lockfile and writes the lockfile when it changed. With
@@ -66,6 +70,11 @@ pub fn sync_with(dir: &Path, mode: Mode) -> Result<Synced, String> {
     let lock_dir = workspace::lock_dir(dir)?;
     let existing = lockfile::read(&lock_dir)?;
     let resolution = resolve_with(dir, None, existing.as_ref(), mode)?;
+    if !mode.quiet {
+        for warning in &resolution.warnings {
+            eprintln!("warning: {warning}");
+        }
+    }
     if existing.as_ref() == Some(&resolution.lock) {
         return Ok(Synced::UpToDate);
     }
@@ -85,14 +94,15 @@ pub fn write(dir: &Path, lock: &Lockfile) -> Result<(), String> {
     std::fs::write(&path, lock.render()).map_err(|e| format!("cannot write {}: {e}", source_path_text(&path)))
 }
 
-/// The `--locked` failure: the lockfile and the manifests disagree.
+/// The `--locked`/`--frozen` failure: the lockfile and the manifests disagree (PKG8, PKG52, PKG58).
 fn stale_message(reasons: &[String]) -> String {
-    let mut message = String::from("carrot.lock is out of date with carrot.toml, and --locked forbids updating it:");
+    let mut message =
+        String::from("carrot.lock is out of date with carrot.toml, and --locked/--frozen forbids updating it:");
     for reason in reasons {
         message.push_str("\n  - ");
         message.push_str(reason);
     }
-    message.push_str("\nrun the command without --locked to update carrot.lock");
+    message.push_str("\nrun the command without --locked, or run `carrot update`, to update carrot.lock");
     message
 }
 
@@ -157,16 +167,17 @@ pub fn differences(old: Option<&Lockfile>, new: &Lockfile) -> Vec<String> {
 
 /// What decides whether two lockfile entries come from the same place: the git repository and reference, and whether
 /// the package is official.
-fn source_of(package: &LockedPackage) -> (Option<(&str, &GitRef)>, bool) {
-    (package.git.as_ref().map(|git| (git.url.as_str(), &git.reference)), package.official)
+fn source_of(package: &LockedPackage) -> (Option<(&str, &GitRef)>, bool, bool) {
+    (package.git.as_ref().map(|git| (git.url.as_str(), &git.reference)), package.official, package.patched)
 }
 
 fn describe_source(package: &LockedPackage) -> String {
-    match &package.git {
+    let base = match &package.git {
         Some(git) => format!("{} ({})", git.url, git.reference.describe()),
         None if package.official => "the official packages".to_string(),
         None => "a path".to_string(),
-    }
+    };
+    if package.patched { format!("{base} (patched)") } else { base }
 }
 
 /// Where a visited package came from, with the checksum of the files a git or an official package was read from.
@@ -175,12 +186,16 @@ enum Origin {
     Path,
     Git(GitSource, String),
     Official(String),
+    /// A `[patch]` replaced this package's own source (PKG57): the inner origin is the patch's source.
+    Patched(Box<Origin>),
 }
 
 impl Origin {
     /// Whether two ways of reaching one directory are the same source.
     fn same_source(&self, other: &Origin) -> bool {
         match (self, other) {
+            (Origin::Patched(a), Origin::Patched(b)) => a.same_source(b),
+            (Origin::Patched(a), other) | (other, Origin::Patched(a)) => a.same_source(other),
             (Origin::Path, Origin::Path) | (Origin::Official(_), Origin::Official(_)) => true,
             (Origin::Git(a, _), Origin::Git(b, _)) => a.url == b.url && a.reference == b.reference,
             _ => false,
@@ -192,6 +207,20 @@ impl Origin {
             Origin::Path => "a path".to_string(),
             Origin::Git(git, _) => format!("{} ({})", git.url, git.reference.describe()),
             Origin::Official(_) => "the official packages".to_string(),
+            Origin::Patched(inner) => format!("{} (patched)", inner.describe()),
+        }
+    }
+
+    /// The (git source, official, checksum, patched) a lockfile record takes from this origin (PKG57).
+    fn lock_fields(&self) -> (Option<GitSource>, bool, Option<String>, bool) {
+        match self {
+            Origin::Path => (None, false, None, false),
+            Origin::Git(source, checksum) => (Some(source.clone()), false, Some(checksum.clone()), false),
+            Origin::Official(checksum) => (None, true, Some(checksum.clone()), false),
+            Origin::Patched(inner) => {
+                let (git, official, checksum, _) = inner.lock_fields();
+                (git, official, checksum, true)
+            }
         }
     }
 }
@@ -205,7 +234,7 @@ pub fn resolve(
     existing: Option<&Lockfile>,
     locked: bool,
 ) -> Result<Resolution, String> {
-    resolve_with(dir, root_manifest, existing, Mode { locked, offline: false })
+    resolve_with(dir, root_manifest, existing, Mode { locked, offline: false, quiet: false })
 }
 
 /// [`resolve`] under `mode`: offline, a pinned git package that the cache lacks comes from `vendor/` (PKG24).
@@ -218,10 +247,28 @@ pub fn resolve_with(
     let dir = dir.canonicalize().map_err(|e| format!("cannot open {}: {e}", dir.display()))?;
     // The lockfile of a workspace covers every member, whichever one the command names (WS14), so every member is a
     // root of the graph. `root_manifest` replaces the manifest of `dir`, wherever the graph reaches it.
-    let roots: Vec<PathBuf> = match workspace::layout_of(&dir)? {
-        Some(layout) => layout.members.into_iter().map(|member| member.dir).collect(),
+    let layout = workspace::layout_of(&dir)?;
+    let roots: Vec<PathBuf> = match &layout {
+        Some(layout) => layout.members.iter().map(|member| member.dir.clone()).collect(),
         None => vec![dir.clone()],
     };
+    // `[patch]` overrides (PKG57): the entry package's own, and its workspace root's when that is another
+    // manifest. Two different sources for one package are ambiguous and fail the resolution here.
+    let mut patches: BTreeMap<String, (Dependency, PathBuf)> = BTreeMap::new();
+    let entry_manifest_path = dir.join("carrot.toml");
+    let entry_patches = match root_manifest {
+        Some(text) => package::parse_manifest_text(text, &entry_manifest_path)?.patches,
+        // A virtual workspace root is not a package; its `[patch]` table is read on its own (PKG57).
+        None if package::is_virtual_root(&dir) => package::manifest_patches(&entry_manifest_path)?,
+        None => package::parse_manifest(&entry_manifest_path)?.patches,
+    };
+    register_patches(&mut patches, &entry_patches, &dir)?;
+    if let Some(layout) = &layout
+        && layout.root != dir
+    {
+        let root_patches = package::manifest_patches(&layout.root.join("carrot.toml"))?;
+        register_patches(&mut patches, &root_patches, &layout.root)?;
+    }
     let entry = workspace::lock_dir(&dir)?;
     let source_config = SourceConfig::load(&entry)?;
     let mut walker = Walker {
@@ -239,14 +286,52 @@ pub fn resolve_with(
         requirements: BTreeMap::new(),
         visiting: Vec::new(),
         edited: root_manifest.map(|text| (dir.clone(), text.to_string())),
+        patches,
+        used_patches: std::collections::BTreeSet::new(),
     };
     // Every member is a root, and every member's dev-dependencies are in the lockfile (`spec/workspaces.md`, WS14).
     for root in &roots {
         walker.visit(root, None, Origin::Path, true)?;
     }
     walker.verify_version_requirements()?;
-    let has_pinned = walker.packages.values().any(|p| p.git.is_some() || p.official);
-    Ok(Resolution { lock: Lockfile { packages: walker.packages.into_values().collect() }, has_pinned })
+    let has_pinned = walker.packages.values().any(|p| p.git.is_some() || p.official || p.patched);
+    // An override nothing reached is reported, not silently kept (PKG57).
+    let mut warnings = Vec::new();
+    for (name, (_, base)) in &walker.patches {
+        if !walker.used_patches.contains(name) {
+            warnings.push(format!(
+                "`[patch]` entry `{name}` in {} is not used: no dependency resolves to that package; remove \
+                 the entry or check the name",
+                source_path_text(&base.join("carrot.toml"))
+            ));
+        }
+    }
+    Ok(Resolution { lock: Lockfile { packages: walker.packages.into_values().collect() }, has_pinned, warnings })
+}
+
+/// Registers `[patch]` entries defined in `base` (PKG57), refusing two different sources for one package.
+fn register_patches(
+    patches: &mut BTreeMap<String, (Dependency, PathBuf)>,
+    entries: &[Dependency],
+    base: &Path,
+) -> Result<(), String> {
+    for patch in entries {
+        if let Some((existing, existing_base)) = patches.get(&patch.name) {
+            if existing.source != patch.source {
+                return Err(format!(
+                    "`[patch]` entry `{}` is ambiguous: {} defines {:?} and {} defines {:?}; keep one source",
+                    patch.name,
+                    source_path_text(&existing_base.join("carrot.toml")),
+                    existing.source,
+                    source_path_text(&base.join("carrot.toml")),
+                    patch.source
+                ));
+            }
+            continue;
+        }
+        patches.insert(patch.name.clone(), (patch.clone(), base.to_path_buf()));
+    }
+    Ok(())
 }
 
 struct Walker<'a> {
@@ -273,6 +358,10 @@ struct Walker<'a> {
     visiting: Vec<PathBuf>,
     /// The directory whose manifest is being edited (`carrot add`) and the text it is about to have.
     edited: Option<(PathBuf, String)>,
+    /// `[patch]` overrides in force (PKG57): package name to (entry, defining directory).
+    patches: BTreeMap<String, (Dependency, PathBuf)>,
+    /// The patch entries some dependency actually used (PKG57).
+    used_patches: std::collections::BTreeSet<String>,
 }
 
 impl Walker<'_> {
@@ -334,27 +423,7 @@ impl Walker<'_> {
             target: None,
         }));
         for dependency in &declared {
-            let key = &dependency.name;
-            let name = match &dependency.source {
-                DepSource::Path(relative) => {
-                    let dep_dir = dir
-                        .join(relative)
-                        .canonicalize()
-                        .map_err(|e| format!("`{}`: dependency `{key}`: {e}", manifest_path.display()))?;
-                    self.visit(&dep_dir, None, Origin::Path, false)?
-                }
-                DepSource::Git { url, reference } => {
-                    let (commit, dep_dir, checksum) = self.git_dependency(key, url, reference)?;
-                    let source = GitSource { url: url.clone(), reference: reference.clone(), commit };
-                    self.visit(&dep_dir, None, Origin::Git(source, checksum), false)?
-                }
-                DepSource::Official => {
-                    let (dep_dir, checksum) = self
-                        .official_dependency(key)
-                        .map_err(|e| format!("`{}`: dependency `{key}` (official): {e}", manifest_path.display()))?;
-                    self.visit(&dep_dir, None, Origin::Official(checksum), false)?
-                }
-            };
+            let name = self.visit_dependency(dir, &manifest_path, dependency)?;
             if let Some(req) = &dependency.version {
                 self.requirements.entry(name.clone()).or_default().push((manifest.name.clone(), req.clone()));
             }
@@ -363,17 +432,105 @@ impl Walker<'_> {
         self.visiting.pop();
         dependencies.sort();
         dependencies.dedup();
-        let (git, official, checksum) = match origin {
-            Origin::Path => (None, false, None),
-            Origin::Git(source, checksum) => (Some(source), false, Some(checksum)),
-            Origin::Official(checksum) => (None, true, Some(checksum)),
-        };
+        let (git, official, checksum, patched) = origin.lock_fields();
         let name = manifest.name.clone();
         self.packages.insert(
             name.clone(),
-            LockedPackage { name: name.clone(), version: manifest.version, git, official, checksum, dependencies },
+            LockedPackage {
+                name: name.clone(),
+                version: manifest.version,
+                git,
+                official,
+                patched,
+                checksum,
+                dependencies,
+            },
         );
         Ok(name)
+    }
+
+    /// Visits one dependency of the package in `dir`, applying a `[patch]` override when one replaces it
+    /// (PKG57): by the dependency's name, or by the name of the package its own source resolves to.
+    fn visit_dependency(
+        &mut self,
+        dir: &Path,
+        manifest_path: &Path,
+        dependency: &Dependency,
+    ) -> Result<String, String> {
+        if let Some((patch, base)) = self.patches.get(&dependency.name).cloned() {
+            self.used_patches.insert(patch.name.clone());
+            let (dep_dir, origin) =
+                self.resolve_source(&patch.name, &base, &base.join("carrot.toml"), &patch.source)?;
+            let patched = package::parse_manifest(&dep_dir.join("carrot.toml"))?;
+            if patched.name != patch.name {
+                return Err(format!(
+                    "`[patch]` entry `{}` in {} resolves to package `{}`, not `{}`: a patch must provide the \
+                     package it replaces",
+                    patch.name,
+                    source_path_text(&base.join("carrot.toml")),
+                    patched.name,
+                    patch.name
+                ));
+            }
+            return self.visit(&dep_dir, None, Origin::Patched(Box::new(origin)), false);
+        }
+        let (dep_dir, origin) = self.resolve_source(&dependency.name, dir, manifest_path, &dependency.source)?;
+        if !self.patches.is_empty() {
+            let resolved = package::parse_manifest(&dep_dir.join("carrot.toml"))?;
+            if let Some((patch, base)) = self.patches.get(&resolved.name).cloned() {
+                self.used_patches.insert(patch.name.clone());
+                let (patched_dir, patched_origin) =
+                    self.resolve_source(&patch.name, &base, &base.join("carrot.toml"), &patch.source)?;
+                let patched = package::parse_manifest(&patched_dir.join("carrot.toml"))?;
+                if patched.name != patch.name {
+                    return Err(format!(
+                        "`[patch]` entry `{}` in {} resolves to package `{}`, not `{}`: a patch must provide \
+                         the package it replaces",
+                        patch.name,
+                        source_path_text(&base.join("carrot.toml")),
+                        patched.name,
+                        patch.name
+                    ));
+                }
+                return self.visit(&patched_dir, None, Origin::Patched(Box::new(patched_origin)), false);
+            }
+        }
+        self.visit(&dep_dir, None, origin, false)
+    }
+
+    /// The directory and origin a dependency source resolves to, as the walker visits it (PKG57 refactors the
+    /// three sources here so a patch source and a declared source resolve alike). A missing path names the
+    /// command that fixes it (PKG58).
+    fn resolve_source(
+        &mut self,
+        key: &str,
+        dir: &Path,
+        manifest_path: &Path,
+        source: &DepSource,
+    ) -> Result<(PathBuf, Origin), String> {
+        match source {
+            DepSource::Path(relative) => {
+                let dep_dir = dir.join(relative).canonicalize().map_err(|e| {
+                    format!(
+                        "`{}`: dependency `{key}`: {e}: the path `{relative}` does not exist; check the path in \
+                         the manifest, or remove the dependency with `carrot remove {key}`",
+                        manifest_path.display()
+                    )
+                })?;
+                Ok((dep_dir, Origin::Path))
+            }
+            DepSource::Git { url, reference } => {
+                let (commit, dep_dir, checksum) = self.git_dependency(key, url, reference)?;
+                let source = GitSource { url: url.clone(), reference: reference.clone(), commit };
+                Ok((dep_dir, Origin::Git(source, checksum)))
+            }
+            DepSource::Official => {
+                let (dep_dir, checksum) = self
+                    .official_dependency(key)
+                    .map_err(|e| format!("`{}`: dependency `{key}` (official): {e}", manifest_path.display()))?;
+                Ok((dep_dir, Origin::Official(checksum)))
+            }
+        }
     }
 
     /// Checks that every resolved package satisfies every SemVer `version` requirement placed on it (PKG38-PKG41).
@@ -720,6 +877,7 @@ mod tests {
             version: None,
             git: None,
             official: false,
+            patched: false,
             checksum: None,
             dependencies: deps.iter().map(|d| d.to_string()).collect(),
         };
@@ -738,6 +896,7 @@ mod tests {
         // A package that moves from a path to the official packages, and one whose official files changed.
         let official = |name: &str, checksum: &str| LockedPackage {
             official: true,
+            patched: false,
             checksum: Some(checksum.to_string()),
             ..package(name, &[])
         };
@@ -829,5 +988,38 @@ mod tests {
         assert_eq!(checksum(&dir).unwrap(), first, "build output changed the checksum");
         fs::write(dir.join("src").join("lib.ct"), "fn g() {}\n").unwrap();
         assert_ne!(checksum(&dir).unwrap(), first);
+    }
+
+    #[test]
+    fn a_patch_replaces_a_dependency_and_unused_patches_warn() {
+        let s = Scratch::new("patch");
+        s.package("lib", "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n");
+        s.package("fork", "[package]\nname = \"lib\"\nversion = \"0.1.1\"\n");
+        s.package("unused", "[package]\nname = \"unused\"\n");
+        // The fork provides package `lib` at version 0.1.1; app asks for `^0.1` from the original path.
+        let app = s.package(
+            "app",
+            "[package]\nname = \"app\"\n[dependencies]\nlib = { path = \"../lib\", version = \"^0.1\" }\n\
+             [patch]\nlib = { path = \"../fork\" }\ngone = { path = \"../unused\" }\n",
+        );
+        let resolution = resolve(&app, None, None, false).unwrap();
+        let lib = resolution.lock.package("lib").unwrap();
+        assert!(lib.patched, "the lockfile must record the override: {:?}", lib);
+        assert_eq!(lib.version.as_deref(), Some("0.1.1"));
+        assert!(resolution.lock.render().contains("source = \"patch\""));
+        assert_eq!(resolution.warnings.len(), 1, "{:?}", resolution.warnings);
+        assert!(resolution.warnings[0].contains("`[patch]` entry `gone`"), "{}", resolution.warnings[0]);
+        assert!(resolution.warnings[0].contains("is not used"), "{}", resolution.warnings[0]);
+
+        // A patch whose package is not the package it replaces is an error.
+        s.package("other", "[package]\nname = \"other\"\n");
+        let app2 = s.package(
+            "app2",
+            "[package]\nname = \"app2\"\n[dependencies]\nlib = { path = \"../original2\" }\n\
+             [patch]\nlib = { path = \"../other\" }\n",
+        );
+        s.package("original2", "[package]\nname = \"lib\"\n");
+        let error = resolve(&app2, None, None, false).unwrap_err();
+        assert!(error.contains("a patch must provide the package it replaces"), "{error}");
     }
 }

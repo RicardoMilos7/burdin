@@ -38,6 +38,7 @@ mod platform;
 mod profile;
 mod refactor;
 mod registry;
+mod remove;
 mod repl;
 mod rust_build;
 mod rust_interop;
@@ -119,6 +120,14 @@ pub(crate) struct Args {
     pub(crate) test_target: Option<String>,
     /// `--bench <name>`: run one benchmark target under `benches/` (issue #349).
     pub(crate) bench_target: Option<String>,
+    /// `--bin <name>`: build, run, or check only the named binary target (BT11, issue #355).
+    pub(crate) bin_target: Option<String>,
+    /// `--bins`: build or check every binary target (BT11).
+    pub(crate) bins: bool,
+    /// `--all-targets`: build or check every target of the package (BT11).
+    pub(crate) all_targets: bool,
+    /// `--lib`: build only the library target (`build`), or run only the library's own tests (`test`) (BT11).
+    pub(crate) lib_only: bool,
     /// Use a profile (`*.profraw` or `*.profdata`) for profile-guided optimization.
     pub(crate) pgo_use: Option<PathBuf>,
     pub(crate) output: Option<PathBuf>,
@@ -329,7 +338,20 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--examples" => args.examples = flag_without_value(a, inline)?,
             "--test" => args.test_target = Some(option_value(&mut it, inline, a, "a test target name")?),
             "--bench" => args.bench_target = Some(option_value(&mut it, inline, a, "a bench target name")?),
+            "--bin" => args.bin_target = Some(option_value(&mut it, inline, a, "a binary target name")?),
+            "--bins" => args.bins = flag_without_value(a, inline)?,
+            "--all-targets" => args.all_targets = flag_without_value(a, inline)?,
+            "--lib" => args.lib_only = flag_without_value(a, inline)?,
             "--locked" => args.locked = flag_without_value(a, inline)?,
+            // `--frozen` is `--locked` plus `--offline` (PKG52): the build may neither rewrite the lockfile
+            // nor touch the network.
+            "--frozen" => {
+                let frozen = flag_without_value(a, inline)?;
+                args.locked = frozen;
+                if frozen {
+                    args.offline = true;
+                }
+            }
             "--features" => {
                 let list = option_value(&mut it, inline, a, "a list of features")?;
                 args.features.items.extend(carrot_query::features::split_request(&list));
@@ -754,6 +776,62 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     if args.workspace && !args.packages.is_empty() {
         return Err("`-p` and `--workspace` cannot be used together".to_string());
     }
+    // Target selection (BT11, issue #355): which flags name a target, and how they combine.
+    if args.bin_target.is_some() && !matches!(args.command.as_str(), "build" | "run") {
+        return Err("`--bin` is only valid for `carrot build` and `carrot run` (for `carrot check`, see its own \
+             `--bin`)"
+            .to_string());
+    }
+    if args.bins && args.command != "build" {
+        return Err("`--bins` is only valid for `carrot build` (for `carrot check`, see its own `--bins`)".to_string());
+    }
+    if args.all_targets && args.command != "build" {
+        return Err("`--all-targets` is only valid for `carrot build` and `carrot check`".to_string());
+    }
+    if args.lib_only && !matches!(args.command.as_str(), "build" | "test") {
+        return Err("`--lib` is only valid for `carrot build`, `carrot test`, and `carrot check`".to_string());
+    }
+    if args.bin_target.is_some() && args.bins {
+        return Err(
+            "`--bin <name>` and `--bins` cannot be used together: one names a target, the other takes all of them"
+                .to_string(),
+        );
+    }
+    if args.bin_target.is_some() && (args.example.is_some() || args.examples) {
+        return Err(
+            "`--bin` and `--example`/`--examples` cannot be used together: select one kind of target".to_string()
+        );
+    }
+    if args.bins && (args.example.is_some() || args.examples) {
+        return Err(
+            "`--bins` and `--example`/`--examples` cannot be used together: select one kind of target".to_string()
+        );
+    }
+    if args.all_targets
+        && (args.bin_target.is_some() || args.bins || args.lib_only || args.example.is_some() || args.examples)
+    {
+        return Err(
+            "`--all-targets` already selects every target: it cannot combine with `--bin`, `--bins`, `--lib`, \
+             or `--example`/`--examples`"
+                .to_string(),
+        );
+    }
+    if args.lib_only && (args.bin_target.is_some() || args.bins) {
+        return Err("`--lib` and `--bin`/`--bins` cannot be used together: select one kind of target".to_string());
+    }
+    if args.command == "build" && args.lib_only && args.tests {
+        return Err("`--lib` and `--tests` cannot be used together: one builds the library, the other the test \
+             dispatcher"
+            .to_string());
+    }
+    if args.command == "run" && (args.bins || args.all_targets || args.lib_only) {
+        return Err("`carrot run` runs one program: `--bins`, `--all-targets`, and `--lib` select several targets; \
+             name one with `--bin`"
+            .to_string());
+    }
+    if tests && args.lib_only && (args.doc_only || args.test_target.is_some()) {
+        return Err("`--lib`, `--doc`, and `--test` select different test targets: choose one".to_string());
+    }
     Ok(args)
 }
 
@@ -989,6 +1067,7 @@ fn driver_main() -> ExitCode {
         "new" => return new::run(rest),
         "init" => return new::run_init(rest),
         "add" => return add::run(rest),
+        "remove" => return remove::run(rest),
         "clean" => return clean::run(rest),
         "package" => return pack::run(rest),
         "vendor" => return vendor::run(rest),
@@ -1122,19 +1201,48 @@ fn build(args: &Args, options: &CompileOptions) -> ExitCode {
     if args.example.is_some() || args.examples {
         return build_examples(args, options);
     }
+    if args.all_targets {
+        return build_all_targets(args, options);
+    }
     let workspace::Scope::Members { members, named, .. } = &args.scope else {
         set_one_shot(true);
+        if args.lib_only {
+            if library::dir_is_library(&args.target) {
+                return match compile(&args.target, Path::new("."), args.output.as_deref(), options) {
+                    Ok(_) => ExitCode::SUCCESS,
+                    Err(code) => code,
+                };
+            }
+            eprintln!(
+                "error: {} has no library target to build with `--lib`: `--lib` builds a `[lib]` package's \
+                 artifact (spec/library.md); use `carrot check --lib` to check the library modules of a \
+                 package without one",
+                args.target.display()
+            );
+            return ExitCode::from(1);
+        }
+        if let Some(ref bin_name) = args.bin_target {
+            return match compile_bin(&args.target, Path::new("."), args.output.as_deref(), options, Some(bin_name)) {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(code) => code,
+            };
+        }
         if args.target.is_dir() && args.target.join("carrot.toml").is_file() {
             match package_bin_targets(&args.target) {
-                Ok(bins) if bins.len() > 1 => {
-                    if args.output.is_some() {
+                Ok(bins) if bins.len() > 1 || args.bins => {
+                    if bins.is_empty() {
+                        eprintln!("error: {} has no binary targets to build with `--bins`", args.target.display());
+                        return ExitCode::from(1);
+                    }
+                    if args.output.is_some() && bins.len() > 1 {
                         return cli::usage_error(
                             "build",
                             "`-o` names one file, and this package has multiple binary targets",
                         );
                     }
-                    for bin in bins {
-                        if let Err(code) = compile_bin(&args.target, Path::new("."), None, options, Some(&bin.name)) {
+                    for bin in &bins {
+                        let output = (bins.len() == 1).then_some(args.output.as_deref()).flatten();
+                        if let Err(code) = compile_bin(&args.target, Path::new("."), output, options, Some(&bin.name)) {
                             return code;
                         }
                     }
@@ -1164,6 +1272,34 @@ fn build(args: &Args, options: &CompileOptions) -> ExitCode {
             Err(code) => code,
         };
     };
+    // `--bin` and `--lib` name one kind of target in every selected member (BT11).
+    if args.bin_target.is_some() || args.lib_only {
+        let profile = &options.profile.dir;
+        set_one_shot(true);
+        for member in members {
+            let out_dir = carrot_query::workspace::target_dir(&member.dir).join("carrot").join(profile).join("bin");
+            if let Err(e) = std::fs::create_dir_all(&out_dir) {
+                eprintln!("error: cannot create {}: {e}", package::source_path_text(&out_dir));
+                return ExitCode::from(1);
+            }
+            let result = if let Some(ref bin_name) = args.bin_target {
+                compile_bin(&member.dir, &out_dir, None, options, Some(bin_name))
+            } else if library::dir_is_library(&member.dir) {
+                compile(&member.dir, &out_dir, None, options)
+            } else {
+                eprintln!(
+                    "error: `{}` has no library target to build with `--lib`: `--lib` builds a `[lib]` \
+                     package's artifact (spec/library.md)",
+                    member.name
+                );
+                return ExitCode::from(1);
+            };
+            if let Err(code) = result {
+                return code;
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
     let mut entries = Vec::new();
     for member in members {
         // A member builds when it has a binary target (`src/main.ct`, `src/bin/*.ct`, `[[bin]]`), or a static or shared `[lib]` (`spec/library.md`, LB10).
@@ -1214,6 +1350,104 @@ fn build(args: &Args, options: &CompileOptions) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `carrot build --all-targets` (BT11): every binary, every example, and a `[lib]` package's artifact, in
+/// member order for a workspace. Each target is built even when an earlier one failed — its diagnostics are
+/// printed by its own compile — and the run ends with one summary naming the targets that failed.
+fn build_all_targets(args: &Args, options: &CompileOptions) -> ExitCode {
+    set_one_shot(true);
+    let profile = &options.profile.dir;
+    let mut failed: Vec<String> = Vec::new();
+    let mut total = 0usize;
+    if let workspace::Scope::Members { members, .. } = &args.scope {
+        if args.output.is_some() {
+            return cli::usage_error("build", "`-o` names one file: it cannot combine with `--all-targets`");
+        }
+        for member in members {
+            let out_dir = carrot_query::workspace::target_dir(&member.dir).join("carrot").join(profile).join("bin");
+            let (built, bad) = build_all_targets_in(options, &member.dir, &out_dir);
+            total += built;
+            failed.extend(bad);
+        }
+    } else {
+        if args.output.is_some() {
+            return cli::usage_error("build", "`-o` names one file: it cannot combine with `--all-targets`");
+        }
+        let (built, bad) = build_all_targets_in(options, &args.target, Path::new("."));
+        total = built;
+        failed = bad;
+    }
+    if total == 0 && failed.is_empty() {
+        eprintln!("error: {} has no targets to build with `--all-targets`", args.target.display());
+        return ExitCode::from(1);
+    }
+    if failed.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        eprintln!(
+            "error: `carrot build --all-targets`: {} of {total} targets failed: {}",
+            failed.len(),
+            failed.join(", ")
+        );
+        ExitCode::from(1)
+    }
+}
+
+/// Builds every buildable target of one package (BT11): its binaries into `bins_out`, its examples beside
+/// them, and its `[lib]` artifact when it is a library package. Returns how many targets were attempted and
+/// the labels of those that failed.
+fn build_all_targets_in(options: &CompileOptions, pkg_dir: &Path, bins_out: &Path) -> (usize, Vec<String>) {
+    let mut total = 0usize;
+    let mut failed: Vec<String> = Vec::new();
+    let bins = match package_bin_targets(pkg_dir) {
+        Ok(bins) => bins,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return (0, vec![format!("package {}", pkg_dir.display())]);
+        }
+    };
+    if let Err(e) = std::fs::create_dir_all(bins_out) {
+        eprintln!("error: cannot create {}: {e}", bins_out.display());
+        return (0, vec![format!("package {}", pkg_dir.display())]);
+    }
+    for bin in &bins {
+        total += 1;
+        if compile_bin(pkg_dir, bins_out, None, options, Some(&bin.name)).is_err() {
+            failed.push(format!("bin {}", bin.name));
+        }
+    }
+    if library::dir_is_library(pkg_dir) {
+        total += 1;
+        if compile(pkg_dir, bins_out, None, options).is_err() {
+            failed.push("lib".to_string());
+        }
+    }
+    let target_root = carrot_query::workspace::target_dir(pkg_dir).join("carrot").join(&options.profile.dir);
+    let stage_root = target_root.join("targets");
+    let examples_out = target_root.join("examples");
+    for example in targets::discover(pkg_dir, targets::TargetKind::Example) {
+        total += 1;
+        let label = format!("example {}", example.name);
+        let staged = match targets::stage_wrapper(pkg_dir, &example, &stage_root) {
+            Ok(dir) => dir,
+            Err(message) => {
+                eprintln!("error: {message}");
+                failed.push(label);
+                continue;
+            }
+        };
+        if let Err(e) = std::fs::create_dir_all(&examples_out) {
+            eprintln!("error: cannot create {}: {e}", examples_out.display());
+            failed.push(label);
+            continue;
+        }
+        let out_path = examples_out.join(&example.name).with_extension(std::env::consts::EXE_EXTENSION);
+        if compile(&staged, &examples_out, Some(&out_path), options).is_err() {
+            failed.push(label);
+        }
+    }
+    (total, failed)
+}
+
 pub(crate) fn package_bin_targets(dir: &Path) -> Result<Vec<package::ResolvedBin>, String> {
     let manifest_path = dir.join("carrot.toml");
     if !manifest_path.is_file() {
@@ -1254,7 +1488,8 @@ fn run(args: &Args, options: &CompileOptions) -> ExitCode {
         return run_example(args, options, ex_name);
     }
     // A library has no entry point to run; `carrot build` writes its artifact (`spec/library.md`, LB3).
-    if library::dir_is_library(&args.target) {
+    // `--bin <name>` names a binary of a package that is also a library's source, so it runs that binary.
+    if args.bin_target.is_none() && library::dir_is_library(&args.target) {
         eprintln!(
             "error: {} has no entry point: it is a library, and `carrot build` writes its artifact",
             args.target.display()
@@ -1269,7 +1504,7 @@ fn run(args: &Args, options: &CompileOptions) -> ExitCode {
         }
     };
     set_one_shot(true);
-    let exe = match compile(&args.target, &dir.path, None, options) {
+    let exe = match compile_bin(&args.target, &dir.path, None, options, args.bin_target.as_deref()) {
         Ok(compiled) => compiled.exe,
         Err(code) => return code,
     };
@@ -1527,12 +1762,12 @@ pub(crate) fn format_ms(duration: std::time::Duration) -> String {
 /// Resolves the dependencies of a package directory and brings its `carrot.lock` up to date before the package is
 /// loaded (`spec/packages.md`, PKG8): git dependencies are fetched into the cache, and with `locked` a lockfile that
 /// would change is an error. A one-file target has no lockfile. Errors are printed; the exit status is 1.
-pub(crate) fn sync_dependencies(target: &Path, locked: bool, offline: bool) -> Result<(), ExitCode> {
+pub(crate) fn sync_dependencies(target: &Path, locked: bool, offline: bool, quiet: bool) -> Result<(), ExitCode> {
     if !target.join("carrot.toml").is_file() {
         return Ok(());
     }
     let offline = effective_offline(offline, target);
-    match carrot_pkg::resolve::sync_with(target, carrot_pkg::resolve::Mode { locked, offline }) {
+    match carrot_pkg::resolve::sync_with(target, carrot_pkg::resolve::Mode { locked, offline, quiet }) {
         Ok(_) => Ok(()),
         Err(message) => {
             eprintln!("error: {message}");
@@ -1606,7 +1841,7 @@ pub(crate) fn front_end_bin(
         eprintln!("compiling {}", target.display());
     }
     let mut phases = Phases::start(options.verbose);
-    sync_dependencies(target, options.locked, options.offline)?;
+    sync_dependencies(target, options.locked, options.offline, options.diagnostics.quiet)?;
     phases.mark("dependencies");
     let mut loaded = match package::load_selected_bin(target, mode, &options.features, bin) {
         Ok(loaded) => loaded,

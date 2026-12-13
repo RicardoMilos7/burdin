@@ -38,8 +38,12 @@ pub fn update(dir: &Path, options: &UpdateOptions) -> Result<UpdateReport, Strin
 
     if let Some(ref target) = options.package {
         // Verify the package exists in the current graph before unpinning it.
-        let current =
-            resolve::resolve_with(dir, None, existing.as_ref(), Mode { locked: false, offline: options.offline })?;
+        let current = resolve::resolve_with(
+            dir,
+            None,
+            existing.as_ref(),
+            Mode { locked: false, offline: options.offline, quiet: false },
+        )?;
         if current.lock.package(target).is_none() {
             return Err(format!("package `{target}` is not in the dependency graph"));
         }
@@ -55,7 +59,12 @@ pub fn update(dir: &Path, options: &UpdateOptions) -> Result<UpdateReport, Strin
         (None, Some(_)) => None,
     };
 
-    let resolution = resolve::resolve_with(dir, None, seed.as_ref(), Mode { locked: false, offline: options.offline })?;
+    let resolution = resolve::resolve_with(
+        dir,
+        None,
+        seed.as_ref(),
+        Mode { locked: false, offline: options.offline, quiet: false },
+    )?;
 
     let mut changes = Vec::new();
     for new_pkg in &resolution.lock.packages {

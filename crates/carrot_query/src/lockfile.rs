@@ -67,6 +67,9 @@ pub struct LockedPackage {
     pub git: Option<GitSource>,
     /// An official package, bundled with the compiler (`spec/packages.md`, PKG15, PKG17).
     pub official: bool,
+    /// A package a `[patch]` override replaced (PKG57): recorded as `source = "patch"`; its `git` fields, when
+    /// present, name the patch's own repository.
+    pub patched: bool,
     /// `sha256:<hex>` of a git or an official package's files; `None` for a path package.
     pub checksum: Option<String>,
     /// The package names (not the `use` names) of its direct dependencies, sorted.
@@ -103,6 +106,9 @@ impl Lockfile {
             }
             if package.official {
                 out.push_str("source = \"official\"\n");
+            }
+            if package.patched {
+                out.push_str("source = \"patch\"\n");
             }
             if let Some(git) = &package.git {
                 out.push_str(&format!("git = {}\n", quote(&git.url)));
@@ -143,6 +149,14 @@ pub fn parse(text: &str) -> Result<Lockfile, String> {
         if line.is_empty() {
             continue;
         }
+        // A lockfile that went through a text merge still carrying its markers: name the line and the way out
+        // rather than a bare parse error further down (PKG52, PKG58).
+        if line.starts_with("<<<<<<<") || line.starts_with(">>>>>>>") || line == "=======" {
+            return Err(format!(
+                "{line_number}: merge conflict marker in carrot.lock: resolve the conflict (keep one \
+                 `[[package]]` table per package), then run `carrot update` to re-resolve"
+            ));
+        }
         if line == "[[package]]" {
             if let Some(fields) = table.take() {
                 packages.push(package_from(fields)?);
@@ -159,6 +173,12 @@ pub fn parse(text: &str) -> Result<Lockfile, String> {
         let (key, value) = (key.trim().to_string(), value.trim().to_string());
         match &mut table {
             Some(fields) => {
+                // A second top-level `version = 1` from the other side of a merge lands inside the previous
+                // package's table textually; a package version is quoted, so the bare format version is the
+                // header, not a field (PKG52).
+                if key == "version" && value.parse::<u32>() == Ok(FORMAT_VERSION) {
+                    continue;
+                }
                 if fields.iter().any(|(k, _, _)| *k == key) {
                     return Err(format!("{line_number}: `{key}` is given twice in one package"));
                 }
@@ -173,6 +193,8 @@ pub fn parse(text: &str) -> Result<Lockfile, String> {
                          version {FORMAT_VERSION})"
                     ));
                 }
+                // A second identical `version = 1` is two lockfiles joined by a merge (PKG52): one format
+                // version, kept once.
                 version = Some(number);
             }
             None => {}
@@ -185,12 +207,49 @@ pub fn parse(text: &str) -> Result<Lockfile, String> {
         return Err("the lockfile has no format `version`".to_string());
     }
     packages.sort_by(|a, b| a.name.cmp(&b.name));
-    for pair in packages.windows(2) {
-        if pair[0].name == pair[1].name {
-            return Err(format!("package `{}` is listed twice", pair[0].name));
+    // A merge of two lockfiles lists some packages twice (PKG52): identical records coalesce into one, and two
+    // different records for one package are a conflict the user resolves by re-resolving, never a silent pick.
+    let mut merged: Vec<LockedPackage> = Vec::with_capacity(packages.len());
+    for package in packages {
+        if let Some(existing) = merged.iter().find(|p| p.name == package.name) {
+            if *existing != package {
+                return Err(format!(
+                    "package `{}` is listed twice with different records ({} vs {}): this looks like a merge \
+                     conflict in carrot.lock; keep one record for it, then run `carrot update`",
+                    package.name,
+                    describe_record(existing),
+                    describe_record(&package)
+                ));
+            }
+            continue;
         }
+        merged.push(package);
     }
-    Ok(Lockfile { packages })
+    Ok(Lockfile { packages: merged })
+}
+
+/// One-line description of a lockfile record, for the merge-conflict error (PKG52).
+fn describe_record(package: &LockedPackage) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(version) = &package.version {
+        parts.push(format!("version {version}"));
+    }
+    if package.official {
+        parts.push("official".to_string());
+    }
+    if package.patched {
+        parts.push("patched".to_string());
+    }
+    if let Some(git) = &package.git {
+        parts.push(format!("git {} at {}", git.url, &git.commit[..12.min(git.commit.len())]));
+    }
+    if let Some(checksum) = &package.checksum {
+        parts.push(format!("checksum {}", &checksum[..19.min(checksum.len())]));
+    }
+    if parts.is_empty() {
+        parts.push(format!("dependencies [{}]", package.dependencies.join(", ")));
+    }
+    parts.join(", ")
 }
 
 fn package_from(fields: Vec<(String, String, usize)>) -> Result<LockedPackage, String> {
@@ -200,6 +259,7 @@ fn package_from(fields: Vec<(String, String, usize)>) -> Result<LockedPackage, S
     let mut reference = GitRef::DefaultBranch;
     let mut commit = None;
     let mut official = false;
+    let mut patched = false;
     let mut checksum = None;
     let mut dependencies = Vec::new();
     let mut first_line = usize::MAX;
@@ -216,6 +276,7 @@ fn package_from(fields: Vec<(String, String, usize)>) -> Result<LockedPackage, S
             "commit" => commit = Some(string()?),
             "source" => match string()?.as_str() {
                 "official" => official = true,
+                "patch" => patched = true,
                 other => return Err(format!("{line}: package source `{other}` is not supported by this carrot")),
             },
             "checksum" => checksum = Some(string()?),
@@ -238,7 +299,10 @@ fn package_from(fields: Vec<(String, String, usize)>) -> Result<LockedPackage, S
     if official && git.is_some() {
         return Err(format!("package `{name}`: a package is official or from git, not both"));
     }
-    Ok(LockedPackage { name, version, git, official, checksum, dependencies })
+    if official && patched {
+        return Err(format!("package `{name}`: a package is official or patched, not both"));
+    }
+    Ok(LockedPackage { name, version, git, official, patched, checksum, dependencies })
 }
 
 /// A TOML basic string with the escapes `parse_string` reads.
@@ -297,6 +361,7 @@ mod tests {
                     version: Some("0.1.0".into()),
                     git: None,
                     official: false,
+                    patched: false,
                     checksum: None,
                     dependencies: vec!["json".into(), "util".into(), "yaml".into()],
                 },
@@ -309,6 +374,7 @@ mod tests {
                         commit: "0123456789abcdef0123456789abcdef01234567".into(),
                     }),
                     official: false,
+                    patched: false,
                     checksum: Some("sha256:00ff".into()),
                     dependencies: vec![],
                 },
@@ -317,6 +383,7 @@ mod tests {
                     version: None,
                     git: None,
                     official: false,
+                    patched: false,
                     checksum: None,
                     dependencies: vec![],
                 },
@@ -325,6 +392,7 @@ mod tests {
                     version: Some("0.1.0".into()),
                     git: None,
                     official: true,
+                    patched: false,
                     checksum: Some("sha256:ab12".into()),
                     dependencies: vec![],
                 },
@@ -388,13 +456,41 @@ dependencies = []
         assert!(parse("version = 1\n[package]\n").unwrap_err().starts_with("2:"));
         assert!(parse("version = 1\n[[package]]\nversion = \"1\"\n").unwrap_err().contains("needs a `name`"));
         assert!(parse("version = 1\n[[package]]\nname = \"a\"\ngit = \"x\"\n").unwrap_err().contains("`commit`"));
-        let twice = "version = 1\n[[package]]\nname = \"a\"\n[[package]]\nname = \"a\"\n";
-        assert!(parse(twice).unwrap_err().contains("listed twice"));
+        let twice = "version = 1\n[[package]]\nname = \"a\"\nversion = \"0.1.0\"\n[[package]]\nname = \"a\"\nversion = \"0.2.0\"\n";
+        let error = parse(twice).unwrap_err();
+        assert!(error.contains("listed twice with different records"), "{error}");
+        assert!(error.contains("merge conflict"), "{error}");
+        assert!(error.contains("`carrot update`"), "{error}");
         assert!(parse("version = 1\n[[package]]\nname = a\n").unwrap_err().starts_with("3:"));
         let registry = "version = 1\n[[package]]\nname = \"a\"\nsource = \"registry\"\n";
         assert!(parse(registry).unwrap_err().starts_with("4: package source `registry`"));
         let both = "version = 1\n[[package]]\nname = \"a\"\nsource = \"official\"\ngit = \"x\"\ncommit = \"c\"\n";
         assert!(parse(both).unwrap_err().contains("not both"));
+    }
+
+    #[test]
+    fn merged_lockfiles_coalesce_identical_records() {
+        // Two branches each added a package; the merge lists the entry package twice, identically (PKG52).
+        let text = "version = 1\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"a\"]\n\n\
+                    [[package]]\nname = \"a\"\ndependencies = []\nversion = 1\n\n[[package]]\nname = \"app\"\n\
+                    version = \"0.1.0\"\ndependencies = [\"a\"]\n\n[[package]]\nname = \"b\"\ndependencies = []\n";
+        let lock = parse(text).unwrap();
+        let names: Vec<&str> = lock.packages.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["a", "app", "b"]);
+        // Rendering the merged lockfile is the canonical text again.
+        assert_eq!(parse(&lock.render()).unwrap(), lock);
+        let conflict = parse("version = 1\n<<<<<<< HEAD\n[[package]]\nname = \"a\"\n").unwrap_err();
+        assert!(conflict.contains("merge conflict marker"), "{conflict}");
+        assert!(conflict.starts_with("2:"), "{conflict}");
+    }
+
+    #[test]
+    fn a_patched_package_round_trips() {
+        let text = "version = 1\n[[package]]\nname = \"lib\"\nsource = \"patch\"\ndependencies = []\n";
+        let lock = parse(text).unwrap();
+        assert!(lock.packages[0].patched);
+        assert!(lock.render().contains("source = \"patch\""));
+        assert_eq!(parse(&lock.render()).unwrap(), lock);
     }
 
     #[test]

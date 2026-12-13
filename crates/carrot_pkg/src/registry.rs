@@ -45,6 +45,13 @@ pub struct PublishResult {
     pub version: String,
     pub checksum: String,
     pub dry_run: bool,
+    /// The files the archive holds, in archive order: exactly what a publish uploads (PKG53).
+    pub files: Vec<String>,
+    /// Warnings the publish produced (missing metadata, a breaking change under the bump), printed by the
+    /// caller; a warning never fails the publish (PKG53, PKG54).
+    pub warnings: Vec<String>,
+    /// The registry the package goes to, when one is configured (PKG53).
+    pub registry: Option<String>,
 }
 
 /// Options for [`publish`].
@@ -53,6 +60,8 @@ pub struct PublishOptions {
     pub registry: Option<String>,
     pub token: Option<String>,
     pub dry_run: bool,
+    /// `--allow-dirty`: publish from a working tree with uncommitted changes (PKG53).
+    pub allow_dirty: bool,
 }
 
 /// Options for [`yank`].
@@ -171,6 +180,12 @@ pub fn resolve_registry_dir(cli_registry: Option<&str>, project_dir: Option<&Pat
                 .to_string(),
         );
     };
+    if raw.starts_with("http://") || raw.starts_with("https://") {
+        return Err(format!(
+            "registry `{raw}` is an HTTP registry, which is not supported yet: the registry index format v1 is a \
+             directory of `index/<name>.json` files (PKG56); pass --registry <dir> or a file:// URL"
+        ));
+    }
     let stripped = raw.strip_prefix("file://").unwrap_or(&raw);
     Ok(PathBuf::from(stripped))
 }
@@ -182,10 +197,81 @@ pub fn publish(dir: &Path, options: &PublishOptions) -> Result<PublishResult, St
     let Some(ref raw_version) = manifest.version else {
         return Err(format!("`{}` has no `[package] version`; a version is required to publish", manifest.name));
     };
-    Version::parse(raw_version)
+    let current_version = Version::parse(raw_version)
         .map_err(|e| format!("`{}` has invalid SemVer version `{raw_version}`: {e}", manifest.name))?;
 
+    // Required publish metadata (PKG53): a description and a license are errors when missing (the message
+    // names the manifest line to add); a repository and a readme are warnings, except a declared readme that
+    // does not exist, which is an error.
+    let mut warnings: Vec<String> = Vec::new();
+    match &manifest.description {
+        Some(description) if !description.trim().is_empty() => {}
+        _ => {
+            return Err(format!(
+                "`{}` has no `[package] description`: a published package needs one; add a line such as \
+                 `description = \"A one-line summary of the package\"` to `[package]` in carrot.toml",
+                manifest.name
+            ));
+        }
+    }
+    match &manifest.license {
+        Some(license) if !license.trim().is_empty() => {}
+        _ => {
+            return Err(format!(
+                "`{}` has no `[package] license`: a published package needs one; add a line such as \
+                 `license = \"MIT\"` to `[package]` in carrot.toml",
+                manifest.name
+            ));
+        }
+    }
+    if manifest.repository.as_deref().is_none_or(|r| r.trim().is_empty()) {
+        warnings.push(format!(
+            "`{}` has no `[package] repository`: add the project's home page URL so users can find the source",
+            manifest.name
+        ));
+    }
+    match &manifest.readme {
+        Some(readme) => {
+            if !dir.join(readme).is_file() {
+                return Err(format!(
+                    "`{}` declares `readme = \"{readme}\"`, but {} does not exist",
+                    manifest.name,
+                    dir.join(readme).display()
+                ));
+            }
+        }
+        None => {
+            if !dir.join("README.md").is_file() {
+                warnings.push(format!(
+                    "`{}` has no readme: add a README.md (or a `readme` key naming one) so the registry page \
+                     is not empty",
+                    manifest.name
+                ));
+            }
+        }
+    }
+
+    // A dirty working tree publishes files its author has not committed (PKG53).
+    if !options.allow_dirty
+        && let Some(dirty) = dirty_tree_summary(dir)?
+    {
+        return Err(format!(
+            "{} has uncommitted changes:\n{dirty}\ncommit or stash them, or pass --allow-dirty to publish anyway",
+            dir.display()
+        ));
+    }
+
     let packaged = archive::package(dir)?;
+
+    // SemVer compatibility with the last published version (PKG54): a warning, never a failure. It runs for
+    // a dry run too, when a registry is configured and holds an earlier version of this package.
+    let registry_dir = resolve_registry_dir(options.registry.as_deref(), Some(dir)).ok();
+    if let Some(reg_dir) = &registry_dir
+        && let Some(warning) = semver_warning(reg_dir, dir, &manifest, &current_version)?
+    {
+        warnings.push(warning);
+    }
+    let registry_text = registry_dir.as_deref().map(package::source_path_text);
 
     if options.dry_run {
         return Ok(PublishResult {
@@ -193,11 +279,16 @@ pub fn publish(dir: &Path, options: &PublishOptions) -> Result<PublishResult, St
             version: raw_version.clone(),
             checksum: packaged.checksum,
             dry_run: true,
+            files: packaged.names,
+            warnings,
+            registry: registry_text,
         });
     }
 
     let _token = resolve_token(options.token.as_deref(), options.registry.as_deref())?;
-    let reg_dir = resolve_registry_dir(options.registry.as_deref(), Some(dir))?;
+    let reg_dir = registry_dir
+        .clone()
+        .ok_or_else(|| "no registry configured: pass --registry <dir>, set CARROT_REGISTRY, or configure [registry].default / [source.default]".to_string())?;
     let index_dir = reg_dir.join("index");
     let archives_dir = reg_dir.join("archives");
     std::fs::create_dir_all(&index_dir).map_err(|e| format!("cannot create {}: {e}", index_dir.display()))?;
@@ -214,7 +305,7 @@ pub fn publish(dir: &Path, options: &PublishOptions) -> Result<PublishResult, St
     std::fs::copy(&packaged.path, &dest_archive)
         .map_err(|e| format!("cannot copy archive to {}: {e}", dest_archive.display()))?;
 
-    let description = extract_description(&manifest_path);
+    let description = manifest.description.clone();
     entries.push(IndexEntry {
         name: manifest.name.clone(),
         version: raw_version.clone(),
@@ -225,7 +316,15 @@ pub fn publish(dir: &Path, options: &PublishOptions) -> Result<PublishResult, St
     });
     write_index_file(&index_file, &entries)?;
 
-    Ok(PublishResult { name: manifest.name, version: raw_version.clone(), checksum: packaged.checksum, dry_run: false })
+    Ok(PublishResult {
+        name: manifest.name,
+        version: raw_version.clone(),
+        checksum: packaged.checksum,
+        dry_run: false,
+        files: packaged.names,
+        warnings,
+        registry: registry_text,
+    })
 }
 
 /// Marks `name@version` as yanked (or unyanked when `options.undo` is true).
@@ -358,26 +457,78 @@ fn load_credentials_map(path: &Path) -> Result<BTreeMap<String, String>, String>
     Ok(map)
 }
 
-fn extract_description(manifest_path: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(manifest_path).ok()?;
-    let mut in_package = false;
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.starts_with('[') && line.ends_with(']') {
-            in_package = line == "[package]";
-            continue;
-        }
-        if in_package
-            && let Some((k, v)) = line.split_once('=')
-            && k.trim() == "description"
+/// A summary of `dir`'s uncommitted changes when it is in a git working tree with some, else `None`
+/// (PKG53). A directory that is not a repository has nothing to be dirty against.
+fn dirty_tree_summary(dir: &Path) -> Result<Option<String>, String> {
+    let inside = std::process::Command::new("git")
+        .args(["-C", &dir.to_string_lossy(), "rev-parse", "--show-toplevel"])
+        .output()
+        .map_err(|e| format!("cannot run `git`: {e}"))?;
+    if !inside.status.success() {
+        return Ok(None);
+    }
+    let status = std::process::Command::new("git")
+        .args(["-C", &dir.to_string_lossy(), "status", "--porcelain", "--", "."])
+        .output()
+        .map_err(|e| format!("cannot run `git status`: {e}"))?;
+    if !status.status.success() {
+        return Ok(None);
+    }
+    let text = String::from_utf8_lossy(&status.stdout);
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.is_empty() {
+        return Ok(None);
+    }
+    let mut summary = lines.iter().take(5).map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n");
+    if lines.len() > 5 {
+        summary.push_str(&format!("\n  ... and {} more", lines.len() - 5));
+    }
+    Ok(Some(summary))
+}
+
+/// The semver-compatibility warning for publishing `manifest` at `current` beside the greatest earlier
+/// version `reg_dir` holds, or `None` when there is none or the bump may break (PKG54).
+fn semver_warning(
+    reg_dir: &Path,
+    dir: &Path,
+    manifest: &package::Manifest,
+    current: &Version,
+) -> Result<Option<String>, String> {
+    let index_file = reg_dir.join("index").join(format!("{}.json", manifest.name));
+    let entries = read_index_file(&index_file)?;
+    let mut previous: Option<(Version, String)> = None;
+    for entry in &entries {
+        if let Ok(version) = Version::parse(&entry.version)
+            && version < *current
+            && previous.as_ref().is_none_or(|(best, _)| version > *best)
         {
-            let v = v.trim();
-            if v.starts_with('"') && v.ends_with('"') && v.len() >= 2 {
-                return Some(v[1..v.len() - 1].to_string());
-            }
+            previous = Some((version, entry.version.clone()));
         }
     }
-    None
+    let Some((previous_version, previous_text)) = previous else {
+        return Ok(None);
+    };
+    let archive_path = reg_dir.join("archives").join(format!("{}-{previous_text}.tar", manifest.name));
+    let Ok(bytes) = std::fs::read(&archive_path) else {
+        return Ok(None);
+    };
+    let old_files: Vec<(String, String)> = archive::read_tar(&bytes)?
+        .into_iter()
+        .filter(|(path, _)| path.starts_with("src/") && path.ends_with(".ct"))
+        .map(|(path, data)| (path, String::from_utf8_lossy(&data).into_owned()))
+        .collect();
+    let mut new_files: Vec<(String, String)> = Vec::new();
+    for (relative, path) in archive::selected_files(dir, manifest)? {
+        if relative.starts_with("src/") && relative.ends_with(".ct") {
+            let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            new_files.push((relative, text));
+        }
+    }
+    let breaking = crate::semver_check::breaking_changes(
+        &crate::semver_check::extract_api(&old_files),
+        &crate::semver_check::extract_api(&new_files),
+    );
+    Ok(crate::semver_check::bump_warning(&previous_version, current, &breaking))
 }
 
 fn escape_toml(s: &str) -> String {

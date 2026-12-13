@@ -99,13 +99,14 @@ $ carrot test --list .
 | --- | --- |
 | `new` | Create a new package in a new directory. |
 | `init` | Create a package in an existing directory. |
-| `add` | Add a path or git dependency to `carrot.toml`, for example `carrot add geo --path ../geo`. Official packages are not added: `use json` loads one. |
+| `add` | Add a path or git dependency to `carrot.toml`, for example `carrot add geo --path ../geo`. `--dev`, `--optional`, `--version <req>`, `--features <list>`, and `--no-default-features` choose the table and extras. Official packages are not added: `use json` loads one. |
+| `remove` | Remove a dependency's line from `carrot.toml` and update `carrot.lock`, for example `carrot remove geo`. |
 | `vendor` | Copy the git dependencies into `vendor/` for offline builds. |
 | `update` | Update one or all dependencies in `carrot.lock` within their requirements. |
 | `tree` | Print the dependency tree of a package (`--depth`, `--duplicates`, `--invert`, `--edges`). |
 | `metadata` | Emit machine-readable JSON metadata (`--format-version 1`, `--no-deps`) for editors and tooling. |
 | `login` | Save a registry authentication token in `<CARROT_HOME>/credentials.toml`. |
-| `publish` | Validate metadata, package, and publish a package to a registry (`--dry-run`, `--registry`, `--token`). |
+| `publish` | Validate metadata, package, and publish a package to a registry (`--dry-run` lists the files it would upload, `--allow-dirty` publishes from a dirty tree, `--registry`, `--token`). A breaking API change under a patch or minor bump warns but still publishes. |
 | `yank` | Mark a published package version as yanked (or unyanked with `--undo`). |
 | `search` | Search the package registry (`--limit`, `--registry`). |
 | `install` | Build and install a package's binary targets into `<root>/bin` and add `<root>/bin` to `PATH`. |
@@ -157,8 +158,9 @@ When the package has `src/lib.ct`, each target imports the package's public libr
 
 - `carrot build --example <name>` (or `--examples` for all) builds example executables into `target/carrot/<profile>/examples/`.
 - `carrot run --example <name> [-- <args>...]` builds and runs the named example.
-- `carrot test` discovers and runs integration tests under `tests/` alongside unit and doc tests; `carrot test --test <name>` runs one integration test target.
+- `carrot test` discovers and runs integration tests under `tests/` alongside unit and doc tests; `carrot test --test <name>` runs one integration test target, `carrot test --doc` only the doc tests, and `carrot test --lib` only the library's own `test` blocks.
 - `carrot bench` discovers and measures benchmark targets under `benches/`; `carrot bench --bench <name>` runs one benchmark target.
+- `carrot build --bin <name>` (and `carrot run --bin <name>`, `carrot check --bin <name>`) acts on one binary target; `--bins` acts on every binary; `--all-targets` on every target a command builds or checks. With `--all-targets` every target is attempted and a closing line names those that failed.
 
 ## Configuration and environment variables
 
@@ -186,6 +188,7 @@ Every subcommand listed by `carrot --help` (run `carrot help <command>` for its 
 | `carrot new` | `n` | Create a new package directory |
 | `carrot init` | `i` | Create a package in an existing directory |
 | `carrot add` | `a` | Add a path or git dependency to `carrot.toml` |
+| `carrot remove` | `rm` | Remove a dependency from `carrot.toml` and update `carrot.lock` |
 | `carrot fmt` | `f` | Format source files |
 | `carrot lint` | `l` | Report common mistakes and style issues, and fix them |
 | `carrot fix` | `fx` | Apply machine-applicable compiler and lint fixes |
