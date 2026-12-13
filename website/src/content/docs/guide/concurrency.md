@@ -179,8 +179,9 @@ such as heavy file I/O or a long system call, use `std.thread`:
 - `thread.scope` runs scoped operating-system threads that may borrow locals from the surrounding function, joining all
   of them before returning.
 - `thread.pool(workers)` creates a persistent `ThreadPool` of OS worker threads that can be reused across phases with
-  `submit`, `scope`, `map`, and `for_each`. `map` and `for_each` dynamically claim items across workers so uneven
-  workloads load-balance, and `map` returns results in input order.
+  `submit`, `scope`, `map`, and `for_each`. `map` and `for_each` dynamically claim contiguous batches of items across
+  workers via an atomic ticket (amortizing contention on cheap items while still load-balancing skewed workloads), and
+  `map` returns results in input order.
 - `thread.ThreadLocal<T>` provides per-OS-thread storage (`get_or_init`, `with`, `with_or_init`, `try_with`, `take`) for
   reusable buffers and caches without locks. Values drop when their thread exits (or when the `ThreadLocal` itself is
   dropped) and persist across jobs on `ThreadPool` workers and tasks on `task` scheduler workers.

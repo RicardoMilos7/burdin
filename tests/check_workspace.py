@@ -22,11 +22,14 @@ What it checks:
     an inherited key the root does not set is an error that names `[workspace.package]` (WS15, WS16);
   * `carrot fix --migrate` refuses a member whose edition is inherited (WS15);
   * one lockfile for the whole workspace, at the root: a member's build writes `carrot.lock` beside the root manifest
-    and none beside the member, and `--locked` passes until the lockfile is missing (WS14).
+    and none beside the member, and `--locked` passes until the lockfile is missing (WS14);
+  * a git dependency can be vendored at the workspace root, then a selected member builds with both `--locked` and
+    `--offline` after the git repository and cache are gone (PKG5-PKG9, PKG23-PKG24).
 """
 
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -69,6 +72,16 @@ def built(package_dir: Path, stem: str, profile: str = "debug") -> bool:
 def write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     harness.write_text(path, text)
+
+
+def remove_tree(path: Path) -> None:
+    """Remove a tree, including read-only Git objects on Windows."""
+
+    def make_writable_and_retry(function, target, _):
+        os.chmod(target, stat.S_IWRITE)
+        function(target)
+
+    shutil.rmtree(path, onerror=make_writable_and_retry)
 
 
 MAIN = "fn main() {\n    println(\"NAME\")\n}\n"
@@ -264,20 +277,40 @@ with harness.temporary_dir("carrot-workspace-") as work:
     # --- One lockfile for the workspace, at the root (WS14) ---
     remote = work / "remote-shout"
     write(remote / "carrot.toml", "[package]\nname = \"shout\"\nversion = \"0.1.0\"\n")
-    write(remote / "src" / "shout.ct", "fn shout(): i32 {\n    1\n}\n")
+    write(remote / "src" / "shout.ct", "fn value(): i32 {\n    7\n}\n")
     git(remote, "init")
     git(remote, "add", ".")
     git(remote, "commit", "-m", "shout")
     git(remote, "tag", "v1")
     url = "file://" + remote.as_posix()
     ws = fixture("lockfile", remote_url=url)
+    write(ws / "apps" / "cli" / "src" / "main.ct",
+          "use kit.greeting\nuse shout.value\n\nfn main() {\n    println(greeting().to_string())\n"
+          "    println(value().to_string())\n}\n")
     locked_build = carrot_in(ws, "build", ".", "-p", "cli")
     check(locked_build.returncode == 0, f"a workspace with a git dependency did not build: {err(locked_build)[:400]}")
-    check((ws / "carrot.lock").is_file(), "the workspace lockfile is not beside the root manifest")
+    has_workspace_lock = (ws / "carrot.lock").is_file()
+    check(has_workspace_lock, "the workspace lockfile is not beside the root manifest")
+    if not has_workspace_lock:
+        raise SystemExit(f"workspace package build failed: {err(locked_build)}")
     check(not (ws / "apps" / "cli" / "carrot.lock").exists(), "a member wrote its own lockfile")
-    check(harness.read_text(ws / "carrot.lock").count('name = "shout"') == 1, "the lockfile does not record the git dependency")
+    lock_text = harness.read_text(ws / "carrot.lock") if has_workspace_lock else ""
+    check(lock_text.count('name = "shout"') == 1, "the lockfile does not record the git dependency")
     still_locked = carrot_in(ws / "apps" / "cli", "build", ".", "--locked")
     check(still_locked.returncode == 0, f"`build --locked` from a member after a build: {err(still_locked)[:300]!r}")
+    vendored = carrot_in(ws, "vendor", ".")
+    check(vendored.returncode == 0, f"`vendor` of a workspace with a git dependency failed: {err(vendored)[:300]!r}")
+    check((ws / "vendor" / "shout" / "src" / "shout.ct").is_file(), "workspace vendor did not copy the git package")
+    remove_tree(remote)
+    git_cache = Path(env["CARROT_HOME"]) / "git"
+    if git_cache.exists():
+        remove_tree(git_cache)
+    offline_workspace = carrot_in(ws, "run", ".", "-p", "cli", "--locked", "--offline")
+    check(offline_workspace.returncode == 0 and out(offline_workspace) == "42\n7\n",
+          f"selected workspace member did not run offline from vendor: {out(offline_workspace)!r} "
+          f"{err(offline_workspace)[:400]!r}")
+    check((ws / "carrot.lock").is_file() and not (ws / "apps" / "cli" / "carrot.lock").exists(),
+          "the offline selected-member build did not keep the one workspace lockfile at the root")
     (ws / "carrot.lock").unlink()
     no_lock = carrot_in(ws, "build", ".", "-p", "cli", "--locked")
     check(no_lock.returncode == 1 and not (ws / "carrot.lock").exists(),

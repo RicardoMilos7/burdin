@@ -2,7 +2,7 @@
 
 use super::pattern::{collect_bindings, pattern_moves};
 use super::place::is_lvalue;
-use super::{Codegen, GenResult, LoopTargets, Mode, llvm_err};
+use super::{Codegen, GenResult, LoopTargets, Mode, SafepointMode, llvm_err};
 use carrot_tir::{self as tir, Pat, Ty};
 use inkwell::basic_block::BasicBlock;
 use inkwell::values::{BasicValueEnum, FunctionValue, PointerValue};
@@ -10,11 +10,82 @@ use inkwell::{AddressSpace, IntPredicate};
 
 impl<'ctx, 'a> Codegen<'ctx, 'a> {
     fn loop_poll(&self, body: &tir::Block) -> Option<FunctionValue<'ctx>> {
+        if self.safepoint_mode == SafepointMode::Disabled {
+            return None;
+        }
         let (poll, scheduler_file) = self.task_safepoint?;
         let file = body.close.file;
         // The standard library may hold runtime locks or run on behalf of the worker itself.
         // Its loops opt in at explicit points.
         (file != scheduler_file && !self.sources.get(file).path.starts_with("<std>")).then_some(poll)
+    }
+
+    /// Whether this loop should be versioned on `in_task()` at loop entry so plain OS threads run without
+    /// safepoint overhead (issue #1457). Only optimized builds version loops, only outermost eligible loops
+    /// (`SafepointMode::Auto`) branch, and very large loop bodies are skipped to bound code size.
+    fn should_version_loop(&self, body: &tir::Block) -> bool {
+        self.optimized
+            && self.safepoint_mode == SafepointMode::Auto
+            && self.loop_poll(body).is_some()
+            && body.stmts.len() <= 64
+    }
+
+    /// Emits `emit` once on a fast `!in_task()` path (no safepoints) and once on an `in_task()` path (with
+    /// safepoints), gated by the current task pointer at loop entry.
+    fn version_loop(&mut self, body: &tir::Block, mut emit: impl FnMut(&mut Self) -> GenResult<()>) -> GenResult<()> {
+        if !self.should_version_loop(body) {
+            return emit(self);
+        }
+        let tls_get = self.rt_function("carrot_rt_tls_get")?;
+        let worker = self
+            .builder
+            .build_call(tls_get, &[], "safepoint.worker")
+            .map_err(llvm_err)?
+            .try_as_basic_value()
+            .basic()
+            .expect("carrot_rt_tls_get returns ptr")
+            .into_pointer_value();
+        let fast_bb = self.new_block("loop.notask");
+        let polled_bb = self.new_block("loop.task");
+        let done_bb = self.new_block("loop.version.end");
+        let worker_bb = self.new_block("safepoint.worker.present");
+        let has_worker = self.builder.build_is_not_null(worker, "safepoint.has_worker").map_err(llvm_err)?;
+        self.builder.build_conditional_branch(has_worker, worker_bb, fast_bb).map_err(llvm_err)?;
+        self.builder.position_at_end(worker_bb);
+        // Worker.current is the fifth pointer-sized field in `Worker repr(C)`. A worker record can remain
+        // installed on an OS thread after joining a task, so its presence alone does not mean this code is
+        // running inside a task (`std/src/task.ct`, `current_worker`).
+        let current_addr = unsafe {
+            self.builder.build_gep(
+                self.cx.i8_type(),
+                worker,
+                &[self.cx.i64_type().const_int(32, false)],
+                "safepoint.current.addr",
+            )
+        }
+        .map_err(llvm_err)?;
+        let current = self
+            .builder
+            .build_load(self.cx.ptr_type(AddressSpace::default()), current_addr, "safepoint.current")
+            .map_err(llvm_err)?;
+        let in_task =
+            self.builder.build_is_not_null(current.into_pointer_value(), "safepoint.in_task").map_err(llvm_err)?;
+        self.builder.build_conditional_branch(in_task, polled_bb, fast_bb).map_err(llvm_err)?;
+
+        let prev = self.safepoint_mode;
+        self.builder.position_at_end(fast_bb);
+        self.safepoint_mode = SafepointMode::Disabled;
+        emit(self)?;
+        self.builder.build_unconditional_branch(done_bb).map_err(llvm_err)?;
+
+        self.builder.position_at_end(polled_bb);
+        self.safepoint_mode = SafepointMode::Enabled;
+        emit(self)?;
+        self.builder.build_unconditional_branch(done_bb).map_err(llvm_err)?;
+
+        self.safepoint_mode = prev;
+        self.builder.position_at_end(done_bb);
+        Ok(())
     }
 
     fn loop_back_edge(&self, header: BasicBlock<'ctx>, poll: Option<FunctionValue<'ctx>>) -> GenResult<()> {
@@ -113,39 +184,45 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         use tir::ExprKind as K;
         match &e.kind {
             K::While(cond, body) => {
-                let header = self.new_block("while.cond");
-                let body_bb = self.new_block("while.body");
-                let exit = self.new_block("while.end");
-                let poll = self.loop_poll(body);
-                let latch = poll.map_or(header, |_| self.new_block("while.next"));
-                self.builder.build_unconditional_branch(header).map_err(llvm_err)?;
-                self.builder.position_at_end(header);
-                let c = self.expr_mode(cond, Mode::Use)?;
-                let c = self.need_int(c, &Ty::Bool);
-                self.builder.build_conditional_branch(c, body_bb, exit).map_err(llvm_err)?;
-                self.builder.position_at_end(body_bb);
-                self.loop_body(body, latch, exit, label, None)?;
-                self.builder.build_unconditional_branch(latch).map_err(llvm_err)?;
-                if poll.is_some() {
-                    self.builder.position_at_end(latch);
-                    self.loop_back_edge(header, poll)?;
-                }
-                self.builder.position_at_end(exit);
+                self.version_loop(body, |this| {
+                    let header = this.new_block("while.cond");
+                    let body_bb = this.new_block("while.body");
+                    let exit = this.new_block("while.end");
+                    let poll = this.loop_poll(body);
+                    let latch = poll.map_or(header, |_| this.new_block("while.next"));
+                    this.builder.build_unconditional_branch(header).map_err(llvm_err)?;
+                    this.builder.position_at_end(header);
+                    let c = this.expr_mode(cond, Mode::Use)?;
+                    let c = this.need_int(c, &Ty::Bool);
+                    this.builder.build_conditional_branch(c, body_bb, exit).map_err(llvm_err)?;
+                    this.builder.position_at_end(body_bb);
+                    this.loop_body(body, latch, exit, label, None)?;
+                    this.builder.build_unconditional_branch(latch).map_err(llvm_err)?;
+                    if poll.is_some() {
+                        this.builder.position_at_end(latch);
+                        this.loop_back_edge(header, poll)?;
+                    }
+                    this.builder.position_at_end(exit);
+                    Ok(())
+                })?;
             }
             K::Loop(body) => {
-                let body_bb = self.new_block("loop.body");
-                let exit = self.new_block("loop.end");
-                let poll = self.loop_poll(body);
-                let latch = poll.map_or(body_bb, |_| self.new_block("loop.next"));
-                self.builder.build_unconditional_branch(body_bb).map_err(llvm_err)?;
-                self.builder.position_at_end(body_bb);
-                self.loop_body(body, latch, exit, label, result)?;
-                self.builder.build_unconditional_branch(latch).map_err(llvm_err)?;
-                if poll.is_some() {
-                    self.builder.position_at_end(latch);
-                    self.loop_back_edge(body_bb, poll)?;
-                }
-                self.builder.position_at_end(exit);
+                self.version_loop(body, |this| {
+                    let body_bb = this.new_block("loop.body");
+                    let exit = this.new_block("loop.end");
+                    let poll = this.loop_poll(body);
+                    let latch = poll.map_or(body_bb, |_| this.new_block("loop.next"));
+                    this.builder.build_unconditional_branch(body_bb).map_err(llvm_err)?;
+                    this.builder.position_at_end(body_bb);
+                    this.loop_body(body, latch, exit, label, result)?;
+                    this.builder.build_unconditional_branch(latch).map_err(llvm_err)?;
+                    if poll.is_some() {
+                        this.builder.position_at_end(latch);
+                        this.loop_back_edge(body_bb, poll)?;
+                    }
+                    this.builder.position_at_end(exit);
+                    Ok(())
+                })?;
             }
             K::ForRange { var, lo, hi, inclusive, body } => {
                 self.for_range(*var, lo, hi, *inclusive, body, label)?;
@@ -244,58 +321,60 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         label: Option<&str>,
     ) -> GenResult<()> {
         let signed = ity.signed();
-        let counter = self.alloca(self.int_ty(ity).into(), "for.counter")?;
-        self.builder.build_store(counter, lo_v).map_err(llvm_err)?;
-        let header = self.new_block("for.cond");
-        let body_bb = self.new_block("for.body");
-        let latch = self.new_block("for.next");
-        let exit = self.new_block("for.end");
-        self.builder.build_unconditional_branch(header).map_err(llvm_err)?;
+        self.version_loop(body, |this| {
+            let counter = this.alloca(this.int_ty(ity).into(), "for.counter")?;
+            this.builder.build_store(counter, lo_v).map_err(llvm_err)?;
+            let header = this.new_block("for.cond");
+            let body_bb = this.new_block("for.body");
+            let latch = this.new_block("for.next");
+            let exit = this.new_block("for.end");
+            this.builder.build_unconditional_branch(header).map_err(llvm_err)?;
 
-        self.builder.position_at_end(header);
-        let cur = self.builder.build_load(self.int_ty(ity), counter, "i").map_err(llvm_err)?.into_int_value();
-        let pred = match (inclusive, signed) {
-            (true, true) => IntPredicate::SLE,
-            (true, false) => IntPredicate::ULE,
-            (false, true) => IntPredicate::SLT,
-            (false, false) => IntPredicate::ULT,
-        };
-        let go = self.builder.build_int_compare(pred, cur, hi_v, "").map_err(llvm_err)?;
-        self.builder.build_conditional_branch(go, body_bb, exit).map_err(llvm_err)?;
+            this.builder.position_at_end(header);
+            let cur = this.builder.build_load(this.int_ty(ity), counter, "i").map_err(llvm_err)?.into_int_value();
+            let pred = match (inclusive, signed) {
+                (true, true) => IntPredicate::SLE,
+                (true, false) => IntPredicate::ULE,
+                (false, true) => IntPredicate::SLT,
+                (false, false) => IntPredicate::ULT,
+            };
+            let go = this.builder.build_int_compare(pred, cur, hi_v, "").map_err(llvm_err)?;
+            this.builder.build_conditional_branch(go, body_bb, exit).map_err(llvm_err)?;
 
-        self.builder.position_at_end(body_bb);
-        if let Some(var) = var
-            && let Some(slot) = self.slots[var.0]
-        {
-            self.builder.build_store(slot, cur).map_err(llvm_err)?;
-        }
-        if let Some(fact) = fact {
-            self.bounds_facts.push(fact);
-        }
-        self.loop_body(body, latch, exit, label, None)?;
-        if fact.is_some() {
-            self.bounds_facts.pop();
-        }
-        self.builder.build_unconditional_branch(latch).map_err(llvm_err)?;
+            this.builder.position_at_end(body_bb);
+            if let Some(var) = var
+                && let Some(slot) = this.slots[var.0]
+            {
+                this.builder.build_store(slot, cur).map_err(llvm_err)?;
+            }
+            if let Some(fact) = fact {
+                this.bounds_facts.push(fact);
+            }
+            this.loop_body(body, latch, exit, label, None)?;
+            if fact.is_some() {
+                this.bounds_facts.pop();
+            }
+            this.builder.build_unconditional_branch(latch).map_err(llvm_err)?;
 
-        // `cur < hi` (or `cur != hi` for an inclusive range) holds here, so the increment cannot overflow.
-        self.builder.position_at_end(latch);
-        let cur = self.builder.build_load(self.int_ty(ity), counter, "i").map_err(llvm_err)?.into_int_value();
-        let inc = self.new_block("for.inc");
-        if inclusive {
-            let last = self.builder.build_int_compare(IntPredicate::EQ, cur, hi_v, "").map_err(llvm_err)?;
-            self.builder.build_conditional_branch(last, exit, inc).map_err(llvm_err)?;
-        } else {
-            self.builder.build_unconditional_branch(inc).map_err(llvm_err)?;
-        }
-        self.builder.position_at_end(inc);
-        let one = self.int_ty(ity).const_int(1, false);
-        let next = self.builder.build_int_add(cur, one, "").map_err(llvm_err)?;
-        self.builder.build_store(counter, next).map_err(llvm_err)?;
-        self.loop_back_edge(header, self.loop_poll(body))?;
+            // `cur < hi` (or `cur != hi` for an inclusive range) holds here, so the increment cannot overflow.
+            this.builder.position_at_end(latch);
+            let cur = this.builder.build_load(this.int_ty(ity), counter, "i").map_err(llvm_err)?.into_int_value();
+            let inc = this.new_block("for.inc");
+            if inclusive {
+                let last = this.builder.build_int_compare(IntPredicate::EQ, cur, hi_v, "").map_err(llvm_err)?;
+                this.builder.build_conditional_branch(last, exit, inc).map_err(llvm_err)?;
+            } else {
+                this.builder.build_unconditional_branch(inc).map_err(llvm_err)?;
+            }
+            this.builder.position_at_end(inc);
+            let one = this.int_ty(ity).const_int(1, false);
+            let next = this.builder.build_int_add(cur, one, "").map_err(llvm_err)?;
+            this.builder.build_store(counter, next).map_err(llvm_err)?;
+            this.loop_back_edge(header, this.loop_poll(body))?;
 
-        self.builder.position_at_end(exit);
-        Ok(())
+            this.builder.position_at_end(exit);
+            Ok(())
+        })
     }
 
     pub(super) fn if_expr(
@@ -527,40 +606,42 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         };
         let base = self.place_ptr(array)?;
         let array_t = self.llvm_ty(&array.ty);
-        let counter = self.alloca(self.usize_ty.into(), "for.index")?;
-        self.builder.build_store(counter, self.usize_ty.const_zero()).map_err(llvm_err)?;
-        let header = self.new_block("for.cond");
-        let body_bb = self.new_block("for.body");
-        let latch = self.new_block("for.next");
-        let exit = self.new_block("for.end");
-        self.builder.build_unconditional_branch(header).map_err(llvm_err)?;
+        self.version_loop(body, |this| {
+            let counter = this.alloca(this.usize_ty.into(), "for.index")?;
+            this.builder.build_store(counter, this.usize_ty.const_zero()).map_err(llvm_err)?;
+            let header = this.new_block("for.cond");
+            let body_bb = this.new_block("for.body");
+            let latch = this.new_block("for.next");
+            let exit = this.new_block("for.end");
+            this.builder.build_unconditional_branch(header).map_err(llvm_err)?;
 
-        self.builder.position_at_end(header);
-        let i = self.builder.build_load(self.usize_ty, counter, "i").map_err(llvm_err)?.into_int_value();
-        let len = self.usize_ty.const_int(*n, false);
-        let go = self.builder.build_int_compare(IntPredicate::ULT, i, len, "").map_err(llvm_err)?;
-        self.builder.build_conditional_branch(go, body_bb, exit).map_err(llvm_err)?;
+            this.builder.position_at_end(header);
+            let i = this.builder.build_load(this.usize_ty, counter, "i").map_err(llvm_err)?.into_int_value();
+            let len = this.usize_ty.const_int(*n, false);
+            let go = this.builder.build_int_compare(IntPredicate::ULT, i, len, "").map_err(llvm_err)?;
+            this.builder.build_conditional_branch(go, body_bb, exit).map_err(llvm_err)?;
 
-        self.builder.position_at_end(body_bb);
-        let elem_ptr = match (base, array_t) {
-            (Some(base), Some(t)) => {
-                let zero = self.usize_ty.const_zero();
-                // SAFETY (LLVM): i < n.
-                Some(unsafe { self.builder.build_in_bounds_gep(t, base, &[zero, i], "") }.map_err(llvm_err)?)
-            }
-            _ => None,
-        };
-        self.pat_bind(pat, elem_ptr, elem, None, &mut Vec::new())?;
-        self.loop_body(body, latch, exit, label, None)?;
-        self.builder.build_unconditional_branch(latch).map_err(llvm_err)?;
+            this.builder.position_at_end(body_bb);
+            let elem_ptr = match (base, array_t) {
+                (Some(base), Some(t)) => {
+                    let zero = this.usize_ty.const_zero();
+                    // SAFETY (LLVM): i < n.
+                    Some(unsafe { this.builder.build_in_bounds_gep(t, base, &[zero, i], "") }.map_err(llvm_err)?)
+                }
+                _ => None,
+            };
+            this.pat_bind(pat, elem_ptr, elem, None, &mut Vec::new())?;
+            this.loop_body(body, latch, exit, label, None)?;
+            this.builder.build_unconditional_branch(latch).map_err(llvm_err)?;
 
-        self.builder.position_at_end(latch);
-        let i = self.builder.build_load(self.usize_ty, counter, "i").map_err(llvm_err)?.into_int_value();
-        let next = self.builder.build_int_add(i, self.usize_ty.const_int(1, false), "").map_err(llvm_err)?;
-        self.builder.build_store(counter, next).map_err(llvm_err)?;
-        self.loop_back_edge(header, self.loop_poll(body))?;
-        self.builder.position_at_end(exit);
-        Ok(())
+            this.builder.position_at_end(latch);
+            let i = this.builder.build_load(this.usize_ty, counter, "i").map_err(llvm_err)?.into_int_value();
+            let next = this.builder.build_int_add(i, this.usize_ty.const_int(1, false), "").map_err(llvm_err)?;
+            this.builder.build_store(counter, next).map_err(llvm_err)?;
+            this.loop_back_edge(header, this.loop_poll(body))?;
+            this.builder.position_at_end(exit);
+            Ok(())
+        })
     }
 
     /// `for pattern in map`: binds each live `(key, value)` pair; the map is borrowed. The hash table's slots are
@@ -589,46 +670,48 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let s = self.need(v, &map.ty).into_struct_value();
         let base = self.builder.build_extract_value(s, 0, "map.ptr").map_err(llvm_err)?.into_pointer_value();
         let cap = self.builder.build_extract_value(s, 2, "map.cap").map_err(llvm_err)?.into_int_value();
-        let counter = self.alloca(self.usize_ty.into(), "for.index")?;
-        self.builder.build_store(counter, self.usize_ty.const_zero()).map_err(llvm_err)?;
-        let header = self.new_block("for.cond");
-        let body_bb = self.new_block("for.body");
-        let bind = self.new_block("for.bind");
-        let latch = self.new_block("for.next");
-        let exit = self.new_block("for.end");
-        self.builder.build_unconditional_branch(header).map_err(llvm_err)?;
+        self.version_loop(body, |this| {
+            let counter = this.alloca(this.usize_ty.into(), "for.index")?;
+            this.builder.build_store(counter, this.usize_ty.const_zero()).map_err(llvm_err)?;
+            let header = this.new_block("for.cond");
+            let body_bb = this.new_block("for.body");
+            let bind = this.new_block("for.bind");
+            let latch = this.new_block("for.next");
+            let exit = this.new_block("for.end");
+            this.builder.build_unconditional_branch(header).map_err(llvm_err)?;
 
-        self.builder.position_at_end(header);
-        let i = self.builder.build_load(self.usize_ty, counter, "i").map_err(llvm_err)?.into_int_value();
-        let go = self.builder.build_int_compare(IntPredicate::ULT, i, cap, "").map_err(llvm_err)?;
-        self.builder.build_conditional_branch(go, body_bb, exit).map_err(llvm_err)?;
+            this.builder.position_at_end(header);
+            let i = this.builder.build_load(this.usize_ty, counter, "i").map_err(llvm_err)?.into_int_value();
+            let go = this.builder.build_int_compare(IntPredicate::ULT, i, cap, "").map_err(llvm_err)?;
+            this.builder.build_conditional_branch(go, body_bb, exit).map_err(llvm_err)?;
 
-        self.builder.position_at_end(body_bb);
-        // SAFETY (LLVM): i < cap.
-        let slot = unsafe { self.builder.build_in_bounds_gep(entry_t, base, &[i], "") }.map_err(llvm_err)?;
-        let hash_field = self.builder.build_struct_gep(entry_t, slot, 2, "").map_err(llvm_err)?;
-        let hash =
-            self.builder.build_load(self.cx.i64_type(), hash_field, "map.hash").map_err(llvm_err)?.into_int_value();
-        let occupied = self
-            .builder
-            .build_int_compare(IntPredicate::NE, hash, self.cx.i64_type().const_zero(), "")
-            .map_err(llvm_err)?;
-        self.builder.build_conditional_branch(occupied, bind, latch).map_err(llvm_err)?;
+            this.builder.position_at_end(body_bb);
+            // SAFETY (LLVM): i < cap.
+            let slot = unsafe { this.builder.build_in_bounds_gep(entry_t, base, &[i], "") }.map_err(llvm_err)?;
+            let hash_field = this.builder.build_struct_gep(entry_t, slot, 2, "").map_err(llvm_err)?;
+            let hash =
+                this.builder.build_load(this.cx.i64_type(), hash_field, "map.hash").map_err(llvm_err)?.into_int_value();
+            let occupied = this
+                .builder
+                .build_int_compare(IntPredicate::NE, hash, this.cx.i64_type().const_zero(), "")
+                .map_err(llvm_err)?;
+            this.builder.build_conditional_branch(occupied, bind, latch).map_err(llvm_err)?;
 
-        self.builder.position_at_end(bind);
-        // The entry is `(key, value, hash)`; a `(key, value)` tuple shares the first two fields' layout, so the
-        // pattern binds views into the map at the same addresses the key and value occupy.
-        self.pat_bind(pat, Some(slot), &pair, None, &mut Vec::new())?;
-        self.loop_body(body, latch, exit, label, None)?;
-        self.builder.build_unconditional_branch(latch).map_err(llvm_err)?;
+            this.builder.position_at_end(bind);
+            // The entry is `(key, value, hash)`; a `(key, value)` tuple shares the first two fields' layout, so the
+            // pattern binds views into the map at the same addresses the key and value occupy.
+            this.pat_bind(pat, Some(slot), &pair, None, &mut Vec::new())?;
+            this.loop_body(body, latch, exit, label, None)?;
+            this.builder.build_unconditional_branch(latch).map_err(llvm_err)?;
 
-        self.builder.position_at_end(latch);
-        let i = self.builder.build_load(self.usize_ty, counter, "i").map_err(llvm_err)?.into_int_value();
-        let next = self.builder.build_int_add(i, self.usize_ty.const_int(1, false), "").map_err(llvm_err)?;
-        self.builder.build_store(counter, next).map_err(llvm_err)?;
-        self.loop_back_edge(header, self.loop_poll(body))?;
-        self.builder.position_at_end(exit);
-        Ok(())
+            this.builder.position_at_end(latch);
+            let i = this.builder.build_load(this.usize_ty, counter, "i").map_err(llvm_err)?.into_int_value();
+            let next = this.builder.build_int_add(i, this.usize_ty.const_int(1, false), "").map_err(llvm_err)?;
+            this.builder.build_store(counter, next).map_err(llvm_err)?;
+            this.loop_back_edge(header, this.loop_poll(body))?;
+            this.builder.position_at_end(exit);
+            Ok(())
+        })
     }
 
     pub(super) fn for_slice(
@@ -648,37 +731,39 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let s = self.need(v, &slice.ty).into_struct_value();
         let base = self.builder.build_extract_value(s, 0, "slice.ptr").map_err(llvm_err)?.into_pointer_value();
         let len = self.builder.build_extract_value(s, 1, "slice.len").map_err(llvm_err)?.into_int_value();
-        let counter = self.alloca(self.usize_ty.into(), "for.index")?;
-        self.builder.build_store(counter, self.usize_ty.const_zero()).map_err(llvm_err)?;
-        let header = self.new_block("for.cond");
-        let body_bb = self.new_block("for.body");
-        let latch = self.new_block("for.next");
-        let exit = self.new_block("for.end");
-        self.builder.build_unconditional_branch(header).map_err(llvm_err)?;
+        self.version_loop(body, |this| {
+            let counter = this.alloca(this.usize_ty.into(), "for.index")?;
+            this.builder.build_store(counter, this.usize_ty.const_zero()).map_err(llvm_err)?;
+            let header = this.new_block("for.cond");
+            let body_bb = this.new_block("for.body");
+            let latch = this.new_block("for.next");
+            let exit = this.new_block("for.end");
+            this.builder.build_unconditional_branch(header).map_err(llvm_err)?;
 
-        self.builder.position_at_end(header);
-        let i = self.builder.build_load(self.usize_ty, counter, "i").map_err(llvm_err)?.into_int_value();
-        let go = self.builder.build_int_compare(IntPredicate::ULT, i, len, "").map_err(llvm_err)?;
-        self.builder.build_conditional_branch(go, body_bb, exit).map_err(llvm_err)?;
+            this.builder.position_at_end(header);
+            let i = this.builder.build_load(this.usize_ty, counter, "i").map_err(llvm_err)?.into_int_value();
+            let go = this.builder.build_int_compare(IntPredicate::ULT, i, len, "").map_err(llvm_err)?;
+            this.builder.build_conditional_branch(go, body_bb, exit).map_err(llvm_err)?;
 
-        self.builder.position_at_end(body_bb);
-        let elem_ptr = match self.llvm_ty(&elem) {
-            Some(t) => {
-                // SAFETY (LLVM): i < len.
-                Some(unsafe { self.builder.build_in_bounds_gep(t, base, &[i], "") }.map_err(llvm_err)?)
-            }
-            None => None,
-        };
-        self.pat_bind(pat, elem_ptr, &elem, None, &mut Vec::new())?;
-        self.loop_body(body, latch, exit, label, None)?;
-        self.builder.build_unconditional_branch(latch).map_err(llvm_err)?;
+            this.builder.position_at_end(body_bb);
+            let elem_ptr = match this.llvm_ty(&elem) {
+                Some(t) => {
+                    // SAFETY (LLVM): i < len.
+                    Some(unsafe { this.builder.build_in_bounds_gep(t, base, &[i], "") }.map_err(llvm_err)?)
+                }
+                None => None,
+            };
+            this.pat_bind(pat, elem_ptr, &elem, None, &mut Vec::new())?;
+            this.loop_body(body, latch, exit, label, None)?;
+            this.builder.build_unconditional_branch(latch).map_err(llvm_err)?;
 
-        self.builder.position_at_end(latch);
-        let i = self.builder.build_load(self.usize_ty, counter, "i").map_err(llvm_err)?.into_int_value();
-        let next = self.builder.build_int_add(i, self.usize_ty.const_int(1, false), "").map_err(llvm_err)?;
-        self.builder.build_store(counter, next).map_err(llvm_err)?;
-        self.loop_back_edge(header, self.loop_poll(body))?;
-        self.builder.position_at_end(exit);
-        Ok(())
+            this.builder.position_at_end(latch);
+            let i = this.builder.build_load(this.usize_ty, counter, "i").map_err(llvm_err)?.into_int_value();
+            let next = this.builder.build_int_add(i, this.usize_ty.const_int(1, false), "").map_err(llvm_err)?;
+            this.builder.build_store(counter, next).map_err(llvm_err)?;
+            this.loop_back_edge(header, this.loop_poll(body))?;
+            this.builder.position_at_end(exit);
+            Ok(())
+        })
     }
 }

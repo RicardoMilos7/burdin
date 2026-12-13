@@ -43,3 +43,4 @@ Read these chapters in order if you are new to Carrot:
 - Prefer learning from complete programs? Browse the [examples](/examples/).
 - Coming from another language? Read the [comparison guides](/coming-from/).
 - Looking for a CLI flag, standard-library module, or error code? Open the [reference](/reference/).
+- Contributing to the compiler? Start with the [contributor architecture guide](/guide/contributor-architecture/).

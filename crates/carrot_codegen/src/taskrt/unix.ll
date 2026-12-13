@@ -167,7 +167,7 @@ define void @carrot_rt_cond_free(ptr %c) {
 
 ; ---- the two slots, and the lock for one-time initialization -------------------------------------------------------
 
-define ptr @carrot_rt_tls_get() noinline {
+define ptr @carrot_rt_tls_get() noinline memory(read) nounwind willreturn {
   %v = load volatile ptr, ptr @carrot_rt_tls_worker
   ret ptr %v
 }
