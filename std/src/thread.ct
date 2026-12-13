@@ -961,7 +961,8 @@ priv fn tls_cleanup_current_thread() {
 /// tasks executed on the same OS thread, enabling lock-free reuse of buffers and caches.
 ///
 /// ```
-/// let tl: thread.ThreadLocal<i32> = thread.ThreadLocal.new()
+/// use std.thread.ThreadLocal
+/// let tl: ThreadLocal<i32> = ThreadLocal.new()
 /// tl.get_or_init(|| 40)
 /// let res = tl.with(|v| {
 ///     *v = *v + 2
@@ -982,7 +983,8 @@ ThreadLocal<T> {
     /// called on that thread.
     ///
     /// ```
-    /// let tl: thread.ThreadLocal<String> = thread.ThreadLocal.new()
+    /// use std.thread.ThreadLocal
+    /// let tl: ThreadLocal<String> = ThreadLocal.new()
     /// assert(!tl.is_initialized())
     /// ```
     fn new(): ThreadLocal<T> {
@@ -996,7 +998,8 @@ ThreadLocal<T> {
     /// Returns `true` if the calling OS thread has an initialized value in this `ThreadLocal`.
     ///
     /// ```
-    /// let tl: thread.ThreadLocal<i32> = thread.ThreadLocal.new()
+    /// use std.thread.ThreadLocal
+    /// let tl: ThreadLocal<i32> = ThreadLocal.new()
     /// assert(!tl.is_initialized())
     /// tl.get_or_init(|| 1)
     /// assert(tl.is_initialized())
@@ -1016,7 +1019,8 @@ ThreadLocal<T> {
     /// thread (until `take` is called) and runs outside any internal lock.
     ///
     /// ```
-    /// let tl: thread.ThreadLocal<List<u8>> = thread.ThreadLocal.new()
+    /// use std.thread.ThreadLocal
+    /// let tl: ThreadLocal<List<u8>> = ThreadLocal.new()
     /// tl.get_or_init(|| List<u8>.with_capacity(64))
     /// assert(tl.is_initialized())
     /// ```
@@ -1085,7 +1089,8 @@ ThreadLocal<T> {
     /// not initialized the value yet, or if this `ThreadLocal` is already borrowed on the calling thread.
     ///
     /// ```
-    /// let tl: thread.ThreadLocal<i32> = thread.ThreadLocal.new()
+    /// use std.thread.ThreadLocal
+    /// let tl: ThreadLocal<i32> = ThreadLocal.new()
     /// tl.get_or_init(|| 10)
     /// assert_eq(tl.with(|v| *v * 3), 30)
     /// ```
@@ -1122,7 +1127,8 @@ ThreadLocal<T> {
     /// Initializes the calling thread's value with `init` if needed, then runs `f` with an exclusive view of it.
     ///
     /// ```
-    /// let tl: thread.ThreadLocal<i32> = thread.ThreadLocal.new()
+    /// use std.thread.ThreadLocal
+    /// let tl: ThreadLocal<i32> = ThreadLocal.new()
     /// let n = tl.with_or_init(|| 5, |v| {
     ///     *v = *v + 1
     ///     *v
@@ -1138,7 +1144,8 @@ ThreadLocal<T> {
     /// `ThreadLocal` is already borrowed on the calling thread.
     ///
     /// ```
-    /// let tl: thread.ThreadLocal<i32> = thread.ThreadLocal.new()
+    /// use std.thread.ThreadLocal
+    /// let tl: ThreadLocal<i32> = ThreadLocal.new()
     /// assert_eq(tl.try_with(|v| *v), Option.None)
     /// tl.get_or_init(|| 9)
     /// assert_eq(tl.try_with(|v| *v), Option.Some(9))
@@ -1177,7 +1184,8 @@ ThreadLocal<T> {
     /// `ThreadLocal` is currently borrowed on the calling thread.
     ///
     /// ```
-    /// let tl: thread.ThreadLocal<i32> = thread.ThreadLocal.new()
+    /// use std.thread.ThreadLocal
+    /// let tl: ThreadLocal<i32> = ThreadLocal.new()
     /// tl.get_or_init(|| 7)
     /// assert_eq(tl.take(), Option.Some(7))
     /// assert(!tl.is_initialized())
