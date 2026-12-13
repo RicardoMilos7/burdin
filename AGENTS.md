@@ -96,7 +96,7 @@ python3 tests/check_lsp.py               check `carrot lsp`: the driver's server
 target/carrot_test_driver check_repl              check `carrot repl`: the golden sessions, :ir, and :compile
 target/carrot_test_driver check_scripts           check single-file scripts: the shebang, the inline manifest, and the cache
 python3 tests/check_tui.py                check terminal widgets, ANSI diffs, events, examples, and raw-mode restoration
-python3 tests/check_watch.py             check `carrot watch`: reruns on edits, ignored files, `run` restarts, changed-modules-first `test`
+target/carrot_test_driver check_watch             check `carrot watch`: reruns on edits, ignored files, `run` restarts, changed-modules-first `test`
 python3 tests/check_cli.py               check the command surface: every command's help, the golden command list, unknown commands
 target/carrot_test_driver check_verbosity          check `-q`/`--quiet` and `-v`/`--verbose` on build, run, and check: the golden quiet errors, the phases and codegen units
 target/carrot_test_driver check_profiles          check named build profiles: inheritance, settings, overflow, debug info, per-package overrides

@@ -46,9 +46,7 @@ fn err47(result: &ProcOut): String {
 }
 
 fn clear47(): String {
-    let mut v = List<u8>.new()
-    v.push(27)
-    format("{}[2J", String.from_utf8_lossy(v[0..v.len()]))
+    "\x1b[2J".to_string()
 }
 
 fn waiting_text47(): String {
@@ -103,10 +101,10 @@ fn quote47(text: str): String {
 }
 
 fn start_watch47(carrot: str, args: &List<String>, cwd: str): Watch47 {
-    // Spawn through a shell with stderr merged into stdout (as Python's STDOUT does): `carrot watch`
-    // writes its clear-screen sequence to stdout with no newline, so a line reader on stdout alone
-    // would never deliver it; merged, each status line completes it. (A chunked pipe read would let
-    // this go away; see issue #1475.)
+    // Spawn through a shell with stderr merged into stdout, as Python's STDOUT does: the two
+    // streams interleave at write granularity (the clear sequence lands between "watch: " and
+    // the rest of its line), which only the merged fd reproduces. Reader threads collect raw
+    // chunks with `read_chunk` (issue #1475), so the newline-free clear bytes arrive promptly.
     let mut command_line = quote47(carrot)
     for a in args.iter() {
         command_line.push(' ')
@@ -138,11 +136,14 @@ fn start_watch47(carrot: str, args: &List<String>, cwd: str): Watch47 {
             let ch_out = ch.clone()
             handles.push(thread.spawn(|| {
                     loop {
-                        match out_pipe.read_line() {
-                            Result.Ok(Option.Some(line)) => {
-                                let _ = ch_out.send(line)
+                        match out_pipe.read_chunk(4096) {
+                            Result.Ok(text) => {
+                                if text.len() == 0 {
+                                    break
+                                }
+                                let _ = ch_out.send(text)
                             }
-                            _ => break,
+                            Result.Err(_) => break,
                         }
                     }
                 }))
@@ -158,10 +159,7 @@ fn start_watch47(carrot: str, args: &List<String>, cwd: str): Watch47 {
 fn drain47(w: &mut Watch47) {
     loop {
         match w.ch.try_recv() {
-            TryRecv.Value(line) => {
-                w.buffer.push_str(line.as_str())
-                w.buffer.push('\n')
-            }
+            TryRecv.Value(chunk) => { w.buffer.push_str(chunk.replace("\r", "").as_str()) }
             TryRecv.Empty => return,
             TryRecv.Closed => return,
         }
@@ -222,7 +220,28 @@ fn wait_both47(w: &mut Watch47, first: str, second: str, timeout_secs: i64): boo
 }
 
 fn stop47(w: &mut Watch47): String {
-    kill_pid(w.pid)
+    // The watcher runs under a shell (`2>&1` merge), so kill the whole tree: killing only the
+    // shell leaves the `carrot watch` grandchild holding the stdout pipe, and `wait` never returns.
+    if platform_name().as_str() == "windows" {
+        let _ = run_command(
+            "taskkill",
+            &List<String>.from(["/PID".to_string(), format("{}", w.pid), "/F".to_string(), "/T".to_string()]),
+            "",
+            &List<String>.new(),
+            "",
+            60,
+        )
+    } else {
+        let _ = run_command(
+            "pkill",
+            &List<String>.from(["-9".to_string(), "-P".to_string(), format("{}", w.pid)]),
+            "",
+            &List<String>.new(),
+            "",
+            60,
+        )
+        kill_pid(w.pid)
+    }
     let _ = w.child.wait()
     while !w.handles.is_empty() {
         let mut handle = w.handles.pop().unwrap()

@@ -10,7 +10,6 @@ use harness.{
     head_text,
     is_dir,
     is_file,
-    platform_name,
     read_text,
     repo_root,
     report_problems,
@@ -845,7 +844,6 @@ fn check_packages(_args: &List<String>): i32 {
     let mut missing_envs = envs.clone()
     missing_envs.push(format("CARROT_PACKAGES={}/no-such-folder", work_path))
     let removals = List<String>.from(["CARROT_PACKAGES".to_string()])
-    let no_envs45 = List<String>.new()
 
     let use_shout = "use shout.loud\n\nfn main() {{\n    println(loud().to_string())\n}}\n"
     let oapp = pkg_package45(format("{}/oapp", work_path).as_str(), "oapp", "0.1.0", "main", use_shout)
@@ -1211,21 +1209,8 @@ fn check_packages(_args: &List<String>): i32 {
         let _ = fs.create_dir_all(exe_dir.as_str())
         let exe_name = if carrot.ends_with(".exe") { "carrot.exe" } else { "carrot" }
         let exe_path = format("{}/{}", exe_dir, exe_name)
-        if platform_name().as_str() == "windows" {
-            let _ = fs.copy_file(carrot.as_str(), exe_path.as_str())
-        } else {
-            // `fs.copy_file` does not preserve permissions, so the copy would lose +x; `cp` keeps the mode
-            // (std gap filed as issue #1473).
-            let copied = run_command(
-                "cp",
-                &List<String>.from([carrot.clone(), exe_path.clone()]),
-                "",
-                &no_envs45,
-                "",
-                1800,
-            )
-            let _ = copied
-        }
+        // `fs.copy_file` preserves permissions (issue #1473, fixed on main), so the copy stays executable.
+        let _ = fs.copy_file(carrot.as_str(), exe_path.as_str())
         copy_all(format("{}/tests/packages/official", root).as_str(), packages_at.as_str())
         write_text(format("{}/mark/src/mark.ct", packages_at).as_str(), "fn bang(): i32 {{\n    90\n}}\n")
         let located = pkg_package45(

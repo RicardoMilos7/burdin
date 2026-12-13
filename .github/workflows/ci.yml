@@ -638,7 +638,7 @@ jobs:
       # `test` run (issue #632).
       - name: Check watch mode
         if: matrix.part == 'tools-build'
-        run: python3 tests/check_watch.py
+        run: target/carrot_test_driver check_watch
 
       # The artifact cache of a package's target directory (spec/target.md, issue #353): the layout, the content key,
       # the failure paths, and the debug bypass, checked with a deliberately broken linker.
@@ -1285,7 +1285,7 @@ jobs:
       # `test` run (issue #632).
       - name: Check watch mode
         if: matrix.part == 'tools-build'
-        run: python3 tests/check_watch.py
+        run: target/carrot_test_driver check_watch
 
       # The artifact cache of a package's target directory (spec/target.md, issue #353): the layout, the content key,
       # the failure paths, and the debug bypass, checked with a deliberately broken linker.
@@ -2004,7 +2004,7 @@ jobs:
       # `test` run (issue #632).
       - name: Check watch mode
         if: matrix.part == 'tools-build'
-        run: python tests/check_watch.py
+        run: target/carrot_test_driver check_watch
 
       # The artifact cache of a package's target directory (spec/target.md, issue #353): the layout, the content key,
       # the failure paths, and the debug bypass, checked with a deliberately broken linker.

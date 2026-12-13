@@ -408,7 +408,7 @@ request), `carrot_test_driver check_features`.
 **PKG31. The command line.** `build`, `run`, `check`, `test`, `bench`, and `fuzz` take `--features <list>`,
 `--no-default-features`, and `--all-features` (PKG29). A one-file target (a single `.ct` file or a script) has no features:
 these flags on one are an error with exit status 1. `carrot watch` passes them to each run it starts. Tests:
-`carrot_test_driver check_features` (the flags and the refusal), `tests/check_watch.py` (the pass-through).
+`carrot_test_driver check_features` (the flags and the refusal), `carrot_test_driver check_watch` (the pass-through).
 
 **PKG32. The `features` module.** A package whose manifest has a `[features]` table, or an optional dependency, has a
 generated module `features`. It is written in memory and holds one constant per declared feature and per optional
