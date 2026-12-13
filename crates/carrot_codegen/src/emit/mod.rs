@@ -197,6 +197,8 @@ pub(crate) struct Codegen<'ctx, 'a> {
     triple: String,
     /// The task runtime (`taskrt.rs`) has been linked into the module.
     tasks_linked: bool,
+    /// The implicit loop poll and its source file, which includes the scheduler's own loops.
+    task_safepoint: Option<(FunctionValue<'ctx>, carrot_diag::FileId)>,
     /// The functions the task runtime's IR defined, for the `-g` frame table (`spec/debug.md`, DBG2).
     taskrt_fns: Vec<FunctionValue<'ctx>>,
     /// The operating system whose I/O error codes the program reports (`spec/errors.md`, ERR11).
@@ -323,6 +325,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             windows,
             triple,
             tasks_linked: false,
+            task_safepoint: None,
             taskrt_fns: Vec::new(),
             blocking_thunks: vec![None; program.externs.len()],
             platform,

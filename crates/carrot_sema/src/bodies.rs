@@ -234,6 +234,12 @@ impl Sema<'_> {
                 return None;
             }
             let item = &self.fn_items[i];
+            // Codegen can insert safepoint calls once the task worker is reachable.
+            if item.name == "std.task.worker_main"
+                && let Some(poll) = self.fn_items.iter().position(|f| f.name == "std.task.yield_if_needed")
+            {
+                demand.enqueue(tir::FuncId(poll));
+            }
             let sink_len = if item.symbolic { 0 } else { closures.borrow().len() };
             if let Some(cached) = &self.clean_bodies[i]
                 && cached.opaque_epoch == self.opaque_epoch

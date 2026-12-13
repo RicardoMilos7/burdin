@@ -21,6 +21,7 @@ use std::collections::HashSet;
 pub(super) struct Reach {
     pub(super) functions: Vec<bool>,
     pub(super) closures: Vec<bool>,
+    pub(super) task_safepoint: Option<usize>,
 }
 
 impl Codegen<'_, '_> {
@@ -85,9 +86,16 @@ impl Codegen<'_, '_> {
         let mut calls: Vec<tir::FuncId> = Vec::new();
         let mut closures: Vec<usize> = Vec::new();
         let mut pending_closures: Vec<usize> = Vec::new();
+        let mut task_safepoint = None;
         loop {
             if let Some(i) = pending.pop() {
                 let f = &program.functions[i];
+                if f.name == "std.task.worker_main"
+                    && let Some(poll) = program.functions.iter().position(|f| f.name == "std.task.yield_if_needed")
+                {
+                    task_safepoint = Some(poll);
+                    mark(tir::FuncId(poll), &mut reachable, &mut pending);
+                }
                 refs_in(program, &f.locals, &f.body, &mut calls, &mut closures, &mut seen);
             } else if let Some(c) = pending_closures.pop() {
                 let f = &program.closures[c].func;
@@ -105,7 +113,7 @@ impl Codegen<'_, '_> {
                 }
             }
         }
-        Reach { functions: reachable, closures: closures_reached }
+        Reach { functions: reachable, closures: closures_reached, task_safepoint }
     }
 }
 

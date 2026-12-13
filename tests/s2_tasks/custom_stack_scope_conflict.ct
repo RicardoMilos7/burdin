@@ -1,0 +1,14 @@
+//@ compile-fail
+
+fn main() {
+    let mut value = 0
+    task.scope(|s| {
+        s.spawn_with_stack(128 * 1024, || { value = 1 })
+        s.spawn_with_stack(128 * 1024, || { value = 2 }) //~ E0111
+    })
+    task.scope(|s| {
+        let mut local = 0
+        s.spawn_with_stack(128 * 1024, || { local = 1 }) //~ E0171
+    })
+    println("{value}")
+}

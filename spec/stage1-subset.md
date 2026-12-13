@@ -426,7 +426,7 @@ written down.
 | Declaration generation in comptime | landed, then removed with `comptime` (a macro system is planned) | not applicable | #280 |
 | Doc tests | landed | `test-runner.md`, "Doc tests" | #250, #650-#652 |
 | `bench` blocks | landed | `bench.md`, BN1 | not recorded |
-| Compiler-inserted preemption checks | not landed; cooperative preemption points are a later concurrency item | `tasks.md` (no preemption in stage 2.1) | not recorded |
+| Compiler-inserted preemption checks | cooperative loop safepoints and `task.yield_if_needed` (issue #1437) | `tasks.md` TK6 | `s2_tasks/unit/src/task_options.ct` |
 | A MIR | not planned: the compile-time engine and the checks read the typed tree (decision 6) | `const-eval.md`, CE1 | #158, #159 (closed as not chosen) |
 | A package registry | not landed; a `version` with no `path` or `git` is an error | `packages.md`, PKG2 and PKG11 | not recorded |
 | Target-typed initializers: `.name`, `.name(args)`, and `.{ ... }` take their type from the expected type | landed outside the milestones (`tests/target_typing`); not a stage 1 milestone | `target-typing.md`, TT1-TT12 | #998 |

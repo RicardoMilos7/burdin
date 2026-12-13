@@ -1,0 +1,8 @@
+//@ run-abort
+//@ keep-run: oversized stack requests abort the process
+//@ stderr: task: stack size is too large
+
+fn main() {
+    let h = task.spawn_with_stack(usize.MAX, || 1)
+    println("{}", h.join())
+}
