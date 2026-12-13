@@ -1,0 +1,35 @@
+---
+title: Selecting across channels
+description: "Wait on multiple channels at once with select, cloning channel handles for each spawned task."
+---
+
+import Code from '../../../components/Code.astro';
+import source from '../../../../examples/select-and-threads.ct?raw';
+import output from '../../../../examples/select-and-threads.out?raw';
+
+Two tasks send messages on separate channels at different speeds. The main task uses `select` to handle whichever channel is ready first.
+
+<Code code={source} lang="carrot" title="select-and-threads.ct" />
+
+## Run it
+
+```console
+$ carrot run select-and-threads.ct
+```
+
+## Expected output
+
+<Code code={output} lang="text" title="standard output" />
+
+## What to notice
+
+- `Channel<String>.unbounded()` creates a channel handle; `.clone()` gives each spawned task its own handle while the main task keeps the original to receive from.
+- `select` suspends the current task until any arm is ready, then runs only that arm.
+- `time.sleep` inside a task parks the task without blocking the worker thread. See [concurrency](/guide/concurrency/).
+
+## Try changing it
+
+- Add a third channel with a 10ms delay and a matching arm in `select`.
+- Replace `Channel<String>.unbounded()` with a bounded channel (`Channel<String>.bounded(1)`) to apply backpressure.
+
+The source is in the repository at [`website/examples/select-and-threads.ct`](https://github.com/RicardoMilos7/carrot/blob/main/website/examples/select-and-threads.ct).

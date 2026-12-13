@@ -173,6 +173,55 @@ Settings are read with the following precedence (highest to lowest):
 
 Supported tables in `config.toml`: `[build]` (`target-dir`, `jobs`), `[net]` (`offline`), `[term]` (`color`), `[registry]` (`default`, `token`), and `[source.*]`.
 
+## All commands
+
+Every subcommand listed by `carrot --help` (run `carrot help <command>` for its flags):
+
+| Command | Alias | Summary |
+| --- | --- | --- |
+| `carrot build` | `b` | Compile a file or package into an executable |
+| `carrot run` | `r` | Build a program and run it |
+| `carrot test` | `t` | Build and run the `test` blocks of a file or package |
+| `carrot check` | `c` | Type-check and run memory checks without generating code |
+| `carrot new` | `n` | Create a new package directory |
+| `carrot init` | `i` | Create a package in an existing directory |
+| `carrot add` | `a` | Add a path or git dependency to `carrot.toml` |
+| `carrot fmt` | `f` | Format source files |
+| `carrot lint` | `l` | Report common mistakes and style issues, and fix them |
+| `carrot fix` | `fx` | Apply machine-applicable compiler and lint fixes |
+| `carrot doc` | `d` | Generate documentation for a package |
+| `carrot std` | — | Serve the standard library's documentation on localhost |
+| `carrot bench` | `bn` | Build and measure `bench` blocks |
+| `carrot watch` | `w` | Rerun `check`, `build`, `test`, or `run` on source changes |
+| `carrot repl` | `rp` | Start an interactive session |
+| `carrot debug` | `dbg` | Build with debug info and launch a debugger |
+| `carrot profile` | — | Sample CPU time and write a flame graph or profile |
+| `carrot fuzz` | `fz` | Build and run a `fuzz` target with libFuzzer and ASan |
+| `carrot clean` | `cl` | Remove build outputs (and caches with `--cache`) |
+| `carrot ssr` | `s` | Structural search and replace across a package |
+| `carrot refactor` | `rf` | Extract, inline, change a signature, or move an item |
+| `carrot expand` | `xp` | Print source after constants, derives, defaults, and operators |
+| `carrot asm` | `as` | Print assembly or LLVM IR of one function with its source |
+| `carrot bloat` | `bl` | Report binary size by function, module, package, and generic |
+| `carrot explain` | `ex` | Print the reference entry for an error code or lint |
+| `carrot package` | `pk` | Write a reproducible package archive to `target/package` |
+| `carrot vendor` | `v` | Copy git dependencies into `vendor/` for offline builds |
+| `carrot install` | `in` | Build and install binary targets into `<root>/bin` |
+| `carrot update` | `up` | Update dependencies in `carrot.lock` within requirements |
+| `carrot tree` | `tr` | Print the dependency tree of a package |
+| `carrot metadata` | `md` | Emit machine-readable JSON metadata for tooling |
+| `carrot login` | `lg` | Save a registry authentication token |
+| `carrot publish` | `pb` | Validate, package, and publish to a registry |
+| `carrot yank` | `yk` | Mark a published version as yanked (or `--undo`) |
+| `carrot search` | `sr` | Search the package registry |
+| `carrot bindgen` | `bg` | Generate bindings from a C header or Rust crate, or export a C header |
+| `carrot lsp` | — | Run the language server on stdin/stdout |
+| `carrot dap` | — | Run the debug adapter on stdin/stdout |
+| `carrot commands` | — | List every command alphabetically |
+| `carrot completions` | — | Print shell completion scripts (`bash`, `zsh`, `fish`, `powershell`) |
+| `carrot man` | — | Print manual pages in roff format |
+| `carrot help` | `h` | Print help for a command |
+
 ## Where to read more
 
 The complete behavior of each command is in the repository's specification:

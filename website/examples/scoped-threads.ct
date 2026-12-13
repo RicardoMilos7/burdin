@@ -1,0 +1,21 @@
+fn main() {
+    let mut left_sum = 0
+    let mut right_sum = 0
+
+    thread.scope(|s| {
+        s.spawn(|| {
+            for n in 1..=50 {
+                left_sum = left_sum + n
+            }
+        })
+        s.spawn(|| {
+            for n in 51..=100 {
+                right_sum = right_sum + n
+            }
+        })
+    })
+
+    println("left  = {left_sum}")
+    println("right = {right_sum}")
+    println("total = {left_sum + right_sum}")
+}

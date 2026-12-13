@@ -1,0 +1,35 @@
+---
+title: Command-line arguments
+description: "Define typed flags, options, and positional arguments with the official args package."
+---
+
+import Code from '../../../components/Code.astro';
+import source from '../../../../examples/cli-args.ct?raw';
+import output from '../../../../examples/cli-args.out?raw';
+
+Define a struct with `Args` and `Deserialize` to parse flags, options with defaults, and positional arguments—complete with automatic `--help` and error messages.
+
+<Code code={source} lang="carrot" title="cli-args.ct" />
+
+## Run it
+
+```console
+$ carrot run cli-args.ct
+```
+
+## Expected output
+
+<Code code={output} lang="text" title="standard output" />
+
+## What to notice
+
+- `use args.{Args, Command, Arg, Positional, split_args}` loads the official `args` package with no `carrot.toml` entry.
+- `#[Arg(short: 'n', default: "1", ...)]` gives `times` both a short flag (`-n`) and a long flag (`--times`), defaulting to `1` when omitted.
+- `Greet.try_parse(&split_args(...))` parses an explicit argument list, which is also convenient in `test` blocks. In a real CLI tool, call `Greet.parse_env()` to read process arguments and handle `--help` / `--version` automatically.
+
+## Try changing it
+
+- Pass `"-u -n 3 Carrot"` to `split_args` to exercise the `--upper` flag.
+- Replace `try_parse` with `Greet.parse_env()` and run `carrot run cli-args.ct -- --help`.
+
+The source is in the repository at [`website/examples/cli-args.ct`](https://github.com/RicardoMilos7/carrot/blob/main/website/examples/cli-args.ct).

@@ -28,6 +28,19 @@ for (const theme of [ironLight, ironDark]) {
 		}
 	}
 	check(colors['carrot-button-fg'], colors['carrot-button-bg']);
+	check(colors['carrot-window-title-fg'], colors['carrot-window-title-bg']);
+	check(colors['carrot-window-run-fg'], colors['carrot-window-run-bg']);
+	check(colors['carrot-window-run-cmd'], colors['carrot-window-run-bg']);
+	assert.notEqual(
+		colors['carrot-window-title-bg'],
+		colors['carrot-code-bg'],
+		`${theme.type} window title background must differ from code background`,
+	);
+	assert.notEqual(
+		colors['carrot-window-run-bg'],
+		colors['carrot-code-bg'],
+		`${theme.type} window run background must differ from code background`,
+	);
 	for (const token of theme.tokenColors) check(token.settings.foreground, theme.colors['editor.background']);
 	console.log(`${theme.type} text contrast ≥ ${minimum.toFixed(2)}:1`);
 }

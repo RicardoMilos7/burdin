@@ -1,0 +1,19 @@
+use json
+
+struct ServerConfig : Serialize, Deserialize {
+    host: String,
+    port: u16,
+    workers: i32,
+}
+
+fn main(): Result<()> {
+    let raw = r#"{"host":"127.0.0.1","port":8080,"workers":4}"#
+    let mut cfg = json.from_str<ServerConfig>(raw)?
+    println("loaded {cfg.host}:{cfg.port} ({cfg.workers} workers)")
+
+    cfg.port = 9090
+    cfg.workers = 8
+    let updated = json.to_string(&cfg)?
+    println("updated: {updated}")
+    Result.Ok(())
+}

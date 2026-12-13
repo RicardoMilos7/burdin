@@ -1,0 +1,35 @@
+---
+title: Scoped OS threads
+description: "Borrow local mutable variables across operating-system threads safely using thread.scope."
+---
+
+import Code from '../../../components/Code.astro';
+import source from '../../../../examples/scoped-threads.ct?raw';
+import output from '../../../../examples/scoped-threads.out?raw';
+
+When work is CPU-bound or blocking, `thread.scope` starts real operating-system threads that can borrow local variables directly—and waits for every thread to finish before returning.
+
+<Code code={source} lang="carrot" title="scoped-threads.ct" />
+
+## Run it
+
+```console
+$ carrot run scoped-threads.ct
+```
+
+## Expected output
+
+<Code code={output} lang="text" title="standard output" />
+
+## What to notice
+
+- Each spawned thread borrows a different local variable (`left_sum` and `right_sum`), so the compiler verifies there is no data race without needing a `Mutex`.
+- `thread.scope` guarantees both threads finish before the `println` lines run, so borrowing stack locals is memory-safe.
+- For cooperative lightweight concurrency over I/O, prefer `task.spawn` and `Channel` (see [tasks and channels](/examples/tasks-and-channels/) and [concurrency](/guide/concurrency/)).
+
+## Try changing it
+
+- Add a third thread that computes the sum of `101..=150` into a third `mut` binding.
+- Try writing to `left_sum` from both threads and read the compiler's exclusivity error.
+
+The source is in the repository at [`website/examples/scoped-threads.ct`](https://github.com/RicardoMilos7/carrot/blob/main/website/examples/scoped-threads.ct).

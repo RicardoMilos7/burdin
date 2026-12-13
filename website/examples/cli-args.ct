@@ -1,0 +1,16 @@
+use args.{Arg, Args, Command, Positional, split_args}
+
+#[Command(name: "greet", version: "0.1.0", about: "Prints a greeting")]
+struct Greet : Args, Deserialize {
+    #[Arg(short: 'n', default: "1", help: "How many times to greet")] times: u32,
+    #[Arg(short: 'u', help: "Print in uppercase")] upper: bool,
+    #[Positional(help: "Who to greet")] name: String,
+}
+
+fn main() {
+    let opts = Greet.try_parse(&split_args("-n 2 Carrot")).unwrap()
+    for _ in 0..opts.times {
+        let line = if opts.upper { "HELLO, {opts.name}!" } else { "Hello, {opts.name}!" }
+        println(line)
+    }
+}

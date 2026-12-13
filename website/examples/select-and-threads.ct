@@ -1,0 +1,35 @@
+fn main() {
+    let fast = Channel<String>.unbounded()
+    let slow = Channel<String>.unbounded()
+
+    let fast_tx = fast.clone()
+    let t1 = task.spawn(|| {
+        let _ = fast_tx.send(String.from("fast ready"))
+    })
+    let slow_tx = slow.clone()
+    let t2 = task.spawn(|| {
+        time.sleep(Duration.from_millis(20))
+        let _ = slow_tx.send(String.from("slow ready"))
+    })
+
+    let mut received = 0
+    while received < 2 {
+        select {
+            msg = fast.recv() => {
+                if let Option.Some(text) = msg {
+                    println("received: {text}")
+                    received = received + 1
+                }
+            }
+            msg = slow.recv() => {
+                if let Option.Some(text) = msg {
+                    println("received: {text}")
+                    received = received + 1
+                }
+            }
+        }
+    }
+
+    t1.join()
+    t2.join()
+}

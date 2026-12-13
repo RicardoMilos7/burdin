@@ -72,7 +72,7 @@ crypto, and math. See [Status and limits](/reference/status/) for what is finish
 
 - [Install the compiler](/getting-started/installation/) on Windows, Linux, or macOS, or build it from source.
 - Follow the [quickstart](/getting-started/quickstart/) to write and run your first program.
-- Read the [language guide](/guide/basics/) from the first chapter.
+- Read the [language guide](/guide/) in order, starting from [basics](/guide/basics/).
 - Build a [terminal interface](/tui/) with the `tui` package.
-- If you already know another language, start with [coming from another language](/coming-from/rust/).
-- Browse the [examples](/examples/): complete programs you can run.
+- If you already know another language, start with [coming from another language](/coming-from/).
+- Browse the [examples](/examples/): complete programs you can run, or open the [reference](/reference/).
