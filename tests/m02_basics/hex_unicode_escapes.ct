@@ -1,0 +1,22 @@
+//@ run
+//@ keep-run: checks printed byte and codepoint output for hex and unicode escapes (#1474)
+//> 4
+//> 27 91 50 74
+//> 27 127 233 128512
+//> true
+
+fn main() {
+    let s = "\x1b[2J"
+    let bytes = s.as_bytes()
+    println("{bytes.len()}")
+    println("{bytes[0]} {bytes[1]} {bytes[2]} {bytes[3]}")
+
+    let c1: char = '\x1b'
+    let c2: char = '\x7F'
+    let c3: char = '\u{e9}'
+    let c4: char = '\u{1F600}'
+    println("{c1 as u32} {c2 as u32} {c3 as u32} {c4 as u32}")
+
+    let u = "\u{1b}[2J"
+    println("{s == u}")
+}

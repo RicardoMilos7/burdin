@@ -1,0 +1,33 @@
+//@ run
+//@ keep-run: exercises POSIX pseudo-terminal and termios API (#1471)
+//> ok
+
+use std.io.IoErrorKind
+use std.pty.{PtyPair, RawModeGuard, WinSize, get_termios}
+use std.target.{Os, os}
+
+fn main() {
+    if os == Os.Windows {
+        match PtyPair.open() {
+            Result.Err(err) => {
+                // On Windows, PTY operations return Unsupported.
+                let _ = err
+            }
+            Result.Ok(_) => panic("expected Unsupported on Windows"),
+        }
+        println("ok")
+        return
+    }
+    let pair = PtyPair.open().unwrap()
+    let orig = get_termios(pair.slave_fd()).unwrap().normalized()
+    let sz = WinSize { rows: 30, cols: 100 }
+    pair.set_size(sz).unwrap()
+    let got = pair.get_size().unwrap()
+    assert(got.rows == 30 && got.cols == 100)
+    {
+        let _guard = RawModeGuard.enter(pair.slave_fd()).unwrap()
+    }
+    let after = get_termios(pair.slave_fd()).unwrap().normalized()
+    assert(after == orig)
+    println("ok")
+}

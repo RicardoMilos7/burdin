@@ -68,13 +68,13 @@ take `b`'s type), and defaults to `i32` otherwise. A leading `-` is the unary op
 A `.` must be followed by a digit to make a float, so `0..3` is `0`, `..`, `3`, and `t.0.1` is `t`, `.`, `0`, `.`, `1`:
 immediately after a `.` token, a numeric literal is lexed as plain digits.
 
-**Char literals**: `'x'`, with escapes `\n \r \t \\ \' \0`. One Unicode scalar value.
+**Char literals**: `'x'`, with escapes `\n \r \t \\ \' \0 \xHH \u{...}`. `\xHH` takes two hex digits in `0x00..=0x7F`; `\u{...}` takes 1 to 6 hex digits forming a Unicode scalar value. One Unicode scalar value.
 
 **Loop labels**: a quote, then an identifier, with no quote after the identifier, is a `LABEL` token (`'outer`). A quote
 that closes after one character or name is a character literal instead: `'a'` and `'_'` are chars, and `'a:` is a
 label (issue #275).
 
-**String literals**: `"..."` with escapes `\n \r \t \\ \" \0`, and raw newlines allowed inside. There is no interpolation in
+**String literals**: `"..."` with escapes `\n \r \t \\ \" \0 \xHH \u{...}`, and raw newlines allowed inside. There is no interpolation in
 stage 0: `{` and `}` are ordinary characters. From milestone 14 a literal with a placeholder is an interpolated string
 typed `String`, and one without a placeholder (`{{` and `}}` are not placeholders) is a `str`; `spec/format.md` FM1.
 

@@ -6,6 +6,7 @@
 // the error values, the recursive helpers, the glob matcher, and the file handle are Carrot. Every function is
 // impure: a constant evaluation that reaches one fails with E0224.
 
+use cstring.CString
 use encoding.{from_utf8, to_utf8}
 use fmt.{Debug, Formatter}
 use io.{IoError, IoErrorKind, read_to_string, write_file}
@@ -1736,11 +1737,12 @@ fn append(path: str, data: [u8]): Result<(), IoError> {
     file.write_all(data)
 }
 
-/// Copies every byte of `from` to `to`, creating or replacing `to`, and returns how many bytes it copied. The
-/// destination's permissions are not copied; only the bytes are. The operating system copies the bytes itself where
-/// it can (`copy_file_range` on Linux, `fcopyfile` on macOS); otherwise, and on Windows, they go through one 64 KiB
-/// buffer. The whole copy runs as one `offload`. It is `copy_file` rather than `copy` because the
-/// reader/writer `copy` in `std.rw` already owns the unqualified name in the prelude.
+/// Copies every byte of `from` to `to`, creating or replacing `to`, and returns how many bytes it copied. On Unix,
+/// the source file's permission bits (`mode & 0o7777`) are copied to the destination so copied executables stay
+/// executable. The operating system copies the bytes itself where it can (`copy_file_range` on Linux, `fcopyfile` on
+/// macOS); otherwise, and on Windows, they go through one 64 KiB buffer. The whole copy runs as one `offload`. It is
+/// `copy_file` rather than `copy` because the reader/writer `copy` in `std.rw` already owns the unqualified name in
+/// the prelude.
 ///
 /// ```
 /// write("carrot-doc-copy-from.txt", "copy me".as_bytes()).unwrap()
@@ -1752,21 +1754,65 @@ fn append(path: str, data: [u8]): Result<(), IoError> {
 /// ```
 fn copy_file(from: str, to: str): Result<u64, IoError> {
     let source = File.open(from)?
+    let src_mode = match metadata(from) {
+        Result.Ok(info) => Option.Some(info.mode),
+        Result.Err(_) => Option.None,
+    }
     let destination = File.create(to)?
     let (sfd, dfd) = (source.fd, destination.fd)
-    match offload(|| copy_fds(sfd, dfd)) {
-        Result.Ok(total) => Result.Ok(total),
-        Result.Err(CopyFailure.Read(code)) => Result.Err(IoError.Read {
-            path: from.to_string(),
+    let total = match offload(|| copy_fds(sfd, dfd)) {
+        Result.Ok(total) => total,
+        Result.Err(CopyFailure.Read(code)) => { return Result.Err(IoError.Read {
+                path: from.to_string(),
+                kind: io_error_kind(code),
+                os_code: io_error_code(code),
+            }) }
+        Result.Err(CopyFailure.Write(code)) => { return Result.Err(IoError.Write {
+                path: to.to_string(),
+                kind: io_error_kind(code),
+                os_code: io_error_code(code),
+            }) }
+        Result.Err(CopyFailure.WriteZero) => return Result.Err(IoError.WriteZero),
+    }
+    if os != Os.Windows {
+        if let Option.Some(mode) = src_mode {
+            set_permissions(to, mode & 0o7777)?
+        }
+    }
+    Result.Ok(total)
+}
+
+/// Sets the permission bits of `path`. On Unix this calls `chmod(path, mode & 0o7777)`. On Windows this maps the
+/// owner-write bit (`0o200`) to the CRT's `_chmod` read-only attribute.
+///
+/// ```
+/// write("carrot-doc-chmod.txt", "x".as_bytes()).unwrap()
+/// set_permissions("carrot-doc-chmod.txt", 0o644).unwrap()
+/// remove_file("carrot-doc-chmod.txt").unwrap()
+/// ```
+fn set_permissions(path: str, mode: u32): Result<(), IoError> {
+    let cpath = CString.from(path)
+    let code: i32 = offload(|| {
+        let status = if os == Os.Windows {
+            let win_mode: i32 = if (mode & 0o200) != 0 { 0x0180 } else { 0x0100 }
+            unsafe { _chmod(cpath.as_ptr(), win_mode) }
+        } else {
+            unsafe { chmod(cpath.as_ptr(), mode & 0o7777) }
+        }
+        if status == 0 {
+            0
+        } else {
+            __file_error()
+        }
+    })
+    if code == 0 {
+        Result.Ok(())
+    } else {
+        Result.Err(IoError.Write {
+            path: path.to_string(),
             kind: io_error_kind(code),
             os_code: io_error_code(code),
-        }),
-        Result.Err(CopyFailure.Write(code)) => Result.Err(IoError.Write {
-            path: to.to_string(),
-            kind: io_error_kind(code),
-            os_code: io_error_code(code),
-        }),
-        Result.Err(CopyFailure.WriteZero) => Result.Err(IoError.WriteZero),
+        })
     }
 }
 
@@ -1777,9 +1823,13 @@ priv enum CopyFailure {
     WriteZero,
 }
 
-// The operating system's own copy calls. Each is called only on its system, behind a compile-time `if`, so the others
-// are never referenced.
+// The operating system's own copy and permission calls. Each is called only on its system, behind a compile-time `if`,
+// so the others are never referenced.
 extern "C" {
+    /// Unix: sets the mode bits of a path. Returns 0 or -1.
+    priv fn chmod(path: CPtr<CChar>, mode: u32): i32
+    /// Windows CRT: sets the read/write mode of a path. Returns 0 or -1.
+    priv fn _chmod(path: CPtr<CChar>, mode: i32): i32
     /// Linux: copies up to `len` bytes between descriptors in the kernel, advancing both offsets when the offset
     /// pointers are null. Returns the count, 0 at the end, or -1.
     priv fn copy_file_range(

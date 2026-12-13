@@ -274,6 +274,101 @@ BigDecimal {
         Result.Ok(BigDecimal { coeff: coeff, scale: -exp })
     }
 
+    /// Square root rounded to `digits` significant decimal digits (`RoundingMode.HalfEven`). Returns `None` for
+    /// negative values.
+    fn sqrt(&self, digits: u32): Option<BigDecimal> {
+        if self.coeff.is_negative() {
+            return Option.None
+        }
+        if self.coeff.is_zero() {
+            return Option.Some(BigDecimal.zero())
+        }
+        let work = (digits as i64) + 6
+        let mag = self.coeff.magnitude()
+        let cur_digits = mag.to_str_radix(10).len() as i64
+        let needed_digits = 2 * work
+        let mut extra = needed_digits - cur_digits
+        if extra < 0 {
+            extra = 0
+        }
+        if ((self.scale + extra) & 1) != 0 {
+            extra = extra + 1
+        }
+        let scaled_mag = if extra > 0 { mag * pow10(extra) } else { mag }
+        let out_scale = (self.scale + extra) / 2
+        let root = biguint_isqrt(&scaled_mag)
+        let raw = BigDecimal.new(BigInt.from_biguint(root), out_scale)
+        Option.Some(raw.round_sig(digits, RoundingMode.HalfEven))
+    }
+
+    /// Natural logarithm rounded to `digits` significant decimal digits (`RoundingMode.HalfEven`). Returns `None`
+    /// for zero or negative values.
+    fn ln(&self, digits: u32): Option<BigDecimal> {
+        if self.coeff.is_zero() || self.coeff.is_negative() {
+            return Option.None
+        }
+        let work_sig = digits + 12
+        let work_scale = (digits as i64) + 12
+        let two = BigDecimal.from_i64(2)
+        let half = BigDecimal.parse("0.5").unwrap()
+        let hi = BigDecimal.parse("1.5").unwrap()
+        let lo = BigDecimal.parse("0.75").unwrap()
+        let mut x = (*self).clone()
+        let mut k: i64 = 0
+        while x > hi {
+            x = (x * half).round_sig(work_sig, RoundingMode.HalfEven)
+            k = k + 1
+        }
+        while x < lo {
+            x = (x * two).round_sig(work_sig, RoundingMode.HalfEven)
+            k = k - 1
+        }
+        let ln_x = ln_near_one(&x, work_scale)
+        let total = if k == 0 {
+            ln_x
+        } else {
+            let ln2 = ln_two(work_scale)
+            ln_x + (BigDecimal.from_i64(k) * ln2)
+        }
+        Option.Some(total.round_sig(digits, RoundingMode.HalfEven))
+    }
+
+    /// Exponential `e^self` rounded to `digits` significant decimal digits (`RoundingMode.HalfEven`).
+    fn exp(&self, digits: u32): BigDecimal {
+        if self.coeff.is_zero() {
+            return BigDecimal.from_i64(1)
+        }
+        let work_sig = digits + 14
+        let work_scale = (digits as i64) + 14
+        let limit = BigDecimal.parse("0.25").unwrap()
+        let half = BigDecimal.parse("0.5").unwrap()
+        let mut r = (*self).clone()
+        let mut halvings: u32 = 0
+        while r.abs() > limit {
+            r = (r * half).round_sig(work_sig, RoundingMode.HalfEven)
+            halvings = halvings + 1
+        }
+        let mut sum = BigDecimal.from_i64(1)
+        let mut term = BigDecimal.from_i64(1)
+        let mut n: i64 = 1
+        loop {
+            let num = term * r
+            let denom = BigDecimal.from_i64(n)
+            term = num.div_with(&denom, work_scale, RoundingMode.HalfEven).unwrap()
+            if term.is_zero() {
+                break
+            }
+            sum = sum + term
+            n = n + 1
+        }
+        let mut i: u32 = 0
+        while i < halvings {
+            sum = (sum * sum).round_sig(work_sig, RoundingMode.HalfEven)
+            i = i + 1
+        }
+        sum.round_sig(digits, RoundingMode.HalfEven)
+    }
+
     /// Both coefficients at the larger scale.
     priv fn aligned_with(&self, other: &BigDecimal): (BigInt, BigInt, i64) {
         if self.scale == other.scale {
@@ -291,6 +386,74 @@ BigDecimal {
 
 priv fn pow10(n: i64): BigUint {
     BigUint.from_u64(10).pow(n as u32)
+}
+
+/// Integer square root of a `BigUint` via Newton's method.
+priv fn biguint_isqrt(n: &BigUint): BigUint {
+    if n.is_zero() {
+        return BigUint.zero()
+    }
+    let one = BigUint.from_u64(1)
+    let two = BigUint.from_u64(2)
+    let bits = n.bits()
+    let mut x = one.shl(((bits + 1) / 2) as usize)
+    loop {
+        let next = (x + (*n / x)) / two
+        if next >= x {
+            return x
+        }
+        x = next
+    }
+}
+
+/// `ln(x)` for `x` near 1 via `2 * atanh((x - 1) / (x + 1))`.
+priv fn ln_near_one(x: &BigDecimal, scale: i64): BigDecimal {
+    let one = BigDecimal.from_i64(1)
+    let num = *x - one
+    let den = *x + one
+    let u = num.div_with(&den, scale, RoundingMode.HalfEven).unwrap()
+    let u2 = (u * u).round_dp_with(scale, RoundingMode.HalfEven)
+    let mut power = u.clone()
+    let mut sum = u
+    let mut k: i64 = 3
+    loop {
+        power = (power * u2).round_dp_with(scale, RoundingMode.HalfEven)
+        if power.is_zero() {
+            break
+        }
+        let denom = BigDecimal.from_i64(k)
+        let term = power.div_with(&denom, scale, RoundingMode.HalfEven).unwrap()
+        if term.is_zero() {
+            break
+        }
+        sum = sum + term
+        k = k + 2
+    }
+    sum * BigDecimal.from_i64(2)
+}
+
+/// `ln(2) = 2 * atanh(1/3)`.
+priv fn ln_two(scale: i64): BigDecimal {
+    let one = BigDecimal.from_i64(1)
+    let three = BigDecimal.from_i64(3)
+    let nine = BigDecimal.from_i64(9)
+    let mut power = one.div_with(&three, scale, RoundingMode.HalfEven).unwrap()
+    let mut sum = power.clone()
+    let mut k: i64 = 3
+    loop {
+        power = power.div_with(&nine, scale, RoundingMode.HalfEven).unwrap()
+        if power.is_zero() {
+            break
+        }
+        let denom = BigDecimal.from_i64(k)
+        let term = power.div_with(&denom, scale, RoundingMode.HalfEven).unwrap()
+        if term.is_zero() {
+            break
+        }
+        sum = sum + term
+        k = k + 2
+    }
+    sum * BigDecimal.from_i64(2)
 }
 
 /// `(n * 10^k, d)`, or `(n, d * 10^-k)` for a negative `k`.

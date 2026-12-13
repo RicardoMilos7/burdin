@@ -1,0 +1,486 @@
+//! Pseudo-terminal (PTY) and POSIX `termios` support (issue #1471).
+//!
+//! On Linux and macOS this exposes POSIX pseudo-terminal pairs (`PtyPair`), window-size `ioctl`s
+//! (`WinSize`, `get_window_size`, `set_window_size`), and `termios` mode inspection/restoration
+//! (`Termios`, `tcgetattr`, `tcsetattr`, `RawModeGuard`). On Windows these operations return
+//! `IoErrorKind.Unsupported`.
+
+use cstring.{CStr, CString}
+use io.{IoError, IoErrorKind}
+use target.{Os, os}
+
+/// Terminal window dimensions in character cells.
+struct WinSize : Copy, Clone, Eq {
+    rows: u16,
+    cols: u16,
+}
+
+priv struct RawWinSize repr(C) {
+    rows: u16,
+    cols: u16,
+    pixel_x: u16,
+    pixel_y: u16,
+}
+
+priv struct PollFd repr(C) {
+    fd: i32,
+    events: i16,
+    ready: i16,
+}
+
+// Linux glibc termios on x86_64/aarch64 and Darwin termios on its 64-bit targets.
+priv struct LinuxTermios : Copy, Clone, Eq repr(C) {
+    input: u32,
+    output: u32,
+    control: u32,
+    local: u32,
+    line: u8,
+    chars: [u8; 32],
+    input_speed: u32,
+    output_speed: u32,
+}
+
+priv struct DarwinTermios : Copy, Clone, Eq repr(C) {
+    input: u64,
+    output: u64,
+    control: u64,
+    local: u64,
+    chars: [u8; 20],
+    input_speed: u64,
+    output_speed: u64,
+}
+
+priv enum TermiosInner : Copy, Clone, Eq {
+    Linux(LinuxTermios),
+    Darwin(DarwinTermios),
+}
+
+/// Saved POSIX `termios` settings for a terminal file descriptor.
+struct Termios : Copy, Clone, Eq {
+    priv inner: TermiosInner,
+}
+
+extern "C" {
+    priv fn posix_openpt(flags: i32): i32
+    priv fn grantpt(fd: i32): i32
+    priv fn unlockpt(fd: i32): i32
+    priv fn ptsname(fd: i32): CPtr<CChar>
+    priv fn ttyname(fd: i32): CPtr<CChar>
+    priv fn open(path: CPtr<CChar>, flags: i32, ...): i32
+    priv fn close(fd: i32): i32
+    priv fn ioctl(fd: i32, request: usize, ...): i32
+    priv fn tcgetattr(fd: i32, mode: CPtr<CVoid>): i32
+    priv fn tcsetattr(fd: i32, action: i32, mode: CPtr<CVoid>): i32
+    priv fn cfmakeraw(mode: CPtr<CVoid>)
+    priv fn poll(fds: CPtr<u8>, nfds: usize, timeout: i32): i32
+    priv fn fork(): i32
+    priv fn setsid(): i32
+    priv fn dup2(oldfd: i32, newfd: i32): i32
+    priv fn execvp(file: CPtr<CChar>, argv: CPtr<CPtr<CChar>>): i32
+    priv fn _exit(status: i32): !
+    priv fn waitpid(pid: i32, status: CPtr<i32>, options: i32): i32
+}
+
+priv fn unsupported_err(): IoError {
+    IoError.Read {
+        path: String.from("<pty>"),
+        kind: IoErrorKind.Unsupported,
+        os_code: Option.None,
+    }
+}
+
+priv fn pty_io_err(path: str): IoError {
+    let code = __file_error()
+    IoError.Read {
+        path: String.from(path),
+        kind: IoErrorKind.Other,
+        os_code: if code == 0 { Option.None } else { Option.Some(code) },
+    }
+}
+
+priv fn o_rdwr_noctty(): i32 {
+    if os == Os.MacOs {
+        // O_RDWR (2) | O_NOCTTY (0x20000)
+        2 | 131072
+    } else {
+        // Linux: O_RDWR (2) | O_NOCTTY (0x100)
+        2 | 256
+    }
+}
+
+Termios {
+    /// Modifies this `Termios` in place to raw mode (using POSIX `cfmakeraw`).
+    fn make_raw(&mut self) {
+        if os == Os.Windows {
+            return
+        }
+        unsafe {
+            match self.inner {
+                TermiosInner.Linux(mut t) => {
+                    cfmakeraw(&mut t as CPtr<CVoid>)
+                    self.inner = TermiosInner.Linux(t)
+                }
+                TermiosInner.Darwin(mut t) => {
+                    cfmakeraw(&mut t as CPtr<CVoid>)
+                    self.inner = TermiosInner.Darwin(t)
+                }
+            }
+        }
+    }
+
+    /// Returns a copy with transient kernel-managed flags cleared (such as `PENDIN` on macOS) so two snapshots
+    /// can be compared for equality after a program restores terminal modes.
+    fn normalized(&self): Termios {
+        if os == Os.MacOs {
+            match self.inner {
+                TermiosInner.Darwin(mut t) => {
+                    // Darwin PENDIN = 0x20000000
+                    let pendin: u64 = 536870912
+                    t.local = t.local & !pendin
+                    Termios { inner: TermiosInner.Darwin(t) }
+                }
+                other => Termios { inner: other },
+            }
+        } else {
+            *self
+        }
+    }
+}
+
+/// Reads the current `termios` settings of `fd`.
+fn get_termios(fd: i32): Result<Termios, IoError> {
+    if os == Os.Windows {
+        return Result.Err(unsupported_err())
+    }
+    unsafe {
+        if os == Os.MacOs {
+            let mut t = DarwinTermios {
+                input: 0,
+                output: 0,
+                control: 0,
+                local: 0,
+                chars: [0; 20],
+                input_speed: 0,
+                output_speed: 0,
+            }
+            if tcgetattr(fd, &mut t as CPtr<CVoid>) != 0 {
+                return Result.Err(pty_io_err("<termios>"))
+            }
+            Result.Ok(Termios { inner: TermiosInner.Darwin(t) })
+        } else {
+            let mut t = LinuxTermios {
+                input: 0,
+                output: 0,
+                control: 0,
+                local: 0,
+                line: 0,
+                chars: [0; 32],
+                input_speed: 0,
+                output_speed: 0,
+            }
+            if tcgetattr(fd, &mut t as CPtr<CVoid>) != 0 {
+                return Result.Err(pty_io_err("<termios>"))
+            }
+            Result.Ok(Termios { inner: TermiosInner.Linux(t) })
+        }
+    }
+}
+
+/// Applies `mode` to `fd` immediately (`TCSANOW`).
+fn set_termios(fd: i32, mode: &Termios): Result<(), IoError> {
+    if os == Os.Windows {
+        return Result.Err(unsupported_err())
+    }
+    let status = unsafe {
+        match mode.inner {
+            TermiosInner.Linux(t) => tcsetattr(fd, 0, &t as CPtr<CVoid>),
+            TermiosInner.Darwin(t) => tcsetattr(fd, 0, &t as CPtr<CVoid>),
+        }
+    }
+    if status != 0 {
+        Result.Err(pty_io_err("<termios>"))
+    } else {
+        Result.Ok(())
+    }
+}
+
+/// Reads the window size (`TIOCGWINSZ`) of `fd`.
+fn get_window_size(fd: i32): Result<WinSize, IoError> {
+    if os == Os.Windows {
+        return Result.Err(unsupported_err())
+    }
+    let request: usize = if os == Os.MacOs { 1074295912 } else { 21523 }
+    let mut raw = RawWinSize { rows: 0, cols: 0, pixel_x: 0, pixel_y: 0 }
+    if unsafe { ioctl(fd, request, &mut raw as CPtr<RawWinSize>) } != 0 {
+        return Result.Err(pty_io_err("<winsize>"))
+    }
+    Result.Ok(WinSize { rows: raw.rows, cols: raw.cols })
+}
+
+/// Sets the window size (`TIOCSWINSZ`) of `fd`.
+fn set_window_size(fd: i32, size: WinSize): Result<(), IoError> {
+    if os == Os.Windows {
+        return Result.Err(unsupported_err())
+    }
+    let request: usize = if os == Os.MacOs { 2148037735 } else { 21524 }
+    let raw = RawWinSize { rows: size.rows, cols: size.cols, pixel_x: 0, pixel_y: 0 }
+    if unsafe { ioctl(fd, request, &raw as CPtr<RawWinSize>) } != 0 {
+        return Result.Err(pty_io_err("<winsize>"))
+    }
+    Result.Ok(())
+}
+
+/// A scoped guard that switches a terminal file descriptor into raw mode and restores its previous `termios`
+/// settings when dropped.
+struct RawModeGuard {
+    priv fd: i32,
+    priv original: Termios,
+    priv active: bool,
+}
+
+RawModeGuard {
+    /// Saves the current `termios` settings of `fd`, switches `fd` to raw mode, and returns a guard that restores
+    /// the saved settings on drop.
+    fn enter(fd: i32): Result<RawModeGuard, IoError> {
+        let original = get_termios(fd)?
+        let mut raw = original
+        raw.make_raw()
+        set_termios(fd, &raw)?
+        Result.Ok(RawModeGuard { fd, original, active: true })
+    }
+
+    /// Restores the saved `termios` settings immediately.
+    fn restore(&mut self): Result<(), IoError> {
+        if self.active {
+            self.active = false
+            set_termios(self.fd, &self.original)
+        } else {
+            Result.Ok(())
+        }
+    }
+}
+
+RawModeGuard : Drop {
+    fn drop(&mut self) {
+        if self.active {
+            self.active = false
+            let _ = set_termios(self.fd, &self.original)
+        }
+    }
+}
+
+/// A POSIX pseudo-terminal master/slave file-descriptor pair.
+struct PtyPair {
+    priv master: i32,
+    priv slave: i32,
+}
+
+PtyPair {
+    /// Opens a new POSIX pseudo-terminal master/slave pair.
+    fn open(): Result<PtyPair, IoError> {
+        if os == Os.Windows {
+            return Result.Err(unsupported_err())
+        }
+        let flags = o_rdwr_noctty()
+        let master = unsafe { posix_openpt(flags) }
+        if master < 0 {
+            return Result.Err(pty_io_err("<pty-master>"))
+        }
+        if unsafe { grantpt(master) } != 0 || unsafe { unlockpt(master) } != 0 {
+            let err = pty_io_err("<pty-master>")
+            let _ = unsafe { close(master) }
+            return Result.Err(err)
+        }
+        let name_ptr = unsafe { ptsname(master) }
+        if unsafe { name_ptr.is_null() } {
+            let err = pty_io_err("<pty-slave>")
+            let _ = unsafe { close(master) }
+            return Result.Err(err)
+        }
+        let slave = unsafe { open(name_ptr, flags) }
+        if slave < 0 {
+            let err = pty_io_err("<pty-slave>")
+            let _ = unsafe { close(master) }
+            return Result.Err(err)
+        }
+        Result.Ok(PtyPair { master, slave })
+    }
+
+    /// The master file descriptor.
+    fn master_fd(&self): i32 {
+        self.master
+    }
+
+    /// The slave file descriptor (`-1` if already closed).
+    fn slave_fd(&self): i32 {
+        self.slave
+    }
+
+    /// Returns the filesystem path of the slave PTY device (e.g. `/dev/pts/3`).
+    fn slave_name(&self): Result<String, IoError> {
+        if os == Os.Windows {
+            return Result.Err(unsupported_err())
+        }
+        let ptr = unsafe { ttyname(self.slave) }
+        if unsafe { ptr.is_null() } {
+            return Result.Err(pty_io_err("<pty-slave>"))
+        }
+        Result.Ok(unsafe { CStr.to_string(ptr) })
+    }
+
+    /// Reads the window size of the PTY.
+    fn get_size(&self): Result<WinSize, IoError> {
+        get_window_size(self.slave)
+    }
+
+    /// Sets the window size of the PTY.
+    fn set_size(&self, size: WinSize): Result<(), IoError> {
+        set_window_size(self.slave, size)
+    }
+
+    /// Waits up to `timeout_ms` milliseconds for readable bytes on the master descriptor.
+    fn poll_master(&self, timeout_ms: i32): Result<bool, IoError> {
+        if os == Os.Windows {
+            return Result.Err(unsupported_err())
+        }
+        let mut pfd = PollFd { fd: self.master, events: 1, ready: 0 }
+        let n = unsafe { poll(&mut pfd as CPtr<u8>, 1, timeout_ms) }
+        if n < 0 {
+            return Result.Err(pty_io_err("<pty-master>"))
+        }
+        Result.Ok(n > 0 && (pfd.ready & 1) != 0)
+    }
+
+    /// Reads up to `max` bytes from the master descriptor into `buf`.
+    fn read_master(&self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        if os == Os.Windows {
+            return Result.Err(unsupported_err())
+        }
+        let fd = self.master
+        let buf_ptr = unsafe { (&mut *buf) as CPtr<List<u8>> }
+        match unsafe { __file_read(fd, *buf_ptr, max) } {
+            Result.Ok(n) => Result.Ok(n),
+            Result.Err(_) => Result.Err(pty_io_err("<pty-master>")),
+        }
+    }
+
+    /// Writes `data` to the master descriptor.
+    fn write_master(&self, data: [u8]): Result<usize, IoError> {
+        if os == Os.Windows {
+            return Result.Err(unsupported_err())
+        }
+        match __file_write(self.master, data) {
+            Result.Ok(n) => Result.Ok(n),
+            Result.Err(_) => Result.Err(pty_io_err("<pty-master>")),
+        }
+    }
+
+    /// Closes the slave descriptor early (e.g. in the parent after spawning a child).
+    fn close_slave(&mut self) {
+        if self.slave >= 0 {
+            if os != Os.Windows {
+                let _ = unsafe { close(self.slave) }
+            }
+            self.slave = -1
+        }
+    }
+
+    /// Spawns `program` with `args` attached to this PTY's slave descriptor for stdin, stdout, and stderr.
+    fn spawn(&self, program: str, args: [str]): Result<PtyChild, IoError> {
+        self.spawn_fds(program, args, self.slave, self.slave, self.slave)
+    }
+
+    /// Spawns `program` with `args` using explicit POSIX file descriptors for stdin, stdout, and stderr.
+    fn spawn_fds(
+        &self,
+        program: str,
+        args: [str],
+        stdin_fd: i32,
+        stdout_fd: i32,
+        stderr_fd: i32,
+    ): Result<PtyChild, IoError> {
+        if os == Os.Windows {
+            return Result.Err(unsupported_err())
+        }
+        let mut cstrings: List<CString> = List.with_capacity(args.len() + 1)
+        cstrings.push(CString.from(program))
+        for arg in args {
+            cstrings.push(CString.from(arg))
+        }
+        let mut argv: List<CPtr<CChar>> = List.with_capacity(cstrings.len() + 1)
+        unsafe {
+            let mut i: usize = 0
+            while i < cstrings.len() {
+                argv.push(cstrings[i].as_ptr())
+                i = i + 1
+            }
+            argv.push(CPtr.null())
+        }
+        let pid = unsafe { fork() }
+        if pid < 0 {
+            return Result.Err(pty_io_err("<pty-spawn>"))
+        }
+        if pid == 0 {
+            let _ = unsafe { setsid() }
+            let _ = unsafe { dup2(stdin_fd, 0) }
+            let _ = unsafe { dup2(stdout_fd, 1) }
+            let _ = unsafe { dup2(stderr_fd, 2) }
+            if self.master > 2 {
+                let _ = unsafe { close(self.master) }
+            }
+            let _ = unsafe { execvp(cstrings[0].as_ptr(), (&argv[0]) as CPtr<CPtr<CChar>>) }
+            unsafe { _exit(127) }
+        }
+        Result.Ok(PtyChild { pid, waited: false })
+    }
+}
+
+/// A child process spawned on a `PtyPair`.
+struct PtyChild {
+    priv pid: i32,
+    priv waited: bool,
+}
+
+PtyChild {
+    /// The operating-system process identifier.
+    fn pid(&self): i32 {
+        self.pid
+    }
+
+    /// Waits for the child to exit and returns its exit code (or `128 + signal` if terminated by a signal).
+    fn wait(&mut self): Result<i32, IoError> {
+        if os == Os.Windows {
+            return Result.Err(unsupported_err())
+        }
+        if self.waited {
+            return Result.Ok(0)
+        }
+        let mut status: i32 = 0
+        let r = unsafe { waitpid(self.pid, &mut status as CPtr<i32>, 0) }
+        if r < 0 {
+            return Result.Err(pty_io_err("<pty-wait>"))
+        }
+        self.waited = true
+        let sig = status & 127
+        if sig == 0 {
+            Result.Ok((status >> 8) & 255)
+        } else {
+            Result.Ok(128 + sig)
+        }
+    }
+}
+
+PtyPair : Drop {
+    fn drop(&mut self) {
+        if os != Os.Windows {
+            if self.slave >= 0 {
+                let _ = unsafe { close(self.slave) }
+                self.slave = -1
+            }
+            if self.master >= 0 {
+                let _ = unsafe { close(self.master) }
+                self.master = -1
+            }
+        }
+    }
+}

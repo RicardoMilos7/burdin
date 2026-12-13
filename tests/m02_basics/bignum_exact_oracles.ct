@@ -1,0 +1,23 @@
+//@ run
+//@ keep-run: exercises 60-digit BigDecimal sqrt, ln, exp, and Rational oracles (#1472)
+//> ok
+
+use bignum.{BigDecimal, Rational}
+
+fn main() {
+    let two = BigDecimal.from_i64(2)
+    let s2 = two.sqrt(60).unwrap()
+    assert(s2.to_string() == "1.41421356237309504880168872420969807856967187537694807317668")
+
+    let pi = BigDecimal.parse("3.14159265358979323846264338327950288419716939937510582097494459").unwrap()
+    let two_pi = two * pi
+    let ln_two_pi = two_pi.ln(60).unwrap()
+    assert(ln_two_pi.to_string().starts_with("1.8378770664093454835606594728112352797227949472755668256343"))
+
+    let e1 = BigDecimal.from_i64(1).exp(60)
+    assert(e1.to_string().starts_with("2.7182818284590452353602874713526624977572470936999595749669"))
+
+    let r = Rational.parse("1/3").unwrap()
+    assert(r.to_string() == "1/3")
+    println("ok")
+}
