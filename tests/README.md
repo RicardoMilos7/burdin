@@ -263,7 +263,7 @@ target/carrot_test_driver check_build_flags        # --version, --strip's budget
 target/carrot_test_driver check_parallel           # parallel parsing and deterministic diagnostics
 target/carrot_test_driver check_diagnostics        # check color, width, formats, error limits, and ordering (needs a built driver)
 target/carrot_test_driver check_error_docs         # check the error-code reference and `carrot explain` (needs a built driver)
-python3 tests/check_test_runner.py        # check `carrot test` attributes, parallelism, output, isolation, discovery
+target/carrot_test_driver check_test_runner        # check `carrot test` attributes, parallelism, output, isolation, discovery
 target/carrot_test_driver check_build_scripts      # check build-script caching, declared inputs, --emit-deps, and bindgen
 target/carrot_test_driver check_check              # check `carrot check`: fixtures and goldens, the conformance suite, no codegen
 ```
@@ -271,7 +271,7 @@ target/carrot_test_driver check_check              # check `carrot check`: fixtu
 CI runs every finished milestone in both profiles, so a milestone is done only when its folder passes in debug and
 release. The release run skips tests marked `//@ debug-only`, and a debug run skips tests marked `//@ release-only`.
 The `carrot test` features themselves (attributes,
-`-j`, output capture, isolation, `-p`/`--workspace`) are checked black-box by `tests/check_test_runner.py`, with
+`-j`, output capture, isolation, `-p`/`--workspace`) are checked black-box by `carrot_test_driver check_test_runner`, with
 fixtures under `tests/runner/` that carry no `//@` directives and are therefore not conformance tests.
 
 The compiler and runtime work of issue #421 is covered in two places. The observable runtime behavior has conformance

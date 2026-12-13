@@ -1,0 +1,2583 @@
+use std.env
+use std.fs
+
+// Driver checks, batch (issue #1446): the `carrot test` runner (attributes, -j, output, isolation,
+// discovery, --list, JSON events, JUnit, --failed, --shard, --slow-threshold, doc tests, snapshots).
+
+use harness.{
+    Checker,
+    find_carrot,
+    is_dir,
+    is_file,
+    platform_name,
+    read_bytes,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    write_bytes,
+    write_text,
+}
+use jsonvalue.{Json, parse_json}
+
+fn rstrip_nl63(text: str): String {
+    let mut out = text.to_string()
+    while out.ends_with("\n") {
+        let trimmed = out.get(0, out.len() - 1).unwrap().to_string()
+        out = trimmed
+    }
+    out
+}
+
+fn last_line63(text: str): String {
+    let lines = text_lines(text)
+    if lines.is_empty() {
+        String.new()
+    } else {
+        lines[lines.len() - 1].clone()
+    }
+}
+
+struct Runner65 {
+    checker: Checker,
+    status: i64,
+    out: String,
+    err: String,
+    carrot: String,
+    work: String,
+}
+
+Runner65 {
+    fn new(carrot: String, work: String): Runner65 {
+        Runner65 { checker: Checker.new(), status: 0, out: String.new(), err: String.new(), carrot: carrot, work: work }
+    }
+
+    fn run_driver(&mut self, args: &List<String>, envs: &List<String>, stdin_text: str) {
+        let result = run_command(self.carrot.as_str(), args, self.work.as_str(), envs, stdin_text, 1800)
+        self.status = match result.code {
+            Option.Some(c) => c as i64,
+            Option.None => -1,
+        }
+        self.out = rstrip_nl63(strip_cr(result.stdout.as_str()).as_str())
+        self.err = rstrip_nl63(strip_cr(result.stderr.as_str()).as_str())
+    }
+
+    fn expect_status(&mut self, description: str, expected: i64) {
+        self.checker.check(
+            self.status == expected,
+            format("{}: exit status {}, expected {}", description, self.status, expected),
+        )
+    }
+
+    fn expect_contains(&mut self, description: str, needle: str, use_err: bool) {
+        let output = if use_err { self.err.clone() } else { self.out.clone() }
+        self.checker.check(
+            output.contains(needle),
+            format("{}: output does not contain: {}", description, needle),
+        )
+    }
+
+    fn expect_not_contains(&mut self, description: str, needle: str, use_err: bool) {
+        let output = if use_err { self.err.clone() } else { self.out.clone() }
+        self.checker.check(
+            !output.contains(needle),
+            format("{}: output should not contain: {}", description, needle),
+        )
+    }
+
+    fn expect_equal(&mut self, description: str, actual: str, expected: str) {
+        self.checker.check(
+            actual == expected,
+            format("{}: got {}, expected {}", description, actual, expected),
+        )
+    }
+
+    fn expect_fail_order(&mut self, description: str, first_name: str, last_name: str) {
+        self.checker.bump()
+        let mut first = String.new()
+        let mut last = String.new()
+        let mut seen = false
+        for line in text_lines(self.out.as_str()).iter() {
+            if line.starts_with("FAIL ") {
+                if !seen {
+                    first = line.clone()
+                    seen = true
+                }
+                last = line.clone()
+            }
+        }
+        if first.as_str() != format("FAIL {}", first_name).as_str() {
+            self.checker.problems.push(
+                format("{}: first failure is '{}', expected 'FAIL {}'", description, first, first_name),
+            )
+        }
+        if last.as_str() != format("FAIL {}", last_name).as_str() {
+            self.checker.problems.push(
+                format("{}: last failure is '{}', expected 'FAIL {}'", description, last, last_name),
+            )
+        }
+    }
+}
+
+fn normalize_sep65(path: str): String {
+    let mut p = path.replace("\\", "/")
+    if p.starts_with("//?/") {
+        let stripped = p.get(4, p.len()).unwrap().to_string()
+        p = stripped
+    }
+    p
+}
+
+fn lexical_abs65(path: str): String {
+    let slashed = path.replace("\\", "/")
+    let mut full = slashed.clone()
+    let is_absolute = full.starts_with("/") || full.len() >= 2 && full.as_bytes()[1] == 58
+    if !is_absolute {
+        let cwd = match env.current_dir() {
+            Result.Ok(d) => d.replace("\\", "/"),
+            Result.Err(_) => String.new(),
+        }
+        full = format("{}/{}", cwd, slashed)
+    }
+    let mut parts = List<String>.new()
+    let mut prefix = String.new()
+    for part in full.split("/") {
+        let segment = part.to_string()
+        if segment.len() == 0 || segment.as_str() == "." {
+            continue
+        }
+        if segment.len() == 2 && segment.as_bytes()[1] == 58 && prefix.len() == 0 {
+            prefix = format("{}/", segment)
+            continue
+        }
+        if segment.as_str() == ".." {
+            if !parts.is_empty() {
+                let _ = parts.pop()
+            }
+            continue
+        }
+        parts.push(segment)
+    }
+    format("{}{}", prefix, parts.join("/"))
+}
+
+fn resolve65(path: str): String {
+    match fs.canonicalize(path) {
+        Result.Ok(canon) => {
+            let norm = normalize_sep65(canon.as_str())
+            if norm.starts_with("/") {
+                norm
+            } else {
+                lexical_abs65(norm.as_str())
+            }
+        }
+        Result.Err(_) => lexical_abs65(path),
+    }
+}
+
+fn json_lines65(text: str): List<Json> {
+    let mut lines = List<Json>.new()
+    for line in text_lines(text).iter() {
+        if line.len() > 0 {
+            match parse_json(line.as_str()) {
+                Option.Some(value) => lines.push(value),
+                Option.None => lines.push(Json.Null),
+            }
+        }
+    }
+    lines
+}
+
+fn json_get65(value: &Json, key: str): Json {
+    match value.get(key) {
+        Option.Some(v) => v,
+        Option.None => Json.Null,
+    }
+}
+
+fn json_str65(value: &Json, key: str): String {
+    match json_get65(value, key).as_str() {
+        Option.Some(s) => s,
+        Option.None => String.new(),
+    }
+}
+
+fn json_int65(value: &Json, key: str): i64 {
+    match json_get65(value, key).as_int() {
+        Option.Some(v) => v,
+        Option.None => -999999,
+    }
+}
+
+fn json_bool65(value: &Json, key: str): bool {
+    match json_get65(value, key).as_bool() {
+        Option.Some(v) => v,
+        Option.None => false,
+    }
+}
+
+fn json_is_null65(value: &Json, key: str): bool {
+    match json_get65(value, key).clone() {
+        Json.Null => true,
+        _ => false,
+    }
+}
+
+fn json_list65(value: &Json): List<Json> {
+    match value.as_list() {
+        Option.Some(v) => v,
+        Option.None => List<Json>.new(),
+    }
+}
+
+fn json_keys65(value: &Json): List<String> {
+    let mut keys = List<String>.new()
+    match (*value).clone() {
+        Json.Obj(members) => {
+            for member in members.iter() {
+                keys.push(member.key.clone())
+            }
+        }
+        _ => {}
+    }
+    keys.sort()
+    keys
+}
+
+fn find_event65(events: &List<Json>, kind: str): Json {
+    for event in events.iter() {
+        if json_str65(&event, "event").as_str() == kind {
+            return event.clone()
+        }
+    }
+    Json.Null
+}
+
+fn find_entry_path65(entries: &List<Json>, path: str): Json {
+    for entry in entries.iter() {
+        if json_str65(&entry, "path").as_str() == path {
+            return entry.clone()
+        }
+    }
+    Json.Null
+}
+
+fn os65(path: str): String {
+    if platform_name().as_str() == "windows" {
+        path.replace("/", "\\")
+    } else {
+        path.to_string()
+    }
+}
+
+fn find_entry65(entries: &List<Json>, name: str): Json {
+    for entry in entries.iter() {
+        if json_str65(&entry, "name").as_str() == name {
+            return entry.clone()
+        }
+    }
+    Json.Null
+}
+
+fn utf8_of_codepoint65(code: i64): String {
+    let mut bytes = List<u8>.new()
+    if code < 128 {
+        bytes.push(code as u8)
+    } else if code < 2048 {
+        bytes.push((192 + (code >> 6)) as u8)
+        bytes.push((128 + (code & 63)) as u8)
+    } else if code < 65536 {
+        bytes.push((224 + (code >> 12)) as u8)
+        bytes.push((128 + ((code >> 6) & 63)) as u8)
+        bytes.push((128 + (code & 63)) as u8)
+    } else {
+        bytes.push((240 + (code >> 18)) as u8)
+        bytes.push((128 + ((code >> 12) & 63)) as u8)
+        bytes.push((128 + ((code >> 6) & 63)) as u8)
+        bytes.push((128 + (code & 63)) as u8)
+    }
+    String.from_utf8_lossy(bytes.as_slice())
+}
+
+fn xml_decode65(text: str): String {
+    let mut out = String.new()
+    let mut i: usize = 0
+    let bytes = text.as_bytes()
+    while i < bytes.len() {
+        if bytes[i] == 38 {
+            match text.get(i, text.len()).unwrap().find(';') {
+                Option.Some(off) => {
+                    let entity = text.get(i + 1, i + off).unwrap().to_string()
+                    let mut decoded: Option<String> = Option.None
+                    if entity.as_str() == "lt" {
+                        decoded = Option.Some("<".to_string())
+                    } else if entity.as_str() == "gt" {
+                        decoded = Option.Some(">".to_string())
+                    } else if entity.as_str() == "amp" {
+                        decoded = Option.Some("&".to_string())
+                    } else if entity.as_str() == "quot" {
+                        decoded = Option.Some("\"".to_string())
+                    } else if entity.as_str() == "apos" {
+                        decoded = Option.Some("'".to_string())
+                    } else if entity.starts_with("#") {
+                        let mut code: i64 = 0
+                        let digits = entity.get(1, entity.len()).unwrap()
+                        let mut ok = digits.len() > 0
+                        for b in digits.bytes() {
+                            if b >= 48 && b <= 57 {
+                                code = code * 10 + (b as i64) - 48
+                            } else {
+                                ok = false
+                            }
+                        }
+                        if ok && code > 0 && code < 1114112 {
+                            decoded = Option.Some(utf8_of_codepoint65(code))
+                        }
+                    }
+                    match decoded {
+                        Option.Some(s) => {
+                            out.push_str(s.as_str())
+                            i = i + off + 1
+                        }
+                        Option.None => {
+                            out.push('&')
+                            i = i + 1
+                        }
+                    }
+                }
+                Option.None => {
+                    out.push('&')
+                    i = i + 1
+                }
+            }
+        } else {
+            out.push(bytes[i] as char)
+            i = i + 1
+        }
+    }
+    out
+}
+
+fn xml_attr65(tag: str, name: str): String {
+    let needle = format(" {}=\"", name)
+    match tag.find_str(needle.as_str()) {
+        Option.Some(at) => {
+            let start = at + needle.len()
+            match tag.get(start, tag.len()).unwrap().find('"') {
+                Option.Some(close_off) => xml_decode65(tag.get(start, start + close_off).unwrap()),
+                Option.None => String.new(),
+            }
+        }
+        Option.None => String.new(),
+    }
+}
+
+fn find_tag_open65(text: str, name: str, from: usize): i64 {
+    let mut scan = from
+    loop {
+        match text.get(scan, text.len()).unwrap().find_str(format("<{}", name).as_str()) {
+            Option.Some(off) => {
+                let at = scan + off
+                let after = at + 1 + name.len()
+                if after >= text.len() {
+                    return at as i64
+                }
+                let next = text.as_bytes()[after]
+                if next == 32 || next == 9 || next == 10 || next == 13 || next == 62 || next == 47 {
+                    return at as i64
+                }
+                scan = at + 1
+            }
+            Option.None => return -1,
+        }
+    }
+}
+
+struct XmlCase65 : Clone {
+    name: String,
+    classname: String,
+    line_text: String,
+    file: String,
+    time_text: String,
+    has_failure: bool,
+    failure_message: String,
+    failure_text: String,
+    has_skipped: bool,
+    system_out_loaded: bool,
+    system_out: String,
+    has_system_err: bool,
+}
+
+fn empty_case65(): XmlCase65 {
+    XmlCase65 {
+        name: String.new(),
+        classname: String.new(),
+        line_text: String.new(),
+        file: String.new(),
+        time_text: String.new(),
+        has_failure: false,
+        failure_message: String.new(),
+        failure_text: String.new(),
+        has_skipped: false,
+        system_out_loaded: false,
+        system_out: String.new(),
+        has_system_err: false,
+    }
+}
+
+fn parse_junit65(path: str): (String, String, String, List<String>, List<XmlCase65>) {
+    let text = read_text(path)
+    let mut root_tests = String.new()
+    let mut root_failures = String.new()
+    let mut root_skipped = String.new()
+    let root_at = find_tag_open65(text.as_str(), "testsuites", 0)
+    if root_at >= 0 {
+        let rest = text.get(root_at as usize, text.len()).unwrap().to_string()
+        let tag_end = match rest.find('>') {
+            Option.Some(at) => at,
+            Option.None => rest.len(),
+        }
+        let tag = rest.get(0, tag_end).unwrap().to_string()
+        root_tests = xml_attr65(tag.as_str(), "tests")
+        root_failures = xml_attr65(tag.as_str(), "failures")
+        root_skipped = xml_attr65(tag.as_str(), "skipped")
+    }
+    let mut suite_names = List<String>.new()
+    let mut scan: usize = 0
+    loop {
+        let at = find_tag_open65(text.as_str(), "testsuite", scan)
+        if at < 0 {
+            break
+        }
+        let pos = at as usize
+        let rest = text.get(pos, text.len()).unwrap().to_string()
+        let tag_end = match rest.find('>') {
+            Option.Some(v) => v,
+            Option.None => rest.len(),
+        }
+        let tag = rest.get(0, tag_end).unwrap().to_string()
+        suite_names.push(xml_attr65(tag.as_str(), "name"))
+        scan = pos + tag_end + 1
+    }
+    let mut cases = List<XmlCase65>.new()
+    let mut cscan: usize = 0
+    loop {
+        let at = find_tag_open65(text.as_str(), "testcase", cscan)
+        if at < 0 {
+            break
+        }
+        let pos = at as usize
+        let rest = text.get(pos, text.len()).unwrap().to_string()
+        let tag_end = match rest.find('>') {
+            Option.Some(v) => v,
+            Option.None => rest.len(),
+        }
+        let open_tag = rest.get(0, tag_end).unwrap().to_string()
+        let self_closing = open_tag.ends_with("/")
+        let mut inner = String.new()
+        let mut next_scan = pos + tag_end + 1
+        if !self_closing {
+            match rest.get(tag_end, rest.len()).unwrap().find_str("</testcase>") {
+                Option.Some(close_off) => {
+                    inner = rest.get(tag_end + 1, tag_end + close_off).unwrap().to_string()
+                    next_scan = pos + tag_end + close_off + 13
+                }
+                Option.None => {}
+            }
+        }
+        let mut case = empty_case65()
+        case.name = xml_attr65(open_tag.as_str(), "name")
+        case.classname = xml_attr65(open_tag.as_str(), "classname")
+        case.line_text = xml_attr65(open_tag.as_str(), "line")
+        case.file = xml_attr65(open_tag.as_str(), "file")
+        case.time_text = xml_attr65(open_tag.as_str(), "time")
+        let failure_at = find_tag_open65(inner.as_str(), "failure", 0)
+        if failure_at >= 0 {
+            case.has_failure = true
+            let frest = inner.get(failure_at as usize, inner.len()).unwrap().to_string()
+            let ftag_end = match frest.find('>') {
+                Option.Some(v) => v,
+                Option.None => frest.len(),
+            }
+            let ftag = frest.get(0, ftag_end).unwrap().to_string()
+            case.failure_message = xml_attr65(ftag.as_str(), "message")
+            if !ftag.ends_with("/") {
+                match frest.get(ftag_end, frest.len()).unwrap().find_str("</failure>") {
+                    Option.Some(close_off) => {
+                        case.failure_text = xml_decode65(frest.get(ftag_end + 1, ftag_end + close_off).unwrap())
+                    }
+                    Option.None => {}
+                }
+            }
+        }
+        case.has_skipped = inner.contains("<skipped")
+        let sout_at = find_tag_open65(inner.as_str(), "system-out", 0)
+        if sout_at >= 0 {
+            case.system_out_loaded = true
+            let srest = inner.get(sout_at as usize, inner.len()).unwrap().to_string()
+            match srest.find('>') {
+                Option.Some(gt) => {
+                    match srest.get(gt, srest.len()).unwrap().find_str("</system-out>") {
+                        Option.Some(close_off) => {
+                            case.system_out = xml_decode65(srest.get(gt + 1, gt + close_off).unwrap())
+                        }
+                        Option.None => {}
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        case.has_system_err = inner.contains("<system-err")
+        cases.push(case)
+        cscan = next_scan
+    }
+    (root_tests, root_failures, root_skipped, suite_names, cases)
+}
+
+fn find_case65(cases: &List<XmlCase65>, name: str): XmlCase65 {
+    for case in cases.iter() {
+        if case.name.as_str() == name {
+            return case.clone()
+        }
+    }
+    empty_case65()
+}
+
+fn copy_tree65(from: str, to: str, skip_target: bool) {
+    match fs.walk(from) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let rel = entry.replace("\\", "/")
+                let mut skip = false
+                if skip_target {
+                    for segment in rel.split("/") {
+                        if segment.to_string().as_str() == "target" {
+                            skip = true
+                        }
+                    }
+                }
+                if skip {
+                    continue
+                }
+                let full_from = format("{}/{}", from, rel)
+                if is_file(full_from.as_str()) {
+                    write_bytes(format("{}/{}", to, rel).as_str(), read_bytes(full_from.as_str()).as_slice())
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+}
+
+fn parse_f64_65(text: str): f64 {
+    match f64.parse(text.trim()) {
+        Result.Ok(v) => v,
+        Result.Err(_) => -1.0,
+    }
+}
+
+/// `check_test_runner`: black-box `carrot test` behavior over the tests/runner fixtures.
+fn check_test_runner(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = find_carrot(root.as_str())
+    if carrot.len() == 0 {
+        eprintln("error: compiler driver not found. Build it first or set CARROT=/path/to/carrot")
+        return 2
+    }
+    let fixtures = format("{}/tests/runner", root)
+    let work_holder = temp_dir()
+    let work = work_holder.path().to_string()
+    let scratch = format("{}/scratch", work)
+    let _ = fs.create_dir_all(scratch.as_str())
+    let mut r = Runner65.new(carrot, work.clone())
+    let no_env = List<String>.new()
+
+    // --- attributes ---
+    r.run_driver(
+        &List<String>.from(["test".to_string(), format("{}/attributes", fixtures), "-j".to_string(), "4".to_string()]),
+        &no_env,
+        "",
+    )
+    r.expect_status("attributes (default)", 0)
+    r.expect_contains("attributes (default)", "test result: 4 passed, 0 failed, 1 ignored", false)
+    r.expect_not_contains("attributes (default)", "FAIL", false)
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                format("{}/attributes", fixtures),
+                "--ignored".to_string(),
+                "-j".to_string(),
+                "4".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("attributes (--ignored)", 0)
+    r.expect_contains("attributes (--ignored)", "test result: 1 passed, 0 failed", false)
+    r.expect_not_contains("attributes (--ignored)", "ignored", false)
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                format("{}/attributes", fixtures),
+                "--include-ignored".to_string(),
+                "-j".to_string(),
+                "4".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("attributes (--include-ignored)", 0)
+    r.expect_contains("attributes (--include-ignored)", "test result: 5 passed, 0 failed", false)
+    r.expect_not_contains("attributes (--include-ignored)", "ignored", false)
+
+    // --- timeouts ---
+    r.run_driver(
+        &List<String>.from(["test".to_string(), format("{}/timeout", fixtures), "-j".to_string(), "2".to_string()]),
+        &no_env,
+        "",
+    )
+    r.expect_status("timeout", 1)
+    r.expect_contains("timeout", "timed out after 100 ms", false)
+    r.expect_contains("timeout", "FAIL hangs", false)
+    r.expect_contains("timeout", "test result: 1 passed, 1 failed", false)
+
+    // --- output capture ---
+    r.run_driver(
+        &List<String>.from(["test".to_string(), format("{}/output", fixtures), "-j".to_string(), "4".to_string()]),
+        &no_env,
+        "",
+    )
+    r.expect_status("output capture (default)", 1)
+    r.expect_contains("output capture (default)", "visible stdout", false)
+    r.expect_contains("output capture (default)", "visible stderr", false)
+    r.expect_not_contains("output capture (default)", "hidden pass output", false)
+    r.expect_contains("output capture (default)", "test result: 1 passed, 2 failed", false)
+    r.expect_fail_order("output capture (default)", "fails loudly", "also fails")
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                format("{}/output", fixtures),
+                "--verbose".to_string(),
+                "-j".to_string(),
+                "4".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("output capture (--verbose)", 1)
+    r.expect_contains("output capture (--verbose)", "hidden pass output", false)
+    r.expect_contains("output capture (--verbose)", "PASS passes quietly", false)
+    r.expect_contains("output capture (--verbose)", "FAIL fails loudly", false)
+
+    // --- typed test failures ---
+    r.run_driver(
+        &List<String>.from(
+            ["test".to_string(), format("{}/typed_assert", fixtures), "-j".to_string(), "1".to_string()],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("typed failure", 1)
+    r.expect_contains("typed failure", "assertion failed: assert_eq(1 + 1, 3)", false)
+    r.expect_contains("typed failure", "2 != 3", false)
+    r.expect_contains("typed failure", "FAIL eq fails", false)
+
+    // --- leak detection ---
+    r.run_driver(
+        &List<String>.from(["test".to_string(), format("{}/leaks", fixtures), "-j".to_string(), "1".to_string()]),
+        &no_env,
+        "",
+    )
+    r.expect_status("leak detection", 1)
+    r.expect_contains("leak detection", "test leak: 1 allocation(s) leaked, 16 byte(s)", false)
+    r.expect_contains("leak detection", "FAIL leaks", false)
+    r.expect_contains(
+        "leak detection",
+        os65(format("allocated at {}/leaks/src/main.ct:9:18", fixtures).as_str()).as_str(),
+        false,
+    )
+    r.expect_contains("leak detection", "test result: 1 passed, 1 failed", false)
+
+    // --- isolation and cleanup ---
+    let isolation_env = List<String>.from([
+        format("TMPDIR={}", scratch),
+        format("TMP={}", scratch),
+        format("TEMP={}", scratch),
+    ])
+    r.run_driver(
+        &List<String>.from(["test".to_string(), format("{}/isolation", fixtures), "-j".to_string(), "1".to_string()]),
+        &isolation_env,
+        "",
+    )
+    r.expect_status("isolation", 0)
+    r.expect_contains("isolation", "test result: 2 passed, 0 failed", false)
+    r.checker.bump()
+    let mut leftovers = List<String>.new()
+    match fs.read_dir(scratch.as_str()) {
+        Result.Ok(names) => {
+            for name in names.iter() {
+                leftovers.push(name.clone())
+            }
+        }
+        Result.Err(_) => {}
+    }
+    leftovers.sort()
+    if !leftovers.is_empty() {
+        r.checker.problems.push(format("isolation: the runner left temporary files behind: {}", leftovers.join(" ")))
+    }
+
+    // --- parallelism ---
+    r.run_driver(
+        &List<String>.from(["test".to_string(), format("{}/parallel", fixtures), "-j".to_string(), "2".to_string()]),
+        &no_env,
+        "",
+    )
+    r.expect_status("parallel (-j 2)", 0)
+    r.expect_contains("parallel (-j 2)", "test result: 2 passed, 0 failed", false)
+
+    r.run_driver(
+        &List<String>.from(["test".to_string(), format("{}/parallel", fixtures), "-j".to_string(), "1".to_string()]),
+        &no_env,
+        "",
+    )
+    r.expect_status("parallel (-j 1)", 1)
+    r.expect_contains("parallel (-j 1)", "FAIL waiter", false)
+    r.expect_contains("parallel (-j 1)", "test result: 1 passed, 1 failed", false)
+
+    // --- discovery and selection ---
+    let workspace = format("{}/workspace", fixtures)
+    r.run_driver(
+        &List<String>.from(["test".to_string(), workspace.clone(), "-j".to_string(), "4".to_string()]),
+        &no_env,
+        "",
+    )
+    r.expect_status("discovery (default)", 0)
+    r.expect_contains("discovery (default)", "test result: 2 passed, 0 failed", false)
+    r.expect_not_contains("discovery (default)", "lib one", false)
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                workspace.clone(),
+                "-p".to_string(),
+                "util".to_string(),
+                "-j".to_string(),
+                "4".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("discovery (-p util)", 0)
+    r.expect_contains("discovery (-p util)", "test result: 1 passed, 0 failed", false)
+
+    r.run_driver(
+        &List<String>.from(["test".to_string(), format("{}/util", workspace), "-j".to_string(), "4".to_string()]),
+        &no_env,
+        "",
+    )
+    r.expect_status("discovery (library target)", 0)
+    r.expect_contains("discovery (library target)", "test result: 1 passed, 0 failed", false)
+
+    r.run_driver(
+        &List<String>.from(
+            ["test".to_string(), workspace.clone(), "--workspace".to_string(), "-j".to_string(), "4".to_string()],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("discovery (--workspace)", 0)
+    r.expect_contains("discovery (--workspace)", "test result: 3 passed, 0 failed", false)
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                workspace.clone(),
+                "--workspace".to_string(),
+                "--filter".to_string(),
+                "lib".to_string(),
+                "-j".to_string(),
+                "4".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("discovery (--filter)", 0)
+    r.expect_contains("discovery (--filter)", "test result: 1 passed, 0 failed", false)
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                workspace.clone(),
+                "--filter".to_string(),
+                "no such test".to_string(),
+                "-j".to_string(),
+                "4".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("discovery (empty filter)", 0)
+    r.expect_contains("discovery (empty filter)", "test result: 0 passed, 0 failed", false)
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                workspace.clone(),
+                "-p".to_string(),
+                "missing".to_string(),
+                "-j".to_string(),
+                "4".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("discovery (unknown package)", 2)
+    r.expect_contains("discovery (unknown package)", "no package named `missing`", true)
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                workspace.clone(),
+                "-p".to_string(),
+                "std".to_string(),
+                "-j".to_string(),
+                "4".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("discovery (embedded package)", 2)
+    r.expect_contains("discovery (embedded package)", "embedded", true)
+
+    // --- job control ---
+    r.run_driver(
+        &List<String>.from(["test".to_string(), format("{}/attributes", fixtures), "-j".to_string(), "0".to_string()]),
+        &no_env,
+        "",
+    )
+    r.expect_status("job control (-j 0)", 2)
+    r.expect_contains("job control (-j 0)", "at least 1", true)
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                format("{}/attributes", fixtures),
+                "--ignored".to_string(),
+                "--include-ignored".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("job control (conflicting ignore flags)", 2)
+    r.expect_contains("job control (conflicting ignore flags)", "cannot be used together", true)
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                format("{}/attributes", fixtures),
+                "-p".to_string(),
+                "attributes".to_string(),
+                "--workspace".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("job control (conflicting selection flags)", 2)
+    r.expect_contains("job control (conflicting selection flags)", "cannot be used together", true)
+
+    // --- name filters, --exact, and --skip (issue #638) ---
+    let selection = format("{}/selection", fixtures)
+    let all_paths = List<String>.from([
+        "geometry.area".to_string(),
+        "geometry.perimeter".to_string(),
+        "geometry.shapes.area of circle".to_string(),
+        "alpha".to_string(),
+        "beta".to_string(),
+        "gamma fails".to_string(),
+        "delta panics".to_string(),
+        "escapes <markup> & \"quotes\"".to_string(),
+    ])
+    let markup_name = "escapes <markup> & \"quotes\"".to_string()
+
+    r.run_driver(&List<String>.from(["test".to_string(), selection.clone(), "--list".to_string()]), &no_env, "")
+    r.expect_status("selection (--list)", 0)
+    let out_snap = r.out.clone()
+    r.expect_equal(
+        "selection (--list)",
+        out_snap,
+        "geometry.area\ngeometry.perimeter [should_fail]\ngeometry.shapes.area of circle\nalpha\nbeta [ignore, timeout(500)]\ngamma fails\ndelta panics [should_panic(\"boom\")]\nescapes <markup> & \"quotes\"\n8 tests".to_string(),
+    )
+
+    r.run_driver(
+        &List<String>.from(
+            ["test".to_string(), selection.clone(), "geometry".to_string(), "-j".to_string(), "2".to_string()],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("selection (substring)", 0)
+    let out_snap = r.out.clone()
+    r.expect_equal(
+        "selection (substring)",
+        out_snap,
+        "test result: 3 passed, 0 failed, 5 filtered out".to_string(),
+    )
+
+    r.run_driver(
+        &List<String>.from(
+            ["test".to_string(), selection.clone(), "shapes".to_string(), "-j".to_string(), "2".to_string()],
+        ),
+        &no_env,
+        "",
+    )
+    let out_snap = r.out.clone()
+    r.expect_equal(
+        "selection (submodule)",
+        out_snap,
+        "test result: 1 passed, 0 failed, 7 filtered out".to_string(),
+    )
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                selection.clone(),
+                "alpha".to_string(),
+                "--filter".to_string(),
+                "circle".to_string(),
+                "-j".to_string(),
+                "2".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("selection (two filters)", 0)
+    let out_snap = r.out.clone()
+    r.expect_equal(
+        "selection (two filters)",
+        out_snap,
+        "test result: 2 passed, 0 failed, 6 filtered out".to_string(),
+    )
+
+    r.run_driver(
+        &List<String>.from(["test".to_string(), selection.clone(), "--filter=alpha".to_string(), "--list".to_string()]),
+        &no_env,
+        "",
+    )
+    let out_snap = r.out.clone()
+    r.expect_equal("selection (--filter alias)", out_snap, "alpha\n1 test, 7 filtered out".to_string())
+
+    r.run_driver(
+        &List<String>.from(["test".to_string(), selection.clone(), "ALPHA".to_string(), "--list".to_string()]),
+        &no_env,
+        "",
+    )
+    let out_snap = r.out.clone()
+    r.expect_equal("selection (case)", out_snap, "0 tests, 8 filtered out".to_string())
+
+    r.run_driver(
+        &List<String>.from(
+            ["test".to_string(), selection.clone(), "area".to_string(), "--exact".to_string(), "--list".to_string()],
+        ),
+        &no_env,
+        "",
+    )
+    let out_snap = r.out.clone()
+    r.expect_equal("selection (--exact, partial)", out_snap, "0 tests, 8 filtered out".to_string())
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                selection.clone(),
+                "geometry.area".to_string(),
+                "--exact".to_string(),
+                "-j".to_string(),
+                "2".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("selection (--exact)", 0)
+    let out_snap = r.out.clone()
+    r.expect_equal(
+        "selection (--exact)",
+        out_snap,
+        "test result: 1 passed, 0 failed, 7 filtered out".to_string(),
+    )
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                selection.clone(),
+                "geometry.shapes.area of circle".to_string(),
+                "gamma fails".to_string(),
+                "--exact".to_string(),
+                "--list".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    let out_snap = r.out.clone()
+    r.expect_equal(
+        "selection (--exact, two paths)",
+        out_snap,
+        "geometry.shapes.area of circle\ngamma fails\n2 tests, 6 filtered out".to_string(),
+    )
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                selection.clone(),
+                "--skip".to_string(),
+                "geometry".to_string(),
+                "--skip".to_string(),
+                "beta".to_string(),
+                "--list".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    let out_snap = r.out.clone()
+    r.expect_equal(
+        "selection (--skip)",
+        out_snap,
+        "alpha\ngamma fails\ndelta panics [should_panic(\"boom\")]\nescapes <markup> & \"quotes\"\n4 tests, 4 filtered out".to_string(),
+    )
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                selection.clone(),
+                "area".to_string(),
+                "--skip".to_string(),
+                "circle".to_string(),
+                "--list".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    let out_snap = r.out.clone()
+    r.expect_equal(
+        "selection (filter and --skip)",
+        out_snap,
+        "geometry.area\n1 test, 7 filtered out".to_string(),
+    )
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                selection.clone(),
+                "--skip".to_string(),
+                "geometry".to_string(),
+                "--exact".to_string(),
+                "--list".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    let out_snap = r.out.clone()
+    r.expect_equal("selection (--skip --exact)", last_line63(out_snap.as_str()), "8 tests".to_string())
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                selection.clone(),
+                "--skip".to_string(),
+                "geometry".to_string(),
+                "-j".to_string(),
+                "2".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("selection (--skip run)", 1)
+    r.expect_contains("selection (--skip run)", "FAIL gamma fails", false)
+    r.expect_contains("selection (--skip run)", "test result: 3 passed, 1 failed, 1 ignored, 3 filtered out", false)
+
+    r.run_driver(
+        &List<String>.from(
+            ["test".to_string(), selection.clone(), "no such test".to_string(), "-j".to_string(), "2".to_string()],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("selection (no match)", 0)
+    let out_snap = r.out.clone()
+    r.expect_equal(
+        "selection (no match)",
+        out_snap,
+        "test result: 0 passed, 0 failed, 8 filtered out".to_string(),
+    )
+    r.expect_contains("selection (no match)", "note: no test matches the filters", true)
+
+    r.run_driver(
+        &List<String>.from(["test".to_string(), workspace.clone(), "--workspace".to_string(), "--list".to_string()]),
+        &no_env,
+        "",
+    )
+    let out_snap = r.out.clone()
+    r.expect_equal(
+        "workspace (--list)",
+        out_snap,
+        "app::root one\napp::root two\nutil::lib one\n3 tests".to_string(),
+    )
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                workspace.clone(),
+                "--workspace".to_string(),
+                "util::".to_string(),
+                "--list".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    let out_snap = r.out.clone()
+    r.expect_equal("workspace (package filter)", out_snap, "util::lib one\n1 test, 2 filtered out".to_string())
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                workspace.clone(),
+                "-p".to_string(),
+                "util".to_string(),
+                "lib".to_string(),
+                "-j".to_string(),
+                "2".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("workspace (-p and a filter)", 0)
+    let out_snap = r.out.clone()
+    r.expect_equal("workspace (-p and a filter)", out_snap, "test result: 1 passed, 0 failed".to_string())
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                workspace.clone(),
+                "--workspace".to_string(),
+                "app::root one".to_string(),
+                "--exact".to_string(),
+                "-j".to_string(),
+                "2".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    let out_snap = r.out.clone()
+    r.expect_equal(
+        "workspace (--exact)",
+        out_snap,
+        "test result: 1 passed, 0 failed, 2 filtered out".to_string(),
+    )
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                workspace.clone(),
+                "--workspace".to_string(),
+                "root".to_string(),
+                "--skip".to_string(),
+                "two".to_string(),
+                "--list".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    let out_snap = r.out.clone()
+    r.expect_equal(
+        "workspace (filter and --skip)",
+        out_snap,
+        "app::root one\n1 test, 2 filtered out".to_string(),
+    )
+
+    // --- --list in the JSON format (issue #639) ---
+    r.run_driver(
+        &List<String>.from(
+            ["test".to_string(), selection.clone(), "--list".to_string(), "--format".to_string(), "json".to_string()],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("list json", 0)
+    let listed = json_lines65(r.out.as_str())
+    let mut listed_paths = List<String>.new()
+    for entry in listed.iter() {
+        listed_paths.push(json_str65(&entry, "path"))
+    }
+    r.expect_equal("list json (paths)", listed_paths.join("\n"), all_paths.join("\n"))
+    let first_keys = if listed.is_empty() { List<String>.new() } else { json_keys65(&listed[0]) }
+    r.expect_equal(
+        "list json (keys)",
+        first_keys.join(" "),
+        "attributes file line module name package path".to_string(),
+    )
+    let circle = find_entry_path65(&listed, "geometry.shapes.area of circle")
+    let circle_file_resolved = resolve65(json_str65(&circle, "file").as_str())
+    let circle_expected_file = resolve65(format("{}/src/geometry/shapes.ct", selection).as_str())
+    r.expect_equal(
+        "list json (location)",
+        format("{}:{}", circle_file_resolved, json_int65(&circle, "line")),
+        format("{}:1", circle_expected_file),
+    )
+    r.expect_equal(
+        "list json (module)",
+        format("{}|{}", json_str65(&circle, "module"), json_str65(&circle, "name")),
+        "geometry.shapes|area of circle".to_string(),
+    )
+    let gamma_entry = find_entry_path65(&listed, "gamma fails")
+    r.expect_equal(
+        "list json (entry file)",
+        format("{}|{}", json_str65(&gamma_entry, "module"), json_int65(&gamma_entry, "line")),
+        "|13".to_string(),
+    )
+    let mut packages_seen = List<String>.new()
+    for entry in listed.iter() {
+        let pkg = json_str65(&entry, "package")
+        if !packages_seen.contains(&pkg) {
+            packages_seen.push(pkg)
+        }
+    }
+    packages_seen.sort()
+    r.expect_equal("list json (package)", packages_seen.join(" "), "selection".to_string())
+    let delta_attrs = json_get65(&find_entry_path65(&listed, "delta panics"), "attributes")
+    let delta_ok =
+        !json_bool65(&delta_attrs, "ignore")
+        && json_is_null65(&delta_attrs, "timeout_ms")
+        && json_bool65(&delta_attrs, "should_panic")
+        && json_str65(&delta_attrs, "should_panic_message").as_str() == "boom"
+        && !json_bool65(&delta_attrs, "should_fail")
+    r.expect_equal(
+        "list json (attributes)",
+        if delta_ok { "ok".to_string() } else { "mismatch".to_string() },
+        "ok".to_string(),
+    )
+    let beta_attrs = json_get65(&find_entry_path65(&listed, "beta"), "attributes")
+    r.expect_equal(
+        "list json (ignore and timeout)",
+        format("{}|{}", json_bool65(&beta_attrs, "ignore"), json_int65(&beta_attrs, "timeout_ms")),
+        "true|500".to_string(),
+    )
+    let perimeter_attrs = json_get65(&find_entry_path65(&listed, "geometry.perimeter"), "attributes")
+    r.expect_equal(
+        "list json (should_fail)",
+        format("{}", json_bool65(&perimeter_attrs, "should_fail")),
+        "true".to_string(),
+    )
+    r.expect_not_contains("list json (nothing runs)", "test result", false)
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                selection.clone(),
+                "geometry.".to_string(),
+                "--list".to_string(),
+                "--format=json".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    let mut filtered_paths = List<String>.new()
+    for entry in json_lines65(r.out.as_str()).iter() {
+        filtered_paths.push(json_str65(&entry, "path"))
+    }
+    r.expect_equal("list json (filter)", filtered_paths.join("\n"), all_paths[0..3].to_list().join("\n"))
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                workspace.clone(),
+                "--workspace".to_string(),
+                "--list".to_string(),
+                "--format".to_string(),
+                "json".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    let mut ws_pairs = List<String>.new()
+    for entry in json_lines65(r.out.as_str()).iter() {
+        ws_pairs.push(format("{}|{}", json_str65(&entry, "package"), json_str65(&entry, "path")))
+    }
+    r.expect_equal(
+        "list json (workspace)",
+        ws_pairs.join("\n"),
+        "app|app::root one\napp|app::root two\nutil|util::lib one".to_string(),
+    )
+
+    r.run_driver(
+        &List<String>.from(["test".to_string(), selection.clone(), "--list".to_string(), "--ignored".to_string()]),
+        &no_env,
+        "",
+    )
+    let out_snap = r.out.clone()
+    r.expect_equal("list (--ignored)", out_snap, "beta [ignore, timeout(500)]\n1 test".to_string())
+
+    r.run_driver(
+        &List<String>.from(
+            ["test".to_string(), workspace, "-p".to_string(), "missing".to_string(), "--list".to_string()],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("list (unknown package)", 2)
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                selection.clone(),
+                "--list".to_string(),
+                "--junit".to_string(),
+                format("{}/never.xml", work),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("list (--junit)", 2)
+    r.expect_contains("list (--junit)", "cannot be used together", true)
+
+    // --- the JSON event stream (issue #640) ---
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                selection.clone(),
+                "--format".to_string(),
+                "json".to_string(),
+                "-j".to_string(),
+                "1".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("json events (status)", 1)
+    let events = json_lines65(r.out.as_str())
+    let mut kinds = List<String>.new()
+    for event in events.iter() {
+        kinds.push(json_str65(&event, "event"))
+    }
+    let out_line_count = text_lines(r.out.as_str()).len()
+    r.expect_equal("json events (every line is an event)", format("{}", events.len()), format("{}", out_line_count))
+    let first_event = if events.is_empty() { Json.Null } else { events[0].clone() }
+    r.expect_equal(
+        "json events (first)",
+        format("{}|{}", json_str65(&first_event, "event"), json_int65(&first_event, "version")),
+        "suite_started|1".to_string(),
+    )
+    let mut first_packages = List<String>.new()
+    for pkg in json_list65(&json_get65(&first_event, "packages")).iter() {
+        match pkg.as_str() {
+            Option.Some(s) => first_packages.push(s),
+            Option.None => {}
+        }
+    }
+    r.expect_equal(
+        "json events (suite_started)",
+        format(
+            "{}|{}|{}|{}",
+            first_packages.join(","),
+            json_int65(&first_event, "test_count"),
+            json_int65(&first_event, "ignored"),
+            json_int65(&first_event, "filtered_out"),
+        ),
+        "selection|8|1|0".to_string(),
+    )
+    let last_kind = if kinds.is_empty() { String.new() } else { kinds[kinds.len() - 1].clone() }
+    r.expect_equal("json events (last)", last_kind, "suite_finished".to_string())
+    let mut kind_counts = List<String>.new()
+    for watched in ["test_started", "test_passed", "test_failed", "test_ignored"] {
+        let mut c: i64 = 0
+        for kind in kinds.iter() {
+            if kind.as_str() == watched {
+                c = c + 1
+            }
+        }
+        kind_counts.push(format("{}", c))
+    }
+    r.expect_equal("json events (counts)", kind_counts.join(","), "7,6,1,1".to_string())
+    let mut started = List<String>.new()
+    let mut finished = List<String>.new()
+    for event in events.iter() {
+        let kind = json_str65(&event, "event")
+        if kind.as_str() == "test_started" {
+            started.push(json_str65(&event, "path"))
+        }
+        if kind.as_str() == "test_passed" || kind.as_str() == "test_failed" {
+            finished.push(json_str65(&event, "path"))
+        }
+    }
+    r.expect_equal("json events (order)", started.join("\n"), finished.join("\n"))
+    let mut declared = List<String>.new()
+    for path in all_paths.iter() {
+        if path.as_str() != "beta" {
+            declared.push(path.clone())
+        }
+    }
+    r.expect_equal("json events (declaration order)", started.join("\n"), declared.join("\n"))
+    let failed_event = find_event65(&events, "test_failed")
+    let failed_reason = json_get65(&failed_event, "reason")
+    let failed_reason_text = match failed_reason.as_str() {
+        Option.Some(s) => s,
+        Option.None => "null".to_string(),
+    }
+    r.expect_equal(
+        "json events (failed test)",
+        format("{}|{}|{}", json_str65(&failed_event, "path"), json_int65(&failed_event, "line"), failed_reason_text),
+        "gamma fails|13|null".to_string(),
+    )
+    r.checker.check(
+        json_str65(&failed_event, "stderr").contains("assertion failed: assert(false)"),
+        "json events (failed stderr): output does not contain: assertion failed: assert(false)".to_string(),
+    )
+    let mut durations_ok = true
+    for event in events.iter() {
+        let kind = json_str65(&event, "event")
+        if kind.as_str() == "test_passed" || kind.as_str() == "test_failed" {
+            match json_get65(&event, "duration_ms").as_int() {
+                Option.Some(d) => {
+                    let _ = d
+                }
+                Option.None => { durations_ok = false }
+            }
+        }
+    }
+    r.expect_equal("json events (durations)", format("{}", durations_ok), "true".to_string())
+    let passed_event = find_event65(&events, "test_passed")
+    r.expect_equal(
+        "json events (a pass has no output by default)",
+        format("{}", !json_mem_has65(&passed_event, "stdout")),
+        "true".to_string(),
+    )
+    let last_event = if events.is_empty() { Json.Null } else { events[events.len() - 1].clone() }
+    let mut slow_names = List<String>.new()
+    for slow_entry in json_list65(&json_get65(&last_event, "slow")).iter() {
+        slow_names.push(json_str65(&slow_entry, "path"))
+    }
+    r.expect_equal(
+        "json events (suite_finished)",
+        format(
+            "{}|{}|{}|{}|[{}]",
+            json_int65(&last_event, "passed"),
+            json_int65(&last_event, "failed"),
+            json_int65(&last_event, "ignored"),
+            json_int65(&last_event, "filtered_out"),
+            slow_names.join(","),
+        ),
+        "6|1|1|0|[]".to_string(),
+    )
+    r.expect_not_contains("json events (no human report)", "test result", false)
+    r.expect_not_contains("json events (no human report)", "FAIL ", false)
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                selection.clone(),
+                "--format".to_string(),
+                "json".to_string(),
+                "--verbose".to_string(),
+                "-j".to_string(),
+                "1".to_string(),
+                "markup".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("json events (--verbose)", 0)
+    let markup_passed = find_event65(&json_lines65(r.out.as_str()), "test_passed")
+    r.expect_equal("json events (--verbose stdout)", json_str65(&markup_passed, "stdout"), "<b>&</b>\n".to_string())
+    r.expect_equal("json events (--verbose name)", json_str65(&markup_passed, "name"), markup_name.clone())
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                format("{}/timeout", fixtures),
+                "--format".to_string(),
+                "json".to_string(),
+                "-j".to_string(),
+                "1".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("json events (timeout)", 1)
+    let timed_out_event = find_event65(&json_lines65(r.out.as_str()), "test_failed")
+    r.expect_equal(
+        "json events (timeout reason)",
+        json_str65(&timed_out_event, "reason"),
+        "timed out after 100 ms".to_string(),
+    )
+
+    r.run_driver(
+        &List<String>.from(
+            ["test".to_string(), format("{}/does-not-exist", fixtures), "--format".to_string(), "json".to_string()],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("json events (load failure)", 1)
+    let out_snap = r.out.clone()
+    r.expect_equal("json events (load failure)", out_snap, String.new())
+
+    r.run_driver(
+        &List<String>.from(["test".to_string(), selection.clone(), "--format".to_string(), "xml".to_string()]),
+        &no_env,
+        "",
+    )
+    r.expect_status("json events (unknown format)", 2)
+    r.expect_contains("json events (unknown format)", "unknown test format `xml`", true)
+
+    // --- JUnit XML (issue #640) ---
+    let junit = format("{}/report.xml", work)
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                selection.clone(),
+                "--junit".to_string(),
+                junit.clone(),
+                "--verbose".to_string(),
+                "-j".to_string(),
+                "2".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("junit (status)", 1)
+    r.expect_contains("junit (human output is unchanged)", "FAIL gamma fails", false)
+    r.expect_contains("junit (human output is unchanged)", "test result: 6 passed, 1 failed, 1 ignored", false)
+    let (root_tests, root_failures, root_skipped, suite_names, cases) = parse_junit65(junit.as_str())
+    let junit_text = read_text(junit.as_str())
+    let mut root_tag = String.new()
+    if find_tag_open65(junit_text.as_str(), "testsuites", 0) >= 0 {
+        root_tag = "testsuites".to_string()
+    } else {
+        match junit_text.find('<') {
+            Option.Some(lt) => {
+                let rest_tag = junit_text.get(lt + 1, junit_text.len()).unwrap().to_string()
+                let mut tag_end: usize = 0
+                let tag_bytes = rest_tag.as_bytes()
+                while tag_end < tag_bytes.len() {
+                    let bb = tag_bytes[tag_end]
+                    if bb == 32 || bb == 9 || bb == 10 || bb == 13 || bb == 62 || bb == 47 {
+                        break
+                    }
+                    tag_end = tag_end + 1
+                }
+                root_tag = rest_tag.get(0, tag_end).unwrap().to_string()
+            }
+            Option.None => {}
+        }
+    }
+    r.expect_equal("junit (root)", root_tag, "testsuites".to_string())
+    r.expect_equal("junit (totals)", format("{}|{}|{}", root_tests, root_failures, root_skipped), "8|1|1".to_string())
+    r.expect_equal("junit (one suite per package)", suite_names.join(" "), "selection".to_string())
+    let mut case_names = List<String>.new()
+    for case in cases.iter() {
+        case_names.push(case.name.clone())
+    }
+    case_names.sort()
+    let mut expected_case_names = List<String>.from(
+        [
+            "area".to_string(),
+            "perimeter".to_string(),
+            "area of circle".to_string(),
+            "alpha".to_string(),
+            "beta".to_string(),
+            "gamma fails".to_string(),
+            "delta panics".to_string(),
+            markup_name.clone(),
+        ],
+    )
+    expected_case_names.sort()
+    r.expect_equal("junit (testcases)", case_names.join("\n"), expected_case_names.join("\n"))
+    r.expect_equal(
+        "junit (classname)",
+        find_case65(&cases, "area of circle").classname,
+        "selection.geometry.shapes".to_string(),
+    )
+    r.expect_equal("junit (entry classname)", find_case65(&cases, "alpha").classname, "selection".to_string())
+    r.expect_equal("junit (line)", find_case65(&cases, "gamma fails").line_text, "13".to_string())
+    r.expect_equal(
+        "junit (file)",
+        resolve65(find_case65(&cases, "gamma fails").file.as_str()),
+        resolve65(format("{}/src/main.ct", selection).as_str()),
+    )
+    r.expect_equal(
+        "junit (time)",
+        format("{}", parse_f64_65(find_case65(&cases, "alpha").time_text.as_str()) >= 0.0),
+        "true".to_string(),
+    )
+    let gamma_case = find_case65(&cases, "gamma fails")
+    r.checker.bump()
+    if !gamma_case.has_failure || !gamma_case.failure_text.contains("assertion failed: assert(false)") {
+        r.checker.problems.push("junit (failure): the failed test has no failure element with its stderr".to_string())
+    }
+    r.expect_equal("junit (skipped)", format("{}", find_case65(&cases, "beta").has_skipped), "true".to_string())
+    r.expect_equal(
+        "junit (a pass has no failure)",
+        format("{}", find_case65(&cases, "alpha").has_failure),
+        "false".to_string(),
+    )
+    let markup_case = find_case65(&cases, markup_name.as_str())
+    r.expect_equal(
+        "junit (--verbose system-out)",
+        if markup_case.system_out_loaded { markup_case.system_out.clone() } else { "<none>".to_string() },
+        "<b>&</b>\n".to_string(),
+    )
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                selection.clone(),
+                "--junit".to_string(),
+                junit.clone(),
+                "-j".to_string(),
+                "2".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    let (_, _, _, _, cases2) = parse_junit65(junit.as_str())
+    let markup_case2 = find_case65(&cases2, markup_name.as_str())
+    r.expect_equal("junit (quiet pass)", format("{}", markup_case2.system_out_loaded), "false".to_string())
+    r.expect_equal(
+        "junit (failure output)",
+        format("{}", find_case65(&cases2, "gamma fails").has_system_err),
+        "true".to_string(),
+    )
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                format("{}/timeout", fixtures),
+                "--junit".to_string(),
+                junit.clone(),
+                "-j".to_string(),
+                "2".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("junit (timeout)", 1)
+    let (_, _, _, _, timeout_cases) = parse_junit65(junit.as_str())
+    r.expect_equal(
+        "junit (timeout message)",
+        find_case65(&timeout_cases, "hangs").failure_message,
+        "timed out after 100 ms".to_string(),
+    )
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                selection.clone(),
+                "alpha".to_string(),
+                "--junit".to_string(),
+                junit.clone(),
+                "--format".to_string(),
+                "json".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("junit (with json)", 0)
+    let (with_json_tests, _, _, _, _) = parse_junit65(junit.as_str())
+    r.expect_equal("junit (with json)", with_json_tests, "1".to_string())
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                selection.clone(),
+                "alpha".to_string(),
+                "--junit".to_string(),
+                format("{}/missing-dir/report.xml", work),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("junit (unwritable)", 2)
+    r.expect_contains("junit (unwritable)", "cannot write", true)
+
+    // --- rerun failures (issue #641) ---
+    let rerun = format("{}/rerun", work)
+    copy_tree65(selection.as_str(), rerun.as_str(), true)
+    let record = format("{}/target/carrot/debug/test-failed.txt", rerun)
+
+    r.run_driver(
+        &List<String>.from(
+            ["test".to_string(), rerun.clone(), "--failed".to_string(), "-j".to_string(), "2".to_string()],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("failed (no record)", 1)
+    r.expect_contains("failed (no record)", "no record of a previous run", true)
+    r.expect_contains("failed (no record)", "test result: 6 passed, 1 failed, 1 ignored", false)
+    let record_lines = text_lines(read_text(record.as_str()).as_str())
+    let mut record_rest = List<String>.new()
+    let mut record_i: usize = 1
+    while record_i < record_lines.len() {
+        record_rest.push(record_lines[record_i].clone())
+        record_i = record_i + 1
+    }
+    r.expect_equal("failed (record)", record_rest.join("\n"), "selection\tgamma fails\n".to_string())
+
+    r.run_driver(
+        &List<String>.from(["test".to_string(), rerun.clone(), "--failed".to_string(), "--list".to_string()]),
+        &no_env,
+        "",
+    )
+    let out_snap = r.out.clone()
+    r.expect_equal("failed (--list)", out_snap, "gamma fails\n1 test, 7 filtered out".to_string())
+
+    r.run_driver(
+        &List<String>.from(
+            ["test".to_string(), rerun.clone(), "--failed".to_string(), "-j".to_string(), "2".to_string()],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("failed (rerun)", 1)
+    r.expect_contains("failed (rerun)", "FAIL gamma fails", false)
+    let out_snap = r.out.clone()
+    r.expect_equal(
+        "failed (rerun)",
+        last_line63(out_snap.as_str()),
+        "test result: 0 passed, 1 failed, 7 filtered out".to_string(),
+    )
+
+    r.run_driver(
+        &List<String>.from(["test".to_string(), rerun.clone(), "alpha".to_string(), "-j".to_string(), "2".to_string()]),
+        &no_env,
+        "",
+    )
+    r.expect_status("failed (unrelated run)", 0)
+    r.run_driver(
+        &List<String>.from(["test".to_string(), rerun.clone(), "--failed".to_string(), "--list".to_string()]),
+        &no_env,
+        "",
+    )
+    let out_snap = r.out.clone()
+    r.expect_equal(
+        "failed (an unrelated run keeps the record)",
+        out_snap,
+        "gamma fails\n1 test, 7 filtered out".to_string(),
+    )
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                rerun.clone(),
+                "--failed".to_string(),
+                "--skip".to_string(),
+                "gamma".to_string(),
+                "--list".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    let out_snap = r.out.clone()
+    r.expect_equal("failed (--skip)", out_snap, "0 tests, 8 filtered out".to_string())
+
+    let main_file = format("{}/src/main.ct", rerun)
+    write_text(main_file.as_str(), read_text(main_file.as_str()).replace("assert(false)?", "assert(true)?").as_str())
+    r.run_driver(
+        &List<String>.from(
+            ["test".to_string(), rerun.clone(), "--failed".to_string(), "-j".to_string(), "2".to_string()],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("failed (fixed)", 0)
+    let out_snap = r.out.clone()
+    r.expect_equal("failed (fixed)", out_snap, "test result: 1 passed, 0 failed, 7 filtered out".to_string())
+    r.expect_equal("failed (fixed record)", read_text(record.as_str()), "carrot-test-failed 1\n".to_string())
+
+    r.run_driver(
+        &List<String>.from(
+            ["test".to_string(), rerun.clone(), "--failed".to_string(), "-j".to_string(), "2".to_string()],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("failed (nothing failed)", 0)
+    r.expect_contains("failed (nothing failed)", "the previous run had no failed tests", true)
+    let out_snap = r.out.clone()
+    r.expect_equal(
+        "failed (nothing failed)",
+        out_snap,
+        "test result: 0 passed, 0 failed, 8 filtered out".to_string(),
+    )
+
+    r.expect_equal(
+        "failed (other profiles are untouched)",
+        format(
+            "{}",
+            is_dir(format("{}/target/carrot/release", rerun).as_str())
+                || is_file(format("{}/target/carrot/release", rerun).as_str()),
+        ),
+        "false".to_string(),
+    )
+    r.run_driver(
+        &List<String>.from(
+            ["test".to_string(), format("{}/tests/m10_test_runner/all_pass.ct", root), "--failed".to_string()],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("failed (single file)", 2)
+    r.expect_contains("failed (single file)", "needs a package directory", true)
+
+    let clean = format("{}/clean", work)
+    copy_tree65(format("{}/parallel", fixtures).as_str(), clean.as_str(), true)
+    r.run_driver(
+        &List<String>.from(["test".to_string(), clean.clone(), "-j".to_string(), "2".to_string()]),
+        &no_env,
+        "",
+    )
+    let clean_record = format("{}/target/carrot/debug/test-failed.txt", clean)
+    r.expect_equal(
+        "failed (a green run writes nothing)",
+        format("{}", is_file(clean_record.as_str())),
+        "false".to_string(),
+    )
+
+    // --- shards (issue #641) ---
+    let mut shard_paths_flat = List<String>.new()
+    let mut shard1_paths = List<String>.new()
+    for index in [1, 2, 3] {
+        let index_text = format("{}", index)
+        r.run_driver(
+            &List<String>.from(
+                [
+                    "test".to_string(),
+                    selection.clone(),
+                    "--shard".to_string(),
+                    format("{}/3", index_text),
+                    "--list".to_string(),
+                    "--format".to_string(),
+                    "json".to_string(),
+                ],
+            ),
+            &no_env,
+            "",
+        )
+        r.expect_status(format("shard {}/3", index_text).as_str(), 0)
+        let mut this_shard = List<String>.new()
+        for entry in json_lines65(r.out.as_str()).iter() {
+            this_shard.push(json_str65(&entry, "path"))
+        }
+        for pth in this_shard.iter() {
+            shard_paths_flat.push(pth.clone())
+        }
+        if index == 1 {
+            shard1_paths = this_shard.clone()
+        }
+        r.run_driver(
+            &List<String>.from(
+                [
+                    "test".to_string(),
+                    selection.clone(),
+                    format("--shard={}/3", index_text),
+                    "--list".to_string(),
+                    "--format".to_string(),
+                    "json".to_string(),
+                ],
+            ),
+            &no_env,
+            "",
+        )
+        let mut this_shard2 = List<String>.new()
+        for entry in json_lines65(r.out.as_str()).iter() {
+            this_shard2.push(json_str65(&entry, "path"))
+        }
+        r.expect_equal(
+            format("shard {}/3 (deterministic)", index_text).as_str(),
+            this_shard2.join("\n"),
+            this_shard.join("\n"),
+        )
+    }
+    let mut shard_sorted = shard_paths_flat
+    shard_sorted.sort()
+    let mut all_sorted = all_paths.clone()
+    all_sorted.sort()
+    r.expect_equal("shards (partition)", shard_sorted.join("\n"), all_sorted.join("\n"))
+    r.expect_equal(
+        "shards (round robin)",
+        shard1_paths.join("\n"),
+        format("{}\n{}\n{}", all_paths[0], all_paths[3], all_paths[6]),
+    )
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                selection.clone(),
+                "--shard".to_string(),
+                "2/2".to_string(),
+                "-j".to_string(),
+                "2".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("shard (run)", 1)
+    let out_snap = r.out.clone()
+    r.expect_equal(
+        "shard (run)",
+        last_line63(out_snap.as_str()),
+        "test result: 3 passed, 1 failed, 4 filtered out".to_string(),
+    )
+
+    r.run_driver(
+        &List<String>.from(
+            ["test".to_string(), selection.clone(), "--shard".to_string(), "1/1".to_string(), "--list".to_string()],
+        ),
+        &no_env,
+        "",
+    )
+    let out_snap = r.out.clone()
+    r.expect_equal("shard (1/1)", last_line63(out_snap.as_str()), "8 tests".to_string())
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                selection.clone(),
+                "geometry".to_string(),
+                "--shard".to_string(),
+                "2/2".to_string(),
+                "--list".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    let out_snap = r.out.clone()
+    r.expect_equal(
+        "shard (after filters)",
+        out_snap,
+        "geometry.perimeter [should_fail]\n1 test, 7 filtered out".to_string(),
+    )
+
+    for bad in ["0/2", "3/2", "1/0", "2", "x/y", "-1/2"] {
+        r.run_driver(
+            &List<String>.from(["test".to_string(), selection.clone(), "--shard".to_string(), bad.to_string()]),
+            &no_env,
+            "",
+        )
+        r.expect_status(format("shard ({})", bad).as_str(), 2)
+        r.expect_contains(format("shard ({})", bad).as_str(), "`--shard` needs `<i>/<n>`", true)
+    }
+
+    // --- slow tests (issue #641) ---
+    let slow = format("{}/slow", fixtures)
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                slow.clone(),
+                "--slow-threshold".to_string(),
+                "100".to_string(),
+                "-j".to_string(),
+                "2".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("slow (threshold)", 0)
+    r.expect_contains("slow (threshold)", "slow test: sleeper (", false)
+    r.expect_not_contains("slow (threshold)", "slow test: quick", false)
+    let out_snap = r.out.clone()
+    r.expect_equal(
+        "slow (the summary stays last)",
+        last_line63(out_snap.as_str()),
+        "test result: 2 passed, 0 failed".to_string(),
+    )
+
+    r.run_driver(&List<String>.from(["test".to_string(), slow.clone(), "-j".to_string(), "2".to_string()]), &no_env, "")
+    r.expect_not_contains("slow (default threshold)", "slow test", false)
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                slow.clone(),
+                "--slow-threshold".to_string(),
+                "0".to_string(),
+                "-j".to_string(),
+                "2".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_not_contains("slow (disabled)", "slow test", false)
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                slow.clone(),
+                "--slow-threshold".to_string(),
+                "100".to_string(),
+                "--format".to_string(),
+                "json".to_string(),
+                "-j".to_string(),
+                "2".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    let slow_events = json_lines65(r.out.as_str())
+    let slow_last = if slow_events.is_empty() { Json.Null } else { slow_events[slow_events.len() - 1].clone() }
+    let slow_list = json_list65(&json_get65(&slow_last, "slow"))
+    let mut slow_paths = List<String>.new()
+    for entry in slow_list.iter() {
+        slow_paths.push(json_str65(&entry, "path"))
+    }
+    r.expect_equal("slow (json)", slow_paths.join(" "), "sleeper".to_string())
+    let slow_first = if slow_list.is_empty() { Json.Null } else { slow_list[0].clone() }
+    r.expect_equal(
+        "slow (json duration)",
+        format("{}", json_int65(&slow_first, "duration_ms") >= 100),
+        "true".to_string(),
+    )
+
+    r.run_driver(
+        &List<String>.from(["test".to_string(), slow, "--slow-threshold".to_string(), "soon".to_string()]),
+        &no_env,
+        "",
+    )
+    r.expect_status("slow (bad threshold)", 2)
+    r.expect_contains("slow (bad threshold)", "milliseconds", true)
+
+    // --- doc tests (issues #250, #650, #651, #652) ---
+    let doctests = format("{}/doctests", fixtures)
+    let lib = os65(format("{}/src/lib.ct", doctests).as_str())
+
+    r.run_driver(
+        &List<String>.from(["test".to_string(), doctests.clone(), "-j".to_string(), "4".to_string()]),
+        &no_env,
+        "",
+    )
+    r.expect_status("doc tests (run)", 1)
+    r.expect_contains("doc tests (run)", "test result: 14 passed, 3 failed, 1 ignored", false)
+    r.expect_contains("doc tests (run)", "FAIL failing (line 25)", false)
+    r.expect_contains("doc tests (run)", "FAIL not_compiling (line 33)", false)
+    r.expect_contains("doc tests (run)", "FAIL wrong_code (line 72)", false)
+    r.expect_not_contains("doc tests (run)", "FAIL block runs too", false)
+    r.expect_contains(
+        "doc tests (unknown attribute)",
+        format("warning: {}:94: unknown code-block attribute `mystery`", lib).as_str(),
+        true,
+    )
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                doctests.clone(),
+                "--doc".to_string(),
+                "--filter".to_string(),
+                "not_compiling".to_string(),
+                "-j".to_string(),
+                "4".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("doc tests (one example)", 1)
+    r.expect_contains(
+        "doc tests (a compile failure's location)",
+        format("at {}:33: did not compile ----", lib).as_str(),
+        false,
+    )
+    r.expect_contains("doc tests (a compile failure's location)", "error[E0003]", false)
+    r.expect_contains("doc tests (a compile failure's location)", format("--> {}:35:20", lib).as_str(), false)
+    r.expect_not_contains("doc tests (a compile failure's location)", "doctest-", false)
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                doctests.clone(),
+                "--doc".to_string(),
+                "--filter".to_string(),
+                "wrong_code".to_string(),
+                "-j".to_string(),
+                "4".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("doc tests (one example, wrong code)", 1)
+    r.expect_contains(
+        "doc tests (the wrong code)",
+        format("at {}:72: expected the example to fail with E0002, but it failed with E0003 ----", lib).as_str(),
+        false,
+    )
+
+    r.run_driver(
+        &List<String>.from(
+            ["test".to_string(), doctests.clone(), "--doc".to_string(), "-j".to_string(), "4".to_string()],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("doc tests (--doc)", 1)
+    r.expect_contains("doc tests (--doc)", "test result: 13 passed, 3 failed, 1 ignored", false)
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                doctests.clone(),
+                "--doc".to_string(),
+                "--filter".to_string(),
+                "bad".to_string(),
+                "--list".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    let out_snap = r.out.clone()
+    r.expect_equal(
+        "doc tests (a filter selects by path)",
+        out_snap,
+        "bad (line 56) [compile_fail]\nbad_with_code (line 64) [compile_fail E0003]\n2 tests, 15 filtered out".to_string(),
+    )
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                doctests.clone(),
+                "--doc".to_string(),
+                "--filter".to_string(),
+                "bad".to_string(),
+                "-j".to_string(),
+                "4".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("doc tests (compile_fail passes)", 0)
+    r.expect_contains("doc tests (compile_fail passes)", "test result: 2 passed, 0 failed", false)
+
+    r.run_driver(
+        &List<String>.from(["test".to_string(), doctests.clone(), "--doc".to_string(), "--list".to_string()]),
+        &no_env,
+        "",
+    )
+    let out_snap = r.out.clone()
+    r.expect_equal(
+        "doc tests (--doc --list)",
+        out_snap,
+        "extra.extra (line 3)\nextra.extra_double (line 10)\nextra.Meters : Eq (line 22)\nextra.Meters (line 33)\nlib (line 5)\ndouble (line 14)\nfailing (line 25)\nnot_compiling (line 33)\nchecked_only (line 41) [no_run]\npanicking (line 49) [should_panic]\nbad (line 56) [compile_fail]\nbad_with_code (line 64) [compile_fail E0003]\nwrong_code (line 72) [compile_fail E0002]\nskipped (line 80) [ignore]\nunknown_attr (line 94)\nwith_helper (line 101)\nwhole_program (line 110)\n17 tests".to_string(),
+    )
+    r.run_driver(&List<String>.from(["test".to_string(), doctests.clone(), "--list".to_string()]), &no_env, "")
+    let out_snap = r.out.clone()
+    r.expect_equal(
+        "doc tests (blocks come first)",
+        text_lines(out_snap.as_str())[0].clone(),
+        "block runs too".to_string(),
+    )
+    let out_snap = r.out.clone()
+    r.expect_equal("doc tests (the count)", last_line63(out_snap.as_str()), "18 tests".to_string())
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                doctests.clone(),
+                "--doc".to_string(),
+                "--list".to_string(),
+                "--format".to_string(),
+                "json".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    let doc_entries = json_lines65(r.out.as_str())
+    let mut doc_first_names = List<String>.new()
+    if doc_entries.len() > 0 {
+        doc_first_names.push(json_str65(&doc_entries[0], "name"))
+    }
+    if doc_entries.len() > 1 {
+        doc_first_names.push(json_str65(&doc_entries[1], "name"))
+    }
+    r.expect_equal(
+        "doc tests (json identity)",
+        doc_first_names.join("\n"),
+        "extra (line 3)\nextra_double (line 10)".to_string(),
+    )
+    let doc_first = if doc_entries.is_empty() { Json.Null } else { doc_entries[0].clone() }
+    r.expect_equal("doc tests (json module)", json_str65(&doc_first, "module"), "extra".to_string())
+    let module_doc = find_entry65(&doc_entries, "lib (line 5)")
+    r.expect_equal("doc tests (json line)", format("{}", json_int65(&module_doc, "line")), "5".to_string())
+    let impl_doc = find_entry65(&doc_entries, "Meters : Eq (line 22)")
+    r.expect_equal(
+        "doc tests (json impl block)",
+        format("{}|{}", json_str65(&impl_doc, "module"), json_int65(&impl_doc, "line")),
+        "extra|22".to_string(),
+    )
+    let no_run_attrs = json_get65(&find_entry65(&doc_entries, "checked_only (line 41)"), "attributes")
+    let no_run_ok =
+        !json_bool65(&no_run_attrs, "ignore")
+        && !json_bool65(&no_run_attrs, "should_panic")
+        && json_bool65(&no_run_attrs, "no_run")
+        && !json_bool65(&no_run_attrs, "compile_fail")
+        && json_is_null65(&no_run_attrs, "compile_fail_code")
+    r.expect_equal("doc tests (json no_run)", format("{}", no_run_ok), "true".to_string())
+    let with_code_attrs = json_get65(&find_entry65(&doc_entries, "bad_with_code (line 64)"), "attributes")
+    let with_code_ok =
+        !json_bool65(&with_code_attrs, "ignore")
+        && !json_bool65(&with_code_attrs, "should_panic")
+        && !json_bool65(&with_code_attrs, "no_run")
+        && json_bool65(&with_code_attrs, "compile_fail")
+        && json_str65(&with_code_attrs, "compile_fail_code").as_str() == "E0003"
+    r.expect_equal("doc tests (json compile_fail)", format("{}", with_code_ok), "true".to_string())
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                doctests.clone(),
+                "--doc".to_string(),
+                "--filter".to_string(),
+                "wrong_code".to_string(),
+                "--format".to_string(),
+                "json".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("doc tests (json decided)", 1)
+    let doc_events = json_lines65(r.out.as_str())
+    let mut doc_kinds = List<String>.new()
+    for event in doc_events.iter() {
+        doc_kinds.push(json_str65(&event, "event"))
+    }
+    r.expect_equal(
+        "doc tests (json events)",
+        doc_kinds.join(","),
+        "suite_started,test_started,test_failed,suite_finished".to_string(),
+    )
+    let doc_failed = find_event65(&doc_events, "test_failed")
+    r.expect_equal(
+        "doc tests (json reason)",
+        json_str65(&doc_failed, "reason"),
+        "expected the example to fail with E0002, but it failed with E0003".to_string(),
+    )
+    let doc_failed_stderr = json_str65(&doc_failed, "stderr").replace("\\", "/")
+    r.checker.check(
+        doc_failed_stderr.contains("error[E0003]"),
+        "doc tests (json mapped diagnostics): output does not contain: error[E0003]".to_string(),
+    )
+    r.checker.bump()
+    if !doc_failed_stderr.contains("--> ") {
+        r.checker.problems.push("doc tests (json mapped diagnostics): output does not contain: --> ".to_string())
+    }
+    r.checker.bump()
+    if !doc_failed_stderr.contains("src/lib.ct:74:20") {
+        r.checker.problems.push(
+            "doc tests (json mapped diagnostics): output does not contain: src/lib.ct:74:20".to_string(),
+        )
+    }
+    if json_is_null65(&doc_failed, "reason") {
+        r.checker.problems.push(
+            format("doc tests (json events): standard output was {}, standard error was {}", r.out, r.err),
+        )
+    }
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                doctests,
+                "--doc".to_string(),
+                "--filter".to_string(),
+                "whole_program".to_string(),
+                "-v".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("doc tests (--verbose)", 0)
+    r.expect_contains("doc tests (--verbose)", "PASS whole_program (line 110)", false)
+
+    let one = format("{}/doctest_one.ct", fixtures)
+    r.run_driver(
+        &List<String>.from(["test".to_string(), one, "--doc".to_string(), "-j".to_string(), "2".to_string()]),
+        &no_env,
+        "",
+    )
+    r.expect_status("doc tests (one file)", 0)
+    r.expect_contains("doc tests (one file)", "test result: 2 passed, 0 failed", false)
+
+    let binder = format("{}/doctests-bin", fixtures)
+    r.run_driver(
+        &List<String>.from(
+            ["test".to_string(), binder, "--doc".to_string(), "-j".to_string(), "2".to_string()],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("doc tests (no root module)", 0)
+    r.expect_contains("doc tests (no root module)", "test result: 1 passed, 0 failed", false)
+    r.expect_contains(
+        "doc tests (no root module)",
+        "note: package `binder` has no importable root module (`src/binder.ct` or `src/lib.ct`); its doc tests cannot import it",
+        true,
+    )
+
+    r.run_driver(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                format("{}/tests/doc/geometry", root),
+                "--doc".to_string(),
+                "-j".to_string(),
+                "4".to_string(),
+            ],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("doc tests (the documentation fixture)", 0)
+    r.expect_contains("doc tests (the documentation fixture)", "test result: 1 passed, 0 failed", false)
+
+    // --- snapshot tests ---
+    let snap_pkg = format("{}/snapshots", scratch)
+    copy_tree65(format("{}/snapshots", fixtures).as_str(), snap_pkg.as_str(), false)
+    let snap_dir = format("{}/src/snapshots", snap_pkg)
+    let snap_main = format("{}/src/main.ct", snap_pkg)
+    r.run_driver(
+        &List<String>.from(["test".to_string(), snap_pkg.clone(), "-j".to_string(), "4".to_string()]),
+        &no_env,
+        "",
+    )
+    r.expect_status("snapshots (check)", 1)
+    r.expect_contains("snapshots (check)", "test result: 2 passed, 3 failed", false)
+    for name in ["a changed value", "a changed inline value", "a new snapshot"] {
+        let needle = format("FAIL {}\n", name)
+        r.checker.check(
+            format("{}\n", r.out).contains(needle.as_str()),
+            format("snapshots (check): output does not contain: FAIL {}", name),
+        )
+    }
+    r.expect_contains("snapshots (check)", "main__a_changed_value.snap does not match ----", false)
+    r.expect_contains("snapshots (check)", "-Point {{ x: 1, y: 2 }}\n+Point {{ x: 10, y: 20 }}", false)
+    r.expect_contains("snapshots (check)", "main.ct:46 does not match", false)
+    r.expect_contains("snapshots (check)", "-Point {{ x: 5, y: 0 }}\n+Point {{ x: 5, y: 6 }}", false)
+    r.expect_contains("snapshots (check)", "main__a_new_snapshot.snap is missing ----", false)
+    r.expect_contains("snapshots (check)", "@@ -0,0 +1,1 @@\n+[\"x.o\", \".x.\"]", false)
+    r.expect_contains("snapshots (check)", "run `carrot test --bless` to accept it", false)
+    r.checker.bump()
+    if !is_file(format("{}/main__a_changed_value.snap.new", snap_dir).as_str())
+        || !is_file(format("{}/main__a_new_snapshot.snap.new", snap_dir).as_str()) {
+        r.checker.problems.push(
+            "snapshots (check): a missing or changed snapshot did not leave a .snap.new".to_string(),
+        )
+    }
+    if is_file(format("{}/main__a_new_snapshot.snap", snap_dir).as_str()) {
+        r.checker.problems.push("snapshots (check): a failing run wrote the snapshot itself".to_string())
+    }
+    r.expect_not_contains("snapshots (check)", "stale snapshot", true)
+
+    r.run_driver(
+        &List<String>.from(
+            ["test".to_string(), snap_pkg.clone(), "-j".to_string(), "1".to_string(), "--review".to_string()],
+        ),
+        &no_env,
+        "n\ny\nq\n",
+    )
+    r.expect_status("snapshots (--review)", 1)
+    r.expect_contains("snapshots (--review)", "accept it? [y]es, [n]o, [a]ll, [q]uit:", false)
+    r.expect_contains("snapshots (--review)", "---- changed inline snapshot at", false)
+    r.expect_contains("snapshots (--review)", "test result: 3 passed, 2 failed", false)
+    r.checker.bump()
+    if !read_text(snap_main.as_str()).contains(
+        "assert_snapshot(Point {{ x: 5, y: 6 }}, @r#\"Point {{ x: 5, y: 6 }}\"#)",
+    ) {
+        r.checker.problems.push(
+            "snapshots (--review): output does not contain: assert_snapshot(Point {{ x: 5, y: 6 }}, @r#\"Point {{ x: 5, y: 6 }}\"#)".to_string(),
+        )
+    }
+    r.checker.bump()
+    if !read_text(format("{}/main__a_changed_value.snap", snap_dir).as_str()).contains("Point {{ x: 1, y: 2 }}") {
+        r.checker.problems.push("snapshots (--review): output does not contain: Point {{ x: 1, y: 2 }}".to_string())
+    }
+
+    r.run_driver(
+        &List<String>.from(
+            ["test".to_string(), snap_pkg.clone(), "-j".to_string(), "4".to_string(), "--bless".to_string()],
+        ),
+        &no_env,
+        "",
+    )
+    r.expect_status("snapshots (--bless)", 0)
+    r.expect_contains("snapshots (--bless)", "test result: 5 passed, 0 failed", false)
+    r.expect_contains("snapshots (--bless)", "note: updated snapshot", true)
+    let blessed = read_text(format("{}/main__a_changed_value.snap", snap_dir).as_str())
+    r.checker.bump()
+    if !blessed.contains("\n---\nPoint {{ x: 10, y: 20 }}\n") {
+        r.checker.problems.push(
+            "snapshots (--bless): output does not contain: \\n---\\nPoint {{ x: 10, y: 20 }}\\n".to_string(),
+        )
+    }
+    r.checker.bump()
+    if !blessed.contains("source: main.ct:42\n") {
+        r.checker.problems.push("snapshots (--bless): output does not contain: source: main.ct:42\\n".to_string())
+    }
+    let new_snap = read_text(format("{}/main__a_new_snapshot.snap", snap_dir).as_str())
+    r.checker.bump()
+    if !new_snap.contains("[\"x.o\", \".x.\"]") {
+        r.checker.problems.push("snapshots (--bless): output does not contain: [\"x.o\", \".x.\"]".to_string())
+    }
+    r.checker.bump()
+    let mut snap_new_left = false
+    match fs.read_dir(snap_dir.as_str()) {
+        Result.Ok(names) => {
+            for name in names.iter() {
+                if name.ends_with(".snap.new") {
+                    snap_new_left = true
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    if snap_new_left {
+        r.checker.problems.push("snapshots (--bless): a .snap.new was left behind".to_string())
+    }
+    r.expect_contains("snapshots (--bless)", "stale snapshot", true)
+    r.expect_contains("snapshots (--bless)", "main__a_removed_test.snap: no test of this run checked it", true)
+
+    r.run_driver(
+        &List<String>.from(["test".to_string(), snap_pkg.clone(), "-j".to_string(), "4".to_string()]),
+        &no_env,
+        "",
+    )
+    r.expect_status("snapshots (after --bless)", 0)
+    r.expect_contains("snapshots (after --bless)", "test result: 5 passed, 0 failed", false)
+    r.expect_contains("snapshots (after --bless)", "main__a_removed_test.snap: no test of this run checked it", true)
+    r.run_driver(&List<String>.from(["test".to_string(), snap_pkg.clone(), "inline".to_string()]), &no_env, "")
+    r.expect_status("snapshots (filtered)", 0)
+    r.expect_not_contains("snapshots (filtered)", "stale snapshot", true)
+    r.run_driver(
+        &List<String>.from(["test".to_string(), snap_pkg.clone(), "--bless".to_string(), "--review".to_string()]),
+        &no_env,
+        "",
+    )
+    r.expect_status("snapshots (--bless with --review)", 2)
+    r.expect_contains("snapshots (--bless with --review)", "cannot be used together", true)
+    r.run_driver(&List<String>.from(["build".to_string(), snap_pkg, "--bless".to_string()]), &no_env, "")
+    r.expect_status("snapshots (--bless on build)", 2)
+    r.expect_contains("snapshots (--bless on build)", "only valid for `carrot test`", true)
+
+    r.run_driver(&List<String>.from(["build".to_string(), selection.clone(), "--list".to_string()]), &no_env, "")
+    r.expect_status("options (--list on build)", 2)
+    r.expect_contains("options (--list on build)", "only valid for `carrot test`", true)
+    r.run_driver(&List<String>.from(["build".to_string(), selection, "--doc".to_string()]), &no_env, "")
+    r.expect_status("options (--doc on build)", 2)
+    r.expect_contains("options (--doc on build)", "only valid for `carrot test`", true)
+
+    println("Checked {} runner behaviors", r.checker.checks)
+    if report_problems(&r.checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+fn json_mem_has65(value: &Json, key: str): bool {
+    match (*value).clone() {
+        Json.Obj(members) => {
+            for member in members.iter() {
+                if member.key.as_str() == key {
+                    return true
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}

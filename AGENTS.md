@@ -55,7 +55,7 @@ target/carrot_test_driver check_build_flags       check --version, --strip's siz
 target/carrot_test_driver check_parallel          check parallel parsing and deterministic diagnostics
 target/carrot_test_driver check_diagnostics       check color, width, formats, error limits, and ordering (needs a built driver)
 target/carrot_test_driver check_error_docs        check the error-code reference and `carrot explain` (needs a built driver)
-python3 tests/check_test_runner.py       check `carrot test` attributes, parallelism, output, isolation, and discovery
+target/carrot_test_driver check_test_runner       check `carrot test` attributes, parallelism, output, isolation, and discovery
 target/carrot_test_driver check_mutate            check `carrot test --mutate`: survivors, killed mutants, `#[no_mutate]`, JSON, and `--mutate-baseline`
 target/carrot_test_driver check_testing_features  check testing enhancements (#1217-#1236): tags, focus, scheduling, skips, cases_from, files, doc outputs, fmt
 target/carrot_test_driver check_source_tests      run the `test` items in std/src and packages/*/src (--release too), in copies

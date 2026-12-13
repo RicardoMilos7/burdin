@@ -4,7 +4,7 @@ This file is the behavior of `carrot test`: the `test` items of a package, their
 the code blocks in its doc comments. The syntax is in
 [`grammar.md`](grammar.md) (`TestItem`); see the [README command overview](../README.md#everyday-commands).
 The black-box checks are in
-[`tests/check_test_runner.py`](../tests/check_test_runner.py) with the conformance tests in
+[`carrot_test_driver check_test_runner`](../carrot_test_driver check_test_runner) with the conformance tests in
 [`tests/m10_test_runner`](../tests/m10_test_runner).
 
 The runner builds the selected packages in test mode, into a cached binary under
@@ -514,25 +514,25 @@ example is an ordinary program with no dispatcher to return an error.
 
 | Behavior | Test |
 | --- | --- |
-| `[ignore]`, the ignored count, `--ignored`, `--include-ignored` | `tests/m10_test_runner/attributes_ignore.ct`, `tests/check_test_runner.py` |
-| `[should_panic]`, `[should_panic("text")]`, `[should_fail]` | `tests/m10_test_runner/attributes_should_panic.ct`, `tests/check_test_runner.py` |
-| `[timeout(ms)]` | `tests/m10_test_runner/attributes_timeout.ct`, `tests/check_test_runner.py` |
+| `[ignore]`, the ignored count, `--ignored`, `--include-ignored` | `tests/m10_test_runner/attributes_ignore.ct`, `carrot_test_driver check_test_runner` |
+| `[should_panic]`, `[should_panic("text")]`, `[should_fail]` | `tests/m10_test_runner/attributes_should_panic.ct`, `carrot_test_driver check_test_runner` |
+| `[timeout(ms)]` | `tests/m10_test_runner/attributes_timeout.ct`, `carrot_test_driver check_test_runner` |
 | Invalid attributes (E0170) | `tests/m10_test_runner/attributes_invalid.ct` (`//@ test-compile-fail`) |
-| Parallel execution and deterministic failure order | `tests/check_test_runner.py` |
-| Output capture, `--verbose` | `tests/check_test_runner.py` |
-| Fresh working directory, clean environment, cleanup | `tests/check_test_runner.py` |
-| `-p`, `--workspace`, `--filter`, dependency tests | `tests/check_test_runner.py` |
-| The full path; positional filters, `--exact`, `--skip`, and the filtered-out count (#638) | `tests/check_test_runner.py` (`tests/runner/selection/`, `tests/runner/workspace/`), unit tests in `crates/carrot_driver/src/test_runner/select.rs` |
-| `--list`, human and JSON (#639) | `tests/check_test_runner.py` (golden listing, JSON fields), unit tests in `crates/carrot_driver/src/test_runner/report.rs` |
-| `--format json` events and `--junit` (#640) | `tests/check_test_runner.py` (event sequence, escaping, XML structure, an unwritable report), unit tests in `report.rs` |
-| `--failed`, `--shard`, `--slow-threshold` (#641) | `tests/check_test_runner.py` (`tests/runner/selection/`, `tests/runner/slow/`), unit tests in `select.rs` |
+| Parallel execution and deterministic failure order | `carrot_test_driver check_test_runner` |
+| Output capture, `--verbose` | `carrot_test_driver check_test_runner` |
+| Fresh working directory, clean environment, cleanup | `carrot_test_driver check_test_runner` |
+| `-p`, `--workspace`, `--filter`, dependency tests | `carrot_test_driver check_test_runner` |
+| The full path; positional filters, `--exact`, `--skip`, and the filtered-out count (#638) | `carrot_test_driver check_test_runner` (`tests/runner/selection/`, `tests/runner/workspace/`), unit tests in `crates/carrot_driver/src/test_runner/select.rs` |
+| `--list`, human and JSON (#639) | `carrot_test_driver check_test_runner` (golden listing, JSON fields), unit tests in `crates/carrot_driver/src/test_runner/report.rs` |
+| `--format json` events and `--junit` (#640) | `carrot_test_driver check_test_runner` (event sequence, escaping, XML structure, an unwritable report), unit tests in `report.rs` |
+| `--failed`, `--shard`, `--slow-threshold` (#641) | `carrot_test_driver check_test_runner` (`tests/runner/selection/`, `tests/runner/slow/`), unit tests in `select.rs` |
 | Doc tests: extraction, wrapping, hoisting, and the line-true padding | `tests/runner/doctests/`, unit tests in `crates/carrot_driver/src/test_runner/doc_tests.rs` |
-| Doc tests: a failure reports the doc comment's file and line (#650) | `tests/check_test_runner.py` (`tests/runner/doctests/`) |
+| Doc tests: a failure reports the doc comment's file and line (#650) | `carrot_test_driver check_test_runner` (`tests/runner/doctests/`) |
 | Doc-test attributes: `ignore`, `no_run`, `should_panic`, `compile_fail`, `compile_fail E0003`, unknown warns (#651) | `tests/runner/doctests/`, unit tests in `doc_tests.rs` |
-| Hidden `# ` setup lines are compiled and hidden (#652) | `crates/carrot_doc/src/markdown.rs` (unit tests), `tests/doc/geometry`, `carrot_test_driver check_doc`, `tests/check_test_runner.py` |
-| Doc tests: `--doc`, one-file targets, a package without an importable root | `tests/runner/doctest_one.ct`, `tests/runner/doctests-bin/`, `tests/check_test_runner.py` |
-| The `carrot doc` fixture's example runs green | `tests/check_test_runner.py` (the `tests/doc/geometry` doc test) |
-| Snapshots: file and inline matches, a changed and a missing snapshot with a diff and a `.snap.new`, `--review`, `--bless` rewriting a file and an inline literal, and a stale snapshot (SN1-SN8, #616) | `tests/runner/snapshots/`, `tests/check_test_runner.py`, unit tests in `crates/carrot_driver/src/test_runner/snapshots.rs` |
+| Hidden `# ` setup lines are compiled and hidden (#652) | `crates/carrot_doc/src/markdown.rs` (unit tests), `tests/doc/geometry`, `carrot_test_driver check_doc`, `carrot_test_driver check_test_runner` |
+| Doc tests: `--doc`, one-file targets, a package without an importable root | `tests/runner/doctest_one.ct`, `tests/runner/doctests-bin/`, `carrot_test_driver check_test_runner` |
+| The `carrot doc` fixture's example runs green | `carrot_test_driver check_test_runner` (the `tests/doc/geometry` doc test) |
+| Snapshots: file and inline matches, a changed and a missing snapshot with a diff and a `.snap.new`, `--review`, `--bless` rewriting a file and an inline literal, and a stale snapshot (SN1-SN8, #616) | `tests/runner/snapshots/`, `carrot_test_driver check_test_runner`, unit tests in `crates/carrot_driver/src/test_runner/snapshots.rs` |
 | An inline snapshot outside `assert_snapshot`, bad `assert_snapshot` arguments (E0172) | `tests/m10_test_runner/snapshot_invalid.ct` (`//@ test-compile-fail`) |
 | `--interpret`: an out-of-bounds store, use after free, double free, uninitialized read, misaligned store, and leak, each at its line (IN2-IN5) | `tests/interpret/bugs.ct`, `carrot_test_driver check_interpret` |
 | `--interpret`: correct code, std containers, iterators, and closures pass; a C test and an environment test are skipped with the reason (IN1, IN6) | `tests/interpret/passing.ct`, `tests/interpret/calls_c.ct`, `carrot_test_driver check_interpret` |

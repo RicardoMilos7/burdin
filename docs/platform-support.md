@@ -40,7 +40,7 @@ no claim at all.
 | Buffered output flushed on return, `process.exit`, and panics | `tests/m02_basics/panic_flushes_stdout.ct`, `tests/m09_stdlib/exit_code.ct` | yes | yes | yes |
 | Panic message and backtrace | `tests/m02_basics/panic_backtrace.ct` | yes; names in debug | yes; names in debug | yes; addresses only |
 | Stack-overflow guard | `tests/m02_basics/stack_overflow_aborts.ct` | yes (SIGSEGV) | yes (SIGSEGV) | yes (vectored handler, 64 KiB stack guarantee) |
-| `carrot test` runner | `tests/check_test_runner.py` | yes | yes | yes |
+| `carrot test` runner | `carrot_test_driver check_test_runner` | yes | yes | yes |
 | `-g` debug information | `carrot_test_driver check_debug_info` | yes (DWARF; gdb when installed) | yes (DWARF in `.dSYM`; gdb when installed) | metadata only; no PDB |
 | `--strip` and the size budget | `carrot_test_driver check_build_flags` | yes | yes | flags only; no size budget |
 | `--lto`, `--pgo-generate`, `--pgo-use` | `carrot_test_driver check_build_flags` | yes, with an LLVM driver | yes, with an LLVM driver | `--lto`/`--pgo-generate` rejected by `cl`; `--pgo-use` untested |

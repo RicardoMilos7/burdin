@@ -149,7 +149,7 @@ target/carrot_test_driver check_build_flags       check --version, --strip's siz
 target/carrot_test_driver check_parallel          check parallel parsing and deterministic diagnostics
 target/carrot_test_driver check_diagnostics       check color, width, formats, error limits, and ordering (needs a built driver)
 target/carrot_test_driver check_error_docs        check the error-code reference and `carrot explain` (needs a built driver)
-python3 tests/check_test_runner.py       check `carrot test` attributes, parallelism, output, isolation, and discovery
+target/carrot_test_driver check_test_runner       check `carrot test` attributes, parallelism, output, isolation, and discovery
 target/carrot_test_driver check_source_tests      run the `test` items in std/src and packages/*/src (--release too), in copies
 target/carrot_test_driver check_fuzz              check `carrot fuzz` and `carrot test --fuzz-replay` (needs clang and
                                          libFuzzer's runtime)

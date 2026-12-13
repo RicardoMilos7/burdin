@@ -62,7 +62,7 @@ first), and a name given twice is selected once. Tests: `driver workspace.rs` (`
 **WS7. Outside a workspace.** A standalone package takes `--workspace` (the one package) and `-p <its own name>`; another
 name is a usage error that names the package. `--exclude` outside a workspace is a usage error. `carrot test` and
 `carrot bench` keep their graph selection outside a workspace (`spec/test-runner.md`): `-p` names any package of the
-build. Tests: `carrot_test_driver check_workspace` (a standalone package), `tests/check_test_runner.py` (the existing rules).
+build. Tests: `carrot_test_driver check_workspace` (a standalone package), `carrot_test_driver check_test_runner` (the existing rules).
 
 ## Commands
 
