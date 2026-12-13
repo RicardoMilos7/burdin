@@ -40,7 +40,7 @@ extern "C" {
     fn LLVMInitializeAArch64Target()
     fn LLVMInitializeAArch64TargetMC()
     fn LLVMInitializeAArch64AsmPrinter()
-    fn LLVMGetTargetFromTriple(triple: CPtr<CChar>, target: CPtr<Handle>, message: CPtr<CPtr<CChar>>): i32
+    fn LLVMGetTargetFromName(name: CPtr<CChar>): Handle
     fn LLVMCreateTargetMachine(
         target: Handle,
         triple: CPtr<CChar>,
@@ -117,9 +117,10 @@ fn main() {
         LLVMDisposeMessage(ir)
         LLVMDisposeBuilder(builder)
 
-        let mut llvm_target: Handle = CPtr.null()
+        let target_name = CString.from(if target.arch == target.Arch.X86_64 { "x86-64" } else { "aarch64" })
         eprintln("llvm test: looking up target")
-        if LLVMGetTargetFromTriple(triple.as_ptr(), &mut llvm_target as CPtr<Handle>, CPtr.null()) == 0 {
+        let llvm_target = LLVMGetTargetFromName(target_name.as_ptr())
+        if !llvm_target.is_null() {
             eprintln("llvm test: target looked up")
             let machine = LLVMCreateTargetMachine(llvm_target, triple.as_ptr(), CPtr.null(), CPtr.null(), 0, 0, 0)
             eprintln("llvm test: machine created")
