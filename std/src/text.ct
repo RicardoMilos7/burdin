@@ -16,6 +16,7 @@ use mem
 use path.Path
 use random.Random
 use set.Set
+use slice.bytes_find_byte
 use time.{DateTime, Duration, ManualClock}
 use unicode.{
     eq_ignore_ascii_case,
@@ -1359,6 +1360,26 @@ fn str.contains_str(self, needle: str): bool {
     self.contains(needle)
 }
 
+/// The byte offset of the first occurrence of `byte`, or `None` if it is not present.
+///
+/// ```
+/// assert_eq("hello".find_byte(108), Option.Some(2))
+/// assert_eq("hello".find_byte(122), Option.None)
+/// ```
+fn str.find_byte(self, byte: u8): Option<usize> {
+    bytes_find_byte(self.as_bytes(), byte)
+}
+
+/// Whether `byte` occurs anywhere in the UTF-8 bytes of the text.
+///
+/// ```
+/// assert("hello".contains_byte(101))
+/// assert(!"hello".contains_byte(0))
+/// ```
+fn str.contains_byte(self, byte: u8): bool {
+    bytes_find_byte(self.as_bytes(), byte).is_some()
+}
+
 /// The byte offset of the last occurrence of `c`, or `None`.
 ///
 /// ```
@@ -2249,4 +2270,22 @@ test "string truncate bounds aborts" {
     let mut s = String.from("abc")
     s.truncate(9)
     println("{s}")
+}
+
+test "str find_byte and contains_byte" {
+    assert_eq("".find_byte(0), Option.None)?
+    assert(!"".contains_byte(0))?
+
+    let text = "hello\nworld"
+    assert_eq(text.find_byte(10), Option.Some(5))?
+    assert_eq(text.find_byte(119), Option.Some(6))?
+    assert_eq(text.find_byte(0), Option.None)?
+    assert(text.contains_byte(10))?
+    assert(!text.contains_byte(0))?
+
+    let owned = String.from("café")
+    assert_eq(owned.find_byte(0xc3), Option.Some(3))?
+    assert_eq(owned.find_byte(0xa9), Option.Some(4))?
+    assert(owned.contains_byte(0xc3))?
+    assert(!owned.contains_byte(0xff))?
 }

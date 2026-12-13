@@ -680,6 +680,8 @@ fn str.from_utf8(bytes: [u8]): Result<str, Utf8Error>                  // associ
 fn String.from_utf8_lossy(bytes: [u8]): String                         // associated function
 
 fn contains_str(self, needle: str): bool           // the same as contains
+fn find_byte(self, byte: u8): Option<usize>         // byte offset of the first occurrence (memchr)
+fn contains_byte(self, byte: u8): bool              // whether `byte` occurs in the UTF-8 bytes
 fn rfind(self, c: char): Option<usize>              // byte offset of the last occurrence
 fn rfind_str(self, needle: str): Option<usize>      // "" matches at the end
 fn match_indices(self, needle: str): MatchIndices<str> // lazy iterator of `(usize, str)`; "" panics
@@ -1212,6 +1214,9 @@ fn [u8].is_ascii(self): bool
 fn [u8].to_ascii_lowercase(self): List<u8>         // copies non-letters unchanged
 fn [u8].to_ascii_uppercase(self): List<u8>
 fn [u8].eq_ignore_ascii_case(self, other: [u8]): bool
+fn [u8].find_byte(self, byte: u8): Option<usize>   // index of the first occurrence (memchr); no UTF-8 precondition
+fn [u8].contains_byte(self, byte: u8): bool        // whether `byte` occurs in the slice
+fn [u8].find_bytes(self, needle: [u8]): Option<usize> // index of the first occurrence; empty needle matches at 0
 fn List<T>.as_slice(self): [T]
 ```
 
