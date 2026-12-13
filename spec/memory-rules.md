@@ -441,7 +441,7 @@ exception filter handles `EXCEPTION_STACK_OVERFLOW`, with a 64 KiB stack guarant
 room to flush and write the message. No drops run.
 
 Tests: `m02_basics/*_aborts`, `panic_reports_location`, `panic_flushes_stdout`, `panic_runs_no_drops`,
-`panic_backtrace`, `panic_backtrace_names`, `stack_overflow_aborts`; `tests/check_debug_info.py`.
+`panic_backtrace`, `panic_backtrace_names`, `stack_overflow_aborts`; `carrot_test_driver check_debug_info`.
 
 ## 10. Derives that depend on these rules (CP)
 

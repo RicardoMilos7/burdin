@@ -47,7 +47,7 @@ target/carrot_test_driver check_skill             check every code block in the 
 bun run check:examples                   in website/: compile and run the website's examples and Carrot code blocks (needs Bun and a built carrot)
 bun run check:links                      in website/: check every internal link of the built site
 target/carrot_test_driver check_website           check the built site has every documentation route and its landmarks
-python3 tests/check_debug_info.py        check -g's DWARF, line table, and a gdb breakpoint (needs a built driver)
+target/carrot_test_driver check_debug_info        check -g's DWARF, line table, and a gdb breakpoint (needs a built driver)
 python3 tests/check_debug_printers.py    check the panic hook, the symbolized frames, the gdb/lldb printers, the Natvis file, and `carrot debug`
 target/carrot_test_driver check_dap               check `carrot dap`, the debug adapter, against a stub backend
 target/carrot_test_driver check_codegen_opt       check drop-flag elimination, bounds-check elision, shared glue, and 64 KiB arrays

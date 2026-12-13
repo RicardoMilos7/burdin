@@ -1,0 +1,669 @@
+use std.process
+
+// Driver checks, batch (issue #1446): debug_info (DWARF, line table, gdb/lldb breakpoints, DBG4 lifetimes).
+
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    find_llvm_tool,
+    is_dir,
+    is_file,
+    platform_name,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    which,
+    write_text,
+}
+use pkgcheck.executable_in
+
+fn carrot_or_exit54(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code54(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn out54(result: &ProcOut): String {
+    strip_cr(result.stdout.as_str())
+}
+
+fn err54(result: &ProcOut): String {
+    strip_cr(result.stderr.as_str())
+}
+
+fn merged54(result: &ProcOut): String {
+    format("{}{}", out54(result), err54(result))
+}
+
+fn rstrip_nl54(text: str): String {
+    let mut end = text.len()
+    while end > 0 && text.as_bytes()[end - 1] == 10 {
+        end = end - 1
+    }
+    text.get(0, end).unwrap().to_string()
+}
+
+fn count54(text: str, needle: str): i64 {
+    let mut count: i64 = 0
+    let mut from: usize = 0
+    loop {
+        if from + needle.len() > text.len() {
+            return count
+        }
+        match text.get(from, text.len()).unwrap().find_str(needle) {
+            Option.Some(off) => {
+                count = count + 1
+                from = from + off + needle.len()
+            }
+            Option.None => return count,
+        }
+    }
+}
+
+fn last_lines54(text: str, count: usize): String {
+    let clean = strip_cr(text)
+    let mut lines = text_lines(clean.as_str())
+    if !lines.is_empty() && lines[lines.len() - 1].len() == 0 {
+        let _ = lines.pop()
+    }
+    let mut start: usize = 0
+    if lines.len() > count {
+        start = lines.len() - count
+    }
+    let mut picked = List<String>.new()
+    let mut i: usize = start
+    while i < lines.len() {
+        picked.push(lines[i].clone())
+        i = i + 1
+    }
+    picked.join("\n")
+}
+
+fn first_lines54(text: str, count: usize): String {
+    let clean = strip_cr(text)
+    let lines = text_lines(clean.as_str())
+    let mut picked = List<String>.new()
+    let mut i: usize = 0
+    while i < lines.len() && i < count {
+        picked.push(lines[i].clone())
+        i = i + 1
+    }
+    picked.join("\n")
+}
+
+fn any_line_equals54(text: str, wanted: str): bool {
+    for line in text_lines(text).iter() {
+        if line.as_str() == wanted {
+            return true
+        }
+    }
+    false
+}
+
+fn find_working_llvm_tool54(name: str): String {
+    let tool = find_llvm_tool(name)
+    if tool.len() == 0 {
+        return String.new()
+    }
+    let started = run_command(
+        tool.as_str(),
+        &List<String>.from(["--version".to_string()]),
+        "",
+        &List<String>.new(),
+        "",
+        60,
+    )
+    if started.code == Option.Some(0) {
+        tool
+    } else {
+        String.new()
+    }
+}
+
+fn dwarf_target54(exe: str): String {
+    let bundle = format("{}.dSYM", exe)
+    if is_dir(bundle.as_str()) {
+        let stem = match exe.rfind('/') {
+            Option.Some(at) => exe.get(at + 1, exe.len()).unwrap().to_string(),
+            Option.None => exe.to_string(),
+        }
+        return format("{}/Contents/Resources/DWARF/{}", bundle, stem)
+    }
+    exe.to_string()
+}
+
+fn gdb_read54(gdb: str, line: i64, variable: str, exe: str, work_path: str): String {
+    let debugged = run_command(
+        gdb,
+        &List<String>.from([
+            "-q".to_string(),
+            "-batch".to_string(),
+            "-nx".to_string(),
+            "-ex".to_string(),
+            "set debuginfod enabled off".to_string(),
+            "-ex".to_string(),
+            format("break dbgkill.ct:{}", line),
+            "-ex".to_string(),
+            "run".to_string(),
+            "-ex".to_string(),
+            format("print {}", variable),
+            exe.to_string(),
+        ]),
+        work_path,
+        &List<String>.new(),
+        "",
+        1800,
+    )
+    merged54(&debugged)
+}
+
+fn lldb_read54(lldb: str, line: i64, variable: str, exe: str, work_path: str): String {
+    let debugged = run_command(
+        lldb,
+        &List<String>.from([
+            "-b".to_string(),
+            "-o".to_string(),
+            format("breakpoint set --file dbgkill.ct --line {}", line),
+            "-o".to_string(),
+            "run".to_string(),
+            "-o".to_string(),
+            format("frame variable {}", variable),
+            exe.to_string(),
+        ]),
+        work_path,
+        &List<String>.new(),
+        "",
+        1800,
+    )
+    merged54(&debugged)
+}
+
+struct LifetimeCase54 {
+    line: i64,
+    variable: String,
+    gone: bool,
+}
+
+/// `check_debug_info`: source-level debug information and variable lifetimes (DBG4).
+fn check_debug_info(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit54(root.as_str())
+    let windows_host = platform_name().as_str() == "windows"
+    let mut checker = Checker.new()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let no_envs = List<String>.new()
+
+    // Lines 5-8 are `add`; line 7 is the tail expression, where the breakpoint goes.
+    write_text(
+        format("{}/dbg.ct", work_path).as_str(),
+        "struct Point {{\n    x: i32,\n    y: i32,\n}}\nfn add(a: i32, b: i32): i32 {{\n    let sum = a + b\n    sum\n}}\nfn main() {{\n    let p = Point {{ x: 1, y: 2 }}\n    let total = add(p.x, p.y)\n    println(total.to_string())\n}}\n",
+    )
+    let built = run_command(
+        carrot.as_str(),
+        &List<String>.from(
+            ["build".to_string(), "dbg.ct".to_string(), "-g".to_string(), "-o".to_string(), "dbg".to_string()],
+        ),
+        work_path.as_str(),
+        &no_envs,
+        "",
+        1800,
+    )
+    checker.bump()
+    if built.code != Option.Some(0) {
+        checker.problems.push(
+            format(
+                "carrot build -g: exit status {}: {}",
+                code54(built.code),
+                rstrip_nl54(err54(&built)),
+            ),
+        )
+    }
+    let exe = executable_in(work_path.as_str(), "dbg")
+    checker.bump()
+    if !is_file(exe.as_str()) {
+        checker.problems.push("carrot build -g: no executable".to_string())
+    }
+    checker.bump()
+    let ran = run_command(exe.as_str(), &List<String>.new(), work_path.as_str(), &no_envs, "", 1800)
+    let output = rstrip_nl54(out54(&ran))
+    if output.as_str() != "3" {
+        checker.problems.push(format("-g changed the program's output: '{}', expected '3'", output))
+    }
+
+    let dwarfdump = find_llvm_tool("llvm-dwarfdump")
+    if dwarfdump.len() == 0 {
+        eprintln("warning: llvm-dwarfdump not found; skipping the debug-info sections")
+    } else {
+        // ld64 keeps DWARF in a .dSYM bundle beside the executable; the driver produces it for `-g` on macOS.
+        let dwarf_target = dwarf_target54(exe.as_str())
+        let info_result = run_command(
+            dwarfdump.as_str(),
+            &List<String>.from(["--debug-info".to_string(), dwarf_target.clone()]),
+            "",
+            &no_envs,
+            "",
+            1800,
+        )
+        let info = out54(&info_result)
+        let line_result = run_command(
+            dwarfdump.as_str(),
+            &List<String>.from(["--debug-line".to_string(), dwarf_target.clone()]),
+            "",
+            &no_envs,
+            "",
+            1800,
+        )
+        let line_table = out54(&line_result)
+
+        if windows_host && !info.contains("DW_TAG_compile_unit") {
+            // MSVC's link.exe does not carry the DWARF sections into the image, and the driver does not produce a
+            // PDB; the Linux and macOS jobs are where the DWARF sections are verified.
+            eprintln("note: the Windows linker kept no DWARF sections; skipping the section checks")
+        } else {
+            if !info.contains("DW_TAG_compile_unit") {
+                // Show what the executable and the IR actually carry, so a platform that drops the sections is
+                // diagnosable from the CI log without a second run.
+                eprintln("debug: the executable carries no compile unit; diagnosing")
+                let file_tool = which("file")
+                if file_tool.len() > 0 {
+                    let reported = run_command(
+                        file_tool.as_str(),
+                        &List<String>.from([exe.clone()]),
+                        "",
+                        &no_envs,
+                        "",
+                        1800,
+                    )
+                    eprintln("{}", merged54(&reported))
+                }
+                let otool = which("otool")
+                if otool.len() > 0 {
+                    let listing_result = run_command(
+                        otool.as_str(),
+                        &List<String>.from(["-l".to_string(), exe.clone()]),
+                        "",
+                        &no_envs,
+                        "",
+                        1800,
+                    )
+                    let listing = out54(&listing_result)
+                    let mut sections = List<String>.new()
+                    for line in text_lines(listing.as_str()).iter() {
+                        if line.contains("segname") || line.contains("sectname") {
+                            sections.push(line.clone())
+                        }
+                    }
+                    while sections.len() > 30 {
+                        let _ = sections.pop()
+                    }
+                    if !sections.is_empty() {
+                        eprintln("{}", sections.join("\n"))
+                    }
+                }
+                let raw = run_command(
+                    dwarfdump.as_str(),
+                    &List<String>.from(["--debug-info".to_string(), dwarf_target]),
+                    "",
+                    &no_envs,
+                    "",
+                    1800,
+                )
+                eprintln("{}", first_lines54(merged54(&raw), 10))
+                let diagnostic = run_command(
+                    carrot.as_str(),
+                    &List<String>.from(
+                        [
+                            "build".to_string(),
+                            "dbg.ct".to_string(),
+                            "-g".to_string(),
+                            "--emit-ir".to_string(),
+                            "diag.ll".to_string(),
+                            "-o".to_string(),
+                            "diag_exe".to_string(),
+                        ],
+                    ),
+                    work_path.as_str(),
+                    &no_envs,
+                    "",
+                    1800,
+                )
+                if diagnostic.code == Option.Some(0) {
+                    let ir = read_text(format("{}/diag.ll", work_path).as_str())
+                    eprintln(
+                        "IR: {} DICompileUnit, {} DISubprogram",
+                        count54(ir.as_str(), "!DICompileUnit"),
+                        count54(ir.as_str(), "!DISubprogram"),
+                    )
+                    let llc = find_llvm_tool("llc")
+                    if llc.len() > 0 {
+                        let object_file = format("{}/diag.o", work_path)
+                        let llc_run = run_command(
+                            llc.as_str(),
+                            &List<String>.from(
+                                [
+                                    "-filetype=obj".to_string(),
+                                    "diag.ll".to_string(),
+                                    "-o".to_string(),
+                                    "diag.o".to_string(),
+                                ],
+                            ),
+                            work_path.as_str(),
+                            &no_envs,
+                            "",
+                            1800,
+                        )
+                        if llc_run.code == Option.Some(0) {
+                            let dumped_result = run_command(
+                                dwarfdump.as_str(),
+                                &List<String>.from(["--debug-info".to_string(), object_file]),
+                                "",
+                                &no_envs,
+                                "",
+                                1800,
+                            )
+                            let dumped = out54(&dumped_result)
+                            let mut interesting = List<String>.new()
+                            for line in text_lines(dumped.as_str()).iter() {
+                                if line.contains("DW_TAG_compile_unit")
+                                    || line.contains("DW_TAG_subprogram")
+                                    || line.contains("error") {
+                                    interesting.push(line.clone())
+                                }
+                            }
+                            while interesting.len() > 6 {
+                                let _ = interesting.pop()
+                            }
+                            if !interesting.is_empty() {
+                                eprintln("{}", interesting.join("\n"))
+                            }
+                        }
+                    }
+                } else {
+                    eprintln("IR build failed: {}", first_lines54(err54(&diagnostic).as_str(), 5))
+                }
+            }
+
+            for (description, pattern) in [
+                ("no compile unit", "DW_TAG_compile_unit"),
+                ("no source file", "dbg.ct"),
+                ("the add subprogram", "\"add\""),
+                ("the main subprogram", "\"main\""),
+                ("the sum local", "\"sum\""),
+                ("the total local", "\"total\""),
+                ("a formal parameter", "DW_TAG_formal_parameter"),
+                ("a local variable", "DW_TAG_variable"),
+                ("a declaration line", "DW_AT_decl_line"),
+            ] {
+                checker.check(info.contains(pattern), format("DWARF: {} (missing '{}')", description, pattern).as_str())
+            }
+            checker.bump()
+            if !line_table.contains("dbg.ct") {
+                checker.problems.push("DWARF: the line table never names dbg.ct".to_string())
+            }
+        }
+
+        // An optimized build keeps the line table too.
+        let release = run_command(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "build".to_string(),
+                    "dbg.ct".to_string(),
+                    "--release".to_string(),
+                    "-g".to_string(),
+                    "-o".to_string(),
+                    "dbg_release".to_string(),
+                ],
+            ),
+            work_path.as_str(),
+            &no_envs,
+            "",
+            1800,
+        )
+        if release.code == Option.Some(0) {
+            let release_exe = executable_in(work_path.as_str(), "dbg_release")
+            let release_target = dwarf_target54(release_exe.as_str())
+            let release_lines_result = run_command(
+                dwarfdump.as_str(),
+                &List<String>.from(["--debug-line".to_string(), release_target]),
+                "",
+                &no_envs,
+                "",
+                1800,
+            )
+            let release_lines = out54(&release_lines_result)
+            if !windows_host {
+                checker.bump()
+                if !release_lines.contains("dbg.ct") {
+                    checker.problems.push("DWARF: --release -g has no line table for dbg.ct".to_string())
+                }
+            }
+            checker.bump()
+            let ran_release = run_command(
+                release_exe.as_str(),
+                &List<String>.new(),
+                work_path.as_str(),
+                &no_envs,
+                "",
+                1800,
+            )
+            let release_output = rstrip_nl54(out54(&ran_release))
+            if release_output.as_str() != "3" {
+                checker.problems.push(
+                    format("--release -g changed the output: '{}', expected '3'", release_output),
+                )
+            }
+        } else {
+            checker.problems.push(
+                format(
+                    "carrot build --release -g: exit status {}: {}",
+                    code54(release.code),
+                    rstrip_nl54(err54(&release)),
+                ),
+            )
+        }
+    }
+
+    let gdb = which("gdb")
+    if windows_host && gdb.len() > 0 {
+        // MSVC's link.exe kept no DWARF, so gdb has nothing to read.
+        eprintln("note: the Windows linker kept no DWARF sections; skipping the gdb checks")
+    } else if gdb.len() > 0 {
+        let debugged = run_command(
+            gdb.as_str(),
+            &List<String>.from([
+                "-q".to_string(),
+                "-batch".to_string(),
+                "-nx".to_string(),
+                "-ex".to_string(),
+                "set debuginfod enabled off".to_string(),
+                "-ex".to_string(),
+                "break dbg.ct:7".to_string(),
+                "-ex".to_string(),
+                "run".to_string(),
+                "-ex".to_string(),
+                "print sum".to_string(),
+                "-ex".to_string(),
+                "print a".to_string(),
+                "-ex".to_string(),
+                "print b".to_string(),
+                "-ex".to_string(),
+                "continue".to_string(),
+                exe,
+            ]),
+            work_path.as_str(),
+            &no_envs,
+            "",
+            1800,
+        )
+        let transcript = merged54(&debugged)
+        checker.bump()
+        if !any_line_equals54(transcript.as_str(), "$1 = 3") {
+            checker.problems.push(
+                format(
+                    "gdb: 'print sum' at dbg.ct:7 did not print 3: {}",
+                    last_lines54(transcript.as_str(), 20),
+                ),
+            )
+        }
+        checker.bump()
+        if !any_line_equals54(transcript.as_str(), "$2 = 1") {
+            checker.problems.push("gdb: 'print a' did not print 1".to_string())
+        }
+        checker.bump()
+        if !any_line_equals54(transcript.as_str(), "$3 = 2") {
+            checker.problems.push("gdb: 'print b' did not print 2".to_string())
+        }
+        checker.bump()
+        let mut stopped_in_add = false
+        for line in text_lines(transcript.as_str()).iter() {
+            if line.contains("Breakpoint 1,") {
+                match line.find_str("Breakpoint 1,") {
+                    Option.Some(at) => {
+                        if line.get(at, line.len()).unwrap().contains("add") {
+                            stopped_in_add = true
+                        }
+                    }
+                    Option.None => {}
+                }
+            }
+        }
+        if !stopped_in_add {
+            checker.problems.push("gdb: the breakpoint did not stop in add".to_string())
+        }
+    }
+
+    // DBG4 (`spec/debug.md`): a local's location starts at its initialization and ends at the move or scope end
+    // the checker proved, so a debugger shows `<optimized out>` / `<variable not available>` instead of stale
+    // bytes, and a conditional move keeps its location.
+    write_text(
+        format("{}/dbgkill.ct", work_path),
+        "fn consume(s: String) {{\n    println(s.len().to_string())\n}}\n\nfn main() {{\n    let s = String.from(\"hello\")\n    let t = s\n    println(\"after move\")\n    {{\n        let v = String.from(\"inner\")\n        println(v.as_str())\n    }}\n    println(\"after scope\")\n    let mut c = String.from(\"maybe\")\n    if c.len() > 1 {{\n        consume(c)\n    }}\n    println(\"after conditional\")\n}}\n",
+    )
+    let lifetimes = run_command(
+        carrot.as_str(),
+        &List<String>.from(
+            ["build".to_string(), "dbgkill.ct".to_string(), "-g".to_string(), "-o".to_string(), "dbgkill".to_string()],
+        ),
+        work_path.as_str(),
+        &no_envs,
+        "",
+        1800,
+    )
+    checker.bump()
+    if lifetimes.code != Option.Some(0) {
+        checker.problems.push(
+            format(
+                "carrot build -g (dbgkill): exit status {}: {}",
+                code54(lifetimes.code),
+                rstrip_nl54(err54(&lifetimes)),
+            ),
+        )
+    } else {
+        let kill_exe = executable_in(work_path.as_str(), "dbgkill")
+        let ran_kill = run_command(kill_exe.as_str(), &List<String>.new(), work_path.as_str(), &no_envs, "", 1800)
+        if out54(&ran_kill).as_str() != "after move\ninner\nafter scope\n5\nafter conditional\n" {
+            checker.bump()
+            checker.problems.push(format("dbgkill: the fixture's output changed: {:?}", out54(&ran_kill)))
+        }
+
+        let cases = [
+            LifetimeCase54 { line: 8, variable: "t".to_string(), gone: false },
+            LifetimeCase54 { line: 8, variable: "s".to_string(), gone: true },
+            LifetimeCase54 { line: 13, variable: "v".to_string(), gone: true },
+            LifetimeCase54 { line: 14, variable: "c".to_string(), gone: true },
+            LifetimeCase54 { line: 18, variable: "c".to_string(), gone: false },
+        ]
+        if windows_host {
+            eprintln("note: the Windows linker kept no DWARF; skipping the lifetime checks")
+        } else {
+            let gdb2 = which("gdb")
+            if gdb2.len() > 0 {
+                for case in cases.iter() {
+                    let transcript = gdb_read54(
+                        gdb2.as_str(),
+                        case.line,
+                        case.variable.as_str(),
+                        kill_exe.as_str(),
+                        work_path.as_str(),
+                    )
+                    checker.bump()
+                    let has = transcript.contains("<optimized out>")
+                    if has != case.gone {
+                        let what = if case.gone { "is gone" } else { "is still readable" }
+                        let expectation = if case.gone { "<optimized out>".to_string() } else { "a value".to_string() }
+                        checker.problems.push(
+                            format(
+                                "gdb: at dbgkill.ct:{} `{}` should be {} ({}):\n{}",
+                                case.line,
+                                case.variable,
+                                what,
+                                expectation,
+                                transcript,
+                            ),
+                        )
+                    }
+                }
+            } else {
+                eprintln("skip: gdb is not installed; the moved-local checks were not run")
+            }
+            let lldb = find_working_llvm_tool54("lldb")
+            if lldb.len() > 0 {
+                for case in cases.iter() {
+                    let transcript = lldb_read54(
+                        lldb.as_str(),
+                        case.line,
+                        case.variable.as_str(),
+                        kill_exe.as_str(),
+                        work_path.as_str(),
+                    )
+                    checker.bump()
+                    let has = transcript.contains("<variable not available>")
+                    if has != case.gone {
+                        let what = if case.gone { "is gone" } else { "is still readable" }
+                        let expectation = if case.gone {
+                            "<variable not available>".to_string()
+                        } else {
+                            "a value".to_string()
+                        }
+                        checker.problems.push(
+                            format(
+                                "lldb: at dbgkill.ct:{} `{}` should be {} ({}):\n{}",
+                                case.line,
+                                case.variable,
+                                what,
+                                expectation,
+                                transcript,
+                            ),
+                        )
+                    }
+                }
+            } else {
+                eprintln("skip: lldb is not installed or does not start; the moved-local checks were not run")
+            }
+        }
+    }
+
+    println("Checked debug information ({} checks)", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}

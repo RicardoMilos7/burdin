@@ -7,7 +7,7 @@ and symbolized frames), #574 (`carrot debug`), and #576 (`carrot dap`).
 
 `-g` itself — DWARF and the CodeView metadata the COFF backend carries, subprograms, parameters, locals, the line
 table — is issue #422 and stays as it is. This document is everything above it. The checks are
-`tests/check_debug_info.py` (issue #422 plus the lifetimes of #571) and `tests/check_debug_printers.py`
+`carrot_test_driver check_debug_info` (issue #422 plus the lifetimes of #571) and `tests/check_debug_printers.py`
 (the printers, the panic hook, the symbolized frames, and `carrot debug`), both run by every CI job, and
 `carrot_test_driver check_dap` plus `crates/carrot_dap/tests/protocol.rs` for the DAP server.
 
@@ -83,7 +83,7 @@ layout and hide the local on another's. A partial move (a field moved out of a s
 location either; the debugger keeps showing the aggregate. Both are documented gaps, chosen because a linear
 location range cannot express them. The checker's kill list travels in `tir::Function::debug_kills`, so code
 generation learns it from the typed tree and depends on nothing else. The fixtures are in
-`tests/check_debug_info.py`: stop after a move, after a drop, and inside a branch with a conditional move, and
+`carrot_test_driver check_debug_info`: stop after a move, after a drop, and inside a branch with a conditional move, and
 assert what gdb (and lldb, where installed) print for the local.
 
 ## Pretty-printers (issues #567 and #569)

@@ -195,7 +195,7 @@ jobs:
       # (--version, --strip, --lto, PGO), and parallel parsing with deterministic diagnostics (issues #422-#432).
       - name: Check debug information
         if: matrix.part == 'build'
-        run: python3 tests/check_debug_info.py
+        run: target/carrot_test_driver check_debug_info
 
       - name: Check code-generation optimizations
         if: matrix.part == 'build'
@@ -846,7 +846,7 @@ jobs:
       # (--version, --strip, --lto, PGO), and parallel parsing with deterministic diagnostics (issues #422-#432).
       - name: Check debug information
         if: matrix.part == 'build'
-        run: python3 tests/check_debug_info.py
+        run: target/carrot_test_driver check_debug_info
 
       - name: Check code-generation optimizations
         if: matrix.part == 'build'
@@ -1573,7 +1573,7 @@ jobs:
       # (--version, --strip, --lto, PGO), and parallel parsing with deterministic diagnostics (issues #422-#432).
       - name: Check debug information
         if: matrix.part == 'build'
-        run: python tests/check_debug_info.py
+        run: target/carrot_test_driver check_debug_info
 
       - name: Check code-generation optimizations
         if: matrix.part == 'build'

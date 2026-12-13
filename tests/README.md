@@ -257,7 +257,7 @@ target/carrot_test_driver check_platform_support   # check the platform support 
 target/carrot_test_driver check_docs               # check documentation links and the driver contract (needs a built driver)
 target/carrot_test_driver check_skill              # check the agent skill's code blocks against the compiler (needs a built driver)
 target/carrot_test_driver check_deps               # dependency, pin, and license audit (no compiler needed)
-python3 tests/check_debug_info.py         # -g: DWARF, line table, and a gdb breakpoint when gdb is installed
+target/carrot_test_driver check_debug_info         # -g: DWARF, line table, and a gdb breakpoint when gdb is installed
 target/carrot_test_driver check_codegen_opt        # drop-flag elimination, bounds-check elision, shared glue
 target/carrot_test_driver check_build_flags        # --version, --strip's budget, --lto, and PGO
 target/carrot_test_driver check_parallel           # parallel parsing and deterministic diagnostics

@@ -41,7 +41,7 @@ no claim at all.
 | Panic message and backtrace | `tests/m02_basics/panic_backtrace.ct` | yes; names in debug | yes; names in debug | yes; addresses only |
 | Stack-overflow guard | `tests/m02_basics/stack_overflow_aborts.ct` | yes (SIGSEGV) | yes (SIGSEGV) | yes (vectored handler, 64 KiB stack guarantee) |
 | `carrot test` runner | `tests/check_test_runner.py` | yes | yes | yes |
-| `-g` debug information | `tests/check_debug_info.py` | yes (DWARF; gdb when installed) | yes (DWARF in `.dSYM`; gdb when installed) | metadata only; no PDB |
+| `-g` debug information | `carrot_test_driver check_debug_info` | yes (DWARF; gdb when installed) | yes (DWARF in `.dSYM`; gdb when installed) | metadata only; no PDB |
 | `--strip` and the size budget | `carrot_test_driver check_build_flags` | yes | yes | flags only; no size budget |
 | `--lto`, `--pgo-generate`, `--pgo-use` | `carrot_test_driver check_build_flags` | yes, with an LLVM driver | yes, with an LLVM driver | `--lto`/`--pgo-generate` rejected by `cl`; `--pgo-use` untested |
 | Linker choice (`CARROT_LD`, `mold`/`lld`) | `carrot_test_driver check_linker` | yes (lld installed, mold simulated; sanitizer and fuzz builds keep the platform linker) | explicit `CARROT_LD` only (ld64 stays the platform linker) | `link.exe` only; another `CARROT_LD` is a usage error |
@@ -100,7 +100,7 @@ than a hang, and `undefined` — the checks Carrot generates itself — still ru
   Without an installation, the link fails with an error that says what is missing and how to install it (issue #826).
 - **No source-level debugging and no symbolized backtraces.** `-g` emits LLVM debug metadata, but MSVC's `link.exe`
   keeps no DWARF sections in the image and the driver produces no PDB, so a debugger has no source lines and a
-  panic backtrace prints bare addresses. `tests/check_debug_info.py` skips its DWARF-section and gdb checks on
+  panic backtrace prints bare addresses. `carrot_test_driver check_debug_info` skips its DWARF-section and gdb checks on
   Windows, and `tests/m02_basics/panic_backtrace_names.ct` is skipped there. The metadata is still emitted
   (`--emit-ir` shows it), so the gap is the debug-information format (CodeView/PDB), not the front end.
 - **`--lto` and `--pgo-generate` need an LLVM compiler driver.** MSVC `cl` rejects both, and the Windows CI job does

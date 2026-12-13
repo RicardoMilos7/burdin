@@ -141,7 +141,7 @@ target/carrot_test_driver check_unit_tests        check the front-end unit tests
 target/carrot_test_driver check_deps              audit the dependency pins and licenses (no compiler needed)
 target/carrot_test_driver check_docs              check documentation links and the driver contract (needs a built driver)
 target/carrot_test_driver check_skill             check every code block in the agent skill (skills/carrot) against the compiler
-python3 tests/check_debug_info.py        check -g, the line table, and a gdb breakpoint (needs a built driver)
+target/carrot_test_driver check_debug_info        check -g, the line table, and a gdb breakpoint (needs a built driver)
 python3 tests/check_debug_printers.py    check the panic hook, symbolized frames, the gdb/lldb printers, the Natvis file, and `carrot debug`
 target/carrot_test_driver check_dap               check `carrot dap` against a stub backend
 target/carrot_test_driver check_codegen_opt       check drop-flag elimination, bounds-check elision, shared glue, and 64 KiB arrays
