@@ -99,7 +99,7 @@ $ carrot test --list .
 | --- | --- |
 | `new` | Create a new package in a new directory. |
 | `init` | Create a package in an existing directory. |
-| `add` | Add a path or git dependency to `carrot.toml`, for example `carrot add geo --path ../geo`. Official packages are not added: `use json` loads one. |
+| `add` | Add a path or git dependency to `carrot.toml`; `--git` accepts `--branch`, `--tag`, or `--rev`. Official packages are not added: `use json` loads one. |
 | `vendor` | Copy the git dependencies into `vendor/` for offline builds. |
 | `update` | Update one or all dependencies in `carrot.lock` within their requirements. |
 | `tree` | Print the dependency tree of a package (`--depth`, `--duplicates`, `--invert`, `--edges`). |

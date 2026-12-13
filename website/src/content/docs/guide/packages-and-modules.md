@@ -137,6 +137,37 @@ is not built, checked, or pinned in `carrot.lock`. Writing `json = true` in `car
 is an error that points you to `use json`. The [packages reference](https://github.com/RicardoMilos7/carrot/blob/main/spec/packages.md)
 describes how the compiler finds official packages and how `carrot.lock` pins them.
 
+## Git dependencies and reproducible builds
+
+Add a package from a Git repository with `carrot add`. Choose a branch, tag, or commit when needed:
+
+```console
+$ carrot add colors --git https://example.com/colors.git --tag v1
+$ carrot add colors --git https://example.com/colors.git --branch stable
+$ carrot add colors --git https://example.com/colors.git --rev 4f6c0a7
+```
+
+The command records the URL and selected reference in `carrot.toml`, resolves a commit, and writes that commit and a
+SHA-256 checksum to `carrot.lock`. Commit the lockfile with the manifest. A normal build keeps the lockfile current;
+`--locked` makes a stale or missing lockfile an error without changing it. Git dependency tables may also include a
+SemVer `version` requirement to check that the package's declared version is compatible:
+
+```toml
+[dependencies]
+colors = { git = "https://example.com/colors.git", tag = "v1", version = "^1.0" }
+```
+
+To prepare an air-gapped build, run `carrot vendor` from the package or workspace root. It copies pinned Git
+dependencies into `vendor/`; then build with `--offline`. For a workspace, the lockfile and `vendor/` belong beside
+the workspace root manifest, and `-p <name>` selects a member:
+
+```console
+$ carrot vendor .
+$ carrot run . -p app --locked --offline
+```
+
+Path dependencies are already local and are not copied by `carrot vendor`.
+
 The editor helps with them. Typing the start of a package's name offers it (`htt` offers `http`). Accepting a completion
 from a package that the file does not load adds its `use` line for you: `http.Cli` accepting `Client` adds `use http`,
 and a bare `Client` accepting `http.Client` inserts `Client` and adds `use http.Client`. Writing `http.Client` without that `use` gets a quick fix titled "import http" that
@@ -232,3 +263,15 @@ The [workspaces specification](https://github.com/RicardoMilos7/carrot/blob/main
 - **Source replacement and offline builds**: configure `[source.<name>]` with `replace-with` in `.carrot/config.toml` (or `<CARROT_HOME>/config.toml`, or `CARROT_CONFIG`) to redirect git URLs or registries to a local mirror or a vendored `directory = "vendor"`. Combine with `carrot vendor` and `--offline` for air-gapped builds.
 - **Inspecting and updating**: run `carrot update [-p <name>] [--dry-run]` to re-resolve dependencies in `carrot.lock`, `carrot tree` to visualize the dependency graph, and `carrot metadata` to emit machine-readable JSON for editors and tooling.
 - **Publishing and searching**: store credentials outside your repository with `carrot login <token>` (or set `CARROT_REGISTRY_TOKEN` in CI), then use `carrot publish`, `carrot yank <name>@<version> [--undo]`, and `carrot search <query>`.
+
+Publishing can be exercised against a local registry directory. A dry run checks package metadata and the archive
+without credentials; a real publish uses a token and writes the archive and index there:
+
+```console
+$ carrot publish --dry-run
+$ carrot publish --registry ./registry --token "$CARROT_REGISTRY_TOKEN"
+$ carrot search colors --registry ./registry
+```
+
+The package tools guide in the [CLI reference](/reference/cli/#packages-and-dependencies) lists the available registry
+commands and options.
