@@ -155,6 +155,10 @@ fn main() {
             link.arg("/nologo")
             link.arg(object_name)
             link.arg("/Fe:carrot_test_linked.exe")
+            link.arg("/link")
+            link.arg("/ENTRY:main")
+            link.arg("/SUBSYSTEM:CONSOLE")
+            link.arg("/NODEFAULTLIB")
         } else {
             link.arg(object_name)
             link.arg("-o")
