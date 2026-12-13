@@ -69,12 +69,13 @@ fn main() {
     let module_name = CString.from("carrot_test")
     let func_name = CString.from("main")
     let block_name = CString.from("entry")
-    let triple = unsafe { LLVMGetDefaultTargetTriple() }
     let object_name = if target.os == Os.Windows { "carrot_test_object.obj" } else { "carrot_test_object.o" }
     let executable_name = if target.os == Os.Windows { "carrot_test_linked.exe" } else { "./carrot_test_linked" }
 
     unsafe {
-        eprintln("llvm test: start")
+        eprintln("llvm test: entered main")
+        let triple = LLVMGetDefaultTargetTriple()
+        eprintln("llvm test: got default triple")
         if target.arch == target.Arch.X86_64 {
             LLVMInitializeX86TargetInfo()
             LLVMInitializeX86Target()
