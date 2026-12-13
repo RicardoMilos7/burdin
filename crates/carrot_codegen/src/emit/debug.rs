@@ -519,12 +519,15 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 )
                 .as_type()
         };
+        // A niche layout (`enum_niche`) has no tag word: the pointer is the payload, at offset 0.
+        let niche = self.enum_niche(adt.id).is_some();
         let tag_ty = self.debug_basic("i32", 32, DW_ATE_SIGNED);
         let tag = {
             let db = self.debug.as_ref().expect("debug info is on");
             db.builder.create_member_type(scope, "tag", file, 0, 32, 32, 0, DIFlagsConstants::ZERO, tag_ty)
         };
-        let payload_offset = 4u64.div_ceil(u64::from(payload_align.max(1))) * u64::from(payload_align.max(1));
+        let payload_offset =
+            if niche { 0 } else { 4u64.div_ceil(u64::from(payload_align.max(1))) * u64::from(payload_align.max(1)) };
         let payload = {
             let db = self.debug.as_ref().expect("debug info is on");
             db.builder.create_member_type(
@@ -541,6 +544,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         };
         let total = payload_offset + payload_size;
         let total = total.div_ceil(u64::from(payload_align.max(1))) * u64::from(payload_align.max(1));
+        let members = if niche { vec![payload.as_type()] } else { vec![tag.as_type(), payload.as_type()] };
         let db = self.debug.as_ref().expect("debug info is on");
         db.builder
             .create_struct_type(
@@ -552,7 +556,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 payload_align.max(1) * 8,
                 DIFlagsConstants::ZERO,
                 None,
-                &[tag.as_type(), payload.as_type()],
+                &members,
                 0,
                 None,
                 "",

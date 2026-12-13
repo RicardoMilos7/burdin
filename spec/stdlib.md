@@ -2808,15 +2808,40 @@ issue are `Hash` for `str`/`String`/`List`/`Map`, `Default` for `List`/`Deque`/`
 `std.task` and `std.thread` are specified in [`tasks.md`](tasks.md); this is the surface.
 
 ```
-fn task.spawn<T, F: FnOnce(): T>(own f: F): JoinHandle<T>
+fn task.spawn<T: Send, F: FnOnce(): T + Send>(own f: F): JoinHandle<T>
 fn task.scope<R, F: FnMut(Scope): R>(own f: F): R
 fn task.yield()
 fn task.set_workers(count: usize)
-JoinHandle<T> { fn join(own self): T; fn is_finished(self): bool }      // Drop detaches an unjoined task
-Scope { fn spawn<F: FnMut(): ()>(self, own f: F) }                       // the closure may borrow; see TK7
-fn thread.spawn<T, F: FnOnce(): T>(own f: F): Thread<T>
+fn task.workers(): usize
+JoinHandle<T> {
+    fn join(own self): T
+    fn try_join(&mut self): Option<T>
+    fn join_timeout(&mut self, timeout: Duration): Option<T>
+    fn is_finished(&self): bool
+}                                                                        // Drop detaches an unjoined task
+Scope { fn spawn<F: FnMut(): () + Send>(&self, own f: F) }               // the closure may borrow; see TK7
+fn thread.spawn<T: Send, F: FnOnce(): T + Send>(own f: F): Thread<T>
+fn thread.scope<R, F: FnMut(Scope): R>(own f: F): R
+fn thread.pool(workers: usize): ThreadPool
+fn thread.available_parallelism(): usize
 fn thread.yield_now()
-Thread<T> { fn join(own self): T; fn is_finished(self): bool }          // Drop detaches an unjoined thread
+Thread<T> {
+    fn join(own self): T
+    fn try_join(&mut self): Option<T>
+    fn join_timeout(&mut self, timeout: Duration): Option<T>
+    fn is_finished(&self): bool
+}                                                                        // Drop detaches an unjoined thread
+thread.Scope { fn spawn<F: FnMut(): () + Send>(&self, own f: F) }        // the closure may borrow; see TK13
+ThreadPool {
+    fn new(workers: usize): ThreadPool
+    fn workers(&self): usize
+    fn submit<T: Send, F: FnOnce(): T + Send>(&self, own f: F): Thread<T>
+    fn scope<R, F: FnMut(PoolScope): R>(&self, own f: F): R
+    fn map<T: Sync, U: Send, F: Fn(&T): U + Send + Sync>(&self, items: &List<T>, f: F): List<U>
+    fn for_each<T: Sync, F: Fn(&T) + Send + Sync>(&self, items: &List<T>, f: F)
+    fn shutdown(own self)
+}                                                                        // Drop shuts down and joins workers; see TK14
+PoolScope { fn spawn<F: FnMut(): () + Send>(&self, own f: F) }
 ```
 
 Tests: `std/src/task.ct`, `s2_tasks/unit/src/thread_spawn`, and the rest of the

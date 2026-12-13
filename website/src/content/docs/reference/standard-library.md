@@ -7,6 +7,9 @@ The standard library is written in Carrot and ships with the compiler. Most of i
 core types (`String`, `List`, `Map`, `Option`, `Result`) and the output functions are part of every program. Names that
 live in a module are reached through it, as in `fs.read_to_string` or `time.now()`.
 
+`fs.read` reads a whole file as bytes. Inside a task, its open, reads, and close run together on the I/O helper pool,
+so the task parks once for the operation. The file size is a hint; reading continues to EOF if the file grows.
+
 The full names and signatures are in the
 [standard library specification](https://github.com/RicardoMilos7/burdin/blob/main/spec/stdlib.md). This page is the map:
 what each area is for, and the type to start with.
@@ -136,8 +139,10 @@ TCP sockets and their addresses. Inside a task, socket operations wait without b
 
 ## Tasks, channels, and shared state
 
-- **Tasks and threads.** `task.spawn` and `task.scope` run work on the task pool; `thread.spawn` starts a thread for
-  blocking calls.
+- **Tasks and threads.** `task.spawn`, `task.scope`, and `task.workers` run work on the task pool; `thread.spawn`,
+  `thread.scope`, `thread.pool` (`ThreadPool` with `submit`, `scope`, `map`, `for_each`), and
+  `thread.available_parallelism` manage OS threads for blocking work. Both `JoinHandle` and `Thread` support `join`,
+  `try_join`, and `join_timeout`.
 - **Channels.** `Channel<T>` with `send` (which returns `Result<(), T>`), `recv`, and `select` over several channels.
 - **Parallel iteration.** `par_iter()` and related methods on a list run a `map`, `filter`, or `fold` pipeline on the
   task pool. See [concurrency](/guide/concurrency/).

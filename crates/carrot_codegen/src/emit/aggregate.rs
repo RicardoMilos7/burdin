@@ -161,10 +161,14 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let slot = self.alloca(et.into(), "variant")?;
         // The slot starts zeroed, so a variant without fields (and its padding) is deterministic.
         self.builder.build_store(slot, et.const_zero()).map_err(llvm_err)?;
-        let tag_ptr = self.builder.build_struct_gep(et, slot, 0, "").map_err(llvm_err)?;
-        self.builder.build_store(tag_ptr, self.cx.i32_type().const_int(index as u64, false)).map_err(llvm_err)?;
+        // A niche layout has no tag word: the zeroed slot already reads as the unit variant (null), and the
+        // payload store below writes the pointer that reads as the payload variant.
+        if self.enum_niche(a.id).is_none() {
+            let tag_ptr = self.builder.build_struct_gep(et, slot, 0, "").map_err(llvm_err)?;
+            self.builder.build_store(tag_ptr, self.cx.i32_type().const_int(index as u64, false)).map_err(llvm_err)?;
+        }
         if values.iter().any(|(_, _, fty)| self.llvm_ty(fty).is_some()) {
-            let payload = self.builder.build_struct_gep(et, slot, 1, "").map_err(llvm_err)?;
+            let payload = self.enum_payload_ptr(slot, a.id)?;
             let vt = self.variant_ty(a.id, index);
             for (i, v, fty) in values {
                 if self.llvm_ty(&fty).is_some() {
@@ -190,6 +194,20 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let et = self.enum_ty(a.id);
         let slot = self.alloca(et.into(), "option.out")?;
         self.builder.build_store(slot, et.const_zero()).map_err(llvm_err)?;
+        if self.enum_niche(a.id).is_some() {
+            // The pointer is the tag: `None` must read as null, so an absent payload stores null, not the
+            // scratch's leftover bits.
+            if self.llvm_ty(&inner).is_some() {
+                let payload = self.builder.build_extract_value(scratch, 1, "payload").map_err(llvm_err)?;
+                let null = self.cx.ptr_type(inkwell::AddressSpace::default()).const_null();
+                let chosen = self.builder.build_select(tag, payload, null.into(), "option.niche").map_err(llvm_err)?;
+                let pl = self.enum_payload_ptr(slot, a.id)?;
+                let vt = self.variant_ty(a.id, 1);
+                let p = self.builder.build_struct_gep(vt, pl, 0, "").map_err(llvm_err)?;
+                self.builder.build_store(p, chosen).map_err(llvm_err)?;
+            }
+            return self.builder.build_load(et, slot, "").map_err(llvm_err);
+        }
         let tag_ptr = self.builder.build_struct_gep(et, slot, 0, "").map_err(llvm_err)?;
         let wide = self.builder.build_int_z_extend(tag, self.cx.i32_type(), "").map_err(llvm_err)?;
         self.builder.build_store(tag_ptr, wide).map_err(llvm_err)?;

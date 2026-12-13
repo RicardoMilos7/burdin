@@ -307,14 +307,65 @@ priv fn expire_timers(r: CPtr<Reactor>) {
         __mutex_unlock((*r).lock)
         while !due.is_null() {
             let next = (*due).next
-            if (*due).fd >= 0 {
-                __io_unwatch((*r).io, (*due).fd)
+            let fd = (*due).fd
+            let waiter = (*due).waiter
+            if fd >= 0 {
+                __io_unwatch((*r).io, fd)
             }
             sched_lock()
-            waiter_notify((*due).waiter)
+            if fd == -2 {
+                (*due).kind = 1
+            }
+            waiter_notify(waiter)
             sched_unlock()
             due = next
         }
+    }
+}
+
+/// Arms a reactor timer that notifies `w` at `deadline` (nanoseconds on the monotonic clock).
+/// Returns an opaque handle that must be released with `cancel_waiter_timer` after `waiter_block(w)` returns.
+/// The caller must hold `sched_lock`.
+priv fn arm_waiter_timer(w: CPtr<Waiter>, deadline: u64): CPtr<u8> {
+    unsafe {
+        let r = reactor()
+        let wait = __alloc(Wait.size(), 8) as CPtr<Wait>
+        (*wait).next = CPtr.null()
+        (*wait).waiter = w
+        (*wait).fd = -2
+        (*wait).kind = 0
+        (*wait).timer = CPtr.null()
+        (*wait).claimed = 0
+        timer_add(r, wait, deadline)
+        wait as CPtr<u8>
+    }
+}
+
+/// Cancels a timer armed by `arm_waiter_timer` and waits for any in-flight expiry notification to finish,
+/// so the caller may safely free the `Waiter` afterward. Must be called without holding `sched_lock`.
+priv fn cancel_waiter_timer(handle: CPtr<u8>) {
+    unsafe {
+        let r = reactor()
+        let wait = handle as CPtr<Wait>
+        __mutex_lock((*r).lock)
+        if (*wait).claimed == 0 {
+            (*wait).claimed = 4
+            timer_unlink(r, wait)
+            __mutex_unlock((*r).lock)
+            __dealloc(handle, Wait.size(), 8)
+            return
+        }
+        __mutex_unlock((*r).lock)
+        loop {
+            sched_lock()
+            let done = (*wait).kind == 1
+            sched_unlock()
+            if done {
+                break
+            }
+            __thread_yield()
+        }
+        __dealloc(handle, Wait.size(), 8)
     }
 }
 

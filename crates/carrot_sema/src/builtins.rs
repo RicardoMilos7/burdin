@@ -17,6 +17,7 @@ pub(crate) fn builtin(name: &str) -> Option<Builtin> {
         "__file_read" => Builtin::FileRead,
         "__file_write" => Builtin::FileWrite,
         "__file_seek" => Builtin::FileSeek,
+        "__file_size" => Builtin::FileSize,
         "__file_sync" => Builtin::FileSync,
         "__file_set_len" => Builtin::FileSetLen,
         "__file_close" => Builtin::FileClose,
@@ -219,7 +220,7 @@ pub(crate) fn builtin_sig(b: Builtin, globals: &Globals) -> Signature {
         Builtin::WriteFile => globals.result_ty(Ty::Unit, os_code()),
         Builtin::FileOpen => globals.result_ty(Ty::Int(IntTy::I32), os_code()),
         Builtin::FileRead | Builtin::FileWrite => globals.result_ty(Ty::Int(IntTy::Usize), os_code()),
-        Builtin::FileSeek => globals.result_ty(Ty::Int(IntTy::I64), os_code()),
+        Builtin::FileSeek | Builtin::FileSize => globals.result_ty(Ty::Int(IntTy::I64), os_code()),
         Builtin::FileSync | Builtin::FileSetLen | Builtin::FileClose => globals.result_ty(Ty::Unit, os_code()),
         Builtin::StdinReadLine => globals.result_ty(globals.option_ty(Ty::String), os_code()),
         Builtin::StdinReadToString => globals.result_ty(Ty::String, os_code()),
@@ -404,7 +405,7 @@ pub(crate) fn builtin_sig(b: Builtin, globals: &Globals) -> Signature {
             ParamSig::plain(Ty::Int(IntTy::I64)),
             ParamSig::plain(Ty::Int(IntTy::I32)),
         ],
-        Builtin::FileSync | Builtin::FileClose => vec![ParamSig::plain(Ty::Int(IntTy::I32))],
+        Builtin::FileSync | Builtin::FileClose | Builtin::FileSize => vec![ParamSig::plain(Ty::Int(IntTy::I32))],
         Builtin::FileSetLen => {
             vec![ParamSig::plain(Ty::Int(IntTy::I32)), ParamSig::plain(Ty::Int(IntTy::U64))]
         }
@@ -814,6 +815,7 @@ mod tests {
             ("__file_read", Builtin::FileRead),
             ("__file_write", Builtin::FileWrite),
             ("__file_seek", Builtin::FileSeek),
+            ("__file_size", Builtin::FileSize),
             ("__file_sync", Builtin::FileSync),
             ("__file_set_len", Builtin::FileSetLen),
             ("__file_close", Builtin::FileClose),
@@ -845,6 +847,11 @@ mod tests {
         assert_eq!(seek.params.len(), 3);
         assert_eq!(seek.params[1].ty, Ty::Int(IntTy::I64));
         assert_eq!(g.result_parts(&seek.ret), Some((Ty::Int(IntTy::I64), error.clone())));
+
+        let (size, g) = sig_of(Builtin::FileSize);
+        assert_eq!(size.params.len(), 1);
+        assert_eq!(size.params[0].ty, Ty::Int(IntTy::I32));
+        assert_eq!(g.result_parts(&size.ret), Some((Ty::Int(IntTy::I64), error.clone())));
 
         for b in [Builtin::FileSync, Builtin::FileSetLen, Builtin::FileClose] {
             let (sig, g) = sig_of(b);

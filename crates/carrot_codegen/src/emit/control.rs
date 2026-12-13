@@ -5,7 +5,7 @@ use super::place::is_lvalue;
 use super::{Codegen, GenResult, LoopTargets, Mode, llvm_err};
 use carrot_tir::{self as tir, Pat, Ty};
 use inkwell::basic_block::BasicBlock;
-use inkwell::values::BasicValueEnum;
+use inkwell::values::{BasicValueEnum, PointerValue};
 use inkwell::{AddressSpace, IntPredicate};
 
 impl<'ctx, 'a> Codegen<'ctx, 'a> {
@@ -335,11 +335,48 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             None => None,
         };
         let merge = self.new_block("match.end");
-        for arm in arms {
-            let arm_bb = self.new_block("match.arm");
-            let next = self.new_block("match.next");
-            let ok = self.pat_test(&arm.pat, place, &scrutinee.ty)?;
-            self.builder.build_conditional_branch(ok, arm_bb, next).map_err(llvm_err)?;
+        // Dense variant dispatch (issue #1415): when every arm is an unguarded variant pattern whose payload
+        // subpatterns only bind or ignore, or a single wildcard/binding default, dispatch on the tag with one
+        // `switch` instead of a compare per arm. The drop and compare glue below already dispatch this way;
+        // the general path stays for guards and subpattern tests, which must read the payload only on a tag hit.
+        let dispatch = self.variant_dispatch(arms, place, &scrutinee.ty);
+        let mut arm_blocks: Vec<BasicBlock<'ctx>> = Vec::new();
+        if let Some((enum_id, variants)) = &dispatch {
+            let entry_bb = self.builder.get_insert_block().expect("a block is open");
+            for _ in arms {
+                arm_blocks.push(self.new_block("match.arm"));
+            }
+            let default_bb = match variants.iter().position(|v| v.is_none()) {
+                Some(default) => arm_blocks[default],
+                None => {
+                    let bb = self.new_block("match.unreachable");
+                    self.builder.position_at_end(bb);
+                    self.builder.build_unreachable().map_err(llvm_err)?;
+                    bb
+                }
+            };
+            // The unreachable default was terminated above; the tag load and switch belong in the block the
+            // match started in.
+            self.builder.position_at_end(entry_bb);
+            let ptr = place.expect("a dispatched enum has storage");
+            let i32_ty = self.cx.i32_type();
+            let tag = self.load_tag(ptr, *enum_id)?;
+            let cases: Vec<_> = variants
+                .iter()
+                .enumerate()
+                .filter_map(|(arm, v)| v.map(|index| (i32_ty.const_int(index as u64, false), arm_blocks[arm])))
+                .collect();
+            self.builder.build_switch(tag, default_bb, &cases).map_err(llvm_err)?;
+        }
+        for (arm_index, arm) in arms.iter().enumerate() {
+            let arm_bb = if dispatch.is_some() { arm_blocks[arm_index] } else { self.new_block("match.arm") };
+            let next = if dispatch.is_some() { None } else { Some(self.new_block("match.next")) };
+            if dispatch.is_none() {
+                let ok = self.pat_test(&arm.pat, place, &scrutinee.ty)?;
+                self.builder
+                    .build_conditional_branch(ok, arm_bb, next.expect("the compare chain has a next block"))
+                    .map_err(llvm_err)?;
+            }
             self.builder.position_at_end(arm_bb);
             self.scopes.push(Vec::new());
             self.pat_bind(&arm.pat, place, &scrutinee.ty, base.as_ref(), &mut Vec::new())?;
@@ -366,7 +403,9 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                         self.set_initialized(*root, &full);
                     }
                 }
-                self.builder.build_unconditional_branch(next).map_err(llvm_err)?;
+                self.builder
+                    .build_unconditional_branch(next.expect("a guarded arm is never dispatched by switch"))
+                    .map_err(llvm_err)?;
                 self.builder.position_at_end(body_bb);
             }
             let v = self.expr_mode(&arm.body, Mode::Move)?;
@@ -377,15 +416,58 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 self.builder.build_store(slot, v).map_err(llvm_err)?;
             }
             self.builder.build_unconditional_branch(merge).map_err(llvm_err)?;
-            self.builder.position_at_end(next);
+            if let Some(next) = next {
+                self.builder.position_at_end(next);
+            }
         }
         // The checker proved the arms exhaustive.
-        self.builder.build_unreachable().map_err(llvm_err)?;
+        if dispatch.is_none() {
+            self.builder.build_unreachable().map_err(llvm_err)?;
+        }
         self.builder.position_at_end(merge);
         match (result, self.llvm_ty(ty)) {
             (Some(slot), Some(t)) => Ok(Some(self.builder.build_load(t, slot, "").map_err(llvm_err)?)),
             _ => Ok(None),
         }
+    }
+
+    /// The switch dispatch for a `match` on an enum (issue #1415): `Some((enum id, per-arm variant index))`,
+    /// with `None` for the single wildcard/binding default arm, when every arm is unguarded and every payload
+    /// subpattern only binds or ignores. `None` (fall back to the compare chain) otherwise, and when the arms
+    /// neither cover every variant nor have a default.
+    fn variant_dispatch(
+        &self,
+        arms: &[tir::Arm],
+        place: Option<PointerValue<'ctx>>,
+        ty: &Ty,
+    ) -> Option<(usize, Vec<Option<usize>>)> {
+        let Ty::Enum(def) = ty else { return None };
+        place?;
+        let variant_count = self.program.enums[def.id].variants.len();
+        let mut seen = vec![false; variant_count];
+        let mut per_arm = Vec::with_capacity(arms.len());
+        let mut default_seen = false;
+        for arm in arms {
+            if arm.guard.is_some() {
+                return None;
+            }
+            match &arm.pat {
+                Pat::Variant(index, subs) if subs.iter().all(|s| matches!(s, Pat::Wild | Pat::Binding(..))) => {
+                    let index = *index;
+                    if index >= variant_count || seen[index] {
+                        return None;
+                    }
+                    seen[index] = true;
+                    per_arm.push(Some(index));
+                }
+                Pat::Wild | Pat::Binding(..) if !default_seen => {
+                    default_seen = true;
+                    per_arm.push(None);
+                }
+                _ => return None,
+            }
+        }
+        if default_seen || seen.iter().all(|covered| *covered) { Some((def.id, per_arm)) } else { None }
     }
 
     /// `for pattern in array`: binds each element in order.

@@ -5,6 +5,11 @@
   * bounds-check elision (issue #428): a loop over `0..xs.len()` and a constant index need no check, while an
     out-of-range index still panics;
   * glue deduplication (issue #426): two same-shaped types share one drop-glue function;
+  * wide-enum dispatch and drops (issue #1415): an unguarded `match` whose arms bind or ignore variant payloads
+    dispatches on the tag with one `switch` (not a compare chain), and an enum's per-variant drop switch is
+    generated once in its drop-glue function and called from drop sites, not inlined at each site;
+  * the `Option<Heap<T>>` niche (issue #1415): a two-variant enum with one unit variant and one plain-`Heap`
+    variant is a single pointer (null reads as the unit variant), so `Option<Heap<T>>` is 8 bytes, not 16;
   * large arrays (issue #1156): 64 KiB arrays build in linear memory and run, as constants (`static`, `const`,
     `embed`: a literal is one constant, not one `insertvalue` per element) and as values that are copied, passed by
     value, returned, chosen by `if`, kept in a struct field, and returned through a closure and an `any` method.
@@ -161,6 +166,124 @@ with harness.temporary_dir("carrot-opt-") as work:
         print(f"glue fixture executable: {size} bytes, 1 shared drop-glue function for 2 types")
     else:
         add_problem(f"carrot build glue.ct: {harness.text(built.stderr).rstrip(chr(10))}")
+
+    # --- Drop glue is not shared across payload types (issue #1415) ----------------
+    # `Option<Alpha>` and `Option<Beta>` both keyed as `clone.Option` under the old structural key, so the
+    # second instantiation's drop ran the first's Drop impl. Drop keys are field-based instead.
+    harness.write_text(
+        work / "dropglue.ct",
+        "struct Alpha {\n"
+        "    id: i32,\n"
+        "}\n"
+        "Alpha: Drop {\n"
+        "    fn drop(&mut self) {\n"
+        '        println("drop Alpha({})", self.id)\n'
+        "    }\n"
+        "}\n"
+        "struct Beta {\n"
+        "    id: i32,\n"
+        "}\n"
+        "Beta: Drop {\n"
+        "    fn drop(&mut self) {\n"
+        '        println("drop Beta({})", self.id)\n'
+        "    }\n"
+        "}\n"
+        "fn main() {\n"
+        "    let b = Option.Some(Beta { id: 2 })\n"
+        "    let a = Option.Some(Alpha { id: 1 })\n"
+        '    println("end {a.is_some()} {b.is_some()}")\n'
+        "}\n",
+    )
+    built = harness.run([carrot, "build", "dropglue.ct", "-o", "dropglue"], cwd=work)
+    checks += 1
+    if built.returncode == 0:
+        ran = harness.run([harness.executable_in(work, "dropglue")], cwd=work)
+        output = harness.text(ran.stdout).rstrip("\n")
+        expected = "end true true\ndrop Alpha(1)\ndrop Beta(2)"
+        if output != expected:
+            add_problem(f"drop-glue sharing changed the output: '{output}', expected '{expected}'")
+    else:
+        add_problem(f"carrot build dropglue.ct: {harness.text(built.stderr).rstrip(chr(10))}")
+
+    # --- Wide-enum dispatch and outlined enum drops (issue #1415) ------------------
+    wide_variants = 64
+    enum_lines = ["enum Wide {"]
+    arm_lines = []
+    for i in range(wide_variants):
+        if i % 2 == 0:
+            enum_lines.append(f"    V{i}(i32)")
+            arm_lines.append(f"        Wide.V{i}(x) => x as i64,")
+        else:
+            enum_lines.append(f"    V{i}(String)")
+            arm_lines.append(f"        Wide.V{i}(x) => x.len() as i64,")
+    enum_lines.append("}")
+    wide_src = "\n".join(enum_lines) + "\nfn describe(e: &Wide): i64 {\n    match *e {\n" + "\n".join(arm_lines) + "\n    }\n}\n"
+    wide_src += (
+        "fn main() {\n"
+        '    let a = Wide.V1(String.from("abcd"))\n'
+        "    let b = Wide.V2(5)\n"
+        '    let c = Wide.V3(String.from("xy"))\n'
+        '    println("{describe(&a) + describe(&b) + describe(&c)}")\n'
+        "}\n"
+    )
+    harness.write_text(work / "wide.ct", wide_src)
+    built = harness.run([carrot, "build", "wide.ct", "--emit-ir", "wide.ll", "-o", "wide"], cwd=work)
+    if built.returncode == 0:
+        ir = harness.text(harness.read_bytes(work / "wide.ll"))
+        functions = [chunk for chunk in ir.split("\ndefine ") if "@carrot.describe(" in chunk or "@carrot.main(" in chunk or "@carrot.drop" in chunk]
+        describe = next((f for f in functions if "@carrot.describe(" in f), "")
+        checks += 1
+        if "switch i32" not in describe or "icmp eq i32 %tag" in describe:
+            add_problem("wide match: describe does not dispatch on the tag with one switch (compare chain found)")
+        enum_drops = [f for f in functions if "enum.drop" in f]
+        main_fn = next((f for f in functions if "@carrot.main(" in f), "")
+        checks += 1
+        if len(enum_drops) != 1 or "enum.drop" in main_fn:
+            add_problem(
+                f"wide enum drop: expected the per-variant drop switch in exactly one glue function and none "
+                f"inlined in main, found {len(enum_drops)} glue functions and main={'enum.drop' in main_fn}"
+            )
+        checks += 1
+        ran = harness.run([harness.executable_in(work, "wide")], cwd=work)
+        output = harness.text(ran.stdout).rstrip("\n")
+        if output != "11":
+            add_problem(f"wide-enum fixture changed the output: '{output}', expected '11'")
+    else:
+        add_problem(f"carrot build wide.ct: {harness.text(built.stderr).rstrip(chr(10))}")
+
+    # --- The Option<Heap<T>> niche (issue #1415) -----------------------------------
+    harness.write_text(
+        work / "niche.ct",
+        "struct Slot {\n"
+        "    v: Option<Heap<i32>>\n"
+        "}\n"
+        "fn score(slot: &Slot): i32 {\n"
+        "    match slot.v {\n"
+        "        Option.Some(h) => (*h).clone(),\n"
+        "        Option.None => 2,\n"
+        "    }\n"
+        "}\n"
+        "fn main() {\n"
+        "    let some = Slot { v: Option.Some(Heap.new(3)) }\n"
+        "    let none = Slot { v: Option.None }\n"
+        "    let cloned = Slot { v: some.v.clone() }\n"
+        '    println("{score(&some) + score(&none) + score(&cloned)}")\n'
+        "}\n",
+    )
+    built = harness.run([carrot, "build", "niche.ct", "--emit-ir", "niche.ll", "-o", "niche"], cwd=work)
+    if built.returncode == 0:
+        ir = harness.text(harness.read_bytes(work / "niche.ll"))
+        main_fn = next((c for c in ir.split("\ndefine ") if "@carrot.main(" in c), "")
+        checks += 1
+        if "alloca { { ptr } }" not in main_fn or "{ i32, [1 x i64] }" in main_fn:
+            add_problem("niche: Option<Heap<i32>> is not laid out as a single pointer (expected alloca { { ptr } })")
+        checks += 1
+        ran = harness.run([harness.executable_in(work, "niche")], cwd=work)
+        output = harness.text(ran.stdout).rstrip("\n")
+        if output != "8":
+            add_problem(f"niche fixture changed the output: '{output}', expected '8' (3 + 2 + 3)")
+    else:
+        add_problem(f"carrot build niche.ct: {harness.text(built.stderr).rstrip(chr(10))}")
 
     # --- Large constant arrays (issue #1156) ---------------------------------------
     harness.write_text(
