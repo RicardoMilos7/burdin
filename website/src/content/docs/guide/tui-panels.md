@@ -22,4 +22,4 @@ A `Shadow` draws on the exposed part of an offset rectangle, clipped to the buff
 
 A `Scrollbar` can occupy any edge. Set a `ScrollbarState` with content length, viewport length, and position in matching units. Render it after the content and copy the rendered list or table offset into its position. Customize the track, thumb, and optional end caps with `ScrollbarSymbols` or the individual symbol and style methods. The default has no end caps; `ScrollbarSymbols.arrows(orientation)` supplies them. A zero content or viewport length draws nothing.
 
-See the [panel example](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/panels.ct) for a complete buffer rendering, and [terminal widgets](/guide/tui-widgets/) for selection and scrolling.
+See the [panel example](https://github.com/RicardoMilos7/carrot/blob/main/packages/tui/examples/panels.ct) for a complete buffer rendering, and [terminal widgets](/guide/tui-widgets/) for selection and scrolling.

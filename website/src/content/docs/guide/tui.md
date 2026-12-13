@@ -78,9 +78,9 @@ fn main(): Result<()> {
 The event stream also carries changes in viewport size. Each call to
 `draw_on` reads the new dimensions before running the drawing closure.
 See [terminal input and events](/guide/tui-terminal/) for ticks, worker
-messages and mouse input. The [counter example](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/counter.ct)
+messages and mouse input. The [counter example](https://github.com/RicardoMilos7/carrot/blob/main/packages/tui/examples/counter.ct)
 redraws on keyboard input, timer ticks and messages from a worker. Try the
-[interactive explorer](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/explorer.ct)
+[interactive explorer](https://github.com/RicardoMilos7/carrot/blob/main/packages/tui/examples/explorer.ct)
 to navigate a reusable list with arrow keys or a mouse wheel.
 
 ## Choose a viewport
@@ -119,7 +119,7 @@ function. An error leaves the last completed frame intact.
 
 Continue with [buffers and styles](/guide/terminal-buffers/),
 [text and widgets](/guide/tui-widgets/) or [charts and calendars](/guide/tui-charts/).
-The [examples directory](https://github.com/RicardoMilos7/burdin/tree/main/packages/tui/examples)
+The [examples directory](https://github.com/RicardoMilos7/carrot/tree/main/packages/tui/examples)
 has runnable programs for each topic.
 
 ## Explore the library

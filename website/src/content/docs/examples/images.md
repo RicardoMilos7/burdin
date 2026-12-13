@@ -8,14 +8,14 @@ processing operations. It supports PNG, baseline JPEG, GIF (including animations
 PNM (P1–P7), and baseline TIFF.
 
 Runnable example packages live in
-[`packages/images/examples/`](https://github.com/RicardoMilos7/burdin/tree/main/packages/images/examples):
+[`packages/images/examples/`](https://github.com/RicardoMilos7/carrot/tree/main/packages/images/examples):
 
-- [`basic_processing`](https://github.com/RicardoMilos7/burdin/tree/main/packages/images/examples/basic_processing) —
+- [`basic_processing`](https://github.com/RicardoMilos7/carrot/tree/main/packages/images/examples/basic_processing) —
   create an image, draw rectangles, crop, resize with `Filter.Bilinear`, convert to grayscale, and encode to PNG and
   JPEG.
-- [`format_converter`](https://github.com/RicardoMilos7/burdin/tree/main/packages/images/examples/format_converter) —
+- [`format_converter`](https://github.com/RicardoMilos7/carrot/tree/main/packages/images/examples/format_converter) —
   detect formats from magic bytes and round-trip an image through PNG, QOI, BMP, PNM, TIFF, ICO, and lossless WebP.
-- [`gif_animation`](https://github.com/RicardoMilos7/burdin/tree/main/packages/images/examples/gif_animation) —
+- [`gif_animation`](https://github.com/RicardoMilos7/carrot/tree/main/packages/images/examples/gif_animation) —
   construct a multi-frame `GifAnimation` with per-frame delays and transparency, encode it, and decode the frames back.
 
 ## Create, resize, and encode an image

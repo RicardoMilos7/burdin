@@ -27,4 +27,4 @@ $ carrot run binary-tree.ct
 - `eval` takes `&Expr`, so `eval(&*a)` borrows the child inside its box: `*a` is the child, and `&` borrows it.
 - `show` builds a `String` with interpolation, and it calls itself for each child. See [enums and match](/guide/enums-and-match/).
 
-The source is in the repository at [`website/examples/binary-tree.ct`](https://github.com/RicardoMilos7/burdin/blob/main/website/examples/binary-tree.ct). The checker compares its output with the compiler every time the site is checked.
+The source is in the repository at [`website/examples/binary-tree.ct`](https://github.com/RicardoMilos7/carrot/blob/main/website/examples/binary-tree.ct). The checker compares its output with the compiler every time the site is checked.

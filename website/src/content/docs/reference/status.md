@@ -35,7 +35,7 @@ release builds on every change.
 | Other systems and 32-bit targets | Not supported |
 
 The full matrix, with the test behind each row, is in
-[`docs/platform-support.md`](https://github.com/RicardoMilos7/burdin/blob/main/docs/platform-support.md).
+[`docs/platform-support.md`](https://github.com/RicardoMilos7/carrot/blob/main/docs/platform-support.md).
 
 ## Known limitations
 
@@ -73,5 +73,5 @@ The full matrix, with the test behind each row, is in
 ## Reporting a problem
 
 A problem with a program, a message, or a missing feature is worth reporting in the
-[issue tracker](https://github.com/RicardoMilos7/burdin/issues). Include the smallest program that shows the problem, the
+[issue tracker](https://github.com/RicardoMilos7/carrot/issues). Include the smallest program that shows the problem, the
 `carrot --version` output, and the platform.

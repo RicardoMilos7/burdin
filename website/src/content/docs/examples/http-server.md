@@ -8,14 +8,14 @@ intentionally small: it handles connections, HTTP/1.1 framing, limits, graceful 
 wrappers without imposing a web framework.
 
 Runnable example packages covering every server feature live in
-[`packages/http/examples/`](https://github.com/RicardoMilos7/burdin/tree/main/packages/http/examples):
+[`packages/http/examples/`](https://github.com/RicardoMilos7/carrot/tree/main/packages/http/examples):
 
-- [`bare_server`](https://github.com/RicardoMilos7/burdin/tree/main/packages/http/examples/bare_server) — `Handler`,
+- [`bare_server`](https://github.com/RicardoMilos7/carrot/tree/main/packages/http/examples/bare_server) — `Handler`,
   `ServerConfig`, keep-alive connection reuse, and graceful shutdown via `ShutdownHandle`.
-- [`routing_and_middleware`](https://github.com/RicardoMilos7/burdin/tree/main/packages/http/examples/routing_and_middleware) —
+- [`routing_and_middleware`](https://github.com/RicardoMilos7/carrot/tree/main/packages/http/examples/routing_and_middleware) —
   `Router` (`:param`, `*wildcard`, `query_param`, `404`/`405`), `IntoResponse`, generic zero-boxing middleware
   (`ErrorHandler`, `Timeout`, `Cors`, `RequestLogger`), `POST` body reading, and `413 Payload Too Large` limits.
-- [`streaming_and_upgrade`](https://github.com/RicardoMilos7/burdin/tree/main/packages/http/examples/streaming_and_upgrade) —
+- [`streaming_and_upgrade`](https://github.com/RicardoMilos7/carrot/tree/main/packages/http/examples/streaming_and_upgrade) —
   `ServerResponse.chunked` with trailers, `Expect: 100-continue`, `101 Switching Protocols` upgrade handoff, and
   `parse_request_head` (`ParseMode.Strict` / `ParseMode.Lenient` with request-smuggling rejection).
 

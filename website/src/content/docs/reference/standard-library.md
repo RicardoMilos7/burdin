@@ -11,7 +11,7 @@ live in a module are reached through it, as in `fs.read_to_string` or `time.now(
 so the task parks once for the operation. The file size is a hint; reading continues to EOF if the file grows.
 
 The full names and signatures are in the
-[standard library specification](https://github.com/RicardoMilos7/burdin/blob/main/spec/stdlib.md). This page is the map:
+[standard library specification](https://github.com/RicardoMilos7/carrot/blob/main/spec/stdlib.md). This page is the map:
 what each area is for, and the type to start with.
 
 The generated reference for every item, with search, is available offline: `carrot std` serves it on `127.0.0.1` and
@@ -177,22 +177,22 @@ to a C function is `unsafe`. See [coming from C and C++](/coming-from/c-and-cpp/
 
 Some libraries ship with the compiler. A `use` line loads one, with no entry in `carrot.toml`: `use json`. The official
 packages are `json`, `bincode`, `toml`, `csv`, `yaml`, `xml`, `ini`, `dotenv`, `charset`, `config`, `datetime`, `log`, `msgpack`, `cbor`, `protobuf`, `http`, `tls`, `regex`, `crypto`, `x509`, `args`, `math`, `rand`, `uuid`, `watch`, `collections`, `compress`, `archive`, `tempfile`, `mmap`, `filelock`, `html`, `markdown`, `template`, `tui`, and the database packages `db`, `sqlite`, `postgres`, `mysql`, `mssql`, `redis`, and `mongodb`. Their specifications are in the repository:
-[packages](https://github.com/RicardoMilos7/burdin/blob/main/spec/packages.md),
-[http](https://github.com/RicardoMilos7/burdin/blob/main/spec/http-client.md),
-[crypto](https://github.com/RicardoMilos7/burdin/blob/main/spec/crypto.md),
-[x509](https://github.com/RicardoMilos7/burdin/blob/main/spec/x509.md),
-[args](https://github.com/RicardoMilos7/burdin/blob/main/spec/args.md),
-[math](https://github.com/RicardoMilos7/burdin/blob/main/spec/math.md),
-[bignum](https://github.com/RicardoMilos7/burdin/blob/main/spec/bignum.md),
-[compress](https://github.com/RicardoMilos7/burdin/blob/main/spec/compress.md),
-[archive](https://github.com/RicardoMilos7/burdin/blob/main/spec/archive.md),
-[tempfile](https://github.com/RicardoMilos7/burdin/blob/main/spec/tempfile.md),
-[mmap](https://github.com/RicardoMilos7/burdin/blob/main/spec/mmap.md),
-[filelock](https://github.com/RicardoMilos7/burdin/blob/main/spec/filelock.md),
-[html](https://github.com/RicardoMilos7/burdin/blob/main/spec/html.md),
-[markdown](https://github.com/RicardoMilos7/burdin/blob/main/spec/markdown.md),
-[template](https://github.com/RicardoMilos7/burdin/blob/main/spec/template.md),
-[databases](https://github.com/RicardoMilos7/burdin/blob/main/spec/databases.md), and
-[tls](https://github.com/RicardoMilos7/burdin/blob/main/spec/tls.md).
+[packages](https://github.com/RicardoMilos7/carrot/blob/main/spec/packages.md),
+[http](https://github.com/RicardoMilos7/carrot/blob/main/spec/http-client.md),
+[crypto](https://github.com/RicardoMilos7/carrot/blob/main/spec/crypto.md),
+[x509](https://github.com/RicardoMilos7/carrot/blob/main/spec/x509.md),
+[args](https://github.com/RicardoMilos7/carrot/blob/main/spec/args.md),
+[math](https://github.com/RicardoMilos7/carrot/blob/main/spec/math.md),
+[bignum](https://github.com/RicardoMilos7/carrot/blob/main/spec/bignum.md),
+[compress](https://github.com/RicardoMilos7/carrot/blob/main/spec/compress.md),
+[archive](https://github.com/RicardoMilos7/carrot/blob/main/spec/archive.md),
+[tempfile](https://github.com/RicardoMilos7/carrot/blob/main/spec/tempfile.md),
+[mmap](https://github.com/RicardoMilos7/carrot/blob/main/spec/mmap.md),
+[filelock](https://github.com/RicardoMilos7/carrot/blob/main/spec/filelock.md),
+[html](https://github.com/RicardoMilos7/carrot/blob/main/spec/html.md),
+[markdown](https://github.com/RicardoMilos7/carrot/blob/main/spec/markdown.md),
+[template](https://github.com/RicardoMilos7/carrot/blob/main/spec/template.md),
+[databases](https://github.com/RicardoMilos7/carrot/blob/main/spec/databases.md), and
+[tls](https://github.com/RicardoMilos7/carrot/blob/main/spec/tls.md).
 
-Use [tui](/guide/tui/) for interactive terminal applications. The [package specification](https://github.com/RicardoMilos7/burdin/blob/main/spec/tui.md) describes the layout, rendering and event rules.
+Use [tui](/guide/tui/) for interactive terminal applications. The [package specification](https://github.com/RicardoMilos7/carrot/blob/main/spec/tui.md) describes the layout, rendering and event rules.

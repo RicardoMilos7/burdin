@@ -9,7 +9,7 @@ import Aside from '../../../components/Aside.astro';
 import Steps from '../../../components/Steps.astro';
 
 Choose your operating system below to install Carrot. You can also build the compiler from source.
-The installers fetch a release from the [GitHub repository](https://github.com/RicardoMilos7/burdin). If the repository
+The installers fetch a release from the [GitHub repository](https://github.com/RicardoMilos7/carrot). If the repository
 has no published release yet, use the source build below.
 
 ## Install a release
@@ -20,7 +20,7 @@ has no published release yet, use the source build below.
 Open PowerShell and run:
 
 ```powershell
-irm https://raw.githubusercontent.com/RicardoMilos7/burdin/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/RicardoMilos7/carrot/main/install.ps1 | iex
 ```
 
 The script checks the release's `SHA256SUMS` file, installs `carrot` to `%LOCALAPPDATA%\Programs\carrot\bin`, and adds
@@ -33,7 +33,7 @@ Linking a program also needs the Microsoft C++ build tools. Install **Build Tool
 	<TabItem label="Linux">
 
 ```console
-curl -fsSL https://raw.githubusercontent.com/RicardoMilos7/burdin/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/RicardoMilos7/carrot/main/install.sh | sh
 ```
 
 The script checks the release's checksums, installs into `$HOME/.local/bin`, and adds that folder to your shell's
@@ -45,7 +45,7 @@ Programs are linked with the system C compiler driver, `cc`. On Ubuntu or Debian
 	<TabItem label="macOS">
 
 ```console
-curl -fsSL https://raw.githubusercontent.com/RicardoMilos7/burdin/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/RicardoMilos7/carrot/main/install.sh | sh
 ```
 
 The script installs into `$HOME/.local/bin` and adds that folder to your shell's `PATH` (`~/.zshrc` or
@@ -77,7 +77,7 @@ Building needs three things: the Rust toolchain, LLVM 21 with its development fi
 1. **Get the source.**
 
    ```console
-   $ git clone https://github.com/RicardoMilos7/burdin.git
+   $ git clone https://github.com/RicardoMilos7/carrot.git
    $ cd carrot
    ```
 
@@ -108,7 +108,7 @@ Building needs three things: the Rust toolchain, LLVM 21 with its development fi
 
 <Aside type="tip" title="Which platforms are supported">
 Releases are built for Linux, macOS, and Windows, on x86-64 and arm64. The
-[platform support page](https://github.com/RicardoMilos7/burdin/blob/main/docs/platform-support.md) lists exactly which
+[platform support page](https://github.com/RicardoMilos7/carrot/blob/main/docs/platform-support.md) lists exactly which
 configurations CI tests and the known limitations of each.
 </Aside>
 

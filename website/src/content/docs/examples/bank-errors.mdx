@@ -30,4 +30,4 @@ This program ends with an error on purpose, so it exits with status 1. The lines
 - `fn main(): Result<()>` returns the last error. The program prints it to standard error and exits with status 1, which is what the expected status file records.
 - `&mut self` on `withdraw` and `transfer` changes the ledger in place, and the caller writes `ledger.transfer(...)` on a `let mut` binding. See [ownership](/guide/ownership/).
 
-The source is in the repository at [`website/examples/bank-errors.ct`](https://github.com/RicardoMilos7/burdin/blob/main/website/examples/bank-errors.ct). The checker compares its output with the compiler every time the site is checked.
+The source is in the repository at [`website/examples/bank-errors.ct`](https://github.com/RicardoMilos7/carrot/blob/main/website/examples/bank-errors.ct). The checker compares its output with the compiler every time the site is checked.

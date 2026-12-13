@@ -121,4 +121,4 @@ that write it at once race, and keeping them from doing so is your job inside th
 | `E0251` | A static used where a constant is needed, such as an array length |
 
 The full rules, with their rule numbers and the tests that check them, are in
-[`spec/globals.md`](https://github.com/RicardoMilos7/burdin/blob/main/spec/globals.md).
+[`spec/globals.md`](https://github.com/RicardoMilos7/carrot/blob/main/spec/globals.md).

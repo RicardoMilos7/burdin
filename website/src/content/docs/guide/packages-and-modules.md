@@ -134,7 +134,7 @@ fn main() {
 
 The compiler reads each `use` in your files and loads only the official packages they name. A package you never import
 is not built, checked, or pinned in `carrot.lock`. Writing `json = true` in `carrot.toml`, or running `carrot add json`,
-is an error that points you to `use json`. The [packages reference](https://github.com/RicardoMilos7/burdin/blob/main/spec/packages.md)
+is an error that points you to `use json`. The [packages reference](https://github.com/RicardoMilos7/carrot/blob/main/spec/packages.md)
 describes how the compiler finds official packages and how `carrot.lock` pins them.
 
 The editor helps with them. Typing the start of a package's name offers it (`htt` offers `http`). Accepting a completion
@@ -163,7 +163,7 @@ c-header = "include/greet.h" # optional: a C header of the exported functions
 - A static or shared library must not have a `src/main.ct`. An invalid `[lib]` table is error E0265.
 
 A C program links the artifact like any other library. For a static library on Linux, add `-lm`. The
-[library specification](https://github.com/RicardoMilos7/burdin/blob/main/spec/library.md) lists every rule.
+[library specification](https://github.com/RicardoMilos7/carrot/blob/main/spec/library.md) lists every rule.
 
 ## Features
 
@@ -204,7 +204,7 @@ fn main() {
 
 Because `features` is generated for those packages, a source file named `src/features.ct` is an error in them. Select
 features on the command line with `--features <list>`, `--no-default-features`, and `--all-features`. The
-[packages specification](https://github.com/RicardoMilos7/burdin/blob/main/spec/packages.md) has the exact rules.
+[packages specification](https://github.com/RicardoMilos7/carrot/blob/main/spec/packages.md) has the exact rules.
 
 ## Version requirements
 
@@ -225,7 +225,7 @@ version matches.
 
 `carrot check` type-checks a package without building it, and `carrot build` builds it. Commands accept a package
 directory or a single `.ct` file. In a directory that holds several packages (a *workspace*), `-p <name>` selects one.
-The [workspaces specification](https://github.com/RicardoMilos7/burdin/blob/main/spec/workspaces.md) covers that case.
+The [workspaces specification](https://github.com/RicardoMilos7/carrot/blob/main/spec/workspaces.md) covers that case.
 
 ## Source replacement, updating, and registries
 

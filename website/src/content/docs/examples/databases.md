@@ -17,7 +17,7 @@ The compiler ships database drivers as official packages. A `use` line loads one
 The SQL drivers share the `db` package: the `Connection` interface, `Value`, `Rows`, one error type, and a
 connection pool. The network drivers need no client library, and TLS uses the `tls` package (OpenSSL 3). The
 exact behavior is
-[`spec/databases.md`](https://github.com/RicardoMilos7/burdin/blob/main/spec/databases.md).
+[`spec/databases.md`](https://github.com/RicardoMilos7/carrot/blob/main/spec/databases.md).
 
 ## One interface for SQL
 

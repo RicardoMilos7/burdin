@@ -46,8 +46,8 @@ Run the example in a terminal from a Carrot checkout.
 carrot run packages/tui/examples/diff.ct
 ```
 
-See the [diff example](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/diff.ct)
-and the [buffer and style reference](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/BUFFER.md).
+See the [diff example](https://github.com/RicardoMilos7/carrot/blob/main/packages/tui/examples/diff.ct)
+and the [buffer and style reference](https://github.com/RicardoMilos7/carrot/blob/main/packages/tui/BUFFER.md).
 
 ## Combine surfaces
 

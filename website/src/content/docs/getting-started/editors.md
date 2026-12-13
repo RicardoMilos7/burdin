@@ -108,7 +108,7 @@ The repository includes an official [Agent Skills](https://agentskills.io) packa
 Install it with:
 
 ```console
-$ npx skills add RicardoMilos7/burdin
+$ npx skills add RicardoMilos7/carrot
 ```
 
 Or copy or symlink `skills/carrot` into `~/.agents/skills/carrot` (or `.agents/skills/carrot` inside a project).

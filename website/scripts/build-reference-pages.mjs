@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const docsDir = resolve(root, '..', 'docs');
-const repo = 'https://github.com/RicardoMilos7/burdin/blob/main';
+const repo = 'https://github.com/RicardoMilos7/carrot/blob/main';
 
 /** Rewrites a relative link out of docs/ into one on GitHub, since the page is not in the repository tree. */
 function fixLinks(text) {

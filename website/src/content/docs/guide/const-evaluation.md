@@ -101,7 +101,7 @@ A `for` over `Type.fields` or `Type.variants` is unrolled while compiling: the b
 `item.name`, `item.type_name`, `item.index`, and `item.arity` are literals in each copy. That is how a derive visits every
 field. The rule is syntactic: the iterable is written `Type.fields` or `Type.variants`; to loop over the array at run
 time, bind it first (`let fields = Point.fields`). A `break` or `continue` that leaves an unrolled loop is `E0220`,
-because the copies are not a loop. The [reflection rules](https://github.com/RicardoMilos7/burdin/blob/main/spec/reflection.md)
+because the copies are not a loop. The [reflection rules](https://github.com/RicardoMilos7/carrot/blob/main/spec/reflection.md)
 have the details.
 
 ## Annotations

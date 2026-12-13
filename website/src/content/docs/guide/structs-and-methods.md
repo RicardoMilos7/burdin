@@ -236,5 +236,5 @@ A leading dot is not always allowed:
   spelling, `(1, 2)` and `[1, 2]`.
 
 The rules are the same as for `Point { ... }`, so every check on a struct literal applies here too. The
-[target-typed initializers](https://github.com/RicardoMilos7/burdin/blob/main/spec/target-typing.md) specification lists
+[target-typed initializers](https://github.com/RicardoMilos7/carrot/blob/main/spec/target-typing.md) specification lists
 each rule.

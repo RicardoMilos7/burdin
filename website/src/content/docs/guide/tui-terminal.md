@@ -58,7 +58,7 @@ and bracketed paste. Windows console hosts can supply clipboard text as
 individual key records. A paste event requires the input protocol to supply
 paste boundaries.
 
-Run the [events example](https://github.com/RicardoMilos7/burdin/blob/main/packages/tui/examples/events.ct)
+Run the [events example](https://github.com/RicardoMilos7/carrot/blob/main/packages/tui/examples/events.ct)
 from the repository in a terminal.
 
 ```sh

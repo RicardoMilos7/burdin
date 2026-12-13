@@ -176,10 +176,10 @@ Supported tables in `config.toml`: `[build]` (`target-dir`, `jobs`), `[net]` (`o
 ## Where to read more
 
 The complete behavior of each command is in the repository's specification:
-[build tool](https://github.com/RicardoMilos7/burdin/blob/main/spec/build-tool.md),
-[check](https://github.com/RicardoMilos7/burdin/blob/main/spec/check.md),
-[test runner](https://github.com/RicardoMilos7/burdin/blob/main/spec/test-runner.md),
-[formatter](https://github.com/RicardoMilos7/burdin/blob/main/spec/fmt.md),
-[lint](https://github.com/RicardoMilos7/burdin/blob/main/spec/lint.md), and
-[packages](https://github.com/RicardoMilos7/burdin/blob/main/spec/packages.md). The
+[build tool](https://github.com/RicardoMilos7/carrot/blob/main/spec/build-tool.md),
+[check](https://github.com/RicardoMilos7/carrot/blob/main/spec/check.md),
+[test runner](https://github.com/RicardoMilos7/carrot/blob/main/spec/test-runner.md),
+[formatter](https://github.com/RicardoMilos7/carrot/blob/main/spec/fmt.md),
+[lint](https://github.com/RicardoMilos7/carrot/blob/main/spec/lint.md), and
+[packages](https://github.com/RicardoMilos7/carrot/blob/main/spec/packages.md). The
 [language reference](/reference/language-spec/) lists every specification file.
