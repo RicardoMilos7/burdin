@@ -2079,8 +2079,73 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    env:
+      LLVM_SYS_211_PREFIX: /usr/lib/llvm-21
+
     steps:
       - uses: actions/checkout@v4
+
+      # LLVM 21 is the slowest download in this job. actions/cache restores as the runner
+      # user and cannot write under /usr, so the installed tree is kept in $HOME and copied
+      # into place with sudo. A distribution that splits libLLVM or libclang-cpp into the
+      # multiarch directory leaves /usr/lib/llvm-21/lib/*.so pointing outside the tree, so
+      # the resolved real files are cached under their absolute paths too (issue #46).
+      # v3 adds `libclang-21-dev`, which `carrot bindgen` loads at run time (issue #245).
+      - name: Cache LLVM 21
+        id: cache-llvm
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/carrot/llvm-21
+          key: ${{ runner.os }}-llvm-21-v4
+
+      - name: Install LLVM 21
+        run: |
+          cache=~/.cache/carrot/llvm-21
+          # The runner image's package index can be older than the mirror, and a mirror can answer 503 for minutes:
+          # apt retries each download, and retry.sh retries whole apt and llvm.sh commands with a growing pause.
+          echo 'Acquire::Retries "5";' | sudo tee /etc/apt/apt.conf.d/80-retries > /dev/null
+          if [ "${{ steps.cache-llvm.outputs.cache-hit }}" = "true" ]; then
+            sudo rm -rf /usr/lib/llvm-21
+            sudo cp -a "$cache/llvm-21" /usr/lib/llvm-21
+            if [ -d "$cache/root" ]; then
+              sudo cp -a "$cache/root/." /
+            fi
+            # The runner image's package index can be older than the mirror (gdb's libc6-dbg 404s without this).
+            bash .github/scripts/retry.sh sudo apt-get update
+            bash .github/scripts/retry.sh sudo apt-get install -y lld libzstd-dev zlib1g-dev libssl-dev libsqlite3-dev gdb
+          else
+            bash .github/scripts/retry.sh sudo apt-get update
+            wget -q https://apt.llvm.org/llvm.sh
+            chmod +x llvm.sh
+            bash .github/scripts/retry.sh sudo ./llvm.sh 21
+            bash .github/scripts/retry.sh sudo apt-get install -y llvm-21-dev libclang-21-dev libclang-rt-21-dev libpolly-21-dev lld libzstd-dev zlib1g-dev libssl-dev libsqlite3-dev gdb
+            mkdir -p "$cache/root"
+            sudo cp -a /usr/lib/llvm-21 "$cache/llvm-21"
+            # Ubuntu splits the headers and libLLVM out of the tree: the in-tree symlinks
+            # would dangle if only /usr/lib/llvm-21 were cached, so keep the real files
+            # under their absolute paths too (issue #46).
+            for extra in /usr/include/llvm-21 /usr/include/llvm-c-21; do
+              if [ -e "$extra" ]; then sudo cp -a --parents "$extra" "$cache/root"; fi
+            done
+            for link in /usr/lib/llvm-21/lib/libLLVM*.so* /usr/lib/llvm-21/lib/libclang-cpp*.so* \
+                        /usr/lib/llvm-21/lib/libclang*.so*; do
+              if [ -L "$link" ]; then readlink -f "$link"; fi
+            done | sort -u | while read -r target; do
+              case "$target" in
+                "" | /usr/lib/llvm-21/*) ;;
+                *) sudo cp -a --parents "$target" "$cache/root" ;;
+              esac
+            done
+          fi
+
+
+      - name: Build (ci)
+        run: cargo build --profile ci
+
+      # The test driver (tests/driver, issue #1446) is built once per job and runs the conformance
+      # suite and the ported checks from target/carrot_test_driver.
+      - name: Build the test driver
+        run: target/ci/carrot build tests/driver -o target/carrot_test_driver
 
       - name: Check CI workflow
         run: target/carrot_test_driver check_ci
@@ -2114,7 +2179,7 @@ jobs:
       # step uploads. Commit that input under crates/carrot_fuzz/corpus/syntax/ with the fix. The seed is
       # the run id, so each scheduled run explores a different sequence; the finding prints the seed.
       - name: Fuzz the lexer and parser
-        run: python3 tests/fuzz.py --seconds 600 --seed "${{ github.run_id }}"
+        run: target/carrot_test_driver fuzz --seconds 600 --seed "${{ github.run_id }}"
 
       # The formatter must format every input the parser accepts to a fixed point without an internal error
       # (issue #462). The seed is the run id, like the lexer and parser session.

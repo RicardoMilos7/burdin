@@ -54,7 +54,7 @@ no claim at all.
 | `carrot bindgen` (libclang loaded at run time) | `carrot_test_driver check_bindgen` | yes; goldens, wrappers, and the C-to-Carrot round trip | yes; goldens and wrappers | yes; the generated modules are compiled and run (the goldens assume a non-MSVC C ABI) |
 | LLVM C API (`--link-lib LLVM-C`) | `tests/m11_llvm/llvm_return_42.ct` | yes | yes | yes, with `LLVM-C.dll` on `PATH` |
 | Parallel parsing and deterministic diagnostics | `carrot_test_driver check_parallel` | yes | yes | yes |
-| Lexer/parser fuzzing | `cargo test --workspace` in every job; `tests/fuzz.py` in the scheduled `fuzz` job | corpus replay and the long session | corpus replay | corpus replay |
+| Lexer/parser fuzzing | `cargo test --workspace` in every job; `carrot_test_driver fuzz` in the scheduled `fuzz` job | corpus replay and the long session | corpus replay | corpus replay |
 | Tasks, channels, shared state | `tests/s2_tasks`, `tests/s2_channels`, `tests/s2_shared` (debug and release, stress tests repeated) | yes | yes | yes |
 | Sockets, the file helper pool, and timers | `tests/s2_io` (debug and release, stress tests repeated) | yes | yes | yes |
 

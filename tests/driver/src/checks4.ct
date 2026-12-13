@@ -304,8 +304,8 @@ fn check_fuzz_job(problems: &mut List<String>, block: str) {
     if !block.contains("cargo test -p carrot_fuzz") {
         problems.push("ci.yml: fuzz job: does not replay the corpus with cargo test -p carrot_fuzz".to_string())
     }
-    if !block.contains("tests/fuzz.py") {
-        problems.push("ci.yml: fuzz job: does not run tests/fuzz.py".to_string())
+    if !block.contains("carrot_test_driver fuzz") {
+        problems.push("ci.yml: fuzz job: does not run carrot_test_driver fuzz".to_string())
     }
     if !block.contains("-p carrot_fmt --test fuzz") {
         problems.push(
@@ -1164,7 +1164,6 @@ fn check_scripts_exist(problems: &mut List<String>, root: str) {
         "tests/check_toolchain.py",
         "tests/check_cli.py",
         "tests/build_release.py",
-        "tests/fuzz.py",
         "tests/harness.py",
         "install.sh",
     ]

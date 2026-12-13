@@ -112,8 +112,8 @@ cargo bench -p carrot_bench -- --smoke   benchmark budgets CI runs
 cargo bench -p carrot_bench -- --save FILE       record a benchmark baseline
 cargo bench -p carrot_bench -- --baseline FILE   compare with a baseline (exit 1 on a regression)
 target/carrot_test_driver bench_regression        benchmark regression check CI runs (advisory, issue #446)
-python3 tests/fuzz.py                    long lexer/parser fuzzing session (the scheduled CI job; issue #447)
-python3 tests/fuzz.py --seconds 60       a short local session; found inputs go to fuzz-out/crashes/
+target/carrot_test_driver fuzz                    long lexer/parser fuzzing session (the scheduled CI job; issue #447)
+target/carrot_test_driver fuzz --seconds 60       a short local session; found inputs go to fuzz-out/crashes/
 ```
 
 Development happens in WSL Ubuntu first. Every check and test tool under `tests/` is Python 3, so it behaves the

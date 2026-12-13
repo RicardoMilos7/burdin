@@ -303,7 +303,7 @@ not depend on any of these):
 | `tests/check_*.py` (most of them) | Black-box checks of the driver's commands and of the official packages, not yet ported; they share `tests/harness.py`, which stays until the last one is ported. Each port deletes its script and moves its CI step to the driver, like `check_ci`, `check_deps`, `check_e9000`, `check_unit_tests`, `check_html`, `check_markdown`, `check_template`, and `check_source_tests` already have. |
 | `carrot_test_driver check_tests`, `carrot_test_driver gen_int_std`, `carrot_test_driver gen_atomic_std` | The directive validator imports the two std generators, so all three move together; the generators' templates still have to be transcribed to Carrot. |
 | `tests/*/regenerate.py`, `tests/encoding/reference.py` | Fixture generators that wrap external reference tools (OpenSSL, Info-ZIP/7-Zip/GNU tar, Python's `hashlib`/`zlib`): they produce committed fixtures and are not needed to run the suite. Each is replaced only with its fixture set. |
-| `tests/fuzz.py` | The long fuzzing-session driver for the scheduled CI job. |
+| `carrot_test_driver fuzz` | The long fuzzing-session driver for the scheduled CI job. |
 | `tests/build_release.py`, `tests/jsonschema_lite.py` | The release packager and a JSON-schema helper for the checks that validate diagnostic output. |
 | `tests/harness.py` | Shared by every Python check above; deleted with the last of them. |
 

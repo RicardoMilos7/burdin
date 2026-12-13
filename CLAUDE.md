@@ -207,7 +207,7 @@ target/carrot_test_driver check_cross             check `--target`: the six targ
 python3 tests/check_release.py           check the release workflow, archives, checksums, installers, and version policy
 python3 tests/build_release.py           build, smoke-test, and package one release target (--verify-reproducible)
 target/carrot_test_driver check_platform_support  check the platform support page against CI and binary-safe output (needs a built driver)
-python3 tests/fuzz.py                    long lexer/parser fuzzing session; the scheduled CI job runs it (issue #447)
+target/carrot_test_driver fuzz                    long lexer/parser fuzzing session; the scheduled CI job runs it (issue #447)
 cargo test --workspace                   the Rust unit and integration tests, including `carrot_query` and the
                                          driver's parity test (`crates/carrot_driver/tests/parity.rs`)
 cargo test -p carrot_lsp                 the language server's JSON-RPC integration tests, against `carrot-lsp` (no LLVM)
