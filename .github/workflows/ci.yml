@@ -548,7 +548,7 @@ jobs:
 
       - name: Check the http package
         if: matrix.part == 'tools-pkg'
-        run: python3 tests/check_http.py
+        run: target/carrot_test_driver check_http
       - name: Check the crypto package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_crypto
@@ -1199,7 +1199,7 @@ jobs:
 
       - name: Check the http package
         if: matrix.part == 'tools-pkg'
-        run: python3 tests/check_http.py
+        run: target/carrot_test_driver check_http
       - name: Check the crypto package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_crypto
@@ -1918,7 +1918,7 @@ jobs:
 
       - name: Check the http package
         if: matrix.part == 'tools-pkg'
-        run: python tests/check_http.py
+        run: target/carrot_test_driver check_http
       - name: Check the crypto package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_crypto

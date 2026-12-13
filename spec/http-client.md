@@ -14,7 +14,7 @@ one-line cases with an `.expected` golden. The behavior that needs a connection 
 `tests/s3_http/client`, which starts a scripted server in the same process (a `TcpListener` on `127.0.0.1:0`, one task per
 connection) and so touches no network outside the machine. The `https` behavior (HC17) is pinned by
 `tests/s3_http/tls`, whose scripted server also speaks TLS (`tls.TlsStream.accept` with the test certificates). No test
-reaches a real server on the Internet. `tests/check_http.py` runs all three.
+reaches a real server on the Internet. `carrot_test_driver check_http` runs all three.
 
 ## What is not here
 

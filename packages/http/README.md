@@ -150,5 +150,5 @@ the body decoders. `tests/s3_http/client` runs the client against a scripted ser
 127.0.0.1, `tests/s3_http/tls` does the same over TLS with the test certificates (`tests/tls/regenerate.py`), and
 `tests/s3_http/server` exercises the barebones HTTP/1.1 server (wire parsing, smuggling rejection, routing, extractors,
 middleware, limits, `Expect: 100-continue`, `101` upgrade, and graceful shutdown), so no test touches the network.
-`python3 tests/check_http.py` runs all of them and checks the implicit `use http` load and the official pins
+`target/carrot_test_driver check_http` runs all of them and checks the implicit `use http` load and the official pins
 (of `http` and of the `tls` it depends on).

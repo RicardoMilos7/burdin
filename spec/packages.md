@@ -223,7 +223,7 @@ checksums), and links `tls`'s native libraries (PKG34); the program names `tls` 
 A script's inline manifest (`spec/scripts.md`, SC3) and `[rust.crates]` take only paths. A version string alone stays
 reserved for a future registry (PKG2). Package names are unique in a graph (PKG1), so an official package and a path
 or git package of the same name cannot be used together. Tests: the loader's unit tests
-(`official_packages_are_not_declared`), `carrot_test_driver check_packages`, `tests/check_http.py` (the lockfile of a program
+(`official_packages_are_not_declared`), `carrot_test_driver check_packages`, `carrot_test_driver check_http` (the lockfile of a program
 that uses `http` pins `tls` too).
 
 **PKG16. Where the official packages are.** The first of these that is a directory is the root; each of its

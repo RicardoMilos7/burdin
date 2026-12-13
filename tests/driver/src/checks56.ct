@@ -1,0 +1,465 @@
+use std.fs
+use std.process
+
+// Driver checks, batch (issue #1446): http (the `http` official package).
+
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    head_text,
+    is_file,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    write_text,
+}
+use pkgcheck.{copy_all, executable_in, same_snapshot, snapshot_of, tree_checksum}
+
+fn carrot_or_exit56(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code56(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn out56(result: &ProcOut): String {
+    strip_cr(result.stdout.as_str())
+}
+
+fn err56(result: &ProcOut): String {
+    strip_cr(result.stderr.as_str())
+}
+
+fn splitlines56(text: str): List<String> {
+    let clean = strip_cr(text)
+    let mut lines = text_lines(clean.as_str())
+    if !lines.is_empty() && lines[lines.len() - 1].len() == 0 {
+        let _ = lines.pop()
+    }
+    lines
+}
+
+fn first_difference56(got: &List<String>, wanted: &List<String>): String {
+    let mut index: usize = 0
+    let max_len = if got.len() > wanted.len() { got.len() } else { wanted.len() }
+    while index < max_len {
+        let a = if index < got.len() { got[index].clone() } else { "(missing)".to_string() }
+        let b = if index < wanted.len() { wanted[index].clone() } else { "(missing)".to_string() }
+        if a.as_str() != b.as_str() {
+            return format("line {} is {:?}, expected {:?}", index + 1, a, b)
+        }
+        index = index + 1
+    }
+    "no difference".to_string()
+}
+
+fn version_line_ok56(manifest: str): bool {
+    // `^version = "\d+\.\d+\.\d+"$` on some line.
+    let all_lines = text_lines(manifest)
+    for line in all_lines.iter() {
+        let trimmed = line.trim().to_string()
+        if trimmed.starts_with("version = \"") && trimmed.ends_with("\"") {
+            let inner = trimmed.get("version = \"".len(), trimmed.len() - 1).unwrap().to_string()
+            let parts = inner.split(".")
+            let mut parts_list = List<String>.new()
+            for part in parts {
+                parts_list.push(part.to_string())
+            }
+            if parts_list.len() == 3 {
+                let mut ok = true
+                for part in parts_list.iter() {
+                    if part.len() == 0 {
+                        ok = false
+                    }
+                    for b in part.bytes() {
+                        if b < 48 || b > 57 {
+                            ok = false
+                        }
+                    }
+                }
+                if ok {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+struct Example56 {
+    name: String,
+    source: String,
+}
+
+// The README's ```carrot blocks starting with `// example: <name>` (the Python check's regex).
+fn readme_examples56(readme: str): List<Example56> {
+    let mut examples = List<Example56>.new()
+    let mut from: usize = 0
+    loop {
+        match readme.get(from, readme.len()).unwrap().find_str("```carrot\n") {
+            Option.Some(off) => {
+                let block_start = from + off + "```carrot\n".len()
+                match readme.get(block_start, readme.len()).unwrap().find_str("```") {
+                    Option.Some(end_off) => {
+                        let block_end = block_start + end_off
+                        let body = readme.get(block_start, block_end).unwrap().to_string()
+                        if body.starts_with("// example: ") {
+                            let after = body.get("// example: ".len(), body.len()).unwrap().to_string()
+                            let mut name_end = after.len()
+                            let mut i: usize = 0
+                            while i < after.len() {
+                                let b = after.as_bytes()[i]
+                                let word_char =
+                                    b >= 65 && b <= 90 || b >= 97 && b <= 122 || b >= 48 && b <= 57 || b == 95
+                                if !word_char {
+                                    name_end = i
+                                    break
+                                }
+                                i = i + 1
+                            }
+                            examples.push(
+                                Example56 { name: after.get(0, name_end).unwrap().to_string(), source: body },
+                            )
+                        }
+                        from = block_end + 3
+                    }
+                    Option.None => break,
+                }
+            }
+            Option.None => break,
+        }
+    }
+    examples
+}
+
+/// `check_http`: the `http` official package fixtures, the conformance programs, README examples, and the lockfile pin.
+fn check_http(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit56(root.as_str())
+    let mut checker = Checker.new()
+    let fixtures_dir = format("{}/tests/http", root)
+    let packages_dir = format("{}/packages", root)
+    let manifest = "[package]\nname = \"httpcheck\"\nversion = \"0.1.0\"\n"
+
+    let http_manifest = read_text(format("{}/http/carrot.toml", packages_dir).as_str())
+    let mut has_name = false
+    for line in text_lines(http_manifest.as_str()).iter() {
+        if line.trim().as_str() == "name = \"http\"" {
+            has_name = true
+        }
+    }
+    checker.check(has_name, "packages/http does not declare `name = \"http\"`")
+    checker.check(version_line_ok56(http_manifest.as_str()), "packages/http has no version")
+    checker.check(is_file(format("{}/http/src/http.ct", packages_dir).as_str()), "packages/http has no src/http.ct")
+    let readme_path = format("{}/http/README.md", packages_dir)
+    checker.check(
+        is_file(readme_path.as_str()) && read_text(readme_path.as_str()).contains("use http"),
+        "packages/http/README.md is missing or does not show `use http`",
+    )
+
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let official = format("{}/packages", work_path)
+    copy_all(packages_dir.as_str(), official.as_str())
+    let envs = List<String>.from([
+        format("CARROT_HOME={}/home", work_path),
+        format("CARROT_PACKAGES={}", official),
+    ])
+
+    let app = format("{}/app", work_path)
+    write_text(format("{}/carrot.toml", app).as_str(), manifest)
+    let program: str = embed("programs/http_program.txt")
+    write_text(format("{}/src/main.ct", app).as_str(), program)
+    let built = run_command(
+        carrot.as_str(),
+        &List<String>.from(["build".to_string(), ".".to_string()]),
+        app.as_str(),
+        &envs,
+        "",
+        1800,
+    )
+    checker.check(
+        built.code == Option.Some(0),
+        format("the http package did not build: {}", head_text(err56(&built).as_str(), 400)).as_str(),
+    )
+    let binary = executable_in(app.as_str(), "httpcheck")
+    checker.check(is_file(binary.as_str()), "`carrot build .` did not produce the program")
+
+    if is_file(binary.as_str()) {
+        for mode in ["url", "join", "headers", "request", "head", "body"] {
+            let folder_dir = format("{}/{}", fixtures_dir, mode)
+            let mut fixtures = List<String>.new()
+            match fs.read_dir(folder_dir.as_str()) {
+                Result.Ok(names) => {
+                    for name in names.iter() {
+                        if name.ends_with(".txt") {
+                            fixtures.push(name.clone())
+                        }
+                    }
+                }
+                Result.Err(_) => {}
+            }
+            fixtures.sort()
+            checker.check(
+                fixtures.len() >= 1,
+                format("tests/http/{} has too few fixtures ({})", mode, fixtures.len()).as_str(),
+            )
+            for fixture_name in fixtures.iter() {
+                let fixture_path = format("{}/{}", folder_dir, fixture_name)
+                let expected_path = format(
+                    "{}/{}.expected",
+                    folder_dir,
+                    fixture_name.get(0, fixture_name.len() - 4).unwrap(),
+                )
+                checker.check(
+                    is_file(expected_path.as_str()),
+                    format("{}/{} has no .expected file", mode, fixture_name).as_str(),
+                )
+                if !is_file(expected_path.as_str()) {
+                    continue
+                }
+                let result = run_command(
+                    binary.as_str(),
+                    &List<String>.from([mode.to_string(), fixture_path]),
+                    app.as_str(),
+                    &envs,
+                    "",
+                    1800,
+                )
+                let actual = out56(&result)
+                let wanted = strip_cr(read_text(expected_path.as_str()).as_str())
+                checker.check(
+                    result.code == Option.Some(0),
+                    format(
+                        "{}/{} ended with status {}: {}",
+                        mode,
+                        fixture_name,
+                        code56(result.code),
+                        head_text(err56(&result).as_str(), 300),
+                    ).as_str(),
+                )
+                checker.check(
+                    actual.as_str() == wanted.as_str(),
+                    format("{}/{} printed {:?}, expected {:?}", mode, fixture_name, actual, wanted).as_str(),
+                )
+            }
+        }
+    }
+
+    // The conformance programs over plain TCP and TLS.
+    for (folder, program_stem, minimum) in [
+        ("client", "http_conformance", 100),
+        ("tls", "http_tls_conformance", 70),
+        ("server", "s3_http_server", 20),
+    ] {
+        let conformance = format("{}/conformance_{}", folder, work_path)
+        let conformance_dir = format("{}/conformance_{}", work_path, folder)
+        let _ = conformance
+        copy_all(format("{}/tests/s3_http/{}", root, folder).as_str(), conformance_dir.as_str())
+        let mut wanted_lines = List<String>.new()
+        for line in splitlines56(read_text(format("{}/src/main.ct", conformance_dir).as_str()).as_str()).iter() {
+            if line.starts_with("//> ") {
+                wanted_lines.push(line.get(4, line.len()).unwrap().to_string())
+            } else if line.starts_with("//>") {
+                wanted_lines.push(line.get(3, line.len()).unwrap().to_string())
+            }
+        }
+        checker.check(
+            wanted_lines.len() >= minimum as usize,
+            format("tests/s3_http/{} expects too few lines ({})", folder, wanted_lines.len()).as_str(),
+        )
+        let conformance_built = run_command(
+            carrot.as_str(),
+            &List<String>.from(["build".to_string(), ".".to_string()]),
+            conformance_dir.as_str(),
+            &envs,
+            "",
+            1800,
+        )
+        checker.check(
+            conformance_built.code == Option.Some(0),
+            format(
+                "tests/s3_http/{} did not build: {}",
+                folder,
+                head_text(err56(&conformance_built).as_str(), 400),
+            ).as_str(),
+        )
+        let conformance_binary = executable_in(conformance_dir.as_str(), program_stem)
+        if is_file(conformance_binary.as_str()) {
+            let ran = run_command(
+                conformance_binary.as_str(),
+                &List<String>.new(),
+                conformance_dir.as_str(),
+                &envs,
+                "",
+                180,
+            )
+            checker.check(
+                ran.code == Option.Some(0),
+                format(
+                    "tests/s3_http/{} ended with status {}: {}",
+                    folder,
+                    code56(ran.code),
+                    head_text(err56(&ran).as_str(), 300),
+                ).as_str(),
+            )
+            let got_lines = splitlines56(out56(&ran).as_str())
+            let mut same = got_lines.len() == wanted_lines.len()
+            if same {
+                let mut i: usize = 0
+                while i < got_lines.len() {
+                    if got_lines[i].as_str() != wanted_lines[i].as_str() {
+                        same = false
+                    }
+                    i = i + 1
+                }
+            }
+            checker.check(
+                same,
+                format(
+                    "tests/s3_http/{} printed other lines than its //> lines: {}",
+                    folder,
+                    first_difference56(&got_lines, &wanted_lines),
+                ).as_str(),
+            )
+        } else {
+            checker.check(false, format("`carrot build .` did not produce the {} conformance program", folder).as_str())
+        }
+    }
+
+    // The README's https example must compile.
+    let readme_text = read_text(readme_path.as_str())
+    let examples = readme_examples56(readme_text.as_str())
+    checker.check(examples.len() >= 1, "packages/http/README.md has no checked example")
+    for example in examples.iter() {
+        let example_dir = format("{}/example_{}", work_path, example.name)
+        write_text(
+            format("{}/carrot.toml", example_dir).as_str(),
+            format("[package]\nname = \"example_{}\"\nversion = \"0.1.0\"\n", example.name).as_str(),
+        )
+        write_text(format("{}/src/main.ct", example_dir).as_str(), example.source.as_str())
+        let checked = run_command(
+            carrot.as_str(),
+            &List<String>.from(["check".to_string(), ".".to_string()]),
+            example_dir.as_str(),
+            &envs,
+            "",
+            1800,
+        )
+        checker.check(
+            checked.code == Option.Some(0),
+            format(
+                "the README's {} example does not compile: {}",
+                example.name,
+                head_text(err56(&checked).as_str(), 500),
+            ).as_str(),
+        )
+    }
+
+    // The lockfile pins the package's files with the official source (PKG15, PKG17).
+    let lock = read_text(format("{}/carrot.lock", app).as_str())
+    checker.check(lock.contains("source = \"official\""), "carrot.lock does not record the official source")
+    let checksum = tree_checksum(format("{}/http", official).as_str())
+    checker.check(
+        lock.contains(format("checksum = \"{}\"", checksum).as_str()),
+        "carrot.lock does not pin the http package's files",
+    )
+    checker.check(
+        lock.contains(format("checksum = \"{}\"", tree_checksum(format("{}/tls", official).as_str())).as_str()),
+        "carrot.lock does not pin the tls package http depends on",
+    )
+    checker.check(lock.contains("dependencies = [\"tls\"]"), "carrot.lock does not record that http depends on tls")
+    let locked = run_command(
+        carrot.as_str(),
+        &List<String>.from(["build".to_string(), ".".to_string(), "--locked".to_string()]),
+        app.as_str(),
+        &envs,
+        "",
+        1800,
+    )
+    checker.check(
+        locked.code == Option.Some(0),
+        format("`--locked` rejected the fresh lockfile: {}", head_text(err56(&locked).as_str(), 300)).as_str(),
+    )
+
+    // A changed package is a difference the lockfile reports by name, and a plain build re-pins it (PKG17).
+    let before = snapshot_of(app.as_str())
+    let http_ct_path = format("{}/http/src/http.ct", official)
+    let changed_text = format("{}\n// changed\n", read_text(http_ct_path.as_str()))
+    write_text(http_ct_path.as_str(), changed_text.as_str())
+    let changed = run_command(
+        carrot.as_str(),
+        &List<String>.from(["build".to_string(), ".".to_string(), "--locked".to_string()]),
+        app.as_str(),
+        &envs,
+        "",
+        1800,
+    )
+    checker.check(
+        changed.code == Option.Some(1),
+        format("`--locked` accepted a changed http package (status {})", code56(changed.code)).as_str(),
+    )
+    checker.check(
+        err56(&changed).contains("`http` is an official package whose files are not the ones carrot.lock pinned"),
+        format("`--locked` did not name the changed package: {}", head_text(err56(&changed).as_str(), 400)).as_str(),
+    )
+    checker.check(same_snapshot(&snapshot_of(app.as_str()), &before), "`--locked` changed carrot.toml or carrot.lock")
+    let repinned = run_command(
+        carrot.as_str(),
+        &List<String>.from(["build".to_string(), ".".to_string()]),
+        app.as_str(),
+        &envs,
+        "",
+        1800,
+    )
+    checker.check(
+        repinned.code == Option.Some(0),
+        format(
+            "a plain build did not re-pin the changed package: {}",
+            head_text(err56(&repinned).as_str(), 300),
+        ).as_str(),
+    )
+    let repin_checksum = tree_checksum(format("{}/http", official).as_str())
+    checker.check(
+        read_text(format("{}/carrot.lock", app).as_str()).contains(
+            format("checksum = \"{}\"", repin_checksum).as_str(),
+        ),
+        "the re-pin kept the old checksum",
+    )
+    let locked_again = run_command(
+        carrot.as_str(),
+        &List<String>.from(["build".to_string(), ".".to_string(), "--locked".to_string()]),
+        app.as_str(),
+        &envs,
+        "",
+        1800,
+    )
+    checker.check(
+        locked_again.code == Option.Some(0),
+        format(
+            "`--locked` rejected the re-pinned lockfile: {}",
+            head_text(err56(&locked_again).as_str(), 300),
+        ).as_str(),
+    )
+
+    println("Checked the http package ({} checks)", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
