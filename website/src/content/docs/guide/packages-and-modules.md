@@ -264,6 +264,20 @@ The [workspaces specification](https://github.com/RicardoMilos7/carrot/blob/main
 - **Inspecting and updating**: run `carrot update [-p <name>] [--dry-run]` to re-resolve dependencies in `carrot.lock`, `carrot tree` to visualize the dependency graph, and `carrot metadata` to emit machine-readable JSON for editors and tooling.
 - **Publishing and searching**: store credentials outside your repository with `carrot login <token>` (or set `CARROT_REGISTRY_TOKEN` in CI), then use `carrot publish`, `carrot yank <name>@<version> [--undo]`, and `carrot search <query>`.
 
+For a local registry, `carrot owner add <package> <account>` and `carrot owner remove <package> <account>` update its
+owner list; both require registry credentials. `carrot owner list <package>` prints the current list. Use
+`carrot info <package>` to inspect the latest non-yanked version, and `carrot logout [--registry <name>]` to clear
+saved credentials. These commands accept `--registry <dir>` where applicable. Installed tools can be removed with
+`carrot uninstall <package> [--root <dir>]`, which removes only binaries recorded by `carrot install`.
+
+```console
+$ carrot owner add colors alice --registry ./registry --token "$CARROT_REGISTRY_TOKEN"
+$ carrot owner list colors --registry ./registry
+$ carrot info colors --registry ./registry
+$ carrot logout
+$ carrot uninstall colors
+```
+
 ## Managing dependencies
 
 `carrot add` edits `carrot.toml` and `carrot.lock` together, preserving every other line and comment:

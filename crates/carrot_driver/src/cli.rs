@@ -316,6 +316,7 @@ const ALIASES: &[(&str, &str)] = &[
     ("tree", "tr"),
     ("metadata", "md"),
     ("login", "lg"),
+    ("logout", "lo"),
     ("publish", "pb"),
     ("yank", "yk"),
     ("search", "sr"),
@@ -381,9 +382,13 @@ pub(crate) fn command() -> Command {
             deny_cmd(),
             metadata_cmd(),
             login_cmd(),
+            logout_cmd(),
             publish_cmd(),
             yank_cmd(),
             search_cmd(),
+            owner_cmd(),
+            uninstall_cmd(),
+            info_cmd(),
             bindgen(),
             lsp(),
             dap(),
@@ -1424,6 +1429,50 @@ fn login_cmd() -> Command {
             Arg::new("registry").long("registry").value_name("registry").help("Registry name or URL"),
         ])
         .after_help("Stores the token in <CARROT_HOME>/credentials.toml; CI can set CARROT_REGISTRY_TOKEN instead (spec/packages.md, PKG47).")
+}
+
+fn logout_cmd() -> Command {
+    Command::new("logout")
+        .about("Remove saved registry authentication credentials")
+        .override_usage("carrot logout [--registry <name-or-url>]")
+        .arg(Arg::new("registry").long("registry").value_name("registry").help("Remove credentials for this registry only"))
+        .after_help("Without --registry, removes every saved token from <CARROT_HOME>/credentials.toml (spec/packages.md, PKG59).")
+}
+
+fn owner_cmd() -> Command {
+    Command::new("owner")
+        .about("Add, remove, or list local registry package owners")
+        .override_usage("carrot owner <add|remove> <package> <owner> [--registry <dir>] [--token <token>]\n       carrot owner list <package> [--registry <dir>]")
+        .args([
+            Arg::new("action").value_name("add|remove|list").help("Owner operation"),
+            Arg::new("package").value_name("package").help("Registry package name"),
+            Arg::new("owner").value_name("owner").help("Owner account name"),
+            Arg::new("registry").long("registry").value_name("dir").help("Registry directory"),
+            Arg::new("token").long("token").value_name("token").help("Authentication token for add/remove"),
+        ])
+        .after_help("Maintains the local registry's owner list; changes require credentials (spec/packages.md, PKG60).")
+}
+
+fn uninstall_cmd() -> Command {
+    Command::new("uninstall")
+        .about("Remove a package's installed binaries")
+        .override_usage("carrot uninstall <package> [--root <dir>]")
+        .args([
+            Arg::new("package").value_name("package").help("Installed package name"),
+            Arg::new("root").long("root").value_name("dir").help("Install root (default: CARROT_INSTALL_ROOT or CARROT_HOME)"),
+        ])
+        .after_help("Removes binaries recorded by `carrot install` and updates <root>/installed.toml (spec/packages.md, PKG61).")
+}
+
+fn info_cmd() -> Command {
+    Command::new("info")
+        .about("Print the latest package information from a registry")
+        .override_usage("carrot info <package> [--registry <dir>]")
+        .args([
+            Arg::new("package").value_name("package").help("Registry package name"),
+            Arg::new("registry").long("registry").value_name("dir").help("Registry directory"),
+        ])
+        .after_help("Shows the latest non-yanked version, checksum, description, and owners (spec/packages.md, PKG62).")
 }
 
 fn publish_cmd() -> Command {

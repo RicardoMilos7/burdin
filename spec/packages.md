@@ -648,13 +648,15 @@ explanation rather than inventing a build-dependency table. Tests: `add.rs` unit
 `crates/carrot_driver/tests/build_tool_issues.rs`.
 
 **PKG56. The registry index and authentication.** A registry is a directory (a `file://` URL names one too):
-`index/<name>.json` holds a JSON array of `{name, version, checksum, description, yanked, archive}` entries
-and `archives/<name>-<version>.tar` the reproducible archive of PKG20-PKG22. An `http://`/`https://` registry
+`index/<name>.json` holds a JSON array of `{name, version, checksum, description, yanked, archive}` entries,
+`owners/<name>.json` holds the package's JSON string array of owners (PKG60), and
+`archives/<name>-<version>.tar` the reproducible archive of PKG20-PKG22. An `http://`/`https://` registry
 is refused with that description and the directory form as the alternative; a sparse-HTTP index is a later
 format, not this one. Authentication resolves in this order: `--token`, `CARROT_REGISTRY_TOKEN`, the token
 `carrot login` saved for the registry (or `default`) in `<CARROT_HOME>/credentials.toml` (mode `0600` on Unix,
 outside any repository), then `[registry] token` in the config of PKG43/BT5. The client commands that query the
-index are `carrot search` (PKG50), `carrot yank` (PKG49), and the duplicate-version check of `carrot publish`;
+index are `carrot search` (PKG50), `carrot info` (PKG62), `carrot owner` (PKG60), `carrot yank` (PKG49), and the
+duplicate-version check of `carrot publish`;
 consuming a registry package as a dependency is not part of v1 — a `version`-only dependency is still the error
 of PKG2, and `carrot add <name>` by name still says there is no registry to look it up in beyond these commands.
 Tests: `crates/carrot_driver/tests/build_tool_pkgs.rs`, `crates/carrot_driver/tests/build_tool_issues.rs`
@@ -685,6 +687,25 @@ targets with the closest suggested; a stale lockfile names every difference and 
 lists the declared dependencies with the closest suggested (PKG55); a merge-conflicted lockfile says to keep one
 record and run `carrot update` (PKG52); a publish missing metadata names the exact manifest line to add (PKG53).
 Tests: the unit tests of each owning module and `crates/carrot_driver/tests/build_tool_issues.rs`.
+
+**PKG59. `carrot logout`.** `carrot logout [--registry <name-or-url>]` removes the named token from
+`<CARROT_HOME>/credentials.toml`; with no registry it removes all saved tokens and deletes the file when empty. It does
+not affect `CARROT_REGISTRY_TOKEN` or tokens in config files. Removing a token that is not saved succeeds and reports
+that there were no saved credentials. Tests: `crates/carrot_driver/tests/build_tool_issues.rs`.
+
+**PKG60. `carrot owner`.** `carrot owner add <package> <owner>` and `remove` update a local registry's
+`owners/<package>.json` list, and `owner list <package>` prints it. Add/remove require a token resolved like `yank`;
+list does not. A package must exist in the registry index. Duplicate additions are idempotent; removing an absent
+owner is an error. Tests: `crates/carrot_driver/tests/build_tool_issues.rs`.
+
+**PKG61. `carrot uninstall`.** `carrot uninstall <package> [--root <dir>]` removes the installed binaries recorded for
+that package in `<root>/installed.toml` and removes the package record. The root is `--root`, `CARROT_INSTALL_ROOT`, or
+the normal install home, using the same precedence as `carrot install`. Missing packages and filesystem failures are
+errors; untracked files are never removed. Tests: `crates/carrot_driver/tests/build_tool_issues.rs`.
+
+**PKG62. `carrot info`.** `carrot info <package> [--registry <dir>]` prints the latest non-yanked registry version,
+description when present, checksum, and owner names when any are recorded. It requires no token. A missing package or
+one with no non-yanked versions is an error. Tests: `crates/carrot_driver/tests/build_tool_issues.rs`.
 
 ## Not yet
 

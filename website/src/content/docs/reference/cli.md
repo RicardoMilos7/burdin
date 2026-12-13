@@ -121,10 +121,14 @@ $ carrot test --list .
 | `tree` | Print the dependency tree of a package (`--depth`, `--duplicates`, `--invert`, `--edges`). |
 | `metadata` | Emit machine-readable JSON metadata (`--format-version 1`, `--no-deps`) for editors and tooling. |
 | `login` | Save a registry authentication token in `<CARROT_HOME>/credentials.toml`. |
+| `logout` | Remove a saved registry token, or all saved tokens. |
 | `publish` | Validate metadata, package, and publish a package to a registry (`--dry-run` lists the files it would upload, `--allow-dirty` publishes from a dirty tree, `--registry`, `--token`). A breaking API change under a patch or minor bump warns but still publishes. |
 | `yank` | Mark a published package version as yanked (or unyanked with `--undo`). |
 | `search` | Search the package registry (`--limit`, `--registry`). |
+| `owner` | Add, remove, or list owners for a package in a local registry. |
+| `info` | Show a package's latest non-yanked registry version, checksum, description, and owners. |
 | `install` | Build and install a package's binary targets into `<root>/bin` and add `<root>/bin` to `PATH`. |
+| `uninstall` | Remove a package's installed binaries and install record. |
 | `package` | Write the package's reproducible archive to `target/package`. |
 | `bindgen` | Generate a Carrot module from a C header (`--include-header`, `-I`, `-D`, `--wrappers`) or a Rust crate, or a C header from a package (`--export`). |
 
@@ -229,9 +233,13 @@ Every subcommand listed by `carrot --help` (run `carrot help <command>` for its 
 | `carrot tree` | `tr` | Print the dependency tree of a package |
 | `carrot metadata` | `md` | Emit machine-readable JSON metadata for tooling |
 | `carrot login` | `lg` | Save a registry authentication token |
+| `carrot logout` | `lo` | Remove saved registry credentials |
 | `carrot publish` | `pb` | Validate, package, and publish to a registry |
 | `carrot yank` | `yk` | Mark a published version as yanked (or `--undo`) |
 | `carrot search` | `sr` | Search the package registry |
+| `carrot owner` | — | Manage owners of a local registry package |
+| `carrot info` | — | Show registry package information |
+| `carrot uninstall` | — | Remove installed package binaries |
 | `carrot bindgen` | `bg` | Generate bindings from a C header or Rust crate, or export a C header |
 | `carrot lsp` | — | Run the language server on stdin/stdout |
 | `carrot dap` | — | Run the debug adapter on stdin/stdout |
