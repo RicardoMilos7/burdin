@@ -15,6 +15,8 @@
 
 use atomic.AtomicUsize
 use cmp.Ordering
+use marker.{Send, Sync}
+use parallel.{grain_size, should_split}
 use random.Random
 use sync.Shared
 
@@ -39,18 +41,18 @@ priv fn is_less_at<T, F: FnMut(&T, &T): Ordering>(
     f(&list[a], &list[b]).is_lt()
 }
 
-priv fn is_val_less_at<T, F: FnMut(&T, &T): Ordering>(
-    key: &T,
-    list: &List<T>,
-    idx: usize,
-    f: &mut F,
-): bool {
-    f(&*key, &list[idx]).is_lt()
-}
-
-/// Stable insertion sort on `list[lo..hi]`.
 priv fn insertion_sort<T, F: FnMut(&T, &T): Ordering>(
     list: &mut List<T>,
+    lo: usize,
+    hi: usize,
+    f: &mut F,
+) {
+    unsafe { insertion_sort_ptr(list.ptr, lo, hi, f) }
+}
+
+/// Stable insertion sort on the initialized range `[lo, hi)`.
+priv unsafe fn insertion_sort_ptr<T, F: FnMut(&T, &T): Ordering>(
+    ptr: CPtr<T>,
     lo: usize,
     hi: usize,
     f: &mut F,
@@ -58,29 +60,29 @@ priv fn insertion_sort<T, F: FnMut(&T, &T): Ordering>(
     if hi <= lo + 1 {
         return
     }
-    let mut i = lo + 1
-    while i < hi {
-        if is_less_at(&*list, i, i - 1, f) {
-            unsafe {
-                let key = __read(list.ptr + i)
-                __write(list.ptr + i, __read(list.ptr + (i - 1)))
+    unsafe {
+        let mut i = lo + 1
+        while i < hi {
+            if f(&*(ptr + i), &*(ptr + (i - 1))).is_lt() {
+                let key = __read(ptr + i)
+                __write(ptr + i, __read(ptr + (i - 1)))
                 let mut j = i - 1
-                while j > lo && is_val_less_at(&key, &*list, j - 1, f) {
-                    __write(list.ptr + j, __read(list.ptr + (j - 1)))
+                while j > lo && f(&key, &*(ptr + (j - 1))).is_lt() {
+                    __write(ptr + j, __read(ptr + (j - 1)))
                     j = j - 1
                 }
-                __write(list.ptr + j, key)
+                __write(ptr + j, key)
             }
+            i = i + 1
         }
-        i = i + 1
     }
 }
 
-/// Merges adjacent sorted runs `list[lo..mid]` and `list[mid..hi]` using `scratch` (capacity >= `mid - lo`).
-/// `scratch.len` stays 0 so dropping `scratch` only frees its buffer.
-priv fn merge_in_place<T, F: FnMut(&T, &T): Ordering>(
-    list: &mut List<T>,
-    scratch: &mut List<T>,
+/// Merges adjacent sorted runs `ptr[lo..mid]` and `ptr[mid..hi]` using `scratch` (capacity >= `mid - lo`).
+/// Both runs are initialized. Scratch is uninitialized and disjoint from the runs.
+priv unsafe fn merge_in_place<T, F: FnMut(&T, &T): Ordering>(
+    ptr: CPtr<T>,
+    scratch: CPtr<T>,
     lo: usize,
     mid: usize,
     hi: usize,
@@ -90,48 +92,62 @@ priv fn merge_in_place<T, F: FnMut(&T, &T): Ordering>(
     unsafe {
         let mut k: usize = 0
         while k < left_len {
-            __write(scratch.ptr + k, __read(list.ptr + (lo + k)))
+            __write(scratch + k, __read(ptr + (lo + k)))
             k = k + 1
         }
         let mut l: usize = 0
         let mut r: usize = mid
         let mut dst: usize = lo
         while l < left_len && r < hi {
-            if f(&*(list.ptr + r), &*(scratch.ptr + l)).is_lt() {
-                __write(list.ptr + dst, __read(list.ptr + r))
+            if f(&*(ptr + r), &*(scratch + l)).is_lt() {
+                __write(ptr + dst, __read(ptr + r))
                 r = r + 1
             } else {
-                __write(list.ptr + dst, __read(scratch.ptr + l))
+                __write(ptr + dst, __read(scratch + l))
                 l = l + 1
             }
             dst = dst + 1
         }
         while l < left_len {
-            __write(list.ptr + dst, __read(scratch.ptr + l))
+            __write(ptr + dst, __read(scratch + l))
             l = l + 1
             dst = dst + 1
         }
     }
 }
 
-priv fn merge_sort_rec<T, F: FnMut(&T, &T): Ordering>(
-    list: &mut List<T>,
-    scratch: &mut List<T>,
+priv unsafe fn merge_sort_rec<T, F: FnMut(&T, &T): Ordering>(
+    ptr: CPtr<T>,
+    scratch: CPtr<T>,
     lo: usize,
     hi: usize,
     f: &mut F,
 ) {
-    if hi - lo <= INSERTION_THRESHOLD {
-        insertion_sort(list, lo, hi, f)
-        return
+    unsafe {
+        if hi - lo <= INSERTION_THRESHOLD {
+            insertion_sort_ptr(ptr, lo, hi, f)
+            return
+        }
+        let mid = lo + (hi - lo) / 2
+        merge_sort_rec(ptr, scratch, lo, mid, f)
+        merge_sort_rec(ptr, scratch, mid, hi, f)
+        merge_if_needed(ptr, scratch, lo, mid, hi, f)
     }
-    let mid = lo + (hi - lo) / 2
-    merge_sort_rec(list, scratch, lo, mid, f)
-    merge_sort_rec(list, scratch, mid, hi, f)
-    if !is_less_at(&*list, mid, mid - 1, f) {
-        return
+}
+
+priv unsafe fn merge_if_needed<T, F: FnMut(&T, &T): Ordering>(
+    ptr: CPtr<T>,
+    scratch: CPtr<T>,
+    lo: usize,
+    mid: usize,
+    hi: usize,
+    f: &mut F,
+) {
+    unsafe {
+        if f(&*(ptr + mid), &*(ptr + (mid - 1))).is_lt() {
+            merge_in_place(ptr, scratch, lo, mid, hi, f)
+        }
     }
-    merge_in_place(list, scratch, lo, mid, hi, f)
 }
 
 priv fn sift_down<T, F: FnMut(&T, &T): Ordering>(
@@ -280,8 +296,63 @@ fn List<T>.sort_by<F: FnMut(&T, &T): Ordering>(&mut self, f: F) {
         insertion_sort(self, 0, n, &mut f)
         return
     }
-    let mut scratch = List<T>.with_capacity(n / 2)
-    merge_sort_rec(self, &mut scratch, 0, n, &mut f)
+    let scratch = List<T>.with_capacity(n / 2)
+    unsafe { merge_sort_rec(self.ptr, scratch.ptr, 0, n, &mut f) }
+}
+
+/// Sorts a list in parallel by its natural order. Equal elements retain their input order.
+fn List<T>.par_sort(&mut self) where T: Ord + Send {
+    self.par_sort_by(|a, b| a.cmp(&*b))
+}
+
+/// Sorts a list in parallel with a shared comparator. Equal elements retain their input order.
+fn List<T>.par_sort_by<F: Fn(&T, &T): Ordering + Send + Sync>(&mut self, f: F) where T: Send {
+    let len = self.len()
+    let workers = task.workers()
+    let grain = grain_size(len, workers)
+    if workers == 1 || !should_split(len, grain) {
+        self.sort_by(f)
+        return
+    }
+    let scratch = List<T>.with_capacity(len / 2)
+    // The list and scratch buffer outlive all scopes and neither buffer is resized.
+    unsafe { par_merge_sort<T, F>(self.ptr as usize, scratch.ptr as usize, 0, len, grain, &f) }
+}
+
+/// Sorts a list in parallel by an `Ord` key, preserving the input order of equal keys.
+fn List<T>.par_sort_by_key<K: Ord, F: Fn(&T): K + Send + Sync>(&mut self, key: F) where T: Send {
+    self.par_sort_by(|a, b| key(a).cmp(&key(b)))
+}
+
+priv unsafe fn par_merge_sort<T: Send, F: Fn(&T, &T): Ordering + Sync>(
+    base: usize,
+    scratch_base: usize,
+    lo: usize,
+    hi: usize,
+    grain: usize,
+    f: &F,
+) {
+    let len = hi - lo
+    if !should_split(len, grain) {
+        // Within a leaf the sequential sorter only uses scratch space starting at this leaf's offset.
+        unsafe {
+            let scratch = (scratch_base as CPtr<T>) + (lo / 2)
+            let mut compare = |a: &T, b: &T| f(a, b)
+            merge_sort_rec(base as CPtr<T>, scratch, lo, hi, &mut compare)
+        }
+        return
+    }
+    let mid = lo + len / 2
+    task.scope(|scope| {
+        // Both children use disjoint ranges of the input and scratch. The parent merges after both finish.
+        scope.spawn(|| { unsafe { par_merge_sort<T, F>(base, scratch_base, mid, hi, grain, &*f) } })
+        unsafe { par_merge_sort<T, F>(base, scratch_base, lo, mid, grain, &*f) }
+    })
+    unsafe {
+        let scratch = (scratch_base as CPtr<T>) + (lo / 2)
+        let mut compare = |a: &T, b: &T| f(a, b)
+        merge_if_needed(base as CPtr<T>, scratch, lo, mid, hi, &mut compare)
+    }
 }
 
 /// Sorts the list by the key `key` computes for each element; keys compare with `Ord`. The sort is stable.

@@ -1,48 +1,31 @@
 // Parallel iteration (spec/parallel.md).
 //
-// A parallel pipeline is a source (`par_iter`, `par_iter_mut`, `par_into_iter`, a range) followed by adapters and one
-// consumer. The consumer splits the source's positions into chunks, runs each chunk as a scoped task on the scheduler's
-// own workers (`task.scope`), and merges the chunks' partial results on the calling task in source order. There is no
-// second pool: `task.set_workers` is the only worker-count knob.
+// A pipeline is a source, adapters and one consumer. The source sends ranges or producer batches through the
+// adapters into worker-local accumulators. The consumer merges those accumulators in source order. The task
+// scheduler is the default backend; on_threads selects scoped OS threads for work that blocks.
 //
-// A pipeline is shared by every worker, so each adapter closure is `Fn + Send + Sync` (spec/shared.md, SH4) and each
-// source is `Sync`. The private methods are the protocol between a source and its consumers; they are not part of the
-// surface a program uses.
+// Workers share adapter closures (Fn + Send + Sync). Only owned results leave a worker's call.
 
 use atomic.{AtomicBool, AtomicUsize}
-use cmp.Ordering
+use channel.Channel
+use cmp.{Ordering, max, min}
 use list.extend
+use map.{Map, extend_iter}
 use marker.{Send, Sync}
 use option.take
-use sort.sort_by
+use set.Set
+use sort.{par_sort_by, sort_by}
 use sync.Mutex
 
 /// A chunk never holds fewer positions than this, and a pipeline of this many positions or fewer runs on the calling
 /// task without starting any (spec/parallel.md, PR4).
 priv const CHUNK_MIN: usize = 32
 
-/// A pipeline starts at most this many tasks.
-priv const CHUNK_MAX: usize = 64
+/// Upper bound on the target leaf count before rounding to a balanced split tree.
+priv const CHUNK_MAX: usize = 128
 
 /// Target chunks per worker, so idle workers can steal remaining chunks when per-item work varies.
 priv const CHUNKS_PER_WORKER: usize = 4
-
-/// The worker count the scheduler will use (or is using), without starting the scheduler.
-priv fn worker_count(): usize {
-    unsafe {
-        let mut count = __config_get()
-        if count == 0 {
-            count = __cpu_count()
-            if count < 2 {
-                count = 2
-            }
-            if count > 64 {
-                count = 64
-            }
-        }
-        count
-    }
-}
 
 /// A pipeline is neither pure nor deterministic, so constant evaluation may not run one (spec/const-eval.md, CE6).
 /// This touches a raw pointer, which compile-time evaluation reports as E0224 whatever the size of the pipeline; at run time it is
@@ -54,50 +37,192 @@ priv fn not_in_const() {
     }
 }
 
-/// Runs `f` on consecutive ranges of `0..len` and returns the results in range order. `f` runs on several workers at
-/// once when `len` is above the threshold.
-priv fn chunks<Out: Send, F: Fn(usize, usize): Out + Sync>(len: usize, f: &F): List<Out> {
-    not_in_const()
-    let mut out = List<Out>.new()
-    let workers = worker_count()
-    if len <= CHUNK_MIN || workers <= 1 {
-        out.push(f(0, len))
-        return out
+/// The execution backend for a pipeline.
+enum ParBackend : Copy {
+    Tasks,
+    Threads(usize),
+}
+
+priv fn grain_size(len: usize, workers: usize): usize {
+    let target = min(workers, CHUNK_MAX / CHUNKS_PER_WORKER) * CHUNKS_PER_WORKER
+    if len == 0 {
+        return CHUNK_MIN
     }
-    let mut target: usize = workers * CHUNKS_PER_WORKER
-    if target > CHUNK_MAX {
-        target = CHUNK_MAX
-    }
-    let mut size: usize = (len + target - 1) / target
-    if size < CHUNK_MIN {
-        size = CHUNK_MIN
-    }
-    let count: usize = (len + size - 1) / size
-    let slots = Mutex.new(List<(usize, Out)>.new())
-    // Each task claims the next chunk, so the tasks borrow only what lives outside the scope body (E0171).
-    let ticket = AtomicUsize.new(0)
-    task.scope(|s| {
-        let mut started: usize = 0
-        while started < count {
-            s.spawn(|| {
-                let index = ticket.fetch_add(1)
-                let lo: usize = index * size
-                let mut hi: usize = lo + size
-                if hi > len {
-                    hi = len
-                }
-                let result = f(lo, hi)
-                slots.lock(|list| { list.push((index, result)) })
-            })
-            started = started + 1
-        }
-    })
-    let mut parts = slots.into_inner()
+    max(CHUNK_MIN, 1 + (len - 1) / target)
+}
+
+priv fn should_split(len: usize, grain: usize): bool {
+    len > grain && len >= 2 * CHUNK_MIN
+}
+
+priv fn ordered_parts<Out>(mut_parts: List<(usize, Out)>): List<Out> {
+    let mut parts = mut_parts
     parts.sort_by(|a, b| a.0.cmp(&b.0))
+    let mut out = List<Out>.with_capacity(parts.len())
     for part in parts.into_iter() {
         out.push(part.1)
     }
     out
+}
+
+priv fn split_chunks<Out: Send, F: Fn(usize, usize): Out + Sync>(
+    lo: usize,
+    hi: usize,
+    grain: usize,
+    f: &F,
+    cutoff: &AtomicUsize,
+    slots: &Mutex<List<(usize, Out)>>,
+) {
+    if lo >= cutoff.load() {
+        return
+    }
+    let len = hi - lo
+    if !should_split(len, grain) {
+        let out = f(lo, hi)
+        slots.lock(|parts| { parts.push((lo, out)) })
+        return
+    }
+    let mid = lo + len / 2
+    task.scope(|scope| {
+        scope.spawn(|| { split_chunks(mid, hi, grain, &*f, &*cutoff, &*slots) })
+        split_chunks(lo, mid, grain, &*f, &*cutoff, &*slots)
+    })
+}
+
+/// Runs `f` over disjoint ranges and returns the results in range order.
+priv fn chunks<Out: Send, F: Fn(usize, usize): Out + Sync>(
+    len: usize,
+    f: &F,
+    backend: ParBackend = ParBackend.Tasks,
+): List<Out> {
+    not_in_const()
+    let cutoff = AtomicUsize.new(len)
+    chunks_until(len, &*f, backend, &cutoff)
+}
+
+priv fn chunks_until<Out: Send, F: Fn(usize, usize): Out + Sync>(
+    len: usize,
+    f: &F,
+    backend: ParBackend,
+    cutoff: &AtomicUsize,
+): List<Out> {
+    let parts = match backend {
+        ParBackend.Tasks => {
+            let workers = task.workers()
+            let grain = grain_size(len, workers)
+            if workers == 1 || !should_split(len, grain) {
+                let mut out = List<Out>.new()
+                out.push(f(0, len))
+                return out
+            }
+            let slots = Mutex.new(List<(usize, Out)>.new())
+            split_chunks(0, len, grain, &*f, &*cutoff, &slots)
+            slots.into_inner()
+        }
+        ParBackend.Threads(workers) => {
+            let grain = grain_size(len, workers)
+            let count: usize = if len == 0 { 0 } else { 1 + (len - 1) / grain }
+            let ticket = AtomicUsize.new(0)
+            let slots = Mutex.new(List<(usize, Out)>.new())
+            scoped_workers(
+                backend,
+                min(workers, count),
+                &(
+                    || {
+                        loop {
+                            let index = ticket.fetch_add(1)
+                            if index >= count {
+                                break
+                            }
+                            let lo = index * grain
+                            if lo >= cutoff.load() {
+                                break
+                            }
+                            let result = f(lo, lo + min(grain, len - lo))
+                            slots.lock(|parts| { parts.push((lo, result)) })
+                        }
+                    }
+                ),
+            )
+            slots.into_inner()
+        }
+    }
+    ordered_parts(parts)
+}
+
+/// Runs a fixed group of workers. A task waiting for OS threads parks on their completion signal.
+priv fn scoped_workers<F: Fn() + Sync>(backend: ParBackend, workers: usize, f: &F) {
+    if workers == 0 {
+        return
+    }
+    match backend {
+        ParBackend.Tasks => {
+            if workers == 1 {
+                f()
+            } else {
+                task.scope(|scope| {
+                    let mut started: usize = 0
+                    while started < workers {
+                        scope.spawn(|| { f() })
+                        started = started + 1
+                    }
+                })
+            }
+        }
+        ParBackend.Threads(_) => {
+            let in_task = reactor.in_task()
+            let done = Channel<()>.bounded(1)
+            let remaining = AtomicUsize.new(workers)
+            thread.scope(|scope| {
+                let mut started: usize = 0
+                while started < workers {
+                    scope.spawn(|| {
+                        f()
+                        if in_task && remaining.fetch_sub(1) == 1 {
+                            let _ = done.send(())
+                        }
+                    })
+                    started = started + 1
+                }
+                if in_task {
+                    let _ = done.recv()
+                }
+            })
+        }
+    }
+}
+
+priv fn indexed_parts<A: Send, Init: Fn(): A + Sync, Visit: Fn(usize, &mut A): bool + Sync>(
+    len: usize,
+    backend: ParBackend,
+    init: &Init,
+    visit: &Visit,
+): List<A> {
+    not_in_const()
+    let cutoff = AtomicUsize.new(len)
+    chunks_until(
+        len,
+        &(
+            |lo, hi| {
+                let mut acc = init()
+                let mut i = lo
+                while i < hi && i < cutoff.load() {
+                    if !visit(i, &mut acc) {
+                        let _ = cutoff.fetch_min(i)
+                        break
+                    }
+                    i = i + 1
+                }
+                acc
+            }
+        ),
+        backend,
+        &cutoff,
+    )
+}
+
+priv fn window_len(len: usize, skip: usize, limit: usize): usize {
+    min(limit, len - min(skip, len))
 }
 
 /// Whether `better` prefers `a` to `b`. The values are only read, so the caller keeps them.
@@ -110,16 +235,37 @@ priv fn accepts<T, F: Fn(&T): bool>(f: &F, x: &T): bool {
     f(&*x)
 }
 
-/// A pipeline over positions `0..__par_len()`. `__par_get(i)` is the item at source position `i`, or `None` when a
-/// filter dropped it. Each position is asked for at most once per consumer, from any worker.
-///
-/// ```
-/// let total = par_range(1, 5).fold(0 as i64, |a, x| a + x, |a, b| a + b)
-/// assert_eq(total, 10)
-/// ```
+/// A source and its adapters. Consumers receive one accumulator per chunk, in source order.
 interface ParallelIterator<T> requires Sync {
-    fn __par_len(&self): usize
-    fn __par_get(&self, i: usize): Option<T>
+    // Visit items in source order within each accumulator. False requests an ordered stop.
+    fn __par_parts<A: Send, Init: Fn(): A + Sync, Step: Fn(&mut A, T): bool + Sync>(
+        &self,
+        backend: ParBackend,
+        init: &Init,
+        step: &Step,
+    ): List<A>
+
+    fn __par_backend(&self): ParBackend {
+        ParBackend.Tasks
+    }
+
+    /// Runs this pipeline on at most `workers` scoped OS threads. Use this for blocking work.
+    fn on_threads(self, workers: usize): ParThreads<Self, T> {
+        if workers == 0 {
+            panic("parallel.on_threads: at least one worker is needed")
+        }
+        ParThreads { inner: self, workers: workers }
+    }
+
+    /// Applies a function that explicitly returns a success or error to each item.
+    fn try_map<U, E, F: Fn(T): Result<U, E> + Send + Sync>(self, f: F): ParMap<Self, T, Result<U, E>, F> {
+        ParMap { inner: self, f: f }
+    }
+
+    /// Expands each item into a list. The expansion keeps its own order in ordered consumers.
+    fn flat_map<U: Send, F: Fn(T): List<U> + Send + Sync>(self, f: F): ParFlatMap<Self, T, U, F> {
+        ParFlatMap { inner: self, f: f }
+    }
 
     /// Applies `f` to each item.
     ///
@@ -161,18 +307,13 @@ interface ParallelIterator<T> requires Sync {
     /// assert_eq(hits.load(), 4950)
     /// ```
     fn for_each<F: Fn(T) + Send + Sync>(&self, f: F) {
-        let _ = chunks(
-            self.__par_len(),
+        let _ = self.__par_parts(
+            self.__par_backend(),
+            &(|| ()),
             &(
-                |lo, hi| {
-                    let mut i = lo
-                    while i < hi {
-                        match self.__par_get(i) {
-                            Option.Some(x) => { f(x) }
-                            Option.None => {}
-                        }
-                        i = i + 1
-                    }
+                |_: &mut (), item| {
+                    f(item)
+                    true
                 }
             ),
         )
@@ -184,26 +325,19 @@ interface ParallelIterator<T> requires Sync {
     /// assert_eq(par_range(0, 7).filter(|x| *x > 2).count(), 4)
     /// ```
     fn count(&self): usize {
-        let parts = chunks(
-            self.__par_len(),
+        let parts = self.__par_parts(
+            self.__par_backend(),
+            &(|| 0 as usize),
             &(
-                |lo, hi| {
-                    let mut n: usize = 0
-                    let mut i = lo
-                    while i < hi {
-                        match self.__par_get(i) {
-                            Option.Some(_) => { n = n + 1 }
-                            Option.None => {}
-                        }
-                        i = i + 1
-                    }
-                    n
+                |n: &mut usize, _| {
+                    *n = *n + 1
+                    true
                 }
             ),
         )
         let mut total: usize = 0
-        for part in parts.iter() {
-            total = total + part
+        for n in parts.into_iter() {
+            total = total + n
         }
         total
     }
@@ -220,26 +354,20 @@ interface ParallelIterator<T> requires Sync {
         op: F,
         combine: G,
     ): A {
-        let parts = chunks(
-            self.__par_len(),
+        let parts = self.__par_parts(
+            self.__par_backend(),
+            &(|| Option.Some(init.clone())),
             &(
-                |lo, hi| {
-                    let mut acc = init.clone()
-                    let mut i = lo
-                    while i < hi {
-                        match self.__par_get(i) {
-                            Option.Some(x) => { acc = op(acc, x) }
-                            Option.None => {}
-                        }
-                        i = i + 1
-                    }
-                    acc
+                |acc: &mut Option<A>, item| {
+                    let next = op(acc.take().unwrap(), item)
+                    *acc = Option.Some(next)
+                    true
                 }
             ),
         )
         let mut total = init.clone()
         for part in parts.into_iter() {
-            total = combine(total, part)
+            total = combine(total, part.unwrap())
         }
         total
     }
@@ -252,23 +380,19 @@ interface ParallelIterator<T> requires Sync {
     /// ```
     fn any<F: Fn(T): bool + Send + Sync>(&self, f: F): bool {
         let found = AtomicBool.new(false)
-        let _ = chunks(
-            self.__par_len(),
+        let _ = self.__par_parts(
+            self.__par_backend(),
+            &(|| ()),
             &(
-                |lo, hi| {
-                    let mut i = lo
-                    while i < hi && !found.load() {
-                        match self.__par_get(i) {
-                            Option.Some(x) => {
-                                if f(x) {
-                                    found.store(true)
-                                }
-                            }
-                            Option.None => {}
-                        }
-                        i = i + 1
+                |_: &mut (), item| {
+                    if found.load() {
+                        return false
                     }
-                    found.load()
+                    if f(item) {
+                        found.store(true)
+                        return false
+                    }
+                    true
                 }
             ),
         )
@@ -283,27 +407,49 @@ interface ParallelIterator<T> requires Sync {
     /// ```
     fn all<F: Fn(T): bool + Send + Sync>(&self, f: F): bool {
         let failed = AtomicBool.new(false)
-        let _ = chunks(
-            self.__par_len(),
+        let _ = self.__par_parts(
+            self.__par_backend(),
+            &(|| ()),
             &(
-                |lo, hi| {
-                    let mut i = lo
-                    while i < hi && !failed.load() {
-                        match self.__par_get(i) {
-                            Option.Some(x) => {
-                                if !f(x) {
-                                    failed.store(true)
-                                }
-                            }
-                            Option.None => {}
-                        }
-                        i = i + 1
+                |_: &mut (), item| {
+                    if failed.load() {
+                        return false
                     }
-                    !failed.load()
+                    if !f(item) {
+                        failed.store(true)
+                        return false
+                    }
+                    true
                 }
             ),
         )
         !failed.load()
+    }
+
+    /// Runs a fallible closure and returns the first error in source order.
+    fn try_for_each<E: Send, F: Fn(T): Result<(), E> + Send + Sync>(&self, f: F): Result<(), E> {
+        let parts = self.__par_parts(
+            self.__par_backend(),
+            &(|| Option<E>.None),
+            &(
+                |err: &mut Option<E>, item| {
+                    match f(item) {
+                        Result.Ok(_) => true,
+                        Result.Err(e) => {
+                            *err = Option.Some(e)
+                            false
+                        }
+                    }
+                }
+            ),
+        )
+        for err in parts.into_iter() {
+            match err {
+                Option.Some(e) => { return Result.Err(e) }
+                Option.None => {}
+            }
+        }
+        Result.Ok(())
     }
 }
 
@@ -320,26 +466,20 @@ interface ParallelValues<T: Send> requires ParallelIterator<T> {
     /// assert_eq(par_range(1, 5).reduce(|| 1, |a, b| a * b), 24)
     /// ```
     fn reduce<I: Fn(): T + Send + Sync, F: Fn(T, T): T + Send + Sync>(&self, identity: I, op: F): T {
-        let parts = chunks(
-            self.__par_len(),
+        let parts = self.__par_parts(
+            self.__par_backend(),
+            &(|| Option.Some(identity())),
             &(
-                |lo, hi| {
-                    let mut acc = identity()
-                    let mut i = lo
-                    while i < hi {
-                        match self.__par_get(i) {
-                            Option.Some(x) => { acc = op(acc, x) }
-                            Option.None => {}
-                        }
-                        i = i + 1
-                    }
-                    acc
+                |acc: &mut Option<T>, item| {
+                    let next = op(acc.take().unwrap(), item)
+                    *acc = Option.Some(next)
+                    true
                 }
             ),
         )
         let mut total = identity()
         for part in parts.into_iter() {
-            total = op(total, part)
+            total = op(total, part.unwrap())
         }
         total
     }
@@ -350,24 +490,16 @@ interface ParallelValues<T: Send> requires ParallelIterator<T> {
     /// assert_eq(par_range(0, 100).find(|x| *x * *x > 50), Option.Some(8))
     /// ```
     fn find<F: Fn(&T): bool + Send + Sync>(&self, f: F): Option<T> {
-        let parts = chunks(
-            self.__par_len(),
+        let parts = self.__par_parts(
+            self.__par_backend(),
+            &(|| Option<T>.None),
             &(
-                |lo, hi| {
-                    let mut found: Option<T> = Option.None
-                    let mut i = lo
-                    while i < hi && found.is_none() {
-                        match self.__par_get(i) {
-                            Option.Some(x) => {
-                                if f(&x) {
-                                    found = Option.Some(x)
-                                }
-                            }
-                            Option.None => {}
-                        }
-                        i = i + 1
+                |found: &mut Option<T>, item| {
+                    if f(&item) {
+                        *found = Option.Some(item)
+                        return false
                     }
-                    found
+                    true
                 }
             ),
         )
@@ -418,46 +550,21 @@ interface ParallelValues<T: Send> requires ParallelIterator<T> {
     /// The item that wins every comparison `better(candidate, best)`, where a later item replaces an earlier one
     /// when `better` says so.
     fn __best<F: Fn(&T, &T): bool + Send + Sync>(&self, better: F): Option<T> {
-        let parts = chunks(
-            self.__par_len(),
+        let parts = self.__par_parts(
+            self.__par_backend(),
+            &(|| Option<T>.None),
             &(
-                |lo, hi| {
-                    let mut best: Option<T> = Option.None
-                    let mut i = lo
-                    while i < hi {
-                        match self.__par_get(i) {
-                            Option.Some(x) => {
-                                best = match best {
-                                    Option.Some(b) => {
-                                        if beats(&better, &x, &b) {
-                                            Option.Some(x)
-                                        } else {
-                                            Option.Some(b)
-                                        }
-                                    }
-                                    Option.None => Option.Some(x),
-                                }
-                            }
-                            Option.None => {}
-                        }
-                        i = i + 1
-                    }
-                    best
+                |best: &mut Option<T>, item| {
+                    keep_best(best, item, &better)
+                    true
                 }
             ),
         )
         let mut best: Option<T> = Option.None
         for part in parts.into_iter() {
-            best = match (best, part) {
-                (Option.Some(b), Option.Some(x)) => {
-                    if beats(&better, &x, &b) {
-                        Option.Some(x)
-                    } else {
-                        Option.Some(b)
-                    }
-                }
-                (Option.None, x) => x,
-                (b, Option.None) => b,
+            match part {
+                Option.Some(item) => { keep_best(&mut best, item, &better) }
+                Option.None => {}
             }
         }
         best
@@ -470,20 +577,13 @@ interface ParallelValues<T: Send> requires ParallelIterator<T> {
     /// assert_eq(xs[3], 9)
     /// ```
     fn collect(&self): List<T> {
-        let parts = chunks(
-            self.__par_len(),
+        let parts = self.__par_parts(
+            self.__par_backend(),
+            &(|| List<T>.new()),
             &(
-                |lo, hi| {
-                    let mut items = List<T>.new()
-                    let mut i = lo
-                    while i < hi {
-                        match self.__par_get(i) {
-                            Option.Some(x) => { items.push(x) }
-                            Option.None => {}
-                        }
-                        i = i + 1
-                    }
-                    items
+                |items: &mut List<T>, item| {
+                    items.push(item)
+                    true
                 }
             ),
         )
@@ -492,6 +592,114 @@ interface ParallelValues<T: Send> requires ParallelIterator<T> {
             out.extend(part)
         }
         out
+    }
+
+    /// Collects owned items and stably sorts them with a shared comparator on the task scheduler.
+    fn collect_sorted_by<F: Fn(&T, &T): Ordering + Send + Sync>(&self, compare: F): List<T> {
+        let mut out = self.collect()
+        out.par_sort_by(compare)
+        out
+    }
+
+    /// Collects items into worker-local collections and merges them in source order.
+    fn collect_into<C: ParallelCollection<T> + Send>(&self): C {
+        let parts = self.__par_parts(
+            self.__par_backend(),
+            &(|| C.__par_empty()),
+            &(
+                |part: &mut C, item| {
+                    part.__par_insert(item)
+                    true
+                }
+            ),
+        )
+        let mut out = C.__par_empty()
+        for part in parts.into_iter() {
+            out.__par_merge(part)
+        }
+        out
+    }
+}
+
+priv fn keep_best<T, F: Fn(&T, &T): bool>(best: &mut Option<T>, item: T, better: &F) {
+    *best = match best.take() {
+        Option.Some(previous) => {
+            if beats(&*better, &item, &previous) {
+                Option.Some(item)
+            } else {
+                Option.Some(previous)
+            }
+        }
+        Option.None => Option.Some(item),
+    }
+}
+
+/// Collects a pipeline of results, returning the first error in source order.
+fn try_collect<U: Send, E: Send, I: ParallelValues<Result<U, E>>>(pipeline: &I): Result<List<U>, E> {
+    let parts = pipeline.__par_parts(
+        pipeline.__par_backend(),
+        &(|| (List<U>.new(), Option<E>.None)),
+        &(
+            |part: &mut (List<U>, Option<E>), item| {
+                match item {
+                    Result.Ok(value) => {
+                        part.0.push(value)
+                        true
+                    }
+                    Result.Err(e) => {
+                        part.1 = Option.Some(e)
+                        false
+                    }
+                }
+            }
+        ),
+    )
+    let mut out = List<U>.new()
+    for part in parts.into_iter() {
+        match part.1 {
+            Option.Some(e) => { return Result.Err(e) }
+            Option.None => { out.extend(part.0) }
+        }
+    }
+    Result.Ok(out)
+}
+
+/// A collection that can accumulate items in worker-local pieces and merge pieces in source order.
+interface ParallelCollection<T> requires Send {
+    fn __par_empty(): Self
+    fn __par_insert(&mut self, item: T)
+    fn __par_merge(&mut self, later: Self)
+}
+
+Map<K, V> : ParallelCollection<(K, V)>
+where
+    K: Eq + Send,
+    V: Send,
+{
+    fn __par_empty(): Map<K, V> {
+        Map<K, V>.new()
+    }
+
+    fn __par_insert(&mut self, item: (K, V)) {
+        self.insert(item.0, item.1)
+    }
+
+    fn __par_merge(&mut self, later: Map<K, V>) {
+        self.extend_iter(later.into_iter())
+    }
+}
+
+Set<T> : ParallelCollection<T> where T: Eq + Send {
+    fn __par_empty(): Set<T> {
+        Set<T>.new()
+    }
+
+    fn __par_insert(&mut self, item: T) {
+        let _ = self.insert(item)
+    }
+
+    fn __par_merge(&mut self, later: Set<T>) {
+        self.map.extend_iter(later.map.into_iter())
     }
 }
 
@@ -502,6 +710,16 @@ interface ParallelValues<T: Send> requires ParallelIterator<T> {
 /// assert_eq(pairs[2], (2, 7))
 /// ```
 interface IndexedParallelIterator<T> requires ParallelIterator<T> {
+    // Clamp the window to the source, then number its items relative to its start.
+    fn __par_indexed_parts<A: Send, Init: Fn(): A + Sync, Step: Fn(&mut A, usize, T): bool + Sync>(
+        &self,
+        skip: usize,
+        limit: usize,
+        backend: ParBackend,
+        init: &Init,
+        step: &Step,
+    ): List<A>
+
     /// Pairs each item with its position.
     ///
     /// ```
@@ -549,14 +767,30 @@ where
     I: ParallelIterator<T>,
     F: Fn(T): U + Send + Sync,
 {
-    fn __par_len(&self): usize {
-        self.inner.__par_len()
+    fn __par_parts<A: Send, Init: Fn(): A + Sync, Step: Fn(&mut A, U): bool + Sync>(
+        &self,
+        backend: ParBackend,
+        init: &Init,
+        step: &Step,
+    ): List<A> {
+        self.inner.__par_parts(backend, &*init, &(|acc: &mut A, item| step(acc, self.f(item))))
     }
-    fn __par_get(&self, i: usize): Option<U> {
-        match self.inner.__par_get(i) {
-            Option.Some(x) => Option.Some(self.f(x)),
-            Option.None => Option.None,
-        }
+
+    fn __par_backend(&self): ParBackend {
+        self.inner.__par_backend()
+    }
+}
+
+ParMap<I, T, Result<U, E>, F>
+where
+    I: ParallelIterator<T>,
+    F: Fn(T): Result<U, E> + Send + Sync,
+    U: Send,
+    E: Send,
+{
+    /// Collects the successful results or returns the first error in source order.
+    fn try_collect(&self): Result<List<U>, E> {
+        try_collect(self)
     }
 }
 
@@ -575,20 +809,29 @@ where
     I: ParallelIterator<T>,
     F: Fn(&T): bool + Send + Sync,
 {
-    fn __par_len(&self): usize {
-        self.inner.__par_len()
-    }
-    fn __par_get(&self, i: usize): Option<T> {
-        match self.inner.__par_get(i) {
-            Option.Some(x) => {
-                if accepts(&self.f, &x) {
-                    Option.Some(x)
-                } else {
-                    Option.None
+    fn __par_parts<A: Send, Init: Fn(): A + Sync, Step: Fn(&mut A, T): bool + Sync>(
+        &self,
+        backend: ParBackend,
+        init: &Init,
+        step: &Step,
+    ): List<A> {
+        self.inner.__par_parts(
+            backend,
+            &*init,
+            &(
+                |acc: &mut A, item| {
+                    if accepts(&self.f, &item) {
+                        step(acc, item)
+                    } else {
+                        true
+                    }
                 }
-            }
-            Option.None => Option.None,
-        }
+            ),
+        )
+    }
+
+    fn __par_backend(&self): ParBackend {
+        self.inner.__par_backend()
     }
 }
 
@@ -607,16 +850,76 @@ where
     I: ParallelIterator<T>,
     F: Fn(T): Option<U> + Send + Sync,
 {
-    fn __par_len(&self): usize {
-        self.inner.__par_len()
+    fn __par_parts<A: Send, Init: Fn(): A + Sync, Step: Fn(&mut A, U): bool + Sync>(
+        &self,
+        backend: ParBackend,
+        init: &Init,
+        step: &Step,
+    ): List<A> {
+        self.inner.__par_parts(
+            backend,
+            &*init,
+            &(
+                |acc: &mut A, item| {
+                    match self.f(item) {
+                        Option.Some(value) => step(acc, value),
+                        Option.None => true,
+                    }
+                }
+            ),
+        )
     }
-    fn __par_get(&self, i: usize): Option<U> {
-        match self.inner.__par_get(i) {
-            Option.Some(x) => self.f(x),
-            Option.None => Option.None,
-        }
+
+    fn __par_backend(&self): ParBackend {
+        self.inner.__par_backend()
     }
 }
+
+/// The `flat_map` pipeline. Each expansion stays on the worker that visited its input.
+struct ParFlatMap<I, T, U, F: Fn(T): List<U>> {
+    inner: I,
+    f: F,
+}
+
+ParFlatMap<I, T, U, F> : ParallelIterator<U>
+where
+    I: ParallelIterator<T>,
+    F: Fn(T): List<U> + Send + Sync,
+    U: Send,
+{
+    fn __par_parts<A: Send, Init: Fn(): A + Sync, Step: Fn(&mut A, U): bool + Sync>(
+        &self,
+        backend: ParBackend,
+        init: &Init,
+        step: &Step,
+    ): List<A> {
+        self.inner.__par_parts(
+            backend,
+            &*init,
+            &(
+                |acc: &mut A, item| {
+                    for value in self.f(item).into_iter() {
+                        if !step(acc, value) {
+                            return false
+                        }
+                    }
+                    true
+                }
+            ),
+        )
+    }
+
+    fn __par_backend(&self): ParBackend {
+        self.inner.__par_backend()
+    }
+}
+
+ParFlatMap<I, T, U, F> : ParallelValues<U>
+where
+    I: ParallelIterator<T>,
+    F: Fn(T): List<U> + Send + Sync,
+    U: Send,
+{}
 
 /// The `enumerate` pipeline.
 ///
@@ -629,14 +932,23 @@ struct ParEnumerate<I, T> {
 }
 
 ParEnumerate<I, T> : ParallelIterator<(usize, T)> where I: IndexedParallelIterator<T> {
-    fn __par_len(&self): usize {
-        self.inner.__par_len()
+    fn __par_parts<A: Send, Init: Fn(): A + Sync, Step: Fn(&mut A, (usize, T)): bool + Sync>(
+        &self,
+        backend: ParBackend,
+        init: &Init,
+        step: &Step,
+    ): List<A> {
+        self.inner.__par_indexed_parts(
+            0,
+            usize.MAX,
+            backend,
+            &*init,
+            &(|acc: &mut A, i, item| { step(acc, (i, item)) }),
+        )
     }
-    fn __par_get(&self, i: usize): Option<(usize, T)> {
-        match self.inner.__par_get(i) {
-            Option.Some(x) => Option.Some((i, x)),
-            Option.None => Option.None,
-        }
+
+    fn __par_backend(&self): ParBackend {
+        self.inner.__par_backend()
     }
 }
 
@@ -682,29 +994,164 @@ ParWindow<I, T> where I: IndexedParallelIterator<T> {
                 limit = 0
             }
         }
-        ParWindow { inner: self.inner, skip: self.skip + count, limit: limit, limited: self.limited }
+        ParWindow {
+            inner: self.inner,
+            skip: self.skip + min(count, usize.MAX - self.skip),
+            limit: limit,
+            limited: self.limited,
+        }
     }
 }
 
 ParWindow<I, T> : ParallelIterator<T> where I: IndexedParallelIterator<T> {
-    fn __par_len(&self): usize {
-        let n = self.inner.__par_len()
-        let mut len: usize = 0
-        if self.skip < n {
-            len = n - self.skip
-        }
-        if self.limited && self.limit < len {
-            self.limit
-        } else {
-            len
-        }
+    fn __par_parts<A: Send, Init: Fn(): A + Sync, Step: Fn(&mut A, T): bool + Sync>(
+        &self,
+        backend: ParBackend,
+        init: &Init,
+        step: &Step,
+    ): List<A> {
+        let limit = if self.limited { self.limit } else { usize.MAX }
+        self.inner.__par_indexed_parts(self.skip, limit, backend, &*init, &(|acc: &mut A, _, item| step(acc, item)))
     }
-    fn __par_get(&self, i: usize): Option<T> {
-        self.inner.__par_get(i + self.skip)
+
+    fn __par_backend(&self): ParBackend {
+        self.inner.__par_backend()
     }
 }
 
+/// A pipeline using scoped OS threads.
+struct ParThreads<I, T> {
+    priv inner: I,
+    priv workers: usize,
+}
+
+ParThreads<I, T> : ParallelIterator<T> where I: ParallelIterator<T> {
+    fn __par_parts<A: Send, Init: Fn(): A + Sync, Step: Fn(&mut A, T): bool + Sync>(
+        &self,
+        backend: ParBackend,
+        init: &Init,
+        step: &Step,
+    ): List<A> {
+        self.inner.__par_parts(backend, &*init, &*step)
+    }
+
+    fn __par_backend(&self): ParBackend {
+        ParBackend.Threads(self.workers)
+    }
+}
+
+ParThreads<I, T> : IndexedParallelIterator<T> where I: IndexedParallelIterator<T> {
+    fn __par_indexed_parts<A: Send, Init: Fn(): A + Sync, Step: Fn(&mut A, usize, T): bool + Sync>(
+        &self,
+        skip: usize,
+        limit: usize,
+        backend: ParBackend,
+        init: &Init,
+        step: &Step,
+    ): List<A> {
+        self.inner.__par_indexed_parts(skip, limit, backend, &*init, &*step)
+    }
+}
+
+ParThreads<I, T> : ParallelValues<T>
+where
+    I: ParallelValues<T>,
+    T: Send,
+{}
+
 // ---- sources ---------------------------------------------------------------------------------------------------
+
+/// A source that produces up to `max` owned items per call. An empty batch marks the end of the source.
+interface Producer<T> {
+    fn next_batch(&mut self, max: usize): List<T>
+}
+
+priv struct ProducerState<P> {
+    producer: P,
+    next_batch: usize,
+    done: bool,
+}
+
+/// A streaming pipeline. Pulling is serialized; workers process each pulled batch outside the lock.
+struct ParProducer<P, T> {
+    priv state: Mutex<ProducerState<P>>,
+    priv active: AtomicBool,
+}
+
+/// Creates a streaming pipeline from an owned producer.
+fn par_producer<T: Send, P: Producer<T> + Send>(producer: P): ParProducer<P, T> {
+    ParProducer {
+        state: Mutex.new(ProducerState { producer: producer, next_batch: 0, done: false }),
+        active: AtomicBool.new(false),
+    }
+}
+
+ParProducer<P, T> : ParallelIterator<T>
+where
+    P: Producer<T> + Send,
+    T: Send,
+{
+    fn __par_parts<A: Send, Init: Fn(): A + Sync, Step: Fn(&mut A, T): bool + Sync>(
+        &self,
+        backend: ParBackend,
+        init: &Init,
+        step: &Step,
+    ): List<A> {
+        not_in_const()
+        if self.active.swap(true) {
+            panic("par_producer: overlapping consumers")
+        }
+        let workers = match backend {
+            ParBackend.Tasks => min(task.workers(), CHUNK_MAX),
+            ParBackend.Threads(count) => count,
+        }
+        let slots = Mutex.new(List<(usize, A)>.new())
+        scoped_workers(
+            backend,
+            workers,
+            &(
+                || {
+                    loop {
+                        let next = self.state.lock(|state|: Option<(usize, List<T>)> {
+                            if state.done {
+                                return Option.None
+                            }
+                            let batch = state.producer.next_batch(CHUNK_MIN)
+                            if batch.is_empty() {
+                                state.done = true
+                                return Option.None
+                            }
+                            let index = state.next_batch
+                            state.next_batch = index + 1
+                            Option.Some((index, batch))
+                        })
+                        match next {
+                            Option.None => { break }
+                            Option.Some((index, batch)) => {
+                                let mut result = init()
+                                for item in batch.into_iter() {
+                                    if !step(&mut result, item) {
+                                        self.state.lock(|state| { state.done = true })
+                                        break
+                                    }
+                                }
+                                slots.lock(|parts| { parts.push((index, result)) })
+                            }
+                        }
+                    }
+                }
+            ),
+        )
+        self.active.store(false)
+        ordered_parts(slots.into_inner())
+    }
+}
+
+ParProducer<P, T> : ParallelValues<T>
+where
+    P: Producer<T> + Send,
+    T: Send,
+{}
 
 /// The items of a slice, by shared reference. The view is a type parameter (`V` is always `[T]`), so the pipeline is
 /// second-class like the slice: it cannot outlive or be stored beside the list it views, and the list cannot change
@@ -721,15 +1168,33 @@ struct ParSlice<V> {
 }
 
 ParSlice<[T]> : ParallelIterator<&T> where T: Sync {
-    fn __par_len(&self): usize {
-        self.xs.len()
-    }
-    fn __par_get(&self, i: usize): Option<&T> {
-        Option.Some(&self.xs[i])
+    fn __par_parts<A: Send, Init: Fn(): A + Sync, Step: Fn(&mut A, &T): bool + Sync>(
+        &self,
+        backend: ParBackend,
+        init: &Init,
+        step: &Step,
+    ): List<A> {
+        self.__par_indexed_parts(0, usize.MAX, backend, &*init, &(|acc: &mut A, _, item| step(acc, item)))
     }
 }
 
-ParSlice<[T]> : IndexedParallelIterator<&T> where T: Sync {}
+ParSlice<[T]> : IndexedParallelIterator<&T> where T: Sync {
+    fn __par_indexed_parts<A: Send, Init: Fn(): A + Sync, Step: Fn(&mut A, usize, &T): bool + Sync>(
+        &self,
+        skip: usize,
+        limit: usize,
+        backend: ParBackend,
+        init: &Init,
+        step: &Step,
+    ): List<A> {
+        indexed_parts(
+            window_len(self.xs.len(), skip, limit),
+            backend,
+            &*init,
+            &(|i, acc: &mut A| { step(acc, i, &self.xs[skip + i]) }),
+        )
+    }
+}
 
 /// A pipeline over the items of a slice, by shared reference.
 ///
@@ -785,26 +1250,54 @@ where
 /// assert_eq(xs.par_into_iter().fold(0 as i64, |a, x| a + x, |a, b| a + b), 3)
 /// ```
 struct ParList<T> {
-    slots: Mutex<List<Option<T>>>,
-    addr: usize,
-    len: usize,
+    priv slots: Mutex<List<Option<T>>>,
+    priv addr: usize,
+    priv len: usize,
+    priv active: AtomicBool,
 }
 
 ParList<T> : ParallelIterator<T> where T: Send {
-    fn __par_len(&self): usize {
-        self.len
-    }
-    fn __par_get(&self, i: usize): Option<T> {
-        // Each position is asked for at most once per consumer, so workers take from disjoint slots without locking.
-        // `self.slots` is never resized while the pipeline lives, and unvisited `Some` slots are dropped with it.
-        unsafe {
-            let p = self.addr as CPtr<Option<T>>
-            (*(p + i)).take()
-        }
+    fn __par_parts<A: Send, Init: Fn(): A + Sync, Step: Fn(&mut A, T): bool + Sync>(
+        &self,
+        backend: ParBackend,
+        init: &Init,
+        step: &Step,
+    ): List<A> {
+        self.__par_indexed_parts(0, usize.MAX, backend, &*init, &(|acc: &mut A, _, item| step(acc, item)))
     }
 }
 
-ParList<T> : IndexedParallelIterator<T> where T: Send {}
+ParList<T> : IndexedParallelIterator<T> where T: Send {
+    fn __par_indexed_parts<A: Send, Init: Fn(): A + Sync, Step: Fn(&mut A, usize, T): bool + Sync>(
+        &self,
+        skip: usize,
+        limit: usize,
+        backend: ParBackend,
+        init: &Init,
+        step: &Step,
+    ): List<A> {
+        if self.active.swap(true) {
+            panic("par_into_iter: overlapping consumers")
+        }
+        let parts = indexed_parts(
+            window_len(self.len, skip, limit),
+            backend,
+            &*init,
+            &(
+                |i, acc: &mut A| {
+                    // The active flag excludes other consumers. This call visits each slot at most once.
+                    let item = unsafe { (*((self.addr as CPtr<Option<T>>) + (skip + i))).take() }
+                    match item {
+                        Option.Some(value) => step(acc, i, value),
+                        Option.None => true,
+                    }
+                }
+            ),
+        )
+        self.active.store(false)
+        parts
+    }
+}
 
 ParList<T> : ParallelValues<T> where T: Send {}
 
@@ -826,14 +1319,31 @@ fn List<T>.par_into_iter(self): ParList<T> where T: Send {
     if len > 0 {
         addr = unsafe { (&slots[0]) as CPtr<Option<T>> as usize }
     }
-    ParList { slots: Mutex.new(slots), addr: addr, len: len }
+    ParList { slots: Mutex.new(slots), addr: addr, len: len, active: AtomicBool.new(false) }
 }
 
 ParMap<I, T, U, F> : IndexedParallelIterator<U>
 where
     I: IndexedParallelIterator<T>,
     F: Fn(T): U + Send + Sync,
-{}
+{
+    fn __par_indexed_parts<A: Send, Init: Fn(): A + Sync, Step: Fn(&mut A, usize, U): bool + Sync>(
+        &self,
+        skip: usize,
+        limit: usize,
+        backend: ParBackend,
+        init: &Init,
+        step: &Step,
+    ): List<A> {
+        self.inner.__par_indexed_parts(
+            skip,
+            limit,
+            backend,
+            &*init,
+            &(|acc: &mut A, i, item| { step(acc, i, self.f(item)) }),
+        )
+    }
+}
 
 ParEnumerate<I, T> : ParallelValues<(usize, T)>
 where
@@ -860,11 +1370,21 @@ where
 /// assert_eq(xs[1], 20)
 /// ```
 struct ParSliceMut<V> {
-    xs: V,
-    addr: usize,
+    priv xs: V,
+    priv addr: usize,
+    priv backend: ParBackend,
+    priv active: AtomicBool,
 }
 
 ParSliceMut<[T]> where T: Send {
+    /// Runs the mutation on at most `workers` scoped OS threads.
+    fn on_threads(self, workers: usize): ParSliceMut<[T]> {
+        if workers == 0 {
+            panic("parallel.on_threads: at least one worker is needed")
+        }
+        ParSliceMut { xs: self.xs, addr: self.addr, backend: ParBackend.Threads(workers), active: self.active }
+    }
+
     /// Calls `f` on every item, in no particular order.
     ///
     /// ```
@@ -875,22 +1395,7 @@ ParSliceMut<[T]> where T: Send {
     /// assert_eq(xs[0], 2)
     /// ```
     fn for_each<F: Fn(&mut T) + Send + Sync>(&self, f: F) {
-        let base = self.addr
-        let _ = chunks(
-            self.xs.len(),
-            &(
-                |lo, hi| {
-                    let mut i = lo
-                    while i < hi {
-                        unsafe {
-                            let p = base as CPtr<T>
-                            f(&mut *(p + i))
-                        }
-                        i = i + 1
-                    }
-                }
-            ),
-        )
+        self.for_each_indexed(|_, value| { f(value) })
     }
 
     /// Calls `f` on every item and its position, in no particular order.
@@ -903,6 +1408,9 @@ ParSliceMut<[T]> where T: Send {
     /// assert_eq(xs[1], 6)
     /// ```
     fn for_each_indexed<F: Fn(usize, &mut T) + Send + Sync>(&self, f: F) {
+        if self.active.swap(true) {
+            panic("par_iter_mut: overlapping consumers")
+        }
         let base = self.addr
         let _ = chunks(
             self.xs.len(),
@@ -918,7 +1426,9 @@ ParSliceMut<[T]> where T: Send {
                     }
                 }
             ),
+            self.backend,
         )
+        self.active.store(false)
     }
 }
 
@@ -936,7 +1446,7 @@ fn [T].par_iter_mut(&mut self): ParSliceMut<[T]> {
     if self.len() > 0 {
         addr = unsafe { (&self[0]) as CPtr<T> as usize }
     }
-    ParSliceMut { xs: *self, addr: addr }
+    ParSliceMut { xs: *self, addr: addr, backend: ParBackend.Tasks, active: AtomicBool.new(false) }
 }
 
 /// A pipeline over the items of a list, by exclusive reference.
@@ -964,15 +1474,33 @@ struct ParRange {
 }
 
 ParRange : ParallelIterator<i64> {
-    fn __par_len(&self): usize {
-        self.len
-    }
-    fn __par_get(&self, i: usize): Option<i64> {
-        Option.Some(self.start + i as i64)
+    fn __par_parts<A: Send, Init: Fn(): A + Sync, Step: Fn(&mut A, i64): bool + Sync>(
+        &self,
+        backend: ParBackend,
+        init: &Init,
+        step: &Step,
+    ): List<A> {
+        self.__par_indexed_parts(0, usize.MAX, backend, &*init, &(|acc: &mut A, _, item| step(acc, item)))
     }
 }
 
-ParRange : IndexedParallelIterator<i64> {}
+ParRange : IndexedParallelIterator<i64> {
+    fn __par_indexed_parts<A: Send, Init: Fn(): A + Sync, Step: Fn(&mut A, usize, i64): bool + Sync>(
+        &self,
+        skip: usize,
+        limit: usize,
+        backend: ParBackend,
+        init: &Init,
+        step: &Step,
+    ): List<A> {
+        indexed_parts(
+            window_len(self.len, skip, limit),
+            backend,
+            &*init,
+            &(|i, acc: &mut A| { step(acc, i, self.start + (skip + i) as i64) }),
+        )
+    }
+}
 
 ParRange : ParallelValues<i64> {}
 
