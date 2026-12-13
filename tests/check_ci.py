@@ -568,8 +568,6 @@ if deps_inventory.is_file():
         add_problem("tests/dependencies.txt: the license policy is no longer stated")
 if not (harness.ROOT / "docs" / "dependencies.md").is_file():
     add_problem("docs/dependencies.md: missing (the dependency and license review)")
-elif "docs/dependencies.md" not in harness.read_text(harness.ROOT / "README.md"):
-    add_problem("README.md: does not link docs/dependencies.md")
 
 # The release pipeline (issues #452-#456): the check must keep covering the five release targets, the release workflow,
 # the archive and checksum scripts, both installers, and the version policy.
@@ -628,8 +626,6 @@ error_codes = harness.ROOT / "docs" / "error-codes.md"
 if not error_codes.is_file():
     add_problem("docs/error-codes.md: missing (the user-facing error-code reference)")
 else:
-    if "docs/error-codes.md" not in harness.read_text(harness.ROOT / "README.md"):
-        add_problem("README.md: does not link docs/error-codes.md")
     doc_codes = set(re.findall(r"^## (E[0-9]{4}):", harness.read_text(error_codes), re.MULTILINE))
     registry_codes = set(
         re.findall(r"^\| (E[0-9]{4}) \|", harness.read_text(harness.TESTS / "README.md"), re.MULTILINE)

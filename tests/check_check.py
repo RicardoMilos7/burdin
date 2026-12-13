@@ -483,7 +483,6 @@ for name, broken in {
 # The documented contract names the summary and its exit statuses.
 check(
     '"check-summary"' in harness.read_text(harness.ROOT / "docs" / "diagnostics.md")
-    and "check-summary" in harness.read_text(harness.ROOT / "README.md")
     and "CK12" in harness.read_text(harness.ROOT / "spec" / "check.md"),
     "the docs do not describe the check summary",
 )

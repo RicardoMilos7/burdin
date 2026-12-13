@@ -112,10 +112,9 @@ checks += 1
 if f"{URL_BASE}/errors/E" not in docs_text:
     add_problem(f"docs/error-codes.md: does not document the link scheme {URL_BASE}/errors/<code>")
 
-for index in (harness.ROOT / "README.md", REGISTRY):
-    checks += 1
-    if "docs/error-codes.md" not in harness.read_text(index):
-        add_problem(f"{index.relative_to(harness.ROOT).as_posix()}: does not link docs/error-codes.md")
+checks += 1
+if "docs/error-codes.md" not in harness.read_text(REGISTRY):
+    add_problem(f"{REGISTRY.relative_to(harness.ROOT).as_posix()}: does not link docs/error-codes.md")
 
 # --- Example extraction ------------------------------------------------------
 

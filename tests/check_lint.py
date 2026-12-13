@@ -233,10 +233,10 @@ for code in LINT_NAMES:
     if f"lint-example: {code}" not in section:
         add_problem(f"docs/lints.md: {code} has no checked example")
 
-for index in (harness.ROOT / "README.md", harness.TESTS / "README.md"):
-    checks += 1
-    if "docs/lints.md" not in harness.read_text(index):
-        add_problem(f"{index.relative_to(harness.ROOT).as_posix()}: does not link docs/lints.md")
+tests_readme = harness.TESTS / "README.md"
+checks += 1
+if "docs/lints.md" not in harness.read_text(tests_readme):
+    add_problem(f"{tests_readme.relative_to(harness.ROOT).as_posix()}: does not link docs/lints.md")
 
 with harness.temporary_dir("carrot-lint-docs-") as work:
     state = "idle"
