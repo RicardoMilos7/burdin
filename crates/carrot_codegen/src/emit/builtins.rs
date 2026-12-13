@@ -967,6 +967,29 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 value = self.builder.build_insert_value(value, n, 1, "").map_err(llvm_err)?.into_struct_value();
                 return Ok(Some(value.into()));
             }
+            Builtin::FileSize => {
+                let fd = self.expr_mode(&args[0], Mode::Use)?;
+                let fd = self.need_int(fd, &Ty::Int(carrot_tir::IntTy::I32));
+                let position = self
+                    .builder
+                    .build_call(self.rt.file_size, &[fd.into()], "")
+                    .map_err(llvm_err)?
+                    .try_as_basic_value()
+                    .basic()
+                    .expect("file_seek returns a position")
+                    .into_int_value();
+                let ok = self
+                    .builder
+                    .build_int_compare(IntPredicate::SGE, position, self.cx.i64_type().const_zero(), "position")
+                    .map_err(llvm_err)?;
+                let (ok_ty, err_ty) = self.result_payload_tys(ty).expect("file_seek returns a Result");
+                let (ok_ty, err_ty) = (&ok_ty, &err_ty);
+                let rt = self.result_ty(ok_ty, err_ty);
+                let mut value =
+                    self.builder.build_insert_value(rt.const_zero(), ok, 0, "").map_err(llvm_err)?.into_struct_value();
+                value = self.builder.build_insert_value(value, position, 1, "").map_err(llvm_err)?.into_struct_value();
+                return Ok(Some(value.into()));
+            }
             Builtin::FileSeek => {
                 let fd = self.expr_mode(&args[0], Mode::Use)?;
                 let fd = self.need_int(fd, &Ty::Int(carrot_tir::IntTy::I32));
