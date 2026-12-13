@@ -74,14 +74,16 @@ Tests: `s3_parallel/shared_pipeline_borrow` (E0111, E0002).
 
 ## PR4. Splitting (decision)
 
-Positions `0..len` are split into chunks. A pipeline of at most 1024 positions runs on the calling task and starts
-nothing. A larger one makes at most 64 chunks of at least 1024 positions each, runs each as a scoped task (`task.scope`,
-`spec/tasks.md` TK7), and merges the chunks' partial results on the calling task in chunk order. The threshold is fixed,
-not derived from the worker count: results never depend on `task.set_workers` (PR7), and idle workers steal whole
-chunks from the scheduler's queue as they steal any task. `task.set_workers` must still run before the first task, like
-anywhere else; a pipeline that is the first thing to use the scheduler starts it with the default worker count.
+Positions `0..len` are split into chunks. A pipeline of at most 32 positions, or when the configured worker count is 1,
+runs on the calling task and starts nothing. Otherwise, the target chunk count is `min(workers * 4, 64)` (where
+`workers` is the worker count from `task.set_workers` or the default CPU count clamped to `2..=64`), with at least 32
+positions per chunk. Each chunk runs as a scoped task (`task.scope`, `spec/tasks.md` TK7) and claims its index range via
+an atomic ticket, and the calling task merges the chunks' partial results in chunk order. Because results are merged in
+source order (PR2), consumer results never depend on chunking or `task.set_workers` (PR7). `task.set_workers` must still
+run before the first task, like anywhere else; a pipeline that is the first thing to use the scheduler starts it with the
+default worker count.
 
-Tests: `std/src/parallel.ct` (empty, one item, below the threshold), `std/src/parallel.ct` (above it).
+Tests: `std/src/parallel.ct` (empty, one item, below the threshold, above it, and mid-size pipelines with multiple workers).
 
 ## PR5. Indexed adapters (decision)
 
@@ -141,9 +143,10 @@ Test: `s3_parallel/in_const`.
 ## PR11. Tests and benchmarks (decision)
 
 Under `carrot test` the checking allocator (`spec/tasks.md` TK12) tracks the workers' allocations like any task's, and a
-pipeline frees what it allocates, so a test that uses one reports no leak. `par_into_iter` keeps each item in a mutex
-slot (`Mutex<Option<T>>`): a chunk takes its items out, and what a `take` or an early `any` never asks for is dropped
-with the list.
+pipeline frees what it allocates, so a test that uses one reports no leak. `par_into_iter` moves the list's items into
+a single `List<Option<T>>` buffer (wrapped in one `Mutex` so `ParList<T>` is `Sync` for any `T: Send`) and takes each
+disjoint position out directly by address without per-item locking; items that a `take` or an early `any` never asks
+for remain `Some` and are dropped with the list.
 
 `tests/s3_parallel/bench.ct` measures a `map`/`filter`/`reduce` pipeline against its sequential twin. Scaling is advisory:
 change `task.set_workers(1|2|4|8)` in the bench's source to see it. The conformance run only checks that the benches
