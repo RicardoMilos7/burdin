@@ -72,9 +72,13 @@ COMMANDS = [
     "deny",
     "metadata",
     "login",
+    "logout",
     "publish",
     "yank",
     "search",
+    "owner",
+    "uninstall",
+    "info",
     "bindgen",
     "lsp",
     "dap",
@@ -82,14 +86,6 @@ COMMANDS = [
     "completions",
     "man",
     "help",
-]
-
-# BT2: Cargo commands that are planned but not implemented, and must be unknown today.
-OUT_OF_SCOPE = [
-    "owner",
-    "logout",
-    "uninstall",
-    "info",
 ]
 
 ROOT_HELP = """The Carrot compiler and toolchain
@@ -132,9 +128,13 @@ Commands:
   deny         Check dependency licenses, sources, bans, and duplicate versions against [policy]
   metadata     Emit machine-readable JSON metadata for editors and tooling [alias: md]
   login        Save a registry authentication token outside the repository [alias: lg]
+  logout       Remove saved registry authentication credentials [alias: lo]
   publish      Validate, package, and publish a package to a registry [alias: pb]
   yank         Mark a published package version as yanked (or unyanked with --undo) [alias: yk]
   search       Search the package registry [alias: sr]
+  owner        Add, remove, or list local registry package owners
+  uninstall    Remove a package's installed binaries
+  info         Print the latest package information from a registry
   bindgen      Generate bindings: a module from a C header or Rust crate, or a C header for a package [alias: bg]
   lsp          Run the language server on standard input and output
   dap          Run the debug adapter on standard input and output
@@ -272,15 +272,6 @@ unknown = run("burld")
 check(unknown.returncode == 2, f"`carrot burld` exited {unknown.returncode}, expected 2")
 check("burld" in stderr(unknown), f"`carrot burld` does not name the word:\n{stderr(unknown)[:400]}")
 check("build" in stderr(unknown), f"`carrot burld` gives no suggestion:\n{stderr(unknown)[:400]}")
-
-# BT2: every planned-but-missing Cargo command is unknown today.
-for command in OUT_OF_SCOPE:
-    result = run(command)
-    check(result.returncode == 2, f"`carrot {command}` exited {result.returncode}, expected 2")
-    check(
-        command in stderr(result) or command in stdout(result),
-        f"`carrot {command}` does not name the command:\n{stderr(result)[:300]}",
-    )
 
 # BT4: the version.
 version = run("--version")

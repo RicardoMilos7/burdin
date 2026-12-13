@@ -1,4 +1,4 @@
-//! Registry authentication, publishing, yanking, and searching (`spec/packages.md`, PKG47-PKG50).
+//! Registry authentication, publishing, yanking, searching, ownership, and package info (`spec/packages.md`).
 //!
 //! Credentials are stored in `<CARROT_HOME>/credentials.toml` (outside any repository, with mode `0600` on Unix).
 //! CI environments can supply `CARROT_REGISTRY_TOKEN` instead of running `carrot login`.
@@ -36,6 +36,24 @@ pub struct SearchHit {
     pub name: String,
     pub version: String,
     pub description: Option<String>,
+}
+
+/// Summary of the latest non-yanked registry version, used by `carrot info`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackageInfo {
+    pub name: String,
+    pub version: String,
+    pub checksum: String,
+    pub description: Option<String>,
+    pub owners: Vec<String>,
+}
+
+/// Owner-list changes supported by `carrot owner`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnerAction {
+    Add,
+    Remove,
+    List,
 }
 
 /// Result of [`publish`].
@@ -119,6 +137,126 @@ pub fn login(token: &str, registry: Option<&str>) -> Result<PathBuf, String> {
         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     }
     Ok(path)
+}
+
+/// Removes credentials for one registry, or all saved credentials when no registry is specified.
+pub fn logout(registry: Option<&str>) -> Result<bool, String> {
+    let path = credentials_path()?;
+    let mut tokens = load_credentials_map(&path)?;
+    let changed = if let Some(registry) = registry {
+        tokens.remove(registry).is_some()
+    } else {
+        let changed = path.is_file() || !tokens.is_empty();
+        tokens.clear();
+        changed
+    };
+    if !changed {
+        return Ok(false);
+    }
+    if tokens.is_empty() {
+        std::fs::remove_file(&path).map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
+    } else {
+        let mut out = String::from("# Carrot registry credentials. Keep this file private and outside repositories.\n");
+        for (k, v) in &tokens {
+            if k == "default" {
+                out.push_str(&format!("\n[registry]\ntoken = \"{}\"\n", escape_toml(v)));
+            } else {
+                out.push_str(&format!("\n[registries.\"{}\"]\ntoken = \"{}\"\n", escape_toml(k), escape_toml(v)));
+            }
+        }
+        std::fs::write(&path, out).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    }
+    Ok(true)
+}
+
+/// Adds, removes, or lists package owners in a local registry. Mutations require a saved or supplied token.
+pub fn owner(
+    name: &str,
+    owner: Option<&str>,
+    action: OwnerAction,
+    options: &YankOptions,
+) -> Result<Vec<String>, String> {
+    validate_registry_name(name)?;
+    if action != OwnerAction::List {
+        let _ = resolve_token(options.token.as_deref(), options.registry.as_deref())?;
+    }
+    let cwd = std::env::current_dir().ok();
+    let reg_dir = resolve_registry_dir(options.registry.as_deref(), cwd.as_deref())?;
+    let index = reg_dir.join("index").join(format!("{name}.json"));
+    if !index.is_file() {
+        return Err(format!("package `{name}` not found in registry"));
+    }
+    let path = reg_dir.join("owners").join(format!("{name}.json"));
+    let mut owners = read_owners(&path)?;
+    match action {
+        OwnerAction::List => {}
+        OwnerAction::Add => {
+            let value = owner.ok_or_else(|| "`carrot owner add` requires an owner name".to_string())?;
+            if value.trim().is_empty() {
+                return Err("owner name cannot be empty".to_string());
+            }
+            if !owners.iter().any(|existing| existing == value) {
+                owners.push(value.to_string());
+                owners.sort();
+                write_owners(&path, &owners)?;
+            }
+        }
+        OwnerAction::Remove => {
+            let value = owner.ok_or_else(|| "`carrot owner remove` requires an owner name".to_string())?;
+            let Some(i) = owners.iter().position(|existing| existing == value) else {
+                return Err(format!("owner `{value}` is not listed for package `{name}`"));
+            };
+            owners.remove(i);
+            write_owners(&path, &owners)?;
+        }
+    }
+    Ok(owners)
+}
+
+/// Looks up the latest non-yanked version of a package and its owner list.
+pub fn info(name: &str, registry: Option<&str>) -> Result<PackageInfo, String> {
+    validate_registry_name(name)?;
+    let cwd = std::env::current_dir().ok();
+    let reg_dir = resolve_registry_dir(registry, cwd.as_deref())?;
+    let index = reg_dir.join("index").join(format!("{name}.json"));
+    let entries = read_index_file(&index)?;
+    let Some(entry) = entries.iter().rev().find(|entry| !entry.yanked) else {
+        return Err(format!("package `{name}` not found in registry"));
+    };
+    let owners = read_owners(&reg_dir.join("owners").join(format!("{name}.json")))?;
+    Ok(PackageInfo {
+        name: entry.name.clone(),
+        version: entry.version.clone(),
+        checksum: entry.checksum.clone(),
+        description: entry.description.clone(),
+        owners,
+    })
+}
+
+fn validate_registry_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) {
+        return Err(format!("invalid package name `{name}`"));
+    }
+    Ok(())
+}
+
+fn read_owners(path: &Path) -> Result<Vec<String>, String> {
+    if !path.is_file() {
+        return Ok(Vec::new());
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let json = Json::parse(&text).map_err(|e| format!("invalid owner list {}: {e}", path.display()))?;
+    let Json::Arr(items) = json else {
+        return Err(format!("invalid owner list {}: expected JSON array", path.display()));
+    };
+    Ok(items.into_iter().filter_map(|item| if let Json::Str(s) = item { Some(s) } else { None }).collect())
+}
+
+fn write_owners(path: &Path, owners: &[String]) -> Result<(), String> {
+    let parent = path.parent().expect("owners file has parent");
+    std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    let values = owners.iter().cloned().map(Json::Str).collect();
+    std::fs::write(path, Json::Arr(values).to_text()).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 /// Resolves an authentication token from: CLI `--token`, `CARROT_REGISTRY_TOKEN`, or `<CARROT_HOME>/credentials.toml`.
@@ -420,6 +558,45 @@ fn write_index_file(path: &Path, entries: &[IndexEntry]) -> Result<(), String> {
         })
         .collect();
     std::fs::write(path, Json::Arr(arr).to_text()).map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+
+    #[test]
+    fn info_and_owner_list_read_the_local_registry() {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("carrot-registry-info-{}-{id}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let index = root.join("index/widget.json");
+        std::fs::create_dir_all(index.parent().unwrap()).unwrap();
+        std::fs::write(
+            &index,
+            r#"[{"name":"widget","version":"1.0.0","checksum":"sha256:old","description":"Old","yanked":false,"archive":"archives/old.tar"},{"name":"widget","version":"2.0.0","checksum":"sha256:new","description":"New","yanked":true,"archive":"archives/new.tar"}]"#,
+        )
+        .unwrap();
+        let owners = vec!["alice".to_string(), "bob".to_string()];
+        write_owners(&root.join("owners/widget.json"), &owners).unwrap();
+        let options = YankOptions { registry: Some(root.to_string_lossy().into_owned()), ..YankOptions::default() };
+
+        assert_eq!(owner("widget", None, OwnerAction::List, &options).unwrap(), owners);
+        assert_eq!(
+            info("widget", options.registry.as_deref()).unwrap(),
+            PackageInfo {
+                name: "widget".to_string(),
+                version: "1.0.0".to_string(),
+                checksum: "sha256:old".to_string(),
+                description: Some("Old".to_string()),
+                owners: vec!["alice".to_string(), "bob".to_string()],
+            }
+        );
+        assert!(info("../widget", options.registry.as_deref()).unwrap_err().contains("invalid package name"));
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
 
 fn load_credentials_map(path: &Path) -> Result<BTreeMap<String, String>, String> {

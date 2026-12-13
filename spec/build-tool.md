@@ -38,9 +38,13 @@ ones last; `carrot commands` lists every command alphabetically):
 | `tree` | print the dependency tree of a package | `spec/packages.md`, PKG45 |
 | `metadata` | emit machine-readable JSON metadata for editors and tooling | `spec/packages.md`, PKG46 |
 | `login` | save a registry authentication token outside the repository | `spec/packages.md`, PKG47 |
+| `logout` | remove one or all saved registry tokens | `spec/packages.md`, PKG59 |
 | `publish` | validate, package, and publish a package to a registry | `spec/packages.md`, PKG48 |
 | `yank` | mark a published package version as yanked (or unyanked with `--undo`) | `spec/packages.md`, PKG49 |
 | `search` | search the package registry | `spec/packages.md`, PKG50 |
+| `owner` | add, remove, or list owners of a local registry package | `spec/packages.md`, PKG60 |
+| `uninstall` | remove an installed package's binaries | `spec/packages.md`, PKG61 |
+| `info` | print the latest package information from a registry | `spec/packages.md`, PKG62 |
 | `repl` | start an interactive session | `spec/repl.md` |
 | `watch` | rerun `check`, `build`, `test`, or `run` when the sources change | `spec/watch.md` |
 | `debug` | build with debug information and start a debugger | `spec/debug.md` |
@@ -66,7 +70,6 @@ These Cargo commands are in the plan, each owned by its issue. Until that lands,
 
 | Cargo command | Carrot plan |
 | --- | --- |
-| `owner`, `logout`, `uninstall`, `info` | issue #473 |
 | build timing reports | issue #472 |
 | `--quiet` and a global `--verbose` output control (the `-v` of `test` and `bench` shows passing output) | issue #799 |
 
@@ -116,7 +119,7 @@ is still missing.
   `carrot r app` is `carrot run app`. The aliases are: `b` build, `r` run, `t` test, `c` check, `n` new, `i` init,
   `a` add, `rm` remove, `f` fmt, `l` lint, `fx` fix, `d` doc, `bn` bench, `w` watch, `rp` repl, `dbg` debug, `fz` fuzz,
   `cl` clean, `s` ssr, `rf` refactor, `xp` expand, `as` asm, `bl` bloat, `ex` explain, `pk` package, `v` vendor,
-  `in` install, `up` update, `tr` tree, `md` metadata, `lg` login, `pb` publish, `yk` yank, `sr` search, `bg` bindgen, and `h` help. `std`, `lsp`, `dap`, `commands`, `completions`, and `man` have none.
+  `in` install, `up` update, `tr` tree, `md` metadata, `lg` login, `lo` logout, `pb` publish, `yk` yank, `sr` search, `bg` bindgen, and `h` help. The remaining commands have none.
 - Long options accept `--option value` and `--option=value`. A flag that takes no value rejects `--flag=value`.
   `-j4` is `-j 4`.
 
