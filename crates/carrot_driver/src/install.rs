@@ -258,11 +258,11 @@ pub(crate) fn run_uninstall(argv: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
         let path = bin_dir.join(file);
-        if path.exists() {
-            if let Err(error) = std::fs::remove_file(&path) {
-                eprintln!("error: cannot remove {}: {error}", package::source_path_text(&path));
-                return ExitCode::from(1);
-            }
+        if path.exists()
+            && let Err(error) = std::fs::remove_file(&path)
+        {
+            eprintln!("error: cannot remove {}: {error}", package::source_path_text(&path));
+            return ExitCode::from(1);
         }
     }
     records.remove(&name);

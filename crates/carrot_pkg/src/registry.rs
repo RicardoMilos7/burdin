@@ -560,45 +560,6 @@ fn write_index_file(path: &Path, entries: &[IndexEntry]) -> Result<(), String> {
     std::fs::write(path, Json::Arr(arr).to_text()).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
-
-    #[test]
-    fn info_and_owner_list_read_the_local_registry() {
-        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!("carrot-registry-info-{}-{id}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let index = root.join("index/widget.json");
-        std::fs::create_dir_all(index.parent().unwrap()).unwrap();
-        std::fs::write(
-            &index,
-            r#"[{"name":"widget","version":"1.0.0","checksum":"sha256:old","description":"Old","yanked":false,"archive":"archives/old.tar"},{"name":"widget","version":"2.0.0","checksum":"sha256:new","description":"New","yanked":true,"archive":"archives/new.tar"}]"#,
-        )
-        .unwrap();
-        let owners = vec!["alice".to_string(), "bob".to_string()];
-        write_owners(&root.join("owners/widget.json"), &owners).unwrap();
-        let options = YankOptions { registry: Some(root.to_string_lossy().into_owned()), ..YankOptions::default() };
-
-        assert_eq!(owner("widget", None, OwnerAction::List, &options).unwrap(), owners);
-        assert_eq!(
-            info("widget", options.registry.as_deref()).unwrap(),
-            PackageInfo {
-                name: "widget".to_string(),
-                version: "1.0.0".to_string(),
-                checksum: "sha256:old".to_string(),
-                description: Some("Old".to_string()),
-                owners: vec!["alice".to_string(), "bob".to_string()],
-            }
-        );
-        assert!(info("../widget", options.registry.as_deref()).unwrap_err().contains("invalid package name"));
-        let _ = std::fs::remove_dir_all(root);
-    }
-}
-
 fn load_credentials_map(path: &Path) -> Result<BTreeMap<String, String>, String> {
     let mut map = BTreeMap::new();
     if !path.is_file() {
@@ -710,4 +671,43 @@ fn semver_warning(
 
 fn escape_toml(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+
+    #[test]
+    fn info_and_owner_list_read_the_local_registry() {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("carrot-registry-info-{}-{id}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let index = root.join("index/widget.json");
+        std::fs::create_dir_all(index.parent().unwrap()).unwrap();
+        std::fs::write(
+            &index,
+            r#"[{"name":"widget","version":"1.0.0","checksum":"sha256:old","description":"Old","yanked":false,"archive":"archives/old.tar"},{"name":"widget","version":"2.0.0","checksum":"sha256:new","description":"New","yanked":true,"archive":"archives/new.tar"}]"#,
+        )
+        .unwrap();
+        let owners = vec!["alice".to_string(), "bob".to_string()];
+        write_owners(&root.join("owners/widget.json"), &owners).unwrap();
+        let options = YankOptions { registry: Some(root.to_string_lossy().into_owned()), ..YankOptions::default() };
+
+        assert_eq!(owner("widget", None, OwnerAction::List, &options).unwrap(), owners);
+        assert_eq!(
+            info("widget", options.registry.as_deref()).unwrap(),
+            PackageInfo {
+                name: "widget".to_string(),
+                version: "1.0.0".to_string(),
+                checksum: "sha256:old".to_string(),
+                description: Some("Old".to_string()),
+                owners: vec!["alice".to_string(), "bob".to_string()],
+            }
+        );
+        assert!(info("../widget", options.registry.as_deref()).unwrap_err().contains("invalid package name"));
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
