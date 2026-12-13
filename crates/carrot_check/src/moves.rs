@@ -140,6 +140,8 @@ struct Checker<'a> {
     locals: &'a [tir::Local],
     diags: &'a mut Diagnostics,
     states: Vec<LocalState>,
+    /// The function's parameters: owned by the callee and dropped at its exits, but never in a scope frame.
+    params: Vec<LocalId>,
     /// The locals in scope, innermost scope last.
     scopes: Vec<Vec<LocalId>>,
     loops: Vec<LoopInfo>,
@@ -174,6 +176,7 @@ pub(crate) fn check_function(
         locals: &f.locals,
         diags,
         states: vec![LocalState::default(); f.locals.len()],
+        params: f.params.clone(),
         scopes: vec![Vec::new()],
         loops: Vec::new(),
         moved: Vec::new(),
@@ -603,8 +606,13 @@ impl<'a> Checker<'a> {
     /// Records whether every declared local is moved at a point where its scope can end, which is what makes a
     /// whole-local move statically dead and saves its drop flag (issue #427).
     fn observe_exits(&mut self) {
-        for (i, declared) in self.declared.iter().enumerate() {
-            if !declared {
+        // Only locals that can still leave through this exit are observed: those in scope, plus the
+        // parameters. A local whose scope has ended keeps its state (ids are never reused), so observing it
+        // again could only AND the same fact — and scanning every declared local at every block end made a
+        // wide match quadratic in its arms (issue #1415).
+        for id in self.outer_locals().into_iter().chain(self.params.iter().copied()) {
+            let i = id.0;
+            if !self.declared[i] {
                 continue;
             }
             let dead = self.states[i].get(&[]) == Status::Moved;
@@ -990,6 +998,15 @@ impl<'a> Checker<'a> {
             K::Match(scrutinee, arms) => {
                 self.expr(scrutinee, Mode::Use);
                 let entry = self.states.clone();
+                // Only the locals declared before the match are live across it: arm bindings get fresh ids and
+                // are out of scope afterwards. Restoring and merging just those keeps a wide match linear in its
+                // arms instead of arms × every local in the function (issue #1415).
+                let live: Vec<usize> =
+                    self.declared.iter().enumerate().filter_map(|(i, declared)| declared.then_some(i)).collect();
+                let mut live_mask = vec![false; self.states.len()];
+                for &i in &live {
+                    live_mask[i] = true;
+                }
                 let root = self.place_of(scrutinee);
                 // A pattern can move parts of a tracked place: fields, constant array or `List` indices, and the
                 // fields of a `Heap` pointee. A runtime index or a slice element is not tracked.
@@ -1012,7 +1029,9 @@ impl<'a> Checker<'a> {
                         self.error(code, scrutinee.span, what);
                         reported = true;
                     }
-                    self.states.clone_from(&entry);
+                    for &i in &live {
+                        self.states[i] = entry[i].clone();
+                    }
                     self.scopes.push(Vec::new());
                     if moves && root.is_none() {
                         self.check_pattern_drop_moves(
@@ -1043,8 +1062,8 @@ impl<'a> Checker<'a> {
                     if arm.body.ty != Ty::Never {
                         match &mut result {
                             Some(acc) => {
-                                for (a, b) in acc.iter_mut().zip(&self.states) {
-                                    a.merge_with(b);
+                                for &i in &live {
+                                    acc[i].merge_with(&self.states[i]);
                                 }
                             }
                             None => result = Some(self.states.clone()),
@@ -1052,7 +1071,14 @@ impl<'a> Checker<'a> {
                     }
                     self.conditional -= 1;
                 }
-                self.states = result.unwrap_or(entry);
+                self.states = result.unwrap_or(entry.clone());
+                // Arm-local states are dead after the match; put the entry states back so later exit
+                // observations see them as they were before the match, never as an arm left them.
+                for (i, state) in self.states.iter_mut().enumerate() {
+                    if !live_mask[i] {
+                        *state = entry[i].clone();
+                    }
+                }
             }
             K::Break { label, value } => {
                 // The value leaves the loop with the jump, so a move in it counts here (as a `return` value does).
