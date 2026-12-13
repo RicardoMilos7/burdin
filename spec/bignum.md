@@ -118,15 +118,47 @@ Parsing returns `Result<T, BigNumError>`:
 | `ZeroDenominator` | `Rational.parse` of `n/0` |
 | `Overflow` | a `Decimal` out of range, or an exponent beyond 1,000,000 |
 
-## BN10: Tests
+## BN10: Number theory, approximation, and transcendental functions
+
+`BigUint` exposes `factorial(n)` and `binomial(n, k)` for `u32` inputs; `BigInt` exposes the same operations for
+non-negative `i64` inputs up to `u32::MAX`, returning `None` for negative or larger values. The unsigned binomial
+returns zero when `k > n`; the signed form returns `None` when `k > n`. `comb` aliases `BigUint.binomial`.
+`is_probable_prime(rounds)` rejects values below two and even
+composites, then tests the requested deterministic Miller-Rabin witnesses starting at two; zero rounds performs no
+witness passes. A `true` result is a probable prime, not a proof for arbitrary-size values. Both integer types provide
+`cbrt`, `ilog2`, `ilog10`, `trailing_zeros`, and `count_ones`; logarithms and trailing-zero counts are `None` for
+zero, and bit counts on `BigInt` describe its magnitude (not its infinite two's-complement sign extension).
+`BigInt.nth_root(n)` rounds down, returns `None` for a negative even root, and panics for `n == 0`. Its cube root
+rounds negative values toward negative infinity. Signed byte conversion reads and writes minimal two's-complement
+encodings in either endian order; zero encodes as one zero byte and an empty input decodes as zero.
+
+`Rational.is_positive`, `min`, `max`, and `clamp` operate on the exact value; `clamp` panics for reversed bounds.
+`limit_denominator(max)` returns the closest value with a positive denominator no greater than `max`, comparing exact
+distances and choosing the first continued-fraction bound on a tie. A zero maximum panics. `continued_fraction`
+returns the canonical simple continued fraction (a signed first term and positive later terms), and
+`from_continued_fraction` accepts that form or returns `None` for an empty sequence or nonpositive later term.
+
+`Decimal.powi`, `sqrt`, `ln`, and `exp` compute through `BigDecimal` and fit the result to `Decimal`, returning
+`None` for a domain error or overflow. `min_with`, `max_with`, and `clamp` compare two values; `min()` and `max()` keep
+their existing no-argument meanings as the representable limits. `BigDecimal` adds integer powers, real roots, floor,
+ceiling, truncation, fractional part, `log2`, `log10`, `powf`, sine, cosine, tangent, inverse trigonometric functions,
+and the constants `pi(digits)` and `e(digits)`. Precision arguments count significant decimal digits and round half
+to even. Domain failures return `None` for roots, logarithms, tangent inputs too close to a pole to resolve at the
+requested precision, and inverse sine/cosine; `powf` supports negative bases only for integral exponents.
+`BigDecimal.floor`, `ceil`, and `trunc` return `BigInt`; `fract` returns
+the signed fractional part. `BigDecimal.nth_root` returns `None` when `n > i32::MAX`, which is its current internal
+exponentiation limit. `DecimalContext { precision, rounding }` supplies context-rounded `add`, `sub`, `mul`,
+`div`, `sqrt`, `ln`, and `exp` operations; a zero precision is treated as one digit.
+
+## BN11: Tests
 
 | Rule | Tests |
 | --- | --- |
 | BN1-BN4 | `tests/bignum/biguint.kat`, `tests/bignum/bigint.kat`; the `test` items in `packages/bignum/src/tests.ct` (property tests against `u64`, `i64`, and `i128`; Karatsuba against schoolbook; division identities; hashing and sorting; panics) |
-| BN5 | `tests/bignum/rational.kat`; `rationals stay in lowest terms` |
-| BN6 | `tests/bignum/decimal.kat`; `decimals agree with i128 at a common scale`, `rounding modes on decimals`, `decimal limits` |
-| BN7 | `tests/bignum/bigdecimal.kat` |
-| BN8-BN9 | the `parse`, `fromradix`, and `fmt` cases of every fixture; `format specifiers on every type`, `radix conversion round trips` |
+| BN5 | `tests/bignum/rational.kat`; `rationals stay in lowest terms`, `rational approximations and continued fractions` |
+| BN6 | `tests/bignum/decimal.kat`; `decimals agree with i128 at a common scale`, `rounding modes on decimals`, `decimal limits`, `decimal powers and context rounding` |
+| BN7 | `tests/bignum/bigdecimal.kat`; `BigDecimal roots, constants, and transcendental functions` |
+| BN8-BN10 | the `parse`, `fromradix`, `fmt`, and `advanced` cases of every fixture; `integer number theory and signed byte conversions`; `format specifiers on every type`, `radix conversion round trips` |
 
 `tests/bignum/regenerate.py` computes every expected answer independently (Python integers and `fractions.Fraction`,
 with BN6-BN8 transcribed), and `tests/check_bignum.py` runs the fixtures through `tests/bignum/runner`, checks that

@@ -151,6 +151,7 @@ same on every host (invoke it with `python3` on Unix and `python` on Windows); t
   `crates/` for it and extend the workspace rather than piling code into an existing crate. Keep the one-way dependency
   direction: syntax to sema to check to codegen, `carrot_tir` as the shared vocabulary, `carrot_diag` under everything,
   and nothing before codegen touching LLVM. Update this file's map when a crate is added, removed, or renamed.
+- **Use the `carrot` skill when writing Carrot.** Load `skills/carrot` before writing or editing Carrot (`.ct`) code.
 - **Format Carrot files before committing.** Run `carrot fmt` on any `.ct` files you create or edit (and verify with
   `carrot fmt --check`) before committing so CI formatting checks stay green.
 - **Lint Carrot files before committing.** Run `carrot lint` on any modified packages (`std` or `packages/*`) and fix

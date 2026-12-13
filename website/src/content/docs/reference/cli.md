@@ -70,6 +70,21 @@ package. See `spec/cross-compilation.md` for the exact rules.
 `--no-default-features`, and `--all-features` to select `[features]` of the entry package (`watch` passes them through).
 Single-file `.ct` targets have no manifest and reject feature flags. See [packages and modules](/guide/packages-and-modules/#features).
 
+### Build timing reports
+
+`carrot build --timings` writes a per-unit timing report recording compilation phases (`dependencies`, `load`,
+`build scripts`, `parse and check` with its sub-phases, `codegen` with per-unit times, and `link`), cache hits, and
+generic monomorphization counts:
+
+```console
+$ carrot build --timings
+$ carrot build --timings=chrome-trace --timings-out build.trace.json
+```
+
+By default, `--timings` (or `--timings=json`) writes `<target_dir>/carrot-timings.json`, and `--timings=chrome-trace`
+writes `<target_dir>/carrot-timings.trace.json` in Chrome Trace Event Format (loadable in `chrome://tracing` and
+Perfetto). `--timings-out <file>` overrides the output path. See `spec/build-tool.md` (BT12).
+
 ## Testing and measuring
 
 | Command | What it does |

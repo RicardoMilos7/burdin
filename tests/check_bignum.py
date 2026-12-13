@@ -9,10 +9,11 @@ What it checks:
   * the fixtures under `tests/bignum` are the ones `tests/bignum/regenerate.py` writes (`--check`), and every fixture
     file is one this script knows the mode of;
   * every known-answer case, through the runner in `tests/bignum/runner`: each line of each fixture file prints
-    `name: ok`, and the runner ends with `failures=0`. The fixtures hold BigUint and BigInt arithmetic (Karatsuba-sized
-    products, algorithm D's edge cases, modular exponentiation, gcd, roots, radix conversion, the float conversion),
-    exact Rational results, and the Decimal and BigDecimal rules of BN6-BN8 (rounding modes, overflow, parsing, and
-    formatting with specifiers), all computed independently in Python;
+    `name: ok`, and the runner ends with `failures=0`. The fixtures cover BigUint and BigInt arithmetic
+    (Karatsuba-sized products, algorithm D's edge cases, modular exponentiation, gcd, roots, radix conversion, and
+    float conversion), exact Rational results, the Decimal and BigDecimal rules of BN6-BN8, and issue #1476's
+    number-theory and transcendental APIs. Python computes integer, rational, and fixed-decimal answers; the advanced
+    fixture includes independent reference constants for transcendental results.
   * the runner notices a wrong answer: a fixture with one flipped digit must report a failure;
   * `use bignum` loads the package with no manifest entry, and `carrot.lock` pins it with `source = "official"`.
 
@@ -53,6 +54,7 @@ KNOWN_ANSWERS = {
     "rational.kat": ("rat", 700),
     "decimal.kat": ("dec", 1200),
     "bigdecimal.kat": ("bdec", 700),
+    "advanced.kat": ("advanced", 40),
 }
 MODULES = [
     "bignum.ct",
@@ -134,7 +136,7 @@ with harness.temporary_dir("carrot-bignum-") as work:
                 name = line.split("|")[0]
                 check(name in passed, f"{file_name}: case `{name}` did not pass")
             total += len(lines)
-        check(total >= 4800, f"only {total} known-answer cases in all")
+        check(total >= 4840, f"only {total} known-answer cases in all")
 
         # The runner must notice a wrong answer: one changed digit in a product and in a decimal quotient.
         for file_name, mode, prefix in [("biguint.kat", "uint", "mul_40|"), ("decimal.kat", "dec", "div_3|")]:

@@ -257,6 +257,32 @@ dependency, so it imports the package's public API via standard `use <package>.<
 Tests: `crates/carrot_driver/tests/build_tool_issues.rs` (`target_selection_flags`,
 `test_lib_runs_only_the_library_tests`), `crates/carrot_driver/tests/build_tool_layout_config.rs` (BT10).
 
+## BT12. Build timing reports
+
+`carrot build` accepts `--timings[=<format>]` and `--timings-out <path>` to write a machine-readable report of
+per-unit compile and link times and generic monomorphization counts (issue #472):
+
+- **Formats.** `--timings` and `--timings=json` write a JSON report (`schema_version: 1`). `--timings=chrome-trace`
+  writes a Chrome Trace Event Format file (`traceEvents` with `"ph": "X"`, microsecond `ts`/`dur`, and
+  `displayTimeUnit: "ms"`), loadable in `chrome://tracing` and Perfetto. Any other format value is a usage error
+  (exit 2).
+- **Output path.** By default, the report is written to `<target_dir>/carrot-timings.json` (for `json`) or
+  `<target_dir>/carrot-timings.trace.json` (for `chrome-trace`), where `<target_dir>` is the workspace or package
+  target directory (or the current directory when building a standalone `.ct` file). `--timings-out <path>` writes
+  the report to `<path>` instead (implying `--timings=json` when `--timings` is not given). On success, `carrot
+  build` prints `timings: wrote <path>` to standard error unless `-q`/`--quiet` is set.
+- **Contents.** Each built unit records its target, name, kind (`bin`, `lib`, `example`, or `file`), cache status
+  (`cached`, `cache_kind`), start and duration in milliseconds, per-phase timings (`dependencies`, `load`,
+  `build scripts`, `parse and check` with its five sub-phases, `codegen` with per-codegen-unit timings, and `link`),
+  and `generic_instances` (grouped generic function and type monomorphizations with counts and instance names).
+  Workspace builds (`--workspace`, `-p`) and multi-target builds (`--bins`, `--examples`, `--all-targets`) record
+  every compiled unit in one report.
+- **Scope and errors.** `--timings` and `--timings-out` are valid only on `carrot build` (usage error, exit 2, on
+  other commands). When a build fails, no report is written if compilation fails before any unit finishes; if a
+  multi-target build fails after some units finish, the partial report is still written before exiting 1.
+
+Tests: `crates/carrot_driver/tests/build_timings.rs`.
+
 ## Tests
 
 `tests/check_cli.py` checks:
