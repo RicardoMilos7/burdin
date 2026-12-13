@@ -2,7 +2,7 @@
 
 This file is the behavior of `carrot fmt` (stage 3, issues #229, #460, #461, #462, #463, #659, #660). The formatter is
 opinionated and has **no options**: one style, so every Carrot program looks the same. The syntax it reads is in
-[`grammar.md`](grammar.md); the driver contract is summarized in [`README.md`](../README.md#carrot-fmt); the black-box
+[`grammar.md`](grammar.md). See the [README command overview](../README.md#everyday-commands). The black-box
 checks are in [`tests/check_fmt.py`](../tests/check_fmt.py) with the fixtures in [`tests/fmt/`](../tests/fmt), and the
 unit and corpus tests are in [`crates/carrot_fmt`](../crates/carrot_fmt).
 

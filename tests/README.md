@@ -280,9 +280,9 @@ parallelism. `tests/check_parallel.py` also checks parallel code generation: the
 the code-generation-heavy milestones with `CARROT_CODEGEN_UNITS=8`, which splits every program into eight units.
 `CARROT_CODEGEN_UNITS=8 python3 tests/run_tests.py` runs the whole suite that way.
 
-The runner finds the driver in `CARROT`, then `target/{debug,release}/carrot`, then `PATH`. It expects `carrot build`,
-`carrot run`, and `carrot test` to behave as documented in [the driver contract](../README.md#the-driver-contract) at
-the repository root (summarized at the top of `run_tests.py`): diagnostics as
+The runner finds the driver in `CARROT`, then `target/{debug,release}/carrot`, then `PATH`. See the
+[README command overview](../README.md#everyday-commands) for `carrot build`, `carrot run`, and `carrot test`.
+The runner expects the behavior summarized at the top of `run_tests.py`: diagnostics as
 `path:LINE:COL: error[E0000]: message`, and a `test result: N passed, M failed` line plus `FAIL <name>` lines from
 `carrot test`. If the real driver differs, change the section marked in that file. The exit code is 0 only when every
 test passes. All the scripts under `tests/` are Python 3 (invoke them with `python3` on Unix and `python` on Windows).

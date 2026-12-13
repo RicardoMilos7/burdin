@@ -1,8 +1,8 @@
 # The Carrot benchmark runner
 
 This file is the behavior of `carrot bench`, of the `bench` items it measures, and of the `black_box` hint
-(`spec/grammar.md`, `BenchItem`; `spec/stdlib.md`, "The optimizer barrier"). The driver contract is summarized in
-[`README.md`](../README.md#carrot-bench); the black-box checks are in
+(`spec/grammar.md`, `BenchItem`; `spec/stdlib.md`, "The optimizer barrier"). See the
+[README command overview](../README.md#everyday-commands). The black-box checks are in
 [`tests/check_bench.py`](../tests/check_bench.py) with the conformance tests in [`tests/s3_bench`](../tests/s3_bench)
 and the Rust unit tests in `crates/carrot_driver/src/bench_runner.rs`.
 

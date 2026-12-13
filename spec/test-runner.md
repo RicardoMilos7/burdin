@@ -2,8 +2,8 @@
 
 This file is the behavior of `carrot test`: the `test` items of a package, their attributes, and the doc tests of
 the code blocks in its doc comments. The syntax is in
-[`grammar.md`](grammar.md) (`TestItem`); the driver contract is summarized in
-[`README.md`](../README.md#carrot-test), and the black-box checks are in
+[`grammar.md`](grammar.md) (`TestItem`); see the [README command overview](../README.md#everyday-commands).
+The black-box checks are in
 [`tests/check_test_runner.py`](../tests/check_test_runner.py) with the conformance tests in
 [`tests/m10_test_runner`](../tests/m10_test_runner).
 
