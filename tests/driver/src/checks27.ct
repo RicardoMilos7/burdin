@@ -1,4 +1,5 @@
 use std.fs
+use std.fs.set_permissions
 use std.process
 
 // Driver checks, batch (issue #1446): workspace.
@@ -10,6 +11,7 @@ use harness.{
     head_text,
     is_dir,
     is_file,
+    join_path,
     read_text,
     repo_root,
     report_problems,
@@ -589,9 +591,9 @@ fn check_workspace(_args: &List<String>): i32 {
     {
         let remote = format("{}/remote-shout", work_path)
         write_text(format("{}/carrot.toml", remote).as_str(), "[package]\nname = \"shout\"\nversion = \"0.1.0\"\n")
-        let mut shout_text = String.from("fn shout(): i32 ")
+        let mut shout_text = String.from("fn value(): i32 ")
         shout_text.push('{')
-        shout_text.push_str("\n    1\n")
+        shout_text.push_str("\n    7\n")
         shout_text.push('}')
         shout_text.push_str("\n")
         write_text(format("{}/src/shout.ct", remote).as_str(), shout_text.as_str())
@@ -601,6 +603,10 @@ fn check_workspace(_args: &List<String>): i32 {
         git_run(&remote, &List<String>.from(["tag".to_string(), "v1".to_string()]))
         let url = format("file://{}", remote.replace("\\", "/"))
         let ws = fixture("lockfile", url.as_str())
+        write_text(
+            format("{}/apps/cli/src/main.ct", ws).as_str(),
+            "use kit.greeting\nuse shout.value\n\nfn main() {{\n    println(greeting().to_string())\n    println(value().to_string())\n}}\n",
+        )
         let locked_build = carrot_in(
             &ws,
             &List<String>.from(["build".to_string(), ".".to_string(), "-p".to_string(), "cli".to_string()]),
@@ -612,10 +618,12 @@ fn check_workspace(_args: &List<String>): i32 {
                 head_text(err27(&locked_build).as_str(), 400),
             ).as_str(),
         )
-        checker.check(
-            is_file(format("{}/carrot.lock", ws).as_str()),
-            "the workspace lockfile is not beside the root manifest",
-        )
+        let has_workspace_lock = is_file(format("{}/carrot.lock", ws).as_str())
+        checker.check(has_workspace_lock, "the workspace lockfile is not beside the root manifest")
+        if !has_workspace_lock {
+            eprintln("workspace package build failed: {}", err27(&locked_build))
+            process.exit(1)
+        }
         checker.check(!is_file(format("{}/apps/cli/carrot.lock", ws).as_str()), "a member wrote its own lockfile")
         let lock_text = read_text(format("{}/carrot.lock", ws).as_str())
         checker.check(
@@ -633,6 +641,49 @@ fn check_workspace(_args: &List<String>): i32 {
                 "`build --locked` from a member after a build: {:?}",
                 head_text(err27(&still_locked).as_str(), 300),
             ).as_str(),
+        )
+        let vendored = carrot_in(&ws, &List<String>.from(["vendor".to_string(), ".".to_string()]))
+        checker.check(
+            vendored.code == Option.Some(0),
+            format(
+                "`vendor` of a workspace with a git dependency failed: {:?}",
+                head_text(err27(&vendored).as_str(), 300),
+            ).as_str(),
+        )
+        checker.check(
+            is_file(format("{}/vendor/shout/src/shout.ct", ws).as_str()),
+            "workspace vendor did not copy the git package",
+        )
+        remove_tree27(remote.as_str())
+        let git_cache = format("{}/home/git", work_path)
+        if is_dir(git_cache.as_str()) {
+            remove_tree27(git_cache.as_str())
+        }
+        let offline_workspace = carrot_in(
+            &ws,
+            &List<String>.from(
+                [
+                    "run".to_string(),
+                    ".".to_string(),
+                    "-p".to_string(),
+                    "cli".to_string(),
+                    "--locked".to_string(),
+                    "--offline".to_string(),
+                ],
+            ),
+        )
+        let offline_out = out27(&offline_workspace)
+        checker.check(
+            offline_workspace.code == Option.Some(0) && offline_out.as_str() == "42\n7\n",
+            format(
+                "selected workspace member did not run offline from vendor: {:?} {:?}",
+                offline_out,
+                head_text(err27(&offline_workspace).as_str(), 400),
+            ).as_str(),
+        )
+        checker.check(
+            is_file(format("{}/carrot.lock", ws).as_str()) && !is_file(format("{}/apps/cli/carrot.lock", ws).as_str()),
+            "the offline selected-member build did not keep the one workspace lockfile at the root",
         )
         let _ = fs.remove_file(format("{}/carrot.lock", ws).as_str())
         let no_lock = carrot_in(
@@ -653,6 +704,22 @@ fn check_workspace(_args: &List<String>): i32 {
     }
     println("No problems.")
     0
+}
+
+/// Removes a tree, including read-only Git objects on Windows (the Python check's `remove_tree`).
+fn remove_tree27(path: str) {
+    match fs.walk(path) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let full = join_path(path, entry.replace("\\", "/").as_str())
+                if is_file(full.as_str()) {
+                    let _ = set_permissions(full.as_str(), 0o644)
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    let _ = fs.remove_dir_all(path)
 }
 
 fn count_occurrences(text: str, needle: str): i64 {

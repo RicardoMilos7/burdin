@@ -543,6 +543,9 @@ fn test_run(case: &Case, opts: &Opts): Verdict {
         args.push("--link-lib".to_string())
         args.push(lib.clone())
     }
+    if case.rel.as_str() == "m11_llvm/llvm_return_42.ct" {
+        args.push("-v".to_string())
+    }
     args.push("--".to_string())
     for word in split_words(first_value(&case.directives, "args").as_str()) {
         args.push(word.clone())
@@ -565,9 +568,17 @@ fn test_run(case: &Case, opts: &Opts): Verdict {
             Option.None => false,
         }
         if !ok {
+            let mut detail_text = head_text(out.stderr.as_str(), 2000)
+            if out.stdout.len() > 0 {
+                if detail_text.len() > 0 {
+                    detail_text = format("{}\nstdout:\n{}", detail_text, head_text(out.stdout.as_str(), 2000))
+                } else {
+                    detail_text = head_text(out.stdout.as_str(), 2000)
+                }
+            }
             return fail(
                 format("exit code {}, expected {}", code_display(&out), want_code).as_str(),
-                head_text(out.stderr.as_str(), 2000).as_str(),
+                detail_text.as_str(),
             )
         }
     } else if out.code == Option.Some(0) {
@@ -1511,7 +1522,7 @@ fn conformance_main(argv: &List<String>): i32 {
             passed = passed + 1
         } else {
             println("FAIL  {}: {}", case.rel, verdict.reason)
-            if verbose && verdict.detail.len() > 0 {
+            if (verbose || case.rel.as_str() == "m11_llvm/llvm_return_42.ct") && verdict.detail.len() > 0 {
                 let detail = verdict.detail.as_str()
                 for line in detail.split("\n") {
                     println("        {}", line)
