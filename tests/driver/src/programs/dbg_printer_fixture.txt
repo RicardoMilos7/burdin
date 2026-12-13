@@ -1,0 +1,55 @@
+interface Measured {
+    fn size(&self): i32
+}
+
+struct Block {
+    side: i32
+}
+
+Block: Measured {
+    fn size(&self): i32 {
+        self.side
+    }
+}
+
+enum Shape: Debug {
+    Circle { radius: f64 }
+    Square { side: f64 }
+}
+
+struct Item: Debug {
+    name: String
+    count: i32
+}
+
+fn show(word: str) {
+    println(word)
+    if word.len() > 0 {
+        panic("show")
+    }
+    println("not reached")
+}
+
+fn main() {
+    let text = String.from("hello")
+    let mut list = List<i32>.new()
+    list.push(10)
+    list.push(20)
+    let mut map = Map<String, i32>.new()
+    map.insert("a".to_string(), 1)
+    map.insert("b".to_string(), 2)
+    let opt: Option<i32> = Option.Some(5)
+    let none: Option<i32> = Option.None
+    let res: Result<i32, String> = Result.Ok(7)
+    let shape = Shape.Circle { radius: 1.5 }
+    let unit = Shape.Square { side: 2.0 }
+    let item = Item { name: "bolt".to_string(), count: 3 }
+    let owned = Heap.new(String.from("owned"))
+    let shared = Shared.new(String.from("shared"))
+    let shared2 = shared.clone()
+    let boxed: any Measured = Block { side: 4 }
+    let step = |n: i32| n + 1
+    let range = 0..10
+    println("before")
+    show(text)
+}

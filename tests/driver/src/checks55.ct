@@ -1,0 +1,688 @@
+use std.fs
+use std.fs.set_permissions
+use std.process
+
+// Driver checks, batch (issue #1446): debug_printers (panic hook/frames, gdb+lldb printers, natvis, `carrot debug`).
+
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    find_llvm_tool,
+    is_file,
+    platform_name,
+    read_bytes,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    which,
+    write_text,
+}
+use pkgcheck.executable_in
+
+fn carrot_or_exit55(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code55(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn out55(result: &ProcOut): String {
+    strip_cr(result.stdout.as_str())
+}
+
+fn err55(result: &ProcOut): String {
+    strip_cr(result.stderr.as_str())
+}
+
+fn merged55(result: &ProcOut): String {
+    format("{}{}", out55(result), err55(result))
+}
+
+fn rstrip_nl55(text: str): String {
+    let mut end = text.len()
+    while end > 0 && text.as_bytes()[end - 1] == 10 {
+        end = end - 1
+    }
+    text.get(0, end).unwrap().to_string()
+}
+
+fn contains_bytes55(haystack: &List<u8>, needle: &List<u8>): bool {
+    if haystack.len() < needle.len() {
+        return false
+    }
+    let mut start: usize = 0
+    while start + needle.len() <= haystack.len() {
+        let mut matches = true
+        let mut i: usize = 0
+        while i < needle.len() {
+            if haystack[start + i] != needle[i] {
+                matches = false
+            }
+            i = i + 1
+        }
+        if matches {
+            return true
+        }
+        start = start + 1
+    }
+    false
+}
+
+fn needle55(text: str): List<u8> {
+    let bytes = text.as_bytes()
+    let mut out = List<u8>.new()
+    for b in bytes.iter() {
+        out.push(b)
+    }
+    out
+}
+
+fn find_working_llvm_tool55(name: str): String {
+    let tool = find_llvm_tool(name)
+    if tool.len() == 0 {
+        return String.new()
+    }
+    let started = run_command(
+        tool.as_str(),
+        &List<String>.from(["--version".to_string()]),
+        "",
+        &List<String>.new(),
+        "",
+        60,
+    )
+    if started.code == Option.Some(0) {
+        tool
+    } else {
+        String.new()
+    }
+}
+
+fn gdb_batch55(commands: &List<String>, exe: str, cwd: str): String {
+    let gdb = which("gdb")
+    let mut args = List<String>.from([
+        "-q".to_string(),
+        "-batch".to_string(),
+        "-nx".to_string(),
+        "-iex".to_string(),
+        "set debuginfod enabled off".to_string(),
+        "-iex".to_string(),
+        "set auto-load safe-path /".to_string(),
+    ])
+    for command in commands.iter() {
+        args.push("-ex".to_string())
+        args.push(command.clone())
+    }
+    args.push(exe.to_string())
+    let debugged = run_command(gdb.as_str(), &args, cwd, &List<String>.new(), "", 1800)
+    merged55(&debugged)
+}
+
+fn lldb_batch55(lldb: str, commands: &List<String>, exe: str, cwd: str): String {
+    let mut args = List<String>.from(["-b".to_string()])
+    for command in commands.iter() {
+        args.push("-o".to_string())
+        args.push(command.clone())
+    }
+    args.push(exe.to_string())
+    let debugged = run_command(lldb, &args, cwd, &List<String>.new(), "", 1800)
+    merged55(&debugged)
+}
+
+fn splitlines55(text: str): List<String> {
+    let clean = strip_cr(text)
+    let mut lines = text_lines(clean.as_str())
+    if !lines.is_empty() && lines[lines.len() - 1].len() == 0 {
+        let _ = lines.pop()
+    }
+    lines
+}
+
+/// `check_debug_printers`: the panic hook and symbolized frames, the gdb/lldb printers, DBG6 embedding, DBG8 natvis, DBG9/DBG10 `carrot debug`.
+fn check_debug_printers(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit55(root.as_str())
+    let windows_host = platform_name().as_str() == "windows"
+    let mut checker = Checker.new()
+    let mut skips = List<String>.new()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let no_envs = List<String>.new()
+
+    let fixture = format("{}/dbgpanic.ct", work_path)
+    let fixture_src: str = embed("programs/dbg_fixture.txt")
+    write_text(fixture.as_str(), fixture_src)
+    let built = run_command(
+        carrot.as_str(),
+        &List<String>.from(
+            [
+                "build".to_string(),
+                "dbgpanic.ct".to_string(),
+                "-g".to_string(),
+                "-o".to_string(),
+                "dbgpanic".to_string(),
+            ],
+        ),
+        work_path.as_str(),
+        &no_envs,
+        "",
+        1800,
+    )
+    checker.bump()
+    if built.code != Option.Some(0) {
+        checker.problems.push(
+            format("carrot build -g: exit status {}: {}", code55(built.code), rstrip_nl55(err55(&built).as_str())),
+        )
+        eprintln("debug: the -g fixture did not build; nothing else can be checked")
+        if report_problems(&checker.problems, true) == 1 {
+            return 1
+        }
+        return 0
+    }
+    let exe = executable_in(work_path.as_str(), "dbgpanic")
+
+    // DBG2: the `-g` panic prints one symbolized line per frame and ends at `main`.
+    checker.bump()
+    let ran = run_command(exe.as_str(), &List<String>.new(), work_path.as_str(), &no_envs, "", 1800)
+    let stderr_text = err55(&ran)
+    for expected in [
+        "panic: boom",
+        "stack backtrace:",
+        "  #0  at dbgpanic.ct:1 in innermost",
+        "  #1  at dbgpanic.ct:8 in outer",
+        "  #2  at dbgpanic.ct:12 in main",
+    ] {
+        if !stderr_text.contains(expected) {
+            checker.problems.push(format("-g panic: the backtrace lacks `{}`:\n{}", expected, stderr_text))
+        }
+    }
+    checker.bump()
+    if stderr_text.contains("#3") {
+        checker.problems.push(format("-g panic: the backtrace does not end at `main`:\n{}", stderr_text))
+    }
+
+    // Without `-g` the frames keep the stage 0 form: no `at ... in` line anywhere.
+    let plain = run_command(
+        carrot.as_str(),
+        &List<String>.from(
+            ["build".to_string(), "dbgpanic.ct".to_string(), "-o".to_string(), "dbgpanic_plain".to_string()],
+        ),
+        work_path.as_str(),
+        &no_envs,
+        "",
+        1800,
+    )
+    if plain.code == Option.Some(0) {
+        let plain_exe = executable_in(work_path.as_str(), "dbgpanic_plain")
+        checker.bump()
+        let plain_run = run_command(plain_exe.as_str(), &List<String>.new(), work_path.as_str(), &no_envs, "", 1800)
+        let plain_err = err55(&plain_run)
+        if plain_err.contains("at dbgpanic.ct") || plain_err.contains(" in innermost") {
+            checker.problems.push(format("the non-`-g` panic prints a symbolized frame:\n{}", plain_err))
+        }
+        if !plain_err.contains("stack backtrace:") {
+            checker.problems.push(format("the non-`-g` panic prints no backtrace:\n{}", plain_err))
+        }
+        // DBG6: the printers are in the `-g` binary only.
+        checker.bump()
+        if contains_bytes55(&read_bytes(plain_exe.as_str()), &needle55("carrot_printers.py")) {
+            checker.problems.push("a non-`-g` binary carries the embedded gdb printers".to_string())
+        }
+    } else {
+        checker.problems.push(format("carrot build (no -g) failed: {}", rstrip_nl55(err55(&plain).as_str())))
+    }
+
+    // A macOS binary carries no gdb script: Mach-O has no such section and macOS debugs with lldb (DBG6).
+    checker.bump()
+    let carries = contains_bytes55(&read_bytes(exe.as_str()), &needle55("carrot_printers.py"))
+    if platform_name().as_str() == "macos" {
+        if carries {
+            checker.problems.push("a macOS `-g` binary carries the gdb printers (DBG6)".to_string())
+        }
+    } else if !carries {
+        checker.problems.push("the `-g` binary does not carry the embedded gdb printers (DBG6)".to_string())
+    }
+
+    // DBG1: the panic hook.
+    let has_gdb = which("gdb").len() > 0
+    if windows_host {
+        skips.push(
+            "the gdb breakpoint and printer checks need DWARF, which the Windows linker does not keep".to_string(),
+        )
+    } else if !has_gdb {
+        skips.push("gdb is not installed; the panic breakpoint and the printers were not checked".to_string())
+    } else {
+        let transcript = gdb_batch55(
+            &List<String>.from([
+                "break carrot_panic_begin".to_string(),
+                "run".to_string(),
+                "bt".to_string(),
+                "frame function carrot.innermost".to_string(),
+                "print x".to_string(),
+                "kill".to_string(),
+            ]),
+            exe.as_str(),
+            work_path.as_str(),
+        )
+        checker.bump()
+        if !transcript.contains("Breakpoint 1, ") || !transcript.contains("carrot_panic_begin") {
+            checker.problems.push(format("gdb: `break carrot_panic_begin` did not stop there:\n{}", transcript))
+        }
+        checker.bump()
+        if !transcript.contains("innermost") || !transcript.contains("outer") {
+            checker.problems.push(format("gdb: the stopped stack lacks the Carrot frames:\n{}", transcript))
+        }
+        checker.bump()
+        if transcript.contains("panic: boom") {
+            checker.problems.push("gdb: the breakpoint stopped after the panic printed, not before (DBG1)".to_string())
+        }
+        checker.bump()
+        if !transcript.contains("$1 = 1") {
+            checker.problems.push(format("gdb: `print x` in innermost did not read 1:\n{}", transcript))
+        }
+    }
+
+    // DBG5/DBG6: the printers, auto-loaded from the binary's `.debug_gdb_scripts` section.
+    let printer_fixture = format("{}/dbgprinters.ct", work_path)
+    let printer_src: str = embed("programs/dbg_printer_fixture.txt")
+    write_text(printer_fixture.as_str(), printer_src)
+    let printer_build = run_command(
+        carrot.as_str(),
+        &List<String>.from(
+            [
+                "build".to_string(),
+                "dbgprinters.ct".to_string(),
+                "-g".to_string(),
+                "-o".to_string(),
+                "dbgprinters".to_string(),
+            ],
+        ),
+        work_path.as_str(),
+        &no_envs,
+        "",
+        1800,
+    )
+    checker.bump()
+    if printer_build.code != Option.Some(0) {
+        checker.problems.push(
+            format("carrot build -g (printers) failed: {}", rstrip_nl55(err55(&printer_build).as_str())),
+        )
+    } else {
+        let printer_exe = executable_in(work_path.as_str(), "dbgprinters")
+        if !windows_host && has_gdb {
+            let gdb_locals = [
+                ("text", "\"hello\""),
+                ("list", "{{10, 20}}"),
+                ("map", "{{\"a\": 1, \"b\": 2}}"),
+                ("opt", "Some(5)"),
+                ("none", "None"),
+                ("res", "Ok(7)"),
+                ("shape", "Circle {{ radius = 1.5 }}"),
+                ("unit", "Square {{ side = 2 }}"),
+                ("item", "{{name = \"bolt\", count = 3}}"),
+                ("owned", "Heap(\"owned\")"),
+                ("shared", "Shared(\"shared\") (strong 2)"),
+                ("boxed", "any Block = {{side = 4}}"),
+                ("step", "closure {{ code, env, drop }}"),
+                ("range", "0..10"),
+            ]
+            let mut commands = List<String>.from([
+                "break carrot_panic_begin".to_string(),
+                "run".to_string(),
+                "bt".to_string(),
+                "frame function carrot.show".to_string(),
+                "print word".to_string(),
+                "frame function carrot.main".to_string(),
+            ])
+            for (name, _) in gdb_locals.iter() {
+                commands.push(format("print {}", name))
+            }
+            let transcript = gdb_batch55(&commands, printer_exe.as_str(), work_path.as_str())
+            checker.bump()
+            if !transcript.contains("$1 = \"hello\"") {
+                checker.problems.push(format("gdb: the `str` printer did not print the parameter:\n{}", transcript))
+            }
+            let mut index: i64 = 2
+            for (name, expected) in gdb_locals.iter() {
+                checker.bump()
+                let prefix = format("${} = {}", index, expected)
+                let mut found_line = false
+                for line in splitlines55(transcript.as_str()).iter() {
+                    if line.starts_with(prefix.as_str()) {
+                        found_line = true
+                    }
+                }
+                if !found_line {
+                    checker.problems.push(format("gdb: `{}` did not print as `{}`:\n{}", name, prefix, transcript))
+                }
+                index = index + 1
+            }
+        }
+
+        // DBG5/DBG7: the lldb formatters, loaded by hand as `carrot debug` does.
+        let lldb = if windows_host { String.new() } else { find_working_llvm_tool55("lldb") }
+        if lldb.len() == 0 {
+            skips.push("lldb is not installed; the lldb formatters were not checked".to_string())
+        } else {
+            let formatters = format("{}/debuggers/lldb/carrot_formatters.py", root)
+            let selector = format("{}/lldb_select.py", work_path)
+            let select_src: str = embed("programs/dbg_lldb_select.txt")
+            write_text(selector.as_str(), select_src)
+            let mut names = String.new()
+            for (name, _) in [
+                ("text", ""),
+                ("list", ""),
+                ("map", ""),
+                ("opt", ""),
+                ("none", ""),
+                ("res", ""),
+                ("shape", ""),
+                ("unit", ""),
+                ("item", ""),
+                ("owned", ""),
+                ("shared", ""),
+                ("boxed", ""),
+                ("step", ""),
+                ("range", ""),
+            ].iter() {
+                if names.len() > 0 {
+                    names.push(' ')
+                }
+                names.push_str(name.as_str())
+            }
+            let transcript = lldb_batch55(
+                lldb.as_str(),
+                &List<String>.from([
+                    format("command script import {}", formatters),
+                    format("command script import {}", selector),
+                    "breakpoint set -n carrot_panic_begin".to_string(),
+                    "run".to_string(),
+                    "script lldb_select.select(\"carrot.show\")".to_string(),
+                    "frame variable word".to_string(),
+                    "script lldb_select.select(\"carrot.main\")".to_string(),
+                    format("frame variable {}", names),
+                ]),
+                printer_exe.as_str(),
+                work_path.as_str(),
+            )
+            checker.bump()
+            if !transcript.contains("(str) word = \"hello\"") {
+                checker.problems.push(format("lldb: the `str` formatter did not print the parameter:\n{}", transcript))
+            }
+            checker.bump()
+            if !transcript.contains("(Item) item = {{") {
+                checker.problems.push(format("lldb: a plain struct printed no members:\n{}", transcript))
+            }
+            for expected in [
+                "(String) text = \"hello\"",
+                "(List<i32>) list = {{10, 20}}",
+                "(Map<String, i32>) map = {{\"a\": 1, \"b\": 2}}",
+                "(Option<i32>) opt = Some(5)",
+                "(Option<i32>) none = None",
+                "(Result<i32, String>) res = Ok(7)",
+                "(Shape) shape = Circle {{ radius = 1.5 }}",
+                "(Shape) unit = Square {{ side = 2 }}",
+                "(Heap<String>) owned = Heap(\"owned\")",
+                "(Shared<String>) shared = Shared(\"shared\") (strong 2)",
+                "(any Measured) boxed = any Block = {{side = 4}}",
+                "(Fn(i32): i32) step = closure {{ code, env, drop }}",
+                "(Range<i32>) range = 0..10",
+            ] {
+                checker.bump()
+                if !transcript.contains(expected) {
+                    checker.problems.push(format("lldb: `{}` is missing:\n{}", expected, transcript))
+                }
+            }
+        }
+    }
+
+    // DBG8: the Windows visualizers.
+    {
+        let natvis = format("{}/debuggers/windows/carrot.natvis", root)
+        checker.bump()
+        let mut entries = List<String>.new()
+        let mut parsed_ok = false
+        if is_file(natvis.as_str()) {
+            let text = read_text(natvis.as_str())
+            if text.contains("<AutoVisualizer") && text.contains("</AutoVisualizer>") {
+                parsed_ok = true
+                let mut from: usize = 0
+                loop {
+                    match text.get(from, text.len()).unwrap().find_str("<Type") {
+                        Option.Some(off) => {
+                            let at = from + off
+                            match text.get(at, text.len()).unwrap().find_str("Name=\"") {
+                                Option.Some(name_off) => {
+                                    let start = at + name_off + "Name=\"".len()
+                                    match text.get(start, text.len()).unwrap().find('"') {
+                                        Option.Some(end_off) => {
+                                            // ElementTree unescapes attribute values (`List&lt;*&gt;` reads as `List<*>`).
+                                            let raw_name = text.get(start, start + end_off).unwrap().to_string()
+                                            let unescaped = raw_name
+                                                .replace("&lt;", "<")
+                                                .replace("&gt;", ">")
+                                                .replace("&quot;", "\"")
+                                                .replace("&apos;", "'")
+                                                .replace("&amp;", "&")
+                                            entries.push(unescaped)
+                                            from = start + end_off + 1
+                                        }
+                                        Option.None => break,
+                                    }
+                                }
+                                Option.None => break,
+                            }
+                        }
+                        Option.None => break,
+                    }
+                }
+            }
+        }
+        if !parsed_ok {
+            checker.problems.push(format("debuggers/windows/carrot.natvis does not parse: {}", natvis))
+        }
+        if parsed_ok {
+            for expected in [
+                "String",
+                "str",
+                "List<*>",
+                "Map<*>",
+                "Option<*>",
+                "Result<*>",
+                "Heap<*>",
+                "Shared<*>",
+                "any *",
+                "Range<*>",
+            ] {
+                checker.bump()
+                if !entries.contains(&expected.to_string()) {
+                    checker.problems.push(format("the natvis file has no entry for `{}`: {:?}", expected, entries))
+                }
+            }
+        }
+        checker.bump()
+        if !contains_bytes55(&read_bytes(carrot.as_str()), &needle55("<AutoVisualizer")) {
+            checker.problems.push("the driver does not carry debuggers/windows/carrot.natvis (DBG8)".to_string())
+        }
+    }
+
+    // DBG9/DBG10: `carrot debug` against a stub debugger.
+    if windows_host {
+        skips.push(
+            "`carrot debug`'s command line was not checked: the stub-debugger test is a shell script".to_string(),
+        )
+    } else {
+        let stub = format("{}/stub-debugger", work_path)
+        write_text(
+            stub.as_str(),
+            "#!/bin/sh\nhere=\"$(dirname \"$0\")\"\nprintf \"%s\\n\" \"$@\" > \"$here/stub-args.txt\"\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    \"command script import \"*) cp \"${{arg#command script import }}\" \"$here/imported.py\" ;;\n  esac\ndone\nexit 7\n",
+        )
+        let _ = set_permissions(stub.as_str(), 0o755)
+        let args_file = format("{}/stub-args.txt", work_path)
+        let debugged = run_command(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "debug".to_string(),
+                    "dbgprinters.ct".to_string(),
+                    "--debugger".to_string(),
+                    stub.clone(),
+                    "--break-on-panic".to_string(),
+                    "--".to_string(),
+                    "hello".to_string(),
+                ],
+            ),
+            work_path.as_str(),
+            &no_envs,
+            "",
+            1800,
+        )
+        checker.bump()
+        if debugged.code != Option.Some(7) {
+            checker.problems.push(
+                format(
+                    "`carrot debug` did not pass the debugger's exit status through: {}\n{}",
+                    code55(debugged.code),
+                    err55(&debugged),
+                ),
+            )
+        }
+        let mut recorded = List<String>.new()
+        if is_file(args_file.as_str()) {
+            recorded = splitlines55(read_text(args_file.as_str()).as_str())
+        }
+        checker.bump()
+        if !recorded.contains(&"break carrot_panic_begin".to_string()) {
+            checker.problems.push(format("`carrot debug --break-on-panic` set no breakpoint: {:?}", recorded))
+        }
+        checker.bump()
+        if !recorded.contains(&"--args".to_string())
+            || recorded.is_empty()
+            || recorded[recorded.len() - 1].as_str() != "hello" {
+            checker.problems.push(
+                format("`carrot debug -- hello` did not pass the program's arguments: {:?}", recorded),
+            )
+        }
+
+        // DBG10: the test index, resolved like the runner's filters.
+        let tests = format("{}/dbgtests.ct", work_path)
+        write_text(
+            tests.as_str(),
+            "test \"adds\" {{\n    assert(1 + 1 == 2)?\n}}\n\ntest \"subtracts\" {{\n    assert(2 - 1 == 1)?\n}}\n",
+        )
+        for (query, expected) in [("1", "1"), ("subtracts", "1"), ("adds", "0")] {
+            let debugged2 = run_command(
+                carrot.as_str(),
+                &List<String>.from(
+                    [
+                        "debug".to_string(),
+                        "dbgtests.ct".to_string(),
+                        "--debugger".to_string(),
+                        stub.clone(),
+                        "--test".to_string(),
+                        query.to_string(),
+                    ],
+                ),
+                work_path.as_str(),
+                &no_envs,
+                "",
+                1800,
+            )
+            let mut recorded2 = List<String>.new()
+            if is_file(args_file.as_str()) {
+                recorded2 = splitlines55(read_text(args_file.as_str()).as_str())
+            }
+            checker.bump()
+            if debugged2.code != Option.Some(7)
+                || recorded2.is_empty()
+                || recorded2[recorded2.len() - 1].as_str() != expected {
+                checker.problems.push(
+                    format("`carrot debug --test {}` did not select test {}: {:?}", query, expected, recorded2),
+                )
+            }
+        }
+        checker.bump()
+        let unknown = run_command(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "debug".to_string(),
+                    "dbgtests.ct".to_string(),
+                    "--debugger".to_string(),
+                    stub.clone(),
+                    "--test".to_string(),
+                    "nope".to_string(),
+                ],
+            ),
+            work_path.as_str(),
+            &no_envs,
+            "",
+            1800,
+        )
+        if unknown.code != Option.Some(2) || !err55(&unknown).contains("no test path contains") {
+            checker.problems.push(
+                format("`carrot debug --test nope` did not report an unknown test: {}", err55(&unknown)),
+            )
+        }
+
+        // DBG7: an lldb session imports the formatters from the file the command writes beside it.
+        let lldb_stub = format("{}/lldb-stub", work_path)
+        let _ = fs.rename(stub.as_str(), lldb_stub.as_str())
+        let debugged3 = run_command(
+            carrot.as_str(),
+            &List<String>.from(
+                ["debug".to_string(), "dbgprinters.ct".to_string(), "--debugger".to_string(), lldb_stub],
+            ),
+            work_path.as_str(),
+            &no_envs,
+            "",
+            1800,
+        )
+        let _ = debugged3
+        let mut recorded3 = List<String>.new()
+        if is_file(args_file.as_str()) {
+            recorded3 = splitlines55(read_text(args_file.as_str()).as_str())
+        }
+        checker.bump()
+        let mut import_line = String.new()
+        let mut has_import = false
+        for line in recorded3.iter() {
+            if line.starts_with("command script import ") {
+                import_line = line.clone()
+                has_import = true
+            }
+        }
+        let imported = format("{}/imported.py", work_path)
+        if !has_import {
+            checker.problems.push(format("`carrot debug --debugger lldb-…` imported no formatters: {:?}", recorded3))
+        } else {
+            checker.bump()
+            if !is_file(imported.as_str()) || !read_text(imported.as_str()).contains("__lldb_init_module") {
+                checker.problems.push(format("the lldb formatters were not written for the session: {}", import_line))
+            }
+        }
+    }
+
+    for reason in skips.iter() {
+        println("skip: {}", reason)
+    }
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    println("Checked the debugger integration ({} checks)", checker.checks)
+    0
+}

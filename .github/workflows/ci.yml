@@ -614,7 +614,7 @@ jobs:
       # optional; the check records a skip for each one that is missing.
       - name: Check the debugger printers
         if: matrix.part == 'tools-run'
-        run: python3 tests/check_debug_printers.py
+        run: target/carrot_test_driver check_debug_printers
 
       # `carrot dap` (issue #576): the panic filter, the merged function breakpoints, glue-skipping steps, and a
       # `target` built from a launch request, driven against a stub backend (spec/debug.md, DBG11).
@@ -1261,7 +1261,7 @@ jobs:
       # optional; the check records a skip for each one that is missing.
       - name: Check the debugger printers
         if: matrix.part == 'tools-run'
-        run: python3 tests/check_debug_printers.py
+        run: target/carrot_test_driver check_debug_printers
 
       # `carrot dap` (issue #576): the panic filter, the merged function breakpoints, glue-skipping steps, and a
       # `target` built from a launch request, driven against a stub backend (spec/debug.md, DBG11).
@@ -1980,7 +1980,7 @@ jobs:
       # optional; the check records a skip for each one that is missing.
       - name: Check the debugger printers
         if: matrix.part == 'tools-run'
-        run: python tests/check_debug_printers.py
+        run: target/carrot_test_driver check_debug_printers
 
       # `carrot dap` (issue #576): the panic filter, the merged function breakpoints, glue-skipping steps, and a
       # `target` built from a launch request, driven against a stub backend (spec/debug.md, DBG11).

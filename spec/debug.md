@@ -7,7 +7,7 @@ and symbolized frames), #574 (`carrot debug`), and #576 (`carrot dap`).
 
 `-g` itself — DWARF and the CodeView metadata the COFF backend carries, subprograms, parameters, locals, the line
 table — is issue #422 and stays as it is. This document is everything above it. The checks are
-`carrot_test_driver check_debug_info` (issue #422 plus the lifetimes of #571) and `tests/check_debug_printers.py`
+`carrot_test_driver check_debug_info` (issue #422 plus the lifetimes of #571) and `carrot_test_driver check_debug_printers`
 (the printers, the panic hook, the symbolized frames, and `carrot debug`), both run by every CI job, and
 `carrot_test_driver check_dap` plus `crates/carrot_dap/tests/protocol.rs` for the DAP server.
 
@@ -20,7 +20,7 @@ panic, the bounds panic, and the stack-overflow guard. It is a breakpoint target
 with the whole stack intact — before the panic printing runs, the stack is unwound by nothing, and every frame
 above the panicking function can still be read. The symbol is external so the linker and `globaldce` keep it in
 every program, including ones that cannot panic; it is documented in the driver contract as the stable name.
-`tests/check_debug_printers.py` breaks on it under gdb and asserts the stack contains the Carrot frames.
+`carrot_test_driver check_debug_printers` breaks on it under gdb and asserts the stack contains the Carrot frames.
 
 **DBG2 — symbolized panic frames.** With `-g`, code generation emits one private constant per emitted body
 function — a frame entry `{ i64 addr, ptr name, usize name_len, ptr file, usize file_len, u32 line }` — plus the
