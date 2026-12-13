@@ -165,8 +165,47 @@ fn main() {
 }
 ```
 
-A generic struct instantiated with a view (`Cursor<str>`) may hold it in a
-field, but the instance is second-class too: it cannot be stored.
+## Generic Structs with String Views
+
+Use the same pattern as `Cursor<str>` for specs built from literals. Declare
+the fields as `S` so `LangSpec<str>` can carry literal views without allocating
+a `String` per field. Convert only the fields you need to keep in an owned
+result.
+
+```carrot
+struct LangSpec<S> {
+    name: S,
+    line_comment: S,
+}
+
+fn detect(extension: str): Option<LangSpec<str>> {
+    match extension {
+        "ct" => Option.Some(LangSpec { name: "Carrot", line_comment: "//" }),
+        "py" => Option.Some(LangSpec { name: "Python", line_comment: "#" }),
+        _ => Option.None,
+    }
+}
+
+struct ReportRow {
+    language: String,
+}
+
+test "literal-backed spec and owned report row" {
+    let spec = detect("ct").unwrap()
+    assert_eq(spec.line_comment, "//")?
+    let row = ReportRow { language: spec.name.to_string() }
+    assert_eq(row.language.as_str(), "Carrot")?
+    assert(detect("txt").is_none())?
+}
+```
+
+`LangSpec<str>` and `Option<LangSpec<str>>` are second-class. They can be
+locals, parameters, or return values under the usual view lifetime rules.
+`detect` returns literal views. When returning views into caller-owned text,
+derive them from at most one borrowed parameter. A view-bearing spec cannot
+go into a stored field, an enum payload, a `const`, or a container such as
+`List`, `Map`, `Heap`, or `Shared` (E0120). Use `LangSpec<String>` when you need
+to store the whole spec, or when it must outlive the text it came from.
 
 ## Heap and Shared Ownership
 
@@ -193,6 +232,44 @@ fn main() {
     let shared = Shared.new(String.from("hello"))
     let alias = shared.clone()
     println("{alias.get()} (refs: {shared.strong_count()})")
+}
+```
+
+## Sharing Immutable Config and Rule Sets
+
+Give each worker an owned clone of a `Shared<List<IgnoreRule>>` handle. Cloning
+the handle increments an atomic reference count and reuses the list and its
+strings. The payload must implement both `Send` and `Sync` to share a
+`Shared<T>` across tasks or threads.
+
+For directory-local additions, copy on write explicitly. Clone the list with
+`(*shared.get()).clone()`, append the new rules, then wrap the new list in `Shared`.
+Jobs that inherit their parent's rules only need the handle clone.
+
+```carrot
+struct IgnoreRule : Clone {
+    pattern: String,
+}
+
+fn with_rule(parent: &Shared<List<IgnoreRule>>, pattern: str): Shared<List<IgnoreRule>> {
+    let mut rules = (*parent.get()).clone()
+    rules.push(IgnoreRule { pattern: pattern.to_string() })
+    Shared.new(rules)
+}
+
+test "workers share inherited rules and can extend them locally" {
+    let defaults = Shared.new(List<IgnoreRule>.new())
+    let parent = with_rule(&defaults, "target")
+
+    let inherited = parent.clone()
+    let worker = thread.spawn(|| {
+        let child = with_rule(&inherited, "build")
+        child.get().len()
+    })
+
+    assert_eq(worker.join(), 2)?
+    assert_eq(parent.get().len(), 1)?
+    assert(defaults.get().is_empty())?
 }
 ```
 
