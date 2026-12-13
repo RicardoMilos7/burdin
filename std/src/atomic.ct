@@ -1317,9 +1317,17 @@ AtomicPtr<T> {
             while __atomic_cas_u32(lock, 0, 1) != 0 {
                 __thread_yield()
             }
-            let out = match (*self.cell).value {
-                Option.Some(s) => Option.Some(s.clone()),
-                Option.None => Option.None,
+            let slot = &(*self.cell).value as CPtr<Option<Shared<T>>>
+            let out = match __read(slot) {
+                Option.Some(s) => {
+                    let cloned = s.clone()
+                    __write(slot, Option.Some(s))
+                    Option.Some(cloned)
+                }
+                Option.None => {
+                    __write(slot, Option.None)
+                    Option.None
+                }
             }
             __atomic_store_u32(lock, 0)
             out
@@ -1388,9 +1396,16 @@ AtomicPtr<T> {
                 __atomic_store_u32(lock, 0)
                 return Result.Ok(old)
             }
-            let actual = match (*self.cell).value {
-                Option.Some(s) => Option.Some(s.clone()),
-                Option.None => Option.None,
+            let actual = match __read(slot) {
+                Option.Some(s) => {
+                    let cloned = s.clone()
+                    __write(slot, Option.Some(s))
+                    Option.Some(cloned)
+                }
+                Option.None => {
+                    __write(slot, Option.None)
+                    Option.None
+                }
             }
             __atomic_store_u32(lock, 0)
             Result.Err(actual)
