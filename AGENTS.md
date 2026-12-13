@@ -59,7 +59,7 @@ python3 tests/check_test_runner.py       check `carrot test` attributes, paralle
 target/carrot_test_driver check_mutate            check `carrot test --mutate`: survivors, killed mutants, `#[no_mutate]`, JSON, and `--mutate-baseline`
 target/carrot_test_driver check_testing_features  check testing enhancements (#1217-#1236): tags, focus, scheduling, skips, cases_from, files, doc outputs, fmt
 target/carrot_test_driver check_source_tests      run the `test` items in std/src and packages/*/src (--release too), in copies
-python3 tests/check_lint.py              check `carrot lint`: the documented lints, the fixtures in tests/lint, `--fix`, levels, the manifest, and
+target/carrot_test_driver check_lint              check `carrot lint`: the documented lints, the fixtures in tests/lint, `--fix`, levels, the manifest, and
                                          that std and every official package lint clean
 python3 tests/check_doc.py               check `carrot doc`: the site and its golden pages, links and their diagnostics, JSON, coverage, and output
 target/carrot_test_driver check_fmt               check `carrot fmt`: golden outputs, idempotence, --check, --stdin, --range, grouping
@@ -158,7 +158,7 @@ same on every host (invoke it with `python3` on Unix and `python` on Windows); t
 - **Format Carrot files before committing.** Run `carrot fmt` on any `.ct` files you create or edit (and verify with
   `carrot fmt --check`) before committing so CI formatting checks stay green.
 - **Lint Carrot files before committing.** Run `carrot lint` on any modified packages (`std` or `packages/*`) and fix
-  all lint warnings before committing so `tests/check_lint.py` stays green.
+  all lint warnings before committing so `carrot_test_driver check_lint` stays green.
 - **Update the docs with the code.** The relevant `spec/*.md` changes in the same
   milestone as the behavior, and so does the website (next rule).
 - **Every change needs website documentation.** The website in `website/` (Astro, published to GitHub
@@ -238,7 +238,7 @@ website/                  the user-facing site (Astro): guides, reference, and e
                           `src/content/docs/`; checked by `bun run check:examples` and `bun run check:links`
 docs/                     the user-facing error-code reference (checked against tests/README.md), the diagnostics-for-tools
                           reference and JSON schema (docs/diagnostics.md, docs/diagnostic.schema.json), the lint
-                          reference (docs/lints.md, checked by tests/check_lint.py), the platform support matrix
+                          reference (docs/lints.md, checked by carrot_test_driver check_lint), the platform support matrix
                           and known limitations, and the version/release policy (docs/releasing.md)
 install.sh, install.ps1   the one-line installers for Unix and Windows, with SHA-256 verification
 .github/workflows/        ci.yml (pull requests and main; each OS split into fourteen small parallel parts: Rust checks, command checks, and conformance groups) and release.yml (tag, nightly schedule, or manual dry run)

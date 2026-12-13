@@ -310,7 +310,7 @@ jobs:
       # `--fix` against golden files, levels, suppression comments, and the manifest `[lint]` table.
       - name: Check the linter
         if: matrix.part == 'tools-lang'
-        run: python3 tests/check_lint.py
+        run: target/carrot_test_driver check_lint
 
       # `carrot fix` and the editions (issues #604, #606, #607, #609): the suggestion model, the fix loop, the dirty
       # tree, `--dry-run`, and `--migrate`.
@@ -961,7 +961,7 @@ jobs:
       # `--fix` against golden files, levels, suppression comments, and the manifest `[lint]` table.
       - name: Check the linter
         if: matrix.part == 'tools-lang'
-        run: python3 tests/check_lint.py
+        run: target/carrot_test_driver check_lint
 
       # `carrot fix` and the editions (issues #604, #606, #607, #609): the suggestion model, the fix loop, the dirty
       # tree, `--dry-run`, and `--migrate`.
@@ -1682,7 +1682,7 @@ jobs:
       # `--fix` against golden files, levels, suppression comments, and the manifest `[lint]` table.
       - name: Check the linter
         if: matrix.part == 'tools-lang'
-        run: python tests/check_lint.py
+        run: target/carrot_test_driver check_lint
 
       # `carrot fix` and the editions (issues #604, #606, #607, #609): the suggestion model, the fix loop, the dirty
       # tree, `--dry-run`, and `--migrate`.

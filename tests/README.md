@@ -1010,7 +1010,7 @@ illustrative fragment, the `Drop` declaration with `...`, is marked as such in d
 - **The linter is separate from the compiler.** The design's warnings (`else` on a same-package enum, "use `.iter()`")
   are `carrot lint` lints (stage 3), not compiler warnings: `carrot build` and `carrot test` never print them and no
   conformance test depends on one. Lints have their own codes, `L0000`-`L0017`, which are not part of the `E` registry
-  below; [`docs/lints.md`](../docs/lints.md) lists them and `tests/check_lint.py` runs the fixtures under `tests/lint/`
+  below; [`docs/lints.md`](../docs/lints.md) lists them and `carrot_test_driver check_lint` runs the fixtures under `tests/lint/`
   (`//~ L0000` markers, like the `//~ E0000` markers of the conformance tests, but read by that script, not by
   `run_tests.py`).
 - **`carrot doc` has two codes of its own.** `D0001` (an intra-doc link that names nothing) and `D0002` (a link to a

@@ -155,7 +155,7 @@ target/carrot_test_driver check_fuzz              check `carrot fuzz` and `carro
                                          libFuzzer's runtime)
 target/carrot_test_driver check_interpret         check `carrot test --interpret`: one fixture per strict-check class,
                                          and std code run in the interpreter
-python3 tests/check_lint.py              check `carrot lint`: the documented lints, the fixtures in tests/lint, `--fix`, levels, the manifest, and
+target/carrot_test_driver check_lint              check `carrot lint`: the documented lints, the fixtures in tests/lint, `--fix`, levels, the manifest, and
                                          that std and every official package lint clean
 target/carrot_test_driver check_fix               check `carrot fix`: suggestions, rounds, conflicts, the dirty tree, and `--migrate`
 target/carrot_test_driver check_ssr               check `carrot ssr`: patterns, type constraints, resolution, search, and skipped matches
@@ -315,7 +315,7 @@ install.sh, install.ps1   the one-line installers for Unix and Windows, with SHA
 docs/                     the user-facing error-code reference (checked by carrot_test_driver check_error_docs), the
                           diagnostics-for-tools reference and the JSON schema (docs/diagnostics.md,
                           docs/diagnostic.schema.json, checked by carrot_test_driver check_diagnostics), the lint
-                          reference (docs/lints.md, checked by tests/check_lint.py), the platform
+                          reference (docs/lints.md, checked by carrot_test_driver check_lint), the platform
                           support matrix and known limitations (checked by carrot_test_driver check_platform_support), and the
                           version/release policy (docs/releasing.md)
 .github/workflows/        ci.yml (pull requests and main; each OS split into fourteen small parallel parts: Rust checks, command checks, and conformance groups) and release.yml (tag, nightly schedule, or manual dry run)

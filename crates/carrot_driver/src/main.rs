@@ -1164,7 +1164,7 @@ fn driver_main() -> ExitCode {
 }
 
 /// `carrot explain`: prints the reference entry for one error code or lint, or lists them. The text comes from the
-/// same pages `carrot_test_driver check_error_docs` and `tests/check_lint.py` compile examples from (issues #437, #781).
+/// same pages `carrot_test_driver check_error_docs` and `carrot_test_driver check_lint` compile examples from (issues #437, #781).
 fn explain(args: &[String]) -> ExitCode {
     match args {
         [] => {

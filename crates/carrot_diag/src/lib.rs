@@ -446,7 +446,7 @@ pub fn code_url(code: &str) -> Option<String> {
 const ERROR_DOCS: &str = include_str!("../../../docs/error-codes.md");
 
 /// The user-facing lint reference, embedded so `carrot explain`, `carrot lint --explain`, and the REPL's `:explain`
-/// cannot disagree with the page that `tests/check_lint.py` checks (issue #781).
+/// cannot disagree with the page that `carrot_test_driver check_lint` checks (issue #781).
 const LINT_DOCS: &str = include_str!("../../../docs/lints.md");
 
 /// Extracts the section starting at `start` in `docs` up to the next `## ` heading, stripping HTML comments used to

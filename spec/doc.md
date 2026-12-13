@@ -240,7 +240,7 @@ Tests: `tests/doc/expect/coverage.txt`, `check_doc.py` (the report and the lint 
 **DC21. `missing_docs`.** The lint `L0017` (`missing_docs`) is off by default and reports a public item with no doc
 comment, using the same reading of the source as DC4. Its message names the kind and the name. See
 [`spec/lint.md`](lint.md) (LN33) and [`docs/lints.md`](../docs/lints.md).
-Tests: `tests/lint/docs/`, `tests/check_lint.py`.
+Tests: `tests/lint/docs/`, `carrot_test_driver check_lint`.
 
 ## The command
 

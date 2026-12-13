@@ -2,7 +2,7 @@
 
 This is the behavior of the one edit model the compiler, the linter, the language server, and `carrot fix` share, and of
 the command that applies it. The tests are `tests/driver` (the `suggest:` and `fixed-error:` directives),
-`carrot_test_driver check_fix`, `tests/check_lint.py`, and the language server's action tests.
+`carrot_test_driver check_fix`, `carrot_test_driver check_lint`, and the language server's action tests.
 
 ## FX1 — A suggestion is a list of edits with an applicability
 

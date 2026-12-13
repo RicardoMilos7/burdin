@@ -9,7 +9,7 @@ The lints and the machinery around them live in the `carrot_lint` crate. It read
 syntax tree for the lints about how code is written, the typed tree for the lints about what it means. It does not
 change either, and it is not part of `carrot build` or `carrot test`: a build never prints a lint.
 
-Every behavior below is covered by `tests/check_lint.py`, which runs the fixtures under `tests/lint/` and the examples
+Every behavior below is covered by `carrot_test_driver check_lint`, which runs the fixtures under `tests/lint/` and the examples
 in `docs/lints.md`. A fixture is a `.ct` file (or a package directory) whose `//~ L0000` markers name the exact
 diagnostics, by line, that the linter must report; a fixture with no markers proves that nothing is reported. The
 `//% args:`, `//% exit:`, and `//% stderr:` header lines (or an `expect.txt` next to a package's `carrot.toml`) set the
