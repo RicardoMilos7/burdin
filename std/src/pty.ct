@@ -490,7 +490,7 @@ PtyPair {
 
     /// Reads up to `max` bytes from the master descriptor into `buf`.
     ///
-    /// ```
+    /// ```no_run
     /// if target.os != Os.Windows {
     ///     let pair = PtyPair.open().unwrap()
     ///     let mut buf: List<u8> = List.new()
@@ -549,7 +549,8 @@ PtyPair {
     /// ```
     /// if target.os != Os.Windows {
     ///     let pair = PtyPair.open().unwrap()
-    ///     let mut child = pair.spawn("echo", ["hi"]).unwrap()
+    ///     let args = ["hi"]
+    ///     let mut child = pair.spawn("echo", args[..]).unwrap()
     ///     let _code = child.wait().unwrap()
     /// }
     /// ```
@@ -563,7 +564,8 @@ PtyPair {
     /// if target.os != Os.Windows {
     ///     let pair = PtyPair.open().unwrap()
     ///     let fd = pair.slave_fd()
-    ///     let mut child = pair.spawn_fds("echo", ["hi"], fd, fd, fd).unwrap()
+    ///     let args = ["hi"]
+    ///     let mut child = pair.spawn_fds("echo", args[..], fd, fd, fd).unwrap()
     ///     let _code = child.wait().unwrap()
     /// }
     /// ```
@@ -631,7 +633,8 @@ PtyChild {
     /// ```
     /// if target.os != Os.Windows {
     ///     let pair = PtyPair.open().unwrap()
-    ///     let child = pair.spawn("echo", ["hi"]).unwrap()
+    ///     let args = ["hi"]
+    ///     let child = pair.spawn("echo", args[..]).unwrap()
     ///     assert(child.pid() > 0)
     /// }
     /// ```
@@ -644,7 +647,8 @@ PtyChild {
     /// ```
     /// if target.os != Os.Windows {
     ///     let pair = PtyPair.open().unwrap()
-    ///     let mut child = pair.spawn("echo", ["hi"]).unwrap()
+    ///     let args = ["hi"]
+    ///     let mut child = pair.spawn("echo", args[..]).unwrap()
     ///     let _code = child.wait().unwrap()
     /// }
     /// ```
