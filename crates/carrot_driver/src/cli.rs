@@ -1278,8 +1278,8 @@ fn remove() -> Command {
             "The carrot.toml to edit, or its directory (default: the nearest one at or above the working directory)",
         )])
         .after_help(
-            "Deletes the dependency's one line — in [dependencies], [dev-dependencies], a target table, or \
-             [patch] — resolves the graph again, and rewrites carrot.lock. Every other line, comment, and blank \
+            "Deletes the dependency's one line - in [dependencies], [dev-dependencies], a target table, or \
+             [patch] - resolves the graph again, and rewrites carrot.lock. Every other line, comment, and blank \
              line stays. On failure neither file changes. The behavior is spec/packages.md (PKG55).",
         )
 }

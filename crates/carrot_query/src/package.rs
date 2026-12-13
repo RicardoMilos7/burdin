@@ -2307,12 +2307,13 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
         }
         match section.as_str() {
             // `name`, `version`, `edition`, `license`, and `authors` are read by `parse_document`, which resolves the
-            // ones a member inherits from its workspace (WS15).
-            "package" => match key {
+            // ones a member inherits from its workspace (WS15), including the dotted `key.workspace = true` spelling:
+            // the base key is what the schema checks (PKG51).
+            "package" => match key.strip_suffix(".workspace").map(str::trim).unwrap_or(key) {
                 "name" | "version" | "edition" | "license" | "authors" => {}
                 "include" | "exclude" => {
                     let patterns = parse_relative_patterns(value, key, &where_())?;
-                    if key == "include" {
+                    if key.strip_suffix(".workspace").unwrap_or(key) == "include" {
                         include = Some(patterns);
                     } else {
                         exclude = patterns;
@@ -3515,6 +3516,12 @@ bench = { path = \"../bench\", optional = false }
         // An array may span lines (PKG51).
         let m = manifest("[package]\nname = \"app\"\nkeywords = [\n  \"a\",\n  \"b\",\n]\n").unwrap();
         assert_eq!(m.keywords, ["a", "b"]);
+        // The dotted inheritance spelling of a `[package]` key is checked by its base key, not rejected as
+        // unknown (PKG51, WS15): `description` cannot be inherited, and `version` can.
+        let error = manifest("[package]\nname = \"app\"\ndescription.workspace = true\n").unwrap_err();
+        assert!(error.contains("cannot be inherited"), "{error}");
+        let error = manifest("[package]\nname = \"app\"\nversion.workspace = true\n").unwrap_err();
+        assert!(!error.contains("unknown key"), "{error}");
         // `[patch]` entries parse, and only a path or git source is accepted (PKG57).
         let m = manifest("[package]\nname = \"app\"\n[patch]\nlib = { path = \"../fork\" }\n").unwrap();
         assert_eq!(m.patches.len(), 1);
