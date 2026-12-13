@@ -830,12 +830,88 @@ def gen_bigdecimal(rng):
     return c
 
 
+def gen_advanced(rng):
+    c = Cases()
+
+    def add(kind, op, *fields):
+        key = f"{kind}_{op}"
+        n = c.counts.get(key, 0)
+        c.counts[key] = n + 1
+        c.lines.append("|".join([f"{key}_{n}", op, *[str(field) for field in fields]]))
+
+    # Integer number theory, roots, bit queries, and signed encodings.
+    add("uint", "factorial", 20, math.factorial(20))
+    add("uint", "binomial", 100, 50, math.comb(100, 50))
+    add("uint", "cbrt", 10**60 + 123, isqrt_n(10**60 + 123, 3))
+    add("uint", "prime", 2**127 - 1, 12, "true")
+    add("uint", "prime", 561, 12, "false")
+    add("uint", "ilog2", 1024, 10)
+    add("uint", "ilog10", 999, 2)
+    add("uint", "trailingzeros", 40, 3)
+    add("uint", "countones", 255, 8)
+    add("int", "factorial", 20, math.factorial(20))
+    add("int", "binomial", 20, 6, math.comb(20, 6))
+    add("int", "cbrt", -9, -3)
+    add("int", "nroot", -9, 3, -3)
+    add("int", "nroot", -9, 2, "none")
+    add("int", "signedbytes", -129, "ff7f 7fff")
+    add("int", "prime", 97, 8, "true")
+    add("int", "prime", -97, 8, "false")
+    add("int", "ilog2", -1024, 10)
+    add("int", "ilog10", -999, 2)
+    add("int", "trailingzeros", -40, 3)
+    add("int", "countones", -255, 8)
+
+    # Rational approximations and canonical continued fractions.
+    add("rat", "limitden", "3.141592653589793", 1000, "355/113")
+    add("rat", "cf", "415/93", "4 2 6 7")
+    add("rat", "fromcf", 4, 2, 6, 7, "415/93")
+
+    # Bounded Decimal methods.
+    add("dec", "powi", 2, 10, "1024")
+    add("dec", "sqrt", 4, "2")
+    add("dec", "ln", 1, "0")
+    add("dec", "exp", 0, "1")
+    add("dec", "exp", 1, "2.7182818284590452353602874714")
+    add("dec", "clamp", "-3", "0", "10", "0")
+
+    # High precision decimal constants, roots, logs, powers, and inverse/trigonometric functions.
+    add("bdec", "pi", 20, "3.1415926535897932385")
+    add("bdec", "e", 20, "2.7182818284590452354")
+    add("bdec", "exp", 1, 20, "2.7182818284590452354")
+    add("bdec", "exp", -1, 20, "0.36787944117144232160")
+    add("bdec", "ln", 2, 20, "0.69314718055994530942")
+    add("bdec", "log2", 8, 20, "3.0000000000000000000")
+    add("bdec", "log10", 1000, 20, "3.0000000000000000000")
+    add("bdec", "powi", 2, 10, 20, "1024")
+    add("bdec", "powf", 16, "0.5", 20, "4.0000000000000000000")
+    add("bdec", "powf", -2, 3, 20, "-8")
+    add("bdec", "powf", -2, "0.5", 20, "none")
+    add("bdec", "sqrt", 2, 20, "1.4142135623730950488")
+    add("bdec", "cbrt", -27, 20, "-3.0000000000000000000")
+    add("bdec", "nroot", 81, 4, 20, "3.0000000000000000000")
+    add("bdec", "sin", 0, 20, "0")
+    add("bdec", "cos", 0, 20, "1")
+    add("bdec", "tan", 0, 20, "0")
+    add("bdec", "tan", "1.5707963267948966192313216916397514", 20, "none")
+    add("bdec", "asin", "0.5", 20, "0.52359877559829887308")
+    add("bdec", "acos", "0.5", 20, "1.0471975511965977462")
+    add("bdec", "atan", 1, 20, "0.78539816339744830962")
+    add("bdec", "floor", "-1.25", -2)
+    add("bdec", "ceil", "-1.25", -1)
+    add("bdec", "trunc", "-1.25", -1)
+    add("bdec", "fract", "-1.25", "-0.25")
+    add("bdec", "contextdiv", 1, 3, 3, "half_even", "0.333")
+    return c
+
+
 FILES = {
     "biguint.kat": (gen_biguint, 5680),
     "bigint.kat": (gen_bigint, 5681),
     "rational.kat": (gen_rational, 5682),
     "decimal.kat": (gen_decimal, 5683),
     "bigdecimal.kat": (gen_bigdecimal, 5684),
+    "advanced.kat": (gen_advanced, 1476),
 }
 
 

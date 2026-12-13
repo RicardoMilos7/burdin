@@ -5,7 +5,7 @@
 // them take part in the operators (spec/operators.md), print through `Display` with the format specifiers
 // (spec/format.md), and parse from text with `parse`.
 
-use bigdecimal.BigDecimal
+use bigdecimal.{BigDecimal, DecimalContext}
 use bigint.BigInt
 use biguint.BigUint
 use decimal.Decimal
