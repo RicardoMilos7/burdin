@@ -376,6 +376,135 @@ fn walk_glob(root: str, pattern: str): Result<List<String>, IoError> {
     Result.Ok(out)
 }
 
+/// What a `walk_with` visitor asks the walk to do next.
+enum WalkAction : Copy, Clone, Eq, Debug {
+    /// Keep walking: descend into a directory, and visit the next entry.
+    Continue,
+    /// Do not descend into this directory (a file is unaffected); visit the next entry.
+    Skip,
+    /// Visit no more entries: the walk ends at once, successfully.
+    Stop,
+}
+
+/// Walks every file and directory under `root`, recursively, calling `visit` on each entry, as one `offload`
+/// (issue #1458): no entry pays a helper-thread round trip, and the callback does the traverser's own logic
+/// (ignore rules, pruning, depth limits) while the walk is on the helper. `root` itself is not visited, a
+/// symbolic link is visited but not followed, and a directory that cannot be read fails the walk. `visit`
+/// receives the entry's full path (`root` joined with its relative path), its name, its kind as the listing
+/// reports it, and its depth (the entries directly under `root` are depth 1). The path and the name are views
+/// into buffers the walk reuses, valid only for the call: copy them to keep them. Returning `WalkAction.Skip`
+/// for a directory prunes its subtree; `WalkAction.Stop` ends the walk at once. The visitor runs on the
+/// helper thread while the walk is offloaded from a task, exactly as an `offload` closure does.
+///
+/// ```
+/// create_dir_all("carrot-doc-walk-with/sub").unwrap()
+/// write("carrot-doc-walk-with/a.txt", "x".as_bytes()).unwrap()
+/// write("carrot-doc-walk-with/sub/b.txt", "y".as_bytes()).unwrap()
+/// let mut files = 0
+/// walk_with("carrot-doc-walk-with", |path, name, kind, depth| {
+///     if kind == FileKind.File && depth >= 1 && path.len() > 0 && name.len() > 0 {
+///         files = files + 1
+///     }
+///     WalkAction.Continue
+/// }).unwrap()
+/// assert_eq(files, 2)
+/// remove_dir_all("carrot-doc-walk-with").unwrap()
+/// ```
+fn walk_with<F: FnMut(str, str, FileKind, usize): WalkAction>(root: str, visit: F): Result<(), IoError> {
+    // lint: allow(unused_mut): the `offload` closure borrows the visitor mutably (#1158)
+    let mut visit = visit
+    offload(|| walk_with_now(root, &mut visit))
+}
+
+/// The `walk_with` walk on one helper: one reused path buffer and one reused name buffer for the whole walk,
+/// as `walk_now` keeps, so a visit allocates nothing the visitor does not keep.
+priv fn walk_with_now<F: FnMut(str, str, FileKind, usize): WalkAction>(
+    root: str,
+    visit: &mut F,
+): Result<(), IoError> {
+    let start = Path.new(root)
+    let mut full = String.from(start.join("_").as_str())
+    let base = full.len() - 1
+    full.truncate(root.len())
+    let mut name = String.new()
+    let _ = walk_with_level(&mut full, base, start.separator(), &mut name, 1, visit)?
+    Result.Ok(())
+}
+
+/// Lists the directory `full` names, visiting each entry at `depth`, and walks into each subdirectory the
+/// visitor continues into. `full` comes back as it was. The result is the visitor's last word: `Stop` ends
+/// every enclosing level at once.
+priv fn walk_with_level<F: FnMut(str, str, FileKind, usize): WalkAction>(
+    full: &mut String,
+    base: usize,
+    sep: char,
+    name: &mut String,
+    depth: usize,
+    visit: &mut F,
+): Result<WalkAction, IoError> {
+    let dir = match __dir_open(full.as_str()) {
+        Result.Ok(id) => DirHandle { id: id },
+        Result.Err(code) => return Result.Err(read_error(full.as_str(), code)),
+    }
+    let dir_end = full.len()
+    if dir_end != base {
+        full.push(sep)
+    }
+    let start = full.len()
+    // As in `walk_level`, the loop takes no view of `full` or `name`; `walk_with_entry` takes them.
+    loop {
+        let kind = match __dir_next(dir.id, *name) {
+            Result.Ok(0) => break,
+            Result.Ok(kind) => kind,
+            Result.Err(code) => {
+                full.truncate(dir_end)
+                return Result.Err(walk_error(&*full, code))
+            }
+        }
+        let (action, is_dir) = walk_with_entry(full, start, &*name, kind, depth, visit)?
+        if action == WalkAction.Stop {
+            full.truncate(dir_end)
+            return Result.Ok(WalkAction.Stop)
+        }
+        if action == WalkAction.Continue && is_dir {
+            let inner = walk_with_level(full, base, sep, name, depth + 1, visit)?
+            if inner == WalkAction.Stop {
+                full.truncate(dir_end)
+                return Result.Ok(WalkAction.Stop)
+            }
+        }
+    }
+    full.truncate(dir_end)
+    Result.Ok(WalkAction.Continue)
+}
+
+/// Puts `name` after the directory's path in `full` and visits it at `depth`. `kind` is the listing's kind
+/// code; only when the listing did not report one is the entry's metadata read (issue #1127). The result is
+/// the visitor's action and whether the entry is a directory to descend into.
+priv fn walk_with_entry<F: FnMut(str, str, FileKind, usize): WalkAction>(
+    full: &mut String,
+    start: usize,
+    name: &String,
+    kind: u64,
+    depth: usize,
+    visit: &mut F,
+): Result<(WalkAction, bool), IoError> {
+    full.truncate(start)
+    full.push_str(name.as_str())
+    let flags = if kind == KIND_UNKNOWN {
+        match __metadata(full.as_str()) {
+            Result.Ok((_, _, _, _, flags)) => flags,
+            Result.Err(code) => return Result.Err(read_error(full.as_str(), code)),
+        }
+    } else {
+        kind
+    }
+    let kind = file_kind(flags)
+    let action = visit(full.as_str(), name.as_str(), kind, depth)
+    // A symbolic link is visited but never followed: its kind is `Symlink`, not `Dir`.
+    Result.Ok((action, kind == FileKind.Dir))
+}
+
 // The walk runs as one `offload` and calls the primitives directly, so an entry costs its system calls and no
 // helper-thread round trip. It keeps two buffers for the whole walk: `full`, the path of the current entry, which a
 // level extends by a name and cuts back, and `name`, which `__dir_next` overwrites. The relative path is the tail of
@@ -640,35 +769,112 @@ priv fn glob_may_descend(pattern: [u8], pi: usize, text: [u8], ti: usize): bool 
 struct ReadDir {
     priv dir: DirHandle,
     priv path: String,
+    priv name: String,
+    priv buf: List<Result<String, IoError>>,
     priv done: bool,
+}
+
+/// How many names one `offload` reads when `ReadDir.next` refills its buffer (issue #1458).
+priv const READ_DIR_BATCH: usize = 64
+
+ReadDir {
+    /// Reads up to `max` names in one `offload` when the buffer runs dry, in the listing's order, as a list.
+    /// `max` 0 reads nothing and returns an empty list. After the listing ends (or fails, the failure is the
+    /// last item), the result is empty.
+    ///
+    /// ```
+    /// create_dir("carrot-doc-read-dir-batch").unwrap()
+    /// write("carrot-doc-read-dir-batch/a.txt", "x".as_bytes()).unwrap()
+    /// write("carrot-doc-read-dir-batch/b.txt", "y".as_bytes()).unwrap()
+    /// let mut names = read_dir_iter("carrot-doc-read-dir-batch").unwrap()
+    /// assert_eq(names.next_batch(1).len(), 1)
+    /// assert_eq(names.next_batch(8).len(), 1)
+    /// assert_eq(names.next_batch(8).len(), 0)
+    /// remove_dir_all("carrot-doc-read-dir-batch").unwrap()
+    /// ```
+    fn next_batch(&mut self, max: usize): List<Result<String, IoError>> {
+        let mut out = List<Result<String, IoError>>.new()
+        while out.len() < max {
+            if self.buf.len() == 0 {
+                if self.done {
+                    break
+                }
+                self.refill(max - out.len())
+                if self.buf.len() == 0 {
+                    break
+                }
+            }
+            out.push(self.buf.remove(0))
+        }
+        out
+    }
+
+    /// Fills the buffer with up to `max` names under one `offload`, so an entry costs no helper round trip of
+    /// its own (issue #1458). `done` follows the fill: the listing ended, or its error is buffered last.
+    priv fn refill(&mut self, max: usize) {
+        if self.done || max == 0 {
+            return
+        }
+        let id = self.dir.id
+        let dir_path = self.path.as_str()
+        let name_ptr = unsafe { (&mut self.name) as CPtr<String> }
+        let (items, finished) = unsafe { offload(|| unsafe { read_dir_fill(id, dir_path, name_ptr, max) }) }
+        self.buf = items
+        self.done = finished
+    }
+}
+
+/// Reads up to `max` names from the open listing `id` into `name`, for `ReadDir.refill`: one entry per
+/// `__dir_next`, on the helper the `offload` already paid for. The flag says the listing is over (its end or
+/// its error, buffered last).
+priv fn read_dir_fill(
+    id: u64,
+    dir_path: str,
+    name: CPtr<String>,
+    max: usize,
+): (List<Result<String, IoError>>, bool) {
+    let mut out = List<Result<String, IoError>>.new()
+    let mut finished = false
+    while out.len() < max {
+        let step = unsafe { __dir_next(id, *name) }
+        match step {
+            Result.Ok(0) => {
+                finished = true
+                break
+            }
+            Result.Ok(_) => {
+                let entry = unsafe { (*name).clone() }
+                out.push(Result.Ok(entry))
+            }
+            Result.Err(code) => {
+                out.push(Result.Err(read_error(dir_path, code)))
+                finished = true
+                break
+            }
+        }
+    }
+    (out, finished)
 }
 
 ReadDir : Iterator<Result<String, IoError>> {
     fn next(&mut self): Option<Result<String, IoError>> {
-        if self.done {
-            return Option.None
-        }
-        let id = self.dir.id
-        let mut name = String.new()
-        let name_ptr = unsafe { (&mut name) as CPtr<String> }
-        let step = unsafe { offload(|| unsafe { __dir_next(id, *name_ptr) }) }
-        match step {
-            Result.Ok(0) => {
-                self.done = true
-                Option.None
+        if self.buf.len() == 0 {
+            if self.done {
+                return Option.None
             }
-            Result.Ok(_) => Option.Some(Result.Ok(name)),
-            Result.Err(code) => {
-                self.done = true
-                Option.Some(Result.Err(read_error(self.path.as_str(), code)))
+            self.refill(READ_DIR_BATCH)
+            if self.buf.len() == 0 {
+                return Option.None
             }
         }
+        Option.Some(self.buf.remove(0))
     }
 }
 
-/// The names in the directory `path`, read one at a time as the iterator is advanced, so a caller that stops early
-/// does not read the rest. The names and their order are `read_dir`'s; opening a missing path or a file is an error
-/// here, and a failure later in the listing is an `Err` item.
+/// The names in the directory `path`, read one at a time as the iterator is advanced (in batches of 64 under one
+/// `offload`, issue #1458, so a caller that stops early reads at most one batch ahead). The names and their order
+/// are `read_dir`'s; opening a missing path or a file is an error here, and a failure later in the listing is an
+/// `Err` item.
 ///
 /// ```
 /// create_dir("carrot-doc-read-dir-iter").unwrap()
@@ -684,7 +890,13 @@ ReadDir : Iterator<Result<String, IoError>> {
 /// ```
 fn read_dir_iter(path: str): Result<ReadDir, IoError> {
     match offload(|| __dir_open(path)) {
-        Result.Ok(id) => Result.Ok(ReadDir { dir: DirHandle { id: id }, path: path.to_string(), done: false }),
+        Result.Ok(id) => { Result.Ok(ReadDir {
+                dir: DirHandle { id: id },
+                path: path.to_string(),
+                name: String.new(),
+                buf: List<Result<String, IoError>>.new(),
+                done: false,
+            }) }
         Result.Err(code) => Result.Err(read_error(path, code)),
     }
 }
@@ -773,48 +985,127 @@ struct DirEntries {
     priv dir: DirHandle,
     priv path: String,
     priv name: String,
+    priv buf: List<Result<DirEntry, IoError>>,
     priv done: bool,
 }
 
-DirEntries : Iterator<Result<DirEntry, IoError>> {
-    fn next(&mut self): Option<Result<DirEntry, IoError>> {
-        if self.done {
-            return Option.None
+/// How many entries one `offload` reads when `DirEntries.next` refills its buffer (issue #1458).
+priv const DIR_ENTRY_BATCH: usize = 64
+
+DirEntries {
+    /// Reads up to `max` entries in one `offload` when the buffer runs dry, in the listing's order, as a list.
+    /// `max` 0 reads nothing and returns an empty list. After the listing ends (or fails, the failure is the
+    /// last item), the result is empty.
+    ///
+    /// ```
+    /// create_dir("carrot-doc-entries-batch").unwrap()
+    /// write("carrot-doc-entries-batch/a.txt", "x".as_bytes()).unwrap()
+    /// write("carrot-doc-entries-batch/b.txt", "y".as_bytes()).unwrap()
+    /// let mut entries = read_dir_entries("carrot-doc-entries-batch").unwrap()
+    /// assert_eq(entries.next_batch(1).len(), 1)
+    /// assert_eq(entries.next_batch(8).len(), 1)
+    /// assert_eq(entries.next_batch(8).len(), 0)
+    /// remove_dir_all("carrot-doc-entries-batch").unwrap()
+    /// ```
+    fn next_batch(&mut self, max: usize): List<Result<DirEntry, IoError>> {
+        let mut out = List<Result<DirEntry, IoError>>.new()
+        while out.len() < max {
+            if self.buf.len() == 0 {
+                if self.done {
+                    break
+                }
+                self.refill(max - out.len())
+                if self.buf.len() == 0 {
+                    break
+                }
+            }
+            out.push(self.buf.remove(0))
+        }
+        out
+    }
+
+    /// Fills the buffer with up to `max` entries under one `offload`, so an entry costs no helper round trip
+    /// of its own (issue #1458) — the round trip a task pays per entry is the worst case this removes.
+    /// `done` follows the fill: the listing ended, or its error is buffered last.
+    priv fn refill(&mut self, max: usize) {
+        if self.done || max == 0 {
+            return
         }
         let id = self.dir.id
+        let dir_path = self.path.as_str()
         let name_ptr = unsafe { (&mut self.name) as CPtr<String> }
-        let step = unsafe { offload(|| unsafe { __dir_next(id, *name_ptr) }) }
+        let (items, finished) = unsafe { offload(|| unsafe { dir_entries_fill(id, dir_path, name_ptr, max) }) }
+        self.buf = items
+        self.done = finished
+    }
+}
+
+/// Reads up to `max` entries from the open listing `id` into `name`, for `DirEntries.refill`: one entry per
+/// `__dir_next`, on the helper the `offload` already paid for. The flag says the listing is over (its end or
+/// its error, buffered last). An entry whose kind the listing did not report reads its metadata here, and a
+/// failure there is that entry's item, as `read_dir_entries` has always reported it.
+priv fn dir_entries_fill(
+    id: u64,
+    dir_path: str,
+    name: CPtr<String>,
+    max: usize,
+): (List<Result<DirEntry, IoError>>, bool) {
+    let mut out = List<Result<DirEntry, IoError>>.new()
+    let mut finished = false
+    while out.len() < max {
+        let step = unsafe { __dir_next(id, *name) }
         let code = match step {
             Result.Ok(0) => {
-                self.done = true
-                return Option.None
+                finished = true
+                break
             }
             Result.Ok(code) => code,
             Result.Err(code) => {
-                self.done = true
-                return Option.Some(Result.Err(read_error(self.path.as_str(), code)))
+                out.push(Result.Err(read_error(dir_path, code)))
+                finished = true
+                break
             }
         }
-        let name = self.name.clone()
-        let path = String.from(Path.new(self.path.as_str()).join(name.as_str()).as_str())
+        let entry_name = unsafe { (*name).clone() }
+        let path = String.from(Path.new(dir_path).join(entry_name.as_str()).as_str())
         // The listing reports the kind on almost every file system; only when it does not is the entry read.
         let kind = if code == KIND_UNKNOWN {
-            match metadata(path.as_str()) {
-                Result.Ok(info) => info.kind,
-                Result.Err(failure) => return Option.Some(Result.Err(failure)),
+            match __metadata(path.as_str()) {
+                Result.Ok((_, _, _, _, flags)) => file_kind(flags),
+                Result.Err(code) => {
+                    out.push(Result.Err(read_error(path.as_str(), code)))
+                    continue
+                }
             }
         } else {
             file_kind(code)
         }
-        Option.Some(Result.Ok(DirEntry { name, path, kind }))
+        out.push(Result.Ok(DirEntry { name: entry_name, path, kind }))
+    }
+    (out, finished)
+}
+
+DirEntries : Iterator<Result<DirEntry, IoError>> {
+    fn next(&mut self): Option<Result<DirEntry, IoError>> {
+        if self.buf.len() == 0 {
+            if self.done {
+                return Option.None
+            }
+            self.refill(DIR_ENTRY_BATCH)
+            if self.buf.len() == 0 {
+                return Option.None
+            }
+        }
+        Option.Some(self.buf.remove(0))
     }
 }
 
-/// The entries of the directory `path`, read one at a time as the iterator is advanced, each with its name, its
-/// path, and its kind. The kind comes from the listing itself (`d_type` on Unix, the find data's attributes on
-/// Windows), so telling files from directories costs no system call per entry; only a file system that does not
-/// report kinds makes an entry read its metadata. The names and their order are `read_dir`'s; opening a missing
-/// path or a file is an error here, and a failure later in the listing is an `Err` item.
+/// The entries of the directory `path`, read one at a time as the iterator is advanced (in batches of 64 under one
+/// `offload`, issue #1458), each with its name, its path, and its kind. The kind comes from the listing itself
+/// (`d_type` on Unix, the find data's attributes on Windows), so telling files from directories costs no system
+/// call per entry; only a file system that does not report kinds makes an entry read its metadata. The names and
+/// their order are `read_dir`'s; opening a missing path or a file is an error here, and a failure later in the
+/// listing is an `Err` item.
 ///
 /// ```
 /// create_dir_all("carrot-doc-read-dir-entries/sub").unwrap()
@@ -835,12 +1126,13 @@ DirEntries : Iterator<Result<DirEntry, IoError>> {
 /// ```
 fn read_dir_entries(path: str): Result<DirEntries, IoError> {
     match offload(|| __dir_open(path)) {
-        Result.Ok(id) => Result.Ok(DirEntries {
-            dir: DirHandle { id: id },
-            path: path.to_string(),
-            name: String.new(),
-            done: false,
-        }),
+        Result.Ok(id) => { Result.Ok(DirEntries {
+                dir: DirHandle { id: id },
+                path: path.to_string(),
+                name: String.new(),
+                buf: List<Result<DirEntry, IoError>>.new(),
+                done: false,
+            }) }
         Result.Err(code) => Result.Err(read_error(path, code)),
     }
 }
@@ -927,6 +1219,29 @@ Path {
     /// ```
     fn walk_glob(&self, pattern: str): Result<List<String>, IoError> {
         walk_glob(self.as_str(), pattern)
+    }
+
+    /// Every entry under this path, visited as one offload (`walk_with`).
+    ///
+    /// ```
+    /// create_dir_all("carrot-doc-pwalk-with/sub").unwrap()
+    /// write("carrot-doc-pwalk-with/a.txt", "x".as_bytes()).unwrap()
+    /// write("carrot-doc-pwalk-with/sub/b.txt", "y".as_bytes()).unwrap()
+    /// let mut files = 0
+    /// Path
+    ///     .unix("carrot-doc-pwalk-with")
+    ///     .walk_with(|path, name, kind, depth| {
+    ///         if kind == FileKind.File && depth >= 1 && path.len() > 0 && name.len() > 0 {
+    ///             files = files + 1
+    ///         }
+    ///         WalkAction.Continue
+    ///     })
+    ///     .unwrap()
+    /// assert_eq(files, 2)
+    /// remove_dir_all("carrot-doc-pwalk-with").unwrap()
+    /// ```
+    fn walk_with<F: FnMut(str, str, FileKind, usize): WalkAction>(&self, visit: F): Result<(), IoError> {
+        walk_with(self.as_str(), visit)
     }
 }
 

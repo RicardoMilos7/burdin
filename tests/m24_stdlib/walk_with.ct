@@ -1,0 +1,126 @@
+//@ run
+//> files 3 has-a true has-b true has-deep true has-skip false
+//> stopped 2
+//> shallow 2
+//> batch-names 70 batch-entries 70 batch-first 3 batch-rest 67
+//> task-walk 70 task-entries 70
+//> missing true
+
+// `walk_with` visits every entry under a root in one offload, with the caller's own logic in the visitor
+// (issue #1458): `Skip` prunes a directory, `Stop` ends the walk, and the depth says how far down an entry
+// is. The path and name are reusable-buffer views, so the visitor copies the ones it keeps. `next_batch`
+// drains `ReadDir`/`DirEntries` in one offload per fill, and the plain iterators refill in batches too —
+// including from inside a task, where a per-entry offload is a park/wake round trip per entry.
+
+fn main() {
+    create_dir_all("walk-with/sub/deep").unwrap()
+    create_dir_all("walk-with/skipme").unwrap()
+    write("walk-with/a.txt", "x".as_bytes()).unwrap()
+    write("walk-with/sub/b.txt", "y".as_bytes()).unwrap()
+    write("walk-with/sub/deep/c.txt", "z".as_bytes()).unwrap()
+    write("walk-with/skipme/ignored.txt", "q".as_bytes()).unwrap()
+
+    // Prune `skipme`, collect the rest (copied out of the visitor's views).
+    let mut files = List<String>.new()
+    walk_with("walk-with", |path, name, kind, depth| {
+        if kind == FileKind.Dir && name == "skipme" {
+            return WalkAction.Skip
+        }
+        if kind == FileKind.File && depth >= 1 {
+            files.push(path.to_string())
+        }
+        WalkAction.Continue
+    }).unwrap()
+    let joined = files.join(",")
+    println(
+        "files {} has-a {} has-b {} has-deep {} has-skip {}",
+        files.len(),
+        joined.contains("a.txt"),
+        joined.contains("sub/b.txt") || joined.contains("sub\\b.txt"),
+        joined.contains("deep/c.txt") || joined.contains("deep\\c.txt"),
+        joined.contains("ignored.txt"),
+    )
+
+    // `Stop` ends the walk at once: exactly the two visits that asked for it and preceded it happen.
+    let mut visits = 0
+    walk_with("walk-with", |path, name, kind, depth| {
+        visits = visits + 1
+        if visits == 2 {
+            return WalkAction.Stop
+        }
+        WalkAction.Continue
+    }).unwrap()
+    println("stopped {}", visits)
+
+    // A depth limit is `Skip` at the limit: nothing under `sub` (depth 2) is reached.
+    let mut shallow = 0
+    walk_with("walk-with", |path, name, kind, depth| {
+        if kind == FileKind.Dir && name == "skipme" {
+            return WalkAction.Skip
+        }
+        if depth > 2 {
+            return WalkAction.Stop
+        }
+        if kind == FileKind.File {
+            shallow = shallow + 1
+        }
+        if kind == FileKind.Dir && depth == 2 {
+            return WalkAction.Skip
+        }
+        WalkAction.Continue
+    }).unwrap()
+    println("shallow {}", shallow)
+
+    // Batching across the 64-entry fill boundary, for both lazy iterators.
+    create_dir("walk-batch").unwrap()
+    let mut i: usize = 0
+    while i < 70 {
+        write(format("walk-batch/f{i:03}.txt").as_str(), "x".as_bytes()).unwrap()
+        i = i + 1
+    }
+    let mut names = read_dir_iter("walk-batch").unwrap()
+    assert_eq(names.next_batch(0).len(), 0)
+    assert_eq(names.next_batch(3).len(), 3)
+    let mut name_count: usize = 3
+    for name in names {
+        name_count = name_count + 1
+        let _ = name.unwrap()
+    }
+
+    let mut entries = read_dir_entries("walk-batch").unwrap()
+    assert_eq(entries.next_batch(0).len(), 0)
+    let first = entries.next_batch(3).len()
+    let rest = entries.count()
+    println("batch-names {} batch-entries {} batch-first {} batch-rest {}", name_count, first + rest, first, rest)
+
+    // Inside a task, the walk and the entry iterator are still one offload per directory walk / batch.
+    let handle = task.spawn(|| {
+        let mut found = 0
+        walk_with("walk-batch", |path, name, kind, depth| {
+            if kind == FileKind.File && depth == 1 && path.len() > 0 && name.len() > 0 {
+                found = found + 1
+            }
+            WalkAction.Continue
+        }).unwrap()
+        let mut seen = 0
+        for entry in read_dir_entries("walk-batch").unwrap() {
+            assert(entry.unwrap().is_file())
+            seen = seen + 1
+        }
+        (found, seen)
+    })
+    let (walked, listed) = handle.join()
+    println("task-walk {} task-entries {}", walked, listed)
+
+    // A missing root is the walk's error, as `walk` reports it.
+    let missing = walk_with("walk-with-missing", |path, name, kind, depth| {
+        if kind == FileKind.File && depth >= 1 && path.len() > 0 && name.len() > 0 {
+            return WalkAction.Stop
+        }
+        WalkAction.Continue
+    })
+    println("missing {}", missing.is_err())
+
+    remove_dir_all("walk-with").unwrap()
+    remove_dir_all("walk-batch").unwrap()
+}

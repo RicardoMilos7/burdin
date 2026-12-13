@@ -1608,8 +1608,10 @@ Metadata { fn is_file(self): bool    fn is_dir(self): bool    fn is_symlink(self
 fn read_dir(path: str): Result<List<String>, IoError>
 fn read_dir_iter(path: str): Result<ReadDir, IoError>
 struct ReadDir                // Iterator<Result<String, IoError>>; dropping it closes the directory
+ReadDir { fn next_batch(mut self, max: usize): List<Result<String, IoError>> }
 fn read_dir_entries(path: str): Result<DirEntries, IoError>
 struct DirEntries             // Iterator<Result<DirEntry, IoError>>; dropping it closes the directory
+DirEntries { fn next_batch(mut self, max: usize): List<Result<DirEntry, IoError>> }
 struct DirEntry: Clone, Eq, Debug {
     name: String              // as `read_dir` lists it
     path: String              // the directory's path joined with the name (`Path.join`)
@@ -1628,17 +1630,21 @@ fn canonicalize(path: str): Result<String, IoError>
 fn walk(root: str): Result<List<String>, IoError>
 fn walk_glob(root: str, pattern: str): Result<List<String>, IoError>
 
+enum WalkAction: Copy, Clone, Eq, Debug { Continue  Skip  Stop }
+fn walk_with<F: FnMut(str, str, FileKind, usize): WalkAction>(root: str, visit: F): Result<(), IoError>
+
 Path {   // extension methods, the same operations with the receiver as the path
     fn read_dir(self): Result<List<String>, IoError>        fn read_dir_iter(self): Result<ReadDir, IoError>
     fn read_dir_entries(self): Result<DirEntries, IoError>
     fn metadata(self): Result<Metadata, IoError>
     fn canonicalize(self): Result<String, IoError>          fn walk(self): Result<List<String>, IoError>
     fn walk_glob(self, pattern: str): Result<List<String>, IoError>
+    fn walk_with<F: FnMut(str, str, FileKind, usize): WalkAction>(self, visit: F): Result<(), IoError>
 }
 ```
 
 Every function is impure: a compile-time evaluation that reaches one fails with E0224. A read that only inspects the
-file system (`read_dir`, `read_dir_iter`, `read_dir_entries`, `DirEntry.metadata`, `metadata`, `canonicalize`, `walk`, `walk_glob`) reports `IoError.Read`; one that changes it
+file system (`read_dir`, `read_dir_iter`, `read_dir_entries`, `DirEntry.metadata`, `metadata`, `canonicalize`, `walk`, `walk_glob`, `walk_with`) reports `IoError.Read`; one that changes it
 (`create_dir`, `create_dir_all`, `remove_dir`, `remove_dir_all`, `remove_file`, `rename`) reports `IoError.Write`.
 Each error carries the portable kind and the OS code (`errors.md`, ERR10-ERR11). `rename` names its destination `to`
 in the error. `remove_dir_all` on a path that is not a directory has kind `NotADirectory` and no OS code, because
@@ -1649,14 +1655,19 @@ in the error. `remove_dir_all` on a path that is not a directory has kind `NotAD
 - `read_dir_iter` is `read_dir` read lazily (issue #1021): the same names in the same order, one per `next`, so a
   caller that stops early does not read the rest. Opening a missing path or a file is an error at once; a failure
   later in the listing is an `Err` item, after which the iterator yields nothing. Dropping the `ReadDir` closes the
-  directory.
+  directory. The names are read in batches (issue #1458): one `offload` fills up to 64 names into a buffer and
+  `next` drains it, so no name pays a helper-thread round trip of its own — from a task, that is no park/wake per
+  name. A caller that stops early may therefore have read up to one batch (64 names) ahead. `next_batch(max)`
+  drains up to `max` names, refilling in one `offload` for the number still wanted; `max` 0 reads nothing.
 - `read_dir_entries` is `read_dir_iter` with each entry's kind (issue #1127): the same names in the same order, each
   as a `DirEntry` with its name, its path, and its `FileKind`. The kind is what the listing itself reports (`d_type`
   on Unix, `dwFileAttributes` in `WIN32_FIND_DATAA` on Windows), so telling files from directories costs no system
   call per entry. It is the entry's own kind, as `metadata` reports it: a symbolic link is `Symlink`, and on Windows
   every reparse point is. Only when the file system does not report a kind (`DT_UNKNOWN`) does the entry read its
   metadata, and a failure there is that entry's `Err` item. `DirEntry.metadata` reads the full metadata of the path
-  when the size or the times are needed. Opening, errors, and dropping are `read_dir_iter`'s.
+  when the size or the times are needed. Opening, errors, and dropping are `read_dir_iter`'s, including the batched
+  refill and `next_batch` (issue #1458): the entries of one batch are built on the helper the one `offload` paid
+  for.
 - `create_dir` creates one directory and requires the parent to exist; an existing directory is an error.
   `create_dir_all` creates every missing parent, treats an existing directory as success, and reports a path that
   exists as a file.
@@ -1689,9 +1700,17 @@ in the error. `remove_dir_all` on a path that is not a directory has kind `NotAD
   `offload` (`io.md`, IO3), and sorts the result in place with a heapsort, which allocates nothing. It takes each
   entry's kind from the listing, as `read_dir_entries` does, and reads an entry's metadata only when the file system
   did not report a kind (issue #1127).
+- `walk_with` is that same one-`offload` walk with the caller's logic inside it (issue #1458): `visit(path, name,
+  kind, depth)` runs on the helper for every entry under `root` — `root` joined with its relative path, its name,
+  its kind as the listing reports it, and its depth (direct children of `root` are depth 1) — and returns a
+  `WalkAction`: `Continue` descends and goes on, `Skip` prunes a directory's subtree (no effect on a file), and
+  `Stop` ends the walk at once, successfully. The path and name are views into the walk's reused buffers, valid
+  only for the call, so a visit allocates nothing the visitor does not keep; a symbolic link is visited but not
+  followed, and a directory that cannot be read fails the walk. Ignore rules, depth limits, and file selection
+  that `walk` cannot express no longer pay an `offload` (a park/wake from a task) or a joined path per entry.
 
 Tests: `std/src/fs.ct`, `m24_stdlib/dir_glob_utf8`,
-`std/src/fs.ct`, `m24_stdlib/dir_entries_symlink`, `m24_stdlib/fs_allocations`.
+`std/src/fs.ct`, `m24_stdlib/dir_entries_symlink`, `m24_stdlib/fs_allocations`, `m24_stdlib/walk_with`.
 
 ## Files and file handles (issue #702)
 
