@@ -266,7 +266,7 @@ pub(crate) fn run(args: &Args) -> ExitCode {
     if args.interpret {
         return run_interpreted(args);
     }
-    if let Err(code) = crate::sync_dependencies(&args.target, args.locked, args.offline) {
+    if let Err(code) = crate::sync_dependencies(&args.target, args.locked, args.offline, args.diagnostics.quiet) {
         return code;
     }
     let workspace = match load_selection(args, EntryMode::Test) {
@@ -362,8 +362,11 @@ pub(crate) fn run(args: &Args) -> ExitCode {
                 }
                 Err(code) => return code,
             }
-            // Discover and compile integration tests under `tests/` (issue #349).
-            if let Some(ref pkg_dir) = package.dir {
+            // Discover and compile integration tests under `tests/` (issue #349); `--lib` runs only the
+            // library's own tests, so they are skipped here (BT11).
+            if !args.lib_only
+                && let Some(ref pkg_dir) = package.dir
+            {
                 let stage_root = binaries.path.join("targets");
                 for int_test in crate::targets::discover(pkg_dir, crate::targets::TargetKind::Test) {
                     let staged = match crate::targets::stage_wrapper(pkg_dir, &int_test, &stage_root) {
@@ -394,8 +397,8 @@ pub(crate) fn run(args: &Args) -> ExitCode {
     }
 
     // The doc tests of the selected packages, read from their doc comments: they run together with the `test`
-    // blocks, or alone with `--doc`.
-    let examples = doc_tests::collect(&workspace, &selected);
+    // blocks, or alone with `--doc`. `--lib` excludes them (BT11).
+    let examples = if args.lib_only { Vec::new() } else { doc_tests::collect(&workspace, &selected) };
     let package_names: Vec<String> = selected.iter().map(|&index| workspace.packages[index].name.clone()).collect();
     let cases = merge_cases(
         discover(&compiled, selected.len() > 1),

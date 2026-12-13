@@ -59,11 +59,8 @@ fn vendored_git_packages_build_offline_without_the_repository() {
 
     let app = work.join("app");
     package(&app, "app", "fn main() {}\n");
-    let request = Request {
-        manifest_dir: app.clone(),
-        name: None,
-        source: Source::Git { url: url.clone(), reference: GitRef::Tag("v1".into()) },
-    };
+    let request =
+        Request::plain(app.clone(), None, Source::Git { url: url.clone(), reference: GitRef::Tag("v1".into()) });
     add(&request).unwrap();
     let lock = lockfile::read(&app).unwrap().expect("a lockfile");
     let pinned = lock.package("colors").unwrap().checksum.clone().expect("a checksum");
@@ -93,7 +90,7 @@ fn vendored_git_packages_build_offline_without_the_repository() {
     // lockfile's (PKG24).
     fs::remove_dir_all(&repo).unwrap();
     fs::remove_dir_all(&cache).unwrap();
-    let offline = Mode { locked: false, offline: true };
+    let offline = Mode { locked: false, offline: true, quiet: false };
     sync_with(&app, offline).unwrap();
     let restored = lockfile::git_checkout_dir(&url, &commit).unwrap();
     assert_eq!(

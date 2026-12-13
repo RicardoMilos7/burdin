@@ -41,8 +41,10 @@ The full matrix, with the test behind each row, is in
 
 - **Not for production.** The compiler, the standard library, and the tools are an experiment and may change without
   notice.
-- **Packages and registries.** Path and Git dependencies are pinned by `carrot.lock`; official packages load through
-  `use`. Registry packages can be published, yanked, and searched, and builds support offline vendoring.
+- **Packages come from paths, git, and the official set.** A registry is a local directory you can publish to and
+  search, but consuming a registry package as a dependency is not supported yet, and an `https://` registry is
+  refused by name. A dependency to build with is a directory or a git repository in `carrot.toml`, optionally
+  replaced by `[patch]`. An official package is not declared at all: a `use` of its name loads it.
 - **`Option.as_ref` is not provided.** A reference to a `match` binding is copied into a slot by the code generator, so
   `Option.Some(&v)` is accepted and then dangles. That is a compiler bug, recorded in the specification and not yet fixed.
 - **Statics cannot hold atomics or `Mutex`.** A `static` is built at compile time, and those types cannot be built then.

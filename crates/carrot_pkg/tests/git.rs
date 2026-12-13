@@ -63,11 +63,8 @@ fn a_git_dependency_is_added_pinned_checked_and_loaded() {
     let app = work.join("app");
     package(&app, "app", "fn main() {}\n");
     fs::rename(app.join("src").join("app.ct"), app.join("src").join("main.ct")).unwrap();
-    let request = Request {
-        manifest_dir: app.clone(),
-        name: None,
-        source: Source::Git { url: url.clone(), reference: GitRef::Tag("v1".into()) },
-    };
+    let request =
+        Request::plain(app.clone(), None, Source::Git { url: url.clone(), reference: GitRef::Tag("v1".into()) });
     let added = add(&request).unwrap();
     assert_eq!(added.name, "colors");
     assert_eq!(added.source, format!("git {url}, tag v1, commit {}", &v1[..12]));

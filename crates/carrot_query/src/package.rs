@@ -183,6 +183,13 @@ fn empty_manifest(name: &str) -> Manifest {
         fmt_exclude: Vec::new(),
         test: TestConfig::default(),
         bins: Vec::new(),
+        description: None,
+        repository: None,
+        homepage: None,
+        readme: None,
+        keywords: Vec::new(),
+        categories: Vec::new(),
+        patches: Vec::new(),
     }
 }
 
@@ -384,8 +391,9 @@ fn load_impl(
                         format!("package `{}` has no binary target `{name}`", loader.nodes[root].manifest.name)
                     } else {
                         format!(
-                            "package `{}` has no binary target `{name}`; its binaries are: {}",
+                            "package `{}` has no binary target `{name}`{}; its binaries are: {}",
                             loader.nodes[root].manifest.name,
+                            suggestion_text(name, &known),
                             known.join(", ")
                         )
                     }
@@ -489,6 +497,13 @@ fn load_impl(
             fmt_exclude: Vec::new(),
             test: TestConfig::default(),
             bins: Vec::new(),
+            description: None,
+            repository: None,
+            homepage: None,
+            readme: None,
+            keywords: Vec::new(),
+            categories: Vec::new(),
+            patches: Vec::new(),
         };
         // A script has no `src/` to scan, so its own text says which official packages it imports (PKG15).
         add_implicit_official_deps_in_text(&mut script_manifest, &text);
@@ -881,11 +896,21 @@ struct Loader {
     /// The text of files open in an editor, by path, which replaces the text on disk when the official packages a
     /// package imports are found (`spec/packages.md`, PKG15). Empty for a build, which reads the files.
     texts: HashMap<String, String>,
+    /// The `[patch]` overrides in force (PKG57): package name, the patch entry, and the directory of the manifest
+    /// that defines it (the entry package's, or its workspace root's).
+    patches: BTreeMap<String, (Dependency, PathBuf)>,
 }
 
 impl Loader {
     fn new(lock: Option<Lockfile>) -> Loader {
-        Loader { nodes: Vec::new(), by_dir: HashMap::new(), names: HashMap::new(), lock, texts: HashMap::new() }
+        Loader {
+            nodes: Vec::new(),
+            by_dir: HashMap::new(),
+            names: HashMap::new(),
+            lock,
+            texts: HashMap::new(),
+            patches: BTreeMap::new(),
+        }
     }
 
     /// Adds the entry package in `dir` (canonical), read from its `carrot.toml`.
@@ -893,7 +918,39 @@ impl Loader {
         let manifest_path = dir.join("carrot.toml");
         let mut manifest = parse_manifest(&manifest_path)?;
         add_implicit_official_deps(&mut manifest, dir, &self.texts);
-        self.add_node(dir.to_path_buf(), manifest_path, manifest)
+        let own_patches = manifest.patches.clone();
+        let id = self.add_node(dir.to_path_buf(), manifest_path, manifest)?;
+        self.register_patches(&own_patches, dir)?;
+        // A workspace root above the entry package may define patches of its own (PKG57).
+        if let Ok(Some(root_dir)) = workspace::root_of(dir)
+            && root_dir != dir
+        {
+            let root_patches = manifest_patches(&root_dir.join("carrot.toml"))?;
+            self.register_patches(&root_patches, &root_dir)?;
+        }
+        Ok(id)
+    }
+
+    /// Registers the `[patch]` entries defined in `base` (PKG57). The same entry from the entry package and its
+    /// workspace root is one override; two different sources for one package are ambiguous and an error.
+    fn register_patches(&mut self, patches: &[Dependency], base: &Path) -> Result<(), String> {
+        for patch in patches {
+            if let Some((existing, existing_base)) = self.patches.get(&patch.name) {
+                if existing.source != patch.source {
+                    return Err(format!(
+                        "`[patch]` entry `{}` is ambiguous: {} defines {:?} and {} defines {:?}; keep one",
+                        patch.name,
+                        source_path_text(existing_base),
+                        existing.source,
+                        source_path_text(base),
+                        patch.source
+                    ));
+                }
+                continue;
+            }
+            self.patches.insert(patch.name.clone(), (patch.clone(), base.to_path_buf()));
+        }
+        Ok(())
     }
 
     /// Adds a package whose manifest is already read. Its name must be unique in the build (PKG1).
@@ -917,8 +974,7 @@ impl Loader {
 
     /// The node a dependency of `parent` names: a package already loaded, or a new one read from its manifest.
     fn dependency(&mut self, parent: usize, dep: &Dependency) -> Result<usize, String> {
-        let dir =
-            self.dependency_dir(&self.nodes[parent].dir, &self.nodes[parent].manifest_path, &dep.name, &dep.source)?;
+        let dir = self.dependency_dir_patched(parent, dep)?;
         if let Some(&id) = self.by_dir.get(&dir) {
             return Ok(id);
         }
@@ -926,6 +982,53 @@ impl Loader {
         let mut manifest = parse_manifest(&manifest_path)?;
         add_implicit_official_deps(&mut manifest, &dir, &self.texts);
         self.add_node(dir, manifest_path, manifest)
+    }
+
+    /// The directory a dependency loads from, with `[patch]` applied (PKG57): a patch keyed by the dependency
+    /// name, or by the name of the package the dependency resolves to, replaces the dependency's own source. The
+    /// patched package must really be the package it replaces.
+    fn dependency_dir_patched(&self, parent: usize, dep: &Dependency) -> Result<PathBuf, String> {
+        if let Some((patch, base)) = self.patches.get(&dep.name) {
+            let dir = self.dependency_dir(base, &base.join("carrot.toml"), &patch.name, &patch.source)?;
+            let patched = parse_manifest(&dir.join("carrot.toml"))?;
+            if patched.name != patch.name {
+                return Err(format!(
+                    "`[patch]` entry `{}` (in {}) resolves to package `{}`, not `{}`: a patch must provide the \
+                     package it replaces",
+                    patch.name,
+                    source_path_text(&base.join("carrot.toml")),
+                    patched.name,
+                    patch.name
+                ));
+            }
+            return Ok(dir);
+        }
+        let dir = self.dependency_dir(
+            &self.nodes[parent].dir.clone(),
+            &self.nodes[parent].manifest_path.clone(),
+            &dep.name,
+            &dep.source,
+        )?;
+        if self.patches.is_empty() {
+            return Ok(dir);
+        }
+        let resolved = parse_manifest(&dir.join("carrot.toml"))?;
+        if let Some((patch, base)) = self.patches.get(&resolved.name) {
+            let patched_dir = self.dependency_dir(base, &base.join("carrot.toml"), &patch.name, &patch.source)?;
+            let patched = parse_manifest(&patched_dir.join("carrot.toml"))?;
+            if patched.name != patch.name {
+                return Err(format!(
+                    "`[patch]` entry `{}` (in {}) resolves to package `{}`, not `{}`: a patch must provide the \
+                     package it replaces",
+                    patch.name,
+                    source_path_text(&base.join("carrot.toml")),
+                    patched.name,
+                    patch.name
+                ));
+            }
+            return Ok(patched_dir);
+        }
+        Ok(dir)
     }
 
     /// Enables what the command asks for in the entry package `root` and settles the graph (PKG29-PKG30).
@@ -1271,6 +1374,21 @@ pub struct Manifest {
     pub test: TestConfig,
     /// The `[[bin]]` targets declared in `carrot.toml`.
     pub bins: Vec<BinTarget>,
+    /// `[package] description` (PKG53): required by `carrot publish`.
+    pub description: Option<String>,
+    /// `[package] repository`: the project's home, when it gives one (PKG53).
+    pub repository: Option<String>,
+    /// `[package] homepage` (PKG51).
+    pub homepage: Option<String>,
+    /// `[package] readme`: the readme path, relative to the package (PKG53).
+    pub readme: Option<String>,
+    /// `[package] keywords` (PKG51).
+    pub keywords: Vec<String>,
+    /// `[package] categories` (PKG51).
+    pub categories: Vec<String>,
+    /// The `[patch]` entries of this manifest (`spec/packages.md`, PKG57): sources that replace a dependency's
+    /// package wherever the graph reaches it, keyed in `Dependency::name` by the package name being replaced.
+    pub patches: Vec<Dependency>,
 }
 
 impl Manifest {
@@ -1423,6 +1541,56 @@ pub fn manifest_profiles(path: &Path) -> Result<Vec<ProfileEntry>, String> {
         }
     }
     Ok(profiles)
+}
+
+/// The `[patch]` entries of the manifest at `path`, without reading it as a package: a virtual workspace root may
+/// declare patches and have no `[package]` of its own (PKG57). The same validation as `[patch]` in a package
+/// manifest applies.
+pub fn manifest_patches(path: &Path) -> Result<Vec<Dependency>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let mut patches: Vec<Dependency> = Vec::new();
+    let mut section = String::new();
+    for (line_number, raw_owned) in logical_lines(&text) {
+        let line = strip_comment(&raw_owned).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            section = line[1..line.len() - 1].trim().to_string();
+            continue;
+        }
+        if section != "patch" {
+            continue;
+        }
+        let at = format!("{}:{line_number}", path.display());
+        let Some((key, value)) = line.split_once('=') else {
+            return Err(format!("{at}: expected `key = value`"));
+        };
+        let (key, value) = (key.trim(), value.trim());
+        if !is_ident(key) {
+            return Err(format!("{at}: `{key}` is not a valid package name in `[patch]`"));
+        }
+        if patches.iter().any(|patch| patch.name == key) {
+            return Err(format!("{at}: `[patch]` entry `{key}` is defined twice: an override must name one source"));
+        }
+        let spec = parse_dependency_spec(value).map_err(|e| format!("{at}: {e}"))?;
+        if spec.optional || !spec.default_features || !spec.features.is_empty() || spec.version.is_some() {
+            return Err(format!(
+                "{at}: `[patch]` entry `{key}` takes only a `path` or a `git` source: `optional`, \
+                 `default-features`, `features`, and `version` belong to the dependency it replaces"
+            ));
+        }
+        patches.push(Dependency {
+            name: key.to_string(),
+            source: spec.source,
+            version: None,
+            optional: false,
+            default_features: true,
+            features: Vec::new(),
+            target: None,
+        });
+    }
+    Ok(patches)
 }
 
 fn parse_relative_patterns(value: &str, key: &str, where_: &str) -> Result<Vec<String>, String> {
@@ -1636,9 +1804,8 @@ fn unknown_edition(text: &str) -> String {
 pub(crate) fn parse_document(text: &str, path: &Path) -> Result<Document, String> {
     let mut doc = Document::default();
     let mut section = String::new();
-    for (index, raw) in text.lines().enumerate() {
-        let line_number = index + 1;
-        let line = strip_comment(raw).trim();
+    for (line_number, raw) in logical_lines(text) {
+        let line = strip_comment(&raw).trim();
         if line.is_empty() {
             continue;
         }
@@ -1700,6 +1867,13 @@ pub(crate) fn parse_document(text: &str, path: &Path) -> Result<Document, String
                 }
             }
             "workspace" => {
+                if !matches!(key, "members" | "exclude" | "default-members") {
+                    return Err(format!(
+                        "{at}: unknown key `{key}` in `[workspace]`{}: `[workspace]` has `members`, `exclude`, and \
+                         `default-members`",
+                        suggestion_text(key, &["members", "exclude", "default-members"])
+                    ));
+                }
                 let entries: Vec<(String, usize)> = parse_string_array(value)
                     .map_err(|e| format!("{at}: {e}"))?
                     .into_iter()
@@ -1709,11 +1883,12 @@ pub(crate) fn parse_document(text: &str, path: &Path) -> Result<Document, String
                 match key {
                     "members" => section.members = entries,
                     "exclude" => section.exclude = entries,
-                    "default-members" => section.default_members = entries,
-                    _ => {}
+                    _ => section.default_members = entries,
                 }
             }
-            "workspace.package" => set_package_field(&mut doc.workspace_fields, key, value, false, line_number, &at)?,
+            "workspace.package" => {
+                set_package_field_in(&mut doc.workspace_fields, key, value, false, line_number, &at, true)?
+            }
             "workspace.dependencies" => {
                 if !is_ident(key) {
                     return Err(format!("{at}: `{key}` is not a valid dependency name"));
@@ -1745,8 +1920,26 @@ pub(crate) fn parse_document(text: &str, path: &Path) -> Result<Document, String
     Ok(doc)
 }
 
-/// Sets one `[package]` value: `version`, `edition`, `license`, or `authors` (WS15). Every other key is left alone,
-/// unless it is inherited, which only those four can be.
+/// The keys `[package]` may have (PKG51).
+pub(crate) const PACKAGE_KEYS: &[&str] = &[
+    "name",
+    "version",
+    "edition",
+    "license",
+    "authors",
+    "description",
+    "repository",
+    "homepage",
+    "readme",
+    "keywords",
+    "categories",
+    "include",
+    "exclude",
+];
+
+/// Sets one `[package]` value: `version`, `edition`, `license`, or `authors` (WS15). The other keys of PKG51 are
+/// read by `parse_manifest_text`; an unknown key is an error. In `[workspace.package]` only the four inheritable
+/// keys may appear.
 fn set_package_field(
     fields: &mut Fields,
     key: &str,
@@ -1754,6 +1947,18 @@ fn set_package_field(
     inherits: bool,
     line: usize,
     at: &str,
+) -> Result<(), String> {
+    set_package_field_in(fields, key, value, inherits, line, at, false)
+}
+
+fn set_package_field_in(
+    fields: &mut Fields,
+    key: &str,
+    value: &str,
+    inherits: bool,
+    line: usize,
+    at: &str,
+    workspace: bool,
 ) -> Result<(), String> {
     match key {
         "version" => put(&mut fields.version, key, text_slot(value, inherits, line, at)?, at)?,
@@ -1778,6 +1983,20 @@ fn set_package_field(
         _ if inherits => {
             return Err(format!(
                 "{at}: `{key}` cannot be inherited from the workspace: only version, edition, license, and authors can be"
+            ));
+        }
+        _ if workspace => {
+            return Err(format!(
+                "{at}: `{key}` in `[workspace.package]`{}: only version, edition, license, and authors are inherited \
+                 from the workspace",
+                suggestion_text(key, &["version", "edition", "license", "authors"])
+            ));
+        }
+        _ if !PACKAGE_KEYS.contains(&key) => {
+            return Err(format!(
+                "{at}: unknown key `{key}` in `[package]`{}: a package has only {}",
+                suggestion_text(key, PACKAGE_KEYS),
+                PACKAGE_KEYS.join(", ")
             ));
         }
         _ => {}
@@ -1843,9 +2062,9 @@ pub struct ProfileEntry {
     pub line: usize,
 }
 
-/// The minimal `carrot.toml` this stage needs: `[package] name = "..."` and `version`, `[dependencies]` entries
-/// with a `path`, a `git` repository, or `true`, and `[build] allow = [...]` grants. Unknown sections and keys are ignored, so a newer manifest does
-/// not break an older compiler.
+/// A `carrot.toml`: `[package]` metadata, `[dependencies]` entries with a `path`, a `git` repository, or `true`,
+/// `[build] allow = [...]` grants, and the rest of the schema of `spec/packages.md` (PKG51). An unknown section or
+/// key is an error naming its line, with the closest known name as a suggestion.
 pub fn parse_manifest(path: &Path) -> Result<Manifest, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     parse_manifest_text(&text, path)
@@ -1903,7 +2122,17 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
     let mut fmt_exclude: Vec<String> = Vec::new();
     let mut test_cfg = TestConfig::default();
     let mut raw_bins: Vec<(Option<String>, Option<String>, usize)> = Vec::new();
-    for (index, raw) in text.lines().enumerate() {
+    let mut patches: Vec<Dependency> = Vec::new();
+    let mut description: Option<String> = None;
+    let mut repository: Option<String> = None;
+    let mut homepage: Option<String> = None;
+    let mut readme: Option<String> = None;
+    let mut keywords: Vec<String> = Vec::new();
+    let mut categories: Vec<String> = Vec::new();
+    let mut seen_sections: Vec<(String, usize)> = Vec::new();
+    for (line_number, raw_owned) in logical_lines(text) {
+        let index = line_number - 1;
+        let raw = &raw_owned;
         let line = strip_comment(raw).trim();
         if line.is_empty() {
             continue;
@@ -1918,10 +2147,46 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
                 section = format!("[[{array}]]");
                 if array == "bin" {
                     raw_bins.push((None, None, index + 1));
+                } else {
+                    return Err(format!(
+                        "{}: unknown array section `[[{array}]]`: the only array section is `[[bin]]`",
+                        where_()
+                    ));
                 }
                 continue;
             }
             section = line[1..line.len() - 1].trim().to_string();
+            if let Some((_, first)) = seen_sections.iter().find(|(seen, _)| seen == &section) {
+                return Err(format!("{}: section `[{section}]` is defined twice (first on line {first})", where_()));
+            }
+            seen_sections.push((section.clone(), index + 1));
+            if !is_known_section(&section) {
+                const KNOWN: &[&str] = &[
+                    "package",
+                    "dependencies",
+                    "dev-dependencies",
+                    "features",
+                    "build",
+                    "link",
+                    "lint",
+                    "lib",
+                    "rust",
+                    "rust.crates",
+                    "fmt",
+                    "test",
+                    "workspace",
+                    "workspace.package",
+                    "workspace.dependencies",
+                    "patch",
+                ];
+                return Err(format!(
+                    "{}: unknown section `[{section}]`{}: known sections are {}; `[profile.<name>]` and \
+                     `[target.'cfg(...)'.dependencies]` are also sections",
+                    where_(),
+                    suggestion_text(&section, KNOWN),
+                    KNOWN.join(", ")
+                ));
+            }
             if section == "features" {
                 features_section = true;
             }
@@ -2042,20 +2307,72 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
         }
         match section.as_str() {
             // `name`, `version`, `edition`, `license`, and `authors` are read by `parse_document`, which resolves the
-            // ones a member inherits from its workspace (WS15).
-            "package" => {
-                if key == "include" || key == "exclude" {
+            // ones a member inherits from its workspace (WS15), including the dotted `key.workspace = true` spelling:
+            // the base key is what the schema checks (PKG51).
+            "package" => match key.strip_suffix(".workspace").map(str::trim).unwrap_or(key) {
+                "name" | "version" | "edition" | "license" | "authors" => {}
+                "include" | "exclude" => {
                     let patterns = parse_relative_patterns(value, key, &where_())?;
-                    if key == "include" {
+                    if key.strip_suffix(".workspace").unwrap_or(key) == "include" {
                         include = Some(patterns);
                     } else {
                         exclude = patterns;
                     }
                 }
-            }
-            "fmt" if key == "exclude" => {
-                fmt_exclude = parse_relative_patterns(value, "exclude", &where_())?;
-            }
+                "description" => {
+                    description = Some(parse_string(value).map_err(|e| format!("{}: `description`: {e}", where_()))?);
+                }
+                "repository" => {
+                    repository = Some(parse_string(value).map_err(|e| format!("{}: `repository`: {e}", where_()))?);
+                }
+                "homepage" => {
+                    homepage = Some(parse_string(value).map_err(|e| format!("{}: `homepage`: {e}", where_()))?);
+                }
+                "readme" => {
+                    readme = Some(parse_string(value).map_err(|e| format!("{}: `readme`: {e}", where_()))?);
+                }
+                "keywords" => {
+                    keywords = parse_string_array(value).map_err(|e| format!("{}: `keywords`: {e}", where_()))?;
+                }
+                "categories" => {
+                    categories = parse_string_array(value).map_err(|e| format!("{}: `categories`: {e}", where_()))?;
+                }
+                other => {
+                    const KNOWN: &[&str] = &[
+                        "name",
+                        "version",
+                        "edition",
+                        "license",
+                        "authors",
+                        "description",
+                        "repository",
+                        "homepage",
+                        "readme",
+                        "keywords",
+                        "categories",
+                        "include",
+                        "exclude",
+                    ];
+                    return Err(format!(
+                        "{}: unknown key `{other}` in `[package]`{}: a package has only {}",
+                        where_(),
+                        suggestion_text(other, KNOWN),
+                        KNOWN.join(", ")
+                    ));
+                }
+            },
+            "fmt" => match key {
+                "exclude" => {
+                    fmt_exclude = parse_relative_patterns(value, "exclude", &where_())?;
+                }
+                other => {
+                    return Err(format!(
+                        "{}: unknown key `{other}` in `[fmt]`{}: `[fmt]` has only `exclude`",
+                        where_(),
+                        suggestion_text(other, &["exclude"])
+                    ));
+                }
+            },
             "test" => match key {
                 "tags" => test_cfg.tags = parse_string_array(value).map_err(|e| format!("{}: {e}", where_()))?,
                 "exclude-tags" | "exclude_tags" => {
@@ -2072,7 +2389,14 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
                         .map_err(|_| format!("{}: `jobs` must be a positive integer", where_()))?;
                     test_cfg.jobs = Some(n.max(1));
                 }
-                _ => {}
+                other => {
+                    return Err(format!(
+                        "{}: unknown key `{other}` in `[test]`{}: `[test]` has `tags`, `exclude-tags`, `parallel`, \
+                         and `jobs`",
+                        where_(),
+                        suggestion_text(other, &["tags", "exclude-tags", "exclude_tags", "parallel", "jobs"])
+                    ));
+                }
             },
             "features" => {
                 if !features::is_feature_name(key) {
@@ -2093,9 +2417,18 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
             }
             // The keys and values of `[lib]` are checked by the driver, which reports E0265 (`spec/library.md`).
             "lib" => lib.push((key.to_string(), value.to_string(), index + 1)),
-            "rust" if key == "toolchain" => {
-                rust.toolchain = Some(parse_string(value).map_err(|e| format!("{}: {e}", where_()))?);
-            }
+            "rust" => match key {
+                "toolchain" => {
+                    rust.toolchain = Some(parse_string(value).map_err(|e| format!("{}: {e}", where_()))?);
+                }
+                other => {
+                    return Err(format!(
+                        "{}: unknown key `{other}` in `[rust]`{}: `[rust]` has only `toolchain`",
+                        where_(),
+                        suggestion_text(other, &["toolchain"])
+                    ));
+                }
+            },
             "rust.crates" => {
                 if !is_ident(key) {
                     return Err(format!("{}: `{key}` is not a valid module name for a Rust crate", where_()));
@@ -2111,19 +2444,56 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
                 };
                 rust.crates.push((key.to_string(), path));
             }
-            "build" if key == "allow" => {
-                let names = parse_string_array(value).map_err(|e| format!("{}: {e}", where_()))?;
-                for allowed in names {
-                    if !is_ident(&allowed) {
-                        return Err(format!(
-                            "{}: `{allowed}` is not a valid package name in `[build] allow`",
-                            where_()
-                        ));
-                    }
-                    if !build_allow.contains(&allowed) {
-                        build_allow.push(allowed);
+            "build" => match key {
+                "allow" => {
+                    let names = parse_string_array(value).map_err(|e| format!("{}: {e}", where_()))?;
+                    for allowed in names {
+                        if !is_ident(&allowed) {
+                            return Err(format!(
+                                "{}: `{allowed}` is not a valid package name in `[build] allow`",
+                                where_()
+                            ));
+                        }
+                        if !build_allow.contains(&allowed) {
+                            build_allow.push(allowed);
+                        }
                     }
                 }
+                other => {
+                    return Err(format!(
+                        "{}: unknown key `{other}` in `[build]`{}: `[build]` has only `allow`",
+                        where_(),
+                        suggestion_text(other, &["allow"])
+                    ));
+                }
+            },
+            "patch" => {
+                if !is_ident(key) {
+                    return Err(format!("{}: `{key}` is not a valid package name in `[patch]`", where_()));
+                }
+                if patches.iter().any(|patch| patch.name == key) {
+                    return Err(format!(
+                        "{}: `[patch]` entry `{key}` is defined twice: an override must name one source",
+                        where_()
+                    ));
+                }
+                let spec = parse_dependency_spec(value).map_err(|e| format!("{}: {e}", where_()))?;
+                if spec.optional || !spec.default_features || !spec.features.is_empty() || spec.version.is_some() {
+                    return Err(format!(
+                        "{}: `[patch]` entry `{key}` takes only a `path` or a `git` source: `optional`, \
+                         `default-features`, `features`, and `version` belong to the dependency it replaces",
+                        where_()
+                    ));
+                }
+                patches.push(Dependency {
+                    name: key.to_string(),
+                    source: spec.source,
+                    version: None,
+                    optional: false,
+                    default_features: true,
+                    features: Vec::new(),
+                    target: None,
+                });
             }
             // `[profile.<name>]` and `[profile.<name>.package.<package>]` (`spec/profiles.md`). The entries are
             // collected verbatim; the driver validates only the selected profile of the entry package.
@@ -2150,7 +2520,13 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
                             }
                             *bin_path = Some(parsed);
                         }
-                        _ => {}
+                        other => {
+                            return Err(format!(
+                                "{}: unknown key `{other}` in `[[bin]]`{}: a binary target has `name` and `path`",
+                                where_(),
+                                suggestion_text(other, &["name", "path"])
+                            ));
+                        }
                     }
                 }
             }
@@ -2195,9 +2571,41 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
         fmt_exclude,
         test: test_cfg,
         bins,
+        description,
+        repository,
+        homepage,
+        readme,
+        keywords,
+        categories,
+        patches,
     };
     check_features(&manifest, path)?;
     Ok(manifest)
+}
+
+/// Whether `section` is a section a manifest may have (PKG51): the named tables, `[profile.<name>...]`, and the
+/// `[target.'cfg(...)'.<kind>]` tables (validated by `link_table`/`dependency_table`).
+fn is_known_section(section: &str) -> bool {
+    matches!(
+        section,
+        "package"
+            | "dependencies"
+            | "dev-dependencies"
+            | "features"
+            | "build"
+            | "link"
+            | "lint"
+            | "lib"
+            | "rust"
+            | "rust.crates"
+            | "fmt"
+            | "test"
+            | "workspace"
+            | "workspace.package"
+            | "workspace.dependencies"
+            | "patch"
+    ) || section.starts_with("profile.")
+        || section.starts_with("target.")
 }
 
 /// The predicate of a `[link]` table header: `Some(Ok(None))` for `[link]`, `Some(Ok(Some(predicate)))` for
@@ -2367,8 +2775,8 @@ pub(crate) struct DependencySpec {
 
 /// `{ path = "../lib" }` (or a bare `"../lib"` as a shorthand), or `{ git = "<url>" }` with at most one of `branch`,
 /// `tag`, and `rev` (`spec/packages.md`, PKG1-PKG2), with the keys of PKG25: `optional`, `default-features`, and
-/// `features`, and optional SemVer `version` requirement (PKG38). Other keys are ignored, so a newer manifest loads. An
-/// official package is not declared here: `use <name>` loads it (PKG15).
+/// `features`, and optional SemVer `version` requirement (PKG38). An unknown key is an error naming it, with the
+/// closest known key as a suggestion (PKG51). An official package is not declared here: `use <name>` loads it (PKG15).
 fn parse_dependency_spec(value: &str) -> Result<DependencySpec, String> {
     let plain = |source: DepSource| DependencySpec {
         source,
@@ -2394,11 +2802,16 @@ fn parse_dependency_spec(value: &str) -> Result<DependencySpec, String> {
     let mut optional = false;
     let mut default_features = true;
     let mut features = Vec::new();
+    let mut seen_keys: Vec<&str> = Vec::new();
     for part in split_table(inner) {
         let Some((key, value)) = part.split_once('=') else {
             return Err(format!("expected `key = value` in the dependency table, found `{}`", part.trim()));
         };
         let (key, value) = (key.trim(), value.trim());
+        if seen_keys.contains(&key) {
+            return Err(format!("key `{key}` is given twice in the dependency table"));
+        }
+        seen_keys.push(key);
         match key {
             "path" => path = Some(parse_string(value)?),
             "git" => git = Some(parse_string(value)?),
@@ -2415,7 +2828,26 @@ fn parse_dependency_spec(value: &str) -> Result<DependencySpec, String> {
             "optional" => optional = parse_bool(value)?,
             "default-features" => default_features = parse_bool(value)?,
             "features" => features = parse_string_array(value)?,
-            _ => {}
+            other => {
+                const KNOWN: &[&str] = &[
+                    "path",
+                    "git",
+                    "branch",
+                    "tag",
+                    "rev",
+                    "version",
+                    "optional",
+                    "default-features",
+                    "features",
+                    "official",
+                    "workspace",
+                ];
+                return Err(format!(
+                    "unknown key `{other}` in the dependency table{}: known keys are {}",
+                    suggestion_text(other, KNOWN),
+                    KNOWN.join(", ")
+                ));
+            }
         }
     }
     if references.len() > 1 {
@@ -2492,6 +2924,44 @@ fn split_table(text: &str) -> Vec<&str> {
     }
     parts.push(&text[start..]);
     parts.into_iter().filter(|p| !p.trim().is_empty()).collect()
+}
+
+/// The lines of a manifest as `(first line number, text)`, joining a line whose array or inline table is still
+/// open onto the next one, so a value may span lines as TOML allows (PKG51). A `#` inside a string never joins or
+/// closes anything; multi-line strings are not joined (a manifest value that needs one is an error at its line).
+fn logical_lines(text: &str) -> Vec<(usize, String)> {
+    let mut lines: Vec<(usize, String)> = Vec::new();
+    let mut depth = 0usize;
+    for (index, raw) in text.lines().enumerate() {
+        if depth > 0 {
+            if let Some((_, joined)) = lines.last_mut() {
+                joined.push('\n');
+                joined.push_str(raw);
+            }
+        } else {
+            lines.push((index + 1, raw.to_string()));
+        }
+        let mut in_string = false;
+        let mut escaped = false;
+        for c in raw.chars() {
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == '"' {
+                    in_string = false;
+                }
+            } else if c == '"' {
+                in_string = true;
+            } else if c == '[' || c == '{' {
+                depth += 1;
+            } else if c == ']' || c == '}' {
+                depth = depth.saturating_sub(1);
+            }
+        }
+    }
+    lines
 }
 
 /// The part of a line before a `#` that is not inside a string.
@@ -2573,6 +3043,43 @@ fn walk(dir: &Path, prefix: &mut Vec<String>, modules: &mut Vec<ModuleFile>) -> 
         }
     }
     Ok(())
+}
+
+/// The candidate closest to `name`, when one is within editing distance two or shares a prefix of four or more
+/// characters: the suggestion behind the actionable errors of `spec/packages.md` (PKG58). Ties keep the earliest
+/// candidate, so the choice is deterministic.
+pub fn did_you_mean<'a>(name: &str, candidates: &[&'a str]) -> Option<&'a str> {
+    fn distance(a: &str, b: &str) -> usize {
+        let a: Vec<char> = a.chars().collect();
+        let b: Vec<char> = b.chars().collect();
+        let mut row: Vec<usize> = (0..=b.len()).collect();
+        for (i, ca) in a.iter().enumerate() {
+            let mut next = vec![i + 1];
+            for (j, cb) in b.iter().enumerate() {
+                let cost = usize::from(ca != cb);
+                next.push((row[j] + cost).min(row[j + 1] + 1).min(next[j] + 1));
+            }
+            row = next;
+        }
+        row[b.len()]
+    }
+    let mut best: Option<(&str, usize)> = None;
+    for &candidate in candidates {
+        let shared = name.chars().zip(candidate.chars()).take_while(|(a, b)| a == b).count();
+        let score = distance(name, candidate);
+        if (score <= 2 || shared >= 4) && best.is_none_or(|(_, d)| score < d) {
+            best = Some((candidate, score));
+        }
+    }
+    best.map(|(candidate, _)| candidate)
+}
+
+/// `did you mean \`x\`?` when a candidate is close to `name`, else the empty string.
+pub fn suggestion_text(name: &str, candidates: &[&str]) -> String {
+    match did_you_mean(name, candidates) {
+        Some(candidate) => format!("; did you mean `{candidate}`?"),
+        None => String::new(),
+    }
 }
 
 /// `[A-Za-z_][A-Za-z0-9_]*`, the identifiers the lexer accepts.
@@ -2721,10 +3228,12 @@ mod tests {
     }
 
     #[test]
-    fn comments_and_unknown_keys_are_ignored() {
-        let m = manifest("# a comment\n[package]\nname = \"app\" # trailing\nauthors = [\"x\"]\n[other]\nk = \"v\"\n")
-            .unwrap();
+    fn comments_are_ignored_but_unknown_sections_are_errors() {
+        // Comments still never reach the parser (PKG51); an unknown section is now a schema error at its line.
+        let m = manifest("# a comment\n[package]\nname = \"app\" # trailing\nauthors = [\"x\"]\n").unwrap();
         assert_eq!(m.name, "app");
+        let error = manifest("# a comment\n[package]\nname = \"app\"\n[other]\nk = \"v\"\n").unwrap_err();
+        assert!(error.contains("carrot.toml:4: unknown section `[other]`"), "{error}");
     }
 
     #[test]
@@ -2966,6 +3475,64 @@ bench = { path = \"../bench\", optional = false }
             "[package]\nname = \"app\"\n[dependencies]\nlib = { path = \"../a\", features = [\"not a name\"] }\n",
         );
         assert!(feature.unwrap_err().contains("is not a feature name"));
+    }
+
+    #[test]
+    fn manifest_schema_is_strict_with_spans_and_suggestions() {
+        // An unknown `[package]` key names its line and suggests the closest known key (PKG51, PKG58).
+        let error = manifest("[package]\nname = \"app\"\nversoin = \"0.1.0\"\n").unwrap_err();
+        assert!(error.contains(":3:"), "{error}");
+        assert!(error.contains("unknown key `versoin`"), "{error}");
+        assert!(error.contains("did you mean `version`?"), "{error}");
+        // A wrong type for a metadata key is an error at its line.
+        let error = manifest("[package]\nname = \"app\"\ndescription = 3\n").unwrap_err();
+        assert!(error.contains("`description`"), "{error}");
+        // Publish metadata keys parse (PKG53).
+        let m = manifest(
+            "[package]\nname = \"app\"\ndescription = \"An app\"\nlicense = \"MIT\"\nrepository = \"https://example.com/app\"\nreadme = \"README.md\"\nkeywords = [\"cli\"]\ncategories = [\"tools\"]\n",
+        )
+        .unwrap();
+        assert_eq!(m.description.as_deref(), Some("An app"));
+        assert_eq!(m.license.as_deref(), Some("MIT"));
+        assert_eq!(m.repository.as_deref(), Some("https://example.com/app"));
+        assert_eq!(m.readme.as_deref(), Some("README.md"));
+        assert_eq!(m.keywords, ["cli"]);
+        // An unknown section suggests the closest section.
+        let error = manifest("[package]\nname = \"app\"\n[dependencie]\n").unwrap_err();
+        assert!(error.contains("unknown section"), "{error}");
+        assert!(error.contains("did you mean `dependencies`?"), "{error}");
+        // A section defined twice is an error naming the first line.
+        let error = manifest("[package]\nname = \"app\"\n[dependencies]\n[dependencies]\n").unwrap_err();
+        assert!(error.contains("defined twice (first on line 3)"), "{error}");
+        // An unknown key in a dependency table is an error with a suggestion.
+        let error =
+            manifest("[package]\nname = \"app\"\n[dependencies]\nlib = { path = \"../lib\", optonal = true }\n")
+                .unwrap_err();
+        assert!(error.contains("unknown key `optonal`"), "{error}");
+        assert!(error.contains("did you mean `optional`?"), "{error}");
+        // A key of a strict table that is not that table's is an error.
+        let error = manifest("[package]\nname = \"app\"\n[build]\nalloww = [\"lib\"]\n").unwrap_err();
+        assert!(error.contains("unknown key `alloww`") && error.contains("did you mean `allow`?"), "{error}");
+        // An array may span lines (PKG51).
+        let m = manifest("[package]\nname = \"app\"\nkeywords = [\n  \"a\",\n  \"b\",\n]\n").unwrap();
+        assert_eq!(m.keywords, ["a", "b"]);
+        // The dotted inheritance spelling of a `[package]` key is checked by its base key, not rejected as
+        // unknown (PKG51, WS15): `description` cannot be inherited, and `version` can.
+        let error = manifest("[package]\nname = \"app\"\ndescription.workspace = true\n").unwrap_err();
+        assert!(error.contains("cannot be inherited"), "{error}");
+        let error = manifest("[package]\nname = \"app\"\nversion.workspace = true\n").unwrap_err();
+        assert!(!error.contains("unknown key"), "{error}");
+        // `[patch]` entries parse, and only a path or git source is accepted (PKG57).
+        let m = manifest("[package]\nname = \"app\"\n[patch]\nlib = { path = \"../fork\" }\n").unwrap();
+        assert_eq!(m.patches.len(), 1);
+        assert_eq!(m.patches[0].source, DepSource::Path("../fork".to_string()));
+        let error = manifest("[package]\nname = \"app\"\n[patch]\nlib = { path = \"../fork\", optional = true }\n")
+            .unwrap_err();
+        assert!(error.contains("`[patch]` entry `lib` takes only"), "{error}");
+        let error =
+            manifest("[package]\nname = \"app\"\n[patch]\nlib = { path = \"../a\" }\nlib = { path = \"../b\" }\n")
+                .unwrap_err();
+        assert!(error.contains("defined twice"), "{error}");
     }
 
     /// The names of every dependency a manifest declares, normal then dev.

@@ -264,8 +264,56 @@ The [workspaces specification](https://github.com/RicardoMilos7/carrot/blob/main
 - **Inspecting and updating**: run `carrot update [-p <name>] [--dry-run]` to re-resolve dependencies in `carrot.lock`, `carrot tree` to visualize the dependency graph, and `carrot metadata` to emit machine-readable JSON for editors and tooling.
 - **Publishing and searching**: store credentials outside your repository with `carrot login <token>` (or set `CARROT_REGISTRY_TOKEN` in CI), then use `carrot publish`, `carrot yank <name>@<version> [--undo]`, and `carrot search <query>`.
 
-Publishing can be exercised against a local registry directory. A dry run checks package metadata and the archive
-without credentials; a real publish uses a token and writes the archive and index there:
+## Managing dependencies
+
+`carrot add` edits `carrot.toml` and `carrot.lock` together, preserving every other line and comment:
+
+```console
+$ carrot add geo --path ../geo
+$ carrot add testkit --path ../testkit --dev
+$ carrot add colors --git https://example.com/colors.git --tag v1 --version "^1.0" --features loud
+$ carrot remove geo
+```
+
+`--dev` declares in `[dev-dependencies]`; `--optional`, `--version`, `--features`, and `--no-default-features`
+write the same keys by hand. There is no `--build` table: a package's `build.ct` uses its normal
+`[dependencies]`. A failed `add` or `remove` changes neither file. Typos are answered with the closest name:
+removing `geoo` suggests `geo`, and a misspelled manifest key such as `versoin` suggests `version`.
+
+```toml
+[patch]
+geo = { path = "../geo-fork" }
+```
+
+A `[patch]` table in the entry package (or its workspace root) replaces a dependency with a fork or a local
+checkout wherever the graph reaches it. The lockfile records the override (`source = "patch"`), and an entry
+nothing reaches warns at sync time instead of being silently kept.
+
+## The manifest and the lockfile
+
+`carrot.toml` has a fixed schema: an unknown section or key is an error at its line, naming the closest known
+name. `[package]` carries `name`, `version`, `edition`, `license`, `authors`, `description`, `repository`,
+`homepage`, `readme`, `keywords`, `categories`, `include`, and `exclude`. Arrays and inline tables may span
+lines.
+
+`carrot.lock` (format version 1) is deterministic: packages sorted by name, so two lockfiles of one graph are
+the same text. Commit it for applications and workspaces. A build rewrites a stale lockfile;
+`--locked` refuses and names every difference, and `--frozen` is `--locked` plus `--offline`. When two branches
+both update the lockfile, identical records merge, conflicting ones are reported with both records — keep one
+and run `carrot update`.
+
+## Publishing
+
+`carrot publish` requires a SemVer `version`, a `description`, and a `license` in `[package]`; a missing
+`repository` or readme warns. It refuses a dirty git working tree unless `--allow-dirty`. `--dry-run` lists
+exactly the files that would be uploaded. When the registry holds an earlier version, publish compares the
+public API (the items that are not `priv`) with it: removing a function or changing a signature under a patch
+or minor bump prints a warning such as `breaking API change under a patch bump from 0.1.0 to 0.1.1: fn gone was
+removed`, and the publish still succeeds. A registry is a directory of `index/<name>.json` files and tar
+archives (an `https://` registry is refused by name); tokens come from `--token`, `CARROT_REGISTRY_TOKEN`, or
+`carrot login`. Publishing can be exercised against a local registry directory. A dry run checks package
+metadata and the archive without credentials; a real publish uses a token and writes the archive and index
+there:
 
 ```console
 $ carrot publish --dry-run
@@ -273,5 +321,5 @@ $ carrot publish --registry ./registry --token "$CARROT_REGISTRY_TOKEN"
 $ carrot search colors --registry ./registry
 ```
 
-The package tools guide in the [CLI reference](/reference/cli/#packages-and-dependencies) lists the available registry
-commands and options.
+The package tools guide in the [CLI reference](/reference/cli/#packages-and-dependencies) lists the available
+registry commands and options.

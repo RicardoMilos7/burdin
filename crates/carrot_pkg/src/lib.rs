@@ -19,6 +19,7 @@ pub mod git;
 pub mod metadata;
 pub mod registry;
 pub mod resolve;
+pub mod semver_check;
 pub mod solver;
 pub mod source;
 pub mod tree;

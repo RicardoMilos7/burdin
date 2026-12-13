@@ -44,6 +44,7 @@ COMMANDS = [
     "new",
     "init",
     "add",
+    "remove",
     "fmt",
     "lint",
     "fix",
@@ -83,7 +84,6 @@ COMMANDS = [
 
 # BT2: Cargo commands that are planned but not implemented, and must be unknown today.
 OUT_OF_SCOPE = [
-    "remove",
     "owner",
     "logout",
     "uninstall",
@@ -102,6 +102,7 @@ Commands:
   new          Create a new package [alias: n]
   init         Create a package in an existing directory [alias: i]
   add          Add a path or git dependency to carrot.toml [alias: a]
+  remove       Remove a dependency from carrot.toml and update carrot.lock [alias: rm]
   fmt          Format source files [alias: f]
   lint         Report common mistakes and style issues, and fix them [alias: l]
   fix          Apply the machine-applicable fixes of the compiler and the linter across a package [alias: fx]

@@ -70,6 +70,7 @@ pub(crate) fn run_publish(argv: &[String]) -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             "--dry-run" => opts.dry_run = true,
+            "--allow-dirty" => opts.allow_dirty = true,
             "--registry" => {
                 i += 1;
                 let Some(val) = argv.get(i) else {
@@ -114,10 +115,23 @@ pub(crate) fn run_publish(argv: &[String]) -> ExitCode {
     match registry::publish(&dir, &opts) {
         Ok(res) if res.dry_run => {
             println!("Verified {}@{} ({}) [dry-run]", res.name, res.version, res.checksum);
+            match &res.registry {
+                Some(registry) => println!("Would publish {} file(s) to {registry}:", res.files.len()),
+                None => println!("Would publish {} file(s) (no registry is configured):", res.files.len()),
+            }
+            for file in &res.files {
+                println!("  {file}");
+            }
+            for warning in &res.warnings {
+                eprintln!("warning: {warning}");
+            }
             ExitCode::SUCCESS
         }
         Ok(res) => {
             println!("Published {}@{} ({})", res.name, res.version, res.checksum);
+            for warning in &res.warnings {
+                eprintln!("warning: {warning}");
+            }
             ExitCode::SUCCESS
         }
         Err(message) => {
