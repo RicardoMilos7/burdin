@@ -13,7 +13,10 @@
   * large arrays (issue #1156): 64 KiB arrays build in linear memory and run, as constants (`static`, `const`,
     `embed`: a literal is one constant, not one `insertvalue` per element) and as values that are copied, passed by
     value, returned, chosen by `if`, kept in a struct field, and returned through a closure and an `any` method.
-    LLVM's instruction selection fails on a whole value of 65536 elements, so such values live in memory.
+    LLVM's instruction selection fails on a whole value of 65536 elements, so such values live in memory;
+  * safepoint loop versioning (issue #1457): in optimized builds of programs that use tasks, eligible loops are
+    versioned on `in_task()` at loop entry so plain OS threads run without safepoint overhead and LLVM can hoist
+    loads, elide bounds checks, and vectorize the fast path.
 
 The checks read the unoptimized `--emit-ir` text, so they do not depend on the optimization pipeline.
 Needs a built driver. CARROT selects it, like tests/run_tests.py.
@@ -425,6 +428,98 @@ with harness.temporary_dir("carrot-opt-") as work:
             add_problem(f"large arrays: exited {ran.returncode} (stderr: {detail!r}, stdout: {output!r})")
         elif output != expected:
             add_problem(f"large arrays: output '{output}', expected '{expected}'")
+
+    # --- Safepoint loop versioning (issue #1457) ---------------------------------
+    scan_body = (
+        "fn count_lines(buf: &[u8]): usize {\n"
+        "    let mut i: usize = 0\n"
+        "    let mut count: usize = 0\n"
+        "    let n = buf.len()\n"
+        "    while i < n {\n"
+        "        if buf[i] == 10 {\n"
+        "            count = count + 1\n"
+        "        }\n"
+        "        i = i + 1\n"
+        "    }\n"
+        "    count\n"
+        "}\n"
+    )
+    scan_main_body = (
+        "    let mut buf: List<u8> = List.with_capacity(4_000_000)\n"
+        "    let mut k: usize = 0\n"
+        "    while k < 4_000_000 {\n"
+        "        buf.push((k % 64) as u8)\n"
+        "        k = k + 1\n"
+        "    }\n"
+        "    let slice = buf.as_slice()\n"
+        "    let mut total: usize = 0\n"
+        "    let start = time.Instant.now()\n"
+        "    let mut r = 0\n"
+        "    while r < 20 {\n"
+        "        total = total + count_lines(&slice)\n"
+        "        r = r + 1\n"
+        "    }\n"
+        "    let elapsed = start.elapsed().as_micros()\n"
+        '    println("{total} {elapsed}")\n'
+        "}\n"
+    )
+    harness.write_text(
+        work / "scan_no_task.ct",
+        "use std.time\n\n" + scan_body + "\nfn main() {\n" + scan_main_body,
+    )
+    harness.write_text(
+        work / "scan_with_task.ct",
+        "use std.time\nuse std.task\n\n"
+        + scan_body
+        + "\nfn main() {\n    let h = task.spawn(|| {})\n    h.join()\n"
+        + scan_main_body,
+    )
+    built_no_task = harness.run(
+        [carrot, "build", "scan_no_task.ct", "--release", "-o", "scan_no_task"], cwd=work
+    )
+    built_with_task = harness.run(
+        [carrot, "build", "scan_with_task.ct", "--release", "--emit-ir", "scan_with_task.ll", "-o", "scan_with_task"],
+        cwd=work,
+    )
+    if built_no_task.returncode != 0:
+        add_problem(f"carrot build scan_no_task.ct: {harness.text(built_no_task.stderr).rstrip(chr(10))}")
+    elif built_with_task.returncode != 0:
+        add_problem(f"carrot build scan_with_task.ct: {harness.text(built_with_task.stderr).rstrip(chr(10))}")
+    else:
+        ir_bytes = harness.read_bytes(work / "scan_with_task.ll")
+        checks += 1
+        if b"safepoint.in_task" not in ir_bytes or b"loop.notask:" not in ir_bytes:
+            add_problem("safepoint loop versioning: expected safepoint.in_task and loop.notask in release IR")
+        checks += 1
+        if b"memory(read)" not in ir_bytes:
+            add_problem("safepoint loop versioning: expected carrot_rt_tls_get to be memory(read)")
+
+        def measure(exe_name: str):
+            times = []
+            for _ in range(3):
+                ran = harness.run([harness.executable_in(work, exe_name)], cwd=work)
+                if ran.returncode != 0:
+                    add_problem(f"{exe_name}: exited {ran.returncode}")
+                    return None
+                parts = harness.text(ran.stdout).strip().split()
+                if len(parts) != 2 or parts[0] != "1250000":
+                    add_problem(f"{exe_name}: unexpected output {harness.text(ran.stdout)!r}")
+                    return None
+                times.append(int(parts[1]))
+            times.sort()
+            return times[1]
+
+        checks += 1
+        t_no_task = measure("scan_no_task")
+        t_with_task = measure("scan_with_task")
+        if t_no_task is not None and t_with_task is not None:
+            ratio = t_with_task / max(t_no_task, 1)
+            print(f"safepoint loop versioning: no-task {t_no_task} us, with-task {t_with_task} us ({ratio:.2f}x)")
+            if ratio > 1.25:
+                add_problem(
+                    f"safepoint loop versioning: with-task ({t_with_task} us) is {ratio:.2f}x slower than "
+                    f"no-task ({t_no_task} us), expected <= 1.25x"
+                )
 
 print(f"Checked code-generation optimizations ({checks} checks)")
 

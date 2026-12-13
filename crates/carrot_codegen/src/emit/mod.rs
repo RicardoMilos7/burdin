@@ -199,6 +199,8 @@ pub(crate) struct Codegen<'ctx, 'a> {
     tasks_linked: bool,
     /// The implicit loop poll and its source file, which includes the scheduler's own loops.
     task_safepoint: Option<(FunctionValue<'ctx>, carrot_diag::FileId)>,
+    /// Whether the current loop emission is inside a versioned `!in_task()` or `in_task()` branch.
+    safepoint_mode: SafepointMode,
     /// The functions the task runtime's IR defined, for the `-g` frame table (`spec/debug.md`, DBG2).
     taskrt_fns: Vec<FunctionValue<'ctx>>,
     /// The operating system whose I/O error codes the program reports (`spec/errors.md`, ERR11).
@@ -222,6 +224,16 @@ pub(crate) struct Codegen<'ctx, 'a> {
     /// The opaque inline-asm call `black_box` passes a value's stack slot through (`spec/bench.md`, BN9), created
     /// on first use.
     blackbox_asm: Option<PointerValue<'ctx>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SafepointMode {
+    /// Normal: if `task_safepoint` is set and optimizing, version eligible loops on `in_task()`.
+    Auto,
+    /// Inside the `!in_task()` fast path of an enclosing versioned loop: no safepoints.
+    Disabled,
+    /// Inside the `in_task()` slow path of an enclosing versioned loop: emit safepoints directly.
+    Enabled,
 }
 
 /// The profile settings code generation reads (`spec/profiles.md`), grouped so the constructor stays readable.
@@ -326,6 +338,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             triple,
             tasks_linked: false,
             task_safepoint: None,
+            safepoint_mode: SafepointMode::Auto,
             taskrt_fns: Vec::new(),
             blocking_thunks: vec![None; program.externs.len()],
             platform,
