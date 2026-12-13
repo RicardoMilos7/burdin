@@ -36,6 +36,9 @@ Reach `std` modules by name (no `carrot.toml` entry required):
 | `alloc` | `Allocator`, `Global`, `Arena` |
 | `serialize` | `Serialize`, `Deserialize`, `DeError` |
 
+See [Parallel Execution and Blocking I/O](./parallel-execution.md) for when to
+use `parallel`, `task`, or `thread` and how to batch file work.
+
 ## Closures, Iterators, and Existentials
 
 - A closure passed where a function type is expected (an adapter, `sort_by`,

@@ -8,7 +8,8 @@ description: >-
   views, collections and iteration, sorting, error handling, command-line
   programs (the args package, stdin, TTY, environment, exit codes), tests and
   fixtures, the carrot CLI, the standard library, official packages (json,
-  toml, csv, yaml, xml, http, tls, regex, crypto, math, args), and C FFI.
+  toml, csv, yaml, xml, http, tls, regex, crypto, math, args), parallel work,
+  and C FFI.
 ---
 
 # Carrot Language & Toolchain
@@ -181,6 +182,15 @@ parameter forms, the diagnostic table, and idiomatic fixes.
   the package root: create fixtures inside the test.
 - **`println(x)` takes a `str`**: a `String` works, a `&String` does not; use
   `println("{x}")`.
+- **Share read-only rules across jobs.** Clone a `Shared<List<Rule>>` handle
+  per job and copy the list only in scopes that add rules.
+  [Sharing immutable config and rule sets](./references/memory-and-errors.md#sharing-immutable-config-and-rule-sets)
+- **Keep literal-backed specs as views.** A generic `LangSpec<str>` avoids
+  allocating strings for each lookup. Own the fields that need to be stored.
+  [Generic structs with string views](./references/memory-and-errors.md#generic-structs-with-string-views)
+- **Use tasks for CPU work and OS threads for blocking batches.** File I/O
+  inside a task can pay a helper-pool round trip for each operation.
+  [Parallel execution and blocking I/O](./references/parallel-execution.md)
 
 ## Toolchain Workflow
 
@@ -207,9 +217,17 @@ build scripts.
 
 ## Reuse Before Writing: Check What Already Exists
 
-Before writing a helper, check whether `std` or an official package already has
-it. Carrot's `std` and the official packages cover a lot, and a hand-rolled copy
-drifts from the shared one in edge cases and errors. Common cases:
+Before writing a helper, reaching for C FFI, or concluding that Carrot lacks a
+capability, check both `std` and the official packages. Search by what the code
+needs to do as well as by the API name you expect.
+
+1. Search the API for your compiler version with `carrot std` or
+   `carrot doc --std --output-format json`. Use the
+   [published API](https://ricardomilos7.github.io/carrot/api/) to browse.
+2. In a Carrot checkout, search both `std/src/` and `packages/`. Check the
+   package's README or tests for usage and verify that the API is public.
+3. Check a small call with `carrot check` using the project's toolchain before
+   relying on the API or declaring it missing.
 
 | Need | Already there |
 | --- | --- |
@@ -222,12 +240,6 @@ drifts from the shared one in edge cases and errors. Common cases:
 | HTTP, TLS, WebSocket | `http`, `tls`, `websocket` |
 | databases | `db` with `sqlite`, `postgres`, `mysql`, `mssql`, `redis`, `mongodb` |
 | regular expressions, numerics, images | `regex`, `math`, `images` |
-
-To check, search the API with `carrot std` or
-`carrot doc --std --output-format json`, browse the
-[API site](https://ricardomilos7.github.io/carrot/api/), and list the official
-packages (the `packages/` folder next to the `carrot` executable, or in the
-repository).
 
 If what you need is close but missing (a variant, an option, a function the
 module plainly should have), do not reimplement the module locally. Use what
@@ -295,3 +307,5 @@ Read the one that matches the task:
 - [Standard Library, Packages, and FFI](./references/stdlib-and-packages.md):
   the `std` modules, iterators and closures, existentials (`impl`/`any`),
   official packages, and FFI patterns.
+- [Parallel Execution and Blocking I/O](./references/parallel-execution.md):
+  pipeline chunking, scoped tasks, OS threads, and scheduling batches of files.
