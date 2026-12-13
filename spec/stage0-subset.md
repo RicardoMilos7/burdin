@@ -130,7 +130,7 @@ Each milestone is a vertical slice. It is done when every test in its folder (an
 | 8 | `m08_modules` | Files as modules, `use`, `priv`, `extern "C"`, `CPtr<T>` | Multi-file program runs; `priv` across packages rejected; libc call works |
 | 9 | `m09_stdlib` | `Option`, `Result`, `?`, `String`, `List`, `Map`, file I/O, processes | Word count and tokenizer pass |
 | 10 | `m10_test_runner` | `test` blocks and attributes, assert errors, per-test processes, driver commands | The runner reports passed, failed, and ignored counts correctly, including after an abort |
-| 11 | `m11_llvm` | LLVM C API from Carrot (a large, real C library through `extern`) | A Carrot program builds and verifies a function returning 42. Then stage 0 is complete and stage 1 starts |
+| 11 | `m11_llvm` | LLVM C API from Carrot (a large, real C library through `extern`) | A Carrot program builds and verifies a function returning 42, emits a host object, links it with the host C compiler, and runs the resulting executable. Then stage 0 is complete and stage 1 starts |
 
 ## After stage 1
 

@@ -296,6 +296,8 @@ def test_run(case: Case, carrot: str, release: bool, timeout: int):
         command.append(f"--sanitize={SANITIZE}")
     for lib in libs:
         command.extend(["--link-lib", os.fsdecode(lib)])
+    if case.rel == "m11_llvm/llvm_return_42.ct":
+        command.append("-v")
     command.append("--")
     command.extend(part.decode("utf-8", "surrogateescape") for part in args.split())
 
@@ -315,7 +317,10 @@ def test_run(case: Case, carrot: str, release: bool, timeout: int):
 
         if case.kind == "run":
             if proc.returncode != want_code:
-                return False, f"exit code {proc.returncode}, expected {want_code}", head_bytes(proc.stderr)
+                detail = head_bytes(proc.stderr)
+                if proc.stdout:
+                    detail = f"{detail}\nstdout:\n{head_bytes(proc.stdout)}" if detail else head_bytes(proc.stdout)
+                return False, f"exit code {proc.returncode}, expected {want_code}", detail
         else:
             if proc.returncode == 0:
                 return False, "expected an abort but the program exited with 0", ""
@@ -826,7 +831,7 @@ def main(argv) -> int:
             passed += 1
         else:
             print(f"FAIL  {case.rel}: {reason}")
-            if options["verbose"] and detail:
+            if (options["verbose"] or case.rel == "m11_llvm/llvm_return_42.ct") and detail:
                 for line in detail.rstrip("\n").split("\n"):
                     print(f"        {line}")
             failed += 1
