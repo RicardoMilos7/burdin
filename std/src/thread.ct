@@ -593,6 +593,24 @@ PoolScope {
     }
 }
 
+/// Computes the batch size claimed per atomic ticket increment in `ThreadPool.map` and `ThreadPool.for_each`.
+/// Targets ~8 chunks per worker so dynamic load balancing handles skewed item costs while amortizing atomic contention,
+/// clamped to `[1, 64]`.
+priv fn pool_batch_size(n: usize, workers: usize): usize {
+    let denom = workers * 8
+    let mut batch: usize = 1
+    if denom > 0 {
+        batch = n / denom
+    }
+    if batch < 1 {
+        batch = 1
+    }
+    if batch > 64 {
+        batch = 64
+    }
+    batch
+}
+
 ThreadPool {
     /// Creates a persistent pool of `workers` operating-system threads. Panics if `workers == 0`.
     ///
@@ -676,8 +694,9 @@ ThreadPool {
         }
     }
 
-    /// Applies `f` to every item of `items` in parallel on the pool's workers, dynamically claiming items via an
-    /// atomic ticket for load balancing, and returns the results in input order.
+    /// Applies `f` to every item of `items` in parallel on the pool's workers, dynamically claiming contiguous batches
+    /// of items via an atomic ticket (amortizing atomic contention while preserving load balancing on skewed
+    /// workloads), and returns the results in input order.
     ///
     /// ```
     /// let pool = thread.pool(2)
@@ -691,14 +710,15 @@ ThreadPool {
     /// ```
     fn map<T: Sync, U: Send, F: Fn(&T): U + Send + Sync>(&self, items: &List<T>, f: F): List<U> {
         let n = items.len()
-        let mut out = List<U>.new()
         if n == 0 {
-            return out
+            return List<U>.new()
         }
         if n == 1 {
+            let mut out = List<U>.with_capacity(1)
             out.push(f(&items[0]))
             return out
         }
+        let mut out = List<U>.with_capacity(n)
         unsafe {
             let raw = __alloc(n * Option<U>.size(), 8) as CPtr<Option<U>>
             let mut i: usize = 0
@@ -712,17 +732,26 @@ ThreadPool {
             if worker_count > n {
                 worker_count = n
             }
+            let batch = pool_batch_size(n, worker_count)
             self.scope(|s| {
                 let mut w: usize = 0
                 while w < worker_count {
                     s.spawn(|| {
                         loop {
-                            let idx = ticket.fetch_add(1)
-                            if idx >= n {
+                            let start = ticket.fetch_add(batch)
+                            if start >= n {
                                 break
                             }
-                            let res = f(&items[idx])
-                            unsafe { *(slots.ptr + idx) = Option.Some(res) }
+                            let mut end = start + batch
+                            if end > n {
+                                end = n
+                            }
+                            let mut idx = start
+                            while idx < end {
+                                let res = f(&items[idx])
+                                unsafe { *(slots.ptr + idx) = Option.Some(res) }
+                                idx = idx + 1
+                            }
                         }
                     })
                     w = w + 1
@@ -741,8 +770,8 @@ ThreadPool {
         out
     }
 
-    /// Runs `f` on every item of `items` in parallel on the pool's workers, dynamically claiming items via an atomic
-    /// ticket for load balancing.
+    /// Runs `f` on every item of `items` in parallel on the pool's workers, dynamically claiming contiguous batches of
+    /// items via an atomic ticket (amortizing atomic contention while preserving load balancing on skewed workloads).
     ///
     /// ```
     /// let pool = thread.pool(2)
@@ -770,16 +799,25 @@ ThreadPool {
         if worker_count > n {
             worker_count = n
         }
+        let batch = pool_batch_size(n, worker_count)
         self.scope(|s| {
             let mut w: usize = 0
             while w < worker_count {
                 s.spawn(|| {
                     loop {
-                        let idx = ticket.fetch_add(1)
-                        if idx >= n {
+                        let start = ticket.fetch_add(batch)
+                        if start >= n {
                             break
                         }
-                        f(&items[idx])
+                        let mut end = start + batch
+                        if end > n {
+                            end = n
+                        }
+                        let mut idx = start
+                        while idx < end {
+                            f(&items[idx])
+                            idx = idx + 1
+                        }
                     }
                 })
                 w = w + 1
@@ -1360,6 +1398,37 @@ test "thread pool submit scope map for_each" {
         let _ = total.fetch_add(*x as usize)
     })
     assert_eq(total.load(), 2016)?
+
+    pool.shutdown()
+}
+
+test "thread pool batched map and for_each" {
+    assert_eq(pool_batch_size(0, 4), 1)?
+    assert_eq(pool_batch_size(10, 4), 1)?
+    assert_eq(pool_batch_size(2000, 8), 31)?
+    assert_eq(pool_batch_size(100000, 8), 64)?
+
+    let pool = thread.pool(4)
+    let mut xs = List<usize>.with_capacity(2003)
+    let mut i: usize = 0
+    while i < 2003 {
+        xs.push(i)
+        i = i + 1
+    }
+    let ys = pool.map(&xs, |x| *x * 3 + 1)
+    assert_eq(ys.len(), 2003)?
+    i = 0
+    while i < 2003 {
+        assert_eq(ys[i], i * 3 + 1)?
+        i = i + 1
+    }
+
+    let sum = AtomicUsize.new(0)
+    pool.for_each(&xs, |x| {
+        let _ = sum.fetch_add(*x)
+    })
+    // 0 + 1 + ... + 2002 = 2002 * 2003 / 2 = 2005003
+    assert_eq(sum.load(), 2005003)?
 
     pool.shutdown()
 }

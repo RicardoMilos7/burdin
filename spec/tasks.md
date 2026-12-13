@@ -296,8 +296,9 @@ are queued behind the pool's own mutex and condition variable (`__cond_signal` w
   `is_finished`, detach-on-drop).
 * `scope` runs a borrowing phase on the pool's persistent workers; `std.thread.PoolScope.spawn` is checked by the same
   TK7/TK13 borrow rules, and `scope` waits for all submitted jobs before returning.
-* `map` and `for_each` dynamically claim item indices through an `AtomicUsize` ticket across up to `min(workers, len)`
-  worker jobs so uneven per-item costs load-balance; `map` returns results in input order.
+* `map` and `for_each` dynamically claim contiguous batches of item indices (targeting ~8 chunks per worker, clamped to
+  `[1, 64]`) through an `AtomicUsize` ticket across up to `min(workers, len)` worker jobs, amortizing atomic contention
+  while load-balancing uneven per-item costs; `map` returns results in input order.
 * `shutdown` (and `Drop`) closes the queue, waits for all queued jobs to finish and every worker thread to exit, and
   frees all pool resources.
 
