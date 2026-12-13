@@ -74,6 +74,7 @@ fn main() {
     let executable_name = if target.os == Os.Windows { "carrot_test_linked.exe" } else { "./carrot_test_linked" }
 
     unsafe {
+        eprintln("llvm test: start")
         if target.arch == target.Arch.X86_64 {
             LLVMInitializeX86TargetInfo()
             LLVMInitializeX86Target()
@@ -85,8 +86,10 @@ fn main() {
             LLVMInitializeAArch64TargetMC()
             LLVMInitializeAArch64AsmPrinter()
         }
+        eprintln("llvm test: target initialized")
         let ctx = LLVMContextCreate()
         let module = LLVMModuleCreateWithNameInContext(module_name.as_ptr(), ctx)
+        eprintln("llvm test: module created")
         LLVMSetTarget(module, triple)
         let i32_type = LLVMInt32TypeInContext(ctx)
         let fn_type = LLVMFunctionType(i32_type, CPtr.null(), 0, 0)
@@ -102,6 +105,7 @@ fn main() {
         } else {
             println("module invalid")
         }
+        eprintln("llvm test: module verified")
 
         let ir = LLVMPrintModuleToString(module)
         let text = CStr.to_string(ir)
@@ -114,14 +118,20 @@ fn main() {
         LLVMDisposeBuilder(builder)
 
         let mut llvm_target: Handle = CPtr.null()
+        eprintln("llvm test: looking up target")
         if LLVMGetTargetFromTriple(triple, &mut llvm_target as CPtr<Handle>, CPtr.null()) == 0 {
+            eprintln("llvm test: target looked up")
             let machine = LLVMCreateTargetMachine(llvm_target, triple, CPtr.null(), CPtr.null(), 0, 0, 0)
+            eprintln("llvm test: machine created")
             let data_layout = LLVMCreateTargetDataLayout(machine)
+            eprintln("llvm test: data layout created")
             LLVMSetModuleDataLayout(module, data_layout)
+            eprintln("llvm test: data layout set")
             let object_path = CString.from(object_name)
             if LLVMTargetMachineEmitToFile(machine, module, object_path.as_ptr(), 1, CPtr.null()) == 0 {
                 println("object emitted")
             }
+            eprintln("llvm test: emission returned")
             LLVMDisposeTargetData(data_layout)
             LLVMDisposeTargetMachine(machine)
         }
@@ -140,14 +150,18 @@ fn main() {
             link.arg("carrot_test_linked")
         }
         let linked = link.status().unwrap()
+        eprintln("llvm test: linker returned")
         if linked.success() {
             let mut run = Command.new(executable_name)
+            eprintln("llvm test: running linked executable")
             match run.status().unwrap().code() {
                 Option.Some(42) => println("linked result: 42"),
                 Option.Some(code) => println("linked result: {code}"),
                 Option.None => println("linked result: no exit code"),
             }
+            eprintln("llvm test: executable returned")
         }
+        eprintln("llvm test: disposing")
         LLVMDisposeMessage(triple)
         LLVMDisposeModule(module)
         LLVMContextDispose(ctx)
