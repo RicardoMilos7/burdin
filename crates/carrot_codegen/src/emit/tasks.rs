@@ -47,6 +47,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             RtOp::CtxFree => "carrot_rt_ctx_free",
             RtOp::TlsGet => "carrot_rt_tls_get",
             RtOp::TlsSet => "carrot_rt_tls_set",
+            RtOp::TlsUserGet => "carrot_rt_tls_user_get",
+            RtOp::TlsUserSet => "carrot_rt_tls_user_set",
             RtOp::GlobalGet => "carrot_rt_global_get",
             RtOp::GlobalSet => "carrot_rt_global_set",
             RtOp::SpinLock => "carrot_rt_spin_lock",

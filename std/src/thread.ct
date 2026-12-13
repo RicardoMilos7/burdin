@@ -102,6 +102,7 @@ fn spawn<T: Send, F: FnOnce(): T + Send>(f: F): Thread<T> {
         let st = new_thread_state<T>()
         __thread_start(|| {
             let value: T = call_once(f)
+            tls_cleanup_current_thread()
             finish_thread_state(st, value)
         })
         Thread { state: st as CPtr<u8>, joined: false }
@@ -411,6 +412,7 @@ Scope {
             __mutex_unlock((*st).lock)
             __thread_start(|| {
                 let _ = call_once(owned)
+                tls_cleanup_current_thread()
                 unsafe {
                     __mutex_lock((*st).lock)
                     (*st).pending = (*st).pending - 1
@@ -463,6 +465,9 @@ priv fn pool_worker(p: CPtr<PoolState>) {
             }
             let node = (*p).head
             if node.is_null() {
+                __mutex_unlock((*p).lock)
+                tls_cleanup_current_thread()
+                __mutex_lock((*p).lock)
                 (*p).alive = (*p).alive - 1
                 if (*p).alive == 0 {
                     __cond_broadcast((*p).exit_cv)
@@ -825,6 +830,421 @@ unsafe ThreadPool : Sync {}
 ThreadPool : Drop {
     fn drop(&mut self) {
         self.stop()
+    }
+}
+
+// ---- thread-local storage (spec/tasks.md, TK15) -----------------------------------------------------------------
+
+/// Per-thread list of live `ThreadLocal` slots on this OS thread, stored in `__tls_user_get()`.
+priv struct TlsThread repr(C) {
+    head: CPtr<TlsEntry>,
+}
+
+/// Shared state of one `ThreadLocal<T>` instance. Its address uniquely identifies the `ThreadLocal`.
+priv struct TlState repr(C) {
+    head: CPtr<TlsEntry>,
+}
+
+/// Writes an empty `List<T>` byte-by-byte into uninitialized memory at `slot`, avoiding a drop of garbage bytes.
+priv fn init_empty_list<T>(slot: CPtr<List<T>>) {
+    unsafe {
+        let empty: List<T> = List<T>.new()
+        let src = (&empty) as CPtr<u8>
+        let dst = slot as CPtr<u8>
+        let mut i: usize = 0
+        while i < List<T>.size() {
+            *(dst + i) = *(src + i)
+            i = i + 1
+        }
+    }
+}
+
+/// One thread's slot for one `ThreadLocal<T>`. The `Option<FnOnce(): ()>` dropper sits immediately after this header.
+priv struct TlsEntry repr(C) {
+    value: CPtr<u8>,
+    in_use: usize,
+    owner_thread: CPtr<TlsThread>,
+    owner_tl: CPtr<TlState>,
+    thread_prev: CPtr<TlsEntry>,
+    thread_next: CPtr<TlsEntry>,
+    tl_prev: CPtr<TlsEntry>,
+    tl_next: CPtr<TlsEntry>,
+}
+
+/// Finds the entry for `st` on `th`. Caller must hold `__spin_lock()`.
+priv fn tls_find_locked(th: CPtr<TlsThread>, st: CPtr<TlState>): CPtr<TlsEntry> {
+    unsafe {
+        let mut cur = (*th).head
+        while !cur.is_null() {
+            if (*cur).owner_tl == st {
+                return cur
+            }
+            cur = (*cur).thread_next
+        }
+        CPtr.null()
+    }
+}
+
+/// Unlinks `entry` from both its thread list and its `ThreadLocal` list. Caller must hold `__spin_lock()`.
+priv fn tls_unlink_locked(entry: CPtr<TlsEntry>) {
+    unsafe {
+        let th = (*entry).owner_thread
+        if !(*entry).thread_prev.is_null() {
+            (*(*entry).thread_prev).thread_next = (*entry).thread_next
+        } else {
+            (*th).head = (*entry).thread_next
+        }
+        if !(*entry).thread_next.is_null() {
+            (*(*entry).thread_next).thread_prev = (*entry).thread_prev
+        }
+        let st = (*entry).owner_tl
+        if !(*entry).tl_prev.is_null() {
+            (*(*entry).tl_prev).tl_next = (*entry).tl_next
+        } else {
+            (*st).head = (*entry).tl_next
+        }
+        if !(*entry).tl_next.is_null() {
+            (*(*entry).tl_next).tl_prev = (*entry).tl_prev
+        }
+        (*entry).thread_prev = CPtr.null()
+        (*entry).thread_next = CPtr.null()
+        (*entry).tl_prev = CPtr.null()
+        (*entry).tl_next = CPtr.null()
+    }
+}
+
+/// Destroys an already-unlinked `TlsEntry`, running its dropper outside any lock.
+priv fn tls_destroy_entry(entry: CPtr<TlsEntry>) {
+    unsafe {
+        let drop_slot = ((entry as CPtr<u8>) + TlsEntry.size()) as CPtr<Option<FnOnce(): ()>>
+        let dropper = (*drop_slot).take()
+        __dealloc(entry as CPtr<u8>, TlsEntry.size() + Option<FnOnce(): ()>.size(), 8)
+        match dropper {
+            Option.Some(d) => {
+                let _ = call_once(d)
+            }
+            Option.None => {}
+        }
+    }
+}
+
+/// Drops and frees all `ThreadLocal` values belonging to the calling OS thread. Called when a Carrot-managed OS thread
+/// (`thread.spawn`, `thread.scope`, or `ThreadPool` worker) exits.
+priv fn tls_cleanup_current_thread() {
+    unsafe {
+        loop {
+            __spin_lock()
+            let th = __tls_user_get() as CPtr<TlsThread>
+            if th.is_null() {
+                __spin_unlock()
+                return
+            }
+            let entry = (*th).head
+            if entry.is_null() {
+                __tls_user_set(CPtr.null())
+                __dealloc(th as CPtr<u8>, TlsThread.size(), 8)
+                __spin_unlock()
+                return
+            }
+            tls_unlink_locked(entry)
+            __spin_unlock()
+            tls_destroy_entry(entry)
+        }
+    }
+}
+
+/// Per-thread storage for values of type `T` (spec/tasks.md, TK15). Each OS thread that accesses a `ThreadLocal<T>`
+/// gets its own independent `T` slot, initialized lazily on first use. Values never migrate between threads and are
+/// dropped when the thread exits (or when the `ThreadLocal<T>` itself is dropped).
+///
+/// On long-lived worker threads (`ThreadPool` workers and `task` scheduler workers), values persist across jobs or
+/// tasks executed on the same OS thread, enabling lock-free reuse of buffers and caches.
+///
+/// ```
+/// let tl: thread.ThreadLocal<i32> = thread.ThreadLocal.new()
+/// tl.get_or_init(|| 40)
+/// let res = tl.with(|v| {
+///     *v = *v + 2
+///     *v
+/// })
+/// assert_eq(res, 42)
+/// ```
+struct ThreadLocal<T> {
+    state: CPtr<u8>,
+}
+
+unsafe ThreadLocal<T> : Send where T: Send {}
+
+unsafe ThreadLocal<T> : Sync where T: Send {}
+
+ThreadLocal<T> {
+    /// Creates an empty `ThreadLocal<T>`. No thread has an initialized value until `get_or_init` or `with_or_init` is
+    /// called on that thread.
+    ///
+    /// ```
+    /// let tl: thread.ThreadLocal<String> = thread.ThreadLocal.new()
+    /// assert(!tl.is_initialized())
+    /// ```
+    fn new(): ThreadLocal<T> {
+        unsafe {
+            let st = __alloc(TlState.size(), 8) as CPtr<TlState>
+            (*st).head = CPtr.null()
+            ThreadLocal { state: st as CPtr<u8> }
+        }
+    }
+
+    /// Returns `true` if the calling OS thread has an initialized value in this `ThreadLocal`.
+    ///
+    /// ```
+    /// let tl: thread.ThreadLocal<i32> = thread.ThreadLocal.new()
+    /// assert(!tl.is_initialized())
+    /// tl.get_or_init(|| 1)
+    /// assert(tl.is_initialized())
+    /// ```
+    fn is_initialized(&self): bool {
+        unsafe {
+            let st = self.state as CPtr<TlState>
+            __spin_lock()
+            let th = __tls_user_get() as CPtr<TlsThread>
+            let found = !th.is_null() && !tls_find_locked(th, st).is_null()
+            __spin_unlock()
+            found
+        }
+    }
+
+    /// Initializes the calling thread's value using `init` if it is not yet initialized. `init` runs at most once per
+    /// thread (until `take` is called) and runs outside any internal lock.
+    ///
+    /// ```
+    /// let tl: thread.ThreadLocal<List<u8>> = thread.ThreadLocal.new()
+    /// tl.get_or_init(|| List<u8>.with_capacity(64))
+    /// assert(tl.is_initialized())
+    /// ```
+    fn get_or_init<F: FnOnce(): T>(&self, init: F) {
+        unsafe {
+            let st = self.state as CPtr<TlState>
+            __spin_lock()
+            let th0 = __tls_user_get() as CPtr<TlsThread>
+            if !th0.is_null() && !tls_find_locked(th0, st).is_null() {
+                __spin_unlock()
+                return
+            }
+            __spin_unlock()
+            let val: T = init()
+            let val_slot = __alloc(List<T>.size(), 8) as CPtr<List<T>>
+            init_empty_list(val_slot)
+            (*val_slot).push(val)
+            let entry = __alloc(TlsEntry.size() + Option<FnOnce(): ()>.size(), 8) as CPtr<TlsEntry>
+            (*entry).value = val_slot as CPtr<u8>
+            (*entry).in_use = 0
+            (*entry).owner_thread = CPtr.null()
+            (*entry).owner_tl = st
+            (*entry).thread_prev = CPtr.null()
+            (*entry).thread_next = CPtr.null()
+            (*entry).tl_prev = CPtr.null()
+            (*entry).tl_next = CPtr.null()
+            let drop_slot = ((entry as CPtr<u8>) + TlsEntry.size()) as CPtr<Option<FnOnce(): ()>>
+            init_none(drop_slot)
+            let dropper: FnOnce(): () = || {
+                unsafe {
+                    *val_slot = List<T>.new()
+                    __dealloc(val_slot as CPtr<u8>, List<T>.size(), 8)
+                }
+            }
+            *drop_slot = Option.Some(dropper)
+            __spin_lock()
+            let mut th = __tls_user_get() as CPtr<TlsThread>
+            if th.is_null() {
+                th = __alloc(TlsThread.size(), 8) as CPtr<TlsThread>
+                (*th).head = CPtr.null()
+                __tls_user_set(th as CPtr<u8>)
+            }
+            if !tls_find_locked(th, st).is_null() {
+                __spin_unlock()
+                tls_destroy_entry(entry)
+                return
+            }
+            (*entry).owner_thread = th
+            let old_th_head = (*th).head
+            (*entry).thread_next = old_th_head
+            if !old_th_head.is_null() {
+                (*old_th_head).thread_prev = entry
+            }
+            (*th).head = entry
+            let old_tl_head = (*st).head
+            (*entry).tl_next = old_tl_head
+            if !old_tl_head.is_null() {
+                (*old_tl_head).tl_prev = entry
+            }
+            (*st).head = entry
+            __spin_unlock()
+        }
+    }
+
+    /// Runs `f` with an exclusive view of the calling thread's value and returns its result. Panics if this thread has
+    /// not initialized the value yet, or if this `ThreadLocal` is already borrowed on the calling thread.
+    ///
+    /// ```
+    /// let tl: thread.ThreadLocal<i32> = thread.ThreadLocal.new()
+    /// tl.get_or_init(|| 10)
+    /// assert_eq(tl.with(|v| *v * 3), 30)
+    /// ```
+    fn with<R, F: FnOnce(&mut T): R>(&self, f: F): R {
+        unsafe {
+            let st = self.state as CPtr<TlState>
+            __spin_lock()
+            let th = __tls_user_get() as CPtr<TlsThread>
+            if th.is_null() {
+                __spin_unlock()
+                panic("ThreadLocal: value is not initialized on this thread")
+            }
+            let entry = tls_find_locked(th, st)
+            if entry.is_null() {
+                __spin_unlock()
+                panic("ThreadLocal: value is not initialized on this thread")
+            }
+            if (*entry).in_use != 0 {
+                __spin_unlock()
+                panic("ThreadLocal: already borrowed on this thread")
+            }
+            (*entry).in_use = 1
+            let val_slot = (*entry).value as CPtr<List<T>>
+            __spin_unlock()
+            let list_ref = &mut (*val_slot)
+            let result: R = f(&mut list_ref[0])
+            __spin_lock()
+            (*entry).in_use = 0
+            __spin_unlock()
+            result
+        }
+    }
+
+    /// Initializes the calling thread's value with `init` if needed, then runs `f` with an exclusive view of it.
+    ///
+    /// ```
+    /// let tl: thread.ThreadLocal<i32> = thread.ThreadLocal.new()
+    /// let n = tl.with_or_init(|| 5, |v| {
+    ///     *v = *v + 1
+    ///     *v
+    /// })
+    /// assert_eq(n, 6)
+    /// ```
+    fn with_or_init<I: FnOnce(): T, R, F: FnOnce(&mut T): R>(&self, init: I, f: F): R {
+        self.get_or_init(init)
+        self.with(f)
+    }
+
+    /// Like `with`, but returns `None` when the calling thread has not initialized the value yet. Panics if this
+    /// `ThreadLocal` is already borrowed on the calling thread.
+    ///
+    /// ```
+    /// let tl: thread.ThreadLocal<i32> = thread.ThreadLocal.new()
+    /// assert_eq(tl.try_with(|v| *v), Option.None)
+    /// tl.get_or_init(|| 9)
+    /// assert_eq(tl.try_with(|v| *v), Option.Some(9))
+    /// ```
+    fn try_with<R, F: FnOnce(&mut T): R>(&self, f: F): Option<R> {
+        unsafe {
+            let st = self.state as CPtr<TlState>
+            __spin_lock()
+            let th = __tls_user_get() as CPtr<TlsThread>
+            if th.is_null() {
+                __spin_unlock()
+                return Option.None
+            }
+            let entry = tls_find_locked(th, st)
+            if entry.is_null() {
+                __spin_unlock()
+                return Option.None
+            }
+            if (*entry).in_use != 0 {
+                __spin_unlock()
+                panic("ThreadLocal: already borrowed on this thread")
+            }
+            (*entry).in_use = 1
+            let val_slot = (*entry).value as CPtr<List<T>>
+            __spin_unlock()
+            let list_ref = &mut (*val_slot)
+            let result: R = f(&mut list_ref[0])
+            __spin_lock()
+            (*entry).in_use = 0
+            __spin_unlock()
+            Option.Some(result)
+        }
+    }
+
+    /// Removes and returns the calling thread's value, leaving this thread's slot uninitialized. Panics if this
+    /// `ThreadLocal` is currently borrowed on the calling thread.
+    ///
+    /// ```
+    /// let tl: thread.ThreadLocal<i32> = thread.ThreadLocal.new()
+    /// tl.get_or_init(|| 7)
+    /// assert_eq(tl.take(), Option.Some(7))
+    /// assert(!tl.is_initialized())
+    /// ```
+    fn take(&self): Option<T> {
+        unsafe {
+            let st = self.state as CPtr<TlState>
+            __spin_lock()
+            let th = __tls_user_get() as CPtr<TlsThread>
+            if th.is_null() {
+                __spin_unlock()
+                return Option.None
+            }
+            let entry = tls_find_locked(th, st)
+            if entry.is_null() {
+                __spin_unlock()
+                return Option.None
+            }
+            if (*entry).in_use != 0 {
+                __spin_unlock()
+                panic("ThreadLocal: already borrowed on this thread")
+            }
+            tls_unlink_locked(entry)
+            if (*th).head.is_null() {
+                __tls_user_set(CPtr.null())
+                __dealloc(th as CPtr<u8>, TlsThread.size(), 8)
+            }
+            __spin_unlock()
+            let val_slot = (*entry).value as CPtr<List<T>>
+            let drop_slot = ((entry as CPtr<u8>) + TlsEntry.size()) as CPtr<Option<FnOnce(): ()>>
+            let _ = (*drop_slot).take()
+            __dealloc(entry as CPtr<u8>, TlsEntry.size() + Option<FnOnce(): ()>.size(), 8)
+            let taken = (*val_slot).pop()
+            *val_slot = List<T>.new()
+            __dealloc(val_slot as CPtr<u8>, List<T>.size(), 8)
+            taken
+        }
+    }
+}
+
+ThreadLocal<T> : Drop {
+    fn drop(&mut self) {
+        unsafe {
+            let st = self.state as CPtr<TlState>
+            if st.is_null() {
+                return
+            }
+            self.state = CPtr.null()
+            loop {
+                __spin_lock()
+                let entry = (*st).head
+                if entry.is_null() {
+                    __dealloc(st as CPtr<u8>, TlState.size(), 8)
+                    __spin_unlock()
+                    return
+                }
+                let th = (*entry).owner_thread
+                tls_unlink_locked(entry)
+                let cur_th = __tls_user_get() as CPtr<TlsThread>
+                if th == cur_th && (*th).head.is_null() {
+                    __tls_user_set(CPtr.null())
+                    __dealloc(th as CPtr<u8>, TlsThread.size(), 8)
+                }
+                __spin_unlock()
+                tls_destroy_entry(entry)
+            }
+        }
     }
 }
 

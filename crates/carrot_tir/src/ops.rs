@@ -458,6 +458,9 @@ pub enum RtOp {
     /// `__tls_get() -> CPtr<u8>`, `__tls_set(p)`: the calling thread's worker slot.
     TlsGet,
     TlsSet,
+    /// `__tls_user_get() -> CPtr<u8>`, `__tls_user_set(p)`: the calling thread's user TLS table slot.
+    TlsUserGet,
+    TlsUserSet,
     /// `__global_get() -> CPtr<u8>`, `__global_set(p)`: the process-wide scheduler slot.
     GlobalGet,
     GlobalSet,
@@ -514,7 +517,7 @@ pub enum RtOp {
 
 impl RtOp {
     /// Every primitive, with the name `std` calls it by.
-    pub const ALL: [(&'static str, RtOp); 51] = [
+    pub const ALL: [(&'static str, RtOp); 53] = [
         ("__thread_start", RtOp::ThreadStart),
         ("__thread_yield", RtOp::ThreadYield),
         ("__mutex_new", RtOp::MutexNew),
@@ -533,6 +536,8 @@ impl RtOp {
         ("__ctx_free", RtOp::CtxFree),
         ("__tls_get", RtOp::TlsGet),
         ("__tls_set", RtOp::TlsSet),
+        ("__tls_user_get", RtOp::TlsUserGet),
+        ("__tls_user_set", RtOp::TlsUserSet),
         ("__global_get", RtOp::GlobalGet),
         ("__global_set", RtOp::GlobalSet),
         ("__spin_lock", RtOp::SpinLock),

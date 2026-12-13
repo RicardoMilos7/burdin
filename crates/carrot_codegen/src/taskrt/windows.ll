@@ -24,6 +24,7 @@ declare void @DeleteFiber(ptr)
 declare i32 @GetActiveProcessorCount(i16)
 
 @carrot_rt_tls_worker = internal thread_local global ptr null
+@carrot_rt_tls_user = internal thread_local global ptr null
 @carrot_rt_spin = internal global i32 0
 @carrot_rt_global = internal global ptr null
 @carrot_rt_io_global = internal global ptr null
@@ -149,6 +150,14 @@ define ptr @carrot_rt_tls_get() noinline {
 }
 define void @carrot_rt_tls_set(ptr %p) noinline {
   store volatile ptr %p, ptr @carrot_rt_tls_worker
+  ret void
+}
+define ptr @carrot_rt_tls_user_get() noinline {
+  %v = load volatile ptr, ptr @carrot_rt_tls_user
+  ret ptr %v
+}
+define void @carrot_rt_tls_user_set(ptr %p) noinline {
+  store volatile ptr %p, ptr @carrot_rt_tls_user
   ret void
 }
 define ptr @carrot_rt_global_get() {

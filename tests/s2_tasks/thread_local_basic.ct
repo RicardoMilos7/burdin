@@ -1,0 +1,95 @@
+//@ run
+//@ keep-run: exercises OS thread exit cleanup and debug leak checks across main, thread.spawn, and ThreadPool
+//> ok
+
+// ThreadLocal<T>: per-thread isolation, lazy init, drop on thread exit, and reuse on ThreadPool workers (TK15).
+
+use std.atomic.AtomicUsize
+use std.sync.Shared
+use std.thread
+use std.thread.ThreadLocal
+
+struct DropCounter {
+    drops: Shared<AtomicUsize>,
+    value: i32,
+}
+
+DropCounter : Drop {
+    fn drop(&mut self) {
+        let _ = self.drops.get().fetch_add(1)
+    }
+}
+
+fn main() {
+    // Basic main-thread operations: is_initialized, try_with, get_or_init, with, with_or_init, take.
+    let tl: ThreadLocal<i32> = ThreadLocal.new()
+    assert(!tl.is_initialized())
+    assert_eq(tl.try_with(|v| *v), Option.None)
+    tl.get_or_init(|| 10)
+    assert(tl.is_initialized())
+    // Second get_or_init does not re-run the initializer.
+    tl.get_or_init(|| 999)
+    assert_eq(tl.with(|v| *v), 10)
+    let updated = tl.with_or_init(|| 0, |v| {
+        *v = *v + 32
+        *v
+    })
+    assert_eq(updated, 42)
+    assert_eq(tl.try_with(|v| *v), Option.Some(42))
+    assert_eq(tl.take(), Option.Some(42))
+    assert(!tl.is_initialized())
+    assert_eq(tl.take(), Option.None)
+
+    // Per-thread isolation and drop-on-thread-exit before join returns.
+    let drops = Shared.new(AtomicUsize.new(0))
+    let shared_tl = Shared.new(ThreadLocal<DropCounter>.new())
+    let d1 = drops.clone()
+    let t1 = shared_tl.clone()
+    let h1 = thread.spawn(|| {
+        assert(!t1.get().is_initialized())
+        let v = t1
+            .get()
+            .with_or_init(
+                || DropCounter { drops: d1, value: 7 },
+                |c| {
+                    c.value = c.value + 1
+                    c.value
+                },
+            )
+        assert_eq(v, 8)
+        v
+    })
+    assert_eq(h1.join(), 8)
+    // The thread's TLS value must have been dropped on thread exit before join returned.
+    assert_eq(drops.get().load(), 1)
+
+    // Reuse across jobs on a 1-worker ThreadPool, and drop when the pool shuts down.
+    let pool_drops = Shared.new(AtomicUsize.new(0))
+    let buf_tl: ThreadLocal<DropCounter> = ThreadLocal.new()
+    let pool = thread.pool(1)
+    let mut items = List<i32>.new()
+    items.push(1)
+    items.push(2)
+    items.push(3)
+    let sums = pool.map(&items, |x| {
+        let pd = pool_drops.clone()
+        buf_tl.with_or_init(
+            || DropCounter { drops: pd, value: 0 },
+            |c| {
+                c.value = c.value + *x
+                c.value
+            },
+        )
+    })
+    // Single worker reused its slot across all 3 items: running sums 1, 3, 6.
+    assert_eq(sums[0], 1)
+    assert_eq(sums[1], 3)
+    assert_eq(sums[2], 6)
+    // Still alive while the worker thread is alive.
+    assert_eq(pool_drops.get().load(), 0)
+    pool.shutdown()
+    // Dropped on worker exit before shutdown returned.
+    assert_eq(pool_drops.get().load(), 1)
+
+    println("ok")
+}

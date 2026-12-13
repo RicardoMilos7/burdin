@@ -143,7 +143,7 @@ TCP sockets and their addresses. Inside a task, socket operations wait without b
 - **Tasks and threads.** Use `task.spawn` and `task.scope` to run work on the task pool, and `task.workers` to
   read the worker count. `task.spawn_with_stack` and `Scope.spawn_with_stack` set the stack reservation for one task.
   `task.yield_if_needed` gives a queued task a turn when one is ready. For blocking work, use `thread.spawn`,
-  `thread.scope`, `thread.pool` (`ThreadPool` with `submit`, `scope`, `map`, `for_each`), and
+  `thread.scope`, `thread.pool` (`ThreadPool` with `submit`, `scope`, `map`, `for_each`), `thread.ThreadLocal<T>`, and
   `thread.available_parallelism`. Both `JoinHandle` and `Thread` support `join`, `try_join`, and `join_timeout`.
   See [concurrency](/guide/concurrency/).
 - **Channels.** `Channel<T>` with `send` (which returns `Result<(), T>`), `recv`, and `select` over several channels.
