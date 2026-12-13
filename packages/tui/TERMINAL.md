@@ -38,7 +38,7 @@ usual initial state of a visible cursor and disabled input reporting. It is
 best effort if the console disconnects or refuses output. Forced termination,
 direct process exits, fatal signals and stack exhaustion can bypass cleanup.
 
-For a native Windows check, run `python tests/check_tui_panic.py --console`
+For a native Windows check, run `target/carrot_test_driver check_tui_panic --console`
 in an interactive Windows Terminal with a rebuilt driver. Keep stdin, stdout
 and stderr attached. The script compares both `GetConsoleMode` values before
 and after normal exit, early return and intentional panics in both profiles.

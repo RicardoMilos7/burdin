@@ -39,6 +39,7 @@ use checks44.check_bindgen
 use checks45.check_packages
 use checks46.check_features
 use checks47.check_watch
+use checks48.check_tui
 use checks5.check_tests
 use checks6.{check_bincode, check_cbor, check_collections, check_msgpack}
 use checks7.{check_datetime, check_dotenv, check_ini, check_log}
@@ -315,6 +316,9 @@ fn dispatch(name: str, args: &List<String>): i32 {
     }
     if name == "check_watch" {
         return check_watch(args)
+    }
+    if name == "check_tui" {
+        return check_tui(args)
     }
     if name == "gen_encoding_reference" {
         return gen_encoding_reference(args)

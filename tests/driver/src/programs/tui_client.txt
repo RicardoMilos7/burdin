@@ -1,0 +1,38 @@
+use tui.{Session, TerminalError}
+use std.task.spawn
+
+fn worker_panic(): i32 {
+    panic("session panic")
+}
+
+fn exercise(action: str): Result<(), TerminalError> {
+    let session = if action == "inline" { Session.open_inline()? } else { Session.open()? }
+    session.write("ready")?
+    if action == "second" {
+        assert(Session.open().is_err())
+    }
+    if action == "worker" {
+        let worker = spawn(|| { worker_panic() })
+        worker.join()
+    }
+    if action == "early" {
+        return Result.Err(TerminalError.Read)
+    }
+    if action == "panic" || action == "inline" {
+        panic("session panic")
+    }
+    Result.Ok(())
+}
+
+fn main() {
+    let args = env.args()
+    match exercise(args[1]) {
+        Result.Ok(_) => println("done")
+        Result.Err(TerminalError.Read) => println("early")
+        Result.Err(TerminalError.Write) => panic("setup write failed")
+        _ => panic("unexpected terminal error")
+    }
+    if args[1] == "after" {
+        panic("after drop")
+    }
+}

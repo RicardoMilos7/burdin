@@ -499,7 +499,7 @@ jobs:
         run: python3 tests/check_watch_pkg.py
       - name: Check the tui package
         if: matrix.part == 'tools-pkg'
-        run: python3 tests/check_tui.py
+        run: target/carrot_test_driver check_tui
       - name: Check the collections package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_collections
@@ -1151,7 +1151,7 @@ jobs:
         run: python3 tests/check_watch_pkg.py
       - name: Check the tui package
         if: matrix.part == 'tools-pkg'
-        run: python3 tests/check_tui.py
+        run: target/carrot_test_driver check_tui
       - name: Check the collections package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_collections
@@ -1870,7 +1870,7 @@ jobs:
         run: python tests/check_watch_pkg.py
       - name: Check the tui package
         if: matrix.part == 'tools-pkg'
-        run: python tests/check_tui.py
+        run: target/carrot_test_driver check_tui
       - name: Check the collections package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_collections

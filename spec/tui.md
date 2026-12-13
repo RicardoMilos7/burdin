@@ -105,11 +105,11 @@ The event reader handles cursor reports without discarding unrelated input.
 
 Run `target/carrot_test_driver s3_tui` and repeat with `--release` for the
 [public API cases](../tests/s3_tui/). Run
-`python3 tests/check_tui.py` for the package and integration suite. The package source tests exercise TUI1–TUI4 in
+`target/carrot_test_driver check_tui` for the package and integration suite. The package source tests exercise TUI1–TUI4 in
 debug and release. The public examples exercise implicit loading, lockfile
 pinning, the [dashboard fixture](../tests/tui/dashboard.txt), exact ANSI changes
 and redirected-stream errors. Unix pseudo-terminals additionally check raw
 mode, resize, input, task messages, timer ticks, inline output and restoration.
 
-The integration suite invokes [panic cleanup](../tests/check_tui_panic.py) and
-[native operations](../tests/check_tui_operations.py) on supported hosts.
+The integration suite invokes [panic cleanup](../carrot_test_driver check_tui_panic) and
+[native operations](../carrot_test_driver check_tui_operations) on supported hosts.
