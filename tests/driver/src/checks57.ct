@@ -1,0 +1,1423 @@
+use std.channel.{Channel, TryRecv}
+use std.fs
+use std.process
+use std.process.{Child, ChildStdin, Command, Stdio}
+use std.thread
+use std.time.{Duration, Instant, sleep}
+
+// Driver checks, batch (issue #1446): lsp (`carrot lsp` from the driver and the editor files).
+
+use harness.{
+    Checker,
+    find_carrot,
+    is_file,
+    kill_pid,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    temp_dir,
+    text_lines,
+    write_text,
+}
+use jsonvalue.{Json, JsonMember, parse_json}
+use pkgcheck.copy_all
+
+fn carrot_or_exit57(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn jget57(value: &Json, key: str): Json {
+    match value.get(key) {
+        Option.Some(v) => v,
+        Option.None => Json.Null,
+    }
+}
+
+fn jstr57(value: &Json, key: str): String {
+    match jget57(value, key).as_str() {
+        Option.Some(s) => s,
+        Option.None => String.new(),
+    }
+}
+
+fn jbool57(value: &Json, key: str): bool {
+    match jget57(value, key).as_bool() {
+        Option.Some(b) => b,
+        Option.None => false,
+    }
+}
+
+fn jmembers57(value: &Json): List<JsonMember> {
+    match *value {
+        Json.Obj(members) => members.clone(),
+        _ => List<JsonMember>.new(),
+    }
+}
+
+fn jkeys57(value: &Json): List<String> {
+    let mut keys = List<String>.new()
+    for member in jmembers57(value).iter() {
+        keys.push(member.key.clone())
+    }
+    keys
+}
+
+fn sorted57(values: &List<String>): List<String> {
+    let mut out = List<String>.new()
+    for v in values.iter() {
+        out.push(v.clone())
+    }
+    out.sort()
+    out
+}
+
+fn set_eq57(a: &List<String>, b: &List<String>): bool {
+    let sa = sorted57(a)
+    let sb = sorted57(b)
+    if sa.len() != sb.len() {
+        return false
+    }
+    for i in 0..sa.len() {
+        if sa[i].as_str() != sb[i].as_str() {
+            return false
+        }
+    }
+    true
+}
+
+fn set_minus57(a: &List<String>, b: &List<String>): List<String> {
+    let mut out = List<String>.new()
+    for item in a.iter() {
+        if !b.contains(&item) {
+            out.push(item.clone())
+        }
+    }
+    out.sort()
+    out
+}
+
+fn settings57(): List<String> {
+    List<String>.from([
+        "inlayHints.types".to_string(),
+        "inlayHints.parameterNames".to_string(),
+        "diagnostics.lints".to_string(),
+        "diagnostics.debounceMs".to_string(),
+        "formatting.enabled".to_string(),
+        "codeLens.enabled".to_string(),
+        "path".to_string(),
+        "features".to_string(),
+        "noDefaultFeatures".to_string(),
+        "allFeatures".to_string(),
+    ])
+}
+
+fn load_json57(checker: &mut Checker, root: str, path: str): Option<Json> {
+    if !is_file(path) {
+        let rel = path.get(root.len() + 1, path.len()).unwrap().to_string()
+        checker.problems.push(format("{}: could not read the file", rel))
+        return Option.None
+    }
+    match parse_json(read_text(path).as_str()) {
+        Option.Some(value) => Option.Some(value),
+        Option.None => {
+            let rel = path.get(root.len() + 1, path.len()).unwrap().to_string()
+            checker.problems.push(format("{}: invalid JSON", rel))
+            Option.None
+        }
+    }
+}
+
+fn lexer_keywords57(root: str): List<String> {
+    let source = read_text(format("{}/crates/carrot_syntax/src/token.rs", root).as_str())
+    let mut words = List<String>.new()
+    match source.find_str("pub fn keyword(") {
+        Option.Some(start) => {
+            let rest = source.get(start, source.len()).unwrap().to_string()
+            let body = match rest.find_str("_ => return None") {
+                Option.Some(end) => rest.get(0, end).unwrap().to_string(),
+                Option.None => rest,
+            }
+            let mut from: usize = 0
+            loop {
+                match body.get(from, body.len()).unwrap().find('"') {
+                    Option.Some(open_off) => {
+                        let open = from + open_off
+                        match body.get(open + 1, body.len()).unwrap().find('"') {
+                            Option.Some(close_off) => {
+                                let word = body.get(open + 1, open + 1 + close_off).unwrap().to_string()
+                                let after = body.get(open + 1 + close_off + 1, body.len()).unwrap().to_string()
+                                let mut alpha_ok = word.len() > 0
+                                for wb in word.bytes() {
+                                    if !(wb >= 65 && wb <= 90 || wb >= 97 && wb <= 122) {
+                                        alpha_ok = false
+                                    }
+                                }
+                                if after.trim_start().starts_with("=>") && alpha_ok {
+                                    if !words.contains(&word) {
+                                        words.push(word)
+                                    }
+                                }
+                                from = open + 1 + close_off + 1
+                            }
+                            Option.None => break,
+                        }
+                    }
+                    Option.None => break,
+                }
+            }
+        }
+        Option.None => {}
+    }
+    words
+}
+
+fn grammar_keywords57(checker: &mut Checker, grammar: &Json): List<String> {
+    let mut words = List<String>.new()
+    let repository = jget57(grammar, "repository")
+    let keywords = jget57(&repository, "keywords")
+    match jget57(&keywords, "patterns").as_list() {
+        Option.Some(patterns) => {
+            for pattern in patterns.iter() {
+                let match_text = jstr57(&pattern, "match")
+                let mut ok = false
+                if match_text.starts_with("\\b(") && match_text.ends_with(")\\b") && match_text.len() > 5 {
+                    ok = true
+                    let inner = match_text.get(3, match_text.len() - 3).unwrap().to_string()
+                    let mut all_alpha = inner.len() > 0
+                    for b in inner.bytes() {
+                        if !(b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 124) {
+                            all_alpha = false
+                        }
+                    }
+                    if all_alpha {
+                        for part in inner.split("|") {
+                            if !words.contains(&part.to_string()) {
+                                words.push(part.to_string())
+                            }
+                        }
+                    } else {
+                        ok = false
+                    }
+                }
+                checker.check(ok, format("grammar: keyword pattern {:?} is not `\\b(a|b)\\b`", match_text).as_str())
+            }
+        }
+        Option.None => {}
+    }
+    words
+}
+
+fn toml_value57(text: str, table: str, key: str): Option<String> {
+    let mut current = String.new()
+    let toml_lines = text_lines(text)
+    for raw_line in toml_lines.iter() {
+        let line = raw_line.trim().to_string()
+        if line.starts_with("[") && !line.starts_with("[[") {
+            current = if line.starts_with("[") && line.ends_with("]") && line.len() >= 2 {
+                line.get(1, line.len() - 1).unwrap().trim().to_string()
+            } else {
+                line
+            }
+        } else if current.as_str() == table && line.starts_with(key) {
+            let rest = line.get(key.len(), line.len()).unwrap().to_string()
+            if rest.trim_start().starts_with("=") {
+                match rest.find('=') {
+                    Option.Some(at) => return Option.Some(rest.get(at + 1, rest.len()).unwrap().trim().to_string()),
+                    Option.None => {}
+                }
+            }
+        }
+    }
+    Option.None
+}
+
+fn toml_eq57(text: str, table: str, key: str, wanted: str): bool {
+    match toml_value57(text, table, key) {
+        Option.Some(value) => value.as_str() == wanted,
+        Option.None => false,
+    }
+}
+
+fn version_like57(text: str): bool {
+    // `\d+\.\d+\.\d+` full match.
+    let mut groups = 0
+    let mut digits = 0
+    for b in text.bytes() {
+        if b >= 48 && b <= 57 {
+            digits = digits + 1
+        } else if b == 46 && digits > 0 {
+            groups = groups + 1
+            digits = 0
+        } else {
+            return false
+        }
+    }
+    groups == 2 && digits > 0
+}
+
+fn pinned_version57(text: str): bool {
+    // `"=\d+\.\d+\.\d+"` full match.
+    if !text.starts_with("\"=") || !text.ends_with("\"") {
+        return false
+    }
+    version_like57(text.get(2, text.len() - 1).unwrap())
+}
+
+fn commit_hash57(text: str): bool {
+    // `"[0-9a-f]{40}"` full match.
+    if text.len() != 42 || !text.starts_with("\"") || !text.ends_with("\"") {
+        return false
+    }
+    for b in text.get(1, 41).unwrap().bytes() {
+        if !(b >= 48 && b <= 57 || b >= 97 && b <= 102) {
+            return false
+        }
+    }
+    true
+}
+
+fn tree_sitter_keywords57(source: str): List<String> {
+    let mut words = List<String>.new()
+    match source.find_str("const KEYWORDS = [") {
+        Option.Some(start) => {
+            let rest = source.get(start, source.len()).unwrap().to_string()
+            let body = match rest.find_str("];") {
+                Option.Some(end) => rest.get(0, end).unwrap().to_string(),
+                Option.None => rest,
+            }
+            let mut from: usize = 0
+            loop {
+                match body.get(from, body.len()).unwrap().find('\'') {
+                    Option.Some(open_off) => {
+                        let open = from + open_off
+                        match body.get(open + 1, body.len()).unwrap().find('\'') {
+                            Option.Some(close_off) => {
+                                let word = body.get(open + 1, open + 1 + close_off).unwrap().to_string()
+                                let mut ok = word.len() > 0
+                                for b in word.bytes() {
+                                    if !(b >= 65 && b <= 90 || b >= 97 && b <= 122) {
+                                        ok = false
+                                    }
+                                }
+                                if ok && !words.contains(&word) {
+                                    words.push(word)
+                                }
+                                from = open + 1 + close_off + 1
+                            }
+                            Option.None => break,
+                        }
+                    }
+                    Option.None => break,
+                }
+            }
+        }
+        Option.None => {}
+    }
+    words
+}
+
+fn strip_strings57(text: str): String {
+    // Byte-wise scan (the query files are ASCII apart from quoted text).
+    let raw = text.as_bytes()
+    let mut pos: usize = 0
+    let mut result = String.new()
+    while pos < raw.len() {
+        let byte = raw[pos]
+        if byte == 34 {
+            result.push_str("\"\"")
+            pos = pos + 1
+            while pos < raw.len() {
+                let inner = raw[pos]
+                if inner == 92 {
+                    pos = pos + 2
+                    continue
+                }
+                pos = pos + 1
+                if inner == 34 {
+                    break
+                }
+            }
+        } else {
+            result.push(byte as char)
+            pos = pos + 1
+        }
+    }
+    result
+}
+
+fn find_words57(text: str, prefix: char): List<String> {
+    let mut found = List<String>.new()
+    let bytes = text.as_bytes()
+    let mut i: usize = 0
+    while i < bytes.len() {
+        if bytes[i] == prefix as u8 {
+            let mut j = i + 1
+            while j < bytes.len()
+                && (
+                    bytes[j] >= 65 && bytes[j] <= 90
+                        || bytes[j] >= 97 && bytes[j] <= 122
+                        || bytes[j] >= 48 && bytes[j] <= 57
+                        || bytes[j] == 95
+                ) {
+                j = j + 1
+            }
+            if j > i + 1 {
+                found.push(text.get(i + 1, j).unwrap().to_string())
+            }
+            i = j
+        } else {
+            i = i + 1
+        }
+    }
+    found
+}
+
+struct LspServer57 {
+    child: Child,
+    pid: i32,
+    writer: Option<ChildStdin>,
+    ch: Channel<String>,
+    pending: String,
+    eof: bool,
+    next_id: i32,
+    kept: List<Json>,
+}
+
+fn start_lsp57(carrot: str, cwd: str): LspServer57 {
+    let mut cmd = Command.new(carrot)
+    cmd.arg("lsp")
+    cmd.cwd(cwd)
+    cmd.stdin(Stdio.Piped)
+    cmd.stdout(Stdio.Piped)
+    cmd.stderr(Stdio.Null)
+    let mut child = match cmd.spawn() {
+        Result.Ok(c) => c,
+        Result.Err(e) => {
+            eprintln("could not start carrot lsp: {}", e)
+            process.exit(1)
+        }
+    }
+    let pid = child.id()
+    let writer = child.stdin()
+    let ch: Channel<String> = Channel.unbounded()
+    match child.stdout() {
+        Option.Some(out_pipe) => {
+            let ch_out = ch.clone()
+            let _handle = thread.spawn(|| {
+                loop {
+                    match out_pipe.read_chunk(65536) {
+                        Result.Ok(text) => {
+                            if text.len() == 0 {
+                                break
+                            }
+                            let _ = ch_out.send(text)
+                        }
+                        Result.Err(_) => break,
+                    }
+                }
+                let _ = ch_out.send("\u{0}".to_string())
+            })
+        }
+        Option.None => {
+            eprintln("carrot lsp has no stdout pipe")
+            process.exit(1)
+        }
+    }
+    LspServer57 {
+        child: child,
+        pid: pid,
+        writer: writer,
+        ch: ch,
+        pending: String.new(),
+        eof: false,
+        next_id: 0,
+        kept: List<Json>.new(),
+    }
+}
+
+fn parse_usize57(text: str): i64 {
+    let mut value: i64 = 0
+    let mut any_digit = false
+    for b in text.bytes() {
+        if b >= 48 && b <= 57 {
+            value = value * 10 + (b as i64) - 48
+            any_digit = true
+        }
+    }
+    if any_digit {
+        value
+    } else {
+        -1
+    }
+}
+
+fn json_escape57(text: str): String {
+    let mut out = String.new()
+    out.push('"')
+    for c in text.chars() {
+        if c == '"' {
+            out.push('\\')
+            out.push('"')
+        } else if c == '\\' {
+            out.push('\\')
+            out.push('\\')
+        } else if c == '\n' {
+            out.push('\\')
+            out.push('n')
+        } else if c == '\r' {
+            out.push('\\')
+            out.push('r')
+        } else if c == '\t' {
+            out.push('\\')
+            out.push('t')
+        } else {
+            out.push(c)
+        }
+    }
+    out.push('"')
+    out
+}
+
+fn send_raw57(server: &mut LspServer57, body: str) {
+    let frame = format("Content-Length: {}\r\n\r\n{}", body.len(), body)
+    let stream_opt = replace(&mut server.writer, Option.None)
+    match stream_opt {
+        Option.Some(stream) => {
+            let _ = stream.write(frame.as_str())
+            server.writer = Option.Some(stream)
+        }
+        Option.None => {}
+    }
+}
+
+fn read57(server: &mut LspServer57, timeout_secs: i64): Option<Json> {
+    let start = Instant.now()
+    loop {
+        match server.pending.find_str("\r\n\r\n") {
+            Option.Some(header_end) => {
+                let header = server.pending.get(0, header_end).unwrap().to_string()
+                let mut length: i64 = -1
+                for line in text_lines(header.as_str()).iter() {
+                    match line.find(':') {
+                        Option.Some(at) => {
+                            let name = line.get(0, at).unwrap().trim().to_lowercase()
+                            if name.as_str() == "content-length" {
+                                length = parse_usize57(line.get(at + 1, line.len()).unwrap().trim())
+                            }
+                        }
+                        Option.None => {}
+                    }
+                }
+                if length >= 0 {
+                    let body_start = header_end + 4
+                    let body_end = body_start + length as usize
+                    if server.pending.len() >= body_end {
+                        let body = server.pending.get(body_start, body_end).unwrap().to_string()
+                        let rest = server.pending.get(body_end, server.pending.len()).unwrap().to_string()
+                        server.pending = rest
+                        return parse_json(body.as_str())
+                    }
+                }
+            }
+            Option.None => {}
+        }
+        if server.eof {
+            return Option.None
+        }
+        let elapsed_ms = start.elapsed().as_millis() as i64
+        if elapsed_ms >= timeout_secs * 1000 {
+            return Option.None
+        }
+        match server.ch.try_recv() {
+            TryRecv.Value(chunk) => {
+                if chunk.as_str() == "\u{0}" {
+                    server.eof = true
+                } else {
+                    server.pending.push_str(chunk.as_str())
+                }
+            }
+            TryRecv.Empty => { sleep(Duration.from_millis(10)) }
+            TryRecv.Closed => { server.eof = true }
+        }
+    }
+}
+
+fn receive57(server: &mut LspServer57): Option<Json> {
+    match read57(server, 120) {
+        Option.Some(message) => {
+            let has_method = message.get("method").is_some()
+            let id_value = message.get("id")
+            if has_method {
+                match id_value {
+                    Option.Some(id) => {
+                        send_raw57(
+                            server,
+                            format("{{\"id\":{},\"result\":null,\"jsonrpc\":\"2.0\"}}", id.show()).as_str(),
+                        )
+                    }
+                    Option.None => {}
+                }
+            }
+            Option.Some(message)
+        }
+        Option.None => Option.None,
+    }
+}
+
+fn request57(server: &mut LspServer57, method: str, params_json: str): Option<Json> {
+    server.next_id = server.next_id + 1
+    let ident = server.next_id
+    send_raw57(
+        server,
+        format(
+            "{{\"id\":{},\"method\":\"{}\",\"params\":{},\"jsonrpc\":\"2.0\"}}",
+            ident,
+            method,
+            params_json,
+        ).as_str(),
+    )
+    loop {
+        match receive57(server) {
+            Option.Some(message) => {
+                let is_response = message.get("method").is_none()
+                let id_match = match message.get("id") {
+                    Option.Some(id) => match id.as_int() {
+                        Option.Some(n) => n == ident as i64,
+                        Option.None => false,
+                    }
+                    Option.None => false,
+                }
+                if is_response && id_match {
+                    return Option.Some(message)
+                }
+                server.kept.push(message)
+            }
+            Option.None => return Option.None,
+        }
+    }
+}
+
+fn notify57(server: &mut LspServer57, method: str, params_json: str) {
+    send_raw57(server, format("{{\"method\":\"{}\",\"params\":{},\"jsonrpc\":\"2.0\"}}", method, params_json).as_str())
+}
+
+// mode 0: uri match; mode 1: uri and version == 2.
+fn wait_for57(server: &mut LspServer57, method: str, uri: str, mode: i32): Option<Json> {
+    loop {
+        let mut found_at: i64 = -1
+        let mut found_params = Json.Null
+        let mut i: usize = 0
+        while i < server.kept.len() {
+            let message = server.kept[i].clone()
+            if jstr57(&message, "method").as_str() == method {
+                let params = jget57(&message, "params")
+                let uri_ok = jstr57(&params, "uri").as_str() == uri
+                let version_ok =
+                    mode == 0
+                    || match jget57(&params, "version").as_int() {
+                        Option.Some(v) => v == 2,
+                        Option.None => false,
+                    }
+                if uri_ok && version_ok {
+                    found_at = i as i64
+                    found_params = params
+                    break
+                }
+            }
+            i = i + 1
+        }
+        if found_at >= 0 {
+            let mut remaining = List<Json>.new()
+            let mut j: usize = 0
+            while j < server.kept.len() {
+                if j as i64 != found_at {
+                    remaining.push(server.kept[j].clone())
+                }
+                j = j + 1
+            }
+            server.kept = remaining
+            return Option.Some(found_params)
+        }
+        match receive57(server) {
+            Option.Some(message) => server.kept.push(message),
+            Option.None => return Option.None,
+        }
+    }
+}
+
+fn uri57(path: str): String {
+    let resolved = match fs.canonicalize(path) {
+        Result.Ok(p) => p,
+        Result.Err(_) => path.to_string(),
+    }
+    let slashed = resolved.replace("\\", "/")
+    let encoded = slashed.replace("%", "%25").replace(" ", "%20").replace("#", "%23").replace("?", "%3F")
+    let bytes = encoded.as_bytes()
+    if bytes.len() >= 2 && bytes[1] == 58 {
+        format("file:///{}", encoded)
+    } else {
+        format("file://{}", encoded)
+    }
+}
+
+fn lens_titles57(lenses: &Json): List<String> {
+    let mut titles = List<String>.new()
+    match lenses.as_list() {
+        Option.Some(items) => {
+            for lens in items.iter() {
+                titles.push(jstr57(&jget57(&lens, "command"), "title"))
+            }
+        }
+        Option.None => {}
+    }
+    titles
+}
+
+fn show_json57(value: &Json): String {
+    match *value {
+        Json.Null => "null".to_string(),
+        Json.Bool(b) => format("{}", b),
+        Json.Num(n) => n.clone(),
+        Json.Str(s) => json_escape57(s.as_str()),
+        Json.Arr(items) => {
+            let mut parts = List<String>.new()
+            for item in items.iter() {
+                parts.push(show_json57(&item))
+            }
+            format("[{}]", parts.join(","))
+        }
+        Json.Obj(members) => {
+            let mut parts = List<String>.new()
+            for member in members.iter() {
+                parts.push(format("{}:{}", json_escape57(member.key.as_str()), show_json57(&member.value)))
+            }
+            format("{{{}}}", parts.join(","))
+        }
+    }
+}
+
+fn exec_params57(command_obj: &Json): String {
+    // The lens command's full arguments object goes back as-is (the server validates its shape).
+    format(
+        "{{\"command\":{},\"arguments\":{}}}",
+        json_escape57(jstr57(command_obj, "command").as_str()).as_str(),
+        show_json57(&jget57(command_obj, "arguments")),
+    )
+}
+
+/// `check_lsp`: `carrot lsp` from the driver and the editor files (LS1, LS2, LS5, LS18-LS24).
+fn check_lsp(_args: &List<String>): i32 {
+    let root = repo_root()
+    let mut checker = Checker.new()
+    let editor = format("{}/editors/vscode", root)
+    let zed = format("{}/editors/zed", root)
+    let tree_sitter = format("{}/editors/tree-sitter-carrot", root)
+
+    // --- The editor files (LS20) ---
+    let manifest = load_json57(&mut checker, root.as_str(), format("{}/package.json", editor).as_str())
+    let grammar = load_json57(
+        &mut checker,
+        root.as_str(),
+        format("{}/syntaxes/carrot.tmLanguage.json", editor).as_str(),
+    )
+    let configuration = load_json57(
+        &mut checker,
+        root.as_str(),
+        format("{}/language-configuration.json", editor).as_str(),
+    )
+    let extension = read_text(format("{}/extension.js", editor).as_str())
+    checker.check(configuration.is_some(), "language-configuration.json does not parse")
+    match manifest {
+        Option.Some(manifest_value) => {
+            let declared = jkeys57(
+                &jget57(&jget57(&jget57(&manifest_value, "contributes"), "configuration"), "properties"),
+            )
+            let mut expected = List<String>.new()
+            for setting in settings57().iter() {
+                expected.push(format("carrot.{}", setting))
+            }
+            checker.check(
+                set_eq57(&declared, &expected),
+                format(
+                    "package.json settings {:?} are not LS5's {:?}",
+                    sorted57(&declared),
+                    sorted57(&expected),
+                ).as_str(),
+            )
+            let languages = jget57(&jget57(&manifest_value, "contributes"), "languages")
+            let mut has_ct = false
+            let mut carrot_language = Json.Null
+            match languages.as_list() {
+                Option.Some(items) => {
+                    for language in items.iter() {
+                        match jget57(&language, "extensions").as_list() {
+                            Option.Some(exts) => {
+                                for ext in exts.iter() {
+                                    match ext.as_str() {
+                                        Option.Some(text) => {
+                                            if text.as_str() == ".ct" {
+                                                has_ct = true
+                                            }
+                                        }
+                                        Option.None => {}
+                                    }
+                                }
+                            }
+                            Option.None => {}
+                        }
+                        if jstr57(&language, "id").as_str() == "carrot" {
+                            carrot_language = language.clone()
+                        }
+                    }
+                }
+                Option.None => {}
+            }
+            checker.check(has_ct, "package.json: no language for `.ct`")
+            let icon = jstr57(&manifest_value, "icon")
+            checker.check(is_file(format("{}/{}", editor, icon).as_str()), "package.json: extension icon is missing")
+            for theme in ["light", "dark"] {
+                let theme_icon = jstr57(&jget57(&carrot_language, "icon"), theme)
+                checker.check(
+                    theme_icon.len() > 0 && is_file(format("{}/{}", editor, theme_icon).as_str()),
+                    format("package.json: {} language icon is missing", theme).as_str(),
+                )
+            }
+            let mut grammar_ok = false
+            match jget57(&jget57(&manifest_value, "contributes"), "grammars").as_list() {
+                Option.Some(items) => {
+                    for g in items.iter() {
+                        if is_file(format("{}/{}", editor, jstr57(&g, "path")).as_str())
+                            && jstr57(&g, "scopeName").as_str() == "source.carrot" {
+                            grammar_ok = true
+                        }
+                    }
+                }
+                Option.None => {}
+            }
+            checker.check(grammar_ok, "package.json: the grammar is missing")
+            let mut commands = List<String>.new()
+            match jget57(&jget57(&manifest_value, "contributes"), "commands").as_list() {
+                Option.Some(items) => {
+                    for c in items.iter() {
+                        commands.push(jstr57(&c, "command"))
+                    }
+                }
+                Option.None => {}
+            }
+            let mut commands_ok = true
+            for wanted in [
+                "carrot.run",
+                "carrot.debug",
+                "carrot.searchReplace",
+                "carrot.changeSignature",
+                "carrot.moveItem",
+            ] {
+                if !commands.contains(&wanted.to_string()) {
+                    commands_ok = false
+                }
+            }
+            checker.check(commands_ok, format("package.json: the client commands are missing: {:?}", commands).as_str())
+            let dependency = jstr57(&jget57(&manifest_value, "dependencies"), "vscode-languageclient")
+            checker.check(
+                version_like57(dependency.as_str()),
+                format("vscode-languageclient is not pinned: {:?}", dependency).as_str(),
+            )
+        }
+        Option.None => {}
+    }
+    checker.check(extension.contains("args: [\"lsp\"]"), "extension.js does not start `carrot lsp`")
+    for command in ["carrot.run", "carrot.debug", "carrot.searchReplace", "carrot.changeSignature", "carrot.moveItem"] {
+        checker.check(
+            extension.contains(format("registerCommand(\"{}\"", command).as_str()),
+            format("extension.js does not implement `{}`", command).as_str(),
+        )
+    }
+    let spec_text = read_text(format("{}/spec/lsp.md", root).as_str())
+    for setting in settings57().iter() {
+        checker.check(
+            spec_text.contains(format("| `{}` |", setting).as_str()),
+            format("spec/lsp.md (LS5) does not list `{}`", setting).as_str(),
+        )
+    }
+    match grammar {
+        Option.Some(grammar_value) => {
+            let lexer = lexer_keywords57(root.as_str())
+            let ours = grammar_keywords57(&mut checker, &grammar_value)
+            checker.check(
+                lexer.len() > 30,
+                format("could not read the lexer's keywords from token.rs ({})", lexer.len()).as_str(),
+            )
+            let missing = set_minus57(&lexer, &ours)
+            let extra = set_minus57(&ours, &lexer)
+            checker.check(
+                set_eq57(&ours, &lexer),
+                format("grammar keywords differ from the lexer's: missing {:?}, extra {:?}", missing, extra).as_str(),
+            )
+        }
+        Option.None => {}
+    }
+
+    // --- The Zed extension ---
+    {
+        let manifest = read_text(format("{}/extension.toml", zed).as_str())
+        checker.check(
+            toml_eq57(manifest.as_str(), "", "id", "\"carrot\""),
+            "editors/zed/extension.toml: the id is not `carrot`",
+        )
+        checker.check(
+            toml_eq57(manifest.as_str(), "", "schema_version", "1"),
+            "editors/zed/extension.toml: schema_version is not 1",
+        )
+        checker.check(
+            toml_eq57(manifest.as_str(), "language_servers.carrot", "languages", "[\"Carrot\"]"),
+            "editors/zed/extension.toml: no `carrot` language server for the `Carrot` language",
+        )
+        let language = read_text(format("{}/languages/carrot/config.toml", zed).as_str())
+        checker.check(
+            toml_eq57(language.as_str(), "", "name", "\"Carrot\""),
+            "editors/zed: the language is not named `Carrot`",
+        )
+        checker.check(
+            toml_eq57(language.as_str(), "", "path_suffixes", "[\"ct\"]"),
+            "editors/zed: the language does not take `.ct` files",
+        )
+        let cargo = read_text(format("{}/Cargo.toml", zed).as_str())
+        checker.check(cargo.contains("\n[workspace]\n"), "editors/zed/Cargo.toml: not a workspace of its own")
+        let pin = match toml_value57(cargo.as_str(), "dependencies", "zed_extension_api") {
+            Option.Some(v) => v,
+            Option.None => String.new(),
+        }
+        checker.check(pinned_version57(pin.as_str()), format("zed_extension_api is not pinned: {:?}", pin).as_str())
+        checker.check(is_file(format("{}/Cargo.lock", zed).as_str()), "editors/zed/Cargo.lock is missing")
+        let source = read_text(format("{}/src/lib.rs", zed).as_str())
+        checker.check(
+            source.contains("const SERVER: &str = \"carrot\";"),
+            "editors/zed/src/lib.rs: the server is not `carrot`",
+        )
+        checker.check(
+            source.contains("worktree.which(SERVER)"),
+            "editors/zed/src/lib.rs: does not find `carrot` on PATH",
+        )
+        checker.check(
+            source.contains("vec![\"lsp\".to_string()]"),
+            "editors/zed/src/lib.rs: does not start `carrot lsp`",
+        )
+        checker.check(
+            source.contains("json!({{ \"carrot\":"),
+            "editors/zed/src/lib.rs: the workspace configuration is not under `carrot`",
+        )
+        checker.check(
+            toml_eq57(language.as_str(), "", "grammar", "\"carrot\""),
+            "editors/zed: the language does not use the `carrot` grammar",
+        )
+        checker.check(
+            toml_eq57(manifest.as_str(), "grammars.carrot", "path", "\"editors/tree-sitter-carrot\""),
+            "editors/zed/extension.toml: the `carrot` grammar is not editors/tree-sitter-carrot",
+        )
+        let rev = match toml_value57(manifest.as_str(), "grammars.carrot", "rev") {
+            Option.Some(v) => v,
+            Option.None => String.new(),
+        }
+        checker.check(
+            commit_hash57(rev.as_str()),
+            format("editors/zed/extension.toml: the grammar's rev is not a commit: {:?}", rev).as_str(),
+        )
+        checker.check(
+            read_text(format("{}/languages/carrot/highlights.scm", zed).as_str()).as_str() ==
+                read_text(format("{}/queries/highlights.scm", tree_sitter).as_str()).as_str(),
+            "editors/zed/languages/carrot/highlights.scm is not a copy of editors/tree-sitter-carrot/queries/highlights.scm",
+        )
+    }
+
+    // --- The tree-sitter grammar ---
+    {
+        let grammar_text = read_text(format("{}/grammar.js", tree_sitter).as_str())
+        let lexer = lexer_keywords57(root.as_str())
+        let ours = tree_sitter_keywords57(grammar_text.as_str())
+        let missing = set_minus57(&lexer, &ours)
+        let extra = set_minus57(&ours, &lexer)
+        checker.check(
+            set_eq57(&ours, &lexer),
+            format("grammar.js keywords differ from the lexer's: missing {:?}, extra {:?}", missing, extra).as_str(),
+        )
+        checker.check(
+            is_file(format("{}/src/parser.c", tree_sitter).as_str()),
+            "editors/tree-sitter-carrot/src/parser.c is missing",
+        )
+        let generated = load_json57(&mut checker, root.as_str(), format("{}/src/grammar.json", tree_sitter).as_str())
+        let nodes = load_json57(&mut checker, root.as_str(), format("{}/src/node-types.json", tree_sitter).as_str())
+        match (generated, nodes) {
+            (Option.Some(_generated_value), Option.Some(nodes_value)) => {
+                // The generated grammar's STRING token values (the Python check searches its dumps).
+                let generated_text = read_text(format("{}/src/grammar.json", tree_sitter).as_str())
+                let mut strings = List<String>.new()
+                let mut from: usize = 0
+                loop {
+                    match generated_text.get(from, generated_text.len()).unwrap().find_str("\"type\": \"STRING\"") {
+                        Option.Some(off) => {
+                            let at = from + off + "\"type\": \"STRING\"".len()
+                            match generated_text.get(at, generated_text.len()).unwrap().find_str("\"value\": \"") {
+                                Option.Some(value_off) => {
+                                    let start = at + value_off + "\"value\": \"".len()
+                                    match generated_text.get(start, generated_text.len()).unwrap().find('"') {
+                                        Option.Some(end_off) => {
+                                            let word = generated_text.get(start, start + end_off).unwrap().to_string()
+                                            if !strings.contains(&word) {
+                                                strings.push(word)
+                                            }
+                                            from = start + end_off + 1
+                                        }
+                                        Option.None => break,
+                                    }
+                                }
+                                Option.None => break,
+                            }
+                        }
+                        Option.None => break,
+                    }
+                }
+                let missing_gen = set_minus57(&lexer, &strings)
+                let all_present = missing_gen.is_empty()
+                checker.check(
+                    all_present,
+                    format(
+                        "src/grammar.json is older than grammar.js (regenerate it): missing {:?}",
+                        missing_gen,
+                    ).as_str(),
+                )
+                let mut named = List<String>.new()
+                let mut fields = List<String>.new()
+                match nodes_value.as_list() {
+                    Option.Some(items) => {
+                        for node in items.iter() {
+                            if jbool57(&node, "named") {
+                                let type_name = jstr57(&node, "type")
+                                if !named.contains(&type_name) {
+                                    named.push(type_name)
+                                }
+                            }
+                            for field_name in jkeys57(&jget57(&node, "fields")).iter() {
+                                if !fields.contains(&field_name) {
+                                    fields.push(field_name.clone())
+                                }
+                            }
+                        }
+                    }
+                    Option.None => {}
+                }
+                let mut queries = List<String>.new()
+                for dir in [format("{}/queries", tree_sitter), format("{}/languages/carrot", zed)] {
+                    match fs.read_dir(dir.as_str()) {
+                        Result.Ok(names) => {
+                            for name in names.iter() {
+                                if name.ends_with(".scm") {
+                                    queries.push(name.clone())
+                                }
+                            }
+                        }
+                        Result.Err(_) => {}
+                    }
+                }
+                queries.sort()
+                checker.check(queries.len() >= 6, format("the tree-sitter queries are missing: {:?}", queries).as_str())
+                for query_name in queries.iter() {
+                    let query_path = if is_file(format("{}/queries/{}", tree_sitter, query_name).as_str()) {
+                        format("{}/queries/{}", tree_sitter, query_name)
+                    } else {
+                        format("{}/languages/carrot/{}", zed, query_name)
+                    }
+                    let rel = query_path.get(root.len() + 1, query_path.len()).unwrap().to_string()
+                    let stripped = strip_strings57(read_text(query_path.as_str()).as_str())
+                    let mut no_comments = String.new()
+                    for line in text_lines(stripped.as_str()).iter() {
+                        match line.find(';') {
+                            Option.Some(at) => { no_comments.push_str(line.get(0, at).unwrap()) }
+                            Option.None => { no_comments.push_str(line.as_str()) }
+                        }
+                        no_comments.push('\n')
+                    }
+                    for node_name in find_words57(no_comments.as_str(), '(').iter() {
+                        checker.check(
+                            named.contains(&node_name),
+                            format("{}: no node `{}` in the grammar", rel, node_name).as_str(),
+                        )
+                    }
+                    // Fields are `name:` tokens; scan word-then-colon pairs directly.
+                    let bytes = no_comments.as_bytes()
+                    let mut i: usize = 0
+                    while i < bytes.len() {
+                        let b = bytes[i]
+                        let word_start = b >= 65 && b <= 90 || b >= 97 && b <= 122 || b >= 48 && b <= 57 || b == 95
+                        if word_start
+                            && (
+                                i == 0
+                                    || !(
+                                        bytes[i - 1] >= 65 && bytes[i - 1] <= 90
+                                            || bytes[i - 1] >= 97 && bytes[i - 1] <= 122
+                                            || bytes[i - 1] >= 48 && bytes[i - 1] <= 57
+                                            || bytes[i - 1] == 95
+                                    )
+                            ) {
+                            let mut j = i
+                            while j < bytes.len()
+                                && (
+                                    bytes[j] >= 65 && bytes[j] <= 90
+                                        || bytes[j] >= 97 && bytes[j] <= 122
+                                        || bytes[j] >= 48 && bytes[j] <= 57
+                                        || bytes[j] == 95
+                                ) {
+                                j = j + 1
+                            }
+                            if j < bytes.len() && bytes[j] == 58 {
+                                let field_name = no_comments.get(i, j).unwrap().to_string()
+                                checker.check(
+                                    fields.contains(&field_name),
+                                    format("{}: no field `{}` in the grammar", rel, field_name).as_str(),
+                                )
+                            }
+                            i = j
+                        } else {
+                            i = i + 1
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // --- The server itself ---
+    let carrot = carrot_or_exit57(root.as_str())
+    {
+        let usage = run_command(
+            carrot.as_str(),
+            &List<String>.from(["lsp".to_string(), "--bogus".to_string()]),
+            "",
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        checker.check(
+            usage.code == Option.Some(2),
+            format("`carrot lsp --bogus` exited {}, expected 2", code57(usage.code)).as_str(),
+        )
+    }
+    {
+        let fixture = format("{}/crates/carrot_lsp/tests/fixtures/geometry", root)
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let package = format("{}/geometry", work_path)
+        copy_all(fixture.as_str(), package.as_str())
+        let main_path = format("{}/src/main.ct", package)
+        let text = format("{}\n", read_text(main_path.as_str()))
+        let text_with_test = format("{}test \"fails\" {{\n    assert_eq(total(2, 2), 5)?\n}}\n", text)
+        write_text(main_path.as_str(), text_with_test.as_str())
+        let main_uri = uri57(main_path.as_str())
+
+        let mut server = start_lsp57(carrot.as_str(), work_path.as_str())
+        let init_params = format(
+            "{{\"processId\":null,\"capabilities\":{{\"window\":{{\"workDoneProgress\":true}}}},\"workspaceFolders\":[{{\"uri\":\"{}\",\"name\":\"geometry\"}}],\"initializationOptions\":{{\"path\":\"{}\",\"diagnostics\":{{\"debounceMs\":10}}}}}}",
+            main_uri.replace("/src/main.ct", ""),
+            carrot.replace("\\", "\\\\").replace("\"", "\\\""),
+        )
+        let mut alive = true
+        match request57(&mut server, "initialize", init_params.as_str()) {
+            Option.Some(initialized) => {
+                checker.check(
+                    initialized.get("result").is_some(),
+                    format("initialize failed: {:?}", initialized.show()).as_str(),
+                )
+                let announced = jget57(&initialized, "result")
+                let capabilities = jget57(&announced, "capabilities")
+                checker.check(
+                    jbool57(&capabilities, "typeDefinitionProvider"),
+                    "typeDefinitionProvider is not announced",
+                )
+                checker.check(
+                    jbool57(&jget57(&capabilities, "completionProvider"), "resolveProvider"),
+                    "completion does not resolve",
+                )
+                checker.check(
+                    jbool57(&jget57(&capabilities, "codeActionProvider"), "resolveProvider"),
+                    "code actions do not resolve",
+                )
+                checker.check(
+                    capabilities.get("documentOnTypeFormattingProvider").is_some(),
+                    "documentOnTypeFormattingProvider is not announced",
+                )
+                let rename_ops = jget57(&jget57(&capabilities, "workspace"), "fileOperations")
+                checker.check(
+                    rename_ops.get("willRename").is_some() && rename_ops.get("didRename").is_some(),
+                    format("file operations are {:?}", rename_ops.show()).as_str(),
+                )
+                let mut announced_commands = List<String>.new()
+                match jget57(&jget57(&capabilities, "executeCommandProvider"), "commands").as_list() {
+                    Option.Some(items) => {
+                        for c in items.iter() {
+                            match c.as_str() {
+                                Option.Some(text) => announced_commands.push(text),
+                                Option.None => {}
+                            }
+                        }
+                    }
+                    Option.None => {}
+                }
+                for command in ["carrot.searchReplace", "carrot.changeSignature", "carrot.moveItem"] {
+                    checker.check(
+                        announced_commands.contains(&command.to_string()),
+                        format("the command {} is not announced: {:?}", command, announced_commands).as_str(),
+                    )
+                }
+            }
+            Option.None => {
+                checker.problems.push("initialize got no answer".to_string())
+                alive = false
+            }
+        }
+        if alive {
+            notify57(&mut server, "initialized", "{{}}")
+            let broken = text_with_test.replace("let label = \"área\"", "let label: i32 = \"área\"")
+            let did_open = format(
+                "{{\"textDocument\":{{\"uri\":\"{}\",\"languageId\":\"carrot\",\"version\":1,\"text\":{}}}}}",
+                main_uri,
+                json_escape57(broken.as_str()),
+            )
+            notify57(&mut server, "textDocument/didOpen", did_open.as_str())
+            match wait_for57(&mut server, "textDocument/publishDiagnostics", main_uri.as_str(), 0) {
+                Option.Some(published) => {
+                    let mut codes = List<String>.new()
+                    match jget57(&published, "diagnostics").as_list() {
+                        Option.Some(items) => {
+                            for d in items.iter() {
+                                codes.push(jstr57(&d, "code"))
+                            }
+                        }
+                        Option.None => {}
+                    }
+                    checker.check(
+                        codes.len() == 1 && codes[0].as_str() == "E0003",
+                        format("the opened file's diagnostics are {:?}, expected ['E0003']", codes).as_str(),
+                    )
+                }
+                Option.None => {
+                    checker.problems.push("no diagnostics were published for the opened file".to_string())
+                }
+            }
+            let did_change = format(
+                "{{\"textDocument\":{{\"uri\":\"{}\",\"version\":2}},\"contentChanges\":[{{\"text\":{}}}]}}",
+                main_uri,
+                json_escape57(text_with_test.as_str()),
+            )
+            notify57(&mut server, "textDocument/didChange", did_change.as_str())
+            match wait_for57(&mut server, "textDocument/publishDiagnostics", main_uri.as_str(), 1) {
+                Option.Some(_) => {}
+                Option.None => { checker.problems.push("no version-2 diagnostics were published".to_string()) }
+            }
+
+            let mut lenses_value = Json.Null
+            let mut lenses_ok = true
+            match request57(
+                &mut server,
+                "textDocument/codeLens",
+                format("{{\"textDocument\":{{\"uri\":\"{}\"}}}}", main_uri).as_str(),
+            ) {
+                Option.Some(response) => { lenses_value = jget57(&response, "result") }
+                Option.None => {
+                    checker.problems.push("codeLens got no answer".to_string())
+                    lenses_ok = false
+                }
+            }
+            if lenses_ok {
+                let titles = lens_titles57(&lenses_value)
+                checker.check(
+                    titles.len() >= 1 && titles[0].as_str() == "▶ Run 3 tests in file",
+                    format("the lenses are {:?}", titles).as_str(),
+                )
+                let mut one_lens = Json.Null
+                let mut has_one = false
+                match lenses_value.as_list() {
+                    Option.Some(items) => {
+                        for lens in items.iter() {
+                            if !has_one && jstr57(&jget57(&lens, "command"), "command").as_str() == "carrot.runTest" {
+                                one_lens = lens.clone()
+                                has_one = true
+                            }
+                        }
+                    }
+                    Option.None => {}
+                }
+                checker.bump()
+                if !has_one {
+                    checker.problems.push("no `carrot.runTest` lens".to_string())
+                }
+                if has_one {
+                    let mut argv = List<String>.new()
+                    match jget57(&jget57(&one_lens, "command"), "arguments").as_list() {
+                        Option.Some(items) => {
+                            if !items.is_empty() {
+                                match jget57(&items[0], "argv").as_list() {
+                                    Option.Some(argv_items) => {
+                                        for a in argv_items.iter() {
+                                            match a.as_str() {
+                                                Option.Some(text) => argv.push(text),
+                                                Option.None => {}
+                                            }
+                                        }
+                                    }
+                                    Option.None => {}
+                                }
+                            }
+                        }
+                        Option.None => {}
+                    }
+                    checker.check(
+                        argv.len() >= 2
+                            && argv[0].as_str() == carrot.as_str()
+                            && argv[1].as_str() == "test"
+                            && argv.len() == 5
+                            && argv[3].as_str() == "--exact"
+                            && argv[4].as_str() == "total adds",
+                        format("the lens runs {:?}", argv).as_str(),
+                    )
+                    // execute the lens
+                    let command_obj = jget57(&one_lens, "command")
+                    let exec_params = exec_params57(&command_obj)
+                    match request57(&mut server, "workspace/executeCommand", exec_params.as_str()) {
+                        Option.Some(ran) => {
+                            let result = jget57(&ran, "result")
+                            checker.check(
+                                jget57(&result, "passed").as_int() == Option.Some(1 as i64)
+                                    && jget57(&result, "failed").as_int() == Option.Some(0 as i64),
+                                format("running `total adds` answered {:?}", ran.show()).as_str(),
+                            )
+                            let mut paths = List<String>.new()
+                            match jget57(&result, "results").as_list() {
+                                Option.Some(items) => {
+                                    for r in items.iter() {
+                                        paths.push(jstr57(&r, "path"))
+                                    }
+                                }
+                                Option.None => {}
+                            }
+                            checker.check(
+                                paths.len() == 1 && paths[0].as_str() == "total adds",
+                                format("the run's results are {:?}", result.show()).as_str(),
+                            )
+                        }
+                        Option.None => { checker.problems.push("executeCommand got no answer".to_string()) }
+                    }
+                    match request57(
+                        &mut server,
+                        "textDocument/codeLens",
+                        format("{{\"textDocument\":{{\"uri\":\"{}\"}}}}", main_uri).as_str(),
+                    ) {
+                        Option.Some(response) => {
+                            lenses_value = jget57(&response, "result")
+                            let titles2 = lens_titles57(&lenses_value)
+                            let mut any_passed = false
+                            for t in titles2.iter() {
+                                if t.starts_with("✓ passed (") {
+                                    any_passed = true
+                                }
+                            }
+                            checker.check(any_passed, format("no result lens after the run: {:?}", titles2).as_str())
+                        }
+                        Option.None => {}
+                    }
+                }
+                // Run everything through the first lens.
+                let mut has_first = false
+                let mut first_command = Json.Null
+                match lenses_value.as_list() {
+                    Option.Some(items) => {
+                        if !items.is_empty() {
+                            has_first = true
+                            first_command = jget57(&items[0], "command")
+                        }
+                    }
+                    Option.None => {}
+                }
+                if has_first {
+                    let exec_params = exec_params57(&first_command)
+                    match request57(&mut server, "workspace/executeCommand", exec_params.as_str()) {
+                        Option.Some(everything) => {
+                            let result = jget57(&everything, "result")
+                            checker.check(
+                                jget57(&result, "passed").as_int() == Option.Some(2 as i64)
+                                    && jget57(&result, "failed").as_int() == Option.Some(1 as i64),
+                                format("running the file's tests answered {:?}", everything.show()).as_str(),
+                            )
+                        }
+                        Option.None => {}
+                    }
+                    match request57(
+                        &mut server,
+                        "textDocument/codeLens",
+                        format("{{\"textDocument\":{{\"uri\":\"{}\"}}}}", main_uri).as_str(),
+                    ) {
+                        Option.Some(response) => {
+                            lenses_value = jget57(&response, "result")
+                            let titles3 = lens_titles57(&lenses_value)
+                            let mut failed_count: i64 = 0
+                            for t in titles3.iter() {
+                                if t.starts_with("✗ failed") {
+                                    failed_count = failed_count + 1
+                                }
+                            }
+                            checker.check(
+                                failed_count == 1,
+                                format("the failing test has no `✗ failed` lens: {:?}", titles3).as_str(),
+                            )
+                        }
+                        Option.None => {}
+                    }
+                }
+            }
+            // shutdown + exit
+            match request57(&mut server, "shutdown", "null") {
+                Option.Some(_) => {}
+                Option.None => {}
+            }
+            notify57(&mut server, "exit", "null")
+            server.writer = Option.None
+            let mut exit_code: i64 = -1
+            match server.child.wait() {
+                Result.Ok(status) => {
+                    exit_code = match status.code() {
+                        Option.Some(c) => c as i64,
+                        Option.None => -1,
+                    }
+                }
+                Result.Err(_) => {}
+            }
+            checker.check(
+                exit_code == 0,
+                format("`carrot lsp` exited {} after shutdown and exit, expected 0", exit_code).as_str(),
+            )
+        }
+        if alive {
+            kill_pid(server.pid)
+            let _ = server.child.wait()
+        }
+    }
+
+    println("Checked `carrot lsp` and the editor files ({} checks)", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+fn code57(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}

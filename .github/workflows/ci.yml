@@ -607,7 +607,7 @@ jobs:
       # editor files (spec/lsp.md, LS19-LS20). The JSON-RPC integration tests run in `cargo test --workspace`.
       - name: Check carrot lsp
         if: matrix.part == 'tools-run'
-        run: python3 tests/check_lsp.py
+        run: target/carrot_test_driver check_lsp
 
       # The debugger integration (issue #565): the panic hook, the symbolized frames, the embedded gdb printers,
       # the lldb formatters, the Natvis file, and `carrot debug` (spec/debug.md, DBG1-DBG10). gdb and lldb are
@@ -1254,7 +1254,7 @@ jobs:
       # editor files (spec/lsp.md, LS19-LS20). The JSON-RPC integration tests run in `cargo test --workspace`.
       - name: Check carrot lsp
         if: matrix.part == 'tools-run'
-        run: python3 tests/check_lsp.py
+        run: target/carrot_test_driver check_lsp
 
       # The debugger integration (issue #565): the panic hook, the symbolized frames, the embedded gdb printers,
       # the lldb formatters, the Natvis file, and `carrot debug` (spec/debug.md, DBG1-DBG10). gdb and lldb are
@@ -1973,7 +1973,7 @@ jobs:
       # editor files (spec/lsp.md, LS19-LS20). The JSON-RPC integration tests run in `cargo test --workspace`.
       - name: Check carrot lsp
         if: matrix.part == 'tools-run'
-        run: python tests/check_lsp.py
+        run: target/carrot_test_driver check_lsp
 
       # The debugger integration (issue #565): the panic hook, the symbolized frames, the embedded gdb printers,
       # the lldb formatters, the Natvis file, and `carrot debug` (spec/debug.md, DBG1-DBG10). gdb and lldb are

@@ -49,6 +49,7 @@ use checks53.check_dap
 use checks54.check_debug_info
 use checks55.check_debug_printers
 use checks56.check_http
+use checks57.check_lsp
 use checks6.{check_bincode, check_cbor, check_collections, check_msgpack}
 use checks7.{check_datetime, check_dotenv, check_ini, check_log}
 use checks8.{check_charset, check_rand, check_tempfile, check_uuid}
@@ -368,6 +369,9 @@ fn dispatch(name: str, args: &List<String>): i32 {
     }
     if name == "check_http" {
         return check_http(args)
+    }
+    if name == "check_lsp" {
+        return check_lsp(args)
     }
     eprintln("unknown check: {}", name)
     let script = format("{}/tests/{}.py", repo_root(), name)

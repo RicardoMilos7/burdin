@@ -2,7 +2,7 @@
 
 Every editor talks to the same language server, `carrot lsp` ([`spec/lsp.md`](../spec/lsp.md)): it speaks the Language
 Server Protocol over standard input and output, so any editor with an LSP client can use it. This directory has the VS
-Code extension, the Zed extension, and the configuration for Neovim and Helix. `tests/check_lsp.py` checks the files
+Code extension, the Zed extension, and the configuration for Neovim and Helix. `carrot_test_driver check_lsp` checks the files
 here (LS20); using them in an editor is the manual checklist in `spec/lsp.md`.
 
 ## Settings
@@ -103,7 +103,7 @@ npx tree-sitter-cli@0.26.13 generate --abi 14    # regenerates src/
 npx tree-sitter-cli@0.26.13 test                 # test/corpus (trees) and test/highlight (highlight assertions)
 ```
 
-then copy `queries/highlights.scm` to `zed/languages/carrot/`. `tests/check_lsp.py` checks that the grammar's keywords
+then copy `queries/highlights.scm` to `zed/languages/carrot/`. `carrot_test_driver check_lsp` checks that the grammar's keywords
 are the lexer's, that `src/` is not older than them, that every node and field the queries name exists, and that the two
 copies of `highlights.scm` agree.
 

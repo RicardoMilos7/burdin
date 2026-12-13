@@ -195,7 +195,7 @@ python3 tests/check_toolchain.py         check the toolchain manager and the `ca
 python3 tests/check_check.py             check `carrot check`: fixtures and goldens, equivalence with a build over the conformance suite, no codegen
 target/carrot_test_driver check_inspect           check `carrot expand` (goldens, and every m17/m19/m20/m21 expansion re-checked and run), `--emit`, `carrot asm`, `carrot bloat`, `check --print-instances`
 target/carrot_test_driver check_bench             check `carrot bench`: measurement, statistics, formats, selection, baselines, and `--profile-time`
-python3 tests/check_lsp.py               check `carrot lsp`: the driver's server, a test run through a lens, and the editor files
+target/carrot_test_driver check_lsp               check `carrot lsp`: the driver's server, a test run through a lens, and the editor files
 target/carrot_test_driver check_repl              check `carrot repl`: the golden sessions, :ir, and :compile
 target/carrot_test_driver check_scripts           check single-file scripts: the shebang, the inline manifest, and the cache
 target/carrot_test_driver check_watch             check `carrot watch`: reruns on edits, ignored files, `run` restarts, changed-modules-first `test`
