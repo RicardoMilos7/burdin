@@ -296,6 +296,8 @@ def test_run(case: Case, carrot: str, release: bool, timeout: int):
         command.append(f"--sanitize={SANITIZE}")
     for lib in libs:
         command.extend(["--link-lib", os.fsdecode(lib)])
+    if case.rel == "m11_llvm/llvm_return_42.ct":
+        command.append("-v")
     command.append("--")
     command.extend(part.decode("utf-8", "surrogateescape") for part in args.split())
 
