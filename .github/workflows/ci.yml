@@ -496,7 +496,7 @@ jobs:
       # The `watch` official package (issue #592): inotify, kqueue, ReadDirectoryChangesW, polling, debouncing, and rename pairing.
       - name: Check the watch package
         if: matrix.part == 'tools-pkg'
-        run: python3 tests/check_watch_pkg.py
+        run: target/carrot_test_driver check_watch_pkg
       - name: Check the tui package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_tui
@@ -1148,7 +1148,7 @@ jobs:
       # The `watch` official package (issue #592): inotify, kqueue, ReadDirectoryChangesW, polling, debouncing, and rename pairing.
       - name: Check the watch package
         if: matrix.part == 'tools-pkg'
-        run: python3 tests/check_watch_pkg.py
+        run: target/carrot_test_driver check_watch_pkg
       - name: Check the tui package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_tui
@@ -1867,7 +1867,7 @@ jobs:
       # The `watch` official package (issue #592): inotify, kqueue, ReadDirectoryChangesW, polling, debouncing, and rename pairing.
       - name: Check the watch package
         if: matrix.part == 'tools-pkg'
-        run: python tests/check_watch_pkg.py
+        run: target/carrot_test_driver check_watch_pkg
       - name: Check the tui package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_tui

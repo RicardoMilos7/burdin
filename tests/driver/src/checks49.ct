@@ -1,0 +1,127 @@
+use std.fs
+use std.process
+
+// Driver checks, batch (issue #1446): watch_pkg (the `watch` official package).
+
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    is_file,
+    platform_name,
+    read_text,
+    repo_root,
+    run_command,
+    strip_cr,
+    temp_dir,
+    write_text,
+}
+
+fn carrot_or_exit49(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code49(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn out49(result: &ProcOut): String {
+    strip_cr(result.stdout.as_str())
+}
+
+fn err49(result: &ProcOut): String {
+    strip_cr(result.stderr.as_str())
+}
+
+/// `check_watch_pkg`: the `watch` official package's tests and the fixture-driven conformance driver.
+fn check_watch_pkg(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit49(root.as_str())
+    let mut checker = Checker.new()
+    let no_envs = List<String>.new()
+    let pkg = format("{}/packages/watch", root)
+
+    for profile in ["debug", "release"] {
+        let mut args = List<String>.from(["test".to_string(), pkg.clone()])
+        if profile.as_str() == "release" {
+            args.push("--release".to_string())
+        }
+        let tested = run_command(carrot.as_str(), &args, root.as_str(), &no_envs, "", 1800)
+        checker.check(
+            tested.code == Option.Some(0),
+            format("carrot test packages/watch ({}) failed:\n{}\n{}", profile, out49(&tested), err49(&tested)).as_str(),
+        )
+    }
+
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    write_text(
+        format("{}/carrot.toml", work_path).as_str(),
+        "[package]\nname = \"watch_check\"\nversion = \"0.1.0\"\nedition = \"2027\"\n",
+    )
+    let _ = fs.create_dir_all(format("{}/src", work_path).as_str())
+    let program: str = embed("programs/watch_pkg_program.txt")
+    write_text(format("{}/src/main.ct", work_path).as_str(), program)
+
+    let exe = format("{}/watch_check{}", work_path, if platform_name().as_str() == "windows" { ".exe" } else { "" })
+    let built = run_command(
+        carrot.as_str(),
+        &List<String>.from(["build".to_string(), work_path.clone(), "-o".to_string(), exe.clone()]),
+        work_path.as_str(),
+        &no_envs,
+        "",
+        1800,
+    )
+    checker.check(
+        built.code == Option.Some(0),
+        format("conformance driver build failed:\n{}\n{}", out49(&built), err49(&built)).as_str(),
+    )
+
+    let lock_path = format("{}/carrot.lock", work_path)
+    checker.check(is_file(lock_path.as_str()), "carrot.lock was not created")
+    if is_file(lock_path.as_str()) {
+        let lock_text = read_text(lock_path.as_str())
+        checker.check(lock_text.contains("name = \"watch\""), "carrot.lock missing watch entry")
+        checker.check(lock_text.contains("source = \"official\""), "carrot.lock missing source = official")
+    }
+
+    checker.check(is_file(exe.as_str()), format("conformance binary not produced at {}", exe).as_str())
+    if is_file(exe.as_str()) {
+        let mode_args = [
+            ("debounce", format("{}/tests/watch_pkg/debounce_cases.txt", root)),
+            ("rename", format("{}/tests/watch_pkg/rename_cases.txt", root)),
+            ("live", format("{}/live_watch_dir", work_path)),
+        ]
+        for (mode, fixture) in mode_args.iter() {
+            let ran = run_command(
+                exe.as_str(),
+                &List<String>.from([mode.to_string(), fixture.clone()]),
+                work_path.as_str(),
+                &no_envs,
+                "",
+                1800,
+            )
+            checker.check(
+                ran.code == Option.Some(0) && out49(&ran).contains(format("ok {}", mode).as_str()),
+                format("conformance mode {} failed:\nstdout={}\nstderr={}", mode, out49(&ran), err49(&ran)).as_str(),
+            )
+        }
+    }
+
+    if !checker.problems.is_empty() {
+        for problem in checker.problems.iter() {
+            eprintln("FAIL: {}", problem)
+        }
+        return 1
+    }
+    println("check_watch_pkg: {} checks passed", checker.checks)
+    0
+}
