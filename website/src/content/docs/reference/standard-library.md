@@ -144,8 +144,10 @@ TCP sockets and their addresses. Inside a task, socket operations wait without b
   `thread.available_parallelism` manage OS threads for blocking work. Both `JoinHandle` and `Thread` support `join`,
   `try_join`, and `join_timeout`.
 - **Channels.** `Channel<T>` with `send` (which returns `Result<(), T>`), `recv`, and `select` over several channels.
-- **Parallel iteration.** `par_iter()` and related methods on a list run a `map`, `filter`, or `fold` pipeline on the
-  task pool. See [concurrency](/guide/concurrency/).
+- **Parallel iteration.** `par_iter()`, `par_iter_mut()`, `par_into_iter()`, `par_range()`, and `par_producer()` start
+  pipelines on the task pool. Use `on_threads(workers)` for blocking work. Pipelines support `flat_map`, fallible
+  consumers, and `collect_into()` for `Map` and `Set`. Lists also have stable `par_sort`, `par_sort_by`, and
+  `par_sort_by_key` methods. See [parallel iteration](/guide/concurrency/#parallel-iteration).
 - **Shared state.** `Send` and `Sync`, atomics, `Mutex<T>`, `RwLock<T>`, and `Shared<T>`.
 
 ## Serialization

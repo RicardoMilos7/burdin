@@ -211,15 +211,60 @@ fn main() {
 }
 ```
 
-`fold` takes three arguments: the starting value, the step for one item, and the way to combine two partial results. The
-sources are `par_iter()` (items by reference), `par_iter_mut()`, `par_into_iter()` (items by value), and
-`par_range(start, end)`. The adapters are `map`, `filter`, `filter_map`, `enumerate`, `take`, and `skip`. The consumers are
-`for_each`, `count`, `fold`, `any`, and `all`, and `reduce`, `find`, `min_by`, `max_by`, and `collect` on a pipeline of
-owned items.
+`fold` takes the starting value, the step for one item, and the way to combine two partial results. The closures in a
+pipeline must be `Fn + Send + Sync`, so captures must be safe to share. The task backend splits ranges recursively and
+lets idle workers steal waiting halves. A pipeline over shared references can use `map` to produce owned items for
+`collect`, `find`, `reduce`, and the minimum and maximum consumers.
 
-Only a pipeline you write runs in parallel. A `for` loop and a sequential iterator chain are not changed. The closures of
-a pipeline must be `Sync`, so they may capture only values that are safe to share. `flat_map`, `rev`, `par_sort`, and
-collecting into a `Set` or `Map` are not part of this first version.
+### Blocking and fallible work
+
+Use `on_threads(workers)` for blocking work such as reading files. It runs the whole pipeline on up to that many scoped
+OS threads, with blocking calls running inline on those threads. The caller waits for the workers to finish.
+Use `try_map(f).try_collect()` to collect successes or return the first error in source order. `try_for_each(f)` has
+the same error rule for a closure returning `Result<(), E>`. Later items may already have run by the time an error is
+returned. Use `parallel.try_collect(&pipeline)` when the results come from another adapter or directly from a source.
+A panic aborts the process.
+
+```carrot
+fn checked_double(x: i64): Result<i64, i64> {
+    if x < 0 {
+        return Result.Err(x)
+    }
+    Result.Ok(x * 2)
+}
+
+fn main() {
+    let values = par_range(0, 100).on_threads(4).try_map(checked_double).try_collect().unwrap()
+    println("{values[99]}")
+}
+```
+
+### Expanding, collecting, and sorting
+
+`flat_map(f)` expands an item to a `List`. Ordered consumers preserve both the source order and the order inside each
+list. Use a typed binding with `collect_into()` to collect pairs into a `Map` or values into a `Set`. A map retains the
+last value for each equal key. A set retains the first equal item.
+
+```carrot
+fn main() {
+    let by_remainder: Map<i64, i64> = par_range(0, 100).map(|x| (x % 10, x)).collect_into()
+    let mut values = par_range(0, 100).map(|x| -x).collect()
+    values.par_sort()
+    let zero = 0 as i64
+    println("{by_remainder.get(&zero).unwrap()}, {values[0]}")
+}
+```
+
+`par_sort_by(compare)` and `par_sort_by_key(key)` also sort lists in place. All parallel sorts preserve the input order
+of equal elements. `collect_sorted_by(compare)` collects owned pipeline items and then sorts them on the task scheduler.
+
+### Streaming sources
+
+Implement `Producer<T>` and pass the producer to `par_producer<T, P>(producer)` to start a pipeline without building an
+input list. Implement `next_batch(&mut self, max: usize): List<T>` to return up to `max` items in production order.
+Return an empty list at the end. Workers take turns pulling batches, then process them in parallel outside the lock.
+Ordered consumers merge in production order. A streaming pipeline gets one pass through its source and supports
+adapters such as `map`, `filter`, and `flat_map`. Indexed adapters such as `enumerate` require an indexed source.
 
 ## What the compiler checks
 

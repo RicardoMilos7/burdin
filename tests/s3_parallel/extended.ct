@@ -1,0 +1,126 @@
+//@ carrot-test passed=6 failed=0
+
+struct TestProducer {
+    next: i64,
+    end: i64,
+}
+
+TestProducer : Producer<i64> {
+    fn next_batch(&mut self, max: usize): List<i64> {
+        let mut batch = List<i64>.new()
+        while self.next < self.end && batch.len() < max && batch.len() < 7 {
+            batch.push(self.next)
+            self.next = self.next + 1
+        }
+        batch
+    }
+}
+
+test "producer batches and flat map keep source order" {
+    let items = par_producer<i64, TestProducer>(TestProducer { next: 0, end: 777 })
+        .flat_map(|x| {
+            let mut row = List<i64>.new()
+            if x % 2 == 0 {
+                row.push(x)
+                row.push(-x)
+            }
+            row
+        })
+        .map(|x| x + 1)
+        .collect()
+    assert_eq(items.len(), 778)?
+    for i in 0 as usize..389 {
+        assert_eq(items[2 * i], 2 * i as i64 + 1)?
+        assert_eq(items[2 * i + 1], 1 - 2 * i as i64)?
+    }
+    let words = par_range(0, 257).map(|x| x.to_string()).collect()
+    let expanded = words
+        .par_iter()
+        .flat_map(|word| {
+            let mut row = List<String>.new()
+            row.push((*word).clone())
+            row.push(format("{word}!"))
+            row
+        })
+        .collect()
+    assert_eq(expanded.len(), 514)?
+    assert_eq(expanded[513], String.from("256!"))?
+}
+
+test "a streaming search stops pulling new batches" {
+    let stream = par_producer<i64, TestProducer>(TestProducer { next: 0, end: i64.MAX }).on_threads(2)
+    assert_eq(stream.find(|x| *x == 5 || *x == 40), Option.Some(5))?
+    assert_eq(stream.count(), 0)?
+}
+
+fn checked(x: i64): Result<i64, i64> {
+    if x == 65 || x == 399 {
+        return Result.Err(x)
+    }
+    Result.Ok(x * 2)
+}
+
+test "fallible consumers return the earliest error" {
+    let failed = par_range(0, 1000).try_map(checked).try_collect()
+    assert_eq(failed, Result.Err(65))?
+    let each = par_range(0, 1000).try_for_each(|x|: Result<(), i64> {
+        let _ = checked(x)?
+        Result.Ok(())
+    })
+    assert_eq(each, Result.Err(65))?
+    let ok = par_range(0, 10).try_map(checked).try_collect().unwrap()
+    assert_eq(ok[9], 18)?
+    assert_eq(par_range(0, 0).try_map(checked).try_collect().unwrap().len(), 0)?
+    let later = AtomicBool.new(false)
+    let ordered = par_range(0, 1000).on_threads(2).try_for_each(|x|: Result<(), i64> {
+            if x == 399 {
+                later.store(true)
+                return Result.Err(x)
+            }
+            if x == 65 {
+                while !later.load() {
+                    thread.yield_now()
+                }
+                return Result.Err(x)
+            }
+            Result.Ok(())
+        })
+    assert_eq(ordered, Result.Err(65))?
+}
+
+test "map and set collection merge chunk tables" {
+    let pairs = par_range(0, 1000).map(|x| (x % 7, x))
+    let map: Map<i64, i64> = pairs.collect_into()
+    let set: Set<i64> = par_range(0, 1000).map(|x| x % 7).collect_into()
+    assert_eq(map.len(), 7)?
+    assert_eq(set.len(), 7)?
+    let zero: i64 = 0
+    assert_eq(*map.get(&zero).unwrap(), 994)?
+    assert(set.contains(&zero))?
+}
+
+test "parallel sort keeps equal elements in input order" {
+    let mut pairs = par_range(0, 1001).map(|x| (x % 7, x.to_string())).collect()
+    let mut expected = pairs.clone()
+    expected.sort_by_key(|x| x.0)
+    pairs.par_sort_by_key(|x| x.0)
+    assert_eq(pairs, expected)?
+    let mut numbers = par_range(0, 1001).map(|x| -x).collect()
+    let mut ascending = numbers.clone()
+    ascending.sort()
+    numbers.par_sort()
+    assert_eq(numbers, ascending)?
+    let ordered = par_range(0, 1001).map(|x| -x).collect_sorted_by(|a, b| (*a).cmp(&*b))
+    assert_eq(ordered, ascending)?
+}
+
+test "thread and recursive task results agree" {
+    let thread_items = par_range(0, 4099).on_threads(3).map(|x| x * 2).collect()
+    let task_items = par_range(0, 4099).map(|x| x * 2).collect()
+    assert_eq(thread_items, task_items)?
+    assert_eq(task_items.len(), 4099)?
+    let indexed = par_range(0, 4099).on_threads(3).map(|x| x * 2).skip(4096).collect()
+    assert_eq(indexed, [8192 as i64, 8194, 8196].into_iter().collect())?
+    let nested = par_range(0, 257).map(|x| par_range(0, 129).reduce(|| 0, |a, b| a + b) + x)
+    assert_eq(nested.find(|x| *x > 8300), Option.Some(8301))?
+}

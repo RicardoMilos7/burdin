@@ -45,7 +45,8 @@ tests/
   s3_bench/            stage 3: `bench` blocks, `black_box`, and `carrot bench` (spec/bench.md)
   s3_parallel/         stage 3: parallel iteration in `std.parallel` (`spec/parallel.md`): ordered pipelines, owned and
                        borrowed sources, `par_iter_mut`, nested pipelines, stress, `Send`/`Sync` and compile-time evaluation errors,
-                       a panic abort, a leak check under `carrot test`, and the scaling bench
+                       a panic abort, a leak check under `carrot test`, the scaling bench, stable parallel sort, scoped OS
+                       threads, streaming producers, expansion, fallible consumers, and map/set collection
   s3_scripts/          stage 3: the shebang line of a single-file script and its inline dependency manifest
   s3_serialize/        stage 3: the serialization framework's data model, error paths, test format, and the
                        `Serialize`/`Deserialize` derives (spec/serialization.md); the format packages' own cases are

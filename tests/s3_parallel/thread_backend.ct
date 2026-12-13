@@ -1,0 +1,27 @@
+//@ run
+//> threaded read: [2, 4, 6]
+//> threaded mutation: [2, 5, 8]
+
+fn main(): Result<()> {
+    task.set_workers(1)
+    let input: List<u8> = [2 as u8, 4, 6].into_iter().collect()
+    fs.write("parallel-input", input.as_slice())?
+    let task = task.spawn(|| {
+        let positions: List<usize> = [0 as usize, 1, 2].into_iter().collect()
+        positions
+            .par_iter()
+            .on_threads(1)
+            .map(|position| {
+                let i = *position
+                let bytes = fs.read("parallel-input").unwrap()
+                // This needs the sole scheduler worker while the caller waits for the thread scope.
+                task.spawn(|| bytes[i]).join()
+            })
+            .collect()
+    })
+    let mut result = task.join()
+    println("threaded read: {result:?}")
+    result.par_iter_mut().on_threads(2).for_each_indexed(|i, value| { *value = *value + i as u8 })
+    println("threaded mutation: {result:?}")
+    Result.Ok(())
+}

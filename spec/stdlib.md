@@ -2115,6 +2115,11 @@ stage 1 (issue #481).
 
 ### Sorting with a comparator (issue #418)
 
+`List<T>.par_sort()`, `par_sort_by(compare)`, and `par_sort_by_key(key)` are stable parallel variants for
+`T: Send`. They sort on the task scheduler and accept shared `Fn + Send + Sync` closures. See
+[PR17](parallel.md#pr17-stable-parallel-sorting-1433) for splitting and ordering.
+
+
 `List.sort` (compiler-implemented) sorts ascending and needs a derived `Ord`. `std.sort` declares extension methods on
 `List<T>` that sort in place without cloning elements, so each element is dropped once with the list. `sort_by`,
 `sort_by_key`, and `sort_by_cached_key` are stable (elements that compare equal keep their relative order): `sort_by`
