@@ -34,6 +34,12 @@
 	--carrot-code-bg: #332630;
 	--carrot-button-bg: #ffb478;
 	--carrot-button-fg: #281e27;
+	--carrot-window-title-bg: #42313a;
+	--carrot-window-title-fg: #fff7ef;
+	--carrot-window-run-bg: #231922;
+	--carrot-window-run-fg: #ffe9dc;
+	--carrot-window-run-cmd: #9fe3ca;
+	--carrot-window-border: #58414a;
 }
 
 :root[data-theme='light'] {
@@ -61,6 +67,12 @@
 	--carrot-code-bg: #ffebd8;
 	--carrot-button-bg: #953808;
 	--carrot-button-fg: #fff3e6;
+	--carrot-window-title-bg: #f5d5b8;
+	--carrot-window-title-fg: #34212e;
+	--carrot-window-run-bg: #fff8f0;
+	--carrot-window-run-fg: #34212e;
+	--carrot-window-run-cmd: #185b49;
+	--carrot-window-border: #d9ab89;
 }
 
 * {
@@ -306,21 +318,25 @@ input {
 	box-shadow: 7px 8px 0 var(--sl-color-gray-6);
 }
 .window figcaption {
-	background: #432934;
-	color: #fff3e6;
+	background: var(--carrot-window-title-bg);
+	color: var(--carrot-window-title-fg);
 	padding: 0.8rem 1.5rem;
-	border-bottom: 2px solid #34212e;
+	border-bottom: 1px solid var(--carrot-window-border);
+	border-radius: 0;
 }
 .run {
 	padding: 1.1rem 1.5rem;
-	background: #332630;
-	color: #fff3e6;
+	background: var(--carrot-window-run-bg);
+	color: var(--carrot-window-run-fg);
+	border-top: 1px solid var(--carrot-window-border);
 }
 .run code {
-	color: #9fe3ca;
+	color: var(--carrot-window-run-cmd);
 }
 .run pre {
 	margin: 0.3rem 0 0;
+	overflow-x: auto;
+	max-width: 100%;
 }
 .learn {
 	background: var(--sl-color-gray-7);
@@ -401,6 +417,8 @@ figcaption + pre {
 .astro-code {
 	padding: 1.35rem;
 	border-radius: 0.8rem;
+	overflow-x: auto;
+	max-width: 100%;
 }
 [data-theme='dark'] .astro-code,
 [data-theme='dark'] .astro-code span {
@@ -607,7 +625,7 @@ blockquote,
 		width: min(100%, 36rem);
 	}
 	.intro h1 {
-		font-size: clamp(5rem, 20vw, 8rem);
+		font-size: clamp(3.2rem, 15vw, 7.5rem);
 	}
 	.intro p {
 		font-size: 1.5rem;
@@ -633,11 +651,15 @@ blockquote,
 	}
 	.window pre,
 	.window code {
-		font-size: clamp(0.61rem, 2.85vw, 0.88rem);
+		font-size: 0.82rem;
 	}
 	.astro-code,
 	.run {
 		padding: 1rem;
+	}
+	.chapters a,
+	.contents a {
+		padding: 0.5rem 0.75rem;
 	}
 	article ol,
 	article ul {

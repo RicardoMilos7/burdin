@@ -301,11 +301,23 @@ fn List<T>.sort_by<F: FnMut(&T, &T): Ordering>(&mut self, f: F) {
 }
 
 /// Sorts a list in parallel by its natural order. Equal elements retain their input order.
+///
+/// ```
+/// let mut xs = [3, 1, 2].to_list()
+/// xs.par_sort()
+/// assert_eq(xs, [1, 2, 3].to_list())
+/// ```
 fn List<T>.par_sort(&mut self) where T: Ord + Send {
     self.par_sort_by(|a, b| a.cmp(&*b))
 }
 
 /// Sorts a list in parallel with a shared comparator. Equal elements retain their input order.
+///
+/// ```
+/// let mut xs = [1, 3, 2].to_list()
+/// xs.par_sort_by(|a, b| b.cmp(a))
+/// assert_eq(xs, [3, 2, 1].to_list())
+/// ```
 fn List<T>.par_sort_by<F: Fn(&T, &T): Ordering + Send + Sync>(&mut self, f: F) where T: Send {
     let len = self.len()
     let workers = task.workers()
@@ -320,6 +332,12 @@ fn List<T>.par_sort_by<F: Fn(&T, &T): Ordering + Send + Sync>(&mut self, f: F) w
 }
 
 /// Sorts a list in parallel by an `Ord` key, preserving the input order of equal keys.
+///
+/// ```
+/// let mut xs = [-3, 1, -2].to_list()
+/// xs.par_sort_by_key(|x| if *x < 0 { -*x } else { *x })
+/// assert_eq(xs, [1, -2, -3].to_list())
+/// ```
 fn List<T>.par_sort_by_key<K: Ord, F: Fn(&T): K + Send + Sync>(&mut self, key: F) where T: Send {
     self.par_sort_by(|a, b| key(a).cmp(&key(b)))
 }

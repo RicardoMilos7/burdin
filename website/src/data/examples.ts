@@ -20,6 +20,16 @@ import wordOutput from '../../examples/word-count.out?raw';
 import wordInput from '../../examples/word-count.in?raw';
 import tasksSource from '../../examples/tasks-and-channels.ct?raw';
 import tasksOutput from '../../examples/tasks-and-channels.out?raw';
+import jsonConfigSource from '../../examples/json-config.ct?raw';
+import jsonConfigOutput from '../../examples/json-config.out?raw';
+import selectSource from '../../examples/select-and-threads.ct?raw';
+import selectOutput from '../../examples/select-and-threads.out?raw';
+import cInteropSource from '../../examples/c-interop.ct?raw';
+import cInteropOutput from '../../examples/c-interop.out?raw';
+import cliArgsSource from '../../examples/cli-args.ct?raw';
+import cliArgsOutput from '../../examples/cli-args.out?raw';
+import scopedThreadsSource from '../../examples/scoped-threads.ct?raw';
+import scopedThreadsOutput from '../../examples/scoped-threads.out?raw';
 
 export interface Example {
 	/** The page slug under /examples/. */
@@ -118,6 +128,51 @@ export const examples: Example[] = [
 		file: 'tasks-and-channels.ct',
 		source: tasksSource,
 		output: tasksOutput,
+	},
+	{
+		slug: 'select-and-threads',
+		title: 'Selecting across channels',
+		description: 'Wait on multiple channels at once with select, cloning channel handles for each spawned task.',
+		features: ['select', 'Channel', 'task.spawn'],
+		file: 'select-and-threads.ct',
+		source: selectSource,
+		output: selectOutput,
+	},
+	{
+		slug: 'json-config',
+		title: 'JSON configuration',
+		description: 'Parse a JSON document into a typed struct with the official json package, update fields, and serialize it back.',
+		features: ['use json', 'Serialize', 'Deserialize'],
+		file: 'json-config.ct',
+		source: jsonConfigSource,
+		output: jsonConfigOutput,
+	},
+	{
+		slug: 'c-interop',
+		title: 'Calling C with extern "C"',
+		description: 'Declare C standard library functions with extern "C", pass a CString, and call them inside unsafe.',
+		features: ['extern "C"', 'CString', 'unsafe'],
+		file: 'c-interop.ct',
+		source: cInteropSource,
+		output: cInteropOutput,
+	},
+	{
+		slug: 'cli-args',
+		title: 'Command-line arguments',
+		description: 'Define typed flags, options, and positional arguments with the official args package.',
+		features: ['use args', 'Args', 'Deserialize'],
+		file: 'cli-args.ct',
+		source: cliArgsSource,
+		output: cliArgsOutput,
+	},
+	{
+		slug: 'scoped-threads',
+		title: 'Scoped OS threads',
+		description: 'Borrow local mutable variables across operating-system threads safely using thread.scope.',
+		features: ['thread.scope', 'borrows', 'OS threads'],
+		file: 'scoped-threads.ct',
+		source: scopedThreadsSource,
+		output: scopedThreadsOutput,
 	},
 ];
 

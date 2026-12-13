@@ -1,0 +1,36 @@
+---
+title: JSON configuration
+description: "Parse a JSON document into a typed struct with the official json package, update fields, and serialize it back."
+---
+
+import Code from '../../../components/Code.astro';
+import source from '../../../../examples/json-config.ct?raw';
+import output from '../../../../examples/json-config.out?raw';
+
+Load a JSON string into a Carrot struct using `use json` and `Serialize`/`Deserialize`, update its fields, and write it back to JSON.
+
+<Code code={source} lang="carrot" title="json-config.ct" />
+
+## Run it
+
+```console
+$ carrot run json-config.ct
+```
+
+## Expected output
+
+<Code code={output} lang="text" title="standard output" />
+
+## What to notice
+
+- `use json` loads the official `json` package automatically—no `carrot.toml` entry is needed.
+- `struct ServerConfig: Serialize, Deserialize` derives both serialization and deserialization for the struct.
+- `r#"..."#` is a raw string literal, so JSON quotes and braces do not need escaping.
+- `json.from_str<ServerConfig>(raw)?` returns a `Result`, and `?` propagates any parse error out of `main`. See [errors](/guide/errors/).
+
+## Try changing it
+
+- Add a `debug: bool` field to `ServerConfig` and include `"debug":true` in `raw`.
+- Swap `json.to_string` for `json.to_string_pretty` to see formatted multi-line output.
+
+The source is in the repository at [`website/examples/json-config.ct`](https://github.com/RicardoMilos7/carrot/blob/main/website/examples/json-config.ct).

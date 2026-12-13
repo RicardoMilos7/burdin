@@ -1,0 +1,13 @@
+extern "C" {
+    fn abs(n: i32): i32
+    fn strlen(s: CStr): usize
+}
+
+fn main() {
+    let distance = unsafe { abs(-42) }
+    println("abs(-42) = {distance}")
+
+    let greeting = CString.from("hello from C")
+    let len = unsafe { strlen(greeting.as_ptr()) }
+    println("strlen = {len}")
+}

@@ -1,7 +1,7 @@
 /** @param {Record<string, string>} c */
 function tokens(c) {
 	return [
-		{ scope: ['comment', 'punctuation.definition.comment'], settings: { foreground: c.comment } },
+		{ scope: ['comment', 'punctuation.definition.comment'], settings: { foreground: c.comment, fontStyle: 'italic' } },
 		{
 			scope: ['keyword', 'storage', 'storage.type', 'storage.modifier', 'keyword.control', 'keyword.declaration'],
 			settings: { foreground: c.keyword },
@@ -15,9 +15,18 @@ function tokens(c) {
 		{ scope: ['punctuation.section.interpolation.begin', 'punctuation.section.interpolation.end'], settings: { foreground: c.keyword } },
 		{ scope: ['constant.numeric', 'constant.language', 'constant.character'], settings: { foreground: c.number } },
 		{
-			scope: ['entity.name.type', 'support.type', 'entity.name.function', 'entity.name'],
-			settings: { foreground: c.strong },
+			scope: ['entity.name.type', 'support.type', 'entity.other.inherited-class'],
+			settings: { foreground: c.type },
 		},
+		{
+			scope: ['entity.name.function', 'support.function', 'meta.function-call entity.name.function'],
+			settings: { foreground: c.fn },
+		},
+		{
+			scope: ['support.type.property-name', 'entity.name.tag', 'entity.other.attribute-name', 'variable.other.property'],
+			settings: { foreground: c.property },
+		},
+		{ scope: ['entity.name'], settings: { foreground: c.strong } },
 		{ scope: ['variable.language.self', 'variable.language'], settings: { foreground: c.self } },
 		{ scope: ['invalid'], settings: { foreground: c.keyword, fontStyle: 'underline' } },
 	];
@@ -30,11 +39,14 @@ export const ironDark = {
 	tokenColors: tokens({
 		text: '#ffe9dc',
 		strong: '#fff7ef',
-		comment: '#d8bfc1',
+		comment: '#c9b0b8',
 		keyword: '#ffb478',
+		type: '#8fd4ff',
+		fn: '#f7b2e8',
+		property: '#ffd09b',
 		punct: '#d9bfcb',
 		string: '#9fe3ca',
-		number: '#e5c4ff',
+		number: '#d9b8ff',
 		self: '#f2dcd4',
 	}),
 };
@@ -46,8 +58,11 @@ export const ironLight = {
 	tokenColors: tokens({
 		text: '#432934',
 		strong: '#34212e',
-		comment: '#70505b',
+		comment: '#6b4d58',
 		keyword: '#913306',
+		type: '#175676',
+		fn: '#7a2e6d',
+		property: '#824115',
 		punct: '#70505b',
 		string: '#185b49',
 		number: '#694382',
