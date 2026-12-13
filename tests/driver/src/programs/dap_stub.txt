@@ -1,0 +1,68 @@
+import json
+import os
+import sys
+
+log = open(os.environ["CARROT_DAP_LOG"], "w", encoding="utf-8")
+stack_traces = 0
+
+
+def read():
+    headers = {}
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            return None
+        line = line.decode("utf-8").strip()
+        if not line:
+            break
+        name, value = line.split(":", 1)
+        headers[name.strip().lower()] = value.strip()
+    body = sys.stdin.buffer.read(int(headers["content-length"]))
+    return json.loads(body)
+
+
+def write(message):
+    body = json.dumps(message).encode("utf-8")
+    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+    sys.stdout.buffer.flush()
+
+
+def response(request, body=None):
+    write({"seq": 1, "type": "response", "request_seq": request["seq"], "success": True,
+           "command": request["command"], "body": body or {}})
+
+
+def event(name, body):
+    write({"seq": 1, "type": "event", "event": name, "body": body})
+
+
+def frame(name, path):
+    return {"id": 1, "name": name, "line": 1, "column": 1, "source": {"path": path}}
+
+
+while True:
+    message = read()
+    if message is None:
+        break
+    log.write(json.dumps(message) + "\n")
+    log.flush()
+    command = message.get("command")
+    if command == "initialize":
+        response(message, {"exceptionBreakpointFilters": [{"filter": "stackFrame", "label": "Stack frame"}]})
+    elif command == "stackTrace":
+        stack_traces += 1
+        # The first step lands in drop glue, the second in the user's own function.
+        frames = [frame("carrot.drop.app.Item", "/src/app.ct")] if stack_traces == 1 else [frame("app.load", "/src/app.ct")]
+        response(message, {"stackFrames": frames, "totalFrames": 1})
+    elif command == "configurationDone":
+        response(message)
+        event("stopped", {"reason": "step", "threadId": 1})
+    elif command == "stepOut":
+        response(message)
+        event("stopped", {"reason": "step", "threadId": 1})
+    elif command == "disconnect":
+        response(message)
+        break
+    else:
+        response(message)
+log.close()

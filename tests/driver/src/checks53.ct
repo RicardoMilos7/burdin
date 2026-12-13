@@ -1,0 +1,664 @@
+use std.channel.{Channel, TryRecv}
+use std.fs.set_permissions
+use std.process
+use std.process.{Child, ChildStdin, Command, Stdio}
+use std.thread
+use std.thread.Thread
+use std.time.{Duration, Instant, sleep}
+
+// Driver checks, batch (issue #1446): dap (`carrot dap` against a stub backend).
+
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    is_file,
+    kill_pid,
+    platform_name,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    which,
+    write_text,
+}
+use jsonvalue.{Json, parse_json}
+
+fn carrot_or_exit53(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code53(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn out53(result: &ProcOut): String {
+    strip_cr(result.stdout.as_str())
+}
+
+fn err53(result: &ProcOut): String {
+    strip_cr(result.stderr.as_str())
+}
+
+fn jget53(value: &Json, key: str): Json {
+    match value.get(key) {
+        Option.Some(v) => v,
+        Option.None => Json.Null,
+    }
+}
+
+fn jstr53(value: &Json, key: str): String {
+    match jget53(value, key).as_str() {
+        Option.Some(s) => s,
+        Option.None => String.new(),
+    }
+}
+
+fn jbool53(value: &Json, key: str): bool {
+    match jget53(value, key).as_bool() {
+        Option.Some(b) => b,
+        Option.None => false,
+    }
+}
+
+fn jlist53(value: &Json, key: str): List<Json> {
+    match jget53(value, key).as_list() {
+        Option.Some(items) => items,
+        Option.None => List<Json>.new(),
+    }
+}
+
+fn parse_usize53(text: str): i64 {
+    let mut value: i64 = 0
+    let mut any_digit = false
+    for b in text.bytes() {
+        if b >= 48 && b <= 57 {
+            value = value * 10 + (b as i64) - 48
+            any_digit = true
+        }
+    }
+    if any_digit {
+        value
+    } else {
+        -1
+    }
+}
+
+struct DapClient53 {
+    child: Child,
+    pid: i32,
+    writer: Option<ChildStdin>,
+    ch: Channel<String>,
+    err_ch: Channel<String>,
+    err_buffer: String,
+    pending: String,
+    eof: bool,
+    next_seq: i32,
+    handles: List<Thread<()>>,
+}
+
+fn start_dap53(carrot: str, cwd: str, backend: str, log_path: str): DapClient53 {
+    let mut cmd = Command.new(carrot)
+    cmd.arg("dap")
+    cmd.cwd(cwd)
+    cmd.env("CARROT_DAP_BACKEND", backend)
+    cmd.env("CARROT_DAP_LOG", log_path)
+    cmd.stdin(Stdio.Piped)
+    cmd.stdout(Stdio.Piped)
+    cmd.stderr(Stdio.Piped)
+    let mut child = match cmd.spawn() {
+        Result.Ok(c) => c,
+        Result.Err(e) => {
+            eprintln("could not start carrot dap: {}", e)
+            process.exit(1)
+        }
+    }
+    let pid = child.id()
+    let writer = child.stdin()
+    let ch: Channel<String> = Channel.unbounded()
+    let err_ch: Channel<String> = Channel.unbounded()
+    let mut handles = List<Thread<()>>.new()
+    match child.stdout() {
+        Option.Some(out_pipe) => {
+            let ch_out = ch.clone()
+            handles.push(thread.spawn(|| {
+                    loop {
+                        match out_pipe.read_chunk(65536) {
+                            Result.Ok(text) => {
+                                if text.len() == 0 {
+                                    break
+                                }
+                                let _ = ch_out.send(text)
+                            }
+                            Result.Err(_) => break,
+                        }
+                    }
+                    let _ = ch_out.send("\u{0}".to_string())
+                }))
+        }
+        Option.None => {
+            eprintln("carrot dap has no stdout pipe")
+            process.exit(1)
+        }
+    }
+    match child.stderr() {
+        Option.Some(err_pipe) => {
+            let ch_err = err_ch.clone()
+            handles.push(thread.spawn(|| {
+                    loop {
+                        match err_pipe.read_chunk(65536) {
+                            Result.Ok(text) => {
+                                if text.len() == 0 {
+                                    break
+                                }
+                                let _ = ch_err.send(text)
+                            }
+                            Result.Err(_) => break,
+                        }
+                    }
+                }))
+        }
+        Option.None => {}
+    }
+    DapClient53 {
+        child: child,
+        pid: pid,
+        writer: writer,
+        ch: ch,
+        err_ch: err_ch,
+        err_buffer: String.new(),
+        pending: String.new(),
+        eof: false,
+        next_seq: 0,
+        handles: handles,
+    }
+}
+
+fn drain_err53(client: &mut DapClient53) {
+    loop {
+        match client.err_ch.try_recv() {
+            TryRecv.Value(chunk) => { client.err_buffer.push_str(chunk.as_str()) }
+            _ => return,
+        }
+    }
+}
+
+fn stop_dap53(client: &mut DapClient53): i32 {
+    client.writer = Option.None
+    kill_pid(client.pid)
+    match client.child.wait() {
+        Result.Ok(status) => match status.code() {
+            Option.Some(code) => code,
+            Option.None => -1,
+        }
+        Result.Err(_) => -1,
+    }
+}
+
+fn send53(client: &mut DapClient53, command: str, arguments_json: str) {
+    client.next_seq = client.next_seq + 1
+    let seq = client.next_seq
+    let body = format(
+        "{{\"seq\":{},\"type\":\"request\",\"id\":{},\"command\":\"{}\",\"arguments\":{}}}",
+        seq,
+        seq,
+        command,
+        arguments_json,
+    )
+    let frame = format("Content-Length: {}\r\n\r\n{}", body.len(), body)
+    let stream_opt = replace(&mut client.writer, Option.None)
+    match stream_opt {
+        Option.Some(stream) => {
+            let _ = stream.write(frame.as_str())
+            client.writer = Option.Some(stream)
+        }
+        Option.None => {}
+    }
+}
+
+// The next framed message, or None on EOF/timeout (the Python client's `read`).
+fn read53(client: &mut DapClient53, timeout_secs: i64): Option<Json> {
+    let start = Instant.now()
+    loop {
+        // Try to frame a complete message out of `pending`.
+        match client.pending.find_str("\r\n\r\n") {
+            Option.Some(header_end) => {
+                let header = client.pending.get(0, header_end).unwrap().to_string()
+                let mut length: i64 = -1
+                for line in text_lines(header.as_str()).iter() {
+                    match line.find(':') {
+                        Option.Some(at) => {
+                            let name = line.get(0, at).unwrap().trim().to_lowercase()
+                            if name.as_str() == "content-length" {
+                                length = parse_usize53(line.get(at + 1, line.len()).unwrap().trim())
+                            }
+                        }
+                        Option.None => {}
+                    }
+                }
+                if length >= 0 {
+                    let body_start = header_end + 4
+                    let body_end = body_start + length as usize
+                    if client.pending.len() >= body_end {
+                        let body = client.pending.get(body_start, body_end).unwrap().to_string()
+                        let rest = client.pending.get(body_end, client.pending.len()).unwrap().to_string()
+                        client.pending = rest
+                        return parse_json(body.as_str())
+                    }
+                }
+            }
+            Option.None => {}
+        }
+        if client.eof {
+            return Option.None
+        }
+        let elapsed_ms = start.elapsed().as_millis() as i64
+        if elapsed_ms >= timeout_secs * 1000 {
+            return Option.None
+        }
+        match client.ch.try_recv() {
+            TryRecv.Value(chunk) => {
+                if chunk.as_str() == "\u{0}" {
+                    client.eof = true
+                } else {
+                    client.pending.push_str(chunk.as_str())
+                }
+            }
+            TryRecv.Empty => { sleep(Duration.from_millis(10)) }
+            TryRecv.Closed => { client.eof = true }
+        }
+    }
+}
+
+fn is_response53(message: &Json, command: str): bool {
+    jstr53(message, "type").as_str() == "response" && jstr53(message, "command").as_str() == command
+}
+
+fn wait_response53(client: &mut DapClient53, checker: &mut Checker, command: str): Option<Json> {
+    loop {
+        match read53(client, 60) {
+            Option.Some(message) => {
+                if is_response53(&message, command) {
+                    return Option.Some(message)
+                }
+            }
+            Option.None => {
+                checker.problems.push(format("the adapter sent nothing for `{}` (or closed its output)", command))
+                return Option.None
+            }
+        }
+    }
+}
+
+fn wait_event53(client: &mut DapClient53, checker: &mut Checker, event: str): Option<Json> {
+    loop {
+        match read53(client, 60) {
+            Option.Some(message) => {
+                if jstr53(&message, "type").as_str() == "event" && jstr53(&message, "event").as_str() == event {
+                    return Option.Some(message)
+                }
+            }
+            Option.None => {
+                checker.problems.push(format("the adapter sent no `{}` event (or closed its output)", event))
+                return Option.None
+            }
+        }
+    }
+}
+
+fn backend_log53(log_path: str): List<Json> {
+    let mut messages = List<Json>.new()
+    if is_file(log_path) {
+        for line in text_lines(read_text(log_path).as_str()).iter() {
+            match parse_json(line.as_str()) {
+                Option.Some(message) => messages.push(message),
+                Option.None => {}
+            }
+        }
+    }
+    messages
+}
+
+fn last_launch53(log_path: str): Json {
+    for message in backend_log53(log_path).iter() {
+        let command = jstr53(&message, "command")
+        if command.as_str() == "launch" || command.as_str() == "attach" {
+            return jget53(&message, "arguments")
+        }
+    }
+    Json.Null
+}
+
+fn commands_of53(log_path: str): List<String> {
+    let mut commands = List<String>.new()
+    for message in backend_log53(log_path).iter() {
+        commands.push(jstr53(&message, "command"))
+    }
+    commands
+}
+
+/// `check_dap`: `carrot dap` against a stub backend (spec/debug.md, DBG11).
+fn check_dap(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit53(root.as_str())
+    let mut checker = Checker.new()
+    let windows_host = platform_name().as_str() == "windows"
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let no_envs = List<String>.new()
+
+    let stub = format("{}/stub_backend.py", work_path)
+    let stub_src: str = embed("programs/dap_stub.txt")
+    write_text(stub.as_str(), stub_src)
+    let log_path = format("{}/backend.log", work_path)
+    let target = format("{}/dapapp.ct", work_path)
+    write_text(
+        target.as_str(),
+        "fn load(): i32 {{\n    let values = [1, 2, 3]\n    values[0]\n}}\n\ntest \"loads\" {{\n    assert(load() == 1)?\n}}\n\ntest \"adds\" {{\n    assert(1 + 1 == 2)?\n}}\n\nfn main() {{\n    println(load().to_string())\n}}\n",
+    )
+
+    // The backend program is Python run with the stub as its argument: a small wrapper script names both.
+    let wrapper = format("{}/stub-backend", work_path)
+    let python = {
+        let found = which("python3")
+        if found.len() > 0 {
+            found
+        } else {
+            which("python")
+        }
+    }
+    write_text(wrapper.as_str(), format("#!/bin/sh\nexec \"{}\" \"{}\"\n", python, stub).as_str())
+    let _ = set_permissions(wrapper.as_str(), 0o755)
+
+    // An unknown argument is a usage error, not a protocol message, on every platform.
+    {
+        let bad = run_command(
+            carrot.as_str(),
+            &List<String>.from(["dap".to_string(), "--bogus".to_string()]),
+            work_path.as_str(),
+            &no_envs,
+            "",
+            1800,
+        )
+        checker.check(
+            bad.code == Option.Some(2) && err53(&bad).contains("unknown argument"),
+            format("`carrot dap --bogus` was not a usage error: {}", err53(&bad)).as_str(),
+        )
+    }
+
+    if windows_host {
+        println("skip: `carrot dap`'s protocol was not checked: the stub backend is a shell script")
+    } else {
+        // The full session against the stub backend.
+        let mut client = start_dap53(carrot.as_str(), work_path.as_str(), wrapper.as_str(), log_path.as_str())
+        let mut alive = true
+        send53(&mut client, "initialize", "{{\"clientID\":\"check\"}}")
+        match wait_response53(&mut client, &mut checker, "initialize") {
+            Option.Some(initialize) => {
+                checker.bump()
+                let mut filters = List<String>.new()
+                for filter in jlist53(&jget53(&initialize, "body"), "exceptionBreakpointFilters").iter() {
+                    filters.push(jstr53(&filter, "filter"))
+                }
+                if !filters.contains(&"stackFrame".to_string()) || !filters.contains(&"panic".to_string()) {
+                    checker.problems.push(
+                        format("the initialize response does not advertise the panic filter: {:?}", initialize.show()),
+                    )
+                }
+            }
+            Option.None => { alive = false }
+        }
+        if alive {
+            send53(
+                &mut client,
+                "launch",
+                format("{{\"target\":\"{}\"}}", target.replace("\\", "\\\\").replace("\"", "\\\"")).as_str(),
+            )
+            match wait_response53(&mut client, &mut checker, "launch") {
+                Option.Some(launch) => {
+                    checker.bump()
+                    if !jbool53(&launch, "success") {
+                        checker.problems.push(format("the launch of a `target` failed: {:?}", launch.show()))
+                    }
+                    let arguments = last_launch53(log_path.as_str())
+                    checker.bump()
+                    if !jstr53(&arguments, "program").contains("dapapp") {
+                        checker.problems.push(
+                            format("the launch request does not name the built executable: {:?}", arguments.show()),
+                        )
+                    }
+                    let mut pre_run = String.new()
+                    for command in jlist53(&arguments, "preRunCommands").iter() {
+                        match command.as_str() {
+                            Option.Some(text) => {
+                                if pre_run.len() > 0 {
+                                    pre_run.push(' ')
+                                }
+                                pre_run.push_str(text.as_str())
+                            }
+                            Option.None => {}
+                        }
+                    }
+                    if !pre_run.contains("command script import") || !pre_run.contains("carrot_formatters.py") {
+                        checker.problems.push(format("the launch request imports no lldb formatters: {}", pre_run))
+                    }
+                    checker.bump()
+                    match arguments {
+                        Json.Obj(members) => {
+                            let mut keys = List<String>.new()
+                            for member in members.iter() {
+                                keys.push(member.key.clone())
+                            }
+                            keys.sort()
+                            if keys.contains(&"target".to_string()) || keys.contains(&"test".to_string()) {
+                                checker.problems.push(format("the adapter forwards its own fields: {:?}", keys))
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Option.None => { alive = false }
+            }
+        }
+        if alive {
+            send53(&mut client, "setExceptionBreakpoints", "{{\"filters\":[\"panic\"]}}")
+            send53(&mut client, "setFunctionBreakpoints", "{{\"breakpoints\":[{{\"name\":\"main\"}}]}}")
+            for command in ["setExceptionBreakpoints", "setFunctionBreakpoints"] {
+                match wait_response53(&mut client, &mut checker, command) {
+                    Option.Some(response) => {
+                        checker.bump()
+                        if !jbool53(&response, "success") {
+                            checker.problems.push(
+                                format("the client was not answered for `{}`: {:?}", command, response.show()),
+                            )
+                        }
+                    }
+                    Option.None => {
+                        alive = false
+                        break
+                    }
+                }
+            }
+        }
+        if alive {
+            // The adapter answers the client as soon as it has written to the backend, and the stub logs a request
+            // only when it has read it, so wait for the merged list to arrive instead of reading the log at once.
+            let mut names = List<String>.new()
+            let deadline = Instant.now()
+            loop {
+                let mut merged: List<Json> = List<Json>.new()
+                for message in backend_log53(log_path.as_str()).iter() {
+                    if jstr53(&message, "command").as_str() == "setFunctionBreakpoints" {
+                        merged.push(message.clone())
+                    }
+                }
+                names = List<String>.new()
+                if !merged.is_empty() {
+                    let last = merged[merged.len() - 1].clone()
+                    for bp in jlist53(&jget53(&last, "arguments"), "breakpoints").iter() {
+                        names.push(jstr53(&bp, "name"))
+                    }
+                }
+                if names.len() == 2 && names[0].as_str() == "main" && names[1].as_str() == "carrot_panic_begin" {
+                    break
+                }
+                if deadline.elapsed().as_millis() > 30000 {
+                    break
+                }
+                sleep(Duration.from_millis(50))
+            }
+            checker.bump()
+            if !(names.len() == 2 && names[0].as_str() == "main" && names[1].as_str() == "carrot_panic_begin") {
+                checker.problems.push(
+                    format("the merged function breakpoints are `{:?}`, not the client's plus the panic hook", names),
+                )
+            }
+
+            // The program starts; the first step stops in drop glue, which the adapter steps out of silently.
+            send53(&mut client, "configurationDone", "{{}}")
+            match wait_event53(&mut client, &mut checker, "stopped") {
+                Option.Some(stop) => {
+                    checker.bump()
+                    if jstr53(&jget53(&stop, "body"), "reason").as_str() != "step" {
+                        checker.problems.push(format("the forwarded stop is not the step's: {:?}", stop.show()))
+                    }
+                    let commands = commands_of53(log_path.as_str())
+                    checker.bump()
+                    let mut stack_count: i64 = 0
+                    let mut has_step_out = false
+                    for command in commands.iter() {
+                        if command.as_str() == "stackTrace" {
+                            stack_count = stack_count + 1
+                        }
+                        if command.as_str() == "stepOut" {
+                            has_step_out = true
+                        }
+                    }
+                    if stack_count != 2 {
+                        checker.problems.push(
+                            format("the adapter did not check the top frame of both steps: {:?}", commands),
+                        )
+                    }
+                    checker.bump()
+                    if !has_step_out {
+                        checker.problems.push("the adapter did not step out of generated code".to_string())
+                    }
+                }
+                Option.None => {}
+            }
+            send53(&mut client, "disconnect", "{{}}")
+            match wait_response53(&mut client, &mut checker, "disconnect") {
+                Option.Some(_) => {}
+                Option.None => {}
+            }
+            client.writer = Option.None
+            let mut exit_code: i64 = -1
+            match client.child.wait() {
+                Result.Ok(status) => {
+                    exit_code = match status.code() {
+                        Option.Some(c) => c as i64,
+                        Option.None => -1,
+                    }
+                }
+                Result.Err(_) => {}
+            }
+            checker.bump()
+            if exit_code != 0 {
+                drain_err53(&mut client)
+                let err_text = client.err_buffer.clone()
+                checker.problems.push(format("`carrot dap` exited {}: {}", exit_code, err_text))
+            }
+            checker.bump()
+            let mut held_stop = false
+            loop {
+                match read53(&mut client, 5) {
+                    Option.Some(message) => {
+                        if jstr53(&message, "event").as_str() == "stopped" {
+                            held_stop = true
+                        }
+                    }
+                    Option.None => break,
+                }
+            }
+            if held_stop {
+                checker.problems.push("a held stop reached the client".to_string())
+            }
+        }
+        if alive {
+            let _ = stop_dap53(&mut client)
+        } else {
+            kill_pid(client.pid)
+            let _ = client.child.wait()
+        }
+        while !client.handles.is_empty() {
+            let mut handle = client.handles.pop().unwrap()
+            let _ = handle.join_timeout(Duration.from_secs(5))
+        }
+
+        // DBG10 through the adapter: a test's index becomes the program's first argument.
+        let mut client2 = start_dap53(carrot.as_str(), work_path.as_str(), wrapper.as_str(), log_path.as_str())
+        send53(&mut client2, "initialize", "{{}}")
+        match wait_response53(&mut client2, &mut checker, "initialize") {
+            Option.Some(_) => {}
+            Option.None => {}
+        }
+        send53(
+            &mut client2,
+            "launch",
+            format(
+                "{{\"target\":\"{}\",\"test\":\"adds\"}}",
+                target.replace("\\", "\\\\").replace("\"", "\\\""),
+            ).as_str(),
+        )
+        match wait_response53(&mut client2, &mut checker, "launch") {
+            Option.Some(_) => {}
+            Option.None => {}
+        }
+        checker.bump()
+        {
+            let launch_args = last_launch53(log_path.as_str())
+            let mut args_ok = false
+            let args_list = jlist53(&launch_args, "args")
+            if args_list.len() == 1 {
+                match args_list[0].as_str() {
+                    Option.Some(text) => { args_ok = text.as_str() == "1" }
+                    Option.None => {}
+                }
+            }
+            if !args_ok {
+                checker.problems.push(
+                    format("`test: adds` did not become the dispatcher's index: {:?}", launch_args.show()),
+                )
+            }
+        }
+        send53(&mut client2, "disconnect", "{{}}")
+        match wait_response53(&mut client2, &mut checker, "disconnect") {
+            Option.Some(_) => {}
+            Option.None => {}
+        }
+        client2.writer = Option.None
+        let _ = client2.child.wait()
+        while !client2.handles.is_empty() {
+            let mut handle = client2.handles.pop().unwrap()
+            let _ = handle.join_timeout(Duration.from_secs(5))
+        }
+    }
+
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    println("Checked the debug adapter ({} checks)", checker.checks)
+    0
+}

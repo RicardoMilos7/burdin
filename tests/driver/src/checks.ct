@@ -45,6 +45,7 @@ use checks5.check_tests
 use checks50.check_rust_interop
 use checks51.run_fuzz
 use checks52.check_testing_features
+use checks53.check_dap
 use checks6.{check_bincode, check_cbor, check_collections, check_msgpack}
 use checks7.{check_datetime, check_dotenv, check_ini, check_log}
 use checks8.{check_charset, check_rand, check_tempfile, check_uuid}
@@ -352,6 +353,9 @@ fn dispatch(name: str, args: &List<String>): i32 {
     }
     if name == "check_testing_features" {
         return check_testing_features(args)
+    }
+    if name == "check_dap" {
+        return check_dap(args)
     }
     eprintln("unknown check: {}", name)
     let script = format("{}/tests/{}.py", repo_root(), name)

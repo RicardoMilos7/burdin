@@ -620,7 +620,7 @@ jobs:
       # `target` built from a launch request, driven against a stub backend (spec/debug.md, DBG11).
       - name: Check carrot dap
         if: matrix.part == 'tools-run'
-        run: python3 tests/check_dap.py
+        run: target/carrot_test_driver check_dap
 
       # `carrot repl` (spec/repl.md): the scripted sessions under tests/repl, compared with their golden
       # transcripts, plus :ir and :compile (issues #580, #582, #584).
@@ -1267,7 +1267,7 @@ jobs:
       # `target` built from a launch request, driven against a stub backend (spec/debug.md, DBG11).
       - name: Check carrot dap
         if: matrix.part == 'tools-run'
-        run: python3 tests/check_dap.py
+        run: target/carrot_test_driver check_dap
 
       # `carrot repl` (spec/repl.md): the scripted sessions under tests/repl, compared with their golden
       # transcripts, plus :ir and :compile (issues #580, #582, #584).
@@ -1986,7 +1986,7 @@ jobs:
       # `target` built from a launch request, driven against a stub backend (spec/debug.md, DBG11).
       - name: Check carrot dap
         if: matrix.part == 'tools-run'
-        run: python tests/check_dap.py
+        run: target/carrot_test_driver check_dap
 
       # `carrot repl` (spec/repl.md): the scripted sessions under tests/repl, compared with their golden
       # transcripts, plus :ir and :compile (issues #580, #582, #584).
