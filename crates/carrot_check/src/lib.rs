@@ -88,7 +88,11 @@ pub fn check(program: &mut Program, diags: &mut Diagnostics) {
     }
 }
 
-/// Whether a function instance is `std.task.Scope.spawn` (with or without its type arguments).
+/// Whether a function instance is a scoped spawn (`std.task.Scope.spawn`, `std.thread.Scope.spawn`, or
+/// `std.thread.PoolScope.spawn`, with or without its type arguments).
 fn is_scope_spawn(name: &str) -> bool {
-    name.split('<').next() == Some("std.task.Scope.spawn")
+    matches!(
+        name.split('<').next(),
+        Some("std.task.Scope.spawn" | "std.thread.Scope.spawn" | "std.thread.PoolScope.spawn")
+    )
 }

@@ -1,0 +1,15 @@
+//@ compile-fail
+
+// A `thread.scope` spawn inside a loop starts multiple threads, so a mutable borrow conflicts across iterations.
+
+fn main() {
+    let mut n = 0
+    thread.scope(|s| {
+        let mut i = 0
+        while i < 3 {
+            s.spawn(|| { n = n + 1 }) //~ E0111
+            i = i + 1
+        }
+    })
+    println("{}", n)
+}

@@ -9,14 +9,63 @@
 // (`__thread_start`, `__mutex_*`, `__cond_*`, `__ctx_*`, and the two slots `__tls_*` and `__global_*`). Its records
 // are `repr(C)` structs of integers and raw pointers behind `CPtr`, so nothing in them needs a destructor.
 
+use channel.Channel
 use marker.{Send, Sync}
 use option.take
+use reactor.{arm_waiter_timer, cancel_waiter_timer}
+use target.Os
+use time.Duration
 
 // The scheduler lives as long as the process, so its records come straight from the C allocator instead of the
 // program's allocator: the leak check of `carrot test` reports what a test left behind, and the scheduler is not part
 // of any test. Task records, results, and stacks are allocated and freed per task and stay checked.
+priv struct Timespec repr(C) {
+    tv_sec: i64,
+    tv_nsec: i64,
+}
+
 extern "C" {
     priv fn calloc(count: usize, size: usize): CPtr<u8>
+    // Timed condition-variable wait primitives per OS, selected behind a compile-time `target.os` check.
+    priv fn SleepConditionVariableSRW(cv: CPtr<u8>, lock: CPtr<u8>, ms: u32, flags: u32): i32
+    priv fn pthread_cond_timedwait_relative_np(cv: CPtr<u8>, lock: CPtr<u8>, rel: CPtr<Timespec>): i32
+    priv fn clock_gettime(clk_id: i32, tp: CPtr<Timespec>): i32
+    priv fn pthread_cond_timedwait(cv: CPtr<u8>, lock: CPtr<u8>, abs: CPtr<Timespec>): i32
+}
+
+/// Waits on `cv` while releasing and re-acquiring `lock`, for at most `nanos` nanoseconds (capped at one hour per call;
+/// callers loop against a monotonic deadline). Used by `JoinHandle.join_timeout` and `Thread.join_timeout`.
+priv fn cond_wait_timeout(cv: CPtr<u8>, lock: CPtr<u8>, nanos: u64) {
+    if nanos == 0 {
+        return
+    }
+    let max_step: u64 = 3_600_000_000_000
+    let step = if nanos > max_step { max_step } else { nanos }
+    unsafe {
+        if target.os == Os.Windows {
+            let mut ms: u64 = (step + 999_999) / 1_000_000
+            if ms == 0 {
+                ms = 1
+            }
+            let _ = SleepConditionVariableSRW(cv, lock, ms as u32, 0)
+        } else if target.os == Os.MacOs {
+            let rel = Timespec {
+                tv_sec: (step / 1_000_000_000) as i64,
+                tv_nsec: (step % 1_000_000_000) as i64,
+            }
+            let _ = pthread_cond_timedwait_relative_np(cv, lock, (&rel) as CPtr<Timespec>)
+        } else {
+            let mut ts = Timespec { tv_sec: 0, tv_nsec: 0 }
+            let _ = clock_gettime(0, (&mut ts) as CPtr<Timespec>)
+            ts.tv_sec = ts.tv_sec + ((step / 1_000_000_000) as i64)
+            ts.tv_nsec = ts.tv_nsec + ((step % 1_000_000_000) as i64)
+            if ts.tv_nsec >= 1_000_000_000 {
+                ts.tv_sec = ts.tv_sec + 1
+                ts.tv_nsec = ts.tv_nsec - 1_000_000_000
+            }
+            let _ = pthread_cond_timedwait(cv, lock, (&ts) as CPtr<Timespec>)
+        }
+    }
 }
 
 /// The usable stack of a task, in bytes. The system reserves it as address space and commits pages as they are
@@ -37,8 +86,8 @@ priv const FAIRNESS: usize = 61
 priv struct Task repr(C) {
     next: CPtr<Task>,
     ctx: CPtr<u8>,
-    /// The task that is parked waiting for this one to finish, or null.
-    waiter: CPtr<Task>,
+    /// The waiter parked for this task to finish, or null.
+    waiter: CPtr<Waiter>,
     /// The scope the task belongs to, or null.
     scope: CPtr<ScopeState>,
     done: usize,
@@ -120,6 +169,38 @@ fn set_workers(count: usize) {
         }
         __config_set(count)
         __spin_unlock()
+    }
+}
+
+/// Returns the effective number of worker threads the scheduler uses: the count set with `set_workers`, or the default
+/// derived from the available logical processors (clamped to `[2, 64]`). Calling `workers` does not start the
+/// scheduler, so `set_workers` may still be called afterward before the first task is spawned.
+///
+/// ```
+/// assert(task.workers() >= 1)
+/// ```
+fn workers(): usize {
+    unsafe {
+        __spin_lock()
+        let existing = __global_get() as CPtr<Sched>
+        if !existing.is_null() {
+            let count = (*existing).count
+            __spin_unlock()
+            return count
+        }
+        let configured = __config_get()
+        __spin_unlock()
+        if configured != 0 {
+            return configured
+        }
+        let mut count = __cpu_count()
+        if count < 2 {
+            count = 2
+        }
+        if count > 64 {
+            count = 64
+        }
+        count
     }
 }
 
@@ -381,11 +462,11 @@ priv fn finish(w: CPtr<Worker>, t: CPtr<Task>) {
         if last {
             __dealloc(t as CPtr<u8>, 0, 8)
         }
+        if !waiter.is_null() {
+            waiter_notify(waiter)
+        }
         __cond_broadcast((*s).done_cv)
         __mutex_unlock((*s).state_lock)
-        if !waiter.is_null() {
-            ready(s, waiter)
-        }
         if !scope_waiter.is_null() {
             ready(s, scope_waiter)
         }
@@ -539,6 +620,9 @@ JoinHandle<T> {
     /// assert_eq(h.join(), String.from("x"))
     /// ```
     fn join(self): T {
+        if self.joined {
+            panic("task: already joined")
+        }
         let mut me = self
         unsafe {
             let t = me.task as CPtr<Task>
@@ -554,8 +638,10 @@ JoinHandle<T> {
                     __cond_wait((*s).done_cv, (*s).state_lock)
                     __mutex_unlock((*s).state_lock)
                 } else {
-                    (*t).waiter = (*w).current
-                    park(w, (*s).state_lock)
+                    let waiter = waiter_new()
+                    (*t).waiter = waiter
+                    waiter_block(waiter)
+                    waiter_free(waiter)
                 }
             }
             let value = (*slot).take()
@@ -573,6 +659,129 @@ JoinHandle<T> {
         }
     }
 
+    /// Returns the task's result if it has already finished, without waiting, or `Option.None` if it is still running.
+    /// When `Option.None` is returned, the handle remains usable for later `try_join`, `join_timeout`, or `join` calls.
+    /// Panics if the handle was already joined.
+    ///
+    /// ```
+    /// let mut h = task.spawn(|| 11)
+    /// while !h.is_finished() {
+    ///     task.yield()
+    /// }
+    /// assert_eq(h.try_join(), Option.Some(11))
+    /// ```
+    fn try_join(&mut self): Option<T> {
+        if self.joined {
+            panic("task: already joined")
+        }
+        unsafe {
+            let t = self.task as CPtr<Task>
+            let slot = (self.task + Task.size()) as CPtr<Option<T>>
+            let s = scheduler()
+            __mutex_lock((*s).state_lock)
+            if (*t).done == 0 {
+                __mutex_unlock((*s).state_lock)
+                return Option.None
+            }
+            let value = (*slot).take()
+            (*t).refs = (*t).refs - 1
+            let last = (*t).refs == 0
+            __mutex_unlock((*s).state_lock)
+            if last {
+                __dealloc(self.task, 0, 8)
+            }
+            self.joined = true
+            match value {
+                Option.Some(v) => Option.Some(v),
+                Option.None => panic("task: it finished without a result"),
+            }
+        }
+    }
+
+    /// Waits up to `timeout` (measured on the monotonic clock) for the task to finish and returns its result, or
+    /// `Option.None` if the deadline passes first. When `Option.None` is returned, the handle remains usable for later
+    /// `try_join`, `join_timeout`, or `join` calls. Inside a task this parks the task on the reactor's timer so its
+    /// worker can run other tasks; on an operating-system thread it blocks the thread. Panics if the handle was
+    /// already joined.
+    ///
+    /// ```
+    /// let mut h = task.spawn(|| 19)
+    /// assert_eq(h.join_timeout(time.Duration.from_secs(1)), Option.Some(19))
+    /// ```
+    fn join_timeout(&mut self, timeout: Duration): Option<T> {
+        if self.joined {
+            panic("task: already joined")
+        }
+        unsafe {
+            let t = self.task as CPtr<Task>
+            let slot = (self.task + Task.size()) as CPtr<Option<T>>
+            let s = scheduler()
+            __mutex_lock((*s).state_lock)
+            if (*t).done == 1 {
+                let value = (*slot).take()
+                (*t).refs = (*t).refs - 1
+                let last = (*t).refs == 0
+                __mutex_unlock((*s).state_lock)
+                if last {
+                    __dealloc(self.task, 0, 8)
+                }
+                self.joined = true
+                return match value {
+                    Option.Some(v) => Option.Some(v),
+                    Option.None => panic("task: it finished without a result"),
+                }
+            }
+            let nanos = timeout.as_nanos()
+            if nanos == 0 {
+                __mutex_unlock((*s).state_lock)
+                return Option.None
+            }
+            let now = __clock(1) as u64
+            let deadline = if u64.MAX - now < nanos { u64.MAX } else { now + nanos }
+            let w = current_worker()
+            if w.is_null() {
+                loop {
+                    if (*t).done == 1 {
+                        break
+                    }
+                    let cur = __clock(1) as u64
+                    if cur >= deadline {
+                        __mutex_unlock((*s).state_lock)
+                        return Option.None
+                    }
+                    cond_wait_timeout((*s).done_cv, (*s).state_lock, deadline - cur)
+                }
+            } else {
+                let waiter = waiter_new()
+                (*t).waiter = waiter
+                let timer = arm_waiter_timer(waiter, deadline)
+                waiter_block(waiter)
+                cancel_waiter_timer(timer)
+                __mutex_lock((*s).state_lock)
+                if (*t).waiter == waiter {
+                    (*t).waiter = CPtr.null()
+                }
+                waiter_free(waiter)
+                if (*t).done == 0 {
+                    __mutex_unlock((*s).state_lock)
+                    return Option.None
+                }
+            }
+            let value = (*slot).take()
+            (*t).refs = (*t).refs - 1
+            let last = (*t).refs == 0
+            __mutex_unlock((*s).state_lock)
+            if last {
+                __dealloc(self.task, 0, 8)
+            }
+            self.joined = true
+            match value {
+                Option.Some(v) => Option.Some(v),
+                Option.None => panic("task: it finished without a result"),
+            }
+        }
+    }
+
     /// Whether the task has finished.
     ///
     /// ```
@@ -583,6 +792,9 @@ JoinHandle<T> {
     /// assert_eq(h.join(), 1)
     /// ```
     fn is_finished(&self): bool {
+        if self.joined {
+            return true
+        }
         unsafe {
             let t = self.task as CPtr<Task>
             let s = scheduler()
@@ -1215,4 +1427,58 @@ test "set workers late" {
 #[should_panic("set_workers: at least one worker is needed")]
 test "set workers zero" {
     task.set_workers(0)
+}
+
+test "workers getter before and after set_workers" {
+    let default_workers = task.workers()
+    assert(default_workers >= 2 && default_workers <= 64)?
+    // Calling `workers()` does not start the scheduler, so `set_workers` still succeeds.
+    task.set_workers(3)
+    assert_eq(task.workers(), 3)?
+    let h = task.spawn(|| task.workers())
+    assert_eq(h.join(), 3)?
+    assert_eq(task.workers(), 3)?
+}
+
+test "join handle try_join and join_timeout" {
+    let gate: Channel<i32> = Channel.bounded(1)
+    let g = gate.clone()
+    let mut h = task.spawn(|| {
+        let v = g.recv().unwrap()
+        v * 2
+    })
+    assert_eq(h.try_join(), Option.None)?
+    assert_eq(h.join_timeout(Duration.from_millis(20)), Option.None)?
+    assert(!h.is_finished())?
+    let _ = gate.send(21)
+    assert_eq(h.join_timeout(Duration.from_secs(2)), Option.Some(42))?
+    assert(h.is_finished())?
+}
+
+test "join handle join_timeout parks task on single worker" {
+    task.set_workers(1)
+    let outer = task.spawn(|| {
+        let gate: Channel<i32> = Channel.bounded(1)
+        let g = gate.clone()
+        let mut slow = task.spawn(|| {
+            let v = g.recv().unwrap()
+            v + 1
+        })
+        // Even with 1 worker, join_timeout parks the calling task on the reactor timer instead of deadlocking.
+        let timed_out = slow.join_timeout(Duration.from_millis(20))
+        assert(timed_out.is_none())
+        let _ = gate.send(9)
+        slow.join_timeout(Duration.from_secs(2))
+    })
+    assert_eq(outer.join(), Option.Some(10))?
+}
+
+#[should_panic("task: already joined")]
+test "join handle double join panics" {
+    let mut h = task.spawn(|| 7)
+    while !h.is_finished() {
+        task.yield()
+    }
+    assert_eq(h.try_join(), Option.Some(7))?
+    let _ = h.join()
 }
