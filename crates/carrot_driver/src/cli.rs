@@ -626,6 +626,13 @@ fn build() -> Command {
                     flag("att", "With --emit asm: the AT&T x86 dialect (the default on x86)"),
                     option("emit-ir", "file.ll", "Write the generated LLVM IR to this file"),
                     option("emit-deps", "file", "Write the files the build read besides the sources (`embed`)"),
+                    Arg::new("timings")
+                        .long("timings")
+                        .value_name("json|chrome-trace")
+                        .num_args(0..=1)
+                        .require_equals(true)
+                        .help("Write a per-unit build timing report (default: json; spec/build-tool.md, BT12)"),
+                    option("timings-out", "file", "Write the `--timings` report to this file"),
                 ]
                 .map(|arg| arg.help_heading("Output Options")),
             )
