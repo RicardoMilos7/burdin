@@ -2,11 +2,11 @@
 
 Milestone 2.1 (issue #198) adds tasks: closures that run concurrently with the code that started them, on a pool of
 worker threads that Carrot schedules itself. This page is the exact behavior and the decisions behind it; the tests
-are `tests/s2_tasks/`. Rule IDs are TK1-TK14. The surface is `std.task` (`task.spawn`, `task.spawn_with_stack`,
+are `tests/s2_tasks/`. Rule IDs are TK1-TK15. The surface is `std.task` (`task.spawn`, `task.spawn_with_stack`,
 `task.yield`, `task.yield_if_needed`, `task.scope`, `task.set_workers`, `task.workers`, `task.JoinHandle`,
 `task.Scope`) and `std.thread` (`thread.spawn`, `thread.scope`,
 `thread.pool`, `thread.available_parallelism`, `thread.yield_now`, `thread.Thread`, `thread.Scope`,
-`thread.ThreadPool`, `thread.PoolScope`).
+`thread.ThreadPool`, `thread.PoolScope`, `thread.ThreadLocal`).
 
 ```
 let h = task.spawn(|| compute(data))        // data is moved into the task
@@ -301,6 +301,43 @@ are queued behind the pool's own mutex and condition variable (`__cond_signal` w
 * `shutdown` (and `Drop`) closes the queue, waits for all queued jobs to finish and every worker thread to exit, and
   frees all pool resources.
 
+## TK15. Thread-local storage (issue #1430)
+
+```
+ThreadLocal<T> {
+    fn new(): ThreadLocal<T>
+    fn is_initialized(&self): bool
+    fn get_or_init<F: FnOnce(): T>(&self, init: F)
+    fn with<R, F: FnOnce(&mut T): R>(&self, f: F): R
+    fn with_or_init<I: FnOnce(): T, R, F: FnOnce(&mut T): R>(&self, init: I, f: F): R
+    fn try_with<R, F: FnOnce(&mut T): R>(&self, f: F): Option<R>
+    fn take(&self): Option<T>
+}
+```
+
+`ThreadLocal<T>` gives each OS thread its own independent `T` slot, initialized lazily on first use. It is `Send` and
+`Sync` whenever `T: Send` (matching `thread.spawn` captures). Values never migrate between threads.
+
+* **Runtime representation:** The task runtime provides a second thread-local slot (`__tls_user_get` / `__tls_user_set`,
+  backed by `@carrot_rt_tls_user` in `unix.ll` and `windows.ll`). Each OS thread that uses a `ThreadLocal` allocates a
+  per-thread doubly-linked list of entries, cross-linked with each `ThreadLocal<T>` instance's own entry list (keyed by
+  the `ThreadLocal`'s heap state address). Lookup, insertion, and unlinking are guarded by `__spin_lock()`, which is
+  always released before running `init`, `f`, or `Drop`.
+* **Accessors and reentrancy:** `get_or_init` runs `init` at most once per thread (until `take` is called). `with`
+  passes an exclusive `&mut T` to `f` and panics if the slot is uninitialized (`ThreadLocal: value is not initialized on
+  this thread`) or already borrowed on the calling thread (`ThreadLocal: already borrowed on this thread`).
+  `with_or_init` combines both; `try_with` returns `None` when uninitialized; `take` removes and returns the calling
+  thread's value.
+* **Lifetime and drop:**
+  * On `thread.spawn` and `thread.scope` threads, all TLS values created on that thread are dropped on that thread when
+    it exits, before `join` or `scope` returns.
+  * On `ThreadPool` worker threads, values persist across jobs run on the same worker and are dropped on that worker
+    when the pool shuts down.
+  * On `task` scheduler worker threads (which are long-lived OS threads), values persist across tasks executed on the
+    same worker — enabling lock-free per-worker buffer and cache reuse in task-based parallel pipelines — and are
+    dropped when the `ThreadLocal<T>` itself is dropped.
+  * On the `main` thread, values are dropped when the `ThreadLocal<T>` is dropped.
+
 ## Tests
 
 | Rule | Tests |
@@ -316,6 +353,7 @@ are queued behind the pool's own mutex and condition variable (`__cond_signal` w
 | TK12 | `s2_tasks/detach_and_drop` (leak check) |
 | TK13 | `std/src/thread.ct`, `s2_tasks/thread_scope_borrow_local`, `s2_tasks/thread_scope_conflict_write`, `s2_tasks/thread_scope_conflict_loop` |
 | TK14 | `std/src/thread.ct`, `s2_tasks/pool_scope_borrow_local`, `s2_tasks/pool_scope_conflict_write` |
+| TK15 | `std/src/thread.ct`, `s2_tasks/thread_local_basic` |
 
 ## Known limits
 

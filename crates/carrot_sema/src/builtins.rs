@@ -114,7 +114,9 @@ fn rt_sig(op: RtOp, globals: &Globals) -> Signature {
     let (params, ret) = match op {
         RtOp::ThreadStart => (vec![closure()], Ty::Unit),
         RtOp::ThreadYield | RtOp::SpinLock | RtOp::SpinUnlock => (Vec::new(), Ty::Unit),
-        RtOp::MutexNew | RtOp::CondNew | RtOp::CtxMain | RtOp::TlsGet | RtOp::GlobalGet => (Vec::new(), ptr()),
+        RtOp::MutexNew | RtOp::CondNew | RtOp::CtxMain | RtOp::TlsGet | RtOp::TlsUserGet | RtOp::GlobalGet => {
+            (Vec::new(), ptr())
+        }
         RtOp::MutexLock
         | RtOp::MutexUnlock
         | RtOp::MutexFree
@@ -123,6 +125,7 @@ fn rt_sig(op: RtOp, globals: &Globals) -> Signature {
         | RtOp::CondFree
         | RtOp::CtxFree
         | RtOp::TlsSet
+        | RtOp::TlsUserSet
         | RtOp::GlobalSet => (vec![plain(ptr())], Ty::Unit),
         RtOp::CondWait | RtOp::CtxSwitch => (vec![plain(ptr()), plain(ptr())], Ty::Unit),
         RtOp::CondWaitTimeout => (vec![plain(ptr()), plain(ptr()), plain(Ty::Int(IntTy::U64))], Ty::Bool),

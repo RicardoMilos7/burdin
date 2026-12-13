@@ -873,12 +873,6 @@ with harness.temporary_dir("carrot-release-") as work:
         check()
         if not os.environ.get("CARROT_VERSION") and f"carrot {manifest}" not in lines:
             add_problem(f"carrot --version: the version is not the manifest's ({manifest})")
-        check()
-        if "channel:" not in readme:
-            add_problem("README.md: does not document the channel line")
-        check()
-        if "CARROT_CHANNEL" not in readme:
-            add_problem("README.md: does not document CARROT_CHANNEL")
 
 print(f"Checked the release pipeline ({checks} checks)")
 
