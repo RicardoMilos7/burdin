@@ -167,6 +167,44 @@ with harness.temporary_dir("carrot-opt-") as work:
     else:
         add_problem(f"carrot build glue.ct: {harness.text(built.stderr).rstrip(chr(10))}")
 
+    # --- Drop glue is not shared across payload types (issue #1415) ----------------
+    # `Option<Alpha>` and `Option<Beta>` both keyed as `clone.Option` under the old structural key, so the
+    # second instantiation's drop ran the first's Drop impl. Drop keys are field-based instead.
+    harness.write_text(
+        work / "dropglue.ct",
+        "struct Alpha {\n"
+        "    id: i32,\n"
+        "}\n"
+        "Alpha: Drop {\n"
+        "    fn drop(&mut self) {\n"
+        '        println("drop Alpha({})", self.id)\n'
+        "    }\n"
+        "}\n"
+        "struct Beta {\n"
+        "    id: i32,\n"
+        "}\n"
+        "Beta: Drop {\n"
+        "    fn drop(&mut self) {\n"
+        '        println("drop Beta({})", self.id)\n'
+        "    }\n"
+        "}\n"
+        "fn main() {\n"
+        "    let b = Option.Some(Beta { id: 2 })\n"
+        "    let a = Option.Some(Alpha { id: 1 })\n"
+        '    println("end {a.is_some()} {b.is_some()}")\n'
+        "}\n",
+    )
+    built = harness.run([carrot, "build", "dropglue.ct", "-o", "dropglue"], cwd=work)
+    checks += 1
+    if built.returncode == 0:
+        ran = harness.run([harness.executable_in(work, "dropglue")], cwd=work)
+        output = harness.text(ran.stdout).rstrip("\n")
+        expected = "end true true\ndrop Alpha(1)\ndrop Beta(2)"
+        if output != expected:
+            add_problem(f"drop-glue sharing changed the output: '{output}', expected '{expected}'")
+    else:
+        add_problem(f"carrot build dropglue.ct: {harness.text(built.stderr).rstrip(chr(10))}")
+
     # --- Wide-enum dispatch and outlined enum drops (issue #1415) ------------------
     wide_variants = 64
     enum_lines = ["enum Wide {"]

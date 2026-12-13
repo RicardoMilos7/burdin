@@ -65,60 +65,86 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
     /// exactly what its (recursively keyed) fields drop, so identical shapes share their glue (issue #426).
     fn drop_key(&self, ty: &Ty) -> String {
         match ty {
-            Ty::Struct(a) if self.program.structs[a.id].drop_method.is_some() => format!("drop.{}", a.name),
-            Ty::Enum(a) if self.program.enums[a.id].drop_method.is_some() => format!("drop.{}", a.name),
-            _ => self.structural_key(ty),
+            // The id matters: same-named types in different modules (two `Guard`s) are different types.
+            Ty::Struct(a) if self.program.structs[a.id].drop_method.is_some() => {
+                format!("drop.{}#{}", a.name, a.id)
+            }
+            Ty::Enum(a) if self.program.enums[a.id].drop_method.is_some() => format!("drop.{}#{}", a.name, a.id),
+            _ => self.drop_key_in(ty, &mut Vec::new()),
         }
+    }
+
+    fn drop_key_in(&self, ty: &Ty, seen: &mut Vec<String>) -> String {
+        self.structural_key_in(ty, seen, true)
     }
 
     /// A type's shape, ignoring the names of structs and enums: two types with the same key clone field by field
     /// the same way and have the same generated layout. A type that contains itself (through `Heap`) is cut off
     /// with `rec`, so the key terminates and still distinguishes the non-recursive parts.
+    ///
+    /// With `for_drop`, a hand-written `clone` does not stand in for the type's fields: two instantiations of
+    /// one generic enum (`Option<Guard>` here, `Option<Other>` there) drop their payloads differently, so
+    /// sharing drop glue by clone identity dropped the wrong payload type (issue #1415). Drop-method types key
+    /// by name and id instead, at every depth.
     fn structural_key(&self, ty: &Ty) -> String {
-        self.structural_key_in(ty, &mut Vec::new())
+        self.structural_key_in(ty, &mut Vec::new(), false)
     }
 
-    fn structural_key_in(&self, ty: &Ty, seen: &mut Vec<String>) -> String {
+    fn structural_key_in(&self, ty: &Ty, seen: &mut Vec<String>, for_drop: bool) -> String {
         let identity = format!("{ty:?}");
         if seen.contains(&identity) {
             return "rec".to_string();
         }
         seen.push(identity);
-        let key = self.structural_key_uncached(ty, seen);
+        let key = self.structural_key_uncached(ty, seen, for_drop);
         seen.pop();
         key
     }
 
-    fn structural_key_uncached(&self, ty: &Ty, seen: &mut Vec<String>) -> String {
+    fn structural_key_uncached(&self, ty: &Ty, seen: &mut Vec<String>, for_drop: bool) -> String {
         match ty {
             Ty::Tuple(fields) => {
-                let parts: Vec<String> = fields.iter().map(|f| self.structural_key_in(f, seen)).collect();
+                let parts: Vec<String> = fields.iter().map(|f| self.structural_key_in(f, seen, for_drop)).collect();
                 format!("({})", parts.join(","))
             }
-            Ty::Array(inner, n) => format!("[{},{}]", self.structural_key_in(inner, seen), n),
+            Ty::Array(inner, n) => format!("[{},{}]", self.structural_key_in(inner, seen, for_drop), n),
             Ty::Struct(_) if self.list_info(ty).is_some() => {
                 let (inner, _) = self.list_info(ty).expect("a list");
-                format!("List<{}>", self.structural_key_in(&inner, seen))
+                format!("List<{}>", self.structural_key_in(&inner, seen, for_drop))
             }
             Ty::Struct(_) if self.list_iter_info(ty).is_some() => {
                 let (inner, _) = self.list_iter_info(ty).expect("a list iterator");
-                format!("ListIntoIter<{}>", self.structural_key_in(&inner, seen))
+                format!("ListIntoIter<{}>", self.structural_key_in(&inner, seen, for_drop))
             }
             Ty::Struct(_) if self.map_info(ty).is_some() => {
                 let (k, v, _) = self.map_info(ty).expect("a map");
-                format!("Map<{},{}>", self.structural_key_in(&k, seen), self.structural_key_in(&v, seen))
+                format!(
+                    "Map<{},{}>",
+                    self.structural_key_in(&k, seen, for_drop),
+                    self.structural_key_in(&v, seen, for_drop)
+                )
             }
-            Ty::Heap(inner, _) => format!("Heap<{}>", self.structural_key_in(inner, seen)),
+            Ty::Heap(inner, _) => format!("Heap<{}>", self.structural_key_in(inner, seen, for_drop)),
             Ty::Ref { mutable, inner } => {
-                format!("&{}{}", if *mutable { "mut " } else { "" }, self.structural_key_in(inner, seen))
+                format!("&{}{}", if *mutable { "mut " } else { "" }, self.structural_key_in(inner, seen, for_drop))
+            }
+            Ty::Struct(a) if for_drop && self.program.structs[a.id].drop_method.is_some() => {
+                format!("drop.{}#{}", a.name, a.id)
+            }
+            Ty::Enum(a) if for_drop && self.program.enums[a.id].drop_method.is_some() => {
+                format!("drop.{}#{}", a.name, a.id)
             }
             // A type with a hand-written `clone` is told apart by name: its glue is that call, not its fields.
-            Ty::Struct(a) if self.program.structs[a.id].derives.clone_method.is_some() => format!("clone.{}", a.name),
-            Ty::Enum(a) if self.program.enums[a.id].derives.clone_method.is_some() => format!("clone.{}", a.name),
+            Ty::Struct(a) if !for_drop && self.program.structs[a.id].derives.clone_method.is_some() => {
+                format!("clone.{}", a.name)
+            }
+            Ty::Enum(a) if !for_drop && self.program.enums[a.id].derives.clone_method.is_some() => {
+                format!("clone.{}", a.name)
+            }
             Ty::Struct(a) => {
                 let mut parts = Vec::new();
                 for field in &self.program.structs[a.id].fields {
-                    parts.push(self.structural_key_in(&field.ty, seen));
+                    parts.push(self.structural_key_in(&field.ty, seen, for_drop));
                 }
                 format!("struct({})", parts.join(","))
             }
@@ -127,7 +153,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 for variant in &self.program.enums[a.id].variants {
                     let mut fields = Vec::new();
                     for field in &variant.fields {
-                        fields.push(self.structural_key_in(&field.ty, seen));
+                        fields.push(self.structural_key_in(&field.ty, seen, for_drop));
                     }
                     variants.push(fields.join(","));
                 }
