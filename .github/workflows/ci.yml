@@ -588,7 +588,7 @@ jobs:
       # self show/update/uninstall.
       - name: Check the toolchain manager
         if: matrix.part == 'tools-pkg'
-        run: python3 tests/check_toolchain.py
+        run: target/carrot_test_driver check_toolchain
 
       # `carrot check`: the fixtures under tests/check and the whole conformance suite, which `check` must accept or
       # reject exactly as a build does, without code generation or a linker (issue #237).
@@ -1235,7 +1235,7 @@ jobs:
       # self show/update/uninstall.
       - name: Check the toolchain manager
         if: matrix.part == 'tools-pkg'
-        run: python3 tests/check_toolchain.py
+        run: target/carrot_test_driver check_toolchain
 
       # `carrot check`: the fixtures under tests/check and the whole conformance suite, which `check` must accept or
       # reject exactly as a build does, without code generation or a linker (issue #237).
@@ -1954,7 +1954,7 @@ jobs:
       # self show/update/uninstall.
       - name: Check the toolchain manager
         if: matrix.part == 'tools-pkg'
-        run: python tests/check_toolchain.py
+        run: target/carrot_test_driver check_toolchain
 
       # `carrot check`: the fixtures under tests/check and the whole conformance suite, which `check` must accept or
       # reject exactly as a build does, without code generation or a linker (issue #237).

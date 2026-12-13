@@ -88,7 +88,7 @@ target/carrot_test_driver check_args              check the `args` official pack
 target/carrot_test_driver check_link              check the `[link]` manifest table: a dependency's libraries reach the link by name, target tables, and the manifest errors
 target/carrot_test_driver check_tls               check the `tls` official package: test certificates, conformance program, declared OpenSSL symbols, README examples, the implicit `use tls` load, and its pin
 target/carrot_test_driver check_databases         check the database packages: their tests and scripted servers, the official pin, and the live tests in tests/db_live against real servers
-python3 tests/check_toolchain.py         check the toolchain manager and the `carrot` proxy against fixture releases (needs rustc and curl)
+target/carrot_test_driver check_toolchain         check the toolchain manager and the `carrot` proxy against fixture releases (needs rustc and curl)
 target/carrot_test_driver check_check             check `carrot check`: fixtures and goldens, equivalence with a build over the conformance suite, no codegen
 target/carrot_test_driver check_inspect           check `carrot expand` (goldens, and every m17/m19/m20/m21 expansion re-checked and run), `--emit`, `carrot asm`, `carrot bloat`, `check --print-instances`
 target/carrot_test_driver check_bench             check `carrot bench`: measurement, statistics, formats, selection, baselines, and `--profile-time`
