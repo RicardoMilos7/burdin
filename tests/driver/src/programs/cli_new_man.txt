@@ -1,0 +1,27 @@
+.TH CARROT\-NEW 1 "" "carrot" "Carrot Manual"
+.SH NAME
+carrot\-new \- Create a new package
+.SH SYNOPSIS
+.nf
+carrot new <name> [\-\-lib | \-\-bin]
+.fi
+.SH ALIASES
+n
+.SH ARGUMENTS
+.TP
+\fIname\fR
+The package directory to create
+.SH OPTIONS
+.TP
+\fB\-\-lib\fR
+Create a library: src/lib.ct, which `carrot test` runs and other packages `use`
+.TP
+\fB\-\-bin\fR
+Create a program: src/main.ct, which `carrot run` runs (the default)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH NOTES
+Creates <name>/carrot.toml, <name>/src/main.ct (or <name>/src/lib.ct with \-\-lib), and <name>/.gitignore. It refuses a path that already exists.
+.SH "SEE ALSO"
+\fBcarrot\fR(1)

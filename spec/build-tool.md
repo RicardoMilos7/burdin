@@ -3,7 +3,7 @@
 Carrot's build tool is the `carrot` executable. This page records which commands it has, which Cargo commands it
 deliberately does not have, and what the command line promises. Issue #338 settled the surface; the behavior of a
 command is its own specification (`spec/profiles.md`, `spec/packages.md`, `spec/test-runner.md`, ...). The tests
-are `tests/check_cli.py`.
+are `carrot_test_driver check_cli`.
 
 ## BT1. The command list
 
@@ -157,7 +157,7 @@ environment adds `CARROT`, `CARROT_MANIFEST_DIR`, `CARROT_OUT_DIR`, and `CARROT_
 
 `build`, `run`, `test`, and `check` share one front end and one set of diagnostics; they differ only in what they
 do after checking (`spec/check.md`, CK1). A package that passes `check` gets as far as code generation in `build`,
-and `test` runs the same checked program's test dispatcher. `tests/check_cli.py` builds a fixture package, runs
+and `test` runs the same checked program's test dispatcher. `carrot_test_driver check_cli` builds a fixture package, runs
 it, checks it, and tests it in one flow, and checks that the unknown-command and out-of-scope-command behavior of
 BT2 holds.
 
@@ -256,7 +256,7 @@ Tests: `crates/carrot_driver/tests/build_tool_issues.rs` (`target_selection_flag
 
 ## Tests
 
-`tests/check_cli.py` checks:
+`carrot_test_driver check_cli` checks:
 
 - every command in BT1 is listed by `carrot --help`, and `carrot help <command>` and `carrot <command> --help`
   exit 0 and name the command;
