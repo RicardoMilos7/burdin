@@ -58,6 +58,9 @@ extern "C" {
         kind: i32,
         message: CPtr<CPtr<CChar>>,
     ): i32
+    fn LLVMCreateTargetDataLayout(machine: Handle): Handle
+    fn LLVMSetModuleDataLayout(module: Handle, data: Handle)
+    fn LLVMDisposeTargetData(data: Handle)
     fn LLVMDisposeTargetMachine(machine: Handle)
     fn LLVMSetTarget(module: Handle, triple: CPtr<CChar>)
 }
@@ -113,10 +116,13 @@ fn main() {
         let mut llvm_target: Handle = CPtr.null()
         if LLVMGetTargetFromTriple(triple, &mut llvm_target as CPtr<Handle>, CPtr.null()) == 0 {
             let machine = LLVMCreateTargetMachine(llvm_target, triple, CPtr.null(), CPtr.null(), 0, 0, 0)
+            let data_layout = LLVMCreateTargetDataLayout(machine)
+            LLVMSetModuleDataLayout(module, data_layout)
             let object_path = CString.from(object_name)
             if LLVMTargetMachineEmitToFile(machine, module, object_path.as_ptr(), 1, CPtr.null()) == 0 {
                 println("object emitted")
             }
+            LLVMDisposeTargetData(data_layout)
             LLVMDisposeTargetMachine(machine)
         }
         let linker = match env.get("CARROT_CC") {
