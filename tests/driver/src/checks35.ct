@@ -348,7 +348,11 @@ fn check_tls(_args: &List<String>): i32 {
         is_file(format("{}/encrypted.key", certs).as_str()),
         "tests/s3_tls/conformance/src/certs/encrypted.key is missing",
     )
-    checker.check(is_file(format("{}/tests/tls/regenerate.py", root).as_str()), "tests/tls/regenerate.py is missing")
+    checker.check(
+        is_file(format("{}/tests/driver/src/checks67.ct", root).as_str())
+            && read_text(format("{}/tests/driver/src/checks67.ct", root).as_str()).contains("regen_tls"),
+        "the regen_tls generator is missing from tests/driver/src/checks67.ct",
+    )
     checker.check(
         is_file(format("{}/encrypted.key", certs).as_str())
             && read_text(format("{}/encrypted.key", certs).as_str()).contains("ENCRYPTED"),

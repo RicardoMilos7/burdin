@@ -354,14 +354,14 @@ only.
 `tests/s3_tls/link` and `tests/s3_tls/conformance` run in the conformance suite (`target/carrot_test_driver s3_tls`) on
 every platform CI covers, after the job installs OpenSSL. `conformance` runs clients and servers in one process over
 `127.0.0.1:0` (about 130 output lines, compared with the `//>` lines of its `src/main.ct`). Its certificates are
-committed under `tests/s3_tls/conformance/src/certs` and read with `embed`; they are made by `tests/tls/regenerate.py`
+committed under `tests/s3_tls/conformance/src/certs` and read with `embed`; they are made by `carrot_test_driver regen_tls`
 with the `openssl` command-line tool (a test authority, an intermediate, leaves with long validity, an expired leaf, a
 wrong-host leaf, a self-signed leaf, a client leaf, and an encrypted key). The keys are throw-away test keys, committed
 on purpose so that no tool is needed to run the tests. `carrot_test_driver check_tls` checks the fixtures with the `openssl`
 tool, runs the conformance program, checks the declared symbols, the README's examples, the implicit load, and the pin.
 The manifest table is checked by `carrot_test_driver check_link`.
 
-The valid certificates are valid from one year before the day `tests/tls/regenerate.py` made them (it signs everything
+The valid certificates are valid from one year before the day `carrot_test_driver regen_tls` made them (it signs everything
 with `openssl ca`, which takes both dates) until 100 years after it, so a machine whose clock or time zone is off by days
 still verifies them; `carrot_test_driver check_tls` checks that each starts at least 300 days in the past. The `http` package's tests
 (`tests/s3_http/tls`, `spec/http-client.md`, HC17) keep copies of the files they use, which the script writes too and

@@ -1,0 +1,3498 @@
+use std.fs
+use std.time.SystemTime
+
+// Driver generators, batch (issue #1446): fixture regeneration ports of the tests/*/regenerate.py
+// scripts whose oracle is an external tool (openssl) rather than the package under test.
+
+use harness.{
+    read_bytes,
+    read_text,
+    repo_root,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    which,
+    write_bytes,
+    write_text,
+}
+
+fn pad_left67(value: i64, width: usize): String {
+    let mut text = format("{}", value)
+    while text.len() < width {
+        text = format("0{}", text)
+    }
+    text
+}
+
+fn civil_from_days67(z0: i64): (i64, i64, i64) {
+    let z = z0 + 719468
+    let era = if z >= 0 { z / 146097 } else { (z - 146096) / 146097 }
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let mut y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    if m <= 2 {
+        y = y + 1
+    }
+    (y, m, d)
+}
+
+fn format_epoch67(epoch: i64): String {
+    let days = epoch / 86400
+    let secs = epoch % 86400
+    let (year, month, day) = civil_from_days67(days)
+    let hh = secs / 3600
+    let mm = (secs % 3600) / 60
+    let ss = secs % 60
+    format(
+        "{}{}{}{}{}{}Z",
+        pad_left67(year, 4),
+        pad_left67(month, 2),
+        pad_left67(day, 2),
+        pad_left67(hh, 2),
+        pad_left67(mm, 2),
+        pad_left67(ss, 2),
+    )
+}
+
+fn openssl67(args: &List<String>, cwd: str): bool {
+    let result = run_command("openssl", args, cwd, &List<String>.new(), "", 600)
+    if result.code != Option.Some(0) {
+        let mut joined = String.new()
+        for a in args.iter() {
+            joined.push_str(a.as_str())
+            joined.push(' ')
+        }
+        eprintln("openssl {}failed:\n{}", joined, strip_cr(result.stderr.as_str()))
+        return false
+    }
+    true
+}
+
+fn new_key67(work: str, name: str, kind: str): bool {
+    if kind.as_str() == "ec" {
+        openssl67(
+            &List<String>.from([
+                "genpkey".to_string(),
+                "-algorithm".to_string(),
+                "EC".to_string(),
+                "-pkeyopt".to_string(),
+                "ec_paramgen_curve:P-256".to_string(),
+                "-out".to_string(),
+                format("{}.key", name),
+            ]),
+            work,
+        )
+    } else if kind.as_str() == "rsa" {
+        openssl67(
+            &List<String>.from([
+                "genpkey".to_string(),
+                "-algorithm".to_string(),
+                "RSA".to_string(),
+                "-pkeyopt".to_string(),
+                "rsa_keygen_bits:2048".to_string(),
+                "-out".to_string(),
+                format("{}.key", name),
+            ]),
+            work,
+        )
+    } else {
+        openssl67(
+            &List<String>.from([
+                "genpkey".to_string(),
+                "-algorithm".to_string(),
+                "ED25519".to_string(),
+                "-out".to_string(),
+                format("{}.key", name),
+            ]),
+            work,
+        )
+    }
+}
+
+fn csr67(work: str, name: str, common_name: str): bool {
+    openssl67(
+        &List<String>.from([
+            "req".to_string(),
+            "-new".to_string(),
+            "-key".to_string(),
+            format("{}.key", name),
+            "-subj".to_string(),
+            format("/CN={}", common_name),
+            "-out".to_string(),
+            format("{}.csr", name),
+        ]),
+        work,
+    )
+}
+
+fn issue67(work: str, name: str, signer: str, extensions: str, start: str, end: str): bool {
+    write_text(format("{}/{}.ext", work, name).as_str(), format("{}\n", extensions).as_str())
+    let mut args = List<String>.from([
+        "ca".to_string(),
+        "-config".to_string(),
+        "ca.cnf".to_string(),
+        "-batch".to_string(),
+        "-notext".to_string(),
+    ])
+    if signer.as_str() == name {
+        args.push("-selfsign".to_string())
+        args.push("-keyfile".to_string())
+        args.push(format("{}.key", name))
+    } else {
+        args.push("-cert".to_string())
+        args.push(format("{}.pem", signer))
+        args.push("-keyfile".to_string())
+        args.push(format("{}.key", signer))
+    }
+    args.push("-startdate".to_string())
+    args.push(start.to_string())
+    args.push("-enddate".to_string())
+    args.push(end.to_string())
+    args.push("-extfile".to_string())
+    args.push(format("{}.ext", name))
+    args.push("-in".to_string())
+    args.push(format("{}.csr", name))
+    args.push("-out".to_string())
+    args.push(format("{}.pem", name))
+    openssl67(&args, work)
+}
+
+fn leaf67(
+    work: str,
+    name: str,
+    kind: str,
+    common_name: str,
+    signer: str,
+    san: str,
+    usage: str,
+    start: str,
+    end: str,
+): bool {
+    if !new_key67(work, name, kind) {
+        return false
+    }
+    if !csr67(work, name, common_name) {
+        return false
+    }
+    issue67(
+        work,
+        name,
+        signer,
+        format(
+            "basicConstraints=critical,CA:FALSE\nextendedKeyUsage={}\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n{}",
+            usage,
+            san,
+        ).as_str(),
+        start,
+        end,
+    )
+}
+
+/// `regen_tls`: regenerates the TLS test certificates (the tests/tls/regenerate.py port; oracle: openssl).
+fn regen_tls(_args: &List<String>): i32 {
+    if which("openssl").len() == 0 {
+        eprintln("the openssl command-line tool is required")
+        return 1
+    }
+    let root = repo_root()
+    let tests_dir = format("{}/tests", root)
+    let out_dir = format("{}/s3_tls/conformance/src/certs", tests_dir)
+    let http_out = format("{}/s3_http/tls/src/certs", tests_dir)
+    let http_files = List<String>.from([
+        "root.pem".to_string(),
+        "chain.pem".to_string(),
+        "server.key".to_string(),
+        "wrong_host.pem".to_string(),
+        "wrong_host.key".to_string(),
+        "expired.pem".to_string(),
+        "expired.key".to_string(),
+        "self_signed.pem".to_string(),
+        "self_signed.key".to_string(),
+    ])
+    let sans = "subjectAltName=DNS:localhost,DNS:example.test,IP:127.0.0.1".to_string()
+    let now = SystemTime.now().unix_secs()
+    let start = format_epoch67(now - 365 * 86400)
+    let end = format_epoch67(now + 36500 * 86400)
+    let identifiers = "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid".to_string()
+
+    let _ = fs.create_dir_all(out_dir.as_str())
+    let _ = fs.create_dir_all(http_out.as_str())
+    let work_holder = temp_dir()
+    let work = work_holder.path().to_string()
+    write_text(format("{}/index.txt", work).as_str(), "")
+    write_text(format("{}/serial", work).as_str(), "01\n")
+    write_text(
+        format("{}/ca.cnf", work).as_str(),
+        "[ca]\ndefault_ca = CA_default\n[CA_default]\ndir = .\ndatabase = index.txt\nnew_certs_dir = .\nserial = serial\ndefault_md = sha256\npolicy = any\nunique_subject = no\n[any]\ncommonName = supplied\n",
+    )
+
+    // The authorities.
+    if !new_key67(work.as_str(), "root", "ec") {
+        return 1
+    }
+    if !csr67(work.as_str(), "root", "Burdin Test Root") {
+        return 1
+    }
+    if !issue67(
+        work.as_str(),
+        "root",
+        "root",
+        "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash",
+        start.as_str(),
+        end.as_str(),
+    ) {
+        return 1
+    }
+    if !new_key67(work.as_str(), "inter", "ec") {
+        return 1
+    }
+    if !csr67(work.as_str(), "inter", "Burdin Test Intermediate") {
+        return 1
+    }
+    if !issue67(
+        work.as_str(),
+        "inter",
+        "root",
+        format(
+            "basicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign,cRLSign\n{}",
+            identifiers,
+        ).as_str(),
+        start.as_str(),
+        end.as_str(),
+    ) {
+        return 1
+    }
+
+    // The valid leaves.
+    if !leaf67(
+        work.as_str(),
+        "server",
+        "ec",
+        "localhost",
+        "inter",
+        sans.as_str(),
+        "serverAuth",
+        start.as_str(),
+        end.as_str(),
+    ) {
+        return 1
+    }
+    let chain_text = format(
+        "{}{}",
+        read_text(format("{}/server.pem", work).as_str()),
+        read_text(format("{}/inter.pem", work).as_str()),
+    )
+    write_text(format("{}/chain.pem", work).as_str(), chain_text.as_str())
+    if !leaf67(
+        work.as_str(),
+        "rsa",
+        "rsa",
+        "localhost",
+        "root",
+        sans.as_str(),
+        "serverAuth",
+        start.as_str(),
+        end.as_str(),
+    ) {
+        return 1
+    }
+    if !leaf67(
+        work.as_str(),
+        "ed25519",
+        "ed25519",
+        "localhost",
+        "root",
+        sans.as_str(),
+        "serverAuth",
+        start.as_str(),
+        end.as_str(),
+    ) {
+        return 1
+    }
+    if !leaf67(
+        work.as_str(),
+        "wrong_host",
+        "ec",
+        "other.test",
+        "root",
+        "subjectAltName=DNS:other.test",
+        "serverAuth",
+        start.as_str(),
+        end.as_str(),
+    ) {
+        return 1
+    }
+    if !leaf67(
+        work.as_str(),
+        "client",
+        "ec",
+        "burdin client",
+        "root",
+        "subjectAltName=DNS:client.test",
+        "clientAuth",
+        start.as_str(),
+        end.as_str(),
+    ) {
+        return 1
+    }
+
+    // A self-signed leaf.
+    if !new_key67(work.as_str(), "self_signed", "ec") {
+        return 1
+    }
+    if !csr67(work.as_str(), "self_signed", "localhost") {
+        return 1
+    }
+    if !issue67(
+        work.as_str(),
+        "self_signed",
+        "self_signed",
+        format("basicConstraints=critical,CA:FALSE\nsubjectKeyIdentifier=hash\n{}", sans).as_str(),
+        start.as_str(),
+        end.as_str(),
+    ) {
+        return 1
+    }
+
+    // An expired leaf, valid for one day in 2020.
+    if !new_key67(work.as_str(), "expired", "ec") {
+        return 1
+    }
+    if !csr67(work.as_str(), "expired", "localhost") {
+        return 1
+    }
+    if !issue67(
+        work.as_str(),
+        "expired",
+        "root",
+        format("basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n{}\n{}", identifiers, sans).as_str(),
+        "20200101000000Z",
+        "20200102000000Z",
+    ) {
+        return 1
+    }
+
+    // An encrypted key.
+    if !openssl67(
+        &List<String>.from([
+            "genpkey".to_string(),
+            "-algorithm".to_string(),
+            "EC".to_string(),
+            "-pkeyopt".to_string(),
+            "ec_paramgen_curve:P-256".to_string(),
+            "-aes256".to_string(),
+            "-pass".to_string(),
+            "pass:burdin".to_string(),
+            "-out".to_string(),
+            "encrypted.key".to_string(),
+        ]),
+        work.as_str(),
+    ) {
+        return 1
+    }
+
+    let names = List<String>.from([
+        "root.pem".to_string(),
+        "inter.pem".to_string(),
+        "server.pem".to_string(),
+        "server.key".to_string(),
+        "chain.pem".to_string(),
+        "rsa.pem".to_string(),
+        "rsa.key".to_string(),
+        "ed25519.pem".to_string(),
+        "ed25519.key".to_string(),
+        "wrong_host.pem".to_string(),
+        "wrong_host.key".to_string(),
+        "self_signed.pem".to_string(),
+        "self_signed.key".to_string(),
+        "expired.pem".to_string(),
+        "expired.key".to_string(),
+        "client.pem".to_string(),
+        "client.key".to_string(),
+        "encrypted.key".to_string(),
+    ])
+    for name in names.iter() {
+        write_text(format("{}/{}", out_dir, name).as_str(), read_text(format("{}/{}", work, name).as_str()).as_str())
+    }
+    for name in http_files.iter() {
+        write_text(format("{}/{}", http_out, name).as_str(), read_text(format("{}/{}", work, name).as_str()).as_str())
+    }
+    println("wrote {} files to {} and {} to {}", names.len(), out_dir, http_files.len(), http_out)
+    println("valid from {} to {}", start, end)
+    0
+}
+
+use std.encoding.hex_encode
+
+use crypto.{md5, sha1, sha256}
+
+fn be_bytes64_67(value: u64, width: usize): List<u8> {
+    let mut out = List<u8>.new()
+    let mut i: usize = 0
+    while i < width {
+        let shift = ((width - 1 - i) * 8) as u32
+        out.push(((value >> shift) & 255) as u8)
+        i = i + 1
+    }
+    out
+}
+
+fn canonical_uuid67(raw: &List<u8>): String {
+    let hex = hex_encode(raw.as_slice())
+    format(
+        "{}-{}-{}-{}-{}",
+        hex.get(0, 8).unwrap(),
+        hex.get(8, 12).unwrap(),
+        hex.get(12, 16).unwrap(),
+        hex.get(16, 20).unwrap(),
+        hex.get(20, 32).unwrap(),
+    )
+}
+
+fn set_version67(raw: &List<u8>, version: u8): List<u8> {
+    let mut out = (*raw).clone()
+    out[6] = (out[6] & 15) | (version << 4)
+    out[8] = (out[8] & 63) | 128
+    out
+}
+
+fn v1_bytes67(ticks: u64, clock_seq: u64, node: u64): List<u8> {
+    let mut out = List<u8>.new()
+    for b in be_bytes64_67(ticks & 4294967295, 4).iter() {
+        out.push(b)
+    }
+    for b in be_bytes64_67((ticks >> 32) & 65535, 2).iter() {
+        out.push(b)
+    }
+    for b in be_bytes64_67(((ticks >> 48) & 4095) | 4096, 2).iter() {
+        out.push(b)
+    }
+    out.push((((clock_seq >> 8) & 63) | 128) as u8)
+    out.push((clock_seq & 255) as u8)
+    for b in be_bytes64_67(node & 281474976710655, 6).iter() {
+        out.push(b)
+    }
+    out
+}
+
+fn v6_bytes67(ticks: u64, clock_seq: u64, node: u64): List<u8> {
+    let mut out = List<u8>.new()
+    for b in be_bytes64_67((ticks >> 28) & 4294967295, 4).iter() {
+        out.push(b)
+    }
+    for b in be_bytes64_67((ticks >> 12) & 65535, 2).iter() {
+        out.push(b)
+    }
+    for b in be_bytes64_67(24576 | (ticks & 4095), 2).iter() {
+        out.push(b)
+    }
+    out.push((((clock_seq >> 8) & 63) | 128) as u8)
+    out.push((clock_seq & 255) as u8)
+    for b in be_bytes64_67(node & 281474976710655, 6).iter() {
+        out.push(b)
+    }
+    out
+}
+
+fn v7_bytes67(ms: u64, rand_a: u64, rand_b: u64): List<u8> {
+    let mut out = List<u8>.new()
+    for b in be_bytes64_67(ms & 281474976710655, 6).iter() {
+        out.push(b)
+    }
+    let word: u64 = 28672 | (rand_a & 4095)
+    for b in be_bytes64_67(word, 2).iter() {
+        out.push(b)
+    }
+    let top: u64 = (1 as u64) << 63
+    let rest: u64 = (rand_b & 4611686018427387903) | top
+    for b in be_bytes64_67(rest, 8).iter() {
+        out.push(b)
+    }
+    out
+}
+
+fn uuid_namespace67(name: str): List<u8> {
+    let hex_text = if name.as_str() == "dns" {
+        "6ba7b8109dad11d180b400c04fd430c8".to_string()
+    } else if name.as_str() == "url" {
+        "6ba7b8119dad11d180b400c04fd430c8".to_string()
+    } else if name.as_str() == "oid" {
+        "6ba7b8129dad11d180b400c04fd430c8".to_string()
+    } else {
+        "6ba7b8149dad11d180b400c04fd430c8".to_string()
+    }
+    hex_decode67(hex_text.as_str())
+}
+
+fn hex_nibble67(b: u8): u8 {
+    if b >= 48 && b <= 57 {
+        b - 48
+    } else if b >= 97 && b <= 102 {
+        b - 87
+    } else if b >= 65 && b <= 70 {
+        b - 55
+    } else {
+        0
+    }
+}
+
+fn hex_decode67(text: str): List<u8> {
+    let bytes = text.as_bytes().to_list()
+    let mut out = List<u8>.new()
+    let mut i: usize = 0
+    while i + 1 < bytes.len() {
+        out.push((hex_nibble67(bytes[i]) << 4) | hex_nibble67(bytes[i + 1]))
+        i = i + 2
+    }
+    out
+}
+
+fn uuid_v3v5_67(namespace: str, name: str, version: u8): String {
+    let mut input = uuid_namespace67(namespace)
+    for b in name.as_bytes().iter() {
+        input.push(b)
+    }
+    let digest = if version == 3 { md5(input.as_slice()) } else { sha1(input.as_slice()) }
+    let mut raw = List<u8>.new()
+    let mut i: usize = 0
+    while i < 16 {
+        raw.push(digest[i])
+        i = i + 1
+    }
+    canonical_uuid67(&set_version67(&raw, version))
+}
+
+fn byte_lower67(b: u8): u8 {
+    if b >= 65 && b <= 90 {
+        b + 32
+    } else {
+        b
+    }
+}
+
+fn parse_reference67(text: str): String {
+    let data = text.as_bytes().to_list()
+    let total = data.len()
+    let mut start: usize = 0
+    let mut width: usize = 32
+    let mut hyphenated = false
+    if total == 45 {
+        let mut prefix_ok = true
+        let want = "urn:uuid:".to_string()
+        let want_bytes = want.as_bytes().to_list()
+        let mut i: usize = 0
+        while i < 9 {
+            if byte_lower67(data[i]) != want_bytes[i] {
+                prefix_ok = false
+            }
+            i = i + 1
+        }
+        if !prefix_ok {
+            return "ERR InvalidFormat".to_string()
+        }
+        start = 9
+        width = 36
+        hyphenated = true
+    } else if total == 38 {
+        if data[0] != 123 || data[37] != 125 {
+            return "ERR InvalidFormat".to_string()
+        }
+        start = 1
+        width = 36
+        hyphenated = true
+    } else if total == 36 {
+        width = 36
+        hyphenated = true
+    } else if total == 32 {
+        width = 32
+        hyphenated = false
+    } else {
+        return "ERR InvalidLength".to_string()
+    }
+    let mut digits = String.new()
+    let mut i: usize = 0
+    while i < width {
+        let at = start + i
+        if hyphenated && (i == 8 || i == 13 || i == 18 || i == 23) {
+            if data[at] != 45 {
+                return "ERR InvalidHyphen".to_string()
+            }
+            i = i + 1
+            continue
+        }
+        let b = data[at]
+        let is_hex = (b >= 48 && b <= 57) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70)
+        if !is_hex {
+            return "ERR InvalidCharacter".to_string()
+        }
+        digits.push(byte_lower67(b) as char)
+        i = i + 1
+    }
+    format(
+        "{}-{}-{}-{}-{}",
+        digits.get(0, 8).unwrap(),
+        digits.get(8, 12).unwrap(),
+        digits.get(12, 16).unwrap(),
+        digits.get(16, 20).unwrap(),
+        digits.get(20, 32).unwrap(),
+    )
+}
+
+fn crockford_value67(b: u8): i64 {
+    let alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ".to_string()
+    let bytes = alphabet.as_bytes().to_list()
+    let mut i: usize = 0
+    while i < bytes.len() {
+        if bytes[i] == b {
+            return i as i64
+        }
+        i = i + 1
+    }
+    -1
+}
+
+fn ulid_text67(ms: u64, rand_hi: u64, rand_lo: u64): String {
+    let alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ".to_string()
+    let alphabet_bytes = alphabet.as_bytes().to_list()
+    let mut n: u128 = ((ms as u128) << 80) | ((rand_hi as u128) << 64) | (rand_lo as u128)
+    let mut chars = List<u8>.new()
+    let mut i: usize = 0
+    while i < 26 {
+        chars.push(alphabet_bytes[(n & 31) as usize])
+        n = n >> 5
+        i = i + 1
+    }
+    let mut out = String.new()
+    let mut j = chars.len()
+    while j > 0 {
+        j = j - 1
+        out.push(chars[j] as char)
+    }
+    out
+}
+
+fn ulid_decode67(text: str): String {
+    if text.len() != 26 {
+        return "ERR InvalidLength".to_string()
+    }
+    let upper = text.to_uppercase()
+    let bytes = upper.as_bytes().to_list()
+    let mut n: u128 = 0
+    let mut i: usize = 0
+    while i < 26 {
+        let mut b = bytes[i]
+        if b == 73 || b == 76 {
+            b = 49
+        } else if b == 79 {
+            b = 48
+        }
+        let value = crockford_value67(b)
+        if value < 0 {
+            return "ERR InvalidCharacter".to_string()
+        }
+        if i == 0 && value > 7 {
+            return "ERR Overflow".to_string()
+        }
+        n = (n << 5) | (value as u128)
+        i = i + 1
+    }
+    format("{} {} {}", (n >> 80) as u64, ((n >> 64) & 65535) as u64, (n & 18446744073709551615) as u64)
+}
+
+fn write_uuid_file67(dir: str, name: str, header: str, rows: &List<String>) {
+    let mut text = format("# {}\n", header)
+    for row in rows.iter() {
+        text.push_str(row.as_str())
+        text.push('\n')
+    }
+    write_text(format("{}/{}", dir, name).as_str(), text.as_str())
+}
+
+/// `regen_uuid`: regenerates the uuid package known-answer fixtures (the tests/uuid/regenerate.py port).
+fn regen_uuid(_args: &List<String>): i32 {
+    let root = repo_root()
+    let dir = format("{}/tests/uuid", root)
+    let mask48: u64 = 281474976710655
+    let mask64: u64 = 18446744073709551615
+
+    // parse.txt
+    let mut parse_rows = List<String>.new()
+    for text in [
+        "00000000-0000-0000-0000-000000000000",
+        "ffffffff-ffff-ffff-ffff-ffffffffffff",
+        "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+        "6BA7B810-9DAD-11D1-80B4-00C04FD430C8",
+        "6ba7b8109dad11d180b400c04fd430c8",
+        "urn:uuid:6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+        "URN:UUID:6BA7B810-9DAD-11D1-80B4-00C04FD430C8",
+        "{{6ba7b810-9dad-11d1-80b4-00c04fd430c8}}",
+        "{{6BA7B810-9DAD-11D1-80B4-00C04FD430C8}}",
+        "1ec9414c-232a-6b00-b3c8-9f6bdeced846",
+        "017f22e2-79b0-7cc3-98c4-dc0c0c07398f",
+        "6ba7b810-9dad-11d1-80b4-00c04fd430c",
+        "6ba7b810-9dad-11d1-80b4-00c04fd430c8a",
+        "6ba7b8109dad11d180b400c04fd430c",
+        "6ba7b810x9dad-11d1-80b4-00c04fd430c8",
+        "6ba7b810-9dad-11d1-80b4-00c04fd430cg",
+        "6ba7b810-9dad-11d1-80b4-00c04fd430c8 ",
+        "xrn:uuid:6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+        "{{6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+        "{{6ba7b810-9dad-11d1-80b4-00c04fd430c8x",
+        "6ba7b810-9dad-11d1-80b4-00c04fd430c8}}",
+        "",
+    ] {
+        parse_rows.push(format("parse\t{}\t-\t-\t{}", text, parse_reference67(text)))
+    }
+    write_uuid_file67(
+        dir.as_str(),
+        "parse.txt",
+        "op TAB text TAB - TAB - TAB expected (canonical text, or ERR <Variant>)",
+        &parse_rows,
+    )
+
+    // generate.txt
+    let mut generate_rows = List<String>.new()
+    let ticks_a: u64 = 0x1EC9414C232AB00
+    let v1_rows: List<(u64, u64, u64)> = List.from([
+        (ticks_a, 0x33C8, 0x9F6BDECED846),
+        (0, 0, 0),
+        (((1 as u64) << 60) - 1, 0x3FFF, mask48),
+        (0x1B21DD213814000, 1, 0x010203040506),
+    ])
+    for (ticks, clock, node) in v1_rows.iter() {
+        generate_rows.push(
+            format("v1\t{}\t{}\t{}\t{}", ticks, clock, node, canonical_uuid67(&v1_bytes67(ticks, clock, node))),
+        )
+        generate_rows.push(
+            format("v6\t{}\t{}\t{}\t{}", ticks, clock, node, canonical_uuid67(&v6_bytes67(ticks, clock, node))),
+        )
+    }
+    let v7_rows: List<(u64, u64, u64)> = List.from([
+        (1645557742000, 0xCC3, 0x18C4DC0C0C07398F),
+        (0, 0, 0),
+        (((1 as u64) << 48) - 1, 0xFFF, ((1 as u64) << 62) - 1),
+    ])
+    for (ms, rand_a, rand_b) in v7_rows.iter() {
+        generate_rows.push(
+            format("v7\t{}\t{}\t{}\t{}", ms, rand_a, rand_b, canonical_uuid67(&v7_bytes67(ms, rand_a, rand_b))),
+        )
+    }
+    for (ns_name, name) in [
+        ("dns", "www.example.com"),
+        ("dns", "python.org"),
+        ("url", "https://example.com/a/b?c=d"),
+        ("oid", "1.3.6.1.4.1.343"),
+        ("x500", "cn=Jane Doe,o=Example"),
+        ("dns", ""),
+        ("dns", "été.example"),
+    ] {
+        generate_rows.push(format("v3\t{}\t{}\t-\t{}", ns_name, name, uuid_v3v5_67(ns_name, name, 3)))
+        generate_rows.push(format("v5\t{}\t{}\t-\t{}", ns_name, name, uuid_v3v5_67(ns_name, name, 5)))
+    }
+    let halves_rows: List<(u64, u64)> = List.from([
+        (0x6BA7B8109DAD11D1, 0x80B400C04FD430C8),
+        (0, 0),
+        (mask64, mask64),
+        (0x0123456789ABCDEF, 0xFEDCBA9876543210),
+    ])
+    for (hi, lo) in halves_rows.iter() {
+        let mut halves = List<u8>.new()
+        for b in be_bytes64_67(hi, 8).iter() {
+            halves.push(b)
+        }
+        for b in be_bytes64_67(lo, 8).iter() {
+            halves.push(b)
+        }
+        generate_rows.push(format("v4\t{}\t{}\t-\t{}", hi, lo, canonical_uuid67(&set_version67(&halves, 4))))
+        generate_rows.push(format("v8\t{}\t{}\t-\t{}", hi, lo, canonical_uuid67(&set_version67(&halves, 8))))
+    }
+    for ns_name in ["dns", "url", "oid", "x500"] {
+        generate_rows.push(format("ns\t{}\t-\t-\t{}", ns_name, canonical_uuid67(&uuid_namespace67(ns_name))))
+    }
+    write_uuid_file67(
+        dir.as_str(),
+        "generate.txt",
+        "op TAB fields TAB ... TAB expected (hyphenated lowercase UUID)",
+        &generate_rows,
+    )
+
+    // ulid.txt
+    let mut ulid_rows = List<String>.new()
+    let ulid_rows_input: List<(u64, u64, u64)> = List.from([
+        (1469922850259, 0xD676, 0x4C61EFB99302BD5B),
+        (0, 0, 0),
+        (mask48, 0xFFFF, mask64),
+        (1, 0xABCD, 0x0123456789ABCDEF),
+    ])
+    for (ms, rand_hi, rand_lo) in ulid_rows_input.iter() {
+        ulid_rows.push(format("encode\t{}\t{}\t{}\t{}", ms, rand_hi, rand_lo, ulid_text67(ms, rand_hi, rand_lo)))
+    }
+    for text in [
+        "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "01arz3ndektsv4rrffq69g5fav",
+        "00000000000000000000000000",
+        "7ZZZZZZZZZZZZZZZZZZZZZZZZZ",
+        "0OOOOOOOOOOOOOOOOOOOOOOOOO",
+        "0IIIIIIIIIIIIIIIIIIIIIIIII",
+        "8ZZZZZZZZZZZZZZZZZZZZZZZZZ",
+        "01ARZ3NDEKTSV4RRFFQ69G5FAU",
+        "01ARZ3NDEKTSV4RRFFQ69G5FA",
+        "ZZZZZZZZZZZZZZZZZZZZZZZZZZ",
+    ] {
+        ulid_rows.push(format("decode\t{}\t-\t-\t{}", text, ulid_decode67(text)))
+    }
+    write_uuid_file67(
+        dir.as_str(),
+        "ulid.txt",
+        "op TAB value TAB ... TAB expected (encode: text; decode: ms rand_hi rand_lo or ERR)",
+        &ulid_rows,
+    )
+
+    // serialize.txt
+    let mut serialize_rows = List<String>.new()
+    for text in [
+        "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+        "00000000-0000-0000-0000-000000000000",
+        "ffffffff-ffff-ffff-ffff-ffffffffffff",
+    ] {
+        let hex_text = text.replace("-", "")
+        let raw = hex_decode67(hex_text.as_str())
+        let mut byte_list = String.new()
+        let mut bi: usize = 0
+        while bi < raw.len() {
+            if bi > 0 {
+                byte_list.push(',')
+            }
+            byte_list.push_str(format("{}", raw[bi]).as_str())
+            bi = bi + 1
+        }
+        serialize_rows.push(format("json_uuid\t{}\t-\t-\t\"{}\"", text, text))
+        serialize_rows.push(format("json_uuid_bytes\t{}\t-\t-\t[{}]", text, byte_list))
+        serialize_rows.push(format("roundtrip_uuid\t{}\t-\t-\t{}", text.to_uppercase(), text))
+    }
+    for text in ["01ARZ3NDEKTSV4RRFFQ69G5FAV", "00000000000000000000000000", "7ZZZZZZZZZZZZZZZZZZZZZZZZZ"] {
+        let mut n: u128 = 0
+        for b in text.as_bytes().iter() {
+            n = n * 32 + (crockford_value67(b) as u128)
+        }
+        let raw = be_bytes128_67(n)
+        let mut byte_list = String.new()
+        let mut bi: usize = 0
+        while bi < raw.len() {
+            if bi > 0 {
+                byte_list.push(',')
+            }
+            byte_list.push_str(format("{}", raw[bi]).as_str())
+            bi = bi + 1
+        }
+        serialize_rows.push(format("json_ulid\t{}\t-\t-\t\"{}\"", text, text))
+        serialize_rows.push(format("json_ulid_bytes\t{}\t-\t-\t[{}]", text, byte_list))
+        serialize_rows.push(format("roundtrip_ulid\t{}\t-\t-\t{}", text.to_lowercase(), text))
+    }
+    write_uuid_file67(
+        dir.as_str(),
+        "serialize.txt",
+        "op TAB value TAB - TAB - TAB expected JSON (or the value after a round trip)",
+        &serialize_rows,
+    )
+    0
+}
+
+fn be_bytes128_67(value: u128): List<u8> {
+    let mut out = List<u8>.new()
+    let mut i: usize = 0
+    while i < 16 {
+        let shift = ((15 - i) * 8) as u32
+        out.push(((value >> shift) & 255) as u8)
+        i = i + 1
+    }
+    out
+}
+
+use std.encoding.base64_decode
+use std.env
+use std.process
+
+struct CertInfo67 : Clone {
+    pem: String,
+    key: String,
+}
+
+struct X509Ctx67 {
+    root: String,
+    work: String,
+    openssl: String,
+    keys: Map<String, String>,
+    certs: Map<String, CertInfo67>,
+    cert_subject: Map<String, String>,
+    key_rows: List<String>,
+    cert_rows: List<String>,
+    crl_rows: List<String>,
+    csr_rows: List<String>,
+    p12_rows: List<String>,
+    verify_rows: List<String>,
+}
+
+fn days_from_civil67(y0: i64, m: i64, d: i64): i64 {
+    let mut y = y0
+    if m <= 2 {
+        y = y - 1
+    }
+    let era = if y >= 0 { y / 400 } else { (y - 399) / 400 }
+    let yoe = y - era * 400
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+fn iso67(stamp: str): String {
+    format(
+        "{}-{}-{}T{}:{}:{}Z",
+        stamp.get(0, 4).unwrap(),
+        stamp.get(4, 6).unwrap(),
+        stamp.get(6, 8).unwrap(),
+        stamp.get(8, 10).unwrap(),
+        stamp.get(10, 12).unwrap(),
+        stamp.get(12, 14).unwrap(),
+    )
+}
+
+fn sha256_hex67(data: &List<u8>): String {
+    hex_encode(sha256(data.as_slice()).as_slice())
+}
+
+// Runs openssl in the work directory; on failure prints the Python generator's message and returns false.
+fn oss_ok67(ctx: &mut X509Ctx67, args: &List<String>): (bool, String, String) {
+    let result = run_command(ctx.openssl.as_str(), args, ctx.work.as_str(), &List<String>.new(), "", 900)
+    let out = strip_cr(result.stdout.as_str())
+    let err = strip_cr(result.stderr.as_str())
+    if result.code != Option.Some(0) {
+        let mut joined = String.new()
+        for a in args.iter() {
+            joined.push_str(a.as_str())
+            joined.push(' ')
+        }
+        eprintln("openssl {}failed:\n{}", joined, err)
+        return (false, out, err)
+    }
+    (true, out, err)
+}
+
+fn oss_raw67(ctx: &mut X509Ctx67, args: &List<String>): (i64, String, String) {
+    let result = run_command(ctx.openssl.as_str(), args, ctx.work.as_str(), &List<String>.new(), "", 900)
+    let code = match result.code {
+        Option.Some(c) => c as i64,
+        Option.None => -1,
+    }
+    (code, strip_cr(result.stdout.as_str()), strip_cr(result.stderr.as_str()))
+}
+
+fn pem_der67(path: str): List<u8> {
+    let text = read_text(path)
+    match text.find_str("-----BEGIN ") {
+        Option.Some(start) => {
+            let rest = text.get(start, text.len()).unwrap().to_string()
+            match rest.find_str("-----\n") {
+                Option.Some(hdr) => {
+                    let body_start = hdr + 6
+                    let body_rest = rest.get(body_start, rest.len()).unwrap().to_string()
+                    match body_rest.find_str("-----END") {
+                        Option.Some(end_off) => {
+                            let body = body_rest.get(0, end_off).unwrap().to_string()
+                            let mut joined = String.new()
+                            for line in text_lines(body.as_str()).iter() {
+                                if !line.contains(":") {
+                                    joined.push_str(line.as_str())
+                                }
+                            }
+                            match base64_decode(joined.as_str()) {
+                                Result.Ok(bytes) => bytes,
+                                Result.Err(_) => List<u8>.new(),
+                            }
+                        }
+                        Option.None => List<u8>.new(),
+                    }
+                }
+                Option.None => List<u8>.new(),
+            }
+        }
+        Option.None => List<u8>.new(),
+    }
+}
+
+fn describe67(ctx: &mut X509Ctx67, key_path: str): String {
+    let (ok, out, _) = oss_ok67(
+        ctx,
+        &List<String>.from(
+            ["pkey".to_string(), "-in".to_string(), key_path.to_string(), "-noout".to_string(), "-text".to_string()],
+        ),
+    )
+    if !ok {
+        return String.new()
+    }
+    if out.contains("ED25519") {
+        return "Ed25519".to_string()
+    }
+    let mut bits = String.new()
+    match out.find_str("Private-Key: (") {
+        Option.Some(at) => {
+            let rest = out.get(at + 14, out.len()).unwrap().to_string()
+            match rest.find_str(" bit") {
+                Option.Some(end_off) => { bits = rest.get(0, end_off).unwrap().to_string() }
+                Option.None => {}
+            }
+        }
+        Option.None => {}
+    }
+    if out.contains("NIST CURVE: P-256") {
+        return "EC P-256".to_string()
+    }
+    if out.contains("NIST CURVE: P-384") {
+        return "EC P-384".to_string()
+    }
+    format("RSA {}", bits)
+}
+
+fn spki_of67(ctx: &mut X509Ctx67, key_path: str, public: bool): List<u8> {
+    let out_path = format("{}/spki.der", ctx.work)
+    let mut args = List<String>.from(["pkey".to_string()])
+    if public {
+        args.push("-pubin".to_string())
+    }
+    args.push("-in".to_string())
+    args.push(key_path.to_string())
+    args.push("-pubout".to_string())
+    args.push("-outform".to_string())
+    args.push("DER".to_string())
+    args.push("-out".to_string())
+    args.push(out_path.clone())
+    let (ok, _, _) = oss_ok67(ctx, &args)
+    if !ok {
+        return List<u8>.new()
+    }
+    read_bytes(out_path.as_str())
+}
+
+fn sign_message67(ctx: &mut X509Ctx67, key_path: str, alg: str): List<u8> {
+    let msg_path = format("{}/message.txt", ctx.work)
+    write_bytes(msg_path.as_str(), "burdin x509 fixture message\n".as_bytes().to_list().as_slice())
+    let sig_path = format("{}/sig.bin", ctx.work)
+    let mut args = List<String>.new()
+    if alg.as_str() == "ed25519" {
+        args = List<String>.from([
+            "pkeyutl".to_string(),
+            "-sign".to_string(),
+            "-rawin".to_string(),
+            "-inkey".to_string(),
+            key_path.to_string(),
+            "-in".to_string(),
+            msg_path.clone(),
+            "-out".to_string(),
+            sig_path.clone(),
+        ])
+    } else if alg.as_str() == "rsa-pss-sha256" {
+        args = List<String>.from([
+            "dgst".to_string(),
+            "-sha256".to_string(),
+            "-sigopt".to_string(),
+            "rsa_padding_mode:pss".to_string(),
+            "-sigopt".to_string(),
+            "rsa_pss_saltlen:digest".to_string(),
+            "-sign".to_string(),
+            key_path.to_string(),
+            "-out".to_string(),
+            sig_path.clone(),
+            msg_path.clone(),
+        ])
+    } else {
+        let flag = if alg.as_str() == "rsa-pkcs1-sha256" || alg.as_str() == "ecdsa-sha256" {
+            "-sha256"
+        } else if alg.as_str() == "rsa-pkcs1-sha384" || alg.as_str() == "ecdsa-sha384" {
+            "-sha384"
+        } else {
+            "-sha512"
+        }
+        args = List<String>.from([
+            "dgst".to_string(),
+            flag.to_string(),
+            "-sign".to_string(),
+            key_path.to_string(),
+            "-out".to_string(),
+            sig_path.clone(),
+            msg_path,
+        ])
+    }
+    let (ok, _, _) = oss_ok67(ctx, &args)
+    if !ok {
+        return List<u8>.new()
+    }
+    read_bytes(sig_path.as_str())
+}
+
+fn out_file67(ctx: &mut X509Ctx67, args: &List<String>, out_name: str): List<u8> {
+    let out_path = format("{}/{}", ctx.work, out_name)
+    let mut full_args = (*args).clone()
+    full_args.push("-out".to_string())
+    full_args.push(out_path.clone())
+    let (ok, _, _) = oss_ok67(ctx, &full_args)
+    if !ok {
+        return List<u8>.new()
+    }
+    read_bytes(out_path.as_str())
+}
+
+fn key_fixture67(
+    ctx: &mut X509Ctx67,
+    name: str,
+    data: &List<u8>,
+    form: str,
+    password: str,
+    kind: str,
+    spki: &List<u8>,
+    sigalg: str,
+    sig: &List<u8>,
+) {
+    let mut is_pem = data.len() >= 5
+    if is_pem {
+        let mut i: usize = 0
+        while i < 5 {
+            if data[i] != 45 {
+                is_pem = false
+            }
+            i = i + 1
+        }
+    }
+    let suffix = if is_pem { ".pem" } else { ".der" }
+    let file_name = format("{}{}", name, suffix)
+    write_bytes(format("{}/keys/{}", ctx.root, file_name).as_str(), data.as_slice())
+    let spki_text = if spki.is_empty() { "-".to_string() } else { sha256_hex67(spki) }
+    let mut sig_text = "-".to_string()
+    if !sig.is_empty() {
+        sig_text = hex_encode(sig.as_slice())
+    }
+    ctx.key_rows.push(
+        format("{}|{}|{}|{}|{}|{}|{}|{}", name, file_name, form, password, kind, spki_text, sigalg, sig_text),
+    )
+}
+
+fn genkey67(ctx: &mut X509Ctx67, name: str, opts: &List<String>): bool {
+    let path = format("{}/{}.key", ctx.work, name)
+    let mut args = List<String>.from(["genpkey".to_string()])
+    for opt in opts.iter() {
+        args.push(opt.clone())
+    }
+    args.push("-out".to_string())
+    args.push(path.clone())
+    let (ok, _, _) = oss_ok67(ctx, &args)
+    if ok {
+        ctx.keys.insert(name.to_string(), path)
+    }
+    ok
+}
+
+fn build_keys67(ctx: &mut X509Ctx67): bool {
+    let _ = fs.create_dir_all(format("{}/keys", ctx.root).as_str())
+    let key_specs: List<(String, List<String>)> = List.from([
+        (
+            "rsa2048".to_string(),
+            List<String>.from(
+                [
+                    "-algorithm".to_string(),
+                    "RSA".to_string(),
+                    "-pkeyopt".to_string(),
+                    "rsa_keygen_bits:2048".to_string(),
+                ],
+            ),
+        ),
+        (
+            "rsa3072".to_string(),
+            List<String>.from(
+                [
+                    "-algorithm".to_string(),
+                    "RSA".to_string(),
+                    "-pkeyopt".to_string(),
+                    "rsa_keygen_bits:3072".to_string(),
+                ],
+            ),
+        ),
+        (
+            "rsa2049".to_string(),
+            List<String>.from(
+                [
+                    "-algorithm".to_string(),
+                    "RSA".to_string(),
+                    "-pkeyopt".to_string(),
+                    "rsa_keygen_bits:2049".to_string(),
+                ],
+            ),
+        ),
+        (
+            "p256".to_string(),
+            List<String>.from(
+                [
+                    "-algorithm".to_string(),
+                    "EC".to_string(),
+                    "-pkeyopt".to_string(),
+                    "ec_paramgen_curve:P-256".to_string(),
+                    "-pkeyopt".to_string(),
+                    "ec_param_enc:named_curve".to_string(),
+                ],
+            ),
+        ),
+        (
+            "p384".to_string(),
+            List<String>.from(
+                [
+                    "-algorithm".to_string(),
+                    "EC".to_string(),
+                    "-pkeyopt".to_string(),
+                    "ec_paramgen_curve:P-384".to_string(),
+                    "-pkeyopt".to_string(),
+                    "ec_param_enc:named_curve".to_string(),
+                ],
+            ),
+        ),
+        ("ed25519".to_string(), List<String>.from(["-algorithm".to_string(), "ED25519".to_string()])),
+        ("x25519".to_string(), List<String>.from(["-algorithm".to_string(), "X25519".to_string()])),
+        (
+            "p521".to_string(),
+            List<String>.from(
+                [
+                    "-algorithm".to_string(),
+                    "EC".to_string(),
+                    "-pkeyopt".to_string(),
+                    "ec_paramgen_curve:P-521".to_string(),
+                ],
+            ),
+        ),
+        (
+            "rsa512".to_string(),
+            List<String>.from(
+                [
+                    "-algorithm".to_string(),
+                    "RSA".to_string(),
+                    "-pkeyopt".to_string(),
+                    "rsa_keygen_bits:512".to_string(),
+                ],
+            ),
+        ),
+        (
+            "root_rsa".to_string(),
+            List<String>.from(
+                [
+                    "-algorithm".to_string(),
+                    "RSA".to_string(),
+                    "-pkeyopt".to_string(),
+                    "rsa_keygen_bits:2048".to_string(),
+                ],
+            ),
+        ),
+        (
+            "inter_p384".to_string(),
+            List<String>.from(
+                [
+                    "-algorithm".to_string(),
+                    "EC".to_string(),
+                    "-pkeyopt".to_string(),
+                    "ec_paramgen_curve:P-384".to_string(),
+                ],
+            ),
+        ),
+        (
+            "leaf_p256".to_string(),
+            List<String>.from(
+                [
+                    "-algorithm".to_string(),
+                    "EC".to_string(),
+                    "-pkeyopt".to_string(),
+                    "ec_paramgen_curve:P-256".to_string(),
+                ],
+            ),
+        ),
+        ("client_ed25519".to_string(), List<String>.from(["-algorithm".to_string(), "ED25519".to_string()])),
+        ("root_ed25519".to_string(), List<String>.from(["-algorithm".to_string(), "ED25519".to_string()])),
+        (
+            "other_p256".to_string(),
+            List<String>.from(
+                [
+                    "-algorithm".to_string(),
+                    "EC".to_string(),
+                    "-pkeyopt".to_string(),
+                    "ec_paramgen_curve:P-256".to_string(),
+                ],
+            ),
+        ),
+    ])
+    for (name, opts) in key_specs.iter() {
+        if !genkey67(ctx, name.as_str(), &opts) {
+            return false
+        }
+    }
+    for (name, sigalg) in [
+        ("rsa2048", "rsa-pkcs1-sha256"),
+        ("rsa3072", "rsa-pkcs1-sha384"),
+        ("rsa2049", "rsa-pss-sha256"),
+        ("p256", "ecdsa-sha256"),
+        ("p384", "ecdsa-sha384"),
+        ("p521", "ecdsa-sha512"),
+        ("ed25519", "ed25519"),
+    ] {
+        let k = key_path67(ctx, name)
+        let kind = describe67(ctx, k.as_str())
+        let spki = spki_of67(ctx, k.as_str(), false)
+        let sig = sign_message67(ctx, k.as_str(), sigalg)
+        let key_bytes = read_bytes(k.as_str())
+        key_fixture67(ctx, name, &key_bytes, "private", "-", kind.as_str(), &spki, sigalg, &sig)
+        let der_bytes = out_file67(
+            ctx,
+            &List<String>.from(
+                [
+                    "pkcs8".to_string(),
+                    "-topk8".to_string(),
+                    "-nocrypt".to_string(),
+                    "-in".to_string(),
+                    k.clone(),
+                    "-outform".to_string(),
+                    "DER".to_string(),
+                ],
+            ),
+            "tmp.der",
+        )
+        key_fixture67(
+            ctx,
+            format("{}_der", name).as_str(),
+            &der_bytes,
+            "private",
+            "-",
+            kind.as_str(),
+            &spki,
+            sigalg,
+            &sig,
+        )
+        let pub_bytes = out_file67(
+            ctx,
+            &List<String>.from(["pkey".to_string(), "-in".to_string(), k.clone(), "-pubout".to_string()]),
+            "tmp.pem",
+        )
+        key_fixture67(
+            ctx,
+            format("{}_pub", name).as_str(),
+            &pub_bytes,
+            "public",
+            "-",
+            kind.as_str(),
+            &spki,
+            sigalg,
+            &sig,
+        )
+        key_fixture67(
+            ctx,
+            format("{}_pub_der", name).as_str(),
+            &spki,
+            "public",
+            "-",
+            kind.as_str(),
+            &spki,
+            sigalg,
+            &sig,
+        )
+        if name.starts_with("rsa") {
+            let pkcs1_bytes = out_file67(
+                ctx,
+                &List<String>.from(["rsa".to_string(), "-in".to_string(), k.clone(), "-traditional".to_string()]),
+                "tmp.pem",
+            )
+            key_fixture67(
+                ctx,
+                format("{}_pkcs1", name).as_str(),
+                &pkcs1_bytes,
+                "private",
+                "-",
+                kind.as_str(),
+                &spki,
+                "-",
+                &List<u8>.new(),
+            )
+            let pub1_bytes = out_file67(
+                ctx,
+                &List<String>.from(["rsa".to_string(), "-in".to_string(), k.clone(), "-RSAPublicKey_out".to_string()]),
+                "tmp.pem",
+            )
+            key_fixture67(
+                ctx,
+                format("{}_pub_pkcs1", name).as_str(),
+                &pub1_bytes,
+                "public",
+                "-",
+                kind.as_str(),
+                &spki,
+                "-",
+                &List<u8>.new(),
+            )
+        }
+        if name.starts_with("p") {
+            let sec1_bytes = out_file67(
+                ctx,
+                &List<String>.from(["ec".to_string(), "-in".to_string(), k.clone()]),
+                "tmp.pem",
+            )
+            key_fixture67(
+                ctx,
+                format("{}_sec1", name).as_str(),
+                &sec1_bytes,
+                "private",
+                "-",
+                kind.as_str(),
+                &spki,
+                "-",
+                &List<u8>.new(),
+            )
+            let comp_bytes = out_file67(
+                ctx,
+                &List<String>.from(
+                    [
+                        "ec".to_string(),
+                        "-in".to_string(),
+                        k,
+                        "-pubout".to_string(),
+                        "-conv_form".to_string(),
+                        "compressed".to_string(),
+                    ],
+                ),
+                "tmp.pem",
+            )
+            key_fixture67(
+                ctx,
+                format("{}_pub_compressed", name).as_str(),
+                &comp_bytes,
+                "public",
+                "-",
+                kind.as_str(),
+                &spki,
+                "-",
+                &List<u8>.new(),
+            )
+        }
+    }
+    let params_key_path = format("{}/ecparam.key", ctx.work)
+    let ecparam_args = List<String>.from(
+        [
+            "ecparam".to_string(),
+            "-name".to_string(),
+            "prime256v1".to_string(),
+            "-genkey".to_string(),
+            "-out".to_string(),
+            params_key_path.clone(),
+        ],
+    )
+    let (ok_params, _, _) = oss_ok67(ctx, &ecparam_args)
+    if !ok_params {
+        return false
+    }
+    let params_bytes = read_bytes(params_key_path.as_str())
+    let params_spki = spki_of67(ctx, params_key_path.as_str(), false)
+    key_fixture67(
+        ctx,
+        "p256_with_params",
+        &params_bytes,
+        "private",
+        "-",
+        "EC P-256",
+        &params_spki,
+        "-",
+        &List<u8>.new(),
+    )
+    for (name, base, cipher, prf) in [
+        ("rsa2048_enc_aes256_sha256", "rsa2048", "aes-256-cbc", "hmacWithSHA256"),
+        ("p256_enc_aes128_sha1", "p256", "aes-128-cbc", "hmacWithSHA1"),
+        ("ed25519_enc_aes192_sha512", "ed25519", "aes-192-cbc", "hmacWithSHA512"),
+    ] {
+        let k = key_path67(ctx, base)
+        let enc_bytes = out_file67(
+            ctx,
+            &List<String>.from([
+                "pkcs8".to_string(),
+                "-topk8".to_string(),
+                "-in".to_string(),
+                k.clone(),
+                "-v2".to_string(),
+                cipher.to_string(),
+                "-v2prf".to_string(),
+                prf.to_string(),
+                "-iter".to_string(),
+                "2000".to_string(),
+                "-passout".to_string(),
+                "pass:burdin-fixture".to_string(),
+            ]),
+            "enc.pem",
+        )
+        let kind = describe67(ctx, k.as_str())
+        let spki = spki_of67(ctx, k.as_str(), false)
+        key_fixture67(ctx, name, &enc_bytes, "private", "burdin-fixture", kind.as_str(), &spki, "-", &List<u8>.new())
+    }
+    let p384_key = key_path67(ctx, "p384")
+    let legacy = out_file67(
+        ctx,
+        &List<String>.from([
+            "pkcs8".to_string(),
+            "-topk8".to_string(),
+            "-in".to_string(),
+            p384_key.clone(),
+            "-v1".to_string(),
+            "PBE-SHA1-3DES".to_string(),
+            "-passout".to_string(),
+            "pass:burdin-fixture".to_string(),
+        ]),
+        "enc.pem",
+    )
+    let p384_kind = describe67(ctx, p384_key.as_str())
+    let p384_spki = spki_of67(ctx, p384_key.as_str(), false)
+    key_fixture67(
+        ctx,
+        "p384_enc_legacy",
+        &legacy,
+        "private",
+        "burdin-fixture",
+        p384_kind.as_str(),
+        &p384_spki,
+        "-",
+        &List<u8>.new(),
+    )
+    let p256_key = key_path67(ctx, "p256")
+    let wrong_bytes = out_file67(
+        ctx,
+        &List<String>.from([
+            "pkcs8".to_string(),
+            "-topk8".to_string(),
+            "-in".to_string(),
+            p256_key,
+            "-v2".to_string(),
+            "aes-256-cbc".to_string(),
+            "-iter".to_string(),
+            "2000".to_string(),
+            "-passout".to_string(),
+            "pass:other".to_string(),
+        ]),
+        "enc.pem",
+    )
+    key_fixture67(
+        ctx,
+        "p256_enc_wrong_password",
+        &wrong_bytes,
+        "private",
+        "burdin-fixture",
+        "error:BadPassword",
+        &List<u8>.new(),
+        "-",
+        &List<u8>.new(),
+    )
+    let x25519_key = key_path67(ctx, "x25519")
+    key_fixture67(
+        ctx,
+        "x25519",
+        &read_bytes(x25519_key.as_str()),
+        "private",
+        "-",
+        "error:Unsupported",
+        &List<u8>.new(),
+        "-",
+        &List<u8>.new(),
+    )
+    let rsa512_key = key_path67(ctx, "rsa512")
+    key_fixture67(
+        ctx,
+        "rsa512",
+        &read_bytes(rsa512_key.as_str()),
+        "private",
+        "-",
+        "error:InvalidKey",
+        &List<u8>.new(),
+        "-",
+        &List<u8>.new(),
+    )
+    true
+}
+
+fn key_path67(ctx: &mut X509Ctx67, name: str): String {
+    match ctx.keys.get(&name.to_string()) {
+        Option.Some(v) => (*v).clone(),
+        Option.None => String.new(),
+    }
+}
+
+fn cert_info_of67(ctx: &mut X509Ctx67, name: str): CertInfo67 {
+    match ctx.certs.get(&name.to_string()) {
+        Option.Some(v) => (*v).clone(),
+        Option.None => CertInfo67 { pem: String.new(), key: String.new() },
+    }
+}
+
+fn cert_subject_of67(ctx: &mut X509Ctx67, name: str): String {
+    match ctx.cert_subject.get(&name.to_string()) {
+        Option.Some(v) => (*v).clone(),
+        Option.None => String.new(),
+    }
+}
+
+fn subject_text67(subject: str): String {
+    let mut trimmed = subject.to_string()
+    while trimmed.starts_with("/") {
+        let trimmed_once = trimmed.get(1, trimmed.len()).unwrap().to_string()
+        trimmed = trimmed_once
+    }
+    while trimmed.ends_with("/") {
+        let trimmed_once = trimmed.get(0, trimmed.len() - 1).unwrap().to_string()
+        trimmed = trimmed_once
+    }
+    let mut parts = List<String>.new()
+    for part in trimmed.split("/") {
+        parts.push(part.to_string())
+    }
+    let mut reversed = List<String>.new()
+    let mut i = parts.len()
+    while i > 0 {
+        i = i - 1
+        reversed.push(parts[i].clone())
+    }
+    reversed.join(",")
+}
+
+fn signature_name67(text: str): String {
+    let mut alg = String.new()
+    match text.find_str("Signature Algorithm: ") {
+        Option.Some(at) => {
+            let rest = text.get(at + 21, text.len()).unwrap().to_string()
+            match rest.find(' ') {
+                Option.Some(sp) => { alg = rest.get(0, sp).unwrap().to_string() }
+                Option.None => { alg = rest.trim().to_string() }
+            }
+        }
+        Option.None => {}
+    }
+    if alg.as_str() == "ED25519" {
+        return "Ed25519".to_string()
+    }
+    if alg.as_str() == "rsassaPss" {
+        let mut hash_name = String.new()
+        match text.find_str("Hash Algorithm: sha") {
+            Option.Some(at) => {
+                let rest = text.get(at + 19, text.len()).unwrap().to_string()
+                let mut end: usize = 0
+                let bytes = rest.as_bytes()
+                while end < bytes.len() && bytes[end] >= 48 && bytes[end] <= 57 {
+                    end = end + 1
+                }
+                hash_name = rest.get(0, end).unwrap().to_string()
+            }
+            Option.None => {}
+        }
+        let mut salt: i64 = 0
+        match text.find_str("Salt Length: 0x") {
+            Option.Some(at) => {
+                let rest = text.get(at + 15, text.len()).unwrap().to_string()
+                let mut end: usize = 0
+                let bytes = rest.as_bytes()
+                while end < bytes.len() {
+                    let b = bytes[end]
+                    let is_hex = (b >= 48 && b <= 57) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70)
+                    if !is_hex {
+                        break
+                    }
+                    end = end + 1
+                }
+                let hex_part = rest.get(0, end).unwrap().to_string()
+                for b in hex_part.bytes() {
+                    let mut digit: i64 = 0
+                    if b >= 48 && b <= 57 {
+                        digit = (b as i64) - 48
+                    } else if b >= 97 && b <= 102 {
+                        digit = (b as i64) - 87
+                    } else if b >= 65 && b <= 70 {
+                        digit = (b as i64) - 55
+                    }
+                    salt = salt * 16 + digit
+                }
+            }
+            Option.None => {}
+        }
+        return format("rsassa-pss(SHA-{}, salt {})", hash_name, salt)
+    }
+    alg
+}
+
+fn skid_aki67(text: str, marker: str, with_keyid: bool): String {
+    match text.find_str(marker) {
+        Option.Some(at) => {
+            let rest = text.get(at + marker.len(), text.len()).unwrap().to_string()
+            let mut pos: usize = 0
+            let bytes = rest.as_bytes()
+            while pos < bytes.len() && (bytes[pos] == 32 || bytes[pos] == 9) {
+                pos = pos + 1
+            }
+            if pos < bytes.len() && bytes[pos] == 10 {
+                pos = pos + 1
+            }
+            while pos < bytes.len() && (bytes[pos] == 32 || bytes[pos] == 9) {
+                pos = pos + 1
+            }
+            if with_keyid {
+                let after_ws = match rest.get(pos, rest.len()) {
+                    Option.Some(view) => view.to_string(),
+                    Option.None => String.new(),
+                }
+                if after_ws.starts_with("keyid:") {
+                    pos = pos + 6
+                }
+            }
+            let mut end = pos
+            while end < bytes.len() {
+                let b = bytes[end]
+                let is_hex_colon = (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || b == 58
+                if !is_hex_colon {
+                    break
+                }
+                end = end + 1
+            }
+            if end <= pos {
+                return "-".to_string()
+            }
+            rest.get(pos, end).unwrap().replace(":", "").to_lowercase()
+        }
+        Option.None => "-".to_string(),
+    }
+}
+
+fn eku_oid67(name: str): String {
+    if name.as_str() == "serverAuth" {
+        "1.3.6.1.5.5.7.3.1".to_string()
+    } else if name.as_str() == "clientAuth" {
+        "1.3.6.1.5.5.7.3.2".to_string()
+    } else if name.as_str() == "codeSigning" {
+        "1.3.6.1.5.5.7.3.3".to_string()
+    } else {
+        "-".to_string()
+    }
+}
+
+struct CertSpec67 {
+    name: String,
+    key: String,
+    subject: String,
+    issuer: String,
+    serial: String,
+    ext: List<String>,
+    validity0: String,
+    validity1: String,
+    sig: List<String>,
+    sans: List<String>,
+    bc: String,
+    ku: List<String>,
+    eku: List<String>,
+    version: i64,
+    subject_text: String,
+}
+
+fn cert_spec67(
+    name: str,
+    key: str,
+    subject: str,
+    issuer: str,
+    serial: str,
+    ext: &List<String>,
+    validity0: str,
+    validity1: str,
+    sig: &List<String>,
+    sans: &List<String>,
+    bc: str,
+    ku: &List<String>,
+    eku: &List<String>,
+    version: i64,
+    subject_text: str,
+): CertSpec67 {
+    CertSpec67 {
+        name: name.to_string(),
+        key: key.to_string(),
+        subject: subject.to_string(),
+        issuer: issuer.to_string(),
+        serial: serial.to_string(),
+        ext: (*ext).clone(),
+        validity0: validity0.to_string(),
+        validity1: validity1.to_string(),
+        sig: (*sig).clone(),
+        sans: (*sans).clone(),
+        bc: bc.to_string(),
+        ku: (*ku).clone(),
+        eku: (*eku).clone(),
+        version: version,
+        subject_text: subject_text.to_string(),
+    }
+}
+
+fn make_cert67(ctx: &mut X509Ctx67, spec: &CertSpec67): bool {
+    let name = spec.name.as_str()
+    let key_path = key_path67(ctx, spec.key.as_str())
+    let pem_path = format("{}/{}.pem", ctx.work, name)
+    let mut issuer_name = spec.issuer.clone()
+    if spec.version == 1 {
+        let conf_path = format("{}/v1.cnf", ctx.work)
+        write_text(conf_path.as_str(), "[req]\ndistinguished_name=dn\n[dn]\n")
+        let args = List<String>.from([
+            "req".to_string(),
+            "-config".to_string(),
+            conf_path,
+            "-new".to_string(),
+            "-x509".to_string(),
+            "-x509v1".to_string(),
+            "-key".to_string(),
+            key_path.clone(),
+            "-subj".to_string(),
+            spec.subject.clone(),
+            "-set_serial".to_string(),
+            spec.serial.clone(),
+            "-not_before".to_string(),
+            spec.validity0.clone(),
+            "-not_after".to_string(),
+            spec.validity1.clone(),
+            "-out".to_string(),
+            pem_path.clone(),
+        ])
+        let (ok, _, _) = oss_ok67(ctx, &args)
+        if !ok {
+            return false
+        }
+        issuer_name = String.new()
+    } else {
+        let csr_path = format("{}/{}.csr", ctx.work, name)
+        let csr_args = List<String>.from([
+            "req".to_string(),
+            "-new".to_string(),
+            "-key".to_string(),
+            key_path.clone(),
+            "-subj".to_string(),
+            spec.subject.clone(),
+            "-out".to_string(),
+            csr_path.clone(),
+        ])
+        let (ok_csr, _, _) = oss_ok67(ctx, &csr_args)
+        if !ok_csr {
+            return false
+        }
+        let mut args = List<String>.from([
+            "x509".to_string(),
+            "-req".to_string(),
+            "-in".to_string(),
+            csr_path,
+            "-set_serial".to_string(),
+            spec.serial.clone(),
+            "-not_before".to_string(),
+            spec.validity0.clone(),
+            "-not_after".to_string(),
+            spec.validity1.clone(),
+            "-out".to_string(),
+            pem_path.clone(),
+        ])
+        if issuer_name.len() == 0 {
+            args.push("-key".to_string())
+            args.push(key_path.clone())
+        } else {
+            let issuer_info = cert_info_of67(ctx, issuer_name)
+            args.push("-CA".to_string())
+            args.push(issuer_info.pem)
+            args.push("-CAkey".to_string())
+            args.push(key_path67(ctx, issuer_info.key.as_str()))
+        }
+        if !spec.ext.is_empty() {
+            let ext_path = format("{}/{}.ext", ctx.work, name)
+            write_text(ext_path.as_str(), format("[sec]\n{}\n", spec.ext.join("\n")).as_str())
+            args.push("-extfile".to_string())
+            args.push(ext_path)
+            args.push("-extensions".to_string())
+            args.push("sec".to_string())
+        }
+        for sig_arg in spec.sig.iter() {
+            args.push(sig_arg.clone())
+        }
+        let (ok, _, _) = oss_ok67(ctx, &args)
+        if !ok {
+            return false
+        }
+    }
+    ctx.certs.insert(name.to_string(), CertInfo67 { pem: pem_path.clone(), key: spec.key.clone() })
+    write_bytes(format("{}/certs/{}.pem", ctx.root, name).as_str(), read_bytes(pem_path.as_str()).as_slice())
+    let der = pem_der67(pem_path.as_str())
+    let (ok_text, text, _) = oss_ok67(
+        ctx,
+        &List<String>.from(
+            [
+                "x509".to_string(),
+                "-in".to_string(),
+                pem_path,
+                "-noout".to_string(),
+                "-text".to_string(),
+                "-nameopt".to_string(),
+                "RFC2253".to_string(),
+            ],
+        ),
+    )
+    if !ok_text {
+        return false
+    }
+    let mut want_subject = spec.subject_text.clone()
+    if want_subject.len() == 0 {
+        want_subject = subject_text67(spec.subject.as_str())
+    }
+    let issuer_text = if issuer_name.len() == 0 {
+        want_subject.clone()
+    } else {
+        cert_subject_of67(ctx, issuer_name.as_str())
+    }
+    if !text.contains(format("Subject: {}\n", want_subject).as_str()) {
+        eprintln("subject mismatch for {}: wanted {}", name, want_subject)
+        return false
+    }
+    if !text.contains(format("Issuer: {}\n", issuer_text).as_str()) {
+        eprintln("issuer mismatch for {}: wanted {}", name, issuer_text)
+        return false
+    }
+    if !text.contains(format("Version: {} ", spec.version).as_str()) {
+        eprintln("version mismatch for {}", name)
+        return false
+    }
+    ctx.cert_subject.insert(name.to_string(), want_subject.clone())
+    let ski = skid_aki67(text.as_str(), "Subject Key Identifier:", false)
+    let aki = skid_aki67(text.as_str(), "Authority Key Identifier:", true)
+    let sig_name = signature_name67(text.as_str())
+    let mut serial_text = spec.serial.to_lowercase()
+    if serial_text.starts_with("0x") {
+        let stripped_serial = serial_text.get(2, serial_text.len()).unwrap().to_string()
+        serial_text = stripped_serial
+    }
+    let mut eku_texts = List<String>.new()
+    for eku_name in spec.eku.iter() {
+        eku_texts.push(eku_oid67(eku_name.as_str()))
+    }
+    let sans_text = if spec.sans.is_empty() { "-".to_string() } else { spec.sans.join(";") }
+    let ku_text = if spec.ku.is_empty() { "-".to_string() } else { spec.ku.join(";") }
+    let eku_text = if eku_texts.is_empty() { "-".to_string() } else { eku_texts.join(";") }
+    let kind_text = describe67(ctx, key_path.as_str())
+    ctx.cert_rows.push(
+        format(
+            "{}|{}.pem|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            name,
+            name,
+            spec.version,
+            serial_text,
+            want_subject,
+            issuer_text,
+            iso67(spec.validity0.as_str()),
+            iso67(spec.validity1.as_str()),
+            sig_name,
+            kind_text,
+            sans_text,
+            spec.bc,
+            ku_text,
+            eku_text,
+            ski,
+            aki,
+            sha256_hex67(&der),
+        ),
+    )
+    true
+}
+
+fn build_certs67(ctx: &mut X509Ctx67): bool {
+    let _ = fs.create_dir_all(format("{}/certs", ctx.root).as_str())
+    let ca_ext = List<String>.from([
+        "basicConstraints=critical,CA:TRUE".to_string(),
+        "keyUsage=critical,keyCertSign,cRLSign".to_string(),
+        "subjectKeyIdentifier=hash".to_string(),
+    ])
+    let issued = List<String>.from(
+        ["subjectKeyIdentifier=hash".to_string(), "authorityKeyIdentifier=keyid:always".to_string()],
+    )
+    let pss_sig = List<String>.from([
+        "-sigopt".to_string(),
+        "rsa_padding_mode:pss".to_string(),
+        "-sigopt".to_string(),
+        "rsa_pss_saltlen:digest".to_string(),
+    ])
+    let no_ext = List<String>.new()
+    let no_sans = List<String>.new()
+    let no_ku = List<String>.new()
+    let no_eku = List<String>.new()
+    let validity0 = "20250101000000Z".to_string()
+    let validity1 = "21250101000000Z".to_string()
+    let mut specs = List<CertSpec67>.new()
+    specs.push(
+        cert_spec67(
+            "root",
+            "root_rsa",
+            "/O=Burdin Fixtures/CN=Burdin Root CA",
+            "",
+            "0x1001",
+            &ca_ext,
+            validity0.as_str(),
+            validity1.as_str(),
+            &no_ext,
+            &no_sans,
+            "ca",
+            &List<String>.from(["keyCertSign".to_string(), "cRLSign".to_string()]),
+            &no_eku,
+            3,
+            "",
+        ),
+    )
+    specs.push(
+        cert_spec67(
+            "inter",
+            "inter_p384",
+            "/O=Burdin Fixtures/CN=Burdin Intermediate CA",
+            "root",
+            "0x2001",
+            &List<String>.from([
+                "basicConstraints=critical,CA:TRUE,pathlen:0".to_string(),
+                "keyUsage=critical,keyCertSign,cRLSign".to_string(),
+                "nameConstraints=critical,permitted;DNS:example.test,permitted;IP:192.0.2.0/255.255.255.0,permitted;IP:2001:db8::/ffff:ffff::".to_string(),
+                "subjectKeyIdentifier=hash".to_string(),
+                "authorityKeyIdentifier=keyid:always".to_string(),
+            ]),
+            validity0.as_str(),
+            validity1.as_str(),
+            &no_ext,
+            &no_sans,
+            "ca:0",
+            &List<String>.from(["keyCertSign".to_string(), "cRLSign".to_string()]),
+            &no_eku,
+            3,
+            "",
+        ),
+    )
+    specs.push(cert_spec67("leaf", "leaf_p256", "/CN=www.example.test", "inter", "0x3001", &List<String>.from([
+                "basicConstraints=critical,CA:FALSE".to_string(),
+                "keyUsage=critical,digitalSignature".to_string(),
+                "extendedKeyUsage=serverAuth".to_string(),
+                "subjectAltName=DNS:www.example.test,DNS:*.app.example.test,IP:192.0.2.10,IP:2001:db8::1".to_string(),
+                "subjectKeyIdentifier=hash".to_string(),
+                "authorityKeyIdentifier=keyid:always".to_string(),
+            ]), validity0.as_str(), validity1.as_str(), &no_ext, &List<String>.from([
+                "DNS:www.example.test".to_string(),
+                "DNS:*.app.example.test".to_string(),
+                "IP:192.0.2.10".to_string(),
+                "IP:2001:db8:0:0:0:0:0:1".to_string(),
+            ]), "ee", &List<String>.from(["digitalSignature".to_string()]), &List<String>.from(["serverAuth".to_string()]), 3, ""))
+    specs.push(
+        cert_spec67("client", "client_ed25519", "/O=Burdin Fixtures/CN=client", "root", "0x3002", &List<String>.from([
+                "keyUsage=critical,digitalSignature".to_string(),
+                "extendedKeyUsage=clientAuth".to_string(),
+                "subjectAltName=email:client@example.test".to_string(),
+                "subjectKeyIdentifier=hash".to_string(),
+                "authorityKeyIdentifier=keyid:always".to_string(),
+            ]), validity0.as_str(), validity1.as_str(), &no_ext, &List<String>.from(["email:client@example.test".to_string()]), "-", &List<String>.from(["digitalSignature".to_string()]), &List<String>.from(["clientAuth".to_string()]), 3, ""),
+    )
+    specs.push(
+        cert_spec67(
+            "root_ed25519",
+            "root_ed25519",
+            "/CN=Burdin Ed25519 Root",
+            "",
+            "0x1002",
+            &ca_ext,
+            validity0.as_str(),
+            validity1.as_str(),
+            &no_ext,
+            &no_sans,
+            "ca",
+            &List<String>.from(["keyCertSign".to_string(), "cRLSign".to_string()]),
+            &no_eku,
+            3,
+            "",
+        ),
+    )
+    specs.push(
+        cert_spec67(
+            "leaf_under_ed25519",
+            "other_p256",
+            "/CN=ed.example.test",
+            "root_ed25519",
+            "0x3003",
+            &List<String>.from([
+                "subjectAltName=DNS:ed.example.test".to_string(),
+                "subjectKeyIdentifier=hash".to_string(),
+                "authorityKeyIdentifier=keyid:always".to_string(),
+            ]),
+            validity0.as_str(),
+            validity1.as_str(),
+            &no_ext,
+            &List<String>.from(["DNS:ed.example.test".to_string()]),
+            "-",
+            &no_ku,
+            &no_eku,
+            3,
+            "",
+        ),
+    )
+    specs.push(cert_spec67("pss", "rsa2049", "/CN=pss.example.test", "root", "0x3004", &List<String>.from([
+                "subjectAltName=DNS:pss.example.test".to_string(),
+                "subjectKeyIdentifier=hash".to_string(),
+                "authorityKeyIdentifier=keyid:always".to_string(),
+            ]), validity0.as_str(), validity1.as_str(), &pss_sig, &List<String>.from(["DNS:pss.example.test".to_string()]), "-", &no_ku, &no_eku, 3, ""))
+    specs.push(cert_spec67("sha512", "rsa3072", "/CN=sha512.example.test", "root", "0x3005", &List<String>.from([
+                "subjectAltName=DNS:sha512.example.test".to_string(),
+                "subjectKeyIdentifier=hash".to_string(),
+                "authorityKeyIdentifier=keyid:always".to_string(),
+            ]), validity0.as_str(), validity1.as_str(), &List<String>.from(["-sha512".to_string()]), &List<String>.from(["DNS:sha512.example.test".to_string()]), "-", &no_ku, &no_eku, 3, ""))
+    specs.push(
+        cert_spec67(
+            "escaped",
+            "p256",
+            "/O=Example, Inc./CN=escaped.example.test",
+            "root",
+            "0x3006",
+            &issued,
+            validity0.as_str(),
+            validity1.as_str(),
+            &no_ext,
+            &no_sans,
+            "-",
+            &no_ku,
+            &no_eku,
+            3,
+            "CN=escaped.example.test,O=Example\\, Inc.",
+        ),
+    )
+    specs.push(
+        cert_spec67(
+            "v1",
+            "p384",
+            "/CN=Version One",
+            "",
+            "0x0b01",
+            &no_ext,
+            validity0.as_str(),
+            validity1.as_str(),
+            &no_ext,
+            &no_sans,
+            "-",
+            &no_ku,
+            &no_eku,
+            1,
+            "",
+        ),
+    )
+    specs.push(cert_spec67("expired", "other_p256", "/CN=expired.example.test", "inter", "0x4001", &List<String>.from([
+                "subjectAltName=DNS:expired.example.test".to_string(),
+                "subjectKeyIdentifier=hash".to_string(),
+                "authorityKeyIdentifier=keyid:always".to_string(),
+            ]), "20200101000000Z", "20210101000000Z", &no_ext, &List<String>.from(["DNS:expired.example.test".to_string()]), "-", &no_ku, &no_eku, 3, ""))
+    specs.push(cert_spec67("future", "other_p256", "/CN=future.example.test", "inter", "0x4002", &List<String>.from([
+                "subjectAltName=DNS:future.example.test".to_string(),
+                "subjectKeyIdentifier=hash".to_string(),
+                "authorityKeyIdentifier=keyid:always".to_string(),
+            ]), "21200101000000Z", "21210101000000Z", &no_ext, &List<String>.from(["DNS:future.example.test".to_string()]), "-", &no_ku, &no_eku, 3, ""))
+    specs.push(
+        cert_spec67(
+            "critical_unknown",
+            "other_p256",
+            "/CN=critical.example.test",
+            "inter",
+            "0x4003",
+            &List<String>.from([
+                "subjectAltName=DNS:critical.example.test".to_string(),
+                "1.3.6.1.4.1.55555.1=critical,DER:0500".to_string(),
+                "subjectKeyIdentifier=hash".to_string(),
+                "authorityKeyIdentifier=keyid:always".to_string(),
+            ]),
+            validity0.as_str(),
+            validity1.as_str(),
+            &no_ext,
+            &List<String>.from(["DNS:critical.example.test".to_string()]),
+            "-",
+            &no_ku,
+            &no_eku,
+            3,
+            "",
+        ),
+    )
+    specs.push(
+        cert_spec67("outside_constraints", "other_p256", "/CN=www.other.test", "inter", "0x4004", &List<String>.from([
+                "subjectAltName=DNS:www.other.test".to_string(),
+                "subjectKeyIdentifier=hash".to_string(),
+                "authorityKeyIdentifier=keyid:always".to_string(),
+            ]), validity0.as_str(), validity1.as_str(), &no_ext, &List<String>.from(["DNS:www.other.test".to_string()]), "-", &no_ku, &no_eku, 3, ""),
+    )
+    specs.push(cert_spec67("revoked", "other_p256", "/CN=revoked.example.test", "inter", "0x4005", &List<String>.from([
+                "subjectAltName=DNS:revoked.example.test".to_string(),
+                "subjectKeyIdentifier=hash".to_string(),
+                "authorityKeyIdentifier=keyid:always".to_string(),
+            ]), validity0.as_str(), validity1.as_str(), &no_ext, &List<String>.from(["DNS:revoked.example.test".to_string()]), "-", &no_ku, &no_eku, 3, ""))
+    specs.push(
+        cert_spec67("too_deep_ca", "p384", "/O=Burdin Fixtures/CN=Too Deep CA", "inter", "0x4006", &List<String>.from([
+                "basicConstraints=critical,CA:TRUE".to_string(),
+                "keyUsage=critical,keyCertSign,cRLSign".to_string(),
+                "subjectKeyIdentifier=hash".to_string(),
+                "authorityKeyIdentifier=keyid:always".to_string(),
+            ]), validity0.as_str(), validity1.as_str(), &no_ext, &no_sans, "ca", &List<String>.from(["keyCertSign".to_string(), "cRLSign".to_string()]), &no_eku, 3, ""),
+    )
+    specs.push(
+        cert_spec67(
+            "too_deep_leaf",
+            "other_p256",
+            "/CN=deep.example.test",
+            "too_deep_ca",
+            "0x4007",
+            &List<String>.from([
+                "subjectAltName=DNS:deep.example.test".to_string(),
+                "subjectKeyIdentifier=hash".to_string(),
+                "authorityKeyIdentifier=keyid:always".to_string(),
+            ]),
+            validity0.as_str(),
+            validity1.as_str(),
+            &no_ext,
+            &List<String>.from(["DNS:deep.example.test".to_string()]),
+            "-",
+            &no_ku,
+            &no_eku,
+            3,
+            "",
+        ),
+    )
+    specs.push(cert_spec67("not_ca", "p256", "/CN=Not A CA", "root", "0x4008", &List<String>.from([
+                "basicConstraints=critical,CA:FALSE".to_string(),
+                "subjectKeyIdentifier=hash".to_string(),
+                "authorityKeyIdentifier=keyid:always".to_string(),
+            ]), validity0.as_str(), validity1.as_str(), &no_ext, &no_sans, "ee", &no_ku, &no_eku, 3, ""))
+    specs.push(
+        cert_spec67("under_not_ca", "other_p256", "/CN=under.example.test", "not_ca", "0x4009", &List<String>.from([
+                "subjectAltName=DNS:under.example.test".to_string(),
+                "subjectKeyIdentifier=hash".to_string(),
+                "authorityKeyIdentifier=keyid:always".to_string(),
+            ]), validity0.as_str(), validity1.as_str(), &no_ext, &List<String>.from(["DNS:under.example.test".to_string()]), "-", &no_ku, &no_eku, 3, ""),
+    )
+    specs.push(
+        cert_spec67(
+            "no_certsign_ca",
+            "p256",
+            "/O=Burdin Fixtures/CN=No CertSign CA",
+            "root",
+            "0x400a",
+            &List<String>.from([
+                "basicConstraints=critical,CA:TRUE".to_string(),
+                "keyUsage=critical,digitalSignature".to_string(),
+                "subjectKeyIdentifier=hash".to_string(),
+                "authorityKeyIdentifier=keyid:always".to_string(),
+            ]),
+            validity0.as_str(),
+            validity1.as_str(),
+            &no_ext,
+            &no_sans,
+            "ca",
+            &List<String>.from(["digitalSignature".to_string()]),
+            &no_eku,
+            3,
+            "",
+        ),
+    )
+    specs.push(
+        cert_spec67(
+            "under_no_certsign",
+            "other_p256",
+            "/CN=nocertsign.example.test",
+            "no_certsign_ca",
+            "0x400b",
+            &List<String>.from([
+                "subjectAltName=DNS:nocertsign.example.test".to_string(),
+                "subjectKeyIdentifier=hash".to_string(),
+                "authorityKeyIdentifier=keyid:always".to_string(),
+            ]),
+            validity0.as_str(),
+            validity1.as_str(),
+            &no_ext,
+            &List<String>.from(["DNS:nocertsign.example.test".to_string()]),
+            "-",
+            &no_ku,
+            &no_eku,
+            3,
+            "",
+        ),
+    )
+    specs.push(
+        cert_spec67(
+            "inter_expired_copy",
+            "inter_p384",
+            "/O=Burdin Fixtures/CN=Burdin Intermediate CA",
+            "root",
+            "0x2002",
+            &List<String>.from([
+                "basicConstraints=critical,CA:TRUE,pathlen:0".to_string(),
+                "keyUsage=critical,keyCertSign,cRLSign".to_string(),
+                "nameConstraints=critical,permitted;DNS:example.test,permitted;IP:192.0.2.0/255.255.255.0,permitted;IP:2001:db8::/ffff:ffff::".to_string(),
+                "subjectKeyIdentifier=hash".to_string(),
+                "authorityKeyIdentifier=keyid:always".to_string(),
+            ]),
+            "20200101000000Z",
+            "20210101000000Z",
+            &no_ext,
+            &no_sans,
+            "ca:0",
+            &List<String>.from(["keyCertSign".to_string(), "cRLSign".to_string()]),
+            &no_eku,
+            3,
+            "",
+        ),
+    )
+    specs.push(
+        cert_spec67(
+            "untrusted_root",
+            "p384",
+            "/CN=Untrusted Root",
+            "",
+            "0x1003",
+            &ca_ext,
+            validity0.as_str(),
+            validity1.as_str(),
+            &no_ext,
+            &no_sans,
+            "ca",
+            &List<String>.from(["keyCertSign".to_string(), "cRLSign".to_string()]),
+            &no_eku,
+            3,
+            "",
+        ),
+    )
+    specs.push(
+        cert_spec67(
+            "under_untrusted",
+            "other_p256",
+            "/CN=untrusted.example.test",
+            "untrusted_root",
+            "0x400c",
+            &List<String>.from([
+                "subjectAltName=DNS:untrusted.example.test".to_string(),
+                "subjectKeyIdentifier=hash".to_string(),
+                "authorityKeyIdentifier=keyid:always".to_string(),
+            ]),
+            validity0.as_str(),
+            validity1.as_str(),
+            &no_ext,
+            &List<String>.from(["DNS:untrusted.example.test".to_string()]),
+            "-",
+            &no_ku,
+            &no_eku,
+            3,
+            "",
+        ),
+    )
+    for spec in specs.iter() {
+        if !make_cert67(ctx, &spec) {
+            return false
+        }
+    }
+    // a leaf with a changed signature byte
+    let leaf_info = cert_info_of67(ctx, "leaf")
+    let mut der = pem_der67(leaf_info.pem.as_str())
+    if der.len() < 5 {
+        return false
+    }
+    let flip_at = der.len() - 5
+    der[flip_at] = der[flip_at] ^ 1
+    let tampered_der = format("{}/tampered.der", ctx.work)
+    write_bytes(tampered_der.as_str(), der.as_slice())
+    let tampered_pem = format("{}/tampered.pem", ctx.work)
+    let (ok_tampered, _, _) = oss_ok67(
+        ctx,
+        &List<String>.from(
+            [
+                "x509".to_string(),
+                "-inform".to_string(),
+                "DER".to_string(),
+                "-in".to_string(),
+                tampered_der,
+                "-out".to_string(),
+                tampered_pem.clone(),
+            ],
+        ),
+    )
+    if !ok_tampered {
+        return false
+    }
+    write_bytes(format("{}/certs/tampered.pem", ctx.root).as_str(), read_bytes(tampered_pem.as_str()).as_slice())
+    ctx.certs.insert("tampered".to_string(), CertInfo67 { pem: tampered_pem, key: "leaf_p256".to_string() })
+    let chain_text = format(
+        "{}{}",
+        read_text(format("{}/certs/inter.pem", ctx.root).as_str()),
+        read_text(format("{}/certs/root.pem", ctx.root).as_str()),
+    )
+    write_text(format("{}/certs/chain.pem", ctx.root).as_str(), chain_text.as_str())
+    ctx.certs.insert(
+        "chain".to_string(),
+        CertInfo67 { pem: format("{}/certs/chain.pem", ctx.root), key: String.new() },
+    )
+    true
+}
+
+fn make_crl67(
+    ctx: &mut X509Ctx67,
+    name: str,
+    ca: str,
+    revoke: &List<String>,
+    last: str,
+    nxt: str,
+    reason: str,
+    number: str,
+): bool {
+    let cadir = format("{}/ca-{}", ctx.work, name)
+    let _ = fs.create_dir_all(cadir.as_str())
+    write_text(format("{}/index.txt", cadir).as_str(), "")
+    write_text(format("{}/crlnumber", cadir).as_str(), format("{}\n", number).as_str())
+    let md = if ca.contains("ed25519") { "default" } else { "sha256" }
+    let conf_text = format(
+        "[ca]\ndefault_ca = d\n[d]\ndatabase = {}/index.txt\ncrlnumber = {}/crlnumber\ndefault_md = {}\ncrl_extensions = crlext\n[crlext]\nauthorityKeyIdentifier = keyid:always\n",
+        cadir,
+        cadir,
+        md,
+    )
+    let conf_path = format("{}/ca.cnf", cadir)
+    write_text(conf_path.as_str(), conf_text.as_str())
+    let ca_info = cert_info_of67(ctx, ca)
+    let ca_key = key_path67(ctx, ca_info.key.as_str())
+    for revoked in revoke.iter() {
+        let revoked_info = cert_info_of67(ctx, revoked)
+        let (ok_revoke, _, _) = oss_ok67(
+            ctx,
+            &List<String>.from([
+                "ca".to_string(),
+                "-config".to_string(),
+                conf_path.clone(),
+                "-keyfile".to_string(),
+                ca_key.clone(),
+                "-cert".to_string(),
+                ca_info.pem.clone(),
+                "-revoke".to_string(),
+                revoked_info.pem,
+                "-crl_reason".to_string(),
+                reason.to_string(),
+            ]),
+        )
+        if !ok_revoke {
+            return false
+        }
+    }
+    let crl_path = format("{}/{}.crl", ctx.work, name)
+    let (ok_gen, _, _) = oss_ok67(
+        ctx,
+        &List<String>.from([
+            "ca".to_string(),
+            "-config".to_string(),
+            conf_path,
+            "-keyfile".to_string(),
+            ca_key,
+            "-cert".to_string(),
+            ca_info.pem.clone(),
+            "-gencrl".to_string(),
+            "-crl_lastupdate".to_string(),
+            last.to_string(),
+            "-crl_nextupdate".to_string(),
+            nxt.to_string(),
+            "-out".to_string(),
+            crl_path.clone(),
+        ]),
+    )
+    if !ok_gen {
+        return false
+    }
+    write_bytes(format("{}/crl/{}.pem", ctx.root, name).as_str(), read_bytes(crl_path.as_str()).as_slice())
+    let (ok_text, text, _) = oss_ok67(
+        ctx,
+        &List<String>.from(
+            [
+                "crl".to_string(),
+                "-in".to_string(),
+                crl_path,
+                "-noout".to_string(),
+                "-text".to_string(),
+                "-nameopt".to_string(),
+                "RFC2253".to_string(),
+            ],
+        ),
+    )
+    if !ok_text {
+        return false
+    }
+    if !text.contains(format("Issuer: {}\n", cert_subject_of67(ctx, ca)).as_str()) {
+        eprintln("crl issuer mismatch for {}", name)
+        return false
+    }
+    let mut serials = List<String>.new()
+    for revoked in revoke.iter() {
+        let revoked_info = cert_info_of67(ctx, revoked)
+        let (ok_serial, serial_out, _) = oss_ok67(
+            ctx,
+            &List<String>.from(
+                ["x509".to_string(), "-in".to_string(), revoked_info.pem, "-noout".to_string(), "-serial".to_string()],
+            ),
+        )
+        if !ok_serial {
+            return false
+        }
+        let mut serial_value = serial_out.trim().to_string()
+        match serial_value.find('=') {
+            Option.Some(at) => {
+                serial_value = serial_value.get(at + 1, serial_value.len()).unwrap().trim().to_lowercase()
+            }
+            Option.None => {}
+        }
+        serials.push(format("{}:1", serial_value))
+    }
+    let mut number_value: i64 = 0
+    for b in number.bytes() {
+        let mut digit: i64 = 0
+        if b >= 48 && b <= 57 {
+            digit = (b as i64) - 48
+        } else if b >= 97 && b <= 102 {
+            digit = (b as i64) - 87
+        } else if b >= 65 && b <= 70 {
+            digit = (b as i64) - 55
+        }
+        number_value = number_value * 16 + digit
+    }
+    let serials_text = if serials.is_empty() { "-".to_string() } else { serials.join(";") }
+    let crl_issuer_subject = cert_subject_of67(ctx, ca)
+    ctx.crl_rows.push(
+        format(
+            "{}|{}.pem|{}|{}|{}|{}|{}|{}.pem",
+            name,
+            name,
+            crl_issuer_subject,
+            iso67(last),
+            iso67(nxt),
+            hex_of_i64_67(number_value),
+            serials_text,
+            ca,
+        ),
+    )
+    true
+}
+
+fn hex_of_i64_67(value: i64): String {
+    if value == 0 {
+        return "0".to_string()
+    }
+    let mut digits = String.new()
+    let mut v = value
+    while v > 0 {
+        let d = (v % 16) as u8
+        let mut ch = '0'
+        if d < 10 {
+            ch = (48 + d) as char
+        } else {
+            ch = (87 + d) as char
+        }
+        digits.push(ch)
+        v = v / 16
+    }
+    let mut reversed = String.new()
+    let bytes = digits.as_bytes().to_list()
+    let mut i = bytes.len()
+    while i > 0 {
+        i = i - 1
+        reversed.push(bytes[i] as char)
+    }
+    reversed
+}
+
+fn build_crls67(ctx: &mut X509Ctx67): bool {
+    let _ = fs.create_dir_all(format("{}/crl", ctx.root).as_str())
+    if !make_crl67(
+        ctx,
+        "inter_revokes",
+        "inter",
+        &List<String>.from(["revoked".to_string()]),
+        "20250101000000Z",
+        "21250101000000Z",
+        "keyCompromise",
+        "1000",
+    ) {
+        return false
+    }
+    if !make_crl67(
+        ctx,
+        "root_empty",
+        "root",
+        &List<String>.new(),
+        "20250101000000Z",
+        "21250101000000Z",
+        "keyCompromise",
+        "0a",
+    ) {
+        return false
+    }
+    if !make_crl67(
+        ctx,
+        "inter_expired",
+        "inter",
+        &List<String>.new(),
+        "20250101000000Z",
+        "20250201000000Z",
+        "keyCompromise",
+        "1001",
+    ) {
+        return false
+    }
+    make_crl67(
+        ctx,
+        "ed25519_root",
+        "root_ed25519",
+        &List<String>.from(["leaf_under_ed25519".to_string()]),
+        "20250101000000Z",
+        "21250101000000Z",
+        "keyCompromise",
+        "07",
+    )
+}
+
+fn build_csrs67(ctx: &mut X509Ctx67): bool {
+    let _ = fs.create_dir_all(format("{}/csr", ctx.root).as_str())
+    let specs: List<(String, String, String, List<String>)> = List.from([
+        (
+            "rsa".to_string(),
+            "rsa2048".to_string(),
+            "/C=ES/O=Burdin/CN=rsa.example.test".to_string(),
+            List<String>.from(["DNS:rsa.example.test".to_string(), "DNS:www.rsa.example.test".to_string()]),
+        ),
+        (
+            "p384".to_string(),
+            "p384".to_string(),
+            "/CN=p384.example.test".to_string(),
+            List<String>.from(["DNS:p384.example.test".to_string(), "IP:198.51.100.7".to_string()]),
+        ),
+        ("ed25519".to_string(), "ed25519".to_string(), "/CN=ed25519.example.test".to_string(), List<String>.new()),
+    ])
+    for (name, key, subject, sans) in specs.iter() {
+        let path = format("{}/csr/{}.pem", ctx.root, name)
+        let mut args = List<String>.from([
+            "req".to_string(),
+            "-new".to_string(),
+            "-key".to_string(),
+            key_path67(ctx, key.as_str()),
+            "-subj".to_string(),
+            subject.clone(),
+            "-out".to_string(),
+            path.clone(),
+        ])
+        if !sans.is_empty() {
+            args.push("-addext".to_string())
+            args.push(format("subjectAltName={}", sans.join(",")))
+        }
+        let (ok_req, _, _) = oss_ok67(ctx, &args)
+        if !ok_req {
+            return false
+        }
+        let (ok_verify, _, _) = oss_ok67(
+            ctx,
+            &List<String>.from(
+                ["req".to_string(), "-in".to_string(), path, "-verify".to_string(), "-noout".to_string()],
+            ),
+        )
+        if !ok_verify {
+            return false
+        }
+        let sans_text = if sans.is_empty() { "-".to_string() } else { sans.join(";") }
+        let csr_key_path = key_path67(ctx, key.as_str())
+        let csr_kind = describe67(ctx, csr_key_path.as_str())
+        ctx.csr_rows.push(
+            format(
+                "{}|{}.pem|{}|{}|{}|ok",
+                name,
+                name,
+                subject_text67(subject.as_str()),
+                csr_kind,
+                sans_text,
+            ),
+        )
+    }
+    let mut bad_der = pem_der67(format("{}/csr/p384.pem", ctx.root).as_str())
+    if bad_der.len() < 3 {
+        return false
+    }
+    let bad_at = bad_der.len() - 3
+    bad_der[bad_at] = bad_der[bad_at] ^ 1
+    let bad_der_path = format("{}/bad.der", ctx.work)
+    write_bytes(bad_der_path.as_str(), bad_der.as_slice())
+    let tampered_path = format("{}/csr/tampered.pem", ctx.root)
+    let (ok_tampered, _, _) = oss_ok67(
+        ctx,
+        &List<String>.from(
+            [
+                "req".to_string(),
+                "-inform".to_string(),
+                "DER".to_string(),
+                "-in".to_string(),
+                bad_der_path,
+                "-out".to_string(),
+                tampered_path.clone(),
+            ],
+        ),
+    )
+    if !ok_tampered {
+        return false
+    }
+    let (bad_code, _, _) = oss_raw67(
+        ctx,
+        &List<String>.from(
+            ["req".to_string(), "-in".to_string(), tampered_path, "-verify".to_string(), "-noout".to_string()],
+        ),
+    )
+    if bad_code == 0 {
+        eprintln("tampered csr unexpectedly verifies")
+        return false
+    }
+    ctx.csr_rows.push(
+        "tampered|tampered.pem|CN=p384.example.test|EC P-384|DNS:p384.example.test;IP:198.51.100.7|error:BadSignature".to_string(),
+    )
+    true
+}
+
+fn make_p12_67(
+    ctx: &mut X509Ctx67,
+    name: str,
+    key: str,
+    cert: str,
+    chain: &List<String>,
+    password: str,
+    opts: &List<String>,
+    expect: str,
+) {
+    let cert_info = cert_info_of67(ctx, cert)
+    let path = format("{}/p12/{}.p12", ctx.root, name)
+    let mut args = List<String>.from([
+        "pkcs12".to_string(),
+        "-export".to_string(),
+        "-inkey".to_string(),
+        key_path67(ctx, key),
+        "-in".to_string(),
+        cert_info.pem.clone(),
+        "-passout".to_string(),
+        format("pass:{}", password),
+        "-out".to_string(),
+        path.clone(),
+    ])
+    for opt in opts.iter() {
+        args.push(opt.clone())
+    }
+    if !chain.is_empty() {
+        let bundle_path = format("{}/{}-chain.pem", ctx.work, name)
+        let mut bundle_text = String.new()
+        for chain_name in chain.iter() {
+            let chain_info = cert_info_of67(ctx, chain_name)
+            bundle_text.push_str(read_text(chain_info.pem.as_str()).as_str())
+        }
+        write_text(bundle_path.as_str(), bundle_text.as_str())
+        args.push("-certfile".to_string())
+        args.push(bundle_path)
+    }
+    let (ok, _, _) = oss_ok67(ctx, &args)
+    if !ok {
+        process.exit(1)
+    }
+    if expect.len() == 0 {
+        let (ok_read, _, _) = oss_ok67(
+            ctx,
+            &List<String>.from(
+                [
+                    "pkcs12".to_string(),
+                    "-in".to_string(),
+                    path,
+                    "-passin".to_string(),
+                    format("pass:{}", password),
+                    "-noout".to_string(),
+                ],
+            ),
+        )
+        if !ok_read {
+            process.exit(1)
+        }
+        let key_path_for_spki = key_path67(ctx, key)
+        let spki_sha = sha256_hex67(&spki_of67(ctx, key_path_for_spki.as_str(), false))
+        let cert_sha = sha256_hex67(&pem_der67(cert_info.pem.as_str()))
+        ctx.p12_rows.push(format("{}|{}.p12|{}|{}|{}|{}", name, name, password, spki_sha, cert_sha, chain.len()))
+    } else {
+        ctx.p12_rows.push(format("{}|{}.p12|{}|{}", name, name, password, expect))
+    }
+}
+
+fn build_p12_67(ctx: &mut X509Ctx67): bool {
+    let _ = fs.create_dir_all(format("{}/p12", ctx.root).as_str())
+    make_p12_67(
+        ctx,
+        "default",
+        "leaf_p256",
+        "leaf",
+        &List<String>.from(["inter".to_string(), "root".to_string()]),
+        "burdin-fixture",
+        &List<String>.new(),
+        "",
+    )
+    make_p12_67(
+        ctx,
+        "aes128_sha1mac",
+        "client_ed25519",
+        "client",
+        &List<String>.from(["root".to_string()]),
+        "burdin-fixture",
+        &List<String>.from([
+            "-keypbe".to_string(),
+            "AES-128-CBC".to_string(),
+            "-certpbe".to_string(),
+            "AES-128-CBC".to_string(),
+            "-macalg".to_string(),
+            "sha1".to_string(),
+        ]),
+        "",
+    )
+    make_p12_67(
+        ctx,
+        "sha512mac",
+        "rsa2049",
+        "pss",
+        &List<String>.new(),
+        "burdin-fixture",
+        &List<String>.from(["-macalg".to_string(), "sha512".to_string()]),
+        "",
+    )
+    make_p12_67(
+        ctx,
+        "unencrypted",
+        "leaf_p256",
+        "leaf",
+        &List<String>.from(["inter".to_string()]),
+        "burdin-fixture",
+        &List<String>.from([
+            "-keypbe".to_string(),
+            "NONE".to_string(),
+            "-certpbe".to_string(),
+            "NONE".to_string(),
+        ]),
+        "",
+    )
+    make_p12_67(ctx, "nomac", "client_ed25519", "client", &List<String>.new(), "burdin-fixture", &List<String>.from([
+            "-keypbe".to_string(),
+            "NONE".to_string(),
+            "-certpbe".to_string(),
+            "NONE".to_string(),
+            "-nomac".to_string(),
+        ]), "")
+    make_p12_67(ctx, "empty_password", "leaf_p256", "leaf", &List<String>.new(), "", &List<String>.new(), "")
+    make_p12_67(ctx, "legacy_3des", "leaf_p256", "leaf", &List<String>.new(), "burdin-fixture", &List<String>.from([
+            "-keypbe".to_string(),
+            "PBE-SHA1-3DES".to_string(),
+            "-certpbe".to_string(),
+            "PBE-SHA1-3DES".to_string(),
+            "-macalg".to_string(),
+            "sha1".to_string(),
+        ]), "")
+    make_p12_67(
+        ctx,
+        "wrong_password",
+        "leaf_p256",
+        "leaf",
+        &List<String>.new(),
+        "not-the-password",
+        &List<String>.new(),
+        "error:BadPassword",
+    )
+    if !ctx.p12_rows.is_empty() {
+        let last_index = ctx.p12_rows.len() - 1
+        let fixed = ctx.p12_rows[last_index].replace("|not-the-password|", "|burdin-fixture|")
+        ctx.p12_rows[last_index] = fixed
+    }
+    true
+}
+
+fn verify_case67(
+    ctx: &mut X509Ctx67,
+    name: str,
+    leaf: str,
+    intermediates: &List<String>,
+    roots: &List<String>,
+    crls: &List<String>,
+    host: str,
+    purpose: str,
+    expect: str,
+): bool {
+    let verify_time: i64 = 1893456000
+    let mut args = List<String>.from(["verify".to_string(), "-attime".to_string(), format("{}", verify_time)])
+    let roots_path = format("{}/{}-roots.pem", ctx.work, name)
+    let mut roots_text = String.new()
+    for root_name in roots.iter() {
+        let info = cert_info_of67(ctx, root_name)
+        roots_text.push_str(read_text(info.pem.as_str()).as_str())
+    }
+    write_text(roots_path.as_str(), roots_text.as_str())
+    args.push("-CAfile".to_string())
+    args.push(roots_path)
+    if !intermediates.is_empty() {
+        let ints_path = format("{}/{}-ints.pem", ctx.work, name)
+        let mut ints_text = String.new()
+        for int_name in intermediates.iter() {
+            let info = cert_info_of67(ctx, int_name)
+            ints_text.push_str(read_text(info.pem.as_str()).as_str())
+        }
+        write_text(ints_path.as_str(), ints_text.as_str())
+        args.push("-untrusted".to_string())
+        args.push(ints_path)
+    }
+    if !crls.is_empty() {
+        let crl_path = format("{}/{}-crls.pem", ctx.work, name)
+        let mut crl_text = String.new()
+        for crl_name in crls.iter() {
+            crl_text.push_str(read_text(format("{}/crl/{}.pem", ctx.root, crl_name).as_str()).as_str())
+        }
+        write_text(crl_path.as_str(), crl_text.as_str())
+        args.push("-crl_check".to_string())
+        args.push("-CRLfile".to_string())
+        args.push(crl_path)
+    }
+    if host.as_str() != "-" {
+        let mut is_ip = false
+        let mut all_ip_chars = host.len() > 0
+        for b in host.bytes() {
+            if !(b >= 48 && b <= 57 || b == 46) {
+                all_ip_chars = false
+            }
+        }
+        if all_ip_chars || host.contains(":") {
+            is_ip = true
+        }
+        args.push(if is_ip { "-verify_ip".to_string() } else { "-verify_hostname".to_string() })
+        args.push(host.to_string())
+    }
+    if purpose.as_str() == "serverAuth" {
+        args.push("-purpose".to_string())
+        args.push("sslserver".to_string())
+    } else if purpose.as_str() == "clientAuth" {
+        args.push("-purpose".to_string())
+        args.push("sslclient".to_string())
+    }
+    let leaf_info = cert_info_of67(ctx, leaf)
+    args.push(leaf_info.pem)
+    let (code, out_text, err_text) = oss_raw67(ctx, &args)
+    let combined = format("{}{}", out_text, err_text)
+    let mut got = List<String>.new()
+    if code == 0 {
+        got.push("ok".to_string())
+    } else {
+        for (message, label) in [
+            ("certificate has expired", "Expired"),
+            ("certificate is not yet valid", "NotYetValid"),
+            ("unable to get local issuer certificate", "UnknownIssuer"),
+            ("unable to get issuer certificate", "UnknownIssuer"),
+            ("self-signed certificate in certificate chain", "UnknownIssuer"),
+            ("invalid CA certificate", "NotCa"),
+            ("key usage does not include certificate signing", "KeyUsage"),
+            ("path length constraint exceeded", "PathLength"),
+            ("unsupported certificate purpose", "Purpose"),
+            ("unsuitable certificate purpose", "Purpose"),
+            ("unhandled critical extension", "CriticalExtension"),
+            ("permitted subtree violation", "NameConstraints"),
+            ("excluded subtree violation", "NameConstraints"),
+            ("certificate revoked", "Revoked"),
+            ("certificate signature failure", "BadSignature"),
+            ("hostname mismatch", "Hostname"),
+            ("IP address mismatch", "Hostname"),
+            ("CRL has expired", "CrlInvalid"),
+        ] {
+            if combined.contains(message) && !got.contains(&label.to_string()) {
+                got.push(label.to_string())
+            }
+        }
+        if got.is_empty() {
+            got.push("?".to_string())
+        }
+    }
+    let want = if expect.starts_with("ok") { "ok".to_string() } else { expect.to_string() }
+    if !got.contains(&want) {
+        eprintln("{}: OpenSSL says [{}] ({}), the fixture expects {}", name, got.join(","), combined.trim(), want)
+        return false
+    }
+    let ints_text = if intermediates.is_empty() { "-".to_string() } else { intermediates.join(";") }
+    let crls_text = if crls.is_empty() { "-".to_string() } else { crls.join(";") }
+    let purpose_oid = if purpose.as_str() == "serverAuth" || purpose.as_str() == "clientAuth" {
+        eku_oid67(purpose)
+    } else {
+        "-".to_string()
+    }
+    ctx.verify_rows.push(
+        format(
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            name,
+            leaf,
+            ints_text,
+            roots.join(";"),
+            crls_text,
+            verify_time,
+            host,
+            purpose_oid,
+            expect,
+        ),
+    )
+    true
+}
+
+fn build_verify67(ctx: &mut X509Ctx67): bool {
+    let no_list = List<String>.new()
+    let dash = "-".to_string()
+    let cases: List<(String, String, List<String>, List<String>, List<String>, String, String, String)> = List.from([
+        (
+            "leaf_ok".to_string(),
+            "leaf".to_string(),
+            List<String>.from(["inter".to_string()]),
+            List<String>.from(["root".to_string()]),
+            no_list.clone(),
+            "www.example.test".to_string(),
+            "serverAuth".to_string(),
+            "ok:3".to_string(),
+        ),
+        (
+            "leaf_wildcard".to_string(),
+            "leaf".to_string(),
+            List<String>.from(["inter".to_string()]),
+            List<String>.from(["root".to_string()]),
+            no_list.clone(),
+            "api.app.example.test".to_string(),
+            dash.clone(),
+            "ok:3".to_string(),
+        ),
+        (
+            "leaf_ipv4".to_string(),
+            "leaf".to_string(),
+            List<String>.from(["inter".to_string()]),
+            List<String>.from(["root".to_string()]),
+            no_list.clone(),
+            "192.0.2.10".to_string(),
+            dash.clone(),
+            "ok:3".to_string(),
+        ),
+        (
+            "leaf_ipv6".to_string(),
+            "leaf".to_string(),
+            List<String>.from(["inter".to_string()]),
+            List<String>.from(["root".to_string()]),
+            no_list.clone(),
+            "2001:db8::1".to_string(),
+            dash.clone(),
+            "ok:3".to_string(),
+        ),
+        (
+            "leaf_extra_intermediates".to_string(),
+            "leaf".to_string(),
+            List<String>.from(
+                ["not_ca".to_string(), "inter_expired_copy".to_string(), "inter".to_string(), "client".to_string()],
+            ),
+            List<String>.from(["root".to_string()]),
+            no_list.clone(),
+            dash.clone(),
+            dash.clone(),
+            "ok:3".to_string(),
+        ),
+        (
+            "leaf_bundle".to_string(),
+            "leaf".to_string(),
+            List<String>.from(["chain".to_string()]),
+            List<String>.from(["root".to_string()]),
+            no_list.clone(),
+            dash.clone(),
+            dash.clone(),
+            "ok:3".to_string(),
+        ),
+        (
+            "leaf_wrong_host".to_string(),
+            "leaf".to_string(),
+            List<String>.from(["inter".to_string()]),
+            List<String>.from(["root".to_string()]),
+            no_list.clone(),
+            "mail.example.test".to_string(),
+            dash.clone(),
+            "Hostname".to_string(),
+        ),
+        (
+            "wildcard_two_labels".to_string(),
+            "leaf".to_string(),
+            List<String>.from(["inter".to_string()]),
+            List<String>.from(["root".to_string()]),
+            no_list.clone(),
+            "a.b.app.example.test".to_string(),
+            dash.clone(),
+            "Hostname".to_string(),
+        ),
+        (
+            "leaf_wrong_purpose".to_string(),
+            "leaf".to_string(),
+            List<String>.from(["inter".to_string()]),
+            List<String>.from(["root".to_string()]),
+            no_list.clone(),
+            dash.clone(),
+            "clientAuth".to_string(),
+            "Purpose".to_string(),
+        ),
+        (
+            "client_ok".to_string(),
+            "client".to_string(),
+            no_list.clone(),
+            List<String>.from(["root".to_string()]),
+            no_list.clone(),
+            dash.clone(),
+            "clientAuth".to_string(),
+            "ok:2".to_string(),
+        ),
+        (
+            "client_as_server".to_string(),
+            "client".to_string(),
+            no_list.clone(),
+            List<String>.from(["root".to_string()]),
+            no_list.clone(),
+            dash.clone(),
+            "serverAuth".to_string(),
+            "Purpose".to_string(),
+        ),
+        (
+            "missing_intermediate".to_string(),
+            "leaf".to_string(),
+            no_list.clone(),
+            List<String>.from(["root".to_string()]),
+            no_list.clone(),
+            dash.clone(),
+            dash.clone(),
+            "UnknownIssuer".to_string(),
+        ),
+        (
+            "untrusted_root".to_string(),
+            "under_untrusted".to_string(),
+            List<String>.from(["untrusted_root".to_string()]),
+            List<String>.from(["root".to_string()]),
+            no_list.clone(),
+            dash.clone(),
+            dash.clone(),
+            "UnknownIssuer".to_string(),
+        ),
+        (
+            "ed25519_root".to_string(),
+            "leaf_under_ed25519".to_string(),
+            no_list.clone(),
+            List<String>.from(["root_ed25519".to_string()]),
+            no_list.clone(),
+            dash.clone(),
+            dash.clone(),
+            "ok:2".to_string(),
+        ),
+        (
+            "pss_signature".to_string(),
+            "pss".to_string(),
+            no_list.clone(),
+            List<String>.from(["root".to_string()]),
+            no_list.clone(),
+            dash.clone(),
+            dash.clone(),
+            "ok:2".to_string(),
+        ),
+        (
+            "sha512_signature".to_string(),
+            "sha512".to_string(),
+            no_list.clone(),
+            List<String>.from(["root".to_string()]),
+            no_list.clone(),
+            dash.clone(),
+            dash.clone(),
+            "ok:2".to_string(),
+        ),
+        (
+            "expired".to_string(),
+            "expired".to_string(),
+            List<String>.from(["inter".to_string()]),
+            List<String>.from(["root".to_string()]),
+            no_list.clone(),
+            dash.clone(),
+            dash.clone(),
+            "Expired".to_string(),
+        ),
+        (
+            "not_yet_valid".to_string(),
+            "future".to_string(),
+            List<String>.from(["inter".to_string()]),
+            List<String>.from(["root".to_string()]),
+            no_list.clone(),
+            dash.clone(),
+            dash.clone(),
+            "NotYetValid".to_string(),
+        ),
+        (
+            "critical_extension".to_string(),
+            "critical_unknown".to_string(),
+            List<String>.from(["inter".to_string()]),
+            List<String>.from(["root".to_string()]),
+            no_list.clone(),
+            dash.clone(),
+            dash.clone(),
+            "CriticalExtension".to_string(),
+        ),
+        (
+            "name_constraints".to_string(),
+            "outside_constraints".to_string(),
+            List<String>.from(["inter".to_string()]),
+            List<String>.from(["root".to_string()]),
+            no_list.clone(),
+            dash.clone(),
+            dash.clone(),
+            "NameConstraints".to_string(),
+        ),
+        (
+            "path_length".to_string(),
+            "too_deep_leaf".to_string(),
+            List<String>.from(["too_deep_ca".to_string(), "inter".to_string()]),
+            List<String>.from(["root".to_string()]),
+            no_list.clone(),
+            dash.clone(),
+            dash.clone(),
+            "PathLength".to_string(),
+        ),
+        (
+            "issuer_not_ca".to_string(),
+            "under_not_ca".to_string(),
+            List<String>.from(["not_ca".to_string()]),
+            List<String>.from(["root".to_string()]),
+            no_list.clone(),
+            dash.clone(),
+            dash.clone(),
+            "NotCa".to_string(),
+        ),
+        (
+            "issuer_without_certsign".to_string(),
+            "under_no_certsign".to_string(),
+            List<String>.from(["no_certsign_ca".to_string()]),
+            List<String>.from(["root".to_string()]),
+            no_list.clone(),
+            dash.clone(),
+            dash.clone(),
+            "KeyUsage".to_string(),
+        ),
+        (
+            "bad_signature".to_string(),
+            "tampered".to_string(),
+            List<String>.from(["inter".to_string()]),
+            List<String>.from(["root".to_string()]),
+            no_list.clone(),
+            dash.clone(),
+            dash.clone(),
+            "BadSignature".to_string(),
+        ),
+        (
+            "revoked".to_string(),
+            "revoked".to_string(),
+            List<String>.from(["inter".to_string()]),
+            List<String>.from(["root".to_string()]),
+            List<String>.from(["inter_revokes".to_string(), "root_empty".to_string()]),
+            dash.clone(),
+            dash.clone(),
+            "Revoked".to_string(),
+        ),
+        (
+            "not_revoked".to_string(),
+            "leaf".to_string(),
+            List<String>.from(["inter".to_string()]),
+            List<String>.from(["root".to_string()]),
+            List<String>.from(["inter_revokes".to_string(), "root_empty".to_string()]),
+            dash.clone(),
+            dash.clone(),
+            "ok:3".to_string(),
+        ),
+        (
+            "crl_expired".to_string(),
+            "leaf".to_string(),
+            List<String>.from(["inter".to_string()]),
+            List<String>.from(["root".to_string()]),
+            List<String>.from(["inter_expired".to_string(), "root_empty".to_string()]),
+            dash.clone(),
+            dash.clone(),
+            "CrlInvalid".to_string(),
+        ),
+        (
+            "only_expired_copy".to_string(),
+            "leaf".to_string(),
+            List<String>.from(["inter_expired_copy".to_string()]),
+            List<String>.from(["root".to_string()]),
+            no_list.clone(),
+            dash.clone(),
+            dash.clone(),
+            "Expired".to_string(),
+        ),
+        (
+            "self_signed_trusted".to_string(),
+            "root_ed25519".to_string(),
+            no_list.clone(),
+            List<String>.from(["root_ed25519".to_string()]),
+            no_list.clone(),
+            dash.clone(),
+            dash.clone(),
+            "ok:1".to_string(),
+        ),
+        (
+            "v1_root_trusted".to_string(),
+            "v1".to_string(),
+            no_list.clone(),
+            List<String>.from(["v1".to_string()]),
+            no_list,
+            dash.clone(),
+            dash,
+            "ok:1".to_string(),
+        ),
+    ])
+    for (name, leaf, intermediates, roots, crls, host, purpose, expect) in cases.iter() {
+        if !verify_case67(
+            ctx,
+            name.as_str(),
+            leaf.as_str(),
+            &intermediates,
+            &roots,
+            &crls,
+            host.as_str(),
+            purpose.as_str(),
+            expect.as_str(),
+        ) {
+            return false
+        }
+    }
+    true
+}
+
+fn der_cases_67(): List<String> {
+    List<String>.from([
+        "bool_true|bool|0101ff|ok:true".to_string(),
+        "bool_false|bool|010100|ok:false".to_string(),
+        "bool_not_der|bool|010101|error:BOOLEAN must be 0x00 or 0xff".to_string(),
+        "int_zero|integer|020100|ok:0".to_string(),
+        "int_minus_one|integer|0201ff|ok:-1".to_string(),
+        "int_128|integer|02020080|ok:128".to_string(),
+        "int_not_minimal|integer|02020001|error:INTEGER is not minimal".to_string(),
+        "int_negative_not_minimal|integer|0202ff80|error:INTEGER is not minimal".to_string(),
+        "int_empty|integer|0200|error:INTEGER has no content".to_string(),
+        "oid_rsa|oid|06092a864886f70d010101|ok:1.2.840.113549.1.1.1".to_string(),
+        "oid_large_arc|oid|0603883703|ok:2.999.3".to_string(),
+        "oid_padded_arc|oid|0604 2a80 8648|error:leading zero byte".to_string(),
+        "oid_truncated|oid|06022a86|error:ends inside an arc".to_string(),
+        "utc_time|time|170d3235303130313030303030305a|ok:2025-01-01T00:00:00Z".to_string(),
+        "utc_time_1950|time|170d3530303130313030303030305a|ok:1950-01-01T00:00:00Z".to_string(),
+        "generalized_time|time|180f32313235303130313030303030305a|ok:2125-01-01T00:00:00Z".to_string(),
+        "time_without_seconds|time|170b323530313031303030305a|error:time is not in the form".to_string(),
+        "time_with_offset|time|17113235303130313030303030302b30313030|error:time is not in the form".to_string(),
+        "time_bad_month|time|170d3235313330313030303030305a|error:time is out of range".to_string(),
+        "time_feb_29_2023|time|170d3233303232393030303030305a|error:time is out of range".to_string(),
+        "time_feb_29_2024|time|170d3234303232393030303030305a|ok:2024-02-29T00:00:00Z".to_string(),
+        "bits_ok|bits|03020780|ok:1/7".to_string(),
+        "bits_unused_set|bits|03020781|error:unused bits that are not zero".to_string(),
+        "bits_unused_too_many|bits|03020800|error:bad unused-bits count".to_string(),
+        "bits_empty_with_unused|bits|030101|error:bad unused-bits count".to_string(),
+        "printable|string|13024142|ok:AB".to_string(),
+        "printable_bad_char|string|13012a|error:is not allowed".to_string(),
+        "utf8|string|0c03e282ac|ok:€".to_string(),
+        "utf8_bad|string|0c02c328|error:not UTF-8".to_string(),
+        "bmp|string|1e0400410042|ok:AB".to_string(),
+        "ia5_high_bit|string|160180|error:is not allowed".to_string(),
+        "seq_roundtrip|tree|3009020101300404020000|ok:roundtrip".to_string(),
+        "indefinite_length|tree|30800201010000|error:indefinite length is not DER".to_string(),
+        "length_not_minimal|tree|04810100|error:length is not minimal".to_string(),
+        "length_leading_zero|tree|0482000100|error:length is not minimal".to_string(),
+        "length_past_end|tree|040500|error:runs past the end".to_string(),
+        "trailing_data|bool|0101ff 0500|error:unexpected data after the last element".to_string(),
+        "zero_tag_without_length|tree|050000|error:element has no length".to_string(),
+        "high_tag|tree|1f2200|error:tag numbers above 30".to_string(),
+        "truncated_header|tree|30|error:element has no length".to_string(),
+        "five_byte_length|tree|0485010000000000|error:length is too long".to_string(),
+    ])
+}
+
+/// `regen_x509`: regenerates the x509 fixtures (the tests/x509/regenerate.py port; oracle: openssl).
+fn regen_x509(_args: &List<String>): i32 {
+    let root = repo_root()
+    let x509_root = format("{}/tests/x509", root)
+    let mut openssl = "openssl".to_string()
+    match env.get("OPENSSL") {
+        Option.Some(v) => {
+            if v.len() > 0 {
+                openssl = v
+            }
+        }
+        Option.None => {}
+    }
+    let work_holder = temp_dir()
+    let work = work_holder.path().to_string()
+    let mut ctx = X509Ctx67 {
+        root: x509_root.clone(),
+        work: work,
+        openssl: openssl,
+        keys: Map<String, String>.new(),
+        certs: Map<String, CertInfo67>.new(),
+        cert_subject: Map<String, String>.new(),
+        key_rows: List<String>.new(),
+        cert_rows: List<String>.new(),
+        crl_rows: List<String>.new(),
+        csr_rows: List<String>.new(),
+        p12_rows: List<String>.new(),
+        verify_rows: List<String>.new(),
+    }
+    for dir_name in ["keys", "certs", "crl", "csr", "p12"] {
+        let _ = fs.remove_dir_all(format("{}/{}", x509_root, dir_name).as_str())
+    }
+    if !build_keys67(&mut ctx) {
+        return 1
+    }
+    if !build_certs67(&mut ctx) {
+        return 1
+    }
+    if !build_crls67(&mut ctx) {
+        return 1
+    }
+    if !build_csrs67(&mut ctx) {
+        return 1
+    }
+    if !build_p12_67(&mut ctx) {
+        return 1
+    }
+    if !build_verify67(&mut ctx) {
+        return 1
+    }
+    write_text(format("{}/keys.kat", x509_root).as_str(), format("{}\n", ctx.key_rows.join("\n")).as_str())
+    write_text(format("{}/certs.kat", x509_root).as_str(), format("{}\n", ctx.cert_rows.join("\n")).as_str())
+    write_text(format("{}/crl.kat", x509_root).as_str(), format("{}\n", ctx.crl_rows.join("\n")).as_str())
+    write_text(format("{}/csr.kat", x509_root).as_str(), format("{}\n", ctx.csr_rows.join("\n")).as_str())
+    write_text(format("{}/p12.kat", x509_root).as_str(), format("{}\n", ctx.p12_rows.join("\n")).as_str())
+    write_text(format("{}/verify.kat", x509_root).as_str(), format("{}\n", ctx.verify_rows.join("\n")).as_str())
+    let mut der_rows = List<String>.new()
+    let der_cases = der_cases_67()
+    for case in der_cases.iter() {
+        let mut parts = List<String>.new()
+        for part in case.split("|") {
+            parts.push(part.to_string())
+        }
+        if parts.len() >= 3 {
+            parts[2] = parts[2].replace(" ", "")
+        }
+        der_rows.push(parts.join("|"))
+    }
+    write_text(format("{}/der.kat", x509_root).as_str(), format("{}\n", der_rows.join("\n")).as_str())
+    println(
+        "wrote {} keys, {} certificates, {} CRLs, {} CSRs, {} PKCS#12 files, {} path cases, {} DER cases",
+        ctx.key_rows.len(),
+        ctx.cert_rows.len(),
+        ctx.crl_rows.len(),
+        ctx.csr_rows.len(),
+        ctx.p12_rows.len(),
+        ctx.verify_rows.len(),
+        der_rows.len(),
+    )
+    0
+}

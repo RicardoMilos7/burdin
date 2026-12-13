@@ -87,4 +87,4 @@ fn main() {
 `carrot_test_driver check_uuid` runs `carrot test` and `carrot test --doc` in debug and release, builds a program with `use uuid` and
 `use json`, and checks every row of `tests/uuid/*.txt`: RFC 9562 layouts and the name-based hashes for each version, the
 text parser's error cases, ULID encoding and decoding with its overflow rule, and the JSON form of each serialized type. The
-fixtures come from `tests/uuid/regenerate.py`, which computes every expected value without the package's code.
+fixtures come from `carrot_test_driver regen_uuid`, which computes every expected value without the package's code.

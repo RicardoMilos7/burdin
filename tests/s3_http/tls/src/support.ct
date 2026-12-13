@@ -9,7 +9,7 @@
 // handshakes failed, so a test can show that a client that rejected a certificate sent no HTTP byte.
 //
 // Nothing here depends on the network outside the machine. The certificates are the committed test certificates of
-// tests/tls/regenerate.py, read with `embed`.
+// carrot_test_driver regen_tls, read with `embed`.
 
 use http
 use tls.{ServerConfig, TlsStream, TrustStore}

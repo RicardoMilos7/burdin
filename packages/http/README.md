@@ -147,7 +147,7 @@ fn main() {
 
 `tests/http/` holds golden fixtures for the parts that need no socket: URLs, headers, request and response heads, and
 the body decoders. `tests/s3_http/client` runs the client against a scripted server in the same process, on port 0 of
-127.0.0.1, `tests/s3_http/tls` does the same over TLS with the test certificates (`tests/tls/regenerate.py`), and
+127.0.0.1, `tests/s3_http/tls` does the same over TLS with the test certificates (`carrot_test_driver regen_tls`), and
 `tests/s3_http/server` exercises the barebones HTTP/1.1 server (wire parsing, smuggling rejection, routing, extractors,
 middleware, limits, `Expect: 100-continue`, `101` upgrade, and graceful shutdown), so no test touches the network.
 `target/carrot_test_driver check_http` runs all of them and checks the implicit `use http` load and the official pins

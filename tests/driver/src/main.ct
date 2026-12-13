@@ -21,6 +21,9 @@ fn is_runner_filter(first: str): bool {
         "gen_int_std",
         "gen_atomic_std",
         "gen_encoding_reference",
+        "regen_tls",
+        "regen_uuid",
+        "regen_x509",
         "list",
     ] {
         if first == name {
