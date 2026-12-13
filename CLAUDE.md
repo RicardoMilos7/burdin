@@ -166,7 +166,7 @@ target/carrot_test_driver check_sanitizers        check `--sanitize`: one progra
                                          (needs clang and compiler-rt)
 target/carrot_test_driver check_build_scripts     check build-script caching, declared inputs, `--emit-deps`, and `bindgen`
 target/carrot_test_driver check_bindgen           check `carrot bindgen`: golden modules, compiled and run, wrappers, `--export`, and E0263
-python3 tests/check_rust_interop.py      check Rust interop: the fixture crate's golden shim and module, layout checks, `[rust.crates]` builds, and E0264 (needs cargo)
+target/carrot_test_driver check_rust_interop      check Rust interop: the fixture crate's golden shim and module, layout checks, `[rust.crates]` builds, and E0264 (needs cargo)
 target/carrot_test_driver check_new               check `carrot new`: the generated package, refusals, invalid names, and the command line
 target/carrot_test_driver check_packages          check `carrot add` and `carrot.lock`: path and git dependencies, golden files, `--locked`, checksums
 target/carrot_test_driver check_workspace         check workspaces: members, default members, excludes, the selection flags, inherited

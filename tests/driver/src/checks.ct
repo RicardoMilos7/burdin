@@ -42,6 +42,7 @@ use checks47.check_watch
 use checks48.check_tui
 use checks49.check_watch_pkg
 use checks5.check_tests
+use checks50.check_rust_interop
 use checks6.{check_bincode, check_cbor, check_collections, check_msgpack}
 use checks7.{check_datetime, check_dotenv, check_ini, check_log}
 use checks8.{check_charset, check_rand, check_tempfile, check_uuid}
@@ -323,6 +324,9 @@ fn dispatch(name: str, args: &List<String>): i32 {
     }
     if name == "check_watch_pkg" {
         return check_watch_pkg(args)
+    }
+    if name == "check_rust_interop" {
+        return check_rust_interop(args)
     }
     if name == "gen_encoding_reference" {
         return gen_encoding_reference(args)

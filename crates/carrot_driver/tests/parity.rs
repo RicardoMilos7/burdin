@@ -7,7 +7,7 @@
 //!
 //! Skipped: packages whose build script fails, because the build phase is the driver's and runs before the
 //! library sees any source (`carrot_test_driver check_build_scripts` covers those), packages that bind Rust crates (the same
-//! phase; `tests/check_rust_interop.py` and the conformance runner cover those), and tests marked `release-only`, which
+//! phase; `carrot_test_driver check_rust_interop` and the conformance runner cover those), and tests marked `release-only`, which
 //! `cargo test` runs in debug.
 
 use carrot_query::{Db, Options};

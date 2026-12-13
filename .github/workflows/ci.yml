@@ -370,7 +370,7 @@ jobs:
       # `[rust.crates]` built, cached, and run.
       - name: Check Rust interop
         if: matrix.part == 'tools-inspect'
-        run: python3 tests/check_rust_interop.py
+        run: target/carrot_test_driver check_rust_interop
 
       # `carrot new` and `carrot init`: the generated packages (programs and `--lib` libraries), refusing to overwrite,
       # invalid names, and the command line (issues #228, #354).
@@ -1021,7 +1021,7 @@ jobs:
       # `[rust.crates]` built, cached, and run.
       - name: Check Rust interop
         if: matrix.part == 'tools-inspect'
-        run: python3 tests/check_rust_interop.py
+        run: target/carrot_test_driver check_rust_interop
 
       # `carrot new` and `carrot init`: the generated packages (programs and `--lib` libraries), refusing to overwrite,
       # invalid names, and the command line (issues #228, #354).
@@ -1740,7 +1740,7 @@ jobs:
       # `[rust.crates]` built, cached, and run.
       - name: Check Rust interop
         if: matrix.part == 'tools-inspect'
-        run: python tests/check_rust_interop.py
+        run: target/carrot_test_driver check_rust_interop
 
       # `carrot new` and `carrot init`: the generated packages (programs and `--lib` libraries), refusing to overwrite,
       # invalid names, and the command line (issues #228, #354).

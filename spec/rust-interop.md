@@ -186,7 +186,7 @@ problems, and 2 for usage errors, I/O errors, and a toolchain mismatch.
 
 Tests:
 
-- `tests/check_rust_interop.py` generates the fixture crate `tests/rust/geometry` and compares the module
+- `carrot_test_driver check_rust_interop` generates the fixture crate `tests/rust/geometry` and compares the module
   (`tests/rust/expected/geometry.ct`), the shim (`geometry_shim.rs`), and the shim's `rust-toolchain.toml` byte for
   byte, checks the notes and warnings, runs the generator twice for determinism, checks `--rustdoc-json` with
   valid, wrong-version, non-JSON, and missing files, builds the shim, shows that a wrong shim size and a wrong
