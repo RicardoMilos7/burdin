@@ -69,6 +69,121 @@ pub(crate) fn run_update(argv: &[String]) -> ExitCode {
     }
 }
 
+pub fn run_audit(args: &[String]) -> ExitCode {
+    let mut dir = PathBuf::from(".");
+    let mut dir_set = false;
+    let mut db: Option<String> = None;
+    let mut offline = false;
+    let mut no_fetch = false;
+    let mut unsafe_mode = false;
+    let mut json = false;
+    let mut ignore = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--db" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("error: --db requires a path or URL");
+                    return ExitCode::from(1);
+                }
+                db = Some(args[i].clone());
+            }
+            "--offline" => offline = true,
+            "--no-fetch" => no_fetch = true,
+            "--unsafe" => unsafe_mode = true,
+            "--json" => json = true,
+            "--ignore" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("error: --ignore requires an advisory ID");
+                    return ExitCode::from(1);
+                }
+                ignore.push(args[i].clone());
+            }
+            arg if !arg.starts_with('-') && !dir_set => {
+                dir = PathBuf::from(arg);
+                dir_set = true;
+            }
+            other => {
+                eprintln!("error: unknown option `{other}` for `carrot audit`");
+                return ExitCode::from(1);
+            }
+        }
+        i += 1;
+    }
+
+    if unsafe_mode {
+        match carrot_pkg::unsafe_report::audit_unsafe(&dir) {
+            Ok(report) => {
+                if json {
+                    println!("{}", report.format_json());
+                } else {
+                    print!("{}", report.format_human());
+                }
+                return ExitCode::SUCCESS;
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+
+    let opts = carrot_pkg::audit::AuditOptions { db, offline, no_fetch, json, ignore };
+    match carrot_pkg::audit::audit_lockfile(&dir, &opts) {
+        Ok(report) => {
+            if json {
+                println!("{}", report.format_json());
+            } else {
+                print!("{}", report.format_human());
+            }
+            if report.has_findings() { ExitCode::from(1) } else { ExitCode::SUCCESS }
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+pub fn run_deny(args: &[String]) -> ExitCode {
+    let mut dir = PathBuf::from(".");
+    let mut dir_set = false;
+    let mut check = carrot_pkg::deny::DenyCheck::All;
+    let mut json = false;
+    for arg in args {
+        match arg.as_str() {
+            "--licenses" => check = carrot_pkg::deny::DenyCheck::Licenses,
+            "--sources" => check = carrot_pkg::deny::DenyCheck::Sources,
+            "--bans" => check = carrot_pkg::deny::DenyCheck::Bans,
+            "--json" => json = true,
+            a if !a.starts_with('-') && !dir_set => {
+                dir = PathBuf::from(a);
+                dir_set = true;
+            }
+            other => {
+                eprintln!("error: unknown option `{other}` for `carrot deny`");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    match carrot_pkg::deny::check_policy(&dir, check) {
+        Ok(report) => {
+            if json {
+                println!("{}", report.format_json());
+            } else {
+                print!("{}", report.format_human());
+            }
+            if report.has_errors() { ExitCode::from(1) } else { ExitCode::SUCCESS }
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 /// `carrot tree [<dir>] [--depth <n>] [--duplicates] [--invert <pkg>] [--edges <normal|dev|all>]`.
 pub(crate) fn run_tree(argv: &[String]) -> ExitCode {
     let mut dir: Option<PathBuf> = None;
@@ -172,6 +287,121 @@ pub(crate) fn run_tree(argv: &[String]) -> ExitCode {
     }
 }
 
+pub fn run_audit(args: &[String]) -> ExitCode {
+    let mut dir = PathBuf::from(".");
+    let mut dir_set = false;
+    let mut db: Option<String> = None;
+    let mut offline = false;
+    let mut no_fetch = false;
+    let mut unsafe_mode = false;
+    let mut json = false;
+    let mut ignore = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--db" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("error: --db requires a path or URL");
+                    return ExitCode::from(1);
+                }
+                db = Some(args[i].clone());
+            }
+            "--offline" => offline = true,
+            "--no-fetch" => no_fetch = true,
+            "--unsafe" => unsafe_mode = true,
+            "--json" => json = true,
+            "--ignore" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("error: --ignore requires an advisory ID");
+                    return ExitCode::from(1);
+                }
+                ignore.push(args[i].clone());
+            }
+            arg if !arg.starts_with('-') && !dir_set => {
+                dir = PathBuf::from(arg);
+                dir_set = true;
+            }
+            other => {
+                eprintln!("error: unknown option `{other}` for `carrot audit`");
+                return ExitCode::from(1);
+            }
+        }
+        i += 1;
+    }
+
+    if unsafe_mode {
+        match carrot_pkg::unsafe_report::audit_unsafe(&dir) {
+            Ok(report) => {
+                if json {
+                    println!("{}", report.format_json());
+                } else {
+                    print!("{}", report.format_human());
+                }
+                return ExitCode::SUCCESS;
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+
+    let opts = carrot_pkg::audit::AuditOptions { db, offline, no_fetch, json, ignore };
+    match carrot_pkg::audit::audit_lockfile(&dir, &opts) {
+        Ok(report) => {
+            if json {
+                println!("{}", report.format_json());
+            } else {
+                print!("{}", report.format_human());
+            }
+            if report.has_findings() { ExitCode::from(1) } else { ExitCode::SUCCESS }
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+pub fn run_deny(args: &[String]) -> ExitCode {
+    let mut dir = PathBuf::from(".");
+    let mut dir_set = false;
+    let mut check = carrot_pkg::deny::DenyCheck::All;
+    let mut json = false;
+    for arg in args {
+        match arg.as_str() {
+            "--licenses" => check = carrot_pkg::deny::DenyCheck::Licenses,
+            "--sources" => check = carrot_pkg::deny::DenyCheck::Sources,
+            "--bans" => check = carrot_pkg::deny::DenyCheck::Bans,
+            "--json" => json = true,
+            a if !a.starts_with('-') && !dir_set => {
+                dir = PathBuf::from(a);
+                dir_set = true;
+            }
+            other => {
+                eprintln!("error: unknown option `{other}` for `carrot deny`");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    match carrot_pkg::deny::check_policy(&dir, check) {
+        Ok(report) => {
+            if json {
+                println!("{}", report.format_json());
+            } else {
+                print!("{}", report.format_human());
+            }
+            if report.has_errors() { ExitCode::from(1) } else { ExitCode::SUCCESS }
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn parse_edges(val: &str) -> Result<EdgeKind, String> {
     match val {
         "normal" => Ok(EdgeKind::Normal),
@@ -252,6 +482,121 @@ pub(crate) fn run_metadata(argv: &[String]) -> ExitCode {
         }
         Err(message) => {
             eprintln!("error: {message}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+pub fn run_audit(args: &[String]) -> ExitCode {
+    let mut dir = PathBuf::from(".");
+    let mut dir_set = false;
+    let mut db: Option<String> = None;
+    let mut offline = false;
+    let mut no_fetch = false;
+    let mut unsafe_mode = false;
+    let mut json = false;
+    let mut ignore = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--db" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("error: --db requires a path or URL");
+                    return ExitCode::from(1);
+                }
+                db = Some(args[i].clone());
+            }
+            "--offline" => offline = true,
+            "--no-fetch" => no_fetch = true,
+            "--unsafe" => unsafe_mode = true,
+            "--json" => json = true,
+            "--ignore" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("error: --ignore requires an advisory ID");
+                    return ExitCode::from(1);
+                }
+                ignore.push(args[i].clone());
+            }
+            arg if !arg.starts_with('-') && !dir_set => {
+                dir = PathBuf::from(arg);
+                dir_set = true;
+            }
+            other => {
+                eprintln!("error: unknown option `{other}` for `carrot audit`");
+                return ExitCode::from(1);
+            }
+        }
+        i += 1;
+    }
+
+    if unsafe_mode {
+        match carrot_pkg::unsafe_report::audit_unsafe(&dir) {
+            Ok(report) => {
+                if json {
+                    println!("{}", report.format_json());
+                } else {
+                    print!("{}", report.format_human());
+                }
+                return ExitCode::SUCCESS;
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+
+    let opts = carrot_pkg::audit::AuditOptions { db, offline, no_fetch, json, ignore };
+    match carrot_pkg::audit::audit_lockfile(&dir, &opts) {
+        Ok(report) => {
+            if json {
+                println!("{}", report.format_json());
+            } else {
+                print!("{}", report.format_human());
+            }
+            if report.has_findings() { ExitCode::from(1) } else { ExitCode::SUCCESS }
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+pub fn run_deny(args: &[String]) -> ExitCode {
+    let mut dir = PathBuf::from(".");
+    let mut dir_set = false;
+    let mut check = carrot_pkg::deny::DenyCheck::All;
+    let mut json = false;
+    for arg in args {
+        match arg.as_str() {
+            "--licenses" => check = carrot_pkg::deny::DenyCheck::Licenses,
+            "--sources" => check = carrot_pkg::deny::DenyCheck::Sources,
+            "--bans" => check = carrot_pkg::deny::DenyCheck::Bans,
+            "--json" => json = true,
+            a if !a.starts_with('-') && !dir_set => {
+                dir = PathBuf::from(a);
+                dir_set = true;
+            }
+            other => {
+                eprintln!("error: unknown option `{other}` for `carrot deny`");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    match carrot_pkg::deny::check_policy(&dir, check) {
+        Ok(report) => {
+            if json {
+                println!("{}", report.format_json());
+            } else {
+                print!("{}", report.format_human());
+            }
+            if report.has_errors() { ExitCode::from(1) } else { ExitCode::SUCCESS }
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
             ExitCode::from(1)
         }
     }

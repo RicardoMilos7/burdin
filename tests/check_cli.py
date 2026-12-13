@@ -67,6 +67,8 @@ COMMANDS = [
     "install",
     "update",
     "tree",
+    "audit",
+    "deny",
     "metadata",
     "login",
     "publish",
@@ -125,6 +127,8 @@ Commands:
   install      Build and install a package's binary targets into <root>/bin [alias: in]
   update       Update one or all dependencies in carrot.lock within their requirements [alias: up]
   tree         Print the dependency tree of a package [alias: tr]
+  audit        Audit dependencies for known vulnerabilities, yanked versions, or unsafe code
+  deny         Check dependency licenses, sources, bans, and duplicate versions against [policy]
   metadata     Emit machine-readable JSON metadata for editors and tooling [alias: md]
   login        Save a registry authentication token outside the repository [alias: lg]
   publish      Validate, package, and publish a package to a registry [alias: pb]
