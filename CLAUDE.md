@@ -204,7 +204,7 @@ target/carrot_test_driver check_verbosity          check `-q`/`--quiet` and `-v`
 target/carrot_test_driver check_profiles          check named build profiles: inheritance, settings, overflow, debug info, per-package overrides
 target/carrot_test_driver check_target            check the target directory's artifact cache: the layout, fingerprints, invalidation, the failure paths (spec/target.md)
 target/carrot_test_driver check_cross             check `--target`: the six targets' objects, the target facts, the per-platform runtime layouts, and the cross link (spec/cross-compilation.md)
-python3 tests/check_release.py           check the release workflow, archives, checksums, installers, and version policy
+target/carrot_test_driver check_release           check the release workflow, archives, checksums, installers, and version policy
 python3 tests/build_release.py           build, smoke-test, and package one release target (--verify-reproducible)
 target/carrot_test_driver check_platform_support  check the platform support page against CI and binary-safe output (needs a built driver)
 target/carrot_test_driver fuzz                    long lexer/parser fuzzing session; the scheduled CI job runs it (issue #447)

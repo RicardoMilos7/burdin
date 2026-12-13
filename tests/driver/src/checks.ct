@@ -59,6 +59,7 @@ use checks62.check_lint
 use checks63.check_doc
 use checks64.check_toolchain
 use checks65.check_test_runner
+use checks66.check_release
 use checks7.{check_datetime, check_dotenv, check_ini, check_log}
 use checks8.{check_charset, check_rand, check_tempfile, check_uuid}
 use checks9.{check_json, check_protobuf}
@@ -404,6 +405,9 @@ fn dispatch(name: str, args: &List<String>): i32 {
     }
     if name == "check_test_runner" {
         return check_test_runner(args)
+    }
+    if name == "check_release" {
+        return check_release(args)
     }
     eprintln("unknown check: {}", name)
     let script = format("{}/tests/{}.py", repo_root(), name)

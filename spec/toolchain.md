@@ -145,7 +145,7 @@ arguments and exit status, the four selection sources and `show`, first-use inst
 component, bad files, update (kept components, exact versions, a failed verification leaving the old toolchain),
 resumed and re-fetched downloads, missing archives and releases, HTTP through `curl` with a range request, components
 and their removal, targets, `install.sh` (or `install.ps1` on Windows) bootstrapping from a release with the manager,
-`self show`, `self update`, and `self uninstall` leaving foreign files alone. `tests/check_release.py` checks the
+`self show`, `self update`, and `self uninstall` leaving foreign files alone. `carrot_test_driver check_release` checks the
 release packaging: the manager in the compiler archive and the four component archives in `SHA256SUMS.<target>`.
 
 ## Manual checklist

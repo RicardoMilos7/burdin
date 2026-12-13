@@ -240,7 +240,7 @@ subdirectories that has a `carrot.toml` is the official package of that name, an
 The loader and the resolver look the same way, so what resolves is what loads. An official dependency when there is
 no root is an error that lists the places looked in. Tests: the loader's unit tests
 (`official_roots_are_searched_in_order`), `carrot_test_driver check_packages` (which sets `CARROT_PACKAGES` to a fixture
-folder, so it does not depend on the real packages), `tests/check_release.py` (the archive and the installers).
+folder, so it does not depend on the real packages), `carrot_test_driver check_release` (the archive and the installers).
 
 **PKG17. Pinning an official package.** An official package is a package of the lockfile like any other, with
 `source = "official"` instead of a `git` origin, and a `checksum`: the SHA-256 of its files computed as PKG7 does,

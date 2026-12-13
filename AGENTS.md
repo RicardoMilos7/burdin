@@ -100,7 +100,7 @@ target/carrot_test_driver check_watch             check `carrot watch`: reruns o
 target/carrot_test_driver check_cli               check the command surface: every command's help, the golden command list, unknown commands
 target/carrot_test_driver check_verbosity          check `-q`/`--quiet` and `-v`/`--verbose` on build, run, and check: the golden quiet errors, the phases and codegen units
 target/carrot_test_driver check_profiles          check named build profiles: inheritance, settings, overflow, debug info, per-package overrides
-python3 tests/check_release.py           check the release workflow, archives, checksums, installers, and version policy
+target/carrot_test_driver check_release           check the release workflow, archives, checksums, installers, and version policy
 python3 tests/build_release.py           build, smoke-test, and package one release target (--verify-reproducible)
 cargo fmt --all --check            formatting
 cargo clippy --all-targets -- -D warnings

@@ -1,7 +1,7 @@
 # Releasing Carrot
 
 This page is the version and release policy for the `carrot` compiler, and the checklist that proves the pipeline
-(issues #452-#456). The pipeline is implemented; **no release has been cut yet**. `tests/check_release.py` runs in
+(issues #452-#456). The pipeline is implemented; **no release has been cut yet**. `carrot_test_driver check_release` runs in
 every CI job and fails when the workflow, the artifacts, the installers, the checksums, or this policy regress.
 
 ## Version scheme
@@ -139,7 +139,7 @@ still needs the MSVC `cl`. A static Windows build is wired but unproven: `CARROT
   requires all five archives to be present before it does anything else.
 - `install.sh` and `install.ps1` download `SHA256SUMS` and the archive, find the archive's entry, and compare the
   SHA-256 before extracting anything. A tampered archive, a release without a matching entry, and a target that is
-  not one of the five are refused; `tests/check_release.py` proves the first two against a local release directory.
+  not one of the five are refused; `carrot_test_driver check_release` proves the first two against a local release directory.
 
 There is no signing or provenance attestation yet; a checksum proves the download matches the published file, not
 who built it. The release job is the only writer, and it runs from the tagged commit.
@@ -199,7 +199,7 @@ release becomes a toolchain under the Carrot home and the default, the install d
 `carrot-lsp` proxies, and the PATH change is recorded so `carrot toolchain self uninstall` can undo exactly that.
 
 `CARROT_BASE_URL` points the download at another mirror, and `CARROT_RELEASE_DIR` installs from a local directory —
-the rehearsal path used by `tests/check_release.py` and the release job. A package-manager formula is a later work
+the rehearsal path used by `carrot_test_driver check_release` and the release job. A package-manager formula is a later work
 item; there is no Homebrew tap, `winget` package, or distro package yet.
 
 ## Release notes
@@ -211,7 +211,7 @@ Release notes are generated automatically by GitHub (`gh release create --genera
 1. Set `[workspace.package] version` in `Cargo.toml` to `<version>`, then run a build so `Cargo.lock` records the
    new workspace versions, and commit both.
 2. Run the full local gate: `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`,
-   `cargo test --workspace`, `tests/driver` and `tests/driver --release`, `tests/check_release.py`, and
+   `cargo test --workspace`, `tests/driver` and `tests/driver --release`, `carrot_test_driver check_release`, and
    `python3 tests/build_release.py --verify-reproducible`.
 3. Run the release workflow by hand with `publish: false` and inspect the five archives, `SHA256SUMS`, and the
    reproducibility job. Install the Linux archive with `install.sh` and run `carrot build/run/test` on a sample
@@ -228,7 +228,7 @@ Every item below is automated; run it before the first real tag and after a chan
 
 | Step | Command | Expected |
 | --- | --- | --- |
-| Policy and scripts | `tests/check_release.py` | `No problems.` |
+| Policy and scripts | `carrot_test_driver check_release` | `No problems.` |
 | Version metadata | `target/debug/carrot --version` | six lines, and `channel:` is `dev` for a local build |
 | Local package | `python3 tests/build_release.py --target <host> --out dist` | an archive and two checksum files; the script's smoke test passes |
 | Reproducibility | `python3 tests/build_release.py --verify-reproducible` | `reproducible: <same SHA-256>` for two checkout paths |

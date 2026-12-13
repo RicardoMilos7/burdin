@@ -209,7 +209,7 @@ jobs:
       # both installers, the version/channel policy, and release notes generated from the changelog.
       - name: Check the release pipeline
         if: matrix.part == 'build'
-        run: python3 tests/check_release.py
+        run: target/carrot_test_driver check_release
 
       - name: Check parallel analysis
         if: matrix.part == 'unit'
@@ -860,7 +860,7 @@ jobs:
       # both installers, the version/channel policy, and release notes generated from the changelog.
       - name: Check the release pipeline
         if: matrix.part == 'build'
-        run: python3 tests/check_release.py
+        run: target/carrot_test_driver check_release
 
       - name: Check parallel analysis
         if: matrix.part == 'unit'
@@ -1587,7 +1587,7 @@ jobs:
       # both installers, the version/channel policy, and release notes generated from the changelog.
       - name: Check the release pipeline
         if: matrix.part == 'build'
-        run: python tests/check_release.py
+        run: target/carrot_test_driver check_release
 
       - name: Check parallel analysis
         if: matrix.part == 'unit'
