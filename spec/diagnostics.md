@@ -67,7 +67,7 @@ of a failed `build`, `run`, or `test` is `{"type":"summary","version":1,"errors"
 run that reaches the checks, clean or not (`spec/check.md`, CK12). Adding a field keeps the version;
 removing or renaming one, or changing what it means or the unit it counts in, raises it, and the page documents both
 versions. A reader ignores fields it does not know.
-Tests: `check_diagnostics.py` (`json format`, `lint json`), the schema, and `tests/check_check.py` (the check summary,
+Tests: `check_diagnostics.py` (`json format`, `lint json`), the schema, and `carrot_test_driver check_check` (the check summary,
 CK12: the clean, warning-only, failing, package, and `--error-limit` runs).
 
 **DG7. The schema is the contract.** [`docs/diagnostic.schema.json`](../docs/diagnostic.schema.json) describes every object

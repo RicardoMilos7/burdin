@@ -6,7 +6,7 @@ version = 1
 name = "archive"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:abcde7915e8946b318e22ba769e3bc3a1708416cbc11256def529cc8745deac5"
+checksum = "sha256:1a4a42866f96e551081151e56be25456d5b25365692c0aa170acc2b7319e0631"
 dependencies = ["charset", "compress", "crypto"]
 
 [[package]]
@@ -32,5 +32,5 @@ dependencies = []
 name = "crypto"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:475a2edf9d98b7e32a5e65249d90e74e7925cdf4c42d2eae99d191cc5dc3cc85"
+checksum = "sha256:87b30fc338f17c7eea90480eca6bc088859d92f94cc51f9c8da996c191731001"
 dependencies = []

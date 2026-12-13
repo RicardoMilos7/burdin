@@ -4,7 +4,7 @@ The type-check-only command (stage 3; issue #237). It runs the compiler's front 
 before code generation, so it is fast enough for CI gates and editor feedback and needs neither LLVM work nor a linker.
 This file is the exact behavior, with a rule ID for each point and the tests that cover it.
 
-Every behavior below is covered by `tests/check_check.py`, which runs the fixtures under `tests/check/` and checks the
+Every behavior below is covered by `carrot_test_driver check_check`, which runs the fixtures under `tests/check/` and checks the
 command against the whole conformance suite. A fixture is a `.ct` file (or a package under `tests/check/packages/`)
 whose `//~ E0000` markers name the exact diagnostics, by file and line, that the command must report; a fixture with no
 markers proves that nothing is reported. The `//% args:`, `//% exit:`, and `//% stderr:` header lines set the command
@@ -137,7 +137,7 @@ annotations on standard output; diagnostics still go to standard error, and the 
 `--fn` and `--format` options need `--explain-ownership`; anything else is a usage error (exit 2).
 Tests: `tests/check/ownership/` (one fixture per rule family: moves and copies, borrows, drops and reassignment,
 partial moves and `Heap`, temporaries), `ownership_*` goldens, and the `--fn`/`--format json` checks in
-`tests/check_check.py`.
+`carrot_test_driver check_check`.
 
 **CK11. `--explain`: the path to a memory error.** For each diagnostic of a memory code (E0100, E0101, E0103, E0104,
 E0110, E0111, E0121, E0122, E0123), the command prints a trace after the diagnostics, on standard error:
@@ -160,7 +160,7 @@ does not change. The trace is text, so it is printed in the human and short form
 it is skipped, which keeps the check summary (CK12) the last line on standard error, and the JSON diagnostics carry the
 same rule ID, help line, and related locations.
 Tests: `tests/check/explain/` (one fixture per code) and its goldens, the JSON/SARIF goldens in
-`tests/diagnostics/`, and `tests/check_check.py`.
+`tests/diagnostics/`, and `carrot_test_driver check_check`.
 
 **CK12. The machine-readable result.** With `--diagnostic-format json` a check is read line by line by an editor's
 problem list or a CI annotation step, so it has a contract of its own:
@@ -189,7 +189,7 @@ vtables, allocator hooks, `Drop`/`Eq`/`Ord`/`Clone` methods of types mentioned i
 shims. Checking or testing a package directly makes it the entry package, so all of its bodies are checked eagerly.
 Code generation asserts that every reachable function it emits was body-checked (issue #1119).
 
-Tests: `tests/check_check.py` (the `machine-readable result` section): a clean program prints only the summary, a
+Tests: `carrot_test_driver check_check` (the `machine-readable result` section): a clean program prints only the summary, a
 warning-only program prints its warning and a summary with `warnings` 1, a failing program's summary counts four errors
 with `--error-limit 2` showing two, a package reports one file per module, `--explain` adds no trace in JSON, the
 summary matches the schema in `docs/diagnostic.schema.json`, and the golden of the whole JSON output with `elapsed_ms`
@@ -219,7 +219,7 @@ root is rejected (WS8).
   more than one member to check they are a usage error that asks for `-p`. When the selection leaves one member, the
   command is exactly the check of that member, and its closing line names it.
 
-Tests: `tests/check_check.py` (the `workspaces` section, over `tests/check/workspace/` copied to a temporary
+Tests: `carrot_test_driver check_check` (the `workspaces` section, over `tests/check/workspace/` copied to a temporary
 directory): `--workspace` with and without `--tests` (goldens `workspace.txt`, `workspace.tests.txt`), the shared
 error printed once, `-p` of a clean member (silent), of a library (the error, and with `--tests` the golden
 `workspace_kit.tests.txt`), `--exclude`, a member's directory as the target, the JSON summary, the usage errors, and

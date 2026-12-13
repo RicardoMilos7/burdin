@@ -71,7 +71,7 @@ build. Tests: `carrot_test_driver check_workspace` (a standalone package), `test
 `bloat`, `debug`, `bindgen`, `watch`) takes a member's directory or a package's directory, and rejects a virtual root with
 an error that points at its members and the flags that select them (exit status 1), because a virtual root has no package
 to check. `check` without a selection flag is such a command too.
-Tests: `carrot_test_driver check_workspace` (the virtual root under `check`), `tests/check_check.py` (CK14).
+Tests: `carrot_test_driver check_workspace` (the virtual root under `check`), `carrot_test_driver check_check` (CK14).
 
 **WS9. `carrot build`.** Builds one executable per selected package that has a `src/main.ct`. A selected package without
 one is skipped with `note: skipped <name>: it has no src/main.ct` when the default or `--workspace` selected it, and is an

@@ -594,7 +594,7 @@ jobs:
       # reject exactly as a build does, without code generation or a linker (issue #237).
       - name: Check carrot check
         if: matrix.part == 'check'
-        run: python3 tests/check_check.py
+        run: target/carrot_test_driver check_check
 
       # The inspection commands: `carrot expand` (its golden outputs, and every conformance program of m17, m19, m20,
       # and m21 expanded, checked again, and run), `--emit`, `carrot asm`, `carrot bloat`, and `carrot check
@@ -1241,7 +1241,7 @@ jobs:
       # reject exactly as a build does, without code generation or a linker (issue #237).
       - name: Check carrot check
         if: matrix.part == 'check'
-        run: python3 tests/check_check.py
+        run: target/carrot_test_driver check_check
 
       # The inspection commands: `carrot expand` (its golden outputs, and every conformance program of m17, m19, m20,
       # and m21 expanded, checked again, and run), `--emit`, `carrot asm`, `carrot bloat`, and `carrot check
@@ -1960,7 +1960,7 @@ jobs:
       # reject exactly as a build does, without code generation or a linker (issue #237).
       - name: Check carrot check
         if: matrix.part == 'check'
-        run: python tests/check_check.py
+        run: target/carrot_test_driver check_check
 
       # The inspection commands: `carrot expand` (its golden outputs, and every conformance program of m17, m19, m20,
       # and m21 expanded, checked again, and run), `--emit`, `carrot asm`, `carrot bloat`, and `carrot check

@@ -207,7 +207,7 @@ def count_lines_containing(data: bytes, needle: bytes) -> int:
 #
 # `tests/driver` was ported to the Carrot driver in `tests/driver/` (built to
 # `target/carrot_test_driver`). The small pure helpers below moved here from it verbatim;
-# `tests/check_check.py` and `carrot_test_driver check_diagnostics` still use them while they remain Python.
+# `carrot_test_driver check_check` and `carrot_test_driver check_diagnostics` still use them while they remain Python.
 # `find_test_driver` builds (or reuses) the driver binary for the checks that invoke the runner.
 
 MARKER_REGEX = re.compile(rb"//~ (E[0-9]{4})")

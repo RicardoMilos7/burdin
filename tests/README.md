@@ -265,7 +265,7 @@ target/carrot_test_driver check_diagnostics        # check color, width, formats
 target/carrot_test_driver check_error_docs         # check the error-code reference and `carrot explain` (needs a built driver)
 python3 tests/check_test_runner.py        # check `carrot test` attributes, parallelism, output, isolation, discovery
 target/carrot_test_driver check_build_scripts      # check build-script caching, declared inputs, --emit-deps, and bindgen
-python3 tests/check_check.py              # check `carrot check`: fixtures and goldens, the conformance suite, no codegen
+target/carrot_test_driver check_check              # check `carrot check`: fixtures and goldens, the conformance suite, no codegen
 ```
 
 CI runs every finished milestone in both profiles, so a milestone is done only when its folder passes in debug and
