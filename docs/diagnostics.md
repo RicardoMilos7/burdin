@@ -4,7 +4,7 @@
 selects.
 This page is the reference for the two formats that tools read: `json`, for editors and scripts, and `sarif`, for CI and
 code-scanning services. The behavior is specified in [`spec/diagnostics.md`](../spec/diagnostics.md) and checked by
-`tests/check_diagnostics.py` and `carrot_test_driver check_error_docs`.
+`carrot_test_driver check_diagnostics` and `carrot_test_driver check_error_docs`.
 
 | Format | For | Output |
 | --- | --- | --- |
@@ -37,7 +37,7 @@ Output of the programs a build runs (a build script, for example) is not JSON; a
 start with `{`.
 
 The schema is [`diagnostic.schema.json`](diagnostic.schema.json) (JSON Schema 2020-12). It is closed, so any change to
-the output changes the schema, and `tests/check_diagnostics.py` validates against it every line the driver prints for
+the output changes the schema, and `carrot_test_driver check_diagnostics` validates against it every line the driver prints for
 every failing conformance test.
 
 ### A diagnostic
@@ -158,12 +158,12 @@ alerts that land on the right file.
 A code that is not in the registry (a lint, or `E9000`) still gets a rule, so every result has one.
 
 [`tests/diagnostics/sarif-subset.schema.json`](../tests/diagnostics/sarif-subset.schema.json) describes exactly what the
-compiler writes, as a restriction of the official schema, and `tests/check_diagnostics.py` validates every log against
+compiler writes, as a restriction of the official schema, and `carrot_test_driver check_diagnostics` validates every log against
 it and keeps a golden copy of the results for a fixture with a moved value, a missing `mut`, and non-ASCII text.
 
 ## Checked by
 
-- `tests/check_diagnostics.py`: the schema against every failing conformance test, the goldens
+- `carrot_test_driver check_diagnostics`: the schema against every failing conformance test, the goldens
   (`tests/diagnostics/multi.golden.json`, `multi.golden.sarif`, `composite.golden.json`), the columns in all three
   units, SARIF for `build` and `lint`, and the hyperlinks (`CARROT_UPDATE_GOLDEN=1` rewrites the goldens).
 - `carrot_test_driver check_error_docs`: the link scheme, the `url` of every diagnostic of every example, and `carrot explain`.

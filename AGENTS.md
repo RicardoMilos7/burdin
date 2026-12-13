@@ -53,7 +53,7 @@ target/carrot_test_driver check_dap               check `carrot dap`, the debug 
 target/carrot_test_driver check_codegen_opt       check drop-flag elimination, bounds-check elision, shared glue, and 64 KiB arrays
 target/carrot_test_driver check_build_flags       check --version, --strip's size budget, --lto, and PGO
 target/carrot_test_driver check_parallel          check parallel parsing and deterministic diagnostics
-python3 tests/check_diagnostics.py       check color, width, formats, error limits, and ordering (needs a built driver)
+target/carrot_test_driver check_diagnostics       check color, width, formats, error limits, and ordering (needs a built driver)
 target/carrot_test_driver check_error_docs        check the error-code reference and `carrot explain` (needs a built driver)
 python3 tests/check_test_runner.py       check `carrot test` attributes, parallelism, output, isolation, and discovery
 target/carrot_test_driver check_mutate            check `carrot test --mutate`: survivors, killed mutants, `#[no_mutate]`, JSON, and `--mutate-baseline`

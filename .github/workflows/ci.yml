@@ -262,7 +262,7 @@ jobs:
       # formats, the error limit, and deterministic ordering.
       - name: Check diagnostics behavior
         if: matrix.part == 'tools-lang'
-        run: python3 tests/check_diagnostics.py
+        run: target/carrot_test_driver check_diagnostics
 
       # The user-facing error-code reference (issue #437): every code, every example compiled, and
       # `carrot explain`.
@@ -913,7 +913,7 @@ jobs:
       # formats, the error limit, and deterministic ordering.
       - name: Check diagnostics behavior
         if: matrix.part == 'tools-lang'
-        run: python3 tests/check_diagnostics.py
+        run: target/carrot_test_driver check_diagnostics
 
       # The user-facing error-code reference (issue #437): every code, every example compiled, and
       # `carrot explain`.
@@ -1640,7 +1640,7 @@ jobs:
       # formats, the error limit, and deterministic ordering.
       - name: Check diagnostics behavior
         if: matrix.part == 'tools-lang'
-        run: python tests/check_diagnostics.py
+        run: target/carrot_test_driver check_diagnostics
 
       # The user-facing error-code reference (issue #437): every code, every example compiled, and
       # `carrot explain`.

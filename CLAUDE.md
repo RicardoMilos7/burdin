@@ -147,7 +147,7 @@ target/carrot_test_driver check_dap               check `carrot dap` against a s
 target/carrot_test_driver check_codegen_opt       check drop-flag elimination, bounds-check elision, shared glue, and 64 KiB arrays
 target/carrot_test_driver check_build_flags       check --version, --strip's size budget, --lto, and PGO
 target/carrot_test_driver check_parallel          check parallel parsing and deterministic diagnostics
-python3 tests/check_diagnostics.py       check color, width, formats, error limits, and ordering (needs a built driver)
+target/carrot_test_driver check_diagnostics       check color, width, formats, error limits, and ordering (needs a built driver)
 target/carrot_test_driver check_error_docs        check the error-code reference and `carrot explain` (needs a built driver)
 python3 tests/check_test_runner.py       check `carrot test` attributes, parallelism, output, isolation, and discovery
 target/carrot_test_driver check_source_tests      run the `test` items in std/src and packages/*/src (--release too), in copies
@@ -314,7 +314,7 @@ debuggers/                the printers and visualizers (spec/debug.md, DBG6-DBG8
 install.sh, install.ps1   the one-line installers for Unix and Windows, with SHA-256 verification
 docs/                     the user-facing error-code reference (checked by carrot_test_driver check_error_docs), the
                           diagnostics-for-tools reference and the JSON schema (docs/diagnostics.md,
-                          docs/diagnostic.schema.json, checked by tests/check_diagnostics.py), the lint
+                          docs/diagnostic.schema.json, checked by carrot_test_driver check_diagnostics), the lint
                           reference (docs/lints.md, checked by tests/check_lint.py), the platform
                           support matrix and known limitations (checked by carrot_test_driver check_platform_support), and the
                           version/release policy (docs/releasing.md)

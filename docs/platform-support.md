@@ -45,7 +45,7 @@ no claim at all.
 | `--strip` and the size budget | `carrot_test_driver check_build_flags` | yes | yes | flags only; no size budget |
 | `--lto`, `--pgo-generate`, `--pgo-use` | `carrot_test_driver check_build_flags` | yes, with an LLVM driver | yes, with an LLVM driver | `--lto`/`--pgo-generate` rejected by `cl`; `--pgo-use` untested |
 | Linker choice (`CARROT_LD`, `mold`/`lld`) | `carrot_test_driver check_linker` | yes (lld installed, mold simulated; sanitizer and fuzz builds keep the platform linker) | explicit `CARROT_LD` only (ld64 stays the platform linker) | `link.exe` only; another `CARROT_LD` is a usage error |
-| Diagnostics formats, color, width, and limits | `tests/check_diagnostics.py` | yes | yes | yes |
+| Diagnostics formats, color, width, and limits | `carrot_test_driver check_diagnostics` | yes | yes | yes |
 | Error-code reference and `carrot explain` | `carrot_test_driver check_error_docs` | yes | yes | yes |
 | C bridge (`extern "C"`, `CPtr`, `CString`) | `tests/m08_modules/extern_libc.ct`, `tests/m08_modules/unit/src/cstr_roundtrip.ct` | yes | yes | yes |
 | `--sanitize` (SAN1-SAN6) | `carrot_test_driver check_sanitizers` | yes; `address`, `leak`, `thread`, and `undefined` | `undefined` only; `address`, `leak`, and `thread` are a usage error | `undefined` only |

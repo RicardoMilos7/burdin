@@ -261,7 +261,7 @@ target/carrot_test_driver check_debug_info         # -g: DWARF, line table, and 
 target/carrot_test_driver check_codegen_opt        # drop-flag elimination, bounds-check elision, shared glue
 target/carrot_test_driver check_build_flags        # --version, --strip's budget, --lto, and PGO
 target/carrot_test_driver check_parallel           # parallel parsing and deterministic diagnostics
-python3 tests/check_diagnostics.py        # check color, width, formats, error limits, and ordering (needs a built driver)
+target/carrot_test_driver check_diagnostics        # check color, width, formats, error limits, and ordering (needs a built driver)
 target/carrot_test_driver check_error_docs         # check the error-code reference and `carrot explain` (needs a built driver)
 python3 tests/check_test_runner.py        # check `carrot test` attributes, parallelism, output, isolation, discovery
 target/carrot_test_driver check_build_scripts      # check build-script caching, declared inputs, --emit-deps, and bindgen
@@ -304,7 +304,7 @@ not depend on any of these):
 | `carrot_test_driver check_tests`, `carrot_test_driver gen_int_std`, `carrot_test_driver gen_atomic_std` | The directive validator imports the two std generators, so all three move together; the generators' templates still have to be transcribed to Carrot. |
 | `tests/*/regenerate.py`, `tests/encoding/reference.py` | Fixture generators that wrap external reference tools (OpenSSL, Info-ZIP/7-Zip/GNU tar, Python's `hashlib`/`zlib`): they produce committed fixtures and are not needed to run the suite. Each is replaced only with its fixture set. |
 | `carrot_test_driver fuzz` | The long fuzzing-session driver for the scheduled CI job. |
-| `tests/build_release.py`, `tests/jsonschema_lite.py` | The release packager and a JSON-schema helper for the checks that validate diagnostic output. |
+| `tests/build_release.py`, `carrot_test_driver jsonschema_lite` | The release packager and a JSON-schema helper for the checks that validate diagnostic output. |
 | `tests/harness.py` | Shared by every Python check above; deleted with the last of them. |
 
 `tests/run_tests.py`, `tests/pkgcheck.py`, `carrot_test_driver bench_regression`, and the checks named in

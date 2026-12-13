@@ -1,0 +1,3231 @@
+use std.atomic.AtomicUsize
+use std.channel.Channel
+use std.env
+use std.fs
+use std.thread
+use std.thread.Thread
+
+// Driver checks, batch (issue #1446): diagnostics (presentation, JSON/SARIF formats, schema, links, golden).
+
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    head_text,
+    is_file,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    write_text,
+}
+use jsonvalue.{Json, JsonMember, parse_json}
+
+fn code59(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn out59(result: &ProcOut): String {
+    strip_cr(result.stdout.as_str())
+}
+
+fn err59(result: &ProcOut): String {
+    strip_cr(result.stderr.as_str())
+}
+
+fn rstrip_nl59(text: str): String {
+    let mut end = text.len()
+    while end > 0 && text.as_bytes()[end - 1] == 10 {
+        end = end - 1
+    }
+    text.get(0, end).unwrap().to_string()
+}
+
+fn splitlines59(text: str): List<String> {
+    let clean = strip_cr(text)
+    let mut lines = text_lines(clean.as_str())
+    if !lines.is_empty() && lines[lines.len() - 1].len() == 0 {
+        let _ = lines.pop()
+    }
+    lines
+}
+
+fn jget59(value: &Json, key: str): Json {
+    match value.get(key) {
+        Option.Some(v) => v,
+        Option.None => Json.Null,
+    }
+}
+
+fn jstr59(value: &Json, key: str): String {
+    match jget59(value, key).as_str() {
+        Option.Some(s) => s,
+        Option.None => String.new(),
+    }
+}
+
+fn jmembers59(value: &Json): List<JsonMember> {
+    match *value {
+        Json.Obj(members) => members.clone(),
+        _ => List<JsonMember>.new(),
+    }
+}
+
+fn is_integer_text59(text: str): bool {
+    let digits = if text.starts_with("-") { text.get(1, text.len()).unwrap().to_string() } else { text.to_string() }
+    if digits.len() == 0 {
+        return false
+    }
+    for b in digits.bytes() {
+        if b < 48 || b > 57 {
+            return false
+        }
+    }
+    true
+}
+
+fn py_type_name59(value: &Json): String {
+    match *value {
+        Json.Obj(_) => "dict".to_string(),
+        Json.Arr(_) => "list".to_string(),
+        Json.Str(_) => "str".to_string(),
+        Json.Bool(_) => "bool".to_string(),
+        Json.Null => "NoneType".to_string(),
+        Json.Num(raw) => {
+            if is_integer_text59(raw.as_str()) {
+                "int".to_string()
+            } else {
+                "float".to_string()
+            }
+        }
+    }
+}
+
+fn normalize_num59(text: str): String {
+    let mut t = text.to_string()
+    let mut negative = false
+    if t.starts_with("-") {
+        negative = true
+        let stripped = t.get(1, t.len()).unwrap().to_string()
+        t = stripped
+    }
+    // Split integer and fraction parts.
+    let mut int_part = t.clone()
+    let mut frac_part = String.new()
+    match t.find('.') {
+        Option.Some(at) => {
+            int_part = t.get(0, at).unwrap().to_string()
+            frac_part = t.get(at + 1, t.len()).unwrap().to_string()
+        }
+        Option.None => {}
+    }
+    let mut start: usize = 0
+    while start < int_part.len() && int_part.as_bytes()[start] == 48 {
+        start = start + 1
+    }
+    let int_clean = if start >= int_part.len() {
+        "0".to_string()
+    } else {
+        int_part.get(start, int_part.len()).unwrap().to_string()
+    }
+    let mut frac_end = frac_part.len()
+    while frac_end > 0 && frac_part.as_bytes()[frac_end - 1] == 48 {
+        frac_end = frac_end - 1
+    }
+    let frac_clean = frac_part.get(0, frac_end).unwrap().to_string()
+    let sign = if negative && (int_clean.as_str() != "0" || frac_clean.len() > 0) { "-" } else { "" }
+    format("{}{}.{}", sign, int_clean, frac_clean)
+}
+
+fn json_eq59(a: &Json, b: &Json): bool {
+    match *a {
+        Json.Null => is_null59(b),
+        Json.Bool(x) => is_bool59(b, x),
+        Json.Str(x) => {
+            match b.as_str() {
+                Option.Some(y) => x.as_str() == y.as_str(),
+                Option.None => false,
+            }
+        }
+        Json.Num(x) => {
+            match *b {
+                Json.Num(y) => {
+                    if is_integer_text59(x.as_str()) != is_integer_text59(y.as_str()) {
+                        false
+                    } else {
+                        normalize_num59(x.as_str()).as_str() == normalize_num59(y.as_str()).as_str()
+                    }
+                }
+                _ => false,
+            }
+        }
+        Json.Arr(xs) => {
+            match *b {
+                Json.Arr(ys) => {
+                    if xs.len() != ys.len() {
+                        return false
+                    }
+                    let mut i: usize = 0
+                    while i < xs.len() {
+                        if !json_eq59(&xs[i], &ys[i]) {
+                            return false
+                        }
+                        i = i + 1
+                    }
+                    true
+                }
+                _ => false,
+            }
+        }
+        Json.Obj(xs) => {
+            match *b {
+                Json.Obj(ys) => {
+                    if xs.len() != ys.len() {
+                        return false
+                    }
+                    for member in xs.iter() {
+                        let mut present = false
+                        let mut other = Json.Null
+                        for ym in ys.iter() {
+                            if ym.key.as_str() == member.key.as_str() {
+                                present = true
+                                other = ym.value.clone()
+                            }
+                        }
+                        if !present {
+                            return false
+                        }
+                        if !json_eq59(&member.value, &other) {
+                            return false
+                        }
+                    }
+                    true
+                }
+                _ => false,
+            }
+        }
+    }
+}
+
+fn type_matches59(value: &Json, name: str): bool {
+    match *value {
+        Json.Obj(_) => name.as_str() == "object",
+        Json.Arr(_) => name.as_str() == "array",
+        Json.Str(_) => name.as_str() == "string",
+        Json.Bool(_) => name.as_str() == "boolean",
+        Json.Null => name.as_str() == "null",
+        Json.Num(raw) => (name.as_str() == "integer" && is_integer_text59(raw.as_str())) || name.as_str() == "number",
+    }
+}
+
+fn pattern_match59(pattern: str, value: str): bool {
+    // The schemas use three patterns; implement exactly those shapes.
+    if pattern.as_str() == "^[EL][0-9]{{4}}$" {
+        let bytes = value.as_bytes()
+        if bytes.len() != 5 {
+            return false
+        }
+        return (bytes[0] == 69 || bytes[0] == 76)
+            && bytes[1] >= 48
+            && bytes[1] <= 57
+            && bytes[2] >= 48
+            && bytes[2] <= 57
+            && bytes[3] >= 48
+            && bytes[3] <= 57
+            && bytes[4] >= 48
+            && bytes[4] <= 57
+    }
+    if pattern.as_str() == "^https://" {
+        return value.starts_with("https://")
+    }
+    if pattern.as_str() == "^https://[^ ]+/(errors/E|lints/L)[0-9]{{4}}$" {
+        if !value.starts_with("https://") {
+            return false
+        }
+        let rest = value.get("https://".len(), value.len()).unwrap().to_string()
+        if rest.contains(" ") {
+            return false
+        }
+        for marker in ["/errors/E", "/lints/L"] {
+            match rest.rfind_str(marker) {
+                Option.Some(at) => {
+                    let tail = rest.get(at + marker.len(), rest.len()).unwrap().to_string()
+                    if tail.len() == 4 {
+                        let mut ok = true
+                        for b in tail.bytes() {
+                            if b < 48 || b > 57 {
+                                ok = false
+                            }
+                        }
+                        if ok {
+                            return true
+                        }
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        return false
+    }
+    value.contains(pattern.as_str())
+}
+
+fn resolve_ref59(root: &Json, reference: str): Json {
+    if !reference.starts_with("#/") {
+        return Json.Null
+    }
+    let mut node: Json = (*root).clone()
+    let path = reference.get(2, reference.len()).unwrap().to_string()
+    for part in path.split("/") {
+        node = jget59(&node, part.as_str())
+    }
+    node
+}
+
+fn show_json59(value: &Json): String {
+    match *value {
+        Json.Null => "null".to_string(),
+        Json.Bool(b) => format("{}", b),
+        Json.Num(n) => n.clone(),
+        Json.Str(s) => json_escape59(s.as_str()),
+        Json.Arr(items) => {
+            let mut parts = List<String>.new()
+            for item in items.iter() {
+                parts.push(show_json59(&item))
+            }
+            format("[{}]", parts.join(","))
+        }
+        Json.Obj(members) => {
+            let mut parts = List<String>.new()
+            for member in members.iter() {
+                parts.push(format("{}:{}", json_escape59(member.key.as_str()), show_json59(&member.value)))
+            }
+            format("{{{}}}", parts.join(","))
+        }
+    }
+}
+
+fn json_escape59(text: str): String {
+    let mut out = String.new()
+    out.push('"')
+    for c in text.chars() {
+        if c == '"' {
+            out.push('\\')
+            out.push('"')
+        } else if c == '\\' {
+            out.push('\\')
+            out.push('\\')
+        } else if c == '\n' {
+            out.push('\\')
+            out.push('n')
+        } else if c == '\r' {
+            out.push('\\')
+            out.push('r')
+        } else if c == '\t' {
+            out.push('\\')
+            out.push('t')
+        } else if (c as u32) < 32 {
+            out.push_str(format("\\u{:04x}", c as u32).as_str())
+        } else {
+            out.push(c)
+        }
+    }
+    out.push('"')
+    out
+}
+
+fn schema_keywords59(): List<String> {
+    List<String>.from([
+        "$ref".to_string(),
+        "type".to_string(),
+        "const".to_string(),
+        "enum".to_string(),
+        "required".to_string(),
+        "properties".to_string(),
+        "additionalProperties".to_string(),
+        "items".to_string(),
+        "minItems".to_string(),
+        "minLength".to_string(),
+        "minimum".to_string(),
+        "pattern".to_string(),
+        "oneOf".to_string(),
+        "$schema".to_string(),
+        "$id".to_string(),
+        "title".to_string(),
+        "description".to_string(),
+        "$comment".to_string(),
+        "$defs".to_string(),
+    ])
+}
+
+fn validate_rec59(value: &Json, schema: &Json, root: &Json, path: str, problems: &mut List<String>) {
+    let members = jmembers59(schema)
+    let mut unknown = List<String>.new()
+    for member in members.iter() {
+        if !schema_keywords59().contains(&member.key) {
+            unknown.push(member.key.clone())
+        }
+    }
+    if !unknown.is_empty() {
+        unknown.sort()
+        problems.push(format("{}: unsupported schema keywords {:?}", path, unknown))
+        return
+    }
+    match schema.get("$ref") {
+        Option.Some(reference) => {
+            match reference.as_str() {
+                Option.Some(ref_text) => {
+                    let target = resolve_ref59(root, ref_text.as_str())
+                    validate_rec59(value, &target, root, path, problems)
+                }
+                Option.None => {}
+            }
+        }
+        Option.None => {}
+    }
+    match schema.get("type") {
+        Option.Some(type_value) => {
+            let mut names = List<String>.new()
+            match type_value.as_list() {
+                Option.Some(items) => {
+                    for item in items.iter() {
+                        match item.as_str() {
+                            Option.Some(text) => names.push(text),
+                            Option.None => {}
+                        }
+                    }
+                }
+                Option.None => {
+                    match type_value.as_str() {
+                        Option.Some(text) => names.push(text),
+                        Option.None => {}
+                    }
+                }
+            }
+            let mut any_match = false
+            for name in names.iter() {
+                if type_matches59(value, name.as_str()) {
+                    any_match = true
+                }
+            }
+            if !any_match {
+                problems.push(format("{}: expected {}, found {}", path, names.join(" or "), py_type_name59(value)))
+                return
+            }
+        }
+        Option.None => {}
+    }
+    match schema.get("const") {
+        Option.Some(const_value) => {
+            if !json_eq59(value, &const_value) {
+                problems.push(format("{}: expected {}, found {}", path, show_json59(&const_value), show_json59(value)))
+            }
+        }
+        Option.None => {}
+    }
+    match schema.get("enum") {
+        Option.Some(enum_value) => {
+            let mut found_enum = false
+            match enum_value.as_list() {
+                Option.Some(items) => {
+                    for item in items.iter() {
+                        if json_eq59(value, &item) {
+                            found_enum = true
+                        }
+                    }
+                }
+                Option.None => {}
+            }
+            if !found_enum {
+                problems.push(format("{}: {} is not one of {}", path, show_json59(value), show_json59(&enum_value)))
+            }
+        }
+        Option.None => {}
+    }
+    match *value {
+        Json.Str(text) => {
+            match schema.get("minLength") {
+                Option.Some(min_value) => {
+                    match min_value.as_int() {
+                        Option.Some(min_len) => {
+                            let mut char_count: i64 = 0
+                            for b in text.bytes() {
+                                if (b & 192) != 128 {
+                                    char_count = char_count + 1
+                                }
+                            }
+                            if char_count < min_len {
+                                problems.push(format("{}: shorter than {}", path, min_len))
+                            }
+                        }
+                        Option.None => {}
+                    }
+                }
+                Option.None => {}
+            }
+            match schema.get("pattern") {
+                Option.Some(pattern_value) => {
+                    match pattern_value.as_str() {
+                        Option.Some(pattern) => {
+                            if !pattern_match59(pattern.as_str(), text.as_str()) {
+                                problems.push(format("{}: {:?} does not match {:?}", path, text.as_str(), pattern))
+                            }
+                        }
+                        Option.None => {}
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        Json.Num(_) => {
+            match schema.get("minimum") {
+                Option.Some(min_value) => {
+                    match (value.as_int(), min_value.as_int()) {
+                        (Option.Some(actual_i), Option.Some(min_i)) => {
+                            if actual_i < min_i {
+                                problems.push(format("{}: {} is below {}", path, actual_i, min_i))
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        Json.Obj(_) => {
+            match schema.get("required") {
+                Option.Some(required) => {
+                    match required.as_list() {
+                        Option.Some(items) => {
+                            for item in items.iter() {
+                                match item.as_str() {
+                                    Option.Some(name) => {
+                                        if value.get(name.as_str()).is_none() {
+                                            problems.push(format("{}: missing required property {:?}", path, name))
+                                        }
+                                    }
+                                    Option.None => {}
+                                }
+                            }
+                        }
+                        Option.None => {}
+                    }
+                }
+                Option.None => {}
+            }
+            let properties = jget59(schema, "properties")
+            let additional_false = match jget59(schema, "additionalProperties") {
+                Json.Bool(false) => true,
+                _ => false,
+            }
+            for member in jmembers59(value).iter() {
+                let prop_schema = properties.get(member.key.as_str())
+                match prop_schema {
+                    Option.Some(prop) => {
+                        validate_rec59(&member.value, &prop, root, format("{}.{}", path, member.key).as_str(), problems)
+                    }
+                    Option.None => {
+                        if additional_false {
+                            problems.push(format("{}: unexpected property {:?}", path, member.key))
+                        }
+                    }
+                }
+            }
+        }
+        Json.Arr(_) => {
+            match schema.get("minItems") {
+                Option.Some(min_value) => {
+                    match min_value.as_int() {
+                        Option.Some(min_len) => {
+                            match value.as_list() {
+                                Option.Some(items) => {
+                                    if (items.len() as i64) < min_len {
+                                        problems.push(format("{}: fewer than {} items", path, min_len))
+                                    }
+                                }
+                                Option.None => {}
+                            }
+                        }
+                        Option.None => {}
+                    }
+                }
+                Option.None => {}
+            }
+            match schema.get("items") {
+                Option.Some(item_schema) => {
+                    match value.as_list() {
+                        Option.Some(items) => {
+                            let mut index: usize = 0
+                            while index < items.len() {
+                                validate_rec59(
+                                    &items[index],
+                                    &item_schema,
+                                    root,
+                                    format("{}[{}]", path, index).as_str(),
+                                    problems,
+                                )
+                                index = index + 1
+                            }
+                        }
+                        Option.None => {}
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        _ => {}
+    }
+    match schema.get("oneOf") {
+        Option.Some(one_of) => {
+            match one_of.as_list() {
+                Option.Some(options) => {
+                    let mut attempts = List<List<String>>.new()
+                    let mut matches: i64 = 0
+                    for option in options.iter() {
+                        let mut attempt = List<String>.new()
+                        validate_rec59(value, &option, root, path, &mut attempt)
+                        if attempt.is_empty() {
+                            matches = matches + 1
+                        }
+                        attempts.push(attempt)
+                    }
+                    if matches == 0 {
+                        problems.push(format("{}: matches none of the oneOf alternatives; the closest says:", path))
+                        let mut best: List<String> = List<String>.new()
+                        let mut have_best = false
+                        for attempt in attempts.iter() {
+                            if !have_best || attempt.len() < best.len() {
+                                best = attempt.clone()
+                                have_best = true
+                            }
+                        }
+                        for line in best.iter() {
+                            problems.push(format("    {}", line))
+                        }
+                    } else if matches > 1 {
+                        problems.push(
+                            format("{}: matches {} of the oneOf alternatives, expected exactly 1", path, matches),
+                        )
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        Option.None => {}
+    }
+}
+
+fn validate59(value: &Json, schema: &Json): List<String> {
+    let mut problems = List<String>.new()
+    validate_rec59(value, schema, schema, "$", &mut problems)
+    problems
+}
+
+fn jset59(obj: &Json, key: str, value: Json): Json {
+    let mut members = List<JsonMember>.new()
+    let mut replaced = false
+    for member in jmembers59(obj).iter() {
+        if member.key.as_str() == key {
+            members.push(JsonMember { key: key.to_string(), value: value.clone() })
+            replaced = true
+        } else {
+            members.push(member.clone())
+        }
+    }
+    if !replaced {
+        members.push(JsonMember { key: key.to_string(), value: value })
+    }
+    Json.Obj(members)
+}
+
+fn jremove59(obj: &Json, key: str): Json {
+    let mut members = List<JsonMember>.new()
+    for member in jmembers59(obj).iter() {
+        if member.key.as_str() != key {
+            members.push(member.clone())
+        }
+    }
+    Json.Obj(members)
+}
+
+fn show_pretty59(value: &Json, level: usize): String {
+    match *value {
+        Json.Obj(members) => {
+            if members.is_empty() {
+                return "{{}}".to_string()
+            }
+            let inner_indent = "  ".repeat(level + 1)
+            let outer_indent = "  ".repeat(level)
+            let mut parts = List<String>.new()
+            for member in members.iter() {
+                parts.push(
+                    format(
+                        "{}{}: {}",
+                        inner_indent,
+                        json_escape59(member.key.as_str()),
+                        show_pretty59(&member.value, level + 1),
+                    ),
+                )
+            }
+            format("{{\n{}\n{}}}", parts.join(",\n"), outer_indent)
+        }
+        Json.Arr(items) => {
+            if items.is_empty() {
+                return "[]".to_string()
+            }
+            let inner_indent = "  ".repeat(level + 1)
+            let outer_indent = "  ".repeat(level)
+            let mut parts = List<String>.new()
+            for item in items.iter() {
+                parts.push(format("{}{}", inner_indent, show_pretty59(&item, level + 1)))
+            }
+            format("[\n{}\n{}]", parts.join(",\n"), outer_indent)
+        }
+        _ => show_json59(value),
+    }
+}
+
+struct DiagState59 {
+    status: i64,
+    stdout: String,
+    stderr: String,
+    stderr_raw: List<u8>,
+}
+
+fn drive59(
+    _checker: &mut Checker,
+    state: &mut DiagState59,
+    carrot: str,
+    work: str,
+    args: &List<String>,
+    envs: &List<String>,
+) {
+    let result = run_command(carrot, args, work, envs, "", 1800)
+    state.status = match result.code {
+        Option.Some(c) => c as i64,
+        Option.None => -1,
+    }
+    state.stdout = rstrip_nl59(out59(&result).as_str())
+    state.stderr = rstrip_nl59(err59(&result).as_str())
+    state.stderr_raw = List<u8>.new()
+    for b in result.stderr.bytes() {
+        state.stderr_raw.push(b)
+    }
+}
+
+fn expect_status59(checker: &mut Checker, state: &DiagState59, description: str, expected: i64) {
+    checker.bump()
+    if state.status != expected {
+        checker.problems.push(format("{}: exit status {}, expected {}", description, state.status, expected))
+    }
+}
+
+fn expect_contains59(checker: &mut Checker, haystack: str, description: str, needle: str) {
+    checker.bump()
+    if !haystack.contains(needle) {
+        checker.problems.push(format("{}: output does not contain: {}", description, needle))
+    }
+}
+
+fn expect_no_color59(checker: &mut Checker, state: &DiagState59, description: str) {
+    checker.bump()
+    for b in state.stderr_raw.iter() {
+        if b == 27 {
+            checker.problems.push(format("{}: output contains ANSI color", description))
+            return
+        }
+    }
+}
+
+fn expect_color59(checker: &mut Checker, state: &DiagState59, description: str) {
+    checker.bump()
+    let mut found = false
+    for b in state.stderr_raw.iter() {
+        if b == 27 {
+            found = true
+        }
+    }
+    if !found {
+        checker.problems.push(format("{}: output has no ANSI color", description))
+    }
+}
+
+fn stderr_lines59(state: &DiagState59): List<String> {
+    let text = String.from_utf8_lossy(state.stderr_raw.as_slice())
+    match text.find_str("\n") {
+        _ => {}
+    }
+    let mut lines = text_lines(text.as_str())
+    if !lines.is_empty() && lines[lines.len() - 1].len() == 0 {
+        let _ = lines.pop()
+    }
+    lines
+}
+
+fn diagnostic_line_list59(state: &DiagState59): List<String> {
+    let lines = stderr_lines59(state)
+    let mut end_found = false
+    let mut end: usize = lines.len()
+    let mut i: usize = 0
+    while i < lines.len() {
+        if lines[i].starts_with("error: could not compile") {
+            end = i
+            end_found = true
+            break
+        }
+        i = i + 1
+    }
+    if end_found {
+        let mut out = List<String>.new()
+        let mut j: usize = 0
+        while j < end {
+            out.push(lines[j].clone())
+            j = j + 1
+        }
+        out
+    } else if lines.is_empty() {
+        List<String>.new()
+    } else {
+        let mut out = List<String>.new()
+        let mut j: usize = 0
+        while j < lines.len() - 1 {
+            out.push(lines[j].clone())
+            j = j + 1
+        }
+        out
+    }
+}
+
+fn is_diagnostic_line59(line: str): bool {
+    // ^(?:error|warning)\[[EL][0-9]{4}\]:
+    let bytes = line.as_bytes()
+    let mut pos: usize = 0
+    if line.starts_with("error") {
+        pos = 5
+    } else if line.starts_with("warning") {
+        pos = 7
+    } else {
+        return false
+    }
+    if bytes.len() < pos + 7 {
+        return false
+    }
+    bytes[pos] == 91
+        && (bytes[pos + 1] == 69 || bytes[pos + 1] == 76)
+        && bytes[pos + 2] >= 48
+        && bytes[pos + 2] <= 57
+        && bytes[pos + 3] >= 48
+        && bytes[pos + 3] <= 57
+        && bytes[pos + 4] >= 48
+        && bytes[pos + 4] <= 57
+        && bytes[pos + 5] >= 48
+        && bytes[pos + 5] <= 57
+        && bytes[pos + 6] == 93
+}
+
+fn is_short_line59(line: str): bool {
+    // ^[^:]+:[0-9]+:[0-9]+: error\[E[0-9]{4}\]:<space>
+    match line.find_str(": error[E") {
+        Option.Some(at) => {
+            // before `at`: path, then :digits:digits
+            let head = line.get(0, at).unwrap().to_string()
+            match head.rfind(':') {
+                Option.Some(colon) => {
+                    let col_digits = head.get(colon + 1, head.len()).unwrap().to_string()
+                    if col_digits.len() == 0 {
+                        return false
+                    }
+                    for b in col_digits.bytes() {
+                        if b < 48 || b > 57 {
+                            return false
+                        }
+                    }
+                    let before_col = head.get(0, colon).unwrap().to_string()
+                    match before_col.rfind(':') {
+                        Option.Some(line_colon) => {
+                            let line_digits = before_col.get(line_colon + 1, before_col.len()).unwrap().to_string()
+                            if line_digits.len() == 0 {
+                                return false
+                            }
+                            for b in line_digits.bytes() {
+                                if b < 48 || b > 57 {
+                                    return false
+                                }
+                            }
+                            let path_part = before_col.get(0, line_colon).unwrap().to_string()
+                            if path_part.len() == 0 || path_part.contains(":") {
+                                return false
+                            }
+                            let after = line.get(at + ": error[E".len(), line.len()).unwrap().to_string()
+                            let after_bytes = after.as_bytes()
+                            after_bytes.len() >= 6
+                                && after_bytes[0] >= 48
+                                && after_bytes[0] <= 57
+                                && after_bytes[1] >= 48
+                                && after_bytes[1] <= 57
+                                && after_bytes[2] >= 48
+                                && after_bytes[2] <= 57
+                                && after_bytes[3] >= 48
+                                && after_bytes[3] <= 57
+                                && after_bytes[4] == 93
+                                && after_bytes[5] == 58
+                        }
+                        Option.None => false,
+                    }
+                }
+                Option.None => false,
+            }
+        }
+        Option.None => false,
+    }
+}
+
+fn json_objects59(checker: &mut Checker, description: str, text: str, ignore_foreign: bool): List<Json> {
+    let mut objects = List<Json>.new()
+    let mut number: usize = 0
+    for line in text.split("\n") {
+        number = number + 1
+        if line.len() == 0 || (ignore_foreign && !line.starts_with("{{")) {
+            continue
+        }
+        checker.bump()
+        match parse_json(line.as_str()) {
+            Option.Some(value) => objects.push(value),
+            Option.None => {
+                let shown = if line.len() > 120 { line.get(0, 120).unwrap().to_string() } else { line.to_string() }
+                checker.problems.push(format("{}: line {} is not JSON (parse error): {}", description, number, shown))
+            }
+        }
+    }
+    objects
+}
+
+fn locations_of59(obj: &Json): List<(String, Json)> {
+    let mut found = List<(String, Json)>.new()
+    found.push(("span".to_string(), jget59(obj, "span")))
+    match jget59(obj, "labels").as_list() {
+        Option.Some(items) => {
+            let mut index: usize = 0
+            while index < items.len() {
+                found.push((format("labels[{}].span", index), jget59(&items[index], "span")))
+                index = index + 1
+            }
+        }
+        Option.None => {}
+    }
+    match jget59(obj, "notes").as_list() {
+        Option.Some(items) => {
+            let mut index: usize = 0
+            while index < items.len() {
+                let span = jget59(&items[index], "span")
+                if !is_null59(&span) {
+                    found.push((format("notes[{}].span", index), span))
+                }
+                index = index + 1
+            }
+        }
+        Option.None => {}
+    }
+    match jget59(obj, "related").as_list() {
+        Option.Some(items) => {
+            let mut index: usize = 0
+            while index < items.len() {
+                found.push((format("related[{}].span", index), jget59(&items[index], "span")))
+                index = index + 1
+            }
+        }
+        Option.None => {}
+    }
+    match jget59(obj, "suggestions").as_list() {
+        Option.Some(items) => {
+            let mut index: usize = 0
+            while index < items.len() {
+                match jget59(&items[index], "edits").as_list() {
+                    Option.Some(edits) => {
+                        let mut edit_index: usize = 0
+                        while edit_index < edits.len() {
+                            found.push(
+                                (
+                                    format("suggestions[{}].edits[{}].span", index, edit_index),
+                                    jget59(&edits[edit_index], "span"),
+                                ),
+                            )
+                            edit_index = edit_index + 1
+                        }
+                    }
+                    Option.None => {}
+                }
+                index = index + 1
+            }
+        }
+        Option.None => {}
+    }
+    match jget59(obj, "children").as_list() {
+        Option.Some(items) => {
+            let mut index: usize = 0
+            while index < items.len() {
+                found.push((format("children[{}].span", index), jget59(&items[index], "span")))
+                index = index + 1
+            }
+        }
+        Option.None => {}
+    }
+    found
+}
+
+fn span_int59(span: &Json, key: str): i64 {
+    match jget59(span, key).as_int() {
+        Option.Some(n) => n,
+        Option.None => 0,
+    }
+}
+
+fn check_diagnostic_invariants59(checker: &mut Checker, description: str, obj: &Json) {
+    checker.bump()
+    let severity = jstr59(obj, "severity")
+    let code_text = jstr59(obj, "code")
+    let prefix = format("{}[{}]: ", severity, code_text)
+    let span = jget59(obj, "span")
+    let location = format("--> {}:{}:{}", jstr59(&span, "file"), span_int59(&span, "line"), span_int59(&span, "column"))
+    let rendered = jstr59(obj, "rendered")
+    if !rendered.starts_with(prefix.as_str()) || !rendered.contains(location.as_str()) {
+        checker.problems.push(
+            format(
+                "{}: rendered text of {} does not start with {:?} and contain {:?}",
+                description,
+                code_text,
+                prefix,
+                location,
+            ),
+        )
+    }
+    for (loc_name, loc_span) in locations_of59(obj).iter() {
+        checker.bump()
+        if span_int59(&loc_span, "byte_end") < span_int59(&loc_span, "byte_start")
+            || span_int59(&loc_span, "end_line") < span_int59(&loc_span, "line")
+            || span_int59(&loc_span, "end_line") == span_int59(&loc_span, "line")
+                && span_int59(&loc_span, "end_column") < span_int59(&loc_span, "column") {
+            checker.problems.push(format("{}: {} {} ends before it starts", description, code_text, loc_name))
+        }
+        if span_int59(&loc_span, "utf8_column") < span_int59(&loc_span, "column")
+            || span_int59(&loc_span, "utf16_column") < span_int59(&loc_span, "column") {
+            checker.problems.push(
+                format(
+                    "{}: {} {} counts fewer bytes or UTF-16 units than characters",
+                    description,
+                    code_text,
+                    loc_name,
+                ),
+            )
+        }
+    }
+    let expected_url = if code_text.as_str() != "E9000" {
+        let kind = if code_text.starts_with("E") { "errors" } else { "lints" }
+        format("https://ricardomilos7.github.io/burdin/{}/{}", kind, code_text)
+    } else {
+        String.new()
+    }
+    let actual_url = match jget59(obj, "url") {
+        Json.Str(s) => s,
+        Json.Null => String.new(),
+        other => show_json59(&other),
+    }
+    let url_matches = if code_text.as_str() == "E9000" {
+        actual_url.as_str() == expected_url.as_str()
+    } else {
+        actual_url.as_str() == expected_url.as_str()
+    }
+    if !url_matches {
+        checker.problems.push(
+            format(
+                "{}: {} has url {:?}, expected {:?}",
+                description,
+                code_text,
+                actual_url,
+                if code_text.as_str() == "E9000" { "null".to_string() } else { expected_url },
+            ),
+        )
+    }
+}
+
+fn validate_objects59(checker: &mut Checker, description: str, objects: &List<Json>, schema: &Json) {
+    for obj in objects.iter() {
+        checker.bump()
+        for problem in validate59(&obj, schema).iter() {
+            checker.problems.push(format("{}: {}", description, problem))
+        }
+        if jstr59(&obj, "type").as_str() == "diagnostic" {
+            check_diagnostic_invariants59(checker, description, &obj)
+        }
+    }
+}
+
+fn sarif_log59(checker: &mut Checker, description: str, text: str, sarif_schema: &Json): Option<Json> {
+    checker.bump()
+    let log = match parse_json(text) {
+        Option.Some(value) => value,
+        Option.None => {
+            checker.problems.push(
+                format(
+                    "{}: the stream is not one JSON document (parse error): {:?}",
+                    description,
+                    text.get(0, if text.len() > 200 { 200 } else { text.len() }).unwrap(),
+                ),
+            )
+            return Option.None
+        }
+    }
+    for problem in validate59(&log, sarif_schema).iter() {
+        checker.problems.push(format("{}: {}", description, problem))
+    }
+    checker.bump()
+    let runs = jget59(&log, "runs")
+    let runs_list = match runs.as_list() {
+        Option.Some(items) => items,
+        Option.None => List<Json>.new(),
+    }
+    if runs_list.len() != 1 {
+        checker.problems.push(format("{}: expected exactly one run", description))
+        return Option.None
+    }
+    let run0 = runs_list[0].clone()
+    let driver_obj = jget59(&jget59(&run0, "tool"), "driver")
+    let rules = match jget59(&driver_obj, "rules").as_list() {
+        Option.Some(items) => items,
+        Option.None => List<Json>.new(),
+    }
+    match jget59(&run0, "results").as_list() {
+        Option.Some(results) => {
+            let mut index: usize = 0
+            while index < results.len() {
+                let result = results[index].clone()
+                checker.bump()
+                match result.get("ruleIndex") {
+                    Option.Some(rule_index_value) => {
+                        match rule_index_value.as_int() {
+                            Option.Some(rule_index) => {
+                                if rule_index >= 0 && (rule_index as usize) < rules.len() {
+                                    let rule_id = jstr59(&rules[rule_index as usize], "id")
+                                    if rule_id.as_str() != jstr59(&result, "ruleId").as_str() {
+                                        checker.problems.push(
+                                            format(
+                                                "{}: result {} has a ruleIndex that points at another rule",
+                                                description,
+                                                index,
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                            Option.None => {}
+                        }
+                    }
+                    Option.None => {}
+                }
+                let wanted_id = jstr59(&result, "ruleId")
+                let mut defined = false
+                for rule in rules.iter() {
+                    if jstr59(&rule, "id").as_str() == wanted_id.as_str() {
+                        defined = true
+                    }
+                }
+                if !defined {
+                    checker.problems.push(
+                        format("{}: result {} names a rule the run does not define", description, index),
+                    )
+                }
+                index = index + 1
+            }
+        }
+        Option.None => {}
+    }
+    Option.Some(log)
+}
+
+struct ConfCase59 : Clone {
+    target: String,
+    mode: String,
+    rel: String,
+}
+
+struct ConfWork59 {
+    cases: List<ConfCase59>,
+    counter: AtomicUsize,
+}
+
+fn has_directive59(directives: &List<String>, name: str): bool {
+    for d in directives.iter() {
+        if d.as_str() == name
+            || d.starts_with(format("{} ", name).as_str())
+            || d.starts_with(format("{}:", name).as_str()) {
+            return true
+        }
+    }
+    false
+}
+
+fn kind_of59(directives: &List<String>): String {
+    if has_directive59(directives, "undecided") {
+        return "undecided".to_string()
+    }
+    for kind in [
+        "run-abort",
+        "run",
+        "test-compile-fail",
+        "compile-fail",
+        "carrot-test",
+        "bench-compile-fail",
+        "carrot-bench",
+    ] {
+        if has_directive59(directives, kind) {
+            return kind.to_string()
+        }
+    }
+    "unknown".to_string()
+}
+
+fn target_of59(root_file: str, tests_dir: str): String {
+    let mut directory = match root_file.rfind('/') {
+        Option.Some(at) => root_file.get(0, at).unwrap().to_string(),
+        Option.None => String.new(),
+    }
+    loop {
+        if directory.as_str() == tests_dir {
+            return root_file.to_string()
+        }
+        let parent = match directory.rfind('/') {
+            Option.Some(at) => {
+                if at == 0 {
+                    "/".to_string()
+                } else {
+                    directory.get(0, at).unwrap().to_string()
+                }
+            }
+            Option.None => directory.clone(),
+        }
+        if parent.as_str() == directory.as_str() {
+            return root_file.to_string()
+        }
+        if is_file(format("{}/carrot.toml", directory).as_str()) {
+            return directory.clone()
+        }
+        directory = parent
+    }
+}
+
+fn discover_cases59(root: str): List<ConfCase59> {
+    let tests_dir = format("{}/tests", root)
+    let mut paths = List<String>.new()
+    match fs.walk(tests_dir.as_str()) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                if entry.ends_with(".ct") {
+                    paths.push(entry.replace("\\", "/"))
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    let mut full_paths = List<String>.new()
+    for rel in paths.iter() {
+        full_paths.push(format("{}/{}", tests_dir, rel))
+    }
+    full_paths.sort()
+    let mut cases = List<ConfCase59>.new()
+    let mut seen = List<String>.new()
+    for full in full_paths.iter() {
+        let text = read_text(full.as_str())
+        let mut directives = List<String>.new()
+        let mut has_marker = false
+        for line in text_lines(text.as_str()).iter() {
+            if line.starts_with("//@ ") {
+                has_marker = true
+                directives.push(line.get(4, line.len()).unwrap().trim().to_string())
+            }
+        }
+        if !has_marker {
+            continue
+        }
+        let kind = kind_of59(&directives)
+        if kind.as_str() != "compile-fail" && kind.as_str() != "test-compile-fail" {
+            continue
+        }
+        let target = target_of59(full.as_str(), tests_dir.as_str())
+        let mode = if kind.as_str() == "test-compile-fail" { "test".to_string() } else { "build".to_string() }
+        let key = format("{}|{}", target, mode)
+        if seen.contains(&key) {
+            continue
+        }
+        seen.push(key)
+        let rel = full.get(tests_dir.len() + 1, full.len()).unwrap().to_string()
+        cases.push(ConfCase59 { target: target, mode: mode, rel: rel })
+    }
+    cases
+}
+
+fn strip_osc8_59(text: str): String {
+    let mut out = String.new()
+    let mut from: usize = 0
+    loop {
+        match text.get(from, text.len()).unwrap().find_str("\x1b]8;;") {
+            Option.Some(off) => {
+                let at = from + off
+                out.push_str(text.get(from, at).unwrap())
+                match text.get(at, text.len()).unwrap().find_str("\x1b\\") {
+                    Option.Some(end_off) => { from = at + end_off + 2 }
+                    Option.None => {
+                        from = text.len()
+                        break
+                    }
+                }
+            }
+            Option.None => {
+                out.push_str(text.get(from, text.len()).unwrap())
+                break
+            }
+        }
+    }
+    out
+}
+
+fn strip_csi59(text: str): String {
+    let mut out = String.new()
+    let bytes = text.as_bytes()
+    let mut i: usize = 0
+    while i < bytes.len() {
+        if bytes[i] == 27 && i + 1 < bytes.len() && bytes[i + 1] == 91 {
+            let mut j = i + 2
+            while j < bytes.len() && !(bytes[j] >= 64 && bytes[j] <= 126) {
+                j = j + 1
+            }
+            i = if j < bytes.len() { j + 1 } else { j }
+            continue
+        }
+        out.push(bytes[i] as char)
+        i = i + 1
+    }
+    out
+}
+
+/// `check_diagnostics`: diagnostics presentation and tooling formats (issues #434-#436, #642-#644).
+fn check_diagnostics(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = find_carrot(root.as_str())
+    if carrot.len() == 0 {
+        eprintln("error: compiler driver not found. Build it first or set CARROT=/path/to/carrot")
+        return 2
+    }
+    let mut checker = Checker.new()
+    let fixtures = format("{}/tests/diagnostics", root)
+    let schema = match parse_json(read_text(format("{}/docs/diagnostic.schema.json", root).as_str()).as_str()) {
+        Option.Some(v) => v,
+        Option.None => Json.Null,
+    }
+    let sarif_schema = match parse_json(read_text(format("{}/sarif-subset.schema.json", fixtures).as_str()).as_str()) {
+        Option.Some(v) => v,
+        Option.None => Json.Null,
+    }
+    let update_golden = match env.get("CARROT_UPDATE_GOLDEN") {
+        Option.Some(v) => v.len() > 0,
+        Option.None => false,
+    }
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let mut state = DiagState59 { status: 0, stdout: String.new(), stderr: String.new(), stderr_raw: List<u8>.new() }
+    let no_envs = List<String>.new()
+
+    write_text(
+        format("{}/two_errors.ct", work_path).as_str(),
+        "fn main() {{\n    let a: i32 = \"x\"\n    let b: i32 = \"y\"\n}}\n",
+    )
+    write_text(
+        format("{}/long_message.ct", work_path).as_str(),
+        "fn main() {{\n    this_identifier_is_far_too_long_to_fit_on_one_terminal_line(1)\n}}\n",
+    )
+    write_text(
+        format("{}/suggestion.ct", work_path).as_str(),
+        "struct Counter {{\n    n: i32\n}}\n\nfn bump(c: &mut Counter) {{\n    c.n = c.n + 1\n}}\n\nfn main() {{\n    let mut c = Counter {{ n: 0 }}\n    bump(c)\n}}\n",
+    )
+    write_text(
+        format("{}/note.ct", work_path).as_str(),
+        "struct Thing {{\n    id: i32\n}}\n\nfn take(t: Thing) {{}}\n\nfn main() {{\n    let t = Thing {{ id: 1 }}\n    take(t)\n    let u = t\n}}\n",
+    )
+    write_text(format("{}/run_bad.ct", work_path).as_str(), "fn main() {{\n    let n: i32 = \"x\"\n}}\n")
+
+    // --- Default output and color (issue #434) ---
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(["build".to_string(), "two_errors.ct".to_string()]),
+        &no_envs,
+    )
+    expect_status59(&mut checker, &state, "default output", 1)
+    expect_no_color59(&mut checker, &state, "piped stderr")
+    checker.bump()
+    {
+        let mut count: i64 = 0
+        for line in stderr_lines59(&state).iter() {
+            if is_diagnostic_line59(line.as_str()) {
+                count = count + 1
+            }
+        }
+        if count != 2 {
+            checker.problems.push(format("default output: {} diagnostic lines, expected 2", count))
+        }
+    }
+    expect_contains59(
+        &mut checker,
+        state.stderr.as_str(),
+        "default output",
+        "error: could not compile two_errors.ct (2 errors)",
+    )
+    expect_contains59(&mut checker, state.stderr.as_str(), "default output", "carrot explain")
+
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(["build".to_string(), "two_errors.ct".to_string(), "--color=always".to_string()]),
+        &no_envs,
+    )
+    expect_status59(&mut checker, &state, "--color=always", 1)
+    expect_color59(&mut checker, &state, "--color=always")
+
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(
+            ["build".to_string(), "two_errors.ct".to_string(), "--color".to_string(), "never".to_string()],
+        ),
+        &no_envs,
+    )
+    expect_status59(&mut checker, &state, "--color never", 1)
+    expect_no_color59(&mut checker, &state, "--color never")
+
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(["build".to_string(), "two_errors.ct".to_string(), "--no-color".to_string()]),
+        &no_envs,
+    )
+    expect_status59(&mut checker, &state, "--no-color", 1)
+    expect_no_color59(&mut checker, &state, "--no-color")
+
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(
+            ["build".to_string(), "two_errors.ct".to_string(), "--color=always".to_string(), "--no-color".to_string()],
+        ),
+        &no_envs,
+    )
+    expect_no_color59(&mut checker, &state, "the last color flag wins (no-color last)")
+
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(
+            ["build".to_string(), "two_errors.ct".to_string(), "--no-color".to_string(), "--color=always".to_string()],
+        ),
+        &no_envs,
+    )
+    expect_color59(&mut checker, &state, "the last color flag wins (always last)")
+
+    {
+        let envs = List<String>.from(["NO_COLOR=1".to_string()])
+        drive59(
+            &mut checker,
+            &mut state,
+            carrot.as_str(),
+            work_path.as_str(),
+            &List<String>.from(["build".to_string(), "two_errors.ct".to_string(), "--color=always".to_string()]),
+            &envs,
+        )
+        expect_color59(&mut checker, &state, "NO_COLOR yields to an explicit --color=always")
+        drive59(
+            &mut checker,
+            &mut state,
+            carrot.as_str(),
+            work_path.as_str(),
+            &List<String>.from(["build".to_string(), "two_errors.ct".to_string()]),
+            &envs,
+        )
+        expect_no_color59(&mut checker, &state, "NO_COLOR with the default color choice")
+    }
+
+    // --- Wrapping (issue #434) ---
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(
+            ["build".to_string(), "long_message.ct".to_string(), "--width".to_string(), "60".to_string()],
+        ),
+        &no_envs,
+    )
+    expect_status59(&mut checker, &state, "--width", 1)
+    checker.bump()
+    {
+        let mut too_wide = false
+        for line in diagnostic_line_list59(&state).iter() {
+            if line.len() > 60 {
+                too_wide = true
+            }
+        }
+        if too_wide {
+            checker.problems.push("--width 60: a diagnostic line is wider than 60 characters".to_string())
+        }
+    }
+    checker.bump()
+    {
+        let mut any_indented = false
+        for line in stderr_lines59(&state).iter() {
+            if line.starts_with("    ") {
+                any_indented = true
+            }
+        }
+        if !any_indented {
+            checker.problems.push("--width 60: no continuation line is indented".to_string())
+        }
+    }
+    checker.bump()
+    {
+        let mut joined = String.new()
+        for line in diagnostic_line_list59(&state).iter() {
+            if line.starts_with("    ") {
+                joined.push_str(line.get(4, line.len()).unwrap())
+            } else {
+                joined.push_str(line.as_str())
+            }
+        }
+        if !joined.contains("this_identifier_is_far_too_long_to_fit_on_one_terminal_line") {
+            checker.problems.push("--width 60: the wrapped message does not contain the identifier".to_string())
+        }
+    }
+
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(
+            ["build".to_string(), "long_message.ct".to_string(), "--width".to_string(), "0".to_string()],
+        ),
+        &no_envs,
+    )
+    checker.bump()
+    {
+        let lines = diagnostic_line_list59(&state)
+        let first = if lines.is_empty() { String.new() } else { lines[0].clone() }
+        if !first.contains("this_identifier_is_far_too_long_to_fit_on_one_terminal_line") {
+            checker.problems.push(format("--width 0: the header message was wrapped: {:?}", first))
+        }
+    }
+
+    {
+        let envs = List<String>.from(["COLUMNS=60".to_string()])
+        drive59(
+            &mut checker,
+            &mut state,
+            carrot.as_str(),
+            work_path.as_str(),
+            &List<String>.from(["build".to_string(), "long_message.ct".to_string()]),
+            &envs,
+        )
+        checker.bump()
+        let mut too_wide = false
+        for line in diagnostic_line_list59(&state).iter() {
+            if line.len() > 60 {
+                too_wide = true
+            }
+        }
+        if too_wide {
+            checker.problems.push("COLUMNS=60: a diagnostic line is wider than 60 characters".to_string())
+        }
+    }
+
+    // --- Short and JSON formats (issues #434, #435) ---
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(["build".to_string(), "suggestion.ct".to_string(), "--diagnostic-format=short".to_string()]),
+        &no_envs,
+    )
+    expect_status59(&mut checker, &state, "--diagnostic-format=short", 1)
+    expect_no_color59(&mut checker, &state, "short format ignores color")
+    checker.bump()
+    {
+        let mut short_count: i64 = 0
+        for line in stderr_lines59(&state).iter() {
+            if is_short_line59(line.as_str()) {
+                short_count = short_count + 1
+            }
+        }
+        if short_count != 1 {
+            checker.problems.push("short format: not one diagnostic line".to_string())
+        }
+    }
+    checker.bump()
+    if state.stderr.contains("= help:") {
+        checker.problems.push("short format: contains a help line".to_string())
+    }
+    checker.bump()
+    for line in stderr_lines59(&state).iter() {
+        if line.contains("error[") && !is_short_line59(line.as_str()) {
+            checker.problems.push(
+                "short format: a diagnostic line does not match path:LINE:COL: error[CODE]: message".to_string(),
+            )
+            break
+        }
+    }
+
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(["build".to_string(), "two_errors.ct".to_string(), "--diagnostic-format=json".to_string()]),
+        &no_envs,
+    )
+    expect_status59(&mut checker, &state, "--diagnostic-format=json", 1)
+    checker.bump()
+    {
+        let mut not_object = false
+        let mut bad_line = String.new()
+        for line in stderr_lines59(&state).iter() {
+            if !(line.starts_with("{{") && line.ends_with("}}")) {
+                not_object = true
+                bad_line = line.clone()
+            }
+        }
+        if not_object {
+            let _ = bad_line
+            checker.problems.push("json format: a line is not a JSON object".to_string())
+        }
+    }
+    checker.bump()
+    {
+        let mut diag_count: i64 = 0
+        for line in stderr_lines59(&state).iter() {
+            if line.contains("\"type\":\"diagnostic\"") {
+                diag_count = diag_count + 1
+            }
+        }
+        if diag_count != 2 {
+            checker.problems.push("json format: expected two diagnostics".to_string())
+        }
+    }
+    expect_contains59(&mut checker, state.stderr.as_str(), "json format", "\"code\":\"E0003\"")
+    expect_contains59(
+        &mut checker,
+        state.stderr.as_str(),
+        "json format",
+        "\"span\":{{\"file\":\"two_errors.ct\",\"line\":2,\"column\":18",
+    )
+    expect_contains59(
+        &mut checker,
+        state.stderr.as_str(),
+        "json format",
+        "\"type\":\"summary\",\"version\":1,\"errors\":2,\"shown\":2,\"limit\":null",
+    )
+
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(
+            [
+                "build".to_string(),
+                "two_errors.ct".to_string(),
+                "--diagnostic-format=json".to_string(),
+                "--color=always".to_string(),
+            ],
+        ),
+        &no_envs,
+    )
+    expect_no_color59(&mut checker, &state, "json format ignores color")
+
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(["build".to_string(), "suggestion.ct".to_string(), "--diagnostic-format=json".to_string()]),
+        &no_envs,
+    )
+    expect_status59(&mut checker, &state, "json suggestion", 1)
+    expect_contains59(
+        &mut checker,
+        state.stderr.as_str(),
+        "json suggestion",
+        "\"suggestions\":[{{\"message\":\"borrow the argument exclusively\"",
+    )
+    expect_contains59(&mut checker, state.stderr.as_str(), "json suggestion", "\"replacement\":\"&mut \"")
+
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(["build".to_string(), "suggestion.ct".to_string(), "--no-color".to_string()]),
+        &no_envs,
+    )
+    expect_contains59(&mut checker, state.stderr.as_str(), "human suggestion", "help: borrow the argument exclusively")
+
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(["build".to_string(), "note.ct".to_string(), "--diagnostic-format=json".to_string()]),
+        &no_envs,
+    )
+    expect_status59(&mut checker, &state, "json note", 1)
+    expect_contains59(
+        &mut checker,
+        state.stderr.as_str(),
+        "json note",
+        "\"message\":\"value moved here\",\"span\":{{\"file\":\"note.ct\"",
+    )
+    expect_contains59(&mut checker, state.stderr.as_str(), "json note", "\"message\":\"`t` is declared here\"")
+
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(["build".to_string(), "note.ct".to_string(), "--no-color".to_string()]),
+        &no_envs,
+    )
+    expect_contains59(&mut checker, state.stderr.as_str(), "human note", "--> note.ct:")
+    expect_contains59(&mut checker, state.stderr.as_str(), "human note", "value moved here")
+
+    // --- Error limit and ordering (issue #436) ---
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(
+            ["build".to_string(), "two_errors.ct".to_string(), "--error-limit".to_string(), "1".to_string()],
+        ),
+        &no_envs,
+    )
+    expect_status59(&mut checker, &state, "--error-limit 1", 1)
+    checker.bump()
+    {
+        let mut count: i64 = 0
+        for line in stderr_lines59(&state).iter() {
+            if is_diagnostic_line59(line.as_str()) {
+                count = count + 1
+            }
+        }
+        if count != 1 {
+            checker.problems.push("--error-limit 1: more than one diagnostic line".to_string())
+        }
+    }
+    expect_contains59(
+        &mut checker,
+        state.stderr.as_str(),
+        "--error-limit 1",
+        "note: 1 more error not shown (--error-limit 1)",
+    )
+    expect_contains59(
+        &mut checker,
+        state.stderr.as_str(),
+        "--error-limit 1",
+        "error: could not compile two_errors.ct (2 errors)",
+    )
+
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(
+            ["build".to_string(), "two_errors.ct".to_string(), "--error-limit".to_string(), "0".to_string()],
+        ),
+        &no_envs,
+    )
+    checker.bump()
+    {
+        let mut count: i64 = 0
+        for line in stderr_lines59(&state).iter() {
+            if is_diagnostic_line59(line.as_str()) {
+                count = count + 1
+            }
+        }
+        if count != 2 {
+            checker.problems.push("--error-limit 0: did not print every diagnostic".to_string())
+        }
+    }
+    checker.bump()
+    if state.stderr.contains("not shown") {
+        checker.problems.push("--error-limit 0: reported hidden errors".to_string())
+    }
+
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(
+            ["build".to_string(), "two_errors.ct".to_string(), "--error-limit".to_string(), "5".to_string()],
+        ),
+        &no_envs,
+    )
+    checker.bump()
+    if state.stderr.contains("not shown") {
+        checker.problems.push("--error-limit 5: reported hidden errors".to_string())
+    }
+
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(["build".to_string(), "two_errors.ct".to_string(), "--diagnostic-format=short".to_string()]),
+        &no_envs,
+    )
+    let first_raw = state.stderr_raw.clone()
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(["build".to_string(), "two_errors.ct".to_string(), "--diagnostic-format=short".to_string()]),
+        &no_envs,
+    )
+    checker.bump()
+    if first_raw != state.stderr_raw {
+        checker.problems.push("determinism: two runs of the same input differ".to_string())
+    }
+
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(["build".to_string(), "two_errors.ct".to_string(), "--diagnostic-format=short".to_string()]),
+        &no_envs,
+    )
+    checker.bump()
+    {
+        let mut numbers = String.new()
+        for line in stderr_lines59(&state).iter() {
+            match line.find_str(": error[E") {
+                Option.Some(at) => {
+                    let head = line.get(0, at).unwrap().to_string()
+                    match head.rfind(':') {
+                        Option.Some(colon) => {
+                            let col_digits = head.get(colon + 1, head.len()).unwrap().to_string()
+                            match head.get(0, colon).unwrap().rfind(':') {
+                                Option.Some(line_colon) => {
+                                    let line_digits = head.get(line_colon + 1, colon).unwrap().to_string()
+                                    let mut all_digits = line_digits.len() > 0
+                                    for b in line_digits.bytes() {
+                                        if b < 48 || b > 57 {
+                                            all_digits = false
+                                        }
+                                    }
+                                    let mut col_ok = col_digits.len() > 0
+                                    for b in col_digits.bytes() {
+                                        if b < 48 || b > 57 {
+                                            col_ok = false
+                                        }
+                                    }
+                                    if all_digits && col_ok {
+                                        numbers.push_str(line_digits.as_str())
+                                        numbers.push(' ')
+                                    }
+                                }
+                                Option.None => {}
+                            }
+                        }
+                        Option.None => {}
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        if numbers.as_str() != "2 3 " {
+            checker.problems.push(format("ordering: diagnostic lines are {:?}, expected 2 3", numbers))
+        }
+    }
+
+    // --- Flag syntax and usage errors ---
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(
+            ["build".to_string(), "two_errors.ct".to_string(), "--diagnostic-format".to_string(), "xml".to_string()],
+        ),
+        &no_envs,
+    )
+    expect_status59(&mut checker, &state, "unknown diagnostic format", 2)
+    expect_contains59(&mut checker, state.stderr.as_str(), "unknown diagnostic format", "unknown diagnostic format")
+
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(
+            ["build".to_string(), "two_errors.ct".to_string(), "--color".to_string(), "sparkles".to_string()],
+        ),
+        &no_envs,
+    )
+    expect_status59(&mut checker, &state, "unknown color choice", 2)
+
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(
+            ["build".to_string(), "two_errors.ct".to_string(), "--width".to_string(), "wide".to_string()],
+        ),
+        &no_envs,
+    )
+    expect_status59(&mut checker, &state, "bad width", 2)
+
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(
+            ["build".to_string(), "two_errors.ct".to_string(), "--error-limit".to_string(), "-1".to_string()],
+        ),
+        &no_envs,
+    )
+    expect_status59(&mut checker, &state, "bad error limit", 2)
+
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(["build".to_string(), "two_errors.ct".to_string(), "--release=yes".to_string()]),
+        &no_envs,
+    )
+    expect_status59(&mut checker, &state, "a value on --release", 2)
+
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(
+            [
+                "run".to_string(),
+                "run_bad.ct".to_string(),
+                "--no-color".to_string(),
+                "--error-limit".to_string(),
+                "1".to_string(),
+            ],
+        ),
+        &no_envs,
+    )
+    expect_status59(&mut checker, &state, "run with diagnostic options", 1)
+    expect_no_color59(&mut checker, &state, "run with diagnostic options")
+    expect_contains59(
+        &mut checker,
+        state.stderr.clone().as_str(),
+        "run with diagnostic options",
+        "error: could not compile run_bad.ct (1 error)",
+    )
+
+    // --- JSON format version 1 (issue #642) ---
+    let carrot_for_fixture = carrot.clone()
+    let fixture_run = |args: &List<String>, envs: &List<String>| {
+        let result = run_command(carrot_for_fixture.as_str(), args, fixtures.as_str(), envs, "", 1800)
+        let code = match result.code {
+            Option.Some(c) => c as i64,
+            Option.None => -1,
+        }
+        (code, out59(&result), err59(&result))
+    }
+    let golden59 = |checker: &mut Checker, description: str, name: str, actual: str| {
+        let path = format("{}/{}", fixtures, name)
+        checker.bump()
+        if update_golden {
+            write_text(path.as_str(), actual)
+        } else if !is_file(path.as_str()) {
+            checker.problems.push(
+                format(
+                    "{}: missing golden file tests/diagnostics/{} (CARROT_UPDATE_GOLDEN=1 writes it)",
+                    description,
+                    name,
+                ),
+            )
+        } else if read_text(path.as_str()).as_str() != actual {
+            checker.problems.push(
+                format(
+                    "{}: output differs from tests/diagnostics/{}; if the change is intended, update docs/diagnostics.md and the schema, then run with CARROT_UPDATE_GOLDEN=1",
+                    description,
+                    name,
+                ),
+            )
+        }
+    }
+
+    let (multi_code, _, multi_err) = fixture_run(
+        &List<String>.from(["build".to_string(), "multi.ct".to_string(), "--diagnostic-format=json".to_string()]),
+        &no_envs,
+    )
+    checker.bump()
+    if multi_code != 1 {
+        checker.problems.push(format("multi.ct: exit status {}, expected 1", multi_code))
+    }
+    golden59(&mut checker, "json golden for multi.ct", "multi.golden.json", multi_err.as_str())
+    let multi = json_objects59(&mut checker, "multi.ct json", multi_err.as_str(), false)
+    validate_objects59(&mut checker, "multi.ct json", &multi, &schema)
+    checker.bump()
+    {
+        let mut kinds = List<String>.new()
+        for obj in multi.iter() {
+            kinds.push(jstr59(&obj, "type"))
+        }
+        if !(
+            kinds.len() == 4
+                && kinds[0].as_str() == "diagnostic"
+                && kinds[1].as_str() == "diagnostic"
+                && kinds[2].as_str() == "diagnostic"
+                && kinds[3].as_str() == "summary"
+        ) {
+            checker.problems.push(format("multi.ct json: object types are {:?}", kinds))
+        } else {
+            let moved = multi[0].clone()
+            let borrow = multi[1].clone()
+            let mismatch = multi[2].clone()
+            checker.bump()
+            match jget59(&moved, "notes").as_list() {
+                Option.Some(notes) => {
+                    match jget59(&moved, "related").as_list() {
+                        Option.Some(related) => {
+                            if !(jstr59(&moved, "code").as_str() == "E0100" && notes.len() >= 2 && related.len() >= 2) {
+                                checker.problems.push(
+                                    "multi.ct json: the move error has no note with a span".to_string(),
+                                )
+                            }
+                        }
+                        Option.None => checker.problems.push(
+                            "multi.ct json: the move error has no note with a span".to_string(),
+                        ),
+                    }
+                }
+                Option.None => checker.problems.push(
+                    "multi.ct json: the move error has no note with a span".to_string(),
+                ),
+            }
+            checker.bump()
+            {
+                let mut borrow_ok = false
+                match jget59(&borrow, "suggestions").as_list() {
+                    Option.Some(suggestions) => {
+                        if !suggestions.is_empty() {
+                            let first = suggestions[0].clone()
+                            match jget59(&first, "edits").as_list() {
+                                Option.Some(edits) => {
+                                    if !edits.is_empty() {
+                                        borrow_ok =
+                                            jstr59(&borrow, "code").as_str() == "E0003"
+                                            && jstr59(&first, "applicability").as_str() == "machine"
+                                            && jstr59(&edits[0], "replacement").as_str() == "&mut "
+                                    }
+                                }
+                                Option.None => {}
+                            }
+                        }
+                    }
+                    Option.None => {}
+                }
+                if !borrow_ok {
+                    checker.problems.push("multi.ct json: the missing `&mut` has no machine fix".to_string())
+                }
+            }
+            checker.bump()
+            let span = jget59(&mismatch, "span")
+            if !(
+                (
+                    span_int59(&span, "end_column") - span_int59(&span, "column") == 5
+                        && span_int59(&span, "byte_end") - span_int59(&span, "byte_start") == 9
+                )
+                    && (
+                        span_int59(&span, "end_utf8_column") - span_int59(&span, "utf8_column") == 9
+                            && span_int59(&span, "end_utf16_column") - span_int59(&span, "utf16_column") == 6
+                    )
+            ) {
+                checker.problems.push(format("multi.ct json: the string's columns are wrong: {:?}", span.show()))
+            }
+        }
+    }
+
+    // The composite diagnostic uses every field of the format.
+    let composite = json_objects59(
+        &mut checker,
+        "composite golden",
+        read_text(format("{}/composite.golden.json", fixtures).as_str()).as_str(),
+        false,
+    )
+    validate_objects59(&mut checker, "composite golden", &composite, &schema)
+    checker.bump()
+    {
+        let mut composite_ok = composite.len() == 1
+        if composite_ok {
+            for field in ["labels", "notes", "help", "related", "children", "suggestions"] {
+                match jget59(&composite[0], field) {
+                    Json.Arr(items) => {
+                        if items.is_empty() {
+                            composite_ok = false
+                        }
+                    }
+                    Json.Str(text) => {
+                        if text.len() == 0 {
+                            composite_ok = false
+                        }
+                    }
+                    _ => { composite_ok = false }
+                }
+            }
+        }
+        if !composite_ok {
+            checker.problems.push(
+                "composite golden: it must use labels, notes, help, related, children, and suggestions".to_string(),
+            )
+        }
+    }
+
+    // The schema is not vacuous: each mutation of a valid object must be rejected.
+    if !multi.is_empty() {
+        let valid = multi[0].clone()
+        let mut mutations = List<(String, Json)>.new()
+        mutations.push(("a missing field".to_string(), jremove59(&valid, "url")))
+        mutations.push(("an extra field".to_string(), jset59(&valid, "surprise", Json.Num("1".to_string()))))
+        mutations.push(("another version".to_string(), jset59(&valid, "version", Json.Num("2".to_string()))))
+        mutations.push(("a lowercase code".to_string(), jset59(&valid, "code", Json.Str("e0100".to_string()))))
+        mutations.push(("a bad severity".to_string(), jset59(&valid, "severity", Json.Str("fatal".to_string()))))
+        mutations.push(
+            (
+                "a span without UTF-16 columns".to_string(),
+                jset59(&valid, "span", jremove59(&jget59(&valid, "span"), "utf16_column")),
+            ),
+        )
+        mutations.push(
+            (
+                "a zero line".to_string(),
+                jset59(&valid, "span", jset59(&jget59(&valid, "span"), "line", Json.Num("0".to_string()))),
+            ),
+        )
+        {
+            let mut notes_copy = jget59(&valid, "notes")
+            match notes_copy.as_list() {
+                Option.Some(mut items) => {
+                    if !items.is_empty() {
+                        items[0] = jremove59(&items[0].clone(), "message")
+                        notes_copy = Json.Arr(items)
+                    }
+                }
+                Option.None => {}
+            }
+            mutations.push(("a note without a message".to_string(), jset59(&valid, "notes", notes_copy)))
+        }
+        {
+            let mut suggestions_copy = jget59(&valid, "suggestions")
+            match suggestions_copy.as_list() {
+                Option.Some(mut items) => {
+                    items.push(Json.Obj(List<JsonMember>.from([
+                                JsonMember { key: "message".to_string(), value: Json.Str("x".to_string()) },
+                                JsonMember { key: "applicability".to_string(), value: Json.Str("manual".to_string()) },
+                                JsonMember { key: "edits".to_string(), value: Json.Arr(List<Json>.new()) },
+                            ])))
+                    suggestions_copy = Json.Arr(items)
+                }
+                Option.None => {}
+            }
+            mutations.push(("a suggestion without edits".to_string(), jset59(&valid, "suggestions", suggestions_copy)))
+        }
+        mutations.push(
+            (
+                "a url outside the reference".to_string(),
+                jset59(&valid, "url", Json.Str("https://example.test/E0100".to_string())),
+            ),
+        )
+        for (name, broken) in mutations.iter() {
+            checker.bump()
+            if validate59(&broken, &schema).is_empty() {
+                checker.problems.push(format("schema: {} was accepted", name))
+            }
+        }
+        checker.bump()
+        {
+            let stream = match parse_json("{{\"type\":\"summary\",\"version\":1,\"errors\":1,\"shown\":1}}") {
+                Option.Some(v) => v,
+                Option.None => Json.Null,
+            }
+            if validate59(&stream, &schema).is_empty() {
+                checker.problems.push("schema: a summary without a limit was accepted".to_string())
+            }
+        }
+    }
+
+    // Every compile-fail conformance test: the JSON stream validates against the schema (issue #642).
+    let cases = discover_cases59(root.as_str())
+    let mut validated: i64 = 0
+    {
+        let work_shared = Shared.new(ConfWork59 { cases: cases.clone(), counter: AtomicUsize.new(0) })
+        let results_ch: Channel<(usize, i64, String)> = Channel.unbounded()
+        let mut handles = List<Thread<()>>.new()
+        let cpus = thread.available_parallelism()
+        let mut workers: usize = 8
+        if cpus < workers {
+            workers = cpus
+        }
+        if workers < 1 {
+            workers = 1
+        }
+        let mut w: usize = 0
+        let carrot_shared = carrot.clone()
+        while w < workers {
+            let shared = work_shared.clone()
+            let carrot_w = carrot_shared.clone()
+            let ch = results_ch.clone()
+            handles.push(thread.spawn(|| {
+                    loop {
+                        let state = shared.get()
+                        let pos = state.counter.fetch_add(1)
+                        if pos >= state.cases.len() {
+                            break
+                        }
+                        let case = state.cases[pos].clone()
+                        let scratch = temp_dir()
+                        let scratch_path = scratch.path().to_string()
+                        let result = run_command(
+                            carrot_w.as_str(),
+                            &List<String>.from(
+                                [case.mode.clone(), case.target.clone(), "--diagnostic-format=json".to_string()],
+                            ),
+                            scratch_path.as_str(),
+                            &List<String>.new(),
+                            "",
+                            60,
+                        )
+                        let rc = match result.code {
+                            Option.Some(c) => c as i64,
+                            Option.None => -1,
+                        }
+                        let _ = ch.send((pos, rc, err59(&result)))
+                    }
+                }))
+            w = w + 1
+        }
+        let mut slots = List<Option<(i64, String)>>.new()
+        let mut si: usize = 0
+        while si < cases.len() {
+            slots.push(Option.None)
+            si = si + 1
+        }
+        let mut received: usize = 0
+        while received < cases.len() {
+            match results_ch.recv() {
+                Option.Some((pos, rc, stream)) => {
+                    slots[pos] = Option.Some((rc, stream))
+                    received = received + 1
+                }
+                Option.None => break,
+            }
+        }
+        for handle in handles.into_iter() {
+            let _ = handle.join()
+        }
+        let mut ci3: usize = 0
+        while ci3 < cases.len() {
+            let case = cases[ci3].clone()
+            match slots[ci3].clone() {
+                Option.Some((returncode, stream)) => {
+                    let objects = json_objects59(&mut checker, case.rel.as_str(), stream.as_str(), true)
+                    let mut diagnostics = List<Json>.new()
+                    for obj in objects.iter() {
+                        if jstr59(&obj, "type").as_str() == "diagnostic" {
+                            diagnostics.push(obj.clone())
+                        }
+                    }
+                    checker.bump()
+                    if returncode == 0 || diagnostics.is_empty() {
+                        checker.problems.push(
+                            format(
+                                "{}: expected a failing compilation with JSON diagnostics (exit {})",
+                                case.rel,
+                                returncode,
+                            ),
+                        )
+                    } else {
+                        validate_objects59(&mut checker, case.rel.as_str(), &objects, &schema)
+                        validated = validated + diagnostics.len() as i64
+                    }
+                }
+                Option.None => {}
+            }
+            ci3 = ci3 + 1
+        }
+    }
+    println("Validated {} JSON diagnostics from {} compile-fail tests against the schema", validated, cases.len())
+
+    // --- SARIF format (issue #643) ---
+    let (sarif_code, _, sarif_err) = fixture_run(
+        &List<String>.from(["build".to_string(), "multi.ct".to_string(), "--diagnostic-format=sarif".to_string()]),
+        &no_envs,
+    )
+    checker.bump()
+    if sarif_code != 1 {
+        checker.problems.push(format("sarif build failure: exit status {}, expected 1", sarif_code))
+    }
+    match sarif_log59(&mut checker, "sarif multi.ct", sarif_err.as_str(), &sarif_schema) {
+        Option.Some(log) => {
+            let runs_list = match jget59(&log, "runs").as_list() {
+                Option.Some(items) => items,
+                Option.None => List<Json>.new(),
+            }
+            let run0 = runs_list[0].clone()
+            // The golden keeps the results; the version and the rules change with the build and the registry.
+            let mut normalized = log.clone()
+            {
+                // runs[0].tool.driver.version = "VERSION", rules = "RULES", drop ruleIndex per result.
+                let runs = match jget59(&normalized, "runs").as_list() {
+                    Option.Some(items) => items,
+                    Option.None => List<Json>.new(),
+                }
+                if !runs.is_empty() {
+                    let mut run_copy = runs[0].clone()
+                    let tool = jget59(&run_copy, "tool")
+                    let mut driver_copy = jget59(&tool, "driver")
+                    driver_copy = jset59(&driver_copy, "version", Json.Str("VERSION".to_string()))
+                    driver_copy = jset59(&driver_copy, "rules", Json.Str("RULES".to_string()))
+                    let tool_new = jset59(&tool, "driver", driver_copy)
+                    run_copy = jset59(&run_copy, "tool", tool_new)
+                    match jget59(&run_copy, "results").as_list() {
+                        Option.Some(mut results) => {
+                            let mut ri: usize = 0
+                            while ri < results.len() {
+                                results[ri] = jremove59(&results[ri].clone(), "ruleIndex")
+                                ri = ri + 1
+                            }
+                            run_copy = jset59(&run_copy, "results", Json.Arr(results))
+                        }
+                        Option.None => {}
+                    }
+                    let mut runs_new = runs.clone()
+                    runs_new[0] = run_copy
+                    normalized = jset59(&normalized, "runs", Json.Arr(runs_new))
+                }
+            }
+            golden59(
+                &mut checker,
+                "sarif golden for multi.ct",
+                "multi.golden.sarif",
+                format("{}\n", show_pretty59(&normalized, 0)).as_str(),
+            )
+            checker.bump()
+            let execution_ok = match jget59(&run0, "invocations").as_list() {
+                Option.Some(items) => {
+                    if items.is_empty() {
+                        Json.Null
+                    } else {
+                        jget59(&items[0], "executionSuccessful")
+                    }
+                }
+                Option.None => Json.Null,
+            }
+            if !is_bool59(&execution_ok, false) {
+                checker.problems.push("sarif multi.ct: a failed build must say executionSuccessful false".to_string())
+            }
+            checker.bump()
+            {
+                let mut rule_ids_seen = List<String>.new()
+                match jget59(&run0, "results").as_list() {
+                    Option.Some(items) => {
+                        for r in items.iter() {
+                            rule_ids_seen.push(jstr59(&r, "ruleId"))
+                        }
+                    }
+                    Option.None => {}
+                }
+                if !(
+                    rule_ids_seen.len() == 3
+                        && rule_ids_seen[0].as_str() == "E0100"
+                        && rule_ids_seen[1].as_str() == "E0003"
+                        && rule_ids_seen[2].as_str() == "E0003"
+                ) {
+                    checker.problems.push(format("sarif multi.ct: results are {:?}", rule_ids_seen))
+                } else {
+                    checker.bump()
+                    let results = jget59(&run0, "results")
+                    let first = match results.as_list() {
+                        Option.Some(items) => {
+                            if items.is_empty() {
+                                Json.Null
+                            } else {
+                                items[0].clone()
+                            }
+                        }
+                        Option.None => Json.Null,
+                    }
+                    let related_len = match jget59(&first, "relatedLocations").as_list() {
+                        Option.Some(items) => items.len(),
+                        Option.None => 0,
+                    }
+                    if related_len < 2 {
+                        checker.problems.push(
+                            "sarif multi.ct: the move error's note is not a related location".to_string(),
+                        )
+                    }
+                    checker.bump()
+                    {
+                        let mut fix_ok = false
+                        match results.as_list() {
+                            Option.Some(items) => {
+                                if items.len() >= 2 {
+                                    let fix_text = match jget59(&items[1], "fixes").as_list() {
+                                        Option.Some(fixes) => {
+                                            if fixes.is_empty() {
+                                                Json.Obj(List<JsonMember>.new())
+                                            } else {
+                                                fixes[0].clone()
+                                            }
+                                        }
+                                        Option.None => Json.Obj(List<JsonMember>.new()),
+                                    }
+                                    let replacement = match jget59(&fix_text, "artifactChanges").as_list() {
+                                        Option.Some(changes) => {
+                                            if changes.is_empty() {
+                                                Json.Obj(List<JsonMember>.new())
+                                            } else {
+                                                match jget59(&changes[0], "replacements").as_list() {
+                                                    Option.Some(repls) => {
+                                                        if repls.is_empty() {
+                                                            Json.Obj(List<JsonMember>.new())
+                                                        } else {
+                                                            repls[0].clone()
+                                                        }
+                                                    }
+                                                    Option.None => Json.Obj(List<JsonMember>.new()),
+                                                }
+                                            }
+                                        }
+                                        Option.None => Json.Obj(List<JsonMember>.new()),
+                                    }
+                                    let inserted = jstr59(&jget59(&replacement, "insertedContent"), "text")
+                                    let deleted_len = match jget59(&replacement, "deletedRegion").as_int() {
+                                        _ => span_int59(&jget59(&replacement, "deletedRegion"), "byteLength"),
+                                    }
+                                    fix_ok = inserted.as_str() == "&mut " && deleted_len == 0
+                                    if !fix_ok {
+                                        checker.problems.push(
+                                            format(
+                                                "sarif multi.ct: the `&mut` fix is not an insertion of `&mut `: {:?}",
+                                                fix_text.show(),
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                            Option.None => {}
+                        }
+                        let _ = fix_ok
+                    }
+                    checker.bump()
+                    match results.as_list() {
+                        Option.Some(items) => {
+                            if items.len() >= 3 {
+                                let region = jget59(&jget59(&jget59(&jget59(&items[2], "locations"), ""), ""), "region")
+                                let _ = region
+                                let region2 = {
+                                    let loc0 = match jget59(&items[2], "locations").as_list() {
+                                        Option.Some(locs) => {
+                                            if locs.is_empty() {
+                                                Json.Null
+                                            } else {
+                                                locs[0].clone()
+                                            }
+                                        }
+                                        Option.None => Json.Null,
+                                    }
+                                    jget59(&jget59(&loc0, "physicalLocation"), "region")
+                                }
+                                if !(
+                                    span_int59(&region2, "startColumn") == 18
+                                        && span_int59(&region2, "endColumn") == 23
+                                        && span_int59(&region2, "byteLength") == 9
+                                ) {
+                                    checker.problems.push(
+                                        format("sarif multi.ct: the string region is wrong: {:?}", region2.show()),
+                                    )
+                                }
+                            }
+                        }
+                        Option.None => {}
+                    }
+                }
+            }
+            // Every code of the registry and of the lint reference is a rule, with a link to its entry.
+            let driver_obj = jget59(&jget59(&run0, "tool"), "driver")
+            let mut registry = List<String>.new()
+            for line in text_lines(read_text(format("{}/tests/README.md", root).as_str()).as_str()).iter() {
+                if line.starts_with("| E") {
+                    let bytes = line.as_bytes()
+                    if bytes.len() >= 8 && bytes[7] == 32 && bytes[8] == 124 {
+                        let mut ok = true
+                        let mut di: usize = 3
+                        while di < 7 {
+                            if bytes[di] < 48 || bytes[di] > 57 {
+                                ok = false
+                            }
+                            di = di + 1
+                        }
+                        if ok {
+                            let code_text = line.get(2, 7).unwrap().to_string()
+                            if !registry.contains(&code_text) {
+                                registry.push(code_text)
+                            }
+                        }
+                    }
+                }
+            }
+            registry.sort()
+            let mut rule_ids = List<String>.new()
+            match jget59(&driver_obj, "rules").as_list() {
+                Option.Some(items) => {
+                    for rule in items.iter() {
+                        rule_ids.push(jstr59(&rule, "id"))
+                    }
+                }
+                Option.None => {}
+            }
+            checker.bump()
+            {
+                let mut missing = List<String>.new()
+                for code_text in registry.iter() {
+                    if !rule_ids.contains(&code_text) {
+                        missing.push(code_text.clone())
+                    }
+                }
+                if !missing.is_empty() {
+                    checker.problems.push(format("sarif rules: the registry codes {} are not rules", missing.join(" ")))
+                }
+            }
+            checker.bump()
+            {
+                let mut sorted_ids = rule_ids.clone()
+                sorted_ids.sort()
+                let mut has_dup = false
+                let mut di2: usize = 1
+                while di2 < sorted_ids.len() {
+                    if sorted_ids[di2].as_str() == sorted_ids[di2 - 1].as_str() {
+                        has_dup = true
+                    }
+                    di2 = di2 + 1
+                }
+                if has_dup {
+                    checker.problems.push("sarif rules: a rule id repeats".to_string())
+                }
+            }
+            match jget59(&driver_obj, "rules").as_list() {
+                Option.Some(rules) => {
+                    for rule in rules.iter() {
+                        checker.bump()
+                        let rule_id = jstr59(&rule, "id")
+                        let expected = if rule_id.starts_with("E") {
+                            format("https://ricardomilos7.github.io/burdin/errors/{}", rule_id)
+                        } else {
+                            format("https://ricardomilos7.github.io/burdin/lints/{}", rule_id)
+                        }
+                        if jstr59(&rule, "helpUri").as_str() != expected.as_str() {
+                            let actual = match jget59(&rule, "helpUri") {
+                                Json.Str(s) => s,
+                                Json.Null => "null".to_string(),
+                                other => show_json59(&other),
+                            }
+                            checker.problems.push(
+                                format("sarif rules: {} has helpUri {:?}, expected {:?}", rule_id, actual, expected),
+                            )
+                        }
+                    }
+                }
+                Option.None => {}
+            }
+            let listing_result = run_command(
+                carrot.as_str(),
+                &List<String>.from(["lint".to_string(), "--list".to_string()]),
+                fixtures.as_str(),
+                &no_envs,
+                "",
+                1800,
+            )
+            let listing = out59(&listing_result)
+            let mut lint_codes = List<String>.new()
+            for line in splitlines59(listing.as_str()).iter() {
+                let bytes = line.as_bytes()
+                if bytes.len() >= 5
+                    && bytes[0] == 76
+                    && bytes[1] >= 48
+                    && bytes[1] <= 57
+                    && bytes[2] >= 48
+                    && bytes[2] <= 57
+                    && bytes[3] >= 48
+                    && bytes[3] <= 57
+                    && bytes[4] >= 48
+                    && bytes[4] <= 57
+                    && (bytes.len() == 5 || !is_word_byte59(bytes[5])) {
+                    lint_codes.push(line.get(0, 5).unwrap().to_string())
+                }
+            }
+            checker.bump()
+            {
+                let mut any_missing = false
+                for code_text in lint_codes.iter() {
+                    if !rule_ids.contains(&code_text) {
+                        any_missing = true
+                    }
+                }
+                if lint_codes.is_empty() || any_missing {
+                    checker.problems.push(format("sarif rules: the lints {:?} are not all rules", lint_codes))
+                }
+            }
+            checker.bump()
+            {
+                let version_text = jstr59(&driver_obj, "version")
+                // `[0-9]+\.[0-9]+\.[0-9]+.*` full match.
+                let mut ok = true
+                let mut groups: i64 = 0
+                let mut digits: i64 = 0
+                for b in version_text.bytes() {
+                    if b >= 48 && b <= 57 {
+                        digits = digits + 1
+                    } else if b == 46 && digits > 0 && groups < 2 {
+                        groups = groups + 1
+                        digits = 0
+                    } else if groups == 2 {
+                        break
+                    } else {
+                        ok = false
+                        break
+                    }
+                }
+                if !ok || groups != 2 || digits == 0 {
+                    checker.problems.push(format("sarif tool version is {:?}", version_text))
+                }
+            }
+        }
+        Option.None => {}
+    }
+
+    // The error limit keeps the log valid and records what it left out.
+    {
+        let (_, _, limit_err) = fixture_run(
+            &List<String>.from(
+                [
+                    "build".to_string(),
+                    "multi.ct".to_string(),
+                    "--diagnostic-format=sarif".to_string(),
+                    "--error-limit".to_string(),
+                    "1".to_string(),
+                ],
+            ),
+            &no_envs,
+        )
+        match sarif_log59(&mut checker, "sarif --error-limit", limit_err.as_str(), &sarif_schema) {
+            Option.Some(log) => {
+                checker.bump()
+                let runs_list = match jget59(&log, "runs").as_list() {
+                    Option.Some(items) => items,
+                    Option.None => List<Json>.new(),
+                }
+                let mut bad = false
+                if runs_list.is_empty() {
+                    bad = true
+                } else {
+                    let results_len = match jget59(&runs_list[0], "results").as_list() {
+                        Option.Some(items) => items.len(),
+                        Option.None => 0,
+                    }
+                    let props = jget59(&runs_list[0], "properties")
+                    let not_shown = span_int59(&props, "diagnosticsNotShown")
+                    let props_obj = jmembers59(&props)
+                    if !(results_len == 1 && props_obj.len() == 1 && not_shown == 2) {
+                        bad = true
+                    }
+                }
+                if bad {
+                    checker.problems.push(
+                        "sarif --error-limit 1: the log does not show one result and two hidden".to_string(),
+                    )
+                }
+            }
+            Option.None => { checker.bump() }
+        }
+    }
+
+    // Nothing else is on the stream, whatever the failure: no summary line, no hint, no color.
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(
+            [
+                "build".to_string(),
+                "two_errors.ct".to_string(),
+                "--diagnostic-format=sarif".to_string(),
+                "--color=always".to_string(),
+            ],
+        ),
+        &no_envs,
+    )
+    expect_status59(&mut checker, &state, "sarif with --color=always", 1)
+    expect_no_color59(&mut checker, &state, "sarif ignores color")
+    let _ = sarif_log59(&mut checker, "sarif two_errors.ct", state.stderr.clone().as_str(), &sarif_schema)
+
+    write_text(format("{}/clean.ct", work_path).as_str(), "fn main() {{}}\n")
+    write_text(
+        format("{}/warning.ct", work_path).as_str(),
+        "struct Gadget {{ n: i32 }}\n\nGadget {{\n    fn label(self): String {{\n        String.from(\"method\")\n    }}\n}}\n\nfn Gadget.label(self): String {{\n    String.from(\"extension\")\n}}\n\nfn main() {{\n    let g = Gadget {{ n: 1 }}\n    println(g.label())\n}}\n",
+    )
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(
+            [
+                "build".to_string(),
+                "clean.ct".to_string(),
+                "-o".to_string(),
+                format("{}/clean-exe", work_path),
+                "--diagnostic-format=sarif".to_string(),
+            ],
+        ),
+        &no_envs,
+    )
+    expect_status59(&mut checker, &state, "sarif clean build", 0)
+    match sarif_log59(&mut checker, "sarif clean build", state.stderr.clone().as_str(), &sarif_schema) {
+        Option.Some(log) => {
+            checker.bump()
+            let runs_list = match jget59(&log, "runs").as_list() {
+                Option.Some(items) => items,
+                Option.None => List<Json>.new(),
+            }
+            let mut bad = false
+            if runs_list.is_empty() {
+                bad = true
+            } else {
+                let results_len = match jget59(&runs_list[0], "results").as_list() {
+                    Option.Some(items) => items.len(),
+                    Option.None => 999,
+                }
+                if results_len != 0 {
+                    bad = true
+                }
+            }
+            if bad {
+                checker.problems.push("sarif clean build: expected an empty, successful log".to_string())
+            }
+        }
+        Option.None => { checker.bump() }
+    }
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(
+            [
+                "build".to_string(),
+                "warning.ct".to_string(),
+                "-o".to_string(),
+                format("{}/warning-exe", work_path),
+                "--diagnostic-format=sarif".to_string(),
+            ],
+        ),
+        &no_envs,
+    )
+    expect_status59(&mut checker, &state, "sarif warning-only build", 0)
+    match sarif_log59(&mut checker, "sarif warning-only build", state.stderr.clone().as_str(), &sarif_schema) {
+        Option.Some(log) => {
+            checker.bump()
+            let mut pairs = List<String>.new()
+            let runs_list = match jget59(&log, "runs").as_list() {
+                Option.Some(items) => items,
+                Option.None => List<Json>.new(),
+            }
+            if !runs_list.is_empty() {
+                match jget59(&runs_list[0], "results").as_list() {
+                    Option.Some(items) => {
+                        for r in items.iter() {
+                            pairs.push(format("({}, {})", jstr59(&r, "ruleId"), jstr59(&r, "level")))
+                        }
+                    }
+                    Option.None => {}
+                }
+            }
+            if !(pairs.len() == 1 && pairs[0].as_str() == "(E0215, warning)") {
+                checker.problems.push("sarif warning-only build: expected one E0215 warning".to_string())
+            }
+            checker.bump()
+            {
+                let mut exec_ok = false
+                if !runs_list.is_empty() {
+                    match jget59(&runs_list[0], "invocations").as_list() {
+                        Option.Some(items) => {
+                            if !items.is_empty() {
+                                exec_ok = is_bool59(&jget59(&items[0], "executionSuccessful"), true)
+                            }
+                        }
+                        Option.None => {}
+                    }
+                }
+                if !exec_ok {
+                    checker.problems.push("sarif warning-only build: a warning does not fail the build".to_string())
+                }
+            }
+        }
+        Option.None => {
+            checker.bump()
+            checker.bump()
+        }
+    }
+    // `run` keeps its own streams: a clean program prints no log.
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(["run".to_string(), "clean.ct".to_string(), "--diagnostic-format=sarif".to_string()]),
+        &no_envs,
+    )
+    expect_status59(&mut checker, &state, "sarif clean run", 0)
+    checker.bump()
+    if state.stderr.len() > 0 {
+        checker.problems.push(
+            format("sarif clean run: stderr is not empty: {:?}", head_text(state.stderr.as_str(), 200)),
+        )
+    }
+
+    // `carrot lint` writes a log for a clean package, for findings that warn, and for findings that deny.
+    write_text(format("{}/lint_clean.ct", work_path).as_str(), "fn main() {{}}\n")
+    write_text(format("{}/lint_unused.ct", work_path).as_str(), "fn main() {{\n    let unused = 1\n}}\n")
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(["lint".to_string(), "lint_clean.ct".to_string(), "--diagnostic-format=sarif".to_string()]),
+        &no_envs,
+    )
+    expect_status59(&mut checker, &state, "sarif lint, clean", 0)
+    match sarif_log59(&mut checker, "sarif lint, clean", state.stderr.clone().as_str(), &sarif_schema) {
+        Option.Some(log) => {
+            checker.bump()
+            let runs_list = match jget59(&log, "runs").as_list() {
+                Option.Some(items) => items,
+                Option.None => List<Json>.new(),
+            }
+            let mut bad = runs_list.is_empty()
+            if !bad {
+                match jget59(&runs_list[0], "results").as_list() {
+                    Option.Some(items) => {
+                        if !items.is_empty() {
+                            bad = true
+                        }
+                    }
+                    Option.None => { bad = true }
+                }
+            }
+            if bad {
+                checker.problems.push("sarif lint, clean: expected no results".to_string())
+            }
+        }
+        Option.None => { checker.bump() }
+    }
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(["lint".to_string(), "lint_unused.ct".to_string(), "--diagnostic-format=sarif".to_string()]),
+        &no_envs,
+    )
+    expect_status59(&mut checker, &state, "sarif lint, a warning", 0)
+    match sarif_log59(&mut checker, "sarif lint, a warning", state.stderr.clone().as_str(), &sarif_schema) {
+        Option.Some(log) => {
+            let runs_list = match jget59(&log, "runs").as_list() {
+                Option.Some(items) => items,
+                Option.None => List<Json>.new(),
+            }
+            if !runs_list.is_empty() {
+                checker.bump()
+                let mut pairs = List<String>.new()
+                let mut first_result = Json.Null
+                match jget59(&runs_list[0], "results").as_list() {
+                    Option.Some(items) => {
+                        for r in items.iter() {
+                            pairs.push(format("({}, {})", jstr59(&r, "ruleId"), jstr59(&r, "level")))
+                        }
+                        if !items.is_empty() {
+                            first_result = items[0].clone()
+                        }
+                    }
+                    Option.None => {}
+                }
+                if !(pairs.len() == 1 && pairs[0].as_str() == "(L0007, warning)") {
+                    checker.problems.push(format("sarif lint, a warning: results are {:?}", pairs))
+                } else if first_result.get("fixes").is_none()
+                    || is_null59(&jget59(&first_result, "properties"))
+                    || !match jget59(&jget59(&first_result, "properties"), "fixIsMachineApplicable").as_list() {
+                        Option.Some(items) => items.len() == 1 && is_bool59(&items[0], true),
+                        _ => false,
+                    } {
+                    checker.problems.push(
+                        "sarif lint, a warning: the safe fix is not a machine-applicable fix".to_string(),
+                    )
+                }
+            }
+        }
+        Option.None => {}
+    }
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(
+            [
+                "lint".to_string(),
+                "lint_unused.ct".to_string(),
+                "-D".to_string(),
+                "unused_variables".to_string(),
+                "--diagnostic-format=sarif".to_string(),
+            ],
+        ),
+        &no_envs,
+    )
+    expect_status59(&mut checker, &state, "sarif lint, a denied lint", 1)
+    match sarif_log59(&mut checker, "sarif lint, a denied lint", state.stderr.clone().as_str(), &sarif_schema) {
+        Option.Some(log) => {
+            checker.bump()
+            let mut bad = false
+            let runs_list = match jget59(&log, "runs").as_list() {
+                Option.Some(items) => items,
+                Option.None => List<Json>.new(),
+            }
+            if runs_list.is_empty() {
+                bad = true
+            } else {
+                let mut levels = List<String>.new()
+                match jget59(&runs_list[0], "results").as_list() {
+                    Option.Some(items) => {
+                        for r in items.iter() {
+                            levels.push(jstr59(&r, "level"))
+                        }
+                    }
+                    Option.None => {}
+                }
+                let exec_ok = match jget59(&runs_list[0], "invocations").as_list() {
+                    Option.Some(items) => {
+                        if items.is_empty() {
+                            false
+                        } else {
+                            is_bool59(&jget59(&items[0], "executionSuccessful"), false)
+                        }
+                    }
+                    Option.None => false,
+                }
+                if !(levels.len() == 1 && levels[0].as_str() == "error") || !exec_ok {
+                    bad = true
+                }
+            }
+            if bad {
+                checker.problems.push(
+                    "sarif lint, a denied lint: expected one error and an unsuccessful invocation".to_string(),
+                )
+            }
+        }
+        Option.None => { checker.bump() }
+    }
+
+    // The JSON format validates for lint too.
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(["lint".to_string(), "lint_unused.ct".to_string(), "--diagnostic-format=json".to_string()]),
+        &no_envs,
+    )
+    let lint_objects = json_objects59(&mut checker, "lint json", state.stderr.clone().as_str(), false)
+    validate_objects59(&mut checker, "lint json", &lint_objects, &schema)
+    checker.bump()
+    {
+        let mut types = List<String>.new()
+        for obj in lint_objects.iter() {
+            types.push(jstr59(&obj, "type"))
+        }
+        if !(types.len() == 2 && types[0].as_str() == "diagnostic" && types[1].as_str() == "lint-summary") {
+            checker.problems.push(format("lint json: object types are {:?}", types))
+        }
+    }
+
+    // `fmt` reports file by file, so it cannot write one log.
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(
+            ["fmt".to_string(), "--check".to_string(), "clean.ct".to_string(), "--diagnostic-format=sarif".to_string()],
+        ),
+        &no_envs,
+    )
+    expect_status59(&mut checker, &state, "fmt refuses sarif", 2)
+    expect_contains59(
+        &mut checker,
+        state.stderr.as_str(),
+        "fmt refuses sarif",
+        "does not support `--diagnostic-format sarif`",
+    )
+
+    // --- Links to the error reference (issue #644) ---
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(["explain".to_string(), "E0003".to_string()]),
+        &no_envs,
+    )
+    checker.bump()
+    if !state.stdout.contains("Online: https://ricardomilos7.github.io/burdin/errors/E0003") {
+        checker.problems.push("carrot explain E0003 does not print the link to the reference".to_string())
+    }
+
+    {
+        let envs = List<String>.from(["FORCE_HYPERLINK=1".to_string()])
+        drive59(
+            &mut checker,
+            &mut state,
+            carrot.as_str(),
+            work_path.as_str(),
+            &List<String>.from(["build".to_string(), "two_errors.ct".to_string(), "--color=always".to_string()]),
+            &envs,
+        )
+        let linked_text = String.from_utf8_lossy(state.stderr_raw.as_slice())
+        checker.bump()
+        let mut opening = List<String>.new()
+        {
+            let mut from: usize = 0
+            loop {
+                match linked_text.get(from, linked_text.len()).unwrap().find_str("\x1b]8;;") {
+                    Option.Some(off) => {
+                        let at = from + off + "\x1b]8;;".len()
+                        match linked_text.get(at, linked_text.len()).unwrap().find_str("\x1b\\") {
+                            Option.Some(end_off) => {
+                                let url = linked_text.get(at, at + end_off).unwrap().to_string()
+                                if url.len() > 0 {
+                                    opening.push(url)
+                                }
+                                from = at + end_off + 2
+                            }
+                            Option.None => break,
+                        }
+                    }
+                    Option.None => break,
+                }
+            }
+        }
+        if !(
+            opening.len() == 2
+                && opening[0].as_str() == "https://ricardomilos7.github.io/burdin/errors/E0003"
+                && opening[1].as_str() == "https://ricardomilos7.github.io/burdin/errors/E0003"
+        ) {
+            checker.problems.push(format("hyperlinks: expected two links to E0003, found {:?}", opening))
+        }
+        checker.bump()
+        if count_sub59(linked_text.as_str(), "\x1b]8;;\x1b\\") != 2 {
+            checker.problems.push("hyperlinks: each link must be closed".to_string())
+        }
+        let linked_saved = linked_text
+        drive59(
+            &mut checker,
+            &mut state,
+            carrot.as_str(),
+            work_path.as_str(),
+            &List<String>.from(["build".to_string(), "two_errors.ct".to_string(), "--no-color".to_string()]),
+            &no_envs,
+        )
+        let plain_text = state.stderr.clone()
+        checker.bump()
+        {
+            let stripped = strip_csi59(strip_osc8_59(linked_saved.as_str()).as_str())
+            if rstrip_nl59(stripped.as_str()).as_str() != rstrip_nl59(plain_text.as_str()).as_str() {
+                checker.problems.push(
+                    "hyperlinks: removing the escape sequences does not give the plain text".to_string(),
+                )
+            }
+        }
+        for (description, args, env_value) in [
+            ("hyperlinks forced off", List<String>.from(["--color=always".to_string()]), "FORCE_HYPERLINK=0"),
+            ("no color, hyperlinks forced on", List<String>.from(["--no-color".to_string()]), "FORCE_HYPERLINK=1"),
+            (
+                "json, hyperlinks forced on",
+                List<String>.from(["--color=always".to_string(), "--diagnostic-format=json".to_string()]),
+                "FORCE_HYPERLINK=1",
+            ),
+            (
+                "short, hyperlinks forced on",
+                List<String>.from(["--color=always".to_string(), "--diagnostic-format=short".to_string()]),
+                "FORCE_HYPERLINK=1",
+            ),
+        ] {
+            let mut full_args = List<String>.from(["build".to_string(), "two_errors.ct".to_string()])
+            for a in args.iter() {
+                full_args.push(a.clone())
+            }
+            let envs2 = List<String>.from([env_value.to_string()])
+            drive59(&mut checker, &mut state, carrot.as_str(), work_path.as_str(), &full_args, &envs2)
+            checker.bump()
+            let raw_text = String.from_utf8_lossy(state.stderr_raw.as_slice())
+            if raw_text.contains("\x1b]8") {
+                checker.problems.push(format("{}: the output has a hyperlink", description))
+            }
+        }
+    }
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(["build".to_string(), "two_errors.ct".to_string(), "--diagnostic-format=short".to_string()]),
+        &no_envs,
+    )
+    checker.bump()
+    if state.stderr.contains("http") {
+        checker.problems.push("short format: contains a URL".to_string())
+    }
+
+    // --- Human snippet golden test (issues #287, #1046) ---
+    {
+        let human_result = run_command(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "check".to_string(),
+                    "tests/diagnostics/multi.ct".to_string(),
+                    "--no-color".to_string(),
+                    "--width".to_string(),
+                    "80".to_string(),
+                ],
+            ),
+            root.as_str(),
+            &no_envs,
+            "",
+            1800,
+        )
+        let human_actual = err59(&human_result).replace("\\", "/")
+        checker.bump()
+        let update_human = match env.get("CARROT_UPDATE_GOLDEN") {
+            Option.Some(v) => v.as_str() == "1",
+            Option.None => false,
+        }
+        let human_golden = format("{}/tests/diagnostics/human.golden.txt", root)
+        if update_human {
+            write_text(human_golden.as_str(), human_actual.as_str())
+        } else if !is_file(human_golden.as_str()) {
+            checker.problems.push(format("missing {}", human_golden))
+        } else if read_text(human_golden.as_str()).as_str() != human_actual.as_str() {
+            let expected_lines = splitlines59(read_text(human_golden.as_str()).as_str())
+            let actual_lines = splitlines59(human_actual.as_str())
+            checker.problems.push(
+                format("human.golden.txt differs:\n{}", first_difference59(&actual_lines, &expected_lines)),
+            )
+        }
+    }
+
+    println("Checked {} diagnostics behaviors from {}", checker.checks, work_path)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+fn is_bool59(value: &Json, expected: bool): bool {
+    match *value {
+        Json.Bool(b) => b == expected,
+        _ => false,
+    }
+}
+
+fn is_null59(value: &Json): bool {
+    match *value {
+        Json.Null => true,
+        _ => false,
+    }
+}
+
+fn is_word_byte59(b: u8): bool {
+    b >= 65 && b <= 90 || b >= 97 && b <= 122 || b >= 48 && b <= 57 || b == 95
+}
+
+fn count_sub59(text: str, needle: str): i64 {
+    let mut count: i64 = 0
+    let mut from: usize = 0
+    loop {
+        if from + needle.len() > text.len() {
+            return count
+        }
+        match text.get(from, text.len()).unwrap().find_str(needle) {
+            Option.Some(off) => {
+                count = count + 1
+                from = from + off + needle.len()
+            }
+            Option.None => return count,
+        }
+    }
+}
+
+fn first_difference59(got: &List<String>, wanted: &List<String>): String {
+    let mut index: usize = 0
+    let max_len = if got.len() > wanted.len() { got.len() } else { wanted.len() }
+    while index < max_len {
+        let a = if index < got.len() { got[index].clone() } else { "(missing)".to_string() }
+        let b = if index < wanted.len() { wanted[index].clone() } else { "(missing)".to_string() }
+        if a.as_str() != b.as_str() {
+            return format("line {} is {:?}, expected {:?}", index + 1, a, b)
+        }
+        index = index + 1
+    }
+    "no difference".to_string()
+}

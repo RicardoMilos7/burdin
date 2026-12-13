@@ -2337,7 +2337,7 @@ mod tests {
 
     /// A diagnostic that uses every field of the version 1 format: a primary span with a label, a second label, a
     /// note with a span and one without, help, a machine-applicable suggestion, and a child. The expected line is
-    /// the committed golden `tests/diagnostics/composite.golden.json`, which `tests/check_diagnostics.py` also
+    /// the committed golden `tests/diagnostics/composite.golden.json`, which `carrot_test_driver check_diagnostics` also
     /// validates against the schema. `CARROT_UPDATE_GOLDEN=1` rewrites it.
     #[test]
     fn json_golden_for_a_diagnostic_with_every_field() {
