@@ -3,7 +3,7 @@
 // A task is a closure that runs on its own stack, a stackful coroutine. A pool of worker threads, one per processor,
 // runs the tasks: each worker has a queue of ready tasks, an idle worker takes from the shared queue and then steals
 // from the other workers, and a worker with nothing to do sleeps until work arrives. A task gives its worker back
-// when it finishes, when it waits for another task (`join`, the end of a `scope`), and when it calls `yield`.
+// when it finishes, waits for another task, or yields explicitly or at a loop safepoint.
 //
 // The scheduler is Carrot code over the runtime's small primitives for threads, locks, and execution contexts
 // (`__thread_start`, `__mutex_*`, `__cond_*`, `__ctx_*`, and the two slots `__tls_*` and `__global_*`). Its records
@@ -71,12 +71,16 @@ priv fn cond_wait_timeout(cv: CPtr<u8>, lock: CPtr<u8>, nanos: u64) {
 /// The usable stack of a task, in bytes. The system reserves it as address space and commits pages as they are
 /// touched, and a guard region below it turns an overflow into a clean abort (spec/tasks.md, TK3).
 priv const TASK_STACK: usize = 262144
+/// The minimum stack reservation and the rounding unit, covering the page sizes of all supported targets.
+priv const STACK_GRANULARITY: usize = 65536
 /// What a task asked its worker to do when it switched back to it.
 priv const ACTION_YIELD: usize = 1
 /// The task is waiting for an event and must not run until something wakes it.
 priv const ACTION_PARK: usize = 2
 /// The task has returned, so its worker drops it and its stack.
 priv const ACTION_DONE: usize = 3
+/// A conditional poll: pick another task before making this one ready again.
+priv const ACTION_SAFEPOINT: usize = 4
 /// Every Nth pick, a worker looks at the shared queue before its own, so tasks that were spawned from outside the
 /// pool cannot starve behind a busy worker.
 priv const FAIRNESS: usize = 61
@@ -104,7 +108,6 @@ priv struct Queue repr(C) {
     lock: CPtr<u8>,
     head: CPtr<Task>,
     tail: CPtr<Task>,
-    len: usize,
 }
 
 /// A worker thread's record. `main_ctx` must stay the first field: the runtime switches to it when a task's body
@@ -133,6 +136,10 @@ priv struct Sched repr(C) {
     park_lock: CPtr<u8>,
     park_cv: CPtr<u8>,
     sleepers: usize,
+    /// The number of ready tasks, updated under each queue's lock and read atomically by safepoints.
+    ready_tasks: u64,
+    /// Deterministic runs keep their explicit scheduling points.
+    deterministic: bool,
     /// How many worker threads have claimed their record.
     started: usize,
     /// Counts every change to any channel (a value queued or taken, a close), under `state_lock`. A `select` reads
@@ -236,6 +243,7 @@ priv fn scheduler(): CPtr<Sched> {
         (*s).park_lock = __mutex_new()
         (*s).park_cv = __cond_new()
         (*s).sleepers = 0
+        (*s).deterministic = DET_ENABLED != 0
         (*s).started = 0
         (*s).epoch = 0
         let mut i: usize = 0
@@ -271,14 +279,13 @@ priv fn new_queue(): CPtr<Queue> {
         (*q).lock = __mutex_new()
         (*q).head = CPtr.null()
         (*q).tail = CPtr.null()
-        (*q).len = 0
         q
     }
 }
 
 // ---- queues ------------------------------------------------------------------------------------------------
 
-priv fn push(q: CPtr<Queue>, t: CPtr<Task>) {
+priv fn push(s: CPtr<Sched>, q: CPtr<Queue>, t: CPtr<Task>) {
     unsafe {
         __mutex_lock((*q).lock)
         (*t).next = CPtr.null()
@@ -288,12 +295,12 @@ priv fn push(q: CPtr<Queue>, t: CPtr<Task>) {
             (*(*q).tail).next = t
         }
         (*q).tail = t
-        (*q).len = (*q).len + 1
+        let _ = __atomic_add_u64((&mut (*s).ready_tasks) as CPtr<u64>, 1)
         __mutex_unlock((*q).lock)
     }
 }
 
-priv fn pop_queue(q: CPtr<Queue>): CPtr<Task> {
+priv fn pop_queue(s: CPtr<Sched>, q: CPtr<Queue>): CPtr<Task> {
     unsafe {
         __mutex_lock((*q).lock)
         let t = (*q).head
@@ -302,7 +309,7 @@ priv fn pop_queue(q: CPtr<Queue>): CPtr<Task> {
             if (*q).head.is_null() {
                 (*q).tail = CPtr.null()
             }
-            (*q).len = (*q).len - 1
+            let _ = __atomic_sub_u64((&mut (*s).ready_tasks) as CPtr<u64>, 1)
             (*t).next = CPtr.null()
         }
         __mutex_unlock((*q).lock)
@@ -329,9 +336,9 @@ priv fn ready(s: CPtr<Sched>, t: CPtr<Task>) {
     unsafe {
         let w = __tls_get() as CPtr<Worker>
         if w.is_null() {
-            push((*s).shared, t)
+            push(s, (*s).shared, t)
         } else {
-            push((*w).queue, t)
+            push(s, (*w).queue, t)
         }
         wake_one(s)
     }
@@ -343,23 +350,23 @@ priv fn find(w: CPtr<Worker>): CPtr<Task> {
         let s = (*w).sched
         (*w).tick = (*w).tick + 1
         if (*w).tick % FAIRNESS == 0 {
-            let t = pop_queue((*s).shared)
+            let t = pop_queue(s, (*s).shared)
             if !t.is_null() {
                 return t
             }
         }
-        let local = pop_queue((*w).queue)
+        let local = pop_queue(s, (*w).queue)
         if !local.is_null() {
             return local
         }
-        let shared = pop_queue((*s).shared)
+        let shared = pop_queue(s, (*s).shared)
         if !shared.is_null() {
             return shared
         }
         let mut i: usize = 1
         while i < (*s).count {
             let victim = *((*s).workers + (((*w).id + i) % (*s).count))
-            let stolen = pop_queue((*victim).queue)
+            let stolen = pop_queue(s, (*victim).queue)
             if !stolen.is_null() {
                 return stolen
             }
@@ -412,8 +419,10 @@ priv fn worker_main(w: CPtr<Worker>) {
         let s = (*w).sched
         (*w).main_ctx = __ctx_main()
         __tls_set(w as CPtr<u8>)
+        let mut picked: CPtr<Task> = CPtr.null()
         loop {
-            let t = next(w)
+            let t = if picked.is_null() { next(w) } else { picked }
+            picked = CPtr.null()
             (*w).current = t
             (*w).action = 0
             __ctx_switch((*w).main_ctx, (*t).ctx)
@@ -422,8 +431,17 @@ priv fn worker_main(w: CPtr<Worker>) {
             if action == ACTION_YIELD {
                 // The shared queue is first in, first out across every task that yielded or was spawned from outside
                 // the pool, so a task that yields goes behind the others instead of being picked again at once.
-                push((*s).shared, t)
+                push(s, (*s).shared, t)
                 wake_one(s)
+            } else if action == ACTION_SAFEPOINT {
+                picked = find(w)
+                if picked.is_null() {
+                    // Another worker took the queued task before this one switched out.
+                    picked = t
+                } else {
+                    push(s, (*s).shared, t)
+                    wake_one(s)
+                }
             } else if action == ACTION_PARK {
                 __mutex_unlock((*w).unlock)
             } else if action == ACTION_DONE {
@@ -519,12 +537,41 @@ fn yield() {
     }
 }
 
+/// Gives the worker to a ready task, if one is queued. Outside a task or in deterministic mode this returns
+/// immediately. The calling task may resume on a different worker.
+///
+/// ```
+/// task.yield_if_needed()
+/// ```
+fn yield_if_needed() {
+    unsafe {
+        let w = current_worker()
+        if w.is_null() {
+            return
+        }
+        let s = (*w).sched
+        if !(*s).deterministic && __atomic_load_u64((&mut (*s).ready_tasks) as CPtr<u64>) != 0 {
+            switch_out(w, ACTION_SAFEPOINT, CPtr.null())
+        }
+    }
+}
+
+priv fn stack_reservation(bytes: usize): usize {
+    // Leave room for both rounding and the Unix guard, which is one more rounding unit.
+    let max = (usize.MAX / STACK_GRANULARITY - 1) * STACK_GRANULARITY
+    if bytes > max {
+        panic("task: stack size is too large")
+    }
+    let requested = if bytes < STACK_GRANULARITY { STACK_GRANULARITY } else { bytes }
+    ((requested + STACK_GRANULARITY - 1) / STACK_GRANULARITY) * STACK_GRANULARITY
+}
+
 /// Starts a task: gives it a stack and puts it in a queue. `body` runs on the task's stack; when it returns the task
 /// is finished by its worker.
-priv fn start(t: CPtr<Task>, body: FnOnce(): ()) {
+priv fn start(t: CPtr<Task>, stack: usize, body: FnOnce(): ()) {
     unsafe {
         let s = scheduler()
-        (*t).ctx = __ctx_new(TASK_STACK, || {
+        (*t).ctx = __ctx_new(stack, || {
             unsafe {
                 body()
                 let w = __tls_get() as CPtr<Worker>
@@ -580,6 +627,18 @@ struct JoinHandle<T> {
 /// assert_eq(h.join(), 4)
 /// ```
 fn spawn<T: Send, F: FnOnce(): T + Send>(f: F): JoinHandle<T> {
+    spawn_with_stack(TASK_STACK, f)
+}
+
+/// Starts a task with a stack reservation of at least `bytes`, rounded up in 64 KiB units with a 64 KiB minimum.
+/// An unrepresentable reservation panics. The stack has a guard and overflowing it aborts with `stack overflow`.
+///
+/// ```
+/// let h = task.spawn_with_stack(1024 * 1024, || 4)
+/// assert_eq(h.join(), 4)
+/// ```
+fn spawn_with_stack<T: Send, F: FnOnce(): T + Send>(bytes: usize, f: F): JoinHandle<T> {
+    let stack = stack_reservation(bytes)
     unsafe {
         let t = new_task(Option<T>.size())
         // The result slot holds `None` until the task stores its value. It is written byte by byte from a real
@@ -593,7 +652,7 @@ fn spawn<T: Send, F: FnOnce(): T + Send>(f: F): JoinHandle<T> {
             *(dst + i) = *(src + i)
             i = i + 1
         }
-        start(t, || {
+        start(t, stack, || {
             unsafe {
                 let value = f()
                 let s = scheduler()
@@ -900,12 +959,25 @@ Scope {
     /// assert_eq(total, 11)
     /// ```
     fn spawn<F: FnMut(): () + Send>(&self, f: F) {
-        unsafe { spawn_scoped(self.state as CPtr<ScopeState>, __closure_own(f)) }
+        unsafe { spawn_scoped(self.state as CPtr<ScopeState>, TASK_STACK, __closure_own(f)) }
+    }
+
+    /// Starts a scoped task with a custom stack reservation (see `task.spawn_with_stack`).
+    /// The scope waits for the task, so the closure may borrow under the same rules as `Scope.spawn`.
+    ///
+    /// ```
+    /// let mut total = 0
+    /// task.scope(|s| { s.spawn_with_stack(1024 * 1024, || { total = 42 }) })
+    /// assert_eq(total, 42)
+    /// ```
+    fn spawn_with_stack<F: FnMut(): () + Send>(&self, bytes: usize, f: F) {
+        let stack = stack_reservation(bytes)
+        unsafe { spawn_scoped(self.state as CPtr<ScopeState>, stack, __closure_own(f)) }
     }
 }
 
 /// Starts a task that belongs to the scope `state`.
-priv fn spawn_scoped(state: CPtr<ScopeState>, body: FnOnce(): ()) {
+priv fn spawn_scoped(state: CPtr<ScopeState>, stack: usize, body: FnOnce(): ()) {
     unsafe {
         let s = scheduler()
         let t = new_task(0)
@@ -914,7 +986,7 @@ priv fn spawn_scoped(state: CPtr<ScopeState>, body: FnOnce(): ()) {
         __mutex_lock((*s).state_lock)
         (*state).pending = (*state).pending + 1
         __mutex_unlock((*s).state_lock)
-        start(t, body)
+        start(t, stack, body)
     }
 }
 
@@ -1050,11 +1122,11 @@ fn enable_deterministic(seed: u64) {
     let fallback: u64 = 0x9e3779b97f4a7c15
     let s = if seed == 0 { fallback } else { seed }
     unsafe {
+        __spin_lock()
         DET_ENABLED = 1
         DET_SEED = s
         DET_RNG = s
         DET_SWITCHES = 0
-        __spin_lock()
         if __global_get().is_null() {
             __config_set(1)
         }
@@ -1121,6 +1193,13 @@ fn deterministic_yield() {
 /// ```
 fn deterministic_trace(): String {
     unsafe { format("deterministic schedule (seed={}, switches={})", DET_SEED, DET_SWITCHES) }
+}
+
+test "stack reservation rounds up from a 64 KiB minimum" {
+    assert_eq(stack_reservation(0), 64 * 1024)?
+    assert_eq(stack_reservation(64 * 1024), 64 * 1024)?
+    assert_eq(stack_reservation(64 * 1024 + 1), 128 * 1024)?
+    assert_eq(stack_reservation(TASK_STACK), 256 * 1024)?
 }
 
 // Tests moved from tests/s2_tasks (issue #1145).

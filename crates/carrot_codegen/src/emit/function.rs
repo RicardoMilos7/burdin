@@ -73,6 +73,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         self.define_closure_drops()?;
         // A function nothing reaches is not emitted (see `reach.rs`): its declaration is enough.
         let reach = self.reachable();
+        self.task_safepoint = reach.task_safepoint.map(|i| (self.functions[i], program.functions[i].span.file));
         for (i, f) in program.functions.iter().enumerate() {
             if reach.functions[i] {
                 assert!(f.body_checked, "codegen reached unchecked dependency function `{}` (issue #1119)", f.name);

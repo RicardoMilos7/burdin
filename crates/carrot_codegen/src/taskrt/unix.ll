@@ -253,6 +253,9 @@ fail:
   unreachable
 ok:
   %g = call i32 @mprotect(ptr %base, i64 65536, i32 0)
+  %guard_bad = icmp ne i32 %g, 0
+  br i1 %guard_bad, label %fail, label %init
+init:
   %lo = getelementptr i8, ptr %base, i64 65536
   %top = getelementptr i8, ptr %base, i64 %total
   %e = call ptr @malloc(i64 16)

@@ -773,8 +773,8 @@ impl Checker<'_> {
         }
     }
 
-    /// `Scope.spawn(f)` (spec/tasks.md, TK7): the task runs until the scope ends, so what it borrows stays borrowed
-    /// until then. The loans the closure took are pinned to the end of the body. The task may borrow only places that
+    /// A scoped spawn (spec/tasks.md, TK7): the task can run until the scope ends. The loans the closure took are
+    /// pinned to the end of the body. The task may borrow only places that
     /// outlive the body (its own captures); borrowing a local of the body, or the same mutable place from a loop that
     /// starts several tasks, is an error.
     fn scoped_spawn(&mut self, loans_before: usize, args: &[tir::Expr]) {
@@ -787,7 +787,7 @@ impl Checker<'_> {
                         self.diags.error(
                             Code::CLOSURE_ESCAPES,
                             task.span,
-                            "a task started by `Scope.spawn` cannot borrow a local of the scope body: the task can run after the body ends",
+                            "a scoped task cannot borrow a local of the scope body: the task can run after the body ends",
                         );
                     }
                 }
@@ -798,7 +798,7 @@ impl Checker<'_> {
                     self.diags.error(
                         Code::CLOSURE_ESCAPES,
                         task.span,
-                        "a task started by `Scope.spawn` must be written at the call when it borrows, so the checker can see what it borrows",
+                        "a scoped task's closure must be written at the spawn call when it borrows, so the checker can see what it borrows",
                     );
                 }
                 let id = *id;

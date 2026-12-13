@@ -1,0 +1,90 @@
+use std.atomic.AtomicBool
+
+fn recurse(depth: usize): usize {
+    if depth == 0 {
+        return 0
+    }
+    let pad = black_box([1 as u8; 1024])
+    let result = recurse(depth - 1)
+    result + black_box(pad)[0] as usize
+}
+
+test "custom task stacks support deep recursion and scoped borrowing" {
+    let result = task.spawn_with_stack(4 * 1024 * 1024 + 1, || recurse(384))
+    assert_eq(result.join(), 384)?
+    let mut scoped: usize = 0
+    task.scope(|s| { s.spawn_with_stack(4 * 1024 * 1024 + 1, || { scoped = recurse(384) }) })
+    assert_eq(scoped, 384)?
+    let small = task.spawn_with_stack(0, || 7)
+    assert_eq(small.join(), 7)?
+}
+
+test "loop back-edges and explicit polls yield to queued tasks" {
+    task.yield_if_needed()
+    task.set_workers(1)
+    let parent = task.spawn(|| {
+        let ran = Shared.new(AtomicBool.new(false))
+        let sibling = ran.clone()
+        let child = task.spawn(|| sibling.get().store(true))
+        let mut i = 0
+        while i < 8192 {
+            i = i + 1
+            continue
+        }
+        assert(ran.get().load())
+        child.join()
+
+        ran.get().store(false)
+        let sibling = ran.clone()
+        let child = task.spawn(|| sibling.get().store(true))
+        let mut i = 0
+        'outer: loop {
+            i = i + 1
+            if i == 8192 {
+                break
+            }
+            loop {
+                continue 'outer
+            }
+        }
+        assert(ran.get().load())
+        child.join()
+
+        ran.get().store(false)
+        let sibling = ran.clone()
+        let child = task.spawn(|| sibling.get().store(true))
+        for _ in 0..8192 {
+            continue
+        }
+        assert(ran.get().load())
+        child.join()
+
+        ran.get().store(false)
+        let sibling = ran.clone()
+        let child = task.spawn(|| sibling.get().store(true))
+        task.yield_if_needed()
+        assert(ran.get().load())
+        child.join()
+        task.yield_if_needed()
+    })
+    parent.join()
+}
+
+test "deterministic tasks only switch at explicit yields and waits" {
+    task.enable_deterministic(17)
+    let parent = task.spawn(|| {
+        let ran = Shared.new(AtomicBool.new(false))
+        let sibling = ran.clone()
+        let child = task.spawn(|| sibling.get().store(true))
+        for _ in 0..8192 {
+            assert(!ran.get().load())
+        }
+        task.yield_if_needed()
+        assert(!ran.get().load())
+        task.deterministic_yield()
+        assert(ran.get().load())
+        assert(task.deterministic_trace().contains("switches=1"))
+        child.join()
+    })
+    parent.join()
+}

@@ -5,10 +5,40 @@ use super::place::is_lvalue;
 use super::{Codegen, GenResult, LoopTargets, Mode, llvm_err};
 use carrot_tir::{self as tir, Pat, Ty};
 use inkwell::basic_block::BasicBlock;
-use inkwell::values::{BasicValueEnum, PointerValue};
+use inkwell::values::{BasicValueEnum, FunctionValue, PointerValue};
 use inkwell::{AddressSpace, IntPredicate};
 
 impl<'ctx, 'a> Codegen<'ctx, 'a> {
+    fn loop_poll(&self, body: &tir::Block) -> Option<FunctionValue<'ctx>> {
+        let (poll, scheduler_file) = self.task_safepoint?;
+        let file = body.close.file;
+        // The standard library may hold runtime locks or run on behalf of the worker itself.
+        // Its loops opt in at explicit points.
+        (file != scheduler_file && !self.sources.get(file).path.starts_with("<std>")).then_some(poll)
+    }
+
+    fn loop_back_edge(&self, header: BasicBlock<'ctx>, poll: Option<FunctionValue<'ctx>>) -> GenResult<()> {
+        if let Some(poll) = poll {
+            // Count back-edges in a local slot so LLVM can keep the counter in a register.
+            let ty = self.cx.i32_type();
+            let budget = ty.const_int(4096, false);
+            let counter = self.alloca(ty.into(), "safepoint.budget")?;
+            self.entry_builder.build_store(counter, budget).map_err(llvm_err)?;
+            let count = self.builder.build_load(ty, counter, "").map_err(llvm_err)?.into_int_value();
+            let remaining = self.builder.build_int_sub(count, ty.const_int(1, false), "").map_err(llvm_err)?;
+            self.builder.build_store(counter, remaining).map_err(llvm_err)?;
+            let expired =
+                self.builder.build_int_compare(IntPredicate::EQ, remaining, ty.const_zero(), "").map_err(llvm_err)?;
+            let slow = self.new_block("safepoint.poll");
+            self.builder.build_conditional_branch(expired, slow, header).map_err(llvm_err)?;
+            self.builder.position_at_end(slow);
+            self.builder.build_store(counter, budget).map_err(llvm_err)?;
+            self.builder.build_call(poll, &[], "").map_err(llvm_err)?;
+        }
+        self.builder.build_unconditional_branch(header).map_err(llvm_err)?;
+        Ok(())
+    }
+
     /// Drops every scope above `depth`, from the innermost out; used by `break`, `continue`, and `return` (DR6).
     pub(super) fn drop_scopes_above(&mut self, depth: usize) -> GenResult<()> {
         for index in (depth..self.scopes.len()).rev() {
@@ -86,23 +116,35 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let header = self.new_block("while.cond");
                 let body_bb = self.new_block("while.body");
                 let exit = self.new_block("while.end");
+                let poll = self.loop_poll(body);
+                let latch = poll.map_or(header, |_| self.new_block("while.next"));
                 self.builder.build_unconditional_branch(header).map_err(llvm_err)?;
                 self.builder.position_at_end(header);
                 let c = self.expr_mode(cond, Mode::Use)?;
                 let c = self.need_int(c, &Ty::Bool);
                 self.builder.build_conditional_branch(c, body_bb, exit).map_err(llvm_err)?;
                 self.builder.position_at_end(body_bb);
-                self.loop_body(body, header, exit, label, None)?;
-                self.builder.build_unconditional_branch(header).map_err(llvm_err)?;
+                self.loop_body(body, latch, exit, label, None)?;
+                self.builder.build_unconditional_branch(latch).map_err(llvm_err)?;
+                if poll.is_some() {
+                    self.builder.position_at_end(latch);
+                    self.loop_back_edge(header, poll)?;
+                }
                 self.builder.position_at_end(exit);
             }
             K::Loop(body) => {
                 let body_bb = self.new_block("loop.body");
                 let exit = self.new_block("loop.end");
+                let poll = self.loop_poll(body);
+                let latch = poll.map_or(body_bb, |_| self.new_block("loop.next"));
                 self.builder.build_unconditional_branch(body_bb).map_err(llvm_err)?;
                 self.builder.position_at_end(body_bb);
-                self.loop_body(body, body_bb, exit, label, result)?;
-                self.builder.build_unconditional_branch(body_bb).map_err(llvm_err)?;
+                self.loop_body(body, latch, exit, label, result)?;
+                self.builder.build_unconditional_branch(latch).map_err(llvm_err)?;
+                if poll.is_some() {
+                    self.builder.position_at_end(latch);
+                    self.loop_back_edge(body_bb, poll)?;
+                }
                 self.builder.position_at_end(exit);
             }
             K::ForRange { var, lo, hi, inclusive, body } => {
@@ -250,7 +292,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let one = self.int_ty(ity).const_int(1, false);
         let next = self.builder.build_int_add(cur, one, "").map_err(llvm_err)?;
         self.builder.build_store(counter, next).map_err(llvm_err)?;
-        self.builder.build_unconditional_branch(header).map_err(llvm_err)?;
+        self.loop_back_edge(header, self.loop_poll(body))?;
 
         self.builder.position_at_end(exit);
         Ok(())
@@ -516,7 +558,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let i = self.builder.build_load(self.usize_ty, counter, "i").map_err(llvm_err)?.into_int_value();
         let next = self.builder.build_int_add(i, self.usize_ty.const_int(1, false), "").map_err(llvm_err)?;
         self.builder.build_store(counter, next).map_err(llvm_err)?;
-        self.builder.build_unconditional_branch(header).map_err(llvm_err)?;
+        self.loop_back_edge(header, self.loop_poll(body))?;
         self.builder.position_at_end(exit);
         Ok(())
     }
@@ -584,7 +626,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let i = self.builder.build_load(self.usize_ty, counter, "i").map_err(llvm_err)?.into_int_value();
         let next = self.builder.build_int_add(i, self.usize_ty.const_int(1, false), "").map_err(llvm_err)?;
         self.builder.build_store(counter, next).map_err(llvm_err)?;
-        self.builder.build_unconditional_branch(header).map_err(llvm_err)?;
+        self.loop_back_edge(header, self.loop_poll(body))?;
         self.builder.position_at_end(exit);
         Ok(())
     }
@@ -635,7 +677,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let i = self.builder.build_load(self.usize_ty, counter, "i").map_err(llvm_err)?.into_int_value();
         let next = self.builder.build_int_add(i, self.usize_ty.const_int(1, false), "").map_err(llvm_err)?;
         self.builder.build_store(counter, next).map_err(llvm_err)?;
-        self.builder.build_unconditional_branch(header).map_err(llvm_err)?;
+        self.loop_back_edge(header, self.loop_poll(body))?;
         self.builder.position_at_end(exit);
         Ok(())
     }

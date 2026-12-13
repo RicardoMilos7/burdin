@@ -37,8 +37,35 @@ The closure takes its variables by move, because a task can outlive the code tha
 owned parameter, `List<i32>` and not `&List<i32>`: a borrowed value cannot be moved into a task. To let a task use a
 value that the caller keeps, share it with `Shared<T>` instead.
 
-Tasks are scheduled cooperatively. A task runs until it finishes, waits (for `join` or a channel), or calls
-`task.yield()`. Work that does not wait should be split into pieces of reasonable size.
+Tasks are scheduled cooperatively. A task can give up its worker when it waits, calls `task.yield()`, or reaches a
+loop safepoint. The compiler polls every 4,096 loop back-edges in application and dependency code so a long loop can
+give other queued tasks a turn. A task can resume on a different worker after a yield.
+
+Call `task.yield_if_needed()` at a point where work can pause, such as between recursive steps. It returns immediately
+when no other task is ready or when called outside a task. In deterministic tests, both loop safepoints and
+`task.yield_if_needed()` leave the schedule unchanged. Waits and explicit `task.yield()` still work.
+
+### Task stack size
+
+`task.spawn` and `Scope.spawn` default to a 256 KiB stack reservation. For work such as recursive tree traversal,
+pass a byte count to `task.spawn_with_stack` or `Scope.spawn_with_stack`. The runtime rounds it up to a multiple of
+64 KiB with a minimum of 64 KiB. Pages are committed as needed. If a task runs out of stack, its guard causes
+`panic: stack overflow` and the program aborts. Windows uses the system's fiber guard and reserves part of the stack
+for fiber bookkeeping and overflow handling.
+
+```carrot
+fn depth(remaining: i32): i32 {
+    if remaining == 0 {
+        return 0
+    }
+    1 + depth(remaining - 1)
+}
+
+fn main() {
+    let task_handle = task.spawn_with_stack(1024 * 1024, || depth(512))
+    println("{task_handle.join()}")
+}
+```
 
 ## Scoped tasks
 
@@ -50,7 +77,7 @@ fn main() {
     let mut left = 0
     let mut right = 0
     task.scope(|s| {
-        s.spawn(|| {
+        s.spawn_with_stack(512 * 1024, || {
             left = 10
         })
         s.spawn(|| {

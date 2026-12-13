@@ -567,21 +567,21 @@ and the compile-fail `closure_constructor_untyped.ct`, `closure_constructor_mism
 
 ## 13. Scoped tasks (SK)
 
-`Scope.spawn(f)` (`std.task`, `spec/tasks.md` TK7) starts a task that runs until the end of its `scope`, so it is the
-one place a closure's borrow outlives the call that took it. The checker adds three rules, on one function body (the
-scope body is a closure):
+`Scope.spawn(f)` and `Scope.spawn_with_stack(bytes, f)` (`std.task`, `spec/tasks.md` TK7) start tasks that can run
+until the end of their `scope`. A closure's borrow can therefore outlive the call that took it. The checker applies
+three rules to the closure that forms the scope body:
 
-* **SK1.** The loans taken by the closure given to `Scope.spawn` last until the end of the scope body, whatever holds
-  them. Any later access of a place a task borrows mutably, and any write or `&mut` of a place a task borrows at all, is
-  E0111 (RF3). Places that tasks only read may be borrowed by any number of tasks.
+* **SK1.** The loans taken by the closure given to either scoped spawn method last until the end of the scope body,
+  whatever holds them. Any later access of a place a task borrows mutably, and any write or `&mut` of a place a task
+  borrows at all, is E0111 (RF3). Places that tasks only read may be borrowed by any number of tasks.
 * **SK2.** A task may borrow only places that outlive the scope body: the captures of the body. Borrowing a local of
   the body, which is dropped before the scope waits, is E0171. A closure that only copies or moves its captures may
   borrow nothing and can be passed by name.
-* **SK3.** A `Scope.spawn` inside a loop is one task per iteration: a mutable loan it takes would be taken once per
-  iteration, so it is E0111. A closure that borrows must be written at the `spawn` call (E0171 otherwise), because the
+* **SK3.** A scoped spawn inside a loop starts one task per iteration. A mutable loan it takes would be taken once per
+  iteration, so it is E0111. A closure that borrows must be written at the call (E0171 otherwise), because the
   rules above follow the loans the call site creates.
 
-Tests: `tests/s2_tasks/scope_*.ct`.
+Tests: `tests/s2_tasks/scope_*.ct`, `tests/s2_tasks/custom_stack_scope_conflict.ct`.
 
 ## Summary of error codes used here
 

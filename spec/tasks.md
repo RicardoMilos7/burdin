@@ -2,8 +2,9 @@
 
 Milestone 2.1 (issue #198) adds tasks: closures that run concurrently with the code that started them, on a pool of
 worker threads that Carrot schedules itself. This page is the exact behavior and the decisions behind it; the tests
-are `tests/s2_tasks/`. Rule IDs are TK1-TK14. The surface is `std.task` (`task.spawn`, `task.yield`, `task.scope`,
-`task.set_workers`, `task.workers`, `task.JoinHandle`, `task.Scope`) and `std.thread` (`thread.spawn`, `thread.scope`,
+are `tests/s2_tasks/`. Rule IDs are TK1-TK14. The surface is `std.task` (`task.spawn`, `task.spawn_with_stack`,
+`task.yield`, `task.yield_if_needed`, `task.scope`, `task.set_workers`, `task.workers`, `task.JoinHandle`,
+`task.Scope`) and `std.thread` (`thread.spawn`, `thread.scope`,
 `thread.pool`, `thread.available_parallelism`, `thread.yield_now`, `thread.Thread`, `thread.Scope`,
 `thread.ThreadPool`, `thread.PoolScope`).
 
@@ -29,8 +30,7 @@ JoinHandle<T>` takes the closure by value. Because the bound is `FnOnce`, the cl
 (CL2-CL4), so a task never borrows from the code that started it, and it can run after that code has returned.
 
 Tasks are scheduled *cooperatively*: a task runs on a worker thread until it finishes, waits (`join`, the end of a
-`scope`), or calls `yield`. There is no preemption in stage 2.1; a task that computes without calling any of these
-keeps its worker until it is done. (Cooperative preemption points are a later item of the concurrency stage.)
+`scope`), or yields explicitly or at a loop safepoint (TK6).
 
 Rejected alternatives:
 
@@ -60,9 +60,15 @@ the worker's own context (its `main_ctx`). When a task's body returns, `ctx_entr
 the worker then reads the action the task left (`ACTION_DONE`) and finishes the task. A task never "returns" into its
 stack, so the stack can be freed from the worker's own stack.
 
-## TK3. Stacks (decision, issue #199, #202)
+## TK3. Stacks (decision, issues #199, #202, #1438)
 
-Every task has a stack of **256 KiB** of usable space above a **64 KiB** guard region. The stack is one `mmap` of
+The default stack reservation for `task.spawn` and `Scope.spawn` is **256 KiB**. Use
+`task.spawn_with_stack(bytes, f)` or `Scope.spawn_with_stack(bytes, f)` to request a different size. Both take
+a `usize` byte count, clamp it to at least **64 KiB**, and round up to a multiple of **64 KiB**, a multiple of
+the page sizes on the supported targets. An unrepresentable reservation panics with
+`task: stack size is too large`. Both variants follow the same capture, result, and borrowing rules as `spawn`.
+
+On Unix the requested usable space sits above a **64 KiB** guard region. The stack is one `mmap` of
 address space marked `MAP_NORESERVE`; the system commits pages as the task touches them, so an idle task costs a few
 kilobytes of memory. The guard region is `PROT_NONE`. The stack does not grow and is not copied.
 
@@ -70,10 +76,9 @@ Running off the end of a task stack touches the guard region. The signal handler
 stack overflow into `panic: stack overflow` also recognizes a fault inside the running task stack's guard (the
 thread-local `carrot_rt_cur_lo` is set to the low end of the stack at every context switch), prints the same message,
 and aborts. Worker threads install an alternate signal stack so the handler can run. On Windows the fiber's stack is
-reserved and committed by the system, which raises the stack-overflow exception; the existing filter reports it.
-
-A task that needs deep recursion or a large local array should run on a thread (TK9) or keep the data on the heap. The
-size is fixed in this milestone; a per-task option is deferred.
+reserved and committed by the system using its own guard and stack-overflow exception, which the existing filter
+reports as `panic: stack overflow`. Fiber bookkeeping and the overflow handler's space use part of the Windows
+reservation.
 
 ## TK4. Values and ownership
 
@@ -121,7 +126,7 @@ size is fixed in this milestone; a per-task option is deferred.
 * **Finishing.** When a task ends its worker frees the stack, wakes the task waiting for it and the scope waiting for
   its last task, and drops the scheduler's share of the record.
 
-Fairness is by queue order only: it holds for tasks that yield or wait. A task that never yields is not interrupted.
+Fairness depends on reaching a wait or yield point (TK6).
 
 ## TK6. `yield`
 
@@ -131,17 +136,32 @@ task is picked again, possibly on another worker. Called outside a task it yield
 (`std/src/task.ct`). The call never returns an error and nothing is promised about when the task
 runs again.
 
+`task.yield_if_needed()` checks whether any task is queued and offers the worker to one of them when called from a
+running task. When no other task is ready, it returns without switching. Outside a task it returns immediately.
+When the scheduler finds another task, the caller goes to the back of the shared queue and the worker runs the
+selected task. As with `task.yield()`, the caller may resume on a different worker.
+
+Native code polls on every 4,096th back-edge of each source loop in application and dependency code, including
+`continue` and iterator loops. The embedded standard library can use `task.yield_if_needed()` at explicit points.
+This polling is enabled for binaries that can start tasks. It gives other tasks a chance to run during long loops,
+with no wall-clock bound on a loop body, foreign call, or recursive function. In deterministic mode
+(`task.enable_deterministic`), both the compiler-inserted polls and explicit `task.yield_if_needed()` calls
+leave the schedule unchanged. Explicit `task.yield()` and existing waits retain their behavior. (Issue #1437)
+
 ## TK7. Scoped tasks (issue #204)
 
 ```
-fn scope<R, F: FnMut(Scope): R>(own f: F): R
-Scope { fn spawn<F: FnMut(): ()>(self, own f: F) }
+fn scope<R, F: FnMut(Scope): R>(f: F): R
+Scope {
+    fn spawn<F: FnMut(): () + Send>(&self, f: F)
+    fn spawn_with_stack<F: FnMut(): () + Send>(&self, bytes: usize, f: F)
+}
 ```
 
 `scope` creates a state with a count of unfinished tasks, calls `f` with a `Scope`, then waits until the count is zero
-(parking if it is a task, blocking if it is not) and returns what `f` returned. `Scope.spawn` starts a task that runs
-`f` and counts it. Because `scope` does not return before its tasks are done, **the closure given to `Scope.spawn` may
-borrow**, which `task.spawn`'s may not.
+(parking if it is a task, blocking if it is not) and returns what `f` returned. Both scoped spawn methods start a task
+that runs `f` and counts it. Because `scope` waits for its tasks to finish, the closure passed to either method may
+borrow. The following borrowing rules apply to both methods.
 
 The exclusivity checker learns three rules, all checked on one function body (the scope body is a closure, and the
 checker looks at it alone):
@@ -286,10 +306,10 @@ are queued behind the pool's own mutex and condition variable (`__cond_signal` w
 | Rule | Tests |
 | --- | --- |
 | TK1, TK4 | `std/src/task.ct`, `s2_tasks/detach_runs`, `s2_tasks/detach_and_drop` |
-| TK2, TK3 | `s2_tasks/stack_overflow_aborts`, `std/src/task.ct` |
+| TK2, TK3 | `s2_tasks/stack_overflow_aborts`, `s2_tasks/custom_stack_too_large`, `s2_tasks/unit/src/task_options.ct`, `std/src/task.ct` |
 | TK5 | `std/src/task.ct`, `s2_tasks/stress_many_tasks`, `s2_tasks/stress_mixed` |
-| TK6 | `std/src/task.ct` |
-| TK7 | `std/src/task.ct`, `s2_tasks/scope_conflict_write`, `s2_tasks/scope_conflict_body`, `s2_tasks/scope_conflict_loop`, `s2_tasks/scope_borrow_local`, `s2_tasks/scope_named_closure` |
+| TK6 | `s2_tasks/unit/src/task_options.ct`, `std/src/task.ct` |
+| TK7 | `std/src/task.ct`, `s2_tasks/scope_conflict_write`, `s2_tasks/scope_conflict_body`, `s2_tasks/scope_conflict_loop`, `s2_tasks/scope_borrow_local`, `s2_tasks/scope_named_closure`, `s2_tasks/custom_stack_scope_conflict` |
 | TK8 | `std/src/task.ct` |
 | TK9 | `s2_tasks/unit/src/thread_spawn`, `std/src/thread.ct`, `s2_tasks/detach_and_drop` |
 | TK10 | `s2_tasks/exit_with_running_tasks` |

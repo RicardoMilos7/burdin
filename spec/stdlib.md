@@ -2814,8 +2814,10 @@ issue are `Hash` for `str`/`String`/`List`/`Map`, `Default` for `List`/`Deque`/`
 
 ```
 fn task.spawn<T: Send, F: FnOnce(): T + Send>(own f: F): JoinHandle<T>
+fn task.spawn_with_stack<T: Send, F: FnOnce(): T + Send>(bytes: usize, own f: F): JoinHandle<T>
 fn task.scope<R, F: FnMut(Scope): R>(own f: F): R
 fn task.yield()
+fn task.yield_if_needed()
 fn task.set_workers(count: usize)
 fn task.workers(): usize
 JoinHandle<T> {
@@ -2824,7 +2826,10 @@ JoinHandle<T> {
     fn join_timeout(&mut self, timeout: Duration): Option<T>
     fn is_finished(&self): bool
 }                                                                        // Drop detaches an unjoined task
-Scope { fn spawn<F: FnMut(): () + Send>(&self, own f: F) }               // the closure may borrow; see TK7
+Scope {                                                                 // the closure may borrow; see TK7
+    fn spawn<F: FnMut(): () + Send>(&self, own f: F)
+    fn spawn_with_stack<F: FnMut(): () + Send>(&self, bytes: usize, own f: F)
+}
 fn thread.spawn<T: Send, F: FnOnce(): T + Send>(own f: F): Thread<T>
 fn thread.scope<R, F: FnMut(Scope): R>(own f: F): R
 fn thread.pool(workers: usize): ThreadPool

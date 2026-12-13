@@ -88,11 +88,15 @@ pub fn check(program: &mut Program, diags: &mut Diagnostics) {
     }
 }
 
-/// Whether a function instance is a scoped spawn (`std.task.Scope.spawn`, `std.thread.Scope.spawn`, or
-/// `std.thread.PoolScope.spawn`, with or without its type arguments).
+/// Whether a function instance starts work whose borrows are pinned to the scope body.
 fn is_scope_spawn(name: &str) -> bool {
     matches!(
         name.split('<').next(),
-        Some("std.task.Scope.spawn" | "std.thread.Scope.spawn" | "std.thread.PoolScope.spawn")
+        Some(
+            "std.task.Scope.spawn"
+                | "std.task.Scope.spawn_with_stack"
+                | "std.thread.Scope.spawn"
+                | "std.thread.PoolScope.spawn"
+        )
     )
 }
