@@ -212,12 +212,11 @@ pub fn audit_unsafe(dir: &Path) -> Result<UnsafeReport, String> {
         };
         if Some(pkg.name.as_str()) == root_name.as_deref() {
             scan_package_dir(dir, &mut stats);
-        } else if let Some(git) = &pkg.git {
-            if let Ok(checkout) = lockfile::git_checkout_dir(&git.url, &git.commit) {
-                if checkout.exists() {
-                    scan_package_dir(&checkout, &mut stats);
-                }
-            }
+        } else if let Some(git) = &pkg.git
+            && let Ok(checkout) = lockfile::git_checkout_dir(&git.url, &git.commit)
+            && checkout.exists()
+        {
+            scan_package_dir(&checkout, &mut stats);
         }
         packages.push(stats);
     }
@@ -234,12 +233,11 @@ fn read_package_name(dir: &Path) -> Option<String> {
             in_pkg = line == "[package]";
             continue;
         }
-        if in_pkg {
-            if let Some((k, v)) = line.split_once('=') {
-                if k.trim() == "name" {
-                    return Some(v.trim().trim_matches('"').to_string());
-                }
-            }
+        if in_pkg
+            && let Some((k, v)) = line.split_once('=')
+            && k.trim() == "name"
+        {
+            return Some(v.trim().trim_matches('"').to_string());
         }
     }
     None
