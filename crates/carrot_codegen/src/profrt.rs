@@ -16,20 +16,24 @@ pub(crate) fn link<'ctx>(cx: &'ctx Context, module: &Module<'ctx>, triple: &str)
     let aarch64 = triple.starts_with("aarch64") || triple.starts_with("arm64");
 
     let text = if windows {
-        let (ctx_size, ctx_flags, pc_off, fp_off) = if aarch64 {
-            // ARM64 CONTEXT: 912 bytes, CONTEXT_ARM64_CONTROL | CONTEXT_ARM64_INTEGER = 0x00400003
-            // Pc at offset 0x108 (264), Fp (X29) at offset 0xF0 (240)
-            (912u32, 0x0040_0003u32, 264u32, 240u32)
+        let (ctx_size, ctx_flags, ctx_flags_off, pc_off, sp_off, lr_off, is_arm64) = if aarch64 {
+            // ARM64 CONTEXT: 912 bytes, ContextFlags at 0, CONTEXT_ARM64_CONTROL | CONTEXT_ARM64_INTEGER = 0x00400003
+            // Lr (X30) at 0xF8 (248), Sp at 0x100 (256), Pc at 0x108 (264)
+            (912u32, 0x0040_0003u32, 0u32, 264u32, 256u32, 248u32, 1u32)
         } else {
-            // AMD64 CONTEXT: 1232 bytes, CONTEXT_AMD64 | CONTEXT_CONTROL | CONTEXT_INTEGER = 0x00100003
-            // Rip at offset 0xF8 (248), Rbp at offset 0xA0 (160)
-            (1232u32, 0x0010_0003u32, 248u32, 160u32)
+            // AMD64 CONTEXT: 1232 bytes, ContextFlags at 0x30 (48),
+            // CONTEXT_AMD64 | CONTEXT_CONTROL | CONTEXT_INTEGER = 0x00100003
+            // Rsp at 0x98 (152), Rip at 0xF8 (248)
+            (1232u32, 0x0010_0003u32, 48u32, 248u32, 152u32, 0u32, 0u32)
         };
         WINDOWS_IR
             .replace("@CTX_SIZE@", &ctx_size.to_string())
             .replace("@CTX_FLAGS@", &ctx_flags.to_string())
+            .replace("@CTX_FLAGS_OFF@", &ctx_flags_off.to_string())
             .replace("@PC_OFF@", &pc_off.to_string())
-            .replace("@FP_OFF@", &fp_off.to_string())
+            .replace("@SP_OFF@", &sp_off.to_string())
+            .replace("@LR_OFF@", &lr_off.to_string())
+            .replace("@IS_ARM64@", &is_arm64.to_string())
     } else {
         let (sa_size, sa_flags_off, sa_flags, is_linux, sys_perf, mctx_off, pc_off, fp_off) = if darwin {
             if aarch64 {
