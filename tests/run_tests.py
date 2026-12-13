@@ -315,7 +315,10 @@ def test_run(case: Case, carrot: str, release: bool, timeout: int):
 
         if case.kind == "run":
             if proc.returncode != want_code:
-                return False, f"exit code {proc.returncode}, expected {want_code}", head_bytes(proc.stderr)
+                detail = head_bytes(proc.stderr)
+                if proc.stdout:
+                    detail = f"{detail}\nstdout:\n{head_bytes(proc.stdout)}" if detail else head_bytes(proc.stdout)
+                return False, f"exit code {proc.returncode}, expected {want_code}", detail
         else:
             if proc.returncode == 0:
                 return False, "expected an abort but the program exited with 0", ""
