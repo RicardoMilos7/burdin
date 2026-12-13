@@ -437,9 +437,11 @@ pub enum RtOp {
     MutexLock,
     MutexUnlock,
     MutexFree,
-    /// `__cond_new() -> CPtr<u8>`, `__cond_wait(c, m)`, `__cond_signal(c)`, `__cond_broadcast(c)`, `__cond_free(c)`.
+    /// `__cond_new() -> CPtr<u8>`, `__cond_wait(c, m)`, `__cond_wait_timeout(c, m, nanos) -> bool`,
+    /// `__cond_signal(c)`, `__cond_broadcast(c)`, `__cond_free(c)`.
     CondNew,
     CondWait,
+    CondWaitTimeout,
     CondSignal,
     CondBroadcast,
     CondFree,
@@ -510,7 +512,7 @@ pub enum RtOp {
 
 impl RtOp {
     /// Every primitive, with the name `std` calls it by.
-    pub const ALL: [(&'static str, RtOp); 50] = [
+    pub const ALL: [(&'static str, RtOp); 51] = [
         ("__thread_start", RtOp::ThreadStart),
         ("__thread_yield", RtOp::ThreadYield),
         ("__mutex_new", RtOp::MutexNew),
@@ -519,6 +521,7 @@ impl RtOp {
         ("__mutex_free", RtOp::MutexFree),
         ("__cond_new", RtOp::CondNew),
         ("__cond_wait", RtOp::CondWait),
+        ("__cond_wait_timeout", RtOp::CondWaitTimeout),
         ("__cond_signal", RtOp::CondSignal),
         ("__cond_broadcast", RtOp::CondBroadcast),
         ("__cond_free", RtOp::CondFree),

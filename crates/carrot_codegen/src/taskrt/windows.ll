@@ -109,6 +109,25 @@ define void @carrot_rt_cond_wait(ptr %c, ptr %m) {
   %r = call i32 @SleepConditionVariableSRW(ptr %c, ptr %m, i32 -1, i32 0)
   ret void
 }
+define i1 @carrot_rt_cond_wait_timeout(ptr %c, ptr %m, i64 %nanos) {
+entry:
+  %zero = icmp eq i64 %nanos, 0
+  br i1 %zero, label %do_wait, label %calc_ms
+calc_ms:
+  %added = add i64 %nanos, 999999
+  %ov = icmp ult i64 %added, %nanos
+  %div = udiv i64 %added, 1000000
+  %clamped_div = select i1 %ov, i64 2147483647, i64 %div
+  %too_big = icmp ugt i64 %clamped_div, 2147483647
+  %ms64 = select i1 %too_big, i64 2147483647, i64 %clamped_div
+  %ms_nz = trunc i64 %ms64 to i32
+  br label %do_wait
+do_wait:
+  %ms = phi i32 [ 0, %entry ], [ %ms_nz, %calc_ms ]
+  %r = call i32 @SleepConditionVariableSRW(ptr %c, ptr %m, i32 %ms, i32 0)
+  %ok = icmp ne i32 %r, 0
+  ret i1 %ok
+}
 define void @carrot_rt_cond_signal(ptr %c) {
   call void @WakeConditionVariable(ptr %c)
   ret void

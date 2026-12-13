@@ -8,6 +8,7 @@
 
 use marker.{Send, Sync}
 use option.take
+use time.{Duration, Instant}
 
 /// The state shared by a running thread and its handle. `lock` guards every field after it; `done_cv` wakes the thread
 /// that is joining.
@@ -121,6 +122,9 @@ Thread<T> {
     /// ```
     fn join(self): T {
         let mut me = self
+        if me.joined {
+            panic("thread: already joined")
+        }
         unsafe {
             let st = me.state as CPtr<ThreadState>
             let slot = (me.state + ThreadState.size()) as CPtr<Option<T>>
@@ -143,6 +147,80 @@ Thread<T> {
         }
     }
 
+    /// Returns the thread's result if it has already finished, or `None` if it is still running. When `None` is
+    /// returned the handle remains usable for a later `try_join`, `join_timeout`, or `join`. Once `Some` is returned
+    /// the handle is consumed and further calls return `None`.
+    ///
+    /// ```
+    /// let mut h = thread.spawn(|| 42)
+    /// while !h.is_finished() {
+    ///     thread.yield_now()
+    /// }
+    /// assert_eq(h.try_join(), Option.Some(42))
+    /// ```
+    fn try_join(&mut self): Option<T> {
+        if self.joined {
+            return Option.None
+        }
+        unsafe {
+            let st = self.state as CPtr<ThreadState>
+            let slot = (self.state + ThreadState.size()) as CPtr<Option<T>>
+            __mutex_lock((*st).lock)
+            if (*st).done == 0 {
+                __mutex_unlock((*st).lock)
+                return Option.None
+            }
+            let value = (*slot).take()
+            (*st).refs = (*st).refs - 1
+            let last = (*st).refs == 0
+            __mutex_unlock((*st).lock)
+            if last {
+                free_thread_state(st)
+            }
+            self.joined = true
+            value
+        }
+    }
+
+    /// Waits up to `timeout` (measured on the monotonic clock, `time.Instant`) for the thread to finish and returns
+    /// its result, or `None` if the deadline elapses first. When `None` is returned the handle remains usable for a
+    /// later `try_join`, `join_timeout`, or `join`. Calling this from a task blocks its worker thread until completion
+    /// or `timeout`, so the timeout bounds how long the worker is pinned.
+    ///
+    /// ```
+    /// let mut h = thread.spawn(|| 9)
+    /// assert_eq(h.join_timeout(time.Duration.from_secs(5)), Option.Some(9))
+    /// ```
+    fn join_timeout(&mut self, timeout: Duration): Option<T> {
+        if self.joined {
+            return Option.None
+        }
+        let start = Instant.now()
+        unsafe {
+            let st = self.state as CPtr<ThreadState>
+            let slot = (self.state + ThreadState.size()) as CPtr<Option<T>>
+            __mutex_lock((*st).lock)
+            while (*st).done == 0 {
+                let elapsed = start.elapsed()
+                if elapsed >= timeout {
+                    __mutex_unlock((*st).lock)
+                    return Option.None
+                }
+                let remaining = timeout.as_nanos() - elapsed.as_nanos()
+                __cond_wait_timeout((*st).done_cv, (*st).lock, remaining)
+            }
+            let value = (*slot).take()
+            (*st).refs = (*st).refs - 1
+            let last = (*st).refs == 0
+            __mutex_unlock((*st).lock)
+            if last {
+                free_thread_state(st)
+            }
+            self.joined = true
+            value
+        }
+    }
+
     /// Whether the thread has finished.
     ///
     /// ```
@@ -153,6 +231,9 @@ Thread<T> {
     /// assert_eq(h.join(), 7)
     /// ```
     fn is_finished(&self): bool {
+        if self.joined {
+            return true
+        }
         unsafe {
             let st = self.state as CPtr<ThreadState>
             __mutex_lock((*st).lock)
@@ -204,4 +285,17 @@ test "thread is finished" {
     testout.line(format("finished"))
     testout.line(format("{}", h.join()))
     assert_eq(testout.taken(), testout.lines(["finished", "7"]))?
+}
+
+test "thread try_join and join_timeout" {
+    let mut fast = thread.spawn(|| 42)
+    assert_eq(fast.join_timeout(Duration.from_secs(5)), Option.Some(42))?
+    assert_eq(fast.try_join(), Option.None)?
+
+    let mut slow = thread.spawn(|| {
+        time.sleep(Duration.from_millis(60))
+        99
+    })
+    assert_eq(slow.join_timeout(Duration.from_millis(5)), Option.None)?
+    assert_eq(slow.join_timeout(Duration.from_secs(5)), Option.Some(99))?
 }

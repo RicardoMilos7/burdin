@@ -13,11 +13,14 @@
 // There is no poisoning: a panic aborts the whole process (spec/tasks.md, TK8), so no task can ever see a lock that a
 // panicking task left behind.
 
-use atomic.{AtomicBool, AtomicI32, AtomicI64, AtomicIsize, AtomicU32, AtomicU64, AtomicUsize}
+use atomic.{AtomicBool, AtomicI32, AtomicI64, AtomicIsize, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize}
 use channel.Channel
+use hash.Hash
 use marker.{Send, Sync}
 use mem.drop
+use option.take
 use task.{Waiter, sched_lock, sched_unlock, waiter_block, waiter_free, waiter_new, waiter_notify}
+use time.{Duration, Instant}
 
 /// The type-erased state of a lock. Guarded by the scheduler's lock.
 priv struct LockHead repr(C) {
@@ -300,6 +303,210 @@ Mutex<T> : Drop {
     }
 }
 
+// ---- Condvar --------------------------------------------------------------------------------------------------------
+
+/// A condition variable for blocking a thread until another thread notifies it.
+///
+/// `Condvar` pairs with a `Mutex<T>` through closure-based waits (`wait_while`, `wait_timeout_while`, `wait_until`,
+/// `wait_timeout_until`) that match `Mutex.lock`. Waiting uses the operating system's condition variable directly with
+/// no task-scheduler involvement: on a plain OS thread it blocks that thread, and inside a task it blocks the worker
+/// thread until notified or timed out.
+///
+/// Condition variables may wake spuriously; every wait method re-checks its predicate under the mutex in a loop.
+///
+/// ```
+/// let pair = Shared.new((Mutex.new(false), Condvar.new()))
+/// let worker = pair.clone()
+/// let h = thread.spawn(|| {
+///     worker.get().0.lock(|ready| { *ready = true })
+///     worker.get().1.notify_one()
+/// })
+/// pair.get().1.wait_while(&pair.get().0, |ready| !*ready)
+/// h.join()
+/// ```
+struct Condvar {
+    lock: CPtr<u8>,
+    cv: CPtr<u8>,
+}
+
+unsafe Condvar : Send {}
+
+unsafe Condvar : Sync {}
+
+Condvar {
+    /// A new condition variable.
+    ///
+    /// ```
+    /// let cv = Condvar.new()
+    /// cv.notify_one()
+    /// ```
+    fn new(): Condvar {
+        unsafe { Condvar { lock: __mutex_new(), cv: __cond_new() } }
+    }
+
+    /// Wakes one thread waiting on this condition variable, if any.
+    ///
+    /// ```
+    /// let cv = Condvar.new()
+    /// cv.notify_one()
+    /// ```
+    fn notify_one(&self) {
+        unsafe {
+            __mutex_lock(self.lock)
+            __cond_signal(self.cv)
+            __mutex_unlock(self.lock)
+        }
+    }
+
+    /// Wakes all threads waiting on this condition variable.
+    ///
+    /// ```
+    /// let cv = Condvar.new()
+    /// cv.notify_all()
+    /// ```
+    fn notify_all(&self) {
+        unsafe {
+            __mutex_lock(self.lock)
+            __cond_broadcast(self.cv)
+            __mutex_unlock(self.lock)
+        }
+    }
+
+    /// Acquires `mutex` and waits until `condition` returns `false`, releasing `mutex` while waiting and re-acquiring
+    /// it before each check.
+    ///
+    /// ```
+    /// let m = Mutex.new(true)
+    /// let cv = Condvar.new()
+    /// cv.wait_while(&m, |v| !*v)
+    /// ```
+    fn wait_while<T, P: Fn(&mut T): bool>(&self, mutex: &Mutex<T>, condition: P) {
+        unsafe {
+            acquire(mutex.head as CPtr<LockHead>, true)
+            let p = (&mutex.value[0]) as CPtr<T>
+            while condition(&mut (*p)) {
+                __mutex_lock(self.lock)
+                release_write(mutex.head as CPtr<LockHead>)
+                __cond_wait(self.cv, self.lock)
+                __mutex_unlock(self.lock)
+                acquire(mutex.head as CPtr<LockHead>, true)
+            }
+            release_write(mutex.head as CPtr<LockHead>)
+        }
+    }
+
+    /// Acquires `mutex` and waits up to `timeout` (monotonic clock, `time.Instant`) until `condition` returns `false`.
+    /// Returns `true` if `condition` became `false`, or `false` if `timeout` elapsed while it was still `true`.
+    ///
+    /// ```
+    /// let m = Mutex.new(false)
+    /// let cv = Condvar.new()
+    /// assert(!cv.wait_timeout_while(&m, time.Duration.from_millis(5), |v| !*v))
+    /// ```
+    fn wait_timeout_while<T, P: Fn(&mut T): bool>(&self, mutex: &Mutex<T>, timeout: Duration, condition: P): bool {
+        let start = Instant.now()
+        unsafe {
+            acquire(mutex.head as CPtr<LockHead>, true)
+            let p = (&mutex.value[0]) as CPtr<T>
+            while condition(&mut (*p)) {
+                let elapsed = start.elapsed()
+                if elapsed >= timeout {
+                    release_write(mutex.head as CPtr<LockHead>)
+                    return false
+                }
+                let remaining = timeout.as_nanos() - elapsed.as_nanos()
+                __mutex_lock(self.lock)
+                release_write(mutex.head as CPtr<LockHead>)
+                __cond_wait_timeout(self.cv, self.lock, remaining)
+                __mutex_unlock(self.lock)
+                acquire(mutex.head as CPtr<LockHead>, true)
+            }
+            release_write(mutex.head as CPtr<LockHead>)
+            true
+        }
+    }
+
+    /// Acquires `mutex` and loops until `f` returns `Some(value)`, releasing `mutex` and waiting between attempts.
+    ///
+    /// ```
+    /// let m = Mutex.new(Option.Some(7))
+    /// let cv = Condvar.new()
+    /// assert_eq(cv.wait_until(&m, |opt| opt.take()), 7)
+    /// ```
+    fn wait_until<T, R, F: Fn(&mut T): Option<R>>(&self, mutex: &Mutex<T>, f: F): R {
+        unsafe {
+            acquire(mutex.head as CPtr<LockHead>, true)
+            let p = (&mutex.value[0]) as CPtr<T>
+            loop {
+                match f(&mut (*p)) {
+                    Option.Some(result) => {
+                        release_write(mutex.head as CPtr<LockHead>)
+                        return result
+                    }
+                    Option.None => {
+                        __mutex_lock(self.lock)
+                        release_write(mutex.head as CPtr<LockHead>)
+                        __cond_wait(self.cv, self.lock)
+                        __mutex_unlock(self.lock)
+                        acquire(mutex.head as CPtr<LockHead>, true)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Acquires `mutex` and waits up to `timeout` (monotonic clock, `time.Instant`) until `f` returns `Some(value)`.
+    /// Returns `None` if `timeout` elapses first.
+    ///
+    /// ```
+    /// let m = Mutex.new(Option<i32>.None)
+    /// let cv = Condvar.new()
+    /// assert_eq(cv.wait_timeout_until(&m, time.Duration.from_millis(5), |opt| opt.take()), Option.None)
+    /// ```
+    fn wait_timeout_until<T, R, F: Fn(&mut T): Option<R>>(
+        &self,
+        mutex: &Mutex<T>,
+        timeout: Duration,
+        f: F,
+    ): Option<R> {
+        let start = Instant.now()
+        unsafe {
+            acquire(mutex.head as CPtr<LockHead>, true)
+            let p = (&mutex.value[0]) as CPtr<T>
+            loop {
+                match f(&mut (*p)) {
+                    Option.Some(result) => {
+                        release_write(mutex.head as CPtr<LockHead>)
+                        return Option.Some(result)
+                    }
+                    Option.None => {
+                        let elapsed = start.elapsed()
+                        if elapsed >= timeout {
+                            release_write(mutex.head as CPtr<LockHead>)
+                            return Option.None
+                        }
+                        let remaining = timeout.as_nanos() - elapsed.as_nanos()
+                        __mutex_lock(self.lock)
+                        release_write(mutex.head as CPtr<LockHead>)
+                        __cond_wait_timeout(self.cv, self.lock, remaining)
+                        __mutex_unlock(self.lock)
+                        acquire(mutex.head as CPtr<LockHead>, true)
+                    }
+                }
+            }
+        }
+    }
+}
+
+Condvar : Drop {
+    fn drop(&mut self) {
+        unsafe {
+            __cond_free(self.cv)
+            __mutex_free(self.lock)
+        }
+    }
+}
+
 // ---- RwLock ---------------------------------------------------------------------------------------------------------
 
 /// A value that many tasks can read at once or one task can write. `read` runs a closure with a shared view, `write` with
@@ -515,6 +722,19 @@ Shared<T> {
             Shared { cell: self.cell }
         }
     }
+
+    /// Whether two `Shared` handles point to the same allocation.
+    ///
+    /// ```
+    /// let a = Shared.new(1)
+    /// let b = a.clone()
+    /// let c = Shared.new(1)
+    /// assert(Shared.ptr_eq(&a, &b))
+    /// assert(!Shared.ptr_eq(&a, &c))
+    /// ```
+    fn ptr_eq(a: &Shared<T>, b: &Shared<T>): bool {
+        unsafe { a.cell == b.cell }
+    }
 }
 
 Shared<T> : Drop {
@@ -531,6 +751,465 @@ Shared<T> : Drop {
 unsafe Shared<T> : Send where T: Send + Sync {}
 
 unsafe Shared<T> : Sync where T: Send + Sync {}
+
+// ---- MpmcQueue ------------------------------------------------------------------------------------------------------
+
+/// Rounds `n` up to the next power of two (minimum `min_pow2`).
+priv fn next_pow2(n: usize, min_pow2: usize): usize {
+    let mut cap = min_pow2
+    while cap < n {
+        cap = cap * 2
+    }
+    cap
+}
+
+priv struct MpmcSlot<T> {
+    seq: u64,
+    value: Option<T>,
+}
+
+/// A bounded, lock-free multi-producer multi-consumer ring-buffer queue (Vyukov algorithm).
+///
+/// Capacity is rounded up to a power of two (at least 2). `push` and `pop` never block: `push` returns `Err(value)`
+/// when full and `pop` returns `None` when empty. Every internal atomic load, store, and compare-exchange uses
+/// sequentially consistent ordering (`__atomic_*_u64`), matching `std.atomic`.
+///
+/// ```
+/// let q = MpmcQueue<i32>.new(4)
+/// assert(q.push(10).is_ok())
+/// assert(q.push(20).is_ok())
+/// assert_eq(q.pop(), Option.Some(10))
+/// assert_eq(q.pop(), Option.Some(20))
+/// assert_eq(q.pop(), Option.None)
+/// ```
+struct MpmcQueue<T> {
+    buf: CPtr<MpmcSlot<T>>,
+    cap: usize,
+    mask: usize,
+    head: AtomicUsize,
+    tail: AtomicUsize,
+}
+
+unsafe MpmcQueue<T> : Send where T: Send {}
+
+unsafe MpmcQueue<T> : Sync where T: Send {}
+
+MpmcQueue<T> {
+    /// A new bounded queue with capacity rounded up to a power of two (minimum 2). Panics if `capacity == 0`.
+    ///
+    /// ```
+    /// let q = MpmcQueue<i32>.new(3)
+    /// assert_eq(q.capacity(), 4)
+    /// ```
+    fn new(capacity: usize): MpmcQueue<T> {
+        if capacity == 0 {
+            panic("MpmcQueue.new: capacity must be at least 1")
+        }
+        let cap = next_pow2(capacity, 2)
+        unsafe {
+            let buf = __alloc(cap * MpmcSlot<T>.size(), 8) as CPtr<MpmcSlot<T>>
+            let mut i: usize = 0
+            while i < cap {
+                let slot = ((buf as CPtr<u8>) + i * MpmcSlot<T>.size()) as CPtr<MpmcSlot<T>>
+                __atomic_store_u64(&(*slot).seq as CPtr<u64>, i as u64)
+                __write(&(*slot).value as CPtr<Option<T>>, Option.None)
+                i = i + 1
+            }
+            MpmcQueue {
+                buf: buf,
+                cap: cap,
+                mask: cap - 1,
+                head: AtomicUsize.new(0),
+                tail: AtomicUsize.new(0),
+            }
+        }
+    }
+
+    /// The queue's fixed capacity (always a power of two).
+    ///
+    /// ```
+    /// let q = MpmcQueue<i32>.new(8)
+    /// assert_eq(q.capacity(), 8)
+    /// ```
+    fn capacity(&self): usize {
+        self.cap
+    }
+
+    /// Approximate number of elements currently queued.
+    ///
+    /// ```
+    /// let q = MpmcQueue<i32>.new(4)
+    /// let _ = q.push(1)
+    /// assert_eq(q.len(), 1)
+    /// ```
+    fn len(&self): usize {
+        let h = self.head.load()
+        let t = self.tail.load()
+        if h >= t {
+            h - t
+        } else {
+            0
+        }
+    }
+
+    /// Whether the queue appears empty.
+    ///
+    /// ```
+    /// let q = MpmcQueue<i32>.new(4)
+    /// assert(q.is_empty())
+    /// ```
+    fn is_empty(&self): bool {
+        self.len() == 0
+    }
+
+    /// Attempts to enqueue `value` without blocking. Returns `Ok(())` on success or `Err(value)` if the queue is full.
+    /// Uses sequentially consistent atomics.
+    ///
+    /// ```
+    /// let q = MpmcQueue<i32>.new(2)
+    /// assert(q.push(1).is_ok())
+    /// assert(q.push(2).is_ok())
+    /// assert_eq(q.push(3), Result.Err(3))
+    /// ```
+    fn push(&self, value: T): Result<(), T> {
+        unsafe {
+            loop {
+                let pos = self.head.load()
+                let idx = pos & self.mask
+                let slot = ((self.buf as CPtr<u8>) + idx * MpmcSlot<T>.size()) as CPtr<MpmcSlot<T>>
+                let seq = __atomic_load_u64(&(*slot).seq as CPtr<u64>)
+                let diff = (seq as i64) - (pos as i64)
+                if diff == 0 {
+                    match self.head.compare_exchange(pos, pos + 1) {
+                        Result.Ok(_) => {
+                            (*slot).value = Option.Some(value)
+                            __atomic_store_u64(&(*slot).seq as CPtr<u64>, (pos + 1) as u64)
+                            return Result.Ok(())
+                        }
+                        Result.Err(_) => {}
+                    }
+                } else if diff < 0 {
+                    return Result.Err(value)
+                } else {
+                    __thread_yield()
+                }
+            }
+        }
+    }
+
+    /// Attempts to dequeue the oldest element without blocking. Returns `Some(value)` on success or `None` if empty.
+    /// Uses sequentially consistent atomics.
+    ///
+    /// ```
+    /// let q = MpmcQueue<i32>.new(2)
+    /// let _ = q.push(5)
+    /// assert_eq(q.pop(), Option.Some(5))
+    /// assert_eq(q.pop(), Option.None)
+    /// ```
+    fn pop(&self): Option<T> {
+        unsafe {
+            loop {
+                let pos = self.tail.load()
+                let idx = pos & self.mask
+                let slot = ((self.buf as CPtr<u8>) + idx * MpmcSlot<T>.size()) as CPtr<MpmcSlot<T>>
+                let seq = __atomic_load_u64(&(*slot).seq as CPtr<u64>)
+                let diff = (seq as i64) - ((pos + 1) as i64)
+                if diff == 0 {
+                    match self.tail.compare_exchange(pos, pos + 1) {
+                        Result.Ok(_) => {
+                            let val = (*slot).value.take()
+                            __atomic_store_u64(&(*slot).seq as CPtr<u64>, (pos + self.mask + 1) as u64)
+                            return val
+                        }
+                        Result.Err(_) => {}
+                    }
+                } else if diff < 0 {
+                    return Option.None
+                } else {
+                    __thread_yield()
+                }
+            }
+        }
+    }
+}
+
+MpmcQueue<T> : Drop {
+    fn drop(&mut self) {
+        unsafe {
+            let mut i: usize = 0
+            while i < self.cap {
+                let slot = ((self.buf as CPtr<u8>) + i * MpmcSlot<T>.size()) as CPtr<MpmcSlot<T>>
+                drop(__read(&(*slot).value as CPtr<Option<T>>))
+                i = i + 1
+            }
+            __dealloc(self.buf as CPtr<u8>, self.cap * MpmcSlot<T>.size(), 8)
+        }
+    }
+}
+
+// ---- ConcurrentMap --------------------------------------------------------------------------------------------------
+
+priv const DEFAULT_MAP_SHARDS: usize = 64
+
+/// A sharded concurrent hash map for parallel accumulation and lookup.
+///
+/// Keys are partitioned across a fixed power-of-two number of shards, each guarded by its own `Mutex<Map<K, V>>`.
+/// Per-key operations (`insert`, `get`, `get_with`, `remove`, `merge`, `update`) are linearizable under their shard's
+/// mutex; whole-map operations (`len`, `clear`, `to_map`) visit shards in order.
+///
+/// ```
+/// let m = ConcurrentMap<String, i64>.new()
+/// m.merge(String.from("a"), 1, |v| { *v = *v + 1 })
+/// m.merge(String.from("a"), 1, |v| { *v = *v + 4 })
+/// assert_eq(m.get(&String.from("a")), Option.Some(5))
+/// ```
+struct ConcurrentMap<K: Hash + Eq, V> {
+    shards: List<Mutex<Map<K, V>>>,
+    mask: usize,
+}
+
+unsafe ConcurrentMap<K, V> : Send
+where
+    K: Send,
+    V: Send,
+{}
+
+unsafe ConcurrentMap<K, V> : Sync
+where
+    K: Send,
+    V: Send,
+{}
+
+ConcurrentMap<K, V> where K: Hash + Eq {
+    /// A new concurrent map with the default number of shards (64).
+    ///
+    /// ```
+    /// let m = ConcurrentMap<i32, i32>.new()
+    /// assert(m.is_empty())
+    /// ```
+    fn new(): ConcurrentMap<K, V> {
+        ConcurrentMap.with_shards(DEFAULT_MAP_SHARDS)
+    }
+
+    /// A new concurrent map with `shards` rounded up to a power of two (minimum 1). Panics if `shards == 0`.
+    ///
+    /// ```
+    /// let m = ConcurrentMap<i32, i32>.with_shards(6)
+    /// assert_eq(m.shard_count(), 8)
+    /// ```
+    fn with_shards(shards: usize): ConcurrentMap<K, V> {
+        if shards == 0 {
+            panic("ConcurrentMap.with_shards: shards must be at least 1")
+        }
+        let count = next_pow2(shards, 1)
+        let mut list = List<Mutex<Map<K, V>>>.new()
+        let mut i: usize = 0
+        while i < count {
+            list.push(Mutex.new(Map<K, V>.new()))
+            i = i + 1
+        }
+        ConcurrentMap { shards: list, mask: count - 1 }
+    }
+
+    /// The number of shards in the map.
+    ///
+    /// ```
+    /// let m = ConcurrentMap<i32, i32>.with_shards(16)
+    /// assert_eq(m.shard_count(), 16)
+    /// ```
+    fn shard_count(&self): usize {
+        self.shards.len()
+    }
+
+    priv fn shard_index(&self, key: &K): usize {
+        let h = key.hash()
+        ((h ^ (h >> 32)) as usize) & self.mask
+    }
+
+    /// Inserts `key` and `value`, replacing any previous value for `key`.
+    ///
+    /// ```
+    /// let m = ConcurrentMap<String, i32>.new()
+    /// m.insert(String.from("k"), 1)
+    /// assert_eq(m.get(&String.from("k")), Option.Some(1))
+    /// ```
+    fn insert(&self, key: K, value: V) {
+        let idx = self.shard_index(&key)
+        self.shards[idx].lock(|m| { m.insert(key, value) })
+    }
+
+    /// Borrows the value for `key` under its shard lock and passes it to `f`, or returns `None` if absent.
+    ///
+    /// ```
+    /// let m = ConcurrentMap<String, i32>.new()
+    /// m.insert(String.from("k"), 7)
+    /// assert_eq(m.get_with(&String.from("k"), |v| *v * 2), Option.Some(14))
+    /// ```
+    fn get_with<R, F: FnOnce(&V): R>(&self, key: &K, f: F): Option<R> {
+        let idx = self.shard_index(key)
+        self.shards[idx].lock(|m| {
+                match m.get(key) {
+                    Option.Some(v) => Option.Some(f(v)),
+                    Option.None => Option.None,
+                }
+            })
+    }
+
+    /// Whether `key` is present in the map.
+    ///
+    /// ```
+    /// let m = ConcurrentMap<String, i32>.new()
+    /// let _ = m.insert(String.from("k"), 1)
+    /// assert(m.contains_key(&String.from("k")))
+    /// ```
+    fn contains_key(&self, key: &K): bool {
+        let idx = self.shard_index(key)
+        self.shards[idx].lock(|m| m.contains_key(key))
+    }
+
+    /// Removes `key` from the map and returns its value, or `None` if absent.
+    ///
+    /// ```
+    /// let m = ConcurrentMap<String, i32>.new()
+    /// let _ = m.insert(String.from("k"), 9)
+    /// assert_eq(m.remove(&String.from("k")), Option.Some(9))
+    /// assert_eq(m.remove(&String.from("k")), Option.None)
+    /// ```
+    fn remove(&self, key: &K): Option<V> {
+        let idx = self.shard_index(key)
+        self.shards[idx].lock(|m| m.remove(key))
+    }
+
+    /// Updates `key`'s value in place under its shard lock by calling `combine(&mut existing)` if present, or inserts
+    /// `initial` if absent. Useful for parallel accumulation (for example, summing per-key counters).
+    ///
+    /// ```
+    /// let counts = ConcurrentMap<String, i64>.new()
+    /// counts.merge(String.from("ct"), 1, |n| { *n = *n + 1 })
+    /// counts.merge(String.from("ct"), 1, |n| { *n = *n + 1 })
+    /// assert_eq(counts.get(&String.from("ct")), Option.Some(2))
+    /// ```
+    fn merge<F: FnOnce(&mut V)>(&self, key: K, initial: V, combine: F) {
+        let idx = self.shard_index(&key)
+        self.shards[idx].lock(|m| {
+                if !m.contains_key(&key) {
+                    m.insert(key, initial)
+                } else {
+                    match m.get_mut(&key) {
+                        Option.Some(v) => combine(v),
+                        Option.None => {}
+                    }
+                }
+            })
+    }
+
+    /// Calls `f(&mut value)` under the shard lock if `key` is present and returns `true`, or returns `false` if absent.
+    ///
+    /// ```
+    /// let m = ConcurrentMap<String, i32>.new()
+    /// let _ = m.insert(String.from("x"), 2)
+    /// assert(m.update(&String.from("x"), |v| { *v = *v + 3 }))
+    /// assert_eq(m.get(&String.from("x")), Option.Some(5))
+    /// ```
+    fn update<F: FnOnce(&mut V)>(&self, key: &K, f: F): bool {
+        let idx = self.shard_index(key)
+        self.shards[idx].lock(|m| {
+                match m.get_mut(key) {
+                    Option.Some(v) => {
+                        f(v)
+                        true
+                    }
+                    Option.None => false,
+                }
+            })
+    }
+
+    /// Total number of entries summed across all shards.
+    ///
+    /// ```
+    /// let m = ConcurrentMap<i32, i32>.new()
+    /// let _ = m.insert(1, 10)
+    /// let _ = m.insert(2, 20)
+    /// assert_eq(m.len(), 2)
+    /// ```
+    fn len(&self): usize {
+        let mut total: usize = 0
+        let mut i: usize = 0
+        while i < self.shards.len() {
+            total = total + self.shards[i].lock(|m| m.len())
+            i = i + 1
+        }
+        total
+    }
+
+    /// Whether all shards are empty.
+    ///
+    /// ```
+    /// let m = ConcurrentMap<i32, i32>.new()
+    /// assert(m.is_empty())
+    /// ```
+    fn is_empty(&self): bool {
+        self.len() == 0
+    }
+
+    /// Removes all entries from every shard.
+    ///
+    /// ```
+    /// let m = ConcurrentMap<i32, i32>.new()
+    /// let _ = m.insert(1, 10)
+    /// m.clear()
+    /// assert(m.is_empty())
+    /// ```
+    fn clear(&self) {
+        let mut i: usize = 0
+        while i < self.shards.len() {
+            self.shards[i].lock(|m| m.clear())
+            i = i + 1
+        }
+    }
+
+    /// Consumes the concurrent map and moves all entries into a single `Map<K, V>`.
+    ///
+    /// ```
+    /// let m = ConcurrentMap<i32, i32>.new()
+    /// let _ = m.insert(1, 10)
+    /// let plain = m.into_map()
+    /// assert_eq(*plain.get(&1).unwrap(), 10)
+    /// ```
+    fn into_map(self): Map<K, V> {
+        let mut out = Map<K, V>.new()
+        for shard in self.shards.into_iter() {
+            let m = shard.into_inner()
+            for (k, v) in m.into_iter() {
+                out.insert(k, v)
+            }
+        }
+        out
+    }
+}
+
+ConcurrentMap<K, V>
+where
+    K: Hash + Eq,
+    V: Clone,
+{
+    /// Returns a clone of the value for `key`, or `None` if absent.
+    ///
+    /// ```
+    /// let m = ConcurrentMap<String, i32>.new()
+    /// m.insert(String.from("k"), 3)
+    /// assert_eq(m.get(&String.from("k")), Option.Some(3))
+    /// ```
+    fn get(&self, key: &K): Option<V> {
+        let idx = self.shard_index(key)
+        self.shards[idx].lock(|m| {
+                match m.get(key) {
+                    Option.Some(v) => Option.Some((*v).clone()),
+                    Option.None => Option.None,
+                }
+            })
+    }
+}
 
 // Tests moved from tests/m24_stdlib (issue #1145).
 
@@ -1003,4 +1682,157 @@ test "atomic shared handle" {
     }
     testout.line(format("tasks: {}, flag raised: {}, total: {}", 6, flag.get().load(), total.get().load()))
     assert_eq(testout.taken(), testout.lines(["tasks: 6, flag raised: true, total: 21"]))?
+}
+
+test "condvar notify and timeout" {
+    let state = Shared.new((Mutex.new(false), Condvar.new()))
+    assert(!state.get().1.wait_timeout_while(&state.get().0, Duration.from_millis(5), |r| !*r))?
+
+    let worker = state.clone()
+    let h = thread.spawn(|| {
+        time.sleep(Duration.from_millis(15))
+        worker.get().0.lock(|r| { *r = true })
+        worker.get().1.notify_one()
+    })
+    assert(state.get().1.wait_timeout_while(&state.get().0, Duration.from_secs(5), |r| !*r))?
+    h.join()
+
+    // wait_until with a producer/consumer slot
+    let slot = Shared.new((Mutex.new(Option<i32>.None), Condvar.new()))
+    let prod = slot.clone()
+    let h2 = thread.spawn(|| {
+        time.sleep(Duration.from_millis(10))
+        prod.get().0.lock(|opt| { *opt = Option.Some(77) })
+        prod.get().1.notify_all()
+    })
+    let got = slot.get().1.wait_until(&slot.get().0, |opt| opt.take())
+    assert_eq(got, 77)?
+    h2.join()
+}
+
+test "atomic ptr operations" {
+    let p = AtomicPtr<i32>.null()
+    assert(p.load().is_none())?
+
+    let a = Shared.new(10)
+    let b = Shared.new(20)
+    p.store(Option.Some(a.clone()))
+    assert_eq(*p.load().unwrap().get(), 10)?
+
+    let expected = Option.Some(a.clone())
+    assert(p.compare_exchange(&expected, Option.Some(b.clone())).is_ok())?
+    assert_eq(*p.load().unwrap().get(), 20)?
+
+    // Mismatched CAS leaves the cell unchanged and returns Err(actual)
+    let wrong = Option.Some(a)
+    match p.compare_exchange(&wrong, Option.None) {
+        Result.Ok(_) => assert(false)?,
+        Result.Err(actual) => assert_eq(*actual.unwrap().get(), 20)?,
+    }
+
+    let old = p.swap(Option.None)
+    assert_eq(*old.unwrap().get(), 20)?
+    assert(p.load().is_none())?
+}
+
+test "mpmc queue single and multi thread" {
+    let q = MpmcQueue<i32>.new(3)
+    assert_eq(q.capacity(), 4)?
+    assert(q.is_empty())?
+    assert(q.push(1).is_ok())?
+    assert(q.push(2).is_ok())?
+    assert(q.push(3).is_ok())?
+    assert(q.push(4).is_ok())?
+    assert_eq(q.push(5), Result.Err(5))?
+    assert_eq(q.pop(), Option.Some(1))?
+    assert_eq(q.pop(), Option.Some(2))?
+    assert(q.push(5).is_ok())?
+    assert_eq(q.pop(), Option.Some(3))?
+    assert_eq(q.pop(), Option.Some(4))?
+    assert_eq(q.pop(), Option.Some(5))?
+    assert_eq(q.pop(), Option.None)?
+
+    // Multi-producer, multi-consumer sum check
+    let shared_q = Shared.new(MpmcQueue<i64>.new(32))
+    let produced_per_thread: i64 = 50
+    let mut producers = List<thread.Thread<()>>.new()
+    let mut p: i64 = 0
+    while p < 4 {
+        let sq = shared_q.clone()
+        let base = p * produced_per_thread
+        producers.push(thread.spawn(|| {
+                let mut i: i64 = 0
+                while i < produced_per_thread {
+                    let mut val = base + i + 1
+                    loop {
+                        match sq.get().push(val) {
+                            Result.Ok(_) => break,
+                            Result.Err(v) => {
+                                val = v
+                                thread.yield_now()
+                            }
+                        }
+                    }
+                    i = i + 1
+                }
+            }))
+        p = p + 1
+    }
+
+    let consumed = Shared.new(AtomicUsize.new(0))
+    let sum = Shared.new(AtomicI64.new(0))
+    let total_items: usize = 200
+    let mut consumers = List<thread.Thread<()>>.new()
+    let mut c: usize = 0
+    while c < 4 {
+        let sq = shared_q.clone()
+        let con = consumed.clone()
+        let s = sum.clone()
+        consumers.push(thread.spawn(|| {
+                while con.get().load() < total_items {
+                    match sq.get().pop() {
+                        Option.Some(v) => {
+                            let _ = s.get().fetch_add(v)
+                            let _ = con.get().fetch_add(1)
+                        }
+                        Option.None => thread.yield_now(),
+                    }
+                }
+            }))
+        c = c + 1
+    }
+    for h in producers.into_iter() {
+        h.join()
+    }
+    for h in consumers.into_iter() {
+        h.join()
+    }
+    // Sum of 1..=200 = 200 * 201 / 2 = 20100
+    assert_eq(sum.get().load(), 20100)?
+}
+
+test "concurrent map parallel merge" {
+    let m = Shared.new(ConcurrentMap<i32, i64>.with_shards(8))
+    let mut handles = List<thread.Thread<()>>.new()
+    let mut t: i32 = 0
+    while t < 4 {
+        let cm = m.clone()
+        handles.push(thread.spawn(|| {
+                let mut k: i32 = 0
+                while k < 25 {
+                    cm.get().merge(k, 1, |v| { *v = *v + 1 })
+                    k = k + 1
+                }
+            }))
+        t = t + 1
+    }
+    for h in handles.into_iter() {
+        h.join()
+    }
+    assert_eq(m.get().len(), 25)?
+    let mut k: i32 = 0
+    while k < 25 {
+        assert_eq(m.get().get(&k), Option.Some(4))?
+        k = k + 1
+    }
 }

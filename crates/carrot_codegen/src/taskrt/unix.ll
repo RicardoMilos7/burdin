@@ -16,6 +16,8 @@ declare i32 @pthread_mutex_unlock(ptr)
 declare i32 @pthread_mutex_destroy(ptr)
 declare i32 @pthread_cond_init(ptr, ptr)
 declare i32 @pthread_cond_wait(ptr, ptr)
+declare i32 @pthread_cond_timedwait(ptr, ptr, ptr)
+declare i32 @clock_gettime(i32, ptr)
 declare i32 @pthread_cond_signal(ptr)
 declare i32 @pthread_cond_broadcast(ptr)
 declare i32 @pthread_cond_destroy(ptr)
@@ -124,6 +126,29 @@ define ptr @carrot_rt_cond_new() {
 define void @carrot_rt_cond_wait(ptr %c, ptr %m) {
   %r = call i32 @pthread_cond_wait(ptr %c, ptr %m)
   ret void
+}
+define i1 @carrot_rt_cond_wait_timeout(ptr %c, ptr %m, i64 %nanos) {
+entry:
+  %ts = alloca [2 x i64], align 8
+  %g = call i32 @clock_gettime(i32 0, ptr %ts)
+  %sec_ptr = getelementptr [2 x i64], ptr %ts, i64 0, i64 0
+  %nsec_ptr = getelementptr [2 x i64], ptr %ts, i64 0, i64 1
+  %sec = load i64, ptr %sec_ptr, align 8
+  %nsec = load i64, ptr %nsec_ptr, align 8
+  %add_sec = udiv i64 %nanos, 1000000000
+  %add_nsec = urem i64 %nanos, 1000000000
+  %sum_nsec = add i64 %nsec, %add_nsec
+  %carry = icmp sge i64 %sum_nsec, 1000000000
+  %adj_nsec = sub i64 %sum_nsec, 1000000000
+  %out_nsec = select i1 %carry, i64 %adj_nsec, i64 %sum_nsec
+  %carry_i64 = zext i1 %carry to i64
+  %sec1 = add i64 %sec, %add_sec
+  %out_sec = add i64 %sec1, %carry_i64
+  store i64 %out_sec, ptr %sec_ptr, align 8
+  store i64 %out_nsec, ptr %nsec_ptr, align 8
+  %r = call i32 @pthread_cond_timedwait(ptr %c, ptr %m, ptr %ts)
+  %ok = icmp eq i32 %r, 0
+  ret i1 %ok
 }
 define void @carrot_rt_cond_signal(ptr %c) {
   %r = call i32 @pthread_cond_signal(ptr %c)

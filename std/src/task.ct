@@ -11,6 +11,7 @@
 
 use marker.{Send, Sync}
 use option.take
+use time.{Duration, Instant}
 
 // The scheduler lives as long as the process, so its records come straight from the C allocator instead of the
 // program's allocator: the leak check of `carrot test` reports what a test left behind, and the scheduler is not part
@@ -540,6 +541,9 @@ JoinHandle<T> {
     /// ```
     fn join(self): T {
         let mut me = self
+        if me.joined {
+            panic("task: already joined")
+        }
         unsafe {
             let t = me.task as CPtr<Task>
             let slot = (me.task + Task.size()) as CPtr<Option<T>>
@@ -573,6 +577,82 @@ JoinHandle<T> {
         }
     }
 
+    /// Returns the task's result if it has already finished, or `None` if it is still running. When `None` is
+    /// returned the handle remains usable for a later `try_join`, `join_timeout`, or `join`. Once `Some` is returned
+    /// the handle is consumed and further calls return `None`.
+    ///
+    /// ```
+    /// let mut h = task.spawn(|| 42)
+    /// while !h.is_finished() {
+    ///     task.yield()
+    /// }
+    /// assert_eq(h.try_join(), Option.Some(42))
+    /// ```
+    fn try_join(&mut self): Option<T> {
+        if self.joined {
+            return Option.None
+        }
+        unsafe {
+            let t = self.task as CPtr<Task>
+            let slot = (self.task + Task.size()) as CPtr<Option<T>>
+            let s = scheduler()
+            __mutex_lock((*s).state_lock)
+            if (*t).done == 0 {
+                __mutex_unlock((*s).state_lock)
+                return Option.None
+            }
+            let value = (*slot).take()
+            (*t).refs = (*t).refs - 1
+            let last = (*t).refs == 0
+            __mutex_unlock((*s).state_lock)
+            if last {
+                __dealloc(self.task, 0, 8)
+            }
+            self.joined = true
+            value
+        }
+    }
+
+    /// Waits up to `timeout` (measured on the monotonic clock, `time.Instant`) for the task to finish and returns its
+    /// result, or `None` if the deadline elapses first. When `None` is returned the handle remains usable for a later
+    /// `try_join`, `join_timeout`, or `join`. Calling this from a task blocks its worker thread until completion or
+    /// `timeout`, so the timeout bounds how long the worker is pinned.
+    ///
+    /// ```
+    /// let mut h = task.spawn(|| 9)
+    /// assert_eq(h.join_timeout(time.Duration.from_secs(5)), Option.Some(9))
+    /// ```
+    fn join_timeout(&mut self, timeout: Duration): Option<T> {
+        if self.joined {
+            return Option.None
+        }
+        let start = Instant.now()
+        unsafe {
+            let t = self.task as CPtr<Task>
+            let slot = (self.task + Task.size()) as CPtr<Option<T>>
+            let s = scheduler()
+            __mutex_lock((*s).state_lock)
+            while (*t).done == 0 {
+                let elapsed = start.elapsed()
+                if elapsed >= timeout {
+                    __mutex_unlock((*s).state_lock)
+                    return Option.None
+                }
+                let remaining = timeout.as_nanos() - elapsed.as_nanos()
+                __cond_wait_timeout((*s).done_cv, (*s).state_lock, remaining)
+            }
+            let value = (*slot).take()
+            (*t).refs = (*t).refs - 1
+            let last = (*t).refs == 0
+            __mutex_unlock((*s).state_lock)
+            if last {
+                __dealloc(self.task, 0, 8)
+            }
+            self.joined = true
+            value
+        }
+    }
+
     /// Whether the task has finished.
     ///
     /// ```
@@ -583,6 +663,9 @@ JoinHandle<T> {
     /// assert_eq(h.join(), 1)
     /// ```
     fn is_finished(&self): bool {
+        if self.joined {
+            return true
+        }
         unsafe {
             let t = self.task as CPtr<Task>
             let s = scheduler()
@@ -1215,4 +1298,17 @@ test "set workers late" {
 #[should_panic("set_workers: at least one worker is needed")]
 test "set workers zero" {
     task.set_workers(0)
+}
+
+test "task try_join and join_timeout" {
+    let mut fast = task.spawn(|| 42)
+    assert_eq(fast.join_timeout(Duration.from_secs(5)), Option.Some(42))?
+    assert_eq(fast.try_join(), Option.None)?
+
+    let mut slow = task.spawn(|| {
+        time.sleep(Duration.from_millis(60))
+        99
+    })
+    assert_eq(slow.join_timeout(Duration.from_millis(5)), Option.None)?
+    assert_eq(slow.join_timeout(Duration.from_secs(5)), Option.Some(99))?
 }

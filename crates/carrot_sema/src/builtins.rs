@@ -124,6 +124,7 @@ fn rt_sig(op: RtOp, globals: &Globals) -> Signature {
         | RtOp::TlsSet
         | RtOp::GlobalSet => (vec![plain(ptr())], Ty::Unit),
         RtOp::CondWait | RtOp::CtxSwitch => (vec![plain(ptr()), plain(ptr())], Ty::Unit),
+        RtOp::CondWaitTimeout => (vec![plain(ptr()), plain(ptr()), plain(Ty::Int(IntTy::U64))], Ty::Bool),
         RtOp::CtxNew => (vec![plain(usize_ty()), closure()], ptr()),
         RtOp::CpuCount | RtOp::ConfigGet => (Vec::new(), usize_ty()),
         RtOp::ConfigSet => (vec![plain(usize_ty())], Ty::Unit),
