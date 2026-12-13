@@ -41,12 +41,18 @@ building for `carrot profile`:
   automatically to `setitimer(ITIMER_PROF)` + `SIGPROF` when `perf_event_open` is disallowed (or when
   `CARROT_PROFILE_BACKEND=sigprof` is set).
 - **macOS**: uses `setitimer(ITIMER_PROF)` + `SIGPROF`.
-- **Windows**: runs a background sampling thread that periodically suspends target threads, reads their register
-  context (`GetThreadContext`), walks frame pointers, and resumes them.
+- **Windows**: runs a high-priority background sampling thread paced by `QueryPerformanceCounter` and a
+  high-resolution waitable timer (`CreateWaitableTimerExW` with `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`), discovers
+  the current process's threads via `ntdll!NtGetNextThread` (with `CreateToolhelp32Snapshot` fallback), skips
+  idle/waiting threads whose `QueryThreadCycleTime` did not advance past the suspend-APC overhead, and walks
+  suspended thread stacks with `RtlLookupFunctionEntry` + `RtlVirtualUnwind`. Symbolization checks that each PC
+  belongs to the executable image and its `RUNTIME_FUNCTION` range before accepting a `carrot_rt_frame_info` match,
+  so addresses in Windows system DLLs or CRT code are never misattributed to Carrot functions.
 
-Stacks are walked using frame pointers (`rbp` on x86-64, `x29` on aarch64) with alignment and monotonic-stack
-bounds checks. Samples are written to a pre-allocated buffer during execution and flushed on process exit to the
-trace file named by `CARROT_CPU_PROFILE_OUT`.
+On Unix, stacks are walked using frame pointers (`rbp` on x86-64, `x29` on aarch64) with alignment and
+monotonic-stack bounds checks; on Windows, stacks are walked using `.pdata` unwind tables via `RtlVirtualUnwind`.
+Samples are written to a pre-allocated buffer during execution and flushed on process exit to the trace file named
+by `CARROT_CPU_PROFILE_OUT`.
 
 ## PF4. Symbolization
 
@@ -90,6 +96,8 @@ text dump), symbolizes Carrot symbols, and emits the requested `--format` and te
 | Check | Covers |
 | --- | --- |
 | hot/cold fixture gives `hot` the majority of samples on Linux, macOS, and Windows | PF1, PF2, PF3 |
+| controlled-duration fixture respects `--freq`, captures >= 50 samples at 999 Hz, and walks multi-frame stacks | PF1, PF3 |
+| idle/sleeping threads do not dominate a busy worker task | PF3, PF5 |
 | fallback `SIGPROF` path works on Linux (`CARROT_PROFILE_BACKEND=sigprof`) | PF3 |
 | task fixture shows two tasks rooted at their task entries, not at the scheduler | PF5 |
 | generic instances and inlined frames are named in Carrot syntax | PF4 |

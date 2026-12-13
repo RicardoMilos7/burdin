@@ -872,11 +872,36 @@ pub(crate) fn define_bench_main<'ctx>(
         b.position_at_end(maybe_measure);
         b.build_conditional_branch(is_measure, measure, bad_mode).map_err(llvm_err)?;
 
-        // Profiling: call the bench forever, with no clock in the loop at all.
+        // Profiling: with an optional duration in milliseconds (`argv[3]`, used by `carrot profile --bench`), run
+        // for that duration and return 0 so `atexit` flushes the CPU profile trace; without it (`carrot bench
+        // --profile-time`), call the bench forever with no clock in the loop at all.
         b.position_at_end(profile);
+        let has_dur =
+            b.build_int_compare(IntPredicate::SGT, argc, i32_ty.const_int(3, false), "has.dur").map_err(llvm_err)?;
+        let profile_timed = cx.append_basic_block(f, &format!("profile.timed.{i}"));
+        let profile_loop = cx.append_basic_block(f, &format!("profile.loop.{i}"));
+        b.build_conditional_branch(has_dur, profile_timed, profile_loop).map_err(llvm_err)?;
+
+        b.position_at_end(profile_timed);
+        let dur_slot = unsafe { b.build_in_bounds_gep(ptr_ty, argv, &[i32_ty.const_int(3, false)], "dur.arg") }
+            .map_err(llvm_err)?;
+        let dur_arg = b.build_load(ptr_ty, dur_slot, "dur.arg").map_err(llvm_err)?.into_pointer_value();
+        let dur_ms32 = b
+            .build_call(atoi, &[dur_arg.into()], "dur.ms")
+            .map_err(llvm_err)?
+            .try_as_basic_value()
+            .basic()
+            .expect("atoi returns an int")
+            .into_int_value();
+        let dur_ms = b.build_int_cast_sign_flag(dur_ms32, i64_ty, true, "dur.ms64").map_err(llvm_err)?;
+        let dur_ns = b.build_int_mul(dur_ms, i64_ty.const_int(1_000_000, false), "dur.ns").map_err(llvm_err)?;
+        b.build_call(run_for, &[bench_ptr.into(), dur_ns.into()], "").map_err(llvm_err)?;
+        b.build_return(Some(&i32_ty.const_zero())).map_err(llvm_err)?;
+
+        b.position_at_end(profile_loop);
         let bench_ty = void_ty.fn_type(&[], false);
         b.build_indirect_call(bench_ty, bench_ptr, &[], "").map_err(llvm_err)?;
-        b.build_unconditional_branch(profile).map_err(llvm_err)?;
+        b.build_unconditional_branch(profile_loop).map_err(llvm_err)?;
 
         b.position_at_end(measure);
         let has_args =

@@ -1060,18 +1060,35 @@ pub(crate) fn run(rest: &[String]) -> ExitCode {
         fuzz_target: None,
         verbose: false,
     };
-    let exe = match compile(&target, &dir.path, None, &options) {
-        Ok(compiled) => compiled.exe,
-        Err(code) => return code,
+    let (exe, run_args): (PathBuf, Vec<String>) = if let Some(ref bname) = bench {
+        match resolve_bench_target(&target, &dir.path, &options, bname) {
+            Ok((exe, index)) => (exe, vec![index.to_string(), "profile".to_string(), "500".to_string()]),
+            Err(code) => return code,
+        }
+    } else if let Some(ref tname) = test {
+        let compiled = match compile(&target, &dir.path, None, &options) {
+            Ok(c) => c,
+            Err(code) => return code,
+        };
+        let index = match resolve_test_query(&compiled.tests, tname) {
+            Ok(idx) => idx,
+            Err(msg) => {
+                eprintln!("error: {msg}");
+                return ExitCode::from(2);
+            }
+        };
+        (compiled.exe, vec![index.to_string()])
+    } else {
+        let compiled = match compile(&target, &dir.path, None, &options) {
+            Ok(c) => c,
+            Err(code) => return code,
+        };
+        (compiled.exe, Vec::new())
     };
 
     let trace_path = dir.path.join("cpu_profile.bin");
     let mut cmd = Command::new(&exe);
-    if let Some(ref bname) = bench {
-        cmd.arg("--filter").arg(bname).arg("--profile-time").arg("500");
-    } else if let Some(ref tname) = test {
-        cmd.arg(tname);
-    }
+    cmd.args(&run_args);
     cmd.args(&program_args);
     cmd.env("CARROT_CPU_PROFILE_OUT", &trace_path);
     cmd.env("CARROT_CPU_PROFILE_FREQ", freq.to_string());
@@ -1104,6 +1121,80 @@ pub(crate) fn run(rest: &[String]) -> ExitCode {
         return ExitCode::from(2);
     }
     ExitCode::from(exit_code_of(status))
+}
+
+/// Resolves `--test <query>` against the compiled test list (numeric index, exact match, or substring match on
+/// `module.name` / `name`).
+fn resolve_test_query(tests: &[carrot_tir::TestEntry], query: &str) -> Result<usize, String> {
+    let full = |t: &carrot_tir::TestEntry| {
+        if t.module.is_empty() { t.name.clone() } else { format!("{}.{}", t.module, t.name) }
+    };
+    if let Ok(index) = query.parse::<usize>() {
+        return if index < tests.len() {
+            Ok(index)
+        } else {
+            Err(format!("`--test {index}` is past the last test: this target has {} test(s)", tests.len()))
+        };
+    }
+    if let Some(pos) = tests.iter().position(|t| t.name == query || full(t) == query) {
+        return Ok(pos);
+    }
+    tests
+        .iter()
+        .position(|t| full(t).contains(query))
+        .ok_or_else(|| format!("no test path contains `{query}` (run `carrot test --list` to see them)"))
+}
+
+/// Compiles the target (plus any `benches/*.ct` targets when `target` is a package directory) and resolves
+/// `--bench <query>` to the `(executable, bench_index)` pair that runs it.
+fn resolve_bench_target(
+    target: &Path,
+    out_dir: &Path,
+    options: &CompileOptions<'_>,
+    query: &str,
+) -> Result<(PathBuf, usize), ExitCode> {
+    let mut candidates: Vec<(PathBuf, usize, String, String)> = Vec::new();
+    let main_exe = out_dir.join("bench_main").with_extension(std::env::consts::EXE_EXTENSION);
+    let compiled = compile(target, out_dir, Some(&main_exe), options)?;
+    for (idx, b) in compiled.benches.iter().enumerate() {
+        let full = if b.module.is_empty() { b.name.clone() } else { format!("{}.{}", b.module, b.name) };
+        candidates.push((compiled.exe.clone(), idx, b.name.clone(), full));
+    }
+    // Also discover `benches/*.ct` targets when profiling a package directory, matching `carrot bench`.
+    if target.is_dir() && target.join("carrot.toml").is_file() {
+        let stage_root = out_dir.join("targets");
+        for bench_t in crate::targets::discover(target, crate::targets::TargetKind::Bench) {
+            let staged = match crate::targets::stage_wrapper(target, &bench_t, &stage_root) {
+                Ok(dir) => dir,
+                Err(msg) => {
+                    eprintln!("error: {msg}");
+                    return Err(ExitCode::from(2));
+                }
+            };
+            let bench_exe =
+                out_dir.join(format!("bench_{}", bench_t.name)).with_extension(std::env::consts::EXE_EXTENSION);
+            let built = compile(&staged, out_dir, Some(&bench_exe), options)?;
+            for (idx, b) in built.benches.iter().enumerate() {
+                let full = if b.module.is_empty() { b.name.clone() } else { format!("{}.{}", b.module, b.name) };
+                candidates.push((built.exe.clone(), idx, b.name.clone(), full));
+            }
+        }
+    }
+    if let Ok(index) = query.parse::<usize>()
+        && index < candidates.len()
+    {
+        return Ok((candidates[index].0.clone(), candidates[index].1));
+    }
+    if let Some((exe, idx, _, _)) = candidates.iter().find(|(_, _, name, full)| name == query || full == query) {
+        return Ok((exe.clone(), *idx));
+    }
+    if let Some((exe, idx, _, _)) =
+        candidates.iter().find(|(_, _, name, full)| full.contains(query) || name.contains(query))
+    {
+        return Ok((exe.clone(), *idx));
+    }
+    eprintln!("error: no bench matches `{query}` (run `carrot bench --list` to see them)");
+    Err(ExitCode::from(2))
 }
 
 struct Cursor<'a> {

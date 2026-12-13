@@ -192,6 +192,171 @@ fn main() {
     assert "work_a" in text or "work_b" in text, f"expected task work functions in:\n{text}"
 
 
+def check_duration_freq_and_stacks(tmp: Path) -> None:
+    """Regression test for #1455: controlled duration, --freq scaling, and multi-frame stack walking."""
+    src = tmp / "controlled.ct"
+    src.write_text(
+        """\
+use std.time
+
+fn hot_leaf(deadline_ms: u64): i64 {
+    let t0 = time.Instant.now()
+    let mut acc: i64 = 1
+    while t0.elapsed().as_millis() < deadline_ms {
+        let mut i: i64 = 0
+        while i < 50_000 {
+            acc = (acc * 1103515245 + 12345) ^ i
+            i += 1
+        }
+    }
+    return acc
+}
+
+fn middle_frame(ms: u64): i64 {
+    return hot_leaf(ms) + 1
+}
+
+fn main() {
+    let r = middle_frame(250)
+    println("{r}")
+}
+"""
+    )
+    low_path = tmp / "low_freq.folded"
+    res_low = run_profile([str(src), "-O0", "--freq", "100", "--format", "folded", "-o", str(low_path)], cwd=tmp)
+    assert res_low.returncode == 0, f"low freq profile failed:\n{res_low.stderr}"
+    low_stacks = parse_folded(low_path.read_text())
+    low_total = sum(c for _, c in low_stacks)
+
+    high_path = tmp / "high_freq.folded"
+    res_high = run_profile([str(src), "-O0", "--freq", "999", "--format", "folded", "-o", str(high_path)], cwd=tmp)
+    assert res_high.returncode == 0, f"high freq profile failed:\n{res_high.stderr}"
+    high_stacks = parse_folded(high_path.read_text())
+    high_total = sum(c for _, c in high_stacks)
+    hot_samples = sum(c for frames, c in high_stacks if any("hot_leaf" in f for f in frames))
+    deep_samples = sum(
+        c for frames, c in high_stacks if any("middle_frame" in f for f in frames) and any("hot_leaf" in f for f in frames)
+    )
+
+    assert high_total >= 50, f"expected >= 50 samples for 250ms @ 999Hz, got {high_total}\nstderr:\n{res_high.stderr}"
+    assert high_total > low_total * 2, (
+        f"expected 999Hz ({high_total}) to capture >2x more samples than 100Hz ({low_total})"
+    )
+    assert hot_samples * 2 >= high_total, (
+        f"expected `hot_leaf` to have >= 50% of samples ({hot_samples}/{high_total})\nstacks: {high_stacks}"
+    )
+    assert deep_samples * 2 >= high_total, (
+        f"expected multi-frame `middle_frame;...;hot_leaf` stacks ({deep_samples}/{high_total})\nstacks: {high_stacks}"
+    )
+
+
+def check_idle_threads_excluded(tmp: Path) -> None:
+    """Regression test for #1455: idle/waiting threads must not dominate busy work."""
+    src = tmp / "idle_busy.ct"
+    src.write_text(
+        """\
+use std.task
+use std.time
+
+fn busy_work(ms: u64): i64 {
+    let t0 = time.Instant.now()
+    let mut acc: i64 = 1
+    while t0.elapsed().as_millis() < ms {
+        let mut i: i64 = 0
+        while i < 50_000 {
+            acc = (acc * 1103515245 + 12345) ^ i
+            i += 1
+        }
+    }
+    return acc
+}
+
+fn idle_wait(): i64 {
+    time.sleep(time.Duration.from_millis(260))
+    return 0
+}
+
+fn main() {
+    let s1 = task.spawn(|| idle_wait())
+    let s2 = task.spawn(|| idle_wait())
+    let s3 = task.spawn(|| idle_wait())
+    let b = task.spawn(|| busy_work(250))
+    let r = b.join()
+    let _ = s1.join()
+    let _ = s2.join()
+    let _ = s3.join()
+    println("{r}")
+}
+"""
+    )
+    folded_path = tmp / "idle_busy.folded"
+    env = {"CARROT_PROFILE_BACKEND": "sigprof"} if sys.platform.startswith("linux") else None
+    res = run_profile([str(src), "-O0", "--freq", "999", "--format", "folded", "-o", str(folded_path)], cwd=tmp, env=env)
+    assert res.returncode == 0, f"idle_busy profile failed:\n{res.stderr}"
+    stacks = parse_folded(folded_path.read_text())
+    total = sum(c for _, c in stacks)
+    busy_samples = sum(c for frames, c in stacks if any("busy_work" in f for f in frames))
+    assert total >= 50, f"expected >= 50 samples, got {total}\nstderr:\n{res.stderr}"
+    assert busy_samples * 2 >= total, (
+        f"expected `busy_work` to dominate over idle threads ({busy_samples}/{total})\nstacks: {stacks}"
+    )
+
+
+def check_bench_and_test(tmp: Path) -> None:
+    """Regression test for #1455: `carrot profile --bench` and `--test` capture samples."""
+    src = tmp / "bench_test.ct"
+    src.write_text(
+        """\
+use std.time
+
+fn hot_work(ms: u64): i64 {
+    let t0 = time.Instant.now()
+    let mut acc: i64 = 1
+    while t0.elapsed().as_millis() < ms {
+        let mut i: i64 = 0
+        while i < 20_000 {
+            acc = (acc * 1103515245 + 12345) ^ i
+            i += 1
+        }
+    }
+    return acc
+}
+
+bench "hot work benchmark" {
+    let _ = hot_work(10)
+}
+
+test "hot work test" {
+    let r = hot_work(200)
+    assert(r != 0)?
+}
+"""
+    )
+    bench_out = tmp / "bench.folded"
+    res_b = run_profile(
+        [str(src), "-O0", "--bench", "hot work benchmark", "--format", "folded", "-o", str(bench_out)],
+        cwd=tmp,
+    )
+    assert res_b.returncode == 0, f"--bench profile failed:\n{res_b.stderr}"
+    bench_stacks = parse_folded(bench_out.read_text())
+    bench_total = sum(c for _, c in bench_stacks)
+    bench_hot = sum(c for frames, c in bench_stacks if any("hot_work" in f for f in frames))
+    assert bench_total >= 50, f"expected >= 50 samples for --bench, got {bench_total}\nstderr:\n{res_b.stderr}"
+    assert bench_hot * 2 >= bench_total, f"expected `hot_work` in --bench ({bench_hot}/{bench_total})\n{bench_stacks}"
+
+    test_out = tmp / "test.folded"
+    res_t = run_profile(
+        [str(src), "-O0", "--test", "hot work test", "--format", "folded", "-o", str(test_out)],
+        cwd=tmp,
+    )
+    assert res_t.returncode == 0, f"--test profile failed:\n{res_t.stderr}"
+    test_stacks = parse_folded(test_out.read_text())
+    test_total = sum(c for _, c in test_stacks)
+    test_hot = sum(c for frames, c in test_stacks if any("hot_work" in f for f in frames))
+    assert test_total >= 20, f"expected >= 20 samples for --test, got {test_total}\nstderr:\n{res_t.stderr}"
+    assert test_hot * 2 >= test_total, f"expected `hot_work` in --test ({test_hot}/{test_total})\n{test_stacks}"
+
+
 def check_perf_data(tmp: Path) -> None:
     perf_txt = tmp / "sample.perf.txt"
     perf_txt.write_text(
@@ -216,6 +381,9 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="carrot_profile_test_") as d:
         tmp = Path(d)
         check_hot_cold(tmp)
+        check_duration_freq_and_stacks(tmp)
+        check_idle_threads_excluded(tmp)
+        check_bench_and_test(tmp)
         check_generics(tmp)
         check_tasks(tmp)
         check_perf_data(tmp)
