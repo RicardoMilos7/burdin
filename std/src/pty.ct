@@ -10,6 +10,11 @@ use io.{IoError, IoErrorKind}
 use target.{Os, os}
 
 /// Terminal window dimensions in character cells.
+///
+/// ```
+/// let sz = WinSize { rows: 24, cols: 80 }
+/// assert(sz.rows == 24 && sz.cols == 80)
+/// ```
 struct WinSize : Copy, Clone, Eq {
     rows: u16,
     cols: u16,
@@ -56,6 +61,14 @@ priv enum TermiosInner : Copy, Clone, Eq {
 }
 
 /// Saved POSIX `termios` settings for a terminal file descriptor.
+///
+/// ```
+/// if target.os != Os.Windows {
+///     let pair = PtyPair.open().unwrap()
+///     let mode = get_termios(pair.slave_fd()).unwrap()
+///     set_termios(pair.slave_fd(), &mode).unwrap()
+/// }
+/// ```
 struct Termios : Copy, Clone, Eq {
     priv inner: TermiosInner,
 }
@@ -110,6 +123,15 @@ priv fn o_rdwr_noctty(): i32 {
 
 Termios {
     /// Modifies this `Termios` in place to raw mode (using POSIX `cfmakeraw`).
+    ///
+    /// ```
+    /// if target.os != Os.Windows {
+    ///     let pair = PtyPair.open().unwrap()
+    ///     let mut mode = get_termios(pair.slave_fd()).unwrap()
+    ///     mode.make_raw()
+    ///     set_termios(pair.slave_fd(), &mode).unwrap()
+    /// }
+    /// ```
     fn make_raw(&mut self) {
         if os == Os.Windows {
             return
@@ -130,6 +152,15 @@ Termios {
 
     /// Returns a copy with transient kernel-managed flags cleared (such as `PENDIN` on macOS) so two snapshots
     /// can be compared for equality after a program restores terminal modes.
+    ///
+    /// ```
+    /// if target.os != Os.Windows {
+    ///     let pair = PtyPair.open().unwrap()
+    ///     let before = get_termios(pair.slave_fd()).unwrap().normalized()
+    ///     let after = get_termios(pair.slave_fd()).unwrap().normalized()
+    ///     assert(before == after)
+    /// }
+    /// ```
     fn normalized(&self): Termios {
         if os == Os.MacOs {
             match self.inner {
@@ -148,6 +179,13 @@ Termios {
 }
 
 /// Reads the current `termios` settings of `fd`.
+///
+/// ```
+/// if target.os != Os.Windows {
+///     let pair = PtyPair.open().unwrap()
+///     let _mode = get_termios(pair.slave_fd()).unwrap()
+/// }
+/// ```
 fn get_termios(fd: i32): Result<Termios, IoError> {
     if os == Os.Windows {
         return Result.Err(unsupported_err())
@@ -187,6 +225,14 @@ fn get_termios(fd: i32): Result<Termios, IoError> {
 }
 
 /// Applies `mode` to `fd` immediately (`TCSANOW`).
+///
+/// ```
+/// if target.os != Os.Windows {
+///     let pair = PtyPair.open().unwrap()
+///     let mode = get_termios(pair.slave_fd()).unwrap()
+///     set_termios(pair.slave_fd(), &mode).unwrap()
+/// }
+/// ```
 fn set_termios(fd: i32, mode: &Termios): Result<(), IoError> {
     if os == Os.Windows {
         return Result.Err(unsupported_err())
@@ -205,6 +251,13 @@ fn set_termios(fd: i32, mode: &Termios): Result<(), IoError> {
 }
 
 /// Reads the window size (`TIOCGWINSZ`) of `fd`.
+///
+/// ```
+/// if target.os != Os.Windows {
+///     let pair = PtyPair.open().unwrap()
+///     let _sz = get_window_size(pair.slave_fd()).unwrap()
+/// }
+/// ```
 fn get_window_size(fd: i32): Result<WinSize, IoError> {
     if os == Os.Windows {
         return Result.Err(unsupported_err())
@@ -218,6 +271,13 @@ fn get_window_size(fd: i32): Result<WinSize, IoError> {
 }
 
 /// Sets the window size (`TIOCSWINSZ`) of `fd`.
+///
+/// ```
+/// if target.os != Os.Windows {
+///     let pair = PtyPair.open().unwrap()
+///     set_window_size(pair.slave_fd(), WinSize { rows: 24, cols: 80 }).unwrap()
+/// }
+/// ```
 fn set_window_size(fd: i32, size: WinSize): Result<(), IoError> {
     if os == Os.Windows {
         return Result.Err(unsupported_err())
@@ -232,6 +292,13 @@ fn set_window_size(fd: i32, size: WinSize): Result<(), IoError> {
 
 /// A scoped guard that switches a terminal file descriptor into raw mode and restores its previous `termios`
 /// settings when dropped.
+///
+/// ```
+/// if target.os != Os.Windows {
+///     let pair = PtyPair.open().unwrap()
+///     let _guard = RawModeGuard.enter(pair.slave_fd()).unwrap()
+/// }
+/// ```
 struct RawModeGuard {
     priv fd: i32,
     priv original: Termios,
@@ -241,6 +308,13 @@ struct RawModeGuard {
 RawModeGuard {
     /// Saves the current `termios` settings of `fd`, switches `fd` to raw mode, and returns a guard that restores
     /// the saved settings on drop.
+    ///
+    /// ```
+    /// if target.os != Os.Windows {
+    ///     let pair = PtyPair.open().unwrap()
+    ///     let _guard = RawModeGuard.enter(pair.slave_fd()).unwrap()
+    /// }
+    /// ```
     fn enter(fd: i32): Result<RawModeGuard, IoError> {
         let original = get_termios(fd)?
         let mut raw = original
@@ -250,6 +324,14 @@ RawModeGuard {
     }
 
     /// Restores the saved `termios` settings immediately.
+    ///
+    /// ```
+    /// if target.os != Os.Windows {
+    ///     let pair = PtyPair.open().unwrap()
+    ///     let mut guard = RawModeGuard.enter(pair.slave_fd()).unwrap()
+    ///     guard.restore().unwrap()
+    /// }
+    /// ```
     fn restore(&mut self): Result<(), IoError> {
         if self.active {
             self.active = false
@@ -270,6 +352,13 @@ RawModeGuard : Drop {
 }
 
 /// A POSIX pseudo-terminal master/slave file-descriptor pair.
+///
+/// ```
+/// if target.os != Os.Windows {
+///     let pair = PtyPair.open().unwrap()
+///     pair.set_size(WinSize { rows: 24, cols: 80 }).unwrap()
+/// }
+/// ```
 struct PtyPair {
     priv master: i32,
     priv slave: i32,
@@ -277,6 +366,12 @@ struct PtyPair {
 
 PtyPair {
     /// Opens a new POSIX pseudo-terminal master/slave pair.
+    ///
+    /// ```
+    /// if target.os != Os.Windows {
+    ///     let _pair = PtyPair.open().unwrap()
+    /// }
+    /// ```
     fn open(): Result<PtyPair, IoError> {
         if os == Os.Windows {
             return Result.Err(unsupported_err())
@@ -307,16 +402,37 @@ PtyPair {
     }
 
     /// The master file descriptor.
+    ///
+    /// ```
+    /// if target.os != Os.Windows {
+    ///     let pair = PtyPair.open().unwrap()
+    ///     assert(pair.master_fd() >= 0)
+    /// }
+    /// ```
     fn master_fd(&self): i32 {
         self.master
     }
 
     /// The slave file descriptor (`-1` if already closed).
+    ///
+    /// ```
+    /// if target.os != Os.Windows {
+    ///     let pair = PtyPair.open().unwrap()
+    ///     assert(pair.slave_fd() >= 0)
+    /// }
+    /// ```
     fn slave_fd(&self): i32 {
         self.slave
     }
 
     /// Returns the filesystem path of the slave PTY device (e.g. `/dev/pts/3`).
+    ///
+    /// ```
+    /// if target.os != Os.Windows {
+    ///     let pair = PtyPair.open().unwrap()
+    ///     let _name = pair.slave_name().unwrap()
+    /// }
+    /// ```
     fn slave_name(&self): Result<String, IoError> {
         if os == Os.Windows {
             return Result.Err(unsupported_err())
@@ -329,16 +445,37 @@ PtyPair {
     }
 
     /// Reads the window size of the PTY.
+    ///
+    /// ```
+    /// if target.os != Os.Windows {
+    ///     let pair = PtyPair.open().unwrap()
+    ///     let _sz = pair.get_size().unwrap()
+    /// }
+    /// ```
     fn get_size(&self): Result<WinSize, IoError> {
         get_window_size(self.slave)
     }
 
     /// Sets the window size of the PTY.
+    ///
+    /// ```
+    /// if target.os != Os.Windows {
+    ///     let pair = PtyPair.open().unwrap()
+    ///     pair.set_size(WinSize { rows: 24, cols: 80 }).unwrap()
+    /// }
+    /// ```
     fn set_size(&self, size: WinSize): Result<(), IoError> {
         set_window_size(self.slave, size)
     }
 
     /// Waits up to `timeout_ms` milliseconds for readable bytes on the master descriptor.
+    ///
+    /// ```
+    /// if target.os != Os.Windows {
+    ///     let pair = PtyPair.open().unwrap()
+    ///     let _ready = pair.poll_master(100).unwrap()
+    /// }
+    /// ```
     fn poll_master(&self, timeout_ms: i32): Result<bool, IoError> {
         if os == Os.Windows {
             return Result.Err(unsupported_err())
@@ -352,6 +489,14 @@ PtyPair {
     }
 
     /// Reads up to `max` bytes from the master descriptor into `buf`.
+    ///
+    /// ```
+    /// if target.os != Os.Windows {
+    ///     let pair = PtyPair.open().unwrap()
+    ///     let mut buf: List<u8> = List.new()
+    ///     let _n = pair.read_master(&mut buf, 64).unwrap()
+    /// }
+    /// ```
     fn read_master(&self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
         if os == Os.Windows {
             return Result.Err(unsupported_err())
@@ -365,6 +510,13 @@ PtyPair {
     }
 
     /// Writes `data` to the master descriptor.
+    ///
+    /// ```
+    /// if target.os != Os.Windows {
+    ///     let pair = PtyPair.open().unwrap()
+    ///     let _n = pair.write_master("hi\n".as_bytes()).unwrap()
+    /// }
+    /// ```
     fn write_master(&self, data: [u8]): Result<usize, IoError> {
         if os == Os.Windows {
             return Result.Err(unsupported_err())
@@ -376,6 +528,13 @@ PtyPair {
     }
 
     /// Closes the slave descriptor early (e.g. in the parent after spawning a child).
+    ///
+    /// ```
+    /// if target.os != Os.Windows {
+    ///     let mut pair = PtyPair.open().unwrap()
+    ///     pair.close_slave()
+    /// }
+    /// ```
     fn close_slave(&mut self) {
         if self.slave >= 0 {
             if os != Os.Windows {
@@ -386,11 +545,28 @@ PtyPair {
     }
 
     /// Spawns `program` with `args` attached to this PTY's slave descriptor for stdin, stdout, and stderr.
+    ///
+    /// ```
+    /// if target.os != Os.Windows {
+    ///     let pair = PtyPair.open().unwrap()
+    ///     let mut child = pair.spawn("echo", ["hi"]).unwrap()
+    ///     let _code = child.wait().unwrap()
+    /// }
+    /// ```
     fn spawn(&self, program: str, args: [str]): Result<PtyChild, IoError> {
         self.spawn_fds(program, args, self.slave, self.slave, self.slave)
     }
 
     /// Spawns `program` with `args` using explicit POSIX file descriptors for stdin, stdout, and stderr.
+    ///
+    /// ```
+    /// if target.os != Os.Windows {
+    ///     let pair = PtyPair.open().unwrap()
+    ///     let fd = pair.slave_fd()
+    ///     let mut child = pair.spawn_fds("echo", ["hi"], fd, fd, fd).unwrap()
+    ///     let _code = child.wait().unwrap()
+    /// }
+    /// ```
     fn spawn_fds(
         &self,
         program: str,
@@ -436,6 +612,14 @@ PtyPair {
 }
 
 /// A child process spawned on a `PtyPair`.
+///
+/// ```
+/// if target.os != Os.Windows {
+///     let pair = PtyPair.open().unwrap()
+///     let mut child = pair.spawn("echo", ["hi"]).unwrap()
+///     let _code = child.wait().unwrap()
+/// }
+/// ```
 struct PtyChild {
     priv pid: i32,
     priv waited: bool,
@@ -443,11 +627,27 @@ struct PtyChild {
 
 PtyChild {
     /// The operating-system process identifier.
+    ///
+    /// ```
+    /// if target.os != Os.Windows {
+    ///     let pair = PtyPair.open().unwrap()
+    ///     let child = pair.spawn("echo", ["hi"]).unwrap()
+    ///     assert(child.pid() > 0)
+    /// }
+    /// ```
     fn pid(&self): i32 {
         self.pid
     }
 
     /// Waits for the child to exit and returns its exit code (or `128 + signal` if terminated by a signal).
+    ///
+    /// ```
+    /// if target.os != Os.Windows {
+    ///     let pair = PtyPair.open().unwrap()
+    ///     let mut child = pair.spawn("echo", ["hi"]).unwrap()
+    ///     let _code = child.wait().unwrap()
+    /// }
+    /// ```
     fn wait(&mut self): Result<i32, IoError> {
         if os == Os.Windows {
             return Result.Err(unsupported_err())
