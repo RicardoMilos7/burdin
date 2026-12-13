@@ -241,9 +241,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                     Ok(())
                 }
                 Ty::Enum(a) => {
-                    let et = cg.enum_ty(a.id);
-                    let tag_ptr = cg.builder.build_struct_gep(et, addr, 0, "tag").map_err(llvm_err)?;
-                    let tag = cg.builder.build_load(cg.cx.i32_type(), tag_ptr, "").map_err(llvm_err)?.into_int_value();
+                    let tag = cg.load_tag(addr, a.id)?;
                     let end = cg.new_block("enum.drop.end");
                     let mut cases = Vec::new();
                     for (vi, v) in cg.program.enums[a.id].variants.iter().enumerate() {
@@ -257,7 +255,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                     cg.builder.build_switch(tag, end, &switch_cases).map_err(llvm_err)?;
                     for (vi, case) in cases {
                         cg.builder.position_at_end(case);
-                        let payload = cg.builder.build_struct_gep(et, addr, 1, "").map_err(llvm_err)?;
+                        let payload = cg.enum_payload_ptr(addr, a.id)?;
                         let vt = cg.variant_ty(a.id, vi);
                         for (fi, fty) in cg.variant_tys(a.id, vi).iter().enumerate() {
                             let mut child = path.to_vec();
@@ -410,9 +408,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             }
             Ty::Enum(a) => {
                 let id = a.id;
-                let et = self.enum_ty(id);
-                let tag_ptr = self.builder.build_struct_gep(et, addr, 0, "tag").map_err(llvm_err)?;
-                let tag = self.builder.build_load(self.cx.i32_type(), tag_ptr, "").map_err(llvm_err)?.into_int_value();
+                let tag = self.load_tag(addr, id)?;
                 let end = self.new_block("enum.drop.end");
                 let mut cases = Vec::new();
                 for (vi, v) in self.program.enums[id].variants.iter().enumerate() {
@@ -425,7 +421,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 self.builder.build_switch(tag, end, &switch_cases).map_err(llvm_err)?;
                 for (vi, case) in cases {
                     self.builder.position_at_end(case);
-                    let payload = self.builder.build_struct_gep(et, addr, 1, "").map_err(llvm_err)?;
+                    let payload = self.enum_payload_ptr(addr, id)?;
                     let vt = self.variant_ty(id, vi);
                     for (fi, fty) in self.variant_tys(id, vi).iter().enumerate() {
                         let below: Vec<Vec<usize>> = moved

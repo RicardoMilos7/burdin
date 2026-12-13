@@ -8,6 +8,8 @@
   * wide-enum dispatch and drops (issue #1415): an unguarded `match` whose arms bind or ignore variant payloads
     dispatches on the tag with one `switch` (not a compare chain), and an enum's per-variant drop switch is
     generated once in its drop-glue function and called from drop sites, not inlined at each site;
+  * the `Option<Heap<T>>` niche (issue #1415): a two-variant enum with one unit variant and one plain-`Heap`
+    variant is a single pointer (null reads as the unit variant), so `Option<Heap<T>>` is 8 bytes, not 16;
   * large arrays (issue #1156): 64 KiB arrays build in linear memory and run, as constants (`static`, `const`,
     `embed`: a literal is one constant, not one `insertvalue` per element) and as values that are copied, passed by
     value, returned, chosen by `if`, kept in a struct field, and returned through a closure and an `any` method.
@@ -210,6 +212,40 @@ with harness.temporary_dir("carrot-opt-") as work:
             add_problem(f"wide-enum fixture changed the output: '{output}', expected '11'")
     else:
         add_problem(f"carrot build wide.ct: {harness.text(built.stderr).rstrip(chr(10))}")
+
+    # --- The Option<Heap<T>> niche (issue #1415) -----------------------------------
+    harness.write_text(
+        work / "niche.ct",
+        "struct Slot {\n"
+        "    v: Option<Heap<i32>>\n"
+        "}\n"
+        "fn score(slot: &Slot): i32 {\n"
+        "    match slot.v {\n"
+        "        Option.Some(h) => (*h).clone(),\n"
+        "        Option.None => 2,\n"
+        "    }\n"
+        "}\n"
+        "fn main() {\n"
+        "    let some = Slot { v: Option.Some(Heap.new(3)) }\n"
+        "    let none = Slot { v: Option.None }\n"
+        "    let cloned = Slot { v: some.v.clone() }\n"
+        '    println("{score(&some) + score(&none) + score(&cloned)}")\n'
+        "}\n",
+    )
+    built = harness.run([carrot, "build", "niche.ct", "--emit-ir", "niche.ll", "-o", "niche"], cwd=work)
+    if built.returncode == 0:
+        ir = harness.text(harness.read_bytes(work / "niche.ll"))
+        main_fn = next((c for c in ir.split("\ndefine ") if "@carrot.main(" in c), "")
+        checks += 1
+        if "alloca { { ptr } }" not in main_fn or "{ i32, [1 x i64] }" in main_fn:
+            add_problem("niche: Option<Heap<i32>> is not laid out as a single pointer (expected alloca { { ptr } })")
+        checks += 1
+        ran = harness.run([harness.executable_in(work, "niche")], cwd=work)
+        output = harness.text(ran.stdout).rstrip("\n")
+        if output != "8":
+            add_problem(f"niche fixture changed the output: '{output}', expected '8' (3 + 2 + 3)")
+    else:
+        add_problem(f"carrot build niche.ct: {harness.text(built.stderr).rstrip(chr(10))}")
 
     # --- Large constant arrays (issue #1156) ---------------------------------------
     harness.write_text(

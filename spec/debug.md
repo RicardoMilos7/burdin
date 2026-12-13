@@ -93,7 +93,9 @@ built-in layouts that the printers read: `String` is `{ ptr, len, cap }`, `str` 
 `List` and `Map` are `{ ptr, len, cap }`, `Option` is `{ is_some, value }`, `Result` is `{ is_ok, ok, err }`, a
 range is `{ lo, hi }` (plus `done` for the iterator), `Heap` is a pointer, `Shared` is the pointer to its cell,
 `any I` is `{ data, vtable }`, a closure is `{ code, env, drop }`, and an enum is `{ tag: i32, payload }` where
-the payload is a union with one member per variant, so the printers can name the active variant from the tag.
+the payload is a union with one member per variant, so the printers can name the active variant from the tag —
+except a niche enum (one unit variant and one `Heap` variant, issue #1415), whose DWARF is the payload alone at
+offset 0, the null pointer reading as the unit variant.
 The printers and the Natvis file read members *by name* through the debugger's own type information, never by
 hard-coded offsets, so a layout change moves them only if the names move. Facts the DWARF cannot carry are
 written once in this document and mirrored in the three printer files, and the golden fixtures fail when either

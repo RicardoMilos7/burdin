@@ -149,11 +149,9 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             }
             Pat::Variant(index, subs) => {
                 let Ty::Enum(a) = ty else { unreachable!("checked: a variant pattern on an enum, found {ty:?}") };
-                let et = self.enum_ty(a.id);
                 let ptr = place.expect("an enum has storage");
-                let tag_ptr = self.builder.build_struct_gep(et, ptr, 0, "").map_err(llvm_err)?;
                 let i32_ty = self.cx.i32_type();
-                let tag = self.builder.build_load(i32_ty, tag_ptr, "tag").map_err(llvm_err)?.into_int_value();
+                let tag = self.load_tag(ptr, a.id)?;
                 let want = i32_ty.const_int(*index as u64, false);
                 let tag_ok = self.builder.build_int_compare(IntPredicate::EQ, tag, want, "").map_err(llvm_err)?;
                 if subs.iter().all(|s| matches!(s, Pat::Wild | Pat::Binding(..))) {
@@ -161,7 +159,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 }
                 let vt = self.variant_ty(a.id, *index);
                 let tys = self.variant_tys(a.id, *index);
-                let payload = self.builder.build_struct_gep(et, ptr, 1, "").map_err(llvm_err)?;
+                let payload = self.enum_payload_ptr(ptr, a.id)?;
                 let mut acc = yes;
                 for (i, sub) in subs.iter().enumerate() {
                     if matches!(sub, Pat::Wild | Pat::Binding(..)) {
@@ -316,7 +314,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 if subs.is_empty() {
                     return Ok(());
                 }
-                let payload = self.builder.build_struct_gep(self.enum_ty(a.id), ptr, 1, "").map_err(llvm_err)?;
+                let payload = self.enum_payload_ptr(ptr, a.id)?;
                 let vt = self.variant_ty(a.id, *index);
                 let tys = self.variant_tys(a.id, *index);
                 for (i, sub) in subs.iter().enumerate() {

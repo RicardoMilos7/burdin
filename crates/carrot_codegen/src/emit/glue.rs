@@ -429,9 +429,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
 
     /// Switches on the tag of the enum at `addr` and drops the active variant's fields, in field order.
     pub(super) fn drop_enum_fields(&mut self, addr: PointerValue<'ctx>, id: usize) -> GenResult<()> {
-        let et = self.enum_ty(id);
-        let tag_ptr = self.builder.build_struct_gep(et, addr, 0, "tag").map_err(llvm_err)?;
-        let tag = self.builder.build_load(self.cx.i32_type(), tag_ptr, "").map_err(llvm_err)?.into_int_value();
+        let tag = self.load_tag(addr, id)?;
         let end = self.new_block("enum.drop.end");
         let mut cases = Vec::new();
         for (vi, v) in self.program.enums[id].variants.iter().enumerate() {
@@ -445,7 +443,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         self.builder.build_switch(tag, end, &switch_cases).map_err(llvm_err)?;
         for (vi, case) in cases {
             self.builder.position_at_end(case);
-            let payload = self.builder.build_struct_gep(et, addr, 1, "").map_err(llvm_err)?;
+            let payload = self.enum_payload_ptr(addr, id)?;
             let vt = self.variant_ty(id, vi);
             for (fi, fty) in self.variant_tys(id, vi).iter().enumerate() {
                 if !self.needs_drop(fty) {
@@ -715,10 +713,15 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         id: usize,
     ) -> GenResult<()> {
         let et = self.enum_ty(id);
-        let src_tag_ptr = self.builder.build_struct_gep(et, src, 0, "").map_err(llvm_err)?;
-        let dst_tag_ptr = self.builder.build_struct_gep(et, dst, 0, "").map_err(llvm_err)?;
-        let tag = self.builder.build_load(self.cx.i32_type(), src_tag_ptr, "tag").map_err(llvm_err)?.into_int_value();
-        self.builder.build_store(dst_tag_ptr, tag).map_err(llvm_err)?;
+        let tag = self.load_tag(src, id)?;
+        if self.enum_niche(id).is_some() {
+            // No tag word to copy: null first (the unit variant), then a payload case overwrites it below.
+            let null = self.cx.ptr_type(AddressSpace::default()).const_null();
+            self.builder.build_store(dst, null).map_err(llvm_err)?;
+        } else {
+            let dst_tag_ptr = self.builder.build_struct_gep(et, dst, 0, "").map_err(llvm_err)?;
+            self.builder.build_store(dst_tag_ptr, tag).map_err(llvm_err)?;
+        }
         let end = self.new_block("enum.clone.end");
         let mut cases = Vec::new();
         for (vi, v) in self.program.enums[id].variants.iter().enumerate() {
@@ -732,8 +735,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         self.builder.build_switch(tag, end, &switch_cases).map_err(llvm_err)?;
         for (vi, case) in cases {
             self.builder.position_at_end(case);
-            let sp = self.builder.build_struct_gep(et, src, 1, "").map_err(llvm_err)?;
-            let dp = self.builder.build_struct_gep(et, dst, 1, "").map_err(llvm_err)?;
+            let sp = self.enum_payload_ptr(src, id)?;
+            let dp = self.enum_payload_ptr(dst, id)?;
             let vt = self.variant_ty(id, vi);
             for (fi, fty) in self.variant_tys(id, vi).iter().enumerate() {
                 if self.llvm_ty(fty).is_none() {

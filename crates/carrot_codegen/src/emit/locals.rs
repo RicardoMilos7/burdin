@@ -71,8 +71,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 Ty::Enum(a) => {
                     let vi = path[i];
                     let fi = path[i + 1];
-                    let et = self.enum_ty(a.id);
-                    let payload = self.builder.build_struct_gep(et, ptr, 1, "").map_err(llvm_err)?;
+                    let payload = self.enum_payload_ptr(ptr, a.id)?;
                     let vt = self.variant_ty(a.id, vi);
                     ptr = self.builder.build_struct_gep(vt, payload, fi as u32, "").map_err(llvm_err)?;
                     ty = self.variant_tys(a.id, vi)[fi].clone();

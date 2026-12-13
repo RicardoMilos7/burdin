@@ -110,15 +110,11 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 Ok(result.as_basic_value().into_int_value())
             }
             Ty::Enum(a) => {
-                let et = t.into_struct_type();
-                let i32_ty = self.cx.i32_type();
-                let a_tag = self.builder.build_struct_gep(et, l, 0, "").map_err(llvm_err)?;
-                let b_tag = self.builder.build_struct_gep(et, r, 0, "").map_err(llvm_err)?;
-                let a_tag = self.builder.build_load(i32_ty, a_tag, "").map_err(llvm_err)?.into_int_value();
-                let b_tag = self.builder.build_load(i32_ty, b_tag, "").map_err(llvm_err)?.into_int_value();
+                let a_tag = self.load_tag(l, a.id)?;
+                let b_tag = self.load_tag(r, a.id)?;
                 let tags = self.builder.build_int_compare(IntPredicate::EQ, a_tag, b_tag, "").map_err(llvm_err)?;
                 let no = bool_ty.const_zero();
-                self.compare_payloads(l, r, et, a.id, a_tag, tags, no, yes, |cg, x, y, fty, acc| {
+                self.compare_payloads(l, r, a.id, a_tag, tags, no, yes, |cg, x, y, fty, acc| {
                     let eq = cg.eq_at(x, y, fty)?;
                     cg.builder.build_and(acc, eq, "").map_err(llvm_err)
                 })
@@ -136,7 +132,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         }
     }
 
-    /// Compares the payloads of two values of enum `id` (laid out as `et`) whose tags are both `tag` when `same` holds;
+    /// Compares the payloads of two values of enum `id` whose tags are both `tag` when `same` holds;
     /// gives `differ`
     /// when it does not. Each variant's fields are compared only in the block for that variant: reading another
     /// variant's fields would treat its bytes as, say, a `String` and dereference garbage. `fold` combines one field's
@@ -146,7 +142,6 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         &mut self,
         l: PointerValue<'ctx>,
         r: PointerValue<'ctx>,
-        et: inkwell::types::StructType<'ctx>,
         id: usize,
         tag: IntValue<'ctx>,
         same: IntValue<'ctx>,
@@ -184,8 +179,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         for (vi, bb) in cases {
             self.builder.position_at_end(bb);
             let vt = self.variant_ty(id, vi);
-            let lp = self.builder.build_struct_gep(et, l, 1, "").map_err(llvm_err)?;
-            let rp = self.builder.build_struct_gep(et, r, 1, "").map_err(llvm_err)?;
+            let lp = self.enum_payload_ptr(l, id)?;
+            let rp = self.enum_payload_ptr(r, id)?;
             let mut acc = start;
             for (i, fty) in variants[vi].iter().enumerate() {
                 let x = self.builder.build_struct_gep(vt, lp, i as u32, "").map_err(llvm_err)?;
@@ -336,11 +331,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 Ok(call.try_as_basic_value().basic().expect("`str_cmp` returns an order").into_int_value())
             }
             Ty::Enum(a) => {
-                let et = t.into_struct_type();
-                let a_tag = self.builder.build_struct_gep(et, l, 0, "").map_err(llvm_err)?;
-                let b_tag = self.builder.build_struct_gep(et, r, 0, "").map_err(llvm_err)?;
-                let a_tag = self.builder.build_load(i32_ty, a_tag, "").map_err(llvm_err)?.into_int_value();
-                let b_tag = self.builder.build_load(i32_ty, b_tag, "").map_err(llvm_err)?.into_int_value();
+                let a_tag = self.load_tag(l, a.id)?;
+                let b_tag = self.load_tag(r, a.id)?;
                 let tag_order = self.cmp_ints(a_tag, b_tag, false)?;
                 let same_tag = self
                     .builder
@@ -348,7 +340,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                     .map_err(llvm_err)?;
                 let zero = i32_ty.const_zero();
                 // Fields compare in declaration order: the first non-zero ordering wins.
-                self.compare_payloads(l, r, et, a.id, a_tag, same_tag, tag_order, zero, |cg, x, y, fty, acc| {
+                self.compare_payloads(l, r, a.id, a_tag, same_tag, tag_order, zero, |cg, x, y, fty, acc| {
                     let order = cg.cmp_at(x, y, fty)?;
                     let undecided = cg.builder.build_int_compare(IntPredicate::EQ, acc, zero, "").map_err(llvm_err)?;
                     Ok(cg.builder.build_select(undecided, order, acc, "").map_err(llvm_err)?.into_int_value())
@@ -601,17 +593,15 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 Ok(running.as_basic_value().into_int_value())
             }
             Ty::Enum(a) => {
-                let et = t.into_struct_type();
                 let i32_ty = self.cx.i32_type();
-                let tag_ptr = self.builder.build_struct_gep(et, ptr, 0, "").map_err(llvm_err)?;
-                let tag = self.builder.build_load(i32_ty, tag_ptr, "").map_err(llvm_err)?.into_int_value();
+                let tag = self.load_tag(ptr, a.id)?;
                 let with_tag = self.hash_mix(acc, tag)?;
                 let variants: Vec<Vec<Ty>> =
                     (0..self.program.enums[a.id].variants.len()).map(|vi| self.variant_tys(a.id, vi)).collect();
                 if variants.iter().all(Vec::is_empty) {
                     return Ok(with_tag);
                 }
-                let payload = self.builder.build_struct_gep(et, ptr, 1, "").map_err(llvm_err)?;
+                let payload = self.enum_payload_ptr(ptr, a.id)?;
                 let end = self.new_block("hash.enum.end");
                 let other = self.new_block("hash.enum.other");
                 let mut cases = Vec::with_capacity(variants.len());

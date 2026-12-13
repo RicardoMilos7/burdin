@@ -358,11 +358,9 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             // The unreachable default was terminated above; the tag load and switch belong in the block the
             // match started in.
             self.builder.position_at_end(entry_bb);
-            let et = self.enum_ty(*enum_id);
             let ptr = place.expect("a dispatched enum has storage");
-            let tag_ptr = self.builder.build_struct_gep(et, ptr, 0, "").map_err(llvm_err)?;
             let i32_ty = self.cx.i32_type();
-            let tag = self.builder.build_load(i32_ty, tag_ptr, "tag").map_err(llvm_err)?.into_int_value();
+            let tag = self.load_tag(ptr, *enum_id)?;
             let cases: Vec<_> = variants
                 .iter()
                 .enumerate()

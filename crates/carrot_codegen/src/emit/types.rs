@@ -1,10 +1,10 @@
 //! LLVM types for Carrot types, and the questions about them that code generation asks.
 
-use super::Codegen;
+use super::{Codegen, GenResult, llvm_err};
 use carrot_tir::{FloatTy, IntTy, Ty, TypeDefs};
 use inkwell::AddressSpace;
 use inkwell::types::{BasicType, BasicTypeEnum, IntType, StructType};
-use inkwell::values::IntValue;
+use inkwell::values::{IntValue, PointerValue};
 
 /// The constant of integer type `t` with value `v`. A value is carried as an `i128`, and a `u128` above
 /// `i128::MAX` as its bit pattern (`spec/int128.md`, I128-1), so both 128-bit types take both words.
@@ -131,7 +131,70 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         self.product_ty(&self.variant_tys(enum_id, variant))
     }
 
+    /// The niche layout of an enum (issue #1415): `Some((unit variant, payload variant))` when the enum has
+    /// exactly two variants, one without fields and one whose single field is a plain `Heap<_>` (a pointer,
+    /// no stored allocator). A live heap pointer is never null, so the pointer alone carries the tag:
+    /// null is the unit variant, non-null the payload variant, and the enum is one word instead of
+    /// tag-plus-word (16 bytes for `Option<Heap<T>>` becomes 8).
+    pub(super) fn enum_niche(&self, enum_id: usize) -> Option<(usize, usize)> {
+        let variants = &self.program.enums[enum_id].variants;
+        if variants.len() != 2 {
+            return None;
+        }
+        let plain_heap = |ty: &Ty| matches!(ty, Ty::Heap(_, alloc) if alloc.allocator_ty().is_none());
+        match (&variants[0].fields[..], &variants[1].fields[..]) {
+            (unit, [field]) if unit.is_empty() && plain_heap(&field.ty) => Some((0, 1)),
+            ([field], unit) if unit.is_empty() && plain_heap(&field.ty) => Some((1, 0)),
+            _ => None,
+        }
+    }
+
+    /// The tag of the enum value at `addr`, as an `i32` variant index: read from the tag word, or derived
+    /// from the null-ness of the pointer in a niche layout ([`Codegen::enum_niche`]).
+    pub(super) fn load_tag(&self, addr: PointerValue<'ctx>, enum_id: usize) -> GenResult<IntValue<'ctx>> {
+        let et = self.enum_ty(enum_id);
+        let i32_ty = self.cx.i32_type();
+        match self.enum_niche(enum_id) {
+            None => {
+                let tag_ptr = self.builder.build_struct_gep(et, addr, 0, "tag").map_err(llvm_err)?;
+                Ok(self.builder.build_load(i32_ty, tag_ptr, "tag").map_err(llvm_err)?.into_int_value())
+            }
+            Some((unit, payload)) => {
+                let ptr_ty = self.cx.ptr_type(AddressSpace::default());
+                let ptr_ptr = self.builder.build_struct_gep(et, addr, 0, "niche.ptr").map_err(llvm_err)?;
+                let ptr = self.builder.build_load(ptr_ty, ptr_ptr, "niche.ptr").map_err(llvm_err)?.into_pointer_value();
+                let is_null = self.builder.build_is_null(ptr, "niche.none").map_err(llvm_err)?;
+                Ok(self
+                    .builder
+                    .build_select(
+                        is_null,
+                        i32_ty.const_int(unit as u64, false),
+                        i32_ty.const_int(payload as u64, false),
+                        "tag",
+                    )
+                    .map_err(llvm_err)?
+                    .into_int_value())
+            }
+        }
+    }
+
+    /// A pointer to the payload slot of the enum value at `addr`: field 1 of the `{ tag, payload }` layout,
+    /// or the value itself in a niche layout (the pointer is the payload's field 0, as [`Codegen::variant_ty`]
+    /// lays it out).
+    pub(super) fn enum_payload_ptr(&self, addr: PointerValue<'ctx>, enum_id: usize) -> GenResult<PointerValue<'ctx>> {
+        if self.enum_niche(enum_id).is_some() {
+            Ok(addr)
+        } else {
+            self.builder.build_struct_gep(self.enum_ty(enum_id), addr, 1, "").map_err(llvm_err)
+        }
+    }
+
     pub(super) fn enum_ty(&self, enum_id: usize) -> StructType<'ctx> {
+        if self.enum_niche(enum_id).is_some() {
+            // The heap pointer in a one-field struct: callers expect a struct type (field 0 is the pointer).
+            let ptr = self.cx.ptr_type(AddressSpace::default());
+            return self.cx.struct_type(&[ptr.into()], false);
+        }
         let tag = self.cx.i32_type().into();
         let mut size = 0u64;
         let mut align = 1u32;
