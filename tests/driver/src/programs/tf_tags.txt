@@ -1,0 +1,5 @@
+#[tag("fast")]
+test "fast one" { assert(true)? }
+
+#[tag("slow", "network")]
+test "slow net" { assert(true)? }

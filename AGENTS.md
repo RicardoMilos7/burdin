@@ -57,7 +57,7 @@ python3 tests/check_diagnostics.py       check color, width, formats, error limi
 target/carrot_test_driver check_error_docs        check the error-code reference and `carrot explain` (needs a built driver)
 python3 tests/check_test_runner.py       check `carrot test` attributes, parallelism, output, isolation, and discovery
 target/carrot_test_driver check_mutate            check `carrot test --mutate`: survivors, killed mutants, `#[no_mutate]`, JSON, and `--mutate-baseline`
-python3 tests/check_testing_features.py  check testing enhancements (#1217-#1236): tags, focus, scheduling, skips, cases_from, files, doc outputs, fmt
+target/carrot_test_driver check_testing_features  check testing enhancements (#1217-#1236): tags, focus, scheduling, skips, cases_from, files, doc outputs, fmt
 target/carrot_test_driver check_source_tests      run the `test` items in std/src and packages/*/src (--release too), in copies
 python3 tests/check_lint.py              check `carrot lint`: the documented lints, the fixtures in tests/lint, `--fix`, levels, the manifest, and
                                          that std and every official package lint clean

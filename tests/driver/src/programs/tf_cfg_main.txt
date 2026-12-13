@@ -1,0 +1,19 @@
+#[tag("unit")]
+test "fast one" {
+    assert(true)?
+}
+
+#[tag("slow")]
+test "slow one" {
+    assert(true)?
+}
+
+#[tag("unt")]
+test "typo tag" {
+    assert(true)?
+}
+
+#[only_if(feature: "extra")]
+test "feature gated" {
+    assert(true)?
+}

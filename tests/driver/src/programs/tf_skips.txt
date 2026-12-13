@@ -1,0 +1,22 @@
+test "runtime skip" {
+    skip("not available")
+}
+
+test "assume false" {
+    assume(false, "precondition missing")?
+    assert(false)?
+}
+
+#[only_if(env: "CARROT_FEATURE_FLAG")]
+#[pass_env("CARROT_FEATURE_FLAG")]
+test "env gated" {
+    match env.get("CARROT_FEATURE_FLAG") {
+        Option.Some(v) => assert_eq(v, String.from("yes"))?,
+        Option.None => assert(false)?,
+    }
+}
+
+#[long]
+test "long test" {
+    assert(true)?
+}

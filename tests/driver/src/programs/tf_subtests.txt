@@ -1,0 +1,6 @@
+use std.testing.TestContext
+
+test "parent" (mut t: TestContext) {
+    t.run("ok_child", || { assert_eq(1 + 1, 2)?; Result.Ok(()) })
+    t.run("bad_child", || { assert_eq(1, 2)?; Result.Ok(()) })
+}

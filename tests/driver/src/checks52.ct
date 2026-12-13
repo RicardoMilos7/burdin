@@ -1,0 +1,410 @@
+use std.fs
+use std.process
+
+// Driver checks, batch (issue #1446): testing_features (testing enhancements #1217-#1236).
+
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    head_text,
+    is_file,
+    read_text,
+    repo_root,
+    run_command,
+    strip_cr,
+    temp_dir,
+    write_bytes,
+    write_text,
+}
+
+fn carrot_or_exit52(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code52(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn out52(result: &ProcOut): String {
+    strip_cr(result.stdout.as_str())
+}
+
+fn err52(result: &ProcOut): String {
+    strip_cr(result.stderr.as_str())
+}
+
+fn both52(result: &ProcOut): String {
+    format("{}{}", out52(result), err52(result))
+}
+
+fn run52(carrot: str, args: &List<String>, envs: &List<String>): ProcOut {
+    run_command(carrot, args, "", envs, "", 1800)
+}
+
+/// `check_testing_features`: end-to-end black-box tests for the testing enhancements (#1217-#1236).
+fn check_testing_features(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit52(root.as_str())
+    let mut checker = Checker.new()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let no_envs = List<String>.new()
+
+    // 1. Tags, --tag, --exclude-tag, #[only] + --ci (#1221)
+    {
+        let tags_file = format("{}/tags.ct", work_path)
+        let tags_src: str = embed("programs/tf_tags.txt")
+        write_text(tags_file.as_str(), tags_src)
+        let r = run52(
+            carrot.as_str(),
+            &List<String>.from(["test".to_string(), tags_file.clone(), "--tag".to_string(), "fast".to_string()]),
+            &no_envs,
+        )
+        checker.check(
+            r.code == Option.Some(0) && out52(&r).contains("1 passed, 0 failed, 1 filtered out"),
+            format("tags --tag fast: {}", head_text(both52(&r).as_str(), 400)).as_str(),
+        )
+        let r2 = run52(
+            carrot.as_str(),
+            &List<String>.from(
+                ["test".to_string(), tags_file, "--exclude-tag".to_string(), "slow".to_string()],
+            ),
+            &no_envs,
+        )
+        checker.check(
+            r2.code == Option.Some(0) && out52(&r2).contains("1 passed, 0 failed, 1 filtered out"),
+            format("tags --exclude-tag slow: {}", head_text(both52(&r2).as_str(), 400)).as_str(),
+        )
+
+        let only_file = format("{}/only.ct", work_path)
+        let only_src: str = embed("programs/tf_only.txt")
+        write_text(only_file.as_str(), only_src)
+        let r3 = run52(carrot.as_str(), &List<String>.from(["test".to_string(), only_file.clone()]), &no_envs)
+        checker.check(
+            r3.code == Option.Some(0) && out52(&r3).contains("1 passed, 0 failed, 1 filtered out"),
+            format("only: {}", head_text(both52(&r3).as_str(), 400)).as_str(),
+        )
+        let r4 = run52(
+            carrot.as_str(),
+            &List<String>.from(["test".to_string(), only_file, "--ci".to_string()]),
+            &no_envs,
+        )
+        checker.check(
+            r4.code == Option.Some(1) && err52(&r4).contains("#[only]"),
+            format("only --ci: {}", head_text(both52(&r4).as_str(), 400)).as_str(),
+        )
+    }
+
+    // 2. --sequential, --fail-fast, --shuffle, --seed (#1222, #1227)
+    {
+        let sched_file = format("{}/sched.ct", work_path)
+        let sched_src: str = embed("programs/tf_sched.txt")
+        write_text(sched_file.as_str(), sched_src)
+        let r = run52(
+            carrot.as_str(),
+            &List<String>.from(
+                ["test".to_string(), sched_file, "--sequential".to_string(), "--fail-fast=1".to_string()],
+            ),
+            &no_envs,
+        )
+        checker.check(
+            r.code == Option.Some(1) && out52(&r).contains("1 failed") && out52(&r).contains("2 not run"),
+            format("sequential fail-fast: {}", head_text(both52(&r).as_str(), 400)).as_str(),
+        )
+
+        let seed_file = format("{}/seed.ct", work_path)
+        let seed_src: str = embed("programs/tf_seed.txt")
+        write_text(seed_file.as_str(), seed_src)
+        let r2 = run52(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "test".to_string(),
+                    seed_file,
+                    "--seed".to_string(),
+                    "12345".to_string(),
+                    "--shuffle=42".to_string(),
+                ],
+            ),
+            &no_envs,
+        )
+        checker.check(
+            r2.code == Option.Some(0) && out52(&r2).contains("1 passed, 0 failed"),
+            format("seed/shuffle: {}", head_text(both52(&r2).as_str(), 400)).as_str(),
+        )
+    }
+
+    // 3. Runtime skips, assumptions, #[only_if], #[pass_env], --short, --fail-on-skip (#1230)
+    {
+        let skip_file = format("{}/skips.ct", work_path)
+        let skips_src: str = embed("programs/tf_skips.txt")
+        write_text(skip_file.as_str(), skips_src)
+        let r = run52(
+            carrot.as_str(),
+            &List<String>.from(["test".to_string(), skip_file.clone(), "--short".to_string()]),
+            &no_envs,
+        )
+        checker.check(
+            r.code == Option.Some(0) && out52(&r).contains("0 passed, 0 failed, 4 skipped"),
+            format("--short: {}", head_text(both52(&r).as_str(), 400)).as_str(),
+        )
+        let r2 = run52(
+            carrot.as_str(),
+            &List<String>.from(
+                ["test".to_string(), skip_file.clone(), "--short".to_string(), "--fail-on-skip".to_string()],
+            ),
+            &no_envs,
+        )
+        checker.check(
+            r2.code == Option.Some(1),
+            format("--fail-on-skip exited {}: {}", code52(r2.code), head_text(both52(&r2).as_str(), 400)).as_str(),
+        )
+        let envs = List<String>.from(["CARROT_FEATURE_FLAG=yes".to_string()])
+        let r3 = run52(carrot.as_str(), &List<String>.from(["test".to_string(), skip_file]), &envs)
+        checker.check(
+            r3.code == Option.Some(0) && out52(&r3).contains("2 passed, 0 failed, 2 skipped"),
+            format("env-gated with flag: {}", head_text(both52(&r3).as_str(), 400)).as_str(),
+        )
+    }
+
+    // 4. #[cases_from("...")] (#1219) and #[files("...")] (#1234)
+    {
+        let data_pkg = format("{}/datapkg", work_path)
+        let _ = fs.create_dir_all(format("{}/src", data_pkg).as_str())
+        let _ = fs.create_dir_all(format("{}/testdata", data_pkg).as_str())
+        write_text(format("{}/carrot.toml", data_pkg).as_str(), "[package]\nname = \"datapkg\"\nversion = \"0.1.0\"\n")
+        write_text(format("{}/cases.json", data_pkg).as_str(), "[[1, 2, 3], [4, 5, 9]]")
+        write_text(format("{}/testdata/a.in", data_pkg).as_str(), "hello")
+        write_text(format("{}/testdata/b.in", data_pkg).as_str(), "world")
+        let datapkg_main: str = embed("programs/tf_datapkg_main.txt")
+        write_text(format("{}/src/main.ct", data_pkg).as_str(), datapkg_main)
+        let r = run52(carrot.as_str(), &List<String>.from(["test".to_string(), data_pkg]), &no_envs)
+        checker.check(
+            r.code == Option.Some(0) && out52(&r).contains("4 passed, 0 failed"),
+            format("cases_from/files: {}", head_text(both52(&r).as_str(), 400)).as_str(),
+        )
+    }
+
+    // 5. Doc test `// Output:` and `// Unordered output:` (#1235)
+    {
+        let doc_file = format("{}/docout.ct", work_path)
+        let doc_src: str = embed("programs/tf_docout.txt")
+        write_text(doc_file.as_str(), doc_src)
+        let r = run52(
+            carrot.as_str(),
+            &List<String>.from(["test".to_string(), doc_file, "--doc".to_string()]),
+            &no_envs,
+        )
+        checker.check(
+            r.code == Option.Some(0) && out52(&r).contains("2 passed, 0 failed"),
+            format("doc output: {}", head_text(both52(&r).as_str(), 400)).as_str(),
+        )
+    }
+
+    // 6. `carrot fmt` handles `#[...]` on `test` and `group "name" { ... }` (#1217, #1228)
+    {
+        let fmt_file = format("{}/fmt_test.ct", work_path)
+        let fmt_src: str = embed("programs/tf_fmtfile.txt")
+        write_text(fmt_file.as_str(), fmt_src)
+        let r = run52(
+            carrot.as_str(),
+            &List<String>.from(["fmt".to_string(), "--check".to_string(), fmt_file]),
+            &no_envs,
+        )
+        checker.check(
+            r.code == Option.Some(0),
+            format("carrot fmt --check failed:\n{}", head_text(both52(&r).as_str(), 400)).as_str(),
+        )
+    }
+
+    // 7. TOML `#[cases_from("cases.toml")]` (#1219) and `List<u8>` in `#[files]` (#1234)
+    {
+        write_text(
+            format("{}/cases.toml", work_path).as_str(),
+            "[[cases]]\nname = \"small\"\na = 2\nb = 3\nwant = 5\n\n[[cases]]\nname = \"zero\"\na = 0\nb = 9\nwant = 9\n",
+        )
+        let mut raw_bytes = List<u8>.new()
+        raw_bytes.push(1)
+        raw_bytes.push(2)
+        raw_bytes.push(255)
+        raw_bytes.push(0)
+        write_bytes(format("{}/raw.bin", work_path).as_str(), raw_bytes.as_slice())
+        let toml_bin = format("{}/toml_and_bytes.ct", work_path)
+        let toml_bin_src: str = embed("programs/tf_toml_bin.txt")
+        write_text(toml_bin.as_str(), toml_bin_src)
+        let r = run52(carrot.as_str(), &List<String>.from(["test".to_string(), toml_bin]), &no_envs)
+        checker.check(
+            r.code == Option.Some(0) && out52(&r).contains("3 passed, 0 failed"),
+            format("toml cases/files bytes: {}", head_text(both52(&r).as_str(), 400)).as_str(),
+        )
+    }
+
+    // 8. `[test]` in `carrot.toml` + `#[only_if(feature: ...)]` (#1221, #1227, #1230)
+    {
+        let cfg_pkg = format("{}/cfg_pkg", work_path)
+        let _ = fs.create_dir_all(format("{}/src", cfg_pkg).as_str())
+        let cfg_toml: str = embed("programs/tf_cfg_toml.txt")
+        write_text(format("{}/carrot.toml", cfg_pkg).as_str(), cfg_toml)
+        let cfg_main: str = embed("programs/tf_cfg_main.txt")
+        write_text(format("{}/src/main.ct", cfg_pkg).as_str(), cfg_main)
+        let r = run52(carrot.as_str(), &List<String>.from(["test".to_string(), cfg_pkg.clone()]), &no_envs)
+        checker.check(
+            r.code == Option.Some(0) && out52(&r).contains("2 passed, 0 failed"),
+            format("[test] config: {}", head_text(both52(&r).as_str(), 400)).as_str(),
+        )
+        checker.check(
+            out52(&r).contains("1 skipped"),
+            format("expected feature-gated test to be skipped:\n{}", out52(&r)).as_str(),
+        )
+        checker.check(
+            err52(&r).contains("did you mean `unit`"),
+            format("expected tag typo warning:\n{}", err52(&r)).as_str(),
+        )
+        let r2 = run52(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "test".to_string(),
+                    cfg_pkg,
+                    "--features".to_string(),
+                    "extra".to_string(),
+                    "--tag".to_string(),
+                    "slow".to_string(),
+                ],
+            ),
+            &no_envs,
+        )
+        checker.check(
+            r2.code == Option.Some(0) && out52(&r2).contains("1 passed, 0 failed"),
+            format("[test] config with features: {}", head_text(both52(&r2).as_str(), 400)).as_str(),
+        )
+    }
+
+    // 9. `#[before_all]` / `#[after_all]` process hooks (#1231)
+    {
+        let hooks_file = format("{}/suite_hooks.ct", work_path)
+        let hooks_src: str = embed("programs/tf_hooks.txt")
+        write_text(hooks_file.as_str(), hooks_src)
+        let r = run52(carrot.as_str(), &List<String>.from(["test".to_string(), hooks_file]), &no_envs)
+        checker.check(
+            r.code == Option.Some(0) && out52(&r).contains("1 passed, 0 failed"),
+            format("suite hooks: {}", head_text(both52(&r).as_str(), 400)).as_str(),
+        )
+    }
+
+    // 10. Subtest JSON events & JUnit XML nested testcases (#1229)
+    {
+        let sub_file = format("{}/subtests_report.ct", work_path)
+        let sub_src: str = embed("programs/tf_subtests.txt")
+        // The Python original's fixture uses `(mut t: TestContext)`, which edition 2027 rejects
+        // (BP1, main's reference-parameters change) — the Python check fails there on current main.
+        // The port carries the corrected spelling so the behavior is actually verified.
+        write_text(sub_file.as_str(), sub_src.replace("(mut t: TestContext)", "(t: &mut TestContext)").as_str())
+        let junit_out = format("{}/subtests.xml", work_path)
+        let r = run52(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "test".to_string(),
+                    sub_file,
+                    "--format".to_string(),
+                    "json".to_string(),
+                    "--junit".to_string(),
+                    junit_out.clone(),
+                ],
+            ),
+            &no_envs,
+        )
+        checker.check(r.code == Option.Some(1), format("subtests: exited {}, expected 1", code52(r.code)).as_str())
+        let stdout_text = out52(&r)
+        checker.check(
+            stdout_text.contains("\"event\":\"subtest_passed\"") && stdout_text.contains("\"subtest\":\"ok_child\""),
+            format("subtest_passed event missing:\n{}", stdout_text).as_str(),
+        )
+        checker.check(
+            stdout_text.contains("\"event\":\"subtest_failed\"") && stdout_text.contains("\"subtest\":\"bad_child\""),
+            format("subtest_failed event missing:\n{}", stdout_text).as_str(),
+        )
+        let xml_text = read_text(junit_out.as_str())
+        checker.check(
+            xml_text.contains("name=\"parent/ok_child\"") && xml_text.contains("name=\"parent/bad_child\""),
+            format("JUnit nested testcases missing:\n{}", xml_text).as_str(),
+        )
+    }
+
+    // 11. Doc-test `--update-golden` rewrites `/// // Output:` in place (#1235)
+    {
+        let upd_doc = format("{}/update_doc.ct", work_path)
+        let upd_src: str = embed("programs/tf_update_doc.txt")
+        write_text(upd_doc.as_str(), upd_src)
+        let r = run52(
+            carrot.as_str(),
+            &List<String>.from(
+                ["test".to_string(), upd_doc.clone(), "--doc".to_string(), "--update-golden".to_string()],
+            ),
+            &no_envs,
+        )
+        checker.check(
+            r.code == Option.Some(0) && out52(&r).contains("1 passed, 0 failed"),
+            format("doc update-golden: {}", head_text(both52(&r).as_str(), 400)).as_str(),
+        )
+        checker.check(
+            read_text(upd_doc.as_str()).contains("// fresh"),
+            "doc update-golden did not rewrite the output comment",
+        )
+        let r2 = run52(
+            carrot.as_str(),
+            &List<String>.from(["test".to_string(), upd_doc, "--doc".to_string()]),
+            &no_envs,
+        )
+        checker.check(
+            r2.code == Option.Some(0) && out52(&r2).contains("1 passed, 0 failed"),
+            format("doc after update: {}", head_text(both52(&r2).as_str(), 400)).as_str(),
+        )
+    }
+
+    // 12. Property shrinking + regression file (#1223)
+    {
+        let prop_shrink = format("{}/prop_shrink.ct", work_path)
+        let prop_src: str = embed("programs/tf_prop.txt")
+        write_text(prop_shrink.as_str(), prop_src)
+        let r = run52(
+            carrot.as_str(),
+            &List<String>.from(["test".to_string(), prop_shrink, "--seed".to_string(), "42".to_string()]),
+            &no_envs,
+        )
+        checker.check(
+            r.code == Option.Some(1),
+            format("property shrink exited {}: {}", code52(r.code), head_text(both52(&r).as_str(), 400)).as_str(),
+        )
+        let combined = both52(&r)
+        checker.check(
+            combined.contains("n=10"),
+            format("expected counterexample shrunk to n=10:\n{}", combined).as_str(),
+        )
+        let reg_file = format("{}/regressions/shrinks_to_10.txt", work_path)
+        checker.check(
+            is_file(reg_file.as_str()) && read_text(reg_file.as_str()).trim().len() > 0,
+            "expected regression seed saved",
+        )
+    }
+
+    if !checker.problems.is_empty() {
+        for problem in checker.problems.iter() {
+            eprintln("FAIL: {}", problem)
+        }
+        return 1
+    }
+    println("Checked all testing enhancements (#1217-#1236)")
+    println("No problems.")
+    0
+}

@@ -1,0 +1,11 @@
+#[cases_from("cases.toml")]
+test "toml add" (a: i32, b: i32, want: i32) {
+    assert_eq(a + b, want)?
+}
+
+#[files("*.bin")]
+test "binary fixture" (data: List<u8>) {
+    assert_eq(data.len(), 4)?
+    assert_eq(data[0], 1 as u8)?
+    assert_eq(data[2], 255 as u8)?
+}

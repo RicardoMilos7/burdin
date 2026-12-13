@@ -1,0 +1,7 @@
+#[tag("a")]
+group "g" {
+    #[ignore("later")]
+    test "t" {
+        assert(true)?
+    }
+}

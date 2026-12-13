@@ -1,0 +1,12 @@
+use std.path.Path
+
+#[cases_from("cases.json")]
+test "from json" (a: i32, b: i32, want: i32) {
+    assert_eq(a + b, want)?
+}
+
+#[files("testdata/*.in")]
+test "from files" (p: Path, content: String) {
+    assert(content.len() == 5)?
+    assert(p.as_str().ends_with(".in"))?
+}

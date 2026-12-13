@@ -1,0 +1,4 @@
+#[property(cases: 50)]
+test "shrinks to 10" (n: u64) {
+    assert(n < 10)?
+}
