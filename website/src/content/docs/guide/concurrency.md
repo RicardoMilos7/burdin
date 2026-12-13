@@ -145,9 +145,53 @@ Each task adds its own amount under the lock, so the final total is the same on 
 
 ## Threads for blocking work
 
-A task must not block its worker thread for long, because the other tasks on that worker wait. For a call that blocks,
-such as a long read from a device, start an operating-system thread with `thread.spawn`. It has the same closure rules as a
-task, and it returns a handle with `join()`.
+A task must not block its worker thread for long, because the other tasks on that worker wait. For work that blocks,
+such as heavy file I/O or a long system call, use `std.thread`:
+
+- `thread.spawn` starts one operating-system thread and returns a `Thread<T>` handle.
+- `thread.scope` runs scoped operating-system threads that may borrow locals from the surrounding function, joining all
+  of them before returning.
+- `thread.pool(workers)` creates a persistent `ThreadPool` of OS worker threads that can be reused across phases with
+  `submit`, `scope`, `map`, and `for_each`. `map` and `for_each` dynamically claim items across workers so uneven
+  workloads load-balance, and `map` returns results in input order.
+- `thread.available_parallelism()` returns the number of logical processors available to the process, and
+  `task.workers()` returns the task scheduler's effective worker count.
+
+```carrot
+fn main() {
+    let pool = thread.pool(thread.available_parallelism())
+    let mut nums = List<i32>.new()
+    for i in 1..5 {
+        nums.push(i)
+    }
+    let squares = pool.map(&nums, |n| *n * *n)
+    println("squares: {squares[0]}, {squares[3]}")
+
+    let mut left = 0
+    let mut right = 0
+    thread.scope(|s| {
+        s.spawn(|| { left = 10 })
+        s.spawn(|| { right = 32 })
+    })
+    println("scoped thread sum: {left + right}")
+}
+```
+
+Both `JoinHandle<T>` and `Thread<T>` also support non-blocking and timed joins: `try_join()` returns `Option.Some(v)`
+if the task or thread has already finished or `Option.None` while leaving the handle usable, and
+`join_timeout(duration)` waits up to a monotonic deadline before returning `Option.None`. Inside a task,
+`JoinHandle.join_timeout` parks the task on the reactor's timer; `Thread.join_timeout` blocks the calling OS thread
+until completion or timeout.
+
+```carrot
+fn main() {
+    let mut handle = task.spawn(|| 6 * 7)
+    match handle.join_timeout(time.Duration.from_secs(1)) {
+        Option.Some(v) => println("answer {v}"),
+        Option.None => println("still running"),
+    }
+}
+```
 
 ## Parallel iteration
 

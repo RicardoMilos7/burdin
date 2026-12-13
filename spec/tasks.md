@@ -2,8 +2,10 @@
 
 Milestone 2.1 (issue #198) adds tasks: closures that run concurrently with the code that started them, on a pool of
 worker threads that Carrot schedules itself. This page is the exact behavior and the decisions behind it; the tests
-are `tests/s2_tasks/`. Rule IDs are TK1-TK12. The surface is `std.task` (`task.spawn`, `task.yield`, `task.scope`,
-`task.set_workers`, `task.JoinHandle`, `task.Scope`) and `std.thread` (`thread.spawn`, `thread.Thread`).
+are `tests/s2_tasks/`. Rule IDs are TK1-TK14. The surface is `std.task` (`task.spawn`, `task.yield`, `task.scope`,
+`task.set_workers`, `task.workers`, `task.JoinHandle`, `task.Scope`) and `std.thread` (`thread.spawn`, `thread.scope`,
+`thread.pool`, `thread.available_parallelism`, `thread.yield_now`, `thread.Thread`, `thread.Scope`,
+`thread.ThreadPool`, `thread.PoolScope`).
 
 ```
 let h = task.spawn(|| compute(data))        // data is moved into the task
@@ -82,16 +84,26 @@ size is fixed in this milestone; a per-task option is deferred.
 * `JoinHandle<T>` is a type with a destructor. Dropping a handle that was not joined *detaches* the task: it keeps
   running, and when it finishes its result is dropped (not stored). The record is freed by whichever of the handle and
   the scheduler lets go last, tracked by a count.
-* `is_finished(self): bool` reports whether the task has finished, without waiting.
+* `is_finished(&self): bool` reports whether the task has finished, without waiting.
+* `try_join(&mut self): Option<T>` returns `Option.Some(v)` if the task has already finished, or `Option.None` if it is
+  still running. When `Option.None` is returned the handle stays usable for subsequent `try_join`, `join_timeout`, or
+  `join` calls. Calling `try_join`, `join_timeout`, or `join` on a handle that was already joined panics with
+  `task: already joined` (issue #1428).
+* `join_timeout(&mut self, timeout: Duration): Option<T>` waits up to `timeout` on the **monotonic clock** (`Instant` /
+  `__clock(1)`), returning `Option.Some(v)` if the task finishes in time or `Option.None` on timeout (leaving the handle
+  usable). Inside a task it parks the task on the reactor's timer so its worker can run other tasks; on an OS thread it
+  blocks the thread on the scheduler's condition variable (issue #1428).
 * `join` called from a task parks that task and lets its worker run others; called from any other thread (the main
   thread, a `thread.spawn` thread) it blocks the thread on a condition variable.
 
 ## TK5. The scheduler (issues #201, #301-#304)
 
-* **Workers.** The pool starts on the first call of `task.spawn` or `task.scope`: one worker thread per processor,
-  at least two and at most 64. `task.set_workers(n)` sets the number before that; it panics with `set_workers: the
-  scheduler is already running` afterward and with `set_workers: at least one worker is needed` for zero. The workers
-  are never stopped (TK10).
+* **Workers.** The pool starts on the first call of `task.spawn` or `task.scope`: one worker thread per logical
+  processor (`__cpu_count()`), clamped to `[2, 64]`. `task.set_workers(n)` sets the number before that; it panics with
+  `set_workers: the scheduler is already running` afterward and with `set_workers: at least one worker is needed` for
+  zero. `task.workers(): usize` returns the effective worker count (the configured value if `set_workers` was called,
+  otherwise the clamped default) without starting the scheduler, so `set_workers` may still be called afterward (issue
+  #1424). The workers are never stopped (TK10).
 * **Queues.** Each worker has a first-in first-out queue of ready tasks with its own lock, and there is one shared
   queue. A task started by a worker goes to that worker's queue; a task started by any other thread goes to the shared
   queue; a task that yields goes to the shared queue, behind every task already waiting there, so yielding hands the
@@ -167,17 +179,27 @@ stopped in the middle would leave its captured values and any state it was chang
 the panic to the joiner would make `join` return a `Result` and every caller handle a case that means "the program has a
 bug". A single rule (a panic aborts the process) is the rule everywhere else in the language.
 
-## TK9. Threads (issue #405)
+## TK9. Threads (issues #405, #1424, #1428)
 
-`thread.spawn<T, F: FnOnce(): T>(own f: F): Thread<T>` runs the closure on a new operating-system thread with the
-system's default stack. `Thread<T>` has `join(own self): T` (blocks the calling thread), `is_finished(self): bool`, and
-drops like `JoinHandle`: dropping an unjoined handle detaches the thread. `thread.yield_now()` gives up the time
-slice. A thread is for work that blocks its thread (a long system call); a task is for everything else. A task that
-joins a thread keeps its worker blocked until the thread is done.
+`thread.spawn<T: Send, F: FnOnce(): T + Send>(own f: F): Thread<T>` runs the closure on a new operating-system thread
+with the system's default stack. `Thread<T>` has `join(own self): T` (blocks the calling thread),
+`try_join(&mut self): Option<T>`, `join_timeout(&mut self, timeout: Duration): Option<T>` (measured on the monotonic
+clock; leaves the handle usable on `Option.None`; panics with `thread: already joined` if already joined),
+`is_finished(&self): bool`, and drops like `JoinHandle`: dropping an unjoined handle detaches the thread.
+`thread.yield_now()` gives up the time slice.
+
+`thread.available_parallelism(): usize` returns the raw **logical** processor count reported by the OS (`sysconf` on
+Unix, `GetActiveProcessorCount` on Windows), at least 1 and uncapped. Use it to size OS thread pools; use
+`task.workers()` for the task scheduler's clamped worker count.
+
+A thread is for work that blocks its thread (a long system call); a task is for everything else. A task that calls
+`join` or `join_timeout` on a `Thread<T>` blocks its worker thread until the OS thread finishes or the timeout expires
+(a timeout bounds how long the worker is pinned).
 
 Thread-local storage is not a language feature in this milestone; the runtime uses one thread-local slot for the
 scheduler and none is exposed. A thread that calls `task.spawn` starts the pool like any other caller and its tasks go
-to the shared queue.
+to the shared queue. A plain OS thread may also send and receive on a `Channel<T>`: waiting blocks the OS thread on
+the scheduler's condition variable (which starts the task scheduler if not already running).
 
 ## TK10. Shutdown
 
@@ -210,6 +232,55 @@ The decision order was deliberate: `Send` is derived from field types, and the t
   helper pool (`spec/io.md`, IO1-IO7). Standard-input reads and `thread.spawn` joins still block the worker that made
   them.
 
+## TK13. Scoped OS threads (decision & implementation, issue #1426)
+
+```
+fn thread.scope<R, F: FnMut(Scope): R>(own f: F): R
+thread.Scope { fn spawn<F: FnMut(): () + Send>(&self, own f: F) }
+```
+
+`thread.scope` is the OS-thread counterpart to `task.scope` (TK7). It creates a scope state with a pending-thread
+counter, calls `f` with a `thread.Scope`, and blocks until every OS thread started through `s.spawn` has finished
+before returning what `f` returned.
+
+The exclusivity checker applies the exact same TK7 rules to `std.thread.Scope.spawn`:
+
+1. Loans taken by `s.spawn` stay live until the end of the scope body (conflicting accesses are E0111).
+2. A spawned thread may borrow only places that outlive the scope body; borrowing a local of the body is E0171.
+3. Mutably borrowing inside a loop is E0111; shared reads are allowed.
+4. A borrowing closure must be written inline at the `s.spawn` call (a named borrowing closure is E0171).
+
+Results and panics follow thread semantics (TK8, TK9): a panic in a scoped thread aborts the process.
+
+## TK14. Persistent OS thread pool (issue #1425)
+
+```
+fn thread.pool(workers: usize): ThreadPool
+ThreadPool {
+    fn new(workers: usize): ThreadPool
+    fn workers(&self): usize
+    fn submit<T: Send, F: FnOnce(): T + Send>(&self, own f: F): Thread<T>
+    fn scope<R, F: FnMut(PoolScope): R>(&self, own f: F): R
+    fn map<T: Sync, U: Send, F: Fn(&T): U + Send + Sync>(&self, items: &List<T>, f: F): List<U>
+    fn for_each<T: Sync, F: Fn(&T) + Send + Sync>(&self, items: &List<T>, f: F)
+    fn shutdown(own self)
+}
+PoolScope { fn spawn<F: FnMut(): () + Send>(&self, own f: F) }
+```
+
+`ThreadPool` spawns `workers` persistent OS threads once (panicking with `ThreadPool: at least one worker is needed`
+for zero) and reuses them across phases of blocking or syscall-heavy work without starting the task scheduler. Jobs
+are queued behind the pool's own mutex and condition variable (`__cond_signal` wakes one idle worker).
+
+* `submit` enqueues an owned `FnOnce` job and returns a `Thread<T>` handle (`join`, `try_join`, `join_timeout`,
+  `is_finished`, detach-on-drop).
+* `scope` runs a borrowing phase on the pool's persistent workers; `std.thread.PoolScope.spawn` is checked by the same
+  TK7/TK13 borrow rules, and `scope` waits for all submitted jobs before returning.
+* `map` and `for_each` dynamically claim item indices through an `AtomicUsize` ticket across up to `min(workers, len)`
+  worker jobs so uneven per-item costs load-balance; `map` returns results in input order.
+* `shutdown` (and `Drop`) closes the queue, waits for all queued jobs to finish and every worker thread to exit, and
+  frees all pool resources.
+
 ## Tests
 
 | Rule | Tests |
@@ -223,6 +294,8 @@ The decision order was deliberate: `Send` is derived from field types, and the t
 | TK9 | `s2_tasks/unit/src/thread_spawn`, `std/src/thread.ct`, `s2_tasks/detach_and_drop` |
 | TK10 | `s2_tasks/exit_with_running_tasks` |
 | TK12 | `s2_tasks/detach_and_drop` (leak check) |
+| TK13 | `std/src/thread.ct`, `s2_tasks/thread_scope_borrow_local`, `s2_tasks/thread_scope_conflict_write`, `s2_tasks/thread_scope_conflict_loop` |
+| TK14 | `std/src/thread.ct`, `s2_tasks/pool_scope_borrow_local`, `s2_tasks/pool_scope_conflict_write` |
 
 ## Known limits
 

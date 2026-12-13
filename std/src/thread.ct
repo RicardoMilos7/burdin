@@ -1,4 +1,4 @@
-// OS threads (spec/tasks.md, TK9).
+// OS threads, scoped OS threads, and persistent OS thread pools (spec/tasks.md, TK9, TK13, TK14).
 //
 // A thread is a closure that runs on a thread of the operating system with its own stack. Unlike a task, it is not
 // scheduled by Carrot: it runs in parallel with the code that started it until it returns. Use a thread for work that
@@ -6,8 +6,12 @@
 //
 // The record shared by the thread and its handle is a `repr(C)` struct behind `CPtr`, like the scheduler's.
 
+use atomic.AtomicUsize
+use channel.Channel
 use marker.{Send, Sync}
 use option.take
+use task.cond_wait_timeout
+use time.Duration
 
 /// The state shared by a running thread and its handle. `lock` guards every field after it; `done_cv` wakes the thread
 /// that is joining.
@@ -23,8 +27,59 @@ priv struct ThreadState repr(C) {
     refs: usize,
 }
 
-/// The handle of a thread started by `spawn`. `join` waits for the thread and returns its result. Dropping the handle
-/// detaches the thread: it keeps running and its result is dropped.
+/// Writes `Option.None` byte-by-byte into uninitialized memory at `slot`, avoiding a drop of garbage bytes.
+priv fn init_none<T>(slot: CPtr<Option<T>>) {
+    unsafe {
+        let empty: Option<T> = Option.None
+        let src = (&empty) as CPtr<u8>
+        let dst = slot as CPtr<u8>
+        let mut i: usize = 0
+        while i < Option<T>.size() {
+            *(dst + i) = *(src + i)
+            i = i + 1
+        }
+    }
+}
+
+/// Allocates and initializes a `ThreadState` record followed by an `Option<T>` result slot.
+priv fn new_thread_state<T>(): CPtr<ThreadState> {
+    unsafe {
+        let st = __alloc(ThreadState.size() + Option<T>.size(), 8) as CPtr<ThreadState>
+        (*st).lock = __mutex_new()
+        (*st).done_cv = __cond_new()
+        (*st).done = 0
+        (*st).stored = 0
+        (*st).detached = 0
+        (*st).refs = 2
+        let slot = ((st as CPtr<u8>) + ThreadState.size()) as CPtr<Option<T>>
+        init_none(slot)
+        st
+    }
+}
+
+/// Stores `value` into the result slot (unless detached), marks the state done, wakes joiners, and frees the record
+/// if the handle was already dropped.
+priv fn finish_thread_state<T>(st: CPtr<ThreadState>, value: T) {
+    unsafe {
+        let slot = ((st as CPtr<u8>) + ThreadState.size()) as CPtr<Option<T>>
+        __mutex_lock((*st).lock)
+        if (*st).detached == 0 {
+            *slot = Option.Some(value)
+            (*st).stored = 1
+        }
+        (*st).done = 1
+        (*st).refs = (*st).refs - 1
+        let last = (*st).refs == 0
+        __cond_broadcast((*st).done_cv)
+        __mutex_unlock((*st).lock)
+        if last {
+            free_thread_state(st)
+        }
+    }
+}
+
+/// The handle of a thread started by `spawn` or a job submitted to a `ThreadPool`. `join` waits for completion and
+/// returns its result. Dropping the handle detaches the thread or job: it keeps running and its result is dropped.
 ///
 /// ```
 /// let handle = thread.spawn(|| String.from("hi"))
@@ -44,41 +99,10 @@ struct Thread<T> {
 /// ```
 fn spawn<T: Send, F: FnOnce(): T + Send>(f: F): Thread<T> {
     unsafe {
-        let st = __alloc(ThreadState.size() + Option<T>.size(), 8) as CPtr<ThreadState>
-        (*st).lock = __mutex_new()
-        (*st).done_cv = __cond_new()
-        (*st).done = 0
-        (*st).stored = 0
-        (*st).detached = 0
-        (*st).refs = 2
-        // The result slot holds `None` until the thread stores its value. It is written byte by byte from a real
-        // `None`, because assigning through a raw pointer would first drop whatever the memory held.
-        let slot = ((st as CPtr<u8>) + ThreadState.size()) as CPtr<Option<T>>
-        let empty: Option<T> = Option.None
-        let src = (&empty) as CPtr<u8>
-        let dst = slot as CPtr<u8>
-        let mut i: usize = 0
-        while i < Option<T>.size() {
-            *(dst + i) = *(src + i)
-            i = i + 1
-        }
+        let st = new_thread_state<T>()
         __thread_start(|| {
-            unsafe {
-                let value: T = call_once(f)
-                __mutex_lock((*st).lock)
-                if (*st).detached == 0 {
-                    *slot = Option.Some(value)
-                    (*st).stored = 1
-                }
-                (*st).done = 1
-                (*st).refs = (*st).refs - 1
-                let last = (*st).refs == 0
-                __cond_broadcast((*st).done_cv)
-                __mutex_unlock((*st).lock)
-                if last {
-                    free_thread_state(st)
-                }
-            }
+            let value: T = call_once(f)
+            finish_thread_state(st, value)
         })
         Thread { state: st as CPtr<u8>, joined: false }
     }
@@ -100,6 +124,16 @@ priv fn free_thread_state(st: CPtr<ThreadState>) {
     }
 }
 
+/// Returns the number of logical processors available to the process (at least 1, uncapped). Use this to size
+/// operating-system thread pools; for the task scheduler's worker count, use `task.workers()`.
+///
+/// ```
+/// assert(thread.available_parallelism() >= 1)
+/// ```
+fn available_parallelism(): usize {
+    unsafe { __cpu_count() }
+}
+
 /// Gives up the rest of the calling thread's time slice.
 ///
 /// ```
@@ -113,13 +147,16 @@ fn yield_now() {
 
 Thread<T> {
     /// Waits for the thread to finish and returns what it returned. It blocks the calling thread, so a task that joins
-    /// a thread keeps its worker busy until the thread is done.
+    /// a thread keeps its worker busy until the thread is done. Panics if the handle was already joined.
     ///
     /// ```
     /// let handle = thread.spawn(|| 3 + 4)
     /// assert_eq(handle.join(), 7)
     /// ```
     fn join(self): T {
+        if self.joined {
+            panic("thread: already joined")
+        }
         let mut me = self
         unsafe {
             let st = me.state as CPtr<ThreadState>
@@ -143,6 +180,93 @@ Thread<T> {
         }
     }
 
+    /// Returns the thread's result if it has already finished, without waiting, or `Option.None` if it is still
+    /// running. When `Option.None` is returned, the handle remains usable for later `try_join`, `join_timeout`, or
+    /// `join` calls. Panics if the handle was already joined.
+    ///
+    /// ```
+    /// let mut h = thread.spawn(|| 13)
+    /// while !h.is_finished() {
+    ///     thread.yield_now()
+    /// }
+    /// assert_eq(h.try_join(), Option.Some(13))
+    /// ```
+    fn try_join(&mut self): Option<T> {
+        if self.joined {
+            panic("thread: already joined")
+        }
+        unsafe {
+            let st = self.state as CPtr<ThreadState>
+            let slot = (self.state + ThreadState.size()) as CPtr<Option<T>>
+            __mutex_lock((*st).lock)
+            if (*st).done == 0 {
+                __mutex_unlock((*st).lock)
+                return Option.None
+            }
+            let value = (*slot).take()
+            (*st).refs = (*st).refs - 1
+            let last = (*st).refs == 0
+            __mutex_unlock((*st).lock)
+            if last {
+                free_thread_state(st)
+            }
+            self.joined = true
+            match value {
+                Option.Some(v) => Option.Some(v),
+                Option.None => panic("thread: it finished without a result"),
+            }
+        }
+    }
+
+    /// Waits up to `timeout` (measured on the monotonic clock) for the thread to finish and returns its result, or
+    /// `Option.None` if the deadline passes first. When `Option.None` is returned, the handle remains usable for later
+    /// `try_join`, `join_timeout`, or `join` calls. Calling `join_timeout` from a task blocks that task's worker
+    /// thread until the thread finishes or the timeout expires. Panics if the handle was already joined.
+    ///
+    /// ```
+    /// let mut h = thread.spawn(|| 29)
+    /// assert_eq(h.join_timeout(time.Duration.from_secs(1)), Option.Some(29))
+    /// ```
+    fn join_timeout(&mut self, timeout: Duration): Option<T> {
+        if self.joined {
+            panic("thread: already joined")
+        }
+        unsafe {
+            let st = self.state as CPtr<ThreadState>
+            let slot = (self.state + ThreadState.size()) as CPtr<Option<T>>
+            __mutex_lock((*st).lock)
+            if (*st).done == 0 {
+                let nanos = timeout.as_nanos()
+                if nanos == 0 {
+                    __mutex_unlock((*st).lock)
+                    return Option.None
+                }
+                let now = __clock(1) as u64
+                let deadline = if u64.MAX - now < nanos { u64.MAX } else { now + nanos }
+                while (*st).done == 0 {
+                    let cur = __clock(1) as u64
+                    if cur >= deadline {
+                        __mutex_unlock((*st).lock)
+                        return Option.None
+                    }
+                    cond_wait_timeout((*st).done_cv, (*st).lock, deadline - cur)
+                }
+            }
+            let value = (*slot).take()
+            (*st).refs = (*st).refs - 1
+            let last = (*st).refs == 0
+            __mutex_unlock((*st).lock)
+            if last {
+                free_thread_state(st)
+            }
+            self.joined = true
+            match value {
+                Option.Some(v) => Option.Some(v),
+                Option.None => panic("thread: it finished without a result"),
+            }
+        }
+    }
+
     /// Whether the thread has finished.
     ///
     /// ```
@@ -153,6 +277,9 @@ Thread<T> {
     /// assert_eq(h.join(), 7)
     /// ```
     fn is_finished(&self): bool {
+        if self.joined {
+            return true
+        }
         unsafe {
             let st = self.state as CPtr<ThreadState>
             __mutex_lock((*st).lock)
@@ -192,6 +319,515 @@ Thread<T> : Drop {
     }
 }
 
+// ---- scoped OS threads (spec/tasks.md, TK13) --------------------------------------------------------------------
+
+/// The state of a `thread.scope` or `ThreadPool.scope`: how many spawned threads/jobs have not finished yet.
+priv struct ScopeState repr(C) {
+    lock: CPtr<u8>,
+    done_cv: CPtr<u8>,
+    pending: usize,
+}
+
+priv fn new_scope_state(): CPtr<ScopeState> {
+    unsafe {
+        let st = __alloc(ScopeState.size(), 8) as CPtr<ScopeState>
+        (*st).lock = __mutex_new()
+        (*st).done_cv = __cond_new()
+        (*st).pending = 0
+        st
+    }
+}
+
+priv fn wait_and_free_scope_state(st: CPtr<ScopeState>) {
+    unsafe {
+        __mutex_lock((*st).lock)
+        while (*st).pending > 0 {
+            __cond_wait((*st).done_cv, (*st).lock)
+        }
+        __mutex_unlock((*st).lock)
+        __mutex_free((*st).lock)
+        __cond_free((*st).done_cv)
+        __dealloc(st as CPtr<u8>, ScopeState.size(), 8)
+    }
+}
+
+/// The handle `thread.scope` gives its body. `spawn` starts an operating-system thread that may borrow places of the
+/// code around the scope, and `thread.scope` does not return until every thread started through the handle has
+/// finished (spec/tasks.md, TK13).
+///
+/// ```
+/// let base = 10
+/// let total = thread.scope(|s| {
+///     s.spawn(|| { assert(base > 0) })
+///     base + 1
+/// })
+/// assert_eq(total, 11)
+/// ```
+struct Scope {
+    state: CPtr<u8>,
+}
+
+/// Runs `f` with a handle for starting scoped operating-system threads, then waits for all of them. The threads may
+/// borrow what `f` may borrow, because they cannot outlive the scope; the compiler keeps what a thread borrows
+/// unavailable to the rest of `f` until `f` ends. Returns what `f` returns.
+///
+/// ```
+/// let mut a = 1
+/// let mut b = 2
+/// thread.scope(|s| {
+///     s.spawn(|| { a = a + 10 })
+///     s.spawn(|| { b = b + 20 })
+/// })
+/// assert_eq(a + b, 33)
+/// ```
+fn scope<R, F: FnMut(Scope): R>(f: F): R {
+    unsafe {
+        let st = new_scope_state()
+        let mut body = f
+        let result = body(Scope { state: st as CPtr<u8> })
+        wait_and_free_scope_state(st)
+        result
+    }
+}
+
+unsafe Scope : Send {}
+
+unsafe Scope : Sync {}
+
+Scope {
+    /// Starts an operating-system thread that runs `f`. Unlike `thread.spawn`, `f` may borrow: the scope waits for
+    /// the thread before returning, so the borrowed places outlive it.
+    ///
+    /// ```
+    /// let base = 5
+    /// thread.scope(|s| { s.spawn(|| { assert_eq(base, 5) }) })
+    /// ```
+    fn spawn<F: FnMut(): () + Send>(&self, f: F) {
+        unsafe {
+            let st = self.state as CPtr<ScopeState>
+            let owned = __closure_own(f)
+            __mutex_lock((*st).lock)
+            (*st).pending = (*st).pending + 1
+            __mutex_unlock((*st).lock)
+            __thread_start(|| {
+                let _ = call_once(owned)
+                unsafe {
+                    __mutex_lock((*st).lock)
+                    (*st).pending = (*st).pending - 1
+                    if (*st).pending == 0 {
+                        __cond_broadcast((*st).done_cv)
+                    }
+                    __mutex_unlock((*st).lock)
+                }
+            })
+        }
+    }
+}
+
+// ---- persistent OS thread pool (spec/tasks.md, TK14) ------------------------------------------------------------
+
+/// A queued job in a `ThreadPool`. The `Option<FnOnce(): ()>` sits immediately after this header.
+priv struct JobNode repr(C) {
+    next: CPtr<JobNode>,
+}
+
+/// Shared state of a `ThreadPool`. `lock` guards the queue, `closed`, and `alive`.
+priv struct PoolState repr(C) {
+    lock: CPtr<u8>,
+    work_cv: CPtr<u8>,
+    exit_cv: CPtr<u8>,
+    head: CPtr<JobNode>,
+    tail: CPtr<JobNode>,
+    workers: usize,
+    alive: usize,
+    closed: usize,
+}
+
+/// Wrapper for a raw result-slot array so `ThreadPool.map` can share it across scoped workers. Each index is claimed
+/// by at most one worker via an `AtomicUsize` ticket.
+priv struct SyncSlots<U> {
+    ptr: CPtr<Option<U>>,
+}
+
+unsafe SyncSlots<U> : Send where U: Send {}
+
+unsafe SyncSlots<U> : Sync where U: Send {}
+
+/// The loop run by each persistent worker thread of a `ThreadPool`.
+priv fn pool_worker(p: CPtr<PoolState>) {
+    unsafe {
+        loop {
+            __mutex_lock((*p).lock)
+            while (*p).head.is_null() && (*p).closed == 0 {
+                __cond_wait((*p).work_cv, (*p).lock)
+            }
+            let node = (*p).head
+            if node.is_null() {
+                (*p).alive = (*p).alive - 1
+                if (*p).alive == 0 {
+                    __cond_broadcast((*p).exit_cv)
+                }
+                __mutex_unlock((*p).lock)
+                return
+            }
+            (*p).head = (*node).next
+            if (*p).head.is_null() {
+                (*p).tail = CPtr.null()
+            }
+            __mutex_unlock((*p).lock)
+            let slot = ((node as CPtr<u8>) + JobNode.size()) as CPtr<Option<FnOnce(): ()>>
+            let job = (*slot).take()
+            __dealloc(node as CPtr<u8>, JobNode.size() + Option<FnOnce(): ()>.size(), 8)
+            match job {
+                Option.Some(f) => {
+                    let _ = call_once(f)
+                }
+                Option.None => {}
+            }
+        }
+    }
+}
+
+/// Enqueues `job` onto `p` and wakes one sleeping worker.
+priv fn pool_enqueue(p: CPtr<PoolState>, job: FnOnce(): ()) {
+    unsafe {
+        let node = __alloc(JobNode.size() + Option<FnOnce(): ()>.size(), 8) as CPtr<JobNode>
+        (*node).next = CPtr.null()
+        let slot = ((node as CPtr<u8>) + JobNode.size()) as CPtr<Option<FnOnce(): ()>>
+        init_none(slot)
+        *slot = Option.Some(job)
+        __mutex_lock((*p).lock)
+        if (*p).closed != 0 {
+            let _drop_job = (*slot).take()
+            __mutex_unlock((*p).lock)
+            __dealloc(node as CPtr<u8>, JobNode.size() + Option<FnOnce(): ()>.size(), 8)
+            panic("ThreadPool: the pool is closed")
+        }
+        if (*p).tail.is_null() {
+            (*p).head = node
+        } else {
+            (*(*p).tail).next = node
+        }
+        (*p).tail = node
+        __cond_signal((*p).work_cv)
+        __mutex_unlock((*p).lock)
+    }
+}
+
+/// A persistent pool of operating-system worker threads for blocking or syscall-heavy parallel work (spec/tasks.md,
+/// TK14). Workers are spawned once when the pool is created and reused across `submit`, `scope`, `map`, and `for_each`
+/// calls. Dropping the pool (or calling `shutdown`) waits for all queued work to finish and exits all worker threads.
+///
+/// ```
+/// let pool = thread.pool(2)
+/// let h = pool.submit(|| 21 * 2)
+/// assert_eq(h.join(), 42)
+/// ```
+struct ThreadPool {
+    state: CPtr<u8>,
+    stopped: bool,
+}
+
+/// Creates a persistent pool of `workers` operating-system threads. Panics if `workers == 0`.
+///
+/// ```
+/// let pool = thread.pool(2)
+/// assert_eq(pool.workers(), 2)
+/// ```
+fn pool(workers: usize): ThreadPool {
+    ThreadPool.new(workers)
+}
+
+/// The handle `ThreadPool.scope` gives its body. `spawn` submits a borrowing closure to the pool's persistent worker
+/// threads, and `ThreadPool.scope` waits until every job submitted through it has finished.
+///
+/// ```
+/// let pool = thread.pool(2)
+/// let mut x = 1
+/// pool.scope(|s| { s.spawn(|| { x = x + 41 }) })
+/// assert_eq(x, 42)
+/// ```
+struct PoolScope {
+    pool: CPtr<u8>,
+    state: CPtr<u8>,
+}
+
+unsafe PoolScope : Send {}
+
+unsafe PoolScope : Sync {}
+
+PoolScope {
+    /// Submits `f` to the enclosing pool's persistent workers. Unlike `ThreadPool.submit`, `f` may borrow places that
+    /// outlive the `scope` call.
+    ///
+    /// ```
+    /// let pool = thread.pool(2)
+    /// let value = 9
+    /// pool.scope(|s| { s.spawn(|| { assert_eq(value, 9) }) })
+    /// ```
+    fn spawn<F: FnMut(): () + Send>(&self, f: F) {
+        unsafe {
+            let st = self.state as CPtr<ScopeState>
+            let p = self.pool as CPtr<PoolState>
+            let owned = __closure_own(f)
+            __mutex_lock((*st).lock)
+            (*st).pending = (*st).pending + 1
+            __mutex_unlock((*st).lock)
+            pool_enqueue(p, || {
+                let _ = call_once(owned)
+                unsafe {
+                    __mutex_lock((*st).lock)
+                    (*st).pending = (*st).pending - 1
+                    if (*st).pending == 0 {
+                        __cond_broadcast((*st).done_cv)
+                    }
+                    __mutex_unlock((*st).lock)
+                }
+            })
+        }
+    }
+}
+
+ThreadPool {
+    /// Creates a persistent pool of `workers` operating-system threads. Panics if `workers == 0`.
+    ///
+    /// ```
+    /// let pool = thread.ThreadPool.new(2)
+    /// assert_eq(pool.workers(), 2)
+    /// ```
+    fn new(workers: usize): ThreadPool {
+        if workers == 0 {
+            panic("ThreadPool: at least one worker is needed")
+        }
+        unsafe {
+            let p = __alloc(PoolState.size(), 8) as CPtr<PoolState>
+            (*p).lock = __mutex_new()
+            (*p).work_cv = __cond_new()
+            (*p).exit_cv = __cond_new()
+            (*p).head = CPtr.null()
+            (*p).tail = CPtr.null()
+            (*p).workers = workers
+            (*p).alive = workers
+            (*p).closed = 0
+            let mut i: usize = 0
+            while i < workers {
+                __thread_start(|| { pool_worker(p) })
+                i = i + 1
+            }
+            ThreadPool { state: p as CPtr<u8>, stopped: false }
+        }
+    }
+
+    /// Returns the number of worker threads in this pool.
+    ///
+    /// ```
+    /// let pool = thread.pool(3)
+    /// assert_eq(pool.workers(), 3)
+    /// ```
+    fn workers(&self): usize {
+        unsafe { (*(self.state as CPtr<PoolState>)).workers }
+    }
+
+    /// Submits `f` to run on one of the pool's persistent worker threads and returns a `Thread<T>` handle for its
+    /// result.
+    ///
+    /// ```
+    /// let pool = thread.pool(2)
+    /// let h = pool.submit(|| 6 * 7)
+    /// assert_eq(h.join(), 42)
+    /// ```
+    fn submit<T: Send, F: FnOnce(): T + Send>(&self, f: F): Thread<T> {
+        unsafe {
+            let p = self.state as CPtr<PoolState>
+            let st = new_thread_state<T>()
+            pool_enqueue(p, || {
+                let value: T = call_once(f)
+                finish_thread_state(st, value)
+            })
+            Thread { state: st as CPtr<u8>, joined: false }
+        }
+    }
+
+    /// Runs `f` with a `PoolScope` handle for submitting borrowing jobs to this pool, then waits for all of them to
+    /// finish before returning what `f` returned.
+    ///
+    /// ```
+    /// let pool = thread.pool(2)
+    /// let mut left = 0
+    /// let mut right = 0
+    /// pool.scope(|s| {
+    ///     s.spawn(|| { left = 10 })
+    ///     s.spawn(|| { right = 32 })
+    /// })
+    /// assert_eq(left + right, 42)
+    /// ```
+    fn scope<R, F: FnMut(PoolScope): R>(&self, f: F): R {
+        unsafe {
+            let st = new_scope_state()
+            let mut body = f
+            let result = body(PoolScope { pool: self.state, state: st as CPtr<u8> })
+            wait_and_free_scope_state(st)
+            result
+        }
+    }
+
+    /// Applies `f` to every item of `items` in parallel on the pool's workers, dynamically claiming items via an
+    /// atomic ticket for load balancing, and returns the results in input order.
+    ///
+    /// ```
+    /// let pool = thread.pool(2)
+    /// let mut xs = List<i32>.new()
+    /// xs.push(1)
+    /// xs.push(2)
+    /// xs.push(3)
+    /// let ys = pool.map(&xs, |x| *x * 10)
+    /// assert_eq(ys[0], 10)
+    /// assert_eq(ys[2], 30)
+    /// ```
+    fn map<T: Sync, U: Send, F: Fn(&T): U + Send + Sync>(&self, items: &List<T>, f: F): List<U> {
+        let n = items.len()
+        let mut out = List<U>.new()
+        if n == 0 {
+            return out
+        }
+        if n == 1 {
+            out.push(f(&items[0]))
+            return out
+        }
+        unsafe {
+            let raw = __alloc(n * Option<U>.size(), 8) as CPtr<Option<U>>
+            let mut i: usize = 0
+            while i < n {
+                init_none(raw + i)
+                i = i + 1
+            }
+            let slots = SyncSlots { ptr: raw }
+            let ticket = AtomicUsize.new(0)
+            let mut worker_count = self.workers()
+            if worker_count > n {
+                worker_count = n
+            }
+            self.scope(|s| {
+                let mut w: usize = 0
+                while w < worker_count {
+                    s.spawn(|| {
+                        loop {
+                            let idx = ticket.fetch_add(1)
+                            if idx >= n {
+                                break
+                            }
+                            let res = f(&items[idx])
+                            unsafe { *(slots.ptr + idx) = Option.Some(res) }
+                        }
+                    })
+                    w = w + 1
+                }
+            })
+            i = 0
+            while i < n {
+                match (*(raw + i)).take() {
+                    Option.Some(v) => out.push(v),
+                    Option.None => panic("ThreadPool.map: missing item result"),
+                }
+                i = i + 1
+            }
+            __dealloc(raw as CPtr<u8>, n * Option<U>.size(), 8)
+        }
+        out
+    }
+
+    /// Runs `f` on every item of `items` in parallel on the pool's workers, dynamically claiming items via an atomic
+    /// ticket for load balancing.
+    ///
+    /// ```
+    /// let pool = thread.pool(2)
+    /// let mut xs = List<i32>.new()
+    /// xs.push(1)
+    /// xs.push(2)
+    /// xs.push(3)
+    /// let sum = AtomicUsize.new(0)
+    /// pool.for_each(&xs, |x| {
+    ///     let _ = sum.fetch_add(*x as usize)
+    /// })
+    /// assert_eq(sum.load(), 6)
+    /// ```
+    fn for_each<T: Sync, F: Fn(&T) + Send + Sync>(&self, items: &List<T>, f: F) {
+        let n = items.len()
+        if n == 0 {
+            return
+        }
+        if n == 1 {
+            f(&items[0])
+            return
+        }
+        let ticket = AtomicUsize.new(0)
+        let mut worker_count = self.workers()
+        if worker_count > n {
+            worker_count = n
+        }
+        self.scope(|s| {
+            let mut w: usize = 0
+            while w < worker_count {
+                s.spawn(|| {
+                    loop {
+                        let idx = ticket.fetch_add(1)
+                        if idx >= n {
+                            break
+                        }
+                        f(&items[idx])
+                    }
+                })
+                w = w + 1
+            }
+        })
+    }
+
+    /// Closes the pool, waits for all queued jobs to finish and all worker threads to exit, and frees the pool.
+    /// Dropping a `ThreadPool` performs the same shutdown automatically.
+    ///
+    /// ```
+    /// let pool = thread.pool(2)
+    /// let h = pool.submit(|| 5)
+    /// assert_eq(h.join(), 5)
+    /// pool.shutdown()
+    /// ```
+    fn shutdown(self) {
+        let mut me = self
+        me.stop()
+    }
+
+    priv fn stop(&mut self) {
+        if self.stopped {
+            return
+        }
+        self.stopped = true
+        unsafe {
+            let p = self.state as CPtr<PoolState>
+            __mutex_lock((*p).lock)
+            (*p).closed = 1
+            __cond_broadcast((*p).work_cv)
+            while (*p).alive > 0 {
+                __cond_wait((*p).exit_cv, (*p).lock)
+            }
+            __mutex_unlock((*p).lock)
+            __mutex_free((*p).lock)
+            __cond_free((*p).work_cv)
+            __cond_free((*p).exit_cv)
+            __dealloc(self.state, PoolState.size(), 8)
+        }
+    }
+}
+
+unsafe ThreadPool : Send {}
+
+unsafe ThreadPool : Sync {}
+
+ThreadPool : Drop {
+    fn drop(&mut self) {
+        self.stop()
+    }
+}
+
 // Tests moved from tests/s2_tasks (issue #1145).
 
 // `is_finished` reports whether the thread or task is done without waiting; `join` after it never blocks.
@@ -204,4 +840,143 @@ test "thread is finished" {
     testout.line(format("finished"))
     testout.line(format("{}", h.join()))
     assert_eq(testout.taken(), testout.lines(["finished", "7"]))?
+}
+
+test "available parallelism" {
+    assert(thread.available_parallelism() >= 1)?
+}
+
+test "thread try_join and join_timeout" {
+    let gate: Channel<i32> = Channel.bounded(1)
+    let g = gate.clone()
+    let mut h = thread.spawn(|| {
+        let v = g.recv().unwrap()
+        v * 3
+    })
+    assert_eq(h.try_join(), Option.None)?
+    assert_eq(h.join_timeout(Duration.from_millis(20)), Option.None)?
+    assert(!h.is_finished())?
+    let _ = gate.send(14)
+    assert_eq(h.join_timeout(Duration.from_secs(2)), Option.Some(42))?
+    assert(h.is_finished())?
+}
+
+#[should_panic("thread: already joined")]
+test "thread double join panics" {
+    let mut h = thread.spawn(|| 5)
+    while !h.is_finished() {
+        thread.yield_now()
+    }
+    assert_eq(h.try_join(), Option.Some(5))?
+    let _ = h.join()
+}
+
+test "thread scope borrows locals" {
+    let shared = [10, 20, 30]
+    let mut left: i32 = 0
+    let mut right: i32 = 0
+    let ret = thread.scope(|s| {
+        s.spawn(|| { left = shared[0] + shared[1] })
+        s.spawn(|| { right = shared[1] + shared[2] })
+        shared[2]
+    })
+    assert_eq(left, 30)?
+    assert_eq(right, 50)?
+    assert_eq(ret, 30)?
+}
+
+test "thread pool submit scope map for_each" {
+    let pool = thread.pool(3)
+    assert_eq(pool.workers(), 3)?
+
+    let h1 = pool.submit(|| 20 + 22)
+    let mut h2 = pool.submit(|| String.from("pooled"))
+    assert_eq(h1.join(), 42)?
+    assert_eq(h2.join_timeout(Duration.from_secs(2)), Option.Some(String.from("pooled")))?
+
+    // Scoped phase borrowing locals, reused across two phases on the same persistent pool.
+    let mut a: i32 = 1
+    let mut b: i32 = 2
+    let tag: i32 = 7
+    let phase1 = pool.scope(|s| {
+        s.spawn(|| { a = a + 10 })
+        s.spawn(|| { b = b + 20 })
+        tag
+    })
+    assert_eq(a, 11)?
+    assert_eq(b, 22)?
+    assert_eq(phase1, 7)?
+
+    let mut xs = List<i32>.new()
+    let mut i: i32 = 0
+    while i < 64 {
+        xs.push(i)
+        i = i + 1
+    }
+    let ys = pool.map(&xs, |x| *x * *x)
+    assert_eq(ys.len(), 64)?
+    assert_eq(ys[0], 0)?
+    assert_eq(ys[7], 49)?
+    assert_eq(ys[63], 3969)?
+
+    let empty = List<i32>.new()
+    assert_eq(pool.map(&empty, |x| *x + 1).len(), 0)?
+    let mut one = List<i32>.new()
+    one.push(9)
+    let one_out = pool.map(&one, |x| *x + 1)
+    assert_eq(one_out.len(), 1)?
+    assert_eq(one_out[0], 10)?
+
+    let total = AtomicUsize.new(0)
+    pool.for_each(&xs, |x| {
+        let _ = total.fetch_add(*x as usize)
+    })
+    assert_eq(total.load(), 2016)?
+
+    pool.shutdown()
+}
+
+#[should_panic("ThreadPool: at least one worker is needed")]
+test "thread pool zero workers panics" {
+    let _ = thread.pool(0)
+}
+
+test "os threads channel pool" {
+    let work: Channel<i32> = Channel.unbounded()
+    let results: Channel<i32> = Channel.unbounded()
+    let mut handles = List<Thread<()>>.new()
+    let mut w: i32 = 0
+    while w < 2 {
+        let rx = work.clone()
+        let tx = results.clone()
+        handles.push(thread.spawn(|| {
+                loop {
+                    match rx.recv() {
+                        Option.Some(v) => {
+                            let _ = tx.send(v * 2)
+                        }
+                        Option.None => break,
+                    }
+                }
+            }))
+        w = w + 1
+    }
+    let mut i: i32 = 1
+    while i <= 10 {
+        let _ = work.send(i)
+        i = i + 1
+    }
+    work.close()
+    for h in handles.into_iter() {
+        h.join()
+    }
+    results.close()
+    let mut sum: i32 = 0
+    loop {
+        match results.recv() {
+            Option.Some(v) => { sum = sum + v }
+            Option.None => break,
+        }
+    }
+    assert_eq(sum, 110)?
 }
