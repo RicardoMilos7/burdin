@@ -21,7 +21,7 @@ tests/
   m08_modules/         files as modules, priv, extern "C", unsafe
   m09_stdlib/          Option, Result, ?, String, List, Map, I/O
   m10_test_runner/     `test` blocks and `carrot test`
-  m11_llvm/            calling the LLVM C API from Carrot
+  m11_llvm/            building, verifying, emitting, and running LLVM modules from Carrot
   m12_closures/        closures, captures, closure types and bounds
   m13_iterators/       the iteration protocol, adapters, ranges, user `for` loops, generic interfaces and their default methods
   m14_format/          interpolation, `Display`/`Debug`, format specifiers, `format`, output
@@ -872,7 +872,7 @@ m04_ m05_ m06_ m07_ m08_ m09_ m10_ m11_` prints them; fixtures outside those fol
 | `m08_modules` | 6 | files and folders as modules, `use`, `priv` in and across packages, `extern "C"`, E0150/E0161 |
 | `m09_stdlib` | 15 | `Option`/`Result`/`?`, `String`, `List`, `Map`, file I/O, process and environment |
 | `m10_test_runner` | 5 | `test` blocks, counts, failed names, abort recovery, stripping from builds |
-| `m11_llvm` | 1 | the LLVM C API through `extern "C"` and `CPtr` |
+| `m11_llvm` | 1 | the LLVM C API through `extern "C"` and `CPtr`; target initialization, host object emission, linking with the host C compiler, and execution |
 | **Total** | **134** | |
 
 ### Decision tests (issue #21)

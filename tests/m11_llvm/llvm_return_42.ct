@@ -2,11 +2,16 @@
 //@ link-lib: LLVM-C
 //> module verified
 //> found ret
+//> object emitted
+//> linked result: 42
 
-// Builds `define i32 @answer() { ret i32 42 }` through the LLVM C API, verifies it,
-// and prints the IR text. This is the first step of the stage 1 compiler's backend.
-// (Emitting an object file and linking it are later steps: the target initialization
-// functions are architecture-specific and are added once the compiler can run this.)
+// Builds `define i32 @main() { ret i32 42 }` through the LLVM C API, verifies it,
+// emits a host object, links that object into a native executable,
+// and runs the executable. The child exits with the generated function's result.
+
+use std.env
+use std.process.Command
+use std.target.Os
 
 type Handle = CPtr<CVoid>
 
@@ -27,16 +32,59 @@ extern "C" {
     fn LLVMDisposeBuilder(builder: Handle)
     fn LLVMDisposeModule(module: Handle)
     fn LLVMContextDispose(ctx: Handle)
+    fn LLVMInitializeX86TargetInfo()
+    fn LLVMInitializeX86Target()
+    fn LLVMInitializeX86TargetMC()
+    fn LLVMInitializeX86AsmPrinter()
+    fn LLVMInitializeAArch64TargetInfo()
+    fn LLVMInitializeAArch64Target()
+    fn LLVMInitializeAArch64TargetMC()
+    fn LLVMInitializeAArch64AsmPrinter()
+    fn LLVMGetDefaultTargetTriple(): CPtr<CChar>
+    fn LLVMGetTargetFromTriple(triple: CPtr<CChar>, target: CPtr<Handle>, message: CPtr<CPtr<CChar>>): i32
+    fn LLVMCreateTargetMachine(
+        target: Handle,
+        triple: CPtr<CChar>,
+        cpu: CPtr<CChar>,
+        features: CPtr<CChar>,
+        level: i32,
+        reloc: i32,
+        code_model: i32,
+    ): Handle
+    fn LLVMTargetMachineEmitToFile(
+        machine: Handle,
+        module: Handle,
+        filename: CPtr<CChar>,
+        kind: i32,
+        message: CPtr<CPtr<CChar>>,
+    ): i32
+    fn LLVMDisposeTargetMachine(machine: Handle)
+    fn LLVMSetTarget(module: Handle, triple: CPtr<CChar>)
 }
 
 fn main() {
     let module_name = CString.from("carrot_test")
-    let func_name = CString.from("answer")
+    let func_name = CString.from("main")
     let block_name = CString.from("entry")
+    let triple = unsafe { LLVMGetDefaultTargetTriple() }
+    let object_name = if target.os == Os.Windows { "carrot_test_object.obj" } else { "carrot_test_object.o" }
+    let executable_name = if target.os == Os.Windows { "carrot_test_linked.exe" } else { "./carrot_test_linked" }
 
     unsafe {
+        if target.arch == target.Arch.X86_64 {
+            LLVMInitializeX86TargetInfo()
+            LLVMInitializeX86Target()
+            LLVMInitializeX86TargetMC()
+            LLVMInitializeX86AsmPrinter()
+        } else {
+            LLVMInitializeAArch64TargetInfo()
+            LLVMInitializeAArch64Target()
+            LLVMInitializeAArch64TargetMC()
+            LLVMInitializeAArch64AsmPrinter()
+        }
         let ctx = LLVMContextCreate()
         let module = LLVMModuleCreateWithNameInContext(module_name.as_ptr(), ctx)
+        LLVMSetTarget(module, triple)
         let i32_type = LLVMInt32TypeInContext(ctx)
         let fn_type = LLVMFunctionType(i32_type, CPtr.null(), 0, 0)
         let func = LLVMAddFunction(module, func_name.as_ptr(), fn_type)
@@ -61,6 +109,40 @@ fn main() {
 
         LLVMDisposeMessage(ir)
         LLVMDisposeBuilder(builder)
+
+        let mut llvm_target: Handle = CPtr.null()
+        if LLVMGetTargetFromTriple(triple, &mut llvm_target as CPtr<Handle>, CPtr.null()) == 0 {
+            let machine = LLVMCreateTargetMachine(llvm_target, triple, CPtr.null(), CPtr.null(), 0, 0, 0)
+            let object_path = CString.from(object_name)
+            if LLVMTargetMachineEmitToFile(machine, module, object_path.as_ptr(), 1, CPtr.null()) == 0 {
+                println("object emitted")
+            }
+            LLVMDisposeTargetMachine(machine)
+        }
+        let linker = match env.get("CARROT_CC") {
+            Option.Some(value) => value,
+            Option.None => String.from(if target.os == Os.Windows { "cl" } else { "cc" }),
+        }
+        let mut link = Command.new(linker.as_str())
+        if target.os == Os.Windows {
+            link.arg("/nologo")
+            link.arg(object_name)
+            link.arg("/Fe:carrot_test_linked.exe")
+        } else {
+            link.arg(object_name)
+            link.arg("-o")
+            link.arg("carrot_test_linked")
+        }
+        let linked = link.status().unwrap()
+        if linked.success() {
+            let mut run = Command.new(executable_name)
+            match run.status().unwrap().code() {
+                Option.Some(42) => println("linked result: 42"),
+                Option.Some(code) => println("linked result: {code}"),
+                Option.None => println("linked result: no exit code"),
+            }
+        }
+        LLVMDisposeMessage(triple)
         LLVMDisposeModule(module)
         LLVMContextDispose(ctx)
     }
