@@ -19,10 +19,30 @@ use sync.Mutex
 
 /// A chunk never holds fewer positions than this, and a pipeline of this many positions or fewer runs on the calling
 /// task without starting any (spec/parallel.md, PR4).
-priv const CHUNK_MIN: usize = 1024
+priv const CHUNK_MIN: usize = 32
 
 /// A pipeline starts at most this many tasks.
 priv const CHUNK_MAX: usize = 64
+
+/// Target chunks per worker, so idle workers can steal remaining chunks when per-item work varies.
+priv const CHUNKS_PER_WORKER: usize = 4
+
+/// The worker count the scheduler will use (or is using), without starting the scheduler.
+priv fn worker_count(): usize {
+    unsafe {
+        let mut count = __config_get()
+        if count == 0 {
+            count = __cpu_count()
+            if count < 2 {
+                count = 2
+            }
+            if count > 64 {
+                count = 64
+            }
+        }
+        count
+    }
+}
 
 /// A pipeline is neither pure nor deterministic, so constant evaluation may not run one (spec/const-eval.md, CE6).
 /// This touches a raw pointer, which compile-time evaluation reports as E0224 whatever the size of the pipeline; at run time it is
@@ -39,11 +59,16 @@ priv fn not_in_const() {
 priv fn chunks<Out: Send, F: Fn(usize, usize): Out + Sync>(len: usize, f: &F): List<Out> {
     not_in_const()
     let mut out = List<Out>.new()
-    if len <= CHUNK_MIN {
+    let workers = worker_count()
+    if len <= CHUNK_MIN || workers <= 1 {
         out.push(f(0, len))
         return out
     }
-    let mut size: usize = (len + CHUNK_MAX - 1) / CHUNK_MAX
+    let mut target: usize = workers * CHUNKS_PER_WORKER
+    if target > CHUNK_MAX {
+        target = CHUNK_MAX
+    }
+    let mut size: usize = (len + target - 1) / target
     if size < CHUNK_MIN {
         size = CHUNK_MIN
     }
@@ -760,15 +785,22 @@ where
 /// assert_eq(xs.par_into_iter().fold(0 as i64, |a, x| a + x, |a, b| a + b), 3)
 /// ```
 struct ParList<T> {
-    slots: List<Mutex<Option<T>>>,
+    slots: Mutex<List<Option<T>>>,
+    addr: usize,
+    len: usize,
 }
 
 ParList<T> : ParallelIterator<T> where T: Send {
     fn __par_len(&self): usize {
-        self.slots.len()
+        self.len
     }
     fn __par_get(&self, i: usize): Option<T> {
-        self.slots[i].lock(|slot| { slot.take() })
+        // Each position is asked for at most once per consumer, so workers take from disjoint slots without locking.
+        // `self.slots` is never resized while the pipeline lives, and unvisited `Some` slots are dropped with it.
+        unsafe {
+            let p = self.addr as CPtr<Option<T>>
+            (*(p + i)).take()
+        }
     }
 }
 
@@ -785,11 +817,16 @@ ParList<T> : ParallelValues<T> where T: Send {}
 /// assert_eq(xs.par_into_iter().count(), 2)
 /// ```
 fn List<T>.par_into_iter(self): ParList<T> where T: Send {
-    let mut slots = List<Mutex<Option<T>>>.new()
+    let len = self.len()
+    let mut slots = List<Option<T>>.with_capacity(len)
     for item in self.into_iter() {
-        slots.push(Mutex.new(Option.Some(item)))
+        slots.push(Option.Some(item))
     }
-    ParList { slots: slots }
+    let mut addr: usize = 0
+    if len > 0 {
+        addr = unsafe { (&slots[0]) as CPtr<Option<T>> as usize }
+    }
+    ParList { slots: Mutex.new(slots), addr: addr, len: len }
 }
 
 ParMap<I, T, U, F> : IndexedParallelIterator<U>
@@ -1109,6 +1146,58 @@ test "sources adapters" {
             "Some(7)",
             "Some(25)",
         ]))?
+}
+
+// Adaptive chunking (spec/parallel.md, PR4): pipelines at or below CHUNK_MIN run as a single chunk; mid-size
+// pipelines split into multiple chunks derived from the worker count and merge in source order.
+
+test "adaptive chunking" {
+    let small = chunks(CHUNK_MIN, &(|lo, hi| hi - lo))
+    assert_eq(small.len(), 1)?
+    assert_eq(small[0], CHUNK_MIN)?
+
+    let mid = chunks(256, &(|lo, hi| hi - lo))
+    assert(mid.len() > 1)?
+    let mut sum: usize = 0
+    for n in mid.into_iter() {
+        sum = sum + n
+    }
+    assert_eq(sum, 256)?
+
+    let two_k = chunks(2000, &(|lo, hi| hi - lo))
+    assert(two_k.len() > 2)?
+    let mut sum2: usize = 0
+    for n in two_k.into_iter() {
+        sum2 = sum2 + n
+    }
+    assert_eq(sum2, 2000)?
+}
+
+// `par_into_iter` on empty, full, and partially-consumed lists of owned strings: no leaks and source order is
+// preserved (spec/parallel.md, PR2, PR11).
+
+test "par_into_iter ownership" {
+    let empty = List<String>.new()
+    assert_eq(empty.par_into_iter().count(), 0)?
+
+    let mut words = List<String>.new()
+    let mut i: i64 = 0
+    while i < 500 {
+        words.push(i.to_string())
+        i = i + 1
+    }
+    let collected = words.par_into_iter().collect()
+    assert_eq(collected.len(), 500)?
+    assert_eq(collected[0], "0".to_string())?
+    assert_eq(collected[499], "499".to_string())?
+
+    let mut more = List<String>.new()
+    let mut j: i64 = 0
+    while j < 500 {
+        more.push(j.to_string())
+        j = j + 1
+    }
+    assert(more.par_into_iter().any(|s| s == "17".to_string()))?
 }
 
 // A panic inside an adapter aborts the process like any task panic: there is no unwinding and no error channel
