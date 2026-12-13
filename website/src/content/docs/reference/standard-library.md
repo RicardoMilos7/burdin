@@ -88,7 +88,8 @@ bytes, invalid UTF-8, or non-zero unused bits that a canonical decoder (`BASE64.
 
 - **`List<T>`** and **slices** `[T]`. Growable lists, sorting with a comparator, and read-only or mutable views. A list
   compares with `==` when its elements do, and is `Iterable`, so lazy adapters (`map`, `filter`, `fold`, `rev`, ...)
-  chain directly on it without `.iter()`.
+  chain directly on it without `.iter()`. Byte slices `[u8]` also provide `memchr`-backed `find_byte`, `contains_byte`,
+  and `find_bytes` (with `find_byte` and `contains_byte` mirrored on `str` and `String`).
 - **`Map<K, V>`** and **`Set<T>`**. Hash-based collections with entry operations and views. A map has no order.
 - **`Deque<T>`** and **`PriorityHeap<T>`**. A double-ended queue and a priority queue. The priority queue is a binary
   heap (O(log n) `push` and `pop`); equal priorities come out in push order, and `iter()` walks from the highest

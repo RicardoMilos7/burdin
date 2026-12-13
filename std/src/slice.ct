@@ -9,6 +9,11 @@
 use cmp.Ordering
 use iter.Iterator
 
+extern "C" {
+    priv fn memchr(s: CPtr<u8>, c: i32, n: usize): CPtr<u8>
+    priv fn memcmp(a: CPtr<u8>, b: CPtr<u8>, n: usize): i32
+}
+
 /// Whether the slice has no elements.
 ///
 /// ```
@@ -520,6 +525,93 @@ fn [u8].to_ascii_uppercase(self): List<u8> {
 /// ```
 fn [u8].eq_ignore_ascii_case(self, other: [u8]): bool {
     bytes_eq_ignore_ascii_case(self, other)
+}
+
+/// The index of the first occurrence of `byte` in `bytes`, or `None` if it is not present.
+/// Operates on raw bytes with no UTF-8 precondition.
+///
+/// ```
+/// assert_eq(bytes_find_byte("hello".as_bytes(), 108), Option.Some(2))
+/// assert_eq(bytes_find_byte("hello".as_bytes(), 122), Option.None)
+/// ```
+fn bytes_find_byte(bytes: [u8], byte: u8): Option<usize> {
+    if bytes.len() == 0 {
+        return Option.None
+    }
+    unsafe {
+        let base = &bytes[0] as CPtr<u8>
+        let hit = memchr(base, byte as i32, bytes.len())
+        if hit.is_null() {
+            return Option.None
+        }
+        Option.Some((hit as usize) - (base as usize))
+    }
+}
+
+/// The index of the first occurrence of `byte`, or `None` if it is not present.
+/// Operates on raw bytes with no UTF-8 precondition.
+///
+/// ```
+/// assert_eq("hello".as_bytes().find_byte(108), Option.Some(2))
+/// assert_eq("hello".as_bytes().find_byte(122), Option.None)
+/// ```
+fn [u8].find_byte(self, byte: u8): Option<usize> {
+    bytes_find_byte(self, byte)
+}
+
+/// Whether `byte` occurs anywhere in the slice.
+/// Operates on raw bytes with no UTF-8 precondition.
+///
+/// ```
+/// assert("hello".as_bytes().contains_byte(101))
+/// assert(!"hello".as_bytes().contains_byte(0))
+/// ```
+fn [u8].contains_byte(self, byte: u8): bool {
+    self.find_byte(byte).is_some()
+}
+
+/// The index of the first occurrence of `needle`, or `None` if it is not present.
+/// An empty `needle` matches at `0` (including on an empty slice).
+/// Operates on raw bytes with no UTF-8 precondition.
+///
+/// ```
+/// assert_eq("hello world".as_bytes().find_bytes("world".as_bytes()), Option.Some(6))
+/// assert_eq("hello".as_bytes().find_bytes("".as_bytes()), Option.Some(0))
+/// assert_eq("hello".as_bytes().find_bytes("xyz".as_bytes()), Option.None)
+/// ```
+fn [u8].find_bytes(self, needle: [u8]): Option<usize> {
+    let n = needle.len()
+    if n == 0 {
+        return Option.Some(0)
+    }
+    if n > self.len() {
+        return Option.None
+    }
+    if n == 1 {
+        return self.find_byte(needle[0])
+    }
+    let first = needle[0]
+    let last = needle[n - 1]
+    let limit = self.len() - n + 1
+    unsafe {
+        let base = &self[0] as CPtr<u8>
+        let needle_ptr = &needle[0] as CPtr<u8>
+        let mut pos: usize = 0
+        while pos < limit {
+            let hit = memchr(base + pos, first as i32, limit - pos)
+            if hit.is_null() {
+                return Option.None
+            }
+            let at = (hit as usize) - (base as usize)
+            if self[at + n - 1] == last {
+                if n == 2 || memcmp(base + (at + 1), needle_ptr + 1, n - 2) == 0 {
+                    return Option.Some(at)
+                }
+            }
+            pos = at + 1
+        }
+    }
+    Option.None
 }
 
 /// The iterator of `chunks(n)` on a slice: views of `n` elements at a time, in order; the last one may be shorter.
@@ -1489,4 +1581,72 @@ test "slice windows zero" {
     for window in arr[0..3].windows(0) {
         println("{}", window.len())
     }
+}
+
+test "slice find_byte and contains_byte" {
+    let empty: [u8; 0] = []
+    assert_eq(empty.find_byte(0), Option.None)?
+    assert(!empty.contains_byte(0))?
+
+    let bytes = "abracadabra".as_bytes()
+    // First occurrence, start, middle, end, missing.
+    assert_eq(bytes.find_byte(97), Option.Some(0))?
+    assert_eq(bytes.find_byte(98), Option.Some(1))?
+    assert_eq(bytes.find_byte(100), Option.Some(6))?
+    assert_eq(bytes.find_byte(122), Option.None)?
+    assert(bytes.contains_byte(99))?
+    assert(!bytes.contains_byte(122))?
+
+    // Sub-slice returns index relative to the sub-slice, not the backing buffer.
+    let sub = bytes[2..bytes.len()]
+    assert_eq(sub.find_byte(97), Option.Some(1))?
+    assert_eq(sub.find_byte(98), Option.Some(6))?
+
+    // Non-UTF8 raw bytes and NUL bytes work with no UTF-8 precondition.
+    let raw: [u8; 6] = [0xff, 0x80, 0x00, 0xfe, 0x80, 0x01]
+    assert_eq(raw.find_byte(0xff), Option.Some(0))?
+    assert_eq(raw.find_byte(0x80), Option.Some(1))?
+    assert_eq(raw.find_byte(0x00), Option.Some(2))?
+    assert_eq(raw.find_byte(0x01), Option.Some(5))?
+    assert_eq(raw.find_byte(0x7f), Option.None)?
+    assert(raw.contains_byte(0x00))?
+    assert(raw.contains_byte(0xfe))?
+    assert(!raw.contains_byte(0x42))?
+}
+
+test "slice find_bytes" {
+    let empty: [u8; 0] = []
+    let hay = "hello world".as_bytes()
+
+    // Empty needle matches at 0 on both empty and non-empty haystacks.
+    assert_eq(empty.find_bytes(empty[0..0]), Option.Some(0))?
+    assert_eq(hay.find_bytes(empty[0..0]), Option.Some(0))?
+
+    // Needle longer than haystack.
+    assert_eq(empty.find_bytes("a".as_bytes()), Option.None)?
+    assert_eq("hi".as_bytes().find_bytes("hello".as_bytes()), Option.None)?
+
+    // 1-byte, 2-byte, and multi-byte needles; start, middle, end, missing.
+    assert_eq(hay.find_bytes("h".as_bytes()), Option.Some(0))?
+    assert_eq(hay.find_bytes("d".as_bytes()), Option.Some(10))?
+    assert_eq(hay.find_bytes("he".as_bytes()), Option.Some(0))?
+    assert_eq(hay.find_bytes("ld".as_bytes()), Option.Some(9))?
+    assert_eq(hay.find_bytes("world".as_bytes()), Option.Some(6))?
+    assert_eq(hay.find_bytes("hello world".as_bytes()), Option.Some(0))?
+    assert_eq(hay.find_bytes("worlds".as_bytes()), Option.None)?
+
+    // First occurrence and overlapping prefix mismatches.
+    let rep = "aaaaab".as_bytes()
+    assert_eq(rep.find_bytes("aaab".as_bytes()), Option.Some(2))?
+    assert_eq("ababab".as_bytes().find_bytes("ab".as_bytes()), Option.Some(0))?
+    assert_eq("abacabad".as_bytes().find_bytes("abad".as_bytes()), Option.Some(4))?
+
+    // Sub-slice and non-UTF8 bytes.
+    let raw: [u8; 7] = [0xff, 0x00, 0xfe, 0x80, 0x00, 0xfe, 0x81]
+    let pat1: [u8; 3] = [0x00, 0xfe, 0x80]
+    let pat2: [u8; 3] = [0x00, 0xfe, 0x81]
+    let pat3: [u8; 2] = [0xfe, 0x81]
+    assert_eq(raw.find_bytes(pat1[0..3]), Option.Some(1))?
+    assert_eq(raw.find_bytes(pat2[0..3]), Option.Some(4))?
+    assert_eq(raw[2..7].find_bytes(pat3[0..2]), Option.Some(3))?
 }
