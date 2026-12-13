@@ -40,7 +40,6 @@ extern "C" {
     fn LLVMInitializeAArch64Target()
     fn LLVMInitializeAArch64TargetMC()
     fn LLVMInitializeAArch64AsmPrinter()
-    fn LLVMGetDefaultTargetTriple(): CPtr<CChar>
     fn LLVMGetTargetFromTriple(triple: CPtr<CChar>, target: CPtr<Handle>, message: CPtr<CPtr<CChar>>): i32
     fn LLVMCreateTargetMachine(
         target: Handle,
@@ -66,16 +65,16 @@ extern "C" {
 }
 
 fn main() {
+    eprintln("llvm test: entered main")
     let module_name = CString.from("carrot_test")
     let func_name = CString.from("main")
     let block_name = CString.from("entry")
+    let triple = CString.from(target.triple)
     let object_name = if target.os == Os.Windows { "carrot_test_object.obj" } else { "carrot_test_object.o" }
     let executable_name = if target.os == Os.Windows { "carrot_test_linked.exe" } else { "./carrot_test_linked" }
 
     unsafe {
-        eprintln("llvm test: entered main")
-        let triple = LLVMGetDefaultTargetTriple()
-        eprintln("llvm test: got default triple")
+        eprintln("llvm test: got target triple")
         if target.arch == target.Arch.X86_64 {
             LLVMInitializeX86TargetInfo()
             LLVMInitializeX86Target()
@@ -91,7 +90,7 @@ fn main() {
         let ctx = LLVMContextCreate()
         let module = LLVMModuleCreateWithNameInContext(module_name.as_ptr(), ctx)
         eprintln("llvm test: module created")
-        LLVMSetTarget(module, triple)
+        LLVMSetTarget(module, triple.as_ptr())
         let i32_type = LLVMInt32TypeInContext(ctx)
         let fn_type = LLVMFunctionType(i32_type, CPtr.null(), 0, 0)
         let func = LLVMAddFunction(module, func_name.as_ptr(), fn_type)
@@ -120,9 +119,9 @@ fn main() {
 
         let mut llvm_target: Handle = CPtr.null()
         eprintln("llvm test: looking up target")
-        if LLVMGetTargetFromTriple(triple, &mut llvm_target as CPtr<Handle>, CPtr.null()) == 0 {
+        if LLVMGetTargetFromTriple(triple.as_ptr(), &mut llvm_target as CPtr<Handle>, CPtr.null()) == 0 {
             eprintln("llvm test: target looked up")
-            let machine = LLVMCreateTargetMachine(llvm_target, triple, CPtr.null(), CPtr.null(), 0, 0, 0)
+            let machine = LLVMCreateTargetMachine(llvm_target, triple.as_ptr(), CPtr.null(), CPtr.null(), 0, 0, 0)
             eprintln("llvm test: machine created")
             let data_layout = LLVMCreateTargetDataLayout(machine)
             eprintln("llvm test: data layout created")
@@ -163,7 +162,6 @@ fn main() {
             eprintln("llvm test: executable returned")
         }
         eprintln("llvm test: disposing")
-        LLVMDisposeMessage(triple)
         LLVMDisposeModule(module)
         LLVMContextDispose(ctx)
     }
