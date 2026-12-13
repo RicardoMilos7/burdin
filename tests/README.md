@@ -68,7 +68,7 @@ tests/
                        OpenSSL 3 and a client runs over memory BIOs) and `s3_tls/conformance` (certificates, keys, and
                        configurations, then clients and servers in one process over 127.0.0.1: verification, versions,
                        mutual TLS, truncation, timeouts; its test certificates are committed under `src/certs` and made
-                       by `tests/tls/regenerate.py`); needs OpenSSL's development files installed (`libssl-dev`,
+                       by `carrot_test_driver regen_tls`); needs OpenSSL's development files installed (`libssl-dev`,
                        `brew install openssl@3`)
   s3_tui/              stage 3: replay terminal input, render a selected row, and compare consecutive frames (spec/tui.md)
   s3_db/               stage 3: the database packages (spec/databases.md): `s3_db/drivers` runs SQLite end to end
@@ -295,20 +295,20 @@ the same order either way.
 
 ### The Python scripts that remain (issue #1446)
 
-The migration ports the harness in slices; per file, what remains and why (the full-suite verdicts above do
-not depend on any of these):
+Every `tests/check_*.py` black-box check is ported to `carrot_test_driver` (`tests/driver/src/`), and each
+port deleted its script and moved its CI step to the driver. What remains is not a check:
 
-| Python | Why it stays for now |
+| Python | Why it stays |
 | --- | --- |
-| `tests/check_*.py` (most of them) | Black-box checks of the driver's commands and of the official packages, not yet ported; they share `tests/harness.py`, which stays until the last one is ported. Each port deletes its script and moves its CI step to the driver, like `check_ci`, `check_deps`, `check_e9000`, `check_unit_tests`, `check_html`, `check_markdown`, `check_template`, and `check_source_tests` already have. |
-| `carrot_test_driver check_tests`, `carrot_test_driver gen_int_std`, `carrot_test_driver gen_atomic_std` | The directive validator imports the two std generators, so all three move together; the generators' templates still have to be transcribed to Carrot. |
-| `tests/*/regenerate.py`, `tests/encoding/reference.py` | Fixture generators that wrap external reference tools (OpenSSL, Info-ZIP/7-Zip/GNU tar, Python's `hashlib`/`zlib`): they produce committed fixtures and are not needed to run the suite. Each is replaced only with its fixture set. |
+| `tests/build_release.py` | The release packager the release workflow invokes directly (`carrot_test_driver check_release` runs it through Python). It is release tooling, not a test; porting it means moving the release pipeline's tooling onto a built driver first. |
+| `tests/harness.py` | Shared by `build_release.py` and the generator scripts below; deleted with the last of them. |
+| `tests/crypto/regenerate.py`, `tests/math/regenerate.py`, `tests/bignum/regenerate.py`, `tests/compress/regenerate.py`, `tests/archive/regenerate.py` | Independent-oracle fixture generators: they compute expected values with Python's `cryptography`/`hashlib`, exact `fractions.Fraction`/`decimal` arithmetic, the reference compression libraries, and the reference archivers, so the fixtures stay independent of the package under test (a Carrot port would generate them with that package). They are not part of CI; the fixtures are committed. `check_compress` and `check_archive` still run their `--check` halves through Python when one is on PATH. |
+| `carrot_test_driver regen_tls`, `carrot_test_driver regen_uuid`, `carrot_test_driver regen_x509`, `carrot_test_driver gen_encoding_reference`, `carrot_test_driver gen_int_std`, `carrot_test_driver gen_atomic_std` | The fixture generators already ported to Carrot (their oracles are OpenSSL, the crypto package's MD5/SHA-1 for UUID v3/v5, and the std templates). |
 | `carrot_test_driver fuzz` | The long fuzzing-session driver for the scheduled CI job. |
-| `tests/build_release.py`, `carrot_test_driver jsonschema_lite` | The release packager and a JSON-schema helper for the checks that validate diagnostic output. |
-| `tests/harness.py` | Shared by every Python check above; deleted with the last of them. |
 
-`tests/run_tests.py`, `tests/pkgcheck.py`, `carrot_test_driver bench_regression`, and the checks named in
-the first row are Carrot now (`tests/driver/src/`); their old names appear only in `git log`.
+`tests/run_tests.py`, `tests/pkgcheck.py`, `carrot_test_driver bench_regression`, the JSON-schema validator
+(now inside `check_diagnostics`), and every `tests/check_*.py` are Carrot now (`tests/driver/src/`); their
+old names appear only in `git log`.
 
 ## Benchmarks
 
