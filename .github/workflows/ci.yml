@@ -538,7 +538,7 @@ jobs:
 
       - name: Check the regex package
         if: matrix.part == 'tools-pkg'
-        run: python3 tests/check_regex.py
+        run: target/carrot_test_driver check_regex
 
       - name: Run the tests in the std and package sources
         if: matrix.part == 'tools-pkg'
@@ -1189,7 +1189,7 @@ jobs:
 
       - name: Check the regex package
         if: matrix.part == 'tools-pkg'
-        run: python3 tests/check_regex.py
+        run: target/carrot_test_driver check_regex
 
       - name: Run the tests in the std and package sources
         if: matrix.part == 'tools-pkg'
@@ -1908,7 +1908,7 @@ jobs:
 
       - name: Check the regex package
         if: matrix.part == 'tools-pkg'
-        run: python tests/check_regex.py
+        run: target/carrot_test_driver check_regex
 
       - name: Run the tests in the std and package sources
         if: matrix.part == 'tools-pkg'

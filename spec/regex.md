@@ -3,7 +3,7 @@
 The regular-expression package (stage 3, issue #264; `packages/regex`). It is an ordinary official package
 (`spec/packages.md`, PKG15-PKG18) written in Carrot, so this page is the exact behavior of the patterns it accepts, the
 matches it reports, and the functions a program calls. The rule IDs are RX1-RX14. `packages/regex/README.md` repeats the
-decisions for users, and `tests/regex/` and `tests/check_regex.py` witness each rule.
+decisions for users, and `tests/regex/` and `carrot_test_driver check_regex` witness each rule.
 
 Failures are values: a `RegexError` in a `Result` from `Regex.new`, never a panic and never a compiler diagnostic, so no
 registry code is involved (`tests/README.md`). A pattern that the engine cannot run is rejected when it is compiled, and a
@@ -213,7 +213,7 @@ byte zero of the text, even when a search starts later. Witnessed by the `RX14 t
   percent-encoded (`%09` tab, `%0A` line feed, `%0D` carriage return, `%25` percent) so a field holds no tab; a line that
   begins with `#` is a comment. `tests/regex/README.md` lists the ops and the output format.
 - `tests/regex/runner` is the program that runs the rows through the package and prints one line per row.
-- `tests/check_regex.py` builds the runner against `packages/regex` through `CARROT_PACKAGES`, compares every golden row,
+- `carrot_test_driver check_regex` builds the runner against `packages/regex` through `CARROT_PACKAGES`, compares every golden row,
   generates random patterns and texts of the subset in which Python's `re` and this package agree, and compares their
   output row by row with `re` as the oracle. It also checks the implicit load, the official pin, and `--locked`.
 - The `test` items of `packages/regex/src/` (run by `carrot_test_driver check_source_tests`): the `usage` test covers the public
