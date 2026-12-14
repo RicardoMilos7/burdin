@@ -15,12 +15,12 @@ links. When a platform, a check, or a gap changes, update this page in the same 
 
 | OS | Architecture | Target triple | Support | Evidence |
 | --- | --- | --- | --- | --- |
-| Linux | x86-64 | `x86_64-unknown-linux-gnu` | Tested | `linux` job on `ubuntu-24.04`: m01-m24 and s2_tasks, s2_channels, s2_shared, and s2_io in the debug and release profiles, every check script, LLVM 21 from apt.llvm.org, `cc` (gcc and glibc) linking, and lld as the automatically chosen linker |
-| macOS | arm64 | `aarch64-apple-darwin` | Tested | `macos` job on `macos-latest` (Apple Silicon): the same suite and scripts, Homebrew `llvm@21`, and Apple `cc` (clang and libSystem) linking |
-| Windows | x86-64 | `x86_64-pc-windows-msvc` | Tested | `windows` job on `windows-latest` (MSVC): the same suite and scripts, LLVM 21 from the official archive, MSVC `cl` linking, a `CARROT_CC=cl` rerun of m01 and m11, and a hello world linked with `LIB` and `INCLUDE` cleared |
+| Linux | x86-64 | `x86_64-unknown-linux-gnu` | Tested | `linux` job on `ubuntu-24.04`: m01-m24 and s2_tasks, s2_channels, s2_shared, and s2_io in the debug and release profiles, every check script, LLVM 23 from apt.llvm.org, `cc` (gcc and glibc) linking, and lld as the automatically chosen linker |
+| macOS | arm64 | `aarch64-apple-darwin` | Tested | `macos` job on `macos-latest` (Apple Silicon): the same suite and scripts, Homebrew `llvm@23`, and Apple `cc` (clang and libSystem) linking |
+| Windows | x86-64 | `x86_64-pc-windows-msvc` | Tested | `windows` job on `windows-latest` (MSVC): the same suite and scripts, LLVM 23 from the official archive, MSVC `cl` linking, a `CARROT_CC=cl` rerun of m01 and m11, and a hello world linked with `LIB` and `INCLUDE` cleared |
 | Linux | arm64 | `aarch64-unknown-linux-gnu` | Untested | The compiler uses the host triple and `carrot_test_driver check_platform` recognizes the host, but no CI job runs the suite there |
 | macOS | x86-64 | `x86_64-apple-darwin` | Untested | Same: the `macos` job runs on Apple Silicon, and no job runs the suite on Intel |
-| Windows | arm64 | `aarch64-pc-windows-msvc` | Untested | Same; the official LLVM 21 Windows archive that CI uses is x86-64, so a native arm64 LLVM build would come first |
+| Windows | arm64 | `aarch64-pc-windows-msvc` | Untested | Same; the official LLVM 23 Windows archive that CI uses is x86-64, so a native arm64 LLVM build would come first |
 | other OS or 32-bit | — | — | Unsupported | `carrot_test_driver check_platform` reports a skip, and nothing in the build or the suite exercises it |
 
 The compiler targets the host it runs on unless `--target <triple>` names another of the six platforms above
@@ -74,8 +74,8 @@ host lacks is a usage error that names the host and this table.
 | `thread` | yes | no | no |
 | `undefined` | yes | yes | yes |
 
-`address`, `leak`, and `thread` link with clang and its compiler-rt runtimes (`libclang-rt-21-dev` on Debian and
-Ubuntu, included in Homebrew `llvm@21`); `undefined` is checks in the generated code and needs no runtime.
+`address`, `leak`, and `thread` link with clang and its compiler-rt runtimes (`libclang-rt-23-dev` on Debian and
+Ubuntu, included in Homebrew `llvm@23`); `undefined` is checks in the generated code and needs no runtime.
 `carrot_test_driver check_sanitizers` runs one program per bug class from `tests/sanitize/` in every CI job, checking the reports
 where the host has the sanitizer and the usage error where it does not, and the scheduled sanitizer step in the
 `linux` job runs m01-m24 under `--sanitize=address`. The Windows MSVC toolchain has an AddressSanitizer of its own,
@@ -125,8 +125,8 @@ than a hang, and `undefined` — the checks Carrot generates itself — still ru
 ### `carrot bindgen`
 
 - **libclang is a run-time dependency of that one command.** Nothing else in the compiler links or loads it. The
-  CI Linux job installs `libclang-21-dev`, the macOS job gets it with Homebrew's `llvm@21`, and the Windows job with
-  the official LLVM 21 archive; a machine without it can build, run, test, format, and lint Carrot, and only
+  CI Linux job installs `libclang-23-dev`, the macOS job gets it with Homebrew's `llvm@23`, and the Windows job with
+  the official LLVM 23 archive; a machine without it can build, run, test, format, and lint Carrot, and only
   `carrot bindgen` reports where it looked (exit 2).
 - **The golden modules are compared on Linux and macOS only.** They assume a 64-bit, non-MSVC C ABI; the Windows job
   compiles and runs the generated modules instead, which is what checks their declarations and layout assertions.

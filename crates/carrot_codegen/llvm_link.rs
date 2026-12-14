@@ -4,9 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The LLVM installation directory, from `LLVM_SYS_211_PREFIX` or from the first `llvm-config` on `PATH`.
+/// The LLVM installation directory, from `LLVM_SYS_231_PREFIX` or from the first `llvm-config` on `PATH`.
 fn llvm_prefix() -> PathBuf {
-    if let Some(prefix) = std::env::var_os("LLVM_SYS_211_PREFIX") {
+    if let Some(prefix) = std::env::var_os("LLVM_SYS_231_PREFIX") {
         return PathBuf::from(prefix);
     }
     let libdir = llvm_config_names()
@@ -16,13 +16,13 @@ fn llvm_prefix() -> PathBuf {
 }
 
 fn not_found() -> String {
-    "LLVM 21 was not found: set LLVM_SYS_211_PREFIX to its installation directory, or put `llvm-config` on PATH"
+    "LLVM 23 was not found: set LLVM_SYS_231_PREFIX to its installation directory, or put `llvm-config` on PATH"
         .to_string()
 }
 
 /// The names `llvm-config` is installed under, in the order to try them.
 fn llvm_config_names() -> impl Iterator<Item = String> {
-    ["llvm-config-21", "llvm-config", "llvm-config21", "llvm-config-21.1", "llvm-config21.1"]
+    ["llvm-config-23", "llvm-config", "llvm-config23", "llvm-config-23.1", "llvm-config23.1"]
         .into_iter()
         .flat_map(|name| [exe(name), name.to_string()])
 }
@@ -94,7 +94,7 @@ fn static_link_args_unix(prefix: &Path, target_os: &str) -> Vec<String> {
     let config = if config.is_file() { config } else { PathBuf::from("llvm-config") };
     let libdir = run(&config, &["--libdir"]).unwrap_or_else(|| panic!("{}", not_found()));
     let libs = run(&config, &["--link-static", "--libs"]).unwrap_or_else(|| {
-        panic!("`{} --link-static --libs` failed: LLVM 21 must include its static libraries", config.display())
+        panic!("`{} --link-static --libs` failed: LLVM 23 must include its static libraries", config.display())
     });
     let mut args = Vec::new();
     for word in libs.split_whitespace() {

@@ -14,7 +14,7 @@
 #   CARROT_NO_MODIFY_PATH  set to any value to leave the shell startup file alone
 #
 # The official packages (spec/packages.md) are installed in packages/ next to the compiler.
-# Every download is verified against the release's SHA256SUMS before it is unpacked. The compiler needs the LLVM 21
+# Every download is verified against the release's SHA256SUMS before it is unpacked. The compiler needs the LLVM 23
 # shared library at run time (libLLVM-21.so on Linux, libLLVM.dylib on macOS, LLVM-C.dll on Windows); this script
 # warns when the installed compiler cannot start (docs/releasing.md). Unless told not to, it adds the install directory
 # to PATH in the startup file of zsh, bash, or fish (~/.zshrc; ~/.bashrc on Linux, ~/.bash_profile on macOS;
@@ -222,9 +222,9 @@ say "installed carrot $version ($channel) for $target in $dir"
 if "$dir/carrot$exe" --version >/dev/null 2>&1; then
     say "checksum verified; the compiler runs"
 else
-    warn "$dir/carrot$exe did not start. Carrot needs the LLVM 21 shared library at run time:"
-    warn "  Linux: install the LLVM 21 runtime (libLLVM-21.so)"
-    warn "  macOS: brew install llvm@21"
+    warn "$dir/carrot$exe did not start. Carrot needs the LLVM 23 shared library at run time:"
+    warn "  Linux: install the LLVM 23 runtime (libLLVM-21.so)"
+    warn "  macOS: brew install llvm@23"
     warn "  Windows: put LLVM-C.dll on PATH or beside carrot.exe"
 fi
 if [ -n "$exe" ]; then

@@ -15,13 +15,13 @@
 //! code that uses it. `crates/carrot_driver/build.rs` passes the archives as link arguments of the `carrot` binary,
 //! which come last (the shared helpers are in `llvm_link.rs`). In that mode this script links nothing.
 //!
-//! The installation comes from `LLVM_SYS_211_PREFIX` (the variable `llvm-sys` itself reads) or from `llvm-config` on
+//! The installation comes from `LLVM_SYS_231_PREFIX` (the variable `llvm-sys` itself reads) or from `llvm-config` on
 //! `PATH`.
 
 include!("llvm_link.rs");
 
 fn main() {
-    println!("cargo:rerun-if-env-changed=LLVM_SYS_211_PREFIX");
+    println!("cargo:rerun-if-env-changed=LLVM_SYS_231_PREFIX");
     println!("cargo:rerun-if-env-changed=CARROT_STATIC_LLVM");
     println!("cargo:rerun-if-changed=llvm_link.rs");
     if static_llvm_requested() {
@@ -42,7 +42,7 @@ fn link_msvc(prefix: &Path) {
     let import_lib = libdir.join("LLVM-C.lib");
     if !import_lib.is_file() {
         panic!(
-            "cannot find `{}`: set LLVM_SYS_211_PREFIX to an LLVM 21 installation that includes the LLVM C API",
+            "cannot find `{}`: set LLVM_SYS_231_PREFIX to an LLVM 23 installation that includes the LLVM C API",
             import_lib.display()
         );
     }
@@ -55,7 +55,7 @@ fn link_unix(prefix: &Path) {
     let config = if config.is_file() { config } else { PathBuf::from("llvm-config") };
     let libdir = run(&config, &["--libdir"]).unwrap_or_else(|| panic!("{}", not_found()));
     let libs = run(&config, &["--link-shared", "--libs"]).unwrap_or_else(|| {
-        panic!("`{} --link-shared --libs` failed: LLVM 21 must include its shared library (libLLVM)", config.display())
+        panic!("`{} --link-shared --libs` failed: LLVM 23 must include its shared library (libLLVM)", config.display())
     });
     println!("cargo:rustc-link-search=native={libdir}");
     for word in libs.split_whitespace() {

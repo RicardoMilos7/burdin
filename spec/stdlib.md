@@ -428,7 +428,7 @@ The exact semantics:
   float literal must be finite; `NAN`'s payload and sign are unspecified.
 - Compiled code and the constant-evaluation interpreter agree bit for bit on the exactly rounded operations. The transcendental functions are the
   C library's, through an LLVM intrinsic where LLVM has one (`tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`,
-  `cosh`, and `tanh` do in LLVM 21; `cbrt` and `hypot` are direct library calls), so their last bit is the
+  `cosh`, and `tanh` do in LLVM 23; `cbrt` and `hypot` are direct library calls), so their last bit is the
   library's and is not promised across platforms.
 
 `f64.NAME` is the std constant `f64_NAME` and `f32.NAME` is `f32_NAME`, as for the integer constants. An unknown

@@ -19,16 +19,16 @@ The loader looks in this order, and uses the first file that opens and has every
 1. `CARROT_LIBCLANG`, when it is set. It is then the **only** candidate, so a wrong path is reported instead of
    being silently replaced by another library.
 2. `LIBCLANG_PATH`, either the library file itself or a directory.
-3. `$LLVM_SYS_211_PREFIX/lib` and `$LLVM_SYS_211_PREFIX/bin`.
-4. The directory `llvm-config --libdir` prints (from `$LLVM_SYS_211_PREFIX/bin/llvm-config`, or `llvm-config` on
+3. `$LLVM_SYS_231_PREFIX/lib` and `$LLVM_SYS_231_PREFIX/bin`.
+4. The directory `llvm-config --libdir` prints (from `$LLVM_SYS_231_PREFIX/bin/llvm-config`, or `llvm-config` on
    `PATH`).
-5. On Unix, every `/usr/lib/llvm-*` tree, `llvm-21` first, then the usual multi-arch and Homebrew directories; on
+5. On Unix, every `/usr/lib/llvm-*` tree, `llvm-23` first, then the usual multi-arch and Homebrew directories; on
    Windows, `C:\Program Files\LLVM\bin`.
-6. Finally the dynamic loader's own search path: `libclang-21.so.1`, `libclang.so.1`, `libclang.so`,
+6. Finally the dynamic loader's own search path: `libclang-23.so.1`, `libclang.so.1`, `libclang.so`,
    `libclang.dylib`, or `libclang.dll`.
 
 The command also passes `-resource-dir` with the directory of clang's built-in headers (`stddef.h`, `stdint.h`,
-...), which it finds next to the loaded library, under `$LLVM_SYS_211_PREFIX`, in `/usr/lib/llvm-<major>`,
+...), which it finds next to the loaded library, under `$LLVM_SYS_231_PREFIX`, in `/usr/lib/llvm-<major>`,
 `/usr/lib/clang/<major>`, `/usr/lib64/clang/<major>`, or by asking `clang -print-resource-dir`. libclang derives
 that directory from where its shared library sits, and a distribution that keeps the library apart from the rest of
 the tree (Ubuntu's multiarch directory or Fedora's `/usr/lib64/llvm<major>/lib64`, for example) leaves libclang
@@ -36,7 +36,7 @@ looking in a directory that does not exist, so `<stddef.h>` and every other buil
 A `-resource-dir` the caller passes is kept.
 
 `libclang-cpp` is the C++ API and is never used. When no library is usable the command exits 2 and prints what it
-tried plus how to install libclang (`libclang-21-dev` on Debian and Ubuntu, `brew install llvm@21` on macOS, the
+tried plus how to install libclang (`libclang-23-dev` on Debian and Ubuntu, `brew install llvm@23` on macOS, the
 LLVM release archive on Windows).
 
 ## BG2. Only the header named on the command line is generated

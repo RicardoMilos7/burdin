@@ -70,7 +70,7 @@ fn git_commit() -> String {
 
 /// The static LLVM link: the archives and system libraries as link arguments of the `carrot` binary.
 fn link_static_llvm() {
-    println!("cargo:rerun-if-env-changed=LLVM_SYS_211_PREFIX");
+    println!("cargo:rerun-if-env-changed=LLVM_SYS_231_PREFIX");
     println!("cargo:rerun-if-env-changed=CARROT_STATIC_LLVM");
     println!("cargo:rerun-if-changed=../carrot_codegen/llvm_link.rs");
     if !static_llvm_requested() {

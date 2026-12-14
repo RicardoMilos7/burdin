@@ -70,7 +70,7 @@ $ carrot --version
 
 ## Build from source
 
-Building needs three things: the Rust toolchain, LLVM 21 with its development files, and a C compiler driver.
+Building needs three things: the Rust toolchain, LLVM 23 with its development files, and a C compiler driver.
 
 <Steps>
 
@@ -84,10 +84,10 @@ Building needs three things: the Rust toolchain, LLVM 21 with its development fi
 2. **Install Rust.** Install it with [rustup](https://rustup.rs). The repository pins its toolchain in
    `rust-toolchain.toml`, so rustup selects the right version automatically.
 
-3. **Install LLVM 21.**
-   - Ubuntu: `sudo apt install build-essential llvm-21-dev libpolly-21-dev clang-21 libzstd-dev zlib1g-dev`.
-   - Windows: download the official `clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz` archive, unpack it, and set `LLVM_SYS_211_PREFIX` to its folder. Put its `bin` folder on `PATH`, and build from a Visual Studio developer command prompt so that `cl` is available (or set `CARROT_CC`).
-   - macOS: install LLVM 21 and set `LLVM_SYS_211_PREFIX` to its prefix.
+3. **Install LLVM 23.**
+   - Ubuntu: `sudo apt install build-essential llvm-23-dev libpolly-23-dev clang-23 libzstd-dev zlib1g-dev`.
+   - Windows: download the official `clang+llvm-23.1.7-x86_64-pc-windows-msvc.tar.xz` archive, unpack it, and set `LLVM_SYS_231_PREFIX` to its folder. Put its `bin` folder on `PATH`, and build from a Visual Studio developer command prompt so that `cl` is available (or set `CARROT_CC`).
+   - macOS: install LLVM 23 and set `LLVM_SYS_231_PREFIX` to its prefix.
 
 4. **Build the compiler.**
 

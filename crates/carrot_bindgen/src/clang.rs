@@ -223,7 +223,7 @@ fn candidates() -> Vec<String> {
         }
         dirs.push(path);
     }
-    if let Some(prefix) = std::env::var_os("LLVM_SYS_211_PREFIX").filter(|prefix| !prefix.is_empty()) {
+    if let Some(prefix) = std::env::var_os("LLVM_SYS_231_PREFIX").filter(|prefix| !prefix.is_empty()) {
         let prefix = PathBuf::from(prefix);
         dirs.push(prefix.join("lib"));
         dirs.push(prefix.join("bin"));
@@ -244,7 +244,7 @@ fn candidates() -> Vec<String> {
             .collect();
         trees.sort_by_key(|path| {
             let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("").to_string();
-            (name != "llvm-21", std::cmp::Reverse(name))
+            (name != "llvm-23", std::cmp::Reverse(name))
         });
         dirs.extend(trees.into_iter().map(|tree| tree.join("lib")));
         for dir in [
@@ -253,9 +253,9 @@ fn candidates() -> Vec<String> {
             "/usr/lib64",
             "/usr/lib",
             "/usr/local/lib",
-            "/opt/homebrew/opt/llvm@21/lib",
+            "/opt/homebrew/opt/llvm@23/lib",
             "/opt/homebrew/opt/llvm/lib",
-            "/usr/local/opt/llvm@21/lib",
+            "/usr/local/opt/llvm@23/lib",
             "/usr/local/opt/llvm/lib",
             "/Library/Developer/CommandLineTools/usr/lib",
             "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib",
@@ -273,12 +273,12 @@ fn candidates() -> Vec<String> {
     } else if cfg!(target_os = "macos") {
         found.push("libclang.dylib".to_string());
     } else {
-        found.extend(["libclang-21.so.1", "libclang.so.1", "libclang.so"].map(str::to_string));
+        found.extend(["libclang-23.so.1", "libclang.so.1", "libclang.so"].map(str::to_string));
     }
     found
 }
 
-/// The libclang files in `dir`: `libclang.so`, `libclang-21.so.1`, `libclang.dylib`, `libclang.dll`. `libclang-cpp`
+/// The libclang files in `dir`: `libclang.so`, `libclang-23.so.1`, `libclang.dylib`, `libclang.dll`. `libclang-cpp`
 /// is the C++ API and is not it.
 fn libraries_in(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
@@ -296,7 +296,7 @@ fn libraries_in(dir: &Path) -> Vec<String> {
 }
 
 fn llvm_config_libdir() -> Option<PathBuf> {
-    let program = match std::env::var_os("LLVM_SYS_211_PREFIX").filter(|prefix| !prefix.is_empty()) {
+    let program = match std::env::var_os("LLVM_SYS_231_PREFIX").filter(|prefix| !prefix.is_empty()) {
         Some(prefix) => PathBuf::from(prefix).join("bin").join("llvm-config"),
         None => PathBuf::from("llvm-config"),
     };
@@ -321,7 +321,7 @@ fn resource_dir_for(library: &str, version: &str) -> Option<String> {
         candidates.push(dir.join("clang").join(&major));
         candidates.push(dir.join("..").join("lib").join("clang").join(&major));
     }
-    if let Some(prefix) = std::env::var_os("LLVM_SYS_211_PREFIX").filter(|prefix| !prefix.is_empty()) {
+    if let Some(prefix) = std::env::var_os("LLVM_SYS_231_PREFIX").filter(|prefix| !prefix.is_empty()) {
         candidates.push(PathBuf::from(prefix).join("lib").join("clang").join(&major));
     }
     candidates.push(PathBuf::from(format!("/usr/lib/llvm-{major}/lib/clang/{major}")));
@@ -354,7 +354,7 @@ fn resource_dir_for(library: &str, version: &str) -> Option<String> {
     None
 }
 
-/// The major version of `clang version 21.1.8`, from the version text.
+/// The major version of `clang version 23.1.7`, from the version text.
 pub(crate) fn version_major(version: &str) -> Option<String> {
     version.split_whitespace().find_map(|word| {
         let mut parts = word.split('.');
@@ -402,7 +402,7 @@ impl Clang {
             message.push_str(&format!(" (found a library that is not usable: {})", failures.join("; ")));
         }
         message.push_str(
-            "\nnote: install LLVM's libclang (`libclang-21-dev` on Debian and Ubuntu, `brew install llvm@21` on macOS, \
+            "\nnote: install LLVM's libclang (`libclang-23-dev` on Debian and Ubuntu, `brew install llvm@23` on macOS, \
              the LLVM release archive on Windows) or set CARROT_LIBCLANG to the library's path",
         );
         let shown: Vec<&String> = tried.iter().take(6).collect();
@@ -414,7 +414,7 @@ impl Clang {
         Err(message)
     }
 
-    /// The text `clang_getClangVersion` reports, such as `Ubuntu clang version 21.1.8`.
+    /// The text `clang_getClangVersion` reports, such as `Ubuntu clang version 23.1.7`.
     pub fn version(&self) -> &str {
         &self.version
     }

@@ -28,7 +28,7 @@ use harness.{
     write_text,
 }
 
-const RELEASE_USAGE: str = "Builds, smoke-tests, packages, and checksums one Carrot compiler release archive (issues #452-#456).\n\nUsage: carrot_test_driver build_release [options]\n  --target <triple>       target triple for the archive name (default: the host triple)\n  --version <x.y.z>       version (default: the workspace version in Cargo.toml)\n  --channel <channel>     dev, nightly, or stable (default: CARROT_CHANNEL, else dev)\n  --out <dir>             output directory (default: dist/)\n  --binary <path>         package this binary instead of building; its --version must match\n  --llvm-dll <path>       Windows: bundle this LLVM-C.dll beside carrot.exe (default for a build: LLVM-C.dll in\n                          LLVM_SYS_211_PREFIX/bin, else on PATH; --binary bundles one only when this is given)\n  --manager <path>        with --binary: bundle this toolchain manager as carrot-toolchain (a build bundles its own)\n  --lsp <path>            with --binary: package this carrot-lsp as the lsp component (a build packages its own)\n  --components            with --binary: also package the std-src, docs, and debuggers components (a build always does)\n  --skip-smoke            do not run build/run/test with the binary\n  --verify-reproducible   build twice from two copies and require identical archives\n  --print-version         print the workspace version and exit\n  -h, --help              show this help"
+const RELEASE_USAGE: str = "Builds, smoke-tests, packages, and checksums one Carrot compiler release archive (issues #452-#456).\n\nUsage: carrot_test_driver build_release [options]\n  --target <triple>       target triple for the archive name (default: the host triple)\n  --version <x.y.z>       version (default: the workspace version in Cargo.toml)\n  --channel <channel>     dev, nightly, or stable (default: CARROT_CHANNEL, else dev)\n  --out <dir>             output directory (default: dist/)\n  --binary <path>         package this binary instead of building; its --version must match\n  --llvm-dll <path>       Windows: bundle this LLVM-C.dll beside carrot.exe (default for a build: LLVM-C.dll in\n                          LLVM_SYS_231_PREFIX/bin, else on PATH; --binary bundles one only when this is given)\n  --manager <path>        with --binary: bundle this toolchain manager as carrot-toolchain (a build bundles its own)\n  --lsp <path>            with --binary: package this carrot-lsp as the lsp component (a build packages its own)\n  --components            with --binary: also package the std-src, docs, and debuggers components (a build always does)\n  --skip-smoke            do not run build/run/test with the binary\n  --verify-reproducible   build twice from two copies and require identical archives\n  --print-version         print the workspace version and exit\n  -h, --help              show this help"
 
 fn die_br(message: str) {
     eprintln("error: {}", message)
@@ -782,7 +782,7 @@ fn package_binary_br(
 }
 
 fn find_llvm_dll_br(): String {
-    let prefix = env_var_br("LLVM_SYS_211_PREFIX")
+    let prefix = env_var_br("LLVM_SYS_231_PREFIX")
     if prefix.len() > 0 {
         let candidate = format("{}/bin/LLVM-C.dll", prefix)
         if is_file(candidate.as_str()) {
@@ -1030,7 +1030,7 @@ fn build_release_main(raw_args: &List<String>): i32 {
     if llvm_dll.len() == 0 && target.ends_with("-pc-windows-msvc") && !uses_static_llvm_br(target.as_str()) {
         llvm_dll = find_llvm_dll_br()
         if llvm_dll.len() == 0 {
-            die_br("LLVM-C.dll not found; set LLVM_SYS_211_PREFIX to the LLVM 21 install or pass --llvm-dll")
+            die_br("LLVM-C.dll not found; set LLVM_SYS_231_PREFIX to the LLVM 23 install or pass --llvm-dll")
             return 1
         }
     }

@@ -232,7 +232,7 @@ fn check_caches(problems: &mut List<String>, job: str, block: str) {
     for line in lines_of(caches.as_str()) {
         match line.find_str("key:") {
             Option.Some(at) => {
-                if line.get(at, line.len()).unwrap().contains("llvm-21") {
+                if line.get(at, line.len()).unwrap().contains("llvm-23") {
                     llvm_key = true
                 }
             }
@@ -240,13 +240,13 @@ fn check_caches(problems: &mut List<String>, job: str, block: str) {
         }
     }
     if !llvm_key {
-        problems.push(format("ci.yml: {} job: no LLVM 21 cache key", job))
+        problems.push(format("ci.yml: {} job: no LLVM 23 cache key", job))
     }
     if job == "linux" {
-        if !caches.contains("~/.cache/carrot/llvm-21") {
+        if !caches.contains("~/.cache/carrot/llvm-23") {
             problems.push("ci.yml: linux job: LLVM cache does not use a runner-writable path".to_string())
         }
-        if !block.contains("cache=~/.cache/carrot/llvm-21") {
+        if !block.contains("cache=~/.cache/carrot/llvm-23") {
             problems.push("ci.yml: linux job: install step does not use the cached LLVM path".to_string())
         }
         if !block.contains("steps.cache-llvm.outputs.cache-hit") {
@@ -520,35 +520,35 @@ fn check_ci(_args: &List<String>): i32 {
     if !has_cron {
         problems.push("ci.yml: the schedule has no cron entry".to_string())
     }
-    if !linux.contains("LLVM_SYS_211_PREFIX: /usr/lib/llvm-21") {
-        problems.push("ci.yml: linux job: LLVM_SYS_211_PREFIX is not set".to_string())
+    if !linux.contains("LLVM_SYS_231_PREFIX: /usr/lib/llvm-23") {
+        problems.push("ci.yml: linux job: LLVM_SYS_231_PREFIX is not set".to_string())
     }
-    if !linux.contains("llvm.sh 21") {
-        problems.push("ci.yml: linux job: LLVM 21 is not installed from apt.llvm.org".to_string())
+    if !linux.contains("llvm.sh 23") {
+        problems.push("ci.yml: linux job: LLVM 23 is not installed from apt.llvm.org".to_string())
     }
-    if !linux.contains("llvm-21-dev") {
-        problems.push("ci.yml: linux job: llvm-21-dev is not installed".to_string())
+    if !linux.contains("llvm-23-dev") {
+        problems.push("ci.yml: linux job: llvm-23-dev is not installed".to_string())
     }
-    if !linux.contains("libpolly-21-dev") {
-        problems.push("ci.yml: linux job: libpolly-21-dev is not installed".to_string())
+    if !linux.contains("libpolly-23-dev") {
+        problems.push("ci.yml: linux job: libpolly-23-dev is not installed".to_string())
     }
-    if !macos.contains("brew install llvm@21") {
-        problems.push("ci.yml: macos job: llvm@21 is not installed".to_string())
+    if !macos.contains("brew install llvm@23") {
+        problems.push("ci.yml: macos job: llvm@23 is not installed".to_string())
     }
-    if !macos.contains("LLVM_SYS_211_PREFIX=$(brew --prefix llvm@21)") {
-        problems.push("ci.yml: macos job: LLVM_SYS_211_PREFIX is not set from Homebrew".to_string())
+    if !macos.contains("LLVM_SYS_231_PREFIX=$(brew --prefix llvm@23)") {
+        problems.push("ci.yml: macos job: LLVM_SYS_231_PREFIX is not set from Homebrew".to_string())
     }
-    if !macos.contains("$(brew --prefix llvm@21)/bin") {
+    if !macos.contains("$(brew --prefix llvm@23)/bin") {
         problems.push("ci.yml: macos job: llvm-config is not added to PATH".to_string())
     }
     if !windows.contains("ilammy/msvc-dev-cmd") {
         problems.push("ci.yml: windows job: does not load the MSVC environment (cl would not be on PATH)".to_string())
     }
-    if !windows.contains("LLVM_SYS_211_PREFIX: C:/llvm") {
-        problems.push("ci.yml: windows job: LLVM_SYS_211_PREFIX is not set".to_string())
+    if !windows.contains("LLVM_SYS_231_PREFIX: C:/llvm") {
+        problems.push("ci.yml: windows job: LLVM_SYS_231_PREFIX is not set".to_string())
     }
-    if !windows.contains("llvmorg-21.1.8/clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz") {
-        problems.push("ci.yml: windows job: does not install LLVM 21 from the official archive".to_string())
+    if !windows.contains("llvmorg-23.1.7/clang+llvm-23.1.7-x86_64-pc-windows-msvc.tar.xz") {
+        problems.push("ci.yml: windows job: does not install LLVM 23 from the official archive".to_string())
     }
     if !windows.contains("C:/llvm/lib/LLVM-C.lib") {
         problems.push("ci.yml: windows job: never checks that the LLVM C API import library exists".to_string())
@@ -691,8 +691,8 @@ fn check_ci(_args: &List<String>): i32 {
     if !linux.contains("if: matrix.part == 'debug-1' && (github.event_name == 'schedule'") {
         problems.push("ci.yml: linux job: the `--sanitize address` step is not limited to the schedule".to_string())
     }
-    if !linux.contains("libclang-rt-21-dev") {
-        problems.push("ci.yml: linux job: does not install libclang-rt-21-dev (the sanitizer runtimes)".to_string())
+    if !linux.contains("libclang-rt-23-dev") {
+        problems.push("ci.yml: linux job: does not install libclang-rt-23-dev (the sanitizer runtimes)".to_string())
     }
     let fuzz_crate = ci_join(root.as_str(), "crates/carrot_fuzz")
     for relative in ["Cargo.toml", "tests/corpus.rs", "src/bin/syntax.rs"] {

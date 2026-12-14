@@ -316,7 +316,7 @@ fn user_path_entries66(powershell: str, directory: str): i64 {
 
 fn fake_carrot_text66(target: str): String {
     format(
-        "#!/bin/sh\nif [ \"${{1:-}}\" = \"--version\" ]; then\n  cat <<'VERSION'\ncarrot 9.9.9\nchannel: stable\ntarget: {}\nllvm: 21.1.8\ncommit: test\nprofile: release\nVERSION\n  exit 0\nfi\nexit 1\n",
+        "#!/bin/sh\nif [ \"${{1:-}}\" = \"--version\" ]; then\n  cat <<'VERSION'\ncarrot 9.9.9\nchannel: stable\ntarget: {}\nllvm: 23.1.7\ncommit: test\nprofile: release\nVERSION\n  exit 0\nfi\nexit 1\n",
         target,
     )
 }
@@ -438,7 +438,7 @@ fn check_release(_args: &List<String>): i32 {
                 checker.problems.push(format("docs/releasing.md: missing section: {}", heading))
             }
         }
-        for word in ["SemVer", "stable", "nightly", "dev", "SHA-256", "SOURCE_DATE_EPOCH", "LLVM 21"] {
+        for word in ["SemVer", "stable", "nightly", "dev", "SHA-256", "SOURCE_DATE_EPOCH", "LLVM 23"] {
             checker.bump()
             if !policy.contains(word) {
                 checker.problems.push(format("docs/releasing.md: does not mention: {}", word))
