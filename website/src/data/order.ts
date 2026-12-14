@@ -20,6 +20,7 @@ export const order = [
 	'guide/collections',
 	'guide/concurrency',
 	'guide/packages-and-modules',
+	'guide/bignum',
 	'guide/platform-bindings',
 	'guide/testing',
 	'coming-from',

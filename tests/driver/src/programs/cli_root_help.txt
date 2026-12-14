@@ -38,9 +38,13 @@ Commands:
   deny         Check dependency licenses, sources, bans, and duplicate versions against [policy]
   metadata     Emit machine-readable JSON metadata for editors and tooling [alias: md]
   login        Save a registry authentication token outside the repository [alias: lg]
+  logout       Remove saved registry authentication credentials [alias: lo]
   publish      Validate, package, and publish a package to a registry [alias: pb]
   yank         Mark a published package version as yanked (or unyanked with --undo) [alias: yk]
   search       Search the package registry [alias: sr]
+  owner        Add, remove, or list local registry package owners
+  uninstall    Remove a package's installed binaries
+  info         Print the latest package information from a registry
   bindgen      Generate bindings: a module from a C header or Rust crate, or a C header for a package [alias: bg]
   lsp          Run the language server on standard input and output
   dap          Run the debug adapter on standard input and output

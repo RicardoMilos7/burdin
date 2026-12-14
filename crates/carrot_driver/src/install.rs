@@ -195,6 +195,85 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `carrot uninstall <package> [--root <dir>]` removes the binaries recorded by `carrot install`.
+pub(crate) fn run_uninstall(argv: &[String]) -> ExitCode {
+    let mut name = None;
+    let mut root_arg = None;
+    let mut i = 0;
+    while i < argv.len() {
+        match argv[i].as_str() {
+            "-h" | "--help" => {
+                cli::print_help("uninstall");
+                return ExitCode::SUCCESS;
+            }
+            "--root" => {
+                i += 1;
+                let Some(value) = argv.get(i) else {
+                    eprintln!("error: `--root` requires a directory");
+                    return ExitCode::from(2);
+                };
+                root_arg = Some(PathBuf::from(value));
+            }
+            arg if arg.starts_with("--root=") => root_arg = Some(PathBuf::from(&arg["--root=".len()..])),
+            arg if arg.starts_with('-') => {
+                eprintln!("error: unknown option `{arg}` for `carrot uninstall`");
+                return ExitCode::from(2);
+            }
+            arg if name.is_none() => name = Some(arg.to_string()),
+            arg => {
+                eprintln!("error: unexpected argument `{arg}` for `carrot uninstall`");
+                return ExitCode::from(2);
+            }
+        }
+        i += 1;
+    }
+    let Some(name) = name else {
+        eprintln!("error: `carrot uninstall` requires a package name");
+        return ExitCode::from(2);
+    };
+    let root = match resolve_root(root_arg.as_deref()) {
+        Ok(root) => root,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::from(1);
+        }
+    };
+    let records_path = root.join(INSTALLED_FILE);
+    let mut records = match read_installed(&records_path) {
+        Ok(records) => records,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::from(1);
+        }
+    };
+    let Some(record) = records.get(&name) else {
+        eprintln!("error: package `{name}` is not installed");
+        return ExitCode::from(1);
+    };
+    let bin_dir = root.join("bin");
+    for bin in &record.bins {
+        let file = Path::new(bin);
+        if file.components().count() != 1 || file.file_name().and_then(|s| s.to_str()) != Some(bin.as_str()) {
+            eprintln!("error: invalid installed binary name `{bin}` in {}", package::source_path_text(&records_path));
+            return ExitCode::from(1);
+        }
+        let path = bin_dir.join(file);
+        if path.exists()
+            && let Err(error) = std::fs::remove_file(&path)
+        {
+            eprintln!("error: cannot remove {}: {error}", package::source_path_text(&path));
+            return ExitCode::from(1);
+        }
+    }
+    records.remove(&name);
+    if let Err(error) = write_installed(&records_path, &records) {
+        eprintln!("error: {error}");
+        return ExitCode::from(1);
+    }
+    println!("Uninstalled {name}");
+    ExitCode::SUCCESS
+}
+
 /// Parses `carrot install` arguments. Returns `Ok(None)` when `--help` was requested.
 fn parse(argv: &[String]) -> Result<Option<InstallArgs>, String> {
     if argv.iter().any(|a| a == "-h" || a == "--help") {
@@ -502,6 +581,10 @@ fn record_install(root: &Path, manifest: &Manifest, source: &str, bins: &[String
             entry.bins.push(b.clone());
         }
     }
+    write_installed(&path, &records)
+}
+
+fn write_installed(path: &Path, records: &BTreeMap<String, InstalledRecord>) -> Result<(), String> {
     let mut out = String::from("# Installed binaries managed by `carrot install`.\n");
     for rec in records.values() {
         out.push_str("\n[[package]]\n");
@@ -513,7 +596,7 @@ fn record_install(root: &Path, manifest: &Manifest, source: &str, bins: &[String
         let list: Vec<String> = rec.bins.iter().map(|b| format!("\"{}\"", escape_toml(b))).collect();
         out.push_str(&format!("bins = [{}]\n", list.join(", ")));
     }
-    std::fs::write(&path, out).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    std::fs::write(path, out).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 fn read_installed(path: &Path) -> Result<BTreeMap<String, InstalledRecord>, String> {

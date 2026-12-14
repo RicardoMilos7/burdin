@@ -111,6 +111,26 @@ BigInt {
         self.mag.is_even()
     }
 
+    /// The number of trailing zero bits in the magnitude, or `None` for zero.
+    fn trailing_zeros(&self): Option<usize> {
+        self.mag.trailing_zeros()
+    }
+
+    /// The number of one bits in the magnitude, ignoring the infinite sign extension of negative values.
+    fn count_ones(&self): usize {
+        self.mag.count_ones()
+    }
+
+    /// The greatest `e` such that `2^e <= |self|`, or `None` for zero.
+    fn ilog2(&self): Option<u32> {
+        self.mag.ilog2()
+    }
+
+    /// The greatest `e` such that `10^e <= |self|`, or `None` for zero.
+    fn ilog10(&self): Option<u32> {
+        self.mag.ilog10()
+    }
+
     /// -1, 0, or 1.
     fn signum(&self): i32 {
         if self.negative {
@@ -406,6 +426,119 @@ BigInt {
             return Option.None
         }
         Option.Some(BigInt.from_biguint(self.mag.sqrt()))
+    }
+
+    /// The integer `n`th root, rounded down, or `None` for an even root of a negative value.
+    fn nth_root(&self, n: u32): Option<BigInt> {
+        if n == 0 {
+            panic("BigInt.nth_root: the zeroth root")
+        }
+        if self.negative && n % 2 == 0 {
+            return Option.None
+        }
+        let mut root = self.mag.nth_root(n)
+        if self.negative && root.pow(n) != self.mag {
+            root = root + BigUint.one()
+        }
+        Option.Some(BigInt.from_sign_magnitude(self.negative, root))
+    }
+
+    /// The integer cube root, rounded down toward negative infinity.
+    fn cbrt(&self): BigInt {
+        self.nth_root(3).unwrap()
+    }
+
+    /// `n!`, or `None` when `n` is negative.
+    fn factorial(n: i64): Option<BigInt> {
+        if n < 0 || n > u32.MAX as i64 {
+            return Option.None
+        }
+        Option.Some(BigInt.from_biguint(BigUint.factorial(n as u32)))
+    }
+
+    /// `n choose k`, or `None` when either input is negative or `k > n`.
+    fn binomial(n: i64, k: i64): Option<BigInt> {
+        if n < 0 || k < 0 || k > n || n > u32.MAX as i64 {
+            return Option.None
+        }
+        Option.Some(BigInt.from_biguint(BigUint.binomial(n as u32, k as u32)))
+    }
+
+    /// Whether this value is a probable prime (negative values are false).
+    fn is_probable_prime(&self, rounds: u32): bool {
+        !self.negative && self.mag.is_probable_prime(rounds)
+    }
+
+    /// Big-endian minimal two's-complement bytes (zero is `[0]`).
+    fn to_signed_bytes_be(&self): List<u8> {
+        let limbs = self.twos((self.mag.bits() + 31) / 32 + 1)
+        let mut little = List<u8>.with_capacity(limbs.len() * 4)
+        for limb in limbs.iter() {
+            little.push((limb & 0xff) as u8)
+            little.push(((limb >> 8) & 0xff) as u8)
+            little.push(((limb >> 16) & 0xff) as u8)
+            little.push((limb >> 24) as u8)
+        }
+        let mut be = List<u8>.with_capacity(little.len())
+        let mut i = little.len()
+        while i > 0 {
+            i = i - 1
+            be.push(little[i])
+        }
+        while be.len() > 1 {
+            let first = be[0]
+            let second = be[1]
+            if (!self.negative && first == 0 && second & 0x80 == 0)
+                || (self.negative && first == 0xff && second & 0x80 != 0) {
+                let _ = be.remove(0)
+            } else {
+                break
+            }
+        }
+        be
+    }
+
+    /// Little-endian minimal two's-complement bytes (zero is `[0]`).
+    fn to_signed_bytes_le(&self): List<u8> {
+        let be = self.to_signed_bytes_be()
+        let mut le = List<u8>.with_capacity(be.len())
+        let mut i = be.len()
+        while i > 0 {
+            i = i - 1
+            le.push(be[i])
+        }
+        le
+    }
+
+    /// Reads big-endian two's-complement bytes; an empty input is zero.
+    fn from_signed_bytes_be(bytes: [u8]): BigInt {
+        if bytes.is_empty() {
+            return BigInt.zero()
+        }
+        if bytes[0] & 0x80 == 0 {
+            return BigInt.from_biguint(BigUint.from_bytes_be(bytes))
+        }
+        let mut magnitude = bytes.to_list()
+        let mut carry: u16 = 1
+        let mut i = magnitude.len()
+        while i > 0 {
+            i = i - 1
+            let v = ((!magnitude[i]) as u16) + carry
+            magnitude[i] = (v & 0xff) as u8
+            carry = v >> 8
+        }
+        BigInt.from_sign_magnitude(true, BigUint.from_bytes_be(magnitude.as_slice()))
+    }
+
+    /// Reads little-endian two's-complement bytes; an empty input is zero.
+    fn from_signed_bytes_le(bytes: [u8]): BigInt {
+        let mut be = List<u8>.with_capacity(bytes.len())
+        let mut i = bytes.len()
+        while i > 0 {
+            i = i - 1
+            be.push(bytes[i])
+        }
+        BigInt.from_signed_bytes_be(be.as_slice())
     }
 
     /// Parses an optional `+` or `-` followed by decimal digits.

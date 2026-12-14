@@ -47,6 +47,7 @@ mod scripts;
 mod serve;
 mod targets;
 mod test_runner;
+mod timings;
 mod vendor;
 mod watch;
 mod workspace;
@@ -143,6 +144,10 @@ pub(crate) struct Args {
     pub(crate) const_steps: Option<u64>,
     /// Where to list the files `embed` read (`--emit-deps`).
     pub(crate) emit_deps: Option<PathBuf>,
+    /// `--timings[=json|chrome-trace]`: write a per-unit build timing report (`spec/build-tool.md`, BT12).
+    pub(crate) timings: Option<timings::TimingsFormat>,
+    /// `--timings-out <path>`: explicit output path for the timing report.
+    pub(crate) timings_out: Option<PathBuf>,
     /// `-j`: the most threads (and, for `carrot test`, test processes) at once. `None` is the default.
     pub(crate) jobs: Option<usize>,
     // `carrot test` only.
@@ -398,6 +403,16 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "-j" | "--jobs" => args.jobs = Some(parse_jobs(&mut it, inline, a)?),
             "-v" | "--verbose" => args.verbose = flag_without_value(a, inline)?,
             "-q" | "--quiet" => args.diagnostics.quiet = flag_without_value(a, inline)?,
+            "--timings" => {
+                let format = match inline {
+                    Some(v) => timings::TimingsFormat::parse(v)?,
+                    None => timings::TimingsFormat::Json,
+                };
+                args.timings = Some(format);
+            }
+            "--timings-out" => {
+                args.timings_out = Some(option_value(&mut it, inline, a, "a file path")?.into());
+            }
             "-p" | "--package" => args.packages.push(option_value(&mut it, inline, a, "a package name")?),
             "--workspace" => args.workspace = flag_without_value(a, inline)?,
             "--exclude" => args.exclude.push(option_value(&mut it, inline, a, "a member name")?),
@@ -631,6 +646,12 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     }
     if !args.emit.is_empty() && args.command != "build" {
         return Err("`--emit` is only valid for `carrot build`".to_string());
+    }
+    if (args.timings.is_some() || args.timings_out.is_some()) && args.command != "build" {
+        return Err("`--timings` is only valid for `carrot build`".to_string());
+    }
+    if args.timings_out.is_some() && args.timings.is_none() {
+        args.timings = Some(timings::TimingsFormat::Json);
     }
     if args.asm_syntax != carrot_codegen::AsmSyntax::Default && !args.emit.contains(&emit::EmitKind::Asm) {
         return Err("`--intel` and `--att` only apply to `--emit asm`".to_string());
@@ -1072,12 +1093,16 @@ fn driver_main() -> ExitCode {
         "package" => return pack::run(rest),
         "vendor" => return vendor::run(rest),
         "install" => return install::run(rest),
+        "uninstall" => return install::run_uninstall(rest),
         "update" => return pkg_query::run_update(rest),
         "tree" => return pkg_query::run_tree(rest),
         "audit" => return pkg_query::run_audit(rest),
         "deny" => return pkg_query::run_deny(rest),
         "metadata" => return pkg_query::run_metadata(rest),
         "login" => return registry::run_login(rest),
+        "logout" => return registry::run_logout(rest),
+        "owner" => return registry::run_owner(rest),
+        "info" => return registry::run_info(rest),
         "publish" => return registry::run_publish(rest),
         "yank" => return registry::run_yank(rest),
         "search" => return registry::run_search(rest),
@@ -1200,6 +1225,27 @@ fn code_list() -> String {
 /// package outside a workspace is built as before, into the working directory. A member's executable goes under its
 /// own `target/carrot/<profile>/`. The first build that fails stops the command.
 fn build(args: &Args, options: &CompileOptions) -> ExitCode {
+    if let Some(format) = args.timings {
+        let out_path = args.timings_out.clone().unwrap_or_else(|| timings::default_output_path(&args.target, format));
+        timings::begin(format, out_path, options.profile.name.clone());
+    }
+    let code = build_inner(args, options);
+    match timings::finish() {
+        Ok(Some(path)) => {
+            if !args.diagnostics.quiet {
+                eprintln!("timings: wrote {}", path.display());
+            }
+            code
+        }
+        Ok(None) => code,
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn build_inner(args: &Args, options: &CompileOptions) -> ExitCode {
     if args.example.is_some() || args.examples {
         return build_examples(args, options);
     }
@@ -1732,27 +1778,60 @@ pub(crate) struct FrontEnd {
     pub(crate) script_inputs: Vec<String>,
     /// The shim libraries of the bound Rust crates, which the program links after `--link-lib`'s.
     pub(crate) rust_libs: Vec<String>,
+    /// Recorded front-end phase timings when `carrot build --timings` is active.
+    pub(crate) phases: Vec<timings::PhaseTiming>,
 }
 
 /// `-v`: the wall time of each phase of one compilation, printed to standard error as the phase ends. Made at the
 /// start of a sequence of phases; each [`Phases::mark`] ends the phase that began at the previous mark.
 pub(crate) struct Phases {
     enabled: bool,
+    record: bool,
     last: std::time::Instant,
+    phase_start: std::time::Duration,
+    recorded: Vec<timings::PhaseTiming>,
 }
 
 impl Phases {
     pub(crate) fn start(enabled: bool) -> Phases {
-        Phases { enabled, last: std::time::Instant::now() }
+        let record = timings::is_active();
+        Phases {
+            enabled,
+            record,
+            last: std::time::Instant::now(),
+            phase_start: if record { timings::session_elapsed() } else { std::time::Duration::ZERO },
+            recorded: Vec::new(),
+        }
     }
 
     /// Ends the phase `name`, and with `-v` prints how long it took.
-    pub(crate) fn mark(&mut self, name: &str) {
+    pub(crate) fn mark(&mut self, name: &'static str) {
         let now = std::time::Instant::now();
+        let dur = now - self.last;
         if self.enabled {
-            eprintln!("phase {name}: {}", format_ms(now - self.last));
+            eprintln!("phase {name}: {}", format_ms(dur));
+        }
+        if self.record {
+            self.recorded.push(timings::PhaseTiming {
+                name,
+                start: self.phase_start,
+                duration: dur,
+                subphases: Vec::new(),
+                codegen_units: Vec::new(),
+            });
+            self.phase_start = timings::session_elapsed();
         }
         self.last = now;
+    }
+
+    pub(crate) fn attach_subphases(&mut self, subphases: Vec<timings::SubPhaseTiming>) {
+        if let Some(last) = self.recorded.last_mut() {
+            last.subphases = subphases;
+        }
+    }
+
+    pub(crate) fn into_recorded(self) -> Vec<timings::PhaseTiming> {
+        self.recorded
     }
 }
 
@@ -1927,19 +2006,60 @@ pub(crate) fn front_end_bin(
         }
     };
     phases.mark("parse and check");
-    if options.verbose {
+    if options.verbose || timings::is_active() {
         let stats = db.stats();
         let t = stats.timings;
-        eprintln!("  parse ({} files): {}", stats.files_parsed.len(), format_ms(t.parse));
-        eprintln!("  resolve: {}", format_ms(t.resolve));
-        eprintln!(
-            "  check bodies ({} checked, {} cached): {}",
-            stats.body_checks,
-            stats.bodies_reused,
-            format_ms(t.check_bodies),
-        );
-        eprintln!("  memory checks: {}", format_ms(t.memory_checks));
-        eprintln!("  const eval: {}", format_ms(t.const_eval));
+        if options.verbose {
+            eprintln!("  parse ({} files): {}", stats.files_parsed.len(), format_ms(t.parse));
+            eprintln!("  resolve: {}", format_ms(t.resolve));
+            eprintln!(
+                "  check bodies ({} checked, {} cached): {}",
+                stats.body_checks,
+                stats.bodies_reused,
+                format_ms(t.check_bodies),
+            );
+            eprintln!("  memory checks: {}", format_ms(t.memory_checks));
+            eprintln!("  const eval: {}", format_ms(t.const_eval));
+        }
+        if timings::is_active() {
+            phases.attach_subphases(vec![
+                timings::SubPhaseTiming {
+                    name: "parse",
+                    duration: t.parse,
+                    files: Some(stats.files_parsed.len()),
+                    checked: None,
+                    cached: None,
+                },
+                timings::SubPhaseTiming {
+                    name: "resolve",
+                    duration: t.resolve,
+                    files: None,
+                    checked: None,
+                    cached: None,
+                },
+                timings::SubPhaseTiming {
+                    name: "check bodies",
+                    duration: t.check_bodies,
+                    files: None,
+                    checked: Some(stats.body_checks),
+                    cached: Some(stats.bodies_reused),
+                },
+                timings::SubPhaseTiming {
+                    name: "memory checks",
+                    duration: t.memory_checks,
+                    files: None,
+                    checked: None,
+                    cached: None,
+                },
+                timings::SubPhaseTiming {
+                    name: "const eval",
+                    duration: t.const_eval,
+                    files: None,
+                    checked: None,
+                    cached: None,
+                },
+            ]);
+        }
     }
     let (sources, parsed) = db.into_parts();
     Ok(FrontEnd {
@@ -1951,6 +2071,7 @@ pub(crate) fn front_end_bin(
         diags: analysis.diagnostics,
         script_inputs,
         rust_libs,
+        phases: phases.into_recorded(),
     })
 }
 
@@ -1973,6 +2094,12 @@ pub(crate) fn compile_bin(
     options: &CompileOptions,
     bin: Option<&str>,
 ) -> Result<Compiled, ExitCode> {
+    let record_timings = timings::is_active();
+    let unit_start = if record_timings { timings::session_elapsed() } else { std::time::Duration::ZERO };
+    let unit_instant = std::time::Instant::now();
+    if record_timings {
+        timings::clear_pending();
+    }
     // Pre-front-end freshness check (`spec/target.md`, TG4; issue #1122): if every input recorded in the fingerprint
     // still matches on disk and the cached executable is intact, skip the front end, codegen, and link.
     if let Some(hit) = artifact::try_fast_hit_bin(target, options, bin) {
@@ -1992,6 +2119,19 @@ pub(crate) fn compile_bin(
             eprint!("{}", hit.warnings);
         }
         copy_executable(&hit.cached_exe, &out_path)?;
+        if record_timings {
+            timings::record_unit(timings::UnitTiming {
+                target: package::source_path_text(target),
+                name: bin.map_or_else(|| hit.stem.clone(), String::from),
+                kind: if target.is_file() { "file" } else { "bin" },
+                cached: true,
+                cache_kind: Some("pre-check"),
+                start: unit_start,
+                duration: unit_instant.elapsed(),
+                phases: Vec::new(),
+                generic_instances: timings::GenericInstancesSummary::default(),
+            });
+        }
         return Ok(Compiled {
             exe: out_path,
             tests: Vec::new(),
@@ -2004,7 +2144,7 @@ pub(crate) fn compile_bin(
             build_inputs: Vec::new(),
         });
     }
-    let FrontEnd { loaded, files, parsed, sources, program, diags, script_inputs, rust_libs } =
+    let FrontEnd { loaded, files, parsed, sources, program, diags, script_inputs, rust_libs, phases: front_phases } =
         front_end_bin(target, options, &SourceOverrides::new(), bin)?;
     // `compile` never reads the syntax trees after checking; skip dropping 43+ ASTs in a one-shot build (issue #1117).
     forget_on_exit(parsed);
@@ -2109,6 +2249,32 @@ pub(crate) fn compile_bin(
     if let Some(header) = library.as_ref().and_then(|library| library.c_header.as_deref()) {
         write_c_header(target, header, options)?;
     }
+    if record_timings {
+        let is_std = |file: carrot_diag::FileId| files.get(file.0 as usize).is_some_and(|(_, embedded)| *embedded);
+        let report = carrot_inspect::instances::build(&program, &sources, &is_std);
+        let generic_instances = timings::GenericInstancesSummary::from_report(&report);
+        let (backend_phases, post_check_cached) = timings::take_pending();
+        let mut phases = front_phases;
+        phases.extend(backend_phases);
+        let kind = if library.is_some() {
+            "lib"
+        } else if target.is_file() {
+            if target.components().any(|c| c.as_os_str() == "examples") { "example" } else { "file" }
+        } else {
+            "bin"
+        };
+        timings::record_unit(timings::UnitTiming {
+            target: package::source_path_text(target),
+            name: bin.map_or_else(|| loaded.stem.clone(), String::from),
+            kind,
+            cached: post_check_cached,
+            cache_kind: post_check_cached.then_some("post-check"),
+            start: unit_start,
+            duration: unit_instant.elapsed(),
+            phases,
+            generic_instances,
+        });
+    }
     let site = |span: carrot_diag::Span| {
         let file = sources.get(span.file);
         Site { file: file.path.clone(), line: file.line_col(span.lo).0 }
@@ -2154,6 +2320,9 @@ fn write_executable(
     if plan.is_fresh() {
         if options.verbose {
             eprintln!("phase cache: the executable is up to date, so codegen and link are skipped");
+        }
+        if timings::is_active() {
+            timings::mark_post_check_cache_hit();
         }
         return copy_executable(&plan.exe, output);
     }
@@ -2392,15 +2561,26 @@ fn emit_program_cached(
         profile_cpu: options.profile_cpu,
     };
     // A large program is split into codegen units compiled on several threads, one object each (issue #334).
+    let cg_start = if timings::is_active() { timings::session_elapsed() } else { std::time::Duration::ZERO };
     let started = std::time::Instant::now();
     let emitted = carrot_codegen::emit_object_timed(program, sources, stem, &object, &opts).map_err(fail)?;
+    let cg_elapsed = started.elapsed();
     let objects = emitted.objects;
     if options.verbose {
-        eprintln!("phase codegen: {}", format_ms(started.elapsed()));
+        eprintln!("phase codegen: {}", format_ms(cg_elapsed));
         let units = emitted.unit_times.len();
         for (index, time) in emitted.unit_times.iter().enumerate() {
             eprintln!("  codegen unit {} of {units}: {}", index + 1, format_ms(*time));
         }
+    }
+    if timings::is_active() {
+        timings::push_phase(timings::PhaseTiming {
+            name: "codegen",
+            start: cg_start,
+            duration: cg_elapsed,
+            subphases: Vec::new(),
+            codegen_units: emitted.unit_times,
+        });
     }
     if emit.is_some_and(|e| e.wants(emit::EmitKind::Obj)) {
         for (index, object) in objects.iter().enumerate() {
@@ -2411,6 +2591,7 @@ fn emit_program_cached(
     if emit.is_some_and(|e| e.skip_link) {
         return Ok(());
     }
+    let link_start = if timings::is_active() { timings::session_elapsed() } else { std::time::Duration::ZERO };
     let linking = std::time::Instant::now();
     let objects = match options.pgo_use {
         Some(profile) => {
@@ -2437,8 +2618,18 @@ fn emit_program_cached(
         }
         Product::Library(library::Kind::Static) => archive(&objects, output).map_err(fail)?,
     }
+    let link_elapsed = linking.elapsed();
     if options.verbose {
-        eprintln!("phase link: {}", format_ms(linking.elapsed()));
+        eprintln!("phase link: {}", format_ms(link_elapsed));
+    }
+    if timings::is_active() {
+        timings::push_phase(timings::PhaseTiming {
+            name: "link",
+            start: link_start,
+            duration: link_elapsed,
+            subphases: Vec::new(),
+            codegen_units: Vec::new(),
+        });
     }
     Ok(())
 }

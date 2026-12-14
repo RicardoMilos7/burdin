@@ -1,4 +1,4 @@
-//! Black-box CLI tests for issues #355, #356, #357, #358, #359, #360, #361, #364, and #383:
+//! Black-box CLI tests for issues #355, #356, #357, #358, #359, #360, #361, #364, #383, and #473:
 //! target selection, the manifest schema, lockfile `--frozen`, publish checks, the semver
 //! compatibility lint, `carrot remove` and `carrot add` tables, registry guards, actionable
 //! errors, and `[patch]` overrides.
@@ -367,6 +367,87 @@ fn publish_checks_metadata_dirty_tree_and_semver() {
     let text = stderr(&out);
     assert!(text.contains("HTTP registry"), "{text}");
     assert!(text.contains("not supported yet"), "{text}");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn registry_owner_logout_info_and_uninstall_commands() {
+    let root = temp_dir("473");
+    let home = root.join("home");
+    let registry = root.join("registry");
+    let app = root.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    write_file(
+        &registry.join("index/widget.json"),
+        r#"[{"name":"widget","version":"1.2.3","checksum":"sha256:abc","description":"A useful widget","yanked":false,"archive":"archives/widget-1.2.3.tar"},{"name":"widget","version":"1.3.0","checksum":"sha256:def","description":"A newer widget","yanked":true,"archive":"archives/widget-1.3.0.tar"}]"#,
+    );
+
+    let logged_in = carrot(&["login", "secret"], &app, &home);
+    assert!(logged_in.status.success(), "{}", stderr(&logged_in));
+    let extra_login = carrot(&["login", "other-secret", "--registry", "extra"], &app, &home);
+    assert!(extra_login.status.success(), "{}", stderr(&extra_login));
+    let extra_logout = carrot(&["logout", "--registry", "extra"], &app, &home);
+    assert!(extra_logout.status.success(), "{}", stderr(&extra_logout));
+    assert!(home.join("credentials.toml").is_file(), "logging out of one registry preserves other credentials");
+    let add = carrot(&["owner", "add", "widget", "alice", "--registry", registry.to_str().unwrap()], &app, &home);
+    assert!(add.status.success(), "{}", stderr(&add));
+    assert_eq!(stdout(&add), "Updated owners for widget\n");
+    let listed = carrot(&["owner", "list", "widget", "--registry", registry.to_str().unwrap()], &app, &home);
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    assert_eq!(stdout(&listed), "alice\n");
+    let info = carrot(&["info", "widget", "--registry", registry.to_str().unwrap()], &app, &home);
+    assert!(info.status.success(), "{}", stderr(&info));
+    assert_eq!(stdout(&info), "widget v1.2.3\nA useful widget\nchecksum: sha256:abc\nowners: alice\n");
+    let remove = carrot(&["owner", "remove", "widget", "alice", "--registry", registry.to_str().unwrap()], &app, &home);
+    assert!(remove.status.success(), "{}", stderr(&remove));
+    let missing_owner =
+        carrot(&["owner", "remove", "widget", "alice", "--registry", registry.to_str().unwrap()], &app, &home);
+    assert!(!missing_owner.status.success());
+    assert!(stderr(&missing_owner).contains("owner `alice` is not listed"));
+    let unknown = carrot(&["info", "missing", "--registry", registry.to_str().unwrap()], &app, &home);
+    assert!(!unknown.status.success());
+    assert!(stderr(&unknown).contains("package `missing` not found"));
+    let bad_owner = carrot(&["owner", "rename", "widget"], &app, &home);
+    assert_eq!(bad_owner.status.code(), Some(2));
+    assert!(stderr(&bad_owner).contains("unknown owner action `rename`"));
+    let no_owner_package = carrot(&["owner", "list", "missing", "--registry", registry.to_str().unwrap()], &app, &home);
+    assert!(!no_owner_package.status.success());
+    assert!(stderr(&no_owner_package).contains("package `missing` not found"));
+    assert_eq!(carrot(&["owner"], &app, &home).status.code(), Some(2));
+    assert_eq!(carrot(&["info"], &app, &home).status.code(), Some(2));
+
+    let bin_dir = home.join("bin");
+    let binary = exe(&bin_dir.join("widget-tool"));
+    write_file(&binary, "fixture binary");
+    write_file(
+        &home.join("installed.toml"),
+        &format!(
+            "[[package]]\nname = \"widget\"\nversion = \"1.2.3\"\nsource = \"path+/fixture\"\nbins = [\"{}\"]\n",
+            binary.file_name().unwrap().to_string_lossy()
+        ),
+    );
+    let uninstalled = carrot(&["uninstall", "widget"], &app, &home);
+    assert!(uninstalled.status.success(), "{}", stderr(&uninstalled));
+    assert_eq!(stdout(&uninstalled), "Uninstalled widget\n");
+    assert!(!binary.exists());
+    let absent_install = carrot(&["uninstall", "widget"], &app, &home);
+    assert!(!absent_install.status.success());
+    assert!(stderr(&absent_install).contains("package `widget` is not installed"));
+    assert_eq!(carrot(&["uninstall"], &app, &home).status.code(), Some(2));
+
+    let logged_out = carrot(&["logout"], &app, &home);
+    assert!(logged_out.status.success(), "{}", stderr(&logged_out));
+    assert_eq!(stdout(&logged_out), "Removed saved registry credentials\n");
+    let no_credentials = carrot(&["logout"], &app, &home);
+    assert!(no_credentials.status.success(), "{}", stderr(&no_credentials));
+    assert_eq!(stdout(&no_credentials), "No saved registry credentials\n");
+    let unexpected_logout_arg = carrot(&["logout", "extra"], &app, &home);
+    assert_eq!(unexpected_logout_arg.status.code(), Some(2));
+    let unauthorized =
+        carrot(&["owner", "add", "widget", "bob", "--registry", registry.to_str().unwrap()], &app, &home);
+    assert!(!unauthorized.status.success());
+    assert!(stderr(&unauthorized).contains("no registry token found"));
 
     let _ = std::fs::remove_dir_all(&root);
 }

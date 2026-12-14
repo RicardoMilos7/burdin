@@ -1,12 +1,13 @@
 // The known-answer runner behind carrot_test_driver check_bignum (issue #568): `bignumkat <mode> <fixture>`.
 //
-// A fixture line is `name|op|arguments...|expected` (carrot_test_driver regen_bignum says what each op takes). The modes
-// are `uint` (biguint.kat), `int` (bigint.kat), `rat` (rational.kat), `dec` (decimal.kat), and `bdec`
-// (bigdecimal.kat). Every argument is read with the package's own parser and every result is printed as text, so a
-// case passes when the text is exactly the expected one. For each line the runner prints `name: ok` or
+// A fixture line is `name|op|arguments...|expected` (`carrot_test_driver regen_bignum` says what each op takes). The modes
+// are `uint` (biguint.kat), `int` (bigint.kat), `rat` (rational.kat), `dec` (decimal.kat), `bdec`
+// (bigdecimal.kat), and `advanced` (advanced.kat, routed by its name prefix). Every argument is read with the package's
+// own parser and every result is printed as text, so a case passes when the text is exactly the expected one. For each
+// line the runner prints `name: ok` or
 // `name: FAIL got ..., want ...`, then `cases=N failures=M`.
 
-use bignum.{BigDecimal, BigInt, BigNumError, BigUint, Decimal, Rational, RoundingMode}
+use bignum.{BigDecimal, BigInt, BigNumError, BigUint, Decimal, DecimalContext, Rational, RoundingMode}
 
 struct Tally {
     cases: i32,
@@ -183,6 +184,22 @@ fn run_uint(t: &mut Tally, p: &List<String>) {
         uint(p[2].as_str()).sqrt().to_string()
     } else if op == "nroot" {
         uint(p[2].as_str()).nth_root(num(p[3].as_str()) as u32).to_string()
+    } else if op == "cbrt" {
+        uint(p[2].as_str()).cbrt().to_string()
+    } else if op == "factorial" {
+        BigUint.factorial(num(p[2].as_str()) as u32).to_string()
+    } else if op == "binomial" || op == "comb" {
+        BigUint.binomial(num(p[2].as_str()) as u32, num(p[3].as_str()) as u32).to_string()
+    } else if op == "prime" {
+        uint(p[2].as_str()).is_probable_prime(num(p[3].as_str()) as u32).to_string()
+    } else if op == "ilog2" {
+        opt(uint(p[2].as_str()).ilog2())
+    } else if op == "ilog10" {
+        opt(uint(p[2].as_str()).ilog10())
+    } else if op == "trailingzeros" {
+        opt(uint(p[2].as_str()).trailing_zeros())
+    } else if op == "countones" {
+        uint(p[2].as_str()).count_ones().to_string()
     } else if op == "shl" {
         uint(p[2].as_str()).shl(num(p[3].as_str()) as usize).to_string()
     } else if op == "shr" {
@@ -254,6 +271,33 @@ fn run_int(t: &mut Tally, p: &List<String>) {
         int(p[2].as_str()).shl(num(p[3].as_str()) as usize).to_string()
     } else if op == "pow" {
         int(p[2].as_str()).pow(num(p[3].as_str()) as u32).to_string()
+    } else if op == "nroot" {
+        opt(int(p[2].as_str()).nth_root(num(p[3].as_str()) as u32))
+    } else if op == "cbrt" {
+        int(p[2].as_str()).cbrt().to_string()
+    } else if op == "factorial" {
+        opt(BigInt.factorial(num(p[2].as_str())))
+    } else if op == "binomial" {
+        opt(BigInt.binomial(num(p[2].as_str()), num(p[3].as_str())))
+    } else if op == "prime" {
+        int(p[2].as_str()).is_probable_prime(num(p[3].as_str()) as u32).to_string()
+    } else if op == "ilog2" {
+        opt(int(p[2].as_str()).ilog2())
+    } else if op == "ilog10" {
+        opt(int(p[2].as_str()).ilog10())
+    } else if op == "countones" {
+        int(p[2].as_str()).count_ones().to_string()
+    } else if op == "trailingzeros" {
+        opt(int(p[2].as_str()).trailing_zeros())
+    } else if op == "signedbytes" {
+        let value = int(p[2].as_str())
+        let be = value.to_signed_bytes_be()
+        let le = value.to_signed_bytes_le()
+        if BigInt.from_signed_bytes_be(be.as_slice()) == value && BigInt.from_signed_bytes_le(le.as_slice()) == value {
+            format("{} {}", be.to_hex(), le.to_hex())
+        } else {
+            "round trip failed".to_string()
+        }
     } else if op == "modpow" {
         opt(int(p[2].as_str()).mod_pow(&int(p[3].as_str()), &int(p[4].as_str())))
     } else if op == "modinv" {
@@ -311,6 +355,24 @@ fn run_rat(t: &mut Tally, p: &List<String>) {
         rat(p[2].as_str()).trunc().to_string()
     } else if op == "round" {
         rat(p[2].as_str()).round().to_string()
+    } else if op == "limitden" {
+        let bound = uint(p[3].as_str())
+        rat(p[2].as_str()).limit_denominator(&bound).to_string()
+    } else if op == "cf" {
+        let terms = rat(p[2].as_str()).continued_fraction()
+        let mut text = List<String>.new()
+        for term in terms.iter() {
+            text.push(term.to_string())
+        }
+        text.join(" ")
+    } else if op == "fromcf" {
+        let mut terms = List<BigInt>.new()
+        let mut i: usize = 2
+        while i + 1 < p.len() {
+            terms.push(int(p[i].as_str()))
+            i = i + 1
+        }
+        opt(Rational.from_continued_fraction(terms.as_slice()))
     } else if op == "dec" {
         rat(p[2].as_str()).to_decimal_string(num(p[3].as_str()) as u32, mode_of(p[4].as_str()))
     } else if op == "pow" {
@@ -353,6 +415,18 @@ fn run_dec(t: &mut Tally, p: &List<String>) {
         ordering(dec(p[2].as_str()).cmp(&dec(p[3].as_str())))
     } else if op == "round" {
         dec(p[2].as_str()).round_dp_with(num(p[3].as_str()) as u32, mode_of(p[4].as_str())).to_string()
+    } else if op == "powi" {
+        opt(dec(p[2].as_str()).powi(num(p[3].as_str()) as i32))
+    } else if op == "sqrt" {
+        opt(dec(p[2].as_str()).sqrt())
+    } else if op == "ln" {
+        opt(dec(p[2].as_str()).ln())
+    } else if op == "exp" {
+        opt(dec(p[2].as_str()).exp())
+    } else if op == "clamp" {
+        let lower = dec(p[3].as_str())
+        let upper = dec(p[4].as_str())
+        dec(p[2].as_str()).clamp(&lower, &upper).to_string()
     } else if op == "rescale" {
         opt(dec(p[2].as_str()).rescale(num(p[3].as_str()) as u32, mode_of(p[4].as_str())))
     } else if op == "fmt" {
@@ -403,6 +477,54 @@ fn run_bdec(t: &mut Tally, p: &List<String>) {
         bdec(p[2].as_str()).to_scientific_string()
     } else if op == "sig" {
         bdec(p[2].as_str()).round_sig(num(p[3].as_str()) as u32, mode_of(p[4].as_str())).to_string()
+    } else if op == "powi" {
+        opt(bdec(p[2].as_str()).powi(num(p[3].as_str()) as i32, num(p[4].as_str()) as u32))
+    } else if op == "powf" {
+        let exponent = bdec(p[3].as_str())
+        opt(bdec(p[2].as_str()).powf(&exponent, num(p[4].as_str()) as u32))
+    } else if op == "sqrt" {
+        opt(bdec(p[2].as_str()).sqrt(num(p[3].as_str()) as u32))
+    } else if op == "cbrt" {
+        bdec(p[2].as_str()).cbrt(num(p[3].as_str()) as u32).to_string()
+    } else if op == "nroot" {
+        opt(bdec(p[2].as_str()).nth_root(num(p[3].as_str()) as u32, num(p[4].as_str()) as u32))
+    } else if op == "ln" {
+        opt(bdec(p[2].as_str()).ln(num(p[3].as_str()) as u32))
+    } else if op == "log2" {
+        opt(bdec(p[2].as_str()).log2(num(p[3].as_str()) as u32))
+    } else if op == "log10" {
+        opt(bdec(p[2].as_str()).log10(num(p[3].as_str()) as u32))
+    } else if op == "exp" {
+        bdec(p[2].as_str()).exp(num(p[3].as_str()) as u32).to_string()
+    } else if op == "pi" {
+        BigDecimal.pi(num(p[2].as_str()) as u32).to_string()
+    } else if op == "e" {
+        BigDecimal.e(num(p[2].as_str()) as u32).to_string()
+    } else if op == "sin" {
+        bdec(p[2].as_str()).sin(num(p[3].as_str()) as u32).to_string()
+    } else if op == "cos" {
+        bdec(p[2].as_str()).cos(num(p[3].as_str()) as u32).to_string()
+    } else if op == "tan" {
+        opt(bdec(p[2].as_str()).tan(num(p[3].as_str()) as u32))
+    } else if op == "asin" {
+        opt(bdec(p[2].as_str()).asin(num(p[3].as_str()) as u32))
+    } else if op == "acos" {
+        opt(bdec(p[2].as_str()).acos(num(p[3].as_str()) as u32))
+    } else if op == "atan" {
+        bdec(p[2].as_str()).atan(num(p[3].as_str()) as u32).to_string()
+    } else if op == "floor" {
+        bdec(p[2].as_str()).floor().to_string()
+    } else if op == "ceil" {
+        bdec(p[2].as_str()).ceil().to_string()
+    } else if op == "trunc" {
+        bdec(p[2].as_str()).trunc().to_string()
+    } else if op == "fract" {
+        bdec(p[2].as_str()).fract().to_string()
+    } else if op == "contextdiv" {
+        let context = DecimalContext.new(num(p[4].as_str()) as u32, mode_of(p[5].as_str()))
+        let dividend = bdec(p[2].as_str())
+        let divisor = bdec(p[3].as_str())
+        opt(context.div(&dividend, &divisor))
     } else if op == "parse" {
         res(BigDecimal.parse(p[2].as_str()))
     } else if op == "fmt" {
@@ -439,6 +561,20 @@ fn main() {
             run_dec(&mut t, &p)
         } else if mode == "bdec" {
             run_bdec(&mut t, &p)
+        } else if mode == "advanced" {
+            if p[0].starts_with("uint_") {
+                run_uint(&mut t, &p)
+            } else if p[0].starts_with("int_") {
+                run_int(&mut t, &p)
+            } else if p[0].starts_with("rat_") {
+                run_rat(&mut t, &p)
+            } else if p[0].starts_with("dec_") {
+                run_dec(&mut t, &p)
+            } else if p[0].starts_with("bdec_") {
+                run_bdec(&mut t, &p)
+            } else {
+                panic("bignumkat: unknown advanced case")
+            }
         } else {
             panic("bignumkat: unknown mode")
         }

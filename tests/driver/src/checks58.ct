@@ -89,9 +89,13 @@ fn commands58(): List<String> {
         "deny".to_string(),
         "metadata".to_string(),
         "login".to_string(),
+        "logout".to_string(),
         "publish".to_string(),
         "yank".to_string(),
         "search".to_string(),
+        "owner".to_string(),
+        "uninstall".to_string(),
+        "info".to_string(),
         "bindgen".to_string(),
         "lsp".to_string(),
         "dap".to_string(),
@@ -423,21 +427,6 @@ fn check_cli(_args: &List<String>): i32 {
             err58(&unknown).contains("build"),
             format("`carrot burld` gives no suggestion:\n{}", head58(err58(&unknown).as_str(), 400)).as_str(),
         )
-        for command in ["owner", "logout", "uninstall", "info"] {
-            let result = run58(&List<String>.from([command.to_string()]), &cwd_root)
-            checker.check(
-                result.code == Option.Some(2),
-                format("`carrot {}` exited {}, expected 2", command, code58(result.code)).as_str(),
-            )
-            checker.check(
-                err58(&result).contains(command) || out58(&result).contains(command),
-                format(
-                    "`carrot {}` does not name the command:\n{}",
-                    command,
-                    head58(err58(&result).as_str(), 300),
-                ).as_str(),
-            )
-        }
     }
 
     // BT4: the version.

@@ -491,7 +491,7 @@ fn check_bignum(_args: &List<String>): i32 {
             )
         }
     }
-    let known_names = ["biguint.kat", "bigint.kat", "rational.kat", "decimal.kat", "bigdecimal.kat"]
+    let known_names = ["biguint.kat", "bigint.kat", "rational.kat", "decimal.kat", "bigdecimal.kat", "advanced.kat"]
     let mut on_disk = List<String>.new()
     match fs.read_dir(fixtures.as_str()) {
         Result.Ok(entries) => {
@@ -519,6 +519,7 @@ fn check_bignum(_args: &List<String>): i32 {
                 "rational.kat".to_string(),
                 "decimal.kat".to_string(),
                 "bigdecimal.kat".to_string(),
+                "advanced.kat".to_string(),
             ],
         ),
     )
@@ -530,6 +531,7 @@ fn check_bignum(_args: &List<String>): i32 {
                 "rational.kat".to_string(),
                 "decimal.kat".to_string(),
                 "bigdecimal.kat".to_string(),
+                "advanced.kat".to_string(),
             ],
         ),
         &on_disk,
@@ -553,6 +555,7 @@ fn check_bignum(_args: &List<String>): i32 {
             ("rational.kat", "rat", 700),
             ("decimal.kat", "dec", 1200),
             ("bigdecimal.kat", "bdec", 700),
+            ("advanced.kat", "advanced", 40),
         ] {
             let fixture_path = format("{}/{}", fixtures, entry.0)
             let fixture_text = read_text(fixture_path.as_str())
@@ -596,7 +599,7 @@ fn check_bignum(_args: &List<String>): i32 {
             }
             total = total + lines.len() as i64
         }
-        c.check(total >= 4800, format("only {} known-answer cases in all", total).as_str())
+        c.check(total >= 4840, format("only {} known-answer cases in all", total).as_str())
         for spec in [("biguint.kat", "uint", "mul_40|"), ("decimal.kat", "dec", "div_3|")] {
             let all_lines = text_lines(read_text(format("{}/{}", fixtures, spec.0).as_str()).as_str())
             let mut found_line = String.new()
