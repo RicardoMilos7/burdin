@@ -485,13 +485,15 @@ fn panic_check48(checker: &mut Checker, binary: str, action: str) {
 
 fn console_modes48(): List<u32> {
     let mut values = List<u32>.new()
-    for handle in [-10, -11] {
-        let mut mode: u32 = 0
-        let ok = unsafe { GetConsoleMode(GetStdHandle(handle), (&mut mode) as CPtr<u32>) }
-        if ok == 0 {
-            values.push(4294967295)
-        } else {
-            values.push(mode)
+    if target.os == Os.Windows {
+        for handle in [-10, -11] {
+            let mut mode: u32 = 0
+            let ok = unsafe { GetConsoleMode(GetStdHandle(handle), (&mut mode) as CPtr<u32>) }
+            if ok == 0 {
+                values.push(4294967295)
+            } else {
+                values.push(mode)
+            }
         }
     }
     values
