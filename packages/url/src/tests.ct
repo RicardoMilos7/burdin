@@ -1,0 +1,299 @@
+//! Unit tests for the `url` package: the parser's components and resolution, the setters, hosts, IDNA,
+//! and the form format. The WPT urltestdata.json cases run in `carrot_test_driver check_url`.
+
+use json
+
+use url.{
+    SearchParams,
+    Url,
+    UrlError,
+    domain_to_ascii,
+    domain_to_unicode,
+    parse_form,
+    punycode_decode,
+    punycode_encode,
+    serialize_form,
+}
+
+test "components of an absolute URL" {
+    let u = Url.parse("https://User:Pw@Example.COM:8443/a/b?x=1&x=2#frag").unwrap()
+    assert_eq(u.scheme(), "https")?
+    assert_eq(u.protocol().as_str(), "https:")?
+    assert_eq(u.username(), "User")?
+    assert_eq(u.password(), "Pw")?
+    assert_eq(u.hostname().as_str(), "example.com")?
+    assert_eq(u.host().as_str(), "example.com:8443")?
+    assert_eq(u.port(), Option.Some(8443))?
+    assert_eq(u.pathname().as_str(), "/a/b")?
+    assert_eq(u.path_segments(), Option.Some(["a".to_string(), "b".to_string()].to_list()))?
+    assert_eq(u.search().as_str(), "?x=1&x=2")?
+    assert_eq(u.query(), Option.Some("x=1&x=2".to_string()))?
+    assert_eq(u.hash().as_str(), "#frag")?
+    assert_eq(u.fragment(), Option.Some("frag".to_string()))?
+    assert_eq(u.origin().as_str(), "https://example.com:8443")?
+    assert_eq(u.href().as_str(), "https://User:Pw@example.com:8443/a/b?x=1&x=2#frag")?
+}
+
+test "default ports are dropped and effective ports fill them in" {
+    let u = Url.parse("http://example.com:80/").unwrap()
+    assert_eq(u.port(), Option.None)?
+    assert_eq(u.effective_port(), Option.Some(80))?
+    assert_eq(u.href().as_str(), "http://example.com/")?
+    assert_eq(Url.parse("ftp://example.com/").unwrap().effective_port(), Option.Some(21))?
+    assert_eq(Url.parse("file:///tmp").unwrap().effective_port(), Option.None)?
+}
+
+test "relative resolution" {
+    let base = Url.parse("http://example.org/foo/bar").unwrap()
+    assert_eq(base.join("").unwrap().href().as_str(), "http://example.org/foo/bar")?
+    assert_eq(base.join("#frag").unwrap().href().as_str(), "http://example.org/foo/bar#frag")?
+    assert_eq(base.join("?q=1").unwrap().href().as_str(), "http://example.org/foo/bar?q=1")?
+    assert_eq(base.join("/top").unwrap().href().as_str(), "http://example.org/top")?
+    assert_eq(base.join("baz").unwrap().href().as_str(), "http://example.org/foo/baz")?
+    assert_eq(base.join("../up").unwrap().href().as_str(), "http://example.org/up")?
+    assert_eq(base.join("//other.test/x").unwrap().href().as_str(), "http://other.test/x")?
+    assert_eq(base.join("https://other.test/").unwrap().href().as_str(), "https://other.test/")?
+    assert_eq(base.join("\\\\other.test\\x").unwrap().href().as_str(), "http://other.test/x")?
+}
+
+test "dot segments, including percent-encoded ones" {
+    assert_eq(Url.parse("http://e.com/a/./b/../c").unwrap().pathname().as_str(), "/a/c")?
+    assert_eq(Url.parse("http://e.com/a/%2e/b").unwrap().pathname().as_str(), "/a/b")?
+    assert_eq(Url.parse("http://e.com/a/%2E%2e/b").unwrap().pathname().as_str(), "/b")?
+    assert_eq(Url.parse("http://e.com/a/.%2e/b").unwrap().pathname().as_str(), "/b")?
+    assert_eq(Url.parse("http://e.com/foo/..").unwrap().pathname().as_str(), "/")?
+    assert_eq(Url.parse("http://e.com/foo/.").unwrap().pathname().as_str(), "/foo/")?
+}
+
+test "opaque paths and empty hosts" {
+    let mail = Url.parse("mailto:someone@example.com?subject=hi").unwrap()
+    assert(mail.is_opaque_path())?
+    assert_eq(mail.hostname().as_str(), "")?
+    assert_eq(mail.pathname().as_str(), "someone@example.com")?
+    assert_eq(mail.join("#x").unwrap().href().as_str(), "mailto:someone@example.com?subject=hi#x")?
+    assert_eq(Url.parse("non-special://h/x").unwrap().pathname().as_str(), "/x")?
+    let empty_host = Url.parse("foo:///x").unwrap()
+    assert_eq(empty_host.hostname().as_str(), "")?
+    assert_eq(empty_host.pathname().as_str(), "/x")?
+}
+
+test "file URLs and Windows drive letters" {
+    assert_eq(Url.parse("file:///C:/foo/../bar").unwrap().href().as_str(), "file:///C:/bar")?
+    assert_eq(Url.parse("file:c:\\foo").unwrap().href().as_str(), "file:///c:/foo")?
+    assert_eq(Url.parse("file://localhost/tmp/x").unwrap().href().as_str(), "file:///tmp/x")?
+    let base = Url.parse("file:///C:/dir/file").unwrap()
+    assert_eq(base.join("..").unwrap().href().as_str(), "file:///C:/")?
+    assert_eq(base.join("other").unwrap().href().as_str(), "file:///C:/dir/other")?
+}
+
+test "IPv4 forms" {
+    assert_eq(Url.parse("http://127.1/").unwrap().hostname().as_str(), "127.0.0.1")?
+    assert_eq(Url.parse("http://0x7f.1/").unwrap().hostname().as_str(), "127.0.0.1")?
+    assert_eq(Url.parse("http://0177.0.0.01/").unwrap().hostname().as_str(), "127.0.0.1")?
+    assert_eq(Url.parse("http://2130706433/").unwrap().hostname().as_str(), "127.0.0.1")?
+    assert(Url.parse("http://256.0.0.1/").is_err())?
+    assert(Url.parse("http://09/").is_err())?
+    assert(Url.parse("http://1.2.3.4.5/").is_err())?
+}
+
+test "IPv6 forms" {
+    assert_eq(Url.parse("http://[0:0:0:0:0:0:0:1]/").unwrap().hostname().as_str(), "[::1]")?
+    assert_eq(Url.parse("http://[2001:db8:0:1:1:1:1:1]/").unwrap().hostname().as_str(), "[2001:db8:0:1:1:1:1:1]")?
+    assert_eq(Url.parse("http://[::127.0.0.1]/").unwrap().hostname().as_str(), "[::7f00:1]")?
+    assert(Url.parse("http://[::1").is_err())?
+    assert(Url.parse("http://[1::2::3]/").is_err())?
+    assert(Url.parse("http://[12345::]/").is_err())?
+}
+
+test "parse failures" {
+    assert(Url.parse("https://").is_err())?
+    assert(Url.parse("/relative").is_err())?
+    assert(Url.parse("http://example.com:99999/").is_err())?
+    assert(Url.parse("http://example.com:8o80/").is_err())?
+    assert(Url.parse("http://exa mple.com/").is_err())?
+    assert(Url.parse("").is_err())?
+    match Url.parse("/relative") {
+        Result.Err(UrlError.RelativeWithoutBase) => {}
+        else => assert(false)?,
+    }
+    assert(Url.parse_with_base("x", &Url.parse("mailto:a@b").unwrap()).is_err())?
+}
+
+test "userinfo percent-encoding and multiple at signs" {
+    let u = Url.parse("http://a:b@c@d/").unwrap()
+    assert_eq(u.username().as_str(), "a")?
+    assert_eq(u.password().as_str(), "b%40c")?
+    assert_eq(u.hostname().as_str(), "d")?
+    assert_eq(Url.parse("http://é@example.com/").unwrap().username(), "%C3%A9")?
+}
+
+test "tabs and newlines are removed; spaces encode" {
+    assert_eq(Url.parse("http://exa\tmple.com/a b").unwrap().href().as_str(), "http://example.com/a%20b")?
+    assert_eq(Url.parse("  http://example.com/  ").unwrap().href().as_str(), "http://example.com/")?
+}
+
+test "the scheme setter follows the special-scheme restrictions" {
+    let mut u = Url.parse("http://example.com/").unwrap()
+    assert(!u.set_scheme("ssh"))?
+    assert_eq(u.scheme(), "http")?
+    assert(u.set_scheme("https"))?
+    assert_eq(u.scheme(), "https")?
+    let mut plain = Url.parse("ssh://example.com/").unwrap()
+    assert(!plain.set_scheme("http"))?
+    assert(plain.set_scheme("git"))?
+    assert_eq(plain.scheme(), "git")?
+}
+
+test "host, hostname, and port setters" {
+    let mut u = Url.parse("http://example.com:8080/a").unwrap()
+    assert(u.set_hostname("OTHER.test"))?
+    assert_eq(u.href().as_str(), "http://other.test:8080/a")?
+    assert(!u.set_hostname("other.test:9090"))?
+    assert(u.set_host("third.test"))?
+    assert_eq(u.port(), Option.Some(8080))?
+    assert(u.set_host("fourth.test:9090"))?
+    assert_eq(u.host().as_str(), "fourth.test:9090")?
+    assert(u.set_port("80"))?
+    assert_eq(u.port(), Option.None)?
+    assert(u.set_port(""))?
+    assert(!u.set_port("99999"))?
+    assert(!u.set_port("eighty"))?
+}
+
+test "username and password setters encode and refuse where they must" {
+    let mut u = Url.parse("http://example.com/").unwrap()
+    assert(u.set_username("a b:c"))?
+    assert_eq(u.username(), "a%20b%3Ac")?
+    assert(u.set_password("s@cret"))?
+    assert_eq(u.href().as_str(), "http://a%20b%3Ac:s%40cret@example.com/")?
+    let mut f = Url.parse("file:///tmp").unwrap()
+    assert(!f.set_username("a"))?
+    assert(!f.set_password("a"))?
+    assert(!f.set_port("80"))?
+    let mut opaque = Url.parse("mailto:a@example.com").unwrap()
+    assert(!opaque.set_host("example.com"))?
+    assert(!opaque.set_pathname("/x"))?
+}
+
+test "pathname, search, and hash setters" {
+    let mut u = Url.parse("https://example.com/a/b?old=1#old").unwrap()
+    assert(u.set_pathname("c/../d"))?
+    assert_eq(u.pathname().as_str(), "/d")?
+    assert(u.set_search("q=two words"))?
+    assert_eq(u.search().as_str(), "?q=two%20words")?
+    assert(u.set_search(""))?
+    assert_eq(u.query(), Option.None)?
+    assert(u.set_hash("a b"))?
+    assert_eq(u.hash().as_str(), "#a%20b")?
+    assert(u.set_hash(""))?
+    assert_eq(u.fragment(), Option.None)?
+}
+
+test "path segments accessor and setter" {
+    let mut u = Url.parse("https://example.com/a/b").unwrap()
+    assert(u.set_path_segments(["x y".to_string(), "a/b".to_string()].to_list()))?
+    assert_eq(u.pathname().as_str(), "/x%20y/a%2Fb")?
+    assert_eq(u.path_segments(), Option.Some(["x%20y".to_string(), "a%2Fb".to_string()].to_list()))?
+}
+
+test "origin and same-origin, including blob" {
+    let a = Url.parse("https://example.com/a").unwrap()
+    assert(a.same_origin(&Url.parse("https://EXAMPLE.com:443/b").unwrap()))?
+    assert(!a.same_origin(&Url.parse("http://example.com/a").unwrap()))?
+    let m = Url.parse("mailto:a@example.com").unwrap()
+    assert(!m.same_origin(&m))?
+    assert_eq(m.origin().as_str(), "null")?
+    let blob = Url.parse("blob:https://example.com/6f2c").unwrap()
+    assert_eq(blob.origin().as_str(), "https://example.com")?
+    assert_eq(Url.parse("file:///tmp").unwrap().origin().as_str(), "null")?
+}
+
+test "query pairs through the Url methods" {
+    let mut u = Url.parse("https://example.com/?a=1&a=2&b=x+y").unwrap()
+    assert_eq(u.query_pairs().len(), 3)?
+    assert_eq(u.get_query("a"), Option.Some("1".to_string()))?
+    assert_eq(u.get_all_query("a"), ["1".to_string(), "2".to_string()].to_list())?
+    assert(u.has_query("b"))?
+    u.set_query("a", "9 9")
+    assert_eq(u.search().as_str(), "?a=9+9&b=x+y")?
+    u.append_query("a", "2")
+    assert_eq(u.get_all_query("a").len(), 2)?
+    assert(u.delete_query_value("b", "x y"))?
+    assert(!u.delete_query("missing"))?
+    u.sort_query()
+    assert_eq(u.search().as_str(), "?a=9+9&a=2")?
+}
+
+test "SearchParams operations" {
+    let mut params = SearchParams.parse("?b=1&a=x&a=y")
+    params.sort()
+    assert_eq(params.to_string().as_str(), "a=x&a=y&b=1")?
+    params.set("a", "z")
+    assert_eq(params.to_string().as_str(), "a=z&b=1")?
+    assert(params.delete("b"))?
+    assert_eq(params.size(), 1)?
+    assert_eq(params.pairs(), [("a".to_string(), "z".to_string())].to_list())?
+}
+
+test "form parsing edge cases" {
+    let pairs = parse_form("a=1&&b&c=&=d&e=a+b%26c&f=%zz&g=%FF")
+    assert_eq(pairs.len(), 7)?
+    assert_eq(pairs[1].1.as_str(), "")?
+    assert_eq(pairs[3].0.as_str(), "")?
+    assert_eq(pairs[4].1.as_str(), "a b&c")?
+    assert_eq(pairs[5].1.as_str(), "%zz")?
+    assert_eq(pairs[6].1.len() > 0, true)?
+}
+
+test "form serializing uses the form percent-encode set" {
+    let pairs = [("a b".to_string(), "x&y=z".to_string()), ("tilde~".to_string(), "é".to_string())].to_list()
+    assert_eq(serialize_form(&pairs).as_str(), "a+b=x%26y%3Dz&tilde%7E=%C3%A9")?
+    assert_eq(serialize_form(&List<(String, String)>.new()).as_str(), "")?
+}
+
+test "punycode round-trips" {
+    assert_eq(punycode_encode("faß").unwrap().as_str(), "fa-hia")?
+    assert_eq(punycode_encode("bücher").unwrap().as_str(), "bcher-kva")?
+    assert_eq(punycode_decode("bcher-kva").unwrap().as_str(), "bücher")?
+    assert_eq(punycode_decode("n3h").unwrap().as_str(), "☃")?
+    assert(punycode_decode("bcher-kv€").is_err())?
+}
+
+test "IDNA domain conversion" {
+    assert_eq(domain_to_ascii("Faß.ExAmPlE").unwrap().as_str(), "xn--fa-hia.example")?
+    assert_eq(domain_to_ascii("☕.example").unwrap().as_str(), "xn--53h.example")?
+    assert_eq(domain_to_ascii("EXAMPLE.COM").unwrap().as_str(), "example.com")?
+    assert_eq(domain_to_ascii("xn--8i7caa").unwrap().as_str(), "xn--8i7caa")?
+    assert_eq(domain_to_ascii("Ｇｏ.com").unwrap().as_str(), "go.com")?
+    assert_eq(domain_to_unicode("xn--fa-hia.example").as_str(), "faß.example")?
+    assert_eq(Url.parse("http://faß.example/").unwrap().hostname().as_str(), "xn--fa-hia.example")?
+    let bad_host_input = format("http://{}.example/", (65533 as u32).to_char().unwrap())
+    assert(Url.parse(bad_host_input.as_str()).is_err())?
+}
+
+test "IDNA normalization composes decomposed text" {
+    let mut decomposed = String.new()
+    decomposed.push('e')
+    decomposed.push((769 as u32).to_char().unwrap())
+    assert_eq(domain_to_ascii(decomposed.as_str()).unwrap().as_str(), "xn--9ca")?
+    let mut leading_mark = String.new()
+    leading_mark.push((769 as u32).to_char().unwrap())
+    leading_mark.push('a')
+    assert(domain_to_ascii(leading_mark.as_str()).is_err())?
+}
+
+test "non-special schemes keep opaque hosts" {
+    let u = Url.parse("ssh://GitHub.COM/User/Repo.git").unwrap()
+    assert_eq(u.hostname().as_str(), "GitHub.COM")?
+    assert_eq(u.origin().as_str(), "null")?
+    assert_eq(u.pathname().as_str(), "/User/Repo.git")?
+}
+
+test "serialization is the href text" {
+    let u = Url.parse("https://example.com/?a=1").unwrap()
+    let text = json.to_string(&u).unwrap()
+    assert_eq(text.as_str(), "\"https://example.com/?a=1\"")?
+    let back = json.from_str<Url>(text.as_str()).unwrap()
+    assert_eq(back, u)?
+    assert(json.from_str<Url>("\"/relative\"").is_err())?
+}

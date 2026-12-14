@@ -1,0 +1,20 @@
+// Errors returned by the URL parser and the host parsers (issue #547; spec/url.md).
+
+/// An error from parsing a URL, a host, or a port.
+///
+/// ```
+/// # use url
+/// assert(url.Url.parse("http://example.com:99999/").is_err())
+/// ```
+error enum UrlError : Clone, Eq, Debug {
+    /// The text is not a URL: a bad scheme, a relative reference with no base, or a missing host for a special
+    /// scheme. The message says which rule the input broke.
+    InvalidUrl(String) "invalid URL: {0}",
+    /// The host part could not be parsed: a bad IPv4 or IPv6 address, a forbidden character in a domain, or a
+    /// domain that IDNA processing rejects.
+    InvalidHost(String) "invalid host: {0}",
+    /// The port part is not a number from 0 to 65535.
+    InvalidPort(String) "invalid port: {0}",
+    /// The text is a relative URL and no base URL was given to resolve it against.
+    RelativeWithoutBase "relative URL without a base URL",
+}

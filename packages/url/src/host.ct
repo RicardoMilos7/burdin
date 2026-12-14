@@ -1,0 +1,967 @@
+// Hosts: domains through IDNA (UTS #46), IPv4, IPv6, and opaque hosts (issue #547; spec/url.md, URL7).
+// This module also holds punycode (RFC 3492), which IDNA uses.
+
+use errors.UrlError
+use idnatable.{IdnaMapped, __idna_lookup, __is_mark, __is_virama, __nfc_normalize}
+
+/// A URL host: a domain, an IPv4 or IPv6 address, an opaque host, or the empty host. A parsed URL
+/// shows one through its host accessors: `hostname` serializes the host, brackets included for IPv6.
+///
+/// ```
+/// # use url
+/// assert_eq(url.Url.parse("http://[2001:db8::1]/").unwrap().hostname().as_str(), "[2001:db8::1]")
+/// assert_eq(url.Url.parse("http://127.1/").unwrap().hostname().as_str(), "127.0.0.1")
+/// ```
+enum Host : Clone, Eq, Debug {
+    /// A domain: an ASCII string, IDNA-processed (lowercase, punycode labels).
+    Domain(String),
+    /// An IPv4 address as its 32-bit value.
+    Ipv4(u32),
+    /// An IPv6 address as its eight 16-bit pieces.
+    Ipv6(List<u16>),
+    /// An opaque host: a percent-encoded host of a non-special scheme.
+    Opaque(String),
+    /// The empty host (`file:///...`, or `foo://` with nothing after it).
+    Empty,
+}
+
+fn __is_ascii_text(text: str): bool {
+    for b in text.bytes() {
+        if b >= 128 {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether `cp` is a forbidden host code point (URL Standard 3.2): the controls TAB, LF, CR, and space,
+/// and `#`, `/`, `:`, `<`, `>`, `?`, `@`, `[`, `\`, `]`, `^`, and `|` (plus U+0000).
+fn __is_forbidden_host(cp: u32): bool {
+    cp == 0
+        || cp == 9
+        || cp == 10
+        || cp == 13
+        || cp == 32
+        || cp == 35
+        || cp == 47
+        || cp == 58
+        || cp == 60
+        || cp == 62
+        || cp == 63
+        || cp == 64
+        || cp == 91
+        || cp == 92
+        || cp == 93
+        || cp == 94
+        || cp == 124
+}
+
+/// A forbidden domain code point: a forbidden host code point, a C0 control, `%`, or DEL.
+fn __is_forbidden_domain(cp: u32): bool {
+    __is_forbidden_host(cp) || cp < 32 || cp == 37 || cp == 127
+}
+
+/// Splits `text` on `sep`, keeping empty pieces (the URL Standard's "strictly splitting").
+fn __split_strict(text: str, sep: char): List<String> {
+    let mut out = List<String>.new()
+    let mut current = String.new()
+    for c in text.chars() {
+        if c == sep {
+            out.push(current)
+            current = String.new()
+        } else {
+            current.push(c)
+        }
+    }
+    out.push(current)
+    out
+}
+
+/// The code points of `text`.
+fn __codepoints(text: str): List<u32> {
+    let mut out = List<u32>.new()
+    for c in text.chars() {
+        out.push(c as u32)
+    }
+    out
+}
+
+/// The text spelling `codepoints`, or `None` when one is not a scalar value.
+fn __text_of(codepoints: &List<u32>): Option<String> {
+    let mut out = String.new()
+    let mut i: usize = 0
+    while i < codepoints.len() {
+        match codepoints[i].to_char() {
+            Option.Some(c) => out.push(c),
+            Option.None => return Option.None,
+        }
+        i = i + 1
+    }
+    Option.Some(out)
+}
+
+// ---- punycode (RFC 3492) ----------------------------------------------------------------------------------------------------------------------------------
+
+priv const PUNY_BASE: i64 = 36
+priv const PUNY_TMIN: i64 = 1
+priv const PUNY_TMAX: i64 = 26
+priv const PUNY_SKEW: i64 = 38
+priv const PUNY_DAMP: i64 = 700
+priv const PUNY_INITIAL_BIAS: i64 = 72
+priv const PUNY_INITIAL_N: i64 = 128
+
+fn __puny_adapt(delta_in: i64, num_points: i64, first: bool): i64 {
+    let mut delta = if first { delta_in / PUNY_DAMP } else { delta_in / 2 }
+    delta = delta + delta / num_points
+    let mut k: i64 = 0
+    while delta > ((PUNY_BASE - PUNY_TMIN) * PUNY_TMAX) / 2 {
+        delta = delta / (PUNY_BASE - PUNY_TMIN)
+        k = k + PUNY_BASE
+    }
+    k + ((PUNY_BASE - PUNY_TMIN + 1) * delta) / (delta + PUNY_SKEW)
+}
+
+fn __puny_digit(value: i64): char {
+    if value < 26 {
+        (97 + value) as u8 as char
+    } else {
+        (48 + value - 26) as u8 as char
+    }
+}
+
+fn __puny_value(cp: u32): Option<i64> {
+    if cp >= 97 && cp <= 122 {
+        Option.Some((cp - 97) as i64)
+    } else if cp >= 65 && cp <= 90 {
+        Option.Some((cp - 65) as i64)
+    } else if cp >= 48 && cp <= 57 {
+        Option.Some((cp - 48 + 26) as i64)
+    } else {
+        Option.None
+    }
+}
+
+/// Encodes `text` as punycode (RFC 3492, without any `xn--` prefix). The text must be a domain label or
+/// label-like text; basic code points are copied as they are.
+///
+/// ```
+/// # use url
+/// assert_eq(url.punycode_encode("faß").unwrap().as_str(), "fa-hia")
+/// assert_eq(url.punycode_encode("bücher").unwrap().as_str(), "bcher-kva")
+/// ```
+fn punycode_encode(text: str): Result<String, UrlError> {
+    let input = __codepoints(text)
+    let mut output = String.new()
+    let mut basic: i64 = 0
+    let mut i: usize = 0
+    while i < input.len() {
+        if input[i] < 128 {
+            match input[i].to_char() {
+                Option.Some(c) => output.push(c),
+                Option.None => return Result.Err(UrlError.InvalidHost("punycode input is not text".to_string())),
+            }
+            basic = basic + 1
+        }
+        i = i + 1
+    }
+    let mut handled = basic
+    if basic > 0 && handled < (input.len() as i64) {
+        output.push('-')
+    }
+    let mut n = PUNY_INITIAL_N
+    let mut delta: i64 = 0
+    let mut bias = PUNY_INITIAL_BIAS
+    let total = input.len() as i64
+    while handled < total {
+        let mut m: i64 = i64.MAX
+        let mut j: usize = 0
+        while j < input.len() {
+            let cp = input[j] as i64
+            if cp >= n && cp < m {
+                m = cp
+            }
+            j = j + 1
+        }
+        delta = delta + (m - n) * (handled + 1)
+        n = m
+        let mut k: usize = 0
+        while k < input.len() {
+            let cp = input[k] as i64
+            if cp < n {
+                delta = delta + 1
+            } else if cp == n {
+                let mut q = delta
+                let mut base_step = PUNY_BASE
+                let mut t: i64 = 0
+                loop {
+                    t = if base_step <= bias {
+                        PUNY_TMIN
+                    } else if base_step >= bias + PUNY_TMAX {
+                        PUNY_TMAX
+                    } else {
+                        base_step - bias
+                    }
+                    if q < t {
+                        break
+                    }
+                    output.push(__puny_digit(t + (q - t) % (PUNY_BASE - t)))
+                    q = (q - t) / (PUNY_BASE - t)
+                    base_step = base_step + PUNY_BASE
+                }
+                output.push(__puny_digit(q))
+                bias = __puny_adapt(delta, handled + 1, handled == basic)
+                delta = 0
+                handled = handled + 1
+            }
+            k = k + 1
+        }
+        delta = delta + 1
+        n = n + 1
+    }
+    Result.Ok(output)
+}
+
+/// Decodes punycode `text` (RFC 3492, without any `xn--` prefix) back to text. A text with no delimiter
+/// decodes entirely from the extended digits.
+///
+/// ```
+/// # use url
+/// assert_eq(url.punycode_decode("fa-hia").unwrap().as_str(), "faß")
+/// assert(url.punycode_decode("bcher-").is_ok())
+/// ```
+fn punycode_decode(text: str): Result<String, UrlError> {
+    let fail = || UrlError.InvalidHost(format("{:?} is not valid punycode", text))
+    let input = __codepoints(text)
+    let mut out = List<u32>.new()
+    let mut index: usize = 0
+    let mut last_delim: i64 = -1
+    let mut i: usize = 0
+    while i < input.len() {
+        if input[i] == 45 {
+            last_delim = i as i64
+        }
+        i = i + 1
+    }
+    if last_delim >= 0 {
+        let mut j: usize = 0
+        while j < (last_delim as usize) {
+            if input[j] >= 128 {
+                return Result.Err(fail())
+            }
+            out.push(input[j])
+            j = j + 1
+        }
+        index = (last_delim as usize) + 1
+    }
+    let mut n: i64 = PUNY_INITIAL_N
+    let mut value: i64 = 0
+    let mut bias = PUNY_INITIAL_BIAS
+    while index < input.len() {
+        let old_value = value
+        let mut weight: i64 = 1
+        let mut k = PUNY_BASE
+        loop {
+            if index >= input.len() {
+                return Result.Err(fail())
+            }
+            let digit = match __puny_value(input[index]) {
+                Option.Some(d) => d,
+                Option.None => return Result.Err(fail()),
+            }
+            index = index + 1
+            value = value + digit * weight
+            if value > 2147483647 {
+                return Result.Err(fail())
+            }
+            let t = if k <= bias { PUNY_TMIN } else if k >= bias + PUNY_TMAX { PUNY_TMAX } else { k - bias }
+            if digit < t {
+                break
+            }
+            weight = weight * (PUNY_BASE - t)
+            if weight > 2147483647 {
+                return Result.Err(fail())
+            }
+            k = k + PUNY_BASE
+            if k > 2147483647 {
+                return Result.Err(fail())
+            }
+        }
+        let out_len = out.len() as i64
+        bias = __puny_adapt(value - old_value, out_len + 1, old_value == 0)
+        n = n + value / (out_len + 1)
+        value = value % (out_len + 1)
+        if n > 1114111 || (n >= 55296 && n <= 57343) {
+            return Result.Err(fail())
+        }
+        let at = value as usize
+        out = __insert_u32(out, at, n as u32)
+        value = value + 1
+    }
+    match __text_of(&out) {
+        Option.Some(s) => Result.Ok(s),
+        Option.None => Result.Err(fail()),
+    }
+}
+
+fn __insert_u32(list: List<u32>, at: usize, value: u32): List<u32> {
+    let mut out = List<u32>.new()
+    let mut i: usize = 0
+    while i < list.len() {
+        if i == at {
+            out.push(value)
+        }
+        out.push(list[i])
+        i = i + 1
+    }
+    if at >= list.len() {
+        out.push(value)
+    }
+    out
+}
+
+// ---- IDNA (UTS #46, non-transitional, no STD3 rules) --------------------------------------------------------------------------------------------------------
+
+/// Whether `cp` is in a right-to-left range (Hebrew, Arabic, Syriac, Thaana, and their presentation forms),
+/// excluding the Arabic-Indic digits, which the bidi rule treats separately.
+fn __is_rtl(cp: u32): bool {
+    let in_range =
+        (cp >= 0x0590 && cp <= 0x05FF)
+        || (cp >= 0x0600 && cp <= 0x06FF)
+        || (cp >= 0x0700 && cp <= 0x074F)
+        || (cp >= 0x0750 && cp <= 0x077F)
+        || (cp >= 0x0780 && cp <= 0x07BF)
+        || (cp >= 0x08A0 && cp <= 0x08FF)
+        || (cp >= 0xFB1D && cp <= 0xFB4F)
+        || (cp >= 0xFB50 && cp <= 0xFDFF)
+        || (cp >= 0xFE70 && cp <= 0xFEFF)
+    let an_digit = (cp >= 0x0660 && cp <= 0x0669) || (cp >= 0x06F0 && cp <= 0x06F9)
+    in_range && !an_digit
+}
+
+/// Whether `before` and `after` are code points a ZWNJ can join between: in the RTL ranges above, or
+/// joining-type letters of the Arabic-script blocks. This is the approximation of UTS46's CheckJoiners
+/// rule A.2 that spec/url.md (URL8) records.
+fn __joiner_neighbor(cp: u32): bool {
+    __is_rtl(cp)
+}
+
+/// One UTS46 validity check on a label's code points: no leading combining mark, the joiner rules for
+/// U+200C and U+200D, and no mix of right-to-left and left-to-right letters (the bidi rule).
+fn __label_valid(cps: &List<u32>): bool {
+    if cps.len() == 0 {
+        return true
+    }
+    if __is_mark(cps[0]) {
+        return false
+    }
+    let mut has_rtl = false
+    let mut has_ltr = false
+    let mut i: usize = 0
+    while i < cps.len() {
+        let cp = cps[i]
+        if __is_rtl(cp) {
+            has_rtl = true
+        } else if cp >= 128 {
+            match cp.to_char() {
+                Option.Some(c) => {
+                    if c.is_alphabetic() {
+                        has_ltr = true
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        if cp == 0x200D {
+            if i == 0 || !__is_virama(cps[i - 1]) {
+                return false
+            }
+        }
+        if cp == 0x200C {
+            if i == 0 {
+                return false
+            }
+            if !__is_virama(cps[i - 1]) {
+                // Rule A.2, approximated: a joining character before (skipping marks) and after.
+                let mut j: i64 = (i as i64) - 1
+                while j >= 0 && __is_mark(cps[j as usize]) {
+                    j = j - 1
+                }
+                if j < 0 || !__joiner_neighbor(cps[j as usize]) {
+                    return false
+                }
+                let mut k: usize = i + 1
+                while k < cps.len() && __is_mark(cps[k]) {
+                    k = k + 1
+                }
+                if k >= cps.len() || !__joiner_neighbor(cps[k]) {
+                    return false
+                }
+            }
+        }
+        i = i + 1
+    }
+    !(has_rtl && has_ltr)
+}
+
+/// Maps and NFC-normalizes a domain's text to code points (UTS46 Map + Normalize), or `None` when a code
+/// point is disallowed.
+fn __idna_map_normalize(text: str): Option<List<u32>> {
+    let mut mapped = List<u32>.new()
+    for c in text.chars() {
+        match __idna_lookup(c as u32) {
+            IdnaMapped.Keep => mapped.push(c as u32),
+            IdnaMapped.Drop => {}
+            IdnaMapped.Disallowed => return Option.None,
+            IdnaMapped.Mapped(cps) => {
+                for cp in cps.into_iter() {
+                    mapped.push(cp)
+                }
+            }
+        }
+    }
+    Option.Some(__nfc_normalize(&mapped))
+}
+
+/// The domain-to-ASCII algorithm (spec/url.md, URL8): IDNA processing with CheckHyphens off, CheckBidi and
+/// CheckJoiners on, STD3 rules off, non-transitional processing, and no DNS-length verification. An
+/// all-ASCII domain is returned lowercased (the URL Standard's compatibility rule), so an `xn--` label in
+/// an ASCII domain is kept as written.
+///
+/// ```
+/// # use url
+/// assert_eq(url.domain_to_ascii("Faß.ExAmPlE").unwrap().as_str(), "xn--fa-hia.example")
+/// assert_eq(url.domain_to_ascii("EXAMPLE.COM").unwrap().as_str(), "example.com")
+/// assert(url.domain_to_ascii("").is_err())
+/// ```
+fn domain_to_ascii(domain: str): Result<String, UrlError> {
+    let fail = UrlError.InvalidHost(format("{:?} is not a valid domain", domain))
+    if __is_ascii_text(domain) {
+        let lower = domain.to_ascii_lowercase()
+        if lower.len() == 0 {
+            return Result.Err(fail)
+        }
+        let lower_chars: List<char> = lower.chars().collect()
+        let mut forbidden = false
+        let mut ci2: usize = 0
+        while ci2 < lower_chars.len() {
+            if __is_forbidden_domain(lower_chars[ci2] as u32) {
+                forbidden = true
+            }
+            ci2 = ci2 + 1
+        }
+        if forbidden {
+            return Result.Err(fail)
+        }
+        return Result.Ok(lower)
+    }
+    let cps = match __idna_map_normalize(domain) {
+        Option.Some(v) => v,
+        Option.None => return Result.Err(fail),
+    }
+    if cps.len() == 0 {
+        return Result.Err(fail)
+    }
+    let mut k: usize = 0
+    while k < cps.len() {
+        if __is_forbidden_domain(cps[k]) {
+            return Result.Err(fail)
+        }
+        k = k + 1
+    }
+    let text = match __text_of(&cps) {
+        Option.Some(v) => v,
+        Option.None => return Result.Err(fail),
+    }
+    let labels = __split_strict(text.as_str(), '.')
+    let mut out = String.new()
+    let mut li: usize = 0
+    while li < labels.len() {
+        if li > 0 {
+            out.push('.')
+        }
+        let label = labels[li].clone()
+        if label.len() == 0 {
+            li = li + 1
+            continue
+        }
+        if __is_ascii_text(label.as_str()) {
+            let lower = label.to_ascii_lowercase()
+            if lower.starts_with("xn--") {
+                let rest = lower.get(4, lower.len()).unwrap()
+                if rest.len() == 0 {
+                    return Result.Err(fail)
+                }
+                let decoded = match punycode_decode(rest) {
+                    Result.Ok(v) => v,
+                    Result.Err(_) => return Result.Err(fail),
+                }
+                // The decoded label must map and normalize to itself and re-encode to the same label.
+                let round = match __idna_map_normalize(decoded.as_str()) {
+                    Option.Some(v) => v,
+                    Option.None => return Result.Err(fail),
+                }
+                if round != __codepoints(decoded.as_str()) {
+                    return Result.Err(fail)
+                }
+                let reencoded = match punycode_encode(decoded.as_str()) {
+                    Result.Ok(v) => v,
+                    Result.Err(_) => return Result.Err(fail),
+                }
+                if reencoded.as_str() != rest {
+                    return Result.Err(fail)
+                }
+            }
+            out.push_str(lower.as_str())
+        } else {
+            let label_cps = __codepoints(label.as_str())
+            if !__label_valid(&label_cps) {
+                return Result.Err(fail)
+            }
+            let encoded = match punycode_encode(label.as_str()) {
+                Result.Ok(v) => v,
+                Result.Err(_) => return Result.Err(fail),
+            }
+            out.push_str("xn--")
+            out.push_str(encoded.as_str())
+        }
+        li = li + 1
+    }
+    if out.len() == 0 {
+        return Result.Err(fail)
+    }
+    Result.Ok(out)
+}
+
+/// The domain-to-Unicode algorithm: `xn--` labels are decoded, and a domain whose labels do not round-trip
+/// is returned as it is.
+///
+/// ```
+/// # use url
+/// assert_eq(url.domain_to_unicode("xn--fa-hia.example").as_str(), "faß.example")
+/// assert_eq(url.domain_to_unicode("example.com").as_str(), "example.com")
+/// ```
+fn domain_to_unicode(domain: str): String {
+    let labels = __split_strict(domain, '.')
+    let mut out = String.new()
+    let mut li: usize = 0
+    while li < labels.len() {
+        if li > 0 {
+            out.push('.')
+        }
+        let label = labels[li].clone()
+        let lower = label.to_ascii_lowercase()
+        if lower.starts_with("xn--") && lower.len() > 4 {
+            match punycode_decode(lower.get(4, lower.len()).unwrap()) {
+                Result.Ok(decoded) => {
+                    let valid = match __idna_map_normalize(decoded.as_str()) {
+                        Option.Some(round) => round == __codepoints(decoded.as_str()),
+                        Option.None => false,
+                    }
+                    let forbidden = decoded.chars().any(|c| __is_forbidden_domain(c as u32))
+                    if valid && !forbidden && decoded.len() > 0 {
+                        out.push_str(decoded.as_str())
+                        li = li + 1
+                        continue
+                    }
+                }
+                Result.Err(_) => {}
+            }
+            return domain.to_string()
+        }
+        out.push_str(label.as_str())
+        li = li + 1
+    }
+    out
+}
+
+// ---- IPv4 ---------------------------------------------------------------------------------------------------------------------------
+
+/// The IPv4 number parser: a radix-10, 8 (leading `0`), or 16 (leading `0x`) number. None on failure;
+/// a value past 2^32 saturates, which the ranges around it treat as out of range.
+fn __ipv4_number(part: str): Option<u64> {
+    if part.len() == 0 {
+        return Option.None
+    }
+    let bytes = part.as_bytes()
+    let mut radix: u64 = 10
+    let mut start: usize = 0
+    if bytes.len() >= 2 && bytes[0] == 48 && (bytes[1] == 88 || bytes[1] == 120) {
+        radix = 16
+        start = 2
+    } else if bytes.len() >= 2 && bytes[0] == 48 {
+        radix = 8
+        start = 1
+    }
+    if start >= bytes.len() {
+        if start > 0 {
+            return Option.Some(0)
+        }
+        return Option.None
+    }
+    let cap: u64 = 4294967296
+    let mut value: u64 = 0
+    let mut i: usize = start
+    while i < bytes.len() {
+        let b = bytes[i]
+        let digit: u64 = if b >= 48 && b <= 57 {
+            (b - 48) as u64
+        } else if b >= 65 && b <= 70 {
+            (b - 55) as u64
+        } else if b >= 97 && b <= 102 {
+            (b - 87) as u64
+        } else {
+            return Option.None
+        }
+        if digit >= radix {
+            return Option.None
+        }
+        value = value * radix + digit
+        if value > cap {
+            value = cap
+        }
+        i = i + 1
+    }
+    Option.Some(value)
+}
+
+/// The ends-in-a-number checker.
+fn __ends_in_number(input: str): bool {
+    let mut parts = __split_strict(input, '.')
+    if parts.len() > 0 && parts[parts.len() - 1].len() == 0 {
+        let _ = parts.pop()
+    }
+    if parts.len() == 0 {
+        return false
+    }
+    let last = parts[parts.len() - 1].clone()
+    if last.len() > 0 {
+        let mut digits = true
+        for b in last.bytes() {
+            if b < 48 || b > 57 {
+                digits = false
+            }
+        }
+        if digits {
+            return true
+        }
+    }
+    __ipv4_number(last.as_str()).is_some()
+}
+
+/// The IPv4 parser: one to four parts, the last filling the remaining bytes.
+fn __ipv4_parse(input: str): Option<u32> {
+    let mut parts = __split_strict(input, '.')
+    if parts.len() > 0 && parts[parts.len() - 1].len() == 0 && parts.len() > 1 {
+        let _ = parts.pop()
+    }
+    if parts.len() > 4 {
+        return Option.None
+    }
+    let mut numbers = List<u64>.new()
+    let mut i: usize = 0
+    while i < parts.len() {
+        match __ipv4_number(parts[i].as_str()) {
+            Option.Some(v) => numbers.push(v),
+            Option.None => return Option.None,
+        }
+        i = i + 1
+    }
+    let n = numbers.len()
+    let mut j: usize = 0
+    while j + 1 < n {
+        if numbers[j] > 255 {
+            return Option.None
+        }
+        j = j + 1
+    }
+    let mut limit: u64 = 1
+    let mut e: usize = 0
+    while e < 5 - n {
+        limit = limit * 256
+        e = e + 1
+    }
+    if n == 0 || numbers[n - 1] >= limit {
+        return Option.None
+    }
+    let mut ipv4: u64 = numbers[n - 1]
+    let mut counter: usize = 0
+    while counter + 1 < n {
+        let mut place: u64 = 1
+        let mut e2: usize = 0
+        while e2 < 3 - counter {
+            place = place * 256
+            e2 = e2 + 1
+        }
+        ipv4 = ipv4 + numbers[counter] * place
+        counter = counter + 1
+    }
+    Option.Some(ipv4 as u32)
+}
+
+/// The IPv4 serializer.
+fn __ipv4_serialize(address: u32): String {
+    format("{}.{}.{}.{}", (address >> 24) & 255, (address >> 16) & 255, (address >> 8) & 255, address & 255)
+}
+
+// ---- IPv6 ---------------------------------------------------------------------------------------------------------------------------
+
+/// The IPv4-in-IPv6 tail parser, starting at `pointer` in `chars` (a `.` follows the piece just read).
+/// Returns the number of pieces the tail occupies (2) on success.
+fn __ipv6_ipv4_tail(chars: &List<char>, start: usize, address: &mut [u16; 8], piece_index: usize): bool {
+    let mut pointer = start
+    let mut numbers_seen: usize = 0
+    let mut piece = piece_index
+    while pointer < chars.len() {
+        let mut ipv4_piece: Option<u32> = Option.None
+        if numbers_seen > 0 {
+            if chars[pointer] == '.' && numbers_seen < 4 {
+                pointer = pointer + 1
+            } else {
+                return false
+            }
+        }
+        if pointer >= chars.len() || !(chars[pointer] >= '0' && chars[pointer] <= '9') {
+            return false
+        }
+        while pointer < chars.len() && chars[pointer] >= '0' && chars[pointer] <= '9' {
+            let number = (chars[pointer] as u32) - 48
+            match ipv4_piece {
+                Option.None => ipv4_piece = Option.Some(number),
+                Option.Some(0) => return false,
+                Option.Some(v) => ipv4_piece = Option.Some(v * 10 + number),
+            }
+            match ipv4_piece {
+                Option.Some(v) => {
+                    if v > 255 {
+                        return false
+                    }
+                }
+                Option.None => {}
+            }
+            pointer = pointer + 1
+        }
+        match ipv4_piece {
+            Option.Some(v) => { address[piece] = address[piece] * 256 + (v as u16) }
+            Option.None => return false,
+        }
+        numbers_seen = numbers_seen + 1
+        if numbers_seen == 2 || numbers_seen == 4 {
+            piece = piece + 1
+        }
+    }
+    numbers_seen == 4
+}
+
+/// The IPv6 parser, on the text inside the brackets.
+fn __ipv6_parse(text: str): Option<[u16; 8]> {
+    let chars: List<char> = text.chars().collect()
+    let mut address: [u16; 8] = [0; 8]
+    let mut piece_index: usize = 0
+    let mut compress: Option<usize> = Option.None
+    let mut pointer: usize = 0
+    if pointer < chars.len() && chars[pointer] == ':' {
+        if !(pointer + 1 < chars.len() && chars[pointer + 1] == ':') {
+            return Option.None
+        }
+        pointer = pointer + 2
+        piece_index = piece_index + 1
+        compress = Option.Some(piece_index)
+    }
+    while pointer < chars.len() {
+        if piece_index == 8 {
+            return Option.None
+        }
+        if chars[pointer] == ':' {
+            if compress.is_some() {
+                return Option.None
+            }
+            pointer = pointer + 1
+            piece_index = piece_index + 1
+            compress = Option.Some(piece_index)
+            continue
+        }
+        let mut value: u32 = 0
+        let mut length: usize = 0
+        while length < 4 && pointer < chars.len() && chars[pointer].is_ascii_hexdigit() {
+            value = value * 16 + chars[pointer].to_digit(16).unwrap()
+            pointer = pointer + 1
+            length = length + 1
+        }
+        if pointer < chars.len() && chars[pointer] == '.' {
+            if length == 0 {
+                return Option.None
+            }
+            pointer = pointer - length
+            if piece_index > 6 {
+                return Option.None
+            }
+            if !__ipv6_ipv4_tail(&chars, pointer, &mut address, piece_index) {
+                return Option.None
+            }
+            pointer = chars.len()
+            piece_index = piece_index + 2
+            break
+        } else if pointer < chars.len() && chars[pointer] == ':' {
+            pointer = pointer + 1
+            if pointer >= chars.len() {
+                return Option.None
+            }
+        } else if pointer < chars.len() {
+            return Option.None
+        }
+        address[piece_index] = value as u16
+        piece_index = piece_index + 1
+    }
+    match compress {
+        Option.Some(comp) => {
+            let mut swaps = piece_index as i64 - comp as i64
+            let mut index: i64 = 7
+            while index != 0 && swaps > 0 {
+                let left = index as usize
+                let right = (comp as i64 + swaps - 1) as usize
+                let tmp = address[left]
+                address[left] = address[right]
+                address[right] = tmp
+                index = index - 1
+                swaps = swaps - 1
+            }
+        }
+        Option.None => {
+            if piece_index != 8 {
+                return Option.None
+            }
+        }
+    }
+    Option.Some(address)
+}
+
+/// The index of the piece the IPv6 serializer compresses, if any: the first longest run of at least
+/// two zero pieces.
+fn __ipv6_compress_index(address: &List<u16>): Option<usize> {
+    let mut best_index: Option<usize> = Option.None
+    let mut best_size: usize = 1
+    let mut run_index: Option<usize> = Option.None
+    let mut run_size: usize = 0
+    let mut i: usize = 0
+    while i < 8 {
+        if address[i] == 0 {
+            if run_index.is_none() {
+                run_index = Option.Some(i)
+            }
+            run_size = run_size + 1
+            if run_size > best_size {
+                best_size = run_size
+                best_index = run_index
+            }
+        } else {
+            run_index = Option.None
+            run_size = 0
+        }
+        i = i + 1
+    }
+    best_index
+}
+
+/// The IPv6 serializer.
+fn __ipv6_serialize(address: &List<u16>): String {
+    let compress = __ipv6_compress_index(address)
+    let mut out = String.new()
+    let mut ignore0 = false
+    let mut i: usize = 0
+    while i < 8 {
+        if ignore0 && address[i] == 0 {
+            i = i + 1
+            continue
+        }
+        if ignore0 {
+            ignore0 = false
+        }
+        let is_compress = match compress {
+            Option.Some(at) => at == i,
+            Option.None => false,
+        }
+        if is_compress {
+            let separator: str = if i == 0 { "::" } else { ":" }
+            out.push_str(separator)
+            ignore0 = true
+            i = i + 1
+            continue
+        }
+        out.push_str(format("{}", address[i].to_string_radix(16)).as_str())
+        if i != 7 {
+            out.push(':')
+        }
+        i = i + 1
+    }
+    out
+}
+
+// ---- host parsing and serializing -----------------------------------------------------------------------------------------------------
+
+/// The host serializer.
+fn __host_serialize(host: &Host): String {
+    match *host {
+        Host.Domain(d) => d.clone(),
+        Host.Opaque(d) => d.clone(),
+        Host.Empty => String.new(),
+        Host.Ipv4(v) => __ipv4_serialize(v),
+        Host.Ipv6(pieces) => format("[{}]", __ipv6_serialize(&pieces)),
+    }
+}
+
+/// The opaque-host parser: forbidden host code points fail; the rest is UTF-8 percent-encoded with the
+/// C0 control set (which leaves `%` alone, so an existing escape stays).
+fn __opaque_host_parse(input: str): Result<Host, UrlError> {
+    for c in input.chars() {
+        if __is_forbidden_host(c as u32) {
+            return Result.Err(UrlError.InvalidHost(format("{:?} has a forbidden host character", input)))
+        }
+    }
+    let encoded = percent_encode_bytes(input.as_bytes(), ASCII_CONTROLS.remove(37))
+    if encoded.len() == 0 {
+        Result.Ok(Host.Empty)
+    } else {
+        Result.Ok(Host.Opaque(encoded))
+    }
+}
+
+/// The host parser: brackets mean IPv6; an opaque host (a non-special scheme) is taken as written; a
+/// special scheme's host is percent-decoded, UTF-8-decoded without BOM, IDNA-processed, and then read as
+/// IPv4 when it ends in a number.
+fn __host_parse(input: str, is_opaque: bool): Result<Host, UrlError> {
+    if input.starts_with("[") {
+        if !input.ends_with("]") {
+            return Result.Err(UrlError.InvalidHost("an IPv6 host has no closing ]".to_string()))
+        }
+        let inside = input.get(1, input.len() - 1).unwrap()
+        return match __ipv6_parse(inside) {
+            Option.Some(pieces) => Result.Ok(Host.Ipv6(pieces.to_list())),
+            Option.None => Result.Err(UrlError.InvalidHost(format("{:?} is not an IPv6 address", input))),
+        }
+    }
+    if is_opaque {
+        return __opaque_host_parse(input)
+    }
+    if input.len() == 0 {
+        return Result.Err(UrlError.InvalidHost("the host is missing".to_string()))
+    }
+    let mut bytes = percent_decode_lenient(input)
+    if bytes.len() >= 3 && bytes[0] == 239 && bytes[1] == 187 && bytes[2] == 191 {
+        let mut rest = List<u8>.new()
+        let mut i: usize = 3
+        while i < bytes.len() {
+            rest.push(bytes[i])
+            i = i + 1
+        }
+        bytes = rest
+    }
+    let domain = String.from_utf8_lossy(bytes.as_slice())
+    let ascii = domain_to_ascii(domain.as_str())?
+    if __ends_in_number(ascii.as_str()) {
+        return match __ipv4_parse(ascii.as_str()) {
+            Option.Some(v) => Result.Ok(Host.Ipv4(v)),
+            Option.None => Result.Err(UrlError.InvalidHost(format("{:?} is not an IPv4 address", input))),
+        }
+    }
+    Result.Ok(Host.Domain(ascii))
+}

@@ -89,7 +89,9 @@ not updated and may disagree with the repository.
    package: the `Command`/`Arg` builder, the parsing rules, environment fallbacks, the help and error texts, `derive Args`,
    and the completion scripts and manual pages generated from the command, `spec/tls.md` is the `tls` package: OpenSSL 3 through the
    C bridge as the backend, the memory-BIO engine, configuration and verification, certificates and keys, the stream,
-   errors, and linking (the decision, issue #322), `spec/databases.md` is the database packages: the `db` interface,
+   errors, and linking (the decision, issue #322), `spec/url.md` is the `url` package: the WHATWG parser and
+serializer, hosts and IDNA, component accessors and setters, and form parsing (issue #547),
+`spec/databases.md` is the database packages: the `db` interface,
    values, rows, errors, the pool and the statement cache, the network layer, and the SQLite, PostgreSQL, MySQL,
    SQL Server, Redis, and MongoDB drivers (issue #269),
    `spec/toolchain.md` is the toolchain manager: `carrot
@@ -186,6 +188,7 @@ target/carrot_test_driver check_filelock          check the `filelock` official 
 target/carrot_test_driver check_html              check the `html` official package: the golden trees (tests/html/tree), the sanitizer fixtures (tests/html/sanitize), and its official pin
 target/carrot_test_driver check_markdown          check the `markdown` official package: the 652 CommonMark and the GFM examples (tests/markdown), spans, golden trees, the safe modes, the XSS corpus, and its official pin
 target/carrot_test_driver check_template          check the `template` official package: the cases in tests/template/cases, the escaping corpus, the implicit `use template` load, and its official pin
+target/carrot_test_driver check_url               check the `url` official package: the WPT urltestdata.json cases (tests/url), the implicit `use url` load, and its official pin
 target/carrot_test_driver check_x509              check the `x509` official package: ~160 OpenSSL-made fixtures (tests/x509), generated objects read back by OpenSSL, the implicit `use x509` load, and its official pin
 target/carrot_test_driver check_args              check the `args` official package: the parse, derive, help, completion, and man-page fixtures (tests/args), exit statuses, shell syntax checks, the implicit `use args` load, and its official pin
 target/carrot_test_driver check_link              check the `[link]` manifest table: a dependency's libraries reach the link by name, target tables, and the manifest errors (needs a built driver)

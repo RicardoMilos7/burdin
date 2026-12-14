@@ -507,6 +507,10 @@ jobs:
       - name: Check the uuid package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_uuid
+      # The `url` official package (issue #547; spec/url.md): the WHATWG parser against the WPT urltestdata.json cases.
+      - name: Check the url package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_url
       # The `bignum` official package (issue #568): BigUint/BigInt, Rational, Decimal, and BigDecimal against ~5,000 known answers.
       - name: Check the bignum package
         if: matrix.part == 'tools-pkg'
@@ -1159,6 +1163,10 @@ jobs:
       - name: Check the uuid package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_uuid
+      # The `url` official package (issue #547; spec/url.md): the WHATWG parser against the WPT urltestdata.json cases.
+      - name: Check the url package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_url
       # The `bignum` official package (issue #568): BigUint/BigInt, Rational, Decimal, and BigDecimal against ~5,000 known answers.
       - name: Check the bignum package
         if: matrix.part == 'tools-pkg'
@@ -1878,6 +1886,10 @@ jobs:
       - name: Check the uuid package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_uuid
+      # The `url` official package (issue #547; spec/url.md): the WHATWG parser against the WPT urltestdata.json cases.
+      - name: Check the url package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_url
       # The `bignum` official package (issue #568): BigUint/BigInt, Rational, Decimal, and BigDecimal against ~5,000 known answers.
       - name: Check the bignum package
         if: matrix.part == 'tools-pkg'
