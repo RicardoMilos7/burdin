@@ -63,7 +63,7 @@ XC7. The default name of an executable has the target's extension: `app.exe` for
 
 XC8. A cross link runs the compiler driver told to target the platform. The driver is, in order, `CARROT_CC_<TRIPLE>`
 (the triple in upper case with `-` as `_`, for example `CARROT_CC_AARCH64_UNKNOWN_LINUX_GNU`), `CARROT_CC`, then the
-first of `clang` and `clang-21` that starts. The host's `cc` is never used: it targets the host. If none is found the
+first of `clang` and `clang-23` that starts. The host's `cc` is never used: it targets the host. If none is found the
 error names `CARROT_CC_<TRIPLE>` and `CARROT_SYSROOT_<TRIPLE>`, and an `--emit obj` file already written stays.
 
 The command line is:

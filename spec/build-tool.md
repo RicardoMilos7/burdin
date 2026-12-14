@@ -141,7 +141,7 @@ Supported tables in `config.toml`: `[build]` (`target-dir`, `jobs`), `[net]` (`o
 
 The variables the tool reads are listed on the root help page: `CARROT_CC`, `CARROT_LD`, `CARROT_JOBS`, `CARROT_HOME`,
 `CARROT_CONFIG`, `CARROT_TARGET_DIR`, `CARROT_OFFLINE`, `CARROT_REGISTRY`, `CARROT_REGISTRY_TOKEN`, `CARROT_COLOR`,
-`CARROT_CODEGEN_UNITS`, `LLVM_SYS_211_PREFIX`, `COLUMNS`, `FORCE_HYPERLINK`, and `NO_COLOR`. The build-script
+`CARROT_CODEGEN_UNITS`, `LLVM_SYS_231_PREFIX`, `COLUMNS`, `FORCE_HYPERLINK`, and `NO_COLOR`. The build-script
 environment adds `CARROT`, `CARROT_MANIFEST_DIR`, `CARROT_OUT_DIR`, and `CARROT_PROFILE`
 (`spec/build-scripts.md`, BS3); the release build adds `CARROT_VERSION` and `CARROT_CHANNEL`
 (`docs/releasing.md`).

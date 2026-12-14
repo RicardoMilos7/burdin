@@ -35,7 +35,7 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     env:
-      LLVM_SYS_211_PREFIX: /usr/lib/llvm-21
+      LLVM_SYS_231_PREFIX: /usr/lib/llvm-23
       # GitHub Pages serves a project site from /<repo>/; astro.config.mjs reads this as the base path.
       CARROT_SITE_BASE: /${{ github.event.repository.name }}/
     steps:
@@ -53,20 +53,20 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-cargo-
 
-      - name: Cache LLVM 21
+      - name: Cache LLVM 23
         id: cache-llvm
         uses: actions/cache@v4
         with:
-          path: ~/.cache/carrot/llvm-21
-          key: ${{ runner.os }}-llvm-21-v4
+          path: ~/.cache/carrot/llvm-23
+          key: ${{ runner.os }}-llvm-23-v4
 
-      - name: Install LLVM 21
+      - name: Install LLVM 23
         run: |
-          cache=~/.cache/carrot/llvm-21
+          cache=~/.cache/carrot/llvm-23
           echo 'Acquire::Retries "5";' | sudo tee /etc/apt/apt.conf.d/80-retries > /dev/null
           if [ "${{ steps.cache-llvm.outputs.cache-hit }}" = "true" ]; then
-            sudo rm -rf /usr/lib/llvm-21
-            sudo cp -a "$cache/llvm-21" /usr/lib/llvm-21
+            sudo rm -rf /usr/lib/llvm-23
+            sudo cp -a "$cache/llvm-23" /usr/lib/llvm-23
             if [ -d "$cache/root" ]; then
               sudo cp -a "$cache/root/." /
             fi
@@ -76,19 +76,19 @@ jobs:
             bash .github/scripts/retry.sh sudo apt-get update
             wget -q https://apt.llvm.org/llvm.sh
             chmod +x llvm.sh
-            bash .github/scripts/retry.sh sudo ./llvm.sh 21
-            bash .github/scripts/retry.sh sudo apt-get install -y llvm-21-dev libclang-21-dev libclang-rt-21-dev libpolly-21-dev lld libzstd-dev zlib1g-dev libssl-dev
+            bash .github/scripts/retry.sh sudo ./llvm.sh 23
+            bash .github/scripts/retry.sh sudo apt-get install -y llvm-23-dev libclang-23-dev libclang-rt-23-dev libpolly-23-dev lld libzstd-dev zlib1g-dev libssl-dev
             mkdir -p "$cache/root"
-            sudo cp -a /usr/lib/llvm-21 "$cache/llvm-21"
-            for extra in /usr/include/llvm-21 /usr/include/llvm-c-21; do
+            sudo cp -a /usr/lib/llvm-23 "$cache/llvm-23"
+            for extra in /usr/include/llvm-23 /usr/include/llvm-c-23; do
               if [ -e "$extra" ]; then sudo cp -a --parents "$extra" "$cache/root"; fi
             done
-            for link in /usr/lib/llvm-21/lib/libLLVM*.so* /usr/lib/llvm-21/lib/libclang-cpp*.so* \
-                        /usr/lib/llvm-21/lib/libclang*.so*; do
+            for link in /usr/lib/llvm-23/lib/libLLVM*.so* /usr/lib/llvm-23/lib/libclang-cpp*.so* \
+                        /usr/lib/llvm-23/lib/libclang*.so*; do
               if [ -L "$link" ]; then readlink -f "$link"; fi
             done | sort -u | while read -r target; do
               case "$target" in
-                "" | /usr/lib/llvm-21/*) ;;
+                "" | /usr/lib/llvm-23/*) ;;
                 *) sudo cp -a --parents "$target" "$cache/root" ;;
               esac
             done

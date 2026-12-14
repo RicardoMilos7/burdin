@@ -14,7 +14,7 @@
 # ...) and identifiers the script does not know fail the check. Because every identifier must be
 # allowed, an expression such as `MIT OR GPL-2.0-only` is rejected rather than accepted through MIT.
 #
-# The compiler has three direct external dependencies: inkwell, which wraps LLVM 21; clap, which declares
+# The compiler has three direct external dependencies: inkwell, which wraps LLVM 23; clap, which declares
 # the `carrot` command tree and renders its help (builder API only: clap -> clap_builder -> anstyle,
 # clap_lex, strsim); and libc, whose
 # `struct stat` and `struct dirent` layouts the generated runtime reads for the directory and metadata
@@ -23,7 +23,7 @@
 # cc, lazy_static, regex-lite, semver; cc -> find-msvc-tools, shlex; inkwell_internals -> proc-macro2,
 # quote, syn; thiserror -> thiserror-impl; and the macro plumbing -> unicode-ident.
 #
-# LLVM itself is not a Rust crate and is not in Cargo.lock: the build links the system LLVM 21 shared
+# LLVM itself is not a Rust crate and is not in Cargo.lock: the build links the system LLVM 23 shared
 # library. LLVM is licensed Apache-2.0 WITH LLVM-exception, and the driver reports the linked version
 # in `carrot --version`. See docs/dependencies.md.
 #
@@ -44,7 +44,7 @@ inkwell	0.11.0	Apache-2.0	the LLVM backend bindings (a direct external dependenc
 inkwell_internals	0.16.0	Apache-2.0	inkwell's derive macros
 lazy_static	1.5.1	MIT OR Apache-2.0	llvm-sys: process-wide configuration
 libc	0.2.191	MIT OR Apache-2.0	inkwell and llvm-sys: C types; carrot_codegen: the host's `stat`/`dirent` layouts; carrot_bindgen: `dlopen`/`dlsym` and `LoadLibrary`/`GetProcAddress` for libclang; carrot_tir tests: the host's `errno` values
-llvm-sys	211.1.1	MIT	raw LLVM 21 C API bindings under inkwell
+llvm-sys	231.0.3	MIT	raw LLVM 23 C API bindings under inkwell
 proc-macro2	1.0.107	MIT OR Apache-2.0	inkwell_internals and thiserror-impl: macro plumbing
 quote	1.0.47	MIT OR Apache-2.0	inkwell_internals and thiserror-impl: macro plumbing
 regex-lite	0.1.9	MIT OR Apache-2.0	llvm-sys build script: parses llvm-config output

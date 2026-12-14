@@ -273,7 +273,7 @@ Environment:
   CARROT_REGISTRY_TOKEN Registry authentication token (overrides credentials.toml)
   CARROT_COLOR          Diagnostic color policy: auto, always, or never
   CARROT_CODEGEN_UNITS  Split code generation into exactly this many units (default: by program size)
-  LLVM_SYS_211_PREFIX   The LLVM 21 installation; its bin/llvm-config resolves `--link-lib LLVM-C`
+  LLVM_SYS_231_PREFIX   The LLVM 23 installation; its bin/llvm-config resolves `--link-lib LLVM-C`
   COLUMNS               The terminal width used when --width is not given
   FORCE_HYPERLINK       1 links error codes to the error reference in colored output, 0 never does
   NO_COLOR              Disables color unless --color says otherwise";

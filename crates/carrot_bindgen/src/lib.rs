@@ -165,18 +165,18 @@ mod tests {
 
     #[test]
     fn the_resource_directory_found_next_to_the_library_is_passed() {
-        let args = clang_args(&options(&["-Iinc"]), Some("/usr/lib/llvm-21/lib/clang/21"));
-        assert_eq!(&args[..4], ["-x", "c", "-resource-dir", "/usr/lib/llvm-21/lib/clang/21"]);
+        let args = clang_args(&options(&["-Iinc"]), Some("/usr/lib/llvm-23/lib/clang/23"));
+        assert_eq!(&args[..4], ["-x", "c", "-resource-dir", "/usr/lib/llvm-23/lib/clang/23"]);
         // A resource directory the caller named wins.
-        let args = clang_args(&options(&["-resource-dir", "/other"]), Some("/usr/lib/llvm-21/lib/clang/21"));
+        let args = clang_args(&options(&["-resource-dir", "/other"]), Some("/usr/lib/llvm-23/lib/clang/23"));
         assert_eq!(args.iter().filter(|arg| *arg == "-resource-dir").count(), 1);
         assert!(args.contains(&"/other".to_string()));
     }
 
     #[test]
     fn the_major_version_comes_from_the_version_text() {
-        assert_eq!(version_major("Ubuntu clang version 21.1.8 (1ubuntu1)").as_deref(), Some("21"));
-        assert_eq!(version_major("Homebrew clang version 21.1.8").as_deref(), Some("21"));
+        assert_eq!(version_major("Ubuntu clang version 23.1.7 (1ubuntu1)").as_deref(), Some("23"));
+        assert_eq!(version_major("Homebrew clang version 23.1.7").as_deref(), Some("23"));
         assert_eq!(version_major("no version here").as_deref(), None);
     }
 }

@@ -130,14 +130,14 @@ jobs:
             arch: x64
             host_bin: 'HostX64\x64'
             target_env: X86_64_PC_WINDOWS_MSVC
-            llvm_asset: clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz
+            llvm_asset: clang+llvm-23.1.7-x86_64-pc-windows-msvc.tar.xz
           - target: aarch64-pc-windows-msvc
             os: windows-11-arm
             family: windows
             arch: arm64
             host_bin: 'Hostarm64\arm64'
             target_env: AARCH64_PC_WINDOWS_MSVC
-            llvm_asset: clang+llvm-21.1.8-aarch64-pc-windows-msvc.tar.xz
+            llvm_asset: clang+llvm-23.1.7-aarch64-pc-windows-msvc.tar.xz
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     defaults:
@@ -149,7 +149,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install LLVM 21 (Linux)
+      - name: Install LLVM 23 (Linux)
         if: matrix.family == 'linux'
         run: |
           # The runner image's package index can be older than the mirror, and a mirror can answer 503 for one package:
@@ -158,16 +158,16 @@ jobs:
           bash .github/scripts/retry.sh sudo apt-get update
           wget -q https://apt.llvm.org/llvm.sh
           chmod +x llvm.sh
-          bash .github/scripts/retry.sh sudo ./llvm.sh 21
-          bash .github/scripts/retry.sh sudo apt-get install -y llvm-21-dev libpolly-21-dev libzstd-dev zlib1g-dev
-          echo "LLVM_SYS_211_PREFIX=/usr/lib/llvm-21" >> "$GITHUB_ENV"
+          bash .github/scripts/retry.sh sudo ./llvm.sh 23
+          bash .github/scripts/retry.sh sudo apt-get install -y llvm-23-dev libpolly-23-dev libzstd-dev zlib1g-dev
+          echo "LLVM_SYS_231_PREFIX=/usr/lib/llvm-23" >> "$GITHUB_ENV"
 
-      - name: Install LLVM 21 (macOS)
+      - name: Install LLVM 23 (macOS)
         if: matrix.family == 'macos'
         run: |
-          brew install llvm@21
-          echo "LLVM_SYS_211_PREFIX=$(brew --prefix llvm@21)" >> "$GITHUB_ENV"
-          echo "$(brew --prefix llvm@21)/bin" >> "$GITHUB_PATH"
+          brew install llvm@23
+          echo "LLVM_SYS_231_PREFIX=$(brew --prefix llvm@23)" >> "$GITHUB_ENV"
+          echo "$(brew --prefix llvm@23)/bin" >> "$GITHUB_PATH"
 
       - name: Set up the MSVC environment
         if: matrix.family == 'windows'
@@ -175,19 +175,19 @@ jobs:
         with:
           arch: ${{ matrix.arch }}
 
-      - name: Install LLVM 21 (Windows)
+      - name: Install LLVM 23 (Windows)
         if: matrix.family == 'windows'
         run: |
           archive=/c/llvm-cache/${{ matrix.llvm_asset }}
           mkdir -p /c/llvm-cache /c/llvm
           if [ ! -f "$archive" ]; then
             curl -fsSL -o "$archive" \
-              "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/${{ matrix.llvm_asset }}"
+              "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/${{ matrix.llvm_asset }}"
           fi
           tar -xJf "$archive" -C /c/llvm --strip-components=1
           test -f "C:/llvm/lib/LLVM-C.lib"
           echo 'C:\llvm\bin' >> "$GITHUB_PATH"
-          echo "LLVM_SYS_211_PREFIX=C:/llvm" >> "$GITHUB_ENV"
+          echo "LLVM_SYS_231_PREFIX=C:/llvm" >> "$GITHUB_ENV"
 
       - name: Configure the MSVC linker
         if: matrix.family == 'windows'
@@ -240,7 +240,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install LLVM 21
+      - name: Install LLVM 23
         run: |
           # The runner image's package index can be older than the mirror, and a mirror can answer 503 for one package:
           # refresh the index and let apt retry downloads before llvm.sh installs anything.
@@ -248,9 +248,9 @@ jobs:
           bash .github/scripts/retry.sh sudo apt-get update
           wget -q https://apt.llvm.org/llvm.sh
           chmod +x llvm.sh
-          bash .github/scripts/retry.sh sudo ./llvm.sh 21
-          bash .github/scripts/retry.sh sudo apt-get install -y llvm-21-dev libpolly-21-dev libzstd-dev zlib1g-dev
-          echo "LLVM_SYS_211_PREFIX=/usr/lib/llvm-21" >> "$GITHUB_ENV"
+          bash .github/scripts/retry.sh sudo ./llvm.sh 23
+          bash .github/scripts/retry.sh sudo apt-get install -y llvm-23-dev libpolly-23-dev libzstd-dev zlib1g-dev
+          echo "LLVM_SYS_231_PREFIX=/usr/lib/llvm-23" >> "$GITHUB_ENV"
 
       - name: Install Rust (pinned in rust-toolchain.toml)
         run: rustup toolchain install
@@ -288,7 +288,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install LLVM 21 (the installed compiler needs it)
+      - name: Install LLVM 23 (the installed compiler needs it)
         run: |
           # The runner image's package index can be older than the mirror, and a mirror can answer 503 for one package:
           # refresh the index and let apt retry downloads before llvm.sh installs anything.
@@ -296,8 +296,8 @@ jobs:
           bash .github/scripts/retry.sh sudo apt-get update
           wget -q https://apt.llvm.org/llvm.sh
           chmod +x llvm.sh
-          bash .github/scripts/retry.sh sudo ./llvm.sh 21
-          bash .github/scripts/retry.sh sudo apt-get install -y llvm-21-dev libpolly-21-dev libzstd-dev zlib1g-dev
+          bash .github/scripts/retry.sh sudo ./llvm.sh 23
+          bash .github/scripts/retry.sh sudo apt-get install -y llvm-23-dev libpolly-23-dev libzstd-dev zlib1g-dev
 
       - name: Download the artifacts
         uses: actions/download-artifact@v4

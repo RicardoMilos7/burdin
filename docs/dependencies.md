@@ -6,7 +6,7 @@ and [`carrot_test_driver check_deps`](../tests/driver/src/validators.ct) enforce
 
 ## Policy
 
-- **Three direct external dependencies, all reviewed.** `inkwell` wraps LLVM 21, `clap` declares the
+- **Three direct external dependencies, all reviewed.** `inkwell` wraps LLVM 23, `clap` declares the
   `carrot` command tree and renders its help, and `libc` supplies
   the host's C type layouts: `carrot_codegen` reads `struct stat` and `struct dirent` through it for
   the directory and metadata operations (issue #411). Every other external crate is a transitive
@@ -26,7 +26,7 @@ and [`carrot_test_driver check_deps`](../tests/driver/src/validators.ct) enforce
   re-reads each crate's license from its own metadata, proves the lockfile is still current with the
   manifests (`--locked`), and fails when the reviewed inventory differs.
 - **No vendoring.** LLVM, the C library, and the C compiler driver come from the host toolchain and
-  are not copied into the repository. The build links the LLVM 21 shared library, so the distributed
+  are not copied into the repository. The build links the LLVM 23 shared library, so the distributed
   program depends on it at run time; `carrot --version` prints the linked LLVM version.
 - **OpenSSL is a system library of one package, never of the compiler.** The official `tls` package links the host's
   OpenSSL 3 (`libssl`, `libcrypto`; Apache-2.0) through the `[link]` table of its optional `openssl_link` package, which
@@ -50,7 +50,7 @@ The crate families, from [`tests/dependencies.txt`](../tests/dependencies.txt):
 | `proc-macro2`, `quote`, `syn`, `unicode-ident` | (MIT OR Apache-2.0), the identifier tables also Unicode-3.0 | Macro plumbing of the two derive crates. Compile-time only. |
 
 LLVM itself, which is not a Rust crate and is not in `Cargo.lock`, is distributed under
-Apache-2.0 WITH LLVM-exception. The Linux and macOS jobs install LLVM 21 from apt.llvm.org and
+Apache-2.0 WITH LLVM-exception. The Linux and macOS jobs install LLVM 23 from apt.llvm.org and
 Homebrew; the Windows job uses the official LLVM release archive.
 
 ## Adding or updating a dependency

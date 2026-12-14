@@ -71,8 +71,8 @@ pub(crate) fn check_platform(sanitizers: &Sanitizers, os: &str, arch: &str) -> R
     Ok(())
 }
 
-/// The compiler driver that links a sanitizer runtime: `CARROT_CC` when it names clang, otherwise `clang-21` or
-/// `clang` from `LLVM_SYS_211_PREFIX/bin` or `PATH`. The runtimes are LLVM's (compiler-rt), so another C compiler
+/// The compiler driver that links a sanitizer runtime: `CARROT_CC` when it names clang, otherwise `clang-23` or
+/// `clang` from `LLVM_SYS_231_PREFIX/bin` or `PATH`. The runtimes are LLVM's (compiler-rt), so another C compiler
 /// would link a mismatched or missing runtime (SAN3).
 pub(crate) fn linker() -> Result<String, String> {
     if let Ok(cc) = std::env::var("CARROT_CC") {
@@ -85,19 +85,19 @@ pub(crate) fn linker() -> Result<String, String> {
         ));
     }
     let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(prefix) = std::env::var_os("LLVM_SYS_211_PREFIX") {
+    if let Some(prefix) = std::env::var_os("LLVM_SYS_231_PREFIX") {
         let bin = PathBuf::from(prefix).join("bin");
-        candidates.push(bin.join("clang-21"));
+        candidates.push(bin.join("clang-23"));
         candidates.push(bin.join("clang"));
     }
-    candidates.push(PathBuf::from("clang-21"));
+    candidates.push(PathBuf::from("clang-23"));
     candidates.push(PathBuf::from("clang"));
     candidates
         .into_iter()
         .find(|candidate| Command::new(candidate).arg("--version").output().is_ok_and(|out| out.status.success()))
         .map(|path| path.display().to_string())
         .ok_or_else(|| {
-            "the sanitizer runtimes are linked by clang, and neither `clang-21` nor `clang` was found; install \
+            "the sanitizer runtimes are linked by clang, and neither `clang-23` nor `clang` was found; install \
              clang 21 (with compiler-rt) or set CARROT_CC to it"
                 .to_string()
         })

@@ -68,7 +68,7 @@ pub(crate) fn backend_program() -> Result<(String, Vec<String>), String> {
             return Ok((candidate.to_string(), Vec::new()));
         }
     }
-    Err("cannot find `lldb-dap`: install LLVM 21 (its `bin` must be on PATH) or set CARROT_DAP_BACKEND".to_string())
+    Err("cannot find `lldb-dap`: install LLVM 23 (its `bin` must be on PATH) or set CARROT_DAP_BACKEND".to_string())
 }
 
 fn on_path(program: &str) -> bool {

@@ -15,7 +15,7 @@
 </p>
 
 Ownership and borrowing are checked within each function. Carrot has no garbage collector or
-lifetime annotations. The compiler is written in Rust and targets LLVM 21. The language is a
+lifetime annotations. The compiler is written in Rust and targets LLVM 23. The language is a
 personal experiment in active development.
 
 ## Quick start
@@ -65,8 +65,8 @@ Run `carrot --help` or browse the [CLI reference](https://ricardomilos7.github.i
 
 ## Build from source
 
-Install the [pinned Rust toolchain](rust-toolchain.toml), LLVM 21 with development files, and a C toolchain.
-Set `LLVM_SYS_211_PREFIX` to the LLVM installation if Cargo cannot find it.
+Install the [pinned Rust toolchain](rust-toolchain.toml), LLVM 23 with development files, and a C toolchain.
+Set `LLVM_SYS_231_PREFIX` to the LLVM installation if Cargo cannot find it.
 
 ```console
 $ cargo build

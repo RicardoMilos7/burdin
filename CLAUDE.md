@@ -342,8 +342,8 @@ rewrites it before code generation.
 Rust is pinned by `rust-toolchain.toml` to an exact stable version with the `clippy` and `rustfmt` components (currently
 `1.100.0`; edition 2024), so `cargo fmt --all --check` and `cargo clippy --all-targets -- -D warnings` give the same
 verdict on a clean machine. Bump the version deliberately, together with a `cargo fmt --all` pass;
-`carrot_test_driver check_ci` fails if the pin, its components, or CI's verification step goes missing. **LLVM 21** through
-`inkwell` 0.11 (feature `llvm21-1-no-llvm-linking`), and the system C compiler driver as the linker against libc (`cc`
+`carrot_test_driver check_ci` fails if the pin, its components, or CI's verification step goes missing. **LLVM 23** through
+`inkwell` 0.11 (feature `llvm23-1-no-llvm-linking`), and the system C compiler driver as the linker against libc (`cc`
 on Linux and macOS, MSVC `cl` on Windows; `CARROT_CC` overrides). `crates/carrot_codegen/build.rs` links the shared LLVM
 library on every platform: the static LLVM archives in the official Windows release are built with the static CRT and
 crash when linked into the Rust binary, which uses the dynamic CRT. On Windows/MSVC the compiler links `LLVM-C.lib`, so
@@ -356,12 +356,12 @@ External Rust crates are exact-pinned, committed in `Cargo.lock`, and reviewed i
 `carrot_test_driver check_deps` enforces the permissive-license policy and the pins (see `docs/dependencies.md`).
 
 **Development happens in WSL Ubuntu 26.04 first** (decided). The repository stays on `F:`; build and test from WSL at
-`/mnt/f/projects/carrot-lang`. Packages: `build-essential llvm-21-dev libpolly-21-dev clang-21 libzstd-dev zlib1g-dev`, and
+`/mnt/f/projects/carrot-lang`. Packages: `build-essential llvm-23-dev libpolly-23-dev clang-23 libzstd-dev zlib1g-dev`, and
 Rust through rustup in `~/.cargo`. From PowerShell, run WSL commands with `wsl -d Ubuntu -e bash -lc '...'` (`-e` so the
 outer shell does not expand `$?`), and keep Windows entries out of `PATH` inside WSL.
 
-Windows builds are covered by the `windows` CI job (issue #12). Locally, install LLVM 21 from the official
-`clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz` archive, set `LLVM_SYS_211_PREFIX` to it, put its `bin` on `PATH`,
+Windows builds are covered by the `windows` CI job (issue #12). Locally, install LLVM 23 from the official
+`clang+llvm-23.1.7-x86_64-pc-windows-msvc.tar.xz` archive, set `LLVM_SYS_231_PREFIX` to it, put its `bin` on `PATH`,
 and run from a Visual Studio Developer Command Prompt so `cl` is on `PATH` (or set `CARROT_CC`). `tests/driver`
 runs with Python 3 from any shell, Git Bash included.
 

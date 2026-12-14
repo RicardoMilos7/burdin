@@ -1167,7 +1167,7 @@ fn check_linker(_args: &List<String>): i32 {
                 !strip_cr(result3.stderr.as_str()).contains("CARROT_LD"),
                 "CARROT_LD=platform was refused for a sanitizer build",
             )
-            if which("clang-21").len() > 0 || which("clang").len() > 0 {
+            if which("clang-23").len() > 0 || which("clang").len() > 0 {
                 let only_mold = format("{}/mold-only", work_path)
                 let _ = fs.create_dir_all(only_mold.as_str())
                 linker_script(format("{}/ld.mold", only_mold).as_str(), "#!/bin/sh\nexit 1\n")

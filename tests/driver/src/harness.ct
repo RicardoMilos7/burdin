@@ -609,18 +609,18 @@ fn diagnostic_pair(line: str): String {
     format("{} {}", number, code)
 }
 
-/// A usable LLVM 21 tool: `$LLVM_SYS_211_PREFIX/bin/<name>-21`, then `<name>-21`, then the prefix's
+/// A usable LLVM 23 tool: `$LLVM_SYS_231_PREFIX/bin/<name>-23`, then `<name>-23`, then the prefix's
 /// plain spelling, then `<name>` on PATH (the Python harness's `find_llvm_tool`).
 fn find_llvm_tool(name: str): String {
-    let prefix = match env.get("LLVM_SYS_211_PREFIX") {
+    let prefix = match env.get("LLVM_SYS_231_PREFIX") {
         Option.Some(v) => v,
         Option.None => String.new(),
     }
     let mut candidates = List<String>.new()
     if prefix.len() > 0 {
-        candidates.push(format("{}/bin/{}-21", prefix, name))
+        candidates.push(format("{}/bin/{}-23", prefix, name))
     }
-    candidates.push(format("{}-21", name))
+    candidates.push(format("{}-23", name))
     if prefix.len() > 0 {
         candidates.push(format("{}/bin/{}", prefix, name))
     }

@@ -34,8 +34,8 @@ suite with `--sanitize=address`.
   runners, so every instrumented program hangs before `main`. A sanitizer that cannot start is worse than none, so
   macOS gets the checks that need no runtime; the platform moves back to `address` once the runtime starts there.
 - **SAN3. Linking.** `address`, `thread`, and `leak` link LLVM's runtime libraries (compiler-rt) with
-  `-fsanitize=<list>`, so the linker is clang: `CARROT_CC` when it names clang, otherwise `clang-21` or `clang` from
-  `LLVM_SYS_211_PREFIX/bin` or `PATH`. A `CARROT_CC` that is not clang, or no clang at all, is an error that says
+  `-fsanitize=<list>`, so the linker is clang: `CARROT_CC` when it names clang, otherwise `clang-23` or `clang` from
+  `LLVM_SYS_231_PREFIX/bin` or `PATH`. A `CARROT_CC` that is not clang, or no clang at all, is an error that says
   what to install. `undefined` alone links like any other build. A sanitizer build keeps the compiler driver's own
   linker, so `CARROT_LD` naming another one is a usage error (`README.md`, "Choosing the linker"): the runtime starts
   up from module constructors that LLVM emits into `.ctors`, which lld leaves in a section libc never runs, so an

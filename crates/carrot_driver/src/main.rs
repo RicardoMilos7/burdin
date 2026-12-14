@@ -2894,11 +2894,11 @@ fn pgo_object(dir: &Path, ir: &Path, profile: &Path, level: carrot_codegen::OptL
         return Err(format!("the profile `{}` does not exist", profile.display()));
     }
     let profdata_tool = llvm_tool("llvm-profdata")
-        .ok_or("`--pgo-use` needs `llvm-profdata`; install the LLVM 21 tools or put them on PATH")?;
+        .ok_or("`--pgo-use` needs `llvm-profdata`; install the LLVM 23 tools or put them on PATH")?;
     let profdata = dir.join("merged.profdata");
     run_tool(&profdata_tool, &["merge".into(), "-o".into(), profdata.clone().into(), profile.into()])?;
-    let opt = llvm_tool("opt").ok_or("`--pgo-use` needs `opt`; install the LLVM 21 tools or put them on PATH")?;
-    let llc = llvm_tool("llc").ok_or("`--pgo-use` needs `llc`; install the LLVM 21 tools or put them on PATH")?;
+    let opt = llvm_tool("opt").ok_or("`--pgo-use` needs `opt`; install the LLVM 23 tools or put them on PATH")?;
+    let llc = llvm_tool("llc").ok_or("`--pgo-use` needs `llc`; install the LLVM 23 tools or put them on PATH")?;
     let pipeline =
         if level.optimized() { format!("pgo-instr-use,{}", level.pipeline()) } else { "pgo-instr-use".to_string() };
     let bitcode = dir.join("program.pgo.bc");
@@ -2933,19 +2933,19 @@ fn run_tool(tool: &Path, args: &[OsString]) -> Result<(), String> {
     Ok(())
 }
 
-/// Finds an LLVM command-line tool: `$LLVM_SYS_211_PREFIX/bin/<name>[-21]` first, then the versioned and plain
+/// Finds an LLVM command-line tool: `$LLVM_SYS_231_PREFIX/bin/<name>[-23]` first, then the versioned and plain
 /// names on `PATH`. A candidate counts only when it runs.
 fn llvm_tool(name: &str) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(prefix) = std::env::var_os("LLVM_SYS_211_PREFIX") {
+    if let Some(prefix) = std::env::var_os("LLVM_SYS_231_PREFIX") {
         let bin = PathBuf::from(prefix).join("bin");
-        for candidate in [format!("{name}-21"), name.to_string(), format!("{name}-21.1")] {
+        for candidate in [format!("{name}-23"), name.to_string(), format!("{name}-23.1")] {
             let path = bin.join(&candidate);
             candidates.push(path.with_extension(std::env::consts::EXE_EXTENSION));
             candidates.push(path);
         }
     }
-    for candidate in [format!("{name}-21"), name.to_string()] {
+    for candidate in [format!("{name}-23"), name.to_string()] {
         candidates.push(PathBuf::from(&candidate));
         if !std::env::consts::EXE_EXTENSION.is_empty() {
             candidates.push(PathBuf::from(format!("{candidate}.{}", std::env::consts::EXE_EXTENSION)));
@@ -3074,7 +3074,7 @@ fn cross_compiler() -> Result<String, String> {
         }
     }
     let triple = carrot_tir::target::current().triple();
-    ["clang", "clang-21"]
+    ["clang", "clang-23"]
         .into_iter()
         .find(|candidate| {
             Command::new(candidate).arg("--version").output().map(|out| out.status.success()).unwrap_or(false)
@@ -3213,7 +3213,7 @@ fn link_args(
     fuse: Option<&str>,
 ) -> Vec<OsString> {
     if is_msvc_style(cc) {
-        // `LLVM-C.lib` lives in the LLVM installation, which is not in the linker's `LIB` path. `LLVM_SYS_211_PREFIX`
+        // `LLVM-C.lib` lives in the LLVM installation, which is not in the linker's `LIB` path. `LLVM_SYS_231_PREFIX`
         // and `llvm-config` are how the rest of the build finds that installation.
         let llvm_libdir = libs.iter().any(|l| l == "LLVM-C").then(resolve_llvm_c_libdir).flatten();
         let mut args = msvc_link_args(objects, output, libs, llvm_libdir.as_deref());
@@ -3375,9 +3375,9 @@ fn unix_link_args(
     args
 }
 
-/// The directory holding `LLVM-C.lib` on Windows/MSVC, from `LLVM_SYS_211_PREFIX` or `llvm-config`.
+/// The directory holding `LLVM-C.lib` on Windows/MSVC, from `LLVM_SYS_231_PREFIX` or `llvm-config`.
 fn resolve_llvm_c_libdir() -> Option<PathBuf> {
-    if let Some(prefix) = std::env::var_os("LLVM_SYS_211_PREFIX") {
+    if let Some(prefix) = std::env::var_os("LLVM_SYS_231_PREFIX") {
         let dir = PathBuf::from(prefix).join("lib");
         if dir.join("LLVM-C.lib").is_file() {
             return Some(dir);
@@ -3397,7 +3397,7 @@ fn resolve_llvm_c(name: &str) -> Option<(PathBuf, String)> {
 }
 
 /// Picks the linker flag for the LLVM shared library in `dir`. Linux installs `libLLVM-C.so` or a versioned
-/// `libLLVM-21.so`; Homebrew on macOS installs `libLLVM.dylib`. `libs` is what `llvm-config --link-shared --libs`
+/// `libLLVM-23.so`; Homebrew on macOS installs `libLLVM.dylib`. `libs` is what `llvm-config --link-shared --libs`
 /// reported, used when the directory listing does not name a single library.
 fn llvm_c_link(dir: &Path, libs: Option<String>) -> Option<(PathBuf, String)> {
     for stem in ["LLVM-C", "LLVM"] {
@@ -3410,7 +3410,7 @@ fn llvm_c_link(dir: &Path, libs: Option<String>) -> Option<(PathBuf, String)> {
     if let Some(flag) = libs {
         return Some((dir.to_path_buf(), flag));
     }
-    // The versioned development symlink: `libLLVM-21.so` or `libLLVM-21.dylib` is `-lLLVM-21`.
+    // The versioned development symlink: `libLLVM-23.so` or `libLLVM-23.dylib` is `-lLLVM-23`.
     let mut found = None;
     for entry in std::fs::read_dir(dir).ok()?.flatten() {
         let file = entry.file_name().to_string_lossy().to_string();
@@ -3426,16 +3426,25 @@ fn llvm_c_link(dir: &Path, libs: Option<String>) -> Option<(PathBuf, String)> {
 }
 
 /// The LLVM installation's library directory and the shared-library flag `llvm-config` reports for it. The tool is
-/// looked up in `LLVM_SYS_211_PREFIX` (the variable that configures the `inkwell` build) and then on `PATH`, because
+/// looked up in `LLVM_SYS_231_PREFIX` (the variable that configures the `inkwell` build) and then on `PATH`, because
 /// Homebrew's LLVM is keg-only and its `bin` directory is usually not on `PATH`.
 fn llvm_config() -> Option<(PathBuf, Option<String>)> {
     let mut tools = Vec::new();
-    if let Some(prefix) = std::env::var_os("LLVM_SYS_211_PREFIX") {
+    if let Some(prefix) = std::env::var_os("LLVM_SYS_231_PREFIX") {
         tools.push(PathBuf::from(prefix).join("bin").join("llvm-config"));
     }
     tools.extend(
-        ["llvm-config", "llvm-config-21", "llvm-config-20", "llvm-config-19", "llvm-config-18", "llvm-config-17"]
-            .map(PathBuf::from),
+        [
+            "llvm-config",
+            "llvm-config-23",
+            "llvm-config-22",
+            "llvm-config-21",
+            "llvm-config-20",
+            "llvm-config-19",
+            "llvm-config-18",
+            "llvm-config-17",
+        ]
+        .map(PathBuf::from),
     );
     for tool in tools {
         let Ok(out) = Command::new(&tool).arg("--libdir").output() else { continue };

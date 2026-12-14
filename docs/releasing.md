@@ -119,15 +119,15 @@ Each target also gets the optional components of `spec/toolchain.md` (TC10) as s
 `carrot-<component>-<version>-<target>.tar.gz` for `debuggers`, `docs`, `lsp`, and `std-src`, listed in the same
 `SHA256SUMS`. The release job requires all five compiler archives and every component archive.
 
-**Runtime requirement.** Development builds link LLVM 21 as a shared library (the static Windows archives crash in a
+**Runtime requirement.** Development builds link LLVM 23 as a shared library (the static Windows archives crash in a
 dynamic-CRT Rust binary). Release builds on Linux and macOS link it statically: `carrot_test_driver build_release` sets
 `CARROT_STATIC_LLVM=1`, `crates/carrot_driver/build.rs` passes the archives `llvm-config --link-static --libs` names
 and the C++ runtime as link arguments of the `carrot` binary (they must come after `inkwell` and `llvm-sys` on the
 link line; a native library declared by `carrot_codegen` comes before them and leaves symbols unresolved on arm64
 Linux), and the script fails the build if `ldd` or `otool -L` still lists an LLVM library. The binary is about 70 MB
 and needs only the system C and C++ libraries (`libz`, `libzstd`, `libstdc++` on Linux), plus the `cc` that linking
-programs needs anyway; the archive stays under 30 MB. The Windows archives carry the `LLVM-C.dll` from the LLVM 21
-release the build linked against (found through `LLVM_SYS_211_PREFIX`, or `--llvm-dll`; `build_release` refuses to
+programs needs anyway; the archive stays under 30 MB. The Windows archives carry the `LLVM-C.dll` from the LLVM 23
+release the build linked against (found through `LLVM_SYS_231_PREFIX`, or `--llvm-dll`; `build_release` refuses to
 package a Windows build without it), and `install.ps1` installs it beside `carrot.exe`. Linking programs on Windows
 still needs the MSVC `cl`. A static Windows build is wired but unproven: `CARROT_STATIC_LLVM=1` there builds with
 `-C target-feature=+crt-static` and links the `LLVM*.lib` archives, so try it in a dry-run release before relying on it.
@@ -188,7 +188,7 @@ Both installers:
 - install the archive's `packages/` folder (the official packages) in the install directory, beside the compiler, where
   `carrot` looks for it; an upgrade replaces the folder, and a `packages/` folder that is not Carrot's (its `README.md`
   lacks the `# Official packages` heading) is refused before anything is installed;
-- run `carrot --version` and warn, with the platform's fix, when the LLVM 21 runtime is missing;
+- run `carrot --version` and warn, with the platform's fix, when the LLVM 23 runtime is missing;
 - put the install directory on `PATH` once: `install.ps1` appends it to the user's `PATH` (`HKCU\Environment`), and
   `install.sh` appends a PATH line to the startup file of zsh (`~/.zshrc`), bash (`~/.bashrc` on Linux,
   `~/.bash_profile` on macOS), or fish (`~/.config/fish/config.fish`). Other shells get a hint instead. `CARROT_NO_MODIFY_PATH` (or `install.ps1 -NoModifyPath`)

@@ -53,7 +53,7 @@ package directory, built with `-g` by the adapter) and optionally `test`:
 }
 ```
 
-`carrot dap` needs `lldb-dap` (it ships with LLVM 21, whose `bin` directory is on `PATH` when `carrot` builds) and,
+`carrot dap` needs `lldb-dap` (it ships with LLVM 23, whose `bin` directory is on `PATH` when `carrot` builds) and,
 for a `target`, the same `carrot` that runs the adapter.
 
 ## Zed

@@ -34,7 +34,7 @@ jobs:
         part: [lint, unit, parity, build, bench, tools-lang, std-docs, tools-run, tools-build, tools-pkg,
                tools-inspect, check, flags, debug-1, debug-2, release-1, release-2]
     env:
-      LLVM_SYS_211_PREFIX: /usr/lib/llvm-21
+      LLVM_SYS_231_PREFIX: /usr/lib/llvm-23
     steps:
       - uses: actions/checkout@v4
 
@@ -54,28 +54,28 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-cargo-
 
-      # LLVM 21 is the slowest download in this job. actions/cache restores as the runner
+      # LLVM 23 is the slowest download in this job. actions/cache restores as the runner
       # user and cannot write under /usr, so the installed tree is kept in $HOME and copied
       # into place with sudo. A distribution that splits libLLVM or libclang-cpp into the
-      # multiarch directory leaves /usr/lib/llvm-21/lib/*.so pointing outside the tree, so
+      # multiarch directory leaves /usr/lib/llvm-23/lib/*.so pointing outside the tree, so
       # the resolved real files are cached under their absolute paths too (issue #46).
-      # v3 adds `libclang-21-dev`, which `carrot bindgen` loads at run time (issue #245).
-      - name: Cache LLVM 21
+      # v3 adds `libclang-23-dev`, which `carrot bindgen` loads at run time (issue #245).
+      - name: Cache LLVM 23
         id: cache-llvm
         uses: actions/cache@v4
         with:
-          path: ~/.cache/carrot/llvm-21
-          key: ${{ runner.os }}-llvm-21-v4
+          path: ~/.cache/carrot/llvm-23
+          key: ${{ runner.os }}-llvm-23-v4
 
-      - name: Install LLVM 21
+      - name: Install LLVM 23
         run: |
-          cache=~/.cache/carrot/llvm-21
+          cache=~/.cache/carrot/llvm-23
           # The runner image's package index can be older than the mirror, and a mirror can answer 503 for minutes:
           # apt retries each download, and retry.sh retries whole apt and llvm.sh commands with a growing pause.
           echo 'Acquire::Retries "5";' | sudo tee /etc/apt/apt.conf.d/80-retries > /dev/null
           if [ "${{ steps.cache-llvm.outputs.cache-hit }}" = "true" ]; then
-            sudo rm -rf /usr/lib/llvm-21
-            sudo cp -a "$cache/llvm-21" /usr/lib/llvm-21
+            sudo rm -rf /usr/lib/llvm-23
+            sudo cp -a "$cache/llvm-23" /usr/lib/llvm-23
             if [ -d "$cache/root" ]; then
               sudo cp -a "$cache/root/." /
             fi
@@ -86,22 +86,22 @@ jobs:
             bash .github/scripts/retry.sh sudo apt-get update
             wget -q https://apt.llvm.org/llvm.sh
             chmod +x llvm.sh
-            bash .github/scripts/retry.sh sudo ./llvm.sh 21
-            bash .github/scripts/retry.sh sudo apt-get install -y llvm-21-dev libclang-21-dev libclang-rt-21-dev libpolly-21-dev lld libzstd-dev zlib1g-dev libssl-dev libsqlite3-dev gdb
+            bash .github/scripts/retry.sh sudo ./llvm.sh 23
+            bash .github/scripts/retry.sh sudo apt-get install -y llvm-23-dev libclang-23-dev libclang-rt-23-dev libpolly-23-dev lld libzstd-dev zlib1g-dev libssl-dev libsqlite3-dev gdb
             mkdir -p "$cache/root"
-            sudo cp -a /usr/lib/llvm-21 "$cache/llvm-21"
+            sudo cp -a /usr/lib/llvm-23 "$cache/llvm-23"
             # Ubuntu splits the headers and libLLVM out of the tree: the in-tree symlinks
-            # would dangle if only /usr/lib/llvm-21 were cached, so keep the real files
+            # would dangle if only /usr/lib/llvm-23 were cached, so keep the real files
             # under their absolute paths too (issue #46).
-            for extra in /usr/include/llvm-21 /usr/include/llvm-c-21; do
+            for extra in /usr/include/llvm-23 /usr/include/llvm-c-23; do
               if [ -e "$extra" ]; then sudo cp -a --parents "$extra" "$cache/root"; fi
             done
-            for link in /usr/lib/llvm-21/lib/libLLVM*.so* /usr/lib/llvm-21/lib/libclang-cpp*.so* \
-                        /usr/lib/llvm-21/lib/libclang*.so*; do
+            for link in /usr/lib/llvm-23/lib/libLLVM*.so* /usr/lib/llvm-23/lib/libclang-cpp*.so* \
+                        /usr/lib/llvm-23/lib/libclang*.so*; do
               if [ -L "$link" ]; then readlink -f "$link"; fi
             done | sort -u | while read -r target; do
               case "$target" in
-                "" | /usr/lib/llvm-21/*) ;;
+                "" | /usr/lib/llvm-23/*) ;;
                 *) sudo cp -a --parents "$target" "$cache/root" ;;
               esac
             done
@@ -735,21 +735,21 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-cargo-
 
-      # Homebrew pours llvm@21 from a bottle. Cache the downloads so a warm run does not
+      # Homebrew pours llvm@23 from a bottle. Cache the downloads so a warm run does not
       # fetch the bottle and its dependencies again. `brew install` still runs, because the
       # keg is not self-contained: Homebrew must install the libraries it links against
       # (issue #46).
-      - name: Cache Homebrew downloads for LLVM 21
+      - name: Cache Homebrew downloads for LLVM 23
         uses: actions/cache@v4
         with:
           path: ~/Library/Caches/Homebrew
-          key: ${{ runner.os }}-homebrew-llvm-21
+          key: ${{ runner.os }}-homebrew-llvm-23
 
-      - name: Install LLVM 21
+      - name: Install LLVM 23
         run: |
-          brew install llvm@21
-          echo "LLVM_SYS_211_PREFIX=$(brew --prefix llvm@21)" >> "$GITHUB_ENV"
-          echo "$(brew --prefix llvm@21)/bin" >> "$GITHUB_PATH"
+          brew install llvm@23
+          echo "LLVM_SYS_231_PREFIX=$(brew --prefix llvm@23)" >> "$GITHUB_ENV"
+          echo "$(brew --prefix llvm@23)/bin" >> "$GITHUB_PATH"
 
       # The `tls` package links OpenSSL 3 (spec/tls.md, TLS7). Homebrew's openssl@3 is keg-only, so the linker
       # finds it through LIBRARY_PATH; the dylibs are loaded by their absolute install names.
@@ -1352,7 +1352,7 @@ jobs:
       run:
         shell: bash
     env:
-      LLVM_SYS_211_PREFIX: C:/llvm
+      LLVM_SYS_231_PREFIX: C:/llvm
     steps:
       - uses: actions/checkout@v4
 
@@ -1388,30 +1388,30 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-cargo-
 
-      # The official Windows release archive is the only LLVM 21 distribution that ships llvm-config.exe
+      # The official Windows release archive is the only LLVM 23 distribution that ships llvm-config.exe
       # (llvm-sys needs it) and the LLVM-C import library. It is ~900 MB, so the archive is cached and the job
       # only downloads it on the first run; the unpacked tree is four times larger and not worth caching (#46).
-      - name: Cache LLVM 21
+      - name: Cache LLVM 23
         id: cache-llvm
         uses: actions/cache@v4
         with:
           path: C:/llvm-cache/llvm.tar.xz
-          key: ${{ runner.os }}-llvm-21
+          key: ${{ runner.os }}-llvm-23
 
-      - name: Install LLVM 21
+      - name: Install LLVM 23
         run: |
           archive=/c/llvm-cache/llvm.tar.xz
           if [ "${{ steps.cache-llvm.outputs.cache-hit }}" != "true" ]; then
             mkdir -p /c/llvm-cache
             curl -fsSL -o "$archive" \
-              "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz"
+              "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/clang+llvm-23.1.7-x86_64-pc-windows-msvc.tar.xz"
           fi
           mkdir -p /c/llvm
           tar -xJf "$archive" -C /c/llvm --strip-components=1
 
       # `C:/llvm/bin` goes on PATH so LLVM-C.dll is found when the compiler or a program built with
       # `--link-lib LLVM-C` runs. The checks run on both a cache hit and a miss.
-      - name: Verify LLVM 21
+      - name: Verify LLVM 23
         run: |
           test -x "C:/llvm/bin/llvm-config.exe"
           test -f "C:/llvm/lib/LLVM-C.lib"
@@ -2080,33 +2080,33 @@ jobs:
     permissions:
       contents: read
     env:
-      LLVM_SYS_211_PREFIX: /usr/lib/llvm-21
+      LLVM_SYS_231_PREFIX: /usr/lib/llvm-23
 
     steps:
       - uses: actions/checkout@v4
 
-      # LLVM 21 is the slowest download in this job. actions/cache restores as the runner
+      # LLVM 23 is the slowest download in this job. actions/cache restores as the runner
       # user and cannot write under /usr, so the installed tree is kept in $HOME and copied
       # into place with sudo. A distribution that splits libLLVM or libclang-cpp into the
-      # multiarch directory leaves /usr/lib/llvm-21/lib/*.so pointing outside the tree, so
+      # multiarch directory leaves /usr/lib/llvm-23/lib/*.so pointing outside the tree, so
       # the resolved real files are cached under their absolute paths too (issue #46).
-      # v3 adds `libclang-21-dev`, which `carrot bindgen` loads at run time (issue #245).
-      - name: Cache LLVM 21
+      # v3 adds `libclang-23-dev`, which `carrot bindgen` loads at run time (issue #245).
+      - name: Cache LLVM 23
         id: cache-llvm
         uses: actions/cache@v4
         with:
-          path: ~/.cache/carrot/llvm-21
-          key: ${{ runner.os }}-llvm-21-v4
+          path: ~/.cache/carrot/llvm-23
+          key: ${{ runner.os }}-llvm-23-v4
 
-      - name: Install LLVM 21
+      - name: Install LLVM 23
         run: |
-          cache=~/.cache/carrot/llvm-21
+          cache=~/.cache/carrot/llvm-23
           # The runner image's package index can be older than the mirror, and a mirror can answer 503 for minutes:
           # apt retries each download, and retry.sh retries whole apt and llvm.sh commands with a growing pause.
           echo 'Acquire::Retries "5";' | sudo tee /etc/apt/apt.conf.d/80-retries > /dev/null
           if [ "${{ steps.cache-llvm.outputs.cache-hit }}" = "true" ]; then
-            sudo rm -rf /usr/lib/llvm-21
-            sudo cp -a "$cache/llvm-21" /usr/lib/llvm-21
+            sudo rm -rf /usr/lib/llvm-23
+            sudo cp -a "$cache/llvm-23" /usr/lib/llvm-23
             if [ -d "$cache/root" ]; then
               sudo cp -a "$cache/root/." /
             fi
@@ -2117,22 +2117,22 @@ jobs:
             bash .github/scripts/retry.sh sudo apt-get update
             wget -q https://apt.llvm.org/llvm.sh
             chmod +x llvm.sh
-            bash .github/scripts/retry.sh sudo ./llvm.sh 21
-            bash .github/scripts/retry.sh sudo apt-get install -y llvm-21-dev libclang-21-dev libclang-rt-21-dev libpolly-21-dev lld libzstd-dev zlib1g-dev libssl-dev libsqlite3-dev gdb
+            bash .github/scripts/retry.sh sudo ./llvm.sh 23
+            bash .github/scripts/retry.sh sudo apt-get install -y llvm-23-dev libclang-23-dev libclang-rt-23-dev libpolly-23-dev lld libzstd-dev zlib1g-dev libssl-dev libsqlite3-dev gdb
             mkdir -p "$cache/root"
-            sudo cp -a /usr/lib/llvm-21 "$cache/llvm-21"
+            sudo cp -a /usr/lib/llvm-23 "$cache/llvm-23"
             # Ubuntu splits the headers and libLLVM out of the tree: the in-tree symlinks
-            # would dangle if only /usr/lib/llvm-21 were cached, so keep the real files
+            # would dangle if only /usr/lib/llvm-23 were cached, so keep the real files
             # under their absolute paths too (issue #46).
-            for extra in /usr/include/llvm-21 /usr/include/llvm-c-21; do
+            for extra in /usr/include/llvm-23 /usr/include/llvm-c-23; do
               if [ -e "$extra" ]; then sudo cp -a --parents "$extra" "$cache/root"; fi
             done
-            for link in /usr/lib/llvm-21/lib/libLLVM*.so* /usr/lib/llvm-21/lib/libclang-cpp*.so* \
-                        /usr/lib/llvm-21/lib/libclang*.so*; do
+            for link in /usr/lib/llvm-23/lib/libLLVM*.so* /usr/lib/llvm-23/lib/libclang-cpp*.so* \
+                        /usr/lib/llvm-23/lib/libclang*.so*; do
               if [ -L "$link" ]; then readlink -f "$link"; fi
             done | sort -u | while read -r target; do
               case "$target" in
-                "" | /usr/lib/llvm-21/*) ;;
+                "" | /usr/lib/llvm-23/*) ;;
                 *) sudo cp -a --parents "$target" "$cache/root" ;;
               esac
             done

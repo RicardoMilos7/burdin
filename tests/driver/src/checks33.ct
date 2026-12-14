@@ -597,7 +597,7 @@ fn check_docs(_args: &List<String>): i32 {
                 )
                 expect_status33(&mut checker, "carrot build --link-lib m", drive_state.code, 0)
                 let mut llvm_ok = which("llvm-config").len() > 0
-                match env.get("LLVM_SYS_211_PREFIX") {
+                match env.get("LLVM_SYS_231_PREFIX") {
                     Option.Some(prefix) => {
                         if is_file(format("{}/bin/llvm-config", prefix).as_str()) {
                             llvm_ok = true
