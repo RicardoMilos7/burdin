@@ -344,7 +344,7 @@ fn check_platform_support(_args: &List<String>): i32 {
     ps_claim(
         &mut checker,
         root.as_str(),
-        "tests/check_debug_info.py",
+        "tests/driver/src/checks54.ct",
         "the Windows linker kept no DWARF",
         "Windows has no DWARF sections and the debug check skips them",
     )
