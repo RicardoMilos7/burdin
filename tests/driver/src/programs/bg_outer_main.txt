@@ -1,0 +1,5 @@
+use generated.{OUTER_CONSTANT, Outer}
+
+fn main() {
+    println("{} {}", OUTER_CONSTANT, Outer.size())
+}

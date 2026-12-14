@@ -1,0 +1,2 @@
+use linux.files.O_RDONLY
+fn main() { assert(O_RDONLY == 0) }

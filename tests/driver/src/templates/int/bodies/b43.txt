@@ -1,0 +1,5 @@
+
+match self.checked_next_power_of_two() {
+    Option.Some(v) => v,
+    Option.None => panic("next_power_of_two overflowed"),
+}

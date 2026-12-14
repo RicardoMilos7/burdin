@@ -1630,7 +1630,7 @@ test "json" {
         ]))?
 }
 
-// Tests (issue #941). The fixtures under tests/json/ (run by tests/check_json.py) cover the bad inputs and the
+// Tests (issue #941). The fixtures under tests/json/ (run by carrot_test_driver check_json) cover the bad inputs and the
 // round trips of one config type; these cover the data model's shapes one at a time.
 
 priv struct TestPoint : Serialize, Deserialize, Debug, Eq {

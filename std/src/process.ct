@@ -1505,7 +1505,7 @@ priv fn push_backslashes(out: &mut String, count: i32) {
     }
 }
 
-// Tests (issues #940, #1145). `tests/check_source_tests.py` runs them.
+// Tests (issues #940, #1145). `carrot_test_driver check_source_tests` runs them.
 
 // `system` reports the child's exit code on both the POSIX and the Windows CRT: the POSIX wait status is shifted,
 // the Windows one is returned as is.

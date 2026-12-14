@@ -1,0 +1,60 @@
+use std.env
+use std.process.exit
+
+// The test driver entry point (issue #1446): with no subcommand (or an explicit `run-tests`) it is the
+// conformance runner; a `check_*` subcommand runs the ported black-box check of that name; `list` shows
+// the subcommands. The ported checks live in `checks.ct` and share `harness.ct`.
+
+use checks.dispatch
+use runner.conformance_main
+
+/// A first argument that names a test filter (a path fragment such as `m01_hello`), not a check: checks
+/// are spelled `check_<name>` (and the few helpers without the prefix), everything else is a filter.
+fn is_runner_filter(first: str): bool {
+    if first.starts_with("check_") || first.as_str() == "check" {
+        return false
+    }
+    for name in [
+        "bench_regression",
+        "fuzz",
+        "build_release",
+        "gen_int_std",
+        "gen_atomic_std",
+        "gen_encoding_reference",
+        "regen_tls",
+        "regen_uuid",
+        "regen_x509",
+        "regen_crypto",
+        "regen_bignum",
+        "regen_math",
+        "regen_compress",
+        "regen_archive",
+        "list",
+    ] {
+        if first == name {
+            return false
+        }
+    }
+    true
+}
+
+fn main() {
+    let args = env.args()
+    let mut rest = List<String>.new()
+    let mut i: usize = 1
+    while i < args.len() {
+        rest.push(args[i].clone())
+        i = i + 1
+    }
+    if rest.is_empty() {
+        exit(conformance_main(&rest))
+    }
+    let first = rest[0].clone()
+    if first.as_str() == "run-tests" || first.starts_with("-") || is_runner_filter(first.as_str()) {
+        if first.as_str() == "run-tests" {
+            rest.remove(0)
+        }
+        exit(conformance_main(&rest))
+    }
+    exit(dispatch(first.as_str(), &rest))
+}

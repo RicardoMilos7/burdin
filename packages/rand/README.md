@@ -55,4 +55,4 @@ All generators implement `RngCore` (`next_u32`, `next_u64`, `fill_bytes`) and ca
 
 ## Stability guarantee
 
-For any given seed (and stream, where applicable), the output sequence of `Pcg32`, `Xoshiro256StarStar`, `ChaCha8Rng`, `ChaCha12Rng`, and `ChaCha20Rng` is fixed across platforms and releases. Known-answer vectors are verified in `tests/rand/vectors.txt` by `tests/check_rand.py`.
+For any given seed (and stream, where applicable), the output sequence of `Pcg32`, `Xoshiro256StarStar`, `ChaCha8Rng`, `ChaCha12Rng`, and `ChaCha20Rng` is fixed across platforms and releases. Known-answer vectors are verified in `tests/rand/vectors.txt` by `carrot_test_driver check_rand`.

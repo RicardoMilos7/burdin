@@ -1,0 +1,37 @@
+
+#include <stdio.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <poll.h>
+#include <sys/inotify.h>
+#include <sys/uio.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <sys/un.h>
+#include <netdb.h>
+#include <signal.h>
+#include <time.h>
+#include <pthread.h>
+
+#define CHECK(expr) if (!(expr)) { fprintf(stderr, "FAIL: %s\n", #expr); return 1; }
+
+int main(void) {
+    CHECK(sizeof(struct pollfd) == 8);
+    CHECK(_Alignof(struct pollfd) == 4);
+    CHECK(sizeof(struct inotify_event) == 16);
+    CHECK(_Alignof(struct inotify_event) == 4);
+    CHECK(sizeof(struct iovec) == 16);
+    CHECK(_Alignof(struct iovec) == 8);
+    CHECK(sizeof(struct sockaddr) == 16);
+    CHECK(sizeof(struct sockaddr_in) == 16);
+    CHECK(sizeof(struct sockaddr_in6) == 28);
+    CHECK(sizeof(struct sockaddr_un) == 110);
+    CHECK(sizeof(struct sockaddr_storage) == 128);
+    CHECK(sizeof(struct addrinfo) == 48);
+    CHECK(sizeof(sigset_t) == 128);
+    CHECK(sizeof(struct sigaction) == 152);
+    CHECK(sizeof(struct timespec) == 16);
+    CHECK(sizeof(pthread_mutex_t) == 40);
+    CHECK(sizeof(pthread_cond_t) == 48);
+    return 0;
+}

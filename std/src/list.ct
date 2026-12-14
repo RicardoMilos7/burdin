@@ -1224,7 +1224,7 @@ fn List<T>.resize(&mut self, new_len: usize, value: T) where T: Clone {
     self.push(value)
 }
 
-// Tests (issues #940, #1145). `tests/check_source_tests.py` runs them; a test's helpers are `priv` so they never
+// Tests (issues #940, #1145). `carrot_test_driver check_source_tests` runs them; a test's helpers are `priv` so they never
 // reach the prelude.
 
 // The ids the test elements' `drop` saw, in order. Each test is its own process, so the log starts empty.

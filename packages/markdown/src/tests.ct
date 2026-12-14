@@ -1,4 +1,4 @@
-//! Unit tests for the `markdown` package (spec/markdown.md). The conformance suites are run by `tests/check_markdown.py`.
+//! Unit tests for the `markdown` package (spec/markdown.md). The conformance suites are run by `carrot_test_driver check_markdown`.
 
 use markdown
 use markdown.{NodeKind, Options, RawHtml}

@@ -2,7 +2,7 @@
 //!
 //! The peer stands in for lldb-dap: it records what the adapter sends it and replies with responses and events a
 //! real backend would send. That is enough to check the id bookkeeping, the panic filter, and the glue-skipping
-//! step without a debugger installed; `tests/check_dap.py` runs the same behavior through `carrot dap`.
+//! step without a debugger installed; `carrot_test_driver check_dap` runs the same behavior through `carrot dap`.
 
 use carrot_dap::{Peer, serve_with};
 use carrot_json::json::Json;

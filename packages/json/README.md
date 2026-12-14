@@ -60,10 +60,10 @@ inside a string are all reports. Writing reports a value JSON has no form for in
 
 ## Tests
 
-`tests/check_json.py` drives this package through fixture files: `tests/json/roundtrip` (parse and re-emit),
+`carrot_test_driver check_json` drives this package through fixture files: `tests/json/roundtrip` (parse and re-emit),
 `tests/json/pretty`, and `tests/json/bad` (one malformed document per file, with its exact message in an
 `.expected` file). The `test` items in
-`src/json.ct` run the same mapping inside the package (`tests/check_source_tests.py`).
+`src/json.ct` run the same mapping inside the package (`carrot_test_driver check_source_tests`).
 
 
 ## Parallel batch and NDJSON encoding and decoding

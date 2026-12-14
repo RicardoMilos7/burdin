@@ -1,0 +1,2 @@
+use macos.files.AT_FDCWD
+fn main() { assert(AT_FDCWD == -2) }

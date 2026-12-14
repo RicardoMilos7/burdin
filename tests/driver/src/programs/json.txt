@@ -1,0 +1,71 @@
+use json
+
+struct Server: Serialize, Deserialize, Debug {
+    host: String
+    port: u16
+    tls: bool
+    ratio: f64
+}
+
+enum Protocol: Serialize, Deserialize, Debug {
+    Http
+    Https(u16)
+    Both(u16, u16)
+}
+
+struct Config: Serialize, Deserialize, Debug {
+    name: String
+    servers: List<Server>
+    protocol: Protocol
+    backup: Option<Server>
+    weights: Map<String, i32>
+    note: char
+}
+
+fn main() {
+    let args = env.args()
+    let mode = args[1]
+    let text = read_to_string(args[2].as_str()).unwrap()
+    let read: Result<Config, DeError> = json.from_str(text.as_str())
+    match read {
+        Result.Ok(config) => {
+            if mode.as_str() == "pretty" {
+                print(json.to_string_pretty(&config).unwrap())
+            } else {
+                println(json.to_string(&config).unwrap())
+            }
+        }
+        Result.Err(e) => println(e.to_string()),
+    }
+
+    let again: Result<Config, DeError> = json.from_str(text.as_str())
+    match again {
+        Result.Ok(config) => {
+            println("name={} servers={} note={}", config.name, config.servers.len(), config.note)
+            match config.protocol {
+                Protocol.Http => println("protocol=Http"),
+                Protocol.Https(port) => println("protocol=Https {port}"),
+                Protocol.Both(first, second) => println("protocol=Both {first} {second}"),
+            }
+            match config.backup {
+                Option.Some(server) => println("backup={} {}", server.host, server.port),
+                Option.None => println("backup=none"),
+            }
+            println("weights={}", config.weights.len())
+            match config.weights.get(&"a".to_string()) {
+                Option.Some(weight) => println("a={weight}"),
+                Option.None => println("a=none"),
+            }
+            if config.servers.len() > 0 {
+                println(
+                    "first={} {} {} {}",
+                    config.servers[0].host,
+                    config.servers[0].port,
+                    config.servers[0].tls,
+                    config.servers[0].ratio,
+                )
+            }
+        }
+        Result.Err(_) => {}
+    }
+}

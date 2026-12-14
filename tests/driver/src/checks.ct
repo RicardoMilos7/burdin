@@ -1,0 +1,449 @@
+use build_release.build_release_main
+use checks10.{check_csv, check_toml, check_xml, check_yaml}
+use checks11.check_config
+use checks12.check_args
+use checks13.{check_crypto, check_math}
+use checks14.{check_platform, check_profile_alloc, check_websocket}
+use checks15.{check_images, check_interpret, check_skill}
+use checks16.{check_build_scripts, check_fuzz, check_mutate}
+use checks17.{check_bignum, check_encoding, gen_encoding_reference}
+use checks18.{check_build_flags, check_link}
+use checks19.{check_parallel, check_verbosity}
+use checks2.{bench_regression, check_source_tests}
+use checks20.check_website
+use checks21.{check_filelock, check_install, check_scripts}
+use checks22.{check_platform_bindings, check_repl}
+use checks23.{check_databases, check_ssr}
+use checks24.check_package_docs
+use checks25.{check_refactor, check_sanitizers}
+use checks26.{check_fix, check_mmap}
+use checks27.check_workspace
+use checks28.check_x509
+use checks29.{check_compress, check_linker}
+use checks3.{check_html, check_markdown, check_template}
+use checks30.check_archive
+use checks31.{check_library, check_package_tools}
+use checks32.{check_error_docs, check_platform_support}
+use checks33.check_docs
+use checks34.{check_bench, check_profiles}
+use checks35.check_tls
+use checks36.check_new
+use checks37.check_cross
+use checks38.check_profile
+use checks39.check_fmt
+use checks4.check_ci
+use checks40.check_std_docs
+use checks41.check_codegen_opt
+use checks42.check_inspect
+use checks43.check_target
+use checks44.check_bindgen
+use checks45.check_packages
+use checks46.check_features
+use checks47.check_watch
+use checks48.check_tui
+use checks49.check_watch_pkg
+use checks5.check_tests
+use checks50.check_rust_interop
+use checks51.run_fuzz
+use checks52.check_testing_features
+use checks53.check_dap
+use checks54.check_debug_info
+use checks55.check_debug_printers
+use checks56.check_http
+use checks57.check_lsp
+use checks58.check_cli
+use checks59.check_diagnostics
+use checks6.{check_bincode, check_cbor, check_collections, check_msgpack}
+use checks60.check_regex
+use checks61.check_check
+use checks62.check_lint
+use checks63.check_doc
+use checks64.check_toolchain
+use checks65.check_test_runner
+use checks66.check_release
+use checks67.{regen_tls, regen_uuid, regen_x509}
+use checks68.{regen_archive, regen_bignum, regen_compress, regen_crypto, regen_math}
+use checks7.{check_datetime, check_dotenv, check_ini, check_log}
+use checks8.{check_charset, check_rand, check_tempfile, check_uuid}
+use checks9.{check_json, check_protobuf}
+use genatomic.gen_atomic_std
+use genint.gen_int_std
+// Dispatch for the ported `check_*` scripts (issue #1446). Each ported script is one function in a
+// sibling module returning its exit code; the Python original it replaces is deleted in the same change.
+// `dispatch` receives the subcommand name and every argument after the program name (the name itself is
+// argument 0 of `args`).
+
+use harness.{is_file, repo_root}
+use validators.{check_deps, check_e9000, check_unit_tests}
+
+fn dispatch(name: str, args: &List<String>): i32 {
+    if name == "check_unit_tests" {
+        return check_unit_tests(args)
+    }
+    if name == "check_e9000" {
+        return check_e9000(args)
+    }
+    if name == "check_deps" {
+        return check_deps(args)
+    }
+    if name == "bench_regression" {
+        return bench_regression(args)
+    }
+    if name == "check_source_tests" {
+        return check_source_tests(args)
+    }
+    if name == "check_html" {
+        return check_html(args)
+    }
+    if name == "check_markdown" {
+        return check_markdown(args)
+    }
+    if name == "check_template" {
+        return check_template(args)
+    }
+    if name == "check_ci" {
+        return check_ci(args)
+    }
+    if name == "gen_atomic_std" {
+        return gen_atomic_std(args)
+    }
+    if name == "gen_int_std" {
+        return gen_int_std(args)
+    }
+    if name == "check_tests" {
+        return check_tests(args)
+    }
+    if name == "check_msgpack" {
+        return check_msgpack(args)
+    }
+    if name == "check_cbor" {
+        return check_cbor(args)
+    }
+    if name == "check_collections" {
+        return check_collections(args)
+    }
+    if name == "check_bincode" {
+        return check_bincode(args)
+    }
+    if name == "check_datetime" {
+        return check_datetime(args)
+    }
+    if name == "check_dotenv" {
+        return check_dotenv(args)
+    }
+    if name == "check_ini" {
+        return check_ini(args)
+    }
+    if name == "check_log" {
+        return check_log(args)
+    }
+    if name == "check_rand" {
+        return check_rand(args)
+    }
+    if name == "check_tempfile" {
+        return check_tempfile(args)
+    }
+    if name == "check_charset" {
+        return check_charset(args)
+    }
+    if name == "check_uuid" {
+        return check_uuid(args)
+    }
+    if name == "check_protobuf" {
+        return check_protobuf(args)
+    }
+    if name == "check_json" {
+        return check_json(args)
+    }
+    if name == "check_toml" {
+        return check_toml(args)
+    }
+    if name == "check_csv" {
+        return check_csv(args)
+    }
+    if name == "check_xml" {
+        return check_xml(args)
+    }
+    if name == "check_yaml" {
+        return check_yaml(args)
+    }
+    if name == "check_config" {
+        return check_config(args)
+    }
+    if name == "check_args" {
+        return check_args(args)
+    }
+    if name == "check_crypto" {
+        return check_crypto(args)
+    }
+    if name == "check_math" {
+        return check_math(args)
+    }
+    if name == "check_websocket" {
+        return check_websocket(args)
+    }
+    if name == "check_profile_alloc" {
+        return check_profile_alloc(args)
+    }
+    if name == "check_platform" {
+        return check_platform(args)
+    }
+    if name == "check_interpret" {
+        return check_interpret(args)
+    }
+    if name == "check_skill" {
+        return check_skill(args)
+    }
+    if name == "check_images" {
+        return check_images(args)
+    }
+    if name == "check_mutate" {
+        return check_mutate(args)
+    }
+    if name == "check_fuzz" {
+        return check_fuzz(args)
+    }
+    if name == "check_build_scripts" {
+        return check_build_scripts(args)
+    }
+    if name == "check_encoding" {
+        return check_encoding(args)
+    }
+    if name == "check_bignum" {
+        return check_bignum(args)
+    }
+    if name == "check_build_flags" {
+        return check_build_flags(args)
+    }
+    if name == "check_link" {
+        return check_link(args)
+    }
+    if name == "check_parallel" {
+        return check_parallel(args)
+    }
+    if name == "check_verbosity" {
+        return check_verbosity(args)
+    }
+    if name == "check_website" {
+        return check_website(args)
+    }
+    if name == "check_install" {
+        return check_install(args)
+    }
+    if name == "check_scripts" {
+        return check_scripts(args)
+    }
+    if name == "check_filelock" {
+        return check_filelock(args)
+    }
+    if name == "check_repl" {
+        return check_repl(args)
+    }
+    if name == "check_platform_bindings" {
+        return check_platform_bindings(args)
+    }
+    if name == "check_databases" {
+        return check_databases(args)
+    }
+    if name == "check_ssr" {
+        return check_ssr(args)
+    }
+    if name == "check_package_docs" {
+        return check_package_docs(args)
+    }
+    if name == "check_refactor" {
+        return check_refactor(args)
+    }
+    if name == "check_sanitizers" {
+        return check_sanitizers(args)
+    }
+    if name == "check_mmap" {
+        return check_mmap(args)
+    }
+    if name == "check_fix" {
+        return check_fix(args)
+    }
+    if name == "check_workspace" {
+        return check_workspace(args)
+    }
+    if name == "check_x509" {
+        return check_x509(args)
+    }
+    if name == "check_compress" {
+        return check_compress(args)
+    }
+    if name == "check_linker" {
+        return check_linker(args)
+    }
+    if name == "check_archive" {
+        return check_archive(args)
+    }
+    if name == "check_library" {
+        return check_library(args)
+    }
+    if name == "check_package_tools" {
+        return check_package_tools(args)
+    }
+    if name == "check_platform_support" {
+        return check_platform_support(args)
+    }
+    if name == "check_error_docs" {
+        return check_error_docs(args)
+    }
+    if name == "check_docs" {
+        return check_docs(args)
+    }
+    if name == "check_profiles" {
+        return check_profiles(args)
+    }
+    if name == "check_bench" {
+        return check_bench(args)
+    }
+    if name == "check_tls" {
+        return check_tls(args)
+    }
+    if name == "check_new" {
+        return check_new(args)
+    }
+    if name == "check_cross" {
+        return check_cross(args)
+    }
+    if name == "check_profile" {
+        return check_profile(args)
+    }
+    if name == "check_fmt" {
+        return check_fmt(args)
+    }
+    if name == "check_std_docs" {
+        return check_std_docs(args)
+    }
+    if name == "check_codegen_opt" {
+        return check_codegen_opt(args)
+    }
+    if name == "check_inspect" {
+        return check_inspect(args)
+    }
+    if name == "check_target" {
+        return check_target(args)
+    }
+    if name == "check_bindgen" {
+        return check_bindgen(args)
+    }
+    if name == "check_packages" {
+        return check_packages(args)
+    }
+    if name == "check_features" {
+        return check_features(args)
+    }
+    if name == "check_watch" {
+        return check_watch(args)
+    }
+    if name == "check_tui" {
+        return check_tui(args)
+    }
+    if name == "check_watch_pkg" {
+        return check_watch_pkg(args)
+    }
+    if name == "check_rust_interop" {
+        return check_rust_interop(args)
+    }
+    if name == "gen_encoding_reference" {
+        return gen_encoding_reference(args)
+    }
+    if name == "list" {
+        println("run-tests [options] [filters]   the conformance runner (tests/driver/src/runner.ct)")
+        println("check_unit_tests                front-end unit-test guard (issue #45)")
+        println("check_e9000                     E9000 audit guard (issue #84)")
+        println("check_ci                        CI workflow coverage (issues #11-#47)")
+        println("check_deps                      dependency and license audit (issue #449)")
+        println("bench_regression                compiler benchmark regression check (issue #446)")
+        println("check_source_tests                test items in std and the official packages (#940, #941)")
+        println("check_html                      html package fixtures and sanitizer corpus (#1309)")
+        println("check_markdown                  markdown package against CommonMark/GFM (#545)")
+        println("check_template                  template package cases and escaping corpus (#546)")
+        println("fuzz                            long lexer/parser fuzzing session (#288, #447)")
+        return 0
+    }
+    if name == "fuzz" {
+        return run_fuzz(args)
+    }
+    if name == "check_testing_features" {
+        return check_testing_features(args)
+    }
+    if name == "check_dap" {
+        return check_dap(args)
+    }
+    if name == "check_debug_info" {
+        return check_debug_info(args)
+    }
+    if name == "check_debug_printers" {
+        return check_debug_printers(args)
+    }
+    if name == "check_http" {
+        return check_http(args)
+    }
+    if name == "check_lsp" {
+        return check_lsp(args)
+    }
+    if name == "check_cli" {
+        return check_cli(args)
+    }
+    if name == "check_diagnostics" {
+        return check_diagnostics(args)
+    }
+    if name == "check_regex" {
+        return check_regex(args)
+    }
+    if name == "check_check" {
+        return check_check(args)
+    }
+    if name == "check_lint" {
+        return check_lint(args)
+    }
+    if name == "check_doc" {
+        return check_doc(args)
+    }
+    if name == "check_toolchain" {
+        return check_toolchain(args)
+    }
+    if name == "check_test_runner" {
+        return check_test_runner(args)
+    }
+    if name == "check_release" {
+        return check_release(args)
+    }
+    if name == "regen_tls" {
+        return regen_tls(args)
+    }
+    if name == "regen_uuid" {
+        return regen_uuid(args)
+    }
+    if name == "regen_x509" {
+        return regen_x509(args)
+    }
+    if name == "regen_crypto" {
+        return regen_crypto(args)
+    }
+    if name == "regen_bignum" {
+        return regen_bignum(args)
+    }
+    if name == "regen_math" {
+        return regen_math(args)
+    }
+    if name == "regen_compress" {
+        return regen_compress(args)
+    }
+    if name == "regen_archive" {
+        return regen_archive(args)
+    }
+    if name == "build_release" {
+        return build_release_main(args)
+    }
+    eprintln("unknown check: {}", name)
+    let script = format("{}/tests/{}.py", repo_root(), name)
+    if is_file(script.as_str()) {
+        eprintln("(still a Python script for now: python3 tests/{}.py)", name)
+    }
+    eprintln("see `carrot_test_driver list` for the available checks")
+    2
+}

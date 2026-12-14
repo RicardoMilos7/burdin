@@ -15,7 +15,7 @@ The pieces live where the behavior belongs: the manifest parser and the lockfile
 checkout the lockfile pins and never fetches; resolution, the git cache, the checksum, and `carrot add` in the new
 crate `carrot_pkg` (`git.rs`, `resolve.rs`, `add.rs`, `sha256.rs`); and the command line in the driver
 (`crates/carrot_driver/src/add.rs`, and `sync_dependencies` in `main.rs`). The black-box check is
-`tests/check_packages.py`, run by every CI job with a built driver; `crates/carrot_pkg/tests/git.rs` and the unit
+`carrot_test_driver check_packages`, run by every CI job with a built driver; `crates/carrot_pkg/tests/git.rs` and the unit
 tests of both crates run under `cargo test --workspace`.
 
 ## The decisions
@@ -42,7 +42,7 @@ tests of both crates run under `cargo test --workspace`.
 
 **PKG1. A path dependency.** `name = { path = "../lib" }`, or the shorthand `name = "../lib"`: the package in that
 directory, relative to the manifest that names it. `name` is how `use` reaches it; the package's own name comes from
-its `[package] name`, and package names are unique in a graph. Tests: `tests/check_packages.py`, the loader's unit
+its `[package] name`, and package names are unique in a graph. Tests: `carrot_test_driver check_packages`, the loader's unit
 tests (`dependency_forms`).
 
 **PKG2. A git dependency.** `name = { git = "<url>" }` builds the repository's default branch; at most one of
@@ -59,12 +59,12 @@ application-data directory; `spec/scripts.md` SC6): `git/db/<key>` is a bare clo
 `git/checkouts/<key>/<commit>` holds one commit's files, without a `.git` directory. `<key>` is the repository's last
 path segment and a hash of its URL. A clone or checkout is written beside its final name and renamed, so an
 interrupted one is never mistaken for a finished one. Git runs with line-ending conversion off, so a checkout has the
-committed bytes on every platform. Tests: `crates/carrot_pkg/tests/git.rs`, `tests/check_packages.py`.
+committed bytes on every platform. Tests: `crates/carrot_pkg/tests/git.rs`, `carrot_test_driver check_packages`.
 
 **PKG4. Resolving a reference.** A reference that the lockfile does not pin resolves now: the bare clone is fetched
 (every branch and tag), then the default branch is the clone's `HEAD`, a branch is `refs/heads/<b>`, a tag is
 `refs/tags/<t>`, and a rev is any commit name git accepts (a rev the clone already has needs no fetch). A reference
-the repository does not have is an error: `<url> has no tag nope`. Tests: `tests/check_packages.py`.
+the repository does not have is an error: `<url> has no tag nope`. Tests: `carrot_test_driver check_packages`.
 
 ## `carrot.lock`
 
@@ -104,13 +104,13 @@ dependencies = []
 (none for the default branch), the full `commit`, and the `checksum`. An official package records
 `source = "official"` and the `checksum` (PKG17). Rendering is deterministic, so two lockfiles
 of one graph are the same text. Tests: `crates/carrot_query/src/lockfile.rs` (`render_is_the_documented_text`,
-`parse_reads_what_render_writes`), `tests/check_packages.py` (golden lockfiles).
+`parse_reads_what_render_writes`), `carrot_test_driver check_packages` (golden lockfiles).
 
 **PKG6. When the lockfile is written.** Before a package directory is loaded, `build`, `run`, `test`, `bench`,
 `check`, and every other command that compiles a package resolve its graph. The lockfile is written when it exists
 and no longer matches, or when there is none and the graph has a git or an official package. A graph of path
 packages with no lockfile gets none; `carrot add` always writes one. A one-file target, a script, and the language server never write
-a lockfile. Tests: `tests/check_packages.py`, `resolve.rs` (`a_path_graph_resolves_to_sorted_packages`).
+a lockfile. Tests: `carrot_test_driver check_packages`, `resolve.rs` (`a_path_graph_resolves_to_sorted_packages`).
 
 **PKG7. Pinning and the checksum.** A git dependency whose repository and reference the lockfile records builds
 that commit: it is checked out if the cache does not have it (fetching it if needed), and a moved branch changes
@@ -118,7 +118,7 @@ nothing until the lockfile no longer pins it. The checksum is `sha256:` and the 
 the checkout except the top-level `.git` and `target` directories (build-script output), in byte order of their
 `/`-separated relative paths, each contributing its path, a NUL, its length in decimal, a NUL, and its bytes. A
 checkout whose checksum differs from the lockfile's is an error, with or without `--locked`, that says to delete the
-checkout so it is fetched again. Tests: `tests/check_packages.py`, `crates/carrot_pkg/tests/git.rs`, `resolve.rs`
+checkout so it is fetched again. Tests: `carrot_test_driver check_packages`, `crates/carrot_pkg/tests/git.rs`, `resolve.rs`
 (`checksums_cover_paths_and_contents_but_not_build_output`).
 
 **PKG8. `--locked` and `--frozen`.** `carrot build`, `run`, `test`, `bench`, and `check` take `--locked`: a
@@ -136,7 +136,7 @@ The differences are a package missing from the lockfile, a package no longer in 
 changed source (path, git with its URL and reference, or official), a different commit, an official package whose
 files are not the ones the lockfile pinned (PKG17), and changed dependencies. A git dependency the
 lockfile does not record fails before anything is fetched. Without a lockfile, `--locked` passes for a path-only
-graph (there is nothing to pin) and fails for one with a git or an official package. Tests: `tests/check_packages.py`, `resolve.rs`
+graph (there is nothing to pin) and fails for one with a git or an official package. Tests: `carrot_test_driver check_packages`, `resolve.rs`
 (`an_existing_lockfile_is_kept_current_and_locked_reports_why`, `differences_name_each_change`).
 
 **PKG9. The loader reads the lockfile.** The package loader finds a git dependency in the checkout of the commit the
@@ -147,7 +147,7 @@ itself never runs git. Only an active dependency is loaded (PKG30), so only an a
 **PKG10. A lockfile from elsewhere.** A malformed lockfile is an error naming its line; a lockfile with another
 format `version` is refused (`lockfile format version 2 is not supported`) and never overwritten. Keys the compiler
 does not know are ignored. Tests: `lockfile.rs` (`malformed_lockfiles_are_rejected_with_a_line`,
-`unknown_keys_are_ignored`), `tests/check_packages.py`.
+`unknown_keys_are_ignored`), `carrot_test_driver check_packages`.
 
 ## `carrot add`
 
@@ -168,25 +168,25 @@ official package, the usage error says official packages are not declared and `u
 otherwise, it says there is no package registry yet, names the official packages (or says there are none), and asks
 for `--path` or `--git`. `--manifest-path` names the `carrot.toml` to edit or its directory; without it, the nearest
 `carrot.toml` at or above the working directory. Usage errors exit 2 and `--help` exits 0. Tests:
-`tests/check_packages.py`, `crates/carrot_driver/src/add.rs` unit tests.
+`carrot_test_driver check_packages`, `crates/carrot_driver/src/add.rs` unit tests.
 
 **PKG12. The manifest edit.** `--path` is relative to the working directory and is written relative to the
 manifest, with `/` separators: `greet = { path = "../greet" }`. `--git` writes the URL and the reference as given:
 `colors = { git = "<url>", tag = "v1" }`. The line goes after the last entry of `[dependencies]`, or the section is
 appended to the end of the file; a dependency of the same name has its line replaced in place. Every other line,
 comment, and blank line stays, and a file with `\r\n` line endings keeps them. Tests: `add.rs` unit tests,
-`tests/check_packages.py` (golden manifests).
+`carrot_test_driver check_packages` (golden manifests).
 
 **PKG13. Resolution and the report.** The dependency is resolved (a git reference to a commit, which is checked
 out), it must be a package (a `carrot.toml` at its root), and the whole graph is then resolved against the new
 manifest, keeping every commit the lockfile already pins except the added dependency's, which builds the commit
 just resolved (so adding a branch dependency again moves it to the branch's head). Then `carrot.toml` and `carrot.lock` are written and one
 line is printed: `Added dependency `greet` (path ../greet)` or `Added dependency `colors` (git <url>, tag v1,
-commit 4f6c0a7e4f1f)`; `Replaced` when the name was already a dependency. Tests: `tests/check_packages.py`.
+commit 4f6c0a7e4f1f)`; `Replaced` when the name was already a dependency. Tests: `carrot_test_driver check_packages`.
 
 **PKG14. A failed `add` changes nothing.** A missing path, a directory that is not a package, a reference the
 repository does not have, an invalid name, a package that would depend on itself, and any error resolving the graph
-exit 1 and leave `carrot.toml` and `carrot.lock` as they were. Tests: `tests/check_packages.py`.
+exit 1 and leave `carrot.toml` and `carrot.lock` as they were. Tests: `carrot_test_driver check_packages`.
 
 ## Official packages
 
@@ -223,7 +223,7 @@ checksums), and links `tls`'s native libraries (PKG34); the program names `tls` 
 A script's inline manifest (`spec/scripts.md`, SC3) and `[rust.crates]` take only paths. A version string alone stays
 reserved for a future registry (PKG2). Package names are unique in a graph (PKG1), so an official package and a path
 or git package of the same name cannot be used together. Tests: the loader's unit tests
-(`official_packages_are_not_declared`), `tests/check_packages.py`, `tests/check_http.py` (the lockfile of a program
+(`official_packages_are_not_declared`), `carrot_test_driver check_packages`, `carrot_test_driver check_http` (the lockfile of a program
 that uses `http` pins `tls` too).
 
 **PKG16. Where the official packages are.** The first of these that is a directory is the root; each of its
@@ -239,8 +239,8 @@ subdirectories that has a `carrot.toml` is the official package of that name, an
 
 The loader and the resolver look the same way, so what resolves is what loads. An official dependency when there is
 no root is an error that lists the places looked in. Tests: the loader's unit tests
-(`official_roots_are_searched_in_order`), `tests/check_packages.py` (which sets `CARROT_PACKAGES` to a fixture
-folder, so it does not depend on the real packages), `tests/check_release.py` (the archive and the installers).
+(`official_roots_are_searched_in_order`), `carrot_test_driver check_packages` (which sets `CARROT_PACKAGES` to a fixture
+folder, so it does not depend on the real packages), `carrot_test_driver check_release` (the archive and the installers).
 
 **PKG17. Pinning an official package.** An official package is a package of the lockfile like any other, with
 `source = "official"` instead of a `git` origin, and a `checksum`: the SHA-256 of its files computed as PKG7 does,
@@ -250,7 +250,7 @@ newer packages), so a checksum that differs is not an error in itself: it is a d
 A build without `--locked` rewrites the lockfile; `--locked` fails and says that the official package is not the
 one `carrot.lock` pinned. An official package a source imports implicitly (PKG15) is a dependency of the graph just
 like a declared one, so the lockfile pins it too, and the entry package's own `dependencies` list names it. Tests:
-`tests/check_packages.py` (golden lockfile, `--locked`, and the implicit dependency), `lockfile.rs`
+`carrot_test_driver check_packages` (golden lockfile, `--locked`, and the implicit dependency), `lockfile.rs`
 (`render_is_the_documented_text`), `resolve.rs` (`an_official_package_is_pinned_by_its_files`).
 
 ```toml
@@ -269,7 +269,7 @@ package (a generated module cannot load it on its own) ``. An ordinary `use` no 
 of PKG15 loads the package; it happens when the only reference is in a module a build
 script produced. The dependency edge belongs to the package, not to one module, so once any hand-written file imports
 the package, a generated module may use it too. A one-file target and a script have no other file to add it in, so
-they get no such help. Tests: `tests/check_packages.py`, the checker's unit tests
+they get no such help. Tests: `carrot_test_driver check_packages`, the checker's unit tests
 (`unknown_module_names_an_official_package`).
 
 ## Cleaning, packaging, vendoring, and offline builds
@@ -277,7 +277,7 @@ they get no such help. Tests: `tests/check_packages.py`, the checker's unit test
 The package tools are `carrot clean`, `carrot package`, `carrot vendor`, and the `--offline` flag. They live in the
 driver (`clean.rs`, `pack.rs`, `vendor.rs`) over the new modules of `carrot_pkg` (`archive.rs` for the archive and its
 file selection, `vendor.rs` for the copies, and `git::restore` for offline checkouts). The black-box check is
-`tests/check_package_tools.py`; `crates/carrot_pkg/tests/vendor.rs` and the unit tests of `archive.rs` run under
+`carrot_test_driver check_package_tools`; `crates/carrot_pkg/tests/vendor.rs` and the unit tests of `archive.rs` run under
 `cargo test --workspace`.
 
 **PKG19. `carrot clean`.** `carrot clean [<dir>] [--cache]` removes the `target` directory of the package in `<dir>`
@@ -287,13 +287,13 @@ exits 1 and says so. It prints `Removed <path>`, or `Nothing to remove: <path> d
 removes `cache/` (compiled single-file scripts, `spec/scripts.md` SC6) and `git/` (the git cache, PKG3) under the
 Carrot home, and prints each path it removed. It never removes `vendor/` (PKG23): that copy is what an offline build
 needs. Cleaning a cache costs only time: the next build fetches or recompiles what it needs. Tests:
-`tests/check_package_tools.py`.
+`carrot_test_driver check_package_tools`.
 
 **PKG20. `carrot package`.** `carrot package [<dir>]` writes an archive of the package to
 `target/package/<name>-<version>.tar` (a USTAR tar, uncompressed; an existing archive is replaced) and prints
 `Packaged <n> files into <path> (sha256:<hex>)`, the SHA-256 of the archive (`file` when `<n>` is 1). The package needs `[package] version`:
 without one the command exits 1 and says so. The archive holds regular files only; a symbolic link among the selected
-files is an error that names it. Tests: `tests/check_package_tools.py`, `archive.rs` (`tar_header_layout`).
+files is an error that names it. Tests: `carrot_test_driver check_package_tools`, `archive.rs` (`tar_header_layout`).
 
 **PKG21. Which files are packaged.** Without `[package] include`, every file under the package directory is selected
 except the top-level `.git`, `target`, and `vendor` directories. With `include = [...]`, only the files matching one of
@@ -305,14 +305,14 @@ segments. A pattern matches a file when it matches the file's path or the path o
 `docs` selects `docs/a.md`. Both keys are one-line arrays of strings (`include = ["src/**", "README.md"]`); an empty
 pattern, a pattern that starts with `/`, or a value that is not an array of strings is an error naming the line. Tests:
 `archive.rs` (`patterns_match_segments_and_directories`, `selection_defaults_and_overrides`),
-`tests/check_package_tools.py`.
+`carrot_test_driver check_package_tools`.
 
 **PKG22. Reproducible archives.** The same tree gives the same bytes on every host and at every time. Entries are
 sorted by their path's bytes; directories have no entries of their own; every header has mode `0644`, uid and gid `0`,
 empty user and group names, modification time `0`, no device numbers, and no PAX extension. A path of up to 100 bytes
 is the name; a longer one is split at a `/` into a prefix of up to 155 bytes and a name of up to 100 bytes, and a path
 that fits neither is an error naming the file. The archive ends with two zero blocks. Tests: `archive.rs`
-(`tar_header_layout`, `identical_trees_give_identical_bytes`), `tests/check_package_tools.py` (repacking after the
+(`tar_header_layout`, `identical_trees_give_identical_bytes`), `carrot_test_driver check_package_tools` (repacking after the
 modification times change gives the same checksum).
 
 **PKG23. `carrot vendor`.** `carrot vendor [<dir>]` resolves the package's graph as a build does (writing
@@ -325,7 +325,7 @@ directories that file lists and writes the current set. A `vendor/<name>` direct
 error (exit 1) that says to move it aside: carrot never overwrites or removes what it did not write. A graph with no
 git package prints `No git dependencies to vendor` and removes what an earlier run wrote. The success line is
 `Vendored <n> packages into <path>` (`package` when `<n>` is 1). Like a build, vendoring fetches what the git cache lacks. Tests:
-`crates/carrot_pkg/tests/vendor.rs`, `tests/check_package_tools.py`.
+`crates/carrot_pkg/tests/vendor.rs`, `carrot_test_driver check_package_tools`.
 
 **PKG24. `--offline`.** `carrot build`, `run`, `test`, `bench`, and `check` take `--offline`: the build contacts no
 network. A git package the lockfile pins is read from the git cache when its checkout is there, as always; when it is
@@ -333,7 +333,7 @@ not, it is restored into the cache from `vendor/<name>` (PKG23), and the restore
 lockfile's checksum like any checkout (PKG7). When neither has the checkout, the command exits 1 and names both places
 and says to run `carrot vendor` with network access. A git dependency the lockfile does not record is an error under
 `--offline`, because a reference cannot be resolved without the network. `--offline` combines with `--locked`.
-Tests: `crates/carrot_pkg/tests/vendor.rs`, `tests/check_package_tools.py` (the build succeeds after the cache and the
+Tests: `crates/carrot_pkg/tests/vendor.rs`, `carrot_test_driver check_package_tools` (the build succeeds after the cache and the
 source repository are deleted, and fails without a vendored copy).
 
 ## Dependency tables, features, and targets
@@ -350,7 +350,7 @@ takes the source of PKG1-PKG2 (an official package is not a dependency source; P
 errors naming the key, with the closest known key suggested (PKG51). A name may be declared once per manifest, in any table: a second declaration is an error naming its line. `optional`
 on a dev-dependency is an error, because a feature cannot enable a dev-dependency. A `features` list or a
 `default-features` key is checked when the dependency is active (PKG30). Tests: the loader's unit tests
-(`dependency_tables_are_parsed`), `tests/check_features.py`.
+(`dependency_tables_are_parsed`), `carrot_test_driver check_features`.
 
 **PKG26. Dev-dependencies.** The entry package's dev-dependencies are loaded by the builds that compile its tests:
 `carrot test`, `carrot bench`, `carrot fuzz`, and `carrot check --tests`. In those builds they are visible to every module
@@ -360,7 +360,7 @@ build of the entry package (`build`, `run`, and `check` without `--tests`) their
 compiled, not checked, and not linked, so a dev-dependency whose source has a syntax error does not stop `carrot
 build`. Their manifests are still resolved for the lockfile (PKG33), so a missing path, an unreachable git repository,
 or a manifest that does not parse is an error in every build. A dependency's own dev-dependencies are never loaded, whatever the command: they are not part of the graph
-a dependency contributes. Tests: `tests/check_features.py`.
+a dependency contributes. Tests: `carrot_test_driver check_features`.
 
 **PKG27. Target-specific dependencies.** A `[target.'cfg(P)'...]` table applies on the host the compiler runs on, which is
 the target it builds for (`std/src/target.ct`). The predicate `P` is one of `unix` (Linux and macOS), `windows`,
@@ -370,7 +370,7 @@ architecture the compiler knows is a valid predicate that is false. Other tables
 errors, and so is a predicate name that is none of these, or a malformed one; each is reported with its manifest line.
 A dependency whose predicate does not hold is not loaded, and its features and optional-ness do not matter (PKG30).
 Tests: the loader's unit tests (`cfg::tests::the_predicates_match_their_platforms`,
-`cfg::tests::combinators_compose`, `target_and_dev_dependencies_are_not_read_by_a_build`), `tests/check_features.py`.
+`cfg::tests::combinators_compose`, `target_and_dev_dependencies_are_not_read_by_a_build`), `carrot_test_driver check_features`.
 
 **PKG28. Declaring features.** The `[features]` table names the package's features: `name = ["item", ...]` lists what
 enabling the feature turns on. A feature name is an identifier that is not a keyword, because it names a constant of the
@@ -386,13 +386,13 @@ without it has no default features. A feature may enable features in a cycle. Wh
 none of these is an error naming its line (`feature `fast` enables `ok`, which is not a feature or an optional
 dependency`); so is `dep:x` for a dependency that is not optional, `x/feature` for a name that is not a dependency, and
 a dev-dependency named by any item. A feature named like an optional dependency is an error, because the two share one
-constant. Tests: the loader's unit tests (`feature_tables_are_parsed_and_checked`), `tests/check_features.py`.
+constant. Tests: the loader's unit tests (`feature_tables_are_parsed_and_checked`), `carrot_test_driver check_features`.
 
 **PKG29. Selecting features.** The features a build enables for the entry package are: `default`, when the package
 declares it and `--no-default-features` is not given; the features `--features` names; and, with `--all-features`,
 every declared feature and every optional dependency. `--features` takes a comma- or space-separated list and may repeat;
 each item is as in PKG28, and an item naming a feature the entry package does not declare is an error (`package `app` has
-no feature `x``). With `--all-features`, `--no-default-features` changes nothing. Tests: `tests/check_features.py`.
+no feature `x``). With `--all-features`, `--no-default-features` changes nothing. Tests: `carrot_test_driver check_features`.
 
 **PKG30. Active dependencies and unification.** A dependency is active in a build when its table applies to the build
 (PKG26), its predicate holds (PKG27), and it is not optional or an enabled item names it (PKG28). An active dependency
@@ -403,12 +403,12 @@ set is a fixed point: it is computed until no package gains a feature or a depen
 dependency does not declare is an error, naming the dependency and the feature, when the dependency is active; a request
 for an inactive dependency is ignored. Dependency cycles in the active graph are errors (PKG1). Tests: the loader's unit
 tests (`features_unify_across_the_graph`; `target_and_dev_dependencies_are_not_read_by_a_build` for an inactive
-request), `tests/check_features.py`.
+request), `carrot_test_driver check_features`.
 
 **PKG31. The command line.** `build`, `run`, `check`, `test`, `bench`, and `fuzz` take `--features <list>`,
 `--no-default-features`, and `--all-features` (PKG29). A one-file target (a single `.ct` file or a script) has no features:
 these flags on one are an error with exit status 1. `carrot watch` passes them to each run it starts. Tests:
-`tests/check_features.py` (the flags and the refusal), `tests/check_watch.py` (the pass-through).
+`carrot_test_driver check_features` (the flags and the refusal), `carrot_test_driver check_watch` (the pass-through).
 
 **PKG32. The `features` module.** A package whose manifest has a `[features]` table, or an optional dependency, has a
 generated module `features`. It is written in memory and holds one constant per declared feature and per optional
@@ -426,7 +426,7 @@ constants carry no visibility word. Code reads one as `use features.fast` (or `u
 checked and documented with it. A source module named `features` in such a package is an error, because the name is
 taken: rename the module. A package with neither a `[features]` table nor an optional dependency has no such module,
 and `use features` in it is an unknown module. Tests: the loader's unit tests
-(`features::tests::the_module_lists_constants_sorted_and_once`), `tests/check_features.py`.
+(`features::tests::the_module_lists_constants_sorted_and_once`), `carrot_test_driver check_features`.
 
 **PKG33. The lockfile pins every package a build could use.** `carrot.lock` pins the potential graph, not the active one:
 every dependency of every package the graph reaches, optional ones and every target's included, plus the entry package's
@@ -435,7 +435,7 @@ command never change the lockfile, so one lockfile serves every platform and eve
 potential graph, so a git dependency that is not active in a build is still fetched and checksummed (PKG8 applies to it)
 and needs the network the first time, but it is not loaded. A package's `dependencies` field lists the names the walk
 reaches from it: each of its normal, optional, and target dependencies, and, for the entry package only, its
-dev-dependencies. A dependency's own dev-dependencies appear nowhere in the lockfile. Tests: `tests/check_features.py`
+dev-dependencies. A dependency's own dev-dependencies appear nowhere in the lockfile. Tests: `carrot_test_driver check_features`
 (the golden lockfile), `resolve.rs` (`the_lockfile_pins_the_potential_graph`).
 ## Native libraries
 
@@ -468,7 +468,7 @@ without duplicates, into the list `--link-lib` makes, after the command line's a
 links them in `carrot build`, `run`, `test` (its doc tests and `--mutate`'s mutants included), `bench`, and `fuzz`. They are part of the build's cache fingerprint, so
 changing a list relinks. `carrot check` and the other commands that do not link ignore the table. A package with no
 `[link]` table is unchanged. A missing library is the linker's error, which names it. Tests: the loader's unit tests
-(`link_tables_select_libraries_by_host`), `tests/check_link.py` (a dependency's libraries reach the link and fail it by
+(`link_tables_select_libraries_by_host`), `carrot_test_driver check_link` (a dependency's libraries reach the link and fail it by
 name, a table for another platform does not, and the manifest errors), `tests/s3_tls/link` (the `tls` package builds and
 runs against the system OpenSSL with no `--link-lib`).
 
@@ -495,7 +495,7 @@ builds the selected binary targets (`--bin <name>` or `--bins`, defaulting to al
 (in `HKCU\Environment` on Windows, or the shell startup file on Unix) when it is not already present. Installed
 binaries are self-contained with respect to `std`: the standard library (`std`, `alloc`, `io`, `fs`, etc.) and any
 official packages are compiled statically into the executable, so no runtime `std` directory is needed. Tests:
-`tests/check_install.py` and `crates/carrot_driver/src/install.rs` unit tests.
+`carrot_test_driver check_install` and `crates/carrot_driver/src/install.rs` unit tests.
 
 ## SemVer version requirements and solving
 

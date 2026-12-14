@@ -1,4 +1,4 @@
 # A virtual workspace for `carrot check -p`/`--workspace` (spec/check.md, CK14). `app` uses `kit`, a library with
-# no src/main.ct; `tool` is clean. tests/check_check.py copies it to a temporary directory before checking it.
+# no src/main.ct; `tool` is clean. carrot_test_driver check_check copies it to a temporary directory before checking it.
 [workspace]
 members = ["app", "kit", "tool"]

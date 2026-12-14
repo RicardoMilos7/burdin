@@ -70,6 +70,6 @@ which loses accuracy near `0` and `pi` (about `1e-8` at a parallel pair), so com
 
 ## Tests
 
-`tests/math` holds about 2,400 known-answer cases in seven fixture files (`tests/math/regenerate.py` writes them with
-exact rational arithmetic). `tests/check_math.py` runs them. `tests/s3_math` holds the conformance programs, including
+`tests/math` holds about 2,400 known-answer cases in seven fixture files (`carrot_test_driver regen_math` writes them with
+exact rational arithmetic). `carrot_test_driver check_math` runs them. `tests/s3_math` holds the conformance programs, including
 the end-to-end `usage` case and the panic cases. The rules are in `spec/math.md`.

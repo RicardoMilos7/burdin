@@ -1,0 +1,12 @@
+use generated.{add__extern, scale__extern, bump__extern, length__extern}
+
+fn main() {
+    println("{}", unsafe { add__extern(2, 3) })
+    let mut factor: f64 = 1.5
+    println("{:?}", unsafe { scale__extern(2.0, &mut factor as CPtr<f64>) })
+    let mut counter: i32 = 40
+    unsafe { bump__extern(&mut counter as CPtr<i32>) }
+    println("{}", counter)
+    let text = CString.from("hello, world")
+    println("{}", unsafe { length__extern(text.as_ptr()) })
+}

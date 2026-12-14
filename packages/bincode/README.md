@@ -95,7 +95,7 @@ Length-framed stream helpers `to_framed_bytes_par` / `from_framed_bytes_par` (an
 
 ## Tests
 
-`tests/check_bincode.py` drives this package through fixture vectors in `tests/bincode/` (round-trip, exact wire bytes,
+`carrot_test_driver check_bincode` drives this package through fixture vectors in `tests/bincode/` (round-trip, exact wire bytes,
 limits, trailing optional fields, and malformed inputs), checks the implicit `use bincode` load, and verifies the
 official package pin. The `test` items in `src/bincode.ct` run via `carrot test packages/bincode` and
-`tests/check_source_tests.py`.
+`carrot_test_driver check_source_tests`.

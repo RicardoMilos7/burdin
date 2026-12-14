@@ -1,0 +1,1299 @@
+use std.env
+use std.fs
+use std.process
+
+// Driver checks, batch (issue #1446): library, package_tools.
+
+use checks2.copy_library
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    head_text,
+    is_dir,
+    is_file,
+    join_path,
+    platform_name,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    which,
+    write_text,
+}
+
+fn carrot_or_exit31(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code31(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn output31(result: &ProcOut): String {
+    format("{}{}", strip_cr(result.stdout.as_str()), strip_cr(result.stderr.as_str()))
+}
+
+fn parse_int31(text: str): i64 {
+    let mut value: i64 = 0
+    let mut negative = false
+    for b in text.bytes() {
+        if b == 45 && value == 0 {
+            negative = true
+        } else if b >= 48 && b <= 57 {
+            value = value * 10 + (b as i64) - 48
+        }
+    }
+    if negative {
+        0 - value
+    } else {
+        value
+    }
+}
+
+fn split_ws31(line: str): List<String> {
+    let mut out = List<String>.new()
+    let mut current = String.new()
+    for ch in line.chars() {
+        if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' {
+            if current.len() > 0 {
+                out.push(current.clone())
+                current = String.new()
+            }
+        } else {
+            current.push(ch)
+        }
+    }
+    if current.len() > 0 {
+        out.push(current)
+    }
+    out
+}
+
+// ---- check_library --------------------------------------------------------------------------------
+
+fn library_compiler31(): String {
+    match env.get("CARROT_CC") {
+        Option.Some(v) => {
+            if v.len() > 0 {
+                return v
+            }
+        }
+        Option.None => {}
+    }
+    for name in ["cc", "clang", "gcc"] {
+        let found = which(name)
+        if found.len() > 0 {
+            return found
+        }
+    }
+    String.new()
+}
+
+fn copy_fixture31(fixtures: str, name: str, destination: str) {
+    let from = format("{}/{}", fixtures, name)
+    let _ = fs.create_dir_all(destination)
+    match fs.walk(from.as_str()) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let rel = entry.replace("\\", "/")
+                let mut skip = false
+                let mut base_name = rel.clone()
+                match rel.rfind('/') {
+                    Option.Some(at) => { base_name = rel.get(at + 1, rel.len()).unwrap().to_string() }
+                    Option.None => {}
+                }
+                for part in rel.split("/") {
+                    let ptxt = part.to_string()
+                    if ptxt.as_str() == "target" || ptxt.as_str() == "include" {
+                        skip = true
+                    }
+                }
+                if base_name.as_str() == "carrot.lock" {
+                    skip = true
+                }
+                if skip {
+                    continue
+                }
+                let src = join_path(from.as_str(), rel.as_str())
+                if is_file(src.as_str()) {
+                    let dst = join_path(destination, rel.as_str())
+                    let parent = match dst.rfind('/') {
+                        Option.Some(at) => dst.get(0, at).unwrap().to_string(),
+                        Option.None => String.new(),
+                    }
+                    if parent.len() > 0 {
+                        let _ = fs.create_dir_all(parent.as_str())
+                    }
+                    let _ = fs.copy_file(src.as_str(), dst.as_str())
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+}
+
+fn lib_manifest31(kind: str, extra: str): String {
+    format(
+        "[package]\nname = \"greet\"\nversion = \"0.1.0\"\n\n[lib]\nkind = \"{}\"\nc-header = \"include/greet.h\"\n{}",
+        kind,
+        extra,
+    )
+}
+
+fn artifact_name31(kind: str): String {
+    let platform = platform_name()
+    if platform.as_str() == "windows" {
+        if kind.as_str() == "static" {
+            return "greet.lib".to_string()
+        }
+        return "greet.dll".to_string()
+    }
+    if kind.as_str() == "static" {
+        return "libgreet.a".to_string()
+    }
+    if platform.as_str() == "macos" {
+        return "libgreet.dylib".to_string()
+    }
+    "libgreet.so".to_string()
+}
+
+fn find_artifact31(root: str, name: str): Option<String> {
+    let mut found = List<String>.new()
+    let target = format("{}/target", root)
+    match fs.walk(target.as_str()) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let rel = entry.replace("\\", "/")
+                let mut base_name = rel.clone()
+                match rel.rfind('/') {
+                    Option.Some(at) => { base_name = rel.get(at + 1, rel.len()).unwrap().to_string() }
+                    Option.None => {}
+                }
+                if base_name.as_str() == name {
+                    let full = join_path(target.as_str(), rel.as_str())
+                    if is_file(full.as_str()) {
+                        found.push(full)
+                    }
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    if found.len() == 1 {
+        Option.Some(found[0].clone())
+    } else {
+        Option.None
+    }
+}
+
+fn defined_globals31(path: str): List<String> {
+    let nm = which("nm")
+    let mut names = List<String>.new()
+    if nm.len() == 0 {
+        return names
+    }
+    let result = run_command(
+        nm.as_str(),
+        &List<String>.from(["-g".to_string(), "--defined-only".to_string(), path.to_string()]),
+        "",
+        &List<String>.new(),
+        "",
+        1800,
+    )
+    let out_lines = text_lines(strip_cr(result.stdout.as_str()).as_str())
+    for line in out_lines.iter() {
+        let parts = split_ws31(line.as_str())
+        if parts.len() == 3 && ["T", "D", "B", "R", "S", "V"].contains(&parts[1]) {
+            let mut sym = parts[2].clone()
+            if platform_name().as_str() == "macos" && sym.starts_with("_") {
+                let stripped_sym = sym.get(1, sym.len()).unwrap().to_string()
+                sym = stripped_sym
+            }
+            if !names.contains(&sym) {
+                names.push(sym)
+            }
+        }
+    }
+    names
+}
+
+fn run_c_program31(
+    checker: &mut Checker,
+    cc: str,
+    root: str,
+    library: str,
+    name: str,
+    extra: &List<String>,
+    c_dir: str,
+): Option<String> {
+    let program = format("{}/{}", root, name)
+    let mut args = List<String>.from(
+        ["-I".to_string(), format("{}/include", root), format("{}/static_main.c", c_dir), library.to_string()],
+    )
+    for e in extra.iter() {
+        args.push(e.clone())
+    }
+    args.push("-o".to_string())
+    args.push(program.clone())
+    let compiled = run_command(cc, &args, root, &List<String>.new(), "", 1800)
+    let lib_name = match library.replace("\\", "/").rfind('/') {
+        Option.Some(at) => library.replace("\\", "/").get(at + 1, library.len()).unwrap().to_string(),
+        Option.None => library.to_string(),
+    }
+    checker.check(
+        compiled.code == Option.Some(0),
+        format("the C program did not link against {}: {}", lib_name, output31(&compiled).trim()).as_str(),
+    )
+    if compiled.code != Option.Some(0) {
+        return Option.None
+    }
+    let ran = run_command(program.as_str(), &List<String>.new(), root, &List<String>.new(), "", 1800)
+    checker.check(
+        ran.code == Option.Some(0),
+        format("the C program exited {} with {}", code31(ran.code), lib_name).as_str(),
+    )
+    Option.Some(strip_cr(ran.stdout.as_str()))
+}
+
+/// `check_library` (issue #335-era library checks, LB1-LB11): `[lib]` tables and artifacts.
+fn check_library(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit31(root.as_str())
+    let fixtures = format("{}/tests/library", root)
+    let c_dir = format("{}/c", fixtures)
+    let mut checker = Checker.new()
+    let cc = library_compiler31()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let build31 = |directory: &String, extra: &List<String>, command: str| {
+        let mut args = List<String>.from([command.to_string(), directory.as_str().to_string()])
+        for e in extra.iter() {
+            args.push(e.clone())
+        }
+        run_command(carrot.as_str(), &args, directory.as_str(), &List<String>.new(), "", 1800)
+    }
+    let no_extra = List<String>.new()
+
+    {
+        let source = format("{}/source", work_path)
+        copy_fixture31(fixtures.as_str(), "static_ok", source.as_str())
+        write_text(format("{}/carrot.toml", source).as_str(), "[package]\nname = \"greet\"\nversion = \"0.1.0\"\n")
+        let result = build31(&source, &no_extra, "build")
+        checker.check(
+            result.code == Option.Some(1) && output31(&result).contains("has no entry point"),
+            format("a source library did not fail with 'has no entry point': exit {}", code31(result.code)).as_str(),
+        )
+        let result2 = build31(&source, &no_extra, "check")
+        checker.check(
+            result2.code == Option.Some(1) && output31(&result2).contains("has no entry point"),
+            "`carrot check` of a source library without `--tests` did not fail as it did before (spec/check.md)",
+        )
+        let result3 = build31(&source, &List<String>.from(["--tests".to_string()]), "check")
+        checker.check(
+            result3.code == Option.Some(0),
+            format(
+                "`carrot check --tests` of a source library exited {}: {}",
+                code31(result3.code),
+                output31(&result3),
+            ).as_str(),
+        )
+        let result4 = run_command(
+            carrot.as_str(),
+            &List<String>.from(["test".to_string(), source.clone()]),
+            source.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        checker.check(
+            result4.code == Option.Some(0),
+            format(
+                "`carrot test` of a source library exited {}: {}",
+                code31(result4.code),
+                output31(&result4),
+            ).as_str(),
+        )
+    }
+
+    {
+        let static_dir = format("{}/static", work_path)
+        copy_fixture31(fixtures.as_str(), "static_ok", static_dir.as_str())
+        write_text(format("{}/carrot.toml", static_dir).as_str(), lib_manifest31("static", "").as_str())
+        let result = build31(&static_dir, &no_extra, "build")
+        checker.check(
+            result.code == Option.Some(0),
+            format("`carrot build` of a static library exited {}: {}", code31(result.code), output31(&result)).as_str(),
+        )
+        let library = find_artifact31(static_dir.as_str(), artifact_name31("static").as_str())
+        checker.check(
+            library.is_some(),
+            format("the static library {} was not written under target/", artifact_name31("static")).as_str(),
+        )
+        let header = format("{}/include/greet.h", static_dir)
+        checker.check(is_file(header.as_str()), "`c-header` wrote no header at include/greet.h (LB8)")
+        if is_file(header.as_str()) {
+            let text = read_text(header.as_str())
+            checker.check(
+                text.contains("greet_base") && text.contains("greet_print"),
+                "the header does not declare the exports",
+            )
+            checker.check(!text.contains("hidden"), "the header declares the `priv` export (LB5)")
+            let exported = format("{}/export/greet.h", work_path)
+            let _ = fs.create_dir_all(format("{}/export", work_path).as_str())
+            let bindgen_result = run_command(
+                carrot.as_str(),
+                &List<String>.from(
+                    [
+                        "bindgen".to_string(),
+                        "--export".to_string(),
+                        ".".to_string(),
+                        "--out".to_string(),
+                        exported.clone(),
+                    ],
+                ),
+                static_dir.as_str(),
+                &List<String>.new(),
+                "",
+                1800,
+            )
+            checker.check(
+                bindgen_result.code == Option.Some(0),
+                format(
+                    "`bindgen --export` exited {}: {}",
+                    code31(bindgen_result.code),
+                    output31(&bindgen_result),
+                ).as_str(),
+            )
+            if is_file(exported.as_str()) {
+                checker.check(
+                    read_text(exported.as_str()).as_str() == text.as_str(),
+                    "the header differs from `carrot bindgen --export` (LB8)",
+                )
+            }
+        }
+        if library.is_some()
+            && (platform_name().as_str() == "linux" || platform_name().as_str() == "macos")
+            && which("nm").len() > 0 {
+            let names = defined_globals31(library.clone().unwrap().as_str())
+            let mut extra_syms = List<String>.new()
+            let mut has_base = false
+            let mut has_print = false
+            for sym in names.iter() {
+                if sym.as_str() == "greet_base" {
+                    has_base = true
+                }
+                if sym.as_str() == "greet_print" {
+                    has_print = true
+                }
+                if sym.as_str() != "greet_base" && sym.as_str() != "greet_print" && !sym.starts_with("carrot_rt_ctx_") {
+                    extra_syms.push(sym.clone())
+                }
+            }
+            extra_syms.sort()
+            let mut sorted_names = names
+            sorted_names.sort()
+            checker.check(
+                has_base && has_print && extra_syms.is_empty(),
+                format(
+                    "the static library's global symbols are {:?}: the exports and {:?} (LB5)",
+                    sorted_names,
+                    extra_syms,
+                ).as_str(),
+            )
+        }
+        let test_result = run_command(
+            carrot.as_str(),
+            &List<String>.from(["test".to_string(), static_dir.clone()]),
+            static_dir.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        checker.check(
+            test_result.code == Option.Some(0),
+            format(
+                "`carrot test` of a static library exited {}: {}",
+                code31(test_result.code),
+                output31(&test_result),
+            ).as_str(),
+        )
+        let run_result = run_command(
+            carrot.as_str(),
+            &List<String>.from(["run".to_string(), static_dir.clone()]),
+            static_dir.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        checker.check(
+            run_result.code == Option.Some(1) && output31(&run_result).contains("has no entry point"),
+            format("`carrot run` of a static library did not refuse it: exit {}", code31(run_result.code)).as_str(),
+        )
+        if library.is_some() && cc.len() > 0 && platform_name().as_str() == "linux" {
+            match run_c_program31(
+                &mut checker,
+                cc.as_str(),
+                static_dir.as_str(),
+                library.unwrap().as_str(),
+                "static_prog",
+                &List<String>.from(["-lm".to_string()]),
+                c_dir.as_str(),
+            ) {
+                Option.Some(ran) => {
+                    let words = split_ws31(ran.as_str())
+                    checker.check(
+                        words.contains(&"base".to_string()) && words.contains(&"42".to_string()),
+                        format("the static library's base is not 42: {:?} (LB6)", ran).as_str(),
+                    )
+                    checker.check(
+                        words.contains(&"5".to_string()),
+                        format("the text an export printed is missing: {:?} (LB6)", ran).as_str(),
+                    )
+                }
+                Option.None => {}
+            }
+        }
+    }
+
+    {
+        let shared_dir = format("{}/shared", work_path)
+        copy_fixture31(fixtures.as_str(), "static_ok", shared_dir.as_str())
+        write_text(format("{}/carrot.toml", shared_dir).as_str(), lib_manifest31("shared", "").as_str())
+        let result = build31(&shared_dir, &no_extra, "build")
+        checker.check(
+            result.code == Option.Some(0),
+            format("`carrot build` of a shared library exited {}: {}", code31(result.code), output31(&result)).as_str(),
+        )
+        let library = find_artifact31(shared_dir.as_str(), artifact_name31("shared").as_str())
+        checker.check(
+            library.is_some(),
+            format("the shared library {} was not written under target/", artifact_name31("shared")).as_str(),
+        )
+        if library.is_some() && cc.len() > 0 && platform_name().as_str() == "linux" {
+            let lib_path = library.unwrap()
+            let program = format("{}/shared_prog", shared_dir)
+            let lib_parent = match lib_path.replace("\\", "/").rfind('/') {
+                Option.Some(at) => lib_path.replace("\\", "/").get(0, at).unwrap().to_string(),
+                Option.None => String.new(),
+            }
+            let compiled = run_command(
+                cc.as_str(),
+                &List<String>.from(
+                    [
+                        "-I".to_string(),
+                        format("{}/include", shared_dir),
+                        format("{}/static_main.c", c_dir),
+                        lib_path,
+                        format("-Wl,-rpath,{}", lib_parent),
+                        "-o".to_string(),
+                        program.clone(),
+                    ],
+                ),
+                shared_dir.as_str(),
+                &List<String>.new(),
+                "",
+                1800,
+            )
+            checker.check(
+                compiled.code == Option.Some(0),
+                format("the C program did not link the shared library: {}", output31(&compiled).trim()).as_str(),
+            )
+            if compiled.code == Option.Some(0) {
+                let ran = run_command(
+                    program.as_str(),
+                    &List<String>.new(),
+                    shared_dir.as_str(),
+                    &List<String>.new(),
+                    "",
+                    1800,
+                )
+                let words = split_ws31(strip_cr(ran.stdout.as_str()).as_str())
+                let detail = format(
+                    "exit {}, stdout {:?}, stderr {:?}",
+                    code31(ran.code),
+                    strip_cr(ran.stdout.as_str()),
+                    strip_cr(ran.stderr.as_str()),
+                )
+                checker.check(
+                    ran.code == Option.Some(0) && words.contains(&"42".to_string()),
+                    format("the shared library's export did not answer 42 (LB7): {}", detail).as_str(),
+                )
+                checker.check(
+                    words.contains(&"5".to_string()),
+                    format(
+                        "the text an exported function printed is missing from a shared library (LB6): {}",
+                        detail,
+                    ).as_str(),
+                )
+            }
+        }
+    }
+
+    for spec in [
+        (
+            "an unknown key",
+            "[package]\nname = \"greet\"\nversion = \"0.1.0\"\n\n[lib]\nkind = \"static\"\ncolour = \"red\"\n",
+            ":7:",
+        ),
+        ("an unknown kind", "[package]\nname = \"greet\"\nversion = \"0.1.0\"\n\n[lib]\nkind = \"dylib\"\n", ":6:"),
+        ("a kind that is not a string", "[package]\nname = \"greet\"\nversion = \"0.1.0\"\n\n[lib]\nkind = 1\n", ":6:"),
+        (
+            "a c-header on a source library",
+            "[package]\nname = \"greet\"\nversion = \"0.1.0\"\n\n[lib]\nc-header = \"include/greet.h\"\n",
+            ":6:",
+        ),
+        (
+            "a c-header that climbs out of the package",
+            lib_manifest31("static", "").replace("include/greet.h", "../greet.h"),
+            ":7:",
+        ),
+        ("an absolute c-header", lib_manifest31("static", "").replace("include/greet.h", "/greet.h"), ":7:"),
+    ] {
+        let label = format("{}", spec.0)
+        let manifest = format("{}", spec.1)
+        let line_marker = format("{}", spec.2)
+        let bad_root = format("{}/bad-{}", work_path, label.replace(" ", "-"))
+        copy_fixture31(fixtures.as_str(), "static_ok", bad_root.as_str())
+        write_text(format("{}/carrot.toml", bad_root).as_str(), manifest)
+        let result = build31(&bad_root, &no_extra, "build")
+        let message = output31(&result)
+        checker.check(
+            result.code == Option.Some(1) && message.contains("error[E0265]"),
+            format("{}: expected E0265, got {:?}", label, message.trim()).as_str(),
+        )
+        checker.check(
+            message.contains(line_marker),
+            format("{}: the message does not name line {:?}: {:?}", label, line_marker, message.trim()).as_str(),
+        )
+        if label.as_str() == "an unknown key" {
+            let checked = build31(&bad_root, &no_extra, "check")
+            checker.check(
+                checked.code == Option.Some(1) && output31(&checked).contains("error[E0265]"),
+                format(
+                    "`carrot check` did not report the unknown key (E0265): {:?}",
+                    output31(&checked).trim(),
+                ).as_str(),
+            )
+        }
+    }
+
+    {
+        let with_main = format("{}/with-main", work_path)
+        copy_fixture31(fixtures.as_str(), "with_main", with_main.as_str())
+        for command in ["build", "check"] {
+            let result = build31(&with_main, &no_extra, command)
+            let message = output31(&result)
+            checker.check(
+                result.code == Option.Some(1) && message.contains("error[E0265]") && message.contains(":6:"),
+                format(
+                    "`carrot {}` of a library with a main: expected E0265 at line 6, got {:?} (LB4)",
+                    command,
+                    message.trim(),
+                ).as_str(),
+            )
+        }
+    }
+
+    {
+        let lto_root = format("{}/lto", work_path)
+        copy_fixture31(fixtures.as_str(), "static_ok", lto_root.as_str())
+        write_text(format("{}/carrot.toml", lto_root).as_str(), lib_manifest31("static", "").as_str())
+        let result = build31(&lto_root, &List<String>.from(["--lto".to_string()]), "build")
+        checker.check(
+            result.code == Option.Some(2) && output31(&result).contains("--lto"),
+            format(
+                "`--lto` on a library exited {} without naming it (LB9): {:?}",
+                code31(result.code),
+                output31(&result).trim(),
+            ).as_str(),
+        )
+    }
+
+    {
+        let workspace = format("{}/workspace", work_path)
+        copy_library(format("{}/workspace", fixtures).as_str(), workspace.as_str())
+        let greet = format("{}/greet", workspace)
+        copy_fixture31(fixtures.as_str(), "static_ok", greet.as_str())
+        write_text(format("{}/carrot.toml", greet).as_str(), lib_manifest31("static", "").as_str())
+        let result = run_command(
+            carrot.as_str(),
+            &List<String>.from(["build".to_string()]),
+            workspace.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        let message = output31(&result)
+        checker.check(
+            result.code == Option.Some(0),
+            format("a workspace build exited {}: {}", code31(result.code), message).as_str(),
+        )
+        checker.check(message.contains("skipped plain"), "the source member was not skipped with a note (LB10)")
+        checker.check(
+            find_artifact31(workspace.as_str(), artifact_name31("static").as_str()).is_some(),
+            "the workspace wrote no library (LB10)",
+        )
+        let program_name = if platform_name().as_str() == "windows" { "app.exe" } else { "app" }
+        checker.check(
+            find_artifact31(workspace.as_str(), program_name).is_some(),
+            "the workspace wrote no program for `app` (LB10)",
+        )
+    }
+
+    {
+        let locked_root = format("{}/locked", work_path)
+        copy_fixture31(fixtures.as_str(), "static_ok", locked_root.as_str())
+        write_text(format("{}/carrot.toml", locked_root).as_str(), lib_manifest31("static", "").as_str())
+        let result = build31(&locked_root, &no_extra, "build")
+        checker.check(
+            result.code == Option.Some(0),
+            format("the static library did not build for the lockfile check: {}", output31(&result)).as_str(),
+        )
+        write_text(format("{}/carrot.toml", locked_root).as_str(), lib_manifest31("shared", "").as_str())
+        let result2 = build31(&locked_root, &List<String>.from(["--locked".to_string()]), "build")
+        checker.check(
+            result2.code == Option.Some(0),
+            format("`--locked` rejected a changed `[lib]` table (LB11): {:?}", output31(&result2).trim()).as_str(),
+        )
+        checker.check(
+            !is_file(format("{}/carrot.lock", locked_root).as_str()),
+            "a package with no dependencies wrote a lockfile (LB11)",
+        )
+    }
+
+    println("Checked libraries ({} checks)", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+// ---- check_package_tools --------------------------------------------------------------------------
+
+struct TarMember {
+    name: String,
+    mode: i64,
+    mtime: i64,
+    uid: i64,
+    gid: i64,
+    uname: String,
+    gname: String,
+}
+
+fn remove_tree31(path: str) {
+    let _ = fs.remove_dir_all(path)
+    if is_dir(path) {
+        if platform_name().as_str() == "windows" {
+            let _ = run_command(
+                "cmd",
+                &List<String>.from(
+                    ["/c".to_string(), "rmdir".to_string(), "/s".to_string(), "/q".to_string(), path.to_string()],
+                ),
+                "",
+                &List<String>.new(),
+                "",
+                1800,
+            )
+        } else {
+            let _ = run_command(
+                "rm",
+                &List<String>.from(["-rf".to_string(), path.to_string()]),
+                "",
+                &List<String>.new(),
+                "",
+                1800,
+            )
+        }
+    }
+}
+
+fn write_package31(directory: str, name: str, has_version: bool, version: str, extra_manifest: str): String {
+    let mut manifest = format("[package]\nname = \"{}\"\n", name)
+    if has_version {
+        manifest.push_str(format("version = \"{}\"\n", version).as_str())
+    }
+    manifest.push_str(extra_manifest)
+    write_text(format("{}/carrot.toml", directory).as_str(), manifest.as_str())
+    let main_src: str = embed("programs/pt_main.txt")
+    write_text(format("{}/src/main.ct", directory).as_str(), main_src)
+    directory.to_string()
+}
+
+fn copy_excluding31(from: str, to: str, skip_first: &List<String>) {
+    let _ = fs.create_dir_all(to)
+    match fs.walk(from) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let rel = entry.replace("\\", "/")
+                let mut first = rel.clone()
+                match rel.find('/') {
+                    Option.Some(at) => { first = rel.get(0, at).unwrap().to_string() }
+                    Option.None => {}
+                }
+                if skip_first.contains(&first) {
+                    continue
+                }
+                let src = join_path(from, rel.as_str())
+                if is_file(src.as_str()) {
+                    let dst = join_path(to, rel.as_str())
+                    let parent = match dst.rfind('/') {
+                        Option.Some(at) => dst.get(0, at).unwrap().to_string(),
+                        Option.None => String.new(),
+                    }
+                    if parent.len() > 0 {
+                        let _ = fs.create_dir_all(parent.as_str())
+                    }
+                    let _ = fs.copy_file(src.as_str(), dst.as_str())
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+}
+
+fn tar_members31(python: str, ref_path: str, archive: str, cwd: str): List<TarMember> {
+    let mut out = List<TarMember>.new()
+    if python.len() == 0 {
+        return out
+    }
+    let result = run_command(
+        python,
+        &List<String>.from([ref_path.to_string(), archive.to_string()]),
+        cwd,
+        &List<String>.new(),
+        "",
+        1800,
+    )
+    if result.code != Option.Some(0) {
+        return out
+    }
+    let tar_lines = text_lines(strip_cr(result.stdout.as_str()).as_str())
+    for line in tar_lines.iter() {
+        if line.len() == 0 {
+            continue
+        }
+        let mut fields = List<String>.new()
+        for part in line.split("\t") {
+            fields.push(part.to_string())
+        }
+        if fields.len() >= 7 {
+            out.push(TarMember {
+                name: fields[0].clone(),
+                mode: parse_int31(fields[1].as_str()),
+                mtime: parse_int31(fields[2].as_str()),
+                uid: parse_int31(fields[3].as_str()),
+                gid: parse_int31(fields[4].as_str()),
+                uname: fields[5].clone(),
+                gname: fields[6].clone(),
+            })
+        }
+    }
+    out
+}
+
+fn extract_sha31(text: str): String {
+    match text.find_str("sha256:") {
+        Option.Some(at) => {
+            let rest = text.get(at + "sha256:".len(), text.len()).unwrap().to_string()
+            let mut hex = String.new()
+            for b in rest.bytes() {
+                if (b >= 48 && b <= 57) || (b >= 97 && b <= 102) {
+                    hex.push(b as char)
+                } else {
+                    break
+                }
+            }
+            hex
+        }
+        Option.None => String.new(),
+    }
+}
+
+fn count_occurrences31(text: str, needle: str): i64 {
+    let mut count: i64 = 0
+    let mut from: usize = 0
+    loop {
+        if from >= text.len() {
+            break
+        }
+        let slice = text.get(from, text.len()).unwrap().to_string()
+        match slice.find_str(needle) {
+            Option.Some(off) => {
+                count = count + 1
+                from = from + off + needle.len()
+            }
+            Option.None => break,
+        }
+    }
+    count
+}
+
+/// `check_package_tools` (issue #350): `carrot clean`, `package`, `vendor`, and `--offline`. The tar
+/// headers are read back with Python's tarfile as the reference reader (see `programs/tarinfo_ref.txt`).
+fn check_package_tools(_args: &List<String>): i32 {
+    let root = repo_root()
+    if which("git").len() == 0 {
+        eprintln("check_package_tools.py needs `git` on PATH")
+        return 1
+    }
+    let carrot = carrot_or_exit31(root.as_str())
+    let mut checker = Checker.new()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let home = format("{}/home", work_path)
+    let envs = List<String>.from([
+        format("CARROT_HOME={}", home),
+        "GIT_AUTHOR_NAME=carrot".to_string(),
+        "GIT_AUTHOR_EMAIL=carrot@example.com".to_string(),
+        "GIT_COMMITTER_NAME=carrot".to_string(),
+        "GIT_COMMITTER_EMAIL=carrot@example.com".to_string(),
+        "GIT_CONFIG_NOSYSTEM=1".to_string(),
+        format("GIT_CONFIG_GLOBAL={}/gitconfig", work_path),
+    ])
+    write_text(format("{}/gitconfig", work_path).as_str(), "")
+    let carrot_in = |cwd: &String, args: &List<String>| run_command(
+        carrot.as_str(),
+        args,
+        cwd.as_str(),
+        &envs,
+        "",
+        1800,
+    )
+    let git31 = |cwd: &String, args: &List<String>| {
+        let mut full = List<String>.from(
+            [
+                "-c".to_string(),
+                "init.defaultBranch=main".to_string(),
+                "-c".to_string(),
+                "commit.gpgsign=false".to_string(),
+                "-c".to_string(),
+                "tag.gpgsign=false".to_string(),
+                "-c".to_string(),
+                "core.autocrlf=false".to_string(),
+            ],
+        )
+        for a in args.iter() {
+            full.push(a.clone())
+        }
+        let result = run_command("git", &full, cwd.as_str(), &envs, "", 1800)
+        if result.code != Option.Some(0) {
+            eprintln("git {} failed: {}", args.join(" "), strip_cr(result.stderr.as_str()))
+            process.exit(1)
+        }
+        strip_cr(result.stdout.as_str()).trim().to_string()
+    }
+    let out_of = |result: &ProcOut| strip_cr(result.stdout.as_str())
+    let err_of = |result: &ProcOut| strip_cr(result.stderr.as_str())
+
+    {
+        let clean_app = write_package31(format("{}/clean-app", work_path).as_str(), "cleanapp", true, "0.1.0", "")
+        write_text(format("{}/target/carrot/out", clean_app).as_str(), "x")
+        let cleaned = carrot_in(&work_path, &List<String>.from(["clean".to_string(), clean_app.clone()]))
+        checker.check(
+            cleaned.code == Option.Some(0),
+            format("`carrot clean` failed: {}", head_text(err_of(&cleaned).as_str(), 300)).as_str(),
+        )
+        checker.check(
+            out_of(&cleaned).starts_with("Removed ") && out_of(&cleaned).trim_end().ends_with("target"),
+            format("clean printed {:?}", out_of(&cleaned)).as_str(),
+        )
+        checker.check(!is_dir(format("{}/target", clean_app).as_str()), "`carrot clean` left target/ behind")
+        checker.check(
+            is_file(format("{}/carrot.toml", clean_app).as_str())
+                && is_file(format("{}/src/main.ct", clean_app).as_str()),
+            "clean removed sources",
+        )
+        let again = carrot_in(&clean_app, &List<String>.from(["clean".to_string()]))
+        checker.check(
+            again.code == Option.Some(0)
+                && out_of(&again).contains("Nothing to remove:")
+                && out_of(&again).trim_end().ends_with("does not exist"),
+            format("a second clean printed {:?} (exit {})", out_of(&again), code31(again.code)).as_str(),
+        )
+
+        let not_package = format("{}/not-a-package", work_path)
+        let _ = fs.create_dir_all(not_package.as_str())
+        let refused = carrot_in(&not_package, &List<String>.from(["clean".to_string()]))
+        checker.check(
+            refused.code == Option.Some(1) && err_of(&refused).contains("is not a package: it has no carrot.toml"),
+            format(
+                "clean of a non-package exited {}: {}",
+                code31(refused.code),
+                head_text(err_of(&refused).as_str(), 200),
+            ).as_str(),
+        )
+        let bogus = carrot_in(&clean_app, &List<String>.from(["clean".to_string(), "--bogus".to_string()]))
+        checker.check(bogus.code == Option.Some(2), "an unknown option to `clean` is not a usage error")
+        let help = carrot_in(&clean_app, &List<String>.from(["clean".to_string(), "--help".to_string()]))
+        checker.check(out_of(&help).contains("--cache"), "`carrot clean --help` does not list --cache")
+
+        write_text(format("{}/cache/scripts/x", home).as_str(), "x")
+        write_text(format("{}/git/db/y", home).as_str(), "y")
+        write_text(format("{}/vendor/keep.txt", clean_app).as_str(), "keep")
+        let with_cache = carrot_in(&clean_app, &List<String>.from(["clean".to_string(), "--cache".to_string()]))
+        checker.check(
+            with_cache.code == Option.Some(0),
+            format("`carrot clean --cache` failed: {}", head_text(err_of(&with_cache).as_str(), 300)).as_str(),
+        )
+        checker.check(
+            !is_dir(format("{}/cache", home).as_str()) && !is_dir(format("{}/git", home).as_str()),
+            "`clean --cache` left a cache behind",
+        )
+        checker.check(is_file(format("{}/vendor/keep.txt", clean_app).as_str()), "`clean --cache` removed vendor/")
+    }
+
+    {
+        let python = if which("python3").len() > 0 { which("python3") } else { which("python") }
+        let ref_script: str = embed("programs/tarinfo_ref.txt")
+        let ref_path = format("{}/tarinfo_ref.py", work_path)
+        write_text(ref_path.as_str(), ref_script)
+        let pkg = write_package31(format("{}/pack", work_path).as_str(), "packed", true, "0.1.0", "")
+        write_text(format("{}/README.md", pkg).as_str(), "# packed\n")
+        write_text(format("{}/docs/guide.md", pkg).as_str(), "guide\n")
+        write_text(format("{}/.git/HEAD", pkg).as_str(), "ref: refs/heads/main\n")
+        write_text(format("{}/target/carrot/junk", pkg).as_str(), "junk")
+        write_text(format("{}/vendor/dep/carrot.toml", pkg).as_str(), "[package]\nname = \"dep\"\n")
+        let archive = format("{}/target/package/packed-0.1.0.tar", pkg)
+        let packed = carrot_in(&pkg, &List<String>.from(["package".to_string(), ".".to_string()]))
+        checker.check(
+            packed.code == Option.Some(0),
+            format("`carrot package` failed: {}", head_text(err_of(&packed).as_str(), 300)).as_str(),
+        )
+        let packed_out = out_of(&packed)
+        let normalized_out = packed_out.replace("\\", "/")
+        let first_sha = extract_sha31(normalized_out.as_str())
+        checker.check(
+            normalized_out.starts_with("Packaged 4 files into ")
+                && normalized_out.contains("target/package/packed-0.1.0.tar (sha256:")
+                && first_sha.len() == 64
+                && normalized_out.trim_end().ends_with(")"),
+            format("`carrot package` printed {:?}", packed_out).as_str(),
+        )
+        checker.check(is_file(archive.as_str()), "the archive was not written to target/package/packed-0.1.0.tar")
+        let members = if is_file(archive.as_str()) {
+            tar_members31(python.as_str(), ref_path.as_str(), archive.as_str(), pkg.as_str())
+        } else {
+            List<TarMember>.new()
+        }
+        let mut names = List<String>.new()
+        let mut headers_ok = true
+        for m in members.iter() {
+            names.push(m.name.clone())
+            if !(
+                m.mode == 420 && m.mtime == 0 && m.uid == 0 && m.gid == 0 && m.uname.len() == 0 && m.gname.len() == 0
+            ) {
+                headers_ok = false
+            }
+        }
+        checker.check(
+            names.len() == 4
+                && names[0].as_str() == "README.md"
+                && names[1].as_str() == "carrot.toml"
+                && names[2].as_str() == "docs/guide.md"
+                && names[3].as_str() == "src/main.ct",
+            format(
+                "the archive holds {:?}: .git, target, and vendor are left out by default, and the rest is sorted",
+                names,
+            ).as_str(),
+        )
+        checker.check(headers_ok, "an archive header is not the documented one")
+
+        let copy_dir = format("{}/pack-copy", work_path)
+        copy_excluding31(
+            pkg.as_str(),
+            copy_dir.as_str(),
+            &List<String>.from(["target".to_string(), ".git".to_string(), "vendor".to_string()]),
+        )
+        let repacked = carrot_in(&copy_dir, &List<String>.from(["package".to_string(), ".".to_string()]))
+        let repacked_sha = extract_sha31(out_of(&repacked).as_str())
+        checker.check(
+            repacked.code == Option.Some(0) && repacked_sha.len() == 64 && repacked_sha.as_str() == first_sha.as_str(),
+            format(
+                "a copy of the tree with other times packed to a different checksum: {:?}",
+                out_of(&repacked),
+            ).as_str(),
+        )
+
+        let skip_src: str = embed("programs/pt_skip.txt")
+        write_text(format("{}/src/skip.ct", pkg).as_str(), skip_src)
+        write_text(
+            format("{}/carrot.toml", pkg).as_str(),
+            "[package]\nname = \"packed\"\nversion = \"0.1.0\"\ninclude = [\"src/**\", \"README.md\"]\nexclude = [\"src/skip.ct\"]\n",
+        )
+        let selected = carrot_in(&pkg, &List<String>.from(["package".to_string(), ".".to_string()]))
+        checker.check(
+            selected.code == Option.Some(0),
+            format(
+                "`carrot package` with include/exclude failed: {}",
+                head_text(err_of(&selected).as_str(), 300),
+            ).as_str(),
+        )
+        let selected_members = if is_file(archive.as_str()) {
+            tar_members31(python.as_str(), ref_path.as_str(), archive.as_str(), pkg.as_str())
+        } else {
+            List<TarMember>.new()
+        }
+        let mut selected_names = List<String>.new()
+        for m in selected_members.iter() {
+            selected_names.push(m.name.clone())
+        }
+        checker.check(
+            selected_names.len() == 3
+                && selected_names[0].as_str() == "README.md"
+                && selected_names[1].as_str() == "carrot.toml"
+                && selected_names[2].as_str() == "src/main.ct",
+            format("include and exclude selected {:?}", selected_names).as_str(),
+        )
+
+        write_text(
+            format("{}/carrot.toml", pkg).as_str(),
+            "[package]\nname = \"packed\"\nversion = \"0.1.0\"\ninclude = [\"/abs\"]\n",
+        )
+        let bad_pattern = carrot_in(&pkg, &List<String>.from(["package".to_string(), ".".to_string()]))
+        checker.check(
+            bad_pattern.code == Option.Some(1)
+                && err_of(&bad_pattern).contains("must be a path relative to the package"),
+            format(
+                "an absolute pattern exited {}: {}",
+                code31(bad_pattern.code),
+                head_text(err_of(&bad_pattern).as_str(), 200),
+            ).as_str(),
+        )
+
+        let no_version = write_package31(format("{}/no-version", work_path).as_str(), "noversion", false, "", "")
+        let unversioned = carrot_in(&no_version, &List<String>.from(["package".to_string(), ".".to_string()]))
+        checker.check(
+            unversioned.code == Option.Some(1) && err_of(&unversioned).contains("needs a `version` in [package]"),
+            format(
+                "a package without a version exited {}: {}",
+                code31(unversioned.code),
+                head_text(err_of(&unversioned).as_str(), 200),
+            ).as_str(),
+        )
+
+        let link_pkg = write_package31(format("{}/link-pkg", work_path).as_str(), "linked", true, "0.1.0", "")
+        let link_made = if platform_name().as_str() == "windows" {
+            run_command(
+                "cmd",
+                &List<String>.from(
+                    [
+                        "/c".to_string(),
+                        "mklink".to_string(),
+                        format("{}\\alias.ct", link_pkg.replace("/", "\\")),
+                        format("{}\\src\\main.ct", link_pkg.replace("/", "\\")),
+                    ],
+                ),
+                link_pkg.as_str(),
+                &List<String>.new(),
+                "",
+                1800,
+            )
+        } else {
+            run_command(
+                "ln",
+                &List<String>.from(
+                    ["-s".to_string(), format("{}/src/main.ct", link_pkg), format("{}/alias.ct", link_pkg)],
+                ),
+                link_pkg.as_str(),
+                &List<String>.new(),
+                "",
+                1800,
+            )
+        }
+        let mut is_link = false
+        match fs.metadata(format("{}/alias.ct", link_pkg).as_str()) {
+            Result.Ok(m) => { is_link = m.is_symlink() }
+            Result.Err(_) => {}
+        }
+        if link_made.code == Option.Some(0) && is_link {
+            let linked = carrot_in(&link_pkg, &List<String>.from(["package".to_string(), ".".to_string()]))
+            checker.check(
+                linked.code == Option.Some(1) && err_of(&linked).contains("symbolic link"),
+                format(
+                    "a symbolic link was packaged: exit {}, {}",
+                    code31(linked.code),
+                    head_text(err_of(&linked).as_str(), 200),
+                ).as_str(),
+            )
+        } else {
+            println("skipped: this host cannot create symbolic links")
+        }
+    }
+
+    {
+        let repo = write_package31(format("{}/colors-repo", work_path).as_str(), "colors", true, "1.0.0", "")
+        let colors_src: str = embed("programs/pt_colors.txt")
+        write_text(format("{}/src/colors.ct", repo).as_str(), colors_src)
+        let _ = git31(&repo, &List<String>.from(["init".to_string(), "--quiet".to_string()]))
+        let _ = git31(&repo, &List<String>.from(["add".to_string(), ".".to_string()]))
+        let _ = git31(
+            &repo,
+            &List<String>.from(["commit".to_string(), "--quiet".to_string(), "-m".to_string(), "one".to_string()]),
+        )
+        let _ = git31(&repo, &List<String>.from(["tag".to_string(), "v1".to_string()]))
+        let repo_norm = repo.replace("\\", "/")
+        let url = if repo_norm.starts_with("/") {
+            format("file://{}", repo_norm)
+        } else {
+            format("file:///{}", repo_norm)
+        }
+
+        let app = write_package31(format("{}/app", work_path).as_str(), "app", true, "0.1.0", "")
+        let app_main: str = embed("programs/pt_app_main.txt")
+        write_text(format("{}/src/main.ct", app).as_str(), app_main)
+        let added = carrot_in(
+            &app,
+            &List<String>.from(
+                ["add".to_string(), "--git".to_string(), url, "--tag".to_string(), "v1".to_string()],
+            ),
+        )
+        checker.check(
+            added.code == Option.Some(0),
+            format("`carrot add --git` failed: {}", head_text(err_of(&added).as_str(), 300)).as_str(),
+        )
+
+        let vendored = carrot_in(&app, &List<String>.from(["vendor".to_string(), ".".to_string()]))
+        let vendored_out = out_of(&vendored)
+        checker.check(
+            vendored.code == Option.Some(0)
+                && vendored_out.starts_with("Vendored 1 package into ")
+                && vendored_out.trim_end().ends_with("vendor"),
+            format(
+                "`carrot vendor` printed {:?} (exit {}): {}",
+                vendored_out,
+                code31(vendored.code),
+                head_text(err_of(&vendored).as_str(), 300),
+            ).as_str(),
+        )
+        let copied = format("{}/vendor/colors", app)
+        checker.check(
+            is_file(format("{}/src/colors.ct", copied).as_str()) && !is_dir(format("{}/.git", copied).as_str()),
+            "the vendored copy is not the package",
+        )
+        let vendor_list = format("{}/vendor/carrot-vendor.txt", app)
+        let mut lists_colors = false
+        if is_file(vendor_list.as_str()) {
+            for line in text_lines(read_text(vendor_list.as_str()).as_str()).iter() {
+                if line.as_str() == "colors" {
+                    lists_colors = true
+                }
+            }
+        }
+        checker.check(lists_colors, "vendor/carrot-vendor.txt does not list colors")
+
+        write_text(format("{}/mine.txt", copied).as_str(), "not carrot's")
+        let _ = fs.remove_file(vendor_list.as_str())
+        let refused_vendor = carrot_in(&app, &List<String>.from(["vendor".to_string(), ".".to_string()]))
+        checker.check(
+            refused_vendor.code == Option.Some(1)
+                && err_of(&refused_vendor).contains("was not written by `carrot vendor`"),
+            format(
+                "vendor over an unlisted directory exited {}: {}",
+                code31(refused_vendor.code),
+                head_text(err_of(&refused_vendor).as_str(), 200),
+            ).as_str(),
+        )
+        checker.check(is_file(format("{}/mine.txt", copied).as_str()), "the refused vendor run removed a file")
+        remove_tree31(copied.as_str())
+        let vendor_again = carrot_in(&app, &List<String>.from(["vendor".to_string(), ".".to_string()]))
+        checker.check(vendor_again.code == Option.Some(0), "vendor did not run once the directory was moved aside")
+
+        remove_tree31(repo.as_str())
+        remove_tree31(format("{}/git", home).as_str())
+        let offline = carrot_in(&app, &List<String>.from(["run".to_string(), ".".to_string(), "--offline".to_string()]))
+        checker.check(
+            offline.code == Option.Some(0) && out_of(&offline).as_str() == "1\n",
+            format(
+                "`carrot run . --offline` after the cache and repository were deleted gave {}: {:?} {}",
+                code31(offline.code),
+                out_of(&offline),
+                head_text(err_of(&offline).as_str(), 400),
+            ).as_str(),
+        )
+        let mut restored = false
+        match fs.walk(format("{}/git", home).as_str()) {
+            Result.Ok(entries) => {
+                for entry in entries.iter() {
+                    if entry.replace("\\", "/").ends_with("colors.ct") {
+                        restored = true
+                    }
+                }
+            }
+            Result.Err(_) => {}
+        }
+        checker.check(restored, "the offline build did not restore the checkout into the cache")
+        let checked_offline = carrot_in(
+            &app,
+            &List<String>.from(["check".to_string(), ".".to_string(), "--offline".to_string(), "--locked".to_string()]),
+        )
+        checker.check(
+            checked_offline.code == Option.Some(0),
+            format(
+                "`carrot check . --offline --locked` failed: {}",
+                head_text(err_of(&checked_offline).as_str(), 300),
+            ).as_str(),
+        )
+
+        remove_tree31(format("{}/git", home).as_str())
+        remove_tree31(format("{}/vendor", app).as_str())
+        let no_copy = carrot_in(&app, &List<String>.from(["run".to_string(), ".".to_string(), "--offline".to_string()]))
+        checker.check(
+            no_copy.code == Option.Some(1)
+                && err_of(&no_copy).contains("--offline fetches nothing")
+                && err_of(&no_copy).contains("run `carrot vendor` with network access first"),
+            format(
+                "an offline build without a copy exited {}: {}",
+                code31(no_copy.code),
+                head_text(err_of(&no_copy).as_str(), 300),
+            ).as_str(),
+        )
+
+        let _ = fs.remove_file(format("{}/carrot.lock", app).as_str())
+        let unpinned = carrot_in(
+            &app,
+            &List<String>.from(["build".to_string(), ".".to_string(), "--offline".to_string()]),
+        )
+        checker.check(
+            unpinned.code == Option.Some(1) && err_of(&unpinned).contains("--offline does not resolve a reference"),
+            format(
+                "an offline build of an unpinned dependency exited {}: {}",
+                code31(unpinned.code),
+                head_text(err_of(&unpinned).as_str(), 300),
+            ).as_str(),
+        )
+
+        let lib = write_package31(format("{}/lib", work_path).as_str(), "lib", true, "0.1.0", "")
+        let plain = write_package31(format("{}/plain", work_path).as_str(), "plain", true, "0.1.0", "")
+        write_text(
+            format("{}/carrot.toml", plain).as_str(),
+            "[package]\nname = \"plain\"\nversion = \"0.1.0\"\n\n[dependencies]\nlib = \"../lib\"\n",
+        )
+        let nothing = carrot_in(&plain, &List<String>.from(["vendor".to_string(), ".".to_string()]))
+        checker.check(
+            nothing.code == Option.Some(0) && out_of(&nothing).as_str() == "No git dependencies to vendor\n",
+            format("vendor of a path-only graph printed {:?}", out_of(&nothing)).as_str(),
+        )
+        checker.check(!is_dir(format("{}/vendor", plain).as_str()), "vendor of a path-only graph created vendor/")
+        checker.check(is_dir(lib.as_str()), "lib was removed")
+    }
+
+    println("Checked clean, package, vendor, and --offline ({} checks)", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}

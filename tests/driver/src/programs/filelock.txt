@@ -1,0 +1,23 @@
+use filelock.{FileLock, LockMode}
+
+fn main() {
+    let args = env.args()
+    let mode = args[1].as_str()
+    if mode == "hold" {
+        let lock = FileLock.lock(args[2].as_str(), LockMode.Exclusive).unwrap()
+        println("locked")
+        io.stdout().flush().unwrap()
+        let _ = io.stdin().read_line()
+        lock.unlock().unwrap()
+        println("ok hold")
+    } else if mode == "try" {
+        let wanted = if args[3].as_str() == "shared" { LockMode.Shared } else { LockMode.Exclusive }
+        match FileLock.try_lock(args[2].as_str(), wanted).unwrap() {
+            Option.Some(_) => println("acquired"),
+            Option.None => println("busy"),
+        }
+    } else if mode == "wait" {
+        let lock = FileLock.lock(args[2].as_str(), LockMode.Exclusive).unwrap()
+        println("acquired {:?}", lock.mode())
+    }
+}

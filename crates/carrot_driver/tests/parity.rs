@@ -6,8 +6,8 @@
 //! is `carrot_query::Db::open` on the same target, so this checks the whole path a tool takes, not a shortcut.
 //!
 //! Skipped: packages whose build script fails, because the build phase is the driver's and runs before the
-//! library sees any source (`tests/check_build_scripts.py` covers those), packages that bind Rust crates (the same
-//! phase; `tests/check_rust_interop.py` and the conformance runner cover those), and tests marked `release-only`, which
+//! library sees any source (`carrot_test_driver check_build_scripts` covers those), packages that bind Rust crates (the same
+//! phase; `carrot_test_driver check_rust_interop` and the conformance runner cover those), and tests marked `release-only`, which
 //! `cargo test` runs in debug.
 
 use carrot_query::{Db, Options};
@@ -82,7 +82,7 @@ fn cases(repo: &Path) -> Vec<Case> {
         }
         let target = target_of(&file, &tests);
         // The build phase (build scripts and the grants that allow them) is the driver's, and it runs before the
-        // library reads any source; `tests/check_build_scripts.py` covers it.
+        // library reads any source; `carrot_test_driver check_build_scripts` covers it.
         if has_build_phase(&target, &mut std::collections::HashSet::new()) {
             continue;
         }

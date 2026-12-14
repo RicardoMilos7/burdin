@@ -1,0 +1,739 @@
+use std.fs
+
+// The fixture-driven package checks (issue #1446): `check_html`, `check_markdown`, and
+// `check_template`, ported from the Python scripts and `tests/pkgcheck.py` (in `pkgcheck.ct`).
+
+use harness.{is_dir, is_file, join_path, read_bytes, read_text, repo_root, strip_cr, temp_dir, write_bytes, write_text}
+use jsonmini.{array_objects, field_int, field_string, read_string}
+use pkgcheck.PackageCheck
+
+// ---- an HTML danger scanner (the Python checks' HTMLParser) -------------------------------------
+
+struct ScanOpts {
+    unsafe_tags: List<String>,
+    url_prefixes: List<String>,
+    strip_all_ws: bool,
+    count_scripts: bool,
+}
+
+fn strip_ws_all(text: str): String {
+    let mut out = String.new()
+    for ch in text.chars() {
+        if ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r' {
+            out.push(ch)
+        }
+    }
+    out
+}
+
+fn lower_ascii(text: str): String {
+    text.to_ascii_lowercase()
+}
+
+fn scan_dangerous(output: str, opts: &ScanOpts): List<String> {
+    let mut found = List<String>.new()
+    let mut scripts: i64 = 0
+    let bytes = output.as_bytes().to_list()
+    let mut i: usize = 0
+    while i < bytes.len() {
+        if bytes[i] != 60 {
+            i = i + 1
+            continue
+        }
+        // bytes[i] == '<'
+        if i + 1 < bytes.len() && (bytes[i + 1] == 47 || bytes[i + 1] == 33 || bytes[i + 1] == 63) {
+            // End tag, comment/doctype, or processing instruction: skip to '>'.
+            while i < bytes.len() && bytes[i] != 62 {
+                i = i + 1
+            }
+            i = i + 1
+            continue
+        }
+        let mut j = i + 1
+        let name_start = j
+        while j < bytes.len() {
+            let b = bytes[j]
+            let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57)
+            if !ok {
+                break
+            }
+            j = j + 1
+        }
+        if j == name_start {
+            i = i + 1
+            continue
+        }
+        let tag = lower_ascii(output.get(name_start, j).unwrap())
+        if opts.unsafe_tags.contains(&tag) {
+            found.push(format("<{}>", tag))
+        }
+        if tag.as_str() == "script" {
+            scripts = scripts + 1
+        }
+        // Attributes until '>'.
+        while j < bytes.len() && bytes[j] != 62 {
+            while j < bytes.len()
+                && (bytes[j] == 32 || bytes[j] == 9 || bytes[j] == 10 || bytes[j] == 13 || bytes[j] == 47) {
+                j = j + 1
+            }
+            if j >= bytes.len() || bytes[j] == 62 {
+                break
+            }
+            let attr_start = j
+            while j < bytes.len() {
+                let b = bytes[j]
+                if b == 32 || b == 9 || b == 10 || b == 13 || b == 61 || b == 62 || b == 47 {
+                    break
+                }
+                j = j + 1
+            }
+            let attr = lower_ascii(output.get(attr_start, j).unwrap())
+            while j < bytes.len() && (bytes[j] == 32 || bytes[j] == 9) {
+                j = j + 1
+            }
+            let mut value = String.new()
+            if j < bytes.len() && bytes[j] == 61 {
+                j = j + 1
+                while j < bytes.len() && (bytes[j] == 32 || bytes[j] == 9) {
+                    j = j + 1
+                }
+                if j < bytes.len() && (bytes[j] == 34 || bytes[j] == 39) {
+                    let quote = bytes[j]
+                    j = j + 1
+                    let vstart = j
+                    while j < bytes.len() && bytes[j] != quote {
+                        j = j + 1
+                    }
+                    value = output.get(vstart, j).unwrap().to_string()
+                    if j < bytes.len() {
+                        j = j + 1
+                    }
+                } else {
+                    let vstart = j
+                    while j < bytes.len() && bytes[j] != 32 && bytes[j] != 62 {
+                        j = j + 1
+                    }
+                    value = output.get(vstart, j).unwrap().to_string()
+                }
+            }
+            if attr.starts_with("on") && attr.len() > 2 {
+                found.push(format("{} {}", tag, attr))
+            }
+            if attr.as_str() == "href"
+                || attr.as_str() == "src"
+                || attr.as_str() == "action"
+                || attr.as_str() == "formaction"
+                || attr.as_str() == "poster" {
+                let normalized = if opts.strip_all_ws { strip_ws_all(value.as_str()) } else { value.trim().to_string() }
+                let lowered = lower_ascii(normalized.as_str())
+                for prefix in opts.url_prefixes.iter() {
+                    if lowered.starts_with(prefix.as_str()) {
+                        let shown_len: usize = if lowered.len() > 20 { 20 } else { lowered.len() }
+                        found.push(format("{} {}={}", tag, attr, lowered.get(0, shown_len).unwrap()))
+                    }
+                }
+            }
+        }
+        i = j + 1
+    }
+    if opts.count_scripts && scripts != 1 {
+        found.push(format("{} script elements", scripts))
+    }
+    found
+}
+
+fn markdown_dangerous(output: str): List<String> {
+    scan_dangerous(
+        output,
+        &ScanOpts {
+            unsafe_tags: List<String>.from(
+                [
+                    "script".to_string(),
+                    "style".to_string(),
+                    "iframe".to_string(),
+                    "object".to_string(),
+                    "embed".to_string(),
+                    "svg".to_string(),
+                    "math".to_string(),
+                    "frame".to_string(),
+                    "frameset".to_string(),
+                    "base".to_string(),
+                    "meta".to_string(),
+                    "link".to_string(),
+                ],
+            ),
+            url_prefixes: List<String>.from(
+                ["javascript:".to_string(), "vbscript:".to_string(), "data:text".to_string()],
+            ),
+            strip_all_ws: false,
+            count_scripts: false,
+        },
+    )
+}
+
+fn template_dangerous(output: str): List<String> {
+    scan_dangerous(
+        output,
+        &ScanOpts {
+            unsafe_tags: List<String>.from(
+                [
+                    "iframe".to_string(),
+                    "object".to_string(),
+                    "embed".to_string(),
+                    "svg".to_string(),
+                    "math".to_string(),
+                    "frame".to_string(),
+                    "frameset".to_string(),
+                    "base".to_string(),
+                    "meta".to_string(),
+                    "link".to_string(),
+                    "img".to_string(),
+                    "form".to_string(),
+                ],
+            ),
+            url_prefixes: List<String>.from(["javascript:".to_string(), "vbscript:".to_string(), "data:".to_string()]),
+            strip_all_ws: true,
+            count_scripts: true,
+        },
+    )
+}
+
+fn sorted_dir_names(folder: str): List<String> {
+    let mut out = List<String>.new()
+    match fs.read_dir(folder) {
+        Result.Ok(names) => {
+            for name in names.iter() {
+                out.push(name.clone())
+            }
+        }
+        Result.Err(_) => {}
+    }
+    out.sort()
+    out
+}
+
+fn tests_dir(): String {
+    join_path(repo_root().as_str(), "tests")
+}
+
+// ---- check_html ---------------------------------------------------------------------------------
+
+fn html_has_dangerous(output: str): bool {
+    let lower = lower_ascii(output)
+    for tag in ["script", "iframe", "object", "embed"] {
+        let mut pos: usize = 0
+        loop {
+            match lower.get(pos, lower.len()).unwrap().find_str("<") {
+                Option.Some(off) => {
+                    let mut j = pos + off + 1
+                    while j < lower.len() && lower.as_bytes()[j] == 32 {
+                        j = j + 1
+                    }
+                    if lower.get(j, lower.len()).unwrap().starts_with(tag) {
+                        return true
+                    }
+                    pos = pos + off + 1
+                }
+                Option.None => break,
+            }
+        }
+    }
+    if lower.contains("javascript:") || lower.contains("vbscript:") {
+        return true
+    }
+    // `\son\w+\s*=`: a space, `on`, word characters, blanks, `=`.
+    let mut pos: usize = 0
+    loop {
+        match lower.get(pos, lower.len()).unwrap().find_str(" on") {
+            Option.Some(off) => {
+                let mut j = pos + off + 3
+                let mut word = 0
+                while j < lower.len() {
+                    let b = lower.as_bytes()[j]
+                    let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+                    if !ok {
+                        break
+                    }
+                    word = word + 1
+                    j = j + 1
+                }
+                while j < lower.len() && lower.as_bytes()[j] == 32 {
+                    j = j + 1
+                }
+                if word > 0 && j < lower.len() && lower.as_bytes()[j] == 61 {
+                    return true
+                }
+                pos = pos + off + 1
+            }
+            Option.None => break,
+        }
+    }
+    false
+}
+
+/// `check_html` (stage 3, issue #1309): the html package's golden trees and sanitizer corpus.
+fn check_html(_args: &List<String>): i32 {
+    let program: str = embed("programs/html.txt")
+    let fixtures = join_path(tests_dir().as_str(), "html")
+    let mut c = PackageCheck.new("html", program, "")
+    c.check_files()
+    c.run_package_tests()
+    let work = temp_dir()
+    if c.build_driver(work.path()) {
+        c.compare_fixtures("tree", join_path(fixtures.as_str(), "tree").as_str(), ".html", 15, "tests/html/tree")
+        c.compare_fixtures(
+            "sanitize",
+            join_path(fixtures.as_str(), "sanitize").as_str(),
+            ".html",
+            10,
+            "tests/html/sanitize",
+        )
+        for fixture in sorted_dir_names(join_path(fixtures.as_str(), "sanitize").as_str()) {
+            if !fixture.ends_with(".html") {
+                continue
+            }
+            let path = join_path(join_path(fixtures.as_str(), "sanitize").as_str(), fixture.as_str())
+            let args = List<String>.from(["sanitize".to_string(), path.clone()])
+            let result = c.run_driver(&args)
+            let output = strip_cr(result.stdout.as_str())
+            c.check(
+                !html_has_dangerous(output.as_str()),
+                format("sanitize/{}: dangerous markup survived: {}", fixture, head_of(output.as_str())).as_str(),
+            )
+            let again_args = List<String>.from(["resanitize".to_string(), path])
+            let again = c.run_driver(&again_args)
+            c.check(
+                strip_cr(again.stdout.as_str()).as_str() == output.as_str(),
+                format("sanitize/{}: cleaning the cleaned output changed it", fixture).as_str(),
+            )
+        }
+        for fixture in sorted_dir_names(join_path(fixtures.as_str(), "tree").as_str()) {
+            if !fixture.ends_with(".html") {
+                continue
+            }
+            let path = join_path(join_path(fixtures.as_str(), "tree").as_str(), fixture.as_str())
+            let args = List<String>.from(["reparse".to_string(), path])
+            let result = c.run_driver(&args)
+            c.check(
+                strip_cr(result.stdout.as_str()).trim().as_str() == "true",
+                format("tree/{}: write then parse is not a fixed point", fixture).as_str(),
+            )
+        }
+        c.check_lock(&List<String>.new())
+    }
+    c.finish("html package")
+}
+
+fn head_of(text: str): String {
+    if text.len() > 300 {
+        return text.get(0, 300).unwrap().to_string()
+    }
+    text.to_string()
+}
+
+// ---- check_markdown ------------------------------------------------------------------------------
+
+struct SpecExample {
+    example: i64,
+    markdown: String,
+    html: String,
+}
+
+fn spec_cases(path: str): List<SpecExample> {
+    let text = read_text(path)
+    let mut out = List<SpecExample>.new()
+    match text.find_str("[") {
+        Option.Some(open) => {
+            for obj in array_objects(text.as_str(), open) {
+                out.push(SpecExample {
+                    example: field_int(obj.as_str(), "example", 0),
+                    markdown: field_string(obj.as_str(), "markdown", 0),
+                    html: field_string(obj.as_str(), "html", 0),
+                })
+            }
+        }
+        Option.None => {}
+    }
+    out
+}
+
+fn run_cases(c: &mut PackageCheck, mode: str, cases: &List<String>, work: str): List<String> {
+    let path = format("{}/{}.cases", work, mode)
+    let mut joined = String.new()
+    let mut first = true
+    for case in cases.iter() {
+        if !first {
+            joined.push((0 as u8) as char)
+        }
+        first = false
+        joined.push_str(case.as_str())
+    }
+    write_bytes(path.as_str(), joined.as_bytes().to_list().as_slice())
+    let args = List<String>.from([mode.to_string(), path])
+    let result = c.run_driver(&args)
+    c.check(
+        result.code == Option.Some(0),
+        format(
+            "markdown driver ({}) ended with status {}: {}",
+            mode,
+            code_display(result.code),
+            head_of(strip_cr(result.stderr.as_str())),
+        ).as_str(),
+    )
+    let outputs = split_nul(result.stdout.as_str())
+    c.check(
+        outputs.len() == cases.len(),
+        format("markdown driver ({}) printed {} outputs for {} cases", mode, outputs.len(), cases.len()).as_str(),
+    )
+    outputs
+}
+
+fn code_display(code: Option<i32>): String {
+    match code {
+        Option.Some(v) => format("{}", v),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn split_nul(text: str): List<String> {
+    let mut out = List<String>.new()
+    let mut start: usize = 0
+    let mut i: usize = 0
+    while i < text.len() {
+        if text.as_bytes()[i] == 0 {
+            out.push(text.get(start, i).unwrap().to_string())
+            start = i + 1
+        }
+        i = i + 1
+    }
+    out.push(text.get(start, text.len()).unwrap().to_string())
+    out
+}
+
+fn compare_md_folder(c: &mut PackageCheck, mode: str, folder: str, fixtures_root: str, work: str, bless: bool) {
+    let dir = join_path(fixtures_root, folder)
+    let mut files = List<String>.new()
+    for name in sorted_dir_names(dir.as_str()) {
+        if name.ends_with(".md") {
+            files.push(name.clone())
+        }
+    }
+    c.check(!files.is_empty(), format("tests/markdown/{} has no fixtures", folder).as_str())
+    for fixture in files.iter() {
+        let base = fixture.get(0, fixture.len() - 3).unwrap()
+        let expected = join_path(dir.as_str(), format("{}.expected", base).as_str())
+        let cases = List<String>.from([read_text(join_path(dir.as_str(), fixture.as_str()).as_str())])
+        let outputs = run_cases(c, mode, &cases, work)
+        if outputs.is_empty() {
+            continue
+        }
+        let output = outputs[0].clone()
+        if bless {
+            write_text(expected.as_str(), output.as_str())
+            continue
+        }
+        c.check(is_file(expected.as_str()), format("{}/{} has no .expected file", folder, fixture).as_str())
+        if is_file(expected.as_str()) {
+            let wanted = read_text(expected.as_str())
+            // `expected` files hold the exact bytes (no CR stripping on the wanted side beyond the
+            // harness's read, which strips CR on both sides in Python's read_text default too).
+            c.check(
+                output.as_str() == wanted.as_str(),
+                format(
+                    "{}/{}: printed {}, expected {}",
+                    folder,
+                    fixture,
+                    head_of(output.as_str()),
+                    head_of(wanted.as_str()),
+                ).as_str(),
+            )
+        }
+    }
+}
+
+/// `check_markdown` (stage 3, issue #545): the markdown package against the CommonMark and GFM suites.
+fn check_markdown(args: &List<String>): i32 {
+    let program: str = embed("programs/markdown.txt")
+    let fixtures = join_path(tests_dir().as_str(), "markdown")
+    let mut bless = false
+    for arg in args.iter() {
+        if arg.as_str() == "--bless" {
+            bless = true
+        }
+    }
+    let mut c = PackageCheck.new("markdown", program, "")
+    c.check_files()
+    c.run_package_tests()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    if c.build_driver(work_path.as_str()) {
+        for spec in [("commonmark", "commonmark.json", 652), ("gfm", "gfm.json", 24)] {
+            let mode = spec.0.to_string()
+            let examples = spec_cases(join_path(fixtures.as_str(), spec.1).as_str())
+            c.check(
+                examples.len() as i64 >= spec.2 as i64,
+                format("tests/markdown/{} has {} examples, wanted {}", spec.1, examples.len(), spec.2).as_str(),
+            )
+            let mut case_texts = List<String>.new()
+            for example in examples.iter() {
+                case_texts.push(example.markdown.clone())
+            }
+            let outputs = run_cases(&mut c, mode.as_str(), &case_texts, work_path.as_str())
+            let mut failed = List<String>.new()
+            let mut ei: usize = 0
+            while ei < examples.len() && ei < outputs.len() {
+                if outputs[ei].as_str() != examples[ei].html.as_str() {
+                    failed.push(format("{}", examples[ei].example))
+                }
+                ei = ei + 1
+            }
+            c.check(
+                failed.is_empty(),
+                format(
+                    "{}: {} examples differ from the specification: [{}]",
+                    mode,
+                    failed.len(),
+                    join_first(&failed, 20),
+                ).as_str(),
+            )
+            let spans = run_cases(&mut c, "spans", &case_texts, work_path.as_str())
+            let mut bad = List<String>.new()
+            let mut si: usize = 0
+            while si < examples.len() && si < spans.len() {
+                if spans[si].len() > 0 {
+                    bad.push(format("({}, {})", examples[si].example, spans[si]))
+                }
+                si = si + 1
+            }
+            c.check(
+                bad.is_empty(),
+                format("{}: spans outside the source or the parent: [{}]", mode, join_first(&bad, 5)).as_str(),
+            )
+        }
+        compare_md_folder(&mut c, "dump", "ast", fixtures.as_str(), work_path.as_str(), bless)
+        compare_md_folder(&mut c, "safe", "safe", fixtures.as_str(), work_path.as_str(), bless)
+        compare_md_folder(&mut c, "escape", "escape", fixtures.as_str(), work_path.as_str(), bless)
+        compare_md_folder(&mut c, "sanitize", "sanitize", fixtures.as_str(), work_path.as_str(), bless)
+        for folder in ["safe", "escape", "sanitize"] {
+            let dir = join_path(fixtures.as_str(), folder)
+            for fixture in sorted_dir_names(dir.as_str()) {
+                if !fixture.starts_with("xss") || !fixture.ends_with(".md") {
+                    continue
+                }
+                let cases = List<String>.from([read_text(join_path(dir.as_str(), fixture.as_str()).as_str())])
+                let outputs = run_cases(&mut c, folder, &cases, work_path.as_str())
+                if outputs.is_empty() {
+                    continue
+                }
+                let found = markdown_dangerous(outputs[0].as_str())
+                c.check(
+                    found.is_empty(),
+                    format(
+                        "{}/{}: dangerous markup survived: {}",
+                        folder,
+                        fixture,
+                        head_of(outputs[0].as_str()),
+                    ).as_str(),
+                )
+            }
+        }
+        c.check_lock(&List<String>.from(["html".to_string()]))
+    }
+    c.finish("markdown package")
+}
+
+fn join_first(items: &List<String>, limit: usize): String {
+    let mut out = String.new()
+    let mut i: usize = 0
+    while i < items.len() && i < limit {
+        if i > 0 {
+            out.push_str(", ")
+        }
+        out.push_str(items[i].as_str())
+        i = i + 1
+    }
+    out
+}
+
+// ---- check_template ------------------------------------------------------------------------------
+
+fn json_escape(text: str): String {
+    let mut out = String.new()
+    out.push('{')
+    out.push_str("\"p\": \"")
+    for ch in text.chars() {
+        if ch == '"' {
+            out.push_str("\\\"")
+        } else if ch == '\\' {
+            out.push_str("\\\\")
+        } else if ch == '\n' {
+            out.push_str("\\n")
+        } else if ch == '\r' {
+            out.push_str("\\r")
+        } else if ch == '\t' {
+            out.push_str("\\t")
+        } else if (ch as u32) < 32 {
+            out.push_str("\\u00")
+            out.push_str(hex_digits(((ch as u32) >> 4) as usize).as_str())
+            out.push_str(hex_digits(((ch as u32) & 15) as usize).as_str())
+        } else if (ch as u32) > 126 {
+            let cp = ch as u32
+            out.push_str("\\u")
+            out.push_str(hex_digits(((cp >> 12) & 15) as usize).as_str())
+            out.push_str(hex_digits(((cp >> 8) & 15) as usize).as_str())
+            out.push_str(hex_digits(((cp >> 4) & 15) as usize).as_str())
+            out.push_str(hex_digits((cp & 15) as usize).as_str())
+        } else {
+            out.push(ch)
+        }
+    }
+    out.push_str("\"")
+    out.push('}')
+    out
+}
+
+fn hex_digits(n: usize): String {
+    let digits = "0123456789abcdef"
+    digits.get(n, n + 1).unwrap().to_string()
+}
+
+fn json_string_array(text: str): List<String> {
+    let mut out = List<String>.new()
+    let mut i: usize = 0
+    while i < text.len() && text.as_bytes()[i] != 91 {
+        i = i + 1
+    }
+    if i >= text.len() {
+        return out
+    }
+    i = i + 1
+    loop {
+        while i < text.len()
+            && (
+                text.as_bytes()[i] == 32
+                    || text.as_bytes()[i] == 9
+                    || text.as_bytes()[i] == 10
+                    || text.as_bytes()[i] == 13
+                    || text.as_bytes()[i] == 44
+            ) {
+            i = i + 1
+        }
+        if i >= text.len() || text.as_bytes()[i] == 93 {
+            break
+        }
+        let (value, next) = read_string(text, i)
+        out.push(value)
+        i = next
+    }
+    out
+}
+
+fn render_template(c: &mut PackageCheck, directory: str): String {
+    let args = List<String>.from([directory.to_string()])
+    let result = c.run_driver(&args)
+    c.check(
+        result.code == Option.Some(0),
+        format(
+            "the template driver ended with status {} for {}: {}",
+            code_display(result.code),
+            tests_dir_relative(directory),
+            head_of(strip_cr(result.stderr.as_str())),
+        ).as_str(),
+    )
+    result.stdout.clone()
+}
+
+fn tests_dir_relative(path: str): String {
+    let root = repo_root()
+    let prefix = format("{}/", root)
+    if path.starts_with(prefix.as_str()) {
+        return path.get(prefix.len(), path.len()).unwrap().to_string()
+    }
+    path.to_string()
+}
+
+/// `check_template` (stage 3, issue #546): the template package's cases and escaping corpus.
+fn check_template(args: &List<String>): i32 {
+    let program: str = embed("programs/template.txt")
+    let cases_root = join_path(join_path(tests_dir().as_str(), "template").as_str(), "cases")
+    let mut bless = false
+    for arg in args.iter() {
+        if arg.as_str() == "--bless" {
+            bless = true
+        }
+    }
+    let mut c = PackageCheck.new("template", program, "")
+    c.check_files()
+    c.run_package_tests()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    if c.build_driver(work_path.as_str()) {
+        let mut cases = List<String>.new()
+        for name in sorted_dir_names(cases_root.as_str()) {
+            if name.as_str() != "xss" && is_dir(join_path(cases_root.as_str(), name.as_str()).as_str()) {
+                cases.push(name.clone())
+            }
+        }
+        c.check(
+            cases.len() as i64 >= 35,
+            format("tests/template/cases has {} cases, wanted at least 35", cases.len()).as_str(),
+        )
+        for case in cases.iter() {
+            let dir = join_path(cases_root.as_str(), case.as_str())
+            let expected = join_path(dir.as_str(), "expected")
+            let output = render_template(&mut c, dir.as_str())
+            if bless {
+                write_bytes(expected.as_str(), output.as_bytes().to_list().as_slice())
+                continue
+            }
+            c.check(is_file(expected.as_str()), format("{} has no `expected` file", case).as_str())
+            if is_file(expected.as_str()) {
+                let wanted = String.from_utf8_lossy(read_bytes(expected.as_str()).as_slice())
+                c.check(
+                    output.as_str() == wanted.as_str(),
+                    format(
+                        "{}: printed {}, expected {}",
+                        case,
+                        head_of(output.as_str()),
+                        head_of(wanted.as_str()),
+                    ).as_str(),
+                )
+            }
+        }
+        let xss = join_path(cases_root.as_str(), "xss")
+        let payloads = json_string_array(read_text(join_path(xss.as_str(), "payloads.json").as_str()).as_str())
+        c.check(
+            payloads.len() as i64 >= 20,
+            format("xss/payloads.json has {} payloads, wanted at least 20", payloads.len()).as_str(),
+        )
+        let mut index: usize = 0
+        for payload in payloads.iter() {
+            let folder = format("{}/xss{}", work_path, index)
+            let _ = fs.create_dir_all(folder.as_str())
+            let _ = fs.copy_file(join_path(xss.as_str(), "main.html").as_str(), format("{}/main.html", folder).as_str())
+            write_text(format("{}/data.json", folder).as_str(), json_escape(payload.as_str()).as_str())
+            let output = render_template(&mut c, folder.as_str())
+            let found = template_dangerous(output.as_str())
+            c.check(
+                found.is_empty(),
+                format("xss payload {}: [{}]: {}", payload, found.join(", "), head_of(output.as_str())).as_str(),
+            )
+            c.check(
+                !output.starts_with("error:"),
+                format("xss payload {} was refused: {}", payload, head_of(output.as_str())).as_str(),
+            )
+            if bless && index == 0 {
+                write_bytes(join_path(xss.as_str(), "expected").as_str(), output.as_bytes().to_list().as_slice())
+            } else if index == 0 {
+                let expected_path = join_path(xss.as_str(), "expected")
+                let ok =
+                    is_file(expected_path.as_str())
+                    && String.from_utf8_lossy(read_bytes(expected_path.as_str()).as_slice()).as_str() == output.as_str()
+                c.check(ok, "xss/expected differs from the output for the first payload")
+            }
+            index = index + 1
+        }
+        c.check_lock(&List<String>.from(["html".to_string(), "json".to_string()]))
+    }
+    c.finish("template package")
+}

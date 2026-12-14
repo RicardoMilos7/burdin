@@ -1,5 +1,5 @@
 // A library package (spec/library.md). `greet_base` and `greet_print` are its C exports; `hidden` is a `priv` export,
-// so it has no C symbol, and `helper` is local to the artifact. `tests/check_library.py` copies this package, builds
+// so it has no C symbol, and `helper` is local to the artifact. `carrot_test_driver check_library` copies this package, builds
 // it as a static or a shared library (it sets `kind`), and calls the exports from `tests/library/c/`.
 
 static BASE: i32 = 40

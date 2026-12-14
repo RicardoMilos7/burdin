@@ -42,6 +42,6 @@ operating system's code (`errno` on Linux and macOS, the Win32 code on Windows).
 
 | Rule | Tests |
 | --- | --- |
-| FL1-FL3 | `packages/filelock/src/tests.ct` (`exclusive locks exclude every other lock`, `shared locks share ...`), `tests/check_filelock.py` (a holder, `try_lock`, and a waiting `lock` in three processes) |
+| FL1-FL3 | `packages/filelock/src/tests.ct` (`exclusive locks exclude every other lock`, `shared locks share ...`), `carrot_test_driver check_filelock` (a holder, `try_lock`, and a waiting `lock` in three processes) |
 
-`python3 tests/check_filelock.py` runs them all; CI runs it on Linux, macOS, and Windows.
+`target/carrot_test_driver check_filelock` runs them all; CI runs it on Linux, macOS, and Windows.

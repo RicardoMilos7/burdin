@@ -1,0 +1,163 @@
+use yaml
+
+struct Server: Serialize, Deserialize, Debug {
+    host: String
+    port: u16
+    tls: bool
+    ratio: f64
+}
+
+enum Protocol: Serialize, Deserialize, Debug {
+    Http
+    Https(u16)
+    Both(u16, u16)
+}
+
+struct Config: Serialize, Deserialize, Debug {
+    name: String
+    servers: List<Server>
+    protocol: Protocol
+    backup: Option<Server>
+    weights: Map<String, i32>
+    note: char
+}
+
+struct Row: Serialize, Deserialize, Debug {
+    id: u32
+    tags: List<String>
+}
+
+// The derives do not yet handle a list of lists, so this one is written by hand.
+struct Grid: Debug {
+    rows: List<List<i32>>
+}
+
+Grid: Serialize {
+    fn serialize<S: Serializer>(&self, s: &mut S): Result<(), DeError> {
+        s.begin_struct("Grid", 1)?
+        s.struct_field("rows")?
+        s.begin_seq(self.rows.len())?
+        for row in self.rows {
+            s.begin_seq(row.len())?
+            for cell in row {
+                serialize_i32(s, cell)?
+            }
+            s.end_seq()?
+        }
+        s.end_seq()?
+        s.end_struct()
+    }
+}
+
+Grid: Deserialize {
+    fn deserialize<D: Deserializer>(d: &mut D): Result<Grid, DeError> {
+        d.begin_struct("Grid")?
+        if !d.has_next_field()? {
+            return Result.Err(missing_field("rows"))
+        }
+        let name = d.field_name()?
+        if name.as_str() != "rows" {
+            let failure = unknown_field(name.as_str())
+            return Result.Err(failure.field(name.as_str()))
+        }
+        d.begin_seq()?
+        let mut rows = List<List<i32>>.new()
+        loop {
+            let more = d.has_next_seq_element()?
+            if !more {
+                break
+            }
+            d.begin_seq()?
+            let mut row = List<i32>.new()
+            loop {
+                let more_cell = d.has_next_seq_element()?
+                if !more_cell {
+                    break
+                }
+                row.push(deserialize_i32(d)?)
+            }
+            d.end_seq()?
+            rows.push(row)
+        }
+        d.end_seq()?
+        d.end_struct()?
+        Result.Ok(Grid { rows })
+    }
+}
+
+struct Doc: Serialize, Deserialize, Debug {
+    grid: Grid
+    rows: List<Row>
+    pair: (i32, String)
+    flag: Option<bool>
+    ratio: f32
+    big: u64
+    small: i8
+    raw: List<u8>
+    unit: ()
+    inf: f64
+    nan: f64
+}
+
+fn main() {
+    let args = env.args()
+    let mode = args[1]
+    let text = read_to_string(args[2].as_str()).unwrap()
+    if mode.as_str() == "doc" {
+        run_doc(text.as_str())
+    } else {
+        run_config(text.as_str())
+    }
+}
+
+fn run_doc(text: str) {
+    let read: Result<Doc, DeError> = yaml.from_str(text)
+    match read {
+        Result.Ok(doc) => {
+            print(yaml.to_string(&doc).unwrap())
+            let back: Result<Doc, DeError> = yaml.from_str(yaml.to_string(&doc).unwrap().as_str())
+            match back {
+                Result.Ok(again) => println("grid={} rows={} raw={} pair={} {}", again.grid.rows.len(), again.rows.len(), again.raw.len(), again.pair.0, again.pair.1),
+                Result.Err(e) => println("round trip failed: {}", e.to_string()),
+            }
+        }
+        Result.Err(e) => println(e.to_string()),
+    }
+}
+
+fn run_config(text: str) {
+    let read: Result<Config, DeError> = yaml.from_str(text)
+    match read {
+        Result.Ok(config) => {
+            print(yaml.to_string(&config).unwrap())
+        }
+        Result.Err(e) => println(e.to_string()),
+    }
+
+    let again: Result<Config, DeError> = yaml.from_str(text)
+    match again {
+        Result.Ok(config) => {
+            println("name={:?} servers={} note={}", config.name, config.servers.len(), config.note)
+            match config.protocol {
+                Protocol.Http => println("protocol=Http"),
+                Protocol.Https(port) => println("protocol=Https {port}"),
+                Protocol.Both(first, second) => println("protocol=Both {first} {second}"),
+            }
+            match config.backup {
+                Option.Some(server) => println("backup={} {}", server.host, server.port),
+                Option.None => println("backup=none"),
+            }
+            println("weights={}", config.weights.len())
+            if config.servers.len() > 0 {
+                println(
+                    "first={} {} {} {}",
+                    config.servers[0].host,
+                    config.servers[0].port,
+                    config.servers[0].tls,
+                    config.servers[0].ratio,
+                )
+            }
+        }
+        Result.Err(_) => {}
+    }
+}

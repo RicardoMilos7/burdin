@@ -60,7 +60,7 @@ struct ManuallyDrop<T> {
     value: T,
 }
 
-// Tests (issues #940, #1145). `tests/check_source_tests.py` runs them.
+// Tests (issues #940, #1145). `carrot_test_driver check_source_tests` runs them.
 
 test "swap exchanges two values" {
     let mut a = String.from("a")

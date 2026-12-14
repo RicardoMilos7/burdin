@@ -1,0 +1,29 @@
+use std.task
+
+fn work_a(iters: i64): i64 {
+    let mut acc: i64 = 1
+    let mut i: i64 = 0
+    while i < iters {
+        acc = (acc * 1103515245 + 12345) ^ i
+        i += 1
+    }
+    return acc
+}
+
+fn work_b(iters: i64): i64 {
+    let mut acc: i64 = 2
+    let mut i: i64 = 0
+    while i < iters {
+        acc = (acc * 1664525 + 1013904223) ^ i
+        i += 1
+    }
+    return acc
+}
+
+fn main() {
+    let a = task.spawn(|| work_a(60_000_000))
+    let b = task.spawn(|| work_b(60_000_000))
+    let ra = a.join()
+    let rb = b.join()
+    println("{ra} {rb}")
+}

@@ -1,0 +1,19 @@
+/// Prints greeting.
+/// ```
+/// println("hello")
+/// println("world")
+/// // Output:
+/// // hello
+/// // world
+/// ```
+fn greet() {}
+
+/// Unordered output.
+/// ```
+/// println("b")
+/// println("a")
+/// // Unordered output:
+/// // a
+/// // b
+/// ```
+fn unordered() {}

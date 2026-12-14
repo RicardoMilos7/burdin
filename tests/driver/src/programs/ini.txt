@@ -1,0 +1,66 @@
+use ini
+
+struct Database : Deserialize, Eq, Debug {
+    host: String,
+    port: u16,
+    ssl: bool,
+    password: String,
+}
+
+struct Logging : Deserialize, Eq, Debug {
+    level: String,
+    format: String,
+}
+
+struct Config : Deserialize, Eq, Debug {
+    app: String,
+    workers: i32,
+    database: Database,
+    logging: Logging,
+}
+
+fn main() {
+    let args = env.args()
+    let mode = args[1]
+    let path = args[2]
+
+    if mode.as_str() == "roundtrip" {
+        let orig = io.read_to_string(path.as_str()).unwrap()
+        let doc = ini.parse(orig.as_str()).unwrap()
+        assert_eq(doc.to_string(), orig)
+        println("ok roundtrip")
+    } else if mode.as_str() == "edit" {
+        let mut doc = ini.parse_file(path.as_str()).unwrap()
+        doc.set("database", "port", "6432")
+        let rendered = doc.to_string()
+        assert(rendered.contains("; Application configuration"))
+        assert(rendered.contains("# Primary database connection"))
+        assert(rendered.contains("port = 6432 ; postgres default"))
+        println("ok edit")
+    } else if mode.as_str() == "deserialize" {
+        let cfg = ini.from_file<Config>(path.as_str()).unwrap()
+        assert_eq(cfg.app, String.from("carrot-demo"))
+        assert_eq(cfg.workers, 4)
+        assert_eq(cfg.database.host, String.from("db.internal"))
+        assert_eq(cfg.database.port, 5432)
+        assert_eq(cfg.database.ssl, true)
+        assert_eq(cfg.database.password, String.from("p@ss;word #1"))
+        assert_eq(cfg.logging.level, String.from("info"))
+        assert_eq(cfg.logging.format, String.from("json\tcompact"))
+        println("ok deserialize")
+    } else if mode.as_str() == "duplicates" {
+        let text = io.read_to_string(path.as_str()).unwrap()
+        let d_last = ini.parse(text.as_str()).unwrap()
+        assert_eq(d_last.get("section", "key"), Option.Some(String.from("second")))
+
+        let mut opts_first = ini.ParseOptions.default()
+        opts_first.duplicate_keys = ini.DuplicatePolicy.FirstWins
+        let d_first = ini.parse_with_options(text.as_str(), opts_first).unwrap()
+        assert_eq(d_first.get("section", "key"), Option.Some(String.from("first")))
+
+        let mut opts_err = ini.ParseOptions.default()
+        opts_err.duplicate_keys = ini.DuplicatePolicy.Error
+        assert(ini.parse_with_options(text.as_str(), opts_err).is_err())
+        println("ok duplicates")
+    }
+}

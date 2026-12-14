@@ -1,0 +1,1249 @@
+use std.env
+use std.fs
+use std.process
+use std.time.Instant
+
+// Driver checks, batch (issue #1446): compress, linker.
+
+use checks2.{copy_library, tail_text}
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    head_text,
+    is_file,
+    join_path,
+    platform_name,
+    read_bytes,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    run_command_r,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    which,
+    write_bytes,
+    write_text,
+}
+use pkgcheck.tree_checksum
+
+fn carrot_or_exit29(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code29(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn py_list29(items: &List<String>): String {
+    let mut parts = List<String>.new()
+    for item in items.iter() {
+        parts.push(format("'{}'", item))
+    }
+    format("[{}]", parts.join(", "))
+}
+
+fn executable_in29(directory: str, stem: str): String {
+    let plain = format("{}/{}", directory, stem)
+    if is_file(plain.as_str()) {
+        return plain
+    }
+    let with_exe = format("{}.exe", plain)
+    if is_file(with_exe.as_str()) {
+        return with_exe
+    }
+    plain
+}
+
+fn name_version_ok(text: str, want_name: str): (bool, bool) {
+    let mut name_ok = false
+    let mut version_ok = false
+    for line in text_lines(text) {
+        if line.as_str() == format("name = \"{}\"", want_name).as_str() {
+            name_ok = true
+        }
+        if line.starts_with("version = \"") && line.ends_with("\"") {
+            let body = line.get("version = \"".len(), line.len() - 1).unwrap().to_string()
+            let mut parts = 0
+            let mut digits = false
+            let mut ok = true
+            for b in body.bytes() {
+                if b >= 48 && b <= 57 {
+                    digits = true
+                } else if b == 46 {
+                    if !digits {
+                        ok = false
+                    }
+                    parts = parts + 1
+                    digits = false
+                } else {
+                    ok = false
+                }
+            }
+            if ok && digits && parts == 2 {
+                version_ok = true
+            }
+        }
+    }
+    (name_ok, version_ok)
+}
+
+fn last_test_result29(text: str): (bool, i64, i64) {
+    let mut found = false
+    let mut passed: i64 = 0
+    let mut failed: i64 = 0
+    for line in text_lines(text) {
+        match line.find_str("test result: ") {
+            Option.Some(at) => {
+                let rest = line.get(at + "test result: ".len(), line.len()).unwrap().to_string()
+                let mut p: i64 = 0
+                let mut fi: usize = 0
+                while fi < rest.len() {
+                    let b = rest.as_bytes()[fi]
+                    if b >= 48 && b <= 57 {
+                        p = p * 10 + (b as i64) - 48
+                        fi = fi + 1
+                    } else {
+                        break
+                    }
+                }
+                let after = rest.get(fi, rest.len()).unwrap().to_string()
+                if after.starts_with(" passed, ") {
+                    let rest2 = after.get(" passed, ".len(), after.len()).unwrap().to_string()
+                    let mut f: i64 = 0
+                    let mut fj: usize = 0
+                    while fj < rest2.len() {
+                        let b = rest2.as_bytes()[fj]
+                        if b >= 48 && b <= 57 {
+                            f = f * 10 + (b as i64) - 48
+                            fj = fj + 1
+                        } else {
+                            break
+                        }
+                    }
+                    if rest2.get(fj, rest2.len()).unwrap().starts_with(" failed") {
+                        found = true
+                        passed = p
+                        failed = f
+                    }
+                }
+            }
+            Option.None => {}
+        }
+    }
+    (found, passed, failed)
+}
+
+fn copy_fixtures_excluding(from: str, to: str) {
+    let _ = fs.create_dir_all(to)
+    match fs.walk(from) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let rel = entry.replace("\\", "/")
+                let mut first = rel.clone()
+                match rel.find('/') {
+                    Option.Some(at) => { first = rel.get(0, at).unwrap().to_string() }
+                    Option.None => {}
+                }
+                if first.as_str() == "runner" || first.as_str() == "vectors" {
+                    continue
+                }
+                let src = join_path(from, rel.as_str())
+                if is_file(src.as_str()) {
+                    let dst = join_path(to, rel.as_str())
+                    let parent = match dst.rfind('/') {
+                        Option.Some(at) => dst.get(0, at).unwrap().to_string(),
+                        Option.None => String.new(),
+                    }
+                    if parent.len() > 0 {
+                        let _ = fs.create_dir_all(parent.as_str())
+                    }
+                    let _ = fs.copy_file(src.as_str(), dst.as_str())
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+}
+
+fn compress_run_mode(
+    checker: &mut Checker,
+    binary: str,
+    mode: str,
+    minimum: i64,
+    extra: &List<String>,
+    fixtures: str,
+    app: str,
+    envs: &List<String>,
+): List<String> {
+    let mut margs = List<String>.from([mode.to_string(), fixtures.to_string()])
+    for e in extra.iter() {
+        margs.push(e.clone())
+    }
+    let result = run_command(binary, &margs, app, envs, "", 1800)
+    let report_text = strip_cr(result.stdout.as_str()).trim().to_string()
+    let mut report = List<String>.new()
+    if report_text.len() > 0 {
+        report = text_lines(report_text.as_str())
+    }
+    checker.check(
+        result.code == Option.Some(0),
+        format(
+            "`cmpkat {}` ended with status {}: {}",
+            mode,
+            code29(result.code),
+            head_text(strip_cr(result.stderr.as_str()).as_str(), 300),
+        ).as_str(),
+    )
+    let last = if report.is_empty() { String.new() } else { report[report.len() - 1].clone() }
+    let mut cases_found: i64 = -1
+    if last.starts_with("cases=") && last.ends_with(" failures=0") {
+        let digits = last.get(6, last.len() - " failures=0".len()).unwrap().to_string()
+        let mut value: i64 = 0
+        let mut all_digits = digits.len() > 0
+        for b in digits.bytes() {
+            if b >= 48 && b <= 57 {
+                value = value * 10 + (b as i64) - 48
+            } else {
+                all_digits = false
+            }
+        }
+        if all_digits {
+            cases_found = value
+        }
+    }
+    if cases_found < 0 {
+        let mut shown = List<String>.new()
+        for line in report.iter() {
+            if line.contains("FAIL") && shown.len() < 8 {
+                shown.push(line.clone())
+            }
+        }
+        if shown.is_empty() && !report.is_empty() {
+            shown.push(report[report.len() - 1].clone())
+        }
+        checker.problems.push(format("cmpkat {}: {}", mode, py_list29(&shown)))
+        checker.bump()
+    } else {
+        checker.bump()
+        checker.check(
+            cases_found >= minimum,
+            format("cmpkat {} ran only {} cases (want at least {})", mode, cases_found, minimum).as_str(),
+        )
+    }
+    let mut passed_names = List<String>.new()
+    for line in report.iter() {
+        if line.ends_with(": ok") {
+            passed_names.push(line.get(0, line.len() - 4).unwrap().to_string())
+        }
+    }
+    passed_names
+}
+
+// ---- check_compress -------------------------------------------------------------------------------
+
+fn python_binary29(): String {
+    let p3 = which("python3")
+    if p3.len() > 0 {
+        return p3
+    }
+    which("python")
+}
+
+/// `check_compress` (issue #265): the compress package, its vectors, and the reference decoders. The
+/// independent reference decoders are Python's standard library (gzip/zlib/bz2) plus whatever optional
+/// modules this host has, invoked as an external oracle (`programs/compress_ref.txt`) the way the x509
+/// check invokes OpenSSL; the fixture-regeneration oracle (`programs/compress_gen.txt` `--check`)
+/// likewise runs with the host Python, as with the math/bignum/archive regenerate halves.
+fn check_compress(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit29(root.as_str())
+    let fixtures = format("{}/tests/compress", root)
+    let packages = format("{}/packages", root)
+    let package_dir = format("{}/packages/compress", root)
+    let mut checker = Checker.new()
+
+    let manifest_text = read_text(format("{}/carrot.toml", package_dir).as_str())
+    let (name_ok, version_ok) = name_version_ok(manifest_text.as_str(), "compress")
+    checker.check(name_ok, "packages/compress does not declare `name = \"compress\"`")
+    checker.check(version_ok, "packages/compress has no version")
+    for module in [
+        "compress.ct",
+        "errors.ct",
+        "stream.ct",
+        "checksum.ct",
+        "inflate.ct",
+        "deflater.ct",
+        "deflate.ct",
+        "deflate64.ct",
+        "zlib.ct",
+        "gzip.ct",
+        "zstd.ct",
+        "zstd_dec.ct",
+        "zstd_enc.ct",
+        "lz4.ct",
+        "snappy.ct",
+        "brotli.ct",
+        "lzma.ct",
+        "lzma_dec.ct",
+        "xz.ct",
+        "bcj.ct",
+        "bzip2.ct",
+        "bzip2_dec.ct",
+        "bzip2_enc.ct",
+        "lzw.ct",
+    ] {
+        checker.check(
+            is_file(format("{}/src/{}", package_dir, module).as_str()),
+            format("packages/compress has no src/{}", module).as_str(),
+        )
+    }
+    let readme_path = format("{}/README.md", package_dir)
+    checker.check(
+        is_file(readme_path.as_str()) && read_text(readme_path.as_str()).contains("use compress"),
+        "packages/compress/README.md is missing or does not show `use compress`",
+    )
+
+    let python = python_binary29()
+    if python.len() > 0 {
+        let holder = temp_dir()
+        let script_path = format("{}/compress_gen.py", holder.path().to_string())
+        let snippet: str = embed("programs/compress_gen.txt")
+        write_text(script_path.as_str(), snippet)
+        let regenerated = run_command(
+            python.as_str(),
+            &List<String>.from([script_path, fixtures.clone(), "--check".to_string()]),
+            root.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        checker.check(
+            regenerated.code == Option.Some(0),
+            format(
+                "tests/compress fixtures are out of date: {}",
+                head_text(strip_cr(regenerated.stdout.as_str()).trim().as_str(), 300),
+            ).as_str(),
+        )
+    } else {
+        checker.check(
+            false,
+            "tests/compress fixtures are out of date: no python3 on PATH to run compress_gen.py --check",
+        )
+    }
+
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let official = format("{}/packages", work_path)
+    copy_library(packages.as_str(), official.as_str())
+    let envs = List<String>.from([format("CARROT_HOME={}/home", work_path), format("CARROT_PACKAGES={}", official)])
+    let run_in = |directory: &String, args: &List<String>| run_command(
+        carrot.as_str(),
+        args,
+        directory.as_str(),
+        &envs,
+        "",
+        1800,
+    )
+    let err_of = |result: &ProcOut| strip_cr(result.stderr.as_str())
+
+    let compress_dir = format("{}/compress", official)
+    let tested = run_in(&compress_dir, &List<String>.from(["test".to_string(), ".".to_string()]))
+    let (found, passed_count, failed_count) = last_test_result29(strip_cr(tested.stdout.as_str()).as_str())
+    checker.check(
+        tested.code == Option.Some(0) && found && failed_count == 0,
+        format(
+            "`carrot test packages/compress` failed: {}",
+            tail_text(strip_cr(tested.stdout.as_str()).as_str(), 1500),
+        ).as_str(),
+    )
+    let summary_shown = if found { format("[({}, {})]", passed_count, failed_count) } else { "[]".to_string() }
+    checker.check(
+        found && passed_count >= 90,
+        format("`carrot test packages/compress` ran too few tests: {}", summary_shown).as_str(),
+    )
+
+    let app = format("{}/app", work_path)
+    write_text(format("{}/carrot.toml", app).as_str(), "[package]\nname = \"cmpkat\"\nversion = \"0.1.0\"\n")
+    write_text(
+        format("{}/src/main.ct", app).as_str(),
+        read_text(format("{}/runner/src/main.ct", fixtures).as_str()).as_str(),
+    )
+    let built = run_in(&app, &List<String>.from(["build".to_string(), ".".to_string(), "--release".to_string()]))
+    checker.check(
+        built.code == Option.Some(0),
+        format(
+            "the compress package or its runner did not build: {}",
+            head_text(err_of(&built).as_str(), 800),
+        ).as_str(),
+    )
+    let mut binary = executable_in29(app.as_str(), "cmpkat")
+    if !is_file(binary.as_str()) {
+        binary = executable_in29(format("{}/target/release", app).as_str(), "cmpkat")
+    }
+    checker.check(is_file(binary.as_str()), "`carrot build . --release` did not produce the runner")
+
+    if is_file(binary.as_str()) {
+        let passed_kat = compress_run_mode(
+            &mut checker,
+            binary.as_str(),
+            "kat",
+            500,
+            &List<String>.new(),
+            fixtures.as_str(),
+            app.as_str(),
+            &envs,
+        )
+        for line in text_lines(read_text(format("{}/vectors.txt", fixtures).as_str()).as_str()).iter() {
+            if line.len() > 0 && !line.starts_with("#") {
+                let name = match line.find('|') {
+                    Option.Some(at) => line.get(0, at).unwrap().to_string(),
+                    Option.None => line.clone(),
+                }
+                checker.check(passed_kat.contains(&name), format("vector `{}` did not pass", name).as_str())
+            }
+        }
+        let passed_sums = compress_run_mode(
+            &mut checker,
+            binary.as_str(),
+            "checksums",
+            50,
+            &List<String>.new(),
+            fixtures.as_str(),
+            app.as_str(),
+            &envs,
+        )
+        for line in text_lines(read_text(format("{}/checksums.kat", fixtures).as_str()).as_str()).iter() {
+            if line.len() > 0 {
+                let name = match line.find('|') {
+                    Option.Some(at) => line.get(0, at).unwrap().to_string(),
+                    Option.None => line.clone(),
+                }
+                checker.check(passed_sums.contains(&name), format("checksum `{}` did not pass", name).as_str())
+            }
+        }
+
+        let written = format("{}/written", work_path)
+        let _ = fs.create_dir_all(written.as_str())
+        let _ = compress_run_mode(
+            &mut checker,
+            binary.as_str(),
+            "roundtrip",
+            300,
+            &List<String>.from([written.clone()]),
+            fixtures.as_str(),
+            app.as_str(),
+            &envs,
+        )
+        let mut read_count: i64 = 0
+        let mut unread_codecs = List<String>.new()
+        let ref_script: str = embed("programs/compress_ref.txt")
+        let ref_path = format("{}/compress_ref.py", work_path)
+        write_text(ref_path.as_str(), ref_script)
+        let known_codecs = [
+            "gzip",
+            "zlib",
+            "deflate",
+            "bzip2",
+            "zstd",
+            "lz4",
+            "lz4block",
+            "snappy",
+            "snappyframed",
+            "lzw",
+        ]
+        let mut written_names = List<String>.new()
+        match fs.read_dir(written.as_str()) {
+            Result.Ok(entries) => {
+                for entry in entries.iter() {
+                    let entry_name = entry.replace("\\", "/")
+                    if is_file(format("{}/{}", written, entry_name).as_str()) {
+                        written_names.push(entry_name)
+                    }
+                }
+            }
+            Result.Err(_) => {}
+        }
+        written_names.sort()
+        let mut job_names = List<String>.new()
+        let mut job_codecs = List<String>.new()
+        let mut job_stems = List<String>.new()
+        let mut job_packed = List<String>.new()
+        let mut job_outs = List<String>.new()
+        let mut job_sizes = List<String>.new()
+        for path_name in written_names.iter() {
+            let dot = match path_name.find('.') {
+                Option.Some(at) => at,
+                Option.None => continue,
+            }
+            let stem = path_name.get(0, dot).unwrap().to_string()
+            let rest = path_name.get(dot + 1, path_name.len()).unwrap().to_string()
+            let codec = match rest.find('-') {
+                Option.Some(at) => rest.get(0, at).unwrap().to_string(),
+                Option.None => rest,
+            }
+            let mut known_codec = false
+            for k in known_codecs {
+                if codec.as_str() == k {
+                    known_codec = true
+                }
+            }
+            if !known_codec || python.len() == 0 {
+                if !unread_codecs.contains(&codec) {
+                    unread_codecs.push(codec.clone())
+                }
+                continue
+            }
+            job_names.push(path_name.clone())
+            job_codecs.push(codec)
+            job_stems.push(stem.clone())
+            job_packed.push(format("{}/{}", written, path_name))
+            job_outs.push(format("{}/decoded_{}.bin", work_path, job_names.len() - 1))
+            let input_size = match fs.metadata(format("{}/inputs/{}.bin", fixtures, stem).as_str()) {
+                Result.Ok(m) => format("{}", m.size),
+                Result.Err(_) => "0".to_string(),
+            }
+            job_sizes.push(input_size)
+        }
+        if python.len() > 0 && !job_names.is_empty() {
+            let jobs_path = format("{}/ref_jobs.tsv", work_path)
+            let results_path = format("{}/ref_results.tsv", work_path)
+            let mut jobs_text = String.new()
+            let mut ji: usize = 0
+            while ji < job_names.len() {
+                jobs_text.push_str(
+                    format(
+                        "{}\t{}\t{}\t{}\n",
+                        job_codecs[ji],
+                        job_packed[ji],
+                        job_outs[ji],
+                        job_sizes[ji],
+                    ).as_str(),
+                )
+                ji = ji + 1
+            }
+            write_text(jobs_path.as_str(), jobs_text.as_str())
+            let ref_run = run_command(
+                python.as_str(),
+                &List<String>.from([ref_path, jobs_path, results_path.clone()]),
+                written.as_str(),
+                &List<String>.new(),
+                "",
+                1800,
+            )
+            let _ = ref_run
+            let result_lines = text_lines(read_text(results_path.as_str()).as_str())
+            let mut ri: usize = 0
+            while ri < job_names.len() && ri < result_lines.len() {
+                let fields = {
+                    let mut fl = List<String>.new()
+                    for part in result_lines[ri].split("\t") {
+                        fl.push(part.to_string())
+                    }
+                    fl
+                }
+                let codec = job_codecs[ri].clone()
+                let status = if fields.len() > 1 { fields[1].clone() } else { String.new() }
+                if status.as_str() == "3" {
+                    if !unread_codecs.contains(&codec) {
+                        unread_codecs.push(codec.clone())
+                    }
+                } else {
+                    read_count = read_count + 1
+                    if status.as_str() == "0" {
+                        let got = read_bytes(job_outs[ri].as_str())
+                        let data = read_bytes(format("{}/inputs/{}.bin", fixtures, job_stems[ri]).as_str())
+                        if got != data {
+                            let shown_len = if got.len() > 100 { 100 as usize } else { got.len() }
+                            let shown = String.from_utf8_lossy(got.as_slice()[0..shown_len])
+                            checker.check(
+                                false,
+                                format(
+                                    "the reference {} decoder does not read {} back to the input ({})",
+                                    codec,
+                                    job_names[ri],
+                                    shown,
+                                ).as_str(),
+                            )
+                        } else {
+                            checker.bump()
+                        }
+                    } else {
+                        let detail = if fields.len() > 2 { fields[2].clone() } else { String.new() }
+                        checker.check(
+                            false,
+                            format(
+                                "the reference {} decoder does not read {} back to the input ({})",
+                                codec,
+                                job_names[ri],
+                                head_text(detail.as_str(), 100),
+                            ).as_str(),
+                        )
+                    }
+                }
+                ri = ri + 1
+            }
+        }
+        checker.check(
+            read_count >= 150,
+            format("the reference decoders read only {} of the encoders' outputs", read_count).as_str(),
+        )
+        unread_codecs.sort()
+        println(
+            "reference decoders read {} outputs; no reference decoder here for: {}",
+            read_count,
+            if unread_codecs.is_empty() { "none".to_string() } else { unread_codecs.join(", ") },
+        )
+
+        let good = read_bytes(format("{}/vectors/text.gz9", fixtures).as_str())
+        let mut damaged = good
+        if damaged.len() >= 6 {
+            let at = damaged.len() - 6
+            damaged[at] = damaged[at] ^ 1
+        }
+        let damaged_path = format("{}/damaged.gz", work_path)
+        write_bytes(damaged_path.as_str(), damaged.as_slice())
+        let refused = run_command(
+            binary.as_str(),
+            &List<String>.from(
+                ["decode".to_string(), "gzip".to_string(), damaged_path, format("{}/out.bin", work_path)],
+            ),
+            app.as_str(),
+            &envs,
+            "",
+            1800,
+        )
+        checker.check(
+            refused.code == Option.Some(1) && strip_cr(refused.stdout.as_str()).contains("checksum"),
+            "a gzip file with a wrong CRC-32 was not refused",
+        )
+        let wrong = format("{}/wrong", work_path)
+        copy_fixtures_excluding(fixtures.as_str(), wrong.as_str())
+        let kat_lines = text_lines(read_text(format("{}/checksums.kat", wrong).as_str()).as_str())
+        if !kat_lines.is_empty() {
+            let fields = {
+                let mut fs_list = List<String>.new()
+                for part in kat_lines[0].split("|") {
+                    fs_list.push(part.to_string())
+                }
+                fs_list
+            }
+            if fields.len() >= 4 {
+                let answer = fields[3].clone()
+                let flipped = if answer.starts_with("0") {
+                    format("1{}", answer.get(1, answer.len()).unwrap())
+                } else {
+                    format("0{}", answer.get(1, answer.len()).unwrap())
+                }
+                let mut new_lines = List<String>.new()
+                new_lines.push(format("{}|{}|{}|{}", fields[0], fields[1], fields[2], flipped))
+                let mut li: usize = 1
+                while li < kat_lines.len() {
+                    new_lines.push(kat_lines[li].clone())
+                    li = li + 1
+                }
+                write_text(format("{}/checksums.kat", wrong).as_str(), format("{}\n", new_lines.join("\n")).as_str())
+            }
+        }
+        let noticed = run_command(
+            binary.as_str(),
+            &List<String>.from(["checksums".to_string(), wrong]),
+            app.as_str(),
+            &envs,
+            "",
+            1800,
+        )
+        checker.check(strip_cr(noticed.stdout.as_str()).contains("FAIL"), "the runner did not report a wrong checksum")
+    }
+
+    let lock = read_text(format("{}/carrot.lock", app).as_str())
+    checker.check(lock.contains("source = \"official\""), "carrot.lock does not record the official source")
+    checker.check(
+        lock.contains(format("checksum = \"{}\"", tree_checksum(format("{}/compress", official).as_str())).as_str()),
+        "carrot.lock does not pin the compress package's files",
+    )
+    let locked = run_in(
+        &app,
+        &List<String>.from(["build".to_string(), ".".to_string(), "--release".to_string(), "--locked".to_string()]),
+    )
+    checker.check(
+        locked.code == Option.Some(0),
+        format("`--locked` rejected the fresh lockfile: {}", head_text(err_of(&locked).as_str(), 300)).as_str(),
+    )
+    let module_path = format("{}/compress/src/compress.ct", official)
+    write_text(module_path.as_str(), format("{}\n// changed\n", read_text(module_path.as_str())).as_str())
+    let changed = run_in(
+        &app,
+        &List<String>.from(["build".to_string(), ".".to_string(), "--release".to_string(), "--locked".to_string()]),
+    )
+    checker.check(
+        changed.code == Option.Some(1),
+        format("`--locked` accepted a changed compress package (status {})", code29(changed.code)).as_str(),
+    )
+    checker.check(
+        err_of(&changed).contains("`compress` is an official package whose files are not the ones carrot.lock pinned"),
+        format("`--locked` did not name the changed package: {}", head_text(err_of(&changed).as_str(), 400)).as_str(),
+    )
+
+    println("Checked the compress package ({} checks)", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+// ---- check_linker ---------------------------------------------------------------------------------
+
+fn linker_recorded(checker: &mut Checker, log: str, expected: str, label: str) {
+    let lines = if is_file(log.as_str()) { text_lines(read_text(log.as_str()).as_str()) } else { List<String>.new() }
+    let mut fuses = List<String>.new()
+    for line in lines.iter() {
+        if line.starts_with("-fuse-ld=") {
+            fuses.push(line.clone())
+        }
+    }
+    if expected.len() == 0 {
+        checker.check(
+            fuses.is_empty(),
+            format("{}: unexpected `-fuse-ld` in the compiler's arguments: {:?}", label, fuses).as_str(),
+        )
+    } else {
+        checker.check(
+            fuses.len() == 1 && fuses[0].as_str() == expected.as_str(),
+            format("{}: expected `{}`, the compiler got {:?}", label, expected, fuses).as_str(),
+        )
+        let mut first_lines = List<String>.new()
+        for line in lines.iter() {
+            if first_lines.len() < 3 {
+                first_lines.push(line.clone())
+            }
+        }
+        checker.check(
+            !lines.is_empty() && lines[0].as_str() == expected.as_str(),
+            format("{}: `{}` is not the first argument: {:?}", label, expected, first_lines).as_str(),
+        )
+    }
+}
+
+fn linker_script(path: str, text: str) {
+    write_text(path, text)
+    if platform_name().as_str() != "windows" {
+        let _ = run_command(
+            "chmod",
+            &List<String>.from(["755".to_string(), path.to_string()]),
+            "",
+            &List<String>.new(),
+            "",
+            1800,
+        )
+    }
+}
+
+fn linker_compiler(): String {
+    match env.get("CARROT_CC") {
+        Option.Some(v) => {
+            if v.len() > 0 {
+                return v
+            }
+        }
+        Option.None => {}
+    }
+    for name in ["cc", "clang", "gcc"] {
+        let found = which(name)
+        if found.len() > 0 {
+            return found
+        }
+    }
+    String.new()
+}
+
+fn linker_builds_and_runs(
+    checker: &mut Checker,
+    carrot: str,
+    work: str,
+    args: &List<String>,
+    envs: &List<String>,
+    removals: &List<String>,
+    label: str,
+) {
+    let exe_name = if platform_name().as_str() == "windows" { "hello.exe" } else { "hello" }
+    let exe = format("{}/{}", work, exe_name)
+    if is_file(exe.as_str()) {
+        let _ = fs.remove_file(exe.as_str())
+    }
+    let result = run_command_r(carrot, args, work, envs, removals, "", 1800)
+    checker.check(
+        result.code == Option.Some(0),
+        format(
+            "{}: the build failed ({}): {}",
+            label,
+            code29(result.code),
+            head_text(strip_cr(result.stderr.as_str()).as_str(), 500),
+        ).as_str(),
+    )
+    if result.code != Option.Some(0) {
+        return
+    }
+    checker.check(is_file(exe.as_str()), format("{}: the build wrote no executable", label).as_str())
+    if !is_file(exe.as_str()) {
+        return
+    }
+    let ran = run_command(exe.as_str(), &List<String>.new(), work, envs, "", 1800)
+    checker.check(ran.code == Option.Some(0), format("{}: the program exited {}", label, code29(ran.code)).as_str())
+    checker.check(
+        strip_cr(ran.stdout.as_str()).as_str() == "linker ok\n",
+        format("{}: the program's output differs", label).as_str(),
+    )
+}
+
+fn linker_unix_cases(
+    checker: &mut Checker,
+    carrot: str,
+    work: str,
+    platform: str,
+    bin_dir: str,
+    wrapper: str,
+    cc_log: str,
+    linker_log: str,
+    host_path: str,
+    real_ld: str,
+) {
+    let ld_cc_removals = List<String>.from(["CARROT_LD".to_string(), "CARROT_CC".to_string()])
+    let unix_build = |extra: &List<String>, expected: str, label: str, checker: &mut Checker| {
+        if is_file(cc_log.as_str()) {
+            let _ = fs.remove_file(cc_log.as_str())
+        }
+        if is_file(linker_log.as_str()) {
+            let _ = fs.remove_file(linker_log.as_str())
+        }
+        let mut envs = List<String>.from([format("CARROT_CC={}", wrapper)])
+        for e in extra.iter() {
+            envs.push(e.clone())
+        }
+        envs.push(format("PATH={}", host_path))
+        let exe = format("{}/hello", work)
+        if is_file(exe.as_str()) {
+            let _ = fs.remove_file(exe.as_str())
+        }
+        let result = run_command_r(
+            carrot,
+            &List<String>.from(["build".to_string(), "hello.ct".to_string()]),
+            work,
+            &envs,
+            &ld_cc_removals,
+            "",
+            1800,
+        )
+        checker.check(
+            result.code == Option.Some(0),
+            format(
+                "{}: the build failed ({}): {}",
+                label,
+                code29(result.code),
+                head_text(strip_cr(result.stderr.as_str()).as_str(), 500),
+            ).as_str(),
+        )
+        if result.code == Option.Some(0) {
+            checker.check(is_file(exe.as_str()), format("{}: the build wrote no executable", label).as_str())
+            if is_file(exe.as_str()) {
+                let ran = run_command(exe.as_str(), &List<String>.new(), work, &envs, "", 1800)
+                checker.check(
+                    ran.code == Option.Some(0),
+                    format("{}: the program exited {}", label, code29(ran.code)).as_str(),
+                )
+                checker.check(
+                    strip_cr(ran.stdout.as_str()).as_str() == "linker ok\n",
+                    format("{}: the program's output differs", label).as_str(),
+                )
+            }
+        }
+        linker_recorded(checker, cc_log, expected, label)
+        if is_file(linker_log.as_str()) {
+            read_text(linker_log.as_str())
+        } else {
+            String.new()
+        }
+    }
+
+    for name in ["ld.mold", "ld.lld"] {
+        let _ = fs.remove_file(format("{}/{}", bin_dir, name).as_str())
+    }
+    let _ = unix_build(&List<String>.new(), "", "no fast linker", checker)
+    for name in ["ld.mold", "ld.lld"] {
+        linker_script(
+            format("{}/{}", bin_dir, name).as_str(),
+            format(
+                "#!/bin/sh\nprintf \"%s\\n\" \"{}\" >> \"{}\"\nexec \"{}\" \"$@\"\n",
+                name,
+                linker_log,
+                real_ld,
+            ).as_str(),
+        )
+    }
+    let expected_both = if platform.as_str() == "linux" { "-fuse-ld=mold" } else { "" }
+    let ran_linkers = unix_build(&List<String>.new(), expected_both, "both installed", checker)
+    if platform.as_str() == "linux" {
+        checker.check(ran_linkers.contains("ld.mold"), "the automatic choice did not run ld.mold")
+    }
+    let _ = fs.remove_file(format("{}/ld.mold", bin_dir).as_str())
+    let expected_lld = if platform.as_str() == "linux" { "-fuse-ld=lld" } else { "" }
+    let _ = unix_build(&List<String>.new(), expected_lld, "lld installed", checker)
+    if platform.as_str() == "linux" {
+        linker_script(format("{}/ld.mold", bin_dir).as_str(), "#!/bin/sh\nexit 1\n")
+        let envs = List<String>.from([format("CARROT_CC={}", wrapper), format("PATH={}", host_path)])
+        let broken = run_command_r(
+            carrot,
+            &List<String>.from(["build".to_string(), "hello.ct".to_string()]),
+            work,
+            &envs,
+            &ld_cc_removals,
+            "",
+            1800,
+        )
+        let text = strip_cr(broken.stderr.as_str())
+        checker.check(
+            broken.code == Option.Some(2),
+            format("a broken automatic linker exited {}, expected 2", code29(broken.code)).as_str(),
+        )
+        checker.check(
+            text.contains("`mold` linker was selected automatically") && text.contains("CARROT_LD=platform"),
+            format(
+                "a broken automatic linker does not say how to change it: {}",
+                head_text(text.as_str(), 500),
+            ).as_str(),
+        )
+    }
+    linker_script(
+        format("{}/ld.mold", bin_dir).as_str(),
+        format("#!/bin/sh\nprintf \"%s\\n\" \"ld.mold\" >> \"{}\"\nexec \"{}\" \"$@\"\n", linker_log, real_ld).as_str(),
+    )
+    let _ = unix_build(&List<String>.from(["CARROT_LD=lld".to_string()]), "-fuse-ld=lld", "CARROT_LD=lld", checker)
+    if platform.as_str() == "linux" {
+        let _ = unix_build(
+            &List<String>.from(["CARROT_LD=mold".to_string()]),
+            "-fuse-ld=mold",
+            "CARROT_LD=mold",
+            checker,
+        )
+    }
+    let _ = unix_build(&List<String>.from(["CARROT_LD=platform".to_string()]), "", "CARROT_LD=platform", checker)
+    let _ = unix_build(&List<String>.from(["CARROT_LD=default".to_string()]), "", "CARROT_LD=default", checker)
+
+    let envs2 = List<String>.from(
+        [format("CARROT_CC={}", wrapper), "CARROT_LD=carrot-no-such-linker".to_string(), format("PATH={}", host_path)],
+    )
+    let result = run_command_r(
+        carrot,
+        &List<String>.from(["build".to_string(), "hello.ct".to_string()]),
+        work,
+        &envs2,
+        &ld_cc_removals,
+        "",
+        1800,
+    )
+    let text2 = strip_cr(result.stderr.as_str())
+    checker.check(
+        result.code == Option.Some(2),
+        format("a missing CARROT_LD linker exited {}, expected 2", code29(result.code)).as_str(),
+    )
+    checker.check(
+        text2.contains("linking failed"),
+        format("a missing CARROT_LD linker is not a link failure: {}", head_text(text2.as_str(), 400)).as_str(),
+    )
+    checker.check(
+        text2.contains("CARROT_LD selected the `carrot-no-such-linker` linker"),
+        format("the link failure does not name CARROT_LD: {}", head_text(text2.as_str(), 600)).as_str(),
+    )
+}
+
+/// `check_linker` (issue #335): the `CARROT_LD` linker choice, observed through a compiler wrapper.
+// mold cannot read LLVM bitcode, so `--lto` with mold is refused before anything is linked.
+fn check_linker(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit29(root.as_str())
+    let mut checker = Checker.new()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let platform = platform_name()
+
+    let mut hello_text = String.from("fn main() ")
+    hello_text.push('{')
+    hello_text.push_str("\n    println(\"linker ok\")\n")
+    hello_text.push('}')
+    hello_text.push_str("\n")
+    write_text(format("{}/hello.ct", work_path).as_str(), hello_text.as_str())
+
+    let ld_cc_removals = List<String>.from(["CARROT_LD".to_string(), "CARROT_CC".to_string()])
+    let base_envs = |extra: &List<String>, path_override: str| {
+        let mut envs = List<String>.new()
+        for e in extra.iter() {
+            envs.push(e.clone())
+        }
+        if path_override.len() > 0 {
+            envs.push(format("PATH={}", path_override))
+        }
+        envs
+    }
+    let build_with = |args: &List<String>, envs: &List<String>| run_command_r(
+        carrot.as_str(),
+        args,
+        work_path.as_str(),
+        envs,
+        &ld_cc_removals,
+        "",
+        1800,
+    )
+
+    if platform.as_str() == "windows" {
+        let no_envs = List<String>.new()
+        linker_builds_and_runs(
+            &mut checker,
+            carrot.as_str(),
+            work_path.as_str(),
+            &List<String>.from(["build".to_string(), "hello.ct".to_string()]),
+            &base_envs(&no_envs, ""),
+            &ld_cc_removals,
+            "windows default",
+        )
+        linker_builds_and_runs(
+            &mut checker,
+            carrot.as_str(),
+            work_path.as_str(),
+            &List<String>.from(["build".to_string(), "hello.ct".to_string()]),
+            &base_envs(&List<String>.from(["CARROT_LD=platform".to_string()]), ""),
+            &ld_cc_removals,
+            "CARROT_LD=platform",
+        )
+        linker_builds_and_runs(
+            &mut checker,
+            carrot.as_str(),
+            work_path.as_str(),
+            &List<String>.from(["build".to_string(), "hello.ct".to_string()]),
+            &base_envs(&List<String>.from(["CARROT_LD=link".to_string()]), ""),
+            &ld_cc_removals,
+            "CARROT_LD=link",
+        )
+        linker_builds_and_runs(
+            &mut checker,
+            carrot.as_str(),
+            work_path.as_str(),
+            &List<String>.from(["build".to_string(), "hello.ct".to_string()]),
+            &base_envs(&List<String>.from(["CARROT_LD=".to_string()]), ""),
+            &ld_cc_removals,
+            "CARROT_LD empty",
+        )
+        for value in ["mold", "lld", "/usr/bin/ld.lld"] {
+            let result = build_with(
+                &List<String>.from(["build".to_string(), "hello.ct".to_string()]),
+                &base_envs(&List<String>.from([format("CARROT_LD={}", value)]), ""),
+            )
+            let text = strip_cr(result.stderr.as_str())
+            checker.check(
+                result.code == Option.Some(2),
+                format("CARROT_LD={} with an MSVC driver exited {}, expected 2", value, code29(result.code)).as_str(),
+            )
+            checker.check(
+                text.contains("CARROT_LD") && text.contains(value),
+                format("CARROT_LD={} is not named in the error: {}", value, head_text(text.as_str(), 400)).as_str(),
+            )
+            checker.check(
+                text.contains("link.exe"),
+                format(
+                    "CARROT_LD={} does not say link.exe is the MSVC linker: {}",
+                    value,
+                    head_text(text.as_str(), 400),
+                ).as_str(),
+            )
+        }
+    } else {
+        let real_cc = linker_compiler()
+        let real_ld = which("ld")
+        let real_as = which("as")
+        if real_cc.len() > 0 && real_ld.len() > 0 && real_as.len() > 0 {
+            let bin_dir = format("{}/bin", work_path)
+            let _ = fs.create_dir_all(bin_dir.as_str())
+            for tool in [real_ld.clone(), real_as] {
+                let normalized = tool.replace("\\", "/")
+                let tool_name = match normalized.rfind('/') {
+                    Option.Some(at) => normalized.get(at + 1, normalized.len()).unwrap().to_string(),
+                    Option.None => normalized,
+                }
+                let _ = run_command(
+                    "ln",
+                    &List<String>.from(["-s".to_string(), tool.clone(), format("{}/{}", bin_dir, tool_name)]),
+                    work_path.as_str(),
+                    &List<String>.new(),
+                    "",
+                    1800,
+                )
+            }
+            let linker_log = format("{}/linkers.txt", work_path)
+            for name in ["ld.mold", "ld.lld", "ld64.lld"] {
+                linker_script(
+                    format("{}/{}", bin_dir, name).as_str(),
+                    format(
+                        "#!/bin/sh\nprintf \"%s\\n\" \"{}\" >> \"{}\"\nexec \"{}\" \"$@\"\n",
+                        name,
+                        linker_log,
+                        real_ld,
+                    ).as_str(),
+                )
+            }
+            let wrapper = format("{}/cc-wrapper", work_path)
+            let cc_log = format("{}/cc-arguments.txt", work_path)
+            linker_script(
+                wrapper.as_str(),
+                format("#!/bin/sh\nprintf \"%s\\n\" \"$@\" >> \"{}\"\nexec \"{}\" \"$@\"\n", cc_log, real_cc).as_str(),
+            )
+            let host_path = if platform.as_str() == "linux" {
+                bin_dir.clone()
+            } else {
+                format("{}:/usr/bin:/bin", bin_dir)
+            }
+            linker_unix_cases(
+                &mut checker,
+                carrot.as_str(),
+                work_path.as_str(),
+                platform.as_str(),
+                bin_dir.as_str(),
+                wrapper.as_str(),
+                cc_log.as_str(),
+                linker_log.as_str(),
+                host_path.as_str(),
+                real_ld.as_str(),
+            )
+        } else {
+            println("skipping the compiler-wrapper checks: no cc, ld, and as found")
+        }
+
+        let result = build_with(
+            &List<String>.from(["build".to_string(), "hello.ct".to_string(), "--lto".to_string()]),
+            &base_envs(&List<String>.from(["CARROT_LD=mold".to_string()]), ""),
+        )
+        let text = strip_cr(result.stderr.as_str())
+        checker.check(
+            result.code == Option.Some(2),
+            format("`--lto` with CARROT_LD=mold exited {}, expected 2", code29(result.code)).as_str(),
+        )
+        checker.check(
+            text.contains("mold") && text.contains("--lto"),
+            format("the mold refusal does not explain itself: {}", head_text(text.as_str(), 400)).as_str(),
+        )
+
+        if platform.as_str() == "linux" {
+            let result2 = build_with(
+                &List<String>.from(["build".to_string(), "hello.ct".to_string(), "--sanitize=address".to_string()]),
+                &base_envs(&List<String>.from(["CARROT_LD=lld".to_string()]), ""),
+            )
+            let text2 = strip_cr(result2.stderr.as_str())
+            checker.check(
+                result2.code == Option.Some(2),
+                format("CARROT_LD=lld with --sanitize=address exited {}, expected 2", code29(result2.code)).as_str(),
+            )
+            checker.check(
+                text2.contains("CARROT_LD") && text2.contains("lld"),
+                format("the sanitizer refusal does not name CARROT_LD: {}", head_text(text2.as_str(), 400)).as_str(),
+            )
+            checker.check(
+                text2.contains(".ctors"),
+                format("the sanitizer refusal does not explain itself: {}", head_text(text2.as_str(), 500)).as_str(),
+            )
+            let result3 = build_with(
+                &List<String>.from(["build".to_string(), "hello.ct".to_string(), "--sanitize=address".to_string()]),
+                &base_envs(&List<String>.from(["CARROT_LD=platform".to_string()]), ""),
+            )
+            checker.check(
+                !strip_cr(result3.stderr.as_str()).contains("CARROT_LD"),
+                "CARROT_LD=platform was refused for a sanitizer build",
+            )
+            if which("clang-21").len() > 0 || which("clang").len() > 0 {
+                let only_mold = format("{}/mold-only", work_path)
+                let _ = fs.create_dir_all(only_mold.as_str())
+                linker_script(format("{}/ld.mold", only_mold).as_str(), "#!/bin/sh\nexit 1\n")
+                let parent_path = match env.get("PATH") {
+                    Option.Some(v) => v,
+                    Option.None => String.new(),
+                }
+                let path_value = format("{}:{}", only_mold, parent_path)
+                let result4 = build_with(
+                    &List<String>.from(["build".to_string(), "hello.ct".to_string(), "--sanitize=address".to_string()]),
+                    &base_envs(&List<String>.new(), path_value.as_str()),
+                )
+                checker.check(
+                    result4.code == Option.Some(0),
+                    format(
+                        "a sanitizer build picked up ld.mold: {}",
+                        head_text(strip_cr(result4.stderr.as_str()).as_str(), 500),
+                    ).as_str(),
+                )
+            }
+        }
+    }
+
+    if platform.as_str() == "linux" {
+        let mut installed = List<String>.new()
+        for name in ["mold", "lld"] {
+            if which(format("ld.{}", name).as_str()).len() > 0 {
+                installed.push(name.to_string())
+            }
+        }
+        if !installed.is_empty() {
+            let choice0 = installed[0].clone()
+            let mut summary_parts = List<String>.new()
+            for choice in ["platform", choice0.as_str()] {
+                let mut durations = List<f64>.new()
+                let mut ti: usize = 0
+                while ti < 3 {
+                    let started = Instant.now()
+                    let result = build_with(
+                        &List<String>.from(
+                            ["build".to_string(), "hello.ct".to_string(), "-o".to_string(), format("timed-{}", choice)],
+                        ),
+                        &base_envs(&List<String>.from([format("CARROT_LD={}", choice)]), ""),
+                    )
+                    durations.push(started.elapsed().as_secs_f64())
+                    checker.check(
+                        result.code == Option.Some(0),
+                        format(
+                            "the timed build with {} failed: {}",
+                            choice,
+                            head_text(strip_cr(result.stderr.as_str()).as_str(), 300),
+                        ).as_str(),
+                    )
+                    ti = ti + 1
+                }
+                let x = durations[0]
+                let y = durations[1]
+                let z = durations[2]
+                let hi = if x > y { x } else { y }
+                let lo = if x < y { x } else { y }
+                let median = if z > hi { hi } else if z < lo { lo } else { z }
+                summary_parts.push(format("{}: {:.0} ms", choice, median * 1000.0))
+            }
+            println("build time, median of 3 (hello world): {}", summary_parts.join(", "))
+        } else {
+            println("no lld or mold installed; the fast-linker build and timing were skipped")
+        }
+    }
+
+    if !checker.problems.is_empty() {
+        for problem in checker.problems.iter() {
+            println("{}", problem)
+        }
+        println("{} problem(s) in {} checks", checker.problems.len(), checker.checks)
+        return 1
+    }
+    println("all {} linker checks passed", checker.checks)
+    0
+}

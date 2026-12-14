@@ -1,0 +1,633 @@
+use std.process
+
+// Driver checks, batch (issue #1446): profile.
+
+use harness.{
+    Checker,
+    find_carrot,
+    is_file,
+    platform_name,
+    read_bytes,
+    read_text,
+    repo_root,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    write_text,
+}
+use jsonvalue.{parse_json}
+
+fn carrot_or_exit38(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code38(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+struct FoldedStack {
+    frames: List<String>,
+    count: i64,
+}
+
+fn parse_folded38(text: str): List<FoldedStack> {
+    let mut out = List<FoldedStack>.new()
+    let trimmed = text.trim()
+    if trimmed.len() == 0 {
+        return out
+    }
+    for line in text_lines(trimmed) {
+        match line.rfind(' ') {
+            Option.Some(at) => {
+                let count_text = line.get(at + 1, line.len()).unwrap().trim().to_string()
+                let mut count: i64 = 0
+                let mut digits_ok = count_text.len() > 0
+                for b in count_text.bytes() {
+                    if b >= 48 && b <= 57 {
+                        count = count * 10 + (b as i64) - 48
+                    } else {
+                        digits_ok = false
+                    }
+                }
+                if digits_ok && at > 0 {
+                    let mut frames = List<String>.new()
+                    let frames_text = line.get(0, at).unwrap().to_string()
+                    for frame in frames_text.split(";") {
+                        frames.push(frame.to_string())
+                    }
+                    out.push(FoldedStack { frames: frames, count: count })
+                }
+            }
+            Option.None => {}
+        }
+    }
+    out
+}
+
+fn folded_total38(stacks: &List<FoldedStack>): i64 {
+    let mut total: i64 = 0
+    for stack in stacks.iter() {
+        total = total + stack.count
+    }
+    total
+}
+
+fn folded_with_frame38(stacks: &List<FoldedStack>, needle: str): i64 {
+    let mut total: i64 = 0
+    for stack in stacks.iter() {
+        for frame in stack.frames.iter() {
+            if frame.contains(needle) {
+                total = total + stack.count
+            }
+        }
+    }
+    total
+}
+
+fn folded_with_both38(stacks: &List<FoldedStack>, first: str, second: str): i64 {
+    let mut total: i64 = 0
+    for stack in stacks.iter() {
+        let mut has_first = false
+        let mut has_second = false
+        for frame in stack.frames.iter() {
+            if frame.contains(first) {
+                has_first = true
+            }
+            if frame.contains(second) {
+                has_second = true
+            }
+        }
+        if has_first && has_second {
+            total = total + stack.count
+        }
+    }
+    total
+}
+
+fn bytes_contain38(data: &List<u8>, needle: str): bool {
+    if needle.len() == 0 {
+        return true
+    }
+    if data.len() < needle.len() {
+        return false
+    }
+    let mut i: usize = 0
+    while i + needle.len() <= data.len() {
+        let mut matched = true
+        let mut j: usize = 0
+        while j < needle.len() {
+            if data[i + j] != needle.as_bytes()[j] {
+                matched = false
+            }
+            j = j + 1
+        }
+        if matched {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+fn profile_run38(checker: &mut Checker, carrot: str, work: str, args: &List<String>, envs: &List<String>): String {
+    let result = run_command(carrot, args, work, envs, "", 120)
+    let err_text = strip_cr(result.stderr.as_str())
+    checker.check(result.code == Option.Some(0), format("carrot profile failed: {}", err_text).as_str())
+    err_text
+}
+
+fn profile_out_path38(work: str, name: str): String {
+    format("{}/{}", work, name)
+}
+
+fn check_hot_cold38(checker: &mut Checker, carrot: str, work: str) {
+    let src_text: str = embed("programs/prof_hot_cold.txt")
+    let src = format("{}/hot_cold.ct", work)
+    write_text(src.as_str(), src_text)
+    let platform = platform_name()
+    let no_envs = List<String>.new()
+    let folded_path = format("{}/hot.folded", work)
+    let err_text = profile_run38(
+        checker,
+        carrot,
+        work,
+        &List<String>.from(
+            [
+                "profile".to_string(),
+                src.clone(),
+                "-O0".to_string(),
+                "--format".to_string(),
+                "folded".to_string(),
+                "-o".to_string(),
+                folded_path.clone(),
+            ],
+        ),
+        &no_envs,
+    )
+    if is_file(folded_path.as_str()) {
+        let stacks = parse_folded38(read_text(folded_path.as_str()).as_str())
+        let total = folded_total38(&stacks)
+        let hot_samples = folded_with_frame38(&stacks, "hot")
+        checker.check(total >= 5, format("expected >= 5 samples, got {}\nstderr:\n{}", total, err_text).as_str())
+        checker.check(
+            hot_samples * 2 >= total,
+            format("expected `hot` to have >= 50% of samples ({}/{})", hot_samples, total).as_str(),
+        )
+    }
+
+    if platform.as_str() == "linux" {
+        let fb_path = format("{}/hot_sigprof.folded", work)
+        let fb_envs = List<String>.from(["CARROT_PROFILE_BACKEND=sigprof".to_string()])
+        let fb_err = profile_run38(
+            checker,
+            carrot,
+            work,
+            &List<String>.from(
+                [
+                    "profile".to_string(),
+                    src.clone(),
+                    "--format".to_string(),
+                    "folded".to_string(),
+                    "-o".to_string(),
+                    fb_path.clone(),
+                ],
+            ),
+            &fb_envs,
+        )
+        checker.check(
+            fb_err.contains("backend: sigprof"),
+            format("expected sigprof backend in stderr:\n{}", fb_err).as_str(),
+        )
+        if is_file(fb_path.as_str()) {
+            let fb_stacks = parse_folded38(read_text(fb_path.as_str()).as_str())
+            checker.check(folded_total38(&fb_stacks) >= 5, "sigprof fallback captured too few samples")
+        }
+    }
+
+    let svg_path = format("{}/hot.svg", work)
+    let _ = profile_run38(
+        checker,
+        carrot,
+        work,
+        &List<String>.from(
+            [
+                "profile".to_string(),
+                src.clone(),
+                "-O0".to_string(),
+                "--format".to_string(),
+                "svg".to_string(),
+                "-o".to_string(),
+                svg_path.clone(),
+            ],
+        ),
+        &no_envs,
+    )
+    if is_file(svg_path.as_str()) {
+        let svg_text = read_text(svg_path.as_str())
+        checker.check(svg_text.contains("<svg"), "unexpected SVG root tag")
+        checker.check(svg_text.contains("searchPrompt") && svg_text.contains("hot"), "svg lacks searchPrompt or hot")
+    }
+
+    let ss_path = format("{}/hot.speedscope.json", work)
+    let _ = profile_run38(
+        checker,
+        carrot,
+        work,
+        &List<String>.from(
+            [
+                "profile".to_string(),
+                src.clone(),
+                "-O0".to_string(),
+                "--format".to_string(),
+                "speedscope".to_string(),
+                "-o".to_string(),
+                ss_path.clone(),
+            ],
+        ),
+        &no_envs,
+    )
+    if is_file(ss_path.as_str()) {
+        match parse_json(read_text(ss_path.as_str()).as_str()) {
+            Option.Some(ss) => {
+                let mut schema_ok = false
+                match ss.get("$schema") {
+                    Option.Some(v) => match v.as_str() {
+                        Option.Some(s) => {
+                            schema_ok = s.as_str() == "https://www.speedscope.app/file-format-schema.json"
+                        }
+                        Option.None => {}
+                    }
+                    Option.None => {}
+                }
+                checker.check(schema_ok, "speedscope schema is wrong")
+                let mut frames_ok = false
+                let mut profiles_ok = false
+                match ss.get("shared") {
+                    Option.Some(shared) => match shared.get("frames") {
+                        Option.Some(v) => match v.as_list() {
+                            Option.Some(items) => { frames_ok = !items.is_empty() }
+                            Option.None => {}
+                        }
+                        Option.None => {}
+                    }
+                    Option.None => {}
+                }
+                match ss.get("profiles") {
+                    Option.Some(v) => match v.as_list() {
+                        Option.Some(items) => { profiles_ok = !items.is_empty() }
+                        Option.None => {}
+                    }
+                    Option.None => {}
+                }
+                checker.check(frames_ok && profiles_ok, "speedscope lacks frames or profiles")
+            }
+            Option.None => { checker.check(false, "speedscope output is not JSON") }
+        }
+    }
+
+    let pb_path = format("{}/hot.pb", work)
+    let _ = profile_run38(
+        checker,
+        carrot,
+        work,
+        &List<String>.from(
+            [
+                "profile".to_string(),
+                src,
+                "-O0".to_string(),
+                "--format".to_string(),
+                "pprof".to_string(),
+                "-o".to_string(),
+                pb_path.clone(),
+            ],
+        ),
+        &no_envs,
+    )
+    if is_file(pb_path.as_str()) {
+        let pb_bytes = read_bytes(pb_path.as_str())
+        checker.check(
+            bytes_contain38(&pb_bytes, "samples")
+                && bytes_contain38(&pb_bytes, "count")
+                && bytes_contain38(&pb_bytes, "hot"),
+            "pprof output lacks samples/count/hot",
+        )
+    }
+}
+
+fn check_generics38(checker: &mut Checker, carrot: str, work: str) {
+    let src_text: str = embed("programs/prof_generics.txt")
+    let src = format("{}/generics.ct", work)
+    write_text(src.as_str(), src_text)
+    let folded_path = format("{}/gen.folded", work)
+    let _ = profile_run38(
+        checker,
+        carrot,
+        work,
+        &List<String>.from(
+            [
+                "profile".to_string(),
+                src,
+                "-O0".to_string(),
+                "--format".to_string(),
+                "folded".to_string(),
+                "-o".to_string(),
+                folded_path.clone(),
+            ],
+        ),
+        &List<String>.new(),
+    )
+    if is_file(folded_path.as_str()) {
+        let text = read_text(folded_path.as_str())
+        checker.check(
+            text.contains("spin<i64>"),
+            format("expected Carrot generic syntax `spin<i64>` in:\n{}", text).as_str(),
+        )
+    }
+}
+
+fn check_tasks38(checker: &mut Checker, carrot: str, work: str) {
+    let src_text: str = embed("programs/prof_tasks.txt")
+    let src = format("{}/tasks.ct", work)
+    write_text(src.as_str(), src_text)
+    let folded_path = format("{}/tasks.folded", work)
+    let envs = if platform_name().as_str() == "linux" {
+        List<String>.from(["CARROT_PROFILE_BACKEND=sigprof".to_string()])
+    } else {
+        List<String>.new()
+    }
+    let _ = profile_run38(
+        checker,
+        carrot,
+        work,
+        &List<String>.from(
+            [
+                "profile".to_string(),
+                src,
+                "-O0".to_string(),
+                "--format".to_string(),
+                "folded".to_string(),
+                "-o".to_string(),
+                folded_path.clone(),
+            ],
+        ),
+        &envs,
+    )
+    if is_file(folded_path.as_str()) {
+        let text = read_text(folded_path.as_str())
+        checker.check(
+            !text.contains("carrot_rt_ctx_entry"),
+            format("scheduler frame leaked into task stack:\n{}", text).as_str(),
+        )
+        checker.check(
+            text.contains("work_a") || text.contains("work_b"),
+            format("expected task work functions in:\n{}", text).as_str(),
+        )
+    }
+}
+
+fn check_duration38(checker: &mut Checker, carrot: str, work: str) {
+    let src_text: str = embed("programs/prof_controlled.txt")
+    let src = format("{}/controlled.ct", work)
+    write_text(src.as_str(), src_text)
+    let no_envs = List<String>.new()
+    let low_path = format("{}/low_freq.folded", work)
+    let low_err = profile_run38(
+        checker,
+        carrot,
+        work,
+        &List<String>.from(
+            [
+                "profile".to_string(),
+                src.clone(),
+                "-O0".to_string(),
+                "--freq".to_string(),
+                "100".to_string(),
+                "--format".to_string(),
+                "folded".to_string(),
+                "-o".to_string(),
+                low_path.clone(),
+            ],
+        ),
+        &no_envs,
+    )
+    let mut low_total: i64 = 0
+    if is_file(low_path.as_str()) {
+        low_total = folded_total38(&parse_folded38(read_text(low_path.as_str()).as_str()))
+    }
+    let high_path = format("{}/high_freq.folded", work)
+    let high_err = profile_run38(
+        checker,
+        carrot,
+        work,
+        &List<String>.from(
+            [
+                "profile".to_string(),
+                src,
+                "-O0".to_string(),
+                "--freq".to_string(),
+                "999".to_string(),
+                "--format".to_string(),
+                "folded".to_string(),
+                "-o".to_string(),
+                high_path.clone(),
+            ],
+        ),
+        &no_envs,
+    )
+    if is_file(high_path.as_str()) {
+        let high_stacks = parse_folded38(read_text(high_path.as_str()).as_str())
+        let high_total = folded_total38(&high_stacks)
+        let hot_samples = folded_with_frame38(&high_stacks, "hot_leaf")
+        let deep_samples = folded_with_both38(&high_stacks, "middle_frame", "hot_leaf")
+        checker.check(
+            high_total >= 50,
+            format("expected >= 50 samples for 250ms @ 999Hz, got {}\nstderr:\n{}", high_total, high_err).as_str(),
+        )
+        checker.check(
+            high_total > low_total * 2,
+            format("expected 999Hz ({}) to capture >2x more samples than 100Hz ({})", high_total, low_total).as_str(),
+        )
+        checker.check(
+            hot_samples * 2 >= high_total,
+            format("expected `hot_leaf` to have >= 50% of samples ({}/{})", hot_samples, high_total).as_str(),
+        )
+        checker.check(
+            deep_samples * 2 >= high_total,
+            format(
+                "expected multi-frame `middle_frame;...;hot_leaf` stacks ({}/{})",
+                deep_samples,
+                high_total,
+            ).as_str(),
+        )
+    }
+    let _ = low_err
+}
+
+fn check_idle38(checker: &mut Checker, carrot: str, work: str) {
+    let src_text: str = embed("programs/prof_idle.txt")
+    let src = format("{}/idle_busy.ct", work)
+    write_text(src.as_str(), src_text)
+    let folded_path = format("{}/idle_busy.folded", work)
+    let envs = if platform_name().as_str() == "linux" {
+        List<String>.from(["CARROT_PROFILE_BACKEND=sigprof".to_string()])
+    } else {
+        List<String>.new()
+    }
+    let _ = profile_run38(
+        checker,
+        carrot,
+        work,
+        &List<String>.from(
+            [
+                "profile".to_string(),
+                src,
+                "-O0".to_string(),
+                "--freq".to_string(),
+                "999".to_string(),
+                "--format".to_string(),
+                "folded".to_string(),
+                "-o".to_string(),
+                folded_path.clone(),
+            ],
+        ),
+        &envs,
+    )
+    if is_file(folded_path.as_str()) {
+        let stacks = parse_folded38(read_text(folded_path.as_str()).as_str())
+        let total = folded_total38(&stacks)
+        let busy_samples = folded_with_frame38(&stacks, "busy_work")
+        checker.check(total >= 50, format("expected >= 50 samples, got {}", total).as_str())
+        checker.check(
+            busy_samples * 2 >= total,
+            format("expected `busy_work` to dominate over idle threads ({}/{})", busy_samples, total).as_str(),
+        )
+    }
+}
+
+fn check_bench_test38(checker: &mut Checker, carrot: str, work: str) {
+    let src_text: str = embed("programs/prof_bench_test.txt")
+    let src = format("{}/bench_test.ct", work)
+    write_text(src.as_str(), src_text)
+    let no_envs = List<String>.new()
+    let bench_out = format("{}/bench.folded", work)
+    let _ = profile_run38(
+        checker,
+        carrot,
+        work,
+        &List<String>.from(
+            [
+                "profile".to_string(),
+                src.clone(),
+                "-O0".to_string(),
+                "--bench".to_string(),
+                "hot work benchmark".to_string(),
+                "--format".to_string(),
+                "folded".to_string(),
+                "-o".to_string(),
+                bench_out.clone(),
+            ],
+        ),
+        &no_envs,
+    )
+    if is_file(bench_out.as_str()) {
+        let stacks = parse_folded38(read_text(bench_out.as_str()).as_str())
+        let total = folded_total38(&stacks)
+        let hot = folded_with_frame38(&stacks, "hot_work")
+        checker.check(total >= 50, format("expected >= 50 samples for --bench, got {}", total).as_str())
+        checker.check(hot * 2 >= total, format("expected `hot_work` in --bench ({}/{})", hot, total).as_str())
+    }
+    let test_out = format("{}/test.folded", work)
+    let _ = profile_run38(
+        checker,
+        carrot,
+        work,
+        &List<String>.from(
+            [
+                "profile".to_string(),
+                src,
+                "-O0".to_string(),
+                "--test".to_string(),
+                "hot work test".to_string(),
+                "--format".to_string(),
+                "folded".to_string(),
+                "-o".to_string(),
+                test_out.clone(),
+            ],
+        ),
+        &no_envs,
+    )
+    if is_file(test_out.as_str()) {
+        let stacks = parse_folded38(read_text(test_out.as_str()).as_str())
+        let total = folded_total38(&stacks)
+        let hot = folded_with_frame38(&stacks, "hot_work")
+        checker.check(total >= 20, format("expected >= 20 samples for --test, got {}", total).as_str())
+        checker.check(hot * 2 >= total, format("expected `hot_work` in --test ({}/{})", hot, total).as_str())
+    }
+}
+
+fn check_perf_data38(checker: &mut Checker, carrot: str, work: str) {
+    let perf_text: str = embed("programs/prof_perf.txt")
+    let perf_txt = format("{}/sample.perf.txt", work)
+    write_text(perf_txt.as_str(), perf_text)
+    let out_path = format("{}/from_perf.folded", work)
+    let _ = profile_run38(
+        checker,
+        carrot,
+        work,
+        &List<String>.from(
+            [
+                "profile".to_string(),
+                "--perf-data".to_string(),
+                perf_txt,
+                "--format".to_string(),
+                "folded".to_string(),
+                "-o".to_string(),
+                out_path.clone(),
+            ],
+        ),
+        &List<String>.new(),
+    )
+    if is_file(out_path.as_str()) {
+        let folded_text = read_text(out_path.as_str())
+        checker.check(
+            folded_text.trim().as_str() == "main;hot 2",
+            format("unexpected --perf-data output: {:?}", folded_text).as_str(),
+        )
+    }
+}
+
+/// `check_profile` (issue #1348): `carrot profile` sampling backends and output formats. The Python
+/// original signalled failures with assertions; this port collects them as problems instead, keeping
+/// the same success line.
+fn check_profile(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit38(root.as_str())
+    let mut checker = Checker.new()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    check_hot_cold38(&mut checker, carrot.as_str(), work_path.as_str())
+    check_duration38(&mut checker, carrot.as_str(), work_path.as_str())
+    check_idle38(&mut checker, carrot.as_str(), work_path.as_str())
+    check_bench_test38(&mut checker, carrot.as_str(), work_path.as_str())
+    check_generics38(&mut checker, carrot.as_str(), work_path.as_str())
+    check_tasks38(&mut checker, carrot.as_str(), work_path.as_str())
+    check_perf_data38(&mut checker, carrot.as_str(), work_path.as_str())
+    if !checker.problems.is_empty() {
+        for problem in checker.problems.iter() {
+            eprintln("FAIL: {}", problem)
+        }
+        println("{} problem(s) in {} checks", checker.problems.len(), checker.checks)
+        return 1
+    }
+    println("check_profile.py: all checks passed")
+    0
+}

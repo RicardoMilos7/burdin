@@ -1,0 +1,6 @@
+fn main() {
+    let a: i32 = dep.add(2147483647, 1)
+    println("{}", a)
+    let b: i32 = 2147483647 + 1
+    println("{}", b)
+}

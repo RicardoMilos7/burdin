@@ -1,0 +1,80 @@
+// Driver checks, batch (issue #1446): fuzz (the long lexer/parser fuzzing session runner).
+
+use harness.repo_root
+
+fn has_arg51(args: &List<String>, wanted: str): bool {
+    for a in args.iter() {
+        if a.as_str() == wanted {
+            return true
+        }
+    }
+    false
+}
+
+/// `fuzz`: runs a longer lexer/parser fuzzing session via `cargo run -p carrot_fuzz`
+/// (the successor of `tests/fuzz.py`). Exit status passes through; 2 on a usage/I/O error.
+fn run_fuzz(args: &List<String>): i32 {
+    let root = repo_root()
+    // `args` includes the subcommand name at index 0 (the dispatch convention); the Python
+    // original saw `sys.argv[1:]`.
+    let mut arguments = List<String>.new()
+    let mut arg_index: usize = 1
+    while arg_index < args.len() {
+        arguments.push(args[arg_index].clone())
+        arg_index = arg_index + 1
+    }
+    // A bare `fuzz` runs the scheduled budget; callers can choose either kind of budget themselves.
+    if !has_arg51(&arguments, "--seconds") && !has_arg51(&arguments, "--iterations") {
+        let mut with_default = List<String>.from(["--seconds".to_string(), "600".to_string()])
+        for a in arguments.iter() {
+            with_default.push(a.clone())
+        }
+        arguments = with_default
+    }
+    // Keep found inputs out of the tracked tree unless the caller chooses a directory.
+    if !has_arg51(&arguments, "--save") {
+        let mut with_save = List<String>.from(["--save".to_string(), format("{}/fuzz-out/crashes", root)])
+        for a in arguments.iter() {
+            with_save.push(a.clone())
+        }
+        arguments = with_save
+    }
+    if !has_arg51(&arguments, "--seed-dir") {
+        let mut with_seeds = List<String>.from([
+            "--seed-dir".to_string(),
+            format("{}/tests", root),
+            "--seed-dir".to_string(),
+            format("{}/std", root),
+        ])
+        for a in arguments.iter() {
+            with_seeds.push(a.clone())
+        }
+        arguments = with_seeds
+    }
+    let mut cmd = Command.new("cargo")
+    cmd.arg("run")
+    cmd.arg("--release")
+    cmd.arg("-p")
+    cmd.arg("carrot_fuzz")
+    cmd.arg("--bin")
+    cmd.arg("carrot-fuzz-syntax")
+    cmd.arg("--")
+    for a in arguments.iter() {
+        cmd.arg(a.as_str())
+    }
+    cmd.cwd(root.as_str())
+    let mut child = match cmd.spawn() {
+        Result.Ok(c) => c,
+        Result.Err(e) => {
+            eprintln("error: cannot run cargo: {}", e)
+            return 2
+        }
+    }
+    match child.wait() {
+        Result.Ok(status) => match status.code() {
+            Option.Some(code) => code,
+            Option.None => 1,
+        }
+        Result.Err(_) => 1,
+    }
+}

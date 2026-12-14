@@ -1,0 +1,12 @@
+fn main() {
+    match write_file("raw_bytes.bin", "a\nb") {
+        Result.Ok(_) => {},
+        Result.Err(_) => println("write failed"),
+    }
+    match read_to_string("raw_bytes.bin") {
+        Result.Ok(text) => println(text.len().to_string()),
+        Result.Err(_) => println("read failed"),
+    }
+    println("a")
+    println("b")
+}

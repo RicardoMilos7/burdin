@@ -1,0 +1,9 @@
+#!/usr/bin/env carrot run
+//! [dependencies]
+//! greet = { path = "greet" }
+use greet.hello
+
+fn main() {
+    let args = env.args()
+    println("{hello()} from {args[1]}")
+}

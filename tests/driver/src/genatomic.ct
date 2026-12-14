@@ -1,0 +1,255 @@
+// Generates std/src/atomic.ct (issue #1446 successor of tests/gen_atomic_std.py): the atomic types
+// from the templates in `templates/atomic/`, with doc examples inserted into the doc comments.
+// `gen_atomic_std --check` fails when std/src/atomic.ct differs from the generated text.
+
+use harness.{read_text, repo_root, write_bytes}
+
+fn ph(name: str): String {
+    let mut out = String.new()
+    out.push('{')
+    out.push_str(name)
+    out.push('}')
+    out
+}
+
+fn int_example_lines(key: str): List<String> {
+    match key {
+        "struct" => List<String>.from(
+            [
+                "let counter = @name@.new(0)".to_string(),
+                "counter.fetch_add(2)".to_string(),
+                "assert_eq(counter.load(), 2)".to_string(),
+            ],
+        ),
+        "new" => List<String>.from(["let x = @name@.new(3)".to_string(), "assert_eq(x.load(), 3)".to_string()]),
+        "load" => List<String>.from(["let x = @name@.new(3)".to_string(), "assert_eq(x.load(), 3)".to_string()]),
+        "store" => List<String>.from(
+            ["let x = @name@.new(0)".to_string(), "x.store(9)".to_string(), "assert_eq(x.load(), 9)".to_string()],
+        ),
+        "swap" => List<String>.from(
+            [
+                "let x = @name@.new(1)".to_string(),
+                "assert_eq(x.swap(4), 1)".to_string(),
+                "assert_eq(x.load(), 4)".to_string(),
+            ],
+        ),
+        "compare_exchange" => List<String>.from([
+            "let x = @name@.new(1)".to_string(),
+            "assert_eq(x.compare_exchange(1, 2), Result.Ok(1))".to_string(),
+            "assert_eq(x.compare_exchange(1, 3), Result.Err(2))".to_string(),
+        ]),
+        "fetch_add" => List<String>.from(
+            [
+                "let x = @name@.new(5)".to_string(),
+                "assert_eq(x.fetch_add(2), 5)".to_string(),
+                "assert_eq(x.load(), 7)".to_string(),
+            ],
+        ),
+        "fetch_sub" => List<String>.from(
+            [
+                "let x = @name@.new(5)".to_string(),
+                "assert_eq(x.fetch_sub(2), 5)".to_string(),
+                "assert_eq(x.load(), 3)".to_string(),
+            ],
+        ),
+        "fetch_and" => List<String>.from(
+            [
+                "let x = @name@.new(6)".to_string(),
+                "assert_eq(x.fetch_and(3), 6)".to_string(),
+                "assert_eq(x.load(), 2)".to_string(),
+            ],
+        ),
+        "fetch_or" => List<String>.from(
+            [
+                "let x = @name@.new(4)".to_string(),
+                "assert_eq(x.fetch_or(1), 4)".to_string(),
+                "assert_eq(x.load(), 5)".to_string(),
+            ],
+        ),
+        "fetch_xor" => List<String>.from(
+            [
+                "let x = @name@.new(6)".to_string(),
+                "assert_eq(x.fetch_xor(3), 6)".to_string(),
+                "assert_eq(x.load(), 5)".to_string(),
+            ],
+        ),
+        "fetch_max" => List<String>.from([
+            "let x = @name@.new(3)".to_string(),
+            "assert_eq(x.fetch_max(7), 3)".to_string(),
+            "assert_eq(x.fetch_max(1), 7)".to_string(),
+            "assert_eq(x.load(), 7)".to_string(),
+        ]),
+        "fetch_min" => List<String>.from(
+            [
+                "let x = @name@.new(3)".to_string(),
+                "assert_eq(x.fetch_min(1), 3)".to_string(),
+                "assert_eq(x.load(), 1)".to_string(),
+            ],
+        ),
+        _ => List<String>.new(),
+    }
+}
+
+fn bool_example_lines(key: str): List<String> {
+    match key {
+        "struct" => List<String>.from(
+            [
+                "let flag = AtomicBool.new(false)".to_string(),
+                "flag.store(true)".to_string(),
+                "assert(flag.load())".to_string(),
+            ],
+        ),
+        "new" => List<String>.from(["let flag = AtomicBool.new(true)".to_string(), "assert(flag.load())".to_string()]),
+        "load" => List<String>.from(["let flag = AtomicBool.new(true)".to_string(), "assert(flag.load())".to_string()]),
+        "store" => List<String>.from(
+            [
+                "let flag = AtomicBool.new(false)".to_string(),
+                "flag.store(true)".to_string(),
+                "assert(flag.load())".to_string(),
+            ],
+        ),
+        "swap" => List<String>.from(
+            [
+                "let flag = AtomicBool.new(false)".to_string(),
+                "assert_eq(flag.swap(true), false)".to_string(),
+                "assert(flag.load())".to_string(),
+            ],
+        ),
+        "compare_exchange" => List<String>.from([
+            "let flag = AtomicBool.new(false)".to_string(),
+            "assert_eq(flag.compare_exchange(false, true), Result.Ok(false))".to_string(),
+            "assert_eq(flag.compare_exchange(false, true), Result.Err(true))".to_string(),
+        ]),
+        "fetch_and" => List<String>.from(
+            [
+                "let flag = AtomicBool.new(true)".to_string(),
+                "assert_eq(flag.fetch_and(false), true)".to_string(),
+                "assert(!flag.load())".to_string(),
+            ],
+        ),
+        "fetch_or" => List<String>.from(
+            [
+                "let flag = AtomicBool.new(false)".to_string(),
+                "assert_eq(flag.fetch_or(true), false)".to_string(),
+                "assert(flag.load())".to_string(),
+            ],
+        ),
+        "fetch_xor" => List<String>.from(
+            [
+                "let flag = AtomicBool.new(true)".to_string(),
+                "assert_eq(flag.fetch_xor(true), true)".to_string(),
+                "assert(!flag.load())".to_string(),
+            ],
+        ),
+        _ => List<String>.new(),
+    }
+}
+
+fn example_key(line: str): String {
+    if line.starts_with("struct ") {
+        return "struct".to_string()
+    }
+    let stripped = line.trim_start()
+    if !stripped.starts_with("fn ") {
+        return String.new()
+    }
+    let rest = stripped.get(3, stripped.len()).unwrap()
+    let mut i: usize = 0
+    while i < rest.len() {
+        let b = rest.as_bytes()[i]
+        let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+        if !ok {
+            break
+        }
+        i = i + 1
+    }
+    if i == 0 || i >= rest.len() || rest.as_bytes()[i] != 40 {
+        return String.new()
+    }
+    rest.get(0, i).unwrap().to_string()
+}
+
+/// Puts an example block at the end of the doc comment of each `struct` and `fn` that has one.
+fn with_examples(text: str, is_bool: bool, sub_name: str): String {
+    let mut out = List<String>.new()
+    for line in text.split("\n") {
+        let mut indent_end: usize = 0
+        while indent_end < line.len() {
+            let b = line.as_bytes()[indent_end]
+            if b == 32 || b == 9 {
+                indent_end = indent_end + 1
+            } else {
+                break
+            }
+        }
+        let indent = line.get(0, indent_end).unwrap()
+        let key = example_key(line)
+        if key.len() > 0 {
+            let examples = if is_bool { bool_example_lines(key.as_str()) } else { int_example_lines(key.as_str()) }
+            if !examples.is_empty() {
+                out.push(format("{}///", indent))
+                out.push(format("{}/// ```", indent))
+                for example in examples.iter() {
+                    let shown = if is_bool { example.clone() } else { example.replace("@name@", sub_name) }
+                    out.push(format("{}/// {}", indent, shown))
+                }
+                out.push(format("{}/// ```", indent))
+            }
+        }
+        out.push(line.to_string())
+    }
+    out.join("\n")
+}
+
+/// The generated text of std/src/atomic.ct.
+fn render_atomic(): String {
+    let header: str = embed("templates/atomic/header.txt")
+    let bool_text: str = embed("templates/atomic/bool.txt")
+    let int_text: str = embed("templates/atomic/int.txt")
+    let atomic_ptr: str = embed("templates/atomic/atomic_ptr.txt")
+    let mut out = String.new()
+    out.push_str(header)
+    out.push_str(with_examples(bool_text, true, "").as_str())
+    for spec in [
+        ("AtomicI32", "i32", "u32", 32),
+        ("AtomicU32", "u32", "u32", 32),
+        ("AtomicI64", "i64", "u64", 64),
+        ("AtomicU64", "u64", "u64", 64),
+        ("AtomicIsize", "isize", "u64", 64),
+        ("AtomicUsize", "usize", "u64", 64),
+    ] {
+        let mut text = int_text.to_string()
+        text = text.replace(ph("name").as_str(), spec.0)
+        text = text.replace(ph("ty").as_str(), spec.1)
+        text = text.replace(ph("word").as_str(), spec.2)
+        text = text.replace(ph("bytes").as_str(), format("{}", spec.3 / 8).as_str())
+        out.push_str(with_examples(text.as_str(), false, spec.0).as_str())
+    }
+    out.push_str(atomic_ptr)
+    out
+}
+
+fn atomic_out_path(): String {
+    format("{}/std/src/atomic.ct", repo_root())
+}
+
+/// `gen_atomic_std [--check]` (issue #217): rewrite std/src/atomic.ct, or only verify it.
+fn gen_atomic_std(args: &List<String>): i32 {
+    let rendered = render_atomic()
+    let out_path = atomic_out_path()
+    let mut check_only = false
+    for arg in args.iter() {
+        if arg.as_str() == "--check" {
+            check_only = true
+        }
+    }
+    if check_only {
+        if read_text(out_path.as_str()).as_str() != rendered.as_str() {
+            eprintln("std/src/atomic.ct is out of date: run python3 tests/gen_atomic_std.py")
+            return 1
+        }
+        return 0
+    }
+    write_bytes(out_path.as_str(), rendered.as_bytes().to_list().as_slice())
+    0
+}

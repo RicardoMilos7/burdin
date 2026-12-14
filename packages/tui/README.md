@@ -119,5 +119,5 @@ The integer layout algorithm and the supported widget options are described
 in [the specification](https://github.com/RicardoMilos7/burdin/blob/main/spec/tui.md). Rust backend adapters and Ratatui
 branding assets are outside this package.
 
-Run `python3 tests/check_tui.py` for both test profiles, public examples, the
+Run `target/carrot_test_driver check_tui` for both test profiles, public examples, the
 screen fixture, ANSI checks, official package resolution and Unix PTY checks.

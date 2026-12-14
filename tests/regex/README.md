@@ -2,7 +2,7 @@
 
 `cases.tsv` holds the golden rows of the `regex` package (spec/regex.md). `runner/` is the program that runs them. The
 check that builds the runner against `packages/regex`, compares the goldens, and runs the Python `re` differential is
-`tests/check_regex.py`.
+`carrot_test_driver check_regex`.
 
 ## The rows
 
@@ -47,5 +47,5 @@ unknown op prints `unknown op` and its name.
 - A text is printed as written, except that `%` `<` space, tab, line feed, and carriage return are percent-encoded
   (`%25 %3C %20 %09 %0A %0D`), and the empty text is `<>`.
 
-The differential check in `tests/check_regex.py` generates rows over the same ops and compares them with Python's `re`,
+The differential check in `carrot_test_driver check_regex` generates rows over the same ops and compares them with Python's `re`,
 so the goldens and the differential agree on everything both engines define the same way.

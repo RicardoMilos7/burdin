@@ -1,0 +1,51 @@
+use markdown
+
+fn check_node(doc: &markdown.Document, id: usize, parent: markdown.Span, problems: &mut List<String>) {
+    let span = doc.span(id)
+    if span.start > span.end || span.end > doc.source().len() {
+        problems.push(format("{:?} {}..{} outside the source", doc.kind(id), span.start, span.end))
+    }
+    if span.start < parent.start || span.end > parent.end {
+        problems.push(format("{:?} {}..{} outside its parent {}..{}", doc.kind(id), span.start, span.end, parent.start, parent.end))
+    }
+    for child in doc.children(id).iter() {
+        check_node(doc, child, span, problems)
+    }
+}
+
+fn main() {
+    let args = env.args()
+    let text = String.from_utf8(fs.read(args[2].as_str()).unwrap()).unwrap()
+    let mode = args[1].as_str()
+    let mut options = if mode == "commonmark" { markdown.Options.commonmark() } else { markdown.Options.new() }
+    if mode == "commonmark" || mode == "gfm" || mode == "spans" {
+        options.trusted()
+    }
+    if mode == "gfm" {
+        options.tag_filter = true
+    }
+    if mode == "escape" {
+        options.raw_html = markdown.RawHtml.Escape
+    }
+    if mode == "sanitize" {
+        options.raw_html = markdown.RawHtml.Sanitize
+    }
+    let cases: List<String> = text.split("\0").map(|s: str|: String { s.to_string() }).collect()
+    let mut first = true
+    for case in cases.iter() {
+        if !first {
+            print("\0")
+        }
+        first = false
+        if mode == "spans" {
+            let doc = markdown.parse_with(case.as_str(), &options)
+            let mut problems = List<String>.new()
+            check_node(&doc, doc.root(), markdown.Span { start: 0, end: doc.source().len() }, &mut problems)
+            print(problems.join("; "))
+        } else if mode == "dump" {
+            print(markdown.parse(case.as_str()).dump())
+        } else {
+            print(markdown.to_html_with(case.as_str(), &options))
+        }
+    }
+}

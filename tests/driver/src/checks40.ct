@@ -1,0 +1,1057 @@
+use std.fs
+use std.process
+use std.thread
+use std.thread.Thread
+
+// Driver checks, batch (issue #1446): std_docs.
+
+use harness.{
+    Checker,
+    find_carrot,
+    head_text,
+    is_file,
+    platform_name,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    write_text,
+}
+use jsonvalue.{Json, parse_json}
+
+fn carrot_sd(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("error: compiler driver not found. Build it first or set CARROT=/path/to/carrot")
+        process.exit(2)
+    }
+    carrot
+}
+
+fn code40(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+struct SdEntry {
+    module_name: String,
+    signature: String,
+    docs: String,
+    where_: String,
+    label: String,
+}
+
+struct SdExample : Clone {
+    text: String,
+    attrs: List<String>,
+    line: i64,
+    where_: String,
+    owner: String,
+}
+
+struct SdResult {
+    owner: String,
+    where_: String,
+    line: i64,
+    failure: String,
+    has_failure: bool,
+}
+
+fn json_str_field40(item: &Json, key: str): String {
+    match item.get(key) {
+        Option.Some(v) => match v.as_str() {
+            Option.Some(s) => s,
+            Option.None => String.new(),
+        }
+        Option.None => String.new(),
+    }
+}
+
+fn json_list_field40(item: &Json, key: str): List<Json> {
+    match item.get(key) {
+        Option.Some(v) => match v.as_list() {
+            Option.Some(items) => items,
+            Option.None => List<Json>.new(),
+        }
+        Option.None => List<Json>.new(),
+    }
+}
+
+fn span_line40(item: &Json): i64 {
+    match item.get("span") {
+        Option.Some(span) => match span.get("line") {
+            Option.Some(v) => match v.as_int() {
+                Option.Some(n) => n,
+                Option.None => 0,
+            }
+            Option.None => 0,
+        }
+        Option.None => 0,
+    }
+}
+
+fn read_api40(doc: &Json): (List<SdEntry>, List<(String, String, String)>) {
+    let mut entries = List<SdEntry>.new()
+    let mut module_docs = List<(String, String, String)>.new()
+    for module in json_list_field40(doc, "modules").iter() {
+        let name = json_str_field40(&module, "name")
+        let file = json_str_field40(&module, "file")
+        let mdocs = json_str_field40(&module, "docs")
+        if mdocs.len() > 0 {
+            module_docs.push((name.clone(), file.clone(), mdocs))
+        }
+        for item in json_list_field40(&module, "items").iter() {
+            let where_text = format("{}:{}", file, span_line40(&item))
+            entries.push(SdEntry {
+                module_name: name.clone(),
+                signature: json_str_field40(&item, "signature"),
+                docs: json_str_field40(&item, "docs"),
+                where_: where_text,
+                label: format("{} {}", json_str_field40(&item, "kind"), json_str_field40(&item, "path")),
+            })
+            for method in json_list_field40(&item, "methods").iter() {
+                let mwhere = format("{}:{}", file, span_line40(&method))
+                entries.push(SdEntry {
+                    module_name: name.clone(),
+                    signature: json_str_field40(&method, "signature"),
+                    docs: json_str_field40(&method, "docs"),
+                    where_: mwhere,
+                    label: format("{} {}", json_str_field40(&method, "kind"), json_str_field40(&method, "display")),
+                })
+            }
+        }
+        for ext in json_list_field40(&module, "extensions").iter() {
+            let ewhere = format("{}:{}", file, span_line40(&ext))
+            entries.push(SdEntry {
+                module_name: name.clone(),
+                signature: json_str_field40(&ext, "signature"),
+                docs: json_str_field40(&ext, "docs"),
+                where_: ewhere,
+                label: format("extension method {}", json_str_field40(&ext, "display")),
+            })
+        }
+    }
+    (entries, module_docs)
+}
+
+fn split_words40(text: str): List<String> {
+    let mut out = List<String>.new()
+    let mut current = String.new()
+    for ch in text.chars() {
+        if ch == ' ' || ch == ',' || ch == '\t' {
+            if current.len() > 0 {
+                out.push(current.clone())
+                current = String.new()
+            }
+        } else {
+            current.push(ch)
+        }
+    }
+    if current.len() > 0 {
+        out.push(current)
+    }
+    out
+}
+
+fn hidden_lines_kept40(body: str): String {
+    let mut kept = List<String>.new()
+    for line in text_lines(body).iter() {
+        let stripped = line.trim_start().to_string()
+        if stripped.as_str() == "#" {
+            kept.push(String.new())
+        } else if stripped.starts_with("# ") {
+            let indent_len = line.len() - stripped.len()
+            let mut out_line = line.get(0, indent_len).unwrap().to_string()
+            out_line.push_str(stripped.get(2, stripped.len()).unwrap())
+            kept.push(out_line)
+        } else {
+            kept.push(line.clone())
+        }
+    }
+    kept.join("\n")
+}
+
+fn blocks40(doc_text: str, where_text: str, owner: str): List<SdExample> {
+    let mut out = List<SdExample>.new()
+    let lines = text_lines(doc_text)
+    let mut i: usize = 0
+    while i < lines.len() {
+        let line = lines[i].clone()
+        let trimmed_start = line.trim_start().to_string()
+        if !trimmed_start.starts_with("```") {
+            i = i + 1
+            continue
+        }
+        let info = trimmed_start.get(3, trimmed_start.len()).unwrap().trim().to_string()
+        let words = split_words40(info.as_str())
+        let start_line = (i + 1) as i64
+        i = i + 1
+        let mut body_lines = List<String>.new()
+        while i < lines.len() && lines[i].trim().as_str() != "```" {
+            body_lines.push(lines[i].clone())
+            i = i + 1
+        }
+        i = i + 1
+        let language = if words.is_empty() { String.new() } else { words[0].clone() }
+        if !(language.len() == 0 || language.as_str() == "carrot" || language.as_str() == "ct") {
+            continue
+        }
+        let mut attrs = List<String>.new()
+        if language.len() == 0 {
+            attrs = words.clone()
+        } else {
+            let mut wi: usize = 1
+            while wi < words.len() {
+                attrs.push(words[wi].clone())
+                wi = wi + 1
+            }
+        }
+        out.push(SdExample {
+            text: hidden_lines_kept40(body_lines.join("\n").as_str()),
+            attrs: attrs,
+            line: start_line,
+            where_: where_text.to_string(),
+            owner: owner.to_string(),
+        })
+    }
+    out
+}
+
+fn has_main40(text: str): bool {
+    for line in text_lines(text) {
+        let trimmed = line.trim_start().to_string()
+        if trimmed.starts_with("fn") {
+            let rest = trimmed.get(2, trimmed.len()).unwrap().trim_start().to_string()
+            if rest.starts_with("main") {
+                let after = rest.get(4, rest.len()).unwrap().trim_start().to_string()
+                if after.starts_with("(") {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+fn is_word_char40(b: u8): bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+}
+
+fn declaration_start40(line: str): bool {
+    if line.len() == 0 {
+        return false
+    }
+    let mut end: usize = 0
+    while end < line.len() && is_word_char40(line.as_bytes()[end]) {
+        end = end + 1
+    }
+    if end == 0 {
+        // impl pattern: word <...> : ... {
+        return false
+    }
+    let first = line.get(0, end).unwrap().to_string()
+    let next_ok = end >= line.len() || !is_word_char40(line.as_bytes()[end])
+    if next_ok {
+        for kw in [
+            "use",
+            "fn",
+            "struct",
+            "enum",
+            "error",
+            "interface",
+            "const",
+            "type",
+            "impl",
+            "priv",
+            "pub",
+            "extern",
+            "derive",
+            "test",
+        ] {
+            if first.as_str() == kw {
+                return true
+            }
+        }
+    }
+    // \w+(<[^>]*>)?: .*\{$
+    let mut pos = end
+    if pos < line.len() && line.as_bytes()[pos] == 60 {
+        match line.get(pos, line.len()).unwrap().find_str(">") {
+            Option.Some(off) => { pos = pos + off + 1 }
+            Option.None => return false,
+        }
+    } else if pos < line.len() && line.as_bytes()[pos] == 58 {
+        // fallthrough to colon check below using pos at colon
+    } else {
+        return false
+    }
+    if pos < line.len() && line.as_bytes()[pos] == 58 {
+        let rest = line.get(pos + 1, line.len()).unwrap().to_string()
+        if rest.contains("{{") {
+            let brace_at = rest.rfind('{').unwrap()
+            let tail = rest.get(brace_at + 1, rest.len()).unwrap().to_string()
+            if tail.trim().len() == 0 {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn count_char40(text: str, needle: u8): i64 {
+    let mut count: i64 = 0
+    for b in text.bytes() {
+        if b == needle {
+            count = count + 1
+        }
+    }
+    count
+}
+
+fn program40(text: str): String {
+    if has_main40(text) {
+        return format("{}\n", text)
+    }
+    let lines = text_lines(text)
+    let mut decls = List<String>.new()
+    let mut rest = List<String>.new()
+    let mut i: usize = 0
+    while i < lines.len() {
+        if declaration_start40(lines[i].as_str()) {
+            let mut depth: i64 = 0
+            let mut seen_brace = false
+            let mut j = i
+            loop {
+                depth = depth + count_char40(lines[j].as_str(), 123) - count_char40(lines[j].as_str(), 125)
+                if lines[j].contains("{{") {
+                    seen_brace = true
+                }
+                if (depth <= 0 && (seen_brace || j == i)) || j + 1 >= lines.len() {
+                    break
+                }
+                j = j + 1
+            }
+            let mut k = i
+            while k <= j {
+                decls.push(lines[k].clone())
+                k = k + 1
+            }
+            i = j + 1
+        } else {
+            rest.push(lines[i].clone())
+            i = i + 1
+        }
+    }
+    format("{}\nfn main() {{\n{}\n}}\n", decls.join("\n"), rest.join("\n"))
+}
+
+fn plain_main_span40(line: str): Option<(usize, usize)> {
+    // Returns (byte index just after the opening brace, indent length) when the line is a plain `fn main() {`.
+    let mut pos: usize = 0
+    while pos < line.len() && (line.as_bytes()[pos] == 32 || line.as_bytes()[pos] == 9) {
+        pos = pos + 1
+    }
+    let indent_len = pos
+    let rest = line.get(pos, line.len()).unwrap().to_string()
+    if !rest.starts_with("fn") {
+        return Option.None
+    }
+    let after_fn = rest.get(2, rest.len()).unwrap().to_string()
+    if !(after_fn.starts_with(" ") || after_fn.starts_with("\t")) {
+        return Option.None
+    }
+    let after_ws = after_fn.trim_start().to_string()
+    if !after_ws.starts_with("main") {
+        return Option.None
+    }
+    let after_main = after_ws.get(4, after_ws.len()).unwrap().trim_start().to_string()
+    if !after_main.starts_with("(") {
+        return Option.None
+    }
+    let after_paren = after_main.get(1, after_main.len()).unwrap().trim_start().to_string()
+    if !after_paren.starts_with(")") {
+        return Option.None
+    }
+    let after_close = after_paren.get(1, after_paren.len()).unwrap().trim_start().to_string()
+    if !after_close.starts_with("{{") {
+        return Option.None
+    }
+    let brace_at = line.len() - after_close.len()
+    Option.Some((brace_at + 1, indent_len))
+}
+
+fn module_source40(src: str, out_text: &mut String): bool {
+    for line in text_lines(src) {
+        let trimmed = line.trim_start().to_string()
+        if trimmed.starts_with("extern") {
+            let rest = trimmed.get(6, trimmed.len()).unwrap().trim_start().to_string()
+            if rest.starts_with("\"C\"") {
+                let after = rest.get(3, rest.len()).unwrap().trim_start().to_string()
+                if after.starts_with("fn") {
+                    return false
+                }
+            }
+        }
+        if trimmed.starts_with("test") && (trimmed.len() == 4 || !is_word_char40(trimmed.as_bytes()[4])) {
+            return false
+        }
+        if trimmed.starts_with("bench") && (trimmed.len() == 5 || !is_word_char40(trimmed.as_bytes()[5])) {
+            return false
+        }
+    }
+    let mut match_count: i64 = 0
+    let mut match_line: usize = 0
+    let mut match_after: usize = 0
+    let mut match_indent: usize = 0
+    let lines = text_lines(src)
+    let mut li: usize = 0
+    while li < lines.len() {
+        match plain_main_span40(lines[li].as_str()) {
+            Option.Some((after, indent)) => {
+                match_count = match_count + 1
+                match_line = li
+                match_after = after
+                match_indent = indent
+            }
+            Option.None => {}
+        }
+        li = li + 1
+    }
+    if match_count != 1 {
+        return false
+    }
+    let mut new_lines = List<String>.new()
+    let mut oi: usize = 0
+    while oi < lines.len() {
+        if oi == match_line {
+            let mut nr = lines[oi].get(0, match_indent).unwrap().to_string()
+            nr.push_str("fn run() {{")
+            nr.push_str(lines[oi].get(match_after, lines[oi].len()).unwrap())
+            new_lines.push(nr)
+        } else {
+            new_lines.push(lines[oi].clone())
+        }
+        oi = oi + 1
+    }
+    *out_text = format("{}\n", new_lines.join("\n"))
+    true
+}
+
+fn run_example40(carrot: str, example: &SdExample): Option<String> {
+    for attr in example.attrs.iter() {
+        if attr.as_str() == "ignore" {
+            return Option.None
+        }
+    }
+    let mut compile_fail_code = String.new()
+    let mut ai: usize = 0
+    while ai < example.attrs.len() {
+        if example.attrs[ai].as_str() == "compile_fail"
+            && ai + 1 < example.attrs.len()
+            && is_code40(example.attrs[ai + 1].as_str()) {
+            compile_fail_code = example.attrs[ai + 1].clone()
+        }
+        ai = ai + 1
+    }
+    let has_compile_fail = example.attrs.contains(&"compile_fail".to_string())
+    let has_no_run = example.attrs.contains(&"no_run".to_string())
+    let has_should_panic = example.attrs.contains(&"should_panic".to_string())
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let source_path = format("{}/example.ct", work_path)
+    write_text(source_path.as_str(), program40(example.text.as_str()).as_str())
+    let mut args = List<String>.new()
+    if has_compile_fail || has_no_run {
+        args.push("check".to_string())
+    } else {
+        args.push("run".to_string())
+    }
+    args.push("--no-color".to_string())
+    args.push("--diagnostic-format=short".to_string())
+    args.push(source_path)
+    let result = run_command(carrot, &args, work_path.as_str(), &List<String>.new(), "", 120)
+    if result.spawn_error.len() > 0 {
+        return Option.Some(format("could not run: {}", result.spawn_error))
+    }
+    if result.timed_out {
+        return Option.Some("could not run: timeout".to_string())
+    }
+    let stderr = strip_cr(result.stderr.as_str())
+    let stderr_trimmed = stderr.trim().to_string()
+    if has_compile_fail {
+        if result.code == Option.Some(0) {
+            return Option.Some("compiles, but it is marked compile_fail".to_string())
+        }
+        if compile_fail_code.len() > 0 && !stderr.contains(format("[{}]", compile_fail_code).as_str()) {
+            return Option.Some(
+                format("fails, but not with {}: {}", compile_fail_code, head_text(stderr_trimmed.as_str(), 300)),
+            )
+        }
+        return Option.None
+    }
+    if has_no_run || has_compile_fail {
+        if result.code != Option.Some(0) {
+            return Option.Some(format("does not compile: {}", head_text(stderr_trimmed.as_str(), 400)))
+        }
+        return Option.None
+    }
+    if has_should_panic {
+        if result.code == Option.Some(0) {
+            return Option.Some("runs to the end, but it is marked should_panic".to_string())
+        }
+        if stderr.contains("error[") {
+            return Option.Some(format("does not compile: {}", head_text(stderr_trimmed.as_str(), 400)))
+        }
+        return Option.None
+    }
+    if result.code != Option.Some(0) {
+        return Option.Some(
+            format("fails (status {}): {}", code40(result.code), head_text(stderr_trimmed.as_str(), 400)),
+        )
+    }
+    Option.None
+}
+
+fn is_code40(text: str): bool {
+    if text.len() != 5 {
+        return false
+    }
+    let bytes = text.as_bytes().to_list()
+    if bytes[0] != 69 {
+        return false
+    }
+    let mut i: usize = 1
+    while i < 5 {
+        if bytes[i] < 48 || bytes[i] > 57 {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+fn run_batch40(carrot: String, batch: &List<(String, SdExample)>): List<SdResult> {
+    let mut results = List<SdResult>.new()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let pkg = format("{}/batch", work_path)
+    let src_dir = format("{}/src", pkg)
+    let _ = fs.create_dir_all(src_dir.as_str())
+    write_text(format("{}/carrot.toml", pkg).as_str(), "[package]\nname = \"batch\"\n")
+    let mut uses = List<String>.from(["use std.env".to_string()])
+    let mut dispatch = List<String>.new()
+    let mut idx: usize = 0
+    while idx < batch.len() {
+        let mut mod_text = String.new()
+        let _ok = module_source40(batch[idx].0.as_str(), &mut mod_text)
+        write_text(format("{}/ex_{}.ct", src_dir, idx).as_str(), mod_text.as_str())
+        uses.push(format("use ex_{}", idx))
+        let prefix = if idx == 0 { "if" } else { "else if" }
+        dispatch.push(format("    {} which == \"{}\" {{ ex_{}.run() }}", prefix, idx, idx))
+        idx = idx + 1
+    }
+    let mut main_src = uses.join("\n")
+    main_src.push_str("\n\nfn main() ")
+    main_src.push('{')
+    main_src.push_str("\n    let args = env.args()\n    if args.len() < 2 {{ return }}\n    let which = args[1]\n")
+    main_src.push_str(dispatch.join("\n").as_str())
+    main_src.push_str("\n")
+    main_src.push('}')
+    main_src.push_str("\n")
+    write_text(format("{}/main.ct", src_dir).as_str(), main_src.as_str())
+    let exe = format("{}/batch{}", work_path, if platform_name().as_str() == "windows" { ".exe" } else { "" })
+    let built = run_command(
+        carrot.as_str(),
+        &List<String>.from(
+            [
+                "build".to_string(),
+                "--no-color".to_string(),
+                "--diagnostic-format=short".to_string(),
+                pkg,
+                "-o".to_string(),
+                exe.clone(),
+            ],
+        ),
+        work_path.as_str(),
+        &List<String>.new(),
+        "",
+        120,
+    )
+    if built.code != Option.Some(0) {
+        let mut bi: usize = 0
+        while bi < batch.len() {
+            let failure = run_example40(carrot.as_str(), &batch[bi].1)
+            results.push(SdResult {
+                owner: batch[bi].1.owner.clone(),
+                where_: batch[bi].1.where_.clone(),
+                line: batch[bi].1.line,
+                failure: match failure.clone() {
+                    Option.Some(f) => f,
+                    Option.None => String.new(),
+                },
+                has_failure: failure.is_some(),
+            })
+            bi = bi + 1
+        }
+        return results
+    }
+    let mut ri: usize = 0
+    while ri < batch.len() {
+        let run_dir = format("{}/run_{}", work_path, ri)
+        let _ = fs.create_dir_all(run_dir.as_str())
+        let ran = run_command(
+            exe.as_str(),
+            &List<String>.from([format("{}", ri)]),
+            run_dir.as_str(),
+            &List<String>.new(),
+            "",
+            120,
+        )
+        if ran.code != Option.Some(0) {
+            let stderr = strip_cr(ran.stderr.as_str())
+            results.push(SdResult {
+                owner: batch[ri].1.owner.clone(),
+                where_: batch[ri].1.where_.clone(),
+                line: batch[ri].1.line,
+                failure: format("fails (status {}): {}", code40(ran.code), head_text(stderr.trim(), 400)),
+                has_failure: true,
+            })
+        } else {
+            results.push(SdResult {
+                owner: batch[ri].1.owner.clone(),
+                where_: batch[ri].1.where_.clone(),
+                line: batch[ri].1.line,
+                failure: String.new(),
+                has_failure: false,
+            })
+        }
+        ri = ri + 1
+    }
+    results
+}
+
+fn run_solo40(carrot: String, text: String, example: SdExample): SdResult {
+    let _ = text
+    let failure = run_example40(carrot.as_str(), &example)
+    SdResult {
+        owner: example.owner.clone(),
+        where_: example.where_.clone(),
+        line: example.line,
+        failure: match failure.clone() {
+            Option.Some(f) => f,
+            Option.None => String.new(),
+        },
+        has_failure: failure.is_some(),
+    }
+}
+
+fn sd_arg_flag(args: &List<String>, flag: str): bool {
+    for a in args.iter() {
+        if a.as_str() == flag {
+            return true
+        }
+    }
+    false
+}
+
+fn sd_jobs_value(args: &List<String>): i64 {
+    let mut i: usize = 0
+    while i < args.len() {
+        if args[i].as_str() == "--jobs" && i + 1 < args.len() {
+            let mut value: i64 = 0
+            let mut any_digit = false
+            for b in args[i + 1].bytes() {
+                if b >= 48 && b <= 57 {
+                    value = value * 10 + (b as i64) - 48
+                    any_digit = true
+                }
+            }
+            if any_digit && value < 1 {
+                return 1
+            }
+            if any_digit {
+                return value
+            }
+            return 1
+        }
+        i = i + 1
+    }
+    8
+}
+
+fn run_self_test40(carrot: String): i32 {
+    let make_ex = |text: str, line: i64, where_text: str, owner: str| SdExample {
+        text: text.to_string(),
+        attrs: List<String>.new(),
+        line: line,
+        where_: where_text.to_string(),
+        owner: owner.to_string(),
+    }
+    let a_text = "struct Point {{ x: i32 }}\nlet p = Point {{ x: 1 }}\nassert_eq(p.x, 1)"
+    let b_text = "struct Point {{ y: i32 }}\nlet p = Point {{ y: 2 }}\nassert_eq(p.y, 2)"
+    let ex_a = make_ex(a_text, 1, "a.ct:1", "a")
+    let ex_b = make_ex(b_text, 1, "b.ct:1", "b")
+    let batch1 = List<(String, SdExample)>.from([(program40(a_text), ex_a.clone()), (program40(b_text), ex_b.clone())])
+    let res_ok = run_batch40(carrot.clone(), &batch1)
+    let mut all_ok = true
+    for r in res_ok.iter() {
+        if r.has_failure {
+            all_ok = false
+        }
+    }
+    if !all_ok {
+        eprintln("same-name batch failed")
+        return 1
+    }
+    let bad_ex = make_ex("let x: i32 = \"not an int\"", 42, "bad.ct:10", "bad_fn")
+    let batch2 = List<(String, SdExample)>.from(
+        [(program40(a_text), ex_a.clone()), (program40(bad_ex.text.as_str()), bad_ex)],
+    )
+    let res_bad = run_batch40(carrot.clone(), &batch2)
+    let mut a_ok = false
+    let mut bad_failed = false
+    for r in res_bad.iter() {
+        if r.owner.as_str() == "a" && !r.has_failure {
+            a_ok = true
+        }
+        if r.owner.as_str() == "bad_fn" && r.has_failure {
+            bad_failed = true
+        }
+    }
+    if !a_ok || !bad_failed {
+        eprintln("broken example in batch was not reported accurately")
+        return 1
+    }
+    let panic_ex = make_ex("panic(\"boom\")", 7, "panic.ct:5", "panic_fn")
+    let batch3 = List<(String, SdExample)>.from(
+        [
+            (program40(a_text), ex_a),
+            (program40(panic_ex.text.as_str()), panic_ex),
+            (program40(b_text), ex_b),
+        ],
+    )
+    let res_panic = run_batch40(carrot, &batch3)
+    let mut siblings_ok = true
+    let mut panic_failed = false
+    for r in res_panic.iter() {
+        if (r.owner.as_str() == "a" || r.owner.as_str() == "b") && r.has_failure {
+            siblings_ok = false
+        }
+        if r.owner.as_str() == "panic_fn" && r.has_failure {
+            panic_failed = true
+        }
+    }
+    if !siblings_ok || !panic_failed {
+        eprintln("panic isolation across examples failed")
+        return 1
+    }
+    println("check_std_docs batch self-test: 3 checks passed")
+    0
+}
+
+/// `check_std_docs` (issue #938): the standard library documentation, its examples, and the no-example baseline.
+fn check_std_docs(args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_sd(root.as_str())
+    let mut user_args = List<String>.new()
+    for a in args.iter() {
+        if a.as_str() != "check_std_docs" {
+            user_args.push(a.clone())
+        }
+    }
+    if sd_arg_flag(&user_args, "--self-test") {
+        return run_self_test40(carrot.clone())
+    }
+    let write_baseline = sd_arg_flag(&user_args, "--write-baseline")
+    let no_run = sd_arg_flag(&user_args, "--no-run")
+    let mut checker = Checker.new()
+
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let api_json = format("{}/std.json", work_path)
+    let doc_result = run_command(
+        carrot.as_str(),
+        &List<String>.from(
+            [
+                "doc".to_string(),
+                "--std".to_string(),
+                "--output-format".to_string(),
+                "json".to_string(),
+                "-o".to_string(),
+                api_json.clone(),
+                "--no-color".to_string(),
+                "--diagnostic-format=short".to_string(),
+            ],
+        ),
+        root.as_str(),
+        &List<String>.new(),
+        "",
+        1800,
+    )
+    if doc_result.code != Option.Some(0) {
+        println("{}", strip_cr(doc_result.stderr.as_str()))
+        println("error: `carrot doc --std` failed with status {}", code40(doc_result.code))
+        return 1
+    }
+    let (entries, module_docs) = match parse_json(read_text(api_json.as_str()).as_str()) {
+        Option.Some(doc) => read_api40(&doc),
+        Option.None => {
+            println("error: `carrot doc --std` wrote unparseable JSON")
+            return 1
+        }
+    }
+
+    for entry in entries.iter() {
+        if entry.docs.len() == 0 {
+            checker.check(
+                false,
+                format("undocumented: {} `{}` at {}", entry.label, entry.signature, entry.where_).as_str(),
+            )
+        }
+    }
+    checker.check(!entries.is_empty(), "the API has no entries: `carrot doc --std` reported nothing")
+
+    for entry in entries.iter() {
+        if has_internal_name40(entry.signature.as_str()) {
+            checker.check(
+                false,
+                format(
+                    "compiler-internal name documented: {} `{}` at {} (spec/doc.md, DC7)",
+                    entry.label,
+                    entry.signature,
+                    entry.where_,
+                ).as_str(),
+            )
+        }
+    }
+
+    let mut keys_without = List<String>.new()
+    let mut keys_with = List<String>.new()
+    for entry in entries.iter() {
+        if entry.docs.len() > 0 {
+            let key = format("{} | {}", entry.module_name, entry.signature)
+            if blocks40(entry.docs.as_str(), entry.where_.as_str(), entry.label.as_str()).is_empty() {
+                if !keys_without.contains(&key) {
+                    keys_without.push(key)
+                }
+            } else if !keys_with.contains(&key) {
+                keys_with.push(key)
+            }
+        }
+    }
+    keys_without.sort()
+
+    let baseline_path = format("{}/tests/std_docs/no_example.txt", root)
+    let mut baseline = List<String>.new()
+    if is_file(baseline_path.as_str()) {
+        for line in text_lines(read_text(baseline_path.as_str()).as_str()).iter() {
+            if line.trim().len() > 0 {
+                baseline.push(line.clone())
+            }
+        }
+    }
+    if write_baseline {
+        let mut content = String.new()
+        for key in keys_without.iter() {
+            content.push_str(format("{}\n", key).as_str())
+        }
+        write_text(baseline_path.as_str(), content.as_str())
+        println("wrote {} entries to tests/std_docs/no_example.txt", keys_without.len())
+    } else {
+        let mut all_keys = List<String>.new()
+        for entry in entries.iter() {
+            let key = format("{} | {}", entry.module_name, entry.signature)
+            if !all_keys.contains(&key) {
+                all_keys.push(key)
+            }
+        }
+        for key in keys_without.iter() {
+            if !baseline.contains(&key) {
+                for entry in entries.iter() {
+                    if entry.module_name.as_str() == key.get(0, key.find_str(" | ").unwrap()).unwrap().as_str() {
+                        checker.check(
+                            false,
+                            format("no example: {} `{}` at {}", entry.label, entry.signature, entry.where_).as_str(),
+                        )
+                    }
+                }
+            }
+        }
+        for key in baseline.iter() {
+            if keys_with.contains(&key) {
+                checker.check(false, format("stale baseline entry, now has an example: {}", key).as_str())
+            } else if !all_keys.contains(&key) {
+                checker.check(false, format("stale baseline entry, no such entry: {}", key).as_str())
+            }
+        }
+    }
+
+    let mut examples = List<SdExample>.new()
+    for entry in entries.iter() {
+        if entry.docs.len() > 0 {
+            for block in blocks40(
+                entry.docs.as_str(),
+                entry.where_.as_str(),
+                format("`{}`", entry.signature).as_str(),
+            ).iter() {
+                examples.push(block.clone())
+            }
+        }
+    }
+    for (mname, mfile, mdocs) in module_docs.iter() {
+        for block in blocks40(mdocs.as_str(), mfile.as_str(), format("module `{}`", mname).as_str()).iter() {
+            examples.push(block.clone())
+        }
+    }
+    let mut unique = List<(String, SdExample)>.new()
+    for example in examples.iter() {
+        let prog = program40(example.text.as_str())
+        let mut seen = false
+        for (existing_prog, _) in unique.iter() {
+            if existing_prog.as_str() == prog.as_str() {
+                seen = true
+            }
+        }
+        if !seen {
+            unique.push((prog, example.clone()))
+        }
+    }
+    println("{} examples ({} distinct) in the standard library documentation", examples.len(), unique.len())
+
+    if !no_run {
+        let workers_i64 = sd_jobs_value(&user_args)
+        let workers = if workers_i64 < 1 { 1 as usize } else { workers_i64 as usize }
+        let mut batchable = List<(String, SdExample)>.new()
+        let mut solo = List<(String, SdExample)>.new()
+        for item in unique.iter() {
+            let (src_text, ex) = (item.0.clone(), item.1.clone())
+            let mut batch_ok = true
+            for attr in ex.attrs.iter() {
+                if attr.as_str() == "ignore"
+                    || attr.as_str() == "compile_fail"
+                    || attr.as_str() == "should_panic"
+                    || attr.as_str() == "no_run" {
+                    batch_ok = false
+                }
+            }
+            let mut mod_text = String.new()
+            if batch_ok && module_source40(src_text.as_str(), &mut mod_text) {
+                batchable.push((src_text.clone(), ex.clone()))
+            } else {
+                solo.push((src_text, ex))
+            }
+        }
+        let mut num_batches: usize = 0
+        if !batchable.is_empty() {
+            let cap: usize = workers * 4
+            num_batches = if batchable.len() < cap { batchable.len() } else { cap }
+            if num_batches == 0 {
+                num_batches = 1
+            }
+        }
+        let mut batches = List<List<(String, SdExample)>>.new()
+        let mut bi: usize = 0
+        while bi < num_batches {
+            batches.push(List<(String, SdExample)>.new())
+            bi = bi + 1
+        }
+        let mut idx: usize = 0
+        for item in batchable.iter() {
+            batches[idx % num_batches].push(item.clone())
+            idx = idx + 1
+        }
+        let mut results = List<SdResult>.new()
+        let mut handles = List<Thread<List<SdResult>>>.new()
+        for batch in batches.iter() {
+            if batch.is_empty() {
+                continue
+            }
+            let task_batch = batch.clone()
+            let task_carrot = carrot.clone()
+            handles.push(thread.spawn(|| run_batch40(task_carrot, &task_batch)))
+        }
+        let mut solo_groups = List<List<(String, SdExample)>>.new()
+        let mut gi: usize = 0
+        while gi < workers {
+            solo_groups.push(List<(String, SdExample)>.new())
+            gi = gi + 1
+        }
+        let mut sidx: usize = 0
+        for item in solo.iter() {
+            solo_groups[sidx % workers].push(item.clone())
+            sidx = sidx + 1
+        }
+        for group in solo_groups.iter() {
+            if group.is_empty() {
+                continue
+            }
+            let task_group = group.clone()
+            let task_carrot2 = carrot.clone()
+            handles.push(thread.spawn(|| {
+                    let mut group_results = List<SdResult>.new()
+                    for (src_text, ex) in task_group.iter() {
+                        group_results.push(run_solo40(task_carrot2.clone(), src_text.clone(), ex.clone()))
+                    }
+                    group_results
+                }))
+        }
+        while !handles.is_empty() {
+            let handle = handles.pop().unwrap()
+            let handle_results = handle.join()
+            for r in handle_results.iter() {
+                results.push(
+                    SdResult {
+                        owner: r.owner.clone(),
+                        where_: r.where_.clone(),
+                        line: r.line,
+                        failure: r.failure.clone(),
+                        has_failure: r.has_failure,
+                    },
+                )
+            }
+        }
+        for result in results.iter() {
+            if result.has_failure {
+                checker.check(
+                    false,
+                    format(
+                        "example for {} at {}:{}: {}",
+                        result.owner,
+                        result.where_,
+                        result.line,
+                        result.failure,
+                    ).as_str(),
+                )
+            } else {
+                checker.bump()
+            }
+        }
+    }
+
+    println("Checked {} items.", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+fn has_internal_name40(signature: str): bool {
+    let mut i: usize = 0
+    while i + 1 < signature.len() {
+        if signature.as_bytes()[i] == 95 && signature.as_bytes()[i + 1] == 95 {
+            let before_ok = i == 0 || !is_word_char40(signature.as_bytes()[i - 1])
+            let after_ok = i + 2 < signature.len() && is_word_char40(signature.as_bytes()[i + 2])
+            if before_ok && after_ok {
+                return true
+            }
+        }
+        i = i + 1
+    }
+    false
+}

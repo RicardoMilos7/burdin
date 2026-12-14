@@ -6,7 +6,7 @@ version = 1
 name = "crypto"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:d4fa52ecd64e9fc90b2ebe499f5dbc18c8250f0ece70e417aad36f0f118e2142"
+checksum = "sha256:87b30fc338f17c7eea90480eca6bc088859d92f94cc51f9c8da996c191731001"
 dependencies = []
 
 [[package]]
@@ -25,14 +25,14 @@ dependencies = ["db", "dbnet", "mysql", "postgres", "sqlite"]
 name = "dbnet"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:b9416ab9923bae16e7dba468d7f10babc6ef2db067ad4002d95c0d38e3599bc5"
+checksum = "sha256:0338817073c14f768612b089ac4f0e01da25513b4ef7933834c03581ad99de31"
 dependencies = ["crypto", "db", "tls"]
 
 [[package]]
 name = "mysql"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:c8326504dbf9ab44a297d234b333521befb79a2509c2612f263919af4d22249e"
+checksum = "sha256:15b4c4b9a97a0caeaf96a6ca0c8b6c2871c747a739ae4070f9f896adbdd0132f"
 dependencies = ["crypto", "db", "dbnet"]
 
 [[package]]
@@ -44,7 +44,7 @@ dependencies = []
 name = "postgres"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:c34462948397c93807aaea4e3e0de0bd8cb162b418ab1b6c3503f3ad90577108"
+checksum = "sha256:f276b06db228b344b0a3f28191341b428587ae21446371d3562e4bc813717ff9"
 dependencies = ["crypto", "db", "dbnet"]
 
 [[package]]

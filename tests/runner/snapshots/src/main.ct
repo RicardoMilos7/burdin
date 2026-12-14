@@ -1,4 +1,4 @@
-// The snapshot fixture of tests/check_test_runner.py (spec/test-runner.md, "Snapshot tests"). Its stored
+// The snapshot fixture of carrot_test_driver check_test_runner (spec/test-runner.md, "Snapshot tests"). Its stored
 // snapshots match the values below except where a test's name says otherwise; the check copies the package, so
 // `--bless` never rewrites the committed files.
 

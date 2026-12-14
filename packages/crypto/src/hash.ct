@@ -123,8 +123,8 @@ HashAlg {
     }
 }
 
-// Tests (issue #941). `tests/check_source_tests.py` runs them; the known answers come from Python's hashlib, and
-// tests/crypto holds the full published vectors that tests/check_crypto.py runs.
+// Tests (issue #941). `carrot_test_driver check_source_tests` runs them; the known answers come from Python's hashlib, and
+// tests/crypto holds the full published vectors that carrot_test_driver check_crypto runs.
 
 test "every algorithm's digest, sizes, and name agree with its function" {
     let algs = [

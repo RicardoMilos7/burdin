@@ -139,5 +139,5 @@ struct TemplateError { name: String, line: usize, column: usize, message: String
 | TP9-TP10 | the `err_*` cases (name, line, and column in each); `packages/template/src/tests.ct` (hostile input); the `render` fuzz target there |
 | TP11-TP12 | `packages/template/src/tests.ct` (JSON contexts, `Serialize` values, values) |
 
-`python3 tests/check_template.py` runs them all, with the implicit `use template` load and the `carrot.lock` pins of
+`target/carrot_test_driver check_template` runs them all, with the implicit `use template` load and the `carrot.lock` pins of
 `template`, `html`, and `json`; CI runs it on Linux, macOS, and Windows.

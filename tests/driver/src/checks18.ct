@@ -1,0 +1,1005 @@
+use std.fs
+use std.process
+
+// Driver checks, batch (issue #1446): build_flags, link.
+
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    find_llvm_tool,
+    head_text,
+    is_file,
+    platform_name,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    which,
+    write_text,
+}
+
+fn carrot_or_exit18(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code18(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn err18(out_text_value: &str): String {
+    strip_cr(*out_text_value)
+}
+
+fn size_of(path: str): Option<u64> {
+    match fs.metadata(path) {
+        Result.Ok(m) => Option.Some(m.size),
+        Result.Err(_) => Option.None,
+    }
+}
+
+fn executable_in(directory: str, stem: str): String {
+    let plain = format("{}/{}", directory, stem)
+    if is_file(plain.as_str()) {
+        return plain
+    }
+    let with_exe = format("{}.exe", plain)
+    if is_file(with_exe.as_str()) {
+        return with_exe
+    }
+    plain
+}
+
+fn rstrip_newlines(text: str): String {
+    let mut end = text.len()
+    while end > 0 && text.as_bytes()[end - 1] == 10 {
+        end = end - 1
+    }
+    text.get(0, end).unwrap().to_string()
+}
+
+fn first_lines(text: str, count: usize): String {
+    let mut out = List<String>.new()
+    for line in text_lines(text) {
+        if out.len() >= count {
+            break
+        }
+        out.push(line.clone())
+    }
+    out.join("\n")
+}
+
+fn is_missing_or_zero(size: &Option<u64>): bool {
+    match *size {
+        Option.None => true,
+        Option.Some(v) => v == 0,
+    }
+}
+
+fn build_and_run18(
+    checker: &mut Checker,
+    carrot: str,
+    work: str,
+    description: str,
+    source: str,
+    output: str,
+    flags: &List<String>,
+): Option<String> {
+    checker.bump()
+    let mut args = List<String>.from(["build".to_string(), source.to_string(), "-o".to_string(), output.to_string()])
+    for flag in flags.iter() {
+        args.push(flag.clone())
+    }
+    let built = run_command(carrot, &args, work, &List<String>.new(), "", 1800)
+    if built.code != Option.Some(0) {
+        checker.problems.push(
+            format(
+                "{}: exit status {}: {}",
+                description,
+                code18(built.code),
+                rstrip_newlines(strip_cr(built.stderr.as_str())),
+            ),
+        )
+        return Option.None
+    }
+    checker.bump()
+    let exe = executable_in(work, output)
+    let ran = run_command(exe.as_str(), &List<String>.new(), work, &List<String>.new(), "", 1800)
+    if ran.code != Option.Some(0) {
+        checker.problems.push(
+            format(
+                "{}: the executable failed: {}",
+                description,
+                rstrip_newlines(strip_cr(ran.stderr.as_str())),
+            ),
+        )
+        return Option.None
+    }
+    Option.Some(rstrip_newlines(strip_cr(ran.stdout.as_str()).as_str()))
+}
+
+/// `check_build_flags` (issues #429-#431).
+fn check_build_flags(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit18(root.as_str())
+    let platform = platform_name()
+    let mut checker = Checker.new()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let no_envs = List<String>.new()
+
+    let hello_program: str = embed("programs/hello.txt")
+    checker.bump()
+    let version = run_command(
+        carrot.as_str(),
+        &List<String>.from(["--version".to_string()]),
+        root.as_str(),
+        &no_envs,
+        "",
+        1800,
+    )
+    if version.code != Option.Some(0) {
+        checker.problems.push(
+            format(
+                "carrot --version: exit status {}: {}",
+                code18(version.code),
+                rstrip_newlines(strip_cr(version.stderr.as_str())),
+            ),
+        )
+    } else {
+        let lines = text_lines(rstrip_newlines(strip_cr(version.stdout.as_str()).as_str()).as_str())
+        for prefix in ["carrot ", "channel: ", "target: ", "llvm: ", "commit: ", "profile: "] {
+            checker.bump()
+            let mut found = false
+            for line in lines.iter() {
+                if line.starts_with(prefix) {
+                    found = true
+                }
+            }
+            if !found {
+                checker.problems.push(format("carrot --version: no '{}' line", prefix))
+            }
+        }
+        checker.bump()
+        let mut channel_ok = false
+        for line in lines.iter() {
+            if line.as_str() == "channel: dev"
+                || line.as_str() == "channel: nightly"
+                || line.as_str() == "channel: stable" {
+                channel_ok = true
+            }
+        }
+        if !channel_ok {
+            checker.problems.push("carrot --version: the channel is not dev, nightly, or stable".to_string())
+        }
+        checker.bump()
+        let mut llvm_ok = false
+        for line in lines.iter() {
+            if line.starts_with("llvm: ") {
+                let rest = line.get(6, line.len()).unwrap()
+                if is_version_triple(rest) {
+                    llvm_ok = true
+                }
+            }
+        }
+        if !llvm_ok {
+            checker.problems.push("carrot --version: the LLVM version is not major.minor.patch".to_string())
+        }
+        checker.bump()
+        let mut target_ok = false
+        for line in lines.iter() {
+            if line.starts_with("target: ") {
+                let rest = line.get(8, line.len()).unwrap()
+                if is_target_triple(rest) {
+                    target_ok = true
+                }
+            }
+        }
+        if !target_ok {
+            checker.problems.push("carrot --version: the target is not a triple".to_string())
+        }
+    }
+
+    write_text(format("{}/hello.ct", work_path), hello_program.as_str())
+    let stdheavy: str = embed("programs/stdheavy.txt")
+    write_text(format("{}/stdheavy.ct", work_path).as_str(), stdheavy)
+
+    let plain_out = match build_and_run18(
+        &mut checker,
+        carrot.as_str(),
+        work_path.as_str(),
+        "carrot build hello",
+        "hello.ct",
+        "hello_plain",
+        &List<String>.new(),
+    ) {
+        Option.Some(s) => s,
+        Option.None => String.new(),
+    }
+    checker.bump()
+    let stripped = run_command(
+        carrot.as_str(),
+        &List<String>.from(
+            [
+                "build".to_string(),
+                "hello.ct".to_string(),
+                "-o".to_string(),
+                "hello_strip".to_string(),
+                "--strip".to_string(),
+            ],
+        ),
+        work_path.as_str(),
+        &no_envs,
+        "",
+        1800,
+    )
+    let mut strip_size: Option<u64> = Option.None
+    if stripped.code != Option.Some(0) {
+        checker.problems.push(
+            format("carrot build --strip: {}", rstrip_newlines(strip_cr(stripped.stderr.as_str()))),
+        )
+    } else {
+        checker.bump()
+        let strip_exe = executable_in(work_path.as_str(), "hello_strip")
+        let ran = run_command(strip_exe.as_str(), &List<String>.new(), work_path.as_str(), &no_envs, "", 1800)
+        let strip_out = rstrip_newlines(strip_cr(ran.stdout.as_str()))
+        if strip_out.as_str() != plain_out.as_str() {
+            checker.problems.push(format("--strip changed the output: '{}'", strip_out))
+        }
+        let plain_size = size_of(executable_in(work_path.as_str(), "hello_plain"))
+        strip_size = size_of(strip_exe.as_str())
+        println(
+            "hello: {} bytes, stripped: {} bytes",
+            match plain_size {
+                Option.Some(v) => format("{}", v),
+                Option.None => "?".to_string(),
+            },
+            match strip_size {
+                Option.Some(v) => format("{}", v),
+                Option.None => "?".to_string(),
+            },
+        )
+        if platform.as_str() == "linux" || platform.as_str() == "macos" {
+            checker.bump()
+            let over = match strip_size {
+                Option.Some(v) => v > 147456,
+                Option.None => true,
+            }
+            if over {
+                checker.problems.push(
+                    format(
+                        "stripped hello is {} bytes, over the 144 KiB budget",
+                        match strip_size {
+                            Option.Some(v) => format("{}", v),
+                            Option.None => "?".to_string(),
+                        },
+                    ),
+                )
+            }
+            checker.bump()
+            let nm = which("nm")
+            let mut leftover = String.new()
+            if nm.len() > 0 {
+                let symbols = run_command(
+                    nm.as_str(),
+                    &List<String>.from([strip_exe.clone()]), // lint: allow(redundant_clone)
+                    root.as_str(),
+                    &no_envs,
+                    "",
+                    1800,
+                )
+                let mut shown: usize = 0
+                for line in text_lines(strip_cr(symbols.stdout.as_str())) {
+                    if line.contains("carrot.") && shown < 3 {
+                        leftover.push_str(format("{} ", line).as_str())
+                        shown = shown + 1
+                    }
+                }
+            }
+            if leftover.len() > 0 {
+                checker.problems.push(format("--strip left Carrot symbols in the executable: {}", leftover))
+            }
+            if platform.as_str() == "linux" && nm.len() > 0 {
+                checker.bump()
+                let exported_out = run_command(
+                    nm.as_str(),
+                    &List<String>.from(["-D".to_string(), strip_exe]),
+                    root.as_str(),
+                    &no_envs,
+                    "",
+                    1800,
+                )
+                let exported = strip_cr(exported_out.stdout.as_str())
+                if !exported.contains("carrot.main") {
+                    checker.problems.push(
+                        "the dynamic symbol table does not name carrot.main, so a backtrace would lose it".to_string(),
+                    )
+                }
+                if exported.contains("carrot.std.slice.ext.") {
+                    checker.problems.push(
+                        "the dynamic symbol table exports slice functions the program never reaches".to_string(),
+                    )
+                }
+            }
+        }
+    }
+    let _ = &plain_out
+
+    let std_output = build_and_run18(
+        &mut checker,
+        carrot.as_str(),
+        work_path.as_str(),
+        "carrot build std-heavy",
+        "stdheavy.ct",
+        "std_plain",
+        &List<String>.from(["--strip".to_string()]),
+    )
+    if std_output.is_some() {
+        let std_size = size_of(executable_in(work_path.as_str(), "std_plain"))
+        println(
+            "std-heavy (stripped): {} bytes",
+            match std_size {
+                Option.Some(v) => format("{}", v),
+                Option.None => "?".to_string(),
+            },
+        )
+        if platform.as_str() == "linux" || platform.as_str() == "macos" {
+            checker.bump()
+            let over = match std_size {
+                Option.Some(v) => v > 524288,
+                Option.None => true,
+            }
+            if over {
+                checker.problems.push(
+                    format(
+                        "stripped std-heavy is {} bytes, over the 512 KiB budget",
+                        match std_size {
+                            Option.Some(v) => format("{}", v),
+                            Option.None => "?".to_string(),
+                        },
+                    ),
+                )
+            }
+        }
+    }
+
+    let clang_tool = find_llvm_tool("clang")
+    let opt_tool = find_llvm_tool("opt")
+    let llc_tool = find_llvm_tool("llc")
+    let profdata_tool = find_llvm_tool("llvm-profdata")
+    // On MSVC those two options are rejected, so the LTO/PGO round-trip runs only on Linux and macOS.
+    if platform.as_str() == "linux" || platform.as_str() == "macos" {
+        if clang_tool.len() > 0 {
+            checker.bump()
+            let cc_envs = List<String>.from([format("CARROT_CC={}", clang_tool)])
+            let lto = run_command(
+                carrot.as_str(),
+                &List<String>.from(
+                    [
+                        "build".to_string(),
+                        "hello.ct".to_string(),
+                        "--lto".to_string(),
+                        "-o".to_string(),
+                        "hello_lto".to_string(),
+                    ],
+                ),
+                work_path.as_str(),
+                &cc_envs,
+                "",
+                1800,
+            )
+            if lto.code == Option.Some(0) {
+                checker.bump()
+                let ran = run_command(
+                    executable_in(work_path.as_str(), "hello_lto"),
+                    &List<String>.new(),
+                    work_path.as_str(),
+                    &no_envs,
+                    "",
+                    1800,
+                )
+                let output = rstrip_newlines(strip_cr(ran.stdout.as_str()).as_str())
+                if output.as_str() != "hello, world" {
+                    checker.problems.push(format("--lto changed the output: '{}'", output))
+                }
+            } else {
+                checker.problems.push(
+                    format("carrot build --lto: {}", first_lines(strip_cr(lto.stderr.as_str()), 5)),
+                )
+            }
+            if opt_tool.len() > 0 && llc_tool.len() > 0 && profdata_tool.len() > 0 {
+                checker.bump()
+                let pgo = run_command(
+                    carrot.as_str(),
+                    &List<String>.from(
+                        [
+                            "build".to_string(),
+                            "hello.ct".to_string(),
+                            "--pgo-generate".to_string(),
+                            "-o".to_string(),
+                            "hello_pgo".to_string(),
+                        ],
+                    ),
+                    work_path.as_str(),
+                    &cc_envs,
+                    "",
+                    1800,
+                )
+                if pgo.code == Option.Some(0) {
+                    let profile = format("{}/default.profraw", work_path)
+                    let _ = fs.remove_file(profile.as_str())
+                    checker.bump()
+                    let profile_envs = List<String>.from(["LLVM_PROFILE_FILE=default.profraw".to_string()])
+                    let ran = run_command(
+                        executable_in(work_path.as_str(), "hello_pgo"),
+                        &List<String>.new(),
+                        work_path.as_str(),
+                        &profile_envs,
+                        "",
+                        1800,
+                    )
+                    let prof_size = size_of(profile.as_str())
+                    if ran.code != Option.Some(0) {
+                        checker.problems.push(
+                            format(
+                                "the instrumented build failed: {}",
+                                first_lines(strip_cr(ran.stderr.as_str()), 5),
+                            ),
+                        )
+                    } else if is_missing_or_zero(&prof_size) {
+                        checker.problems.push("--pgo-generate wrote no profile".to_string())
+                    }
+                    checker.bump()
+                    let used = run_command(
+                        carrot.as_str(),
+                        &List<String>.from(
+                            [
+                                "build".to_string(),
+                                "hello.ct".to_string(),
+                                "--pgo-use".to_string(),
+                                "default.profraw".to_string(),
+                                "-o".to_string(),
+                                "hello_pgo_used".to_string(),
+                            ],
+                        ),
+                        work_path.as_str(),
+                        &no_envs,
+                        "",
+                        1800,
+                    )
+                    if used.code == Option.Some(0) {
+                        checker.bump()
+                        let ran2 = run_command(
+                            executable_in(work_path.as_str(), "hello_pgo_used"),
+                            &List<String>.new(),
+                            work_path.as_str(),
+                            &no_envs,
+                            "",
+                            1800,
+                        )
+                        let output = rstrip_newlines(strip_cr(ran2.stdout.as_str()).as_str())
+                        if output.as_str() != "hello, world" {
+                            checker.problems.push(format("--pgo-use changed the output: '{}'", output))
+                        }
+                    } else {
+                        checker.problems.push(
+                            format(
+                                "carrot build --pgo-use: {}",
+                                first_lines(strip_cr(used.stderr.as_str()), 5),
+                            ),
+                        )
+                    }
+                } else {
+                    checker.problems.push(
+                        format(
+                            "carrot build --pgo-generate: {}",
+                            first_lines(strip_cr(pgo.stderr.as_str()), 5),
+                        ),
+                    )
+                }
+            } else {
+                println("note: opt, llc, or llvm-profdata is missing; skipping the PGO round-trip")
+            }
+        } else {
+            println("note: clang is missing; skipping the LTO and PGO checks")
+        }
+    }
+
+    checker.bump()
+    let rejected = run_command(
+        carrot.as_str(),
+        &List<String>.from(
+            [
+                "build".to_string(),
+                "hello.ct".to_string(),
+                "--lto".to_string(),
+                "--pgo-generate".to_string(),
+                "-o".to_string(),
+                "nope".to_string(),
+            ],
+        ),
+        work_path.as_str(),
+        &no_envs,
+        "",
+        1800,
+    )
+    if rejected.code == Option.Some(0) || !strip_cr(rejected.stderr.as_str()).contains("cannot be combined") {
+        checker.problems.push("--lto with --pgo-generate was not rejected".to_string())
+    }
+    checker.bump()
+    let missing = run_command(
+        carrot.as_str(),
+        &List<String>.from(
+            [
+                "build".to_string(),
+                "hello.ct".to_string(),
+                "--pgo-use".to_string(),
+                "missing.profraw".to_string(),
+                "-o".to_string(),
+                "nope".to_string(),
+            ],
+        ),
+        work_path.as_str(),
+        &no_envs,
+        "",
+        1800,
+    )
+    if missing.code == Option.Some(0) || !strip_cr(missing.stderr.as_str()).contains("does not exist") {
+        checker.problems.push("a missing PGO profile was not reported".to_string())
+    }
+
+    let steps_program: str = embed("programs/steps.txt")
+    write_text(format("{}/steps.ct", work_path), steps_program)
+    let steps_out = build_and_run18(
+        &mut checker,
+        carrot.as_str(),
+        work_path.as_str(),
+        "carrot build with the default const budget",
+        "steps.ct",
+        "steps_default",
+        &List<String>.new(),
+    )
+    match steps_out {
+        Option.Some(s) => {
+            if s.as_str() != "1000" {
+                checker.problems.push(format("the constant printed '{}', not 1000", s))
+            }
+        }
+        Option.None => {}
+    }
+    let _ = &plain_out
+    checker.bump()
+    let small = run_command(
+        carrot.as_str(),
+        &List<String>.from(
+            [
+                "build".to_string(),
+                "steps.ct".to_string(),
+                "--const-steps".to_string(),
+                "100".to_string(),
+                "-o".to_string(),
+                "nope".to_string(),
+            ],
+        ),
+        work_path.as_str(),
+        &no_envs,
+        "",
+        1800,
+    )
+    if small.code == Option.Some(0)
+        || !strip_cr(small.stderr.as_str()).contains("E0225")
+        || !strip_cr(small.stderr.as_str()).contains("100 steps") {
+        checker.problems.push("--const-steps 100 did not stop the evaluation with E0225".to_string())
+    }
+    checker.bump()
+    let inline = run_command(
+        carrot.as_str(),
+        &List<String>.from(
+            [
+                "build".to_string(),
+                "steps.ct".to_string(),
+                "--const-steps=1000000".to_string(),
+                "-o".to_string(),
+                "steps_inline".to_string(),
+            ],
+        ),
+        work_path.as_str(),
+        &no_envs,
+        "",
+        1800,
+    )
+    if inline.code != Option.Some(0) {
+        checker.problems.push(
+            format(
+                "--const-steps=1000000 failed: {}",
+                rstrip_newlines(strip_cr(inline.stderr.as_str())),
+            ),
+        )
+    }
+    for bad_value in ["0", "many"] {
+        checker.bump()
+        let rejected2 = run_command(
+            carrot.as_str(),
+            &List<String>.from(
+                ["build".to_string(), "steps.ct".to_string(), "--const-steps".to_string(), bad_value.to_string()],
+            ),
+            work_path.as_str(),
+            &no_envs,
+            "",
+            1800,
+        )
+        if rejected2.code != Option.Some(2) || !strip_cr(rejected2.stderr.as_str()).contains("--const-steps") {
+            checker.problems.push(format("--const-steps {} was not rejected as a usage error", bad_value))
+        }
+    }
+
+    println("Checked build flags and metadata ({} checks)", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+fn is_version_triple(text: str): bool {
+    let mut dots = 0
+    let mut digits: i64 = 0
+    for b in text.bytes() {
+        if b >= 48 && b <= 57 {
+            digits = digits + 1
+        } else if b == 46 {
+            if digits == 0 {
+                return false
+            }
+            dots = dots + 1
+            digits = 0
+        } else {
+            return false
+        }
+    }
+    dots == 2 && digits > 0
+}
+
+fn is_target_triple(text: str): bool {
+    // [A-Za-z0-9_]+-[A-Za-z0-9_.-]+
+    let mut dash: i64 = -1
+    let mut i: usize = 0
+    while i < text.len() {
+        if text.as_bytes()[i] == 45 {
+            dash = i as i64
+            break
+        }
+        let b = text.as_bytes()[i]
+        let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+        if !ok {
+            return false
+        }
+        i = i + 1
+    }
+    if dash <= 0 || dash as usize + 1 >= text.len() {
+        return false
+    }
+    let mut j = (dash as usize) + 1
+    while j < text.len() {
+        let b = text.as_bytes()[j]
+        let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 46 || b == 45
+        if !ok {
+            return false
+        }
+        j = j + 1
+    }
+    true
+}
+
+// ---- check_link ---------------------------------------------------------------------------------
+
+fn link_package(root: str, name: str, manifest_tail: str, dependencies: &List<String>, source: str) {
+    let mut deps = String.new()
+    for dep in dependencies.iter() {
+        deps.push_str(format("{} = {{ path = \"../{}\" }}\n", dep, dep))
+    }
+    let table = if dependencies.is_empty() { String.new() } else { format("\n[dependencies]\n{}", deps) }
+    write_text(
+        format("{}/{}/carrot.toml", root, name).as_str(),
+        format("[package]\nname = \"{}\"\nversion = \"0.1.0\"\n{}\n{}", name, table, manifest_tail).as_str(),
+    )
+    write_text(format("{}/{}/src/{}.ct", root, name, name).as_str(), source)
+}
+
+fn link_app(root: str, manifest_tail: str, dependencies: &List<String>): String {
+    let mut deps = String.new()
+    let mut uses = String.new()
+    for dep in dependencies.iter() {
+        deps.push_str(format("{} = {{ path = \"../{}\" }}\n", dep, dep).as_str())
+        uses.push_str(format("use {}\n", dep).as_str())
+    }
+    let table = if dependencies.is_empty() { String.new() } else { format("\n[dependencies]\n{}", deps) }
+    let app_dir = format("{}/app", root)
+    write_text(
+        format("{}/carrot.toml", app_dir).as_str(),
+        format("[package]\nname = \"app\"\nversion = \"0.1.0\"\n{}\n{}", table, manifest_tail).as_str(),
+    )
+    let mut main_text = uses
+    main_text.push_str("\nfn main() ")
+    main_text.push('{')
+    main_text.push_str("\n    println(\"ok\")\n")
+    main_text.push('}')
+    main_text.push_str("\n")
+    write_text(format("{}/src/main.ct", app_dir).as_str(), main_text.as_str())
+    app_dir
+}
+
+fn link_value_source(): String {
+    let text: str = embed("programs/link_value.txt")
+    text.to_string()
+}
+
+/// `check_link` (issue #335-era [link] table check).
+fn check_link(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit18(root.as_str())
+    let platform = platform_name()
+    let host = if platform.as_str() == "windows" { "windows" } else { "unix" }
+    let other = if platform.as_str() == "windows" { "unix" } else { "windows" }
+    let mut checker = Checker.new()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let no_envs = List<String>.new()
+    let build_in = |directory: &String| {
+        let args = List<String>.from(["build".to_string(), ".".to_string()])
+        run_command(carrot.as_str(), &args, *directory, &no_envs, "", 1800)
+    }
+    let combined = |out: &ProcOut| format("{}{}", strip_cr(out.stderr.as_str()), strip_cr(out.stdout.as_str()))
+
+    // A dependency's libraries reach the link, by name.
+    let case = format("{}/dependency", work_path)
+    link_package(
+        case.as_str(),
+        "native",
+        "[link]\nlibs = [\"carrot_no_such_lib_dep\"]\n",
+        &List<String>.new(),
+        link_value_source().as_str(),
+    )
+    let directory = link_app(case.as_str(), "", &List<String>.from(["native".to_string()]))
+    let result = build_in(&directory)
+    checker.check(result.code != Option.Some(0), "a dependency's missing library did not fail the link")
+    checker.check(
+        combined(&result).contains("carrot_no_such_lib_dep"),
+        format(
+            "the link failure does not name the dependency's library: {}",
+            head_text(strip_cr(result.stderr.as_str()).as_str(), 400),
+        ).as_str(),
+    )
+
+    // Every package of the graph contributes, a dependency's dependency too.
+    let case = format("{}/transitive", work_path)
+    link_package(
+        case.as_str(),
+        "deep",
+        "[link]\nlibs = [\"carrot_no_such_lib_deep\"]\n",
+        &List<String>.new(),
+        link_value_source().as_str(),
+    )
+    let middle_source: str = embed("programs/link_middle.txt")
+    link_package(case.as_str(), "middle", "", &List<String>.from(["deep".to_string()]), middle_source)
+    let directory = link_app(case.as_str(), "", &List<String>.from(["middle".to_string()]))
+    let result = build_in(&directory)
+    checker.check(
+        result.code != Option.Some(0) && combined(&result).contains("carrot_no_such_lib_deep"),
+        format(
+            "a dependency's dependency did not reach the link: exit {}, {}",
+            code18(result.code),
+            head_text(strip_cr(result.stderr.as_str()).as_str(), 400),
+        ).as_str(),
+    )
+
+    // The entry package's own table.
+    let case = format("{}/entry", work_path)
+    let directory = link_app(case.as_str(), "[link]\nlibs = [\"carrot_no_such_lib_entry\"]\n", &List<String>.new())
+    let result = build_in(&directory)
+    checker.check(
+        result.code != Option.Some(0) && combined(&result).contains("carrot_no_such_lib_entry"),
+        format(
+            "the entry package's own libraries did not reach the link: {}",
+            head_text(strip_cr(result.stderr.as_str()).as_str(), 400),
+        ).as_str(),
+    )
+
+    // A table for another platform adds nothing; this platform's table does.
+    let case = format("{}/targets", work_path)
+    let other_table = format("[target.'cfg({})'.link]\nlibs = [\"carrot_no_such_lib_other\"]\n", other)
+    let unknown_os = "[target.'cfg(target_os = \"no_such_os\")'.link]\nlibs = [\"carrot_no_such_lib_unknown_os\"]\n"
+    link_package(
+        case.as_str(),
+        "native",
+        format("{}{}", other_table, unknown_os).as_str(),
+        &List<String>.new(),
+        link_value_source().as_str(),
+    )
+    let directory = link_app(case.as_str(), "", &List<String>.from(["native".to_string()]))
+    let result = build_in(&directory)
+    checker.check(
+        result.code == Option.Some(0),
+        format(
+            "a table for another platform failed the build: {}",
+            head_text(strip_cr(result.stderr.as_str()).as_str(), 400),
+        ).as_str(),
+    )
+    let ran = run_command(
+        carrot.as_str(),
+        &List<String>.from(["run".to_string(), ".".to_string()]),
+        directory.as_str(),
+        &no_envs,
+        "",
+        1800,
+    )
+    checker.check(
+        ran.code == Option.Some(0) && strip_cr(ran.stdout.as_str()).trim().as_str() == "ok",
+        format(
+            "the program did not run: {} {}",
+            strip_cr(ran.stdout.as_str()),
+            head_text(strip_cr(ran.stderr.as_str()).as_str(), 300),
+        ).as_str(),
+    )
+    let host_table = format("[target.'cfg({})'.link]\nlibs = [\"carrot_no_such_lib_host\"]\n", host)
+    link_package(
+        case.as_str(),
+        "native",
+        format("{}{}", other_table, host_table).as_str(),
+        &List<String>.new(),
+        link_value_source().as_str(),
+    )
+    let result = build_in(&directory)
+    checker.check(
+        result.code != Option.Some(0) && combined(&result).contains("carrot_no_such_lib_host"),
+        format(
+            "this platform's table did not reach the link: {}",
+            head_text(strip_cr(result.stderr.as_str()).as_str(), 400),
+        ).as_str(),
+    )
+    checker.check(
+        !combined(&result).contains("carrot_no_such_lib_other"),
+        "a table for another platform reached the linker",
+    )
+
+    // A `[link]` library and a matching target table's are both requested.
+    let case = format("{}/additive", work_path)
+    let first = "[link]\nlibs = [\"carrot_no_such_lib_first\", \"carrot_no_such_lib_first\"]\n\n"
+    let both = format("{}{}", first, host_table.replace("carrot_no_such_lib_host", "carrot_no_such_lib_second"))
+    link_package(case.as_str(), "native", both.as_str(), &List<String>.new(), link_value_source().as_str())
+    let directory = link_app(case.as_str(), "", &List<String>.from(["native".to_string()]))
+    let result = build_in(&directory)
+    let text = combined(&result)
+    checker.check(
+        result.code != Option.Some(0) && text.contains("carrot_no_such_lib_first"),
+        format("the `[link]` library was not requested: {}", head_text(text.as_str(), 400)).as_str(),
+    )
+
+    // A doc test links what its package links.
+    let case = format("{}/doctest", work_path)
+    let doc_source: str = embed("programs/link_doc.txt")
+    link_package(
+        case.as_str(),
+        "native",
+        "[link]\nlibs = [\"carrot_no_such_lib_doc\"]\n",
+        &List<String>.new(),
+        doc_source,
+    )
+    let result = run_command(
+        carrot.as_str(),
+        &List<String>.from(["test".to_string(), ".".to_string(), "--doc".to_string()]),
+        format("{}/native", case).as_str(),
+        &no_envs,
+        "",
+        1800,
+    )
+    checker.check(
+        result.code != Option.Some(0) && combined(&result).contains("carrot_no_such_lib_doc"),
+        format(
+            "a doc test did not link its package's library: exit {}, {}",
+            code18(result.code),
+            head_text(strip_cr(result.stderr.as_str()).as_str(), 400),
+        ).as_str(),
+    )
+    link_package(case.as_str(), "plain_doc", "", &List<String>.new(), doc_source)
+    let result = run_command(
+        carrot.as_str(),
+        &List<String>.from(["test".to_string(), ".".to_string(), "--doc".to_string()]),
+        format("{}/plain_doc", case).as_str(),
+        &no_envs,
+        "",
+        1800,
+    )
+    checker.check(
+        result.code == Option.Some(0),
+        format(
+            "a doc test without a link table failed: {} {}",
+            head_text(strip_cr(result.stderr.as_str()).as_str(), 400),
+            head_text(strip_cr(result.stdout.as_str()).as_str(), 400),
+        ).as_str(),
+    )
+
+    // `carrot check` does not link.
+    let result = run_command(
+        carrot.as_str(),
+        &List<String>.from(["check".to_string(), ".".to_string()]),
+        directory.as_str(),
+        &no_envs,
+        "",
+        1800,
+    )
+    checker.check(
+        result.code == Option.Some(0),
+        format(
+            "`carrot check` linked or failed: {}",
+            head_text(strip_cr(result.stderr.as_str()).as_str(), 400),
+        ).as_str(),
+    )
+
+    // A package with no table is unchanged.
+    let case = format("{}/plain", work_path)
+    link_package(case.as_str(), "native", "", &List<String>.new(), link_value_source().as_str())
+    let directory = link_app(case.as_str(), "", &List<String>.from(["native".to_string()]))
+    let result = build_in(&directory)
+    checker.check(
+        result.code == Option.Some(0),
+        format(
+            "a package with no link table stopped building: {}",
+            head_text(strip_cr(result.stderr.as_str()).as_str(), 400),
+        ).as_str(),
+    )
+
+    // The manifest errors.
+    for spec in [
+        (
+            "unknown-key",
+            "[link]\nsearch = [\"/opt/lib\"]\n",
+            List<String>.from(["unknown key `search`".to_string(), "carrot.toml:6".to_string()]),
+        ),
+        (
+            "not-array",
+            "[link]\nlibs = \"ssl\"\n",
+            List<String>.from(["`libs` must be an array".to_string(), "carrot.toml:6".to_string()]),
+        ),
+        (
+            "flag",
+            "[link]\nlibs = [\"-lssl\"]\n",
+            List<String>.from(["`-lssl` is not a library name".to_string(), "carrot.toml:6".to_string()]),
+        ),
+        ("space", "[link]\nlibs = [\"a b\"]\n", List<String>.from(["is not a library name".to_string()])),
+        ("empty", "[link]\nlibs = [\"\"]\n", List<String>.from(["is not a library name".to_string()])),
+        ("predicate", "[target.'cfg(bogus)'.link]\nlibs = [\"x\"]\n", List<String>.from(["carrot.toml:5".to_string()])),
+    ] {
+        let err_case = format("{}/error-{}", work_path, spec.0)
+        let err_dir = link_app(err_case.as_str(), spec.1, &List<String>.new())
+        let result = build_in(&err_dir)
+        let text = strip_cr(result.stderr.as_str())
+        checker.check(
+            result.code == Option.Some(1),
+            format("{}: expected exit status 1, got {}", spec.0, code18(result.code)).as_str(),
+        )
+        for needle in spec.2.iter() {
+            checker.check(
+                text.contains(needle.as_str()),
+                format("{}: the error does not say {}: {}", spec.0, needle, head_text(text.as_str(), 400)).as_str(),
+            )
+        }
+    }
+
+    println("Checked the link table ({} checks)", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}

@@ -25,7 +25,7 @@ fn main() {
 
 ## Features
 
-- Every CommonMark 0.31.2 example and the GFM extension examples pass (`tests/check_markdown.py`).
+- Every CommonMark 0.31.2 example and the GFM extension examples pass (`carrot_test_driver check_markdown`).
 - Tables, task lists, `~~strikethrough~~`, extended autolinks, footnotes, and the tag filter; each can be turned off.
 - `parse` builds a `Document`; `events()` walks it, `span`/`line_column` locate every node, `dump()` prints it.
 - `to_html` is safe by default: `RawHtml.Omit`, URL schemes filtered. `Escape`, `Sanitize` (through the `html`

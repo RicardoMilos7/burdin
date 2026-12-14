@@ -1,5 +1,5 @@
 // A package that exports C functions, the structs they use, and constants. `carrot bindgen --export` writes the
-// header; `c/user.c` is built against it and calls these functions (tests/check_bindgen.py).
+// header; `c/user.c` is built against it and calls these functions (carrot_test_driver check_bindgen).
 
 const LIB_VERSION: i32 = 3
 const LIB_RATIO: f64 = 2.5

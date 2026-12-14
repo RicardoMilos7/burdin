@@ -1,0 +1,5 @@
+use colors.shade
+
+fn main() {
+    println(shade().to_string())
+}

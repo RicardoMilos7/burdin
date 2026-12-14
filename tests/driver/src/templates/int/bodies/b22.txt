@@ -1,0 +1,9 @@
+
+let q = self / other
+if self % other < 0 {
+    if other > 0 {
+        return q - 1
+    }
+    return q + 1
+}
+q

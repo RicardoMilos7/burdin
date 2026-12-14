@@ -1,0 +1,5 @@
+
+match self.checked_sub(other) {
+    Option.Some(v) => v,
+    Option.None => 0,
+}

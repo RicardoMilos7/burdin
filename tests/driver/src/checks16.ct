@@ -1,0 +1,700 @@
+use std.fs
+use std.process
+use std.target.{Os, os}
+
+// Driver checks, batch (issue #1446): mutate, fuzz, build_scripts.
+
+use checks2.copy_library
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    head_text,
+    is_dir,
+    is_file,
+    read_bytes,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    write_text,
+}
+use jsonvalue.{Json, parse_json}
+
+fn carrot_or_exit16(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("error: compiler driver not found. Build it first or set CARROT=/path/to/carrot")
+        process.exit(2)
+    }
+    carrot
+}
+
+fn code16(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn expect16(checker: &mut Checker, description: str, condition: bool, detail: str) {
+    let message = if detail.len() > 0 { format("{}: {}", description, detail) } else { description.to_string() }
+    checker.check(condition, message.as_str())
+}
+
+// ---- check_mutate -------------------------------------------------------------------------------
+
+fn json_lines_of(text: str): List<Json> {
+    let mut out = List<Json>.new()
+    for line in text_lines(text.trim()) {
+        if line.trim().len() > 0 {
+            match parse_json(line.as_str()) {
+                Option.Some(value) => out.push(value),
+                Option.None => {}
+            }
+        }
+    }
+    out
+}
+
+fn json_strfield(value: &Json, key: str): String {
+    match value.get(key) {
+        Option.Some(v) => match v.as_str() {
+            Option.Some(s) => s,
+            Option.None => String.new(),
+        }
+        Option.None => String.new(),
+    }
+}
+
+fn json_boolfield(value: &Json, key: str): bool {
+    match value.get(key) {
+        Option.Some(v) => match v.as_bool() {
+            Option.Some(b) => b,
+            Option.None => false,
+        }
+        Option.None => false,
+    }
+}
+
+fn json_intfield(value: &Json, key: str): i64 {
+    match value.get(key) {
+        Option.Some(v) => match v.as_int() {
+            Option.Some(n) => n,
+            Option.None => 0,
+        }
+        Option.None => 0,
+    }
+}
+
+/// `check_mutate` (issue #1226).
+fn check_mutate(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit16(root.as_str())
+    let mut checker = Checker.new()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let pkg = format("{}/m", work_path)
+    write_text(format("{}/carrot.toml", pkg).as_str(), "[package]\nname = \"m\"\nversion = \"0.1.0\"\n")
+    let no_envs = List<String>.new()
+    let run_mutate = |args: &List<String>| run_command(carrot.as_str(), args, root.as_str(), &no_envs, "", 1800)
+
+    let program1: str = embed("programs/mutate1.txt")
+    write_text(format("{}/src/main.ct", pkg).as_str(), program1)
+    let res = run_mutate(&List<String>.from(["test".to_string(), pkg.clone(), "--mutate".to_string()]))
+    let res_out = strip_cr(res.stdout.as_str())
+    let res_err = strip_cr(res.stderr.as_str())
+    checker.check(
+        res.code == Option.Some(1),
+        format("expected surviving mutant to exit 1, got {}\n{}\n{}", code16(res.code), res_out, res_err).as_str(),
+    )
+    checker.check(
+        res_out.contains("survived:") && res_out.contains("`<` -> `<=`"),
+        format("unexpected stdout:\n{}", res_out).as_str(),
+    )
+    checker.check(res_out.contains("mutation score: 0/1 killed"), format("unexpected score:\n{}", res_out).as_str())
+
+    let res_json = run_mutate(
+        &List<String>.from(
+            ["test".to_string(), pkg.clone(), "--mutate".to_string(), "--format".to_string(), "json".to_string()],
+        ),
+    )
+    let json_out = strip_cr(res_json.stdout.as_str())
+    let lines = json_lines_of(json_out.as_str())
+    checker.check(lines.len() == 2, format("expected 2 json lines (1 mutant + summary), got {}", lines.len()).as_str())
+    if lines.len() >= 2 {
+        checker.check(
+            json_strfield(&lines[0], "from").as_str() == "<"
+                && json_strfield(&lines[0], "to").as_str() == "<="
+                && !json_boolfield(&lines[0], "killed"),
+            "the json mutant line does not name the `<` -> `<=` mutation",
+        )
+        checker.check(
+            json_strfield(&lines[1], "event").as_str() == "mutate_finished"
+                && json_intfield(&lines[1], "killed") == 0
+                && json_intfield(&lines[1], "total") == 1,
+            "the json summary line is not the mutate_finished event",
+        )
+    }
+
+    let mut survivor_line = String.new()
+    for line in text_lines(res_out.as_str()) {
+        if line.starts_with("survived:") {
+            survivor_line = line.clone()
+            break
+        }
+    }
+    let key = survivor_line.get(9, survivor_line.len()).unwrap().trim().replace("  ", " ")
+    let baseline = format("{}/baseline.txt", work_path)
+    write_text(baseline.as_str(), format("{}\n", key).as_str())
+    let res_base = run_mutate(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                pkg.clone(),
+                "--mutate".to_string(),
+                "--mutate-baseline".to_string(),
+                baseline,
+            ],
+        ),
+    )
+    checker.check(
+        res_base.code == Option.Some(0),
+        format(
+            "expected baseline to pass, got {}\n{}\n{}",
+            code16(res_base.code),
+            strip_cr(res_base.stdout.as_str()),
+            strip_cr(res_base.stderr.as_str()),
+        ).as_str(),
+    )
+
+    let program2: str = embed("programs/mutate2.txt")
+    write_text(format("{}/src/main.ct", pkg).as_str(), program2)
+    let res_killed = run_mutate(
+        &List<String>.from(
+            ["test".to_string(), pkg.clone(), "--mutate".to_string(), "-j".to_string(), "2".to_string()],
+        ),
+    )
+    checker.check(
+        res_killed.code == Option.Some(0),
+        format(
+            "expected all mutants killed, got {}\n{}\n{}",
+            code16(res_killed.code),
+            strip_cr(res_killed.stdout.as_str()),
+            strip_cr(res_killed.stderr.as_str()),
+        ).as_str(),
+    )
+    checker.check(
+        strip_cr(res_killed.stdout.as_str()).contains("mutation score: 1/1 killed (100%)"),
+        format("unexpected stdout:\n{}", strip_cr(res_killed.stdout.as_str())).as_str(),
+    )
+
+    let program3: str = embed("programs/mutate3.txt")
+    write_text(format("{}/src/main.ct", pkg).as_str(), program3)
+    let res_ext = run_mutate(
+        &List<String>.from(
+            [
+                "test".to_string(),
+                pkg,
+                "--mutate".to_string(),
+                "-j".to_string(),
+                "2".to_string(),
+                "--format".to_string(),
+                "json".to_string(),
+            ],
+        ),
+    )
+    let ext_lines = json_lines_of(strip_cr(res_ext.stdout.as_str()).as_str())
+    let mut froms = List<String>.new()
+    for line in ext_lines.iter() {
+        match line.get("from") {
+            Option.Some(v) => match v.as_str() {
+                Option.Some(s) => {
+                    if !froms.contains(&s) {
+                        froms.push(s)
+                    }
+                }
+                Option.None => {}
+            }
+            Option.None => {}
+        }
+    }
+    checker.check(
+        froms.contains(&"Option.Some(...)".to_string()),
+        format("expected Option.Some mutation in [{}]", froms.join(", ")).as_str(),
+    )
+    checker.check(
+        froms.contains(&"<statement>".to_string()),
+        format("expected statement removal mutation in [{}]", froms.join(", ")).as_str(),
+    )
+    checker.check(
+        froms.contains(&"2".to_string()),
+        format("expected loop-bound int mutation in [{}]", froms.join(", ")).as_str(),
+    )
+
+    if !checker.problems.is_empty() {
+        for problem in checker.problems.iter() {
+            eprintln("FAIL: {}", problem)
+        }
+        return 1
+    }
+    println("Checked mutation testing (--mutate, #[no_mutate], JSON, --mutate-baseline)")
+    println("No problems.")
+    0
+}
+
+// ---- check_fuzz ---------------------------------------------------------------------------------
+
+fn fuzz_run(carrot: str, args: &List<String>, cwd: str, timeout: i64): (Option<i32>, String, String) {
+    let out = run_command(carrot, args, cwd, &List<String>.new(), "", timeout)
+    (out.code, strip_cr(out.stdout.as_str()), strip_cr(out.stderr.as_str()))
+}
+
+/// `check_fuzz` (issue #618).
+fn check_fuzz(_args: &List<String>): i32 {
+    let root = repo_root()
+    let tests = format("{}/tests", root)
+    let fixture = format("{}/fuzz/planted", tests)
+    let carrot = carrot_or_exit16(root.as_str())
+    let mut checker = Checker.new()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let package = format("{}/planted", work_path)
+    copy_library(fixture.as_str(), package.as_str())
+    let artifacts_dir = format("{}/fuzz/artifacts/header", package)
+
+    let (code, out, err) = fuzz_run(
+        carrot.as_str(),
+        &List<String>.from(["test".to_string(), package.clone()]),
+        work_path.as_str(),
+        300,
+    )
+    expect16(
+        &mut checker,
+        "the package's test passes",
+        code == Option.Some(0) && out.contains("1 passed"),
+        format("{}{}", out, err).as_str(),
+    )
+    let (code, _out, err) = fuzz_run(
+        carrot.as_str(),
+        &List<String>.from(
+            ["build".to_string(), package.clone(), "-o".to_string(), format("{}/planted.out", work_path)],
+        ),
+        work_path.as_str(),
+        300,
+    )
+    expect16(&mut checker, "a build strips the fuzz target", code == Option.Some(0), err.as_str())
+    let (code, out, _err) = fuzz_run(
+        carrot.as_str(),
+        &List<String>.from(["test".to_string(), package.clone(), "--fuzz-replay".to_string()]),
+        work_path.as_str(),
+        300,
+    )
+    expect16(
+        &mut checker,
+        "--fuzz-replay reports the saved crash",
+        code == Option.Some(1),
+        format("exit status {}: {}", code16(code), out).as_str(),
+    )
+    expect16(&mut checker, "--fuzz-replay names the case", out.contains("fuzz header: crash-planted"), out.as_str())
+    expect16(
+        &mut checker,
+        "--fuzz-replay shows the panic and its location",
+        out.contains("main.ct:9:") && out.contains("index out of bounds"),
+        out.as_str(),
+    )
+    expect16(&mut checker, "--fuzz-replay counts the case", out.contains("1 passed, 1 failed"), out.as_str())
+    let (code, out, _err) = fuzz_run(
+        carrot.as_str(),
+        &List<String>.from(["test".to_string(), package.clone(), "--fuzz-replay".to_string(), "--list".to_string()]),
+        work_path.as_str(),
+        300,
+    )
+    expect16(
+        &mut checker,
+        "--list names the replay",
+        code == Option.Some(0) && out.contains("fuzz header: crash-planted"),
+        out.as_str(),
+    )
+    let (code, out, _err) = fuzz_run(
+        carrot.as_str(),
+        &List<String>.from(["test".to_string(), "planted".to_string(), "--fuzz-replay".to_string()]),
+        work_path.as_str(),
+        300,
+    )
+    expect16(
+        &mut checker,
+        "--fuzz-replay works from the package's parent",
+        code == Option.Some(1) && out.contains("fuzz header: crash-planted"),
+        out.as_str(),
+    )
+
+    match fs.read_dir(artifacts_dir.as_str()) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let _ = fs.remove_file(format("{}/{}", artifacts_dir, entry).as_str())
+            }
+        }
+        Result.Err(_) => {}
+    }
+    let (code, out, err) = fuzz_run(
+        carrot.as_str(),
+        &List<String>.from(["test".to_string(), package.clone(), "--fuzz-replay".to_string()]),
+        work_path.as_str(),
+        300,
+    )
+    expect16(
+        &mut checker,
+        "--fuzz-replay with no saved input runs the tests",
+        code == Option.Some(0) && out.contains("1 passed, 0 failed"),
+        format("{}{}", out, err).as_str(),
+    )
+
+    let (code, _out, err) = fuzz_run(
+        carrot.as_str(),
+        &List<String>.from(
+            ["fuzz".to_string(), package.clone(), "header".to_string(), "--max-time".to_string(), "60".to_string()],
+        ),
+        package.as_str(),
+        240,
+    )
+    let mut artifacts = List<String>.new()
+    match fs.read_dir(artifacts_dir.as_str()) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                artifacts.push(entry.clone())
+            }
+        }
+        Result.Err(_) => {}
+    }
+    if err.contains("is not supported on") {
+        expect16(
+            &mut checker,
+            "carrot fuzz needs libFuzzer's runtime on this host",
+            err.contains("carrot fuzz"),
+            err.as_str(),
+        )
+    } else {
+        expect16(
+            &mut checker,
+            "carrot fuzz finds the planted crash",
+            code != Option.Some(0),
+            format("exit status {}", code16(code)).as_str(),
+        )
+        expect16(
+            &mut checker,
+            "carrot fuzz saves the crashing input",
+            !artifacts.is_empty(),
+            tail_of(err.as_str(), 1500).as_str(),
+        )
+        expect16(
+            &mut checker,
+            "carrot fuzz names the artifacts directory",
+            err.contains("artifacts"),
+            tail_of(err.as_str(), 800).as_str(),
+        )
+        if !artifacts.is_empty() {
+            let data = read_bytes(format("{}/{}", artifacts_dir, artifacts[0]).as_str())
+            let magic_ok = data.len() >= 4 && data[0] == 70 && data[1] == 85 && data[2] == 90 && data[3] == 90
+            expect16(&mut checker, "the saved input starts with the magic", magic_ok, format("{:?}", data).as_str())
+        }
+        let corpus = format("{}/fuzz/corpus/header", package)
+        let mut corpus_ok = false
+        match fs.read_dir(corpus.as_str()) {
+            Result.Ok(entries) => { corpus_ok = !entries.is_empty() && is_dir(corpus.as_str()) }
+            Result.Err(_) => {}
+        }
+        expect16(&mut checker, "carrot fuzz keeps a corpus", corpus_ok, corpus.as_str())
+    }
+
+    // lint: allow(unused_mut)
+    let mut cases = List<(List<String>, String)>.from([
+        (List<String>.from(["fuzz".to_string(), package.clone()]), "missing the fuzz target's name".to_string()),
+        (
+            List<String>.from(["test".to_string(), package.clone(), "--max-time".to_string(), "5".to_string()]),
+            "only valid for `carrot fuzz`".to_string(),
+        ),
+        (
+            List<String>.from(["build".to_string(), package.clone(), "--fuzz-replay".to_string()]), // lint: allow(redundant_clone)
+            "only valid for `carrot test`".to_string(),
+        ),
+    ])
+    if os == Os.Linux {
+        cases.push(
+            (
+                List<String>.from(["fuzz".to_string(), package.clone(), "missing".to_string()]),
+                "has no fuzz target `missing`".to_string(),
+            ),
+        )
+        cases.push(
+            (
+                List<String>.from(
+                    ["fuzz".to_string(), package.clone(), "header".to_string(), "--sanitize=address".to_string()],
+                ),
+                "do not apply".to_string(),
+            ),
+        )
+        cases.push(
+            (
+                List<String>.from(["fuzz".to_string(), package.clone(), "header".to_string(), "--lto".to_string()]),
+                "do not apply".to_string(),
+            ),
+        )
+    }
+    for case in cases.iter() {
+        let (code, _out, err) = fuzz_run(carrot.as_str(), &case.0, work_path.as_str(), 300)
+        let description = format("usage error for `carrot {}`", case.0.join(" "))
+        expect16(
+            &mut checker,
+            description.as_str(),
+            code == Option.Some(2),
+            format("exit status {}: {}", code16(code), err).as_str(),
+        )
+        expect16(&mut checker, description.as_str(), err.contains(case.1.as_str()), err.as_str())
+    }
+
+    println("Checked {} fuzz behaviors", checker.checks)
+    if harness_report16(&checker.problems) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+fn tail_of(text: str, limit: usize): String {
+    if text.len() <= limit {
+        return text.to_string()
+    }
+    let mut start = text.len() - limit
+    while start < text.len() && (text.as_bytes()[start] & 192) == 128 {
+        start = start + 1
+    }
+    text.get(start, text.len()).unwrap().to_string()
+}
+
+fn harness_report16(problems: &List<String>): i32 {
+    report_problems(problems, true)
+}
+
+// ---- check_build_scripts ------------------------------------------------------------------------
+
+fn write_build_package(directory: str) {
+    let build_program: str = embed("programs/build_scripts_build.txt")
+    let main_program: str = embed("programs/build_scripts_main.txt")
+    write_text(format("{}/carrot.toml", directory).as_str(), "[package]\nname = \"app\"\nversion = \"0.1.0\"\n")
+    write_text(format("{}/build.ct", directory).as_str(), build_program)
+    write_text(format("{}/src/main.ct", directory).as_str(), main_program)
+    write_text(format("{}/header.h", directory).as_str(), "first header\n")
+    write_text(format("{}/declared.txt", directory).as_str(), "first input\n")
+}
+
+fn bs_build(carrot: str, run_dir: str, directory: str, options: &List<String>): ProcOut {
+    let mut args = List<String>.from(["build".to_string(), directory.to_string()])
+    for option in options.iter() {
+        args.push(option.clone())
+    }
+    run_command(carrot, &args, run_dir, &List<String>.new(), "", 1800)
+}
+
+fn replace_inputs_decl(build_text: str, replacement: str): String {
+    // The build.ct template writes its input list with this exact line; swap the declared name.
+    let needle = "declared.txt"
+    match build_text.find_str(needle) {
+        Option.Some(at) => {
+            let mut out = String.new()
+            out.push_str(build_text.get(0, at).unwrap())
+            out.push_str(replacement)
+            out.push_str(build_text.get(at + needle.len(), build_text.len()).unwrap())
+            out
+        }
+        Option.None => build_text.to_string(),
+    }
+}
+
+/// `check_build_scripts` (issue #177).
+fn check_build_scripts(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit16(root.as_str())
+    let mut checker = Checker.new()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let run_dir = format("{}/run", work_path)
+    let _ = fs.create_dir_all(run_dir.as_str())
+    let package = format("{}/app", work_path)
+    write_build_package(package.as_str())
+    let deps = format("{}/deps.txt", run_dir)
+    let out_dir = format("{}/target/carrot/debug", package)
+
+    let first = bs_build(
+        carrot.as_str(),
+        run_dir.as_str(),
+        package.as_str(),
+        &List<String>.from(["--emit-deps".to_string(), deps.clone()]),
+    )
+    checker.check(
+        first.code == Option.Some(0),
+        format("the first build failed: {}", head_text(strip_cr(first.stderr.as_str()).as_str(), 400)).as_str(),
+    )
+    checker.check(
+        strip_cr(first.stderr.as_str()).contains("build script ran"),
+        "the first build did not run the build script",
+    )
+    checker.check(!strip_cr(first.stdout.as_str()).contains("build script ran"), "the script's output reached stdout")
+    checker.check(is_file(deps.as_str()), "--emit-deps wrote no file")
+    if is_file(deps.as_str()) {
+        let listed = read_text(deps.as_str())
+        checker.check(listed.contains("declared.txt"), "--emit-deps does not list the declared input")
+        checker.check(listed.contains("header.h"), "--emit-deps does not list the script's embed input")
+    }
+    let second_deps = format("{}/cached-deps.txt", run_dir)
+    let second = bs_build(
+        carrot.as_str(),
+        run_dir.as_str(),
+        package.as_str(),
+        &List<String>.from(["--emit-deps".to_string(), second_deps.clone()]),
+    )
+    checker.check(second.code == Option.Some(0), "the cached build failed")
+    checker.check(!strip_cr(second.stderr.as_str()).contains("build script ran"), "the script reran from a valid cache")
+    let cached = if is_file(second_deps.as_str()) { read_text(second_deps.as_str()) } else { String.new() }
+    checker.check(
+        cached.contains("declared.txt") && cached.contains("header.h"),
+        "a cached build did not report the recorded inputs to --emit-deps",
+    )
+
+    write_text(format("{}/declared.txt", package).as_str(), "first input\n")
+    write_text(format("{}/header.h", package).as_str(), "first header\n")
+    let touched = bs_build(carrot.as_str(), run_dir.as_str(), package.as_str(), &List<String>.new())
+    checker.check(touched.code == Option.Some(0), "the touched-input build failed")
+    checker.check(!strip_cr(touched.stderr.as_str()).contains("build script ran"), "touching an input reran the script")
+
+    write_text(format("{}/declared.txt", package).as_str(), "a changed declared input\n")
+    let changed = bs_build(carrot.as_str(), run_dir.as_str(), package.as_str(), &List<String>.new())
+    checker.check(changed.code == Option.Some(0), "the changed-input build failed")
+    checker.check(
+        strip_cr(changed.stderr.as_str()).contains("build script ran"),
+        "a changed declared input did not rerun the script",
+    )
+
+    write_text(format("{}/header.h", package).as_str(), "a changed embedded header\n")
+    let embedded = bs_build(carrot.as_str(), run_dir.as_str(), package.as_str(), &List<String>.new())
+    checker.check(embedded.code == Option.Some(0), "the changed-embed build failed")
+    checker.check(
+        strip_cr(embedded.stderr.as_str()).contains("build script ran"),
+        "a changed embed input did not rerun the script",
+    )
+
+    let generated = format("{}/src/generated.ct", out_dir)
+    let _ = fs.remove_file(generated.as_str())
+    let deleted = bs_build(carrot.as_str(), run_dir.as_str(), package.as_str(), &List<String>.new())
+    checker.check(deleted.code == Option.Some(0), "the deleted-output build failed")
+    checker.check(
+        strip_cr(deleted.stderr.as_str()).contains("build script ran"),
+        "a deleted generated module did not rerun the script",
+    )
+    checker.check(is_file(generated.as_str()), "the generated module was not recreated")
+
+    let release = bs_build(
+        carrot.as_str(),
+        run_dir.as_str(),
+        package.as_str(),
+        &List<String>.from(["--release".to_string()]),
+    )
+    checker.check(release.code == Option.Some(0), "the release build failed")
+    checker.check(
+        strip_cr(release.stderr.as_str()).contains("build script ran"),
+        "the release profile reused the debug cache",
+    )
+
+    let dirs = format("{}/dirs", work_path)
+    write_build_package(dirs.as_str())
+    let dirs_build = read_text(format("{}/build.ct", dirs).as_str())
+    write_text(format("{}/build.ct", dirs).as_str(), replace_inputs_decl(dirs_build.as_str(), "include").as_str())
+    let _ = fs.create_dir_all(format("{}/include", dirs).as_str())
+    write_text(format("{}/include/a.h", dirs).as_str(), "first header\n")
+    let first_dir = bs_build(carrot.as_str(), run_dir.as_str(), dirs.as_str(), &List<String>.new())
+    checker.check(
+        first_dir.code == Option.Some(0),
+        format(
+            "the directory-input build failed: {}",
+            head_text(strip_cr(first_dir.stderr.as_str()).as_str(), 400),
+        ).as_str(),
+    )
+    checker.check(
+        strip_cr(first_dir.stderr.as_str()).contains("build script ran"),
+        "the directory-input build did not run the script",
+    )
+    write_text(format("{}/include/a.h", dirs).as_str(), "first header\n")
+    let touched_dir = bs_build(carrot.as_str(), run_dir.as_str(), dirs.as_str(), &List<String>.new())
+    checker.check(touched_dir.code == Option.Some(0), "the touched directory-input build failed")
+    checker.check(
+        !strip_cr(touched_dir.stderr.as_str()).contains("build script ran"),
+        "touching a file inside a declared directory reran the script",
+    )
+    write_text(format("{}/include/a.h", dirs).as_str(), "a changed header\n")
+    let changed_dir = bs_build(carrot.as_str(), run_dir.as_str(), dirs.as_str(), &List<String>.new())
+    checker.check(changed_dir.code == Option.Some(0), "the changed directory-input build failed")
+    checker.check(
+        strip_cr(changed_dir.stderr.as_str()).contains("build script ran"),
+        "changing a file inside a declared directory did not rerun the script",
+    )
+    write_text(format("{}/include/b.h", dirs).as_str(), "an added header\n")
+    let added_dir = bs_build(carrot.as_str(), run_dir.as_str(), dirs.as_str(), &List<String>.new())
+    checker.check(added_dir.code == Option.Some(0), "the added directory-input build failed")
+    checker.check(
+        strip_cr(added_dir.stderr.as_str()).contains("build script ran"),
+        "adding a file to a declared directory did not rerun the script",
+    )
+
+    let missing = format("{}/missing", work_path)
+    write_build_package(missing.as_str())
+    let missing_build = read_text(format("{}/build.ct", missing).as_str())
+    write_text(
+        format("{}/build.ct", missing).as_str(),
+        replace_inputs_decl(missing_build.as_str(), "gone.txt").as_str(),
+    )
+    let failed = bs_build(carrot.as_str(), run_dir.as_str(), missing.as_str(), &List<String>.new())
+    checker.check(failed.code != Option.Some(0), "a missing declared input did not fail the build")
+    checker.check(strip_cr(failed.stderr.as_str()).contains("E0261"), "a missing declared input did not report E0261")
+    checker.check(strip_cr(failed.stderr.as_str()).contains("does not exist"), "the missing input is not named")
+
+    let missing_header = run_command(
+        carrot.as_str(),
+        &List<String>.from(
+            ["bindgen".to_string(), "missing.h".to_string(), "--out".to_string(), format("{}/out.ct", run_dir)],
+        ),
+        run_dir.as_str(),
+        &List<String>.new(),
+        "",
+        1800,
+    )
+    checker.check(
+        missing_header.code == Option.Some(2),
+        format("bindgen with a missing header exited {}, expected 2", code16(missing_header.code)).as_str(),
+    )
+    checker.check(
+        strip_cr(missing_header.stderr.as_str()).contains("cannot read"),
+        "bindgen does not say it cannot read the header",
+    )
+    let unknown = run_command(
+        carrot.as_str(),
+        &List<String>.from(["bindgen".to_string(), "x.h".to_string(), "--bogus".to_string()]),
+        run_dir.as_str(),
+        &List<String>.new(),
+        "",
+        1800,
+    )
+    checker.check(
+        unknown.code == Option.Some(2),
+        format("bindgen with an unknown option exited {}, expected 2", code16(unknown.code)).as_str(),
+    )
+
+    println("Checked build-script caching and inputs ({} checks)", checker.checks)
+    if harness_report16(&checker.problems) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}

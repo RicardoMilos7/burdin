@@ -1,0 +1,71 @@
+
+/// A flag that tasks and threads can read and write without a lock.
+struct AtomicBool {
+    cell: CPtr<u32>,
+}
+
+AtomicBool {
+    /// A new flag holding `value`.
+    fn new(value: bool): AtomicBool {
+        unsafe {
+            let cell = __alloc(4, 4) as CPtr<u32>
+            __atomic_store_u32(cell, if value { 1 } else { 0 })
+            AtomicBool { cell: cell }
+        }
+    }
+
+    /// The current value.
+    fn load(&self): bool {
+        unsafe { __atomic_load_u32(self.cell) != 0 }
+    }
+
+    /// Writes `value`.
+    fn store(&self, value: bool) {
+        unsafe { __atomic_store_u32(self.cell, if value { 1 } else { 0 }) }
+    }
+
+    /// Writes `value` and returns the value that was there.
+    fn swap(&self, value: bool): bool {
+        unsafe { __atomic_swap_u32(self.cell, if value { 1 } else { 0 }) != 0 }
+    }
+
+    /// Writes `new` if the flag holds `current`. `Ok(old)` when it did (and `old == current`), `Err(actual)` when it held
+    /// something else and was left alone.
+    fn compare_exchange(&self, current: bool, new: bool): Result<bool, bool> {
+        unsafe {
+            let c: u32 = if current { 1 } else { 0 }
+            let n: u32 = if new { 1 } else { 0 }
+            let old = __atomic_cas_u32(self.cell, c, n)
+            if old == c {
+                Result.Ok(old != 0)
+            } else {
+                Result.Err(old != 0)
+            }
+        }
+    }
+
+    /// Sets the flag to `old && value` and returns the old value.
+    fn fetch_and(&self, value: bool): bool {
+        unsafe { __atomic_and_u32(self.cell, if value { 1 } else { 0 }) != 0 }
+    }
+
+    /// Sets the flag to `old || value` and returns the old value.
+    fn fetch_or(&self, value: bool): bool {
+        unsafe { __atomic_or_u32(self.cell, if value { 1 } else { 0 }) != 0 }
+    }
+
+    /// Sets the flag to `old != value` and returns the old value.
+    fn fetch_xor(&self, value: bool): bool {
+        unsafe { __atomic_xor_u32(self.cell, if value { 1 } else { 0 }) != 0 }
+    }
+}
+
+AtomicBool : Drop {
+    fn drop(&mut self) {
+        unsafe { __dealloc(self.cell as CPtr<u8>, 4, 4) }
+    }
+}
+
+unsafe AtomicBool : Send {}
+
+unsafe AtomicBool : Sync {}

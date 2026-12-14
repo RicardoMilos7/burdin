@@ -624,7 +624,7 @@ fn Result<T, E>.is_err_and<F: FnOnce(&E): bool>(&self, f: F): bool {
     }
 }
 
-// Tests (issues #940, #1145). `tests/check_source_tests.py` runs them; a test's helpers are `priv` so they never
+// Tests (issues #940, #1145). `carrot_test_driver check_source_tests` runs them; a test's helpers are `priv` so they never
 // reach the prelude.
 
 priv enum TestMathError : Copy, Clone, Eq {

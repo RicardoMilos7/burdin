@@ -2,7 +2,7 @@
 //! `debug`, `explain`, `bindgen`, `new`, `add`, `repl`, `lsp`, and `dap`. The command tree and its help are declared with
 //! clap in `cli.rs`.
 //! The contract is documented in `README.md` at the repository root (`The driver contract`) and summarized at the
-//! top of tests/run_tests.py.
+//! top of tests/driver.
 
 mod add;
 mod alloc_profile;
@@ -1189,7 +1189,7 @@ fn driver_main() -> ExitCode {
 }
 
 /// `carrot explain`: prints the reference entry for one error code or lint, or lists them. The text comes from the
-/// same pages `tests/check_error_docs.py` and `tests/check_lint.py` compile examples from (issues #437, #781).
+/// same pages `carrot_test_driver check_error_docs` and `carrot_test_driver check_lint` compile examples from (issues #437, #781).
 fn explain(args: &[String]) -> ExitCode {
     match args {
         [] => {
@@ -1211,7 +1211,7 @@ fn explain(args: &[String]) -> ExitCode {
 }
 
 /// The section of the error reference for `code`, as `carrot explain` prints it: the page
-/// `tests/check_error_docs.py` checks, read through `carrot_diag` so the REPL's `:explain` prints the same text.
+/// `carrot_test_driver check_error_docs` checks, read through `carrot_diag` so the REPL's `:explain` prints the same text.
 fn explain_section(code: &str) -> Option<String> {
     carrot_diag::explain_section(code)
 }

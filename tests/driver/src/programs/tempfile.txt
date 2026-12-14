@@ -1,0 +1,35 @@
+use tempfile.{TempDir, TempFile, TempOptions}
+
+fn main() {
+    let args = env.args()
+    let mode = args[1].as_str()
+    if mode == "persist" {
+        // persist <dir> <fixture> <target>
+        let data = fs.read(args[3].as_str()).unwrap()
+        let mut file = TempFile.new_in(args[2].as_str()).unwrap()
+        let temp_path = file.path().to_string()
+        file.write(data.as_slice()).unwrap()
+        file.sync_all().unwrap()
+        file.persist(args[4].as_str()).unwrap()
+        println("temp {temp_path}")
+        println("ok persist")
+    } else if mode == "keep" {
+        // keep <dir>: a kept file and a kept directory, for the permission checks.
+        let mut options = TempOptions.new()
+        options.prefix("kept-")
+        let file = options.file_in(args[2].as_str()).unwrap()
+        println("file {}", file.keep())
+        let dir = options.dir_in(args[2].as_str()).unwrap()
+        println("dir {}", dir.keep())
+        println("ok keep")
+    } else if mode == "drop" {
+        // drop <dir>: everything made here is gone when `main` returns.
+        let dir = TempDir.new_in(args[2].as_str()).unwrap()
+        fs.write(dir.join("inner.txt").as_str(), "inner".as_bytes()).unwrap()
+        let mut file = TempFile.new_in(args[2].as_str()).unwrap()
+        file.write("temporary".as_bytes()).unwrap()
+        println("dir {}", dir.path())
+        println("file {}", file.path())
+        println("ok drop")
+    }
+}

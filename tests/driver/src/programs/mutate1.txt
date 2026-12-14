@@ -1,0 +1,13 @@
+fn is_smaller(a: i32, b: i32): bool {
+    a < b
+}
+
+#[no_mutate]
+fn ignored_helper(x: i32): i32 {
+    x + 1
+}
+
+test "non-boundary check" {
+    assert(is_smaller(1, 5))?
+    assert(!is_smaller(5, 1))?
+}

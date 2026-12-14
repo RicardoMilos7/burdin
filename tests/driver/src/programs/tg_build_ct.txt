@@ -1,0 +1,14 @@
+fn main() {
+    let args = env.args()
+    let out = args[2]
+    let header = embed("header.h")
+    let source = "const N: i32 = {header.len()}\n"
+    match write_file("{out}/src/generated.ct", source) {
+        Result.Ok(_) => {}
+        Result.Err(_) => panic("cannot write the generated module"),
+    }
+    match write_file("{out}/inputs", "header.h\n") {
+        Result.Ok(_) => {}
+        Result.Err(_) => panic("cannot write the input list"),
+    }
+}

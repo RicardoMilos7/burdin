@@ -1,25 +1,26 @@
-// The known-answer runner behind tests/check_math.py (issue #268): `mathkat <mode> <fixture>`.
+// The known-answer runner behind carrot_test_driver check_math (issue #268): `mathkat <mode> <fixture>`.
 //
-// A fixture line is `name|op|fields...|expected` (tests/math/regenerate.py says what each op takes). The modes are
+// A fixture line is `name|op|fields...|expected` (the `regen_math` oracle says what each op takes). The modes are
 // `num` (num.kat), `float` (scalar.kat and gamma.kat), `stats` (stats.kat), `vector` (vector.kat), `fixed` (matrix.kat,
 // the fixed-size matrices), and `dyn` (linalg.kat, the heap-backed ones). A float is compared with a relative tolerance:
 // 1e-12 for the formulas, 1e-9 for the elimination of a matrix. For each line the runner prints `name: ok` or
 // `name: FAIL got ..., want ...`, then `cases=N failures=M`.
 
 use math.{
+    DynMatrix,
+    Matrix,
+    Vector,
     approx_eq,
     binomial,
     correlation,
     covariance,
-    DynMatrix,
     factorial,
     gamma,
     gcd,
     is_prime,
     lcm,
-    ln_gamma,
     lerp,
-    Matrix,
+    ln_gamma,
     maximum,
     mean,
     median,
@@ -32,7 +33,6 @@ use math.{
     std_dev,
     sum,
     variance,
-    Vector,
 }
 
 struct Tally {
@@ -148,9 +148,7 @@ fn option_check(t: &mut Tally, name: str, got: Option<f64>, want: str, tolerance
                 t.check(name, close(v, float_of(want), tolerance), format("got {}, want {}", v, want))
             }
         }
-        Option.None => {
-            t.check(name, want == "none", format("got none, want {}", want))
-        }
+        Option.None => { t.check(name, want == "none", format("got none, want {}", want)) }
     }
 }
 
@@ -165,12 +163,8 @@ fn list_check(t: &mut Tally, name: str, got: &List<f64>, want: str, tolerance: f
 
 fn option_list_check(t: &mut Tally, name: str, got: &Option<List<f64>>, want: str, tolerance: f64) {
     match *got {
-        Option.Some(values) => {
-            list_check(t, name, &values, want, tolerance)
-        }
-        Option.None => {
-            t.check(name, want == "none", format("got none, want {}", want))
-        }
+        Option.Some(values) => { list_check(t, name, &values, want, tolerance) }
+        Option.None => { t.check(name, want == "none", format("got none, want {}", want)) }
     }
 }
 
@@ -757,9 +751,7 @@ fn opt_mat_check(t: &mut Tally, name: str, got: &Option<Mat>, want: str) {
                 mat_check(t, name, &m, want)
             }
         }
-        Option.None => {
-            t.check(name, want == "none", format("got none, want {}", want))
-        }
+        Option.None => { t.check(name, want == "none", format("got none, want {}", want)) }
     }
 }
 

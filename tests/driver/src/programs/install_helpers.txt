@@ -1,0 +1,1 @@
+fn greet(who: str) { println("hello {}", who) }

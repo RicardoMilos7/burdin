@@ -1,0 +1,20 @@
+#[before_all]
+fn setup_suite() {
+    let p = std.testing.shared_file("setup.txt")
+    match std.fs.write(p.as_str(), "ready".as_bytes()) {
+        Result.Ok(()) => {}
+        Result.Err(e) => panic(format("{e}").as_str()),
+    }
+}
+
+#[after_all]
+fn teardown_suite() {
+    let p = std.testing.shared_file("setup.txt")
+    assert(std.fs.exists(p.as_str()))
+}
+
+test "reads before_all file" {
+    let p = std.testing.shared_file("setup.txt")
+    let bytes = std.fs.read(p.as_str())?
+    assert_eq(String.from_utf8_lossy(bytes.as_slice()), String.from("ready"))?
+}

@@ -1,0 +1,1544 @@
+use std.encoding.hex_encode
+use std.env
+use std.fs
+use std.fs.set_permissions
+use std.time.{Duration, sleep}
+
+use crypto.{sha256}
+
+// Driver checks, batch (issue #1446): the release pipeline (release.yml, build_release packaging,
+// the installers, the version report). build_release is implemented in tests/driver/src/build_release.ct.
+
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    is_file,
+    platform_name,
+    read_bytes,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    run_command_r,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    which,
+    write_bytes,
+    write_text,
+}
+
+fn expect_file66(checker: &mut Checker, description: str, path: str) {
+    checker.bump()
+    if !is_file(path) {
+        checker.problems.push(format("{}: missing {}", description, path))
+    }
+}
+
+fn expect_contains66(checker: &mut Checker, description: str, needle: str, output: str) {
+    checker.bump()
+    if !output.contains(needle) {
+        checker.problems.push(format("{}: output does not contain: {}", description, needle))
+    }
+}
+
+fn sha256_of66(path: str): String {
+    hex_encode(sha256(read_bytes(path).as_slice()).as_slice())
+}
+
+fn manifest_version66(root: str): String {
+    let mut found = String.new()
+    for line in text_lines(read_text(format("{}/Cargo.toml", root).as_str()).as_str()).iter() {
+        if line.starts_with("version = \"") && line.ends_with("\"") && line.len() >= 12 {
+            found = line.get(11, line.len() - 1).unwrap().to_string()
+            break
+        }
+    }
+    found
+}
+
+fn is_version66(text: str): bool {
+    let mut core_end = text.len()
+    let mut suffix_start: i64 = -1
+    let bytes = text.as_bytes()
+    let mut i: usize = 0
+    while i < bytes.len() {
+        if bytes[i] == 45 || bytes[i] == 43 {
+            core_end = i
+            suffix_start = i as i64 + 1
+            break
+        }
+        i = i + 1
+    }
+    let core = text.get(0, core_end).unwrap()
+    let mut parts = List<String>.new()
+    for part in core.split(".") {
+        parts.push(part.to_string())
+    }
+    if parts.len() != 3 {
+        return false
+    }
+    for part in parts.iter() {
+        if part.len() == 0 {
+            return false
+        }
+        for b in part.bytes() {
+            if b < 48 || b > 57 {
+                return false
+            }
+        }
+    }
+    if suffix_start >= 0 {
+        let suffix = text.get(suffix_start as usize, text.len()).unwrap()
+        if suffix.len() == 0 {
+            return false
+        }
+        for b in suffix.bytes() {
+            let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 46
+            if !ok {
+                return false
+            }
+        }
+    }
+    true
+}
+
+fn driver_exe66(): String {
+    let args = env.args()
+    if args.len() > 0 {
+        return args[0].clone()
+    }
+    "target/carrot_test_driver".to_string()
+}
+
+fn run_release66(
+    driver: str,
+    args: &List<String>,
+    additions: &List<String>,
+    removals: &List<String>,
+): ProcOut {
+    let mut full = List<String>.from(["build_release".to_string()])
+    for a in args.iter() {
+        full.push(a.clone())
+    }
+    run_command_r(driver, &full, "", additions, removals, "", 1800)
+}
+
+fn run_binary66(
+    python: str,
+    path: str,
+    args: &List<String>,
+    additions: &List<String>,
+    removals: &List<String>,
+): ProcOut {
+    if path.ends_with(".py") {
+        let mut full = List<String>.from([path.to_string()])
+        for a in args.iter() {
+            full.push(a.clone())
+        }
+        return run_command_r(python, &full, "", additions, removals, "", 1800)
+    }
+    if platform_name().as_str() == "windows" && !path.to_lowercase().ends_with(".exe") {
+        let mut full = List<String>.from([path.to_string()])
+        for a in args.iter() {
+            full.push(a.clone())
+        }
+        return run_command_r("sh", &full, "", additions, removals, "", 1800)
+    }
+    run_command_r(path, args, "", additions, removals, "", 1800)
+}
+
+fn tar_names66(archive: str): List<String> {
+    let mut names = List<String>.new()
+    let result = run_command(
+        "tar",
+        &List<String>.from(["-tzf".to_string(), archive.to_string()]),
+        "",
+        &List<String>.new(),
+        "",
+        300,
+    )
+    if result.code == Option.Some(0) {
+        for line in text_lines(strip_cr(result.stdout.as_str()).as_str()).iter() {
+            let mut name = line.clone()
+            if name.ends_with("/") {
+                let trimmed_name = name.get(0, name.len() - 1).unwrap().to_string()
+                name = trimmed_name
+            }
+            if name.len() > 0 {
+                names.push(name)
+            }
+        }
+    }
+    names.sort()
+    names
+}
+
+fn copy_file66(from: str, to: str) {
+    write_bytes(to, read_bytes(from).as_slice())
+}
+
+fn copy_tree66(from: str, to: str, skip_target: bool) {
+    match fs.walk(from) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let rel = entry.replace("\\", "/")
+                let mut skip = false
+                if skip_target {
+                    for segment in rel.split("/") {
+                        let seg = segment.to_string()
+                        if seg.as_str() == "target" || seg.as_str() == ".git" {
+                            skip = true
+                        }
+                    }
+                }
+                if skip {
+                    continue
+                }
+                let full_from = format("{}/{}", from, rel)
+                if is_file(full_from.as_str()) {
+                    write_bytes(format("{}/{}", to, rel).as_str(), read_bytes(full_from.as_str()).as_slice())
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+}
+
+fn dir_is_empty66(path: str): bool {
+    match fs.read_dir(path) {
+        Result.Ok(names) => names.is_empty(),
+        Result.Err(_) => true,
+    }
+}
+
+fn run_installer66(
+    install_sh: str,
+    home: str,
+    install_dir: str,
+    shell: str,
+    modify: bool,
+    release_dir: str,
+    removals: &List<String>,
+): (i64, String) {
+    let mut additions = List<String>.from([
+        format("HOME={}", home),
+        format("SHELL={}", shell),
+        format("CARROT_RELEASE_DIR={}", release_dir),
+        "CARROT_TARGET=x86_64-unknown-linux-gnu".to_string(),
+        format("CARROT_INSTALL_DIR={}", install_dir),
+    ])
+    if !modify {
+        additions.push("CARROT_NO_MODIFY_PATH=1".to_string())
+    }
+    let result = run_command_r(
+        "sh",
+        &List<String>.from([install_sh.to_string()]),
+        "",
+        &additions,
+        removals,
+        "",
+        1800,
+    )
+    let code = match result.code {
+        Option.Some(c) => c as i64,
+        Option.None => -1,
+    }
+    (code, strip_cr(format("{}{}", result.stdout, result.stderr).as_str()))
+}
+
+fn read_user_path66(powershell: str): String {
+    let result = run_command(
+        powershell,
+        &List<String>.from([
+            "-NoProfile".to_string(),
+            "-NonInteractive".to_string(),
+            "-Command".to_string(),
+            "[Environment]::GetEnvironmentVariable('Path','User')".to_string(),
+        ]),
+        "",
+        &List<String>.new(),
+        "",
+        300,
+    )
+    let mut text = strip_cr(result.stdout.as_str())
+    while text.ends_with("\n") {
+        let trimmed = text.get(0, text.len() - 1).unwrap().to_string()
+        text = trimmed
+    }
+    text
+}
+
+fn restore_user_path66(powershell: str, saved: str): bool {
+    let command = if saved.len() == 0 {
+        "[Environment]::SetEnvironmentVariable('Path',$null,'User')".to_string()
+    } else {
+        format("[Environment]::SetEnvironmentVariable('Path','{}','User')", saved.replace("'", "''"))
+    }
+    let result = run_command(
+        powershell,
+        &List<String>.from([
+            "-NoProfile".to_string(),
+            "-NonInteractive".to_string(),
+            "-Command".to_string(),
+            command,
+        ]),
+        "",
+        &List<String>.new(),
+        "",
+        300,
+    )
+    result.code == Option.Some(0)
+}
+
+fn rtrim_backslash66(text: str): String {
+    let mut out = text.to_string()
+    while out.ends_with("\\") {
+        let trimmed = out.get(0, out.len() - 1).unwrap().to_string()
+        out = trimmed
+    }
+    out
+}
+
+fn user_path_entries66(powershell: str, directory: str): i64 {
+    let value = read_user_path66(powershell)
+    let wanted = rtrim_backslash66(directory).to_lowercase()
+    let mut count: i64 = 0
+    for entry in value.split(";") {
+        let normalized = rtrim_backslash66(entry).to_lowercase()
+        if normalized.as_str() == wanted.as_str() {
+            count = count + 1
+        }
+    }
+    count
+}
+
+fn fake_carrot_text66(target: str): String {
+    format(
+        "#!/bin/sh\nif [ \"${{1:-}}\" = \"--version\" ]; then\n  cat <<'VERSION'\ncarrot 9.9.9\nchannel: stable\ntarget: {}\nllvm: 21.1.8\ncommit: test\nprofile: release\nVERSION\n  exit 0\nfi\nexit 1\n",
+        target,
+    )
+}
+
+/// `check_release`: the release workflow, build_release.py packaging, the installers, `carrot --version`.
+fn check_release(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = find_carrot(root.as_str())
+    if carrot.len() == 0 {
+        eprintln("error: compiler driver not found. Build it first or set CARROT=/path/to/carrot")
+        return 2
+    }
+    let mut checker = Checker.new()
+    let driver = driver_exe66()
+    let workflow_path = format("{}/.github/workflows/release.yml", root)
+    let release_script = format("{}/tests/driver/src/build_release.ct", root)
+    let install_sh = format("{}/install.sh", root)
+    let install_ps1 = format("{}/install.ps1", root)
+    let policy_path = format("{}/docs/releasing.md", root)
+    let no_env = List<String>.new()
+    let work_holder = temp_dir()
+    let work = work_holder.path().to_string()
+
+    // --- The release workflow ---
+    checker.bump()
+    if !is_file(workflow_path.as_str()) {
+        checker.problems.push(".github/workflows/release.yml: missing".to_string())
+    } else {
+        let text = read_text(workflow_path.as_str())
+        for needle in [
+            "name: Release",
+            "tags:",
+            "'v[0-9]*'",
+            "workflow_dispatch:",
+            "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu",
+            "aarch64-apple-darwin",
+            "x86_64-pc-windows-msvc",
+            "aarch64-pc-windows-msvc",
+            "ubuntu-24.04",
+            "ubuntu-24.04-arm",
+            "macos-15",
+            "windows-2025",
+            "windows-11-arm",
+            "carrot_test_driver build_release",
+            "--verify-reproducible",
+            "--generate-notes",
+            "carrot_test_driver check_release",
+            "CARROT_VERSION",
+            "CARROT_CHANNEL",
+            "SHA256SUMS",
+            "sha256sum -c",
+            "gh release create",
+            "actions/upload-artifact@v4",
+            "actions/download-artifact@v4",
+            "install.sh",
+        ] {
+            checker.bump()
+            if !text.contains(needle) {
+                checker.problems.push(format("release.yml: missing: {}", needle))
+            }
+        }
+        let lines = text_lines(text.as_str())
+        let mut publish_index: i64 = -1
+        let mut li: usize = 0
+        while li < lines.len() {
+            if lines[li].as_str() == "      publish:" {
+                publish_index = li as i64
+            }
+            li = li + 1
+        }
+        checker.bump()
+        let mut publish_ok = publish_index >= 0
+        if publish_ok {
+            let mut window = List<String>.new()
+            let start = publish_index as usize
+            let mut wi = start
+            while wi < lines.len() && wi < start + 5 {
+                window.push(lines[wi].clone())
+                wi = wi + 1
+            }
+            publish_ok = window.join("\n").contains("default: false")
+        }
+        if !publish_ok {
+            checker.problems.push(
+                "release.yml: a manual run publishes by default (publish must default to false)".to_string(),
+            )
+        }
+        checker.bump()
+        if !text.contains("if: needs.plan.outputs.publish == 'true'") {
+            checker.problems.push("release.yml: the GitHub release is not gated on the publish output".to_string())
+        }
+        checker.bump()
+        if !text.contains("contents: write") {
+            checker.problems.push("release.yml: no job has contents: write for the publish step".to_string())
+        }
+    }
+
+    // --- The policy and the documentation index ---
+    checker.bump()
+    if !is_file(policy_path.as_str()) {
+        checker.problems.push("docs/releasing.md: missing (the version and release policy)".to_string())
+    } else {
+        let policy = read_text(policy_path.as_str())
+        for heading in [
+            "## Version scheme",
+            "## Channels",
+            "## Breaking changes and packages",
+            "## Artifacts",
+            "## Checksums",
+            "## Reproducibility",
+            "## Installers",
+            "## Release notes",
+            "## Cutting a release",
+            "## Rehearsal checklist",
+        ] {
+            checker.bump()
+            if !policy.contains(heading) {
+                checker.problems.push(format("docs/releasing.md: missing section: {}", heading))
+            }
+        }
+        for word in ["SemVer", "stable", "nightly", "dev", "SHA-256", "SOURCE_DATE_EPOCH", "LLVM 21"] {
+            checker.bump()
+            if !policy.contains(word) {
+                checker.problems.push(format("docs/releasing.md: does not mention: {}", word))
+            }
+        }
+    }
+    let readme = read_text(format("{}/README.md", root).as_str())
+    checker.bump()
+    if !readme.contains("docs/releasing.md") {
+        checker.problems.push("README.md: does not link docs/releasing.md".to_string())
+    }
+    checker.bump()
+    if !readme.contains("install.sh") {
+        checker.problems.push("README.md: does not document install.sh".to_string())
+    }
+    checker.bump()
+    if !readme.contains("install.ps1") {
+        checker.problems.push("README.md: does not document install.ps1".to_string())
+    }
+
+    // --- Packaging and checksums ---
+    expect_file66(&mut checker, "tests/driver/src/build_release.ct", release_script.as_str())
+    expect_file66(&mut checker, "install.sh", install_sh.as_str())
+    expect_file66(&mut checker, "install.ps1", install_ps1.as_str())
+
+    let dist_a = format("{}/dist-a", work)
+    let target = "x86_64-unknown-linux-gnu".to_string()
+    let archive_name = format("carrot-9.9.9-{}.tar.gz", target)
+    let mut digest = String.new()
+    if is_file(release_script.as_str()) {
+        let release_text = read_text(release_script.as_str())
+        for needle in [
+            "smoke_test_br",
+            "\"carrot_driver\".to_string()",
+            "--remap-path-prefix",
+            "SOURCE_DATE_EPOCH",
+            "gzip.compress",
+            "sha256_of_br",
+        ] {
+            checker.bump()
+            if !release_text.contains(needle) {
+                checker.problems.push(format("build_release.ct: no longer contains: {}", needle))
+            }
+        }
+        checker.bump()
+        let manifest = manifest_version66(root.as_str())
+        let printed = run_release66(
+            driver.as_str(),
+            &List<String>.from(["--print-version".to_string()]),
+            &no_env,
+            &no_env,
+        )
+        let printed_version = strip_cr(printed.stdout.as_str()).trim().to_string()
+        if printed_version.as_str() != manifest.as_str() {
+            checker.problems.push(
+                format(
+                    "build_release.py --print-version: '{}', expected the manifest version '{}'",
+                    printed_version,
+                    manifest,
+                ),
+            )
+        }
+        checker.bump()
+        if !is_version66(manifest.as_str()) {
+            checker.problems.push(format("Cargo.toml: '{}' is not a MAJOR.MINOR.PATCH version", manifest))
+        }
+
+        let fake = format("{}/fake-carrot", work)
+        write_text(fake.as_str(), fake_carrot_text66(target.as_str()).as_str())
+        let _ = set_permissions(fake.as_str(), 493)
+
+        checker.bump()
+        let first = run_release66(
+            driver.as_str(),
+            &List<String>.from([
+                "--binary".to_string(),
+                fake.clone(),
+                "--target".to_string(),
+                target.clone(),
+                "--version".to_string(),
+                "9.9.9".to_string(),
+                "--channel".to_string(),
+                "stable".to_string(),
+                "--out".to_string(),
+                dist_a.clone(),
+            ]),
+            &no_env,
+            &no_env,
+        )
+        if first.code != Option.Some(0) {
+            checker.problems.push(
+                format("build_release.py --binary: {}", rstrip_nl66(strip_cr(first.stdout.as_str()).as_str())),
+            )
+        } else {
+            expect_file66(&mut checker, "build release archive", format("{}/{}", dist_a, archive_name).as_str())
+            expect_file66(&mut checker, "build release checksum", format("{}/{}.sha256", dist_a, archive_name).as_str())
+            expect_file66(
+                &mut checker,
+                "build release per-target checksums",
+                format("{}/SHA256SUMS.{}", dist_a, target).as_str(),
+            )
+            digest = sha256_of66(format("{}/{}", dist_a, archive_name).as_str())
+            checker.bump()
+            if read_text(format("{}/{}.sha256", dist_a, archive_name).as_str()).trim().as_str() !=
+                format("{}  {}", digest, archive_name).as_str() {
+                checker.problems.push(format("the .sha256 file does not match the archive (expected {})", digest))
+            }
+            checker.bump()
+            if read_text(format("{}/SHA256SUMS.{}", dist_a, target).as_str()).trim().as_str() !=
+                format("{}  {}", digest, archive_name).as_str() {
+                checker.problems.push(format("SHA256SUMS.{} does not match the archive", target))
+            }
+            let names = tar_names66(format("{}/{}", dist_a, archive_name).as_str())
+            let names_joined = names.join("\n")
+            for entry in [
+                format("carrot-9.9.9-{}", target),
+                format("carrot-9.9.9-{}/carrot", target),
+                format("carrot-9.9.9-{}/README.md", target),
+                format("carrot-9.9.9-{}/docs/error-codes.md", target),
+                format("carrot-9.9.9-{}/docs/lints.md", target),
+                format("carrot-9.9.9-{}/packages", target),
+                format("carrot-9.9.9-{}/packages/README.md", target),
+            ] {
+                expect_contains66(&mut checker, "archive layout", entry.as_str(), names_joined.as_str())
+            }
+            let mut repository_packages = List<String>.new()
+            match fs.walk(format("{}/packages", root).as_str()) {
+                Result.Ok(entries) => {
+                    for entry in entries.iter() {
+                        let rel = entry.replace("\\", "/")
+                        let first_segment = match rel.find('/') {
+                            Option.Some(at) => rel.get(0, at).unwrap().to_string(),
+                            Option.None => rel.clone(),
+                        }
+                        if first_segment.as_str() != "target" && first_segment.as_str() != ".git" {
+                            repository_packages.push(format("carrot-9.9.9-{}/packages/{}", target, rel))
+                        }
+                    }
+                }
+                Result.Err(_) => {}
+            }
+            repository_packages.sort()
+            let mut archived_packages = List<String>.new()
+            let prefix = format("carrot-9.9.9-{}/packages/", target)
+            for name in names.iter() {
+                if name.starts_with(prefix.as_str()) {
+                    archived_packages.push(name.clone())
+                }
+            }
+            archived_packages.sort()
+            checker.bump()
+            if !same_strings66(&archived_packages, &repository_packages) {
+                let mut difference = List<String>.new()
+                for item in archived_packages.iter() {
+                    if !repository_packages.contains(&item) {
+                        difference.push(item.clone())
+                    }
+                }
+                for item in repository_packages.iter() {
+                    if !archived_packages.contains(&item) {
+                        difference.push(item.clone())
+                    }
+                }
+                difference.sort()
+                checker.problems.push(
+                    format("archive layout: packages/ differs from the repository's: [{}]", difference.join(", ")),
+                )
+            }
+
+            let fake_manager = format("{}/fake-manager", work)
+            write_text(fake_manager.as_str(), "#!/bin/sh\nexit 0\n")
+            let fake_lsp = format("{}/fake-lsp", work)
+            write_text(fake_lsp.as_str(), "#!/bin/sh\nexit 0\n")
+            let dist_c = format("{}/dist-components", work)
+            checker.bump()
+            let packaged_components = run_release66(
+                driver.as_str(),
+                &List<String>.from([
+                    "--binary".to_string(),
+                    fake.clone(),
+                    "--target".to_string(),
+                    target.clone(),
+                    "--version".to_string(),
+                    "9.9.9".to_string(),
+                    "--channel".to_string(),
+                    "stable".to_string(),
+                    "--manager".to_string(),
+                    fake_manager,
+                    "--lsp".to_string(),
+                    fake_lsp,
+                    "--components".to_string(),
+                    "--out".to_string(),
+                    dist_c.clone(),
+                ]),
+                &no_env,
+                &no_env,
+            )
+            if packaged_components.code != Option.Some(0) {
+                checker.problems.push(
+                    format(
+                        "build_release.py --components: {}",
+                        rstrip_nl66(strip_cr(packaged_components.stdout.as_str()).as_str()),
+                    ),
+                )
+            } else {
+                let comp_names = tar_names66(format("{}/{}", dist_c, archive_name).as_str())
+                expect_contains66(
+                    &mut checker,
+                    "archive layout",
+                    format("carrot-9.9.9-{}/carrot-toolchain", target).as_str(),
+                    comp_names.join("\n").as_str(),
+                )
+                let listed = text_lines(read_text(format("{}/SHA256SUMS.{}", dist_c, target).as_str()).as_str())
+                for (component, entry) in [
+                    ("lsp", "carrot-lsp"),
+                    ("std-src", "lib/std/src/list.ct"),
+                    ("docs", "share/doc/spec/toolchain.md"),
+                    ("debuggers", "debuggers/gdb/carrot_printers.py"),
+                ] {
+                    let component_archive = format("carrot-{}-9.9.9-{}.tar.gz", component, target)
+                    checker.bump()
+                    let sums_line = format(
+                        "{}  {}",
+                        sha256_of66(format("{}/{}", dist_c, component_archive).as_str()),
+                        component_archive,
+                    )
+                    if !listed.contains(&sums_line) {
+                        checker.problems.push(format("SHA256SUMS.{} does not list {}", target, component_archive))
+                        continue
+                    }
+                    let cnames = tar_names66(format("{}/{}", dist_c, component_archive).as_str())
+                    expect_contains66(
+                        &mut checker,
+                        format("{} component layout", component).as_str(),
+                        format("carrot-{}-9.9.9-{}/{}", component, target, entry).as_str(),
+                        cnames.join("\n").as_str(),
+                    )
+                }
+                checker.bump()
+                let mut listed_count: i64 = 0
+                for line in listed.iter() {
+                    if line.len() > 0 {
+                        listed_count = listed_count + 1
+                    }
+                }
+                if listed_count != 5 {
+                    checker.problems.push(
+                        format(
+                            "SHA256SUMS.{} lists {} lines, expected the archive and 4 components",
+                            target,
+                            listed_count,
+                        ),
+                    )
+                }
+            }
+            checker.bump()
+            let bad_components = run_release66(
+                driver.as_str(),
+                &List<String>.from([
+                    "--target".to_string(),
+                    target.clone(),
+                    "--version".to_string(),
+                    "9.9.9".to_string(),
+                    "--channel".to_string(),
+                    "stable".to_string(),
+                    "--components".to_string(),
+                    "--out".to_string(),
+                    format("{}/dist-bad", work),
+                ]),
+                &no_env,
+                &no_env,
+            )
+            if bad_components.code == Option.Some(0) {
+                checker.problems.push("build_release.py accepted --components without --binary".to_string())
+            }
+
+            sleep(Duration.from_secs(1))
+            checker.bump()
+            let second = run_release66(
+                driver.as_str(),
+                &List<String>.from([
+                    "--binary".to_string(),
+                    fake.clone(),
+                    "--target".to_string(),
+                    target.clone(),
+                    "--version".to_string(),
+                    "9.9.9".to_string(),
+                    "--channel".to_string(),
+                    "stable".to_string(),
+                    "--out".to_string(),
+                    format("{}/dist-b", work),
+                ]),
+                &no_env,
+                &no_env,
+            )
+            if second.code != Option.Some(0) {
+                checker.problems.push(
+                    format(
+                        "build_release.py --binary (second run): {}",
+                        rstrip_nl66(strip_cr(second.stdout.as_str()).as_str()),
+                    ),
+                )
+            } else {
+                let second_hash = sha256_of66(format("{}/dist-b/{}", work, archive_name).as_str())
+                if digest.as_str() != second_hash.as_str() {
+                    checker.problems.push(format("packaging is not deterministic: {} vs {}", digest, second_hash))
+                }
+            }
+
+            let wrong = format("{}/fake-wrong", work)
+            write_text(wrong.as_str(), read_text(fake.as_str()).replace("carrot 9.9.9", "carrot 9.9.8").as_str())
+            let _ = set_permissions(wrong.as_str(), 493)
+            checker.bump()
+            let packaged_wrong = run_release66(
+                driver.as_str(),
+                &List<String>.from([
+                    "--binary".to_string(),
+                    wrong,
+                    "--target".to_string(),
+                    target.clone(),
+                    "--version".to_string(),
+                    "9.9.9".to_string(),
+                    "--channel".to_string(),
+                    "stable".to_string(),
+                    "--out".to_string(),
+                    format("{}/dist-wrong", work),
+                ]),
+                &no_env,
+                &no_env,
+            )
+            if packaged_wrong.code == Option.Some(0) {
+                checker.problems.push(
+                    "build_release.py packaged a binary whose --version reports another version".to_string(),
+                )
+            }
+
+            checker.bump()
+            let bad_version = run_release66(
+                driver.as_str(),
+                &List<String>.from([
+                    "--binary".to_string(),
+                    fake.clone(),
+                    "--target".to_string(),
+                    target.clone(),
+                    "--version".to_string(),
+                    "9.9".to_string(),
+                    "--channel".to_string(),
+                    "stable".to_string(),
+                    "--out".to_string(),
+                    format("{}/dist-bad", work),
+                ]),
+                &no_env,
+                &no_env,
+            )
+            if bad_version.code == Option.Some(0) {
+                checker.problems.push("build_release.py accepted a version that is not MAJOR.MINOR.PATCH".to_string())
+            }
+            checker.bump()
+            let bad_channel = run_release66(
+                driver.as_str(),
+                &List<String>.from([
+                    "--binary".to_string(),
+                    fake.clone(),
+                    "--target".to_string(),
+                    target.clone(),
+                    "--version".to_string(),
+                    "9.9.9".to_string(),
+                    "--channel".to_string(),
+                    "beta".to_string(),
+                    "--out".to_string(),
+                    format("{}/dist-bad", work),
+                ]),
+                &no_env,
+                &no_env,
+            )
+            if bad_channel.code == Option.Some(0) {
+                checker.problems.push("build_release.py accepted an unknown channel".to_string())
+            }
+            checker.bump()
+            let fake_dll_arg = format("{}/LLVM-C.dll", work)
+            write_bytes(fake_dll_arg.as_str(), List<u8>.from([120]).as_slice())
+            let dll_arg_run = run_release66(
+                driver.as_str(),
+                &List<String>.from([
+                    "--binary".to_string(),
+                    fake.clone(),
+                    "--target".to_string(),
+                    target,
+                    "--version".to_string(),
+                    "9.9.9".to_string(),
+                    "--channel".to_string(),
+                    "stable".to_string(),
+                    "--llvm-dll".to_string(),
+                    fake_dll_arg,
+                    "--out".to_string(),
+                    format("{}/dist-bad", work),
+                ]),
+                &no_env,
+                &no_env,
+            )
+            if dll_arg_run.code == Option.Some(0) {
+                checker.problems.push("build_release.py accepted --llvm-dll for a non-Windows target".to_string())
+            }
+            checker.bump()
+            let bad_target = run_release66(
+                driver.as_str(),
+                &List<String>.from([
+                    "--binary".to_string(),
+                    fake,
+                    "--target".to_string(),
+                    "riscv64-unknown-linux-gnu".to_string(),
+                    "--version".to_string(),
+                    "9.9.9".to_string(),
+                    "--channel".to_string(),
+                    "stable".to_string(),
+                    "--out".to_string(),
+                    format("{}/dist-bad", work),
+                ]),
+                &no_env,
+                &no_env,
+            )
+            if bad_target.code == Option.Some(0) {
+                checker.problems.push("build_release.py accepted an unsupported target".to_string())
+            }
+        }
+    }
+
+    // --- The installers ---
+    if is_file(install_sh.as_str()) {
+        checker.bump()
+        let syntax = run_command("sh", &List<String>.from(["-n".to_string(), install_sh.clone()]), "", &no_env, "", 300)
+        if syntax.code != Option.Some(0) {
+            checker.problems.push(
+                format("install.sh: not valid POSIX sh: {}", rstrip_nl66(strip_cr(syntax.stderr.as_str()).as_str())),
+            )
+        }
+        let install_text = read_text(install_sh.as_str())
+        for needle in [
+            "SHA256SUMS",
+            "sha256sum",
+            "shasum",
+            "CARROT_INSTALL_DIR",
+            "CARROT_RELEASE_DIR",
+            "install.ps1",
+            "LLVM",
+            "CARROT_NO_MODIFY_PATH",
+            "export PATH",
+            "packages",
+            "# Official packages",
+        ] {
+            checker.bump()
+            if !install_text.contains(needle) {
+                checker.problems.push(format("install.sh: missing: {}", needle))
+            }
+        }
+    }
+    if is_file(install_ps1.as_str()) {
+        let ps_text = read_text(install_ps1.as_str())
+        for needle in [
+            "Get-FileHash",
+            "SHA256SUMS",
+            "CARROT_INSTALL_DIR",
+            "CARROT_RELEASE_DIR",
+            "CARROT_NO_MODIFY_PATH",
+            "LLVM-C.dll",
+            "packages",
+            "# Official packages",
+        ] {
+            checker.bump()
+            if !ps_text.contains(needle) {
+                checker.problems.push(format("install.ps1: missing: {}", needle))
+            }
+        }
+    }
+
+    let installer_removals = List<String>.from([
+        "CARROT_VERSION".to_string(),
+        "CARROT_CHANNEL".to_string(),
+        "CARROT_TARGET".to_string(),
+        "CARROT_INSTALL_DIR".to_string(),
+        "CARROT_BASE_URL".to_string(),
+        "CARROT_RELEASE_DIR".to_string(),
+        "CARROT_NO_MODIFY_PATH".to_string(),
+        "XDG_CONFIG_HOME".to_string(),
+    ])
+    let home_dir = format("{}/home", work)
+    let _ = fs.create_dir_all(home_dir.as_str())
+    let installer_home_env = List<String>.from([format("HOME={}", home_dir)])
+
+    let linux_archive = format("{}/carrot-9.9.9-x86_64-unknown-linux-gnu.tar.gz", dist_a)
+    if is_file(install_sh.as_str()) && is_file(linux_archive.as_str()) {
+        let release = format("{}/release", work)
+        let _ = fs.create_dir_all(release.as_str())
+        copy_file66(linux_archive.as_str(), format("{}/carrot-9.9.9-x86_64-unknown-linux-gnu.tar.gz", release).as_str())
+        copy_file66(
+            format("{}/SHA256SUMS.x86_64-unknown-linux-gnu", dist_a).as_str(),
+            format("{}/SHA256SUMS", release).as_str(),
+        )
+        write_text(format("{}/VERSION", release).as_str(), "9.9.9\n")
+
+        checker.bump()
+        let mut first_env = installer_home_env.clone()
+        first_env.push(format("CARROT_RELEASE_DIR={}", release))
+        first_env.push("CARROT_TARGET=x86_64-unknown-linux-gnu".to_string())
+        first_env.push(format("CARROT_INSTALL_DIR={}/install", work))
+        let installed = run_command_r(
+            "sh",
+            &List<String>.from([install_sh.clone()]),
+            "",
+            &first_env,
+            &installer_removals,
+            "",
+            1800,
+        )
+        let installed_text = strip_cr(format("{}{}", installed.stdout, installed.stderr).as_str())
+        if installed.code != Option.Some(0) {
+            checker.problems.push(format("install.sh (local release): {}", rstrip_nl66(installed_text.as_str())))
+        } else {
+            expect_file66(&mut checker, "install.sh installs the compiler", format("{}/install/carrot", work).as_str())
+            expect_file66(
+                &mut checker,
+                "install.sh installs the official packages",
+                format("{}/install/packages/README.md", work).as_str(),
+            )
+            checker.bump()
+            let version_run = run_binary66(
+                driver.as_str(),
+                format("{}/install/carrot", work).as_str(),
+                &List<String>.from(["--version".to_string()]),
+                &no_env,
+                &no_env,
+            )
+            let first_line = match strip_cr(version_run.stdout.as_str()).find('\n') {
+                Option.Some(at) => strip_cr(version_run.stdout.as_str()).get(0, at).unwrap().to_string(),
+                Option.None => strip_cr(version_run.stdout.as_str()),
+            }
+            if first_line.as_str() != "carrot 9.9.9" {
+                checker.problems.push(format("install.sh installed a binary that reports '{}'", first_line))
+            }
+        }
+
+        let upgrade_dir = format("{}/install-upgrade", work)
+        let packages_home = format("{}/packages-home", work)
+        let _ = fs.create_dir_all(packages_home.as_str())
+        checker.bump()
+        let (first_code, first_text) = run_installer66(
+            install_sh.as_str(),
+            packages_home.as_str(),
+            upgrade_dir.as_str(),
+            "/bin/bash",
+            false,
+            release.as_str(),
+            &installer_removals,
+        )
+        if first_code != 0 {
+            checker.problems.push(format("install.sh packages (first install): {}", rstrip_nl66(first_text.as_str())))
+        } else {
+            write_text(format("{}/packages/stale.txt", upgrade_dir).as_str(), "from an older release")
+            checker.bump()
+            let (upgraded_code, _) = run_installer66(
+                install_sh.as_str(),
+                packages_home.as_str(),
+                upgrade_dir.as_str(),
+                "/bin/bash",
+                false,
+                release.as_str(),
+                &installer_removals,
+            )
+            if upgraded_code != 0 || is_file(format("{}/packages/stale.txt", upgrade_dir).as_str()) {
+                checker.problems.push(
+                    "install.sh did not replace the official packages folder on an upgrade".to_string(),
+                )
+            }
+            expect_file66(
+                &mut checker,
+                "install.sh keeps the official packages after an upgrade",
+                format("{}/packages/README.md", upgrade_dir).as_str(),
+            )
+        }
+        let foreign_dir = format("{}/install-foreign", work)
+        let _ = fs.create_dir_all(format("{}/packages", foreign_dir).as_str())
+        write_text(format("{}/packages/mine.txt", foreign_dir).as_str(), "not Carrot's")
+        checker.bump()
+        let (refused_code, refused_text) = run_installer66(
+            install_sh.as_str(),
+            packages_home.as_str(),
+            foreign_dir.as_str(),
+            "/bin/bash",
+            false,
+            release.as_str(),
+            &installer_removals,
+        )
+        if refused_code == 0
+            || !refused_text.contains("is not Carrot's official packages folder")
+            || is_file(format("{}/carrot", foreign_dir).as_str())
+            || !is_file(format("{}/packages/mine.txt", foreign_dir).as_str()) {
+            checker.problems.push("install.sh overwrote or ignored a packages folder that is not Carrot's".to_string())
+        }
+
+        let writes_profiles = platform_name().as_str() != "windows"
+        let bash_profile = if platform_name().as_str() == "macos" {
+            ".bash_profile".to_string()
+        } else {
+            ".bashrc".to_string()
+        }
+        let path_cases = List<(String, String, String, String)>.from([
+            (
+                "bash".to_string(),
+                "/bin/bash".to_string(),
+                bash_profile,
+                "export PATH=\"{{dir}}:$PATH\"".to_string(),
+            ),
+            (
+                "zsh".to_string(),
+                "/bin/zsh".to_string(),
+                ".zshrc".to_string(),
+                "export PATH=\"{{dir}}:$PATH\"".to_string(),
+            ),
+            (
+                "fish".to_string(),
+                "/usr/bin/fish".to_string(),
+                ".config/fish/config.fish".to_string(),
+                "contains -- \"{{dir}}\" $PATH; or set -gx PATH \"{{dir}}\" $PATH".to_string(),
+            ),
+        ])
+        for (name, shell, profile_name, template) in path_cases.iter() {
+            let case_home = format("{}/path-home-{}", work, name)
+            let _ = fs.create_dir_all(case_home.as_str())
+            let install_dir = format("{}/install-path-{}", work, name)
+            let line = template.replace("{{dir}}", install_dir.as_str())
+            let mut broke = false
+            for run_number in [1, 2] {
+                if broke {
+                    break
+                }
+                checker.bump()
+                let (outcome_code, output) = run_installer66(
+                    install_sh.as_str(),
+                    case_home.as_str(),
+                    install_dir.as_str(),
+                    shell.as_str(),
+                    true,
+                    release.as_str(),
+                    &installer_removals,
+                )
+                if outcome_code != 0 {
+                    checker.problems.push(
+                        format("install.sh PATH run {} ({}): {}", run_number, name, rstrip_nl66(output.as_str())),
+                    )
+                    broke = true
+                    break
+                }
+                checker.bump()
+                if writes_profiles {
+                    let profile_path = format("{}/{}", case_home, profile_name)
+                    let mut count: i64 = 0
+                    if is_file(profile_path.as_str()) {
+                        for profile_line in text_lines(read_text(profile_path.as_str()).as_str()).iter() {
+                            if profile_line.as_str() == line.as_str() {
+                                count = count + 1
+                            }
+                        }
+                    }
+                    if count != 1 {
+                        checker.problems.push(
+                            format(
+                                "install.sh PATH run {} ({}): {} PATH lines in {}, expected 1",
+                                run_number,
+                                name,
+                                count,
+                                profile_name,
+                            ),
+                        )
+                    }
+                } else if !dir_is_empty66(case_home.as_str())
+                    || !output.contains(format("add {} to PATH", install_dir).as_str()) {
+                    checker.problems.push(
+                        format(
+                            "install.sh PATH run {} ({}): a Windows path must get the hint and no startup file",
+                            run_number,
+                            name,
+                        ),
+                    )
+                }
+            }
+        }
+
+        let off_home = format("{}/path-home-off", work)
+        let _ = fs.create_dir_all(off_home.as_str())
+        checker.bump()
+        let (off_code, off_text) = run_installer66(
+            install_sh.as_str(),
+            off_home.as_str(),
+            format("{}/install-path-off", work).as_str(),
+            "/bin/bash",
+            false,
+            release.as_str(),
+            &installer_removals,
+        )
+        checker.bump()
+        if off_code != 0 {
+            checker.problems.push(format("install.sh PATH (off): {}", rstrip_nl66(off_text.as_str())))
+        } else if !dir_is_empty66(off_home.as_str()) {
+            checker.problems.push("install.sh wrote a startup file with CARROT_NO_MODIFY_PATH set".to_string())
+        }
+
+        let csh_home = format("{}/path-home-csh", work)
+        let _ = fs.create_dir_all(csh_home.as_str())
+        let csh_dir = format("{}/install-path-csh", work)
+        checker.bump()
+        let (csh_code, csh_text) = run_installer66(
+            install_sh.as_str(),
+            csh_home.as_str(),
+            csh_dir.as_str(),
+            "/bin/csh",
+            true,
+            release.as_str(),
+            &installer_removals,
+        )
+        checker.bump()
+        if csh_code != 0 {
+            checker.problems.push(format("install.sh PATH (csh): {}", rstrip_nl66(csh_text.as_str())))
+        } else if !dir_is_empty66(csh_home.as_str()) {
+            checker.problems.push("install.sh wrote a startup file for an unknown shell".to_string())
+        } else if !csh_text.contains(format("add {} to PATH", csh_dir).as_str()) {
+            checker.problems.push("install.sh did not print the PATH hint for an unknown shell".to_string())
+        }
+
+        let tampered = format("{}/tampered", work)
+        copy_tree66(release.as_str(), tampered.as_str(), false)
+        let tampered_archive = format("{}/carrot-9.9.9-x86_64-unknown-linux-gnu.tar.gz", tampered)
+        let mut tampered_data = read_bytes(tampered_archive.as_str())
+        tampered_data.push(120)
+        write_bytes(tampered_archive.as_str(), tampered_data.as_slice())
+        checker.bump()
+        let mut tampered_env = installer_home_env.clone()
+        tampered_env.push(format("CARROT_RELEASE_DIR={}", tampered))
+        tampered_env.push("CARROT_TARGET=x86_64-unknown-linux-gnu".to_string())
+        tampered_env.push(format("CARROT_INSTALL_DIR={}/install-tampered", work))
+        let attacked = run_command_r(
+            "sh",
+            &List<String>.from([install_sh.clone()]),
+            "",
+            &tampered_env,
+            &installer_removals,
+            "",
+            1800,
+        )
+        let attacked_text = strip_cr(format("{}{}", attacked.stdout, attacked.stderr).as_str())
+        if attacked.code == Option.Some(0) {
+            checker.problems.push("install.sh accepted an archive whose checksum does not match".to_string())
+        } else {
+            checker.bump()
+            if is_file(format("{}/install-tampered/carrot", work).as_str()) {
+                checker.problems.push("install.sh installed a binary from a tampered archive".to_string())
+            }
+            expect_contains66(&mut checker, "install.sh checksum failure", "checksum mismatch", attacked_text.as_str())
+        }
+
+        let missing = format("{}/missing", work)
+        copy_tree66(release.as_str(), missing.as_str(), false)
+        write_bytes(format("{}/SHA256SUMS", missing).as_str(), List<u8>.new().as_slice())
+        checker.bump()
+        let mut missing_env = installer_home_env.clone()
+        missing_env.push(format("CARROT_RELEASE_DIR={}", missing))
+        missing_env.push("CARROT_TARGET=x86_64-unknown-linux-gnu".to_string())
+        missing_env.push(format("CARROT_INSTALL_DIR={}/install-missing", work))
+        let missing_run = run_command_r(
+            "sh",
+            &List<String>.from([install_sh.clone()]),
+            "",
+            &missing_env,
+            &installer_removals,
+            "",
+            1800,
+        )
+        if missing_run.code == Option.Some(0) {
+            checker.problems.push("install.sh installed a release with no SHA256SUMS entry".to_string())
+        }
+
+        checker.bump()
+        let mut bad_target_env = installer_home_env.clone()
+        bad_target_env.push(format("CARROT_RELEASE_DIR={}", release))
+        bad_target_env.push("CARROT_TARGET=riscv64-unknown-linux-gnu".to_string())
+        bad_target_env.push("CARROT_VERSION=9.9.9".to_string())
+        bad_target_env.push(format("CARROT_INSTALL_DIR={}/install-bad", work))
+        let bad_target_run = run_command_r(
+            "sh",
+            &List<String>.from([install_sh.clone()]),
+            "",
+            &bad_target_env,
+            &installer_removals,
+            "",
+            1800,
+        )
+        if bad_target_run.code == Option.Some(0) {
+            checker.problems.push("install.sh accepted an unsupported target".to_string())
+        }
+        checker.bump()
+        let mut dev_env = installer_home_env.clone()
+        dev_env.push(format("CARROT_RELEASE_DIR={}", release))
+        dev_env.push("CARROT_TARGET=x86_64-unknown-linux-gnu".to_string())
+        dev_env.push("CARROT_VERSION=9.9.9".to_string())
+        dev_env.push("CARROT_CHANNEL=dev".to_string())
+        dev_env.push(format("CARROT_INSTALL_DIR={}/install-dev", work))
+        let dev_run = run_command_r(
+            "sh",
+            &List<String>.from([install_sh]),
+            "",
+            &dev_env,
+            &installer_removals,
+            "",
+            1800,
+        )
+        if dev_run.code == Option.Some(0) {
+            checker.problems.push("install.sh accepted the dev channel, which is never published".to_string())
+        }
+    }
+
+    // --- install.ps1 on Windows ---
+    if is_file(install_ps1.as_str()) && platform_name().as_str() == "windows" {
+        let mut powershell = which("powershell.exe")
+        if powershell.len() == 0 {
+            powershell = which("powershell")
+        }
+        if powershell.len() > 0 {
+            checker.bump()
+            let syntax = run_command(
+                powershell.as_str(),
+                &List<String>.from([
+                    "-NoProfile".to_string(),
+                    "-NonInteractive".to_string(),
+                    "-Command".to_string(),
+                    format("[void][scriptblock]::Create((Get-Content -Raw -LiteralPath '{}'))", install_ps1),
+                ]),
+                "",
+                &no_env,
+                "",
+                300,
+            )
+            if syntax.code != Option.Some(0) {
+                let merged = strip_cr(format("{}{}", syntax.stdout, syntax.stderr).as_str())
+                let mut first_lines = List<String>.new()
+                for line in text_lines(merged.as_str()).iter() {
+                    if first_lines.len() < 5 {
+                        first_lines.push(line.clone())
+                    }
+                }
+                checker.problems.push(format("install.ps1: PowerShell cannot parse it: {}", first_lines.join("\n")))
+            }
+
+            let fake_windows = format("{}/fake-carrot-windows", work)
+            write_text(fake_windows.as_str(), fake_carrot_text66("x86_64-pc-windows-msvc".to_string()).as_str())
+            let _ = set_permissions(fake_windows.as_str(), 493)
+            let win_target = "x86_64-pc-windows-msvc".to_string()
+            let win_archive = format("carrot-9.9.9-{}.tar.gz", win_target)
+            let fake_dll = format("{}/LLVM-C.dll", work)
+            write_text(fake_dll.as_str(), "not a real dll")
+            checker.bump()
+            let packaged = run_release66(
+                driver.as_str(),
+                &List<String>.from([
+                    "--binary".to_string(),
+                    fake_windows,
+                    "--target".to_string(),
+                    win_target.clone(),
+                    "--version".to_string(),
+                    "9.9.9".to_string(),
+                    "--channel".to_string(),
+                    "stable".to_string(),
+                    "--llvm-dll".to_string(),
+                    fake_dll,
+                    "--out".to_string(),
+                    format("{}/dist-win", work),
+                ]),
+                &no_env,
+                &no_env,
+            )
+            if packaged.code != Option.Some(0) {
+                checker.problems.push(
+                    format(
+                        "build_release.py --binary (Windows archive): {}",
+                        rstrip_nl66(strip_cr(packaged.stdout.as_str()).as_str()),
+                    ),
+                )
+            } else {
+                let win_release = format("{}/release-win", work)
+                let _ = fs.create_dir_all(win_release.as_str())
+                copy_file66(
+                    format("{}/dist-win/{}", work, win_archive).as_str(),
+                    format("{}/{}", win_release, win_archive).as_str(),
+                )
+                copy_file66(
+                    format("{}/dist-win/SHA256SUMS.{}", work, win_target).as_str(),
+                    format("{}/SHA256SUMS", win_release).as_str(),
+                )
+                let ps_command = List<String>.from([
+                    "-NoProfile".to_string(),
+                    "-NonInteractive".to_string(),
+                    "-ExecutionPolicy".to_string(),
+                    "Bypass".to_string(),
+                    "-File".to_string(),
+                    install_ps1,
+                    "-Version".to_string(),
+                    "9.9.9".to_string(),
+                    "-Target".to_string(),
+                    win_target,
+                    "-ReleaseDir".to_string(),
+                    win_release,
+                ])
+                checker.bump()
+                let path_before = read_user_path66(powershell.as_str())
+                let mut ps_first_args = ps_command.clone()
+                ps_first_args.push("-InstallDir".to_string())
+                ps_first_args.push(format("{}/install-win", work))
+                ps_first_args.push("-NoModifyPath".to_string())
+                let installed_ps = run_command_r(
+                    powershell.as_str(),
+                    &ps_first_args,
+                    "",
+                    &installer_home_env,
+                    &installer_removals,
+                    "",
+                    1800,
+                )
+                let installed_ps_text = strip_cr(format("{}{}", installed_ps.stdout, installed_ps.stderr).as_str())
+                if installed_ps.code != Option.Some(0) {
+                    let mut first_lines = List<String>.new()
+                    for line in text_lines(installed_ps_text.as_str()).iter() {
+                        if first_lines.len() < 5 {
+                            first_lines.push(line.clone())
+                        }
+                    }
+                    let detail = first_lines.join("\n")
+                    checker.problems.push(format("install.ps1 (local release): {}", detail))
+                } else {
+                    checker.bump()
+                    if !is_file(format("{}/install-win/carrot.exe", work).as_str()) {
+                        checker.problems.push("install.ps1 did not install carrot.exe".to_string())
+                    }
+                    checker.bump()
+                    if !is_file(format("{}/install-win/LLVM-C.dll", work).as_str()) {
+                        checker.problems.push("install.ps1 did not install LLVM-C.dll beside carrot.exe".to_string())
+                    }
+                    checker.bump()
+                    if read_user_path66(powershell.as_str()).as_str() != path_before.as_str() {
+                        checker.problems.push("install.ps1 -NoModifyPath changed the user PATH".to_string())
+                    }
+                    let install_path = format("{}/install-path", work)
+                    let saved_path = read_user_path66(powershell.as_str())
+                    let mut path_broke = false
+                    for run_number in [1, 2] {
+                        if path_broke {
+                            break
+                        }
+                        checker.bump()
+                        let mut pathed_args = ps_command.clone()
+                        pathed_args.push("-InstallDir".to_string())
+                        pathed_args.push(install_path.clone())
+                        let pathed = run_command_r(
+                            powershell.as_str(),
+                            &pathed_args,
+                            "",
+                            &installer_home_env,
+                            &installer_removals,
+                            "",
+                            1800,
+                        )
+                        if pathed.code != Option.Some(0) {
+                            let pathed_text = strip_cr(format("{}{}", pathed.stdout, pathed.stderr).as_str())
+                            let mut first_lines = List<String>.new()
+                            for line in text_lines(pathed_text.as_str()).iter() {
+                                if first_lines.len() < 5 {
+                                    first_lines.push(line.clone())
+                                }
+                            }
+                            let detail = first_lines.join("\n")
+                            checker.problems.push(format("install.ps1 PATH run {}: {}", run_number, detail))
+                            path_broke = true
+                            break
+                        }
+                        checker.bump()
+                        let entries = user_path_entries66(powershell.as_str(), install_path.as_str())
+                        if entries != 1 {
+                            checker.problems.push(
+                                format(
+                                    "install.ps1 PATH run {}: the install directory appears {} times on the user PATH, expected once",
+                                    run_number,
+                                    entries,
+                                ),
+                            )
+                        }
+                    }
+                    let _ = restore_user_path66(powershell.as_str(), saved_path.as_str())
+                    checker.bump()
+                    if read_user_path66(powershell.as_str()).as_str() != saved_path.as_str() {
+                        checker.problems.push(
+                            "the user PATH was not restored after the install.ps1 PATH test".to_string(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // --- The driver reports its version and channel ---
+    checker.bump()
+    let version_run = run_command(carrot.as_str(), &List<String>.from(["--version".to_string()]), "", &no_env, "", 300)
+    if version_run.code != Option.Some(0) {
+        let code_text = match version_run.code {
+            Option.Some(c) => format("{}", c),
+            Option.None => "signal".to_string(),
+        }
+        checker.problems.push(
+            format(
+                "carrot --version: exit status {}: {}",
+                code_text,
+                rstrip_nl66(strip_cr(version_run.stderr.as_str()).as_str()),
+            ),
+        )
+    } else {
+        let version_text = rstrip_nl66(strip_cr(version_run.stdout.as_str()).as_str())
+        let lines = text_lines(version_text.as_str())
+        checker.bump()
+        if lines.len() != 6 {
+            checker.problems.push(format("carrot --version: {} lines, expected 6", lines.len()))
+        }
+        for prefix in ["carrot ", "channel: ", "target: ", "llvm: ", "commit: ", "profile: "] {
+            checker.bump()
+            let mut any_line = false
+            for line in lines.iter() {
+                if line.starts_with(prefix) {
+                    any_line = true
+                }
+            }
+            if !any_line {
+                checker.problems.push(format("carrot --version: no '{}' line", prefix))
+            }
+        }
+        checker.bump()
+        let mut channel_ok = false
+        for line in lines.iter() {
+            if line.as_str() == "channel: dev"
+                || line.as_str() == "channel: nightly"
+                || line.as_str() == "channel: stable" {
+                channel_ok = true
+            }
+        }
+        if !channel_ok {
+            checker.problems.push("carrot --version: the channel is not dev, nightly, or stable".to_string())
+        }
+        let manifest = manifest_version66(root.as_str())
+        checker.bump()
+        let mut version_env_set = false
+        match env.get("CARROT_VERSION") {
+            Option.Some(v) => {
+                if v.len() > 0 {
+                    version_env_set = true
+                }
+            }
+            Option.None => {}
+        }
+        let mut manifest_line_ok = false
+        for line in lines.iter() {
+            if line.as_str() == format("carrot {}", manifest).as_str() {
+                manifest_line_ok = true
+            }
+        }
+        if !version_env_set && !manifest_line_ok {
+            checker.problems.push(format("carrot --version: the version is not the manifest's ({})", manifest))
+        }
+    }
+
+    println("Checked the release pipeline ({} checks)", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+fn rstrip_nl66(text: str): String {
+    let mut out = text.to_string()
+    while out.ends_with("\n") {
+        let trimmed = out.get(0, out.len() - 1).unwrap().to_string()
+        out = trimmed
+    }
+    out
+}
+
+fn same_strings66(a: &List<String>, b: &List<String>): bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let mut i: usize = 0
+    while i < a.len() {
+        if a[i].as_str() != b[i].as_str() {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}

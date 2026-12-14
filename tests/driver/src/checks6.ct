@@ -1,0 +1,530 @@
+use std.fs
+use std.process
+
+// The bespoke fixture-package checks (issue #1446 batch): msgpack, cbor, collections, bincode.
+// Each mirrors its Python original's steps and finish format, but runs the built fixture driver
+// binary directly instead of re-invoking `carrot run` per fixture.
+
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    is_file,
+    read_text,
+    repo_root,
+    run_command,
+    run_command_r,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    write_text,
+}
+
+fn require_carrot_or_exit(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn packages_env(root: str): List<String> {
+    List<String>.from([format("CARROT_PACKAGES={}/packages", root)])
+}
+
+fn text_of(out: &ProcOut): String {
+    format("{}\n{}", strip_cr(out.stdout.as_str()), strip_cr(out.stderr.as_str()))
+}
+
+fn sorted_names(folder: str): List<String> {
+    let mut out = List<String>.new()
+    match fs.read_dir(folder) {
+        Result.Ok(names) => {
+            for name in names.iter() {
+                out.push(name.clone())
+            }
+        }
+        Result.Err(_) => {}
+    }
+    out.sort()
+    out
+}
+
+/// The fixture-driver pattern of check_msgpack/check_cbor: `carrot test` the package (debug and
+/// release), build a consumer driver program against the repository packages, check the lock pin,
+/// then run the driver per fixture.
+struct FixDriver {
+    checker: Checker,
+    carrot: String,
+    root: String,
+    app: String,
+    binary: String,
+    built: bool,
+}
+
+FixDriver {
+    fn new(): FixDriver {
+        let root = repo_root()
+        FixDriver {
+            checker: Checker.new(),
+            carrot: require_carrot_or_exit(root.as_str()),
+            root: root,
+            app: String.new(),
+            binary: String.new(),
+            built: false,
+        }
+    }
+
+    fn test_package(&mut self, pkg: str, paren_label: bool) {
+        for flags in [List<String>.new(), List<String>.from(["--release".to_string()])] {
+            let mut args = List<String>.new()
+            args.push("test".to_string())
+            for flag in flags.iter() {
+                args.push(flag.clone())
+            }
+            args.push(format("{}/packages/{}", self.root, pkg))
+            let out = run_command(
+                self.carrot.as_str(),
+                &args,
+                self.root.as_str(),
+                &packages_env(self.root.as_str()),
+                "",
+                1800,
+            )
+            let message = if paren_label {
+                let short = if flags.is_empty() { "debug".to_string() } else { "release".to_string() }
+                format(
+                    "carrot test packages/{} ({}) failed:\n{}\n{}",
+                    pkg,
+                    short,
+                    strip_cr(out.stdout.as_str()),
+                    strip_cr(out.stderr.as_str()),
+                )
+            } else {
+                let joined = if flags.is_empty() { String.new() } else { "--release".to_string() }
+                format(
+                    "carrot test {} packages/{} failed:\n{}\n{}",
+                    joined,
+                    pkg,
+                    strip_cr(out.stdout.as_str()),
+                    strip_cr(out.stderr.as_str()),
+                )
+            }
+            self.checker.check(out.code == Option.Some(0), message.as_str())
+        }
+    }
+
+    fn build(&mut self, work: str, pkg: str, program: str) {
+        let app = format("{}/{}check", work, pkg)
+        self.app = app.clone()
+        write_text(
+            format("{}/carrot.toml", app).as_str(),
+            format("[package]\nname = \"{}check\"\nversion = \"0.1.0\"\n", pkg).as_str(),
+        )
+        write_text(format("{}/src/main.ct", app).as_str(), program)
+        let args = List<String>.from([app.clone()])
+        let mut build_args = List<String>.new()
+        build_args.push("build".to_string())
+        build_args.push(app.clone())
+        let out = run_command(
+            self.carrot.as_str(),
+            &build_args,
+            app.as_str(),
+            &packages_env(self.root.as_str()),
+            "",
+            1800,
+        )
+        self.checker.check(
+            out.code == Option.Some(0),
+            format(
+                "build fixture driver failed:\n{}\n{}",
+                strip_cr(out.stdout.as_str()),
+                strip_cr(out.stderr.as_str()),
+            ).as_str(),
+        )
+        self.built = out.code == Option.Some(0)
+        let lock_path = format("{}/carrot.lock", app)
+        let lock_exists = is_file(lock_path.as_str())
+        self.checker.check(lock_exists, "carrot.lock was not created")
+        if lock_exists {
+            let lock_text = read_text(lock_path.as_str())
+            self.checker.check(
+                lock_text.contains(format("name = \"{}\"", pkg).as_str())
+                    && lock_text.contains("source = \"official\""),
+                format("carrot.lock did not pin official {}:\n{}", pkg, lock_text).as_str(),
+            )
+        }
+        let plain = format("{}/{}check", app, pkg)
+        if is_file(plain.as_str()) {
+            self.binary = plain
+        } else {
+            self.binary = format("{}.exe", plain)
+        }
+        let _ = args
+    }
+
+    fn run_mode(&self, mode: str, arg: str): ProcOut {
+        let args = List<String>.from([mode.to_string(), arg.to_string()])
+        run_command(self.binary.as_str(), &args, self.app.as_str(), &packages_env(self.root.as_str()), "", 1800)
+    }
+
+    /// The dt_check variant (datetime/log): the temp root itself is the package
+    /// (`{pkg}_check`, edition 2027), built with `-o`, and the lock pin is a single
+    /// combined check (a missing lockfile reads as empty).
+    fn build_dt(&mut self, work: str, pkg: str, program: str) {
+        self.app = work.to_string()
+        write_text(
+            format("{}/carrot.toml", work).as_str(),
+            format("[package]\nname = \"{}_check\"\nversion = \"0.1.0\"\nedition = \"2027\"\n", pkg).as_str(),
+        )
+        write_text(format("{}/src/main.ct", work).as_str(), program)
+        let out_bin = format("{}/{}_check", work, pkg)
+        let build_args = List<String>.from(["build".to_string(), work.to_string(), "-o".to_string(), out_bin.clone()])
+        let out = run_command(
+            self.carrot.as_str(),
+            &build_args,
+            self.root.as_str(),
+            &packages_env(self.root.as_str()),
+            "",
+            1800,
+        )
+        self.checker.check(
+            out.code == Option.Some(0),
+            format(
+                "conformance driver build failed:\n{}\n{}",
+                strip_cr(out.stdout.as_str()),
+                strip_cr(out.stderr.as_str()),
+            ).as_str(),
+        )
+        self.built = out.code == Option.Some(0)
+        if self.built {
+            self.binary = out_bin.clone()
+            if !is_file(self.binary.as_str()) {
+                self.binary = format("{}.exe", out_bin)
+            }
+            let lock_path = format("{}/carrot.lock", work)
+            let lock_text = if is_file(lock_path.as_str()) { read_text(lock_path.as_str()) } else { String.new() }
+            self.checker.check(
+                lock_text.contains(format("name = \"{}\"", pkg).as_str())
+                    && lock_text.contains("source = \"official\""),
+                format("carrot.lock missing official pin for {}:\n{}", pkg, lock_text).as_str(),
+            )
+        }
+    }
+
+    /// Runs the built driver binary with `args` and the given environment additions/removals.
+    fn run_args_env(&self, args: &List<String>, envs: &List<String>, removals: &List<String>): ProcOut {
+        run_command_r(self.binary.as_str(), args, self.root.as_str(), envs, removals, "", 1800)
+    }
+
+    fn finish_plain(&self, name: str): i32 {
+        if !self.checker.problems.is_empty() {
+            for problem in self.checker.problems.iter() {
+                eprintln("FAIL: {}", problem)
+            }
+            return 1
+        }
+        println("{}: {} checks passed", name, self.checker.checks)
+        0
+    }
+}
+
+fn load_lines(path: str): List<String> {
+    let mut out = List<String>.new()
+    let all_lines = text_lines(read_text(path).as_str())
+    for raw in all_lines.iter() {
+        let line = raw.trim().to_string()
+        if line.len() > 0 && !line.starts_with("#") {
+            out.push(line)
+        }
+    }
+    out
+}
+
+/// `check_msgpack` (issue #537).
+fn check_msgpack(_args: &List<String>): i32 {
+    let program: str = embed("programs/msgpack.txt")
+    let root = repo_root()
+    let fixtures = format("{}/tests/msgpack", root)
+    let mut driver = FixDriver.new()
+    driver.test_package("msgpack", false)
+    let work = temp_dir()
+    driver.build(work.path(), "msgpack", program)
+    if driver.built {
+        for spec in [
+            ("roundtrip_struct", "struct"),
+            ("roundtrip_value", "value"),
+            ("bad_struct", "struct"),
+            ("bad_value", "value"),
+        ] {
+            let folder = format("{}/{}", fixtures, spec.0)
+            match fs.metadata(folder.as_str()) {
+                Result.Ok(m) => {
+                    if !m.is_dir() {
+                        continue
+                    }
+                }
+                Result.Err(_) => continue,
+            }
+            for hex_file in sorted_names(folder.as_str()) {
+                if !hex_file.ends_with(".hex") {
+                    continue
+                }
+                let base = hex_file.get(0, hex_file.len() - 4).unwrap().to_string()
+                let expected_path = format("{}/{}.expected", folder, base)
+                let expected = read_text(expected_path.as_str())
+                let path = format("{}/{}", folder, hex_file)
+                let run = driver.run_mode(spec.1, path.as_str())
+                driver.checker.check(
+                    run.code == Option.Some(0),
+                    format(
+                        "{}: non-zero exit {}: {}",
+                        hex_file,
+                        code_text(&run),
+                        strip_cr(run.stderr.as_str()),
+                    ).as_str(),
+                )
+                driver.checker.check(
+                    run.stdout.as_str() == expected.as_str(),
+                    format("{}: output mismatch\nexpected:\n{}\ngot:\n{}", hex_file, expected, run.stdout).as_str(),
+                )
+            }
+        }
+    }
+    driver.finish_plain("check_msgpack")
+}
+
+fn code_text(out: &ProcOut): String {
+    match out.code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+/// `check_cbor` (issue #538).
+fn check_cbor(_args: &List<String>): i32 {
+    let program: str = embed("programs/cbor.txt")
+    let root = repo_root()
+    let fixtures = format("{}/tests/cbor", root)
+    let mut driver = FixDriver.new()
+    driver.test_package("cbor", false)
+    let work = temp_dir()
+    driver.build(work.path(), "cbor", program)
+    if driver.built {
+        let rfc_lines = load_lines(format("{}/rfc8949_appendix_a.txt", fixtures).as_str())
+        for line_index in 0..rfc_lines.len() {
+            let line = rfc_lines[line_index].clone()
+            let mut parts = List<String>.new()
+            for part in line.split_whitespace() {
+                parts.push(part.to_string())
+            }
+            if parts.len() < 2 {
+                continue
+            }
+            let run = driver.run_mode("rfc", parts[0].as_str())
+            driver.checker.check(
+                run.code == Option.Some(0),
+                format(
+                    "rfc {}: non-zero exit {}: {}",
+                    parts[0],
+                    code_text(&run),
+                    strip_cr(run.stderr.as_str()),
+                ).as_str(),
+            )
+            driver.checker.check(
+                run.stdout.trim().as_str() == format("ok {}", parts[1]).as_str(),
+                format("rfc {}: expected 'ok {}', got '{}'", parts[0], parts[1], run.stdout.trim()).as_str(),
+            )
+        }
+        let bad_lines = load_lines(format("{}/bad_vectors.txt", fixtures).as_str())
+        for bad_index in 0..bad_lines.len() {
+            let inp = bad_lines[bad_index].clone()
+            let run = driver.run_mode("bad", inp.as_str())
+            driver.checker.check(
+                run.code == Option.Some(0),
+                format("bad {}: non-zero exit {}: {}", inp, code_text(&run), strip_cr(run.stderr.as_str())).as_str(),
+            )
+            driver.checker.check(
+                run.stdout.starts_with("err byte offset "),
+                format("bad {}: expected 'err byte offset ...', got '{}'", inp, run.stdout.trim()).as_str(),
+            )
+        }
+        let run = driver.run_mode("struct_err", "")
+        driver.checker.check(
+            run.code == Option.Some(0),
+            format("struct_err: non-zero exit {}: {}", code_text(&run), strip_cr(run.stderr.as_str())).as_str(),
+        )
+        driver.checker.check(
+            run.stdout.contains("count") && run.stdout.contains("byte offset"),
+            format("struct_err: expected field path 'count' and 'byte offset', got '{}'", run.stdout.trim()).as_str(),
+        )
+    }
+    driver.finish_plain("check_cbor")
+}
+
+/// `check_collections` (issue #577).
+fn check_collections(_args: &List<String>): i32 {
+    let root = repo_root()
+    let packages = format("{}/packages", root)
+    let examples = format("{}/collections/examples", packages)
+    let mut checker = Checker.new()
+    let carrot = require_carrot_or_exit(root.as_str())
+    let envs = packages_env(root.as_str())
+    for flags in [List<String>.new(), List<String>.from(["--release".to_string()])] {
+        let label = if flags.is_empty() { "debug" } else { "release" }
+        let mut args = List<String>.new()
+        args.push("test".to_string())
+        for flag in flags.iter() {
+            args.push(flag.clone())
+        }
+        args.push(format("{}/collections", packages))
+        let out = run_command(carrot.as_str(), &args, root.as_str(), &envs, "", 1800)
+        checker.check(
+            out.code == Option.Some(0),
+            format(
+                "carrot test packages/collections ({}) failed:\n{}\n{}",
+                label,
+                strip_cr(out.stdout.as_str()),
+                strip_cr(out.stderr.as_str()),
+            ).as_str(),
+        )
+    }
+    for name in [
+        "arena_interner.ct",
+        "bitset.ct",
+        "btree.ct",
+        "cache.ct",
+        "index_map.ct",
+        "ring_buffer.ct",
+        "slot_map.ct",
+        "small_list.ct",
+    ] {
+        let path = format("{}/{}", examples, name)
+        checker.check(is_file(path.as_str()), format("missing example {}", path).as_str())
+        if is_file(path.as_str()) {
+            let args = List<String>.from(["run".to_string(), path])
+            let out = run_command(carrot.as_str(), &args, root.as_str(), &envs, "", 1800)
+            checker.check(
+                out.code == Option.Some(0),
+                format(
+                    "example {} failed:\n{}\n{}",
+                    name,
+                    strip_cr(out.stdout.as_str()),
+                    strip_cr(out.stderr.as_str()),
+                ).as_str(),
+            )
+        }
+    }
+    let work = temp_dir()
+    let app = format("{}/app", work.path())
+    write_text(
+        format("{}/carrot.toml", app).as_str(),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2027\"\n",
+    )
+    let main_program: str = embed("programs/collections_main.txt")
+    write_text(format("{}/src/main.ct", app).as_str(), main_program)
+    let args = List<String>.from(["run".to_string(), app.clone()])
+    let out = run_command(carrot.as_str(), &args, app.as_str(), &envs, "", 1800)
+    checker.check(
+        out.code == Option.Some(0) && out.stdout.trim().as_str() == "ok 1",
+        format(
+            "consumer package failed:\n{}\n{}",
+            strip_cr(out.stdout.as_str()),
+            strip_cr(out.stderr.as_str()),
+        ).as_str(),
+    )
+    let lock_path = format("{}/carrot.lock", app)
+    checker.check(is_file(lock_path.as_str()), "consumer package did not write carrot.lock")
+    if is_file(lock_path.as_str()) {
+        let lock_text = read_text(lock_path.as_str())
+        checker.check(
+            lock_text.contains("name = \"collections\"") && lock_text.contains("source = \"official\""),
+            format("carrot.lock missing official collections pin:\n{}", lock_text).as_str(),
+        )
+    }
+    checker.finish_bespoke("check_collections")
+}
+
+// ---- check_bincode (fail-fast style) ----------------------------------------------------------
+
+fn fail_fast(condition: bool, message: str) {
+    if !condition {
+        eprintln("FAIL: {}", message)
+        process.exit(1)
+    }
+}
+
+fn run_fail_fast(carrot: str, args: &List<String>, cwd: str, envs: &List<String>): ProcOut {
+    let out = run_command(carrot, args, cwd, envs, "", 1800)
+    if out.code != Option.Some(0) {
+        let mut cmd = String.from(carrot)
+        for arg in args.iter() {
+            cmd.push_str(" ")
+            cmd.push_str(arg.as_str())
+        }
+        eprintln("FAIL: command failed ({}): {}", code_text(&out), cmd)
+        if out.stdout.len() > 0 {
+            eprintln("{}", out.stdout)
+        }
+        if out.stderr.len() > 0 {
+            eprintln("{}", out.stderr)
+        }
+        process.exit(1)
+    }
+    out
+}
+
+/// `check_bincode` (issue #563-era fixture check): manifest, package tests, wire vectors, docs.
+fn check_bincode(_args: &List<String>): i32 {
+    let root = repo_root()
+    let packages = format("{}/packages", root)
+    let fixtures = format("{}/tests/bincode", root)
+    let carrot = require_carrot_or_exit(root.as_str())
+    let envs = packages_env(root.as_str())
+    let manifest_text = read_text(format("{}/bincode/carrot.toml", packages).as_str())
+    let mut has_name = false
+    for line in text_lines(manifest_text.as_str()) {
+        if line.as_str() == "name = \"bincode\"" {
+            has_name = true
+        }
+    }
+    fail_fast(has_name, "packages/bincode must declare `name = \"bincode\"`")
+    fail_fast(is_file(format("{}/bincode/src/bincode.ct", packages).as_str()), "packages/bincode has no src/bincode.ct")
+    let readme_text = read_text(format("{}/bincode/README.md", packages).as_str())
+    fail_fast(readme_text.contains("## Benchmarks"), "packages/bincode/README.md must include a ## Benchmarks section")
+    fail_fast(
+        is_file(format("{}/bincode/benches/bench.ct", packages).as_str()),
+        "packages/bincode has no benches/bench.ct",
+    )
+    let test_args = List<String>.from(["test".to_string(), format("{}/bincode", packages)])
+    let _ = run_fail_fast(carrot.as_str(), &test_args, root.as_str(), &envs)
+    let vectors_path = format("{}/vectors.txt", fixtures)
+    fail_fast(is_file(vectors_path.as_str()), "tests/bincode/vectors.txt missing")
+    let program_template: str = embed("programs/bincode.txt")
+    let program = program_template.replace("__VECTORS__", vectors_path.replace("\\", "/").as_str())
+    let work = temp_dir()
+    let prog_path = format("{}/main.ct", work.path())
+    write_text(prog_path.as_str(), program.as_str())
+    let run_args = List<String>.from(["run".to_string(), prog_path.clone()])
+    let out = run_fail_fast(carrot.as_str(), &run_args, root.as_str(), &envs)
+    fail_fast(out.stdout.trim().as_str() == "ok", format("expected 'ok', got '{}'", out.stdout).as_str())
+    let run_rel = List<String>.from(["run".to_string(), "--release".to_string(), prog_path])
+    let out_rel = run_fail_fast(carrot.as_str(), &run_rel, root.as_str(), &envs)
+    fail_fast(
+        out_rel.stdout.trim().as_str() == "ok",
+        format("release expected 'ok', got '{}'", out_rel.stdout).as_str(),
+    )
+    let doc_out = format("{}/doc", work.path())
+    let doc_args = List<String>.from(
+        ["doc".to_string(), format("{}/bincode", packages), "-o".to_string(), doc_out.clone()],
+    )
+    let _ = run_fail_fast(carrot.as_str(), &doc_args, root.as_str(), &envs)
+    let index_html = read_text(format("{}/index.html", doc_out).as_str())
+    fail_fast(
+        index_html.contains("Benchmarks"),
+        "generated docs index.html does not include Benchmarks section from README.md",
+    )
+    println("check_bincode: OK")
+    0
+}

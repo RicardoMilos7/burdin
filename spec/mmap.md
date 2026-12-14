@@ -61,15 +61,15 @@ operating system's code (`errno` on Linux and macOS, the Win32 code on Windows).
   non-local exit from a signal handler, which Carrot does not have, and a handler would change the behavior of every
   other fault in the program. A program that maps files other processes may change protects them with a
   `filelock.FileLock` (`filelock.md`): `LockMode.Shared` around the map and `Exclusive` around the change. Another
-  way is to map a private copy. `tests/check_mmap.py` checks all three behaviors.
+  way is to map a private copy. `carrot_test_driver check_mmap` checks all three behaviors.
 
 ## Tests
 
 | Rule | Tests |
 | --- | --- |
-| MM1 | `packages/mmap/src/tests.ct` (`mmap reads the file`, `mmap of an empty file is empty`, `mmap of a missing file is not found`), `tests/check_mmap.py` (`map`: FNV-1a of `tests/mmap/sample.bin`) |
-| MM2 | `packages/mmap/src/tests.ct` (`writable maps change the file`, `anonymous maps are zeroed and writable`, ...), `tests/check_mmap.py` (`mapmut`) |
+| MM1 | `packages/mmap/src/tests.ct` (`mmap reads the file`, `mmap of an empty file is empty`, `mmap of a missing file is not found`), `carrot_test_driver check_mmap` (`map`: FNV-1a of `tests/mmap/sample.bin`) |
+| MM2 | `packages/mmap/src/tests.ct` (`writable maps change the file`, `anonymous maps are zeroed and writable`, ...), `carrot_test_driver check_mmap` (`mapmut`) |
 | MM3 | `tests/mmap/view_outlives_map.ct` (E0122), `tests/mmap/drop_while_viewed.ct` (E0111), `tests/mmap/write_while_viewed.ct` (E0111), the `compile_fail` doc tests of `Mmap` and `MmapMut` |
-| MM5 | `tests/check_mmap.py` (`truncate`: `SIGBUS` on Linux, `panic: invalid memory access` on macOS, a refused truncation on Windows) |
+| MM5 | `carrot_test_driver check_mmap` (`truncate`: `SIGBUS` on Linux, `panic: invalid memory access` on macOS, a refused truncation on Windows) |
 
-`python3 tests/check_mmap.py` runs them all; CI runs it on Linux, macOS, and Windows.
+`target/carrot_test_driver check_mmap` runs them all; CI runs it on Linux, macOS, and Windows.

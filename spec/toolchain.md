@@ -1,7 +1,7 @@
 # The toolchain manager
 
 This is the behavior of `carrot toolchain` and the `carrot` proxy (stage 3, issue #624: #626, #628, #630, #631). The
-crate is `crates/carrot_toolchain`; `tests/check_toolchain.py` is the black-box check, and the crate's unit tests
+crate is `crates/carrot_toolchain`; `carrot_test_driver check_toolchain` is the black-box check, and the crate's unit tests
 cover the parsers, version order, the receipt, and resumed downloads.
 
 **The name is `carrot toolchain`, not `carrotup` (decided).** One executable plays both parts. The release archive
@@ -139,13 +139,13 @@ an error.
 
 ## Tests
 
-`python3 tests/check_toolchain.py` (every CI job) builds `tests/toolchain/fake_carrot.rs` as the compiler of fixture
+`target/carrot_test_driver check_toolchain` (every CI job) builds `tests/toolchain/fake_carrot.rs` as the compiler of fixture
 releases and checks TC1-TC15 with exact output: nothing installed, install/list/default/remove/which, the proxy's
 arguments and exit status, the four selection sources and `show`, first-use installs from a file and from a later
 component, bad files, update (kept components, exact versions, a failed verification leaving the old toolchain),
 resumed and re-fetched downloads, missing archives and releases, HTTP through `curl` with a range request, components
 and their removal, targets, `install.sh` (or `install.ps1` on Windows) bootstrapping from a release with the manager,
-`self show`, `self update`, and `self uninstall` leaving foreign files alone. `tests/check_release.py` checks the
+`self show`, `self update`, and `self uninstall` leaving foreign files alone. `carrot_test_driver check_release` checks the
 release packaging: the manager in the compiler archive and the four component archives in `SHA256SUMS.<target>`.
 
 ## Manual checklist

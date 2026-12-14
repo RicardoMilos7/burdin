@@ -1,0 +1,11 @@
+[package]
+name = "cfg_pkg"
+version = "0.1.0"
+
+[features]
+extra = []
+
+[test]
+tags = ["unit", "slow"]
+exclude-tags = ["slow"]
+parallel = false

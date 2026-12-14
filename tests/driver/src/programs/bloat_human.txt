@@ -1,0 +1,47 @@
+        let (bloat_out, bloat_err, bloat_code) = driver42(carrot.as_str(), &List<String>.from(["bloat".to_string(), "generics.ct".to_string(), "--top".to_string(), "3".to_string()]), inspect_dir.as_str(), false)
+        checker.check(bloat_code == Option.Some(0) && bloat_err.len() == 0, format("bloat: exit {}: {}", code42(bloat_code), head_text(bloat_err.as_str(), 300)).as_str())
+        for heading in ["bloat: generics (release)", "executable ", "largest functions (top 3 of ", "size per package", "size per module", "size per generic function (instances added up)", "code that is not a source function"] {
+            checker.check(bloat_out.contains(heading), format("bloat: `{}` missing:\n{}", heading, head_text(bloat_out.as_str(), 800)).as_str())
+        }
+        var section_rows = List<String>.new()
+        {
+            let after_largest = match bloat_out.find_str("largest functions") {
+                Option.Some(at) => bloat_out.get(at, bloat_out.len()).unwrap().to_string(),
+                Option.None => String.new(),
+            }
+            let section = match after_largest.find_str("size per package") {
+                Option.Some(at) => after_largest.get(0, at).unwrap().to_string(),
+                Option.None => after_largest.clone(),
+            }
+            let section_lines = text_lines(section.as_str())
+            var li: usize = 2
+            while li < section_lines.len() {
+                if section_lines[li].trim().len() > 0 {
+                    section_rows.push(section_lines[li].clone())
+                }
+                li = li + 1
+            }
+        }
+        checker.check(section_rows.len() == 3, format("bloat --top 3 lists three functions, got {}", section_rows.len()).as_str())
+        var largest_added = false
+        for line in text_lines(bloat_out.as_str()).iter() {
+            let words = split_words42(line.as_str())
+            if words.len() >= 4 && words[2].as_str() == "2" && words[3].starts_with("largest") {
+                var digits_ok = words[0].len() > 0
+                for b in words[0].bytes() {
+                    if !(b >= 48 && b <= 57 || b == 44) {
+                        digits_ok = false
+                    }
+                }
+                if digits_ok {
+                    largest_added = true
+                }
+            }
+        }
+        checker.check(largest_added, format("bloat: `largest` has two instances added up:\n{}", bloat_out).as_str())
+        let after_generic = match bloat_out.find_str("size per generic function") {
+            Option.Some(at) => bloat_out.get(at, bloat_out.len()).unwrap().to_string(),
+            Option.None => String.new(),
+        }
+        checker.check(after_generic.contains("twice"), "bloat: `twice` is a generic function")
+

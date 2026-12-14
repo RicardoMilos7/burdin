@@ -1,0 +1,731 @@
+use std.env
+use std.fs
+use std.process
+
+// Driver checks, batch (issue #1446): databases, ssr.
+
+use checks2.{copy_library, tail_text}
+use harness.{
+    Checker,
+    find_carrot,
+    head_text,
+    is_file,
+    join_path,
+    parent_dir,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    write_text,
+}
+use pkgcheck.tree_checksum
+
+fn carrot_or_exit23(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code23(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn split_lines23(text: str): List<String> {
+    let all = text_lines(text)
+    let mut out = List<String>.new()
+    let mut i: usize = 0
+    while i < all.len() {
+        let is_last = i == all.len() - 1
+        if !(is_last && all[i].len() == 0 && text.ends_with("\n")) {
+            out.push(all[i].clone())
+        }
+        i = i + 1
+    }
+    out
+}
+
+fn parse_int_at(text: str, start: usize): (i64, usize) {
+    let mut value: i64 = 0
+    let mut i = start
+    while i < text.len() {
+        let b = text.as_bytes()[i]
+        if b >= 48 && b <= 57 {
+            value = value * 10 + (b as i64) - 48
+            i = i + 1
+        } else {
+            break
+        }
+    }
+    (value, i)
+}
+
+/// The last `test result: N passed, M failed` in `text`, or found=false.
+fn last_test_result(text: str): (bool, i64, i64) {
+    let mut found = false
+    let mut passed: i64 = 0
+    let mut failed: i64 = 0
+    for line in text_lines(text) {
+        let mut from: usize = 0
+        loop {
+            let slice = line.get(from, line.len()).unwrap().to_string()
+            match slice.find_str("test result: ") {
+                Option.Some(off) => {
+                    let at = from + off + "test result: ".len()
+                    let (p, next) = parse_int_at(line.as_str(), at)
+                    let rest = line.get(next, line.len()).unwrap().to_string()
+                    match rest.find_str(" passed, ") {
+                        Option.Some(off2) => {
+                            let (f, _) = parse_int_at(line.as_str(), next + off2 + " passed, ".len())
+                            passed = p
+                            failed = f
+                            found = true
+                            from = line.len()
+                        }
+                        Option.None => { from = line.len() }
+                    }
+                }
+                Option.None => break,
+            }
+        }
+    }
+    (found, passed, failed)
+}
+
+fn copy_tree_skip_db(from: str, to: str) {
+    let _ = fs.create_dir_all(to)
+    match fs.walk(from) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let rel = entry.replace("\\", "/")
+                let mut skip = false
+                let mut base_name = rel.clone()
+                for part in rel.split("/") {
+                    if part.to_string().as_str() == "target" {
+                        skip = true
+                    }
+                }
+                match rel.rfind('/') {
+                    Option.Some(at) => { base_name = rel.get(at + 1, rel.len()).unwrap().to_string() }
+                    Option.None => {}
+                }
+                if base_name.as_str() == "carrot.lock" {
+                    skip = true
+                }
+                if skip {
+                    continue
+                }
+                let src = join_path(from, rel.as_str())
+                if is_file(src.as_str()) {
+                    let dst = join_path(to, rel.as_str())
+                    let parent = parent_dir(dst.as_str())
+                    if parent.len() > 0 {
+                        let _ = fs.create_dir_all(parent.as_str())
+                    }
+                    let _ = fs.copy_file(src.as_str(), dst.as_str())
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+}
+
+// ---- check_databases ------------------------------------------------------------------------------
+
+/// `check_databases` (issue #269): the database packages and their live tests.
+fn check_databases(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit23(root.as_str())
+    let packages = format("{}/packages", root)
+    let live_root = format("{}/tests/db_live", root)
+    let mut checker = Checker.new()
+
+    let expected: List<(String, List<String>, i64)> = List<(String, List<String>, i64)>.from([
+        (
+            "db".to_string(),
+            List<String>.from(
+                [
+                    "db.ct".to_string(),
+                    "errors.ct".to_string(),
+                    "value.ct".to_string(),
+                    "row.ct".to_string(),
+                    "conn.ct".to_string(),
+                    "cache.ct".to_string(),
+                    "pool.ct".to_string(),
+                    "url.ct".to_string(),
+                    "selftest.ct".to_string(),
+                ],
+            ),
+            80,
+        ),
+        (
+            "dbnet".to_string(),
+            List<String>.from(
+                ["dbnet.ct".to_string(), "stream.ct".to_string(), "bytes.ct".to_string(), "scram.ct".to_string()],
+            ),
+            50,
+        ),
+        (
+            "sqlite".to_string(),
+            List<String>.from(
+                ["sqlite.ct".to_string(), "ffi.ct".to_string(), "database.ct".to_string(), "selftest.ct".to_string()],
+            ),
+            20,
+        ),
+        (
+            "postgres".to_string(),
+            List<String>.from(
+                ["postgres.ct".to_string(), "config.ct".to_string(), "proto.ct".to_string(), "client.ct".to_string()],
+            ),
+            20,
+        ),
+        (
+            "mysql".to_string(),
+            List<String>.from(
+                [
+                    "mysql.ct".to_string(),
+                    "config.ct".to_string(),
+                    "proto.ct".to_string(),
+                    "rsa.ct".to_string(),
+                    "client.ct".to_string(),
+                ],
+            ),
+            30,
+        ),
+        (
+            "mssql".to_string(),
+            List<String>.from(
+                ["mssql.ct".to_string(), "proto.ct".to_string(), "client.ct".to_string(), "selftest.ct".to_string()],
+            ),
+            30,
+        ),
+        (
+            "redis".to_string(),
+            List<String>.from(
+                [
+                    "redis.ct".to_string(),
+                    "reply.ct".to_string(),
+                    "client.ct".to_string(),
+                    "script.ct".to_string(),
+                    "selftest.ct".to_string(),
+                ],
+            ),
+            90,
+        ),
+        (
+            "mongodb".to_string(),
+            List<String>.from(
+                ["mongodb.ct".to_string(), "bson.ct".to_string(), "client.ct".to_string(), "selftest.ct".to_string()],
+            ),
+            70,
+        ),
+    ])
+
+    for spec in expected.iter() {
+        let (name, modules, _) = (spec.0.clone(), spec.1.clone(), spec.2)
+        let package = format("{}/{}", packages, name)
+        let manifest = format("{}/carrot.toml", package)
+        checker.check(
+            is_file(manifest.as_str()) && read_text(manifest.as_str()).contains(format("name = \"{}\"", name).as_str()),
+            format("packages/{}/carrot.toml is missing or misnamed", name).as_str(),
+        )
+        for module in modules.iter() {
+            checker.check(
+                is_file(format("{}/src/{}", package, module).as_str()),
+                format("packages/{}/src/{} is missing", name, module).as_str(),
+            )
+        }
+        let readme = format("{}/README.md", package)
+        checker.check(
+            is_file(readme.as_str()) && read_text(readme.as_str()).contains(format("use {}", name).as_str()),
+            format("packages/{}/README.md is missing or does not show `use {}`", name, name).as_str(),
+        )
+    }
+    checker.check(is_file(format("{}/spec/databases.md", root).as_str()), "spec/databases.md is missing")
+    let listed = read_text(format("{}/README.md", packages).as_str())
+    for spec in expected.iter() {
+        checker.check(
+            listed.contains(format("- `{}`", spec.0).as_str()),
+            format("packages/README.md does not list `{}`", spec.0).as_str(),
+        )
+    }
+
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let official = format("{}/packages", work_path)
+    copy_library(packages.as_str(), official.as_str())
+    let envs = List<String>.from([format("CARROT_HOME={}/home", work_path), format("CARROT_PACKAGES={}", official)])
+    let run_in = |directory: &String, args: &List<String>| run_command(
+        carrot.as_str(),
+        args,
+        directory.as_str(),
+        &envs,
+        "",
+        1800,
+    )
+
+    for spec in expected.iter() {
+        let name = spec.0.clone()
+        let minimum = spec.2
+        let dir = format("{}/{}", official, name)
+        let tested = run_in(&dir, &List<String>.from(["test".to_string(), ".".to_string()]))
+        let out_text = strip_cr(tested.stdout.as_str())
+        let err_text = strip_cr(tested.stderr.as_str())
+        let (found, passed, failed) = last_test_result(out_text.as_str())
+        checker.check(
+            tested.code == Option.Some(0) && found && failed == 0,
+            format(
+                "`carrot test packages/{}` failed: {}{}",
+                name,
+                tail_text(out_text.as_str(), 1500),
+                tail_text(err_text.as_str(), 800),
+            ).as_str(),
+        )
+        checker.check(
+            found && passed >= minimum,
+            format(
+                "`carrot test packages/{}` ran too few tests: [{}] (want {})",
+                name,
+                if found { format("({}, {})", passed, failed) } else { String.new() },
+                minimum,
+            ).as_str(),
+        )
+        if found {
+            println("packages/{}: {} tests", name, passed)
+        } else {
+            println("packages/{}: ? tests", name)
+        }
+    }
+
+    let app = format("{}/app", work_path)
+    write_text(format("{}/carrot.toml", app).as_str(), "[package]\nname = \"dbapp\"\nversion = \"0.1.0\"\n")
+    let mut app_main = String.from("use postgres\n\nfn main() ")
+    app_main.push('{')
+    app_main.push_str("\n    let config = postgres.Config.parse(\"postgres://u@h/d\").unwrap()\n    println(\"")
+    app_main.push('{')
+    app_main.push('}')
+    app_main.push_str("\", config.port)\n")
+    app_main.push('}')
+    app_main.push_str("\n")
+    write_text(format("{}/src/main.ct", app).as_str(), app_main.as_str())
+    let built = run_in(&app, &List<String>.from(["run".to_string(), ".".to_string()]))
+    checker.check(
+        built.code == Option.Some(0) && strip_cr(built.stdout.as_str()).trim().as_str() == "5432",
+        format(
+            "`use postgres` did not build and run: {}",
+            head_text(strip_cr(built.stderr.as_str()).as_str(), 600),
+        ).as_str(),
+    )
+    let lock_path = format("{}/carrot.lock", app)
+    let lock_text = if is_file(lock_path.as_str()) { read_text(lock_path.as_str()) } else { String.new() }
+    for name in ["postgres", "db", "dbnet"] {
+        let want = format("checksum = \"{}\"", tree_checksum(format("{}/{}", official, name).as_str()))
+        checker.check(
+            lock_text.contains(want.as_str()),
+            format("carrot.lock does not pin the {} package's files", name).as_str(),
+        )
+    }
+    checker.check(lock_text.contains("source = \"official\""), "carrot.lock does not record the official source")
+    let locked = run_in(&app, &List<String>.from(["build".to_string(), ".".to_string(), "--locked".to_string()]))
+    checker.check(
+        locked.code == Option.Some(0),
+        format(
+            "`--locked` rejected the fresh lockfile: {}",
+            head_text(strip_cr(locked.stderr.as_str()).as_str(), 300),
+        ).as_str(),
+    )
+
+    let require_live = match env.get("CARROT_REQUIRE_LIVE") {
+        Option.Some(v) => v.as_str() == "1",
+        Option.None => false,
+    }
+    for spec in [
+        ("postgres", "CARROT_TEST_POSTGRES"),
+        ("mysql", "CARROT_TEST_MYSQL"),
+        ("mssql", "CARROT_TEST_MSSQL"),
+        ("redis", "CARROT_TEST_REDIS"),
+        ("mongodb", "CARROT_TEST_MONGODB"),
+    ] {
+        let (name, variable) = spec
+        let url = match env.get(variable) {
+            Option.Some(v) => v,
+            Option.None => String.new(),
+        }
+        if url.len() == 0 {
+            println("tests/db_live/{}: skipped ({} not set)", name, variable)
+            checker.check(
+                !require_live,
+                format("tests/db_live/{} did not run: {} not set and CARROT_REQUIRE_LIVE=1", name, variable).as_str(),
+            )
+            continue
+        }
+        let folder = format("{}/live/{}", work_path, name)
+        copy_tree_skip_db(format("{}/{}", live_root, name).as_str(), folder.as_str())
+        let ran = run_in(&folder, &List<String>.from(["run".to_string(), ".".to_string()]))
+        let got = split_lines23(strip_cr(ran.stdout.as_str()).as_str())
+        let wanted = split_lines23(read_text(format("{}/{}.out", live_root, name).as_str()).as_str())
+        checker.check(
+            ran.code == Option.Some(0),
+            format(
+                "tests/db_live/{} ended with status {}: {}",
+                name,
+                code23(ran.code),
+                tail_text(strip_cr(ran.stderr.as_str()).as_str(), 600),
+            ).as_str(),
+        )
+        let mut same = got.len() == wanted.len()
+        if same {
+            let mut i: usize = 0
+            while i < got.len() {
+                if got[i].as_str() != wanted[i].as_str() {
+                    same = false
+                }
+                i = i + 1
+            }
+        }
+        if !same {
+            let mut first: i64 = 0
+            let mut i: usize = 0
+            let limit = if got.len() > wanted.len() { got.len() } else { wanted.len() }
+            let mut decided = false
+            while i < limit && !decided {
+                if i >= got.len() || i >= wanted.len() || got[i].as_str() != wanted[i].as_str() {
+                    first = i as i64
+                    decided = true
+                }
+                i = i + 1
+            }
+            let got_line = if (first as usize) < got.len() {
+                format("{:?}", got[first as usize])
+            } else {
+                "(nothing)".to_string()
+            }
+            let want_line = if (first as usize) < wanted.len() {
+                format("{:?}", wanted[first as usize])
+            } else {
+                "(nothing)".to_string()
+            }
+            checker.check(
+                false,
+                format(
+                    "tests/db_live/{} printed other lines than {}.out; first difference at line {}: got {}, want {}",
+                    name,
+                    name,
+                    first + 1,
+                    got_line,
+                    want_line,
+                ).as_str(),
+            )
+        } else {
+            checker.check(true, "")
+            println("tests/db_live/{}: {} lines match", name, got.len())
+        }
+    }
+
+    println("Checked the database packages ({} checks)", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+// ---- check_ssr ------------------------------------------------------------------------------------
+
+struct SsrFile {
+    rel: String,
+    text: String,
+}
+
+fn ssr_tree(directory: str): List<SsrFile> {
+    let mut rels = List<String>.new()
+    match fs.walk(directory) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let rel = entry.replace("\\", "/")
+                let mut has_git = false
+                let rel_check = rel.clone()
+                for part in rel_check.split("/") {
+                    if part.to_string().as_str() == ".git" {
+                        has_git = true
+                    }
+                }
+                if has_git {
+                    continue
+                }
+                let full = join_path(directory, rel.as_str())
+                if is_file(full.as_str()) {
+                    rels.push(rel)
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    rels.sort()
+    let mut out = List<SsrFile>.new()
+    for rel in rels.iter() {
+        out.push(SsrFile { rel: rel.clone(), text: read_text(join_path(directory, rel.as_str()).as_str()) })
+    }
+    out
+}
+
+fn ssr_tree_eq(a: &List<SsrFile>, b: &List<SsrFile>): bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let mut i: usize = 0
+    while i < a.len() {
+        if a[i].rel.as_str() != b[i].rel.as_str() || a[i].text.as_str() != b[i].text.as_str() {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+fn ssr_run(carrot: str, args: &List<String>, cwd: str): (Option<i32>, String, String) {
+    let result = run_command(carrot, args, cwd, &List<String>.new(), "", 1800)
+    (result.code, strip_cr(result.stdout.as_str()), strip_cr(result.stderr.as_str()))
+}
+
+fn ssr_golden(checker: &mut Checker, ssr_root: str, name: str, actual: str, update: bool) {
+    let path = format("{}/{}", ssr_root, name)
+    if update {
+        write_text(path.as_str(), actual)
+        return
+    }
+    if !is_file(path.as_str()) {
+        checker.problems.push(format("missing golden tests/ssr/{} (CARROT_UPDATE_GOLDEN=1 writes it)", name))
+        return
+    }
+    let expected = read_text(path.as_str())
+    checker.check(
+        expected.as_str() == actual,
+        format("tests/ssr/{} differs:\n--- expected\n{}\n--- actual\n{}", name, expected, actual).as_str(),
+    )
+}
+
+fn ssr_expect_tree(checker: &mut Checker, ssr_root: str, case_name: str, actual_dir: str, update: bool) {
+    let expected_dir = format("{}/{}/after", ssr_root, case_name)
+    let actual = ssr_tree(actual_dir)
+    if update {
+        let _ = fs.remove_dir_all(expected_dir.as_str())
+        for file in actual.iter() {
+            write_text(format("{}/{}", expected_dir, file.rel).as_str(), file.text.as_str())
+        }
+        return
+    }
+    checker.check(
+        ssr_tree_eq(&ssr_tree(expected_dir.as_str()), &actual),
+        format("{}: the replaced package differs from tests/ssr/{}/after", case_name, case_name).as_str(),
+    )
+}
+
+fn ssr_copy_case(ssr_root: str, case_name: str, work: str): String {
+    let destination = format("{}/pkg", work)
+    copy_library(format("{}/{}/before", ssr_root, case_name).as_str(), destination.as_str())
+    destination
+}
+
+/// `check_ssr` (issue #611): `carrot ssr` against the tests/ssr cases.
+fn check_ssr(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit23(root.as_str())
+    let ssr_root = format("{}/tests/ssr", root)
+    let update = match env.get("CARROT_UPDATE_GOLDEN") {
+        Option.Some(v) => v.as_str() == "1",
+        Option.None => false,
+    }
+    let mut checker = Checker.new()
+
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let pkg = ssr_copy_case(ssr_root.as_str(), "replace", work_path.as_str())
+        let before = ssr_tree(pkg.as_str())
+        let (code, out, err) = ssr_run(
+            carrot.as_str(),
+            &List<String>.from(
+                ["ssr".to_string(), "$a + $b ==>> $b + $a".to_string(), "pkg".to_string(), "--dry-run".to_string()],
+            ),
+            work_path.as_str(),
+        )
+        checker.check(
+            code == Option.Some(0),
+            format("replace --dry-run: exit status {}\n{}", code23(code), err).as_str(),
+        )
+        ssr_golden(&mut checker, ssr_root.as_str(), "replace/dry-run.golden", out.as_str(), update)
+        checker.check(ssr_tree_eq(&before, &ssr_tree(pkg.as_str())), "replace --dry-run: files changed")
+        checker.check(
+            err.contains("ssr: would replace 1 file") && err.contains("ssr: 1 match"),
+            format("replace --dry-run: {}", err).as_str(),
+        )
+        let (code2, _, err2) = ssr_run(
+            carrot.as_str(),
+            &List<String>.from(["ssr".to_string(), "$a + $b ==>> $b + $a".to_string(), "pkg".to_string()]),
+            work_path.as_str(),
+        )
+        checker.check(code2 == Option.Some(0), format("replace: exit status {}\n{}", code23(code2), err2).as_str())
+        ssr_expect_tree(&mut checker, ssr_root.as_str(), "replace", pkg.as_str(), update)
+        let (code3, _, err3) = ssr_run(
+            carrot.as_str(),
+            &List<String>.from(["check".to_string(), "pkg".to_string()]),
+            work_path.as_str(),
+        )
+        checker.check(
+            code3 == Option.Some(0),
+            format("replace: the result does not pass `carrot check`:\n{}", err3).as_str(),
+        )
+        let (code4, out4, err4) = ssr_run(
+            carrot.as_str(),
+            &List<String>.from(["ssr".to_string(), "$a * 9".to_string(), "pkg".to_string()]),
+            work_path.as_str(),
+        )
+        checker.check(
+            code4 == Option.Some(1) && err4.contains("ssr: 0 matches") && out4.len() == 0,
+            format("replace after the change: {}\n{}{}", code23(code4), out4, err4).as_str(),
+        )
+    }
+
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let pkg = ssr_copy_case(ssr_root.as_str(), "typed", work_path.as_str())
+        let (code, _, err) = ssr_run(
+            carrot.as_str(),
+            &List<String>.from(
+                ["ssr".to_string(), "$a.unwrap_or($b) where $a: Option<_> ==>> $b".to_string(), "pkg".to_string()],
+            ),
+            work_path.as_str(),
+        )
+        checker.check(code == Option.Some(0), format("typed: exit status {}\n{}", code23(code), err).as_str())
+        ssr_expect_tree(&mut checker, ssr_root.as_str(), "typed", pkg.as_str(), update)
+        let (code2, _, err2) = ssr_run(
+            carrot.as_str(),
+            &List<String>.from(["check".to_string(), "pkg".to_string()]),
+            work_path.as_str(),
+        )
+        checker.check(
+            code2 == Option.Some(0),
+            format("typed: the result does not pass `carrot check`:\n{}", err2).as_str(),
+        )
+        let second = format("{}/second", work_path)
+        let _ = fs.create_dir_all(second.as_str())
+        copy_library(format("{}/typed/before", ssr_root).as_str(), format("{}/pkg", second).as_str())
+        let (code3, _, err3) = ssr_run(
+            carrot.as_str(),
+            &List<String>.from(["ssr".to_string(), "$a.unwrap_or($b) where $a: i32".to_string(), "pkg".to_string()]),
+            second.as_str(),
+        )
+        checker.check(
+            code3 == Option.Some(1) && err3.contains("ssr: 0 matches"),
+            format("typed wrong constraint: {}\n{}", code23(code3), err3).as_str(),
+        )
+    }
+
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let pkg = ssr_copy_case(ssr_root.as_str(), "import", work_path.as_str())
+        let (code, _, err) = ssr_run(
+            carrot.as_str(),
+            &List<String>.from(
+                ["ssr".to_string(), "geometry.rectangle_area($w, $h) ==>> $w * $h".to_string(), "pkg".to_string()],
+            ),
+            work_path.as_str(),
+        )
+        checker.check(code == Option.Some(0), format("import: exit status {}\n{}", code23(code), err).as_str())
+        ssr_expect_tree(&mut checker, ssr_root.as_str(), "import", pkg.as_str(), update)
+        let (code2, _, err2) = ssr_run(
+            carrot.as_str(),
+            &List<String>.from(["check".to_string(), "pkg".to_string()]),
+            work_path.as_str(),
+        )
+        checker.check(
+            code2 == Option.Some(0),
+            format("import: the result does not pass `carrot check`:\n{}", err2).as_str(),
+        )
+    }
+
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let pkg = ssr_copy_case(ssr_root.as_str(), "search", work_path.as_str())
+        let before = ssr_tree(pkg.as_str())
+        let (code, out, err) = ssr_run(
+            carrot.as_str(),
+            &List<String>.from(["ssr".to_string(), "$a + $b".to_string(), "pkg".to_string()]),
+            work_path.as_str(),
+        )
+        checker.check(code == Option.Some(0), format("search: exit status {}\n{}", code23(code), err).as_str())
+        ssr_golden(&mut checker, ssr_root.as_str(), "search/matches.golden", out.as_str(), update)
+        checker.check(err.contains("ssr: 2 matches"), format("search: {}", err).as_str())
+        checker.check(ssr_tree_eq(&before, &ssr_tree(pkg.as_str())), "search: files changed")
+        let (code2, _, err2) = ssr_run(
+            carrot.as_str(),
+            &List<String>.from(["ssr".to_string(), "$a * 7".to_string(), "pkg".to_string()]),
+            work_path.as_str(),
+        )
+        checker.check(
+            code2 == Option.Some(1) && err2.contains("ssr: 0 matches"),
+            format("search with no match: {}\n{}", code23(code2), err2).as_str(),
+        )
+        let (code3, _, err3) = ssr_run(
+            carrot.as_str(),
+            &List<String>.from(["ssr".to_string(), "$a + $b ==>> $a.nope()".to_string(), "pkg".to_string()]),
+            work_path.as_str(),
+        )
+        checker.check(code3 == Option.Some(0), format("skipped: exit status {}\n{}", code23(code3), err3).as_str())
+        checker.check(
+            err3.contains("warning: skipped the match") && err3.contains("nothing changed"),
+            format("skipped: {}", err3).as_str(),
+        )
+        checker.check(ssr_tree_eq(&before, &ssr_tree(pkg.as_str())), "skipped: files changed")
+    }
+
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let _ = ssr_copy_case(ssr_root.as_str(), "search", work_path.as_str())
+        let (code, _, err) = ssr_run(
+            carrot.as_str(),
+            &List<String>.from(["ssr".to_string(), "$a +".to_string(), "pkg".to_string()]),
+            work_path.as_str(),
+        )
+        checker.check(
+            code == Option.Some(2) && err.contains("not one expression"),
+            format("invalid pattern: {}\n{}", code23(code), err).as_str(),
+        )
+        let (code2, _, err2) = ssr_run(carrot.as_str(), &List<String>.from(["ssr".to_string()]), work_path.as_str())
+        checker.check(
+            code2 == Option.Some(2) && err2.contains("missing pattern") && err2.contains("usage: carrot ssr"),
+            format("no pattern: {}\n{}", code23(code2), err2).as_str(),
+        )
+        let (code3, _, err3) = ssr_run(
+            carrot.as_str(),
+            &List<String>.from(["ssr".to_string(), "$a".to_string(), "pkg".to_string(), "--bogus".to_string()]),
+            work_path.as_str(),
+        )
+        checker.check(
+            code3 == Option.Some(2) && err3.contains("unknown option `--bogus`"),
+            format("bad option: {}\n{}", code23(code3), err3).as_str(),
+        )
+    }
+
+    if update {
+        println("rewrote the goldens and after trees under tests/ssr")
+    }
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("check_ssr: {} checks passed", checker.checks)
+    0
+}

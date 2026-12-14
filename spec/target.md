@@ -3,7 +3,7 @@
 Stage 3 (issue #353). A package's `target` directory holds everything a build writes besides the sources, and the
 artifact cache keeps the executables that `build`, `run`, and `test` link so an unchanged package is not linked again.
 This file is the exact behavior, with a rule ID for each point and the tests that cover it. The end-to-end rules are
-covered by `tests/check_target.py`, which runs a built driver with a deliberately broken linker: a build that hits the
+covered by `carrot_test_driver check_target`, which runs a built driver with a deliberately broken linker: a build that hits the
 cache still succeeds, and a build that must link fails. The pure parts are unit tests in
 `crates/carrot_driver/src/artifact.rs`.
 
@@ -23,7 +23,7 @@ Inside a workspace the members share the root's `target/` (`spec/workspaces.md`,
 artifact has its own directory, so the program and the test binary of one package never overwrite each other. There is
 no `--target` option, so the directories are the only per-target split. Other entries under `target/` are not a
 contract. A new package's `.gitignore` lists `/target/` (`carrot new`).
-Tests: `tests/check_target.py` (the layout, the profiles, and the kinds).
+Tests: `carrot_test_driver check_target` (the layout, the profiles, and the kinds).
 
 **TG2. What is cached.** `build`, `run`, and `test` of a package directory (a directory with a `carrot.toml`) use the
 cache. Every other build links into its output as it always did, without reading or writing the cache:
@@ -38,7 +38,7 @@ cache. Every other build links into its output as it always did, without reading
   `$CARROT_HOME/cache/scripts/` (`spec/scripts.md`, SC5), and a plain one-file target is cached by content under
   `$CARROT_HOME/cache/files/` (issue #1122).
 
-Tests: `tests/check_target.py` (`-g` links every time, and the cache is left alone); the unit test
+Tests: `carrot_test_driver check_target` (`-g` links every time, and the cache is left alone); the unit test
 `only_build_and_test_of_a_package_are_cached`.
 
 **TG3. The fingerprint.** A fingerprint file is text. Its first line is `carrot-artifact-v3`, so a change to the format
@@ -73,7 +73,7 @@ makes every older fingerprint mismatch. Then come one line per input, in this or
 The last line is `artifact <sha256>`, the SHA-256 of the executable. A path inside the entry package is written relative
 to its directory, and any other path is written absolute. A path is resolved before it is written, so two spellings of
 one file name it the same way. Hashes are of file contents, never of modification times.
-Tests: `tests/check_target.py` (the fingerprint's shape and lines; a relative and an absolute spelling of one package
+Tests: `carrot_test_driver check_target` (the fingerprint's shape and lines; a relative and an absolute spelling of one package
 share an entry); the unit test `publishing_moves_the_staged_program_and_records_it`.
 
 **TG4. Freshness.** Before running the front end for a cacheable `build` or `run` of a package directory (without
@@ -86,7 +86,7 @@ executable. Under `-v`, it prints `phase cache: the executable is up to date, so
 skipped`. Whenever anything changed — including a new `.ct` file in `src/`, a manifest or source edit, a build input, a
 profile or flag change, or a different compiler build — the full front end runs; a type error fails the build and leaves
 the cache untouched.
-Tests: `tests/check_target.py` (a fast hit skips the front end; a new module file forces a rebuild; warnings replay on a
+Tests: `carrot_test_driver check_target` (a fast hit skips the front end; a new module file forces a rebuild; warnings replay on a
 fast hit; a type error with a cached program leaves the cache untouched).
 
 **TG5. Publishing.** A build that must link writes its program to `bin/<name>.staging-<pid>[.exe]` (or `test/`), in the
@@ -101,13 +101,13 @@ cache directory, which is created then. Then:
 
 The fingerprint is written last, so an interrupted build never leaves a fingerprint that vouches for a missing or
 unfinished executable. A staging file left by an interrupted build stays where it is; the next build does not remove it.
-Tests: `tests/check_target.py` (a failed link leaves no executable, no fingerprint, and no staging file; the next build
+Tests: `carrot_test_driver check_target` (a failed link leaves no executable, no fingerprint, and no staging file; the next build
 publishes); the unit test `a_failed_move_publishes_nothing`.
 
 **TG6. Copying out.** The executable a command asked for is a copy of the cached executable: the `-o` file, the default
 `./<name>` of `build`, or the temporary executable `run` and `test` start. A copy onto the cached executable itself is
 nothing to do. A cache that cannot be created is not a failed build: the program links straight into its output, as an
-uncached build does. Tests: `tests/check_target.py` (a `target` file where the directory belongs still builds and runs).
+uncached build does. Tests: `carrot_test_driver check_target` (a `target` file where the directory belongs still builds and runs).
 
 **TG7. When a rebuild happens.** The program is linked again when any of these holds:
 
@@ -120,7 +120,7 @@ uncached build does. Tests: `tests/check_target.py` (a `target` file where the d
 Modification times are not inputs: touching a file without changing it is a hit. The output path is not an input.
 There is one executable per profile and kind, so a build whose inputs differ from the last cached build replaces it,
 and going back to an earlier source or to other flags links again. Keeping several executables per profile is not done.
-Tests: `tests/check_target.py` (each case above, with the broken linker proving the link happened); the unit test
+Tests: `carrot_test_driver check_target` (each case above, with the broken linker proving the link happened); the unit test
 `a_changed_executable_or_fingerprint_is_not_fresh`.
 
 **TG8. What is not an input.** These change the executable's bytes or the command's output, but not what the program
@@ -128,7 +128,7 @@ does, so they do not rebuild: the linker (`CARROT_CC`), the number of object fil
 (`CARROT_CODEGEN_UNITS`), the thread count (`-j`), the compile-time step budget (a budget that is too small fails the
 front end, which always runs), the diagnostic options, the program's arguments, and `carrot.lock`. The lockfile's commits
 are checked out into the Carrot home and their files are sources, so the lockfile adds no input of its own.
-Tests: `tests/check_target.py` (a build with a broken `CARROT_CC` still hits).
+Tests: `carrot_test_driver check_target` (a build with a broken `CARROT_CC` still hits).
 
 ## The object cache
 
@@ -145,7 +145,7 @@ it does not change it.
 the 64-hex-digit hash of TG12. A build that is not cacheable never reads or writes it. So `-g`, `--emit`, `--pgo-use`,
 bench, fuzz, one-file targets, and every build that always uses one unit for its own reasons (`--lto`, `--sanitize`,
 `--pgo-generate`) do not use it.
-Tests: `tests/check_target.py` (the layout; a debug build writes no objects).
+Tests: `carrot_test_driver check_target` (the layout; a debug build writes no objects).
 
 **TG12. The key.** The key hashes, in order: the format (`carrot-object-v1`), the compiler's identity (TG3's
 `compiler` line), the optimization level, the target triple, and the unit's module as LLVM bitcode, taken after the
@@ -155,12 +155,12 @@ everything another unit owns, and in a release build the small functions of othe
 carries the panic messages' file names and line numbers. Hashes are of contents, never of modification times.
 Settings that change the code (debug assertions, overflow checks, per-package overrides) are already in the module, and
 the linker and the thread count are not inputs (TG8).
-Tests: `tests/check_target.py` (an edit that does not change the generated code reuses every object).
+Tests: `carrot_test_driver check_target` (an edit that does not change the generated code reuses every object).
 
 **TG13. A hit.** The unit's object is copied from the cache to where the unit's object would have been written, and the
 optimizer and the backend do not run for that unit. The cached file is not rewritten. A build whose units all hit writes
 the same executable as one that compiled them.
-Tests: `tests/check_target.py` (a trailing comment keeps every object's name, bytes, and modification time; the program
+Tests: `carrot_test_driver check_target` (a trailing comment keeps every object's name, bytes, and modification time; the program
 prints what it printed).
 
 **TG14. A miss.** The unit is compiled and its object is stored under its key: written to a temporary name in the cache
@@ -173,7 +173,7 @@ by contiguous runs of functions balanced by instruction count (`split.rs`), so a
 enough to move a unit boundary, and one that changes the number of units, also rebuilds the neighbouring units. After a
 build the cache keeps exactly the objects that build used and removes the others, as TG7 keeps one executable: going
 back to an earlier source compiles again.
-Tests: `tests/check_target.py` (an edit to one function keeps the objects of other units, and the objects of the
+Tests: `carrot_test_driver check_target` (an edit to one function keeps the objects of other units, and the objects of the
 earlier build are gone).
 
 **TG16. Constant evaluation.** Evaluation results are not cached themselves (CE11): the front end always runs and its results are

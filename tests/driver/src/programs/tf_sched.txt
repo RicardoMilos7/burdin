@@ -1,0 +1,3 @@
+test "a" { assert(false)? }
+test "b" { assert(false)? }
+test "c" { assert(true)? }

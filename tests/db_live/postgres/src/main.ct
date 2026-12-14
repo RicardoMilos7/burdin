@@ -1,4 +1,4 @@
-// The postgres driver against a real server (spec/databases.md, PG1-PG9). tests/check_databases.py runs it with
+// The postgres driver against a real server (spec/databases.md, PG1-PG9). carrot_test_driver check_databases runs it with
 // CARROT_TEST_POSTGRES set to a URL whose user may create tables; the output is compared with tests/db_live/postgres.out.
 
 use db.{Connection, DbError, Pool, PoolConfig, Value}

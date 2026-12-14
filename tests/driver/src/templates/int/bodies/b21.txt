@@ -1,0 +1,1 @@
+(self.wrapping_mul(other), self.checked_mul(other).is_none())

@@ -144,7 +144,7 @@ anchored node, not the alias. The framework's own errors (a missing, unknown, or
 variant) carry the path but no line and column, as in the other formats.
 
 Reading never panics on malformed text: truncated input, a bad escape, wrong indentation, an alias bomb, and a very deep
-document are all reports, and `tests/check_yaml.py` runs a fixture for each.
+document are all reports, and `carrot_test_driver check_yaml` runs a fixture for each.
 
 ## Limits
 
@@ -159,12 +159,12 @@ whatever type the program reads.
 
 ## Tests
 
-`tests/check_yaml.py` drives this package through fixture files: `tests/yaml/roundtrip`, `tests/yaml/scalars`
+`carrot_test_driver check_yaml` drives this package through fixture files: `tests/yaml/roundtrip`, `tests/yaml/scalars`
 (block scalars, quoted scalars, and what looks like another type), `tests/yaml/anchors`, `tests/yaml/nested`
 (tuples, a list of lists, the float cases), and `tests/yaml/bad` (one malformed document per file), each with its exact
 output in an `.expected` file. It also reads the same documents with CRLF line breaks and with a byte order mark, and
 two large documents, and checks the implicit `use yaml` load and the lockfile pin. The `test` items in
-`src/yaml.ct` run the mapping inside the package (`tests/check_source_tests.py`).
+`src/yaml.ct` run the mapping inside the package (`carrot_test_driver check_source_tests`).
 
 
 ## Parallel batch encoding and decoding

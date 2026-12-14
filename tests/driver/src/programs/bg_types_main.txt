@@ -1,0 +1,8 @@
+use generated.{SHAPE_MAX, SHAPE_NAME, COLOR_GREEN, Shape, Vec2, Pair}
+
+fn main() {
+    println("{}", SHAPE_MAX)
+    println("{}", SHAPE_NAME)
+    println("{}", COLOR_GREEN)
+    println("{} {} {} {}", Shape.size(), Shape.align(), Vec2.size(), Pair.size())
+}

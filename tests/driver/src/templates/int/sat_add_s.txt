@@ -1,0 +1,11 @@
+
+match self.checked_add(other) {
+    Option.Some(v) => v,
+    Option.None => {
+        if other > 0 {
+            @t@_MAX
+        } else {
+            @t@_MIN
+        }
+    }
+}

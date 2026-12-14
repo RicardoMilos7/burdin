@@ -1,0 +1,244 @@
+use std.fs
+
+// Fixture-package checks, fourth batch (issue #1446): protobuf, json.
+
+use harness.{
+    Checker,
+    find_carrot,
+    head_text,
+    is_file,
+    read_text,
+    repo_root,
+    run_command,
+    strip_cr,
+    temp_dir,
+    write_text,
+}
+use pkgcheck.{PackageCheck, tree_checksum}
+
+fn carrot_or_exit9(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        std.process.exit(1)
+    }
+    carrot
+}
+
+fn code9(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+/// `check_protobuf` (issue #539).
+fn check_protobuf(_args: &List<String>): i32 {
+    let build_program: str = embed("programs/protobuf_build.txt")
+    let main_program: str = embed("programs/protobuf_main.txt")
+    let root = repo_root()
+    let packages = format("{}/packages", root)
+    let fixtures = format("{}/tests/protobuf", root)
+    let mut checker = Checker.new()
+    let carrot = carrot_or_exit9(root.as_str())
+    let envs = List<String>.from([format("CARROT_PACKAGES={}", packages)])
+    for flags in [List<String>.new(), List<String>.from(["--release".to_string()])] {
+        let label = if flags.is_empty() { "debug".to_string() } else { "--release".to_string() }
+        let mut args = List<String>.from(["test".to_string(), format("{}/protobuf", packages)])
+        for flag in flags.iter() {
+            args.push(flag.clone())
+        }
+        let out = run_command(carrot.as_str(), &args, root.as_str(), &envs, "", 1800)
+        checker.check(
+            out.code == Option.Some(0),
+            format(
+                "carrot test packages/protobuf ({}) failed:\n{}\n{}",
+                label,
+                strip_cr(out.stdout.as_str()),
+                strip_cr(out.stderr.as_str()),
+            ).as_str(),
+        )
+    }
+    let work = temp_dir()
+    let pkg = format("{}/proto_consumer", work.path())
+    write_text(
+        format("{}/carrot.toml", pkg).as_str(),
+        "[package]\nname = \"proto_consumer\"\nversion = \"0.1.0\"\nedition = \"2027\"\n",
+    )
+    let _ = fs.create_dir_all(format("{}/proto", pkg).as_str())
+    let _ = fs.copy_file(
+        format("{}/conformance.proto", fixtures).as_str(),
+        format("{}/proto/conformance.proto", pkg).as_str(),
+    )
+    write_text(format("{}/build.ct", pkg).as_str(), build_program)
+    write_text(format("{}/src/main.ct", pkg).as_str(), main_program)
+    let run_args = List<String>.from([
+        "run".to_string(),
+        pkg.clone(),
+        "--".to_string(),
+        format("{}/valid_record.hex", fixtures),
+        format("{}/valid_record.json", fixtures),
+        format("{}/bad_varint_overflow.hex", fixtures),
+    ])
+    let out = run_command(carrot.as_str(), &run_args, root.as_str(), &envs, "", 1800)
+    checker.check(
+        out.code == Option.Some(0) && out.stdout.contains("protobuf conformance ok"),
+        format(
+            "protobuf build.ct conformance failed:\nstdout:\n{}\nstderr:\n{}",
+            strip_cr(out.stdout.as_str()),
+            strip_cr(out.stderr.as_str()),
+        ).as_str(),
+    )
+    let lock_path = format("{}/carrot.lock", pkg)
+    checker.check(is_file(lock_path.as_str()), "carrot.lock was not generated")
+    if is_file(lock_path.as_str()) {
+        let lock_text = read_text(lock_path.as_str())
+        checker.check(
+            lock_text.contains("name = \"protobuf\"") && lock_text.contains("source = \"official\""),
+            format("carrot.lock missing official protobuf pin:\n{}", lock_text).as_str(),
+        )
+    }
+    if !checker.problems.is_empty() {
+        for problem in checker.problems.iter() {
+            eprintln("FAIL: {}", problem)
+        }
+        return 1
+    }
+    println("protobuf: {} checks passed", checker.checks)
+    0
+}
+
+/// `check_json` (issue #255).
+fn check_json(_args: &List<String>): i32 {
+    let program: str = embed("programs/json.txt")
+    let root = repo_root()
+    let fixtures = format("{}/tests/json", root)
+    let mut c = PackageCheck.new("json", program, "")
+    c.check_files()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    if c.build_driver(work_path.as_str()) {
+        for spec in [("roundtrip", "compact"), ("pretty", "pretty"), ("bad", "compact")] {
+            let folder = format("{}/{}", fixtures, spec.0)
+            let mut names = List<String>.new()
+            match fs.read_dir(folder.as_str()) {
+                Result.Ok(entries) => {
+                    for entry in entries.iter() {
+                        if entry.ends_with(".json") {
+                            names.push(entry.clone())
+                        }
+                    }
+                }
+                Result.Err(_) => {}
+            }
+            names.sort()
+            c.check(names.len() >= 3, format("tests/json/{} has too few fixtures ({})", spec.0, names.len()).as_str())
+            for fixture in names.iter() {
+                let base = fixture.get(0, fixture.len() - 5).unwrap().to_string()
+                let expected_path = format("{}/{}.expected", folder, base)
+                let have_expected = is_file(expected_path.as_str())
+                c.check(have_expected, format("{} has no .expected file", fixture).as_str())
+                if !have_expected {
+                    continue
+                }
+                let args = List<String>.from([spec.1.to_string(), format("{}/{}", folder, fixture)])
+                let result = c.run_driver(&args)
+                let wanted = read_text(expected_path.as_str())
+                c.check(
+                    result.code == Option.Some(0),
+                    format(
+                        "{}/{} ended with status {}: {}",
+                        spec.0,
+                        fixture,
+                        code9(result.code),
+                        head_text(strip_cr(result.stderr.as_str()).as_str(), 300),
+                    ).as_str(),
+                )
+                c.check(
+                    strip_cr(result.stdout.as_str()).as_str() == wanted.as_str(),
+                    format(
+                        "{}/{} printed {}, expected {}",
+                        spec.0,
+                        fixture,
+                        strip_cr(result.stdout.as_str()),
+                        wanted,
+                    ).as_str(),
+                )
+            }
+        }
+    }
+    // The lockfile section (the snapshot and re-pin checks beyond pkgcheck's).
+    let app = c.app.clone()
+    let lock = read_text(format("{}/carrot.lock", app).as_str())
+    c.check(lock.contains("source = \"official\""), "carrot.lock does not record the official source")
+    let checksum = tree_checksum(format("{}/json", c.official).as_str())
+    c.check(
+        lock.contains(format("checksum = \"{}\"", checksum).as_str()),
+        "carrot.lock does not pin the json package's files",
+    )
+    let locked_args = List<String>.from(["build".to_string(), ".".to_string(), "--locked".to_string()])
+    let locked = c.run_in(app.as_str(), &locked_args)
+    c.check(
+        locked.code == Option.Some(0),
+        format(
+            "`--locked` rejected the fresh lockfile: {}",
+            head_text(strip_cr(locked.stderr.as_str()).as_str(), 300),
+        ).as_str(),
+    )
+    let before = snapshot_app(app.as_str())
+    let source_path = format("{}/json/src/json.ct", c.official)
+    write_text(source_path.as_str(), format("{}\n// changed\n", read_text(source_path.as_str())).as_str())
+    let changed = c.run_in(app.as_str(), &locked_args)
+    c.check(
+        changed.code == Option.Some(1),
+        format("`--locked` accepted a changed json package (status {})", code9(changed.code)).as_str(),
+    )
+    c.check(
+        strip_cr(changed.stderr.as_str()).contains(
+            "`json` is an official package whose files are not the ones carrot.lock pinned",
+        ),
+        format(
+            "`--locked` did not name the changed package: {}",
+            head_text(strip_cr(changed.stderr.as_str()).as_str(), 400),
+        ).as_str(),
+    )
+    c.check(same_snapshot(&before, &snapshot_app(app.as_str())), "`--locked` changed carrot.toml or carrot.lock")
+    let plain_args = List<String>.from(["build".to_string(), ".".to_string()])
+    let repinned = c.run_in(app.as_str(), &plain_args)
+    c.check(
+        repinned.code == Option.Some(0),
+        format(
+            "a plain build did not re-pin the changed package: {}",
+            head_text(strip_cr(repinned.stderr.as_str()).as_str(), 300),
+        ).as_str(),
+    )
+    let new_checksum = tree_checksum(format("{}/json", c.official).as_str())
+    c.check(
+        read_text(format("{}/carrot.lock", app).as_str()).contains(format("checksum = \"{}\"", new_checksum).as_str()),
+        "the re-pin kept the old checksum",
+    )
+    let locked_again = c.run_in(app.as_str(), &locked_args)
+    c.check(
+        locked_again.code == Option.Some(0),
+        format(
+            "`--locked` rejected the re-pinned lockfile: {}",
+            head_text(strip_cr(locked_again.stderr.as_str()).as_str(), 300),
+        ).as_str(),
+    )
+    c.finish("json package")
+}
+
+fn snapshot_app(app: str): (bool, String, bool, String) {
+    let toml_path = format("{}/carrot.toml", app)
+    let lock_path = format("{}/carrot.lock", app)
+    (
+        is_file(toml_path.as_str()),
+        if is_file(toml_path.as_str()) { read_text(toml_path.as_str()) } else { String.new() },
+        is_file(lock_path.as_str()),
+        if is_file(lock_path.as_str()) { read_text(lock_path.as_str()) } else { String.new() },
+    )
+}
+
+fn same_snapshot(a: &(bool, String, bool, String), b: &(bool, String, bool, String)): bool {
+    a.0 == b.0 && a.1.as_str() == b.1.as_str() && a.2 == b.2 && a.3.as_str() == b.3.as_str()
+}

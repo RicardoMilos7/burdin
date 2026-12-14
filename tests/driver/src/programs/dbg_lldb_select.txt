@@ -1,0 +1,10 @@
+import lldb
+
+
+def select(name):
+    thread = lldb.debugger.GetSelectedTarget().GetProcess().GetSelectedThread()
+    for index in range(thread.GetNumFrames()):
+        if thread.GetFrameAtIndex(index).GetFunctionName() == name:
+            thread.SetSelectedFrame(index)
+            return
+    print("no frame named", name)

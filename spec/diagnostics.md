@@ -12,8 +12,8 @@ rendered from that one value, so none can say something another cannot. `json.rs
 the SARIF log, and the driver (`crates/carrot_driver/src/main.rs`) chooses the format and prints what is not a
 diagnostic (the summary objects).
 
-Every behavior below is covered by `tests/check_diagnostics.py` (black-box, with the fixtures and goldens in
-`tests/diagnostics/`), `tests/check_error_docs.py`, or the unit tests of `carrot_diag` and the driver.
+Every behavior below is covered by `carrot_test_driver check_diagnostics` (black-box, with the fixtures and goldens in
+`tests/diagnostics/`), `carrot_test_driver check_error_docs`, or the unit tests of `carrot_diag` and the driver.
 
 ## Formats
 
@@ -67,7 +67,7 @@ of a failed `build`, `run`, or `test` is `{"type":"summary","version":1,"errors"
 run that reaches the checks, clean or not (`spec/check.md`, CK12). Adding a field keeps the version;
 removing or renaming one, or changing what it means or the unit it counts in, raises it, and the page documents both
 versions. A reader ignores fields it does not know.
-Tests: `check_diagnostics.py` (`json format`, `lint json`), the schema, and `tests/check_check.py` (the check summary,
+Tests: `check_diagnostics.py` (`json format`, `lint json`), the schema, and `carrot_test_driver check_check` (the check summary,
 CK12: the clean, warning-only, failing, package, and `--error-limit` runs).
 
 **DG7. The schema is the contract.** [`docs/diagnostic.schema.json`](../docs/diagnostic.schema.json) describes every object
@@ -126,7 +126,7 @@ and `check_check.py` (`a clean check writes an empty SARIF log`, `a failed check
 **DG12. The URL scheme.** A code's page in the hosted reference is `<root>/errors/<code>` for an `E` code and
 `<root>/lints/<code>` for a lint, where the root is `https://ricardomilos7.github.io/burdin`. The address ends in the
 code and the scheme does not change between versions; changing the root or the scheme is a deliberate edit of
-`URL_BASE` in `carrot_diag`, `tests/check_error_docs.py`, and `tests/check_diagnostics.py` together. `E9000` has no page,
+`URL_BASE` in `carrot_diag`, `carrot_test_driver check_error_docs`, and `carrot_test_driver check_diagnostics` together. `E9000` has no page,
 and its `url` is `null`. The page serves the entry of `docs/error-codes.md` (or `docs/lints.md`) for that code; publishing
 it is a deployment concern, not part of the compiler. `carrot explain <code>` prints `Online: <url>` under the entry.
 Tests: `check_error_docs.py` (the scheme is documented, `carrot explain` prints the link for every code, every JSON

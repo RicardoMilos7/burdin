@@ -1,0 +1,131 @@
+import re
+import sys
+
+
+def percent_decode(text):
+    raw = text.encode("utf-8")
+    out = bytearray()
+    i = 0
+    while i < len(raw):
+        if raw[i:i + 1] == b"%" and i + 2 < len(raw):
+            try:
+                out.append(int(raw[i + 1:i + 3].decode("ascii"), 16))
+                i += 3
+                continue
+            except ValueError:
+                pass
+        out.append(raw[i])
+        i += 1
+    return bytes(out).decode("utf-8", "replace")
+
+
+def show(text):
+    if text == "":
+        return "<>"
+    return (
+        text.replace("%", "%25")
+        .replace("<", "%3C")
+        .replace(" ", "%20")
+        .replace("\t", "%09")
+        .replace("\n", "%0A")
+        .replace("\r", "%0D")
+    )
+
+
+def span_text(match, group=0):
+    return f"{match.start(group)}:{match.end(group)}:{show(match.group(group))}"
+
+
+def groups_text(match):
+    parts = []
+    for group in range(0, match.re.groups + 1):
+        parts.append("-" if match.start(group) < 0 else span_text(match, group))
+    return "[" + " ".join(parts) + "]"
+
+
+def pieces(compiled, text, limit=None):
+    out = []
+    previous = 0
+    splits = 0
+    for match in compiled.finditer(text):
+        if limit is not None and splits >= limit - 1:
+            break
+        out.append(text[previous:match.start()])
+        previous = match.end()
+        splits += 1
+    out.append(text[previous:])
+    return out
+
+
+def oracle(op, pattern, text, arg):
+    compiled = re.compile(pattern)
+    if op == "as_str":
+        return show(pattern)
+    if op == "match":
+        return "true" if compiled.search(text) else "false"
+    if op == "groups":
+        return str(compiled.groups)
+    if op == "index":
+        return str(compiled.groupindex[arg]) if arg in compiled.groupindex else "none"
+    if op == "name":
+        if arg not in compiled.groupindex:
+            return "none"
+        match = compiled.search(text)
+        if match is None or match.start(compiled.groupindex[arg]) < 0:
+            return "none"
+        return span_text(match, compiled.groupindex[arg])
+    if op == "find":
+        match = compiled.search(text)
+        return "none" if match is None else span_text(match)
+    if op == "find_all":
+        return "[" + " ".join(span_text(match) for match in compiled.finditer(text)) + "]"
+    if op == "captures":
+        match = compiled.search(text)
+        return "none" if match is None else groups_text(match)
+    if op == "captures_all":
+        return "[" + " ".join(groups_text(match) for match in compiled.finditer(text)) + "]"
+    if op == "replace":
+        return show(compiled.sub(lambda match: arg, text, count=1))
+    if op == "replacen":
+        limit, template = arg.split(";", 1)
+        if int(limit) == 0:
+            return show(text)
+        return show(compiled.sub(lambda match: template, text, count=int(limit)))
+    if op == "replace_all":
+        return show(compiled.sub(lambda match: arg, text))
+    if op == "split":
+        return "[" + " ".join(show(piece) for piece in pieces(compiled, text)) + "]"
+    if op == "splitn":
+        limit = int(arg)
+        if limit == 0:
+            return "[]"
+        return "[" + " ".join(show(piece) for piece in pieces(compiled, text, limit)) + "]"
+    raise ValueError(f"no oracle for {op}")
+
+
+def escape_matches(line, text):
+    pattern = "" if line == "<>" else percent_decode(line)
+    try:
+        return re.fullmatch(pattern, text) is not None
+    except re.error:
+        return False
+
+
+data = sys.stdin.buffer.read().decode("utf-8", "replace")
+out = []
+for line in data.split("\n"):
+    if not line:
+        continue
+    fields = line.split("\t")
+    while len(fields) < 5:
+        fields.append("")
+    op, pattern, text, arg, runner_line = (percent_decode(field) for field in fields[:5])
+    try:
+        if op == "escape":
+            agreed = escape_matches(runner_line, text)
+        else:
+            agreed = oracle(op, pattern, text, arg) == runner_line
+    except Exception:
+        agreed = False
+    out.append("true" if agreed else "false")
+sys.stdout.write("\n".join(out) + ("\n" if out else ""))

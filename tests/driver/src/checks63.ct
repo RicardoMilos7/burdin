@@ -1,0 +1,2851 @@
+use std.channel.{Channel, TryRecv}
+use std.env
+use std.fs
+use std.net.TcpStream
+use std.process.{Child, Command, Stdio}
+use std.thread
+use std.thread.Thread
+use std.time.{Duration, sleep}
+
+// Driver checks, batch (issue #1446): doc (`carrot doc`, the generated site, JSON, coverage, serving).
+// Covers the intra-doc link diagnostics D0001 (a link that names nothing) and D0002 (a link to a `priv` item).
+
+use harness.{
+    Checker,
+    base_name,
+    find_carrot,
+    is_dir,
+    is_file,
+    kill_pid,
+    read_bytes,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    write_text,
+}
+use jsonvalue.{Json, parse_json}
+use pkgcheck.copy_all
+
+fn head63(text: str, count: usize): String {
+    let trimmed = text.trim()
+    if trimmed.len() <= count {
+        trimmed.to_string()
+    } else {
+        trimmed.get(0, count).unwrap().to_string()
+    }
+}
+
+fn count63(text: str, needle: str): i64 {
+    let mut count: i64 = 0
+    let mut from: usize = 0
+    loop {
+        if from + needle.len() > text.len() {
+            return count
+        }
+        match text.get(from, text.len()).unwrap().find_str(needle) {
+            Option.Some(off) => {
+                count = count + 1
+                from = from + off + needle.len()
+            }
+            Option.None => return count,
+        }
+    }
+}
+
+fn pad8_63(value: i64): String {
+    let mut text = format("{}", value)
+    while text.len() < 8 {
+        text = format("0{}", text)
+    }
+    text
+}
+
+fn status63(code: Option<i32>): i64 {
+    match code {
+        Option.Some(c) => c as i64,
+        Option.None => -1,
+    }
+}
+
+fn format_range63(start: usize, stop: usize): String {
+    let beginning = start + 1
+    let length = stop - start
+    if length == 1 {
+        format("{}", beginning)
+    } else if length == 0 {
+        format("{},0", beginning - 1)
+    } else {
+        format("{},{}", beginning, length)
+    }
+}
+
+// A unified diff in the shape of Python's difflib.unified_diff over lines without endings, the
+// opcode-grouping port of the one in checks62 (here with n context lines as a parameter).
+fn unified_diff63(a: &List<String>, b: &List<String>, fromfile: str, tofile: str, lineterm: str, n: usize): String {
+    let a_len = a.len()
+    let b_len = b.len()
+    let mut dp = List<List<i64>>.new()
+    let mut ri: usize = 0
+    while ri <= a_len {
+        let mut row = List<i64>.new()
+        let mut ci: usize = 0
+        while ci <= b_len {
+            row.push(0)
+            ci = ci + 1
+        }
+        dp.push(row)
+        ri = ri + 1
+    }
+    let mut i2: usize = a_len
+    while i2 > 0 {
+        i2 = i2 - 1
+        let mut j2: usize = b_len
+        while j2 > 0 {
+            j2 = j2 - 1
+            if a[i2].as_str() == b[j2].as_str() {
+                dp[i2][j2] = dp[i2 + 1][j2 + 1] + 1
+            } else if dp[i2 + 1][j2] >= dp[i2][j2 + 1] {
+                dp[i2][j2] = dp[i2 + 1][j2]
+            } else {
+                dp[i2][j2] = dp[i2][j2 + 1]
+            }
+        }
+    }
+    let mut ops = List<(i64, usize, usize)>.new()
+    let mut x: usize = 0
+    let mut y: usize = 0
+    while x < a_len && y < b_len {
+        if a[x].as_str() == b[y].as_str() {
+            ops.push((0, x, y))
+            x = x + 1
+            y = y + 1
+        } else if dp[x + 1][y] >= dp[x][y + 1] {
+            ops.push((1, x, y))
+            x = x + 1
+        } else {
+            ops.push((2, x, y))
+            y = y + 1
+        }
+    }
+    while x < a_len {
+        ops.push((1, x, y))
+        x = x + 1
+    }
+    while y < b_len {
+        ops.push((2, x, y))
+        y = y + 1
+    }
+    let mut out = String.new()
+    out.push_str(format("--- {}{}", fromfile, lineterm).as_str())
+    out.push_str(format("+++ {}{}", tofile, lineterm).as_str())
+    let mut blocks = List<(i64, usize, usize, usize, usize)>.new()
+    for op in ops.iter() {
+        let kind: i64 = if op.0 == 0 { 0 } else { 1 }
+        let mut a_next = op.1
+        let mut b_next = op.2
+        if kind == 0 {
+            a_next = a_next + 1
+            b_next = b_next + 1
+        } else if op.0 == 1 {
+            a_next = a_next + 1
+        } else {
+            b_next = b_next + 1
+        }
+        if !blocks.is_empty() && blocks[blocks.len() - 1].0 == kind {
+            let last_i = blocks.len() - 1
+            blocks[last_i] = (kind, blocks[last_i].1, a_next, blocks[last_i].3, b_next)
+        } else {
+            blocks.push((kind, op.1, a_next, op.2, b_next))
+        }
+    }
+    if !blocks.is_empty() && blocks[0].0 == 0 {
+        let first_block = blocks[0]
+        if first_block.2 - first_block.1 > n {
+            blocks[0] = (0, first_block.2 - n, first_block.2, first_block.4 - n, first_block.4)
+        }
+    }
+    if !blocks.is_empty() && blocks[blocks.len() - 1].0 == 0 {
+        let last_i2 = blocks.len() - 1
+        let last_block = blocks[last_i2]
+        if last_block.2 - last_block.1 > n {
+            blocks[last_i2] = (0, last_block.1, last_block.1 + n, last_block.3, last_block.3 + n)
+        }
+    }
+    let mut groups = List<List<(i64, usize, usize, usize, usize)>>.new()
+    let mut group = List<(i64, usize, usize, usize, usize)>.new()
+    let mut group_has_change = false
+    for block in blocks.iter() {
+        if block.0 == 0 && block.2 - block.1 > 2 * n {
+            group.push((0, block.1, block.1 + n, block.3, block.3 + n))
+            if group_has_change {
+                groups.push(group)
+            }
+            group = List<(i64, usize, usize, usize, usize)>.new()
+            group_has_change = false
+            group.push((0, block.2 - n, block.2, block.4 - n, block.4))
+            continue
+        }
+        group.push(block.clone())
+        if block.0 == 1 {
+            group_has_change = true
+        }
+    }
+    if group_has_change {
+        groups.push(group)
+    }
+    for emit_group in groups.iter() {
+        if emit_group.is_empty() {
+            continue
+        }
+        let group_first = emit_group[0]
+        let group_last = emit_group[emit_group.len() - 1]
+        out.push_str(
+            format(
+                "@@ -{} +{} @@{}",
+                format_range63(group_first.1, group_last.2),
+                format_range63(group_first.3, group_last.4),
+                lineterm,
+            ).as_str(),
+        )
+        for block in emit_group.iter() {
+            if block.0 == 0 {
+                let mut ai: usize = block.1
+                while ai < block.2 {
+                    out.push(' ')
+                    out.push_str(a[ai].as_str())
+                    if lineterm.len() > 0 && !a[ai].ends_with("\n") {
+                        out.push_str(lineterm)
+                    }
+                    ai = ai + 1
+                }
+            } else {
+                let mut ai2: usize = block.1
+                while ai2 < block.2 {
+                    out.push('-')
+                    out.push_str(a[ai2].as_str())
+                    if lineterm.len() > 0 && !a[ai2].ends_with("\n") {
+                        out.push_str(lineterm)
+                    }
+                    ai2 = ai2 + 1
+                }
+                let mut bj: usize = block.3
+                while bj < block.4 {
+                    out.push('+')
+                    out.push_str(b[bj].as_str())
+                    if lineterm.len() > 0 && !b[bj].ends_with("\n") {
+                        out.push_str(lineterm)
+                    }
+                    bj = bj + 1
+                }
+            }
+        }
+    }
+    out
+}
+
+fn diff63(expected: str, actual: str, label: str): String {
+    let all = unified_diff63(
+        &text_lines(expected),
+        &text_lines(actual),
+        format("expected {}", label).as_str(),
+        format("actual {}", label).as_str(),
+        "\n",
+        2,
+    )
+    let lines = text_lines(all.as_str())
+    let mut kept = List<String>.new()
+    let mut i: usize = 0
+    while i < lines.len() && kept.len() < 40 {
+        kept.push(lines[i].clone())
+        i = i + 1
+    }
+    kept.join("\n")
+}
+
+fn doc63(carrot: str, args: &List<String>, cwd: str, envs: &List<String>): (String, String, i64) {
+    let mut full = List<String>.from(["doc".to_string()])
+    for a in args.iter() {
+        full.push(a.clone())
+    }
+    let result = run_command(carrot, &full, cwd, envs, "", 1800)
+    (strip_cr(result.stdout.as_str()), strip_cr(result.stderr.as_str()), status63(result.code))
+}
+
+fn golden63(checker: &mut Checker, update: bool, path: str, actual: str, label: str, root: str) {
+    checker.bump()
+    if update {
+        write_text(path, actual)
+        return
+    }
+    if !is_file(path) {
+        let rel = if path.starts_with(format("{}/", root).as_str()) {
+            path.get(root.len() + 1, path.len()).unwrap().to_string()
+        } else {
+            path.to_string()
+        }
+        checker.problems.push(format("{}: missing golden file {} (run with --update)", label, rel))
+        return
+    }
+    let expected = read_text(path)
+    if expected.as_str() != actual {
+        let rel = if path.starts_with(format("{}/", root).as_str()) {
+            path.get(root.len() + 1, path.len()).unwrap().to_string()
+        } else {
+            path.to_string()
+        }
+        checker.problems.push(format("{}: differs from {}\n{}", label, rel, diff63(expected.as_str(), actual, label)))
+    }
+}
+
+fn site_files63(site: str): List<String> {
+    let mut files = List<String>.new()
+    match fs.walk(site) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let rel = entry.replace("\\", "/")
+                if base_name(rel.as_str()).as_str() != ".carrot-doc" && is_file(format("{}/{}", site, rel).as_str()) {
+                    files.push(rel)
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    files.sort()
+    files
+}
+
+fn page63(site: str, relative: str): String {
+    read_text(format("{}/{}", site, relative).as_str())
+}
+
+fn docs_of63(text: str): String {
+    match text.find_str("<div class=\"docs\">") {
+        Option.Some(start) => {
+            let rest = text.get(start, text.len()).unwrap().to_string()
+            match rest.find_str("</div>") {
+                Option.Some(end) => text.get(start, start + end).unwrap().to_string(),
+                Option.None => {
+                    if text.len() > 0 {
+                        text.get(start, text.len() - 1).unwrap().to_string()
+                    } else {
+                        String.new()
+                    }
+                }
+            }
+        }
+        Option.None => String.new(),
+    }
+}
+
+fn normalize_sep63(path: str): String {
+    let mut p = path.replace("\\", "/")
+    if p.starts_with("//?/") {
+        let stripped = p.get(4, p.len()).unwrap().to_string()
+        p = stripped
+    }
+    p
+}
+
+fn lexical_abs63(path: str): String {
+    let slashed = path.replace("\\", "/")
+    let mut full = slashed.clone()
+    let is_absolute = full.starts_with("/") || full.len() >= 2 && full.as_bytes()[1] == 58
+    if !is_absolute {
+        let cwd = match env.current_dir() {
+            Result.Ok(d) => d.replace("\\", "/"),
+            Result.Err(_) => String.new(),
+        }
+        full = format("{}/{}", cwd, slashed)
+    }
+    let mut parts = List<String>.new()
+    let mut prefix = String.new()
+    for part in full.split("/") {
+        let segment = part.to_string()
+        if segment.len() == 0 || segment.as_str() == "." {
+            continue
+        }
+        if segment.len() == 2 && segment.as_bytes()[1] == 58 && prefix.len() == 0 {
+            prefix = format("{}/", segment)
+            continue
+        }
+        if segment.as_str() == ".." {
+            if !parts.is_empty() {
+                let _ = parts.pop()
+            }
+            continue
+        }
+        parts.push(segment)
+    }
+    format("{}{}", prefix, parts.join("/"))
+}
+
+fn resolve63(path: str): String {
+    match fs.canonicalize(path) {
+        Result.Ok(canon) => {
+            let norm = normalize_sep63(canon.as_str())
+            if norm.starts_with("/") {
+                norm
+            } else {
+                lexical_abs63(norm.as_str())
+            }
+        }
+        Result.Err(_) => lexical_abs63(path),
+    }
+}
+
+fn cached_resolve63(cache: &mut Map<String, String>, path: str): String {
+    let key = path.to_string()
+    let mut found = String.new()
+    let mut hit = false
+    match cache.get(&key) {
+        Option.Some(cached) => {
+            found = (*cached).clone()
+            hit = true
+        }
+        Option.None => {}
+    }
+    if hit {
+        return found
+    }
+    let resolved = resolve63(path)
+    cache.insert(key, resolved.clone())
+    resolved
+}
+
+fn has_scheme63(value: str): bool {
+    let bytes = value.as_bytes()
+    if bytes.is_empty() || bytes[0] < 97 || bytes[0] > 122 {
+        return false
+    }
+    let mut i: usize = 1
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == 58 {
+            return true
+        }
+        let ok = (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 43 || b == 45 || b == 46
+        if !ok {
+            return false
+        }
+        i = i + 1
+    }
+    false
+}
+
+fn ids_of63(text: str): List<String> {
+    let mut found = List<String>.new()
+    let mut from: usize = 0
+    loop {
+        match text.get(from, text.len()).unwrap().find_str("id=\"") {
+            Option.Some(off) => {
+                let start = from + off + 4
+                match text.get(start, text.len()).unwrap().find('"') {
+                    Option.Some(close_off) => {
+                        found.push(text.get(start, start + close_off).unwrap().to_string())
+                        from = start + close_off + 1
+                    }
+                    Option.None => return found,
+                }
+            }
+            Option.None => return found,
+        }
+    }
+}
+
+fn check_site_integrity63(checker: &mut Checker, site: str, label: str, allow_external: bool, ignore: &List<String>) {
+    let mut html_files = List<String>.new()
+    match fs.walk(site) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let rel = entry.replace("\\", "/")
+                if rel.ends_with(".html") {
+                    html_files.push(rel)
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    html_files.sort()
+    let mut id_map = Map<String, List<String>>.new()
+    let mut resolve_cache = Map<String, String>.new()
+    for rel in html_files.iter() {
+        let full = format("{}/{}", site, rel)
+        id_map.insert(resolve63(full.as_str()), ids_of63(read_text(full.as_str()).as_str()))
+    }
+    for rel in html_files.iter() {
+        let full = format("{}/{}", site, rel)
+        let text = read_text(full.as_str())
+        let mut from: usize = 0
+        loop {
+            // Next href=" or src=" occurrence (the \b before the name: start or a non-word byte).
+            let mut found_at: usize = 0
+            let mut found_len: usize = 0
+            let mut attribute = String.new()
+            let mut scan: usize = from
+            let mut done = false
+            while !done {
+                let rest = text.get(scan, text.len()).unwrap()
+                let href_at = rest.find_str("href=\"")
+                let src_at = rest.find_str("src=\"")
+                let mut pick_off: usize = 0
+                let mut pick_len: usize = 0
+                let mut pick_name = String.new()
+                match href_at {
+                    Option.Some(off) => {
+                        pick_off = off
+                        pick_len = 6
+                        pick_name = "href".to_string()
+                    }
+                    Option.None => {}
+                }
+                match src_at {
+                    Option.Some(off) => {
+                        if pick_name.len() == 0 || off < pick_off {
+                            pick_off = off
+                            pick_len = 5
+                            pick_name = "src".to_string()
+                        }
+                    }
+                    Option.None => {}
+                }
+                if pick_name.len() == 0 {
+                    done = true
+                    break
+                }
+                let at = scan + pick_off
+                let boundary =
+                    at == 0
+                    || {
+                        let prev = text.as_bytes()[at - 1]
+                        !(
+                            prev >= 65 && prev <= 90
+                                || prev >= 97 && prev <= 122
+                                || prev >= 48 && prev <= 57
+                                || prev == 95
+                        )
+                    }
+                if boundary {
+                    found_at = at
+                    found_len = pick_len
+                    attribute = pick_name
+                    done = true
+                } else {
+                    scan = at + 1
+                }
+            }
+            if attribute.len() == 0 {
+                break
+            }
+            let value_start = found_at + found_len
+            let value = match text.get(value_start, text.len()).unwrap().find('"') {
+                Option.Some(close_off) => text.get(value_start, value_start + close_off).unwrap().to_string(),
+                Option.None => String.new(),
+            }
+            from = value_start + value.len()
+            if ignore.contains(&value) {
+                continue
+            }
+            let where_text = format("{}: {}: {}=\"{}\"", label, rel, attribute, value)
+            if has_scheme63(value.as_str()) {
+                let ok_external = allow_external && (value.starts_with("http://") || value.starts_with("https://"))
+                checker.check(ok_external, format("{} leaves the site", where_text))
+                continue
+            }
+            let mut path_part = value.clone()
+            let mut fragment = String.new()
+            match value.find('#') {
+                Option.Some(at) => {
+                    path_part = value.get(0, at).unwrap().to_string()
+                    fragment = value.get(at + 1, value.len()).unwrap().to_string()
+                }
+                Option.None => {}
+            }
+            let target = if path_part.len() > 0 {
+                let parent = match full.rfind('/') {
+                    Option.Some(at) => full.get(0, at).unwrap().to_string(),
+                    Option.None => String.new(),
+                }
+                let joined = format("{}/{}", parent, path_part)
+                cached_resolve63(&mut resolve_cache, joined.as_str())
+            } else {
+                cached_resolve63(&mut resolve_cache, full.as_str())
+            }
+            if !checker_bump_check63(
+                checker,
+                is_file(target.as_str()),
+                format("{} leads to a missing file", where_text),
+            ) {
+                continue
+            }
+            if fragment.len() > 0 && target.ends_with(".html") {
+                let anchor_ok = match id_map.get(&target) {
+                    Option.Some(ids) => ids.contains(&fragment),
+                    Option.None => false,
+                }
+                checker.check(anchor_ok, format("{} leads to a missing anchor", where_text))
+            }
+        }
+    }
+}
+
+fn checker_bump_check63(checker: &mut Checker, condition: bool, message: String): bool {
+    checker.check(condition, message.as_str())
+    condition
+}
+
+fn markers_of63(path: str): List<String> {
+    let mut found = List<String>.new()
+    let text = read_text(path)
+    let mut number: i64 = 0
+    for line in text_lines(text.as_str()).iter() {
+        number = number + 1
+        match line.find_str("//~ ") {
+            Option.Some(at) => {
+                let mut pos = at + 4
+                let bytes = line.as_bytes()
+                loop {
+                    if pos + 5 > bytes.len() || bytes[pos] != 68 {
+                        break
+                    }
+                    let mut digits_ok = true
+                    let mut di: usize = 1
+                    while di < 5 {
+                        if bytes[pos + di] < 48 || bytes[pos + di] > 57 {
+                            digits_ok = false
+                        }
+                        di = di + 1
+                    }
+                    if !digits_ok {
+                        break
+                    }
+                    let code = line.get(pos, pos + 5).unwrap().to_string()
+                    found.push(format("{}:{}:{}", base_name(path), pad8_63(number), code))
+                    pos = pos + 5
+                    while pos < bytes.len() && bytes[pos] == 32 {
+                        pos = pos + 1
+                    }
+                }
+            }
+            Option.None => {}
+        }
+    }
+    found.sort()
+    found
+}
+
+fn parse_diag63(line: str, severity: str, code_prefix: str): Option<(String, i64, String)> {
+    // (^path):(line):(col): severity[CODE] with the last colon pair before the severity marker.
+    let marker = format(": {}[{}", severity, code_prefix)
+    let mut from: usize = 0
+    loop {
+        match line.get(from, line.len()).unwrap().find_str(marker.as_str()) {
+            Option.Some(off) => {
+                let at = from + off
+                let head = line.get(0, at).unwrap().to_string()
+                let after = line.get(at + marker.len(), line.len()).unwrap().to_string()
+                let after_bytes = after.as_bytes()
+                if after_bytes.len() >= 5 {
+                    let mut digits_ok = true
+                    let mut di: usize = 0
+                    while di < 4 {
+                        if after_bytes[di] < 48 || after_bytes[di] > 57 {
+                            digits_ok = false
+                        }
+                        di = di + 1
+                    }
+                    if digits_ok && after_bytes[4] == 93 {
+                        match head.rfind(':') {
+                            Option.Some(colon) => {
+                                let col_text = head.get(colon + 1, head.len()).unwrap().to_string()
+                                match head.get(0, colon).unwrap().rfind(':') {
+                                    Option.Some(line_colon) => {
+                                        let line_text = head.get(line_colon + 1, colon).unwrap().to_string()
+                                        let mut all_digits = line_text.len() > 0 && col_text.len() > 0
+                                        for b in line_text.bytes() {
+                                            if b < 48 || b > 57 {
+                                                all_digits = false
+                                            }
+                                        }
+                                        for b in col_text.bytes() {
+                                            if b < 48 || b > 57 {
+                                                all_digits = false
+                                            }
+                                        }
+                                        if all_digits {
+                                            let mut value: i64 = 0
+                                            for b in line_text.bytes() {
+                                                value = value * 10 + (b as i64) - 48
+                                            }
+                                            return Option.Some(
+                                                (
+                                                    head.get(0, line_colon).unwrap().to_string(),
+                                                    value,
+                                                    format("{}{}", code_prefix, after.get(0, 4).unwrap()),
+                                                ),
+                                            )
+                                        }
+                                    }
+                                    Option.None => {}
+                                }
+                            }
+                            Option.None => {}
+                        }
+                    }
+                }
+                from = at + 1
+            }
+            Option.None => return Option.None,
+        }
+    }
+}
+
+fn diagnostics_of63(err: str): List<String> {
+    let mut found = List<String>.new()
+    for line in text_lines(err).iter() {
+        let mut parsed = parse_diag63(line.as_str(), "warning", "D")
+        if parsed.is_none() {
+            parsed = parse_diag63(line.as_str(), "error", "D")
+        }
+        match parsed {
+            Option.Some((path, line_no, code)) => {
+                found.push(format("{}:{}:{}", base_name(path.as_str()), pad8_63(line_no), code))
+            }
+            Option.None => {}
+        }
+    }
+    found.sort()
+    found
+}
+
+fn same_list63(a: &List<String>, b: &List<String>): bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let mut i: usize = 0
+    while i < a.len() {
+        if a[i].as_str() != b[i].as_str() {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+fn json_get63(value: &Json, key: str): Json {
+    match value.get(key) {
+        Option.Some(v) => v,
+        Option.None => Json.Null,
+    }
+}
+
+fn json_str63(value: &Json, key: str): String {
+    match json_get63(value, key).as_str() {
+        Option.Some(s) => s,
+        Option.None => String.new(),
+    }
+}
+
+fn json_int63(value: &Json, key: str): i64 {
+    match json_get63(value, key).as_int() {
+        Option.Some(v) => v,
+        Option.None => -999999,
+    }
+}
+
+fn json_bool63(value: &Json, key: str): bool {
+    match json_get63(value, key).as_bool() {
+        Option.Some(v) => v,
+        Option.None => false,
+    }
+}
+
+fn json_list63(value: &Json): List<Json> {
+    match value.as_list() {
+        Option.Some(v) => v,
+        Option.None => List<Json>.new(),
+    }
+}
+
+fn json_names63(items: &List<Json>): List<String> {
+    let mut names = List<String>.new()
+    for item in items.iter() {
+        names.push(json_str63(&item, "name"))
+    }
+    names
+}
+
+fn find_item63(items: &List<Json>, name: str): Json {
+    for item in items.iter() {
+        if json_str63(&item, "name").as_str() == name {
+            return item.clone()
+        }
+    }
+    Json.Null
+}
+
+fn find_entry63(entries: &List<Json>, path: str): Json {
+    for entry in entries.iter() {
+        if json_str63(&entry, "p").as_str() == path {
+            return entry.clone()
+        }
+    }
+    Json.Null
+}
+
+fn find_module63(modules: &List<Json>, name: str): Json {
+    for module in modules.iter() {
+        if json_str63(&module, "name").as_str() == name {
+            return module.clone()
+        }
+    }
+    Json.Null
+}
+
+struct FetchOut63 {
+    status: i64,
+    content_type: String,
+    location: String,
+    body: List<u8>,
+}
+
+fn header_end63(data: &List<u8>): i64 {
+    if data.len() < 4 {
+        return -1
+    }
+    let mut i: usize = 0
+    while i + 3 < data.len() {
+        if data[i] == 13 && data[i + 1] == 10 && data[i + 2] == 13 && data[i + 3] == 10 {
+            return i as i64
+        }
+        i = i + 1
+    }
+    -1
+}
+
+fn decode_chunked63(data: &List<u8>, start: usize): List<u8> {
+    let mut out = List<u8>.new()
+    let mut pos = start
+    loop {
+        // chunk-size line
+        let mut line_end = pos
+        while line_end + 1 < data.len() && !(data[line_end] == 13 && data[line_end + 1] == 10) {
+            line_end = line_end + 1
+        }
+        if line_end + 1 >= data.len() {
+            return out
+        }
+        let mut size: usize = 0
+        let mut ok = true
+        let mut i = pos
+        while i < line_end {
+            let b = data[i]
+            if b >= 48 && b <= 57 {
+                size = size * 16 + (b as usize) - 48
+            } else if b >= 97 && b <= 102 {
+                size = size * 16 + (b as usize) - 87
+            } else if b >= 65 && b <= 70 {
+                size = size * 16 + (b as usize) - 55
+            } else if b == 59 {
+                break
+            } else {
+                ok = false
+            }
+            i = i + 1
+        }
+        if !ok {
+            return out
+        }
+        pos = line_end + 2
+        if size == 0 {
+            return out
+        }
+        let mut taken: usize = 0
+        while taken < size && pos + taken < data.len() {
+            out.push(data[pos + taken])
+            taken = taken + 1
+        }
+        pos = pos + size + 2
+        if pos > data.len() {
+            return out
+        }
+    }
+}
+
+fn fetch63(url: str, method: str): FetchOut63 {
+    let empty = FetchOut63 { status: -1, content_type: String.new(), location: String.new(), body: List<u8>.new() }
+    let rest = match url.find_str("http://") {
+        Option.Some(at) => url.get(at + 7, url.len()).unwrap().to_string(),
+        Option.None => return empty,
+    }
+    let mut hostport = rest.clone()
+    let mut path = "/".to_string()
+    match rest.find('/') {
+        Option.Some(at) => {
+            hostport = rest.get(0, at).unwrap().to_string()
+            path = rest.get(at, rest.len()).unwrap().to_string()
+        }
+        Option.None => {}
+    }
+    let mut stream = match TcpStream.connect_timeout(hostport.as_str(), Duration.from_secs(30)) {
+        Result.Ok(s) => s,
+        Result.Err(_) => return empty,
+    }
+    stream.set_read_timeout(Option.Some(Duration.from_secs(30)))
+    stream.set_write_timeout(Option.Some(Duration.from_secs(30)))
+    let request = format(
+        "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+        method,
+        path,
+        hostport,
+    )
+    let request_bytes = request.as_bytes().to_list()
+    match stream.write_all(request_bytes.as_slice()) {
+        Result.Ok(_) => {}
+        Result.Err(_) => return empty,
+    }
+    let mut data = List<u8>.new()
+    loop {
+        let before = data.len()
+        match stream.read(&mut data, 65536) {
+            Result.Ok(0) => break,
+            Result.Ok(_) => {
+                let head_end = header_end63(&data)
+                if head_end >= 0 {
+                    let head_text = String.from_utf8_lossy(data[0..(head_end as usize)].to_list().as_slice())
+                    if method.as_str() == "HEAD" {
+                        break
+                    }
+                    let mut content_length: i64 = -1
+                    let mut chunked = false
+                    for hline in text_lines(head_text.replace("\r", "").as_str()).iter() {
+                        match hline.find(':') {
+                            Option.Some(ci) => {
+                                let name = hline.get(0, ci).unwrap().trim().to_lowercase()
+                                let value = hline.get(ci + 1, hline.len()).unwrap().trim().to_string()
+                                if name.as_str() == "content-length" {
+                                    let mut v: i64 = 0
+                                    let mut seen_digit = false
+                                    for b in value.bytes() {
+                                        if b >= 48 && b <= 57 {
+                                            v = v * 10 + (b as i64) - 48
+                                            seen_digit = true
+                                        }
+                                    }
+                                    if seen_digit {
+                                        content_length = v
+                                    }
+                                }
+                                if name.as_str() == "transfer-encoding" && value.to_lowercase().contains("chunked") {
+                                    chunked = true
+                                }
+                            }
+                            Option.None => {}
+                        }
+                    }
+                    let body_start = (head_end as usize) + 4
+                    if content_length >= 0 && data.len() - body_start >= content_length as usize {
+                        break
+                    }
+                    if chunked {
+                        let decoded = decode_chunked63(&data, body_start)
+                        // Heuristic end: a terminating zero chunk was consumed when the buffer ends
+                        // with the final CRLF after a 0-chunk header; rely on EOF otherwise.
+                        let _ = decoded
+                    }
+                }
+                if data.len() == before {
+                    break
+                }
+            }
+            Result.Err(_) => break,
+        }
+    }
+    let head_end = header_end63(&data)
+    if head_end < 0 {
+        return FetchOut63 { status: -1, content_type: String.new(), location: String.new(), body: List<u8>.new() }
+    }
+    let head_text = String.from_utf8_lossy(data[0..(head_end as usize)].to_list().as_slice())
+    let mut status: i64 = -1
+    let mut content_type = String.new()
+    let mut location = String.new()
+    let mut chunked = false
+    let mut first = true
+    for hline in text_lines(head_text.replace("\r", "").as_str()).iter() {
+        if first {
+            first = false
+            match hline.find(' ') {
+                Option.Some(sp) => {
+                    let rest_line = hline.get(sp + 1, hline.len()).unwrap().to_string()
+                    match rest_line.find(' ') {
+                        Option.Some(sp2) => {
+                            let num_text = rest_line.get(0, sp2).unwrap().to_string()
+                            let mut v: i64 = 0
+                            let mut seen_digit = false
+                            for b in num_text.bytes() {
+                                if b >= 48 && b <= 57 {
+                                    v = v * 10 + (b as i64) - 48
+                                    seen_digit = true
+                                }
+                            }
+                            if seen_digit {
+                                status = v
+                            }
+                        }
+                        Option.None => {}
+                    }
+                }
+                Option.None => {}
+            }
+            continue
+        }
+        match hline.find(':') {
+            Option.Some(ci) => {
+                let name = hline.get(0, ci).unwrap().trim().to_lowercase()
+                let value = hline.get(ci + 1, hline.len()).unwrap().trim().to_string()
+                if name.as_str() == "content-type" {
+                    content_type = value.clone()
+                }
+                if name.as_str() == "location" {
+                    location = value.clone()
+                }
+                if name.as_str() == "transfer-encoding" && value.to_lowercase().contains("chunked") {
+                    chunked = true
+                }
+            }
+            Option.None => {}
+        }
+    }
+    let body_start = (head_end as usize) + 4
+    let mut body = List<u8>.new()
+    if method.as_str() != "HEAD" && data.len() > body_start {
+        if chunked {
+            body = decode_chunked63(&data, body_start)
+        } else {
+            let mut i = body_start
+            while i < data.len() {
+                body.push(data[i])
+                i = i + 1
+            }
+        }
+    }
+    FetchOut63 { status: status, content_type: content_type, location: location, body: body }
+}
+
+fn bytes_eq63(a: &List<u8>, b: &List<u8>): bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let mut i: usize = 0
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+struct ServeProc63 {
+    pid: i32,
+    child: Child,
+    ch: Channel<String>,
+    buffer: String,
+    handles: List<Thread<()>>,
+}
+
+fn stop_serve63(proc: &mut ServeProc63) {
+    kill_pid(proc.pid)
+    let _ = proc.child.wait()
+    while !proc.handles.is_empty() {
+        let mut handle = proc.handles.pop().unwrap()
+        let _ = handle.join_timeout(Duration.from_secs(5))
+    }
+}
+
+fn parse_serving63(line: str): (String, String, i64) {
+    // `doc: serving (.+) at (http://127.0.0.1:([0-9]+)/)` as a search.
+    match line.find_str("doc: serving ") {
+        Option.Some(at) => {
+            let rest = line.get(at + 13, line.len()).unwrap().to_string()
+            match rest.find_str(" at http://127.0.0.1:") {
+                Option.Some(mid) => {
+                    let served = rest.get(0, mid).unwrap().to_string()
+                    let after = rest.get(mid + 21, rest.len()).unwrap().to_string()
+                    let bytes = after.as_bytes()
+                    let mut i: usize = 0
+                    let mut port: i64 = 0
+                    let mut seen_digit = false
+                    while i < bytes.len() && bytes[i] >= 48 && bytes[i] <= 57 {
+                        port = port * 10 + (bytes[i] as i64) - 48
+                        seen_digit = true
+                        i = i + 1
+                    }
+                    if seen_digit && i < bytes.len() && bytes[i] == 47 {
+                        let tail = after.get(i, after.len()).unwrap().to_string()
+                        let base = format("http://127.0.0.1:{}{}", port, tail)
+                        return (served, base, port)
+                    }
+                    (String.new(), String.new(), 0)
+                }
+                Option.None => (String.new(), String.new(), 0),
+            }
+        }
+        Option.None => (String.new(), String.new(), 0),
+    }
+}
+
+// Returns (ok, served path, base url, port, printed lines, process when ok).
+fn serve63(carrot: str, command: str, args: &List<String>, cwd: str, envs: &List<String>): (
+    bool,
+    String,
+    String,
+    i64,
+    List<String>,
+    Option<ServeProc63>,
+) {
+    let mut cmd = Command.new(carrot)
+    cmd.arg(command)
+    for a in args.iter() {
+        cmd.arg(a.as_str())
+    }
+    if cwd.len() > 0 {
+        cmd.cwd(cwd)
+    }
+    for entry in envs.iter() {
+        match entry.find('=') {
+            Option.Some(at) => {
+                let key = entry.get(0, at).unwrap()
+                let value = entry.get(at + 1, entry.len()).unwrap()
+                cmd.env(key, value)
+            }
+            Option.None => { cmd.env(entry.as_str(), "") }
+        }
+    }
+    cmd.stdin(Stdio.Null)
+    cmd.stdout(Stdio.Piped)
+    cmd.stderr(Stdio.Piped)
+    let mut child = match cmd.spawn() {
+        Result.Ok(c) => c,
+        Result.Err(_) => return (false, String.new(), String.new(), 0, List<String>.new(), Option.None),
+    }
+    let pid = child.id()
+    let ch: Channel<String> = Channel.unbounded()
+    let mut handles = List<Thread<()>>.new()
+    match child.stderr() {
+        Option.Some(err_pipe) => {
+            let ch_err = ch.clone()
+            handles.push(thread.spawn(|| {
+                    loop {
+                        match err_pipe.read_chunk(4096) {
+                            Result.Ok(text) => {
+                                if text.len() == 0 {
+                                    break
+                                }
+                                let _ = ch_err.send(text)
+                            }
+                            Result.Err(_) => break,
+                        }
+                    }
+                }))
+        }
+        Option.None => {}
+    }
+    match child.stdout() {
+        Option.Some(out_pipe) => { handles.push(thread.spawn(|| {
+                    loop {
+                        match out_pipe.read_chunk(4096) {
+                            Result.Ok(text) => {
+                                if text.len() == 0 {
+                                    break
+                                }
+                            }
+                            Result.Err(_) => break,
+                        }
+                    }
+                })) }
+        Option.None => {}
+    }
+    let mut proc = ServeProc63 { pid: pid, child: child, ch: ch, buffer: String.new(), handles: handles }
+    let mut printed = List<String>.new()
+    let mut tries: i64 = 0
+    let max_tries: i64 = 6000
+    while tries < max_tries {
+        let mut got_any = false
+        loop {
+            match proc.ch.try_recv() {
+                TryRecv.Value(chunk) => {
+                    proc.buffer.push_str(strip_cr(chunk.as_str()).as_str())
+                    got_any = true
+                }
+                TryRecv.Empty => break,
+                TryRecv.Closed => break,
+            }
+        }
+        loop {
+            match proc.buffer.find('\n') {
+                Option.Some(at) => {
+                    let line = proc.buffer.get(0, at).unwrap().to_string()
+                    let rest = proc.buffer.get(at + 1, proc.buffer.len()).unwrap().to_string()
+                    let line_no_cr = line.replace("\r", "")
+                    proc.buffer = rest
+                    printed.push(line_no_cr.clone())
+                    let (served, base, port) = parse_serving63(line_no_cr.as_str())
+                    if base.len() > 0 {
+                        return (true, served, base, port, printed, Option.Some(proc))
+                    }
+                }
+                Option.None => break,
+            }
+        }
+        if !got_any {
+            sleep(Duration.from_millis(50))
+            // A closed channel with no complete line means the process ended.
+            match proc.ch.try_recv() {
+                TryRecv.Closed => {
+                    let has_text = proc.buffer.trim().len() > 0
+                    if has_text {
+                        let last_line = proc.buffer.trim().to_string()
+                        proc.buffer = String.new()
+                        printed.push(last_line)
+                    }
+                    stop_serve63(&mut proc)
+                    return (false, String.new(), String.new(), 0, printed, Option.None)
+                }
+                TryRecv.Value(chunk) => { proc.buffer.push_str(strip_cr(chunk.as_str()).as_str()) }
+                TryRecv.Empty => {}
+            }
+        }
+        tries = tries + 1
+    }
+    stop_serve63(&mut proc)
+    (false, String.new(), String.new(), 0, printed, Option.None)
+}
+
+fn last_lines63(lines: &List<String>, count: usize): String {
+    let mut parts = List<String>.new()
+    let mut i: usize = 0
+    while i < lines.len() {
+        if i + count >= lines.len() {
+            parts.push(lines[i].clone())
+        }
+        i = i + 1
+    }
+    parts.join(", ")
+}
+
+fn check_served63(checker: &mut Checker, base: str, site: str, label: str) {
+    let first = fetch63(base, "GET")
+    checker.check(
+        first.status == 200 && first.content_type.starts_with("text/html"),
+        format("{}: / is {}", label, first.status),
+    )
+    checker.check(
+        bytes_eq63(&first.body, &read_bytes(format("{}/index.html", site).as_str())),
+        format("{}: / is the site's index.html", label),
+    )
+    let index_fetch = fetch63(format("{}search-index.js", base).as_str(), "GET")
+    checker.check(
+        index_fetch.status == 200 && index_fetch.content_type.contains("javascript"),
+        format("{}: the search index: {}", label, index_fetch.status),
+    )
+    let css = fetch63(format("{}static/doc.css", base).as_str(), "HEAD")
+    checker.check(
+        css.status == 200 && css.content_type.starts_with("text/css"),
+        format("{}: HEAD of the stylesheet: {}", label, css.status),
+    )
+    let missing = fetch63(format("{}missing.html", base).as_str(), "GET")
+    checker.check(missing.status == 404, format("{}: a missing page is 404, got {}", label, missing.status))
+    let marker = fetch63(format("{}.carrot-doc", base).as_str(), "GET")
+    checker.check(marker.status == 404, format("{}: the marker file is not served, got {}", label, marker.status))
+    let traversal = fetch63(format("{}%2e%2e/%2e%2e/%2e%2e/etc/passwd", base).as_str(), "GET")
+    checker.check(
+        traversal.status == 400 || traversal.status == 404,
+        format("{}: a path out of the site is refused, got {}", label, traversal.status),
+    )
+    let post = fetch63(base, "POST")
+    checker.check(post.status == 405, format("{}: POST is refused, got {}", label, post.status))
+}
+
+/// `check_doc`: `carrot doc` command line, site goldens and integrity, JSON, coverage, serving.
+fn check_doc(args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = find_carrot(root.as_str())
+    if carrot.len() == 0 {
+        eprintln("error: compiler driver not found. Build it first or set CARROT=/path/to/carrot")
+        return 2
+    }
+    let mut checker = Checker.new()
+    let mut update = false
+    for a in args.iter() {
+        if a.as_str() == "--update" {
+            update = true
+        }
+    }
+    let doc_dir = format("{}/tests/doc", root)
+    let expect_dir = format("{}/expect", doc_dir)
+    let geometry = format("{}/geometry", doc_dir)
+    let common = List<String>.from(["--no-color".to_string(), "--diagnostic-format=short".to_string()])
+    let empty_envs = List<String>.new()
+
+    // --- The command line ---
+    {
+        let empty = temp_dir()
+        let work_path = empty.path().to_string()
+        let (out, err, status) = doc63(carrot.as_str(), &List<String>.new(), work_path.as_str(), &empty_envs)
+        let _ = out
+        checker.check(
+            status == 1 && err.contains("carrot.toml"),
+            format("cli: no target outside a package: exit {}: {}", status, head63(err.as_str(), 300)),
+        )
+    }
+    let cli_cases = List<(String, List<String>)>.from([
+        ("an unknown option".to_string(), List<String>.from([geometry.clone(), "--frobnicate".to_string()])),
+        ("a second target".to_string(), List<String>.from([geometry.clone(), geometry.clone()])),
+        (
+            "an unknown format".to_string(),
+            List<String>.from([geometry.clone(), "--output-format".to_string(), "pdf".to_string()]),
+        ),
+        (
+            "--coverage with -o".to_string(),
+            List<String>.from([geometry.clone(), "--coverage".to_string(), "-o".to_string(), "x".to_string()]),
+        ),
+        (
+            "--output-format without a value".to_string(),
+            List<String>.from([geometry.clone(), "--output-format".to_string()]),
+        ),
+        ("--std with a target".to_string(), List<String>.from(["--std".to_string(), geometry.clone()])),
+        (
+            "--std with -p".to_string(),
+            List<String>.from(["--std".to_string(), "-p".to_string(), "geometry".to_string()]),
+        ),
+        ("--std with --workspace".to_string(), List<String>.from(["--std".to_string(), "--workspace".to_string()])),
+        (
+            "--std with -o and --coverage".to_string(),
+            List<String>.from(["--std".to_string(), "--coverage".to_string(), "-o".to_string(), "x".to_string()]),
+        ),
+        (
+            "--port without --serve".to_string(),
+            List<String>.from([geometry.clone(), "--port".to_string(), "8080".to_string()]),
+        ),
+        ("--open without --serve".to_string(), List<String>.from([geometry.clone(), "--open".to_string()])),
+        (
+            "--serve with --coverage".to_string(),
+            List<String>.from([geometry.clone(), "--serve".to_string(), "--coverage".to_string()]),
+        ),
+        (
+            "--serve with json".to_string(),
+            List<String>.from(
+                [geometry.clone(), "--serve".to_string(), "--output-format".to_string(), "json".to_string()],
+            ),
+        ),
+        (
+            "--port out of range".to_string(),
+            List<String>.from([geometry.clone(), "--serve".to_string(), "--port".to_string(), "70000".to_string()]),
+        ),
+        (
+            "--port not a number".to_string(),
+            List<String>.from([geometry.clone(), "--serve".to_string(), "--port".to_string(), "http".to_string()]),
+        ),
+    ])
+    for (label, cli_args) in cli_cases.iter() {
+        let (out, err, status) = doc63(carrot.as_str(), &cli_args, "", &empty_envs)
+        let _ = out
+        checker.check(
+            status == 2,
+            format("cli: {}: expected exit status 2, got {}: {}", label, status, head63(err.as_str(), 300)),
+        )
+        checker.check(
+            err.contains("usage:") && err.contains("carrot doc"),
+            format("cli: {}: the usage text is missing: {}", label, head63(err.as_str(), 300)),
+        )
+    }
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let mut err_args = List<String>.from([
+            format("{}/errors/type_error.ct", doc_dir),
+            "-o".to_string(),
+            format("{}/site", work_path),
+        ])
+        for a in common.iter() {
+            err_args.push(a.clone())
+        }
+        let (out, err, status) = doc63(carrot.as_str(), &err_args, "", &empty_envs)
+        let _ = out
+        checker.check(
+            status == 1,
+            format("errors: a package that does not compile: expected exit status 1, got {}", status),
+        )
+        checker.check(
+            err.contains("could not check") && err.contains("error[E"),
+            format("errors: the compile error is not reported: {}", head63(err.as_str(), 300)),
+        )
+        checker.check(
+            !is_dir(format("{}/site", work_path).as_str()) && !is_file(format("{}/site", work_path).as_str()),
+            "errors: a package that does not compile has no site".to_string(),
+        )
+    }
+
+    // --- The site of the fixture package ---
+    let expected_files = List<String>.from([
+        "collections/index.html".to_string(),
+        "collections/struct.Stack.html".to_string(),
+        "extras/index.html".to_string(),
+        "index.html".to_string(),
+        "lib/const.PI.html".to_string(),
+        "lib/fn.distance_squared.html".to_string(),
+        "lib/fn.undocumented.html".to_string(),
+        "lib/index.html".to_string(),
+        "search-index.js".to_string(),
+        "shapes/error.GeometryError.html".to_string(),
+        "shapes/index.html".to_string(),
+        "shapes/interface.Shape.html".to_string(),
+        "shapes/struct.Circle.html".to_string(),
+        "shapes/struct.Point.html".to_string(),
+        "src/collections.html".to_string(),
+        "src/extras.html".to_string(),
+        "src/lib.html".to_string(),
+        "src/shapes.html".to_string(),
+        "static/doc.css".to_string(),
+        "static/search.js".to_string(),
+    ])
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let site = format("{}/site", work_path)
+        let mut site_args = List<String>.from([geometry.clone(), "-o".to_string(), site.clone()])
+        for a in common.iter() {
+            site_args.push(a.clone())
+        }
+        let (out, err, status) = doc63(carrot.as_str(), &site_args, "", &empty_envs)
+        checker.check(
+            status == 0,
+            format("site: expected exit status 0, got {}: {}", status, head63(err.as_str(), 400)),
+        )
+        checker.check(
+            !err.contains("warning") && !err.contains("error"),
+            format("site: the fixture has no diagnostics: {}", head63(err.as_str(), 400)),
+        )
+        checker.check(
+            err.contains(format("doc: wrote {} files to", expected_files.len()).as_str()),
+            format("site: unexpected summary: {}", head63(err.as_str(), 300)),
+        )
+        checker.check(
+            out.len() == 0,
+            format(
+                "site: nothing goes to standard output, got {}",
+                out.get(0, if out.len() > 100 { 100 } else { out.len() }).unwrap(),
+            ),
+        )
+        let files = site_files63(site.as_str())
+        checker.check(
+            same_list63(&files, &expected_files),
+            format(
+                "site: the files are not the expected ones:\n{}",
+                diff63(expected_files.join("\n").as_str(), files.join("\n").as_str(), "files"),
+            ),
+        )
+        for relative in files.iter() {
+            if (relative.ends_with(".html") || relative.ends_with(".js")) && !relative.starts_with("static/") {
+                golden63(
+                    &mut checker,
+                    update,
+                    format("{}/geometry/{}", expect_dir, relative).as_str(),
+                    page63(site.as_str(), relative.as_str()).as_str(),
+                    format("site/{}", relative).as_str(),
+                    root.as_str(),
+                )
+            }
+        }
+        checker.check(
+            page63(site.as_str(), "index.html").contains("aria-label=\"Carrot logo\""),
+            "site: missing the shared Carrot logo".to_string(),
+        )
+        checker.check(
+            page63(site.as_str(), "static/doc.css").trim_start().starts_with("/*"),
+            "site: static/doc.css is not the stylesheet".to_string(),
+        )
+        checker.check(
+            page63(site.as_str(), "static/search.js").contains("CARROT_DOC_INDEX"),
+            "site: static/search.js is not the search script".to_string(),
+        )
+        check_site_integrity63(&mut checker, site.as_str(), "site", false, &List<String>.new())
+        for relative in files.iter() {
+            if relative.ends_with(".html") {
+                let text = page63(site.as_str(), relative.as_str())
+                checker.check(
+                    !text.contains("<script src=\"http") && !text.contains("<link rel=\"stylesheet\" href=\"http"),
+                    format("site: {}: loads something from another server", relative),
+                )
+                checker.check(
+                    text.starts_with("<!DOCTYPE html>") && text.contains("<title>"),
+                    format("site: {}: not a complete page", relative),
+                )
+            }
+        }
+        checker.check(
+            page63(site.as_str(), "shapes/struct.Point.html").contains("href=\"../static/doc.css\""),
+            "site: nested page: stylesheet path".to_string(),
+        )
+        checker.check(
+            page63(site.as_str(), "index.html").contains("href=\"static/doc.css\""),
+            "site: root page: stylesheet path".to_string(),
+        )
+        let point = page63(site.as_str(), "shapes/struct.Point.html")
+        checker.check(
+            point.contains("<code class=\"operator\">a + b</code>"),
+            "type page: the Add impl is shown as `a + b`".to_string(),
+        )
+        checker.check(
+            point.contains("<code class=\"operator\">-a</code>"),
+            "type page: the Neg impl is shown as `-a`".to_string(),
+        )
+        checker.check(!point.contains("Add.add"), "type page: an operator is not shown as `Add.add`".to_string())
+        for derived in ["Copy", "Eq", "Debug"] {
+            checker.check(
+                point.contains(format("id=\"impl.{}\"", derived).as_str()) && point.contains("badge\">derived"),
+                format("type page: derived {} is listed", derived),
+            )
+        }
+        checker.check(
+            point.contains("id=\"impl.Add\"") && point.contains("id=\"impl.Neg\""),
+            "type page: implemented interfaces are listed".to_string(),
+        )
+        checker.check(
+            point.contains("id=\"extension.doubled\""),
+            "type page: the extension method is listed".to_string(),
+        )
+        checker.check(
+            point.contains("import it with <code>use shapes.doubled</code>"),
+            "type page: the extension names the `use` it needs".to_string(),
+        )
+        checker.check(
+            point.contains("declared in module <code>shapes</code>"),
+            "type page: the extension names its module".to_string(),
+        )
+        checker.check(
+            point.contains("id=\"field.x\"") && !point.contains("id=\"field.tag\""),
+            "type page: the private field is hidden".to_string(),
+        )
+        let circle = page63(site.as_str(), "shapes/struct.Circle.html")
+        checker.check(
+            circle.contains("id=\"method.new\"") && !circle.contains("id=\"method.secret\""),
+            "type page: the private method is hidden".to_string(),
+        )
+        checker.check(
+            circle.contains("href=\"../shapes/interface.Shape.html\""),
+            "type page: an implemented interface of the package links to its page".to_string(),
+        )
+        checker.check(
+            circle.contains("id=\"method.area\""),
+            "type page: the methods of an implemented interface are listed".to_string(),
+        )
+        checker.check(
+            circle.contains("id=\"extension.diameter\"") && circle.contains("use extras.diameter"),
+            "type page: an extension from another module".to_string(),
+        )
+        let stack = page63(site.as_str(), "collections/struct.Stack.html")
+        checker.check(
+            stack.contains("badge\">for <code>Stack&lt;i32&gt;</code>"),
+            "type page: the method of a specific instance is marked".to_string(),
+        )
+        checker.check(
+            count63(stack.as_str(), "badge\">for <code>") == 1,
+            "type page: only the specific instance's methods are marked".to_string(),
+        )
+        let shape = page63(site.as_str(), "shapes/interface.Shape.html")
+        checker.check(
+            shape.contains("Required methods") && shape.contains("Provided methods"),
+            "interface page: required and provided methods".to_string(),
+        )
+        let error_page = page63(site.as_str(), "shapes/error.GeometryError.html")
+        checker.check(
+            error_page.contains("NegativeRadius(f64) &quot;radius {{0}} must not be negative&quot;"),
+            "error page: the variant shows its message".to_string(),
+        )
+        let extras_page = page63(site.as_str(), "extras/index.html")
+        checker.check(
+            extras_page.contains("fn String.shout(&amp;self): String"),
+            "module page: an extension on a type of the standard library".to_string(),
+        )
+        let root_page = page63(site.as_str(), "lib/index.html")
+        checker.check(
+            root_page.contains("use <a href=\"../shapes/struct.Circle.html\">shapes.Circle</a>"),
+            "re-exports: a root `use` of an item links to it".to_string(),
+        )
+        checker.check(
+            root_page.contains("use <a href=\"../shapes/index.html\">shapes</a>"),
+            "re-exports: a root `use` of a module links to it".to_string(),
+        )
+        checker.check(
+            circle.contains("Re-exported by <code>geometry</code>"),
+            "re-exports: the item says who re-exports it".to_string(),
+        )
+        checker.check(
+            page63(site.as_str(), "index.html").contains("<h1>Package <span class=\"name\">geometry</span></h1>"),
+            "overview: the package name".to_string(),
+        )
+        let overview = page63(site.as_str(), "index.html")
+        checker.check(
+            overview.contains("<a href=\"shapes/struct.Circle.html\">Circle</a>"),
+            "links: [Type] through a re-export".to_string(),
+        )
+        checker.check(
+            overview.contains("<a href=\"shapes/interface.Shape.html\">shapes.Shape</a>"),
+            "links: [module.Type]".to_string(),
+        )
+        checker.check(
+            overview.contains("<a href=\"shapes/struct.Circle.html#method.area\"><code>Circle.area</code></a>"),
+            "links: [`Type.method`]".to_string(),
+        )
+        let distance = page63(site.as_str(), "lib/fn.distance_squared.html")
+        checker.check(
+            distance.contains("href=\"../shapes/error.GeometryError.html#variant.NegativeRadius\""),
+            "links: [Type.Variant]".to_string(),
+        )
+        checker.check(
+            distance.contains("href=\"../shapes/struct.Circle.html#method.new\""),
+            "links: [Type.method]".to_string(),
+        )
+        checker.check(
+            distance.contains("<pre><code class=\"language-carrot\">"),
+            "docs: an untagged code block is Carrot".to_string(),
+        )
+        checker.check(distance.contains("<h3 id=\"doc-errors\">Errors</h3>"), "docs: a `# Errors` heading".to_string())
+        let index_text = page63(site.as_str(), "search-index.js")
+        let prefix = "window.CARROT_DOC_INDEX = "
+        let ok = checker_bump_check63(
+            &mut checker,
+            index_text.starts_with(prefix) && index_text.trim_end().ends_with("];"),
+            "search: the index is a script that sets one global".to_string(),
+        )
+        if ok {
+            let body = index_text.get(prefix.len(), index_text.len()).unwrap().trim().to_string()
+            let body = if body.ends_with(";") { body.get(0, body.len() - 1).unwrap().to_string() } else { body }
+            let entries = match parse_json(body.as_str()) {
+                Option.Some(v) => json_list63(&v),
+                Option.None => List<Json>.new(),
+            }
+            for (wanted, kind) in [
+                ("shapes.Circle", "struct"),
+                ("shapes.Circle.area", "method"),
+                ("shapes.Point.x", "field"),
+                ("shapes.GeometryError.NegativeRadius", "variant"),
+                ("shapes.Point.add", "operator"),
+                ("shapes.Point.doubled", "extension method"),
+                ("collections", "module"),
+                ("geometry.PI", "constant"),
+            ] {
+                let found = find_entry63(&entries, wanted)
+                checker.check(
+                    json_str63(&found, "k").as_str() == kind,
+                    format("search: {} is not indexed as a {}", wanted, kind),
+                )
+            }
+            checker.check(
+                json_str63(&find_entry63(&entries, "shapes.Circle"), "u").as_str() == "shapes/struct.Circle.html",
+                "search: the url of an item".to_string(),
+            )
+            checker.check(
+                json_str63(&find_entry63(&entries, "shapes.Circle.new"), "u").as_str() ==
+                    "shapes/struct.Circle.html#method.new",
+                "search: the url of a member".to_string(),
+            )
+            let mut all_fields = true
+            for entry in entries.iter() {
+                match entry {
+                    Json.Obj(members) => {
+                        let mut keys = List<String>.new()
+                        for member in members.iter() {
+                            keys.push(member.key.clone())
+                        }
+                        keys.sort()
+                        if keys.join(" ") != "d k n p u" {
+                            all_fields = false
+                        }
+                    }
+                    _ => { all_fields = false }
+                }
+            }
+            checker.check(all_fields, "search: every entry has the same fields".to_string())
+        }
+    }
+
+    // --- Private items ---
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let site = format("{}/site", work_path)
+        let mut priv_args = List<String>.from(
+            [geometry.clone(), "-o".to_string(), site.clone(), "--private".to_string()],
+        )
+        for a in common.iter() {
+            priv_args.push(a.clone())
+        }
+        let (out, err, status) = doc63(carrot.as_str(), &priv_args, "", &empty_envs)
+        let _ = out
+        checker.check(
+            status == 0,
+            format("private: expected exit status 0, got {}: {}", status, head63(err.as_str(), 400)),
+        )
+        let files = site_files63(site.as_str())
+        checker.check(
+            files.contains(&"lib/fn.helper.html".to_string()),
+            "private: --private documents the `priv` function".to_string(),
+        )
+        let helper = if files.contains(&"lib/fn.helper.html".to_string()) {
+            page63(site.as_str(), "lib/fn.helper.html")
+        } else {
+            String.new()
+        }
+        checker.check(helper.contains("badge\">private"), "private: a `priv` item is marked".to_string())
+        let point_priv = page63(site.as_str(), "shapes/struct.Point.html")
+        checker.check(
+            point_priv.contains("id=\"field.tag\"") && point_priv.contains("badge\">private"),
+            "private: --private shows the private field, marked".to_string(),
+        )
+        checker.check(
+            page63(site.as_str(), "shapes/struct.Circle.html").contains("id=\"method.secret\""),
+            "private: --private shows the private method".to_string(),
+        )
+        checker.check(
+            page63(site.as_str(), "lib/index.html").contains("private"),
+            "private: the module page marks the private item".to_string(),
+        )
+        check_site_integrity63(&mut checker, site.as_str(), "private site", false, &List<String>.new())
+    }
+
+    // --- Intra-doc links ---
+    for fixture in ["broken.ct", "private.ct"] {
+        let fixture_path = format("{}/links/{}", doc_dir, fixture)
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let mut link_args = List<String>.from([fixture_path.clone(), "-o".to_string(), format("{}/site", work_path)])
+        for a in common.iter() {
+            link_args.push(a.clone())
+        }
+        let (out, err, status) = doc63(carrot.as_str(), &link_args, "", &empty_envs)
+        let _ = out
+        checker.check(
+            status == 0,
+            format("links: {}: warnings do not fail the run: got {}: {}", fixture, status, head63(err.as_str(), 300)),
+        )
+        let expected = markers_of63(fixture_path.as_str())
+        let actual = diagnostics_of63(err.as_str())
+        checker.check(
+            same_list63(&expected, &actual),
+            format(
+                "links: {}: diagnostics differ from the //~ markers\n  expected [{}]\n  actual   [{}]",
+                fixture,
+                expected.join(", "),
+                actual.join(", "),
+            ),
+        )
+        let mut deny_args = List<String>.from([
+            fixture_path,
+            "-o".to_string(),
+            format("{}/site2", work_path),
+            "--deny-warnings".to_string(),
+        ])
+        for a in common.iter() {
+            deny_args.push(a.clone())
+        }
+        let (out2, err2, status2) = doc63(carrot.as_str(), &deny_args, "", &empty_envs)
+        let _ = out2
+        checker.check(
+            status2 == 1,
+            format("links: {}: --deny-warnings: expected exit status 1, got {}", fixture, status2),
+        )
+        checker.check(
+            err2.contains("(--deny-warnings)"),
+            format("links: {}: --deny-warnings does not say why it failed: {}", fixture, head63(err2.as_str(), 300)),
+        )
+        checker.check(
+            is_file(format("{}/site2/index.html", work_path).as_str()),
+            format("links: {}: the site is written even when --deny-warnings fails", fixture),
+        )
+        check_site_integrity63(
+            &mut checker,
+            format("{}/site", work_path).as_str(),
+            format("links {}", fixture).as_str(),
+            true,
+            &List<String>.from(["docs/guide.md".to_string()]),
+        )
+    }
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let site = format("{}/site", work_path)
+        let mut only_args = List<String>.from([
+            format("{}/links/broken.ct", doc_dir),
+            "-o".to_string(),
+            site.clone(),
+        ])
+        for a in common.iter() {
+            only_args.push(a.clone())
+        }
+        let _ = doc63(carrot.as_str(), &only_args, "", &empty_envs)
+        let text = page63(site.as_str(), "index.html")
+        checker.check(
+            count63(text.as_str(), "class=\"broken-link\"") == 1,
+            format(
+                "links: the module doc marks its one broken link, got {}",
+                count63(text.as_str(), "class=\"broken-link\""),
+            ),
+        )
+        let mut broken_total: i64 = 0
+        match fs.walk(site.as_str()) {
+            Result.Ok(entries) => {
+                for entry in entries.iter() {
+                    let rel = entry.replace("\\", "/")
+                    if rel.ends_with(".html") {
+                        broken_total =
+                            broken_total +
+                            count63(read_text(format("{}/{}", site, rel).as_str()).as_str(), "class=\"broken-link\"")
+                    }
+                }
+            }
+            Result.Err(_) => {}
+        }
+        checker.check(broken_total == 6, format("links: the site marks the six broken links, got {}", broken_total))
+        checker.check(
+            text.contains("<a href=\"struct.Target.html\">Target</a>"),
+            "links: the module doc links [Target]".to_string(),
+        )
+        let good = docs_of63(page63(site.as_str(), "fn.good.html").as_str())
+        checker.check(
+            count63(good.as_str(), "<a href=\"struct.Target.html") == 6,
+            format(
+                "links: fn.good: six links to Target, got {}",
+                count63(good.as_str(), "<a href=\"struct.Target.html"),
+            ),
+        )
+        checker.check(good.contains("href=\"struct.Target.html#field.value\""), "links: a link to a field".to_string())
+        checker.check(
+            good.contains("<span class=\"external-link\">i32</span>"),
+            "links: a primitive type is not a link".to_string(),
+        )
+        checker.check(
+            good.contains("<span class=\"external-link\">List</span>"),
+            "links: a standard library type is not a link".to_string(),
+        )
+        let not_links = docs_of63(page63(site.as_str(), "fn.not_links.html").as_str())
+        checker.check(
+            not_links.contains("[ ] [1] [a b] <code>[Missing]</code> [Missing]"),
+            "links: brackets that are not links stay text".to_string(),
+        )
+        checker.check(
+            not_links.contains("<a href=\"docs/guide.md\">real file</a>"),
+            "links: a file address is an ordinary link".to_string(),
+        )
+        checker.check(
+            not_links.contains("<a href=\"https://example.org\">https://example.org</a>"),
+            "links: an autolink".to_string(),
+        )
+        let private_site = format("{}/private", work_path)
+        let mut priv_link_args = List<String>.from([
+            format("{}/links/private.ct", doc_dir),
+            "-o".to_string(),
+            private_site.clone(),
+            "--private".to_string(),
+        ])
+        for a in common.iter() {
+            priv_link_args.push(a.clone())
+        }
+        let _ = doc63(carrot.as_str(), &priv_link_args, "", &empty_envs)
+        checker.check(
+            page63(private_site.as_str(), "fn.visible.html").contains("href=\"struct.Secret.html\""),
+            "links: --private makes a link to a priv item work".to_string(),
+        )
+    }
+
+    // --- The JSON output ---
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let mut json_args = List<String>.from([geometry.clone(), "--output-format".to_string(), "json".to_string()])
+        for a in common.iter() {
+            json_args.push(a.clone())
+        }
+        let (out, err, status) = doc63(carrot.as_str(), &json_args, "", &empty_envs)
+        checker.check(
+            status == 0,
+            format("json: expected exit status 0, got {}: {}", status, head63(err.as_str(), 300)),
+        )
+        golden63(
+            &mut checker,
+            update,
+            format("{}/geometry.json", expect_dir).as_str(),
+            out.as_str(),
+            "json",
+            root.as_str(),
+        )
+        match parse_json(out.as_str()) {
+            Option.Some(data) => {
+                checker.check(
+                    json_int63(&data, "format_version") == 1
+                        && json_str63(&data, "package").as_str() == "geometry"
+                        && !json_bool63(&data, "private_items"),
+                    "json: header".to_string(),
+                )
+                let modules = json_list63(&json_get63(&data, "modules"))
+                let mut module_names = List<String>.new()
+                for module in modules.iter() {
+                    module_names.push(json_str63(&module, "name"))
+                }
+                module_names.sort()
+                checker.check(
+                    module_names.join(" ").as_str() == "collections extras geometry shapes",
+                    format("json: the modules are [{}]", module_names.join(" ")),
+                )
+                let shapes = find_module63(&modules, "shapes")
+                let shape_items = json_list63(&json_get63(&shapes, "items"))
+                let point = find_item63(&shape_items, "Point")
+                checker.check(
+                    json_str63(&point, "path").as_str() == "shapes.Point"
+                        && json_str63(&point, "kind").as_str() == "struct",
+                    "json: item path and kind".to_string(),
+                )
+                checker.check(
+                    json_str63(&point, "signature").as_str() == "struct Point: Copy, Eq, Debug",
+                    "json: item signature".to_string(),
+                )
+                let span = json_get63(&point, "span")
+                checker.check(
+                    json_str63(&span, "file").as_str() == "src/shapes.ct"
+                        && json_int63(&span, "line") == 6
+                        && json_int63(&span, "column") == 8
+                        && json_int63(&span, "end_line") == 6
+                        && json_int63(&span, "end_column") == 13,
+                    format("json: item span {}", span.show()),
+                )
+                checker.check(
+                    json_names63(&json_list63(&json_get63(&point, "fields"))).join(" ").as_str() == "x y",
+                    "json: the private field is left out".to_string(),
+                )
+                let mut op_displays = List<String>.new()
+                for op_item in json_list63(&json_get63(&point, "operators")).iter() {
+                    op_displays.push(json_str63(&op_item, "display"))
+                }
+                checker.check(op_displays.join(" ").as_str() == "a + b -a", "json: operators".to_string())
+                checker.check(
+                    json_names63(&json_list63(&json_get63(&point, "extensions"))).join(" ").as_str() == "doubled",
+                    "json: extensions".to_string(),
+                )
+                let extensions = json_list63(&json_get63(&point, "extensions"))
+                let first_ext = if extensions.is_empty() { Json.Null } else { extensions[0].clone() }
+                let origin = json_get63(&first_ext, "origin")
+                checker.check(
+                    json_str63(&origin, "module").as_str() == "shapes"
+                        && json_str63(&origin, "import").as_str() == "use shapes.doubled",
+                    "json: extension origin".to_string(),
+                )
+                let mut impl_names = List<String>.new()
+                for impl_item in json_list63(&json_get63(&point, "implementations")).iter() {
+                    impl_names.push(json_str63(&impl_item, "interface"))
+                }
+                checker.check(
+                    impl_names.join(" ").as_str() == "Copy Eq Debug Add Neg",
+                    "json: implementations".to_string(),
+                )
+                let mut reexported = List<String>.new()
+                for re_item in json_list63(&json_get63(&point, "reexported_by")).iter() {
+                    match re_item.as_str() {
+                        Option.Some(s) => reexported.push(s),
+                        Option.None => {}
+                    }
+                }
+                checker.check(reexported.join(" ").as_str() == "geometry", "json: reexported_by".to_string())
+                let error_item = find_item63(&shape_items, "GeometryError")
+                checker.check(
+                    json_str63(&error_item, "kind").as_str() == "error enum"
+                        && json_list63(&json_get63(&error_item, "variants")).len() == 2,
+                    "json: error enum and variants".to_string(),
+                )
+                let collections_module = find_module63(&modules, "collections")
+                let stack = find_item63(&json_list63(&json_get63(&collections_module, "items")), "Stack")
+                let mut method_pairs = List<String>.new()
+                for method in json_list63(&json_get63(&stack, "methods")).iter() {
+                    let instance = json_get63(&method, "instance")
+                    let instance_text = match instance.as_str() {
+                        Option.Some(s) => s,
+                        Option.None => String.new(),
+                    }
+                    method_pairs.push(format("{}|{}", json_str63(&method, "name"), instance_text))
+                }
+                checker.check(
+                    method_pairs.join(" ").as_str() == "new| push| total|Stack<i32>",
+                    "json: generic instance methods".to_string(),
+                )
+                let root_module = find_module63(&modules, "geometry")
+                let mut re_paths = List<String>.new()
+                let mut re_statuses = List<String>.new()
+                for re_item in json_list63(&json_get63(&root_module, "reexports")).iter() {
+                    re_paths.push(json_str63(&re_item, "path"))
+                    let one_status = json_str63(&re_item, "status")
+                    if !re_statuses.contains(&one_status) {
+                        re_statuses.push(one_status)
+                    }
+                }
+                checker.check(
+                    re_paths.join(" ").as_str() ==
+                        "shapes.Circle shapes.GeometryError shapes.Point shapes.Shape collections.Stack shapes",
+                    "json: re-exports".to_string(),
+                )
+                re_statuses.sort()
+                checker.check(re_statuses.join(" ").as_str() == "item module", "json: re-export targets".to_string())
+                checker.check(
+                    json_bool63(&root_module, "root") && !json_bool63(&shapes, "root"),
+                    "json: the root module".to_string(),
+                )
+                let links = json_list63(&json_get63(&root_module, "links"))
+                let mut link_pairs = List<String>.new()
+                for link in links.iter() {
+                    link_pairs.push(format("{}|{}", json_str63(&link, "target"), json_str63(&link, "status")))
+                }
+                checker.check(
+                    link_pairs.join(" ").as_str() ==
+                        "Circle|item shapes.Shape|item GeometryError|item Circle.area|item Stack|item",
+                    format("json: module links [{}]", link_pairs.join(", ")),
+                )
+                let link3 = if links.len() > 3 { links[3].clone() } else { Json.Null }
+                checker.check(
+                    json_str63(&link3, "path").as_str() == "shapes.Circle.area",
+                    "json: a resolved link's path".to_string(),
+                )
+            }
+            Option.None => { checker.problems.push("json: the output is not valid JSON".to_string()) }
+        }
+        let (again, _, _) = doc63(carrot.as_str(), &json_args, "", &empty_envs)
+        checker.check(again.as_str() == out.as_str(), "json: two runs give the same text".to_string())
+        let target = format("{}/api.json", work_path)
+        let mut target_args = List<String>.from([
+            geometry.clone(),
+            "--output-format".to_string(),
+            "json".to_string(),
+            "-o".to_string(),
+            target.clone(),
+        ])
+        for a in common.iter() {
+            target_args.push(a.clone())
+        }
+        let (stdout_text, err3, status3) = doc63(carrot.as_str(), &target_args, "", &empty_envs)
+        let _ = err3
+        checker.check(
+            status3 == 0 && stdout_text.len() == 0 && read_text(target.as_str()).as_str() == out.as_str(),
+            "json: -o writes the same text to a file".to_string(),
+        )
+        let mut priv_json_args = List<String>.from([
+            geometry.clone(),
+            "--output-format".to_string(),
+            "json".to_string(),
+            "--private".to_string(),
+        ])
+        for a in common.iter() {
+            priv_json_args.push(a.clone())
+        }
+        let (out_private, _, _) = doc63(carrot.as_str(), &priv_json_args, "", &empty_envs)
+        let private_ok = match parse_json(out_private.as_str()) {
+            Option.Some(private_data) => {
+                checker.check(json_bool63(&private_data, "private_items"), "json: --private is recorded".to_string())
+                let mut priv_names = List<String>.new()
+                for module in json_list63(&json_get63(&private_data, "modules")).iter() {
+                    for item in json_list63(&json_get63(&module, "items")).iter() {
+                        priv_names.push(json_str63(&item, "name"))
+                    }
+                }
+                checker.check(
+                    priv_names.contains(&"helper".to_string()),
+                    "json: --private includes the private function".to_string(),
+                )
+                true
+            }
+            Option.None => false,
+        }
+        let _ = private_ok
+        match parse_json(out.as_str()) {
+            Option.Some(data) => {
+                let mut default_names = List<String>.new()
+                for module in json_list63(&json_get63(&data, "modules")).iter() {
+                    for item in json_list63(&json_get63(&module, "items")).iter() {
+                        default_names.push(json_str63(&item, "name"))
+                    }
+                }
+                checker.check(
+                    !default_names.contains(&"helper".to_string()),
+                    "json: the private function is left out by default".to_string(),
+                )
+            }
+            Option.None => {}
+        }
+    }
+
+    // --- Examples (DC28) ---
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let showcase = format("{}/showcase", doc_dir)
+        let site = format("{}/site", work_path)
+        let mut ex_args = List<String>.from([showcase.clone(), "-o".to_string(), site.clone()])
+        for a in common.iter() {
+            ex_args.push(a.clone())
+        }
+        let (out, err, status) = doc63(carrot.as_str(), &ex_args, "", &empty_envs)
+        let _ = out
+        checker.check(
+            status == 0 && err.trim().as_str() == format("doc: wrote 8 files to {}", site).as_str(),
+            format("examples: site: {} {}", status, head63(err.as_str(), 300)),
+        )
+        let files = site_files63(site.as_str())
+        checker.check(
+            files.contains(&"examples.html".to_string()),
+            "examples: the site has an examples page".to_string(),
+        )
+        for relative in ["examples.html", "index.html", "search-index.js"] {
+            golden63(
+                &mut checker,
+                update,
+                format("{}/showcase/{}", expect_dir, relative).as_str(),
+                page63(site.as_str(), relative).as_str(),
+                format("examples/{}", relative).as_str(),
+                root.as_str(),
+            )
+        }
+        check_site_integrity63(&mut checker, site.as_str(), "examples", false, &List<String>.new())
+        let examples_page = page63(site.as_str(), "examples.html")
+        let mut ids = List<String>.new()
+        let mut scan_from: usize = 0
+        loop {
+            match examples_page.get(scan_from, examples_page.len()).unwrap().find_str("<h2 id=\"example-") {
+                Option.Some(off) => {
+                    let start = scan_from + off + 16
+                    match examples_page.get(start, examples_page.len()).unwrap().find('"') {
+                        Option.Some(close_off) => {
+                            ids.push(examples_page.get(start, start + close_off).unwrap().to_string())
+                            scan_from = start + close_off + 1
+                        }
+                        Option.None => break,
+                    }
+                }
+                Option.None => break,
+            }
+        }
+        checker.check(
+            ids.join(" ").as_str() == "hello quick tour",
+            format("examples: the examples are [{}]", ids.join(" ")),
+        )
+        checker.check(
+            examples_page.contains("<p>Prints a greeting.</p>"),
+            "examples: the leading comment describes an example with no README".to_string(),
+        )
+        checker.check(
+            examples_page.contains("A guided tour")
+                && examples_page.contains("This comment is not the description")
+                && count63(examples_page.as_str(), "<p>This comment is not the description") == 0,
+            "examples: a README is the description".to_string(),
+        )
+        checker.check(
+            examples_page.contains("&lt;escaped&gt;") && !examples_page.contains("<escaped>"),
+            "examples: markup in an example stays text".to_string(),
+        )
+        let main_pos = match examples_page.find_str("src/main.ct") {
+            Option.Some(v) => v as i64,
+            Option.None => -1,
+        }
+        let util_pos = match examples_page.find_str("src/util.ct") {
+            Option.Some(v) => v as i64,
+            Option.None => -1,
+        }
+        checker.check(
+            main_pos >= 0 && util_pos >= 0 && main_pos < util_pos,
+            "examples: main.ct comes first, then the other files".to_string(),
+        )
+        checker.check(
+            page63(site.as_str(), "index.html").contains("href=\"examples.html#example-tour\""),
+            "examples: the overview links to each example".to_string(),
+        )
+        checker.check(
+            page63(site.as_str(), "lib/index.html").contains("href=\"../examples.html\""),
+            "examples: the sidebar of a module page links to the page".to_string(),
+        )
+        let index_js = page63(site.as_str(), "search-index.js")
+        checker.check(
+            index_js.contains("\"k\":\"example\"") && index_js.contains("\"u\":\"examples.html#example-hello\""),
+            "examples: the search index lists them".to_string(),
+        )
+        let mut ex_json_args = List<String>.from([showcase, "--output-format".to_string(), "json".to_string()])
+        for a in common.iter() {
+            ex_json_args.push(a.clone())
+        }
+        let (out_json, _, _) = doc63(carrot.as_str(), &ex_json_args, "", &empty_envs)
+        match parse_json(out_json.as_str()) {
+            Option.Some(data) => {
+                let examples = json_list63(&json_get63(&data, "examples"))
+                checker.check(
+                    json_names63(&examples).join(" ").as_str() == "hello quick tour",
+                    "examples: json lists them".to_string(),
+                )
+                let tour = if examples.len() > 2 { examples[2].clone() } else { Json.Null }
+                let mut tour_files = List<String>.new()
+                for f in json_list63(&json_get63(&tour, "files")).iter() {
+                    tour_files.push(json_str63(&f, "path"))
+                }
+                checker.check(
+                    tour_files.join(" ").as_str() == "src/main.ct src/util.ct"
+                        && json_str63(&tour, "description").starts_with("# A guided tour"),
+                    format("examples: json files and description: [{}]", tour_files.join(" ")),
+                )
+                let (again, _, _) = doc63(carrot.as_str(), &ex_json_args, "", &empty_envs)
+                checker.check(
+                    again.as_str() == out_json.as_str(),
+                    "examples: json: two runs give the same text".to_string(),
+                )
+            }
+            Option.None => { checker.problems.push("examples: json: the output is not valid JSON".to_string()) }
+        }
+        let geometry_site = format("{}/geometry", work_path)
+        let mut geom_args = List<String>.from([geometry.clone(), "-o".to_string(), geometry_site.clone()])
+        for a in common.iter() {
+            geom_args.push(a.clone())
+        }
+        let _ = doc63(carrot.as_str(), &geom_args, "", &empty_envs)
+        checker.check(
+            !site_files63(geometry_site.as_str()).contains(&"examples.html".to_string()),
+            "examples: no examples directory, no page".to_string(),
+        )
+        checker.check(
+            !page63(geometry_site.as_str(), "index.html").contains("id=\"examples\""),
+            "examples: no examples directory, no overview section".to_string(),
+        )
+        let mut geom_json_args = List<String>.from(
+            [geometry.clone(), "--output-format".to_string(), "json".to_string()],
+        )
+        for a in common.iter() {
+            geom_json_args.push(a.clone())
+        }
+        let (geom_json, _, _) = doc63(carrot.as_str(), &geom_json_args, "", &empty_envs)
+        checker.check(
+            geom_json.contains("\"examples\": []"),
+            "examples: json has an empty list without them".to_string(),
+        )
+    }
+
+    // --- Coverage and the lint ---
+    {
+        let mut cov_args = List<String>.from([geometry.clone(), "--coverage".to_string()])
+        for a in common.iter() {
+            cov_args.push(a.clone())
+        }
+        let (out, err, status) = doc63(carrot.as_str(), &cov_args, "", &empty_envs)
+        checker.check(
+            status == 0,
+            format("coverage: expected exit status 0, got {}: {}", status, head63(err.as_str(), 300)),
+        )
+        golden63(
+            &mut checker,
+            update,
+            format("{}/coverage.txt", expect_dir).as_str(),
+            out.as_str(),
+            "coverage",
+            root.as_str(),
+        )
+        let mut coverage_missing = List<String>.new()
+        for line in text_lines(out.as_str()).iter() {
+            if line.starts_with("  ") && !line.starts_with("   ") {
+                let rest = line.get(2, line.len()).unwrap().to_string()
+                match rest.find(':') {
+                    Option.Some(ci) => {
+                        let path_part = rest.get(0, ci).unwrap().to_string()
+                        let after = rest.get(ci + 1, rest.len()).unwrap().to_string()
+                        let mut digits_end: usize = 0
+                        let ab = after.as_bytes()
+                        while digits_end < ab.len() && ab[digits_end] >= 48 && ab[digits_end] <= 57 {
+                            digits_end = digits_end + 1
+                        }
+                        if digits_end > 0
+                            && after.get(digits_end, after.len()).unwrap().starts_with("  ")
+                            && !path_part.contains(" ") {
+                            let mut ln: i64 = 0
+                            let mut di: usize = 0
+                            while di < digits_end {
+                                ln = ln * 10 + (ab[di] as i64) - 48
+                                di = di + 1
+                            }
+                            coverage_missing.push(format("{}:{}", base_name(path_part.as_str()), pad8_63(ln)))
+                        }
+                    }
+                    Option.None => {}
+                }
+            }
+        }
+        coverage_missing.sort()
+        let lint_result = run_command(
+            carrot.as_str(),
+            &List<String>.from([
+                "lint".to_string(),
+                geometry.clone(),
+                "-A".to_string(),
+                "all".to_string(),
+                "-W".to_string(),
+                "missing_docs".to_string(),
+                "--no-color".to_string(),
+                "--diagnostic-format=short".to_string(),
+            ]),
+            "",
+            &empty_envs,
+            "",
+            1800,
+        )
+        let lint_text = format("{}{}", strip_cr(lint_result.stdout.as_str()), strip_cr(lint_result.stderr.as_str()))
+        let mut lint_missing = List<String>.new()
+        for line in text_lines(lint_text.as_str()).iter() {
+            match parse_diag63(line.as_str(), "warning", "L") {
+                Option.Some((path, line_no, code)) => {
+                    if code.as_str() == "L0017" {
+                        lint_missing.push(format("{}:{}", base_name(path.as_str()), pad8_63(line_no)))
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        lint_missing.sort()
+        checker.check(
+            !lint_missing.is_empty() && same_list63(&lint_missing, &coverage_missing),
+            format(
+                "coverage: the lint and the report list different items\n  lint     [{}]\n  coverage [{}]",
+                lint_missing.join(", "),
+                coverage_missing.join(", "),
+            ),
+        )
+        let mut cov2_args = List<String>.from([format("{}/links/broken.ct", doc_dir), "--coverage".to_string()])
+        for a in common.iter() {
+            cov2_args.push(a.clone())
+        }
+        let (out2, _, _) = doc63(carrot.as_str(), &cov2_args, "", &empty_envs)
+        checker.check(!out2.contains("main"), "coverage: `main` is not a public item to document".to_string())
+        checker.check(
+            out2.contains("broken  7/7 (100%)"),
+            format("coverage: a one-file target's module is the package: {}", head63(out2.as_str(), 300)),
+        )
+    }
+
+    // --- The standard library (DC24) ---
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let site = format("{}/site", work_path)
+        let mut std_args = List<String>.from(["--std".to_string(), "-o".to_string(), site.clone()])
+        for a in common.iter() {
+            std_args.push(a.clone())
+        }
+        let (out, err, status) = doc63(carrot.as_str(), &std_args, "", &empty_envs)
+        checker.check(status == 0, format("std: expected exit status 0, got {}: {}", status, head63(err.as_str(), 400)))
+        checker.check(
+            !err.contains("warning") && !err.contains("error"),
+            format("std: the standard library has no doc diagnostics: {}", head63(err.as_str(), 400)),
+        )
+        checker.check(
+            out.len() == 0,
+            format(
+                "std: nothing goes to standard output, got {}",
+                out.get(0, if out.len() > 100 { 100 } else { out.len() }).unwrap(),
+            ),
+        )
+        let files = site_files63(site.as_str())
+        checker.check(
+            err.contains(format("doc: wrote {} files to", files.len()).as_str()),
+            format("std: unexpected summary: {}", head63(err.as_str(), 300)),
+        )
+        let overview = page63(site.as_str(), "index.html")
+        checker.check(
+            overview.contains("<h1>Package <span class=\"name\">std</span></h1>"),
+            "std: the overview names the package `std`".to_string(),
+        )
+        for module in ["iter", "fs", "io", "list", "deque"] {
+            checker.check(
+                overview.contains(format("href=\"{}/index.html\"", module).as_str()),
+                format("std: the overview lists the module `{}`", module),
+            )
+            checker.check(
+                files.contains(&format("{}/index.html", module)),
+                format("std: the module page {}/index.html is written", module),
+            )
+        }
+        checker.check(
+            files.contains(&"deque/struct.Deque.html".to_string())
+                && files.contains(&"iter/interface.Iterator.html".to_string()),
+            "std: item pages are written".to_string(),
+        )
+        let deque = page63(site.as_str(), "deque/struct.Deque.html")
+        checker.check(
+            deque.contains("<h1>") && deque.contains("Deque") && deque.contains("id=\"method.push_back\""),
+            "std: the Deque page lists its methods".to_string(),
+        )
+        let list_page = page63(site.as_str(), "list/struct.List.html")
+        for impl_name in ["Iterable&lt;T&gt;", "Iterable&lt;&amp;T&gt;", "FromIterator&lt;T&gt;"] {
+            checker.check(
+                list_page.contains(format("id=\"impl.{}\"", impl_name).as_str()),
+                format("std: the List page lists `{}`", impl_name),
+            )
+        }
+        let map_page = page63(site.as_str(), "map/struct.Map.html")
+        for impl_name2 in ["Iterable&lt;(&amp;K, &amp;V)&gt;", "FromIterator&lt;(K, V)&gt;"] {
+            checker.check(
+                map_page.contains(format("id=\"impl.{}\"", impl_name2).as_str()),
+                format("std: the Map page lists `{}`", impl_name2),
+            )
+        }
+        let iterator_page = page63(site.as_str(), "iter/interface.Iterator.html")
+        checker.check(
+            iterator_page.contains("id=\"method.peekable\"") && iterator_page.contains("peekable(self)"),
+            "std: `peekable` is on the Iterator page".to_string(),
+        )
+        let std_index = page63(site.as_str(), "search-index.js")
+        checker.check(
+            std_index.contains("\"u\":\"fs/index.html\"") && std_index.contains("\"n\":\"peekable\""),
+            "std: the search index names the modules and methods".to_string(),
+        )
+        check_site_integrity63(&mut checker, site.as_str(), "std site", true, &List<String>.new())
+        let mut strict_args = List<String>.from(
+            ["--std".to_string(), "-o".to_string(), format("{}/strict", work_path), "--deny-warnings".to_string()],
+        )
+        for a in common.iter() {
+            strict_args.push(a.clone())
+        }
+        let (out_strict, err_strict, status_strict) = doc63(carrot.as_str(), &strict_args, "", &empty_envs)
+        let _ = out_strict
+        checker.check(
+            status_strict == 0,
+            format("std: --deny-warnings passes: {} {}", status_strict, head63(err_strict.as_str(), 300)),
+        )
+        let mut std_json_args = List<String>.from(
+            ["--std".to_string(), "--output-format".to_string(), "json".to_string()],
+        )
+        for a in common.iter() {
+            std_json_args.push(a.clone())
+        }
+        let (out_json, err_json, status_json) = doc63(carrot.as_str(), &std_json_args, "", &empty_envs)
+        checker.check(
+            status_json == 0,
+            format("std json: expected exit status 0, got {}: {}", status_json, head63(err_json.as_str(), 300)),
+        )
+        match parse_json(out_json.as_str()) {
+            Option.Some(data) => {
+                checker.check(
+                    json_str63(&data, "package").as_str() == "std" && json_int63(&data, "format_version") == 1,
+                    format("std json: header {}", json_str63(&data, "package")),
+                )
+                let modules = json_list63(&json_get63(&data, "modules"))
+                let mut module_names = List<String>.new()
+                for module in modules.iter() {
+                    module_names.push(json_str63(&module, "name"))
+                }
+                let mut superset_ok = true
+                for needed in ["iter", "fs", "io", "list", "deque"] {
+                    if !module_names.contains(&needed.to_string()) {
+                        superset_ok = false
+                    }
+                }
+                module_names.sort()
+                checker.check(superset_ok, format("std json: the modules are [{}]", module_names.join(" ")))
+                let iter_module = find_module63(&modules, "iter")
+                checker.check(
+                    json_str63(&iter_module, "file").as_str() == "src/iter.ct",
+                    format("std json: the module's file is {}", json_str63(&iter_module, "file")),
+                )
+                let mut roots = List<String>.new()
+                for module in modules.iter() {
+                    if json_bool63(&module, "root") {
+                        roots.push(json_str63(&module, "name"))
+                    }
+                }
+                checker.check(
+                    roots.is_empty() && !module_names.contains(&"std".to_string()),
+                    format("std json: no root module, got [{}]", roots.join(" ")),
+                )
+                let iterator_item = find_item63(&json_list63(&json_get63(&iter_module, "items")), "Iterator")
+                checker.check(
+                    json_names63(&json_list63(&json_get63(&iterator_item, "methods"))).contains(
+                        &"peekable".to_string(),
+                    ),
+                    "std json: `peekable` is a method of Iterator".to_string(),
+                )
+            }
+            Option.None => { checker.problems.push("std json: the output is not valid JSON".to_string()) }
+        }
+        let mut std_cov_args = List<String>.from(["--std".to_string(), "--coverage".to_string()])
+        for a in common.iter() {
+            std_cov_args.push(a.clone())
+        }
+        let (out_cov, err_cov, status_cov) = doc63(carrot.as_str(), &std_cov_args, "", &empty_envs)
+        checker.check(
+            status_cov == 0 && out_cov.contains("documentation coverage of std"),
+            format("std coverage: {} {} {}", status_cov, head63(out_cov.as_str(), 200), head63(err_cov.as_str(), 200)),
+        )
+        let mut std_default_args = List<String>.from(["--std".to_string()])
+        for a in common.iter() {
+            std_default_args.push(a.clone())
+        }
+        let (out_def, err_def, status_def) = doc63(carrot.as_str(), &std_default_args, work_path.as_str(), &empty_envs)
+        let _ = out_def
+        checker.check(
+            status_def == 0 && is_file(format("{}/target/doc/std/index.html", work_path).as_str()),
+            format("std: default location: {} {}", status_def, head63(err_def.as_str(), 200)),
+        )
+    }
+
+    // --- Markup stays text ---
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let site = format("{}/site", work_path)
+        let mut esc_args = List<String>.from([format("{}/safety/escape.ct", doc_dir), "-o".to_string(), site.clone()])
+        for a in common.iter() {
+            esc_args.push(a.clone())
+        }
+        let (out, err, status) = doc63(carrot.as_str(), &esc_args, "", &empty_envs)
+        let _ = out
+        checker.check(
+            status == 0,
+            format("escape: expected exit status 0, got {}: {}", status, head63(err.as_str(), 300)),
+        )
+        let text = page63(site.as_str(), "fn.hostile.html")
+        checker.check(
+            text.contains("&lt;script&gt;alert(1)&lt;/script&gt;") && !text.contains("<script>alert"),
+            "escape: a script tag in a doc comment is text".to_string(),
+        )
+        // Python: "javascript:" not in text.replace("&lt;", "<").split("<a ")[0] or 'href="javascript:' not in text
+        let unescaped = text.replace("&lt;", "<")
+        let before_link = match unescaped.find_str("<a ") {
+            Option.Some(at) => unescaped.get(0, at).unwrap().to_string(),
+            Option.None => format("{}", unescaped),
+        }
+        checker.check(
+            !before_link.contains("javascript:") || !text.contains("href=\"javascript:"),
+            "escape: no javascript: address".to_string(),
+        )
+        checker.check(!text.contains("href=\"javascript:"), "escape: a javascript: link is dropped".to_string())
+        checker.check(!text.contains("<img"), "escape: an HTML tag in a doc comment is text".to_string())
+        checker.check(
+            text.contains("href=\"https://example.org/a?b=1&amp;c=2\""),
+            "escape: an ordinary link keeps its address, escaped".to_string(),
+        )
+        checker.check(
+            text.contains("&lt;b&gt;not bold&lt;/b&gt; &amp; more"),
+            "escape: code block text is escaped".to_string(),
+        )
+        check_site_integrity63(&mut checker, site.as_str(), "escape site", true, &List<String>.new())
+    }
+
+    // --- The output directory ---
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let unrelated = format("{}/unrelated", work_path)
+        let _ = fs.create_dir_all(unrelated.as_str())
+        write_text(format("{}/index.html", unrelated).as_str(), "mine\n")
+        let mut unrel_args = List<String>.from([geometry.clone(), "-o".to_string(), unrelated.clone()])
+        for a in common.iter() {
+            unrel_args.push(a.clone())
+        }
+        let (out, err, status) = doc63(carrot.as_str(), &unrel_args, "", &empty_envs)
+        let _ = out
+        checker.check(
+            status == 2 && err.contains("not empty"),
+            format("output: a directory that holds other files is refused: {} {}", status, head63(err.as_str(), 200)),
+        )
+        checker.check(
+            read_text(format("{}/index.html", unrelated).as_str()).as_str() == "mine\n",
+            "output: the refused directory is unchanged".to_string(),
+        )
+        let package = format("{}/pkg", work_path)
+        copy_all(geometry.as_str(), package.as_str())
+        let site = format("{}/site", work_path)
+        let _ = fs.create_dir_all(site.as_str())
+        let mut pkg_args = List<String>.from([package.clone(), "-o".to_string(), site.clone()])
+        for a in common.iter() {
+            pkg_args.push(a.clone())
+        }
+        let (out2, err2, status2) = doc63(carrot.as_str(), &pkg_args, "", &empty_envs)
+        let _ = out2
+        checker.check(
+            status2 == 0,
+            format("output: an empty directory is used: {} {}", status2, head63(err2.as_str(), 200)),
+        )
+        checker.check(is_file(format("{}/lib/fn.undocumented.html", site).as_str()), "output: first run".to_string())
+        let source = format("{}/src/lib.ct", package)
+        let source_text = read_text(source.as_str()).replace("fn undocumented() {{}}\n", "")
+        write_text(source.as_str(), source_text.as_str())
+        let (out3, err3, status3) = doc63(carrot.as_str(), &pkg_args, "", &empty_envs)
+        let _ = out3
+        checker.check(status3 == 0, format("output: second run: {} {}", status3, head63(err3.as_str(), 200)))
+        checker.check(
+            !is_file(format("{}/lib/fn.undocumented.html", site).as_str()),
+            "output: the page of a removed item is removed".to_string(),
+        )
+        checker.check(
+            is_file(format("{}/lib/fn.distance_squared.html", site).as_str()),
+            "output: the other pages remain".to_string(),
+        )
+        check_site_integrity63(&mut checker, site.as_str(), "second run", false, &List<String>.new())
+        let mut pkg_default_args = List<String>.from([package.clone()])
+        for a in common.iter() {
+            pkg_default_args.push(a.clone())
+        }
+        let (out4, err4, status4) = doc63(carrot.as_str(), &pkg_default_args, "", &empty_envs)
+        let _ = out4
+        checker.check(
+            status4 == 0 && is_file(format("{}/target/doc/index.html", package).as_str()),
+            format("output: default location: {} {}", status4, head63(err4.as_str(), 200)),
+        )
+        let single = format("{}/single", work_path)
+        let _ = fs.create_dir_all(single.as_str())
+        let single_file = format("{}/broken.ct", single)
+        write_bytes_copy63(format("{}/links/broken.ct", doc_dir).as_str(), single_file.as_str())
+        let mut single_args = List<String>.from([single_file])
+        for a in common.iter() {
+            single_args.push(a.clone())
+        }
+        let (out5, err5, status5) = doc63(carrot.as_str(), &single_args, "", &empty_envs)
+        let _ = out5
+        checker.check(
+            status5 == 0 && is_file(format("{}/target/doc/index.html", single).as_str()),
+            format("output: a single file's default location: {} {}", status5, head63(err5.as_str(), 200)),
+        )
+        let single_index = page63(format("{}/target/doc", single).as_str(), "index.html")
+        checker.check(
+            single_index.contains("<h1><span class=\"kind\">package</span>"),
+            "output: a one-file target's page is the overview".to_string(),
+        )
+    }
+
+    // --- Serving (DC26, DC27) ---
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let site = format("{}/site", work_path)
+        let mut serve_args = List<String>.from(
+            [geometry.clone(), "-o".to_string(), site.clone(), "--serve".to_string()],
+        )
+        for a in common.iter() {
+            serve_args.push(a.clone())
+        }
+        let (ok, served, base, port, printed, proc_opt) = serve63(carrot.as_str(), "doc", &serve_args, "", &empty_envs)
+        let serve_ok = checker_bump_check63(
+            &mut checker,
+            ok,
+            format("serve: the address was never printed: {}", last_lines63(&printed, 5)),
+        )
+        if serve_ok {
+            let mut proc = match proc_opt {
+                Option.Some(p) => p,
+                Option.None => ServeProc63 {
+                    pid: 0,
+                    child: dummy_child63(),
+                    ch: Channel.unbounded(),
+                    buffer: String.new(),
+                    handles: List<Thread<()>>.new(),
+                },
+            }
+            let mut wrote_first = false
+            for line in printed.iter() {
+                if line.contains("doc: wrote") {
+                    wrote_first = true
+                }
+            }
+            checker.check(wrote_first, format("serve: the site is written first: [{}]", printed.join(", ")))
+            checker.check(
+                resolve63(served.as_str()).as_str() == resolve63(site.as_str()).as_str(),
+                format("serve: serves {}, expected {}", served, resolve63(site.as_str())),
+            )
+            checker.check(port != 0, "serve: a free port is chosen".to_string())
+            check_served63(&mut checker, base.as_str(), site.as_str(), "serve")
+            let mut module_name = String.new()
+            match fs.read_dir(site.as_str()) {
+                Result.Ok(names) => {
+                    let mut dir_names = List<String>.new()
+                    for name in names.iter() {
+                        let candidate = format("{}/{}", site, name)
+                        if is_dir(candidate.as_str()) && is_file(format("{}/index.html", candidate).as_str()) {
+                            dir_names.push(name.clone())
+                        }
+                    }
+                    dir_names.sort()
+                    if !dir_names.is_empty() {
+                        module_name = dir_names[0].clone()
+                    }
+                }
+                Result.Err(_) => {}
+            }
+            let redirect = fetch63(format("{}{}", base, module_name).as_str(), "GET")
+            checker.check(
+                redirect.status == 301 && redirect.location.as_str() == format("/{}/", module_name).as_str(),
+                format("serve: /{} redirects: {}", module_name, redirect.status),
+            )
+            let module_page = fetch63(format("{}{}/", base, module_name).as_str(), "GET")
+            checker.check(
+                module_page.status == 200
+                    && bytes_eq63(
+                        &module_page.body,
+                        &read_bytes(format("{}/{}/index.html", site, module_name).as_str()),
+                    ),
+                format("serve: /{}/: {}", module_name, module_page.status),
+            )
+            stop_serve63(&mut proc)
+            let mut again_args = List<String>.from([
+                geometry.clone(),
+                "-o".to_string(),
+                site,
+                "--serve".to_string(),
+                "--port".to_string(),
+                format("{}", port),
+            ])
+            for a in common.iter() {
+                again_args.push(a.clone())
+            }
+            let (ok2, _, base2, port2, printed2, proc2) = serve63(carrot.as_str(), "doc", &again_args, "", &empty_envs)
+            let _ = base2
+            let again_ok = checker_bump_check63(
+                &mut checker,
+                ok2 && port2 == port,
+                format("serve: --port {} is used: {}", port, last_lines63(&printed2, 3)),
+            )
+            if again_ok {
+                let mut proc2 = match proc2 {
+                    Option.Some(p) => p,
+                    Option.None => ServeProc63 {
+                        pid: 0,
+                        child: dummy_child63(),
+                        ch: Channel.unbounded(),
+                        buffer: String.new(),
+                        handles: List<Thread<()>>.new(),
+                    },
+                }
+                let mut taken_args = List<String>.from([
+                    geometry,
+                    "-o".to_string(),
+                    format("{}/other", work_path),
+                    "--serve".to_string(),
+                    "--port".to_string(),
+                    format("{}", port),
+                ])
+                for a in common.iter() {
+                    taken_args.push(a.clone())
+                }
+                let mut taken_full = List<String>.from(["doc".to_string()])
+                for a in taken_args.iter() {
+                    taken_full.push(a.clone())
+                }
+                let taken = run_command(carrot.as_str(), &taken_full, "", &empty_envs, "", 300)
+                let taken_err = strip_cr(taken.stderr.as_str())
+                checker.check(
+                    taken.code == Option.Some(1)
+                        && taken_err.contains(format("cannot listen on 127.0.0.1:{}", port).as_str()),
+                    format(
+                        "serve: a taken port: {} {}",
+                        status63(taken.code),
+                        head63(
+                            taken_err
+                                .get(if taken_err.len() > 300 { taken_err.len() - 300 } else { 0 }, taken_err.len())
+                                .unwrap(),
+                            300,
+                        ),
+                    ),
+                )
+                stop_serve63(&mut proc2)
+            }
+        }
+        // `carrot std`: the standard library, under CARROT_HOME rather than the working directory.
+        let home = format("{}/home", work_path)
+        let std_envs = List<String>.from([format("CARROT_HOME={}", home)])
+        let (ok_std, served_std, base_std, port_std, printed_std, proc_std) = serve63(
+            carrot.as_str(),
+            "std",
+            &List<String>.new(),
+            work_path.as_str(),
+            &std_envs,
+        )
+        let _ = port_std
+        let std_ok = checker_bump_check63(
+            &mut checker,
+            ok_std,
+            format("std: the address was never printed: {}", last_lines63(&printed_std, 5)),
+        )
+        if std_ok {
+            let mut proc_std = match proc_std {
+                Option.Some(p) => p,
+                Option.None => ServeProc63 {
+                    pid: 0,
+                    child: dummy_child63(),
+                    ch: Channel.unbounded(),
+                    buffer: String.new(),
+                    handles: List<Thread<()>>.new(),
+                },
+            }
+            let cache_doc = resolve63(format("{}/cache/doc", home).as_str())
+            checker.check(
+                resolve63(served_std.as_str()).starts_with(format("{}/", cache_doc).as_str()),
+                format("std: serves {}, expected under CARROT_HOME", served_std),
+            )
+            checker.check(
+                !is_dir(format("{}/target", work_path).as_str()),
+                "std: nothing is written to the working directory".to_string(),
+            )
+            check_served63(&mut checker, base_std.as_str(), served_std.as_str(), "std")
+            let deque_fetch = fetch63(format("{}deque/struct.Deque.html", base_std).as_str(), "GET")
+            checker.check(
+                deque_fetch.status == 200
+                    && String.from_utf8_lossy(deque_fetch.body.as_slice()).contains("id=\"method.push_back\""),
+                format("std: the Deque page is served: {}", deque_fetch.status),
+            )
+            stop_serve63(&mut proc_std)
+        }
+        for (label, std_cli_args) in [
+            ("a target", List<String>.from(["src".to_string()])),
+            ("an unknown option", List<String>.from(["--private".to_string()])),
+            ("a bad port", List<String>.from(["--port".to_string(), "x".to_string()])),
+        ] {
+            let mut full = List<String>.from(["std".to_string()])
+            for a in std_cli_args.iter() {
+                full.push(a.clone())
+            }
+            let result = run_command(carrot.as_str(), &full, work_path.as_str(), &std_envs, "", 1800)
+            let err_text = strip_cr(result.stderr.as_str())
+            checker.check(
+                result.code == Option.Some(2) && err_text.contains("usage: carrot std"),
+                format("std cli: {}: {} {}", label, status63(result.code), head63(err_text.as_str(), 300)),
+            )
+        }
+    }
+
+    println("Checked {} items.", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+fn write_bytes_copy63(from: str, to: str) {
+    let data = read_bytes(from)
+    let _ = fs.create_dir_all(parent_of63(to).as_str())
+    let _ = fs.write(to, data.as_slice())
+}
+
+fn parent_of63(path: str): String {
+    match path.rfind('/') {
+        Option.Some(at) => path.get(0, at).unwrap().to_string(),
+        Option.None => String.new(),
+    }
+}
+
+fn dummy_child63(): Child {
+    // Only used when serve63 reported success without a process, which cannot happen; spawn `true`-like
+    // no-op through the shell is platform-specific, so panic would hide a bug -- instead reuse a harmless
+    // exited child by spawning the compiler with --version is wasteful. This path is unreachable.
+    panic("unreachable: serve63 success without a process")
+}

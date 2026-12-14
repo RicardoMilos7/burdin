@@ -2,7 +2,7 @@
 
 Milestone 23 settles where a container's memory comes from, what an allocator parameter is, how a container
 stores one, and what `Shared<T>` means. This page is the exact behavior; the tests are `tests/m23_allocators/` (the programs moved into `unit/src/` as `test` items),
-the leak fixture is `tests/runner/leaks/`, and the runtime side is checked by `tests/check_test_runner.py`. Rule
+the leak fixture is `tests/runner/leaks/`, and the runtime side is checked by `carrot_test_driver check_test_runner`. Rule
 IDs are AL1-AL10.
 
 ```
@@ -232,7 +232,7 @@ expression that allocated the block, recorded by the compiler; a block allocated
 summed. A test that already failed keeps its own verdict and is not leak-checked, and a leak does not abort the
 run: the remaining tests still execute. Each test runs in its own process, so one test's allocations cannot be
 reported as a later test's leak. The leak report is `leak_detection.ct` in `tests/m23_allocators/` and the
-`tests/runner/leaks/` fixture; `tests/check_test_runner.py` checks the exact report. A use-after-free is still
+`tests/runner/leaks/` fixture; `carrot_test_driver check_test_runner` checks the exact report. A use-after-free is still
 not detected, and an allocator that bypasses the compiler's primitives is outside the check.
 
 The checking allocator also counts. `__alloc_count(): u64` is the number of blocks it has handed out since the
@@ -310,7 +310,7 @@ to standard error when the program exits:
 stacks format (`frame1;frame2;... (<site>) <bytes>`) read by flame-graph viewers such as `flamegraph.pl`, `inferno`,
 and `speedscope`.
 
-Tests: `tests/profile_alloc/known_sites.ct` and `tests/check_profile_alloc.py`.
+Tests: `tests/profile_alloc/known_sites.ct` and `carrot_test_driver check_profile_alloc`.
 
 ## The error codes
 

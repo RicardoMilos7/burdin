@@ -3,7 +3,7 @@
 This file is the behavior of `carrot bench`, of the `bench` items it measures, and of the `black_box` hint
 (`spec/grammar.md`, `BenchItem`; `spec/stdlib.md`, "The optimizer barrier"). See the
 [README command overview](../README.md#everyday-commands). The black-box checks are in
-[`tests/check_bench.py`](../tests/check_bench.py) with the conformance tests in [`tests/s3_bench`](../tests/s3_bench)
+`carrot_test_driver check_bench` with the conformance tests in [`tests/s3_bench`](../tests/s3_bench)
 and the Rust unit tests in `crates/carrot_driver/src/bench_runner.rs`.
 
 ## Bench items
@@ -172,16 +172,16 @@ bench binaries and nothing else.
 | `bench` items parse, stay contextual, and survive recovery | unit tests in `crates/carrot_syntax/src/parser/mod.rs` |
 | A normal build strips bench items | `tests/s3_bench/stripped_from_build.ct` |
 | A body error is reported by `carrot bench` only | `tests/s3_bench/body_checks.ct` (`//@ bench-compile-fail`) |
-| Benches are measured, and a summary is printed | `tests/s3_bench/measures_two.ct`, `tests/s3_bench/fails.ct` (`//@ carrot-bench`), `tests/check_bench.py` |
+| Benches are measured, and a summary is printed | `tests/s3_bench/measures_two.ct`, `tests/s3_bench/fails.ct` (`//@ carrot-bench`), `carrot_test_driver check_bench` |
 | `black_box` is the identity, on any first-class type | `tests/s3_bench/black_box_is_identity.ct` |
 | `black_box` rejects views (E0120) | `tests/s3_bench/black_box_view_rejected.ct` |
 | A bench body's syntax mistake is a syntax error (E0001) | `tests/s3_bench/bench_attrs.ct` |
 | Statistics, the result line, and comparisons | unit tests in `crates/carrot_driver/src/bench_runner.rs` |
-| The harness protocol: warmup, calibration, samples | `tests/check_bench.py` (a bench's samples take about `--sample-time`) |
-| The human report, `--list`, `--format json` | `tests/check_bench.py` |
-| Filters, `--exact`, `--skip`, the filtered-out count | `tests/check_bench.py` |
-| `-p`, `--workspace`, dependency benches | `tests/check_bench.py` |
-| Failure: a panicking bench, a timeout, a compile error | `tests/check_bench.py` |
-| Baselines: save, compare, regression, missing, versions | `tests/check_bench.py`, unit tests in `bench_runner.rs` |
-| `--profile-time` | `tests/check_bench.py` |
-| `carrot fmt` lays out bench items | `tests/fmt/exprs` (golden), `tests/check_fmt.py` |
+| The harness protocol: warmup, calibration, samples | `carrot_test_driver check_bench` (a bench's samples take about `--sample-time`) |
+| The human report, `--list`, `--format json` | `carrot_test_driver check_bench` |
+| Filters, `--exact`, `--skip`, the filtered-out count | `carrot_test_driver check_bench` |
+| `-p`, `--workspace`, dependency benches | `carrot_test_driver check_bench` |
+| Failure: a panicking bench, a timeout, a compile error | `carrot_test_driver check_bench` |
+| Baselines: save, compare, regression, missing, versions | `carrot_test_driver check_bench`, unit tests in `bench_runner.rs` |
+| `--profile-time` | `carrot_test_driver check_bench` |
+| `carrot fmt` lays out bench items | `tests/fmt/exprs` (golden), `carrot_test_driver check_fmt` |

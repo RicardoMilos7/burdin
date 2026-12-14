@@ -1,0 +1,889 @@
+use std.fs
+use std.process
+
+// Driver checks, batch (issue #1446): target.
+
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    head_text,
+    is_file,
+    read_bytes,
+    read_text,
+    repo_root,
+    run_command,
+    run_command_r,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    write_bytes,
+    write_text,
+}
+
+fn carrot_or_exit43(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code43(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn out43(result: &ProcOut): String {
+    strip_cr(result.stdout.as_str())
+}
+
+fn err43(result: &ProcOut): String {
+    strip_cr(result.stderr.as_str())
+}
+
+fn tg_program(text: str): String {
+    format("fn main() {{\n    println(\"{}\")\n}}\n", text)
+}
+
+fn tg_make_package(work: str, name: str, source: str, manifest_extra: str): String {
+    let package = format("{}/{}", work, name)
+    write_text(
+        format("{}/carrot.toml", package).as_str(),
+        format("[package]\nname = \"{}\"\nversion = \"0.1.0\"\n{}", name, manifest_extra).as_str(),
+    )
+    write_text(format("{}/src/main.ct", package).as_str(), source)
+    package
+}
+
+fn tg_bin_dir(package: str, profile: str, kind: str): String {
+    format("{}/target/carrot/{}/{}", package, profile, kind)
+}
+
+fn tg_cached_exe(package: str, name: str, profile: str, kind: str): String {
+    let dir = tg_bin_dir(package, profile, kind)
+    let plain = format("{}/{}", dir, name)
+    if is_file(plain.as_str()) {
+        return plain
+    }
+    let with_exe = format("{}.exe", plain)
+    if is_file(with_exe.as_str()) {
+        return with_exe
+    }
+    plain
+}
+
+fn tg_output_exe(directory: str, name: str): String {
+    let plain = format("{}/{}", directory, name)
+    if is_file(plain.as_str()) {
+        return plain
+    }
+    let with_exe = format("{}.exe", plain)
+    if is_file(with_exe.as_str()) {
+        return with_exe
+    }
+    plain
+}
+
+fn tg_fingerprint(package: str, name: str, profile: str, kind: str): String {
+    format("{}/{}.fingerprint", tg_bin_dir(package, profile, kind), name)
+}
+
+fn tg_run_output(path: str): String {
+    if !is_file(path) {
+        return "<missing>".to_string()
+    }
+    let ran = run_command(path, &List<String>.new(), "", &List<String>.new(), "", 1800)
+    out43(&ran)
+}
+
+fn tg_staged_leftovers(package: str): List<String> {
+    let mut out_list = List<String>.new()
+    let dir = tg_bin_dir(package, "debug", "bin")
+    match fs.read_dir(dir.as_str()) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let name = entry.replace("\\", "/")
+                if name.contains(".staging-") {
+                    out_list.push(name)
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    out_list.sort()
+    out_list
+}
+
+fn tg_modified(path: str): i64 {
+    match fs.metadata(path) {
+        Result.Ok(m) => m.modified,
+        Result.Err(_) => -1,
+    }
+}
+
+struct TgObject {
+    name: String,
+    modified: i64,
+    bytes: List<u8>,
+}
+
+fn tg_objects_of(package: str, profile: str, kind: str): List<TgObject> {
+    let mut out_list = List<TgObject>.new()
+    let dir = format("{}/target/carrot/{}/objects/{}", package, profile, kind)
+    match fs.read_dir(dir.as_str()) {
+        Result.Ok(entries) => {
+            let mut names = List<String>.new()
+            for entry in entries.iter() {
+                names.push(entry.replace("\\", "/"))
+            }
+            names.sort()
+            for name in names.iter() {
+                let full = format("{}/{}", dir, name)
+                if is_file(full.as_str()) {
+                    out_list.push(
+                        TgObject {
+                            name: name.clone(),
+                            modified: tg_modified(full.as_str()),
+                            bytes: read_bytes(full.as_str()),
+                        },
+                    )
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    out_list
+}
+
+fn tg_objects_equal(a: &List<TgObject>, b: &List<TgObject>): bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for x in a.iter() {
+        let mut found = false
+        for y in b.iter() {
+            if y.name.as_str() == x.name.as_str() && y.modified == x.modified && y.bytes == x.bytes {
+                found = true
+            }
+        }
+        if !found {
+            return false
+        }
+    }
+    true
+}
+
+fn tg_many_functions(tag: str, comment: str): String {
+    let mut parts = String.new()
+    let mut i: i64 = 0
+    while i < 12 {
+        parts.push_str(
+            format(
+                "fn f{}(n: i64): i64 {{\n    let mut total = n\n    for _ in 0..{} {{\n        total = total + n * {}\n    }}\n    total\n}}\n\n",
+                i,
+                i + 3,
+                i + 1,
+            ).as_str(),
+        )
+        i = i + 1
+    }
+    let mut calls = String.new()
+    let mut ci: i64 = 0
+    while ci < 12 {
+        calls.push_str(format("    println(\"{{f{}({})}}\")\n", ci, ci).as_str())
+        ci = ci + 1
+    }
+    format("{}fn main() {{\n    println(\"{}\")\n{}}}\n{}", parts, tag, calls, comment)
+}
+
+/// `check_target` (issue #353): the artifact cache layout, hits, invalidation, and the object cache.
+fn check_target(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit43(root.as_str())
+    let mut checker = Checker.new()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let home = format("{}/home", work_path)
+    let carrot_run = |args: &List<String>, cwd: &String, broken: bool| {
+        let mut envs = List<String>.from([format("CARROT_HOME={}", home)])
+        if broken {
+            envs.push("CARROT_CC=/definitely-not-a-compiler".to_string())
+        }
+        run_command(carrot.as_str(), args, cwd.as_str(), &envs, "", 1800)
+    }
+    let no_envs = List<String>.new()
+
+    {
+        let hit = tg_make_package(work_path.as_str(), "hit", tg_program("first").as_str(), "")
+        let built = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &hit, false)
+        checker.check(
+            built.code == Option.Some(0),
+            format("`carrot build .` failed: {}", head_text(err43(&built).as_str(), 400)).as_str(),
+        )
+        checker.check(
+            is_file(tg_cached_exe(hit.as_str(), "hit", "debug", "bin").as_str()),
+            "the build left no executable under target/carrot/debug/bin/",
+        )
+        checker.check(
+            is_file(tg_fingerprint(hit.as_str(), "hit", "debug", "bin").as_str()),
+            "the build left no fingerprint beside its executable",
+        )
+        checker.check(tg_staged_leftovers(hit.as_str()).is_empty(), "a published build left a staging file behind")
+        let fp_lines = text_lines(read_text(tg_fingerprint(hit.as_str(), "hit", "debug", "bin").as_str()).as_str())
+        checker.check(
+            !fp_lines.is_empty() && fp_lines[0].as_str() == "carrot-artifact-v3",
+            "the fingerprint does not start with the format line",
+        )
+        let mut artifact_ok = false
+        if !fp_lines.is_empty() {
+            let mut last_index = fp_lines.len()
+            while last_index > 0 && fp_lines[last_index - 1].trim().len() == 0 {
+                last_index = last_index - 1
+            }
+            let last = if last_index == 0 { String.new() } else { fp_lines[last_index - 1].clone() }
+            if last.starts_with("artifact ") {
+                let hex = last.get("artifact ".len(), last.len()).unwrap().to_string()
+                let mut ok = hex.len() == 64
+                for b in hex.bytes() {
+                    if !(b >= 48 && b <= 57 || b >= 97 && b <= 102) {
+                        ok = false
+                    }
+                }
+                artifact_ok = ok
+            }
+        }
+        checker.check(artifact_ok, "the fingerprint does not end with the executable's SHA-256")
+        for name in [
+            "compiler",
+            "host",
+            "profile debug",
+            "kind bin",
+            "name hit",
+            "settings opt=0;debug=false;debug-assertions=true;overflow-checks=true;panic=abort",
+        ] {
+            let mut found_line = false
+            for line in fp_lines.iter() {
+                if line.starts_with(name) {
+                    found_line = true
+                }
+            }
+            checker.check(found_line, format("the fingerprint has no `{}` line", name).as_str())
+        }
+        let mut strip_line = false
+        let mut source_line = false
+        let mut manifest_line = false
+        for line in fp_lines.iter() {
+            if line.starts_with("options strip=false") {
+                strip_line = true
+            }
+            if line.starts_with("source ") && line.replace("\\", "/").ends_with("src/main.ct") {
+                source_line = true
+            }
+            if line.starts_with("manifest ") && line.ends_with(" carrot.toml") {
+                manifest_line = true
+            }
+        }
+        checker.check(strip_line, "the fingerprint has no `options strip=false` line")
+        checker.check(source_line, "no source line for main.ct")
+        checker.check(manifest_line, "no manifest line")
+        let ran = tg_run_output(tg_cached_exe(hit.as_str(), "hit", "debug", "bin").as_str())
+        checker.check(ran.as_str() == "first\n", format("the built program printed {:?}", ran).as_str())
+        let settled = read_bytes(tg_fingerprint(hit.as_str(), "hit", "debug", "bin").as_str())
+
+        let hit_copy = carrot_run(
+            &List<String>.from(["build".to_string(), ".".to_string(), "-o".to_string(), "copy".to_string()]),
+            &hit,
+            true,
+        )
+        checker.check(
+            hit_copy.code == Option.Some(0),
+            format("a cached build needed the linker: {}", head_text(err43(&hit_copy).as_str(), 300)).as_str(),
+        )
+        checker.check(
+            tg_run_output(tg_output_exe(hit.as_str(), "copy").as_str()).as_str() == "first\n",
+            "the cached copy does not print the program's output",
+        )
+        checker.check(
+            read_bytes(tg_fingerprint(hit.as_str(), "hit", "debug", "bin").as_str()) == settled,
+            "a cache hit rewrote the fingerprint",
+        )
+
+        let hit_run = carrot_run(&List<String>.from(["run".to_string(), ".".to_string()]), &hit, true)
+        checker.check(
+            hit_run.code == Option.Some(0),
+            format("`carrot run` did not hit the cache: {}", head_text(err43(&hit_run).as_str(), 300)).as_str(),
+        )
+        checker.check(
+            out43(&hit_run).as_str() == "first\n",
+            format("the cached run printed {:?}", out43(&hit_run)).as_str(),
+        )
+
+        let absolute_hit = format("{}/hit", "dummy")
+        let _ = absolute_hit
+        let hit_abs = {
+            let normalized = hit.replace("\\", "/")
+            format("{}/{}", normalized, "")
+        }
+        let _ = hit_abs
+        let spelled = {
+            let cwd_arg = work_path.clone()
+            let envs = List<String>.from(
+                [format("CARROT_HOME={}", home), "CARROT_CC=/definitely-not-a-compiler".to_string()],
+            )
+            run_command(
+                carrot.as_str(),
+                &List<String>.from(["build".to_string(), hit.clone(), "-o".to_string(), "spelled".to_string()]),
+                cwd_arg.as_str(),
+                &envs,
+                "",
+                1800,
+            )
+        }
+        checker.check(
+            spelled.code == Option.Some(0),
+            "an absolute spelling of the package missed the cache it made with `.`",
+        )
+
+        let touch_path = format("{}/src/main.ct", hit)
+        write_text(touch_path.as_str(), tg_program("first").as_str())
+        let touched = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &hit, true)
+        checker.check(touched.code == Option.Some(0), "touching a source without changing it broke the cache hit")
+    }
+
+    {
+        let profiles = tg_make_package(work_path.as_str(), "profiles", tg_program("profiles").as_str(), "")
+        let debug_build = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &profiles, false)
+        checker.check(debug_build.code == Option.Some(0), "the debug build of `profiles` failed")
+        let release_build = carrot_run(
+            &List<String>.from(["build".to_string(), "--release".to_string(), ".".to_string()]),
+            &profiles,
+            false,
+        )
+        checker.check(release_build.code == Option.Some(0), "the release build failed")
+        checker.check(
+            is_file(tg_cached_exe(profiles.as_str(), "profiles", "release", "bin").as_str()),
+            "a release build did not use target/carrot/release/bin/",
+        )
+        let debug_hit = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &profiles, true)
+        checker.check(debug_hit.code == Option.Some(0), "a release build disturbed the debug cache")
+        let release_hit = carrot_run(
+            &List<String>.from(["build".to_string(), "--release".to_string(), ".".to_string()]),
+            &profiles,
+            true,
+        )
+        checker.check(release_hit.code == Option.Some(0), "the release cache did not hit")
+
+        let kinds_src: str = embed("programs/tg_kinds.txt")
+        let kinds = tg_make_package(work_path.as_str(), "kinds", kinds_src, "")
+        let tested = carrot_run(&List<String>.from(["test".to_string(), ".".to_string()]), &kinds, false)
+        checker.check(
+            tested.code == Option.Some(0),
+            format("`carrot test .` failed: {}", head_text(err43(&tested).as_str(), 400)).as_str(),
+        )
+        checker.check(
+            is_file(tg_cached_exe(kinds.as_str(), "kinds", "debug", "test").as_str()),
+            "`carrot test` did not keep its binary under test/",
+        )
+        checker.check(
+            !is_file(tg_cached_exe(kinds.as_str(), "kinds", "debug", "bin").as_str()),
+            "`carrot test` wrote a program into bin/",
+        )
+        let test_hit = carrot_run(&List<String>.from(["test".to_string(), ".".to_string()]), &kinds, true)
+        checker.check(test_hit.code == Option.Some(0), "a second `carrot test` did not hit the test cache")
+        let build_miss = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &kinds, true)
+        checker.check(
+            build_miss.code != Option.Some(0),
+            "the test binary was used as the program: `build` hit an empty bin/",
+        )
+        let kinds_build = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &kinds, false)
+        checker.check(kinds_build.code == Option.Some(0), "the build of `kinds` failed")
+        let test_still_hit = carrot_run(&List<String>.from(["test".to_string(), ".".to_string()]), &kinds, true)
+        checker.check(test_still_hit.code == Option.Some(0), "building the program disturbed the test cache")
+    }
+
+    {
+        let rebuild = tg_make_package(work_path.as_str(), "rebuild", tg_program("first").as_str(), "")
+        let first_build = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &rebuild, false)
+        checker.check(first_build.code == Option.Some(0), "the first build of `rebuild` failed")
+        let manifest_path = format("{}/carrot.toml", rebuild)
+        write_text(manifest_path.as_str(), format("{}# an edit\n", read_text(manifest_path.as_str())).as_str())
+        let edited = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &rebuild, true)
+        checker.check(
+            edited.code != Option.Some(0) && err43(&edited).contains("linker"),
+            "a changed manifest did not rebuild",
+        )
+        let after_manifest = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &rebuild, false)
+        checker.check(after_manifest.code == Option.Some(0), "the rebuild after a manifest change failed")
+
+        write_text(format("{}/src/main.ct", rebuild).as_str(), tg_program("second").as_str())
+        let changed = carrot_run(
+            &List<String>.from(["build".to_string(), ".".to_string(), "-o".to_string(), "changed".to_string()]),
+            &rebuild,
+            true,
+        )
+        checker.check(
+            changed.code != Option.Some(0) && err43(&changed).contains("linker"),
+            "a changed source did not rebuild",
+        )
+        let rebuilt = carrot_run(
+            &List<String>.from(["build".to_string(), ".".to_string(), "-o".to_string(), "changed".to_string()]),
+            &rebuild,
+            false,
+        )
+        checker.check(rebuilt.code == Option.Some(0), "the rebuild failed")
+        let changed_out = {
+            let ran = run_command(
+                tg_output_exe(rebuild.as_str(), "changed").as_str(),
+                &List<String>.new(),
+                rebuild.as_str(),
+                &no_envs,
+                "",
+                1800,
+            )
+            out43(&ran)
+        }
+        checker.check(changed_out.as_str() == "second\n", "the rebuilt program is stale")
+
+        let stripped = carrot_run(
+            &List<String>.from(["build".to_string(), "--strip".to_string(), ".".to_string()]),
+            &rebuild,
+            true,
+        )
+        checker.check(
+            stripped.code != Option.Some(0) && err43(&stripped).contains("linker"),
+            "a changed flag (--strip) did not rebuild",
+        )
+        let stripped_build = carrot_run(
+            &List<String>.from(["build".to_string(), "--strip".to_string(), ".".to_string()]),
+            &rebuild,
+            false,
+        )
+        checker.check(stripped_build.code == Option.Some(0), "the --strip build failed")
+        let unstripped = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &rebuild, true)
+        checker.check(unstripped.code != Option.Some(0), "the stripped cache was reused for an unstripped build")
+        let unstripped_build = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &rebuild, false)
+        checker.check(unstripped_build.code == Option.Some(0), "the rebuild without --strip failed")
+
+        write_text(format("{}/src/main.ct", rebuild).as_str(), tg_program("first").as_str())
+        let back = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &rebuild, true)
+        checker.check(back.code != Option.Some(0), "a source that is not the cached one was reused")
+    }
+
+    {
+        let greet = format("{}/greet", work_path)
+        write_text(format("{}/carrot.toml", greet).as_str(), "[package]\nname = \"greet\"\nversion = \"0.1.0\"\n")
+        write_text(format("{}/src/greet.ct", greet).as_str(), "fn hello(): str {{\n    \"first dependency\"\n}}\n")
+        let dependent = tg_make_package(
+            work_path.as_str(),
+            "dependent",
+            "use greet.hello\n\nfn main() {{\n    println(\"{{hello()}}\")\n}}\n",
+            "\n[dependencies]\ngreet = {{ path = \"../greet\" }}\n",
+        )
+        let dep_build = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &dependent, false)
+        checker.check(dep_build.code == Option.Some(0), "the build with a path dependency failed")
+        let dep_hit = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &dependent, true)
+        checker.check(dep_hit.code == Option.Some(0), "the dependency build missed")
+        write_text(format("{}/src/greet.ct", greet).as_str(), "fn hello(): str {{\n    \"second dependency\"\n}}\n")
+        let stale = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &dependent, true)
+        checker.check(stale.code != Option.Some(0), "changing a path dependency did not invalidate the program")
+        let fresh = carrot_run(
+            &List<String>.from(["build".to_string(), ".".to_string(), "-o".to_string(), "dependent-out".to_string()]),
+            &dependent,
+            false,
+        )
+        checker.check(fresh.code == Option.Some(0), "the rebuild with a changed dependency failed")
+        checker.check(
+            tg_run_output(tg_output_exe(dependent.as_str(), "dependent-out").as_str()).as_str() ==
+                "second dependency\n",
+            "the dependency rebuild is stale",
+        )
+    }
+
+    {
+        let scripted = format("{}/scripted", work_path)
+        write_text(format("{}/carrot.toml", scripted).as_str(), "[package]\nname = \"scripted\"\nversion = \"0.1.0\"\n")
+        let build_ct: str = embed("programs/tg_build_ct.txt")
+        write_text(format("{}/build.ct", scripted).as_str(), build_ct)
+        let scripted_main: str = embed("programs/tg_scripted_main.txt")
+        write_text(format("{}/src/main.ct", scripted).as_str(), scripted_main)
+        write_text(format("{}/header.h", scripted).as_str(), "first header\n")
+        let scripted_build = carrot_run(
+            &List<String>.from(["build".to_string(), ".".to_string(), "-o".to_string(), "scripted-out".to_string()]),
+            &scripted,
+            false,
+        )
+        checker.check(scripted_build.code == Option.Some(0), "the scripted build failed")
+        checker.check(
+            tg_run_output(tg_output_exe(scripted.as_str(), "scripted-out").as_str()).as_str() == "13\n",
+            "the generated module has the wrong value",
+        )
+        write_text(format("{}/header.h", scripted).as_str(), "a longer second header\n")
+        let regenerated = carrot_run(
+            &List<String>.from(["build".to_string(), ".".to_string(), "-o".to_string(), "scripted-out".to_string()]),
+            &scripted,
+            true,
+        )
+        checker.check(regenerated.code != Option.Some(0), "a changed build-script input did not reach the program")
+        let scripted_rebuild = carrot_run(
+            &List<String>.from(["build".to_string(), ".".to_string(), "-o".to_string(), "scripted-out".to_string()]),
+            &scripted,
+            false,
+        )
+        checker.check(scripted_rebuild.code == Option.Some(0), "the rebuild failed")
+        checker.check(
+            tg_run_output(tg_output_exe(scripted.as_str(), "scripted-out").as_str()).as_str() == "23\n",
+            "the rebuilt program does not use the regenerated module",
+        )
+    }
+
+    {
+        let typed = tg_make_package(work_path.as_str(), "typed", tg_program("fine").as_str(), "")
+        let typed_build = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &typed, false)
+        checker.check(typed_build.code == Option.Some(0), "the first build of `typed` failed")
+        let before_exe = read_bytes(tg_cached_exe(typed.as_str(), "typed", "debug", "bin").as_str())
+        let before_fp = read_bytes(tg_fingerprint(typed.as_str(), "typed", "debug", "bin").as_str())
+        let mut wrong_src = String.from("fn main() ")
+        wrong_src.push('{')
+        wrong_src.push_str("\n    let n: i32 = \"text\"\n    println(\"{{n}}\")\n")
+        wrong_src.push('}')
+        wrong_src.push_str("\n")
+        write_text(format("{}/src/main.ct", typed).as_str(), wrong_src.as_str())
+        let wrong = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &typed, true)
+        checker.check(
+            wrong.code == Option.Some(1),
+            format("a type error exited {}, expected 1", code43(wrong.code)).as_str(),
+        )
+        checker.check(err43(&wrong).contains("E0003"), "a type error with a cached program does not report its code")
+        checker.check(
+            read_bytes(tg_cached_exe(typed.as_str(), "typed", "debug", "bin").as_str()) == before_exe
+                && read_bytes(tg_fingerprint(typed.as_str(), "typed", "debug", "bin").as_str()) == before_fp,
+            "a failed check changed the cached program",
+        )
+        write_text(format("{}/src/main.ct", typed).as_str(), tg_program("fine").as_str())
+        let restored = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &typed, true)
+        checker.check(restored.code == Option.Some(0), "restoring the cached source did not hit the cache")
+
+        let failing = tg_make_package(work_path.as_str(), "failing", tg_program("never").as_str(), "")
+        let failed_link = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &failing, true)
+        checker.check(
+            failed_link.code != Option.Some(0) && err43(&failed_link).contains("linker"),
+            "a broken linker did not fail a build",
+        )
+        checker.check(
+            !is_file(tg_cached_exe(failing.as_str(), "failing", "debug", "bin").as_str()),
+            "a failed link left an executable in the cache",
+        )
+        checker.check(
+            !is_file(tg_fingerprint(failing.as_str(), "failing", "debug", "bin").as_str()),
+            "a failed link left a fingerprint",
+        )
+        checker.check(tg_staged_leftovers(failing.as_str()).is_empty(), "a failed link left its staging file behind")
+        let after_fail = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &failing, false)
+        checker.check(after_fail.code == Option.Some(0), "the build after a failed link failed")
+        checker.check(
+            is_file(tg_cached_exe(failing.as_str(), "failing", "debug", "bin").as_str()),
+            "the build after a failed link did not publish",
+        )
+
+        let damaged = tg_make_package(work_path.as_str(), "damaged", tg_program("damaged").as_str(), "")
+        let damaged_build = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &damaged, false)
+        checker.check(damaged_build.code == Option.Some(0), "the first build of `damaged` failed")
+        let damaged_exe = tg_cached_exe(damaged.as_str(), "damaged", "debug", "bin")
+        let damaged_fp = tg_fingerprint(damaged.as_str(), "damaged", "debug", "bin")
+        write_bytes(damaged_exe.as_str(), "truncated".as_bytes().to_list().as_slice())
+        let trunc_result = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &damaged, true)
+        checker.check(trunc_result.code != Option.Some(0), "a truncated cached executable was trusted")
+        let trunc_rebuild = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &damaged, false)
+        checker.check(trunc_rebuild.code == Option.Some(0), "the rebuild of a truncated executable failed")
+        let _ = fs.remove_file(damaged_fp.as_str())
+        let no_fp = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &damaged, true)
+        checker.check(no_fp.code != Option.Some(0), "an executable without its fingerprint was trusted")
+        let no_fp_rebuild = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &damaged, false)
+        checker.check(no_fp_rebuild.code == Option.Some(0), "the rebuild without a fingerprint failed")
+        let _ = fs.remove_file(damaged_exe.as_str())
+        let no_exe = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &damaged, true)
+        checker.check(no_exe.code != Option.Some(0), "a fingerprint without its executable was trusted")
+
+        let blocked = tg_make_package(work_path.as_str(), "blocked", tg_program("blocked").as_str(), "")
+        write_text(format("{}/target", blocked).as_str(), "a file where the target directory belongs\n")
+        let unwritable = carrot_run(
+            &List<String>.from(["build".to_string(), ".".to_string(), "-o".to_string(), "blocked-out".to_string()]),
+            &blocked,
+            false,
+        )
+        checker.check(
+            unwritable.code == Option.Some(0),
+            format("an unwritable cache failed the build: {}", head_text(err43(&unwritable).as_str(), 300)).as_str(),
+        )
+        checker.check(
+            tg_run_output(tg_output_exe(blocked.as_str(), "blocked-out").as_str()).as_str() == "blocked\n",
+            "the build without a cache did not run",
+        )
+        checker.check(
+            is_file(format("{}/target", blocked).as_str()),
+            "the build replaced the file that blocked the cache",
+        )
+    }
+
+    {
+        let hit_dir = format("{}/hit", work_path)
+        let debug_built = carrot_run(
+            &List<String>.from(
+                ["build".to_string(), ".".to_string(), "-g".to_string(), "-o".to_string(), "debug-out".to_string()],
+            ),
+            &hit_dir,
+            true,
+        )
+        checker.check(debug_built.code != Option.Some(0), "a debug build hit the cache; `-g` must always link")
+        let settled2 = read_bytes(tg_fingerprint(hit_dir.as_str(), "hit", "debug", "bin").as_str())
+        let debug_build2 = carrot_run(
+            &List<String>.from(
+                ["build".to_string(), ".".to_string(), "-g".to_string(), "-o".to_string(), "debug-out".to_string()],
+            ),
+            &hit_dir,
+            false,
+        )
+        checker.check(debug_build2.code == Option.Some(0), "the debug build failed")
+        checker.check(
+            read_bytes(tg_fingerprint(hit_dir.as_str(), "hit", "debug", "bin").as_str()) == settled2,
+            "a debug build rewrote the cache's fingerprint",
+        )
+    }
+
+    {
+        let units_build = |package_dir: &String, extra_args: &List<String>| {
+            let envs = List<String>.from([format("CARROT_HOME={}", home), "CARROT_CODEGEN_UNITS=3".to_string()])
+            let mut args = List<String>.from(["build".to_string()])
+            if extra_args.is_empty() {
+                args.push(".".to_string())
+            } else {
+                for a in extra_args.iter() {
+                    args.push(a.clone())
+                }
+            }
+            let removals = List<String>.from(["CARROT_CC".to_string()])
+            run_command_r(carrot.as_str(), &args, package_dir.as_str(), &envs, &removals, "", 1800)
+        }
+        let objs = tg_make_package(work_path.as_str(), "objs", tg_many_functions("one", "").as_str(), "")
+        let objs_build = units_build(&objs, &List<String>.new())
+        checker.check(objs_build.code == Option.Some(0), "the first build with three units failed")
+        let first_objs = tg_objects_of(objs.as_str(), "debug", "bin")
+        checker.check(
+            first_objs.len() >= 2,
+            format("a build with three codegen units kept {} object(s) in the cache", first_objs.len()).as_str(),
+        )
+        let mut names_ok = true
+        for obj in first_objs.iter() {
+            let name = obj.name.clone()
+            let hex_ok = name.len() >= 66 && name.ends_with(".o") || name.ends_with(".obj")
+            let mut all_hex = hex_ok
+            if hex_ok {
+                let hex_part = name.get(0, 64).unwrap().to_string()
+                for b in hex_part.bytes() {
+                    if !(b >= 48 && b <= 57 || b >= 97 && b <= 102) {
+                        all_hex = false
+                    }
+                }
+            }
+            if !all_hex {
+                names_ok = false
+            }
+        }
+        checker.check(names_ok, "unexpected cache entries in the object cache")
+        let expected_objs_output = tg_run_output(tg_cached_exe(objs.as_str(), "objs", "debug", "bin").as_str())
+
+        write_text(
+            format("{}/src/main.ct", objs).as_str(),
+            tg_many_functions("one", "// a trailing comment\n").as_str(),
+        )
+        let comment_build = units_build(&objs, &List<String>.new())
+        checker.check(comment_build.code == Option.Some(0), "the build after a comment edit failed")
+        let second_objs = tg_objects_of(objs.as_str(), "debug", "bin")
+        checker.check(
+            tg_objects_equal(&second_objs, &first_objs),
+            "an edit that does not change the generated code did not reuse every cached object",
+        )
+        checker.check(
+            tg_run_output(tg_cached_exe(objs.as_str(), "objs", "debug", "bin").as_str()).as_str() ==
+                expected_objs_output.as_str(),
+            "the program built from cached objects prints differently",
+        )
+
+        write_text(format("{}/src/main.ct", objs).as_str(), tg_many_functions("two", "").as_str())
+        let edit_build = units_build(&objs, &List<String>.new())
+        checker.check(edit_build.code == Option.Some(0), "the build after a code edit failed")
+        let third_objs = tg_objects_of(objs.as_str(), "debug", "bin")
+        let mut kept_count: i64 = 0
+        for obj in third_objs.iter() {
+            for old in first_objs.iter() {
+                if old.name.as_str() == obj.name.as_str() && old.modified == obj.modified && old.bytes == obj.bytes {
+                    kept_count = kept_count + 1
+                }
+            }
+        }
+        checker.check(kept_count >= 1, "an edit to one function rebuilt every unit's object")
+        let mut same_names = third_objs.len() == first_objs.len()
+        if same_names {
+            for obj in third_objs.iter() {
+                let mut present = false
+                for old in first_objs.iter() {
+                    if old.name.as_str() == obj.name.as_str() {
+                        present = true
+                    }
+                }
+                if !present {
+                    same_names = false
+                }
+            }
+            for old in first_objs.iter() {
+                let mut present = false
+                for obj in third_objs.iter() {
+                    if obj.name.as_str() == old.name.as_str() {
+                        present = true
+                    }
+                }
+                if !present {
+                    same_names = false
+                }
+            }
+        }
+        checker.check(!same_names, "an edit to one function reused every cached object")
+        checker.check(
+            third_objs.len() <= 3,
+            format(
+                "objects of an earlier build were not removed: {} entries for three units",
+                third_objs.len(),
+            ).as_str(),
+        )
+        checker.check(
+            tg_run_output(tg_cached_exe(objs.as_str(), "objs", "debug", "bin").as_str()).as_str() ==
+                expected_objs_output.replace("one", "two").as_str(),
+            "the edited program printed wrongly",
+        )
+
+        let fresh = tg_make_package(work_path.as_str(), "objsdebug", tg_many_functions("one", "").as_str(), "")
+        let debug_units = units_build(
+            &fresh,
+            &List<String>.from([".".to_string(), "-g".to_string(), "-o".to_string(), "dbg-out".to_string()]),
+        )
+        checker.check(
+            debug_units.code == Option.Some(0),
+            format("the `-g` build with units failed: {}", head_text(err43(&debug_units).as_str(), 300)).as_str(),
+        )
+        checker.check(
+            tg_objects_of(fresh.as_str(), "debug", "bin").is_empty(),
+            "a debug build wrote objects to the cache",
+        )
+    }
+
+    {
+        let locked_pkg = tg_make_package(work_path.as_str(), "locked", tg_program("locked").as_str(), "")
+        let locked_build = carrot_run(
+            &List<String>.from(["build".to_string(), "--locked".to_string(), ".".to_string()]),
+            &locked_pkg,
+            false,
+        )
+        checker.check(locked_build.code == Option.Some(0), "`build --locked` failed")
+        let locked_hit = carrot_run(
+            &List<String>.from(["build".to_string(), "--locked".to_string(), ".".to_string()]),
+            &locked_pkg,
+            true,
+        )
+        checker.check(locked_hit.code == Option.Some(0), "`build --locked` did not hit the cache")
+    }
+
+    {
+        let fast = tg_make_package(work_path.as_str(), "fast", tg_program("fast-ok").as_str(), "")
+        let fast_build = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &fast, false)
+        checker.check(fast_build.code == Option.Some(0), "initial `fast` build failed")
+        let fast_hit = carrot_run(
+            &List<String>.from(["run".to_string(), "-v".to_string(), ".".to_string()]),
+            &fast,
+            true,
+        )
+        checker.check(
+            fast_hit.code == Option.Some(0) && out43(&fast_hit).trim().as_str() == "fast-ok",
+            format("fast `run -v` failed: {}", err43(&fast_hit)).as_str(),
+        )
+        checker.check(
+            err43(&fast_hit).contains("phase cache:") && !err43(&fast_hit).contains("phase parse and check"),
+            format("fast hit did not skip the front end: {:?}", err43(&fast_hit)).as_str(),
+        )
+        let mut extra_text = String.from("fn helper(): i32 ")
+        extra_text.push('{')
+        extra_text.push_str(" 7 ")
+        extra_text.push('}')
+        extra_text.push_str("\n")
+        write_text(format("{}/src/extra.ct", fast).as_str(), extra_text.as_str())
+        let extra_result = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &fast, true)
+        checker.check(extra_result.code != Option.Some(0), "adding a new module file in `src/` did not force a rebuild")
+        let extra_rebuild = carrot_run(&List<String>.from(["build".to_string(), ".".to_string()]), &fast, false)
+        checker.check(extra_rebuild.code == Option.Some(0), "rebuild after adding `extra.ct` failed")
+
+        let warn_main: str = embed("programs/tg_warn_main.txt")
+        let warn_pkg = tg_make_package(work_path.as_str(), "warnpkg", warn_main, "")
+        let w_first = carrot_run(
+            &List<String>.from(["build".to_string(), ".".to_string(), "--color".to_string(), "never".to_string()]),
+            &warn_pkg,
+            false,
+        )
+        checker.check(
+            w_first.code == Option.Some(0),
+            format("warning package failed to build: {}", err43(&w_first)).as_str(),
+        )
+        checker.check(
+            err43(&w_first).contains("warning[E0215]"),
+            format("warning package did not emit E0215: {}", err43(&w_first)).as_str(),
+        )
+        let w_hit = carrot_run(
+            &List<String>.from(["build".to_string(), ".".to_string(), "--color".to_string(), "never".to_string()]),
+            &warn_pkg,
+            true,
+        )
+        checker.check(
+            w_hit.code == Option.Some(0),
+            format("warning package fast hit failed: {}", err43(&w_hit)).as_str(),
+        )
+        checker.check(
+            err43(&w_hit).contains("warning[E0215]"),
+            format("warning was not replayed on fast hit: {}", err43(&w_hit)).as_str(),
+        )
+
+        let onefile = format("{}/onefile.ct", work_path)
+        let one_v1 = "fn main() {{\n    println(\"one-v1\")\n}}\n"
+        let one_v2 = "fn main() {{\n    println(\"one-v2\")\n}}\n"
+        write_text(onefile.as_str(), one_v1)
+        let of1 = carrot_run(&List<String>.from(["run".to_string(), onefile.clone()]), &work_path, false)
+        checker.check(
+            of1.code == Option.Some(0) && out43(&of1).trim().as_str() == "one-v1",
+            format("one-file initial run failed: {}", err43(&of1)).as_str(),
+        )
+        let of2 = carrot_run(&List<String>.from(["run".to_string(), onefile.clone()]), &work_path, true)
+        checker.check(
+            of2.code == Option.Some(0) && out43(&of2).trim().as_str() == "one-v1",
+            format("one-file cache hit failed: {}", err43(&of2)).as_str(),
+        )
+        write_text(onefile.as_str(), one_v2)
+        let of_changed = carrot_run(&List<String>.from(["run".to_string(), onefile.clone()]), &work_path, true)
+        checker.check(of_changed.code != Option.Some(0), "editing a one-file target did not invalidate its cache entry")
+        let of3 = carrot_run(&List<String>.from(["run".to_string(), onefile]), &work_path, false)
+        checker.check(
+            of3.code == Option.Some(0) && out43(&of3).trim().as_str() == "one-v2",
+            format("one-file rebuild failed: {}", err43(&of3)).as_str(),
+        )
+    }
+
+    if !checker.problems.is_empty() {
+        for problem in checker.problems.iter() {
+            println("{}", problem)
+        }
+        println("{} problem(s) in {} checks", checker.problems.len(), checker.checks)
+        return 1
+    }
+    println("all {} target-cache checks passed", checker.checks)
+    0
+}

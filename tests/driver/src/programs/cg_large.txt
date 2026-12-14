@@ -1,0 +1,91 @@
+static mut BUF: [u8; 65536] = [0; 65536]
+const DATA: [u8; 65536] = embed("data.bin")
+const SEVENS: [u8; 65536] = [7; 65536]
+struct Big {
+    id: u32
+    data: [u16; 40000]
+}
+interface Source {
+    fn fill(&self, v: u8): [u8; 65536]
+}
+struct Plain {
+    base: u8
+}
+Plain: Source {
+    fn fill(&self, v: u8): [u8; 65536] {
+        let mut a: [u8; 65536] = [self.base; 65536]
+        a[9] = v
+        a
+    }
+}
+fn total(a: [u8; 65536]): u64 {
+    let mut t: u64 = 0
+    for x in a {
+        t = t + x as u64
+    }
+    t
+}
+fn pick(c: bool): [u8; 65536] {
+    let a: [u8; 65536] = [1; 65536]
+    let b: [u8; 65536] = [2; 65536]
+    if c { a } else { b }
+}
+fn grow(b: Big): Big {
+    let mut c = b
+    c.id = c.id + 1
+    c.data[39999] = 77
+    c
+}
+fn make(v: u8): [u8; 65536] {
+    let mut a: [u8; 65536] = [0; 65536]
+    a[9] = v
+    a
+}
+fn apply(f: Fn(u8): [u8; 65536], v: u8): [u8; 65536] {
+    f(v)
+}
+fn check_consts() {
+    let i: usize = 65535
+    let copy = SEVENS
+    unsafe {
+        BUF[i] = 1
+        println("{BUF[0]} {BUF[i]} {DATA[1]} {DATA[i]} {SEVENS[i]} {copy[3]}")
+    }
+}
+fn check_pick() {
+    let i: usize = 65535
+    let x = pick(true)
+    let y = x
+    println("{x[i]} {pick(false)[i]} {total(y)}")
+}
+fn check_grow() {
+    let g = grow(Big { id: 1, data: [3; 40000] })
+    println("{g.id} {g.data[0]} {g.data[39999]}")
+}
+fn check_fn_ptr(): u8 {
+    apply(make, 5)[9]
+}
+fn check_closure() {
+    let i: usize = 65535
+    let k: u8 = 3
+    let c = |v: u8| {
+        let mut a: [u8; 65536] = [k; 65536]
+        a[9] = v
+        a
+    }
+    let r = c(6)
+    println("{check_fn_ptr()} {r[9]} {r[i]}")
+}
+fn check_any() {
+    let i: usize = 65535
+    let s: any Source = Plain { base: 4 }
+    let r = s.fill(7)
+    println("{r[9]} {r[i]}")
+}
+fn main() {
+    check_consts()
+    check_pick()
+    check_grow()
+    check_closure()
+    check_any()
+}

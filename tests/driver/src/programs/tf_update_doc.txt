@@ -1,0 +1,7 @@
+/// Demo.
+/// ```
+/// println("fresh")
+/// // Output:
+/// // stale
+/// ```
+fn demo() {}

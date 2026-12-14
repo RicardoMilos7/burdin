@@ -11,5 +11,5 @@ dependencies = ["math"]
 name = "math"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:ac66fb066d37fd1f8617c7ba49a12b435d27de0a5105e86103f5f6783bd63fa6"
+checksum = "sha256:e79a44f99bd789087fa403b5788080420a51c2279af70fb36fadf13f96027383"
 dependencies = []

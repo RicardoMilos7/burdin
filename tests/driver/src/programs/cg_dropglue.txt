@@ -1,0 +1,21 @@
+struct Alpha {
+    id: i32,
+}
+Alpha: Drop {
+    fn drop(&mut self) {
+        println("drop Alpha({})", self.id)
+    }
+}
+struct Beta {
+    id: i32,
+}
+Beta: Drop {
+    fn drop(&mut self) {
+        println("drop Beta({})", self.id)
+    }
+}
+fn main() {
+    let b = Option.Some(Beta { id: 2 })
+    let a = Option.Some(Alpha { id: 1 })
+    println("end {a.is_some()} {b.is_some()}")
+}

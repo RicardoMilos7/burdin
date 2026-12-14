@@ -1,0 +1,19 @@
+fn cold(n: i64): i64 {
+    return n + 1
+}
+
+fn hot(iters: i64): i64 {
+    let mut acc: i64 = 0
+    let mut i: i64 = 0
+    while i < iters {
+        acc = (acc * 1103515245 + 12345) ^ i
+        i += 1
+    }
+    return acc
+}
+
+fn main() {
+    let a = cold(41)
+    let b = hot(80_000_000)
+    println("{a} {b}")
+}

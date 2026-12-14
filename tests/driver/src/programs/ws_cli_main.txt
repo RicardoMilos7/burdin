@@ -1,0 +1,5 @@
+use kit.greeting
+
+fn main() {
+    println(greeting().to_string())
+}

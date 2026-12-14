@@ -1,5 +1,5 @@
 // A package whose exports cannot all become C declarations; every report here is E0263 (spec/bindgen.md, BG11, and
-// tests/check_bindgen.py).
+// carrot_test_driver check_bindgen).
 //
 // `int` and `double` are C keywords, a generic struct has no C declaration, and C cannot see the layout of a struct
 // that is not `repr(C)` when another one holds it by value.

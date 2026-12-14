@@ -1,0 +1,581 @@
+// The reference encoders of tests/encoding/reference.py, in Carrot (issue #1446): every scheme the
+// fixtures use, computed with `std.encoding` where it has the scheme and directly where it does not
+// (Crockford translation, base58 long division, the percent sets). Also the CPython-compatible
+// MT19937 the seeded random vectors draw from (`random.Random(543)` in the original).
+
+use std.encoding.{Alphabet32, BASE64, BASE64_MIME, BASE64_URL, Base32, hex_decode, hex_encode, hex_encode_upper}
+
+fn ref_hex(data: &List<u8>): String {
+    hex_encode(data.as_slice())
+}
+
+fn b58_encode(data: &List<u8>): String {
+    let mut zeros: usize = 0
+    while zeros < data.len() && data[zeros] == 0 {
+        zeros = zeros + 1
+    }
+    let alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+    let mut digits = String.new()
+    if zeros < data.len() {
+        // Repeated long division of the big-endian byte string by 58.
+        let mut work = List<u8>.new()
+        for b in data.iter() {
+            work.push(b)
+        }
+        loop {
+            let mut remainder: u32 = 0
+            let mut first_nonzero: i64 = -1
+            let mut i: usize = 0
+            while i < work.len() {
+                let acc = remainder * 256 + work[i] as u32
+                let q = acc / 58
+                remainder = acc % 58
+                if first_nonzero < 0 && q != 0 {
+                    first_nonzero = i as i64
+                }
+                work[i] = q as u8
+                i = i + 1
+            }
+            let digit = alphabet.as_bytes()[remainder as usize]
+            let mut next = String.new()
+            next.push(digit as char)
+            next.push_str(digits.as_str())
+            digits = next
+            if first_nonzero < 0 {
+                break
+            }
+            let mut trimmed = List<u8>.new()
+            let mut k = first_nonzero as usize
+            while k < work.len() {
+                trimmed.push(work[k])
+                k = k + 1
+            }
+            work = trimmed
+            if work.is_empty() {
+                break
+            }
+        }
+    }
+    let mut out = String.new()
+    let mut z: usize = 0
+    while z < zeros {
+        out.push('1')
+        z = z + 1
+    }
+    out.push_str(digits.as_str())
+    out
+}
+
+fn percent_escaped(scheme: str, b: u8): bool {
+    let controls = b < 0x20 || b == 0x7F || b == 37
+    if scheme == "pct-controls" {
+        return controls
+    }
+    if scheme == "pct-fragment" {
+        return controls || b == 32 || b == 34 || b == 60 || b == 62 || b == 96
+    }
+    if scheme == "pct-query" {
+        return controls || b == 32 || b == 34 || b == 35 || b == 60 || b == 62
+    }
+    if scheme == "pct-path" {
+        return percent_escaped("pct-query", b) || b == 63 || b == 94 || b == 96 || b == 123 || b == 125
+    }
+    if scheme == "pct-userinfo" {
+        return percent_escaped("pct-path", b)
+            || b == 47
+            || b == 58
+            || b == 59
+            || b == 61
+            || b == 64
+            || b == 91
+            || b == 92
+            || b == 93
+            || b == 124
+    }
+    if scheme == "pct-component" {
+        return percent_escaped("pct-userinfo", b) || b == 36 || b == 38 || b == 43 || b == 44
+    }
+    false
+}
+
+fn percent_encode_ref(scheme: str, data: &List<u8>): String {
+    let mut out = String.new()
+    for b in data.iter() {
+        let byte = b
+        if scheme == "form" && byte == 32 {
+            out.push('+')
+        } else if byte >= 0x80 || percent_escaped(scheme, byte) || scheme_form_extra(scheme, byte) {
+            out.push_str(format("%{:02X}", byte).as_str())
+        } else {
+            out.push(byte as char)
+        }
+    }
+    out
+}
+
+fn scheme_form_extra(scheme: str, b: u8): bool {
+    if scheme == "pct-nonalnum" {
+        return b < 128 && !is_alnum_byte(b)
+    }
+    if scheme == "pct-unreserved" {
+        return b < 128 && !is_alnum_byte(b) && b != 45 && b != 46 && b != 95 && b != 126
+    }
+    if scheme == "form" {
+        return percent_escaped("pct-component", b) || b == 33 || b == 39 || b == 40 || b == 41 || b == 126
+    }
+    false
+}
+
+fn is_alnum_byte(b: u8): bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57)
+}
+
+fn crockford_encode(data: &List<u8>): String {
+    let text = Base32.new(Alphabet32.Standard, true).encode(data.as_slice())
+    let from = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+    let to = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+    let mut out = String.new()
+    for ch in text.chars() {
+        if ch == '=' {
+            continue
+        }
+        match from.find(ch) {
+            Option.Some(at) => out.push(to.as_bytes()[at] as char),
+            Option.None => out.push(ch),
+        }
+    }
+    out
+}
+
+/// The text `scheme` writes for `data`, or the empty string for a decode-only scheme.
+fn ref_encode(scheme: str, data: &List<u8>): String {
+    if scheme == "hex" {
+        return hex_encode(data.as_slice())
+    }
+    if scheme == "hex-upper" {
+        return hex_encode_upper(data.as_slice())
+    }
+    if scheme == "base64" {
+        return BASE64.encode(data.as_slice())
+    }
+    if scheme == "base64-nopad" {
+        return BASE64.with_padding(false).encode(data.as_slice())
+    }
+    if scheme == "base64url" {
+        return BASE64_URL.encode(data.as_slice())
+    }
+    if scheme == "base64url-nopad" {
+        return BASE64_URL.with_padding(false).encode(data.as_slice())
+    }
+    if scheme == "base64-mime" {
+        return BASE64_MIME.encode(data.as_slice())
+    }
+    if scheme == "base32" {
+        return Base32.new(Alphabet32.Standard, true).encode(data.as_slice())
+    }
+    if scheme == "base32-nopad" {
+        return Base32.new(Alphabet32.Standard, false).encode(data.as_slice())
+    }
+    if scheme == "base32hex" {
+        return Base32.new(Alphabet32.ExtendedHex, true).encode(data.as_slice())
+    }
+    if scheme == "base32hex-nopad" {
+        return Base32.new(Alphabet32.ExtendedHex, false).encode(data.as_slice())
+    }
+    if scheme == "crockford" {
+        return crockford_encode(data)
+    }
+    if scheme == "base58" {
+        return b58_encode(data)
+    }
+    if scheme == "form" {
+        return percent_encode_ref("form", data)
+    }
+    percent_encode_ref(scheme, data)
+}
+
+fn ref_escape(text: str): String {
+    let mut out = text.to_string()
+    out = out.replace("\\", "\\\\")
+    out = out.replace("\t", "\\t")
+    out = out.replace("\r", "\\r")
+    out = out.replace("\n", "\\n")
+    out
+}
+
+fn ref_unescape(text: str): String {
+    let mut out = String.new()
+    let mut i: usize = 0
+    while i < text.len() {
+        let b = text.as_bytes()[i]
+        if b == 92 && i + 1 < text.len() {
+            let next = text.as_bytes()[i + 1]
+            if next == 92 {
+                out.push('\\')
+            } else if next == 116 {
+                out.push('\t')
+            } else if next == 114 {
+                out.push('\r')
+            } else if next == 110 {
+                out.push('\n')
+            } else {
+                out.push(next as char)
+            }
+            i = i + 2
+        } else if b >= 128 {
+            let width: usize = if b >= 240 { 4 } else if b >= 224 { 3 } else { 2 }
+            let end = if i + width <= text.len() { i + width } else { text.len() }
+            out.push_str(text.get(i, end).unwrap())
+            i = end
+        } else {
+            out.push(b as char)
+            i = i + 1
+        }
+    }
+    out
+}
+
+fn ref_line(scheme: str, data: &List<u8>): String {
+    format("{}\tboth\t{}\t{}", scheme, hex_encode(data.as_slice()), ref_escape(ref_encode(scheme, data).as_str()))
+}
+
+fn encoding_schemes(): List<String> {
+    List<String>.from([
+        "hex".to_string(),
+        "hex-upper".to_string(),
+        "base64".to_string(),
+        "base64-nopad".to_string(),
+        "base64url".to_string(),
+        "base64url-nopad".to_string(),
+        "base64-mime".to_string(),
+        "base32".to_string(),
+        "base32-nopad".to_string(),
+        "base32hex".to_string(),
+        "base32hex-nopad".to_string(),
+        "crockford".to_string(),
+        "base58".to_string(),
+        "pct-controls".to_string(),
+        "pct-fragment".to_string(),
+        "pct-query".to_string(),
+        "pct-path".to_string(),
+        "pct-userinfo".to_string(),
+        "pct-component".to_string(),
+        "pct-nonalnum".to_string(),
+        "pct-unreserved".to_string(),
+        "form".to_string(),
+    ])
+}
+
+fn decode_only_schemes(): List<String> {
+    List<String>.from([
+        "base64-lenient".to_string(),
+        "base64-canonical".to_string(),
+        "base64-nopad-canonical".to_string(),
+        "base32-lenient".to_string(),
+        "base32-canonical".to_string(),
+        "crockford-canonical".to_string(),
+        "pct-lenient".to_string(),
+    ])
+}
+
+fn hex_bytes(text: str): List<u8> {
+    match hex_decode(text) {
+        Result.Ok(data) => data,
+        Result.Err(_) => List<u8>.new(),
+    }
+}
+
+fn bytes_of_text(text: str): List<u8> {
+    let mut out = List<u8>.new()
+    for b in text.bytes() {
+        out.push(b)
+    }
+    out
+}
+
+fn range_bytes(lo: u8, hi_exclusive: u16): List<u8> {
+    let mut out = List<u8>.new()
+    let mut v = lo as u16
+    while v < hi_exclusive {
+        out.push(v as u8)
+        v = v + 1
+    }
+    out
+}
+
+/// The generated fixture files (name -> lines), as `reference.generate()` writes them.
+fn ref_generate(): List<(String, List<String>)> {
+    let rfc4648_texts = ["", "f", "fo", "foo", "foob", "fooba", "foobar"]
+    let mut rfc4648 = List<List<u8>>.new()
+    for t in rfc4648_texts {
+        rfc4648.push(bytes_of_text(t))
+    }
+    let mut binary = List<List<u8>>.new()
+    binary.push(List<u8>.from([251, 255, 191]))
+    binary.push(List<u8>.from([0, 0, 0]))
+    binary.push(List<u8>.from([255, 255, 255, 255, 255, 255, 255]))
+    binary.push(range_bytes(0, 256))
+    binary.push(List<u8>.from([0, 1, 32, 127, 128, 254]))
+    let mut rfc = List<String>.new()
+    rfc.push(
+        "# RFC 4648 section 10, every alphabet, padded and unpadded; then binary inputs that reach every digit.".to_string(),
+    )
+    let mut rfc_and_binary = List<List<u8>>.new()
+    for d in rfc4648.iter() {
+        rfc_and_binary.push(d.clone())
+    }
+    for d in binary.iter() {
+        rfc_and_binary.push(d.clone())
+    }
+    for scheme in [
+        "hex",
+        "hex-upper",
+        "base64",
+        "base64-nopad",
+        "base64url",
+        "base64url-nopad",
+        "base32",
+        "base32-nopad",
+        "base32hex",
+        "base32hex-nopad",
+    ] {
+        for data in rfc_and_binary.iter() {
+            rfc.push(ref_line(scheme, &data))
+        }
+    }
+    rfc.push("# RFC 2045 MIME: lines of 76 characters joined by CRLF.".to_string())
+    let mut mime_inputs = rfc_and_binary.clone() // lint: allow(redundant_clone)
+    mime_inputs.push(range_bytes(0, 57))
+    mime_inputs.push(range_bytes(0, 58))
+    let mut xs = List<u8>.new()
+    let mut xi: usize = 0
+    while xi < 300 {
+        xs.push(120)
+        xi = xi + 1
+    }
+    mime_inputs.push(xs)
+    for data in mime_inputs.iter() {
+        rfc.push(ref_line("base64-mime", &data))
+    }
+    let mut crockford = List<String>.new()
+    crockford.push("# Crockford's base32: the RFC 4648 bit layout with Crockford's alphabet.".to_string())
+    let mut crock_inputs = rfc_and_binary.clone()
+    crock_inputs.push(bytes_of_text("Hello, World!"))
+    crock_inputs.push(range_bytes(0, 32))
+    for data in crock_inputs.iter() {
+        crockford.push(ref_line("crockford", &data))
+    }
+    let bitcoin_hexes = [
+        "",
+        "61",
+        "626262",
+        "636363",
+        "73696d706c792061206c6f6e6720737472696e67",
+        "00eb15231dfceb60925886b67d065299925915aeb172c06647",
+        "516b6fcd0f",
+        "bf4f89001e670274dd",
+        "572e4794",
+        "ecac89cad93923c02321",
+        "10c8511e",
+        "00000000000000000000",
+        "000111d38e5fc9071ffcd20b4a763cc9ae4f252bb4e48fd66a835e252ada93ff480d6dd43dc62a641155a5",
+    ]
+    let mut base58 = List<String>.new()
+    base58.push("# Base58, Bitcoin alphabet: the vectors of Bitcoin Core's base58_encode_decode.json.".to_string())
+    for h in bitcoin_hexes {
+        base58.push(ref_line("base58", &hex_bytes(h)))
+    }
+    let mut bi2: usize = 0
+    while bi2 < 10 {
+        base58.push(ref_line("base58", &rfc_and_binary[bi2]))
+        bi2 = bi2 + 1
+    }
+    let url_texts = [
+        "",
+        "abc",
+        "a b",
+        "100%",
+        "a/b?c=d&e=f#g",
+        "user:pa ss@host",
+        "~tilde_dash-dot.",
+        "{{\"json\": [1, 2]}}",
+        "café 日本",
+        "tab\there\nnew",
+        "!$&'()*+,;=:@",
+        "[ipv6]|^`\\",
+    ]
+    let mut pct = List<String>.new()
+    pct.push("# Percent-encoding with each predefined set, and the form encoding.".to_string())
+    let pct_schemes = [
+        "pct-controls",
+        "pct-fragment",
+        "pct-query",
+        "pct-path",
+        "pct-userinfo",
+        "pct-component",
+        "pct-nonalnum",
+        "pct-unreserved",
+        "form",
+    ]
+    for scheme in pct_schemes {
+        for t in url_texts {
+            pct.push(ref_line(scheme, &bytes_of_text(t)))
+        }
+    }
+    pct.push("# Every ASCII byte through every set.".to_string())
+    for scheme in pct_schemes {
+        pct.push(ref_line(scheme, &range_bytes(0, 128)))
+    }
+    List<(String, List<String>)>.from([
+        ("rfc4648.vec".to_string(), rfc),
+        ("crockford.vec".to_string(), crockford),
+        ("base58.vec".to_string(), base58),
+        ("percent.vec".to_string(), pct),
+    ])
+}
+
+// ---- CPython's MT19937 (`random.Random(seed)`) --------------------------------------------------
+
+struct Mt19937 {
+    state: List<u32>,
+    index: usize,
+}
+
+Mt19937 {
+    fn seeded(seed: u32): Mt19937 {
+        let mut mt = Mt19937 { state: List<u32>.new(), index: 624 }
+        let mut i: usize = 0
+        while i < 624 {
+            mt.state.push(0)
+            i = i + 1
+        }
+        mt.init_genrand(19650218)
+        // init_by_array([seed], 1)
+        let key = List<u32>.from([seed])
+        let mut i2: usize = 1
+        let mut j: usize = 0
+        let mut k: usize = 624
+        if key.len() > k {
+            k = key.len()
+        }
+        while k > 0 {
+            let prev = mt.state[i2 - 1]
+            let mixed = mt.state[i2] ^ ((prev ^ (prev >> 30)).wrapping_mul(1664525))
+            mt.state[i2] = mixed.wrapping_add(key[j]).wrapping_add(j as u32)
+            i2 = i2 + 1
+            j = j + 1
+            if i2 >= 624 {
+                mt.state[0] = mt.state[623]
+                i2 = 1
+            }
+            if j >= key.len() {
+                j = 0
+            }
+            k = k - 1
+        }
+        let mut rounds: usize = 623
+        while rounds > 0 {
+            let prev = mt.state[i2 - 1]
+            let mixed = mt.state[i2] ^ ((prev ^ (prev >> 30)).wrapping_mul(1566083941))
+            mt.state[i2] = mixed.wrapping_sub(i2 as u32)
+            i2 = i2 + 1
+            if i2 >= 624 {
+                mt.state[0] = mt.state[623]
+                i2 = 1
+            }
+            rounds = rounds - 1
+        }
+        mt.state[0] = 2147483648
+        mt.index = 624
+        mt
+    }
+
+    fn init_genrand(&mut self, seed: u32) {
+        self.state[0] = seed
+        let mut i: usize = 1
+        while i < 624 {
+            let prev = self.state[i - 1]
+            self.state[i] = (prev ^ (prev >> 30)).wrapping_mul(1812433253).wrapping_add(i as u32)
+            i = i + 1
+        }
+    }
+
+    fn genrand_u32(&mut self): u32 {
+        if self.index >= 624 {
+            self.twist()
+        }
+        let mut y = self.state[self.index]
+        self.index = self.index + 1
+        y = y ^ (y >> 11)
+        y = y ^ ((y << 7) & 2636928640)
+        y = y ^ ((y << 15) & 4022730752)
+        y = y ^ (y >> 18)
+        y
+    }
+
+    fn twist(&mut self) {
+        let mut i: usize = 0
+        while i < 624 {
+            let upper = self.state[i] & 2147483648
+            let lower = self.state[(i + 1) % 624] & 2147483647
+            let y = upper | lower
+            let mut value = self.state[(i + 397) % 624] ^ (y >> 1)
+            if y % 2 == 1 {
+                value = value ^ 2567483617
+            }
+            self.state[i] = value
+            i = i + 1
+        }
+        self.index = 0
+    }
+
+    fn getrandbits(&mut self, k: usize): u32 {
+        if k == 0 {
+            return 0
+        }
+        if k <= 32 {
+            return self.genrand_u32() >> (32 - k) as u32
+        }
+        let mut value: u32 = 0
+        let mut produced: usize = 0
+        while produced < k {
+            let word = self.genrand_u32()
+            let take = if k - produced < 32 { k - produced } else { 32 }
+            let part = if take < 32 { word >> (32 - take) as u32 } else { word }
+            value = (value << take as u32) | part
+            produced = produced + take
+        }
+        value
+    }
+
+    fn randbelow(&mut self, n: u32): u32 {
+        if n == 0 {
+            return 0
+        }
+        let k = bit_length_of(n - 1)
+        loop {
+            let r = self.getrandbits(k)
+            if r < n {
+                return r
+            }
+        }
+    }
+
+    fn randrange(&mut self, lo: u32, hi: u32): u32 {
+        lo + self.randbelow(hi - lo)
+    }
+
+    fn choice_index(&mut self, count: usize): usize {
+        self.randbelow(count as u32) as usize
+    }
+}
+
+fn bit_length_of(v_in: u32): usize {
+    let mut v = v_in
+    let mut bits: usize = 0
+    while v > 0 {
+        bits = bits + 1
+        v = v >> 1
+    }
+    bits
+}

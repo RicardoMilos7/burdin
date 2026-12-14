@@ -1,0 +1,7 @@
+use protobuf
+
+fn main() {
+    let args = env.args()
+    let out = args[2]
+    protobuf.compile_proto("proto/conformance.proto", out.as_str(), "conformance").unwrap()
+}

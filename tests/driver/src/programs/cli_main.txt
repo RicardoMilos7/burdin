@@ -1,0 +1,11 @@
+fn double(x: i32): i32 {
+    x * 2
+}
+
+fn main() {
+    println("{}", double(21))
+}
+
+test "doubles" {
+    assert_eq(double(2), 4)?
+}

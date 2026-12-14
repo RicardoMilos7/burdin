@@ -1,0 +1,5 @@
+
+match self.checked_add(other) {
+    Option.Some(v) => v,
+    Option.None => @t@_MAX,
+}

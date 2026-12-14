@@ -9,10 +9,10 @@ and depends only on `carrot_diag` and `carrot_syntax`; the driver (`crates/carro
 package, prints the diagnostics, and writes the files. It does not run the type checker over the API it documents, and
 it is not part of `carrot build` or `carrot test`.
 
-Every behavior below is covered by `tests/check_doc.py`, which runs the fixtures under `tests/doc/` and compares the
+Every behavior below is covered by `carrot_test_driver check_doc`, which runs the fixtures under `tests/doc/` and compares the
 output with the golden files under `tests/doc/expect/`. A fixture is a `.ct` file or a package directory; its `//~`
 markers name the exact diagnostics, by line, that must be reported, and its `//% args:` line sets the command line.
-`python3 tests/check_doc.py --update` rewrites the golden files. The unit tests in `crates/carrot_syntax/src/docs.rs`
+`target/carrot_test_driver check_doc --update` rewrites the golden files. The unit tests in `crates/carrot_syntax/src/docs.rs`
 (which comment belongs to which declaration) and `crates/carrot_doc/src/tests.rs` (Markdown, links, signatures) cover
 the pieces that are easier to check in isolation.
 
@@ -240,7 +240,7 @@ Tests: `tests/doc/expect/coverage.txt`, `check_doc.py` (the report and the lint 
 **DC21. `missing_docs`.** The lint `L0017` (`missing_docs`) is off by default and reports a public item with no doc
 comment, using the same reading of the source as DC4. Its message names the kind and the name. See
 [`spec/lint.md`](lint.md) (LN33) and [`docs/lints.md`](../docs/lints.md).
-Tests: `tests/lint/docs/`, `tests/check_lint.py`.
+Tests: `tests/lint/docs/`, `carrot_test_driver check_lint`.
 
 ## The command
 
@@ -288,7 +288,7 @@ Tests: `check_doc.py` (the standard library section: the overview and its module
 command line section: `--std` with a target, with `-p`, with `--workspace`, and with `-o` and `--coverage`).
 
 **DC25. The standard library's documentation.** Every public item of the standard library has a doc comment and at
-least one example, and every example runs. `tests/check_std_docs.py` reads `carrot doc --std --output-format json` and
+least one example, and every example runs. `carrot_test_driver check_std_docs` reads `carrot doc --std --output-format json` and
 checks three things: each entry has a doc comment (always required); each entry has a Carrot example, and an entry that
 lacks one is listed in `tests/std_docs/no_example.txt`, a list that may only shrink and is written with
 `--write-baseline`; and each example is built and run with the doc-test attributes (spec/test-runner.md, DC6). The

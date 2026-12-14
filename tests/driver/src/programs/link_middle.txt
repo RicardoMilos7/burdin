@@ -1,0 +1,5 @@
+use deep
+
+fn value(): i32 {
+    1
+}

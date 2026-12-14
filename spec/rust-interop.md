@@ -186,7 +186,7 @@ problems, and 2 for usage errors, I/O errors, and a toolchain mismatch.
 
 Tests:
 
-- `tests/check_rust_interop.py` generates the fixture crate `tests/rust/geometry` and compares the module
+- `carrot_test_driver check_rust_interop` generates the fixture crate `tests/rust/geometry` and compares the module
   (`tests/rust/expected/geometry.ct`), the shim (`geometry_shim.rs`), and the shim's `rust-toolchain.toml` byte for
   byte, checks the notes and warnings, runs the generator twice for determinism, checks `--rustdoc-json` with
   valid, wrong-version, non-JSON, and missing files, builds the shim, shows that a wrong shim size and a wrong
@@ -197,7 +197,7 @@ Tests:
   `#[no_mangle]` functions, nested modules, structs by value) and `rust_shim_test` (`carrot test`) are conformance tests.
 - `tests/m22_build/rust_missing_crate`, `rust_unpinned`, `rust_toolchain_missing`, `rust_toolchain_inexact`, and
   `rust_missing_grant` are the E0264 and E0260 packages.
-- `docs/error-codes.md` carries the E0264 example, which `tests/check_error_docs.py` runs.
+- `docs/error-codes.md` carries the E0264 example, which `carrot_test_driver check_error_docs` runs.
 - Unit tests in `carrot_rustgen` (rustdoc parsing, classification, naming), `carrot_driver` (the option parser,
   version checks, source discovery, native-library parsing), and `carrot_query` (the manifest tables).
 

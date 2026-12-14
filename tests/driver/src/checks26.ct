@@ -1,0 +1,856 @@
+use std.env
+use std.fs
+use std.process
+
+// Driver checks, batch (issue #1446): mmap, fix.
+
+use checks2.copy_library
+use checks23.{SsrFile, ssr_tree, ssr_tree_eq}
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    head_text,
+    is_file,
+    parent_dir,
+    platform_name,
+    read_bytes,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    which,
+    write_text,
+}
+
+fn carrot_or_exit26(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code26(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn display_code26(out: &ProcOut): String {
+    match out.code {
+        Option.Some(c) => format("{}", c),
+        Option.None => match out.signal {
+            Option.Some(s) => format("{}", 0 - s),
+            Option.None => "signal".to_string(),
+        }
+    }
+}
+
+fn exe_suffix26(): String {
+    if platform_name().as_str() == "windows" {
+        ".exe".to_string()
+    } else {
+        String.new()
+    }
+}
+
+// ---- check_mmap -----------------------------------------------------------------------------------
+
+fn fnv1a26(data: &List<u8>): u64 {
+    let mut value: u64 = 14695981039346656037
+    for b in data.iter() {
+        value = value ^ (b as u64)
+        value = value.wrapping_mul(1099511628211)
+    }
+    value
+}
+
+fn field26(output: str, name: str): String {
+    for line in text_lines(output) {
+        if line.starts_with(format("{} ", name).as_str()) {
+            return line.get(name.len() + 1, line.len()).unwrap().trim().to_string()
+        }
+    }
+    String.new()
+}
+
+fn mmap_new_package(work: str, name: str, source: str): String {
+    let pkg = format("{}/{}", work, name)
+    write_text(
+        format("{}/carrot.toml", pkg).as_str(),
+        format("[package]\nname = \"{}\"\nversion = \"0.1.0\"\nedition = \"2027\"\n", name).as_str(),
+    )
+    write_text(format("{}/src/main.ct", pkg).as_str(), source)
+    pkg
+}
+
+fn mmap_check_truncation(checker: &mut Checker, binary: str, work: str, fixtures: str, root: str) {
+    let target = format("{}/truncate.bin", work)
+    let _ = fs.copy_file(format("{}/sample.bin", fixtures).as_str(), target.as_str())
+    let res = run_command(
+        binary,
+        &List<String>.from(["truncate".to_string(), target.clone()]),
+        root,
+        &List<String>.new(),
+        "",
+        1800,
+    )
+    checker.check(
+        strip_cr(res.stdout.as_str()).contains("mapped 20000"),
+        format(
+            "truncate: the file was not mapped: {:?} {:?}",
+            strip_cr(res.stdout.as_str()),
+            strip_cr(res.stderr.as_str()),
+        ).as_str(),
+    )
+    if platform_name().as_str() == "windows" {
+        checker.check(
+            res.code == Option.Some(0)
+                && strip_cr(res.stdout.as_str()).contains("refused")
+                && !strip_cr(res.stdout.as_str()).contains("truncated"),
+            format(
+                "truncate on Windows: expected the truncation to be refused: {:?} {:?}",
+                strip_cr(res.stdout.as_str()),
+                strip_cr(res.stderr.as_str()),
+            ).as_str(),
+        )
+        checker.check(
+            match fs.metadata(target.as_str()) {
+                Result.Ok(m) => m.size == 20000,
+                Result.Err(_) => false,
+            },
+            "truncate on Windows: the mapped file changed length",
+        )
+    } else {
+        checker.check(
+            strip_cr(res.stdout.as_str()).contains("truncated"),
+            format(
+                "truncate: the file was not truncated: {:?} {:?}",
+                strip_cr(res.stdout.as_str()),
+                strip_cr(res.stderr.as_str()),
+            ).as_str(),
+        )
+        checker.check(
+            !strip_cr(res.stdout.as_str()).contains("read "),
+            format("truncate: a byte past the new end was read: {:?}", strip_cr(res.stdout.as_str())).as_str(),
+        )
+        if platform_name().as_str() == "macos" {
+            checker.check(
+                res.code == Option.Some(134) && strip_cr(res.stderr.as_str()).contains("panic: invalid memory access"),
+                format(
+                    "truncate on macOS: expected `panic: invalid memory access` and status 134, got {}: {:?} {:?}",
+                    display_code26(&res),
+                    strip_cr(res.stdout.as_str()),
+                    strip_cr(res.stderr.as_str()),
+                ).as_str(),
+            )
+        } else {
+            checker.check(
+                res.signal == Option.Some(7),
+                format(
+                    "truncate: expected SIGBUS, got exit status {}: {:?} {:?}",
+                    display_code26(&res),
+                    strip_cr(res.stdout.as_str()),
+                    strip_cr(res.stderr.as_str()),
+                ).as_str(),
+            )
+        }
+    }
+}
+
+fn mmap_check_compile_fail(checker: &mut Checker, driver: str, work: str, fixtures: str, root: str) {
+    let mut fixture_names = List<String>.new()
+    match fs.read_dir(fixtures) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let name = entry.replace("\\", "/")
+                if name.ends_with(".ct") && is_file(format("{}/{}", fixtures, name).as_str()) {
+                    fixture_names.push(name)
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    fixture_names.sort()
+    for fixture_name in fixture_names.iter() {
+        let source = read_text(format("{}/{}", fixtures, fixture_name).as_str())
+        let first = if text_lines(source.as_str()).is_empty() {
+            String.new()
+        } else {
+            text_lines(source.as_str())[0].clone()
+        }
+        checker.check(
+            first.starts_with("// expect: E"),
+            format("{}: the first line must be `// expect: <code>`", fixture_name).as_str(),
+        )
+        let code = first.get("// expect:".len(), first.len()).unwrap().trim().to_string()
+        let stem = fixture_name.get(0, fixture_name.len() - 3).unwrap().to_string()
+        let pkg = mmap_new_package(work, format("cf_{}", stem).as_str(), source.as_str())
+        let res = run_command(
+            driver,
+            &List<String>.from(["check".to_string(), pkg]),
+            root,
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        checker.check(
+            res.code != Option.Some(0) && strip_cr(res.stderr.as_str()).contains(format("error[{}]", code).as_str()),
+            format(
+                "{}: expected error {}, got exit {}:\n{}",
+                fixture_name,
+                code,
+                code26(res.code),
+                strip_cr(res.stderr.as_str()),
+            ).as_str(),
+        )
+    }
+}
+
+/// `check_mmap` (issue #594): the mmap package, its driver, and the view-lifetime compile-fails.
+fn check_mmap(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit26(root.as_str())
+    let package_dir = format("{}/packages/mmap", root)
+    let fixtures = format("{}/tests/mmap", root)
+    let mut checker = Checker.new()
+
+    for flags in [List<String>.new(), List<String>.from(["--release".to_string()])] {
+        let label = if flags.is_empty() { "debug" } else { "release" }
+        let mut args = List<String>.from(["test".to_string(), package_dir.clone()])
+        for flag in flags.iter() {
+            args.push(flag.clone())
+        }
+        let res = run_command(carrot.as_str(), &args, root.as_str(), &List<String>.new(), "", 1800)
+        checker.check(
+            res.code == Option.Some(0),
+            format(
+                "carrot test packages/mmap ({}) failed:\n{}\n{}",
+                label,
+                strip_cr(res.stdout.as_str()),
+                strip_cr(res.stderr.as_str()),
+            ).as_str(),
+        )
+    }
+
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let program: str = embed("programs/mmap_program.txt")
+    let pkg = mmap_new_package(work_path.as_str(), "mmap_check", program)
+    let binary = format("{}/mmap_check_bin{}", work_path, exe_suffix26())
+    let build = run_command(
+        carrot.as_str(),
+        &List<String>.from(["build".to_string(), pkg.clone(), "-o".to_string(), binary.clone()]),
+        root.as_str(),
+        &List<String>.new(),
+        "",
+        1800,
+    )
+    checker.check(
+        build.code == Option.Some(0),
+        format(
+            "the conformance driver failed to build:\n{}\n{}",
+            strip_cr(build.stdout.as_str()),
+            strip_cr(build.stderr.as_str()),
+        ).as_str(),
+    )
+    if build.code == Option.Some(0) {
+        let lock_path = format("{}/carrot.lock", pkg)
+        let lock_text = if is_file(lock_path.as_str()) { read_text(lock_path.as_str()) } else { String.new() }
+        checker.check(
+            lock_text.contains("name = \"mmap\"") && lock_text.contains("source = \"official\""),
+            format("carrot.lock does not pin `mmap` as official:\n{}", lock_text).as_str(),
+        )
+
+        let sample = read_bytes(format("{}/sample.bin", fixtures).as_str())
+        let res = run_command(
+            binary.as_str(),
+            &List<String>.from(["map".to_string(), format("{}/sample.bin", fixtures)]),
+            root.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        checker.check(
+            res.code == Option.Some(0) && strip_cr(res.stdout.as_str()).contains("ok map"),
+            format("map: {:?} {:?}", strip_cr(res.stdout.as_str()), strip_cr(res.stderr.as_str())).as_str(),
+        )
+        checker.check(
+            field26(strip_cr(res.stdout.as_str()).as_str(), "len").as_str() == format("{}", sample.len()).as_str(),
+            format("map: wrong length {}", field26(strip_cr(res.stdout.as_str()).as_str(), "len")).as_str(),
+        )
+        checker.check(
+            field26(strip_cr(res.stdout.as_str()).as_str(), "fnv").as_str() == format("{}", fnv1a26(&sample)).as_str(),
+            format("map: wrong FNV-1a {}", field26(strip_cr(res.stdout.as_str()).as_str(), "fnv")).as_str(),
+        )
+
+        let copy_path = format("{}/mapmut.bin", work_path)
+        let _ = fs.copy_file(format("{}/sample.bin", fixtures).as_str(), copy_path.as_str())
+        let res2 = run_command(
+            binary.as_str(),
+            &List<String>.from(["mapmut".to_string(), copy_path.clone()]),
+            root.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        checker.check(
+            res2.code == Option.Some(0) && strip_cr(res2.stdout.as_str()).contains("ok mapmut"),
+            format("mapmut: {:?} {:?}", strip_cr(res2.stdout.as_str()), strip_cr(res2.stderr.as_str())).as_str(),
+        )
+        let mut expected_bytes = List<u8>.new()
+        for b in sample.iter() {
+            expected_bytes.push(b ^ 90)
+        }
+        checker.check(
+            read_bytes(copy_path.as_str()) == expected_bytes,
+            "mapmut: the file does not hold the XORed bytes",
+        )
+
+        mmap_check_truncation(&mut checker, binary.as_str(), work_path.as_str(), fixtures.as_str(), root.as_str())
+    }
+    mmap_check_compile_fail(&mut checker, carrot.as_str(), work_path.as_str(), fixtures.as_str(), root.as_str())
+
+    if !checker.problems.is_empty() {
+        for problem in checker.problems.iter() {
+            eprintln("FAIL: {}", problem)
+        }
+        eprintln("check_mmap: {}/{} checks failed", checker.problems.len(), checker.checks)
+        return 1
+    }
+    println("check_mmap: {}/{} checks passed", checker.checks, checker.checks)
+    0
+}
+
+// ---- check_fix ------------------------------------------------------------------------------------
+
+fn fix_run(carrot: str, args: &List<String>, cwd: str): (Option<i32>, String, String) {
+    let result = run_command(carrot, args, cwd, &List<String>.new(), "", 1800)
+    (result.code, strip_cr(result.stdout.as_str()), strip_cr(result.stderr.as_str()))
+}
+
+fn fix_golden(checker: &mut Checker, fix_root: str, name: str, actual: str, update: bool) {
+    let path = format("{}/{}", fix_root, name)
+    if update {
+        write_text(path.as_str(), actual)
+        return
+    }
+    if !is_file(path.as_str()) {
+        checker.problems.push(format("missing golden tests/fix/{} (CARROT_UPDATE_GOLDEN=1 writes it)", name))
+        return
+    }
+    let expected = read_text(path.as_str())
+    checker.check(
+        expected.as_str() == actual,
+        format("tests/fix/{} differs:\n--- expected\n{}\n--- actual\n{}", name, expected, actual).as_str(),
+    )
+}
+
+fn fix_diff_entries(expected: &List<SsrFile>, actual: &List<SsrFile>): List<String> {
+    let mut out = List<String>.new()
+    for e in expected.iter() {
+        let mut matched = false
+        for a in actual.iter() {
+            if a.rel.as_str() == e.rel.as_str() && a.text.as_str() == e.text.as_str() {
+                matched = true
+            }
+        }
+        if !matched {
+            out.push(format("({}, {:?})", e.rel, e.text))
+        }
+    }
+    for a in actual.iter() {
+        let mut matched = false
+        for e in expected.iter() {
+            if e.rel.as_str() == a.rel.as_str() && e.text.as_str() == a.text.as_str() {
+                matched = true
+            }
+        }
+        if !matched {
+            out.push(format("({}, {:?})", a.rel, a.text))
+        }
+    }
+    out.sort()
+    out
+}
+
+fn fix_expect_tree(checker: &mut Checker, fix_root: str, case_name: str, actual_dir: str, update: bool) {
+    let expected_dir = format("{}/{}/after", fix_root, case_name)
+    let actual = ssr_tree(actual_dir)
+    if update {
+        let _ = fs.remove_dir_all(expected_dir.as_str())
+        for file in actual.iter() {
+            write_text(format("{}/{}", expected_dir, file.rel).as_str(), file.text.as_str())
+        }
+        return
+    }
+    let expected = ssr_tree(expected_dir.as_str())
+    let equal = ssr_tree_eq(&expected, &actual)
+    let mut message = format("{}: the fixed package differs from tests/fix/{}/after", case_name, case_name)
+    if !equal {
+        let all_diffs = fix_diff_entries(&expected, &actual)
+        let mut diffs = List<String>.new()
+        let mut di: usize = 0
+        while di < all_diffs.len() && di < 4 {
+            diffs.push(all_diffs[di].clone())
+            di = di + 1
+        }
+        message = format("{}: {:?}", message, diffs)
+    }
+    checker.check(equal, message.as_str())
+}
+
+fn fix_copy_case(fix_root: str, case_name: str, work: str): String {
+    let destination = format("{}/pkg", work)
+    copy_library(format("{}/{}/before", fix_root, case_name).as_str(), destination.as_str())
+    destination
+}
+
+fn fix_git_commit_all(git: str, directory: str) {
+    let no_envs = List<String>.new()
+    let _ = run_command(git, &List<String>.from(["init".to_string(), "-q".to_string()]), directory, &no_envs, "", 1800)
+    let _ = run_command(
+        git,
+        &List<String>.from(["config".to_string(), "user.email".to_string(), "fix@example.invalid".to_string()]),
+        directory,
+        &no_envs,
+        "",
+        1800,
+    )
+    let _ = run_command(
+        git,
+        &List<String>.from(["config".to_string(), "user.name".to_string(), "check_fix".to_string()]),
+        directory,
+        &no_envs,
+        "",
+        1800,
+    )
+    let _ = run_command(
+        git,
+        &List<String>.from(["config".to_string(), "core.autocrlf".to_string(), "false".to_string()]),
+        directory,
+        &no_envs,
+        "",
+        1800,
+    )
+    let _ = run_command(git, &List<String>.from(["add".to_string(), "-A".to_string()]), directory, &no_envs, "", 1800)
+    let _ = run_command(
+        git,
+        &List<String>.from(["commit".to_string(), "-q".to_string(), "-m".to_string(), "before".to_string()]),
+        directory,
+        &no_envs,
+        "",
+        1800,
+    )
+}
+
+fn fix_checks_cleanly(checker: &mut Checker, carrot: str, directory: str, label: str) {
+    let parent = parent_dir(directory)
+    let name = {
+        let normalized = directory.replace("\\", "/")
+        match normalized.rfind('/') {
+            Option.Some(at) => normalized.get(at + 1, normalized.len()).unwrap().to_string(),
+            Option.None => normalized,
+        }
+    }
+    let (code, _, err) = fix_run(carrot, &List<String>.from(["check".to_string(), name]), parent.as_str())
+    checker.check(
+        code == Option.Some(0),
+        format(
+            "{}: the fixed package does not pass `carrot check`:\n{}",
+            label,
+            head_text(err.as_str(), 1500),
+        ).as_str(),
+    )
+}
+
+fn fix_tree_with_notes_eq(actual: &List<SsrFile>, before: &List<SsrFile>): bool {
+    if actual.len() != before.len() + 1 {
+        return false
+    }
+    let mut notes_found = false
+    for a in actual.iter() {
+        if a.rel.as_str() == "notes.txt" && a.text.as_str() == "uncommitted\n" {
+            notes_found = true
+        }
+    }
+    if !notes_found {
+        return false
+    }
+    for b in before.iter() {
+        let mut found = false
+        for a in actual.iter() {
+            if a.rel.as_str() == b.rel.as_str() && a.text.as_str() == b.text.as_str() {
+                found = true
+            }
+        }
+        if !found {
+            return false
+        }
+    }
+    true
+}
+
+/// `check_fix` (issues #607, #609): `carrot fix` against the tests/fix cases.
+fn check_fix(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit26(root.as_str())
+    let fix_root = format("{}/tests/fix", root)
+    let update = match env.get("CARROT_UPDATE_GOLDEN") {
+        Option.Some(v) => v.as_str() == "1",
+        Option.None => false,
+    }
+    let mut checker = Checker.new()
+    let git = which("git")
+
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let pkg = fix_copy_case(fix_root.as_str(), "basic", work_path.as_str())
+        let before = ssr_tree(pkg.as_str())
+        let (code, out, err) = fix_run(
+            carrot.as_str(),
+            &List<String>.from(["fix".to_string(), "pkg".to_string(), "--dry-run".to_string()]),
+            work_path.as_str(),
+        )
+        checker.check(code == Option.Some(0), format("basic --dry-run: exit status {}\n{}", code26(code), err).as_str())
+        fix_golden(&mut checker, fix_root.as_str(), "basic/dry-run.golden", out.as_str(), update)
+        checker.check(
+            err.contains("fix: would apply 4 fixes to 2 files"),
+            format("basic --dry-run: no summary line:\n{}", err).as_str(),
+        )
+        checker.check(ssr_tree_eq(&before, &ssr_tree(pkg.as_str())), "basic --dry-run: files changed")
+        if git.len() > 0 {
+            fix_git_commit_all(git.as_str(), pkg.as_str())
+            write_text(format("{}/notes.txt", pkg).as_str(), "uncommitted\n")
+            let (code2, _, err2) = fix_run(
+                carrot.as_str(),
+                &List<String>.from(["fix".to_string(), "pkg".to_string()]),
+                work_path.as_str(),
+            )
+            checker.check(
+                code2 == Option.Some(2),
+                format("basic dirty: exit status {}, expected 2", code26(code2)).as_str(),
+            )
+            checker.check(
+                err2.contains("uncommitted changes") && err2.contains("--allow-dirty") && err2.contains("notes.txt"),
+                format("basic dirty: {}", err2).as_str(),
+            )
+            checker.check(fix_tree_with_notes_eq(&ssr_tree(pkg.as_str()), &before), "basic dirty: files changed")
+            let _ = fs.remove_file(format("{}/notes.txt", pkg).as_str())
+        } else {
+            println("note: git is not on PATH; the dirty-tree checks are skipped")
+        }
+        let (code3, out3, err3) = fix_run(
+            carrot.as_str(),
+            &List<String>.from(["fix".to_string(), "pkg".to_string()]),
+            work_path.as_str(),
+        )
+        checker.check(code3 == Option.Some(0), format("basic fix: exit status {}\n{}", code26(code3), err3).as_str())
+        fix_golden(&mut checker, fix_root.as_str(), "basic/fix.golden", out3.as_str(), update)
+        checker.check(
+            err3.contains("fix: applied 4 fixes to 2 files"),
+            format("basic fix: no summary line:\n{}", err3).as_str(),
+        )
+        fix_expect_tree(&mut checker, fix_root.as_str(), "basic", pkg.as_str(), update)
+        fix_checks_cleanly(&mut checker, carrot.as_str(), pkg.as_str(), "basic")
+        let (code4, out4, err4) = fix_run(
+            carrot.as_str(),
+            &List<String>.from(["fix".to_string(), "pkg".to_string(), "--allow-dirty".to_string()]),
+            work_path.as_str(),
+        )
+        checker.check(
+            code4 == Option.Some(0) && err4.contains("fix: nothing to fix") && out4.len() == 0,
+            format("basic second run: {}\n{}\n{}", code26(code4), out4, err4).as_str(),
+        )
+    }
+
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let pkg = fix_copy_case(fix_root.as_str(), "remaining", work_path.as_str())
+        let (code, out, err) = fix_run(
+            carrot.as_str(),
+            &List<String>.from(["fix".to_string(), "pkg".to_string(), "--allow-dirty".to_string()]),
+            work_path.as_str(),
+        )
+        checker.check(
+            code == Option.Some(1),
+            format("remaining: exit status {}, expected 1\n{}", code26(code), err).as_str(),
+        )
+        checker.check(
+            err.contains("error[E0003]") && err.contains("fix: 1 error and 0 warnings remain"),
+            format("remaining: {}", err).as_str(),
+        )
+        fix_golden(&mut checker, fix_root.as_str(), "remaining/fix.golden", out.as_str(), update)
+        fix_expect_tree(&mut checker, fix_root.as_str(), "remaining", pkg.as_str(), update)
+    }
+
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let pkg = fix_copy_case(fix_root.as_str(), "maybe_incorrect", work_path.as_str())
+        let before = ssr_tree(pkg.as_str())
+        let (code, _, err) = fix_run(
+            carrot.as_str(),
+            &List<String>.from(["fix".to_string(), "pkg".to_string(), "--allow-dirty".to_string()]),
+            work_path.as_str(),
+        )
+        checker.check(
+            code == Option.Some(1),
+            format("maybe_incorrect: exit status {}, expected 1", code26(code)).as_str(),
+        )
+        checker.check(
+            err.contains("fix: nothing to fix") && err.contains("error[E0100]") && err.contains(".clone()"),
+            format("maybe_incorrect: {}", err).as_str(),
+        )
+        checker.check(
+            ssr_tree_eq(&before, &ssr_tree(pkg.as_str())),
+            "maybe_incorrect: a maybe-incorrect suggestion was applied",
+        )
+    }
+
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let pkg = fix_copy_case(fix_root.as_str(), "migrate", work_path.as_str())
+        let (code, _, err) = fix_run(
+            carrot.as_str(),
+            &List<String>.from(["check".to_string(), "pkg".to_string()]),
+            work_path.as_str(),
+        )
+        checker.check(
+            code == Option.Some(0) && err.contains("warning[E0301]"),
+            format("migrate: the package should check with a deprecation warning:\n{}", err).as_str(),
+        )
+        let (code2, out2, err2) = fix_run(
+            carrot.as_str(),
+            &List<String>.from(
+                ["fix".to_string(), "pkg".to_string(), "--migrate".to_string(), "--dry-run".to_string()],
+            ),
+            work_path.as_str(),
+        )
+        checker.check(
+            code2 == Option.Some(0),
+            format("migrate --dry-run: exit status {}\n{}", code26(code2), err2).as_str(),
+        )
+        fix_golden(&mut checker, fix_root.as_str(), "migrate/dry-run.golden", out2.as_str(), update)
+        let (code3, out3, err3) = fix_run(
+            carrot.as_str(),
+            &List<String>.from(
+                ["fix".to_string(), "pkg".to_string(), "--migrate".to_string(), "--allow-dirty".to_string()],
+            ),
+            work_path.as_str(),
+        )
+        checker.check(code3 == Option.Some(0), format("migrate: exit status {}\n{}", code26(code3), err3).as_str())
+        fix_golden(&mut checker, fix_root.as_str(), "migrate/fix.golden", out3.as_str(), update)
+        fix_expect_tree(&mut checker, fix_root.as_str(), "migrate", pkg.as_str(), update)
+        checker.check(
+            read_text(format("{}/carrot.toml", pkg).as_str()).contains("edition = \"2026\""),
+            "migrate: the manifest names no new edition",
+        )
+        let (code4, _, err4) = fix_run(
+            carrot.as_str(),
+            &List<String>.from(["check".to_string(), "pkg".to_string()]),
+            work_path.as_str(),
+        )
+        checker.check(
+            code4 == Option.Some(0) && !err4.contains("warning"),
+            format("migrate: the migrated package does not check cleanly:\n{}", err4).as_str(),
+        )
+        let (code5, _, err5) = fix_run(
+            carrot.as_str(),
+            &List<String>.from(
+                ["fix".to_string(), "pkg".to_string(), "--migrate".to_string(), "--allow-dirty".to_string()],
+            ),
+            work_path.as_str(),
+        )
+        checker.check(
+            code5 == Option.Some(0) && err5.contains("applied 0 fixes"),
+            format("migrate again: {}\n{}", code26(code5), err5).as_str(),
+        )
+        checker.check(
+            read_text(format("{}/carrot.toml", pkg).as_str()).contains("edition = \"2027\""),
+            "migrate again: the manifest names no new edition",
+        )
+        let (code6, _, err6) = fix_run(
+            carrot.as_str(),
+            &List<String>.from(["check".to_string(), "pkg".to_string()]),
+            work_path.as_str(),
+        )
+        checker.check(
+            code6 == Option.Some(0) && !err6.contains("warning"),
+            format("migrate again: the package does not check cleanly under 2027:\n{}", err6).as_str(),
+        )
+        let (code7, _, err7) = fix_run(
+            carrot.as_str(),
+            &List<String>.from(
+                ["fix".to_string(), "pkg".to_string(), "--migrate".to_string(), "--allow-dirty".to_string()],
+            ),
+            work_path.as_str(),
+        )
+        checker.check(
+            code7 == Option.Some(0) && err7.contains("already at edition 2027"),
+            format("migrate a third time: {}\n{}", code26(code7), err7).as_str(),
+        )
+
+        let mut one_text = String.from("fn main() ")
+        one_text.push('{')
+        one_text.push_str("\n    println(\"hi\")\n")
+        one_text.push('}')
+        one_text.push_str("\n")
+        write_text(format("{}/one.ct", work_path).as_str(), one_text.as_str())
+        let (code8, _, err8) = fix_run(
+            carrot.as_str(),
+            &List<String>.from(
+                ["fix".to_string(), "one.ct".to_string(), "--migrate".to_string(), "--allow-dirty".to_string()],
+            ),
+            work_path.as_str(),
+        )
+        checker.check(
+            code8 == Option.Some(2) && err8.contains("one-file target"),
+            format("migrate a file: {}\n{}", code26(code8), err8).as_str(),
+        )
+
+        write_text(format("{}/carrot.toml", pkg).as_str(), "[package]\nname = \"migrate\"\nedition = \"1999\"\n")
+        let (code9, _, err9) = fix_run(
+            carrot.as_str(),
+            &List<String>.from(["check".to_string(), "pkg".to_string()]),
+            work_path.as_str(),
+        )
+        checker.check(
+            code9 != Option.Some(0) && err9.contains("unknown edition `1999`") && err9.contains("2024, 2026, and 2027"),
+            format("unknown edition: {}\n{}", code26(code9), err9).as_str(),
+        )
+    }
+
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let pkg = fix_copy_case(fix_root.as_str(), "migrate_2027", work_path.as_str())
+        let (code, _, err) = fix_run(
+            carrot.as_str(),
+            &List<String>.from(["check".to_string(), "pkg".to_string()]),
+            work_path.as_str(),
+        )
+        checker.check(
+            code == Option.Some(0) && err.contains("warning[E0301]"),
+            format("migrate_2027: the package should check with deprecation warnings:\n{}", err).as_str(),
+        )
+        let (code2, ran_before, err2) = fix_run(
+            carrot.as_str(),
+            &List<String>.from(["run".to_string(), "pkg".to_string()]),
+            work_path.as_str(),
+        )
+        checker.check(
+            code2 == Option.Some(0),
+            format(
+                "migrate_2027: the 2026 package does not run: {}\n{}",
+                code26(code2),
+                head_text(err2.as_str(), 1500),
+            ).as_str(),
+        )
+        let _ = fs.remove_dir_all(format("{}/target", pkg).as_str())
+        let (code3, out3, err3) = fix_run(
+            carrot.as_str(),
+            &List<String>.from(
+                ["fix".to_string(), "pkg".to_string(), "--migrate".to_string(), "--dry-run".to_string()],
+            ),
+            work_path.as_str(),
+        )
+        checker.check(
+            code3 == Option.Some(0),
+            format("migrate_2027 --dry-run: exit status {}\n{}", code26(code3), err3).as_str(),
+        )
+        fix_golden(&mut checker, fix_root.as_str(), "migrate_2027/dry-run.golden", out3.as_str(), update)
+        let (code4, out4, err4) = fix_run(
+            carrot.as_str(),
+            &List<String>.from(
+                ["fix".to_string(), "pkg".to_string(), "--migrate".to_string(), "--allow-dirty".to_string()],
+            ),
+            work_path.as_str(),
+        )
+        checker.check(code4 == Option.Some(0), format("migrate_2027: exit status {}\n{}", code26(code4), err4).as_str())
+        fix_golden(&mut checker, fix_root.as_str(), "migrate_2027/fix.golden", out4.as_str(), update)
+        fix_expect_tree(&mut checker, fix_root.as_str(), "migrate_2027", pkg.as_str(), update)
+        checker.check(
+            read_text(format("{}/carrot.toml", pkg).as_str()).contains("edition = \"2027\""),
+            "migrate_2027: the manifest names no new edition",
+        )
+        let (code5, _, err5) = fix_run(
+            carrot.as_str(),
+            &List<String>.from(["check".to_string(), "pkg".to_string()]),
+            work_path.as_str(),
+        )
+        checker.check(
+            code5 == Option.Some(0) && !err5.contains("warning"),
+            format("migrate_2027: the migrated package does not check cleanly:\n{}", err5).as_str(),
+        )
+        let (code6, ran_after, err6) = fix_run(
+            carrot.as_str(),
+            &List<String>.from(["run".to_string(), "pkg".to_string()]),
+            work_path.as_str(),
+        )
+        checker.check(
+            code6 == Option.Some(0),
+            format(
+                "migrate_2027: the 2027 package does not run: {}\n{}",
+                code26(code6),
+                head_text(err6.as_str(), 1500),
+            ).as_str(),
+        )
+        checker.check(
+            ran_before.as_str() == ran_after.as_str(),
+            format(
+                "migrate_2027: the program's output changed:\n--- 2026\n{}\n--- 2027\n{}",
+                ran_before,
+                ran_after,
+            ).as_str(),
+        )
+        let (code7, _, err7) = fix_run(
+            carrot.as_str(),
+            &List<String>.from(
+                ["fix".to_string(), "pkg".to_string(), "--migrate".to_string(), "--allow-dirty".to_string()],
+            ),
+            work_path.as_str(),
+        )
+        checker.check(
+            code7 == Option.Some(0) && err7.contains("already at edition 2027"),
+            format("migrate_2027 again: {}\n{}", code26(code7), err7).as_str(),
+        )
+    }
+
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let (code, _, err) = fix_run(carrot.as_str(), &List<String>.from(["fix".to_string()]), work_path.as_str())
+        checker.check(
+            code == Option.Some(1) && err.contains("carrot.toml"),
+            format("no target outside a package: {}\n{}", code26(code), err).as_str(),
+        )
+        let (code2, _, err2) = fix_run(
+            carrot.as_str(),
+            &List<String>.from(["fix".to_string(), "x.ct".to_string(), "--bogus".to_string()]),
+            work_path.as_str(),
+        )
+        checker.check(
+            code2 == Option.Some(2) && err2.contains("unknown option `--bogus`"),
+            format("bad option: {}\n{}", code26(code2), err2).as_str(),
+        )
+    }
+
+    if update {
+        println("rewrote the goldens under tests/fix")
+    }
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("check_fix: {} checks passed", checker.checks)
+    0
+}

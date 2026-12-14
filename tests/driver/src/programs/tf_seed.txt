@@ -1,0 +1,3 @@
+test "reads seed" {
+    assert_eq(testing.seed(), 12345 as u64)?
+}

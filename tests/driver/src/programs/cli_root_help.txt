@@ -1,0 +1,60 @@
+The Carrot compiler and toolchain
+
+Usage: carrot [OPTIONS] [COMMAND]
+
+Commands:
+  build        Compile a file or package into an executable [alias: b]
+  run          Build a program and run it [alias: r]
+  test         Build and run the `test` blocks of a file or package [alias: t]
+  check        Type-check a program and run the memory checks, without generating code [alias: c]
+  new          Create a new package [alias: n]
+  init         Create a package in an existing directory [alias: i]
+  add          Add a path or git dependency to carrot.toml [alias: a]
+  remove       Remove a dependency from carrot.toml and update carrot.lock [alias: rm]
+  fmt          Format source files [alias: f]
+  lint         Report common mistakes and style issues, and fix them [alias: l]
+  fix          Apply the machine-applicable fixes of the compiler and the linter across a package [alias: fx]
+  doc          Generate the documentation of a package [alias: d]
+  std          Serve the standard library's documentation on localhost
+  bench        Build and measure the `bench` blocks of a file or package [alias: bn]
+  watch        Rerun check, build, test, or run whenever the sources change [alias: w]
+  repl         Start an interactive session [alias: rp]
+  debug        Build a program with debug info and start a debugger on it [alias: dbg]
+  profile      Sample a program's CPU time and write a flame graph or profile
+  fuzz         Build a `fuzz` target with libFuzzer and AddressSanitizer, and fuzz it [alias: fz]
+  clean        Remove a package's build output, and with --cache its caches [alias: cl]
+  ssr          Structural search and replace: match a pattern written as Carrot code across a package [alias: s]
+  refactor     Refactor code: extract, inline, change a signature, or move an item [alias: rf]
+  expand       Print the source after constants, derives, default arguments, and operators [alias: xp]
+  asm          Print the assembly or LLVM IR of one function, with its source [alias: as]
+  bloat        Report the size of each function, module, package, and generic in the executable [alias: bl]
+  explain      Print the reference entry for an error code or lint [alias: ex]
+  package      Write the package's reproducible archive to target/package [alias: pk]
+  vendor       Copy the git dependencies into vendor/ for offline builds [alias: v]
+  install      Build and install a package's binary targets into <root>/bin [alias: in]
+  update       Update one or all dependencies in carrot.lock within their requirements [alias: up]
+  tree         Print the dependency tree of a package [alias: tr]
+  audit        Audit dependencies for known vulnerabilities, yanked versions, or unsafe code
+  deny         Check dependency licenses, sources, bans, and duplicate versions against [policy]
+  metadata     Emit machine-readable JSON metadata for editors and tooling [alias: md]
+  login        Save a registry authentication token outside the repository [alias: lg]
+  logout       Remove saved registry authentication credentials [alias: lo]
+  publish      Validate, package, and publish a package to a registry [alias: pb]
+  yank         Mark a published package version as yanked (or unyanked with --undo) [alias: yk]
+  search       Search the package registry [alias: sr]
+  owner        Add, remove, or list local registry package owners
+  uninstall    Remove a package's installed binaries
+  info         Print the latest package information from a registry
+  bindgen      Generate bindings: a module from a C header or Rust crate, or a C header for a package [alias: bg]
+  lsp          Run the language server on standard input and output
+  dap          Run the debug adapter on standard input and output
+  commands     List every command, alphabetically
+  completions  Print the shell completion script for bash, zsh, fish, or PowerShell
+  man          Print a manual page in roff, or write them all to a directory
+  help         Print the help of a command [alias: h]
+
+Options:
+  -V, --version  Print version info and exit
+  -h, --help     Print help
+
+See `carrot help <command>` for more information on a specific command.

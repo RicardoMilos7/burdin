@@ -1,0 +1,8 @@
+
+let v: @u@ = @to_u@
+let k = n % @bits@
+if k == 0 {
+    return self
+}
+let back: u32 = @bits@ - k
+((v >> k) | (v << back)) as @t@

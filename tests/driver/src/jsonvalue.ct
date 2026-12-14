@@ -1,0 +1,257 @@
+// A small generic JSON reader for the checks that parse tool output (diagnostics, LSP/DAP messages,
+// doc JSON, cargo metadata): the Carrot successor of the `json.loads` calls in the Python checks.
+// Values are owned; numbers keep their raw text. Parsing failures are `Option.None`, never a panic.
+
+use jsonmini.read_string
+
+enum Json : Clone {
+    Null,
+    Bool(bool),
+    Num(String),
+    Str(String),
+    Arr(List<Json>),
+    Obj(List<JsonMember>),
+}
+
+struct JsonMember : Clone {
+    key: String,
+    value: Json,
+}
+
+struct Parser {
+    text: String,
+    pos: usize,
+}
+
+Parser {
+    fn skip_ws(&mut self) {
+        while self.pos < self.text.len() {
+            let b = self.text.as_bytes()[self.pos]
+            if b == 32 || b == 9 || b == 10 || b == 13 {
+                self.pos = self.pos + 1
+            } else {
+                break
+            }
+        }
+    }
+
+    fn expect(&mut self, byte: u8): bool {
+        if self.pos < self.text.len() && self.text.as_bytes()[self.pos] == byte {
+            self.pos = self.pos + 1
+            return true
+        }
+        false
+    }
+
+    fn parse_value(&mut self): Option<Json> {
+        self.skip_ws()
+        if self.pos >= self.text.len() {
+            return Option.None
+        }
+        let b = self.text.as_bytes()[self.pos]
+        if b == 123 {
+            return self.parse_object()
+        }
+        if b == 91 {
+            return self.parse_array()
+        }
+        if b == 34 {
+            let (value, next) = read_string(self.text.as_str(), self.pos)
+            if next == self.pos {
+                return Option.None
+            }
+            self.pos = next
+            return Option.Some(Json.Str(value))
+        }
+        if self.text.get(self.pos, self.text.len()).unwrap().starts_with("true") {
+            self.pos = self.pos + 4
+            return Option.Some(Json.Bool(true))
+        }
+        if self.text.get(self.pos, self.text.len()).unwrap().starts_with("false") {
+            self.pos = self.pos + 5
+            return Option.Some(Json.Bool(false))
+        }
+        if self.text.get(self.pos, self.text.len()).unwrap().starts_with("null") {
+            self.pos = self.pos + 4
+            return Option.Some(Json.Null)
+        }
+        self.parse_number()
+    }
+
+    fn parse_number(&mut self): Option<Json> {
+        let start = self.pos
+        if self.pos < self.text.len() && self.text.as_bytes()[self.pos] == 45 {
+            self.pos = self.pos + 1
+        }
+        let mut seen_digit = false
+        while self.pos < self.text.len() {
+            let b = self.text.as_bytes()[self.pos]
+            let ok = (b >= 48 && b <= 57) || b == 46 || b == 101 || b == 69 || b == 43 || b == 45
+            if !ok {
+                break
+            }
+            if b >= 48 && b <= 57 {
+                seen_digit = true
+            }
+            self.pos = self.pos + 1
+        }
+        if !seen_digit {
+            return Option.None
+        }
+        Option.Some(Json.Num(self.text.get(start, self.pos).unwrap().to_string()))
+    }
+
+    fn parse_array(&mut self): Option<Json> {
+        self.pos = self.pos + 1
+        let mut items = List<Json>.new()
+        self.skip_ws()
+        if self.expect(93) {
+            return Option.Some(Json.Arr(items))
+        }
+        loop {
+            match self.parse_value() {
+                Option.Some(value) => items.push(value),
+                Option.None => return Option.None,
+            }
+            self.skip_ws()
+            if self.expect(44) {
+                continue
+            }
+            if self.expect(93) {
+                break
+            }
+            return Option.None
+        }
+        Option.Some(Json.Arr(items))
+    }
+
+    fn parse_object(&mut self): Option<Json> {
+        self.pos = self.pos + 1
+        let mut members = List<JsonMember>.new()
+        self.skip_ws()
+        if self.expect(125) {
+            return Option.Some(Json.Obj(members))
+        }
+        loop {
+            self.skip_ws()
+            if self.pos >= self.text.len() || self.text.as_bytes()[self.pos] != 34 {
+                return Option.None
+            }
+            let (key, next) = read_string(self.text.as_str(), self.pos)
+            if next == self.pos {
+                return Option.None
+            }
+            self.pos = next
+            self.skip_ws()
+            if !self.expect(58) {
+                return Option.None
+            }
+            match self.parse_value() {
+                Option.Some(value) => members.push(JsonMember { key: key, value: value }),
+                Option.None => return Option.None,
+            }
+            self.skip_ws()
+            if self.expect(44) {
+                continue
+            }
+            if self.expect(125) {
+                break
+            }
+            return Option.None
+        }
+        Option.Some(Json.Obj(members))
+    }
+}
+
+/// Parses one JSON document (trailing whitespace allowed, trailing junk is not).
+fn parse_json(text: str): Option<Json> {
+    let mut parser = Parser { text: text.to_string(), pos: 0 }
+    match parser.parse_value() {
+        Option.Some(value) => {
+            parser.skip_ws()
+            if parser.pos == parser.text.len() {
+                Option.Some(value)
+            } else {
+                Option.None
+            }
+        }
+        Option.None => Option.None,
+    }
+}
+
+Json {
+    /// The member `key` of an object, cloned, or `None` when absent/not an object.
+    fn get(&self, key: str): Option<Json> {
+        match *self {
+            Json.Obj(members) => {
+                for member in members.iter() {
+                    if member.key.as_str() == key {
+                        return Option.Some(member.value.clone())
+                    }
+                }
+                Option.None
+            }
+            _ => Option.None,
+        }
+    }
+
+    fn as_str(&self): Option<String> {
+        match *self {
+            Json.Str(s) => Option.Some(s.clone()),
+            _ => Option.None,
+        }
+    }
+
+    fn as_bool(&self): Option<bool> {
+        match *self {
+            Json.Bool(b) => Option.Some(b),
+            _ => Option.None,
+        }
+    }
+
+    fn as_list(&self): Option<List<Json>> {
+        match *self {
+            Json.Arr(items) => Option.Some(items.clone()),
+            _ => Option.None,
+        }
+    }
+
+    fn as_int(&self): Option<i64> {
+        match *self {
+            Json.Num(raw) => {
+                // Integers only (a fraction/exponent makes it not an integer here).
+                let text = raw.as_str()
+                let mut digits = text
+                if digits.starts_with("-") {
+                    digits = digits.get(1, digits.len()).unwrap()
+                }
+                if digits.len() == 0 {
+                    return Option.None
+                }
+                for b in digits.bytes() {
+                    if b < 48 || b > 57 {
+                        return Option.None
+                    }
+                }
+                match i64.parse(text) {
+                    Result.Ok(v) => Option.Some(v),
+                    Result.Err(_) => Option.None,
+                }
+            }
+            _ => Option.None,
+        }
+    }
+
+    /// The value as a display string for problem messages (strings quoted like Python's repr is not
+    /// attempted; diagnostics here only need a readable form).
+    fn show(&self): String {
+        match *self {
+            Json.Null => "null".to_string(),
+            Json.Bool(b) => format("{}", b),
+            Json.Num(n) => n.clone(),
+            Json.Str(s) => s.clone(),
+            Json.Arr(items) => format("[{} items]", items.len()),
+            Json.Obj(members) => format("{{{} keys}}", members.len()),
+        }
+    }
+}

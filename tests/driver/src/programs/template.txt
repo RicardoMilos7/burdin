@@ -1,0 +1,27 @@
+use template
+
+fn main() {
+    let args = env.args()
+    let dir = args[1].clone()
+    let data = match io.read_to_string("{dir}/data.json") {
+        Result.Ok(text) => text,
+        Result.Err(_) => String.from("{{}}"),
+    }
+    let ctx = match template.Context.from_json(data.as_str()) {
+        Result.Ok(ctx) => ctx,
+        Result.Err(e) => {
+            print("context error: {e}")
+            return
+        },
+    }
+    let html = io.read_to_string("{dir}/main.html").is_ok()
+    let mut engine = if html { template.Environment.html() } else { template.Environment.text() }
+    engine.set_dir(dir.as_str())
+    if io.read_to_string("{dir}/lenient").is_ok() {
+        engine.set_strict(false)
+    }
+    match engine.render(if html { "main.html" } else { "main.txt" }, &ctx) {
+        Result.Ok(text) => print(text),
+        Result.Err(e) => print("error: {e}"),
+    }
+}

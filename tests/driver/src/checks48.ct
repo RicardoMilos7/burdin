@@ -1,0 +1,789 @@
+use std.fs
+use std.process
+use std.pty.{PtyPair, Termios, WinSize, get_termios}
+use std.time.{Instant, sleep}
+
+extern "C" {
+    fn GetStdHandle(which: i32): i32
+    fn GetConsoleMode(handle: i32, mode: CPtr<u32>): i32
+    fn ioctl(fd: i32, request: usize, arg: CPtr<RawWinSize48>): i32
+}
+
+struct RawWinSize48 repr(C) {
+    rows: u16,
+    cols: u16,
+    pixel_x: u16,
+    pixel_y: u16,
+}
+
+fn set_pixel_size48(fd: i32, rows: u16, cols: u16, px: u16, py: u16) {
+    if target.os != Os.Windows {
+        let request: usize = if target.os == Os.MacOs { 2148037735 } else { 21524 }
+        let raw = RawWinSize48 { rows: rows, cols: cols, pixel_x: px, pixel_y: py }
+        let _ = unsafe { ioctl(fd, request, &raw as CPtr<RawWinSize48>) }
+    }
+}
+
+// Driver checks, batch (issue #1446): tui (examples, terminal sessions, operations, panic cleanup).
+
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    head_text,
+    kill_pid,
+    platform_name,
+    read_bytes,
+    read_text,
+    repo_root,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    write_bytes,
+    write_text,
+}
+
+fn carrot_or_exit48(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code48(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn out48(result: &ProcOut): String {
+    strip_cr(result.stdout.as_str())
+}
+
+fn err48(result: &ProcOut): String {
+    strip_cr(result.stderr.as_str())
+}
+
+fn echo48(text: str) {
+    let lines = text_lines(text)
+    let mut i: usize = 0
+    while i < lines.len() {
+        if !(i == lines.len() - 1 && lines[i].len() == 0) {
+            println("{}", lines[i])
+        }
+        i = i + 1
+    }
+}
+
+fn contains_bytes48(haystack: &List<u8>, needle: &List<u8>): bool {
+    index_bytes48(haystack, needle) >= 0
+}
+
+fn index_bytes48(haystack: &List<u8>, needle: &List<u8>): i64 {
+    if needle.is_empty() {
+        return 0
+    }
+    if haystack.len() < needle.len() {
+        return -1
+    }
+    let mut start: usize = 0
+    while start + needle.len() <= haystack.len() {
+        let mut matches = true
+        let mut i: usize = 0
+        while i < needle.len() {
+            if haystack[start + i] != needle[i] {
+                matches = false
+            }
+            i = i + 1
+        }
+        if matches {
+            return start as i64
+        }
+        start = start + 1
+    }
+    -1
+}
+
+fn count_bytes48(haystack: &List<u8>, needle: &List<u8>): i64 {
+    let mut count: i64 = 0
+    let mut from: usize = 0
+    loop {
+        if from + needle.len() > haystack.len() || needle.is_empty() {
+            return count
+        }
+        let mut found: i64 = -1
+        let mut start: usize = from
+        while start + needle.len() <= haystack.len() {
+            let mut matches = true
+            let mut i: usize = 0
+            while i < needle.len() {
+                if haystack[start + i] != needle[i] {
+                    matches = false
+                }
+                i = i + 1
+            }
+            if matches {
+                found = start as i64
+                break
+            }
+            start = start + 1
+        }
+        if found < 0 {
+            return count
+        }
+        count = count + 1
+        from = found as usize + needle.len()
+    }
+}
+
+fn lossy48(bytes: &[u8]): String {
+    String.from_utf8_lossy(*bytes)
+}
+
+fn expect48(checker: &mut Checker, pair: &PtyPair, output: &mut List<u8>, needle: &List<u8>): bool {
+    let start = Instant.now()
+    loop {
+        let mut snapshot = List<u8>.new()
+        for b in output.iter() {
+            snapshot.push(b)
+        }
+        if contains_bytes48(&snapshot, needle) {
+            return true
+        }
+        let elapsed_ms = start.elapsed().as_millis() as i64
+        if elapsed_ms >= 10000 {
+            checker.problems.push(
+                format("missing {:?} in {:?}", lossy48(&needle.as_slice()), lossy48(&output.as_slice())),
+            )
+            return false
+        }
+        let mut remaining = 10000 - elapsed_ms
+        if remaining > 500 {
+            remaining = 500
+        }
+        match pair.poll_master(remaining as i32) {
+            Result.Ok(true) => {
+                match pair.read_master(output, 4096) {
+                    Result.Ok(_) => {}
+                    Result.Err(_) => {}
+                }
+            }
+            Result.Ok(false) => {}
+            Result.Err(_) => { sleep(Duration.from_millis(10)) }
+        }
+    }
+}
+
+fn modes48(pair: &PtyPair): Option<Termios> {
+    match get_termios(pair.slave_fd()) {
+        Result.Ok(mode) => Option.Some(mode.normalized()),
+        Result.Err(_) => Option.None,
+    }
+}
+
+fn needle48(text: str): List<u8> {
+    let bytes = text.as_bytes()
+    let mut out = List<u8>.new()
+    for b in bytes.iter() {
+        out.push(b)
+    }
+    out
+}
+
+fn no_args48(): [str] {
+    let one = [""]
+    one[0..0]
+}
+
+fn check_terminal48(checker: &mut Checker, binary: str, name: str) {
+    let pair = match PtyPair.open() {
+        Result.Ok(p) => p,
+        Result.Err(e) => {
+            checker.problems.push(format("could not open a pty for {}: {}", name, e))
+            return
+        }
+    }
+    let _ = pair.set_size(WinSize { rows: 6, cols: 32 })
+    let original = modes48(&pair)
+    let mut output = List<u8>.new()
+    let mut child = match pair.spawn(binary, no_args48()) {
+        Result.Ok(c) => c,
+        Result.Err(e) => {
+            checker.problems.push(format("could not spawn {} on a pty: {}", name, e))
+            return
+        }
+    }
+    let mut waited = false
+    let mut failed = false
+    if name.as_str() == "inline" {
+        failed = !expect48(checker, &pair, &mut output, &needle48("\x1b7"))
+        if !failed {
+            failed = !expect48(checker, &pair, &mut output, &needle48("\x1b[6;1HBuilding"))
+        }
+        if !failed {
+            failed = !expect48(checker, &pair, &mut output, &needle48("\x1b[5;1HCompiled 3 modules"))
+        }
+        if !failed {
+            failed = !expect48(checker, &pair, &mut output, &needle48("\x1b[6;1HFinished"))
+        }
+        if !failed {
+            failed = !expect48(checker, &pair, &mut output, &needle48("\x1b8"))
+        }
+        if !failed {
+            match child.wait() {
+                Result.Ok(code) => {
+                    waited = true
+                    checker.check(code == 0, format("inline: exited {}", code).as_str())
+                }
+                Result.Err(e) => { checker.problems.push(format("inline: wait failed: {}", e)) }
+            }
+            checker.check(!contains_bytes48(&output, &needle48("\x1b[?1049h")), "inline: entered the alternate screen")
+            checker.check(modes48(&pair) == original, "inline: terminal modes were not restored")
+        }
+    } else {
+        failed = !expect48(checker, &pair, &mut output, &needle48("\x1b[?1049h"))
+        if !failed && name.as_str() == "events" {
+            failed = !expect48(checker, &pair, &mut output, &needle48("Application task sent a message"))
+            if !failed {
+                let _ = pair.write_master("\x1b[200~hello\x1b[201~".as_bytes())
+                failed = !expect48(checker, &pair, &mut output, &needle48("hello"))
+            }
+            if !failed {
+                let _ = pair.set_size(WinSize { rows: 6, cols: 40 })
+                failed = !expect48(checker, &pair, &mut output, &needle48("Viewport: 40 \u{d7} 6"))
+            }
+            if !failed {
+                let _ = pair.write_master("\x1b".as_bytes())
+            }
+        } else if !failed && name.as_str() == "explorer" {
+            failed = !expect48(checker, &pair, &mut output, &needle48("> Layout"))
+            if !failed {
+                let _ = pair.write_master("\x1b[B".as_bytes())
+                failed = !expect48(checker, &pair, &mut output, &needle48("> Text"))
+            }
+            if !failed {
+                let _ = pair.write_master("\x1b[<65;4;3M".as_bytes())
+                failed = !expect48(checker, &pair, &mut output, &needle48("> Charts"))
+            }
+            if !failed {
+                let _ = pair.write_master("q".as_bytes())
+            }
+        } else if !failed {
+            failed = !expect48(checker, &pair, &mut output, &needle48("Count 0"))
+            if !failed {
+                match modes48(&pair) {
+                    Option.Some(current) => match original {
+                        Option.Some(orig) => {
+                            checker.check(
+                                current != orig,
+                                "counter: the terminal is not in raw mode (echo/canonical still on)",
+                            )
+                        }
+                        Option.None => checker.problems.push(
+                            "counter: could not read the original terminal modes".to_string(),
+                        ),
+                    }
+                    Option.None => checker.problems.push("counter: could not read the terminal modes".to_string()),
+                }
+                failed = !expect48(checker, &pair, &mut output, &needle48("\x1b[2;8H1"))
+            }
+            if !failed {
+                failed = !expect48(checker, &pair, &mut output, &needle48("\x1b[3;8H1"))
+            }
+            if !failed {
+                let _ = pair.write_master("+".as_bytes())
+                failed = !expect48(checker, &pair, &mut output, &needle48("\x1b[2;8H2"))
+            }
+            if !failed {
+                let _ = pair.set_size(WinSize { rows: 6, cols: 40 })
+                let mut frame = "┌Counter".to_string()
+                let mut dashes: i64 = 0
+                while dashes < 31 {
+                    frame.push('─')
+                    dashes = dashes + 1
+                }
+                frame.push('┐')
+                failed = !expect48(checker, &pair, &mut output, &needle48(frame.as_str()))
+            }
+            if !failed {
+                let _ = pair.write_master("q".as_bytes())
+            }
+        }
+        if !failed {
+            failed = !expect48(checker, &pair, &mut output, &needle48("\x1b[?1049l"))
+        }
+        if !failed {
+            failed = !expect48(checker, &pair, &mut output, &needle48("\x1b[?25h"))
+        }
+        if !failed {
+            match child.wait() {
+                Result.Ok(code) => {
+                    waited = true
+                    checker.check(code == 0, format("{}: exited {}", name, code).as_str())
+                }
+                Result.Err(e) => { checker.problems.push(format("{}: wait failed: {}", name, e)) }
+            }
+            checker.check(modes48(&pair) == original, format("{}: terminal modes were not restored", name).as_str())
+        }
+    }
+    if !waited {
+        kill_pid(child.pid())
+    }
+}
+
+fn exercise48(checker: &mut Checker, binary: str) {
+    let pair = match PtyPair.open() {
+        Result.Ok(p) => p,
+        Result.Err(e) => {
+            checker.problems.push(format("could not open a pty for operations: {}", e))
+            return
+        }
+    }
+    let mut output = List<u8>.new()
+    let _ = pair.set_size(WinSize { rows: 6, cols: 32 })
+    let mut child = match pair.spawn(binary, no_args48()) {
+        Result.Ok(c) => c,
+        Result.Err(e) => {
+            checker.problems.push(format("could not spawn operations on a pty: {}", e))
+            return
+        }
+    }
+    let mut waited = false
+    let mut failed = !expect48(checker, &pair, &mut output, &needle48("\x1b[?6nready\x1b[?6n"))
+    if !failed {
+        set_pixel_size48(pair.slave_fd(), 6, 32, 640, 480)
+        let _ = pair.write_master("a\x1b[?3;9Rb".as_bytes())
+        failed = !expect48(
+            checker,
+            &pair,
+            &mut output,
+            &needle48(
+                "\x1b[2K\x1b7\x1b[2;5r\x1b[2;1H\x1b[1M\x1b[r\x1b8\x1b7\x1b[2;5r\x1b[2;1H\x1b[2L\x1b[r\x1b8\x1b7\x1b[6;1H\x1b[1L\x1b8",
+            ),
+        )
+    }
+    if !failed {
+        match child.wait() {
+            Result.Ok(code) => {
+                waited = true
+                checker.check(code == 0, format("operations: exited {}", code).as_str())
+            }
+            Result.Err(e) => { checker.problems.push(format("operations: wait failed: {}", e)) }
+        }
+    }
+    if !waited {
+        kill_pid(child.pid())
+    }
+}
+
+fn panic_check48(checker: &mut Checker, binary: str, action: str) {
+    let pair = match PtyPair.open() {
+        Result.Ok(p) => p,
+        Result.Err(e) => {
+            checker.problems.push(format("could not open a pty for {}: {}", action, e))
+            return
+        }
+    }
+    let original = modes48(&pair)
+    let mut _failed_file: Option<fs.File> = Option.None
+    let action_args = [action.as_str()]
+    let mut child = if action.as_str() == "failed" {
+        // Still a tty, so setup changes termios before the first write fails.
+        match pair.slave_name() {
+            Result.Ok(slave_path) => match fs.File.open(slave_path.as_str()) {
+                Result.Ok(file) => {
+                    let fd = file.as_raw_fd()
+                    _failed_file = Option.Some(file)
+                    match pair.spawn_fds(
+                        binary,
+                        action_args[0..1],
+                        pair.slave_fd(),
+                        fd as i32,
+                        pair.slave_fd(),
+                    ) {
+                        Result.Ok(c) => c,
+                        Result.Err(e) => {
+                            checker.problems.push(format("could not spawn {}: {}", action, e))
+                            return
+                        }
+                    }
+                }
+                Result.Err(e) => {
+                    checker.problems.push(format("could not open the slave read-only for {}: {}", action, e))
+                    return
+                }
+            }
+            Result.Err(e) => {
+                checker.problems.push(format("could not name the slave for {}: {}", action, e))
+                return
+            }
+        }
+    } else {
+        match pair.spawn(binary, action_args[0..1]) {
+            Result.Ok(c) => c,
+            Result.Err(e) => {
+                checker.problems.push(format("could not spawn {}: {}", action, e))
+                return
+            }
+        }
+    }
+    let mut exit_code: i64 = -1
+    match child.wait() {
+        Result.Ok(code) => { exit_code = code as i64 }
+        Result.Err(e) => { checker.problems.push(format("{}: wait failed: {}", action, e)) }
+    }
+    checker.check(modes48(&pair) == original, format("{}: terminal modes were not restored", action).as_str())
+    let mut data = List<u8>.new()
+    loop {
+        match pair.poll_master(100) {
+            Result.Ok(true) => {
+                match pair.read_master(&mut data, 4096) {
+                    Result.Ok(0) => break,
+                    Result.Ok(_) => {}
+                    Result.Err(_) => break,
+                }
+            }
+            _ => break,
+        }
+    }
+    let data_text = lossy48(&data.as_slice())
+    if action.as_str() == "failed" {
+        checker.check(
+            exit_code != 0 && data_text.contains("panic: setup write failed"),
+            format("failed: expected the setup panic, got:\n{}", data_text).as_str(),
+        )
+        return
+    }
+    let inline = action.as_str() == "inline"
+    let enter = if inline { "\x1b7" } else { "\x1b[?1049h" }
+    let leave = if inline { "\x1b8" } else { "\x1b[?1049l" }
+    let enter_at = index_bytes48(&data, &needle48(enter))
+    let ready_at = index_bytes48(&data, &needle48("ready"))
+    let leave_at = index_bytes48(&data, &needle48(leave))
+    checker.check(
+        enter_at >= 0 && ready_at > enter_at && leave_at > ready_at,
+        format("{}: enter/ready/leave out of order:\n{}", action, data_text).as_str(),
+    )
+    checker.check(
+        count_bytes48(&data, &needle48(leave)) == 1 && count_bytes48(&data, &needle48("\x1b[?25h")) == 1,
+        format("{}: leave/show-cursor not exactly once:\n{}", action, data_text).as_str(),
+    )
+    for mode in [1004, 1000, 1003, 1006, 2004] {
+        let on_at = index_bytes48(&data, &needle48(format("\x1b[?{}h", mode).as_str()))
+        let off_at = index_bytes48(&data, &needle48(format("\x1b[?{}l", mode).as_str()))
+        checker.check(
+            on_at >= 0 && ready_at > on_at && off_at > ready_at,
+            format("{}: mouse/focus mode {} not bracketed around ready:\n{}", action, mode, data_text).as_str(),
+        )
+    }
+    if action.as_str() == "panic" || inline || action.as_str() == "after" || action.as_str() == "worker" {
+        let message = if action.as_str() == "after" { "after drop" } else { "session panic" }
+        let show_at = index_bytes48(&data, &needle48("\x1b[?25h"))
+        let panic_at = index_bytes48(&data, &needle48(format("panic: {}", message).as_str()))
+        checker.check(
+            exit_code != 0 && show_at >= 0 && panic_at > show_at,
+            format("{}: cursor was not restored before the panic:\n{}", action, data_text).as_str(),
+        )
+    } else {
+        let wanted = if action.as_str() == "early" { "early" } else { "done" }
+        checker.check(
+            exit_code == 0 && data_text.contains(wanted),
+            format("{}: expected a clean {:?}:\n{}", action, wanted, data_text).as_str(),
+        )
+    }
+}
+
+fn console_modes48(): List<u32> {
+    let mut values = List<u32>.new()
+    if target.os == Os.Windows {
+        for handle in [-10, -11] {
+            let mut mode: u32 = 0
+            let ok = unsafe { GetConsoleMode(GetStdHandle(handle), (&mut mode) as CPtr<u32>) }
+            if ok == 0 {
+                values.push(4294967295)
+            } else {
+                values.push(mode)
+            }
+        }
+    }
+    values
+}
+
+fn check_console48(checker: &mut Checker, binary: str) {
+    for action in ["normal", "early", "second", "panic", "inline", "after", "worker"] {
+        let original = console_modes48()
+        let mut cmd = Command.new(binary)
+        cmd.arg(action)
+        let mut child = match cmd.spawn() {
+            Result.Ok(c) => c,
+            Result.Err(e) => {
+                checker.problems.push(format("console {}: could not spawn: {}", action, e))
+                continue
+            }
+        }
+        let mut exit_code: i64 = -1
+        match child.wait() {
+            Result.Ok(status) => {
+                exit_code = match status.code() {
+                    Option.Some(c) => c as i64,
+                    Option.None => -1,
+                }
+            }
+            Result.Err(e) => { checker.problems.push(format("console {}: wait failed: {}", action, e)) }
+        }
+        checker.check(console_modes48() == original, format("{}: console modes were not restored", action).as_str())
+        let clean = action.as_str() == "normal" || action.as_str() == "early" || action.as_str() == "second"
+        checker.check(
+            (exit_code == 0) == clean,
+            format("{}: exit {} does not match the expected outcome", action, exit_code).as_str(),
+        )
+    }
+}
+
+fn pad30_48(line: str): String {
+    // Python's `str.ljust(30)` pads by character count, not bytes (the fixture has box-drawing glyphs).
+    let mut out = line.to_string()
+    let mut chars: i64 = 0
+    for b in line.bytes() {
+        if (b & 192) != 128 {
+            chars = chars + 1
+        }
+    }
+    while chars < 30 {
+        out.push(' ')
+        chars = chars + 1
+    }
+    out
+}
+
+/// `check_tui`: the tui examples, terminal sessions and fixtures, operations, and panic cleanup (#270, #1373).
+fn check_tui(args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit48(root.as_str())
+    let mut checker = Checker.new()
+    let posix = platform_name().as_str() != "windows"
+    let console_flag = args.iter().any(|a: &String| a.as_str() == "--console")
+    let no_envs = List<String>.new()
+    let package_dir = format("{}/packages/tui", root)
+
+    for flags in [List<String>.new(), List<String>.from(["--release".to_string()])].iter() {
+        let mut test_args = List<String>.from(["test".to_string(), package_dir.clone()])
+        for f in flags.iter() {
+            test_args.push(f.clone())
+        }
+        let tested = run_command(carrot.as_str(), &test_args, root.as_str(), &no_envs, "", 180)
+        checker.check(
+            tested.code == Option.Some(0),
+            format("`carrot test` of the tui package failed with {}", code48(tested.code)).as_str(),
+        )
+        echo48(out48(&tested).as_str())
+    }
+
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    write_text(
+        format("{}/carrot.toml", work_path).as_str(),
+        "[package]\nname = \"screen\"\nversion = \"0.1.0\"\nedition = \"2027\"\n",
+    )
+    let _ = fs.create_dir_all(format("{}/src", work_path).as_str())
+    let binary = format("{}/screen{}", work_path, if platform_name().as_str() == "windows" { ".exe" } else { "" })
+    let examples_dir = format("{}/examples", package_dir)
+    let mut example_names = List<String>.new()
+    match fs.read_dir(examples_dir.as_str()) {
+        Result.Ok(names) => {
+            for name in names.iter() {
+                if name.ends_with(".ct") {
+                    example_names.push(name.clone())
+                }
+            }
+        }
+        Result.Err(e) => { checker.problems.push(format("could not list the tui examples: {}", e)) }
+    }
+    example_names.sort()
+    for example_name in example_names.iter() {
+        let stem = example_name.get(0, example_name.len() - 3).unwrap().to_string()
+        write_bytes(
+            format("{}/src/main.ct", work_path).as_str(),
+            read_bytes(format("{}/{}", examples_dir, example_name).as_str()).as_slice(),
+        )
+        let built = run_command(
+            carrot.as_str(),
+            &List<String>.from(["build".to_string(), work_path.clone(), "-o".to_string(), binary.clone()]),
+            root.as_str(),
+            &no_envs,
+            "",
+            120,
+        )
+        checker.check(
+            built.code == Option.Some(0),
+            format("building {} failed: {}", stem, head_text(err48(&built).as_str(), 400)).as_str(),
+        )
+        if built.code != Option.Some(0) {
+            continue
+        }
+        if stem.as_str() == "counter"
+            || stem.as_str() == "events"
+            || stem.as_str() == "inline"
+            || stem.as_str() == "explorer" {
+            let ran = run_command(binary.as_str(), &List<String>.new(), "", &no_envs, "", 15)
+            checker.check(
+                ran.code != Option.Some(0) && ran.stdout.len() == 0,
+                format(
+                    "{}: without a terminal it exited {} with stdout {:?}",
+                    stem,
+                    code48(ran.code),
+                    ran.stdout,
+                ).as_str(),
+            )
+            if posix {
+                check_terminal48(&mut checker, binary.as_str(), stem.as_str())
+            }
+            continue
+        }
+        let ran = run_command(binary.as_str(), &List<String>.new(), "", &no_envs, "", 15)
+        checker.check(ran.code == Option.Some(0), format("{}: exited {}", stem, code48(ran.code)).as_str())
+        if stem.as_str() == "dashboard" {
+            let expected_text = read_text(format("{}/tests/tui/dashboard.txt", root).as_str())
+            let mut expected_lines = text_lines(expected_text.as_str())
+            if !expected_lines.is_empty() && expected_lines[expected_lines.len() - 1].len() == 0 {
+                let _ = expected_lines.pop()
+            }
+            let actual = out48(&ran)
+            let mut actual_lines = text_lines(actual.as_str())
+            if !actual_lines.is_empty() && actual_lines[actual_lines.len() - 1].len() == 0 {
+                let _ = actual_lines.pop()
+            }
+            let mut matches = actual_lines.len() == expected_lines.len()
+            if matches {
+                let mut li: usize = 0
+                while li < expected_lines.len() {
+                    if actual_lines[li].as_str() != pad30_48(expected_lines[li].as_str()).as_str() {
+                        matches = false
+                    }
+                    li = li + 1
+                }
+            }
+            checker.check(matches, format("dashboard: output does not match the fixture:\n{}", actual).as_str())
+        } else if stem.as_str() == "diff" {
+            let expected = "\x1b[0m\x1b[1;1H\x1b[1mBuild\x1b[0m             \x1b[2;1H\x1b[33mRunning\x1b[0m           \x1b[2;1H\x1b[32mPassed\x1b[0m "
+            checker.check(
+                out48(&ran).as_str() == expected,
+                format("diff: unexpected output {:?}", out48(&ran)).as_str(),
+            )
+        } else {
+            checker.check(out48(&ran).trim().len() > 0, format("{}: printed nothing", stem).as_str())
+        }
+    }
+    let lock_text = read_text(format("{}/carrot.lock", work_path).as_str())
+    checker.check(
+        lock_text.contains("name = \"tui\"") && lock_text.contains("source = \"official\""),
+        format("the lockfile does not pin tui as official:\n{}", lock_text).as_str(),
+    )
+
+    // Native TUI operations (POSIX only, like the Python check).
+    if posix {
+        let ops_binary = format("{}/operations", work_path)
+        for flags in [List<String>.new(), List<String>.from(["--release".to_string()])].iter() {
+            let mut build_args = List<String>.from([
+                "build".to_string(),
+                format("{}/tests/tui/operations.ct", root),
+                "-o".to_string(),
+                ops_binary.clone(),
+            ])
+            for f in flags.iter() {
+                build_args.push(f.clone())
+            }
+            let built = run_command(carrot.as_str(), &build_args, root.as_str(), &no_envs, "", 120)
+            checker.check(
+                built.code == Option.Some(0),
+                format("building operations failed: {}", head_text(err48(&built).as_str(), 400)).as_str(),
+            )
+            if built.code == Option.Some(0) {
+                exercise48(&mut checker, ops_binary.as_str())
+            }
+        }
+        println("native TUI operations passed")
+    }
+
+    // Session cleanup on panic and failed setup.
+    {
+        let source = format("{}/main.ct", work_path)
+        let mut hook_src = String.from("extern \"C\" fn carrot_before_panic(value: i32): i32 ")
+        hook_src.push('{')
+        hook_src.push_str(" panic(\"wrong hook\") ")
+        hook_src.push('}')
+        hook_src.push_str("\nfn main() ")
+        hook_src.push('{')
+        hook_src.push_str(" panic(\"original panic\") ")
+        hook_src.push('}')
+        hook_src.push_str("\n")
+        write_text(source.as_str(), hook_src.as_str())
+        let hooked = run_command(
+            carrot.as_str(),
+            &List<String>.from(["run".to_string(), source.clone()]),
+            work_path.as_str(),
+            &no_envs,
+            "",
+            30,
+        )
+        checker.check(
+            hooked.code != Option.Some(0)
+                && err48(&hooked).contains("panic: original panic")
+                && !err48(&hooked).contains("panic: wrong hook"),
+            format(
+                "the C export hook ran or the panic was lost: exit {} stderr {:?}",
+                code48(hooked.code),
+                err48(&hooked),
+            ).as_str(),
+        )
+        let client_src: str = embed("programs/tui_client.txt")
+        write_text(source.as_str(), client_src)
+        let client_binary = format(
+            "{}/client{}",
+            work_path,
+            if platform_name().as_str() == "windows" { ".exe" } else { "" },
+        )
+        for flags in [List<String>.new(), List<String>.from(["--release".to_string()])].iter() {
+            let mut build_args = List<String>.from(
+                ["build".to_string(), source.clone(), "-o".to_string(), client_binary.clone()],
+            )
+            for f in flags.iter() {
+                build_args.push(f.clone())
+            }
+            let built = run_command(carrot.as_str(), &build_args, work_path.as_str(), &no_envs, "", 120)
+            checker.check(
+                built.code == Option.Some(0),
+                format("building the cleanup client failed: {}", head_text(err48(&built).as_str(), 400)).as_str(),
+            )
+            if built.code != Option.Some(0) {
+                continue
+            }
+            if posix {
+                for action in ["normal", "early", "second", "panic", "inline", "after", "worker", "failed"] {
+                    panic_check48(&mut checker, client_binary.as_str(), action)
+                }
+            } else if console_flag {
+                check_console48(&mut checker, client_binary.as_str())
+            }
+        }
+        if !posix && !console_flag {
+            println("built clients; see TERMINAL.md for console checks")
+        } else {
+            println("tui session cleanup passed")
+        }
+    }
+
+    println("tui examples, fixtures and official pin passed")
+    if !checker.problems.is_empty() {
+        for problem in checker.problems.iter() {
+            println("  {}", problem)
+        }
+        println("{} problem(s) in {} checks", checker.problems.len(), checker.checks)
+        return 1
+    }
+    0
+}

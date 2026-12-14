@@ -1,0 +1,6 @@
+fn main() {
+    let wide: usize = 18446744073709551615
+    println(wide.to_string())
+    let signed: isize = 9223372036854775807
+    println(signed.to_string())
+}

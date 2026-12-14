@@ -1,5 +1,5 @@
 //! Unit tests for the `uuid` package: parsing and formatting, the variants and versions, the generators, ULIDs, and
-//! the errors. The known-answer vectors and the serialization checks are in `tests/check_uuid.py`.
+//! the errors. The known-answer vectors and the serialization checks are in `carrot_test_driver check_uuid`.
 
 use uuid.{Ulid, UlidBytes, UlidError, UlidGen, Uuid, UuidBytes, UuidError, UuidFormat, UuidGen, Variant}
 

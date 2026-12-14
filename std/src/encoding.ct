@@ -2857,7 +2857,7 @@ test "encoding utf8" {
 }
 
 // The surface issue #543 added: the `_to` forms, the constant-time forms, the `Base64` and `Base32` configurations,
-// base58, and percent-encoding with a set. The fixtures in tests/encoding (tests/check_encoding.py) hold the RFC 4648
+// base58, and percent-encoding with a set. The fixtures in tests/encoding (carrot_test_driver check_encoding) hold the RFC 4648
 // and Bitcoin vectors, every percent set on every ASCII byte, and random inputs checked against Python.
 
 priv fn every_byte(): List<u8> {

@@ -1,0 +1,79 @@
+use cbor
+
+struct Item: Serialize, Deserialize, Eq, Debug {
+    name: String,
+    count: u16,
+    active: bool,
+}
+
+fn hex_nibble(b: u8): u8 {
+    if b >= 48 && b <= 57 {
+        b - 48
+    } else if b >= 97 && b <= 102 {
+        b - 97 + 10
+    } else if b >= 65 && b <= 70 {
+        b - 65 + 10
+    } else {
+        0
+    }
+}
+
+fn parse_hex(text: str): List<u8> {
+    let raw = text.as_bytes()
+    let mut cleaned = List<u8>.new()
+    let mut i: usize = 0
+    while i < raw.len() {
+        let b = raw[i]
+        if (b >= 48 && b <= 57) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70) {
+            cleaned.push(b)
+        }
+        i = i + 1
+    }
+    let mut out = List<u8>.new()
+    let mut j: usize = 0
+    while j + 1 < cleaned.len() {
+        let hi = hex_nibble(cleaned[j])
+        let lo = hex_nibble(cleaned[j + 1])
+        out.push((hi << 4) | lo)
+        j = j + 2
+    }
+    out
+}
+
+fn to_hex(bytes: [u8]): String {
+    let mut out = String.new()
+    let mut i: usize = 0
+    while i < bytes.len() {
+        out.push_str(format("{:02x}", bytes[i]).as_str())
+        i = i + 1
+    }
+    out
+}
+
+fn main() {
+    let args = env.args()
+    let mode = args[1]
+    if mode.as_str() == "rfc" {
+        let bytes = parse_hex(args[2].as_str())
+        match cbor.decode_value(bytes.as_slice()) {
+            Result.Ok(val) => {
+                let re = cbor.encode_value_deterministic(&val).unwrap()
+                println("ok {}", to_hex(re.as_slice()))
+            }
+            Result.Err(e) => println("err {}", e.to_string()),
+        }
+    } else if mode.as_str() == "bad" {
+        let bytes = parse_hex(args[2].as_str())
+        match cbor.decode_value(bytes.as_slice()) {
+            Result.Ok(_) => println("unexpected_ok"),
+            Result.Err(e) => println("err {}", e.to_string()),
+        }
+    } else if mode.as_str() == "struct_err" {
+        // Map {"name": "x", "count": "not_an_int", "active": true}
+        let bytes = parse_hex("a3646e616d65617865636f756e746362616466616374697665f5")
+        match cbor.from_bytes<Item>(bytes.as_slice()) {
+            Result.Ok(_) => println("unexpected_ok"),
+            Result.Err(e) => println("err {}", e.to_string()),
+        }
+    }
+}

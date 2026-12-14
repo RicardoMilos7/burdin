@@ -1,0 +1,717 @@
+use std.env
+use std.fs
+use std.process
+
+// Driver checks, batch (issue #1446): docs.
+
+use checks3.lower_ascii
+use harness.{
+    Checker,
+    find_carrot,
+    is_file,
+    join_path,
+    platform_name,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    which,
+    write_text,
+}
+
+fn carrot_or_exit33(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code33(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn path_exists33(path: str): bool {
+    match fs.metadata(path) {
+        Result.Ok(_) => true,
+        Result.Err(_) => false,
+    }
+}
+
+fn strip_cr_rstrip33(text: str): String {
+    let text2 = strip_cr(text)
+    let mut end = text2.len()
+    while end > 0 && text2.as_bytes()[end - 1] == 10 {
+        end = end - 1
+    }
+    text2.get(0, end).unwrap().to_string()
+}
+
+fn heading_slugs33(path: str): List<String> {
+    let mut slugs = List<String>.new()
+    for line in text_lines(read_text(path).as_str()).iter() {
+        let mut hashes: usize = 0
+        while hashes < line.len() && line.as_bytes()[hashes] == 35 {
+            hashes = hashes + 1
+        }
+        if hashes == 0 || hashes >= line.len() {
+            continue
+        }
+        let sep = line.as_bytes()[hashes]
+        if sep != 32 && sep != 9 {
+            continue
+        }
+        let mut start = hashes
+        while start < line.len() && (line.as_bytes()[start] == 32 || line.as_bytes()[start] == 9) {
+            start = start + 1
+        }
+        let mut end = line.len()
+        while end > start && (line.as_bytes()[end - 1] == 32 || line.as_bytes()[end - 1] == 9) {
+            end = end - 1
+        }
+        let mut heading = line.get(start, end).unwrap().to_string()
+        // Replace [text](url) with text.
+        let mut rebuilt = String.new()
+        let mut i: usize = 0
+        while i < heading.len() {
+            if heading.as_bytes()[i] == 91 {
+                match heading.get(i, heading.len()).unwrap().find_str("](") {
+                    Option.Some(off) => {
+                        let close_at = i + off
+                        match heading.get(close_at, heading.len()).unwrap().find_str(")") {
+                            Option.Some(poff) => {
+                                rebuilt.push_str(heading.get(i + 1, close_at).unwrap())
+                                i = close_at + poff + 1
+                                continue
+                            }
+                            Option.None => {}
+                        }
+                    }
+                    Option.None => {}
+                }
+            }
+            rebuilt.push(heading.as_bytes()[i] as char)
+            i = i + 1
+        }
+        heading = rebuilt
+        let lowered = lower_ascii(heading.as_str())
+        let mut slug = String.new()
+        for b in lowered.bytes() {
+            if (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 45 {
+                slug.push(b as char)
+            } else if b == 32 {
+                slug.push('-')
+            }
+        }
+        if !slugs.contains(&slug) {
+            slugs.push(slug)
+        }
+    }
+    slugs
+}
+
+fn docs_check_links(checker: &mut Checker, root: str) {
+    let mut rel_files = List<String>.new()
+    match fs.walk(root) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let rel = entry.replace("\\", "/")
+                if rel.ends_with(".md") {
+                    rel_files.push(rel)
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    rel_files.sort()
+    for rel in rel_files.iter() {
+        let mut excluded = false
+        let mut first_part = String.new()
+        let mut second_part = String.new()
+        let mut part_index: usize = 0
+        for part in rel.split("/") {
+            let ptxt = part.to_string()
+            if ptxt.as_str() == ".git" || ptxt.as_str() == "target" || ptxt.as_str() == "website" {
+                excluded = true
+            }
+            if part_index == 0 {
+                first_part = ptxt.clone()
+            }
+            if part_index == 1 {
+                second_part = ptxt
+            }
+            part_index = part_index + 1
+        }
+        if excluded {
+            continue
+        }
+        if first_part.as_str() == "tests" && second_part.as_str() == "markdown" {
+            continue
+        }
+        let path = join_path(root, rel.as_str())
+        if !is_file(path.as_str()) {
+            continue
+        }
+        let directory = match rel.rfind('/') {
+            Option.Some(at) => join_path(root, rel.get(0, at).unwrap()),
+            Option.None => root.to_string(),
+        }
+        let mut fenced = false
+        for line in text_lines(read_text(path.as_str()).as_str()).iter() {
+            let trimmed_start = line.trim_start().to_string()
+            if trimmed_start.starts_with("```") || trimmed_start.starts_with("~~~") {
+                fenced = !fenced
+                continue
+            }
+            if fenced {
+                continue
+            }
+            let mut from: usize = 0
+            loop {
+                if from >= line.len() {
+                    break
+                }
+                let slice = line.get(from, line.len()).unwrap().to_string()
+                match slice.find_str("](") {
+                    Option.Some(off) => {
+                        let target_start = from + off + 2
+                        match line.get(target_start, line.len()).unwrap().find_str(")") {
+                            Option.Some(poff) => {
+                                let target = line.get(target_start, target_start + poff).unwrap().to_string()
+                                from = target_start + poff + 1
+                                if target.len() == 0 {
+                                    continue
+                                }
+                                if target.starts_with("http://")
+                                    || target.starts_with("https://")
+                                    || target.starts_with("mailto:")
+                                    || target.starts_with("tel:") {
+                                    continue
+                                }
+                                checker.bump()
+                                let mut link = target.clone()
+                                let mut fragment = String.new()
+                                match target.find('#') {
+                                    Option.Some(at) => {
+                                        link = target.get(0, at).unwrap().to_string()
+                                        fragment = target.get(at + 1, target.len()).unwrap().to_string()
+                                    }
+                                    Option.None => {}
+                                }
+                                link = link.replace("%20", " ")
+                                let mut resolved = String.new()
+                                if link.len() == 0 {
+                                    resolved = path.clone()
+                                } else if link.starts_with("/") {
+                                    resolved = link.clone()
+                                } else {
+                                    resolved = join_path(directory.as_str(), link.as_str())
+                                }
+                                if !path_exists33(resolved.as_str()) {
+                                    checker.problems.push(format("{}: broken link: {}", rel, target))
+                                    continue
+                                }
+                                if fragment.len() > 0 && is_file(resolved.as_str()) {
+                                    if !heading_slugs33(resolved.as_str()).contains(&fragment) {
+                                        checker.problems.push(
+                                            format("{}: no heading matches the anchor: {}", rel, target),
+                                        )
+                                    }
+                                } else if fragment.len() > 0 {
+                                    checker.problems.push(format("{}: anchor on a directory: {}", rel, target))
+                                }
+                            }
+                            Option.None => { from = line.len() }
+                        }
+                    }
+                    Option.None => break,
+                }
+            }
+        }
+    }
+}
+
+fn docs_compiler_known_types(checker: &mut Checker, root: str) {
+    let source = read_text(format("{}/crates/carrot_tir/src/ty.rs", root).as_str())
+    let mut variants = List<String>.new()
+    let mut inside_enum = false
+    for line in text_lines(source.as_str()).iter() {
+        if line.as_str() == "pub enum Ty "
+            || line.starts_with("pub enum Ty ") && line.len() > 0 && line.as_bytes()[line.len() - 1] == 123 {
+            inside_enum = true
+            continue
+        }
+        if inside_enum && line.len() == 1 && line.as_bytes()[0] == 125 {
+            break
+        }
+        if inside_enum
+            && line.len() > 4
+            && line.as_bytes()[0] == 32
+            && line.as_bytes()[1] == 32
+            && line.as_bytes()[2] == 32
+            && line.as_bytes()[3] == 32 {
+            let b0 = line.as_bytes()[4]
+            if b0 >= 65 && b0 <= 90 {
+                let mut end: usize = 4
+                while end < line.len() {
+                    let b = line.as_bytes()[end]
+                    if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 {
+                        end = end + 1
+                    } else {
+                        break
+                    }
+                }
+                variants.push(line.get(4, end).unwrap().to_string())
+            }
+        }
+    }
+    let spec_text = read_text(format("{}/spec/stdlib.md", root).as_str())
+    let mut section = List<String>.new()
+    let mut in_section = false
+    for line in text_lines(spec_text.as_str()).iter() {
+        if line.starts_with("## Compiler-known types") {
+            in_section = true
+            section.push(line.clone())
+            continue
+        }
+        if in_section && line.starts_with("## ") {
+            break
+        }
+        if in_section {
+            section.push(line.clone())
+        }
+    }
+    let section_text = section.join("\n")
+    for name in variants.iter() {
+        if !section_text.contains(format("`Ty::{}`", name).as_str()) {
+            checker.problems.push(format("spec/stdlib.md: `Ty::{}` has no row in \"Compiler-known types\"", name))
+        }
+    }
+}
+
+fn expect_status33(checker: &mut Checker, description: str, actual: Option<i32>, expected: i64) {
+    checker.bump()
+    let actual_num = match actual {
+        Option.Some(c) => c as i64,
+        Option.None => -1,
+    }
+    if actual_num != expected {
+        checker.problems.push(format("{}: exit status {}, expected {}", description, code33(actual), expected))
+    }
+}
+
+fn expect_contains33(checker: &mut Checker, description: str, needle: str, output: str) {
+    checker.bump()
+    if !output.contains(needle) {
+        checker.problems.push(format("{}: output does not contain: {}", description, needle))
+    }
+}
+
+fn expect_file33(checker: &mut Checker, description: str, path: str) {
+    checker.bump()
+    if !is_file(path) {
+        checker.problems.push(format("{}: expected file {}", description, path))
+    }
+}
+
+fn exe_in33(work: str, stem: str): String {
+    let plain = format("{}/{}", work, stem)
+    if is_file(plain.as_str()) {
+        return plain
+    }
+    let with_exe = format("{}.exe", plain)
+    if is_file(with_exe.as_str()) {
+        return with_exe
+    }
+    plain
+}
+
+struct DriveState {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+fn drive33(state: &mut DriveState, carrot: str, work: str, args: &List<String>, envs: &List<String>) {
+    let result = run_command(carrot, args, work, envs, "", 1800)
+    state.code = result.code
+    state.stdout = strip_cr_rstrip33(result.stdout.as_str())
+    state.stderr = strip_cr_rstrip33(result.stderr.as_str())
+}
+
+fn drive_program33(state: &mut DriveState, work: str, path: str) {
+    let result = run_command(path, &List<String>.new(), work, &List<String>.new(), "", 1800)
+    state.code = result.code
+    state.stdout = strip_cr_rstrip33(result.stdout.as_str())
+    state.stderr = strip_cr_rstrip33(result.stderr.as_str())
+}
+
+/// `check_docs` (issue #1017-era docs checks): relative links, the checked README example, and the
+/// documented driver contract.
+fn check_docs(_args: &List<String>): i32 {
+    let root = repo_root()
+    let mut checker = Checker.new()
+
+    docs_check_links(&mut checker, root.as_str())
+    docs_compiler_known_types(&mut checker, root.as_str())
+
+    let carrot = carrot_or_exit33(root.as_str())
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let no_envs = List<String>.new()
+    let mut drive_state = DriveState { code: Option.None, stdout: String.new(), stderr: String.new() }
+
+    let readme_text = read_text(format("{}/README.md", root).as_str())
+    let mut expected = String.new()
+    for line in text_lines(readme_text.as_str()) {
+        if line.starts_with("<!-- check-docs: stdout=") && line.ends_with(" -->") {
+            expected = line.get("<!-- check-docs: stdout=".len(), line.len() - " -->".len()).unwrap().to_string()
+        }
+    }
+    if expected.len() == 0 {
+        checker.problems.push("README.md: no 'check-docs' example with expected stdout".to_string())
+    } else {
+        let mut inside = false
+        let mut in_code = false
+        let mut example_lines = List<String>.new()
+        for line in text_lines(readme_text.as_str()) {
+            if line.starts_with("<!-- check-docs: stdout=") {
+                inside = true
+                continue
+            }
+            if line.as_str() == "<!-- /check-docs -->" {
+                inside = false
+            } else if inside && line.as_str() == "```carrot" {
+                in_code = true
+                continue
+            } else if inside && line.as_str() == "```" {
+                in_code = false
+            } else if inside && in_code {
+                example_lines.push(line.clone())
+            }
+        }
+        let mut example_text = String.new()
+        if !example_lines.is_empty() {
+            example_text = format("{}\n", example_lines.join("\n"))
+        }
+        write_text(format("{}/hello.ct", work_path).as_str(), example_text.as_str())
+        if example_lines.is_empty() {
+            checker.problems.push("README.md: the check-docs example has no ```carrot block".to_string())
+        } else {
+            drive33(
+                &mut drive_state,
+                carrot.as_str(),
+                work_path.as_str(),
+                &List<String>.from(["run".to_string(), "hello.ct".to_string()]),
+                &no_envs,
+            )
+            expect_status33(&mut checker, "README example (carrot run)", drive_state.code, 0)
+            checker.bump()
+            if drive_state.stdout.as_str() != expected.as_str() {
+                checker.problems.push(
+                    format("README example: printed '{}', expected '{}'", drive_state.stdout, expected),
+                )
+            }
+
+            drive33(
+                &mut drive_state,
+                carrot.as_str(),
+                work_path.as_str(),
+                &List<String>.from(["build".to_string(), "hello.ct".to_string()]),
+                &no_envs,
+            )
+            expect_status33(&mut checker, "carrot build", drive_state.code, 0)
+            expect_file33(&mut checker, "carrot build (default output)", exe_in33(work_path.as_str(), "hello").as_str())
+
+            drive33(
+                &mut drive_state,
+                carrot.as_str(),
+                work_path.as_str(),
+                &List<String>.from(
+                    ["build".to_string(), "hello.ct".to_string(), "-o".to_string(), "custom_name".to_string()],
+                ),
+                &no_envs,
+            )
+            expect_status33(&mut checker, "carrot build -o", drive_state.code, 0)
+            expect_file33(&mut checker, "carrot build -o", exe_in33(work_path.as_str(), "custom_name").as_str())
+
+            drive33(
+                &mut drive_state,
+                carrot.as_str(),
+                work_path.as_str(),
+                &List<String>.from(
+                    ["build".to_string(), "hello.ct".to_string(), "--emit-ir".to_string(), "hello.ll".to_string()],
+                ),
+                &no_envs,
+            )
+            expect_status33(&mut checker, "carrot build --emit-ir", drive_state.code, 0)
+            expect_file33(&mut checker, "carrot build --emit-ir", format("{}/hello.ll", work_path).as_str())
+            let ir_text = if is_file(format("{}/hello.ll", work_path).as_str()) {
+                read_text(format("{}/hello.ll", work_path).as_str())
+            } else {
+                String.new()
+            }
+            expect_contains33(&mut checker, "carrot build --emit-ir", "define", ir_text.as_str())
+
+            drive33(
+                &mut drive_state,
+                carrot.as_str(),
+                work_path.as_str(),
+                &List<String>.from(["--version".to_string()]),
+                &no_envs,
+            )
+            expect_status33(&mut checker, "carrot --version", drive_state.code, 0)
+            for prefix in ["carrot ", "channel: ", "target: ", "llvm: ", "commit: ", "profile: "] {
+                expect_contains33(&mut checker, "carrot --version", prefix, drive_state.stdout.as_str())
+            }
+
+            drive33(
+                &mut drive_state,
+                carrot.as_str(),
+                work_path.as_str(),
+                &List<String>.from(
+                    [
+                        "build".to_string(),
+                        "hello.ct".to_string(),
+                        "-g".to_string(),
+                        "-o".to_string(),
+                        "hello_debug".to_string(),
+                    ],
+                ),
+                &no_envs,
+            )
+            expect_status33(&mut checker, "carrot build -g", drive_state.code, 0)
+            drive_program33(&mut drive_state, work_path.as_str(), exe_in33(work_path.as_str(), "hello_debug").as_str())
+            expect_status33(&mut checker, "carrot build -g executable", drive_state.code, 0)
+            checker.bump()
+            if drive_state.stdout.as_str() != expected.as_str() {
+                checker.problems.push("carrot build -g executable: wrong output".to_string())
+            }
+
+            drive33(
+                &mut drive_state,
+                carrot.as_str(),
+                work_path.as_str(),
+                &List<String>.from(
+                    [
+                        "build".to_string(),
+                        "hello.ct".to_string(),
+                        "--strip".to_string(),
+                        "-o".to_string(),
+                        "hello_stripped".to_string(),
+                    ],
+                ),
+                &no_envs,
+            )
+            expect_status33(&mut checker, "carrot build --strip", drive_state.code, 0)
+            drive_program33(
+                &mut drive_state,
+                work_path.as_str(),
+                exe_in33(work_path.as_str(), "hello_stripped").as_str(),
+            )
+            expect_status33(&mut checker, "carrot build --strip executable", drive_state.code, 0)
+            checker.bump()
+            if drive_state.stdout.as_str() != expected.as_str() {
+                checker.problems.push("carrot build --strip executable: wrong output".to_string())
+            }
+
+            drive33(
+                &mut drive_state,
+                carrot.as_str(),
+                work_path.as_str(),
+                &List<String>.from(
+                    [
+                        "build".to_string(),
+                        "hello.ct".to_string(),
+                        "--release".to_string(),
+                        "-o".to_string(),
+                        "hello_release".to_string(),
+                    ],
+                ),
+                &no_envs,
+            )
+            expect_status33(&mut checker, "carrot build --release", drive_state.code, 0)
+            drive_program33(
+                &mut drive_state,
+                work_path.as_str(),
+                exe_in33(work_path.as_str(), "hello_release").as_str(),
+            )
+            expect_status33(&mut checker, "carrot build --release executable", drive_state.code, 0)
+            checker.bump()
+            if drive_state.stdout.as_str() != expected.as_str() {
+                checker.problems.push("carrot build --release executable: wrong output".to_string())
+            }
+
+            let exit3_src: str = embed("programs/docs_exit3.txt")
+            write_text(format("{}/exit3.ct", work_path).as_str(), exit3_src)
+            drive33(
+                &mut drive_state,
+                carrot.as_str(),
+                work_path.as_str(),
+                &List<String>.from(["run".to_string(), "exit3.ct".to_string()]),
+                &no_envs,
+            )
+            expect_status33(&mut checker, "carrot run (exit status)", drive_state.code, 3)
+
+            let args_src: str = embed("programs/docs_args.txt")
+            write_text(format("{}/args.ct", work_path).as_str(), args_src)
+            drive33(
+                &mut drive_state,
+                carrot.as_str(),
+                work_path.as_str(),
+                &List<String>.from(
+                    ["run".to_string(), "args.ct".to_string(), "--".to_string(), "x".to_string(), "y".to_string()],
+                ),
+                &no_envs,
+            )
+            expect_status33(&mut checker, "carrot run -- args", drive_state.code, 0)
+            checker.bump()
+            if drive_state.stdout.as_str() != "3" {
+                checker.problems.push(format("carrot run -- args: printed '{}', expected '3'", drive_state.stdout))
+            }
+
+            let platform = platform_name()
+            if platform.as_str() == "linux" || platform.as_str() == "macos" {
+                drive33(
+                    &mut drive_state,
+                    carrot.as_str(),
+                    work_path.as_str(),
+                    &List<String>.from(
+                        [
+                            "build".to_string(),
+                            "hello.ct".to_string(),
+                            "--link-lib".to_string(),
+                            "m".to_string(),
+                            "-o".to_string(),
+                            "hello_m".to_string(),
+                        ],
+                    ),
+                    &no_envs,
+                )
+                expect_status33(&mut checker, "carrot build --link-lib m", drive_state.code, 0)
+                let mut llvm_ok = which("llvm-config").len() > 0
+                match env.get("LLVM_SYS_211_PREFIX") {
+                    Option.Some(prefix) => {
+                        if is_file(format("{}/bin/llvm-config", prefix).as_str()) {
+                            llvm_ok = true
+                        }
+                    }
+                    Option.None => {}
+                }
+                if llvm_ok {
+                    drive33(
+                        &mut drive_state,
+                        carrot.as_str(),
+                        work_path.as_str(),
+                        &List<String>.from(
+                            [
+                                "build".to_string(),
+                                "hello.ct".to_string(),
+                                "--link-lib".to_string(),
+                                "LLVM-C".to_string(),
+                                "-o".to_string(),
+                                "hello_llvm".to_string(),
+                            ],
+                        ),
+                        &no_envs,
+                    )
+                    expect_status33(&mut checker, "carrot build --link-lib LLVM-C", drive_state.code, 0)
+                }
+            }
+
+            drive33(
+                &mut drive_state,
+                carrot.as_str(),
+                work_path.as_str(),
+                &List<String>.from(
+                    ["build".to_string(), "hello.ct".to_string(), "-o".to_string(), "ignored".to_string()],
+                ),
+                &List<String>.from(["CARROT_CC=carrot-cc-that-does-not-exist".to_string()]),
+            )
+            expect_status33(&mut checker, "CARROT_CC (missing linker)", drive_state.code, 2)
+            expect_contains33(&mut checker, "CARROT_CC (missing linker)", "CARROT_CC", drive_state.stderr.as_str())
+
+            let bad_src: str = embed("programs/docs_bad.txt")
+            write_text(format("{}/bad.ct", work_path).as_str(), bad_src)
+            drive33(
+                &mut drive_state,
+                carrot.as_str(),
+                work_path.as_str(),
+                &List<String>.from(["build".to_string(), "bad.ct".to_string()]),
+                &no_envs,
+            )
+            expect_status33(&mut checker, "diagnostics", drive_state.code, 1)
+            expect_contains33(&mut checker, "diagnostics", "error[E0003]", drive_state.stderr.as_str())
+            expect_contains33(&mut checker, "diagnostics", "--> bad.ct:2:", drive_state.stderr.as_str())
+            expect_contains33(
+                &mut checker,
+                "diagnostics",
+                "error: could not compile bad.ct (1 error)",
+                drive_state.stderr.as_str(),
+            )
+            drive33(
+                &mut drive_state,
+                carrot.as_str(),
+                work_path.as_str(),
+                &List<String>.from(
+                    ["build".to_string(), "bad.ct".to_string(), "--diagnostic-format=short".to_string()],
+                ),
+                &no_envs,
+            )
+            expect_status33(&mut checker, "diagnostics (short)", drive_state.code, 1)
+            checker.bump()
+            if !drive_state.stderr.starts_with("bad.ct:2:") {
+                checker.problems.push(format("diagnostics (short): no 'bad.ct:2:...' line: {}", drive_state.stderr))
+            }
+
+            write_text(format("{}/app/carrot.toml", work_path).as_str(), "[package]\nname = \"demo\"\n")
+            let test_main: str = embed("programs/docs_test_main.txt")
+            write_text(format("{}/app/src/main.ct", work_path).as_str(), test_main)
+            drive33(
+                &mut drive_state,
+                carrot.as_str(),
+                work_path.as_str(),
+                &List<String>.from(["test".to_string(), "app".to_string()]),
+                &no_envs,
+            )
+            expect_status33(&mut checker, "carrot test", drive_state.code, 1)
+            expect_contains33(&mut checker, "carrot test", "FAIL second one fails", drive_state.stdout.as_str())
+            expect_contains33(
+                &mut checker,
+                "carrot test",
+                "test result: 2 passed, 1 failed",
+                drive_state.stdout.as_str(),
+            )
+
+            let stripped_main: str = embed("programs/docs_test_stripped.txt")
+            write_text(format("{}/app/src/main.ct", work_path).as_str(), stripped_main)
+            drive33(
+                &mut drive_state,
+                carrot.as_str(),
+                work_path.as_str(),
+                &List<String>.from(["build".to_string(), "app".to_string()]),
+                &no_envs,
+            )
+            expect_status33(&mut checker, "carrot build (tests stripped)", drive_state.code, 0)
+            expect_file33(
+                &mut checker,
+                "carrot build (package output name)",
+                exe_in33(work_path.as_str(), "demo").as_str(),
+            )
+        }
+    }
+
+    println("Checked {} links and driver behaviors", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}

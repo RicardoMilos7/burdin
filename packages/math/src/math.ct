@@ -22,7 +22,7 @@ use vector.Vector
 
 // The `math` package end to end (issue #268; spec/math.md): integers and number theory, the scalar functions,
 // closures passed to bisect and simpson, statistics, vectors, a heap-backed matrix, and a fixed-size matrix. The
-// known answers are in tests/math and are checked by tests/check_math.py; this case shows the calls a program makes.
+// known answers are in tests/math and are checked by carrot_test_driver check_math; this case shows the calls a program makes.
 // Floats are printed rounded to six places, so the output does not depend on the last bit.
 
 priv fn round6(x: f64): f64 {

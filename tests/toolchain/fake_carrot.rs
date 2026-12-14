@@ -1,4 +1,4 @@
-// A stand-in for a released `carrot` (and `carrot-lsp`) in the fixture releases of tests/check_toolchain.py. It
+// A stand-in for a released `carrot` (and `carrot-lsp`) in the fixture releases of carrot_test_driver check_toolchain. It
 // prints which binary ran, the version in the `VERSION` file beside it, its arguments, and the toolchain the proxy
 // selected, so the check can see exactly what the proxy ran. `--exit N` makes it exit with status N.
 

@@ -1,0 +1,3 @@
+// a comment
+#!/usr/bin/env carrot run
+fn main() {}

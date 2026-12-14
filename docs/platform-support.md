@@ -5,10 +5,10 @@ the operating systems and architectures it supports and tests, which runtime fea
 each one, and the gaps that are known today. Behavior is defined by the conformance suite and the specifications;
 this page describes how far that evidence reaches.
 
-The page is checked in CI. `tests/check_platform_support.py` requires the support matrix to match the jobs in
+The page is checked in CI. `carrot_test_driver check_platform_support` requires the support matrix to match the jobs in
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml), every test named below to exist, every script it names to
 be a CI step, its checked example to compile and print the documented output, and binary-safe standard output and
-file I/O to hold byte-for-byte on the running platform. [`tests/check_docs.py`](../tests/check_docs.py) checks the
+file I/O to hold byte-for-byte on the running platform. `carrot_test_driver check_docs` checks the
 links. When a platform, a check, or a gap changes, update this page in the same change.
 
 ## Support matrix
@@ -18,10 +18,10 @@ links. When a platform, a check, or a gap changes, update this page in the same 
 | Linux | x86-64 | `x86_64-unknown-linux-gnu` | Tested | `linux` job on `ubuntu-24.04`: m01-m24 and s2_tasks, s2_channels, s2_shared, and s2_io in the debug and release profiles, every check script, LLVM 21 from apt.llvm.org, `cc` (gcc and glibc) linking, and lld as the automatically chosen linker |
 | macOS | arm64 | `aarch64-apple-darwin` | Tested | `macos` job on `macos-latest` (Apple Silicon): the same suite and scripts, Homebrew `llvm@21`, and Apple `cc` (clang and libSystem) linking |
 | Windows | x86-64 | `x86_64-pc-windows-msvc` | Tested | `windows` job on `windows-latest` (MSVC): the same suite and scripts, LLVM 21 from the official archive, MSVC `cl` linking, a `CARROT_CC=cl` rerun of m01 and m11, and a hello world linked with `LIB` and `INCLUDE` cleared |
-| Linux | arm64 | `aarch64-unknown-linux-gnu` | Untested | The compiler uses the host triple and `tests/check_platform.py` recognizes the host, but no CI job runs the suite there |
+| Linux | arm64 | `aarch64-unknown-linux-gnu` | Untested | The compiler uses the host triple and `carrot_test_driver check_platform` recognizes the host, but no CI job runs the suite there |
 | macOS | x86-64 | `x86_64-apple-darwin` | Untested | Same: the `macos` job runs on Apple Silicon, and no job runs the suite on Intel |
 | Windows | arm64 | `aarch64-pc-windows-msvc` | Untested | Same; the official LLVM 21 Windows archive that CI uses is x86-64, so a native arm64 LLVM build would come first |
-| other OS or 32-bit | — | — | Unsupported | `tests/check_platform.py` reports a skip, and nothing in the build or the suite exercises it |
+| other OS or 32-bit | — | — | Unsupported | `carrot_test_driver check_platform` reports a skip, and nothing in the build or the suite exercises it |
 
 The compiler targets the host it runs on unless `--target <triple>` names another of the six platforms above
 (`spec/cross-compilation.md`): `carrot build --target` writes that platform's object file and links it with a clang
@@ -34,31 +34,31 @@ no claim at all.
 
 | Runtime feature | Checked by | Linux x86-64 | macOS arm64 | Windows x86-64 |
 | --- | --- | --- | --- | --- |
-| Language, runtime, and code generation (m01-m24) | `tests/run_tests.py` (debug and release) | yes | yes | yes |
-| Host triple and 64-bit `usize`/`isize` | `tests/check_platform.py` | yes | yes | yes |
-| Binary-safe standard output and file I/O | `tests/check_platform_support.py`, `std/src/io.ct` | yes | yes | yes |
+| Language, runtime, and code generation (m01-m24) | `tests/driver` (debug and release) | yes | yes | yes |
+| Host triple and 64-bit `usize`/`isize` | `carrot_test_driver check_platform` | yes | yes | yes |
+| Binary-safe standard output and file I/O | `carrot_test_driver check_platform_support`, `std/src/io.ct` | yes | yes | yes |
 | Buffered output flushed on return, `process.exit`, and panics | `tests/m02_basics/panic_flushes_stdout.ct`, `tests/m09_stdlib/exit_code.ct` | yes | yes | yes |
 | Panic message and backtrace | `tests/m02_basics/panic_backtrace.ct` | yes; names in debug | yes; names in debug | yes; addresses only |
 | Stack-overflow guard | `tests/m02_basics/stack_overflow_aborts.ct` | yes (SIGSEGV) | yes (SIGSEGV) | yes (vectored handler, 64 KiB stack guarantee) |
-| `carrot test` runner | `tests/check_test_runner.py` | yes | yes | yes |
-| `-g` debug information | `tests/check_debug_info.py` | yes (DWARF; gdb when installed) | yes (DWARF in `.dSYM`; gdb when installed) | metadata only; no PDB |
-| `--strip` and the size budget | `tests/check_build_flags.py` | yes | yes | flags only; no size budget |
-| `--lto`, `--pgo-generate`, `--pgo-use` | `tests/check_build_flags.py` | yes, with an LLVM driver | yes, with an LLVM driver | `--lto`/`--pgo-generate` rejected by `cl`; `--pgo-use` untested |
-| Linker choice (`CARROT_LD`, `mold`/`lld`) | `tests/check_linker.py` | yes (lld installed, mold simulated; sanitizer and fuzz builds keep the platform linker) | explicit `CARROT_LD` only (ld64 stays the platform linker) | `link.exe` only; another `CARROT_LD` is a usage error |
-| Diagnostics formats, color, width, and limits | `tests/check_diagnostics.py` | yes | yes | yes |
-| Error-code reference and `carrot explain` | `tests/check_error_docs.py` | yes | yes | yes |
+| `carrot test` runner | `carrot_test_driver check_test_runner` | yes | yes | yes |
+| `-g` debug information | `carrot_test_driver check_debug_info` | yes (DWARF; gdb when installed) | yes (DWARF in `.dSYM`; gdb when installed) | metadata only; no PDB |
+| `--strip` and the size budget | `carrot_test_driver check_build_flags` | yes | yes | flags only; no size budget |
+| `--lto`, `--pgo-generate`, `--pgo-use` | `carrot_test_driver check_build_flags` | yes, with an LLVM driver | yes, with an LLVM driver | `--lto`/`--pgo-generate` rejected by `cl`; `--pgo-use` untested |
+| Linker choice (`CARROT_LD`, `mold`/`lld`) | `carrot_test_driver check_linker` | yes (lld installed, mold simulated; sanitizer and fuzz builds keep the platform linker) | explicit `CARROT_LD` only (ld64 stays the platform linker) | `link.exe` only; another `CARROT_LD` is a usage error |
+| Diagnostics formats, color, width, and limits | `carrot_test_driver check_diagnostics` | yes | yes | yes |
+| Error-code reference and `carrot explain` | `carrot_test_driver check_error_docs` | yes | yes | yes |
 | C bridge (`extern "C"`, `CPtr`, `CString`) | `tests/m08_modules/extern_libc.ct`, `tests/m08_modules/unit/src/cstr_roundtrip.ct` | yes | yes | yes |
-| `--sanitize` (SAN1-SAN6) | `tests/check_sanitizers.py` | yes; `address`, `leak`, `thread`, and `undefined` | `undefined` only; `address`, `leak`, and `thread` are a usage error | `undefined` only |
-| `carrot fuzz` (libFuzzer) | `tests/check_fuzz.py` | yes | no; a usage error | no; a usage error |
-| `carrot test --interpret` | `tests/check_interpret.py` | yes | yes | yes |
-| `carrot bindgen` (libclang loaded at run time) | `tests/check_bindgen.py` | yes; goldens, wrappers, and the C-to-Carrot round trip | yes; goldens and wrappers | yes; the generated modules are compiled and run (the goldens assume a non-MSVC C ABI) |
+| `--sanitize` (SAN1-SAN6) | `carrot_test_driver check_sanitizers` | yes; `address`, `leak`, `thread`, and `undefined` | `undefined` only; `address`, `leak`, and `thread` are a usage error | `undefined` only |
+| `carrot fuzz` (libFuzzer) | `carrot_test_driver check_fuzz` | yes | no; a usage error | no; a usage error |
+| `carrot test --interpret` | `carrot_test_driver check_interpret` | yes | yes | yes |
+| `carrot bindgen` (libclang loaded at run time) | `carrot_test_driver check_bindgen` | yes; goldens, wrappers, and the C-to-Carrot round trip | yes; goldens and wrappers | yes; the generated modules are compiled and run (the goldens assume a non-MSVC C ABI) |
 | LLVM C API (`--link-lib LLVM-C`) | `tests/m11_llvm/llvm_return_42.ct` | yes | yes | yes, with `LLVM-C.dll` on `PATH` |
-| Parallel parsing and deterministic diagnostics | `tests/check_parallel.py` | yes | yes | yes |
-| Lexer/parser fuzzing | `cargo test --workspace` in every job; `tests/fuzz.py` in the scheduled `fuzz` job | corpus replay and the long session | corpus replay | corpus replay |
+| Parallel parsing and deterministic diagnostics | `carrot_test_driver check_parallel` | yes | yes | yes |
+| Lexer/parser fuzzing | `cargo test --workspace` in every job; `carrot_test_driver fuzz` in the scheduled `fuzz` job | corpus replay and the long session | corpus replay | corpus replay |
 | Tasks, channels, shared state | `tests/s2_tasks`, `tests/s2_channels`, `tests/s2_shared` (debug and release, stress tests repeated) | yes | yes | yes |
 | Sockets, the file helper pool, and timers | `tests/s2_io` (debug and release, stress tests repeated) | yes | yes | yes |
 
-The `windows` job runs every script in the table through Git Bash. `tests/check_platform_support.py` is the check
+The `windows` job runs every script in the table through Git Bash. `carrot_test_driver check_platform_support` is the check
 that these columns stay true: it fails when a script or a conformance test named here disappears, when a script
 stops being a CI step, or when a milestone it names leaves the workflow's conformance run.
 
@@ -76,7 +76,7 @@ host lacks is a usage error that names the host and this table.
 
 `address`, `leak`, and `thread` link with clang and its compiler-rt runtimes (`libclang-rt-21-dev` on Debian and
 Ubuntu, included in Homebrew `llvm@21`); `undefined` is checks in the generated code and needs no runtime.
-`tests/check_sanitizers.py` runs one program per bug class from `tests/sanitize/` in every CI job, checking the reports
+`carrot_test_driver check_sanitizers` runs one program per bug class from `tests/sanitize/` in every CI job, checking the reports
 where the host has the sanitizer and the usage error where it does not, and the scheduled sanitizer step in the
 `linux` job runs m01-m24 under `--sanitize=address`. The Windows MSVC toolchain has an AddressSanitizer of its own,
 which Carrot does not use yet.
@@ -100,14 +100,14 @@ than a hang, and `undefined` — the checks Carrot generates itself — still ru
   Without an installation, the link fails with an error that says what is missing and how to install it (issue #826).
 - **No source-level debugging and no symbolized backtraces.** `-g` emits LLVM debug metadata, but MSVC's `link.exe`
   keeps no DWARF sections in the image and the driver produces no PDB, so a debugger has no source lines and a
-  panic backtrace prints bare addresses. `tests/check_debug_info.py` skips its DWARF-section and gdb checks on
+  panic backtrace prints bare addresses. `carrot_test_driver check_debug_info` skips its DWARF-section and gdb checks on
   Windows, and `tests/m02_basics/panic_backtrace_names.ct` is skipped there. The metadata is still emitted
   (`--emit-ir` shows it), so the gap is the debug-information format (CodeView/PDB), not the front end.
 - **`--lto` and `--pgo-generate` need an LLVM compiler driver.** MSVC `cl` rejects both, and the Windows CI job does
   not set `CARROT_CC=clang`, so neither path is tested there. `--pgo-use` compiles the profile through `opt` and
   `llc` and then links normally; it is not exercised on Windows either.
 - **The size budget is not enforced.** `--strip` maps to `/OPT:REF /OPT:ICF` and the program runs the same, but
-  `tests/check_build_flags.py` enforces its 144 KiB and 512 KiB budgets only on Linux and macOS.
+  `carrot_test_driver check_build_flags` enforces its 144 KiB and 512 KiB budgets only on Linux and macOS.
 - **Exit statuses are truncated to 8 bits**, and an abort is only required to be abnormal. `carrot run` passes a
   Windows status through after truncation (a non-zero status stays non-zero); the `//@ run-abort` tests assert an
   abnormal end on every platform rather than a particular status, because POSIX's SIGABRT status has no Windows
@@ -118,7 +118,7 @@ than a hang, and `undefined` — the checks Carrot generates itself — still ru
 - **MinGW and clang-cl are untested.** The driver recognizes an MSVC-style driver by its name (`cl` or `cl.exe`)
   and passes MSVC arguments; another Windows toolchain is neither supported nor tested.
 - **Binary mode is implemented and checked.** The runtime switches fds 0-2 with `_setmode` and opens files with
-  `rb`/`wb`, so there is no newline translation. `tests/check_platform_support.py` proves both on the Windows job
+  `rb`/`wb`, so there is no newline translation. `carrot_test_driver check_platform_support` proves both on the Windows job
   by inspecting the raw bytes. The conformance suite alone could not: a text-mode round-trip through the same API,
   and the runner's `\r\n` normalization of stdout, hide the translation.
 
@@ -131,15 +131,15 @@ than a hang, and `undefined` — the checks Carrot generates itself — still ru
 - **The golden modules are compared on Linux and macOS only.** They assume a 64-bit, non-MSVC C ABI; the Windows job
   compiles and runs the generated modules instead, which is what checks their declarations and layout assertions.
 - **The C-to-Carrot round trip is tested on Linux only.** The executable exports its symbols (`-rdynamic`), which is
-  how the C shared library `tests/check_bindgen.py` builds finds the Carrot functions; the same setup is not wired
+  how the C shared library `carrot_test_driver check_bindgen` builds finds the Carrot functions; the same setup is not wired
   for Mach-O and not for MSVC's linker.
 
 ### arm64
 
 - **Only macOS arm64 is tested end to end.** The `macos` job proves the target triple, the LLVM backend, the C
-  bridge, and the runtime on arm64, and `tests/check_platform.py` asserts that the emitted triple starts with the
+  bridge, and the runtime on arm64, and `carrot_test_driver check_platform` asserts that the emitted triple starts with the
   host architecture and that `usize`/`isize` are 64-bit.
-- **Linux arm64 and Windows arm64 are untested.** The driver uses the host triple and `tests/check_platform.py`
+- **Linux arm64 and Windows arm64 are untested.** The driver uses the host triple and `carrot_test_driver check_platform`
   recognizes `aarch64`, so no code change is expected, but no job runs the suite there. Windows arm64 would also
   need an arm64 LLVM build; the official archive that CI uses ships x86-64 binaries.
 - **macOS x86-64 (Intel) is untested.** `macos-latest` is Apple Silicon, so the Intel path through the same
@@ -223,20 +223,20 @@ fn main() {
 ```
 <!-- /check-docs -->
 
-`tests/check_platform_support.py` compiles and runs this program on every CI job and compares the output, and
-`tests/check_platform.py` asserts the same width through a literal that only a 64-bit type can hold.
+`carrot_test_driver check_platform_support` compiles and runs this program on every CI job and compares the output, and
+`carrot_test_driver check_platform` asserts the same width through a literal that only a 64-bit type can hold.
 
 ## Checking a host
 
 From a clean checkout, after `cargo build`:
 
 ```console
-$ python3 tests/check_platform_support.py
-$ python3 tests/check_platform.py
-$ python3 tests/run_tests.py
+$ target/carrot_test_driver check_platform_support
+$ target/carrot_test_driver check_platform
+$ target/carrot_test_driver
 ```
 
-`tests/check_platform_support.py` checks this page, binary-safe output and file I/O, and the example above;
-`tests/check_platform.py` checks the host triple and the pointer width; `tests/run_tests.py` runs the conformance
+`carrot_test_driver check_platform_support` checks this page, binary-safe output and file I/O, and the example above;
+`carrot_test_driver check_platform` checks the host triple and the pointer width; `tests/driver` runs the conformance
 suite in the debug profile (add `--release` for the release profile). CI runs all three, and the suite in both
 profiles, on every platform. The console blocks on this page are illustrative; the scripts are the checked part.

@@ -1,0 +1,1 @@
+int_trailing_zeros(@bits_u128@, @bits@)

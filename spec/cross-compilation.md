@@ -3,7 +3,7 @@
 `carrot build --target <triple>` builds a program for a platform other than the one the compiler runs on, and
 `carrot check --target <triple>` checks the program as it is for that platform (issue #282). This file is the
 behavior: what `--target` accepts, which facts follow it, how the object and the link are chosen, and what it does not
-do. The tests are `tests/check_cross.py` and the unit tests named in each rule.
+do. The tests are `carrot_test_driver check_cross` and the unit tests named in each rule.
 
 Without `--target` nothing changes: the platform is the machine the compiler runs on.
 
@@ -49,7 +49,7 @@ are tables per platform (`crates/carrot_codegen/src/platform.rs`), not the host'
 `struct addrinfo`, the socket option numbers, the `errno` values that mean "try again", and the `open` flags. The
 file-metadata symbol is `lstat` on Linux and arm64 macOS, `lstat$INODE64` on Intel macOS, and `_stat64` on Windows.
 Unit tests check the host's table against the host's C headers; the other tables follow the same headers and are
-checked by the cross build's IR (`tests/check_cross.py`), not by running the program.
+checked by the cross build's IR (`carrot_test_driver check_cross`), not by running the program.
 
 XC6. The task runtime (context switch and thread entry) and the stack-overflow and fault handlers are the target's: the
 architecture selects the assembly and the operating system the signal or exception code, exactly as in a native build
@@ -105,7 +105,7 @@ sysroot, all supplied by the user (XC8).
 
 ## Tests
 
-- `tests/check_cross.py`: the six objects' formats and machines (XC3), the target facts in the IR and in
+- `carrot_test_driver check_cross`: the six objects' formats and machines (XC3), the target facts in the IR and in
   `carrot check` (XC2, XC11), the runtime symbols and structure sizes per platform (XC5), the file names (XC7), the link
   command line with a stand-in driver (XC8), the cache (XC9), and the usage errors (XC1).
 - `crates/carrot_tir/src/target.rs`, `crates/carrot_codegen/src/platform.rs`, and `crates/carrot_driver/src/platform.rs`:

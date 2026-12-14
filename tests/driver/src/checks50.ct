@@ -1,0 +1,870 @@
+use std.env
+use std.fs
+use std.fs.set_permissions
+use std.process
+
+// Driver checks, batch (issue #1446): rust_interop (`carrot bindgen --rust` and `[rust.crates]`).
+
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    is_dir,
+    is_file,
+    platform_name,
+    read_bytes,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    which,
+    write_text,
+}
+use pkgcheck.copy_all
+
+fn carrot_or_exit50(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code50(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn out50(result: &ProcOut): String {
+    strip_cr(result.stdout.as_str())
+}
+
+fn err50(result: &ProcOut): String {
+    strip_cr(result.stderr.as_str())
+}
+
+fn output50(result: &ProcOut): String {
+    format("{}{}", out50(result), err50(result))
+}
+
+fn trim50(text: String): String {
+    text.trim().to_string()
+}
+
+fn splitlines50(text: str): List<String> {
+    let clean = strip_cr(text)
+    let mut lines = text_lines(clean.as_str())
+    if !lines.is_empty() && lines[lines.len() - 1].len() == 0 {
+        let _ = lines.pop()
+    }
+    lines
+}
+
+fn pinned_toolchain50(root: str): String {
+    let text = read_text(format("{}/rust-toolchain.toml", root).as_str())
+    let tool_lines = text_lines(text.as_str())
+    for line in tool_lines.iter() {
+        let trimmed = line.trim_start()
+        if trimmed.starts_with("channel") {
+            match trimmed.find('"') {
+                Option.Some(first) => {
+                    let rest = trimmed.get(first + 1, trimmed.len()).unwrap().to_string()
+                    match rest.find('"') {
+                        Option.Some(last) => return rest.get(0, last).unwrap().to_string(),
+                        Option.None => {}
+                    }
+                }
+                Option.None => {}
+            }
+        }
+    }
+    String.new()
+}
+
+fn warnings_of50(result: &ProcOut): List<String> {
+    let mut warnings = List<String>.new()
+    for line in splitlines50(err50(result).as_str()).iter() {
+        if line.starts_with("warning: ") {
+            warnings.push(line.get("warning: ".len(), line.len()).unwrap().to_string())
+        }
+    }
+    warnings
+}
+
+fn notes_of50(module_text: str): List<String> {
+    let mut notes = List<String>.new()
+    for line in splitlines50(module_text).iter() {
+        if line.starts_with("// bindgen: ") {
+            notes.push(line.get("// bindgen: ".len(), line.len()).unwrap().to_string())
+        }
+    }
+    notes
+}
+
+fn copy_tree50(source: str, target: str) {
+    copy_all(source, target)
+    let target_dir = format("{}/target", target)
+    if is_dir(target_dir.as_str()) {
+        let _ = fs.remove_dir_all(target_dir.as_str())
+    }
+}
+
+fn rustdoc_json50(checker: &mut Checker, crate_dir: str, work_path: str, rust_envs: &List<String>): String {
+    let mut docs_envs = List<String>.new()
+    for entry in rust_envs.iter() {
+        docs_envs.push(entry.clone())
+    }
+    docs_envs.push("RUSTC_BOOTSTRAP=1".to_string())
+    docs_envs.push("RUSTDOCFLAGS=-Z unstable-options --output-format json".to_string())
+    let target = format("{}/doc-target", work_path)
+    let result = run_command(
+        "cargo",
+        &List<String>.from([
+            "doc".to_string(),
+            "--no-deps".to_string(),
+            "--lib".to_string(),
+            "--manifest-path".to_string(),
+            format("{}/Cargo.toml", crate_dir),
+            "--target-dir".to_string(),
+            target.clone(),
+        ]),
+        "",
+        &docs_envs,
+        "",
+        1800,
+    )
+    checker.check(result.code == Option.Some(0), format("cargo doc failed: {}", trim50(output50(&result))).as_str())
+    let mut produced = List<String>.new()
+    let doc_dir = format("{}/doc", target)
+    match fs.read_dir(doc_dir.as_str()) {
+        Result.Ok(names) => {
+            for name in names.iter() {
+                if name.ends_with(".json") {
+                    produced.push(name.clone())
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    produced.sort()
+    checker.check(produced.len() == 1, format("cargo doc wrote {} JSON files", produced.len()).as_str())
+    if produced.len() == 1 {
+        format("{}/{}", doc_dir, produced[0])
+    } else {
+        "missing.json".to_string()
+    }
+}
+
+fn replace_format_version50(text: str): String {
+    match text.find_str("\"format_version\":") {
+        Option.Some(at) => {
+            let mut i = at + "\"format_version\":".len()
+            while i < text.len() && text.as_bytes()[i] == 32 {
+                i = i + 1
+            }
+            let mut j = i
+            while j < text.len() && text.as_bytes()[j] >= 48 && text.as_bytes()[j] <= 57 {
+                j = j + 1
+            }
+            format("{}99{}", text.get(0, i).unwrap(), text.get(j, text.len()).unwrap())
+        }
+        Option.None => text.to_string(),
+    }
+}
+
+fn replace_path_value50(text: str, replacement: str): String {
+    // Python's `re.sub` replaces every `path = "..."`; do the same.
+    let mut out = String.new()
+    let mut from: usize = 0
+    loop {
+        if from >= text.len() {
+            break
+        }
+        match text.get(from, text.len()).unwrap().find_str("path = \"") {
+            Option.Some(off) => {
+                let value_start = from + off + "path = \"".len()
+                match text.get(value_start, text.len()).unwrap().find('"') {
+                    Option.Some(value_off) => {
+                        let value_end = value_start + value_off
+                        out.push_str(text.get(from, value_start).unwrap())
+                        out.push_str(replacement)
+                        out.push('"')
+                        from = value_end + 1
+                    }
+                    Option.None => break,
+                }
+            }
+            Option.None => break,
+        }
+    }
+    if from < text.len() {
+        out.push_str(text.get(from, text.len()).unwrap())
+    }
+    out
+}
+
+fn same_lines50(a: &List<String>, b: &List<String>): bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i].as_str() != b[i].as_str() {
+            return false
+        }
+    }
+    true
+}
+
+/// `check_rust_interop`: `carrot bindgen --rust`, `--rustdoc-json`, the shim, and `[rust.crates]` builds.
+fn check_rust_interop(_args: &List<String>): i32 {
+    let root = repo_root()
+    if which("cargo").len() == 0 || which("rustc").len() == 0 {
+        eprintln("error: `cargo` and `rustc` are needed on PATH")
+        return 1
+    }
+    let carrot = carrot_or_exit50(root.as_str())
+    let toolchain = pinned_toolchain50(root.as_str())
+    let mut checker = Checker.new()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let rust_dir = format("{}/tests/rust", root)
+    let crate_dir = format("{}/geometry", rust_dir)
+    let expected_dir = format("{}/expected", rust_dir)
+    let package_dir = format("{}/tests/m22_build/rust_shim", root)
+    let rust_envs = List<String>.from([format("RUSTUP_TOOLCHAIN={}", toolchain), "CARGO_TERM_COLOR=never".to_string()])
+    let no_envs = List<String>.new()
+
+    let bindgen = |args: &List<String>, cwd: &String, envs: &List<String>| {
+        let mut full = List<String>.from(["bindgen".to_string()])
+        for a in args.iter() {
+            full.push(a.clone())
+        }
+        run_command(carrot.as_str(), &full, cwd.as_str(), envs, "", 1800)
+    }
+
+    checker.check(toolchain.len() > 0, "rust-toolchain.toml has no `channel`")
+    let generated = format("{}/generated", work_path)
+    let module = format("{}/geometry.ct", generated)
+    let shim = format("{}/shim", generated)
+    let _ = fs.create_dir_all(generated.as_str())
+    {
+        let result = bindgen(
+            &List<String>.from([
+                "--rust".to_string(),
+                crate_dir.clone(),
+                "--out".to_string(),
+                module.clone(),
+                "--shim".to_string(),
+                shim.clone(),
+                "--rust-toolchain".to_string(),
+                toolchain.clone(),
+            ]),
+            &rust_dir,
+            &no_envs,
+        )
+        checker.check(
+            result.code == Option.Some(0),
+            format("bindgen --rust exited {}: {}", code50(result.code), trim50(output50(&result))).as_str(),
+        )
+        if is_file(module.as_str()) {
+            let actual_module = read_text(module.as_str())
+            checker.check(
+                actual_module.as_str() == read_text(format("{}/geometry.ct", expected_dir).as_str()).as_str(),
+                "geometry.ct does not match tests/rust/expected/geometry.ct",
+            )
+            checker.check(
+                read_text(format("{}/src/lib.rs", shim).as_str()).as_str() ==
+                    read_text(format("{}/geometry_shim.rs", expected_dir).as_str()).as_str(),
+                "the shim does not match tests/rust/expected/geometry_shim.rs",
+            )
+            let shim_toolchain = read_text(format("{}/rust-toolchain.toml", shim).as_str()).replace(
+                toolchain.as_str(),
+                "1.100.0",
+            )
+            checker.check(
+                shim_toolchain.as_str() == read_text(format("{}/rust-toolchain.toml", expected_dir).as_str()).as_str(),
+                "the shim's rust-toolchain.toml does not pin the toolchain",
+            )
+            let manifest = read_text(format("{}/Cargo.toml", shim).as_str())
+            checker.check(manifest.contains("crate-type = [\"staticlib\"]"), "the shim is not a static library")
+            checker.check(manifest.contains("name = \"geometry_carrot_shim\""), "the shim package has the wrong name")
+            let mut path_ok = false
+            for line in splitlines50(manifest.as_str()).iter() {
+                if line.starts_with("geometry = {{ path = \"") && line.ends_with("\" }}") {
+                    path_ok = true
+                }
+            }
+            checker.check(path_ok, "the shim does not depend on the crate by path")
+            let warnings = warnings_of50(&result)
+            let notes = notes_of50(actual_module.as_str())
+            checker.check(same_lines50(&warnings, &notes), "the warnings on stderr are not the notes in the module")
+            checker.check(notes.len() == 6, format("expected six notes, saw {}", notes.len()).as_str())
+        } else {
+            checker.problems.push("bindgen --rust wrote no module".to_string())
+        }
+
+        // A second run in another directory is identical.
+        let again = format("{}/again", work_path)
+        let again_module = format("{}/geometry.ct", again)
+        let again_shim = format("{}/shim", again)
+        let result2 = bindgen(
+            &List<String>.from([
+                "--rust".to_string(),
+                crate_dir.clone(),
+                "--out".to_string(),
+                again_module.clone(),
+                "--shim".to_string(),
+                again_shim.clone(),
+                "--rust-toolchain".to_string(),
+                toolchain.clone(),
+            ]),
+            &rust_dir,
+            &no_envs,
+        )
+        checker.check(result2.code == Option.Some(0), format("a second run exited {}", code50(result2.code)).as_str())
+        if is_file(again_module.as_str()) && is_file(module.as_str()) {
+            checker.check(
+                read_bytes(again_module.as_str()) == read_bytes(module.as_str()),
+                "a second run wrote another module",
+            )
+            checker.check(
+                read_bytes(format("{}/src/lib.rs", again_shim).as_str()) ==
+                    read_bytes(format("{}/src/lib.rs", shim).as_str()),
+                "a second run wrote another shim",
+            )
+        }
+    }
+
+    // A JSON file instead of cargo.
+    let json_file = rustdoc_json50(&mut checker, crate_dir.as_str(), work_path.as_str(), &rust_envs)
+    {
+        let from_json = format("{}/from-json", work_path)
+        let from_module = format("{}/geometry.ct", from_json)
+        let result = bindgen(
+            &List<String>.from([
+                "--rust".to_string(),
+                crate_dir.clone(),
+                "--out".to_string(),
+                from_module.clone(),
+                "--shim".to_string(),
+                format("{}/shim", from_json),
+                "--rustdoc-json".to_string(),
+                json_file.clone(),
+            ]),
+            &rust_dir,
+            &no_envs,
+        )
+        checker.check(
+            result.code == Option.Some(0),
+            format("--rustdoc-json exited {}: {}", code50(result.code), trim50(output50(&result))).as_str(),
+        )
+        if is_file(from_module.as_str()) && is_file(module.as_str()) {
+            checker.check(
+                read_bytes(from_module.as_str()) == read_bytes(module.as_str()),
+                "--rustdoc-json wrote another module",
+            )
+        }
+    }
+    {
+        let other_format = format("{}/other-format.json", work_path)
+        write_text(other_format.as_str(), replace_format_version50(read_text(json_file.as_str()).as_str()).as_str())
+        let result = bindgen(
+            &List<String>.from([
+                "--rust".to_string(),
+                crate_dir.clone(),
+                "--out".to_string(),
+                format("{}/x.ct", work_path),
+                "--shim".to_string(),
+                format("{}/x-shim", work_path),
+                "--rustdoc-json".to_string(),
+                other_format,
+            ]),
+            &rust_dir,
+            &no_envs,
+        )
+        checker.check(
+            result.code == Option.Some(1),
+            format("another format version exited {}, expected 1", code50(result.code)).as_str(),
+        )
+        checker.check(output50(&result).contains("format version 99"), "another format version is not named")
+        checker.check(!is_file(format("{}/x.ct", work_path).as_str()), "another format version still wrote a module")
+    }
+    {
+        let garbage = format("{}/garbage.json", work_path)
+        write_text(garbage.as_str(), "this is not json")
+        let result = bindgen(
+            &List<String>.from([
+                "--rust".to_string(),
+                crate_dir.clone(),
+                "--out".to_string(),
+                format("{}/y.ct", work_path),
+                "--shim".to_string(),
+                format("{}/y-shim", work_path),
+                "--rustdoc-json".to_string(),
+                garbage,
+            ]),
+            &rust_dir,
+            &no_envs,
+        )
+        checker.check(
+            result.code == Option.Some(1),
+            format("a file that is not JSON exited {}, expected 1", code50(result.code)).as_str(),
+        )
+        checker.check(output50(&result).contains("not valid JSON"), "a file that is not JSON is not reported")
+    }
+    {
+        let result = bindgen(
+            &List<String>.from([
+                "--rust".to_string(),
+                crate_dir.clone(),
+                "--out".to_string(),
+                format("{}/z.ct", work_path),
+                "--shim".to_string(),
+                format("{}/z-shim", work_path),
+                "--rustdoc-json".to_string(),
+                format("{}/nowhere.json", work_path),
+            ]),
+            &rust_dir,
+            &no_envs,
+        )
+        checker.check(
+            result.code == Option.Some(2),
+            format("a missing JSON file exited {}, expected 2", code50(result.code)).as_str(),
+        )
+    }
+
+    // The shim builds, and its layout checks are real.
+    {
+        let result = run_command(
+            "cargo",
+            &List<String>.from(["build".to_string(), "--manifest-path".to_string(), format("{}/Cargo.toml", shim)]),
+            "",
+            &rust_envs,
+            "",
+            1800,
+        )
+        checker.check(
+            result.code == Option.Some(0),
+            format("the generated shim did not build: {}", trim50(output50(&result))).as_str(),
+        )
+    }
+    if is_file(format("{}/src/lib.rs", shim).as_str()) {
+        let broken = format("{}/broken-shim", work_path)
+        copy_tree50(shim.as_str(), broken.as_str())
+        let lib = format("{}/src/lib.rs", broken)
+        let text = read_text(lib.as_str())
+        checker.check(
+            text.contains("size_of::<::geometry::Segment>() == 40"),
+            "the shim has no size check for `Segment`",
+        )
+        write_text(
+            lib.as_str(),
+            text.replace("size_of::<::geometry::Segment>() == 40", "size_of::<::geometry::Segment>() == 48").as_str(),
+        )
+        // The copy depends on the crate by a path relative to the original shim directory.
+        let manifest = read_text(format("{}/Cargo.toml", broken).as_str())
+        write_text(
+            format("{}/Cargo.toml", broken).as_str(),
+            replace_path_value50(manifest.as_str(), crate_dir.replace("\\", "/").as_str()).as_str(),
+        )
+        let result = run_command(
+            "cargo",
+            &List<String>.from(["build".to_string(), "--manifest-path".to_string(), format("{}/Cargo.toml", broken)]),
+            "",
+            &rust_envs,
+            "",
+            1800,
+        )
+        checker.check(result.code != Option.Some(0), "a wrong size in the shim did not stop the build")
+        checker.check(
+            output50(&result).contains("evaluation panicked"),
+            "the failed layout check is not reported as a failed evaluation",
+        )
+        checker.check(
+            output50(&result).contains("`Segment` must have size 40"),
+            "the failed layout check does not name the type and the size",
+        )
+    }
+    if is_file(module.as_str()) {
+        let wrong = format("{}/wrong-module", work_path)
+        let _ = fs.create_dir_all(format("{}/src", wrong).as_str())
+        write_text(format("{}/carrot.toml", wrong).as_str(), "[package]\nname = \"wrong\"\nversion = \"0.1.0\"\n")
+        let text = read_text(module.as_str())
+        checker.check(text.contains("Segment.size() == 40"), "the module has no size check for `Segment`")
+        write_text(
+            format("{}/src/geometry.ct", wrong).as_str(),
+            text.replace("Segment.size() == 40", "Segment.size() == 48").as_str(),
+        )
+        write_text(
+            format("{}/src/main.ct", wrong).as_str(),
+            "use geometry.Segment\n\nfn main() {{\n    println(\"{{}}\", Segment.size())\n}}\n",
+        )
+        let result = run_command(
+            carrot.as_str(),
+            &List<String>.from(["build".to_string(), wrong.clone(), "-o".to_string(), format("{}/wrong", wrong)]),
+            wrong.as_str(),
+            &no_envs,
+            "",
+            1800,
+        )
+        checker.check(
+            result.code == Option.Some(1),
+            format("a wrong size in the module exited {}, expected 1", code50(result.code)).as_str(),
+        )
+        let combined = output50(&result)
+        checker.check(
+            combined.contains("E0222") && combined.contains("`Segment` must have size 40"),
+            "the failed layout-check constant is not reported",
+        )
+    }
+
+    // Usage errors and a missing toolchain.
+    {
+        let result = bindgen(
+            &List<String>.from(
+                ["--rust".to_string(), crate_dir.clone(), "--out".to_string(), format("{}/a.ct", work_path)],
+            ),
+            &rust_dir,
+            &no_envs,
+        )
+        checker.check(
+            result.code == Option.Some(2) && output50(&result).contains("--shim"),
+            "`--rust` without `--shim` is not a usage error naming `--shim`",
+        )
+    }
+    {
+        let result = bindgen(
+            &List<String>.from([
+                "--rust".to_string(),
+                format("{}/no-such-crate", work_path),
+                "--out".to_string(),
+                format("{}/a.ct", work_path),
+                "--shim".to_string(),
+                format("{}/a-shim", work_path),
+            ]),
+            &rust_dir,
+            &no_envs,
+        )
+        checker.check(
+            result.code == Option.Some(2),
+            format("a missing crate exited {}, expected 2", code50(result.code)).as_str(),
+        )
+        checker.check(output50(&result).contains("Cargo.toml"), "a missing crate does not mention its Cargo.toml")
+    }
+    {
+        let result = bindgen(
+            &List<String>.from([
+                "--rust".to_string(),
+                crate_dir.clone(),
+                "types.h".to_string(),
+                "--out".to_string(),
+                format("{}/a.ct", work_path),
+                "--shim".to_string(),
+                format("{}/a-shim", work_path),
+            ]),
+            &rust_dir,
+            &no_envs,
+        )
+        checker.check(
+            result.code == Option.Some(2),
+            format("`--rust` with a header exited {}, expected 2", code50(result.code)).as_str(),
+        )
+    }
+    {
+        let result = bindgen(
+            &List<String>.from([
+                "types.h".to_string(),
+                "--out".to_string(),
+                format("{}/a.ct", work_path),
+                "--shim".to_string(),
+                format("{}/a-shim", work_path),
+            ]),
+            &rust_dir,
+            &no_envs,
+        )
+        checker.check(
+            result.code == Option.Some(2) && output50(&result).contains("--rust"),
+            "`--shim` without `--rust` is not a usage error",
+        )
+    }
+    {
+        let result = bindgen(
+            &List<String>.from([
+                "--rust".to_string(),
+                crate_dir.clone(),
+                "--out".to_string(),
+                format("{}/a.ct", work_path),
+                "--shim".to_string(),
+                format("{}/a-shim", work_path),
+                "--rust-toolchain".to_string(),
+                "stable".to_string(),
+            ]),
+            &rust_dir,
+            &no_envs,
+        )
+        checker.check(
+            result.code == Option.Some(2),
+            format("an inexact toolchain exited {}, expected 2", code50(result.code)).as_str(),
+        )
+    }
+    if platform_name().as_str() != "windows" {
+        // A `rustc` that is not the pinned version: the proxy would honor RUSTUP_TOOLCHAIN, this one does not.
+        let fake = format("{}/fake-bin", work_path)
+        let _ = fs.create_dir_all(fake.as_str())
+        let script = format("{}/rustc", fake)
+        write_text(script.as_str(), "#!/bin/sh\necho 'rustc 9.9.9 (fake 2026-01-01)'\n")
+        let _ = set_permissions(script.as_str(), 0o755)
+        let old_path = match env.get("PATH") {
+            Option.Some(value) => value,
+            Option.None => String.new(),
+        }
+        let separator = if platform_name().as_str() == "windows" { ";" } else { ":" }
+        let fake_envs = List<String>.from([format("PATH={}{}", fake, format("{}{}", separator, old_path))])
+        let result = bindgen(
+            &List<String>.from([
+                "--rust".to_string(),
+                crate_dir.clone(),
+                "--out".to_string(),
+                format("{}/a.ct", work_path),
+                "--shim".to_string(),
+                format("{}/a-shim", work_path),
+                "--rust-toolchain".to_string(),
+                toolchain.clone(),
+            ]),
+            &rust_dir,
+            &fake_envs,
+        )
+        checker.check(
+            result.code == Option.Some(2),
+            format("a toolchain that is not the pinned one exited {}, expected 2", code50(result.code)).as_str(),
+        )
+        let combined = output50(&result)
+        checker.check(
+            combined.contains("9.9.9") && combined.contains(toolchain.as_str()),
+            "the toolchain mismatch does not name both versions",
+        )
+    }
+
+    // Build integration.
+    let app = format("{}/project/app", work_path)
+    let crate_copy = format("{}/project/geometry", work_path)
+    copy_tree50(package_dir.as_str(), app.as_str())
+    copy_tree50(crate_dir.as_str(), crate_copy.as_str())
+    let manifest_text = read_text(format("{}/carrot.toml", app).as_str()).replace("../../rust/geometry", "../geometry")
+    checker.check(
+        manifest_text.contains(format("toolchain = \"{}\"", toolchain).as_str()),
+        "tests/m22_build/rust_shim does not pin the repository's toolchain",
+    )
+    write_text(format("{}/carrot.toml", app).as_str(), manifest_text.as_str())
+    let program_text = read_text(format("{}/src/main.ct", app).as_str())
+    let mut expected_lines = List<String>.new()
+    for line in splitlines50(program_text.as_str()).iter() {
+        if line.starts_with("//> ") {
+            expected_lines.push(line.get("//> ".len(), line.len()).unwrap().to_string())
+        }
+    }
+    {
+        let first = run_command(
+            carrot.as_str(),
+            &List<String>.from(["run".to_string(), app.clone()]),
+            app.as_str(),
+            &rust_envs,
+            "",
+            1800,
+        )
+        checker.check(
+            first.code == Option.Some(0),
+            format("the first build exited {}: {}", code50(first.code), trim50(output50(&first))).as_str(),
+        )
+        checker.check(
+            same_lines50(&splitlines50(out50(&first).as_str()), &expected_lines),
+            "the program printed other output than its `//>` lines",
+        )
+        let first_warnings = warnings_of50(&first)
+        checker.check(
+            first_warnings.len() == 6,
+            format("the first build should warn about the six skipped items, saw {}", first_warnings.len()).as_str(),
+        )
+        checker.check(
+            is_file(format("{}/target/carrot/debug/rust/geometry/rust.key", app).as_str()),
+            "the build stored no key for the crate",
+        )
+        checker.check(
+            is_file(format("{}/target/carrot/debug/rust-src/geometry.ct", app).as_str()),
+            "the generated module is not under rust-src",
+        )
+    }
+    {
+        let second = run_command(
+            carrot.as_str(),
+            &List<String>.from(["run".to_string(), app.clone()]),
+            app.as_str(),
+            &rust_envs,
+            "",
+            1800,
+        )
+        checker.check(
+            second.code == Option.Some(0),
+            format("the second build exited {}: {}", code50(second.code), trim50(output50(&second))).as_str(),
+        )
+        checker.check(
+            same_lines50(&splitlines50(out50(&second).as_str()), &expected_lines),
+            "the second build printed other output",
+        )
+        checker.check(warnings_of50(&second).is_empty(), "the second build generated again although nothing changed")
+    }
+    // A changed crate source generates again, and the new function is callable.
+    let lib_path = format("{}/src/lib.rs", crate_copy)
+    write_text(lib_path.as_str(), format("{}\n", read_text(lib_path.as_str())).as_str())
+    write_text(
+        lib_path.as_str(),
+        format(
+            "{}{}",
+            read_text(lib_path.as_str()),
+            "pub fn triple(value: i32) -> i32 {{\n    value * 3\n}}\n",
+        ).as_str(),
+    )
+    write_text(
+        format("{}/src/main.ct", app).as_str(),
+        "fn main() {{\n    println(\"{{}}\", unsafe {{ geometry.geometry_triple(7) }})\n}}\n",
+    )
+    {
+        let third = run_command(
+            carrot.as_str(),
+            &List<String>.from(["run".to_string(), app.clone()]),
+            app.as_str(),
+            &rust_envs,
+            "",
+            1800,
+        )
+        checker.check(
+            third.code == Option.Some(0),
+            format(
+                "the build after a source change exited {}: {}",
+                code50(third.code),
+                trim50(output50(&third)),
+            ).as_str(),
+        )
+        let third_out = out50(&third)
+        checker.check(
+            third_out.trim().as_str() == "21",
+            format("the new Rust function printed {:?}, expected 21", third_out).as_str(),
+        )
+        let third_warnings = warnings_of50(&third)
+        checker.check(
+            third_warnings.len() == 6,
+            format(
+                "the build after a source change should generate again (six notes, saw {})",
+                third_warnings.len(),
+            ).as_str(),
+        )
+    }
+    // `--emit-deps` lists the crate's sources.
+    {
+        let deps = format("{}/deps.txt", work_path)
+        let built = run_command(
+            carrot.as_str(),
+            &List<String>.from([
+                "build".to_string(),
+                app.clone(),
+                "-o".to_string(),
+                format("{}/app-bin", app),
+                "--emit-deps".to_string(),
+                deps.clone(),
+            ]),
+            app.as_str(),
+            &rust_envs,
+            "",
+            1800,
+        )
+        checker.check(
+            built.code == Option.Some(0),
+            format("build --emit-deps exited {}: {}", code50(built.code), trim50(output50(&built))).as_str(),
+        )
+        if is_file(deps.as_str()) {
+            let mut has_lib = false
+            let mut has_manifest = false
+            for line in splitlines50(read_text(deps.as_str()).as_str()).iter() {
+                let normalized = line.replace("\\", "/")
+                if normalized.ends_with("geometry/src/lib.rs") {
+                    has_lib = true
+                }
+                if normalized.ends_with("geometry/Cargo.toml") {
+                    has_manifest = true
+                }
+            }
+            checker.check(has_lib, "--emit-deps does not list the crate's lib.rs")
+            checker.check(has_manifest, "--emit-deps does not list the crate's Cargo.toml")
+        } else {
+            checker.problems.push("--emit-deps wrote no file".to_string())
+        }
+    }
+    // A release build builds the shim in release.
+    {
+        let release = run_command(
+            carrot.as_str(),
+            &List<String>.from(
+                [
+                    "build".to_string(),
+                    app.clone(),
+                    "--release".to_string(),
+                    "-o".to_string(),
+                    format("{}/app-release", app),
+                ],
+            ),
+            app.as_str(),
+            &rust_envs,
+            "",
+            1800,
+        )
+        checker.check(
+            release.code == Option.Some(0),
+            format("the release build exited {}: {}", code50(release.code), trim50(output50(&release))).as_str(),
+        )
+        let mut archives = 0
+        let release_shim_dir = format("{}/target/carrot/release/rust/geometry/shim/target/release", app)
+        match fs.read_dir(release_shim_dir.as_str()) {
+            Result.Ok(names) => {
+                for name in names.iter() {
+                    if name.contains("geometry_carrot_shim") {
+                        archives = archives + 1
+                    }
+                }
+            }
+            Result.Err(_) => {}
+        }
+        checker.check(archives > 0, "the release build left no shim library under target/release")
+    }
+    // A crate that does not compile is E0264, with cargo's message.
+    write_text(lib_path.as_str(), format("{}pub fn broken( {{\n", read_text(lib_path.as_str())).as_str())
+    {
+        let failed = run_command(
+            carrot.as_str(),
+            &List<String>.from(["build".to_string(), app.clone(), "-o".to_string(), format("{}/app-failed", app)]),
+            app.as_str(),
+            &rust_envs,
+            "",
+            1800,
+        )
+        checker.check(
+            failed.code == Option.Some(1),
+            format("a crate that does not compile exited {}, expected 1", code50(failed.code)).as_str(),
+        )
+        let combined = output50(&failed)
+        checker.check(combined.contains("error[E0264]"), "a crate that does not compile is not E0264")
+        checker.check(combined.contains("cargo doc"), "the failure does not say which tool failed")
+    }
+
+    println("Checked Rust interop ({} checks)", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}

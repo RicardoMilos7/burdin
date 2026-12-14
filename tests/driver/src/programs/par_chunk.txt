@@ -1,0 +1,54 @@
+struct V@n@: Copy, Clone, Eq {
+    a: i32
+    b: i64
+    on: bool
+}
+
+enum K@n@ {
+    Unit
+    Pair(i32, i64)
+    Record { x: i32, on: bool }
+}
+
+V@n@ {
+    fn new(a: i32, b: i64, on: bool): V@n@ {
+        V@n@ { a, b, on }
+    }
+
+    fn total(self): i64 {
+        self.a as i64 + self.b
+    }
+}
+
+fn kind@n@(value: K@n@): i64 {
+    match value {
+        K@n@.Unit => 0,
+        K@n@.Pair(x, y) => x as i64 + y,
+        K@n@.Record { x, on } => if on { x as i64 } else { 0 - x as i64 },
+    }
+}
+
+fn maxv@n@<T: Ord>(a: T, b: T): T {
+    if a > b { a } else { b }
+}
+
+fn fold@n@(n: i32): i64 {
+    let mut total: i64 = 0
+    let mut k = 0
+    while k < n {
+        let v = V@n@.new(k, k as i64, k % 2 == 0)
+        total = total + v.total()
+        let w = maxv@n@(k, 0 - k)
+        total = total + w as i64
+        k = k + 1
+    }
+    let mut xs = List<i32>.new()
+    xs.push(3)
+    for x in xs {
+        total = total + x as i64
+    }
+    let mut s = String.new()
+    s.push_str("ab")
+    total + s.len() as i64 + kind@n@(K@n@.Pair(1, 2))
+}
+

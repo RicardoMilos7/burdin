@@ -1,0 +1,9 @@
+fn before() {
+    1
+}
+
+fn  broken( {
+
+fn after() {
+    2
+}

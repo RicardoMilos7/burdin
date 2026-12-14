@@ -1,0 +1,609 @@
+use std.fs
+use std.process
+
+// Fixture-package checks, third batch (issue #1446): rand, tempfile, charset, uuid.
+
+use harness.{
+    Checker,
+    ProcOut,
+    checker_finish_counted,
+    checker_finish_dt,
+    find_carrot,
+    is_file,
+    platform_name,
+    read_text,
+    repo_root,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    write_text,
+}
+
+fn carrot_or_exit(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn packages_env(root: str): List<String> {
+    List<String>.from([format("CARROT_PACKAGES={}/packages", root)])
+}
+
+fn code_text8(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+/// `carrot test packages/<pkg>` in debug and release with the paren-label messages.
+fn test_package_paren(checker: &mut Checker, carrot: str, root: str, pkg: str, envs: &List<String>) {
+    for flags in [List<String>.new(), List<String>.from(["--release".to_string()])] {
+        let label = if flags.is_empty() { "debug" } else { "release" }
+        let mut args = List<String>.from(["test".to_string(), format("{}/packages/{}", root, pkg)])
+        for flag in flags.iter() {
+            args.push(flag.clone())
+        }
+        let out = run_command(carrot, &args, root, envs, "", 1800)
+        checker.check(
+            out.code == Option.Some(0),
+            format(
+                "carrot test packages/{} ({}) failed:\n{}\n{}",
+                pkg,
+                label,
+                strip_cr(out.stdout.as_str()),
+                strip_cr(out.stderr.as_str()),
+            ).as_str(),
+        )
+    }
+}
+
+/// Writes an app package under `work` and builds it to `out_name`, checking the build with `build_msg`.
+/// Returns the binary path (empty when the build failed).
+fn build_app(
+    checker: &mut Checker,
+    carrot: str,
+    root: str,
+    work: str,
+    toml_name: str,
+    program: str,
+    out_name: str,
+    build_msg: str,
+    envs: &List<String>,
+): String {
+    write_text(
+        format("{}/carrot.toml", work).as_str(),
+        format("[package]\nname = \"{}\"\nversion = \"0.1.0\"\nedition = \"2027\"\n", toml_name).as_str(),
+    )
+    write_text(format("{}/src/main.ct", work).as_str(), program)
+    let out_bin = format("{}/{}", work, out_name)
+    let args = List<String>.from(["build".to_string(), work.to_string(), "-o".to_string(), out_bin.clone()])
+    let out = run_command(carrot, &args, root, envs, "", 1800)
+    checker.check(
+        out.code == Option.Some(0),
+        format("{}:\n{}\n{}", build_msg, strip_cr(out.stdout.as_str()), strip_cr(out.stderr.as_str())).as_str(),
+    )
+    if out.code == Option.Some(0) {
+        if is_file(out_bin.as_str()) {
+            return out_bin
+        }
+        return format("{}.exe", out_bin)
+    }
+    String.new()
+}
+
+fn run_bin(binary: str, args: &List<String>, cwd: str, envs: &List<String>): ProcOut {
+    run_command(binary, args, cwd, envs, "", 1800)
+}
+
+/// `check_rand` (issue #570).
+fn check_rand(_args: &List<String>): i32 {
+    let program: str = embed("programs/rand.txt")
+    let root = repo_root()
+    let fixtures = format("{}/tests/rand", root)
+    let mut checker = Checker.new()
+    let carrot = carrot_or_exit(root.as_str())
+    let no_envs = List<String>.new()
+    test_package_paren(&mut checker, carrot.as_str(), root.as_str(), "rand", &no_envs)
+    let work = temp_dir()
+    let app = format("{}/app", work.path())
+    let binary = build_app(
+        &mut checker,
+        carrot.as_str(),
+        root.as_str(),
+        app.as_str(),
+        "app",
+        program,
+        "app",
+        "carrot build with `use rand` failed",
+        &no_envs,
+    )
+    if binary.len() == 0 {
+        return checker_finish_counted(&checker, "rand")
+    }
+    let lock_path = format("{}/carrot.lock", app)
+    checker.check(is_file(lock_path.as_str()), "carrot.lock was not written")
+    if is_file(lock_path.as_str()) {
+        let lock_text = read_text(lock_path.as_str())
+        checker.check(lock_text.contains("name = \"rand\""), "carrot.lock missing `name = \"rand\"`")
+        checker.check(lock_text.contains("source = \"official\""), "carrot.lock missing `source = \"official\"`")
+    }
+    let vec_out = run_bin(binary.as_str(), &List<String>.from(["vectors".to_string()]), root.as_str(), &no_envs)
+    checker.check(
+        vec_out.code == Option.Some(0),
+        format(
+            "vectors run failed:\n{}\n{}",
+            strip_cr(vec_out.stdout.as_str()),
+            strip_cr(vec_out.stderr.as_str()),
+        ).as_str(),
+    )
+    let expected_lines = stripped_nonempty_lines(format("{}/vectors.txt", fixtures).as_str(), true)
+    let actual_lines = stripped_nonempty_lines_text(vec_out.stdout.as_str())
+    checker.check(
+        same_lines8(&actual_lines, &expected_lines),
+        format(
+            "generator vectors mismatch:\nexpected: [{}]\nactual:   [{}]",
+            expected_lines.join(", "),
+            actual_lines.join(", "),
+        ).as_str(),
+    )
+    let smoke = run_bin(binary.as_str(), &List<String>.from(["smoke".to_string()]), root.as_str(), &no_envs)
+    checker.check(
+        smoke.code == Option.Some(0) && smoke.stdout.trim().as_str() == "ok smoke",
+        format("smoke run failed:\n{}\n{}", strip_cr(smoke.stdout.as_str()), strip_cr(smoke.stderr.as_str())).as_str(),
+    )
+    checker_finish_counted(&checker, "rand")
+}
+
+fn stripped_nonempty_lines(path: str, skip_comments: bool): List<String> {
+    let mut out = List<String>.new()
+    let all = text_lines(read_text(path).as_str())
+    for raw in all.iter() {
+        let line = raw.trim().to_string()
+        if line.len() > 0 && !(skip_comments && line.starts_with("#")) {
+            out.push(line)
+        }
+    }
+    out
+}
+
+fn stripped_nonempty_lines_text(text: str): List<String> {
+    let mut out = List<String>.new()
+    let all = text_lines(text)
+    for raw in all.iter() {
+        let line = raw.trim().to_string()
+        if line.len() > 0 {
+            out.push(line)
+        }
+    }
+    out
+}
+
+fn same_lines8(a: &List<String>, b: &List<String>): bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let mut i: usize = 0
+    while i < a.len() {
+        if a[i].as_str() != b[i].as_str() {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+/// `check_tempfile` (issue #594).
+fn check_tempfile(_args: &List<String>): i32 {
+    let program: str = embed("programs/tempfile.txt")
+    let root = repo_root()
+    let fixtures = format("{}/tests/tempfile", root)
+    let mut checker = Checker.new()
+    let carrot = carrot_or_exit(root.as_str())
+    let no_envs = List<String>.new()
+    test_package_paren(&mut checker, carrot.as_str(), root.as_str(), "tempfile", &no_envs)
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let pkg_dir = format("{}/tempfile_check", work_path)
+    let binary = build_app(
+        &mut checker,
+        carrot.as_str(),
+        root.as_str(),
+        pkg_dir.as_str(),
+        "tempfile_check",
+        program,
+        "tempfile_check_bin",
+        "the conformance driver failed to build",
+        &no_envs,
+    )
+    if binary.len() > 0 {
+        let lock_path = format("{}/carrot.lock", pkg_dir)
+        let lock = if is_file(lock_path.as_str()) { read_text(lock_path.as_str()) } else { String.new() }
+        checker.check(
+            lock.contains("name = \"tempfile\"") && lock.contains("source = \"official\""),
+            format("carrot.lock does not pin `tempfile` as official:\n{}", lock).as_str(),
+        )
+        // persist
+        let target = format("{}/persisted.txt", work_path)
+        let sample = format("{}/sample.txt", fixtures)
+        let persist = run_bin(
+            binary.as_str(),
+            &List<String>.from(["persist".to_string(), work_path.clone(), sample.clone(), target.clone()]),
+            root.as_str(),
+            &no_envs,
+        )
+        checker.check(
+            persist.code == Option.Some(0) && persist.stdout.contains("ok persist"),
+            format("persist: {} {}", persist.stdout.trim(), strip_cr(persist.stderr.as_str())).as_str(),
+        )
+        let bytes_match = is_file(target.as_str()) && read_bytes_of(target.as_str()) == read_bytes_of(sample.as_str())
+        checker.check(bytes_match, "persist: the target does not hold the fixture's bytes")
+        let temp_path = field_of(persist.stdout.as_str(), "temp")
+        checker.check(
+            temp_path.len() > 0 && !is_file(temp_path.as_str()) && !is_dir_path(temp_path.as_str()),
+            format("persist: the temporary name remains: {}", temp_path).as_str(),
+        )
+        // keep
+        let keep = run_bin(
+            binary.as_str(),
+            &List<String>.from(["keep".to_string(), work_path.clone()]),
+            root.as_str(),
+            &no_envs,
+        )
+        checker.check(
+            keep.code == Option.Some(0) && keep.stdout.contains("ok keep"),
+            format("keep: {} {}", keep.stdout.trim(), strip_cr(keep.stderr.as_str())).as_str(),
+        )
+        let kept_file = field_of(keep.stdout.as_str(), "file")
+        let kept_dir = field_of(keep.stdout.as_str(), "dir")
+        checker.check(
+            is_file(kept_file.as_str()) && base_name8(kept_file.as_str()).starts_with("kept-"),
+            format("keep: no kept file at {}", kept_file).as_str(),
+        )
+        checker.check(
+            is_dir_path(kept_dir.as_str()) && base_name8(kept_dir.as_str()).starts_with("kept-"),
+            format("keep: no kept directory at {}", kept_dir).as_str(),
+        )
+        if platform_not_windows() && is_file(kept_file.as_str()) && is_dir_path(kept_dir.as_str()) {
+            let file_mode = mode_perm(kept_file.as_str())
+            let dir_mode = mode_perm(kept_dir.as_str())
+            checker.check(file_mode == 384, format("a temporary file's mode is 0o{:o}, not 0o600", file_mode).as_str())
+            checker.check(
+                dir_mode == 448,
+                format("a temporary directory's mode is 0o{:o}, not 0o700", dir_mode).as_str(),
+            )
+        }
+        // drop
+        let drop_out = run_bin(
+            binary.as_str(),
+            &List<String>.from(["drop".to_string(), work_path]),
+            root.as_str(),
+            &no_envs,
+        )
+        checker.check(
+            drop_out.code == Option.Some(0) && drop_out.stdout.contains("ok drop"),
+            format("drop: {} {}", drop_out.stdout.trim(), strip_cr(drop_out.stderr.as_str())).as_str(),
+        )
+        for name in ["dir", "file"] {
+            let path = field_of(drop_out.stdout.as_str(), name)
+            checker.check(
+                path.len() > 0 && !is_file(path.as_str()) && !is_dir_path(path.as_str()),
+                format("drop: the temporary {} remains: {}", name, path).as_str(),
+            )
+        }
+    }
+    checker_finish_dt(&checker, "check_tempfile")
+}
+
+fn read_bytes_of(path: str): List<u8> {
+    match fs.read(path) {
+        Result.Ok(data) => data,
+        Result.Err(_) => List<u8>.new(),
+    }
+}
+
+fn is_dir_path(path: str): bool {
+    match fs.metadata(path) {
+        Result.Ok(m) => m.is_dir(),
+        Result.Err(_) => false,
+    }
+}
+
+fn platform_not_windows(): bool {
+    platform_name().as_str() != "windows"
+}
+
+fn mode_perm(path: str): u64 {
+    match fs.metadata(path) {
+        Result.Ok(m) => m.mode as u64 & 511,
+        Result.Err(_) => 0,
+    }
+}
+
+fn field_of(output: str, name: str): String {
+    let prefix = format("{} ", name)
+    for line in text_lines(output) {
+        if line.starts_with(prefix.as_str()) {
+            return line.get(prefix.len(), line.len()).unwrap().trim().to_string()
+        }
+    }
+    String.new()
+}
+
+fn base_name8(path: str): String {
+    let mut last: i64 = -1
+    let mut i: usize = 0
+    while i < path.len() {
+        let b = path.as_bytes()[i]
+        if b == 47 || b == 92 {
+            last = i as i64
+        }
+        i = i + 1
+    }
+    if last < 0 {
+        return path.to_string()
+    }
+    path.get((last as usize) + 1, path.len()).unwrap().to_string()
+}
+
+/// `check_charset` (issue #544).
+fn check_charset(_args: &List<String>): i32 {
+    let program: str = embed("programs/charset.txt")
+    let root = repo_root()
+    let fixtures = format("{}/tests/charset", root)
+    let mut checker = Checker.new()
+    let carrot = carrot_or_exit(root.as_str())
+    let envs = packages_env(root.as_str())
+    // Package tests with the label spelled as the flags (or "debug").
+    for flags in [List<String>.new(), List<String>.from(["--release".to_string()])] {
+        let label = if flags.is_empty() { "debug".to_string() } else { "--release".to_string() }
+        let mut args = List<String>.from(["test".to_string()])
+        for flag in flags.iter() {
+            args.push(flag.clone())
+        }
+        args.push(format("{}/packages/charset", root))
+        let out = run_command(carrot.as_str(), &args, root.as_str(), &envs, "", 1800)
+        checker.check(
+            out.code == Option.Some(0),
+            format(
+                "carrot test packages/charset ({}) failed:\n{}\n{}",
+                label,
+                strip_cr(out.stdout.as_str()),
+                strip_cr(out.stderr.as_str()),
+            ).as_str(),
+        )
+    }
+    let work = temp_dir()
+    let app = format("{}/app", work.path())
+    write_text(
+        format("{}/carrot.toml", app).as_str(),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2027\"\n",
+    )
+    write_text(format("{}/src/main.ct", app).as_str(), program)
+    let exe = format("{}/app", app)
+    let build_args = List<String>.from(["build".to_string(), app.clone(), "-o".to_string(), exe.clone()])
+    let build = run_command(carrot.as_str(), &build_args, app.as_str(), &envs, "", 1800)
+    checker.check(
+        build.code == Option.Some(0),
+        format(
+            "build with `use charset` failed:\n{}\n{}",
+            strip_cr(build.stdout.as_str()),
+            strip_cr(build.stderr.as_str()),
+        ).as_str(),
+    )
+    let lock_path = format("{}/carrot.lock", app)
+    checker.check(is_file(lock_path.as_str()), "carrot.lock was not created")
+    if is_file(lock_path.as_str()) {
+        let lock_text = read_text(lock_path.as_str())
+        checker.check(
+            lock_text.contains("name = \"charset\"") && lock_text.contains("source = \"official\""),
+            format("carrot.lock did not pin charset as official:\n{}", lock_text).as_str(),
+        )
+    }
+    let exe_path = if is_file(exe.as_str()) { exe.clone() } else { format("{}.exe", exe) }
+    checker.check(is_file(exe_path.as_str()), format("built executable missing at {}", exe_path).as_str())
+    if is_file(exe_path.as_str()) {
+        let no_envs = List<String>.new()
+        for spec in [
+            ("windows-1252", "w1252.bin", "w1252.txt"),
+            ("shift_jis", "sjis.bin", "ja.txt"),
+            ("euc-jp", "eucjp.bin", "ja.txt"),
+            ("gb18030", "gb18030.bin", "zh.txt"),
+            ("big5", "big5.bin", "zh_tw.txt"),
+            ("euc-kr", "euckr.bin", "ko.txt"),
+            ("utf-16le", "utf16le.bin", "unicode.txt"),
+            ("utf-32be", "utf32be.bin", "unicode.txt"),
+        ] {
+            let args = List<String>.from(
+                [
+                    "decode".to_string(),
+                    spec.0.to_string(),
+                    format("{}/{}", fixtures, spec.1),
+                    format("{}/{}", fixtures, spec.2),
+                ],
+            )
+            let run = run_bin(exe_path.as_str(), &args, root.as_str(), &no_envs)
+            checker.check(
+                run.code == Option.Some(0) && run.stdout.trim().as_str() == "ok decode",
+                format(
+                    "decode {} failed: rc={} out={} err={}",
+                    spec.0,
+                    code_text8(run.code),
+                    run.stdout.trim(),
+                    strip_cr(run.stderr.as_str()),
+                ).as_str(),
+            )
+        }
+        for spec in [("utf16be_bom.bin", "UTF-16BE", "unicode.txt"), ("utf8_bom.bin", "UTF-8", "unicode.txt")] {
+            let args = List<String>.from(
+                [
+                    "bom".to_string(),
+                    format("{}/{}", fixtures, spec.0),
+                    spec.1.to_string(),
+                    format("{}/{}", fixtures, spec.2),
+                ],
+            )
+            let run = run_bin(exe_path.as_str(), &args, root.as_str(), &no_envs)
+            checker.check(
+                run.code == Option.Some(0) && run.stdout.trim().as_str() == "ok bom",
+                format(
+                    "bom {} failed: rc={} out={} err={}",
+                    spec.0,
+                    code_text8(run.code),
+                    run.stdout.trim(),
+                    strip_cr(run.stderr.as_str()),
+                ).as_str(),
+            )
+        }
+        let run = run_bin(exe_path.as_str(), &List<String>.from(["errors".to_string()]), root.as_str(), &no_envs)
+        checker.check(
+            run.code == Option.Some(0) && run.stdout.trim().as_str() == "ok errors",
+            format(
+                "errors check failed: rc={} out={} err={}",
+                code_text8(run.code),
+                run.stdout.trim(),
+                strip_cr(run.stderr.as_str()),
+            ).as_str(),
+        )
+    }
+    if !checker.problems.is_empty() {
+        for problem in checker.problems.iter() {
+            eprintln("FAIL: {}", problem)
+        }
+        return 1
+    }
+    println("check_charset: {} checks passed", checker.checks)
+    0
+}
+
+/// `check_uuid` (issue #573).
+fn check_uuid(_args: &List<String>): i32 {
+    let program: str = embed("programs/uuid.txt")
+    let root = repo_root()
+    let fixtures = format("{}/tests/uuid", root)
+    let mut checker = Checker.new()
+    let carrot = carrot_or_exit(root.as_str())
+    let envs = packages_env(root.as_str())
+    test_package_paren(&mut checker, carrot.as_str(), root.as_str(), "uuid", &envs)
+    let doc_args = List<String>.from(["test".to_string(), "--doc".to_string(), format("{}/packages/uuid", root)])
+    let doc = run_command(carrot.as_str(), &doc_args, root.as_str(), &envs, "", 1800)
+    checker.check(
+        doc.code == Option.Some(0),
+        format(
+            "carrot test --doc packages/uuid failed:\n{}{}",
+            strip_cr(doc.stdout.as_str()),
+            strip_cr(doc.stderr.as_str()),
+        ).as_str(),
+    )
+    let work = temp_dir()
+    let app = format("{}/app", work.path())
+    let binary = build_app(
+        &mut checker,
+        carrot.as_str(),
+        root.as_str(),
+        app.as_str(),
+        "app",
+        program,
+        "app",
+        "carrot build with `use uuid` failed",
+        &envs,
+    )
+    if binary.len() == 0 {
+        return checker_finish_counted(&checker, "uuid")
+    }
+    let lock_path = format("{}/carrot.lock", app)
+    checker.check(is_file(lock_path.as_str()), "carrot.lock was not written")
+    if is_file(lock_path.as_str()) {
+        let lock_text = read_text(lock_path.as_str())
+        checker.check(lock_text.contains("name = \"uuid\""), "carrot.lock missing `name = \"uuid\"`")
+        checker.check(lock_text.contains("source = \"official\""), "carrot.lock missing `source = \"official\"`")
+    }
+    let no_envs = List<String>.new()
+    for name in ["parse.txt", "generate.txt", "ulid.txt", "serialize.txt"] {
+        let rows = fixture_rows(&mut checker, format("{}/{}", fixtures, name).as_str(), name)
+        if rows.is_empty() {
+            checker.check(false, format("tests/uuid/{} has no rows", name).as_str())
+            continue
+        }
+        let fixture_path = format("{}/{}", fixtures, name)
+        let proc = run_bin(binary.as_str(), &List<String>.from([fixture_path]), root.as_str(), &no_envs)
+        if proc.code != Option.Some(0) {
+            checker.check(
+                false,
+                format(
+                    "program failed on tests/uuid/{}:\n{}{}",
+                    name,
+                    strip_cr(proc.stdout.as_str()),
+                    strip_cr(proc.stderr.as_str()),
+                ).as_str(),
+            )
+            continue
+        }
+        let actual = split_all_lines(proc.stdout.as_str())
+        let mut expected = List<String>.new()
+        for row in rows.iter() {
+            expected.push(row[4].clone())
+        }
+        checker.check(
+            actual.len() == expected.len(),
+            format("tests/uuid/{}: {} output rows for {} fixture rows", name, actual.len(), expected.len()).as_str(),
+        )
+        let mut index: usize = 0
+        while index < rows.len() && index < actual.len() {
+            let want = expected[index].clone()
+            let got = actual[index].clone()
+            checker.check(
+                want.as_str() == got.as_str(),
+                format(
+                    "tests/uuid/{} row {} ({} {}): expected {}, got {}",
+                    name,
+                    index + 1,
+                    rows[index][0],
+                    rows[index][1],
+                    want,
+                    got,
+                ).as_str(),
+            )
+            index = index + 1
+        }
+    }
+    checker_finish_counted(&checker, "uuid")
+}
+
+fn fixture_rows(checker: &mut Checker, path: str, name: str): List<List<String>> {
+    let mut rows = List<List<String>>.new()
+    let all_lines = text_lines(read_text(path).as_str())
+    for raw in all_lines.iter() {
+        if raw.trim().len() == 0 {
+            continue
+        }
+        if raw.starts_with("#") {
+            continue
+        }
+        let mut cols = List<String>.new()
+        for part in raw.split("\t") {
+            cols.push(part.to_string())
+        }
+        if cols.len() != 5 {
+            // The Python appends this problem without counting it as a check.
+            checker.problems.push(format("tests/uuid/{}: a row does not have 5 columns: {}", name, raw))
+            continue
+        }
+        rows.push(cols)
+    }
+    rows
+}
+
+fn split_all_lines(text: str): List<String> {
+    // Python splitlines(): no trailing empty line for a final newline.
+    let mut out = text_lines(text)
+    if !out.is_empty() && out[out.len() - 1].len() == 0 {
+        let new_len = out.len() - 1
+        out.truncate(new_len)
+    }
+    out
+}

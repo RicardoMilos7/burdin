@@ -1,0 +1,42 @@
+        let (_, gerr, gcode) = driver42(carrot.as_str(), &List<String>.from(["asm".to_string(), "generics.ct".to_string(), "largest".to_string()]), inspect_dir.as_str(), false)
+        checker.check(gcode == Option.Some(2) && gerr.contains("`largest` is generic") && gerr.contains("largest<i32>") && gerr.contains("largest<i64>"), format("asm of a generic without type arguments lists the instances: exit {}: {}", code42(gcode), gerr).as_str())
+        let (one_out, one_err, one_code) = driver42(carrot.as_str(), &List<String>.from(["asm".to_string(), "generics.ct".to_string(), "largest<i32>".to_string()]), inspect_dir.as_str(), false)
+        checker.check(one_code == Option.Some(0) && one_err.len() == 0, format("asm largest<i32>: exit {}: {}", code42(one_code), head_text(one_err.as_str(), 300)).as_str())
+        let first_line = {
+            let lines = text_lines(one_out.as_str())
+            if lines.is_empty() { String.new() } else { lines[0].clone() }
+        }
+        checker.check(first_line.contains("largest<i32>") || one_out.contains("largest<i32>"), "asm largest<i32>: the function's label")
+        checker.check(word_ret_present42(one_out.as_str()), format("asm largest<i32>: a return instruction:\n{}", head_text(one_out.as_str(), 400)).as_str())
+        checker.check(one_out.contains("generics.ct") && one_out.contains("if x > y"), format("asm largest<i32>: the Carrot source lines are interleaved:\n{}", head_text(one_out.as_str(), 600)).as_str())
+        let (ns_out, _, ns_code) = driver42(carrot.as_str(), &List<String>.from(["asm".to_string(), "generics.ct".to_string(), "largest<i32>".to_string(), "--no-source".to_string()]), inspect_dir.as_str(), false)
+        checker.check(ns_code == Option.Some(0) && !ns_out.contains("if x > y") && word_ret_present42(ns_out.as_str()), "asm --no-source leaves the source out")
+        let (llvm_out, _, llvm_code) = driver42(carrot.as_str(), &List<String>.from(["asm".to_string(), "generics.ct".to_string(), "largest<i32>".to_string(), "--llvm".to_string()]), inspect_dir.as_str(), false)
+        checker.check(llvm_code == Option.Some(0) && llvm_out.trim_start().starts_with("define") && llvm_out.contains("largest<i32>"), format("asm --llvm prints the function's IR:\n{}", head_text(llvm_out.as_str(), 300)).as_str())
+        let (dbg_out, _, dbg_code) = driver42(carrot.as_str(), &List<String>.from(["asm".to_string(), "generics.ct".to_string(), "main".to_string(), "--debug".to_string()]), inspect_dir.as_str(), false)
+        let dbg_first = {
+            let lines = text_lines(dbg_out.as_str())
+            if lines.is_empty() { String.new() } else { lines[0].clone() }
+        }
+        checker.check(dbg_code == Option.Some(0) && dbg_first.contains("main"), "asm --debug builds the debug profile")
+        if host_is_x86_42(carrot.as_str()) {
+            let (intel_out, _, intel_code) = driver42(carrot.as_str(), &List<String>.from(["asm".to_string(), "generics.ct".to_string(), "largest<i32>".to_string(), "--intel".to_string(), "--no-source".to_string()]), inspect_dir.as_str(), false)
+            let (att_out, _, att_code) = driver42(carrot.as_str(), &List<String>.from(["asm".to_string(), "generics.ct".to_string(), "largest<i32>".to_string(), "--att".to_string(), "--no-source".to_string()]), inspect_dir.as_str(), false)
+            checker.check(intel_code == Option.Some(0) && att_code == Option.Some(0) && !intel_out.contains("%") && att_out.contains("%"), format("asm --intel and --att:\n{}\n{}", head_text(intel_out.as_str(), 200), head_text(att_out.as_str(), 200)).as_str())
+        }
+        let (_, nerr, ncode) = driver42(carrot.as_str(), &List<String>.from(["asm".to_string(), "generics.ct".to_string(), "nosuch".to_string()]), inspect_dir.as_str(), false)
+        checker.check(ncode == Option.Some(2) && nerr.contains("no function named `nosuch`"), format("asm of an unknown function: exit {}: {}", code42(ncode), head_text(nerr.as_str(), 200)).as_str())
+        let mut aerr_args = List<String>.from(["asm".to_string(), "expand_error.ct".to_string(), "main".to_string()])
+        for c in common.iter() {
+            aerr_args.push(c.clone())
+        }
+        let (aout, aerr, acode) = driver42(carrot.as_str(), &aerr_args, inspect_dir.as_str(), false)
+        checker.check(acode == Option.Some(1) && aout.len() == 0 && aerr.contains("E0003"), format("asm of a program with an error: exit {}", code42(acode)).as_str())
+        let (_, noerr, nocode) = driver42(carrot.as_str(), &List<String>.from(["asm".to_string()]), inspect_dir.as_str(), false)
+        checker.check(nocode == Option.Some(1) && noerr.contains("carrot.toml"), format("asm without a target: exit {}: {}", code42(nocode), head_text(noerr.as_str(), 200)).as_str())
+        let (_, berr2, bcode2) = driver42(carrot.as_str(), &List<String>.from(["asm".to_string(), "generics.ct".to_string(), "main".to_string(), "--bogus".to_string()]), inspect_dir.as_str(), false)
+        checker.check(bcode2 == Option.Some(2) && berr2.contains("unknown option"), format("asm --bogus: exit {}", code42(bcode2)).as_str())
+        let (_, xerr, xcode) = driver42(carrot.as_str(), &List<String>.from(["asm".to_string(), "generics.ct".to_string(), "main".to_string(), "extra".to_string()]), inspect_dir.as_str(), false)
+        checker.check(xcode == Option.Some(2) && xerr.contains("unexpected argument"), format("asm with two functions: exit {}", code42(xcode)).as_str())
+        let (help_out, _, help_code) = driver42(carrot.as_str(), &List<String>.from(["asm".to_string(), "--help".to_string()]), inspect_dir.as_str(), false)
+        checker.check(help_code == Option.Some(0) && help_out.contains("carrot asm"), "asm --help prints the usage")

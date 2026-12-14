@@ -1,0 +1,70 @@
+import sys
+
+
+def decode(codec, data, uncomp_size):
+    if codec == "gzip":
+        import gzip
+
+        return gzip.decompress(data)
+    if codec == "zlib":
+        import zlib
+
+        return zlib.decompress(data)
+    if codec == "deflate":
+        import zlib
+
+        return zlib.decompress(data, -15)
+    if codec == "bzip2":
+        import bz2
+
+        return bz2.decompress(data)
+    if codec == "zstd":
+        try:
+            from compression import zstd
+
+            return zstd.decompress(data)
+        except ImportError:
+            import zstandard
+
+            return zstandard.ZstdDecompressor().decompressobj().decompress(data)
+    if codec == "lz4block":
+        import lz4.block
+
+        return lz4.block.decompress(data, uncompressed_size=uncomp_size) if uncomp_size else b""
+    if codec == "lz4":
+        import lz4.frame
+
+        return lz4.frame.decompress(data)
+    if codec == "snappy":
+        import snappy
+
+        return snappy.decompress(data)
+    if codec == "snappyframed":
+        import snappy
+
+        return snappy.StreamDecompressor().decompress(data)
+    if codec == "lzw":
+        import ncompress
+
+        return ncompress.decompress(data)
+    raise ImportError(codec)
+
+
+jobs_path, results_path = sys.argv[1], sys.argv[2]
+results = []
+for line in open(jobs_path, encoding="utf-8"):
+    parts = line.rstrip("\n").split("\t")
+    if len(parts) < 4:
+        continue
+    codec, inp, outp, size = parts[0], parts[1], parts[2], int(parts[3])
+    try:
+        got = decode(codec, open(inp, "rb").read(), size)
+    except ImportError:
+        results.append(codec + "\t3\t")
+        continue
+    except Exception as failure:
+        results.append(codec + "\t4\t" + str(failure).replace("\n", " "))
+        continue
+    open(outp, "wb").write(got)
+    results.append(codec + "\t0\t")
+open(results_path, "w", encoding="utf-8").write("\n".join(results) + "\n")

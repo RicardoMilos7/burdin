@@ -1,0 +1,174 @@
+// Fixture-package checks, second batch (issue #1446): datetime, dotenv, ini, log.
+
+use checks6.FixDriver
+use harness.{checker_finish_dt, repo_root, strip_cr, temp_dir}
+
+fn finish_dt(driver: &FixDriver, name: str): i32 {
+    checker_finish_dt(&driver.checker, name)
+}
+
+/// `check_datetime` (issue #566).
+fn check_datetime(_args: &List<String>): i32 {
+    let program: str = embed("programs/datetime.txt")
+    let root = repo_root()
+    let fixtures = format("{}/tests/datetime", root)
+    let mut driver = FixDriver.new()
+    driver.test_package("datetime", true)
+    let work = temp_dir()
+    driver.build_dt(work.path(), "datetime", program)
+    if driver.built {
+        for spec in [
+            ("rfc3339", format("{}/rfc3339.txt", fixtures)),
+            ("rfc2822", format("{}/rfc2822.txt", fixtures)),
+            ("dst", format("{}/dst_transitions.txt", fixtures)),
+            ("serde", String.new()),
+        ] {
+            let mut args = List<String>.from([spec.0.to_string()])
+            if spec.1.len() > 0 {
+                args.push(spec.1.clone())
+            }
+            let envs = List<String>.from([format("CARROT_PACKAGES={}/packages", root)])
+            let run = driver.run_args_env(&args, &envs, &List<String>.new())
+            driver.checker.check(
+                run.code == Option.Some(0) && run.stdout.contains(format("ok {}", spec.0).as_str()),
+                format(
+                    "mode {} failed (rc={}):\nstdout: {}\nstderr: {}",
+                    spec.0,
+                    code_of(run.code),
+                    run.stdout,
+                    strip_cr(run.stderr.as_str()),
+                ).as_str(),
+            )
+        }
+    }
+    finish_dt(&driver, "check_datetime")
+}
+
+fn code_of(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+/// `check_dotenv` (issue #541).
+fn check_dotenv(_args: &List<String>): i32 {
+    let program: str = embed("programs/dotenv.txt")
+    let root = repo_root()
+    let fixtures = format("{}/tests/dotenv", root)
+    let mut driver = FixDriver.new()
+    driver.test_package("dotenv", false)
+    let work = temp_dir()
+    driver.build(work.path(), "dotenv", program)
+    if driver.built {
+        for mode in ["parse", "load", "deserialize"] {
+            let fixture = format("{}/sample.env", fixtures)
+            let args = List<String>.from([mode.to_string(), fixture])
+            let (envs, removals) = if mode == "load" {
+                (
+                    List<String>.from([format("CARROT_PACKAGES={}/packages", root), "HOST=preset.host".to_string()]),
+                    List<String>.from(["PORT".to_string(), "DATA_DIR".to_string()]),
+                )
+            } else {
+                (List<String>.from([format("CARROT_PACKAGES={}/packages", root)]), List<String>.new())
+            }
+            let run = driver.run_args_env(&args, &envs, &removals)
+            driver.checker.check(
+                run.code == Option.Some(0),
+                format(
+                    "{}: non-zero exit {}:\n{}\n{}",
+                    mode,
+                    code_of(run.code),
+                    strip_cr(run.stdout.as_str()),
+                    strip_cr(run.stderr.as_str()),
+                ).as_str(),
+            )
+            driver.checker.check(
+                run.stdout.trim().as_str() == format("ok {}", mode).as_str(),
+                format("{}: expected 'ok {}', got '{}'", mode, mode, run.stdout.trim()).as_str(),
+            )
+        }
+    }
+    driver.finish_plain("check_dotenv")
+}
+
+/// `check_ini` (issue #541).
+fn check_ini(_args: &List<String>): i32 {
+    let program: str = embed("programs/ini.txt")
+    let root = repo_root()
+    let fixtures = format("{}/tests/ini", root)
+    let mut driver = FixDriver.new()
+    driver.test_package("ini", false)
+    let work = temp_dir()
+    driver.build(work.path(), "ini", program)
+    if driver.built {
+        for spec in [
+            ("roundtrip", "sample.ini"),
+            ("edit", "sample.ini"),
+            ("deserialize", "sample.ini"),
+            ("duplicates", "duplicates.ini"),
+        ] {
+            let fixture = format("{}/{}", fixtures, spec.1)
+            let args = List<String>.from([spec.0.to_string(), fixture])
+            let envs = List<String>.from([format("CARROT_PACKAGES={}/packages", root)])
+            let run = driver.run_args_env(&args, &envs, &List<String>.new())
+            driver.checker.check(
+                run.code == Option.Some(0),
+                format(
+                    "{}: non-zero exit {}:\n{}\n{}",
+                    spec.0,
+                    code_of(run.code),
+                    strip_cr(run.stdout.as_str()),
+                    strip_cr(run.stderr.as_str()),
+                ).as_str(),
+            )
+            driver.checker.check(
+                run.stdout.trim().as_str() == format("ok {}", spec.0).as_str(),
+                format("{}: expected 'ok {}', got '{}'", spec.0, spec.0, run.stdout.trim()).as_str(),
+            )
+        }
+    }
+    driver.finish_plain("check_ini")
+}
+
+/// `check_log` (issue #563).
+fn check_log(_args: &List<String>): i32 {
+    let program: str = embed("programs/log.txt")
+    let root = repo_root()
+    let fixtures = format("{}/tests/log", root)
+    let mut driver = FixDriver.new()
+    driver.test_package("log", true)
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    driver.build_dt(work_path.as_str(), "log", program)
+    if driver.built {
+        let specs = [
+            ("filters", format("{}/filters.txt", fixtures), List<String>.new()),
+            ("formats", format("{}/formats.txt", fixtures), List<String>.new()),
+            ("env_spans", String.new(), List<String>.from(["CARROT_LOG=info,http=debug".to_string()])),
+            ("rolling_async", format("{}/app.log", work_path), List<String>.new()),
+        ]
+        for spec in specs.iter() {
+            let mut args = List<String>.from([spec.0.to_string()])
+            if spec.1.len() > 0 {
+                args.push(spec.1.clone())
+            }
+            let mut envs = List<String>.from([format("CARROT_PACKAGES={}/packages", root)])
+            for extra in spec.2.iter() {
+                envs.push(extra.clone())
+            }
+            let run = driver.run_args_env(&args, &envs, &List<String>.new())
+            driver.checker.check(
+                run.code == Option.Some(0) && run.stdout.contains(format("ok {}", spec.0).as_str()),
+                format(
+                    "mode {} failed (rc={}):\nstdout: {}\nstderr: {}",
+                    spec.0,
+                    code_of(run.code),
+                    run.stdout,
+                    strip_cr(run.stderr.as_str()),
+                ).as_str(),
+            )
+        }
+    }
+    finish_dt(&driver, "check_log")
+}

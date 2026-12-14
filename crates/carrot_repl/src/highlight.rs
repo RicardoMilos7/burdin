@@ -6,7 +6,7 @@ use carrot_diag::{Diagnostics, FileId};
 use carrot_syntax::token::TokenKind;
 
 /// The token classes the grammar names, and the color each gets. The names in the comments are the grammar's
-/// scope names, so the two stay comparable (`tests/check_lsp.py` checks the grammar is the lexer's).
+/// scope names, so the two stay comparable (`carrot_test_driver check_lsp` checks the grammar is the lexer's).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Class {
     /// `keyword.control` and `keyword.declaration`.

@@ -1,0 +1,746 @@
+use std.fs
+use std.process
+use std.time.Instant
+
+use encref.Mt19937
+// Driver checks, batch (issue #1446): regex (the `regex` official package: goldens + differential vs Python `re`).
+
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    head_text,
+    is_file,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    which,
+    write_text,
+}
+use pkgcheck.{copy_all, executable_in, same_snapshot, snapshot_of, tree_checksum}
+
+fn carrot_or_exit60(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code60(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn out60(result: &ProcOut): String {
+    strip_cr(result.stdout.as_str())
+}
+
+fn err60(result: &ProcOut): String {
+    strip_cr(result.stderr.as_str())
+}
+
+fn percent_encode60(text: str): String {
+    text.replace("%", "%25").replace("\t", "%09").replace("\n", "%0A").replace("\r", "%0D")
+}
+
+fn percent_decode60(text: str): String {
+    let bytes = text.as_bytes()
+    let mut out = List<u8>.new()
+    let mut i: usize = 0
+    while i < bytes.len() {
+        if bytes[i] == 37 && i + 2 < bytes.len() {
+            let hi = hex_value60(bytes[i + 1])
+            let lo = hex_value60(bytes[i + 2])
+            if hi >= 0 && lo >= 0 {
+                out.push((hi * 16 + lo) as u8)
+                i = i + 3
+                continue
+            }
+        }
+        out.push(bytes[i])
+        i = i + 1
+    }
+    String.from_utf8_lossy(out.as_slice())
+}
+
+fn hex_value60(b: u8): i64 {
+    if b >= 48 && b <= 57 {
+        (b - 48) as i64
+    } else if b >= 65 && b <= 70 {
+        (b - 55) as i64
+    } else if b >= 97 && b <= 102 {
+        (b - 87) as i64
+    } else {
+        -1
+    }
+}
+
+fn rand_float60(rng: &mut Mt19937): f64 {
+    let a = (rng.genrand_u32() >> 5) as f64
+    let b = (rng.genrand_u32() >> 6) as f64
+    (a * 67108864.0 + b) / 9007199254740992.0
+}
+
+fn randint60(rng: &mut Mt19937, lo: i64, hi: i64): i64 {
+    (lo as u32 + rng.randbelow((hi - lo + 1) as u32)) as i64
+}
+
+fn choice60(rng: &mut Mt19937, values: &List<String>): String {
+    values[rng.choice_index(values.len())].clone()
+}
+
+fn atoms60(): List<String> {
+    List<String>.from([
+        "a".to_string(),
+        "b".to_string(),
+        "c".to_string(),
+        "1".to_string(),
+        " ".to_string(),
+        ".".to_string(),
+        "\\d".to_string(),
+        "\\w".to_string(),
+        "\\s".to_string(),
+        "[ab]".to_string(),
+        "[^a]".to_string(),
+        "[a-c1]".to_string(),
+        "\\.".to_string(),
+        "\\-".to_string(),
+    ])
+}
+
+fn quantifiers60(): List<String> {
+    List<String>.from([
+        "".to_string(),
+        "".to_string(),
+        "".to_string(),
+        "*".to_string(),
+        "+".to_string(),
+        "?".to_string(),
+        "{{1,2}}".to_string(),
+        "{{0,2}}".to_string(),
+        "*?".to_string(),
+        "+?".to_string(),
+        "??".to_string(),
+        "{{2}}".to_string(),
+    ])
+}
+
+fn concat60(rng: &mut Mt19937, depth: i64, names: &mut List<String>): String {
+    let mut parts = String.new()
+    let count = randint60(rng, 1, 4)
+    let mut k: i64 = 0
+    while k < count {
+        if depth < 2 && rand_float60(rng) < 0.25 {
+            let kind = rand_float60(rng)
+            let mut opening = String.new()
+            if kind < 0.4 {
+                opening = "(".to_string()
+            } else if kind < 0.6 {
+                opening = "(?:".to_string()
+            } else {
+                let name = format("g{}", names.len() + 1)
+                names.push(name.clone())
+                opening = format("(?P<{}>", name)
+            }
+            parts.push_str(opening.as_str())
+            parts.push_str(alternation60(rng, depth + 1, names).as_str())
+            parts.push(')')
+        } else {
+            let atom = choice60(rng, &atoms60())
+            let quantifier = choice60(rng, &quantifiers60())
+            parts.push_str(atom.as_str())
+            parts.push_str(quantifier.as_str())
+        }
+        k = k + 1
+    }
+    parts
+}
+
+fn alternation60(rng: &mut Mt19937, depth: i64, names: &mut List<String>): String {
+    let branches: i64 = if rand_float60(rng) < 0.7 { 1 } else { randint60(rng, 2, 3) }
+    let mut parts = List<String>.new()
+    let mut b: i64 = 0
+    while b < branches {
+        if rand_float60(rng) < 0.1 {
+            parts.push(String.new())
+        } else {
+            parts.push(concat60(rng, depth, names))
+        }
+        b = b + 1
+    }
+    parts.join("|")
+}
+
+fn random_pattern60(rng: &mut Mt19937, names: &mut List<String>): String {
+    // Python computes the flags before the alternation, so its rng call comes first.
+    let flags = if rand_float60(rng) < 0.15 { "(?i)".to_string() } else { String.new() }
+    format("{}{}", flags, alternation60(rng, 0, names))
+}
+
+fn random_text60(rng: &mut Mt19937): String {
+    let pool = List<String>.from(
+        [
+            "a".to_string(),
+            "b".to_string(),
+            "c".to_string(),
+            "1".to_string(),
+            " ".to_string(),
+            "-".to_string(),
+            "\t".to_string(),
+            "\n".to_string(),
+        ],
+    )
+    let length = randint60(rng, 0, 10)
+    let mut out = String.new()
+    let mut i: i64 = 0
+    while i < length {
+        out.push_str(choice60(rng, &pool).as_str())
+        i = i + 1
+    }
+    out
+}
+
+struct DiffRow60 : Clone {
+    op: String,
+    pattern: String,
+    text: String,
+    arg: String,
+}
+
+fn encode_row60(row: &DiffRow60): String {
+    format(
+        "{}\t{}\t{}\t{}",
+        percent_encode60(row.op.as_str()),
+        percent_encode60(row.pattern.as_str()),
+        percent_encode60(row.text.as_str()),
+        percent_encode60(row.arg.as_str()),
+    )
+}
+
+fn differential_rows60(): List<DiffRow60> {
+    let mut rng = Mt19937.seeded(264)
+    let mut rows = List<DiffRow60>.new()
+    let mut p: i64 = 0
+    while p < 300 {
+        let mut names = List<String>.new()
+        let pattern = random_pattern60(&mut rng, &mut names)
+        let mut arguments = List<String>.from(["g1".to_string(), "g2".to_string(), "zz".to_string()])
+        for name in names.iter() {
+            arguments.push(name.clone())
+        }
+        let mut t: i64 = 0
+        while t < 5 {
+            let text = random_text60(&mut rng)
+            let name = choice60(&mut rng, &arguments)
+            let limit = randint60(&mut rng, 0, 3)
+            let template = choice60(
+                &mut rng,
+                &List<String>.from(["xy".to_string(), "-".to_string(), "".to_string(), "x-y".to_string()]),
+            )
+            for (op, arg) in [
+                ("match", "".to_string()),
+                ("find", "".to_string()),
+                ("find_all", "".to_string()),
+                ("captures", "".to_string()),
+                ("captures_all", "".to_string()),
+                ("groups", "".to_string()),
+                ("name", name.clone()),
+                ("index", name),
+                ("replace", template.clone()),
+                ("replacen", format("{};{}", limit, template)),
+                ("replace_all", template),
+                ("split", "".to_string()),
+                ("splitn", format("{}", limit)),
+                ("as_str", "".to_string()),
+            ] {
+                rows.push(
+                    DiffRow60 { op: op.to_string(), pattern: pattern.clone(), text: text.clone(), arg: arg.clone() },
+                )
+            }
+            rows.push(
+                DiffRow60 { op: "escape".to_string(), pattern: String.new(), text: text, arg: String.new() },
+            )
+            t = t + 1
+        }
+        p = p + 1
+    }
+    rows
+}
+
+struct RunnerResult60 {
+    lines: Option<List<String>>,
+    failure: String,
+}
+
+fn run_runner60(binary: str, input_path: str): RunnerResult60 {
+    let result = run_command(binary, &List<String>.from([input_path.to_string()]), "", &List<String>.new(), "", 120)
+    if result.timed_out {
+        return RunnerResult60 { lines: Option.None, failure: "no result within 120s".to_string() }
+    }
+    if result.code != Option.Some(0) {
+        return RunnerResult60 { lines: Option.None, failure: err60(&result) }
+    }
+    let mut lines = text_lines(out60(&result).as_str())
+    if !lines.is_empty() {
+        let _ = lines.pop()
+    }
+    RunnerResult60 { lines: Option.Some(lines), failure: String.new() }
+}
+
+fn first_failing_row60(binary: str, scratch: str, encoded: &List<String>): Option<(usize, String)> {
+    // The whole list first.
+    write_text(scratch, format("{}\n", encoded.join("\n")).as_str())
+    let whole = run_runner60(binary, scratch)
+    if whole.lines.is_some() {
+        return Option.None
+    }
+    let mut low: usize = 0
+    let mut high: usize = encoded.len()
+    while high - low > 1 {
+        let middle = (low + high) / 2
+        let mut prefix = List<String>.new()
+        let mut i: usize = 0
+        while i < middle {
+            prefix.push(encoded[i].clone())
+            i = i + 1
+        }
+        write_text(scratch, format("{}\n", prefix.join("\n")).as_str())
+        let attempt = run_runner60(binary, scratch)
+        if attempt.lines.is_none() {
+            high = middle
+        } else {
+            low = middle
+        }
+    }
+    Option.Some((high, encoded[high - 1].clone()))
+}
+
+fn version_ok60(manifest: str): bool {
+    // `^version = "\d+\.\d+\.\d+"$`
+    for line in text_lines(manifest).iter() {
+        if line.starts_with("version = \"") && line.ends_with("\"") && line.len() > 12 {
+            let inner = line.get(11, line.len() - 1).unwrap().to_string()
+            let mut groups: i64 = 0
+            let mut digits: i64 = 0
+            let mut ok = true
+            for b in inner.bytes() {
+                if b >= 48 && b <= 57 {
+                    digits = digits + 1
+                } else if b == 46 && digits > 0 {
+                    groups = groups + 1
+                    digits = 0
+                } else {
+                    ok = false
+                }
+            }
+            if ok && groups == 2 && digits > 0 {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// `check_regex`: the `regex` official package goldens and the differential run against Python's `re`.
+fn check_regex(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit60(root.as_str())
+    let mut checker = Checker.new()
+    let fixtures = format("{}/tests/regex", root)
+    let packages = format("{}/packages", root)
+    let cases_path = format("{}/cases.tsv", fixtures)
+    let manifest = "[package]\nname = \"regexcheck\"\nversion = \"0.1.0\"\n"
+
+    let manifest_text = read_text(format("{}/regex/carrot.toml", packages).as_str())
+    let mut has_name = false
+    for line in text_lines(manifest_text.as_str()).iter() {
+        if line.as_str() == "name = \"regex\"" {
+            has_name = true
+        }
+    }
+    checker.check(has_name, "packages/regex does not declare `name = \"regex\"`")
+    checker.check(version_ok60(manifest_text.as_str()), "packages/regex has no version")
+    checker.check(is_file(format("{}/regex/src/regex.ct", packages).as_str()), "packages/regex has no src/regex.ct")
+    let readme_path = format("{}/regex/README.md", packages)
+    checker.check(
+        is_file(readme_path.as_str()) && read_text(readme_path.as_str()).contains("use regex"),
+        "packages/regex/README.md is missing or does not show `use regex`",
+    )
+    {
+        let mut src_names = List<String>.new()
+        match fs.read_dir(format("{}/regex/src", packages).as_str()) {
+            Result.Ok(names) => {
+                for name in names.iter() {
+                    if name.ends_with(".ct") {
+                        src_names.push(name.clone())
+                    }
+                }
+            }
+            Result.Err(_) => {}
+        }
+        src_names.sort()
+        for src_name in src_names.iter() {
+            let text = read_text(format("{}/regex/src/{}", packages, src_name).as_str())
+            checker.check(
+                !text.contains("println(\"dbg"),
+                format("{} still prints debugging output", src_name).as_str(),
+            )
+        }
+    }
+
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let official = format("{}/packages", work_path)
+    copy_all(packages.as_str(), official.as_str())
+    let envs = List<String>.from([
+        format("CARROT_HOME={}/home", work_path),
+        format("CARROT_PACKAGES={}", official),
+    ])
+    let no_envs = List<String>.new()
+
+    // The runner, built against the copy of the package.
+    let runner_dir = format("{}/runner", work_path)
+    copy_all(format("{}/runner", fixtures).as_str(), runner_dir.as_str())
+    let built = run_command(
+        carrot.as_str(),
+        &List<String>.from(["build".to_string(), ".".to_string()]),
+        runner_dir.as_str(),
+        &envs,
+        "",
+        1800,
+    )
+    checker.check(
+        built.code == Option.Some(0),
+        format("the regex runner did not build: {}", head_text(err60(&built).as_str(), 600)).as_str(),
+    )
+    let binary = executable_in(runner_dir.as_str(), "regex_runner")
+
+    if is_file(binary.as_str()) {
+        // Goldens: every row of cases.tsv prints the line its expected column gives.
+        let cases_text = read_text(cases_path.as_str())
+        let mut golden_rows = List<(List<String>, String)>.new()
+        let case_lines = text_lines(cases_text.as_str())
+        for line in case_lines.iter() {
+            if line.len() == 0 || line.starts_with("#") {
+                continue
+            }
+            let mut fields = List<String>.new()
+            for part in line.split("\t") {
+                fields.push(part.to_string())
+            }
+            if fields.len() < 5 {
+                checker.problems.push(
+                    format(
+                        "cases.tsv row has {} fields: {:?}",
+                        fields.len(),
+                        line.get(0, if line.len() > 80 { 80 } else { line.len() }).unwrap().to_string(),
+                    ),
+                )
+                continue
+            }
+            golden_rows.push(
+                (
+                    List<String>.from([fields[0].clone(), fields[1].clone(), fields[2].clone(), fields[3].clone()]),
+                    percent_decode60(fields[4].as_str()),
+                ),
+            )
+        }
+        checker.check(golden_rows.len() >= 150, format("cases.tsv has too few rows ({})", golden_rows.len()).as_str())
+        let started = Instant.now()
+        let golden_run = run_runner60(binary.as_str(), cases_path.as_str())
+        let elapsed_secs = started.elapsed().as_millis() as f64 / 1000.0
+        if golden_run.lines.is_none() {
+            let mut data_rows = List<String>.new()
+            let case_lines = text_lines(cases_text.as_str())
+            for line in case_lines.iter() {
+                if line.len() > 0 && !line.starts_with("#") {
+                    data_rows.push(line.clone())
+                }
+            }
+            match first_failing_row60(binary.as_str(), format("{}/golden_prefix.tsv", work_path).as_str(), &data_rows) {
+                Option.Some((row_no, row_text)) => {
+                    let op = match row_text.find('\t') {
+                        Option.Some(at) => row_text.get(0, at).unwrap().to_string(),
+                        Option.None => row_text.clone(),
+                    }
+                    checker.check(
+                        false,
+                        format(
+                            "the runner failed on cases.tsv ({}); first at row {}: {} {:?}",
+                            head_text(golden_run.failure.as_str(), 200),
+                            row_no,
+                            op,
+                            row_text
+                                .get(0, if row_text.len() > 120 { 120 } else { row_text.len() })
+                                .unwrap()
+                                .to_string(),
+                        ).as_str(),
+                    )
+                }
+                Option.None => {
+                    checker.check(
+                        false,
+                        format(
+                            "the runner failed on cases.tsv ({}); first at no single row",
+                            head_text(golden_run.failure.as_str(), 200),
+                        ).as_str(),
+                    )
+                }
+            }
+        }
+        checker.check(elapsed_secs < 120.0, format("the golden rows took {:.1}s (budget 120s)", elapsed_secs).as_str())
+        match golden_run.lines {
+            Option.Some(lines) => {
+                checker.check(
+                    lines.len() == golden_rows.len(),
+                    format("the runner printed {} lines for {} rows", lines.len(), golden_rows.len()).as_str(),
+                )
+                let mut index: usize = 0
+                while index < golden_rows.len() && index < lines.len() {
+                    let fields = golden_rows[index].0.clone()
+                    let expected = golden_rows[index].1.clone()
+                    checker.check(
+                        lines[index].as_str() == expected.as_str(),
+                        format(
+                            "row {} ({:?} {:?} on {:?} arg {:?}) printed {:?}, expected {:?}",
+                            index + 1,
+                            fields[0],
+                            fields[1],
+                            fields[2],
+                            fields[3],
+                            lines[index],
+                            expected,
+                        ).as_str(),
+                    )
+                    index = index + 1
+                }
+            }
+            Option.None => {}
+        }
+
+        // Differential: the same rows through Python's `re` (the oracle snippet) and the package.
+        let rows = differential_rows60()
+        let mut encoded_rows = List<String>.new()
+        for row in rows.iter() {
+            encoded_rows.push(encode_row60(&row))
+        }
+        let input_path = format("{}/differential.tsv", work_path)
+        write_text(input_path.as_str(), format("{}\n", encoded_rows.join("\n")).as_str())
+        let diff_run = run_runner60(binary.as_str(), input_path.as_str())
+        if diff_run.lines.is_none() {
+            match first_failing_row60(binary.as_str(), format("{}/prefix.tsv", work_path).as_str(), &encoded_rows) {
+                Option.Some((row_no, row_text)) => {
+                    checker.check(
+                        false,
+                        format(
+                            "the runner failed on the differential rows ({}); first at row {}: {}",
+                            head_text(diff_run.failure.as_str(), 200),
+                            row_no,
+                            row_text
+                                .get(0, if row_text.len() > 200 { 200 } else { row_text.len() })
+                                .unwrap()
+                                .to_string(),
+                        ).as_str(),
+                    )
+                }
+                Option.None => {
+                    checker.check(
+                        false,
+                        format(
+                            "the runner failed on the differential rows ({}); first at no single row",
+                            head_text(diff_run.failure.as_str(), 200),
+                        ).as_str(),
+                    )
+                }
+            }
+        }
+        match diff_run.lines {
+            Option.Some(lines) => {
+                checker.check(
+                    lines.len() == rows.len(),
+                    format("the runner printed {} lines for {} differential rows", lines.len(), rows.len()).as_str(),
+                )
+                // Ask the Python `re` oracle, in one batched invocation, whether each printed line agrees.
+                let python = {
+                    let found = which("python3")
+                    if found.len() > 0 {
+                        found
+                    } else {
+                        which("python")
+                    }
+                }
+                let oracle_src: str = embed("programs/regex_oracle.txt")
+                let oracle_path = format("{}/regex_oracle.py", work_path)
+                write_text(oracle_path.as_str(), oracle_src)
+                let mut oracle_input = String.new()
+                let mut oi: usize = 0
+                while oi < rows.len() && oi < lines.len() {
+                    let row = rows[oi].clone()
+                    oracle_input.push_str(encode_row60(&row).as_str())
+                    oracle_input.push('\t')
+                    oracle_input.push_str(percent_encode60(lines[oi].as_str()).as_str())
+                    oracle_input.push('\n')
+                    oi = oi + 1
+                }
+                let oracle_result = run_command(
+                    python.as_str(),
+                    &List<String>.from([oracle_path]),
+                    work_path.as_str(),
+                    &no_envs,
+                    oracle_input.as_str(),
+                    1800,
+                )
+                let verdicts = text_lines(out60(&oracle_result).as_str())
+                let mut disagreements: i64 = 0
+                let mut di: usize = 0
+                while di < rows.len() && di < lines.len() {
+                    let row = rows[di].clone()
+                    let agreed = di < verdicts.len() && verdicts[di].trim().as_str() == "true"
+                    if !agreed {
+                        disagreements = disagreements + 1
+                        if disagreements <= 10 {
+                            let expected_text = if row.op.as_str() == "escape" {
+                                "None".to_string()
+                            } else {
+                                "<oracle verdict>".to_string()
+                            }
+                            checker.problems.push(
+                                format(
+                                    "differential row {}: {} {:?} on {:?} arg {:?}: package printed {:?}, Python re gives {}",
+                                    di + 1,
+                                    row.op,
+                                    row.pattern,
+                                    row.text,
+                                    row.arg,
+                                    lines[di],
+                                    expected_text,
+                                ),
+                            )
+                        }
+                    }
+                    di = di + 1
+                }
+                checker.check(
+                    disagreements == 0,
+                    format("{} differential rows disagree with Python's re", disagreements).as_str(),
+                )
+            }
+            Option.None => {}
+        }
+        checker.check(rows.len() >= 10000, format("the differential run has too few rows ({})", rows.len()).as_str())
+    }
+
+    // The lockfile pins the package's files with the official source (PKG15, PKG17).
+    let app = format("{}/app", work_path)
+    write_text(format("{}/carrot.toml", app).as_str(), manifest)
+    write_text(
+        format("{}/src/main.ct", app).as_str(),
+        "use regex.{{Regex}}\n\nfn main() {{\n    println(\"{{}}\", Regex.new(\"a(b+)c\").unwrap().is_match(\"xabbc\"))\n}}\n",
+    )
+    let built_app = run_command(
+        carrot.as_str(),
+        &List<String>.from(["build".to_string(), ".".to_string()]),
+        app.as_str(),
+        &envs,
+        "",
+        1800,
+    )
+    checker.check(
+        built_app.code == Option.Some(0),
+        format("the regex package did not build in an app: {}", head_text(err60(&built_app).as_str(), 600)).as_str(),
+    )
+    let lock = read_text(format("{}/carrot.lock", app).as_str())
+    checker.check(lock.contains("source = \"official\""), "carrot.lock does not record the official source")
+    let checksum = tree_checksum(format("{}/regex", official).as_str())
+    checker.check(
+        lock.contains(format("checksum = \"{}\"", checksum).as_str()),
+        "carrot.lock does not pin the regex package's files",
+    )
+    let locked = run_command(
+        carrot.as_str(),
+        &List<String>.from(["build".to_string(), ".".to_string(), "--locked".to_string()]),
+        app.as_str(),
+        &envs,
+        "",
+        1800,
+    )
+    checker.check(
+        locked.code == Option.Some(0),
+        format("`--locked` rejected the fresh lockfile: {}", head_text(err60(&locked).as_str(), 300)).as_str(),
+    )
+
+    // A changed package is a difference the lockfile reports by name, and a plain build re-pins it (PKG17).
+    let before = snapshot_of(app.as_str())
+    let source_path = format("{}/regex/src/regex.ct", official)
+    let changed_text = format("{}\n// changed\n", read_text(source_path.as_str()))
+    write_text(source_path.as_str(), changed_text.as_str())
+    let changed = run_command(
+        carrot.as_str(),
+        &List<String>.from(["build".to_string(), ".".to_string(), "--locked".to_string()]),
+        app.as_str(),
+        &envs,
+        "",
+        1800,
+    )
+    checker.check(
+        changed.code == Option.Some(1),
+        format("`--locked` accepted a changed regex package (status {})", code60(changed.code)).as_str(),
+    )
+    checker.check(
+        err60(&changed).contains("`regex` is an official package whose files are not the ones carrot.lock pinned"),
+        format("`--locked` did not name the changed package: {}", head_text(err60(&changed).as_str(), 400)).as_str(),
+    )
+    checker.check(same_snapshot(&snapshot_of(app.as_str()), &before), "`--locked` changed carrot.toml or carrot.lock")
+    let repinned = run_command(
+        carrot.as_str(),
+        &List<String>.from(["build".to_string(), ".".to_string()]),
+        app.as_str(),
+        &envs,
+        "",
+        1800,
+    )
+    checker.check(
+        repinned.code == Option.Some(0),
+        format(
+            "a plain build did not re-pin the changed package: {}",
+            head_text(err60(&repinned).as_str(), 300),
+        ).as_str(),
+    )
+    let repin_checksum = tree_checksum(format("{}/regex", official).as_str())
+    checker.check(
+        read_text(format("{}/carrot.lock", app).as_str()).contains(
+            format("checksum = \"{}\"", repin_checksum).as_str(),
+        ),
+        "the re-pin kept the old checksum",
+    )
+    let locked_again = run_command(
+        carrot.as_str(),
+        &List<String>.from(["build".to_string(), ".".to_string(), "--locked".to_string()]),
+        app.as_str(),
+        &envs,
+        "",
+        1800,
+    )
+    checker.check(
+        locked_again.code == Option.Some(0),
+        format(
+            "`--locked` rejected the re-pinned lockfile: {}",
+            head_text(err60(&locked_again).as_str(), 300),
+        ).as_str(),
+    )
+
+    println("Checked the regex package ({} checks)", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}

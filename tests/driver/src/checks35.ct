@@ -1,0 +1,974 @@
+use std.env
+use std.fs
+use std.process
+use std.time.SystemTime
+
+// Driver checks, batch (issue #1446): tls.
+
+use checks2.copy_library
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    head_text,
+    is_file,
+    platform_name,
+    read_bytes,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    which,
+    write_text,
+}
+use pkgcheck.tree_checksum
+
+fn carrot_or_exit35(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code35(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn first_difference35(got: &List<String>, wanted: &List<String>): String {
+    let limit = if got.len() > wanted.len() { got.len() } else { wanted.len() }
+    let mut i: usize = 0
+    while i < limit {
+        let a = if i < got.len() { got[i].clone() } else { "<missing>".to_string() }
+        let b = if i < wanted.len() { wanted[i].clone() } else { "<missing>".to_string() }
+        if a.as_str() != b.as_str() {
+            return format("line {} is {:?}, expected {:?}", i + 1, a, b)
+        }
+        i = i + 1
+    }
+    "no difference".to_string()
+}
+
+fn split_ws35(line: str): List<String> {
+    let mut out = List<String>.new()
+    let mut current = String.new()
+    for ch in line.chars() {
+        if ch == ' ' || ch == '\t' {
+            if current.len() > 0 {
+                out.push(current.clone())
+                current = String.new()
+            }
+        } else {
+            current.push(ch)
+        }
+    }
+    if current.len() > 0 {
+        out.push(current)
+    }
+    out
+}
+
+fn parse_int35(text: str): i64 {
+    let mut value: i64 = 0
+    let mut negative = false
+    for b in text.bytes() {
+        if b == 45 && value == 0 {
+            negative = true
+        } else if b >= 48 && b <= 57 {
+            value = value * 10 + (b as i64) - 48
+        }
+    }
+    if negative {
+        0 - value
+    } else {
+        value
+    }
+}
+
+fn days_from_civil35(year_in: i64, month: i64, day: i64): i64 {
+    let mut year = year_in
+    if month <= 2 {
+        year = year - 1
+    }
+    let era = if year >= 0 { year } else { year - 399 } / 400
+    let yoe = year - era * 400
+    let mp = (month + 9) % 12
+    let doy = (153 * mp + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+fn pad2_35(value: i64): String {
+    if value < 10 {
+        format("0{}", value)
+    } else {
+        format("{}", value)
+    }
+}
+
+fn parse_startdate35(output_text: str): Option<(i64, String)> {
+    let eq = match output_text.find('=') {
+        Option.Some(at) => at,
+        Option.None => return Option.None,
+    }
+    let rest = output_text.get(eq + 1, output_text.len()).unwrap().trim().to_string()
+    let parts = split_ws35(rest.as_str())
+    if parts.len() < 5 {
+        return Option.None
+    }
+    let month: i64 = match parts[0].as_str() {
+        "Jan" => 1,
+        "Feb" => 2,
+        "Mar" => 3,
+        "Apr" => 4,
+        "May" => 5,
+        "Jun" => 6,
+        "Jul" => 7,
+        "Aug" => 8,
+        "Sep" => 9,
+        "Oct" => 10,
+        "Nov" => 11,
+        "Dec" => 12,
+        _ => 0,
+    }
+    if month == 0 {
+        return Option.None
+    }
+    let day = parse_int35(parts[1].as_str())
+    let time_parts = {
+        let mut tp = List<String>.new()
+        for piece in parts[2].split(":") {
+            tp.push(piece.to_string())
+        }
+        tp
+    }
+    if time_parts.len() != 3 {
+        return Option.None
+    }
+    let year = parse_int35(parts[3].as_str())
+    let hh = parse_int35(time_parts[0].as_str())
+    let mm = parse_int35(time_parts[1].as_str())
+    let ss = parse_int35(time_parts[2].as_str())
+    let epoch = days_from_civil35(year, month, day) * 86400 + hh * 3600 + mm * 60 + ss
+    let shown = format(
+        "{}-{}-{} {}:{}:{}+00:00",
+        year,
+        pad2_35(month),
+        pad2_35(day),
+        pad2_35(hh),
+        pad2_35(mm),
+        pad2_35(ss),
+    )
+    Option.Some((epoch, shown))
+}
+
+fn tls_tool(args: &List<String>, cwd: str): (Option<i32>, String) {
+    let result = run_command("openssl", args, cwd, &List<String>.new(), "", 1800)
+    (result.code, format("{}{}", strip_cr(result.stdout.as_str()), strip_cr(result.stderr.as_str())))
+}
+
+fn declared_functions35(text: str): List<String> {
+    let mut out = List<String>.new()
+    for line in text_lines(text) {
+        let trimmed = line.trim_start().to_string()
+        let mut rest = trimmed.as_str()
+        if rest.starts_with("priv ") {
+            rest = rest.get("priv ".len(), rest.len()).unwrap().trim_start()
+        }
+        if rest.starts_with("fn ") {
+            let after_fn = rest.get(3, rest.len()).unwrap()
+            let mut end: usize = 0
+            while end < after_fn.len() {
+                let b = after_fn.as_bytes()[end]
+                if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 {
+                    end = end + 1
+                } else {
+                    break
+                }
+            }
+            if end > 0 && end < after_fn.len() && after_fn.as_bytes()[end] == 40 {
+                out.push(after_fn.get(0, end).unwrap().to_string())
+            }
+        }
+    }
+    out
+}
+
+fn library_files35(): List<String> {
+    let mut directories = List<String>.new()
+    match env.get("LIBRARY_PATH") {
+        Option.Some(v) => {
+            let sep = if platform_name().as_str() == "windows" { ";" } else { ":" }
+            for part in v.split(sep) {
+                let trimmed = part.to_string()
+                if trimmed.len() > 0 {
+                    directories.push(trimmed)
+                }
+            }
+        }
+        Option.None => {}
+    }
+    for dir in [
+        "/usr/lib/x86_64-linux-gnu",
+        "/usr/lib/aarch64-linux-gnu",
+        "/usr/lib64",
+        "/usr/lib",
+        "/lib/x86_64-linux-gnu",
+        "/lib/aarch64-linux-gnu",
+        "/usr/local/lib",
+        "/opt/homebrew/opt/openssl@3/lib",
+        "/usr/local/opt/openssl@3/lib",
+    ] {
+        directories.push(dir.to_string())
+    }
+    let mut found = List<String>.new()
+    for directory in directories.iter() {
+        match fs.read_dir(directory.as_str()) {
+            Result.Ok(entries) => {
+                let mut names = List<String>.new()
+                for entry in entries.iter() {
+                    names.push(entry.replace("\\", "/"))
+                }
+                names.sort()
+                for name in names.iter() {
+                    if (name.starts_with("libssl.") || name.starts_with("libcrypto."))
+                        && (name.contains(".so") || name.ends_with(".dylib")) {
+                        let full = format("{}/{}", directory, name)
+                        if !found.contains(&full) {
+                            found.push(full)
+                        }
+                    }
+                }
+            }
+            Result.Err(_) => {}
+        }
+    }
+    found
+}
+
+fn snapshot35(app: str): (Option<List<u8>>, Option<List<u8>>) {
+    let toml_path = format("{}/carrot.toml", app)
+    let lock_path = format("{}/carrot.lock", app)
+    let toml_bytes = if is_file(toml_path.as_str()) { Option.Some(read_bytes(toml_path.as_str())) } else { Option.None }
+    let lock_bytes = if is_file(lock_path.as_str()) { Option.Some(read_bytes(lock_path.as_str())) } else { Option.None }
+    (toml_bytes, lock_bytes)
+}
+
+/// `check_tls` (issue #262): the tls package, its certificates, the declared OpenSSL symbols, and the link.
+fn check_tls(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit35(root.as_str())
+    let packages = format("{}/packages", root)
+    let certs = format("{}/tests/s3_tls/conformance/src/certs", root)
+    let http_certs = format("{}/tests/s3_http/tls/src/certs", root)
+    let mut checker = Checker.new()
+
+    let manifest_text = read_text(format("{}/packages/tls/carrot.toml", root).as_str())
+    let mut tls_name_ok = false
+    for line in text_lines(manifest_text.as_str()) {
+        if line.as_str() == "name = \"tls\"" {
+            tls_name_ok = true
+        }
+    }
+    checker.check(tls_name_ok, "packages/tls does not declare `name = \"tls\"`")
+    checker.check(
+        manifest_text.contains("openssl = [\"dep:openssl_link\"]") && manifest_text.contains("default = [\"openssl\"]"),
+        "packages/tls/carrot.toml does not declare the openssl feature on by default",
+    )
+    let link_manifest = read_text(format("{}/packages/tls/openssl_link/carrot.toml", root).as_str())
+    checker.check(
+        link_manifest.contains("[target.'cfg(unix)'.link]"),
+        "packages/tls/openssl_link/carrot.toml has no Unix [link] table",
+    )
+    checker.check(
+        !link_manifest.contains("[target.'cfg(windows)'.link]"),
+        "packages/tls/openssl_link declares a Windows [link] table, but Windows links SChannel (TLS1)",
+    )
+    for name in ["tls", "openssl", "errors", "certs", "config", "engine", "stream", "ffi"] {
+        checker.check(
+            is_file(format("{}/packages/tls/src/{}.ct", root, name).as_str()),
+            format("packages/tls has no src/{}.ct", name).as_str(),
+        )
+    }
+    let readme_path = format("{}/packages/tls/README.md", root)
+    let readme_text = if is_file(readme_path.as_str()) { read_text(readme_path.as_str()) } else { String.new() }
+    checker.check(
+        is_file(readme_path.as_str()) && readme_text.contains("use tls"),
+        "packages/tls/README.md is missing or does not show `use tls`",
+    )
+
+    let root_text = read_text(format("{}/packages/tls/src/tls.ct", root).as_str())
+    for spec in [
+        ("certs", "Certificate"),
+        ("certs", "PrivateKey"),
+        ("certs", "TrustStore"),
+        ("config", "ClientConfig"),
+        ("config", "ServerConfig"),
+        ("config", "TlsVersion"),
+        ("errors", "TlsError"),
+        ("stream", "TlsStream"),
+    ] {
+        checker.check(
+            root_text.contains(spec.1),
+            format("packages/tls/src/tls.ct does not re-export {}.{}", spec.0, spec.1).as_str(),
+        )
+    }
+
+    for name in [
+        "root",
+        "inter",
+        "server",
+        "chain",
+        "rsa",
+        "ed25519",
+        "wrong_host",
+        "self_signed",
+        "expired",
+        "client",
+    ] {
+        checker.check(
+            is_file(format("{}/{}.pem", certs, name).as_str()),
+            format("tests/s3_tls/conformance/src/certs/{}.pem is missing", name).as_str(),
+        )
+    }
+    for name in ["server", "rsa", "ed25519", "wrong_host", "self_signed", "expired", "client"] {
+        checker.check(
+            is_file(format("{}/{}.key", certs, name).as_str()),
+            format("tests/s3_tls/conformance/src/certs/{}.key is missing", name).as_str(),
+        )
+    }
+    checker.check(
+        is_file(format("{}/encrypted.key", certs).as_str()),
+        "tests/s3_tls/conformance/src/certs/encrypted.key is missing",
+    )
+    checker.check(
+        is_file(format("{}/tests/driver/src/checks67.ct", root).as_str())
+            && read_text(format("{}/tests/driver/src/checks67.ct", root).as_str()).contains("regen_tls"),
+        "the regen_tls generator is missing from tests/driver/src/checks67.ct",
+    )
+    checker.check(
+        is_file(format("{}/encrypted.key", certs).as_str())
+            && read_text(format("{}/encrypted.key", certs).as_str()).contains("ENCRYPTED"),
+        "certs/encrypted.key is not an encrypted key",
+    )
+    let mut plain_not_encrypted = true
+    for name in ["server", "rsa", "ed25519", "wrong_host", "self_signed", "expired", "client"] {
+        if is_file(format("{}/{}.key", certs, name).as_str())
+            && read_text(format("{}/{}.key", certs, name).as_str()).contains("ENCRYPTED") {
+            plain_not_encrypted = false
+        }
+    }
+    checker.check(plain_not_encrypted, "a key meant to be plain is encrypted")
+
+    if which("openssl").len() == 0 {
+        println("openssl command-line tool not found: skipping the certificate checks")
+    } else {
+        let root_pem = format("{}/root.pem", certs)
+        let inter_pem = format("{}/inter.pem", certs)
+        let verify = |leaf: str, extra: &List<String>| {
+            let mut args = List<String>.from(["verify".to_string(), "-CAfile".to_string(), root_pem.clone()])
+            for e in extra.iter() {
+                args.push(e.clone())
+            }
+            args.push(format("{}/{}.pem", certs, leaf))
+            tls_tool(&args, root.as_str())
+        }
+        let (status, output) = verify("server", &List<String>.from(["-untrusted".to_string(), inter_pem]))
+        checker.check(
+            status == Option.Some(0),
+            format(
+                "the server leaf does not verify through the intermediate: {}",
+                head_text(output.as_str(), 300),
+            ).as_str(),
+        )
+        let (status2, _) = verify("server", &List<String>.new())
+        checker.check(
+            status2 != Option.Some(0),
+            "the server leaf verifies without its intermediate: the test for a missing intermediate is void",
+        )
+        for leaf in ["rsa", "ed25519", "client"] {
+            let (st, outv) = verify(leaf, &List<String>.new())
+            checker.check(
+                st == Option.Some(0),
+                format(
+                    "the {} leaf does not verify against the root: {}",
+                    leaf,
+                    head_text(outv.as_str(), 300),
+                ).as_str(),
+            )
+        }
+        let (status3, output3) = verify("expired", &List<String>.new())
+        checker.check(
+            status3 != Option.Some(0) && output3.contains("expired"),
+            format("the expired leaf does not fail as expired: {}", head_text(output3.as_str(), 300)).as_str(),
+        )
+        let (status4, _) = verify("self_signed", &List<String>.new())
+        checker.check(status4 != Option.Some(0), "the self-signed leaf verifies against the test root")
+        let (status5, output5) = verify("wrong_host", &List<String>.new())
+        checker.check(
+            status5 == Option.Some(0),
+            format("the wrong-host leaf does not verify: {}", head_text(output5.as_str(), 300)).as_str(),
+        )
+        let (_, san_out) = tls_tool(
+            &List<String>.from(
+                [
+                    "x509".to_string(),
+                    "-noout".to_string(),
+                    "-ext".to_string(),
+                    "subjectAltName".to_string(),
+                    "-in".to_string(),
+                    format("{}/wrong_host.pem", certs),
+                ],
+            ),
+            root.as_str(),
+        )
+        checker.check(
+            san_out.contains("other.test") && !san_out.contains("localhost"),
+            format("the wrong-host leaf names {:?}", head_text(san_out.as_str(), 200)).as_str(),
+        )
+        for leaf in ["server", "rsa", "ed25519"] {
+            let (_, san) = tls_tool(
+                &List<String>.from(
+                    [
+                        "x509".to_string(),
+                        "-noout".to_string(),
+                        "-ext".to_string(),
+                        "subjectAltName".to_string(),
+                        "-in".to_string(),
+                        format("{}/{}.pem", certs, leaf),
+                    ],
+                ),
+                root.as_str(),
+            )
+            checker.check(
+                san.contains("DNS:localhost") && san.contains("DNS:example.test") && san.contains("127.0.0.1"),
+                format(
+                    "the {} leaf does not name localhost, example.test, and 127.0.0.1: {:?}",
+                    leaf,
+                    head_text(san.as_str(), 200),
+                ).as_str(),
+            )
+        }
+        for name in ["root", "inter", "server", "rsa", "ed25519", "wrong_host", "self_signed", "client"] {
+            let (st, _) = tls_tool(
+                &List<String>.from(
+                    [
+                        "x509".to_string(),
+                        "-noout".to_string(),
+                        "-checkend".to_string(),
+                        "1892160000".to_string(),
+                        "-in".to_string(),
+                        format("{}/{}.pem", certs, name),
+                    ],
+                ),
+                root.as_str(),
+            )
+            checker.check(
+                st == Option.Some(0),
+                format("{}.pem expires within 60 years: the conformance tests would go stale", name).as_str(),
+            )
+        }
+        let now_secs = SystemTime.now().unix_secs()
+        for name in ["root", "inter", "server", "rsa", "ed25519", "wrong_host", "self_signed", "client"] {
+            let (_, started_out) = tls_tool(
+                &List<String>.from(
+                    [
+                        "x509".to_string(),
+                        "-noout".to_string(),
+                        "-startdate".to_string(),
+                        "-in".to_string(),
+                        format("{}/{}.pem", certs, name),
+                    ],
+                ),
+                root.as_str(),
+            )
+            let (started_epoch, started_shown) = match parse_startdate35(started_out.trim()) {
+                Option.Some(pair) => pair,
+                Option.None => (now_secs, format("{}", now_secs)),
+            }
+            checker.check(
+                started_epoch <= now_secs - 300 * 86400,
+                format("{}.pem is valid from {}: it is not backdated by a year", name, started_shown).as_str(),
+            )
+        }
+        for name in ["server", "rsa", "ed25519", "wrong_host", "self_signed", "expired", "client"] {
+            let (status_cert, from_cert) = tls_tool(
+                &List<String>.from(
+                    [
+                        "x509".to_string(),
+                        "-noout".to_string(),
+                        "-pubkey".to_string(),
+                        "-in".to_string(),
+                        format("{}/{}.pem", certs, name),
+                    ],
+                ),
+                root.as_str(),
+            )
+            let (status_key, from_key) = tls_tool(
+                &List<String>.from(
+                    ["pkey".to_string(), "-pubout".to_string(), "-in".to_string(), format("{}/{}.key", certs, name)],
+                ),
+                root.as_str(),
+            )
+            checker.check(
+                status_cert == Option.Some(0)
+                    && status_key == Option.Some(0)
+                    && from_cert.as_str() == from_key.as_str(),
+                format("{}.key is not the key of {}.pem", name, name).as_str(),
+            )
+        }
+        let (status6, output6) = tls_tool(
+            &List<String>.from(
+                [
+                    "pkey".to_string(),
+                    "-noout".to_string(),
+                    "-passin".to_string(),
+                    "pass:burdin".to_string(),
+                    "-in".to_string(),
+                    format("{}/encrypted.key", certs),
+                ],
+            ),
+            root.as_str(),
+        )
+        checker.check(
+            status6 == Option.Some(0),
+            format(
+                "encrypted.key does not open with the password `burdin`: {}",
+                head_text(output6.as_str(), 200),
+            ).as_str(),
+        )
+        let (status7, _) = tls_tool(
+            &List<String>.from(
+                [
+                    "pkey".to_string(),
+                    "-noout".to_string(),
+                    "-passin".to_string(),
+                    "pass:wrong".to_string(),
+                    "-in".to_string(),
+                    format("{}/encrypted.key", certs),
+                ],
+            ),
+            root.as_str(),
+        )
+        checker.check(status7 != Option.Some(0), "encrypted.key opens without its password")
+        for name in [
+            "root.pem",
+            "chain.pem",
+            "server.key",
+            "wrong_host.pem",
+            "wrong_host.key",
+            "expired.pem",
+            "expired.key",
+            "self_signed.pem",
+            "self_signed.key",
+        ] {
+            let copy_path = format("{}/{}", http_certs, name)
+            let same =
+                is_file(copy_path.as_str())
+                && read_bytes(copy_path.as_str()) == read_bytes(format("{}/{}", certs, name).as_str())
+            checker.check(
+                same,
+                format("tests/s3_http/tls/src/certs/{} is missing or differs from the conformance copy", name).as_str(),
+            )
+        }
+        let chain = read_text(format("{}/chain.pem", certs).as_str())
+        let chain_expected = format(
+            "{}{}",
+            read_text(format("{}/server.pem", certs).as_str()),
+            read_text(format("{}/inter.pem", certs).as_str()),
+        )
+        checker.check(chain.as_str() == chain_expected.as_str(), "chain.pem is not server.pem followed by inter.pem")
+    }
+
+    let declared = declared_functions35(read_text(format("{}/packages/tls/src/openssl.ct", root).as_str()).as_str())
+    checker.check(
+        declared.len() >= 60,
+        format("packages/tls/src/openssl.ct declares only {} functions", declared.len()).as_str(),
+    )
+    let mut declared_unique = true
+    for (idx, name) in declared.iter().enumerate() {
+        let _ = idx
+        let mut seen = 0
+        for other in declared.iter() {
+            if other.as_str() == name.as_str() {
+                seen = seen + 1
+            }
+        }
+        if seen > 1 {
+            declared_unique = false
+        }
+    }
+    checker.check(declared_unique, "packages/tls/src/openssl.ct declares a function twice")
+    let libraries = library_files35()
+    if platform_name().as_str() == "windows" || which("nm").len() == 0 || libraries.is_empty() {
+        println("no nm or no OpenSSL shared libraries found: skipping the symbol check of packages/tls/src/openssl.ct")
+    } else {
+        let mut exported = List<String>.new()
+        for library in libraries.iter() {
+            let mut nm_args = List<String>.new()
+            if platform_name().as_str() == "macos" {
+                nm_args = List<String>.from(["-gU".to_string(), library.clone()])
+            } else {
+                nm_args = List<String>.from(["-D".to_string(), "--defined-only".to_string(), library.clone()])
+            }
+            let result = run_command("nm", &nm_args, root.as_str(), &List<String>.new(), "", 1800)
+            for line in text_lines(strip_cr(result.stdout.as_str()).as_str()).iter() {
+                let parts = split_ws35(line.as_str())
+                if parts.len() >= 3 && ["T", "t", "D", "B", "W", "w"].contains(&parts[1]) {
+                    let mut sym = parts[2].clone()
+                    match sym.find('@') {
+                        Option.Some(at) => {
+                            let cut_sym = sym.get(0, at).unwrap().to_string()
+                            sym = cut_sym
+                        }
+                        Option.None => {}
+                    }
+                    if platform_name().as_str() == "macos" && sym.starts_with("_") {
+                        let stripped_sym = sym.get(1, sym.len()).unwrap().to_string()
+                        sym = stripped_sym
+                    }
+                    if !exported.contains(&sym) {
+                        exported.push(sym)
+                    }
+                }
+            }
+        }
+        let mut missing = List<String>.new()
+        for name in declared.iter() {
+            if !exported.contains(&name) {
+                missing.push(name.clone())
+            }
+        }
+        checker.check(
+            missing.is_empty(),
+            format(
+                "openssl.ct declares functions the installed libssl/libcrypto do not export: {:?}",
+                missing,
+            ).as_str(),
+        )
+    }
+
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let official = format("{}/packages", work_path)
+    copy_library(packages.as_str(), official.as_str())
+    let envs = List<String>.from([format("CARROT_HOME={}/home", work_path), format("CARROT_PACKAGES={}", official)])
+    let run_in = |directory: &String, args: &List<String>| run_command(
+        carrot.as_str(),
+        args,
+        directory.as_str(),
+        &envs,
+        "",
+        1800,
+    )
+    let out_of = |result: &ProcOut| strip_cr(result.stdout.as_str())
+    let err_of = |result: &ProcOut| strip_cr(result.stderr.as_str())
+
+    let app = format("{}/app", work_path)
+    write_text(format("{}/carrot.toml", app).as_str(), "[package]\nname = \"tlscheck\"\nversion = \"0.1.0\"\n")
+    let app_src: str = embed("programs/tls_app.txt")
+    write_text(format("{}/src/main.ct", app).as_str(), app_src)
+    let built = run_in(&app, &List<String>.from(["build".to_string(), ".".to_string()]))
+    checker.check(
+        built.code == Option.Some(0),
+        format("a program that depends on tls did not build: {}", head_text(err_of(&built).as_str(), 400)).as_str(),
+    )
+    let binary = executable_in35(app.as_str(), "tlscheck")
+    if is_file(binary.as_str()) {
+        let ran = run_command(binary.as_str(), &List<String>.new(), app.as_str(), &envs, "", 60)
+        checker.check(
+            ran.code == Option.Some(0) && out_of(&ran).as_str() == "ok\n",
+            format("the smoke program printed {:?} (status {})", out_of(&ran), code35(ran.code)).as_str(),
+        )
+    } else {
+        checker.check(false, "`carrot build .` did not produce the smoke program")
+    }
+
+    let conformance = format("{}/conformance", work_path)
+    copy_library(format("{}/tests/s3_tls/conformance", root).as_str(), conformance.as_str())
+    let mut wanted_lines = List<String>.new()
+    for line in text_lines(read_text(format("{}/src/main.ct", conformance).as_str()).as_str()).iter() {
+        if line.starts_with("//> ") {
+            wanted_lines.push(line.get(4, line.len()).unwrap().to_string())
+        } else if line.starts_with("//>") {
+            wanted_lines.push(line.get(3, line.len()).unwrap().to_string())
+        }
+    }
+    checker.check(
+        wanted_lines.len() >= 100,
+        format("tests/s3_tls/conformance expects too few lines ({})", wanted_lines.len()).as_str(),
+    )
+    let conformance_built = run_in(&conformance, &List<String>.from(["build".to_string(), ".".to_string()]))
+    checker.check(
+        conformance_built.code == Option.Some(0),
+        format(
+            "tests/s3_tls/conformance did not build: {}",
+            head_text(err_of(&conformance_built).as_str(), 400),
+        ).as_str(),
+    )
+    let conformance_binary = executable_in35(conformance.as_str(), "tls_conformance")
+    if is_file(conformance_binary.as_str()) {
+        let ran = run_command(conformance_binary.as_str(), &List<String>.new(), conformance.as_str(), &envs, "", 180)
+        checker.check(
+            ran.code == Option.Some(0),
+            format(
+                "tests/s3_tls/conformance ended with status {}: {}",
+                code35(ran.code),
+                head_text(err_of(&ran).as_str(), 300),
+            ).as_str(),
+        )
+        let got_lines = {
+            let text = out_of(&ran)
+            if text.len() == 0 {
+                List<String>.new()
+            } else {
+                let mut trimmed = text
+                while trimmed.ends_with("\n") {
+                    let shortened = trimmed.get(0, trimmed.len() - 1).unwrap().to_string()
+                    trimmed = shortened
+                }
+                if trimmed.len() == 0 {
+                    List<String>.new()
+                } else {
+                    text_lines(trimmed.as_str())
+                }
+            }
+        }
+        checker.check(
+            got_lines == wanted_lines,
+            format(
+                "tests/s3_tls/conformance printed other lines than its //> lines: {}",
+                first_difference35(&got_lines, &wanted_lines),
+            ).as_str(),
+        )
+    } else {
+        checker.check(false, "`carrot build .` did not produce the conformance program")
+    }
+
+    let mut readme_examples = List<(String, String)>.new()
+    {
+        let readme_lines = text_lines(readme_text.as_str())
+        let mut ri: usize = 0
+        while ri < readme_lines.len() {
+            let line = readme_lines[ri].clone()
+            if line.as_str() == "```carrot"
+                && ri + 1 < readme_lines.len()
+                && readme_lines[ri + 1].starts_with("// example: ") {
+                let name_line = readme_lines[ri + 1].clone()
+                let name_rest = name_line.get("// example: ".len(), name_line.len()).unwrap().to_string()
+                let mut name_end: usize = 0
+                while name_end < name_rest.len() {
+                    let b = name_rest.as_bytes()[name_end]
+                    if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 {
+                        name_end = name_end + 1
+                    } else {
+                        break
+                    }
+                }
+                let example_name = name_rest.get(0, name_end).unwrap().to_string()
+                let mut source_lines = List<String>.new()
+                source_lines.push(name_line)
+                ri = ri + 2
+                let mut closed = false
+                while ri < readme_lines.len() && !closed {
+                    if readme_lines[ri].as_str() == "```" {
+                        closed = true
+                    } else {
+                        source_lines.push(readme_lines[ri].clone())
+                    }
+                    ri = ri + 1
+                }
+                readme_examples.push((source_lines.join("\n"), example_name))
+                continue
+            }
+            ri = ri + 1
+        }
+    }
+    checker.check(
+        readme_examples.len() >= 2,
+        format(
+            "packages/tls/README.md has {} checked examples, expected a client and a server",
+            readme_examples.len(),
+        ).as_str(),
+    )
+    for (source, example_name) in readme_examples.iter() {
+        let example_dir = format("{}/example_{}", work_path, example_name)
+        write_text(
+            format("{}/carrot.toml", example_dir).as_str(),
+            format("[package]\nname = \"example_{}\"\nversion = \"0.1.0\"\n", example_name).as_str(),
+        )
+        write_text(format("{}/src/main.ct", example_dir).as_str(), format("{}\n", source).as_str())
+        let checked_ex = run_in(&example_dir, &List<String>.from(["check".to_string(), ".".to_string()]))
+        checker.check(
+            checked_ex.code == Option.Some(0),
+            format(
+                "the README's {} example does not compile: {}",
+                example_name,
+                head_text(err_of(&checked_ex).as_str(), 500),
+            ).as_str(),
+        )
+    }
+
+    let lock = read_text(format("{}/carrot.lock", app).as_str())
+    checker.check(lock.contains("source = \"official\""), "carrot.lock does not record the official source")
+    checker.check(
+        lock.contains(format("checksum = \"{}\"", tree_checksum(format("{}/tls", official).as_str())).as_str()),
+        "carrot.lock does not pin the tls package's files",
+    )
+    let locked = run_in(&app, &List<String>.from(["build".to_string(), ".".to_string(), "--locked".to_string()]))
+    checker.check(
+        locked.code == Option.Some(0),
+        format("`--locked` rejected the fresh lockfile: {}", head_text(err_of(&locked).as_str(), 300)).as_str(),
+    )
+
+    let linked_project = format("{}/tls_link", work_path)
+    write_text(
+        format("{}/carrot.toml", linked_project).as_str(),
+        "[package]\nname = \"tls_link\"\nversion = \"0.1.0\"\n",
+    )
+    let linked_src: str = embed("programs/tls_linked.txt")
+    write_text(format("{}/src/main.ct", linked_project).as_str(), linked_src)
+    if platform_name().as_str() == "windows" {
+        println(
+            "Windows: the OpenSSL link check is skipped; the link is tests/s3_tls/link_windows (spec/tls.md, TLS1a)",
+        )
+    } else {
+        let wrapper = format("{}/link-wrapper.sh", work_path)
+        write_text(wrapper.as_str(), "#!/bin/sh\nprintf \"%s\\n\" \"$*\" >> \"$TLS_LINK_LOG\"\nexec cc \"$@\"\n")
+        if platform_name().as_str() != "windows" {
+            let _ = run_command(
+                "chmod",
+                &List<String>.from(["755".to_string(), wrapper.clone()]),
+                work_path.as_str(),
+                &List<String>.new(),
+                "",
+                1800,
+            )
+        }
+        let log = format("{}/tls_link.link.log", work_path)
+        let mut link_envs = envs.clone()
+        link_envs.push(format("CARROT_CC={}", wrapper))
+        link_envs.push(format("TLS_LINK_LOG={}", log))
+        let built_link = run_command(
+            carrot.as_str(),
+            &List<String>.from(["build".to_string(), ".".to_string()]),
+            linked_project.as_str(),
+            &link_envs,
+            "",
+            1800,
+        )
+        checker.check(
+            built_link.code == Option.Some(0),
+            format(
+                "the program that uses tls did not build: {}",
+                head_text(err_of(&built_link).as_str(), 400),
+            ).as_str(),
+        )
+        let linked_text = if is_file(log.as_str()) { read_text(log.as_str()) } else { String.new() }
+        checker.check(linked_text.len() > 0, "the linker wrapper recorded no link for the program that uses tls")
+        checker.check(
+            linked_text.contains("-lssl") && linked_text.contains("-lcrypto"),
+            format(
+                "a program that uses tls did not link libssl and libcrypto: {}",
+                head_text(linked_text.as_str(), 300),
+            ).as_str(),
+        )
+        let binary_linked = executable_in35(linked_project.as_str(), "tls_link")
+        if is_file(binary_linked.as_str()) {
+            let ran_linked = run_command(
+                binary_linked.as_str(),
+                &List<String>.new(),
+                linked_project.as_str(),
+                &envs,
+                "",
+                60,
+            )
+            checker.check(
+                out_of(&ran_linked).as_str() == "configured\n",
+                format("the program that uses tls printed {:?}", out_of(&ran_linked)).as_str(),
+            )
+        } else {
+            checker.check(false, "`carrot build .` did not produce tls_link")
+        }
+    }
+
+    let no_openssl = run_in(
+        &format("{}/tls", official),
+        &List<String>.from(
+            ["check".to_string(), ".".to_string(), "--tests".to_string(), "--no-default-features".to_string()],
+        ),
+    )
+    checker.check(
+        no_openssl.code == Option.Some(0),
+        format(
+            "the tls package does not check with `--no-default-features`: {}",
+            head_text(err_of(&no_openssl).as_str(), 400),
+        ).as_str(),
+    )
+
+    let before_snapshot = snapshot35(app.as_str())
+    let stream_path = format("{}/tls/src/stream.ct", official)
+    write_text(stream_path.as_str(), format("{}\n// changed\n", read_text(stream_path.as_str())).as_str())
+    let changed = run_in(&app, &List<String>.from(["build".to_string(), ".".to_string(), "--locked".to_string()]))
+    checker.check(
+        changed.code == Option.Some(1),
+        format("`--locked` accepted a changed tls package (status {})", code35(changed.code)).as_str(),
+    )
+    checker.check(
+        err_of(&changed).contains("`tls` is an official package whose files are not the ones carrot.lock pinned"),
+        format("`--locked` did not name the changed package: {}", head_text(err_of(&changed).as_str(), 400)).as_str(),
+    )
+    let after_snapshot = snapshot35(app.as_str())
+    checker.check(
+        before_snapshot.0 == after_snapshot.0 && before_snapshot.1 == after_snapshot.1,
+        "`--locked` changed carrot.toml or carrot.lock",
+    )
+    let repinned = run_in(&app, &List<String>.from(["build".to_string(), ".".to_string()]))
+    checker.check(
+        repinned.code == Option.Some(0),
+        format(
+            "a plain build did not re-pin the changed package: {}",
+            head_text(err_of(&repinned).as_str(), 300),
+        ).as_str(),
+    )
+    checker.check(
+        read_text(format("{}/carrot.lock", app).as_str()).contains(
+            format("checksum = \"{}\"", tree_checksum(format("{}/tls", official).as_str())).as_str(),
+        ),
+        "the re-pin kept the old checksum",
+    )
+    let locked_again = run_in(&app, &List<String>.from(["build".to_string(), ".".to_string(), "--locked".to_string()]))
+    checker.check(
+        locked_again.code == Option.Some(0),
+        format(
+            "`--locked` rejected the re-pinned lockfile: {}",
+            head_text(err_of(&locked_again).as_str(), 300),
+        ).as_str(),
+    )
+
+    println("Checked the tls package ({} checks)", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+fn executable_in35(directory: str, stem: str): String {
+    let plain = format("{}/{}", directory, stem)
+    if is_file(plain.as_str()) {
+        return plain
+    }
+    let with_exe = format("{}.exe", plain)
+    if is_file(with_exe.as_str()) {
+        return with_exe
+    }
+    plain
+}

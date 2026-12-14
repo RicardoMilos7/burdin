@@ -1,0 +1,742 @@
+use std.fs
+use std.fs.set_permissions
+use std.process
+
+// Driver checks, batch (issue #1446): workspace.
+
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    head_text,
+    is_dir,
+    is_file,
+    join_path,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    which,
+    write_text,
+}
+
+fn carrot_or_exit27(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code27(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn out27(result: &ProcOut): String {
+    strip_cr(result.stdout.as_str())
+}
+
+fn err27(result: &ProcOut): String {
+    strip_cr(result.stderr.as_str())
+}
+
+fn built27(package_dir: str, stem: str, profile: str): bool {
+    let folder = format("{}/target/carrot/{}/bin", package_dir, profile)
+    is_file(format("{}/{}", folder, stem).as_str()) || is_file(format("{}/{}.exe", folder, stem).as_str())
+}
+
+fn ws_write(path: str, text: str) {
+    write_text(path, text)
+}
+
+fn virtual_workspace(base: str, remote_url: str) {
+    let kit_lib: str = embed("programs/ws_kit_lib.txt")
+    let cli_main: str = embed("programs/ws_cli_main.txt")
+    let main_template: str = embed("programs/ws_main.txt")
+    let inherit = "version.workspace = true\nedition.workspace = true\nlicense.workspace = true\nauthors.workspace = true\n"
+    let root_package = "[workspace.package]\nversion = \"0.3.0\"\nedition = \"2026\"\nlicense = \"MIT\"\nauthors = [\"ann\"]\n"
+    let mut dependency = String.new()
+    if remote_url.len() > 0 {
+        dependency = format("shout = {{ git = \"{}\", tag = \"v1\" }}\n", remote_url)
+    }
+    write_text(
+        format("{}/carrot.toml", base).as_str(),
+        format(
+            "[workspace]\nmembers = [\"apps/*\", \"libs/kit\"]\ndefault-members = [\"apps/cli\"]\nexclude = [\"apps/old\"]\n\n{}\n[workspace.dependencies]\nkit = {{ path = \"libs/kit\" }}\n{}",
+            root_package,
+            dependency,
+        ).as_str(),
+    )
+    let mut cli_toml = format("[package]\nname = \"cli\"\n{}\n[dependencies]\nkit.workspace = true\n", inherit)
+    if remote_url.len() > 0 {
+        cli_toml.push_str("shout.workspace = true\n")
+    }
+    write_text(format("{}/apps/cli/carrot.toml", base).as_str(), cli_toml.as_str())
+    write_text(format("{}/apps/cli/src/main.ct", base).as_str(), cli_main)
+    write_text(
+        format("{}/apps/tool/carrot.toml", base).as_str(),
+        format("[package]\nname = \"tool\"\n{}", inherit).as_str(),
+    )
+    write_text(format("{}/apps/tool/src/main.ct", base).as_str(), main_template.replace("NAME", "tool").as_str())
+    write_text(format("{}/apps/old/carrot.toml", base).as_str(), "[package]\nname = \"old\"\n")
+    write_text(format("{}/apps/old/src/main.ct", base).as_str(), main_template.replace("NAME", "old").as_str())
+    write_text(
+        format("{}/libs/kit/carrot.toml", base).as_str(),
+        format("[package]\nname = \"kit\"\n{}", inherit).as_str(),
+    )
+    write_text(format("{}/libs/kit/src/kit.ct", base).as_str(), kit_lib)
+}
+
+/// `check_workspace` (issues #342, #343): workspaces, selection flags, inheritance, one lockfile.
+fn check_workspace(_args: &List<String>): i32 {
+    let root = repo_root()
+    if which("git").len() == 0 {
+        eprintln("check_workspace.py needs `git` on PATH")
+        return 1
+    }
+    let carrot = carrot_or_exit27(root.as_str())
+    let mut checker = Checker.new()
+    let work = temp_dir()
+    let work_path = work.path().to_string()
+    let envs = List<String>.from([
+        format("CARROT_HOME={}/home", work_path),
+        "GIT_AUTHOR_NAME=carrot".to_string(),
+        "GIT_AUTHOR_EMAIL=carrot@example.com".to_string(),
+        "GIT_COMMITTER_NAME=carrot".to_string(),
+        "GIT_COMMITTER_EMAIL=carrot@example.com".to_string(),
+        "GIT_CONFIG_NOSYSTEM=1".to_string(),
+        format("GIT_CONFIG_GLOBAL={}/gitconfig", work_path),
+    ])
+    write_text(format("{}/gitconfig", work_path).as_str(), "")
+    let carrot_in = |cwd: &String, args: &List<String>| run_command(
+        carrot.as_str(),
+        args,
+        cwd.as_str(),
+        &envs,
+        "",
+        1800,
+    )
+    let git_run = |cwd: &String, args: &List<String>| {
+        let mut full = List<String>.from(
+            [
+                "-c".to_string(),
+                "init.defaultBranch=main".to_string(),
+                "-c".to_string(),
+                "commit.gpgsign=false".to_string(),
+                "-c".to_string(),
+                "tag.gpgsign=false".to_string(),
+                "-c".to_string(),
+                "core.autocrlf=false".to_string(),
+            ],
+        )
+        for a in args.iter() {
+            full.push(a.clone())
+        }
+        let result = run_command("git", &full, cwd.as_str(), &envs, "", 1800)
+        if result.code != Option.Some(0) {
+            eprintln("git {} failed: {}", args.join(" "), strip_cr(result.stderr.as_str()))
+            process.exit(1)
+        }
+    }
+    let fixture = |name: str, remote_url: str| {
+        let base = format("{}/{}", work_path, name)
+        virtual_workspace(base.as_str(), remote_url)
+        base
+    }
+
+    {
+        let ws = fixture("default", "")
+        let built_default = carrot_in(&ws, &List<String>.from(["build".to_string(), ".".to_string()]))
+        checker.check(
+            built_default.code == Option.Some(0),
+            format("`build` of the virtual root failed: {}", head_text(err27(&built_default).as_str(), 400)).as_str(),
+        )
+        checker.check(
+            built27(ws.as_str(), "cli", "debug"),
+            "the default build did not write cli under the root's shared target directory",
+        )
+        checker.check(
+            !built27(ws.as_str(), "tool", "debug"),
+            "the default build built a package outside the default members",
+        )
+        checker.check(!is_dir(format("{}/apps/old/target", ws).as_str()), "an excluded package was built")
+        let ran = carrot_in(&ws, &List<String>.from(["run".to_string(), ".".to_string()]))
+        checker.check(
+            ran.code == Option.Some(0) && out27(&ran).as_str() == "42\n",
+            format(
+                "`run` of the virtual root: {:?} {}",
+                strip_cr(ran.stdout.as_str()),
+                head_text(err27(&ran).as_str(), 300),
+            ).as_str(),
+        )
+    }
+
+    {
+        let ws = fixture("member-dir", "")
+        let tool_dir = format("{}/apps/tool", ws)
+        let tool = carrot_in(&tool_dir, &List<String>.from(["build".to_string(), ".".to_string()]))
+        checker.check(
+            tool.code == Option.Some(0),
+            format("`build` in a member's directory failed: {}", head_text(err27(&tool).as_str(), 400)).as_str(),
+        )
+        checker.check(
+            built27(ws.as_str(), "tool", "debug"),
+            "a build in a member's directory did not build that member",
+        )
+        checker.check(
+            !built27(ws.as_str(), "cli", "debug"),
+            "a build in a member's directory built the default members too",
+        )
+        checker.check(
+            !is_dir(format("{}/apps/tool/target", ws).as_str()),
+            "a member kept a target directory of its own",
+        )
+    }
+
+    {
+        let ws = fixture("build-flags", "")
+        let everything = carrot_in(
+            &ws,
+            &List<String>.from(["build".to_string(), ".".to_string(), "--workspace".to_string()]),
+        )
+        checker.check(
+            everything.code == Option.Some(0),
+            format("`build --workspace` failed: {}", head_text(err27(&everything).as_str(), 400)).as_str(),
+        )
+        checker.check(
+            err27(&everything).contains("note: skipped kit: it has no src/main.ct"),
+            format("no skip note for kit: {:?}", err27(&everything)).as_str(),
+        )
+        checker.check(
+            built27(ws.as_str(), "cli", "debug") && built27(ws.as_str(), "tool", "debug"),
+            "`--workspace` did not build every entry",
+        )
+        checker.check(!built27(ws.as_str(), "kit", "debug"), "a library was built as an executable")
+
+        let missing_entry = carrot_in(
+            &ws,
+            &List<String>.from(["build".to_string(), ".".to_string(), "-p".to_string(), "kit".to_string()]),
+        )
+        checker.check(
+            missing_entry.code == Option.Some(1) && err27(&missing_entry).contains("`kit` has no src/main.ct to build"),
+            format(
+                "`build -p kit` of a library: exit {}, {:?}",
+                code27(missing_entry.code),
+                head_text(err27(&missing_entry).as_str(), 300),
+            ).as_str(),
+        )
+
+        let unknown = carrot_in(
+            &ws,
+            &List<String>.from(["build".to_string(), ".".to_string(), "-p".to_string(), "nope".to_string()]),
+        )
+        checker.check(
+            unknown.code == Option.Some(2)
+                && err27(&unknown).contains("no member named `nope`")
+                && err27(&unknown).contains("`cli`"),
+            format(
+                "`build -p nope`: exit {}, {:?}",
+                code27(unknown.code),
+                head_text(err27(&unknown).as_str(), 300),
+            ).as_str(),
+        )
+        let both = carrot_in(
+            &ws,
+            &List<String>.from(
+                ["build".to_string(), ".".to_string(), "-p".to_string(), "cli".to_string(), "--workspace".to_string()],
+            ),
+        )
+        checker.check(
+            both.code == Option.Some(2) && err27(&both).contains("cannot be used together"),
+            format("`-p` with `--workspace`: {:?}", head_text(err27(&both).as_str(), 300)).as_str(),
+        )
+        let no_workspace = carrot_in(
+            &ws,
+            &List<String>.from(["build".to_string(), ".".to_string(), "--exclude".to_string(), "cli".to_string()]),
+        )
+        checker.check(
+            no_workspace.code == Option.Some(2) && err27(&no_workspace).contains("needs `--workspace`"),
+            format("`--exclude` without `--workspace`: {:?}", head_text(err27(&no_workspace).as_str(), 300)).as_str(),
+        )
+        let unknown_exclude = carrot_in(
+            &ws,
+            &List<String>.from(
+                [
+                    "build".to_string(),
+                    ".".to_string(),
+                    "--workspace".to_string(),
+                    "--exclude".to_string(),
+                    "nope".to_string(),
+                ],
+            ),
+        )
+        checker.check(
+            unknown_exclude.code == Option.Some(2) && err27(&unknown_exclude).contains("no member named `nope`"),
+            format("`--exclude nope`: {:?}", head_text(err27(&unknown_exclude).as_str(), 300)).as_str(),
+        )
+        let several_one_file = carrot_in(
+            &ws,
+            &List<String>.from(
+                ["build".to_string(), ".".to_string(), "--workspace".to_string(), "-o".to_string(), "one".to_string()],
+            ),
+        )
+        checker.check(
+            several_one_file.code == Option.Some(2) && err27(&several_one_file).contains("name one file"),
+            format(
+                "`-o` with several packages: exit {}, {:?}",
+                code27(several_one_file.code),
+                head_text(err27(&several_one_file).as_str(), 300),
+            ).as_str(),
+        )
+
+        let ws_toml = read_text(format("{}/carrot.toml", ws).as_str())
+        write_text(
+            format("{}/carrot.toml", ws).as_str(),
+            format("{}\n[profile.fast]\ninherits = \"dev\"\nopt-level = 1\n", ws_toml).as_str(),
+        )
+        let fast = carrot_in(
+            &ws,
+            &List<String>.from(
+                [
+                    "build".to_string(),
+                    ".".to_string(),
+                    "-p".to_string(),
+                    "cli".to_string(),
+                    "--profile".to_string(),
+                    "fast".to_string(),
+                ],
+            ),
+        )
+        checker.check(
+            fast.code == Option.Some(0) && built27(ws.as_str(), "cli", "fast"),
+            format("`build --profile fast` of a member: {:?}", head_text(err27(&fast).as_str(), 300)).as_str(),
+        )
+        let one = carrot_in(
+            &ws,
+            &List<String>.from(
+                [
+                    "build".to_string(),
+                    ".".to_string(),
+                    "-p".to_string(),
+                    "cli".to_string(),
+                    "-p".to_string(),
+                    "cli".to_string(),
+                    "-o".to_string(),
+                    "one".to_string(),
+                ],
+            ),
+        )
+        let written_one = is_file(format("{}/one", ws).as_str()) || is_file(format("{}/one.exe", ws).as_str())
+        checker.check(
+            one.code == Option.Some(0) && written_one,
+            format("`-o` with one package: {:?}", head_text(err27(&one).as_str(), 300)).as_str(),
+        )
+
+        let several_run = carrot_in(
+            &ws,
+            &List<String>.from(["run".to_string(), ".".to_string(), "--workspace".to_string()]),
+        )
+        checker.check(
+            several_run.code == Option.Some(2) && err27(&several_run).contains("runs one program"),
+            format(
+                "`run --workspace`: exit {}, {:?}",
+                code27(several_run.code),
+                head_text(err27(&several_run).as_str(), 300),
+            ).as_str(),
+        )
+        let run_library = carrot_in(
+            &ws,
+            &List<String>.from(["run".to_string(), ".".to_string(), "-p".to_string(), "kit".to_string()]),
+        )
+        checker.check(
+            run_library.code == Option.Some(1) && err27(&run_library).contains("has no src/main.ct to run"),
+            format(
+                "`run -p kit`: exit {}, {:?}",
+                code27(run_library.code),
+                head_text(err27(&run_library).as_str(), 300),
+            ).as_str(),
+        )
+        let run_tool = carrot_in(
+            &ws,
+            &List<String>.from(["run".to_string(), ".".to_string(), "-p".to_string(), "tool".to_string()]),
+        )
+        checker.check(
+            run_tool.code == Option.Some(0) && out27(&run_tool).as_str() == "tool\n",
+            format("`run -p tool`: {:?}", strip_cr(run_tool.stdout.as_str())).as_str(),
+        )
+
+        let tested = carrot_in(
+            &ws,
+            &List<String>.from(["test".to_string(), ".".to_string(), "--workspace".to_string()]),
+        )
+        checker.check(
+            tested.code == Option.Some(0) && out27(&tested).contains("1 passed"),
+            format("`test --workspace`: {:?} {:?}", out27(&tested), head_text(err27(&tested).as_str(), 200)).as_str(),
+        )
+        let tested_one = carrot_in(
+            &ws,
+            &List<String>.from(["test".to_string(), ".".to_string(), "-p".to_string(), "kit".to_string()]),
+        )
+        checker.check(
+            tested_one.code == Option.Some(0) && out27(&tested_one).contains("1 passed"),
+            format("`test -p kit`: {:?}", out27(&tested_one)).as_str(),
+        )
+        let unknown_test = carrot_in(
+            &ws,
+            &List<String>.from(["test".to_string(), ".".to_string(), "-p".to_string(), "nope".to_string()]),
+        )
+        checker.check(
+            unknown_test.code == Option.Some(2) && err27(&unknown_test).contains("no member named `nope`"),
+            format(
+                "`test -p nope`: exit {}, {:?}",
+                code27(unknown_test.code),
+                head_text(err27(&unknown_test).as_str(), 300),
+            ).as_str(),
+        )
+
+        let documented = carrot_in(
+            &ws,
+            &List<String>.from(["doc".to_string(), ".".to_string(), "-p".to_string(), "kit".to_string()]),
+        )
+        checker.check(
+            documented.code == Option.Some(0) && is_dir(format("{}/libs/kit/target/doc", ws).as_str()),
+            format(
+                "`doc -p kit` did not write the site under the member: {:?}",
+                head_text(err27(&documented).as_str(), 300),
+            ).as_str(),
+        )
+        checker.check(!is_dir(format("{}/apps/cli/target/doc", ws).as_str()), "`doc -p kit` documented another member")
+        let several_doc = carrot_in(
+            &ws,
+            &List<String>.from(
+                ["doc".to_string(), ".".to_string(), "--workspace".to_string(), "-o".to_string(), "site".to_string()],
+            ),
+        )
+        checker.check(
+            several_doc.code == Option.Some(2) && err27(&several_doc).contains("names one place"),
+            format(
+                "`doc --workspace -o`: exit {}, {:?}",
+                code27(several_doc.code),
+                head_text(err27(&several_doc).as_str(), 300),
+            ).as_str(),
+        )
+    }
+
+    {
+        let ws = fixture("fmt", "")
+        let unformatted_kit: str = embed("programs/ws_unformatted_kit.txt")
+        write_text(format("{}/libs/kit/src/kit.ct", ws).as_str(), unformatted_kit)
+        let dirty = carrot_in(
+            &ws,
+            &List<String>.from(["fmt".to_string(), "-p".to_string(), "kit".to_string(), "--check".to_string()]),
+        )
+        checker.check(
+            dirty.code == Option.Some(1) && out27(&dirty).replace("\\", "/").contains("libs/kit/src/kit.ct"),
+            format(
+                "`fmt -p kit --check` of an unformatted file: exit {}, {:?}",
+                code27(dirty.code),
+                head_text(out27(&dirty).as_str(), 300),
+            ).as_str(),
+        )
+        let formatted = carrot_in(&ws, &List<String>.from(["fmt".to_string(), "--workspace".to_string()]))
+        checker.check(
+            formatted.code == Option.Some(0),
+            format("`fmt --workspace` failed: {}", head_text(err27(&formatted).as_str(), 300)).as_str(),
+        )
+        let clean = carrot_in(
+            &ws,
+            &List<String>.from(["fmt".to_string(), "--workspace".to_string(), "--check".to_string()]),
+        )
+        checker.check(
+            clean.code == Option.Some(0),
+            format("`fmt --workspace --check` after formatting: exit {}", code27(clean.code)).as_str(),
+        )
+        let with_paths = carrot_in(
+            &ws,
+            &List<String>.from(["fmt".to_string(), "-p".to_string(), "kit".to_string(), "libs".to_string()]),
+        )
+        checker.check(
+            with_paths.code == Option.Some(2) && err27(&with_paths).contains("cannot be combined"),
+            format(
+                "`fmt -p kit libs`: exit {}, {:?}",
+                code27(with_paths.code),
+                head_text(err27(&with_paths).as_str(), 300),
+            ).as_str(),
+        )
+    }
+
+    {
+        let solo = format("{}/solo", work_path)
+        let main_template: str = embed("programs/ws_main.txt")
+        write_text(format("{}/carrot.toml", solo).as_str(), "[package]\nname = \"solo\"\nversion = \"0.1.0\"\n")
+        write_text(format("{}/src/main.ct", solo).as_str(), main_template.replace("NAME", "solo").as_str())
+        let own_build = carrot_in(
+            &solo,
+            &List<String>.from(["build".to_string(), ".".to_string(), "-p".to_string(), "solo".to_string()]),
+        )
+        let written = is_file(format("{}/solo", solo).as_str()) || is_file(format("{}/solo.exe", solo).as_str())
+        checker.check(
+            own_build.code == Option.Some(0) && written,
+            format(
+                "`build -p solo` of a standalone package: {:?}",
+                head_text(err27(&own_build).as_str(), 300),
+            ).as_str(),
+        )
+        let other = carrot_in(
+            &solo,
+            &List<String>.from(["build".to_string(), ".".to_string(), "-p".to_string(), "other".to_string()]),
+        )
+        checker.check(
+            other.code == Option.Some(2) && err27(&other).contains("the only package is `solo`"),
+            format(
+                "`build -p other`: exit {}, {:?}",
+                code27(other.code),
+                head_text(err27(&other).as_str(), 300),
+            ).as_str(),
+        )
+        let no_members = carrot_in(
+            &solo,
+            &List<String>.from(["build".to_string(), ".".to_string(), "--exclude".to_string(), "solo".to_string()]),
+        )
+        checker.check(
+            no_members.code == Option.Some(2) && err27(&no_members).contains("needs `--workspace`"),
+            format(
+                "`--exclude` without `--workspace`: exit {}, {:?}",
+                code27(no_members.code),
+                head_text(err27(&no_members).as_str(), 300),
+            ).as_str(),
+        )
+        let exclude_outside = carrot_in(
+            &solo,
+            &List<String>.from(
+                [
+                    "build".to_string(),
+                    ".".to_string(),
+                    "--workspace".to_string(),
+                    "--exclude".to_string(),
+                    "solo".to_string(),
+                ],
+            ),
+        )
+        checker.check(
+            exclude_outside.code == Option.Some(2) && err27(&exclude_outside).contains("not one"),
+            format(
+                "`--exclude` outside a workspace: exit {}, {:?}",
+                code27(exclude_outside.code),
+                head_text(err27(&exclude_outside).as_str(), 300),
+            ).as_str(),
+        )
+    }
+
+    {
+        let ws = fixture("virtual-check", "")
+        let rejected = carrot_in(&ws, &List<String>.from(["check".to_string(), ".".to_string()]))
+        checker.check(
+            rejected.code == Option.Some(1)
+                && err27(&rejected).contains("not a package")
+                && err27(&rejected).contains("-p"),
+            format(
+                "`check` of a virtual root: exit {}, {:?}",
+                code27(rejected.code),
+                head_text(err27(&rejected).as_str(), 300),
+            ).as_str(),
+        )
+        let cli_dir = format("{}/apps/cli", ws)
+        let member = carrot_in(&cli_dir, &List<String>.from(["check".to_string(), ".".to_string()]))
+        checker.check(
+            member.code == Option.Some(0),
+            format(
+                "`check` of a member: exit {}, {:?}",
+                code27(member.code),
+                head_text(err27(&member).as_str(), 300),
+            ).as_str(),
+        )
+    }
+
+    {
+        let ws = fixture("inherit-missing", "")
+        let inherit_toml: str = embed("programs/ws_inherit_toml.txt")
+        write_text(format("{}/carrot.toml", ws).as_str(), inherit_toml)
+        let cli_dir = format("{}/apps/cli", ws)
+        let missing_license = carrot_in(&cli_dir, &List<String>.from(["check".to_string(), ".".to_string()]))
+        checker.check(
+            missing_license.code == Option.Some(1) && err27(&missing_license).contains("[workspace.package] license"),
+            format(
+                "an inherited license the root does not set: exit {}, {:?}",
+                code27(missing_license.code),
+                head_text(err27(&missing_license).as_str(), 300),
+            ).as_str(),
+        )
+        let tool_dir = format("{}/apps/tool", ws)
+        let migrate = carrot_in(
+            &tool_dir,
+            &List<String>.from(["fix".to_string(), ".".to_string(), "--migrate".to_string()]),
+        )
+        checker.check(
+            migrate.code == Option.Some(1) && err27(&migrate).contains("inherited"),
+            format(
+                "`fix --migrate` of an inherited edition: exit {}, {:?}",
+                code27(migrate.code),
+                head_text(err27(&migrate).as_str(), 300),
+            ).as_str(),
+        )
+    }
+
+    {
+        let remote = format("{}/remote-shout", work_path)
+        write_text(format("{}/carrot.toml", remote).as_str(), "[package]\nname = \"shout\"\nversion = \"0.1.0\"\n")
+        let mut shout_text = String.from("fn value(): i32 ")
+        shout_text.push('{')
+        shout_text.push_str("\n    7\n")
+        shout_text.push('}')
+        shout_text.push_str("\n")
+        write_text(format("{}/src/shout.ct", remote).as_str(), shout_text.as_str())
+        git_run(&remote, &List<String>.from(["init".to_string()]))
+        git_run(&remote, &List<String>.from(["add".to_string(), ".".to_string()]))
+        git_run(&remote, &List<String>.from(["commit".to_string(), "-m".to_string(), "shout".to_string()]))
+        git_run(&remote, &List<String>.from(["tag".to_string(), "v1".to_string()]))
+        let url = format("file://{}", remote.replace("\\", "/"))
+        let ws = fixture("lockfile", url.as_str())
+        write_text(
+            format("{}/apps/cli/src/main.ct", ws).as_str(),
+            "use kit.greeting\nuse shout.value\n\nfn main() {{\n    println(greeting().to_string())\n    println(value().to_string())\n}}\n",
+        )
+        let locked_build = carrot_in(
+            &ws,
+            &List<String>.from(["build".to_string(), ".".to_string(), "-p".to_string(), "cli".to_string()]),
+        )
+        checker.check(
+            locked_build.code == Option.Some(0),
+            format(
+                "a workspace with a git dependency did not build: {}",
+                head_text(err27(&locked_build).as_str(), 400),
+            ).as_str(),
+        )
+        let has_workspace_lock = is_file(format("{}/carrot.lock", ws).as_str())
+        checker.check(has_workspace_lock, "the workspace lockfile is not beside the root manifest")
+        if !has_workspace_lock {
+            eprintln("workspace package build failed: {}", err27(&locked_build))
+            process.exit(1)
+        }
+        checker.check(!is_file(format("{}/apps/cli/carrot.lock", ws).as_str()), "a member wrote its own lockfile")
+        let lock_text = read_text(format("{}/carrot.lock", ws).as_str())
+        checker.check(
+            count_occurrences(lock_text.as_str(), "name = \"shout\"") == 1,
+            "the lockfile does not record the git dependency",
+        )
+        let cli_dir = format("{}/apps/cli", ws)
+        let still_locked = carrot_in(
+            &cli_dir,
+            &List<String>.from(["build".to_string(), ".".to_string(), "--locked".to_string()]),
+        )
+        checker.check(
+            still_locked.code == Option.Some(0),
+            format(
+                "`build --locked` from a member after a build: {:?}",
+                head_text(err27(&still_locked).as_str(), 300),
+            ).as_str(),
+        )
+        let vendored = carrot_in(&ws, &List<String>.from(["vendor".to_string(), ".".to_string()]))
+        checker.check(
+            vendored.code == Option.Some(0),
+            format(
+                "`vendor` of a workspace with a git dependency failed: {:?}",
+                head_text(err27(&vendored).as_str(), 300),
+            ).as_str(),
+        )
+        checker.check(
+            is_file(format("{}/vendor/shout/src/shout.ct", ws).as_str()),
+            "workspace vendor did not copy the git package",
+        )
+        remove_tree27(remote.as_str())
+        let git_cache = format("{}/home/git", work_path)
+        if is_dir(git_cache.as_str()) {
+            remove_tree27(git_cache.as_str())
+        }
+        let offline_workspace = carrot_in(
+            &ws,
+            &List<String>.from(
+                [
+                    "run".to_string(),
+                    ".".to_string(),
+                    "-p".to_string(),
+                    "cli".to_string(),
+                    "--locked".to_string(),
+                    "--offline".to_string(),
+                ],
+            ),
+        )
+        let offline_out = out27(&offline_workspace)
+        checker.check(
+            offline_workspace.code == Option.Some(0) && offline_out.as_str() == "42\n7\n",
+            format(
+                "selected workspace member did not run offline from vendor: {:?} {:?}",
+                offline_out,
+                head_text(err27(&offline_workspace).as_str(), 400),
+            ).as_str(),
+        )
+        checker.check(
+            is_file(format("{}/carrot.lock", ws).as_str()) && !is_file(format("{}/apps/cli/carrot.lock", ws).as_str()),
+            "the offline selected-member build did not keep the one workspace lockfile at the root",
+        )
+        let _ = fs.remove_file(format("{}/carrot.lock", ws).as_str())
+        let no_lock = carrot_in(
+            &ws,
+            &List<String>.from(
+                ["build".to_string(), ".".to_string(), "-p".to_string(), "cli".to_string(), "--locked".to_string()],
+            ),
+        )
+        checker.check(
+            no_lock.code == Option.Some(1) && !is_file(format("{}/carrot.lock", ws).as_str()),
+            format("`--locked` without a lockfile must fail and write nothing: exit {}", code27(no_lock.code)).as_str(),
+        )
+    }
+
+    println("Checked workspaces ({} checks)", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+/// Removes a tree, including read-only Git objects on Windows (the Python check's `remove_tree`).
+fn remove_tree27(path: str) {
+    match fs.walk(path) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let full = join_path(path, entry.replace("\\", "/").as_str())
+                if is_file(full.as_str()) {
+                    let _ = set_permissions(full.as_str(), 0o644)
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    let _ = fs.remove_dir_all(path)
+}
+
+fn count_occurrences(text: str, needle: str): i64 {
+    let mut count: i64 = 0
+    let mut from: usize = 0
+    loop {
+        if from >= text.len() {
+            break
+        }
+        let slice = text.get(from, text.len()).unwrap().to_string()
+        match slice.find_str(needle) {
+            Option.Some(off) => {
+                count = count + 1
+                from = from + off + needle.len()
+            }
+            Option.None => break,
+        }
+    }
+    count
+}

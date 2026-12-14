@@ -1,0 +1,26 @@
+--- a/src/deep/inner.ct
++++ b/src/deep/inner.ct
+@@ -1,2 +1,3 @@
+-fn  main( ){let x=1
++fn main() {
++    let x = 1
+ }
+--- a/src/main.ct
++++ b/src/main.ct
+@@ -1,5 +1,7 @@
+-use shapes
+-use json
+ use io
+ 
++use json
++
++use shapes
++
+ fn main() {}
+--- a/src/shapes.ct
++++ b/src/shapes.ct
+@@ -1,2 +1,3 @@
+-fn  main( ){let x=1
++fn main() {
++    let x = 1
+ }

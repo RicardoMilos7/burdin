@@ -14,7 +14,7 @@ one-line cases with an `.expected` golden. The behavior that needs a connection 
 `tests/s3_http/client`, which starts a scripted server in the same process (a `TcpListener` on `127.0.0.1:0`, one task per
 connection) and so touches no network outside the machine. The `https` behavior (HC17) is pinned by
 `tests/s3_http/tls`, whose scripted server also speaks TLS (`tls.TlsStream.accept` with the test certificates). No test
-reaches a real server on the Internet. `tests/check_http.py` runs all three.
+reaches a real server on the Internet. `carrot_test_driver check_http` runs all three.
 
 ## What is not here
 
@@ -278,7 +278,7 @@ The rules:
 Not verified on macOS and Windows: the TLS tests run in CI after the job installs OpenSSL (`spec/tls.md`, TLS7), but only
 Linux with OpenSSL 3.5 has been run by hand.
 
-Tests: `tests/s3_http/tls`, a scripted server that speaks TLS with the certificates of `tests/tls/regenerate.py`:
+Tests: `tests/s3_http/tls`, a scripted server that speaks TLS with the certificates of `carrot_test_driver regen_tls`:
 `get`, `post`, `bodies`, `keep-alive`, `pool keys`, `redirects`, `unknown authority`, `wrong host`, `expired`, `skip verify`,
 `trust`, `truncated`, `handshake timeout`, `plain port`, and `retries`; and the scheme message in
 `tests/http/url/basic.txt`, `tests/http/join/references.txt`, and `tests/http/request/wire.txt`.

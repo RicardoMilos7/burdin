@@ -1,6 +1,6 @@
 # `carrot doc` fixtures
 
-`tests/check_doc.py` documents these inputs and compares the result with the files under `expect/`.
+`carrot_test_driver check_doc` documents these inputs and compares the result with the files under `expect/`.
 
 | Path | What it covers |
 | --- | --- |
@@ -10,4 +10,4 @@
 | `safety/escape.ct` | Markup and `javascript:` addresses in a doc comment stay text. |
 | `errors/type_error.ct` | A package that does not compile is not documented. |
 
-After a deliberate change to the output, run `python3 tests/check_doc.py --update` and review the diff of `expect/`.
+After a deliberate change to the output, run `target/carrot_test_driver check_doc --update` and review the diff of `expect/`.

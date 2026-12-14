@@ -180,10 +180,10 @@ interrupted run is never treated as fresh.
 
 The cache logic the conformance suite cannot observe in one run (content keys, a changed or deleted input or output,
 the profile, a missing declared input, the merge and its conflict, and a directory input's recursive hash) is covered
-by unit tests in `crates/carrot_driver/src/build.rs` and black-box by `tests/check_build_scripts.py` (rerun and reuse,
+by unit tests in `crates/carrot_driver/src/build.rs` and black-box by `carrot_test_driver check_build_scripts` (rerun and reuse,
 touching, a directory input, `--emit-deps`, and the `bindgen` command line). The driver/CLI suite
 `crates/carrot_driver/tests/build_scripts.rs` drives the `carrot` binary over fixture packages and covers the success
 path and every failure path with its code and exit status, the stdout/stderr split, the documented arguments and
 environment, every rerun rule, and the dependency grant (including `carrot test -p`, where the selected package is the
 entry and its own script is trusted); `cargo test --workspace` runs it. The generator itself is covered by
-`tests/check_bindgen.py` (`spec/bindgen.md`).
+`carrot_test_driver check_bindgen` (`spec/bindgen.md`).

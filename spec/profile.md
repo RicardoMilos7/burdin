@@ -5,7 +5,7 @@
 symbolizes the captured stacks, and writes a report (interactive SVG flame graph, folded stacks, speedscope JSON,
 or pprof protobuf) along with a text summary of the hottest functions.
 
-The tests are `tests/check_profile.py` and the unit tests in `crates/carrot_driver/src/cpu_profile.rs`.
+The tests are `carrot_test_driver check_profile` and the unit tests in `crates/carrot_driver/src/cpu_profile.rs`.
 
 ## PF1. Command line
 
@@ -91,7 +91,7 @@ text dump), symbolizes Carrot symbols, and emits the requested `--format` and te
 
 ## Tests
 
-`tests/check_profile.py` runs fixture programs and checks:
+`carrot_test_driver check_profile` runs fixture programs and checks:
 
 | Check | Covers |
 | --- | --- |

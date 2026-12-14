@@ -1,0 +1,3060 @@
+use std.atomic.AtomicUsize
+use std.channel.Channel
+use std.fs
+use std.process
+use std.thread
+use std.thread.Thread
+
+// Driver checks, batch (issue #1446): check (`carrot check`, CK1-CK14).
+
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    is_file,
+    platform_name,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    write_text,
+}
+use jsonvalue.{Json, JsonMember, parse_json}
+use pkgcheck.copy_all
+
+fn is_bool61(value: &Json, expected: bool): bool {
+    match *value {
+        Json.Bool(b) => b == expected,
+        _ => false,
+    }
+}
+
+fn is_null61(value: &Json): bool {
+    match *value {
+        Json.Null => true,
+        _ => false,
+    }
+}
+
+fn jget61(value: &Json, key: str): Json {
+    match value.get(key) {
+        Option.Some(v) => v,
+        Option.None => Json.Null,
+    }
+}
+
+fn jstr61(value: &Json, key: str): String {
+    match jget61(value, key).as_str() {
+        Option.Some(s) => s,
+        Option.None => String.new(),
+    }
+}
+
+fn jmembers61(value: &Json): List<JsonMember> {
+    match *value {
+        Json.Obj(members) => members.clone(),
+        _ => List<JsonMember>.new(),
+    }
+}
+
+fn is_integer_text61(text: str): bool {
+    let digits = if text.starts_with("-") { text.get(1, text.len()).unwrap().to_string() } else { text.to_string() }
+    if digits.len() == 0 {
+        return false
+    }
+    for b in digits.bytes() {
+        if b < 48 || b > 57 {
+            return false
+        }
+    }
+    true
+}
+
+fn py_type_name61(value: &Json): String {
+    match *value {
+        Json.Obj(_) => "dict".to_string(),
+        Json.Arr(_) => "list".to_string(),
+        Json.Str(_) => "str".to_string(),
+        Json.Bool(_) => "bool".to_string(),
+        Json.Null => "NoneType".to_string(),
+        Json.Num(raw) => {
+            if is_integer_text61(raw.as_str()) {
+                "int".to_string()
+            } else {
+                "float".to_string()
+            }
+        }
+    }
+}
+
+fn normalize_num61(text: str): String {
+    let mut t = text.to_string()
+    let mut negative = false
+    if t.starts_with("-") {
+        negative = true
+        let stripped = t.get(1, t.len()).unwrap().to_string()
+        t = stripped
+    }
+    // Split integer and fraction parts.
+    let mut int_part = t.clone()
+    let mut frac_part = String.new()
+    match t.find('.') {
+        Option.Some(at) => {
+            int_part = t.get(0, at).unwrap().to_string()
+            frac_part = t.get(at + 1, t.len()).unwrap().to_string()
+        }
+        Option.None => {}
+    }
+    let mut start: usize = 0
+    while start < int_part.len() && int_part.as_bytes()[start] == 48 {
+        start = start + 1
+    }
+    let int_clean = if start >= int_part.len() {
+        "0".to_string()
+    } else {
+        int_part.get(start, int_part.len()).unwrap().to_string()
+    }
+    let mut frac_end = frac_part.len()
+    while frac_end > 0 && frac_part.as_bytes()[frac_end - 1] == 48 {
+        frac_end = frac_end - 1
+    }
+    let frac_clean = frac_part.get(0, frac_end).unwrap().to_string()
+    let sign = if negative && (int_clean.as_str() != "0" || frac_clean.len() > 0) { "-" } else { "" }
+    format("{}{}.{}", sign, int_clean, frac_clean)
+}
+
+fn json_eq61(a: &Json, b: &Json): bool {
+    match *a {
+        Json.Null => is_null61(b),
+        Json.Bool(x) => is_bool61(b, x),
+        Json.Str(x) => {
+            match b.as_str() {
+                Option.Some(y) => x.as_str() == y.as_str(),
+                Option.None => false,
+            }
+        }
+        Json.Num(x) => {
+            match *b {
+                Json.Num(y) => {
+                    if is_integer_text61(x.as_str()) != is_integer_text61(y.as_str()) {
+                        false
+                    } else {
+                        normalize_num61(x.as_str()).as_str() == normalize_num61(y.as_str()).as_str()
+                    }
+                }
+                _ => false,
+            }
+        }
+        Json.Arr(xs) => {
+            match *b {
+                Json.Arr(ys) => {
+                    if xs.len() != ys.len() {
+                        return false
+                    }
+                    let mut i: usize = 0
+                    while i < xs.len() {
+                        if !json_eq61(&xs[i], &ys[i]) {
+                            return false
+                        }
+                        i = i + 1
+                    }
+                    true
+                }
+                _ => false,
+            }
+        }
+        Json.Obj(xs) => {
+            match *b {
+                Json.Obj(ys) => {
+                    if xs.len() != ys.len() {
+                        return false
+                    }
+                    for member in xs.iter() {
+                        let mut present = false
+                        let mut other = Json.Null
+                        for ym in ys.iter() {
+                            if ym.key.as_str() == member.key.as_str() {
+                                present = true
+                                other = ym.value.clone()
+                            }
+                        }
+                        if !present {
+                            return false
+                        }
+                        if !json_eq61(&member.value, &other) {
+                            return false
+                        }
+                    }
+                    true
+                }
+                _ => false,
+            }
+        }
+    }
+}
+
+fn type_matches61(value: &Json, name: str): bool {
+    match *value {
+        Json.Obj(_) => name.as_str() == "object",
+        Json.Arr(_) => name.as_str() == "array",
+        Json.Str(_) => name.as_str() == "string",
+        Json.Bool(_) => name.as_str() == "boolean",
+        Json.Null => name.as_str() == "null",
+        Json.Num(raw) => (name.as_str() == "integer" && is_integer_text61(raw.as_str())) || name.as_str() == "number",
+    }
+}
+
+fn pattern_match61(pattern: str, value: str): bool {
+    // The schemas use three patterns; implement exactly those shapes.
+    if pattern.as_str() == "^[EL][0-9]{{4}}$" {
+        let bytes = value.as_bytes()
+        if bytes.len() != 5 {
+            return false
+        }
+        return (bytes[0] == 69 || bytes[0] == 76)
+            && bytes[1] >= 48
+            && bytes[1] <= 57
+            && bytes[2] >= 48
+            && bytes[2] <= 57
+            && bytes[3] >= 48
+            && bytes[3] <= 57
+            && bytes[4] >= 48
+            && bytes[4] <= 57
+    }
+    if pattern.as_str() == "^https://" {
+        return value.starts_with("https://")
+    }
+    if pattern.as_str() == "^https://[^ ]+/(errors/E|lints/L)[0-9]{{4}}$" {
+        if !value.starts_with("https://") {
+            return false
+        }
+        let rest = value.get("https://".len(), value.len()).unwrap().to_string()
+        if rest.contains(" ") {
+            return false
+        }
+        for marker in ["/errors/E", "/lints/L"] {
+            match rest.rfind_str(marker) {
+                Option.Some(at) => {
+                    let tail = rest.get(at + marker.len(), rest.len()).unwrap().to_string()
+                    if tail.len() == 4 {
+                        let mut ok = true
+                        for b in tail.bytes() {
+                            if b < 48 || b > 57 {
+                                ok = false
+                            }
+                        }
+                        if ok {
+                            return true
+                        }
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        return false
+    }
+    value.contains(pattern.as_str())
+}
+
+fn resolve_ref61(root: &Json, reference: str): Json {
+    if !reference.starts_with("#/") {
+        return Json.Null
+    }
+    let mut node: Json = (*root).clone()
+    let path = reference.get(2, reference.len()).unwrap().to_string()
+    for part in path.split("/") {
+        node = jget61(&node, part.as_str())
+    }
+    node
+}
+
+fn show_json61(value: &Json): String {
+    match *value {
+        Json.Null => "null".to_string(),
+        Json.Bool(b) => format("{}", b),
+        Json.Num(n) => n.clone(),
+        Json.Str(s) => json_escape61(s.as_str()),
+        Json.Arr(items) => {
+            let mut parts = List<String>.new()
+            for item in items.iter() {
+                parts.push(show_json61(&item))
+            }
+            format("[{}]", parts.join(","))
+        }
+        Json.Obj(members) => {
+            let mut parts = List<String>.new()
+            for member in members.iter() {
+                parts.push(format("{}:{}", json_escape61(member.key.as_str()), show_json61(&member.value)))
+            }
+            format("{{{}}}", parts.join(","))
+        }
+    }
+}
+
+fn json_escape61(text: str): String {
+    let mut out = String.new()
+    out.push('"')
+    for c in text.chars() {
+        if c == '"' {
+            out.push('\\')
+            out.push('"')
+        } else if c == '\\' {
+            out.push('\\')
+            out.push('\\')
+        } else if c == '\n' {
+            out.push('\\')
+            out.push('n')
+        } else if c == '\r' {
+            out.push('\\')
+            out.push('r')
+        } else if c == '\t' {
+            out.push('\\')
+            out.push('t')
+        } else if (c as u32) < 32 {
+            out.push_str(format("\\u{:04x}", c as u32).as_str())
+        } else {
+            out.push(c)
+        }
+    }
+    out.push('"')
+    out
+}
+
+fn schema_keywords61(): List<String> {
+    List<String>.from([
+        "$ref".to_string(),
+        "type".to_string(),
+        "const".to_string(),
+        "enum".to_string(),
+        "required".to_string(),
+        "properties".to_string(),
+        "additionalProperties".to_string(),
+        "items".to_string(),
+        "minItems".to_string(),
+        "minLength".to_string(),
+        "minimum".to_string(),
+        "pattern".to_string(),
+        "oneOf".to_string(),
+        "$schema".to_string(),
+        "$id".to_string(),
+        "title".to_string(),
+        "description".to_string(),
+        "$comment".to_string(),
+        "$defs".to_string(),
+    ])
+}
+
+fn validate_rec61(value: &Json, schema: &Json, root: &Json, path: str, problems: &mut List<String>) {
+    let members = jmembers61(schema)
+    let mut unknown = List<String>.new()
+    for member in members.iter() {
+        if !schema_keywords61().contains(&member.key) {
+            unknown.push(member.key.clone())
+        }
+    }
+    if !unknown.is_empty() {
+        unknown.sort()
+        problems.push(format("{}: unsupported schema keywords {:?}", path, unknown))
+        return
+    }
+    match schema.get("$ref") {
+        Option.Some(reference) => {
+            match reference.as_str() {
+                Option.Some(ref_text) => {
+                    let target = resolve_ref61(root, ref_text.as_str())
+                    validate_rec61(value, &target, root, path, problems)
+                }
+                Option.None => {}
+            }
+        }
+        Option.None => {}
+    }
+    match schema.get("type") {
+        Option.Some(type_value) => {
+            let mut names = List<String>.new()
+            match type_value.as_list() {
+                Option.Some(items) => {
+                    for item in items.iter() {
+                        match item.as_str() {
+                            Option.Some(text) => names.push(text),
+                            Option.None => {}
+                        }
+                    }
+                }
+                Option.None => {
+                    match type_value.as_str() {
+                        Option.Some(text) => names.push(text),
+                        Option.None => {}
+                    }
+                }
+            }
+            let mut any_match = false
+            for name in names.iter() {
+                if type_matches61(value, name.as_str()) {
+                    any_match = true
+                }
+            }
+            if !any_match {
+                problems.push(format("{}: expected {}, found {}", path, names.join(" or "), py_type_name61(value)))
+                return
+            }
+        }
+        Option.None => {}
+    }
+    match schema.get("const") {
+        Option.Some(const_value) => {
+            if !json_eq61(value, &const_value) {
+                problems.push(format("{}: expected {}, found {}", path, show_json61(&const_value), show_json61(value)))
+            }
+        }
+        Option.None => {}
+    }
+    match schema.get("enum") {
+        Option.Some(enum_value) => {
+            let mut found_enum = false
+            match enum_value.as_list() {
+                Option.Some(items) => {
+                    for item in items.iter() {
+                        if json_eq61(value, &item) {
+                            found_enum = true
+                        }
+                    }
+                }
+                Option.None => {}
+            }
+            if !found_enum {
+                problems.push(format("{}: {} is not one of {}", path, show_json61(value), show_json61(&enum_value)))
+            }
+        }
+        Option.None => {}
+    }
+    match *value {
+        Json.Str(text) => {
+            match schema.get("minLength") {
+                Option.Some(min_value) => {
+                    match min_value.as_int() {
+                        Option.Some(min_len) => {
+                            let mut char_count: i64 = 0
+                            for b in text.bytes() {
+                                if (b & 192) != 128 {
+                                    char_count = char_count + 1
+                                }
+                            }
+                            if char_count < min_len {
+                                problems.push(format("{}: shorter than {}", path, min_len))
+                            }
+                        }
+                        Option.None => {}
+                    }
+                }
+                Option.None => {}
+            }
+            match schema.get("pattern") {
+                Option.Some(pattern_value) => {
+                    match pattern_value.as_str() {
+                        Option.Some(pattern) => {
+                            if !pattern_match61(pattern.as_str(), text.as_str()) {
+                                problems.push(format("{}: {:?} does not match {:?}", path, text.as_str(), pattern))
+                            }
+                        }
+                        Option.None => {}
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        Json.Num(_) => {
+            match schema.get("minimum") {
+                Option.Some(min_value) => {
+                    match (value.as_int(), min_value.as_int()) {
+                        (Option.Some(actual_i), Option.Some(min_i)) => {
+                            if actual_i < min_i {
+                                problems.push(format("{}: {} is below {}", path, actual_i, min_i))
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        Json.Obj(_) => {
+            match schema.get("required") {
+                Option.Some(required) => {
+                    match required.as_list() {
+                        Option.Some(items) => {
+                            for item in items.iter() {
+                                match item.as_str() {
+                                    Option.Some(name) => {
+                                        if value.get(name.as_str()).is_none() {
+                                            problems.push(format("{}: missing required property {:?}", path, name))
+                                        }
+                                    }
+                                    Option.None => {}
+                                }
+                            }
+                        }
+                        Option.None => {}
+                    }
+                }
+                Option.None => {}
+            }
+            let properties = jget61(schema, "properties")
+            let additional_false = match jget61(schema, "additionalProperties") {
+                Json.Bool(false) => true,
+                _ => false,
+            }
+            for member in jmembers61(value).iter() {
+                let prop_schema = properties.get(member.key.as_str())
+                match prop_schema {
+                    Option.Some(prop) => {
+                        validate_rec61(&member.value, &prop, root, format("{}.{}", path, member.key).as_str(), problems)
+                    }
+                    Option.None => {
+                        if additional_false {
+                            problems.push(format("{}: unexpected property {:?}", path, member.key))
+                        }
+                    }
+                }
+            }
+        }
+        Json.Arr(_) => {
+            match schema.get("minItems") {
+                Option.Some(min_value) => {
+                    match min_value.as_int() {
+                        Option.Some(min_len) => {
+                            match value.as_list() {
+                                Option.Some(items) => {
+                                    if (items.len() as i64) < min_len {
+                                        problems.push(format("{}: fewer than {} items", path, min_len))
+                                    }
+                                }
+                                Option.None => {}
+                            }
+                        }
+                        Option.None => {}
+                    }
+                }
+                Option.None => {}
+            }
+            match schema.get("items") {
+                Option.Some(item_schema) => {
+                    match value.as_list() {
+                        Option.Some(items) => {
+                            let mut index: usize = 0
+                            while index < items.len() {
+                                validate_rec61(
+                                    &items[index],
+                                    &item_schema,
+                                    root,
+                                    format("{}[{}]", path, index).as_str(),
+                                    problems,
+                                )
+                                index = index + 1
+                            }
+                        }
+                        Option.None => {}
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        _ => {}
+    }
+    match schema.get("oneOf") {
+        Option.Some(one_of) => {
+            match one_of.as_list() {
+                Option.Some(options) => {
+                    let mut attempts = List<List<String>>.new()
+                    let mut matches: i64 = 0
+                    for option in options.iter() {
+                        let mut attempt = List<String>.new()
+                        validate_rec61(value, &option, root, path, &mut attempt)
+                        if attempt.is_empty() {
+                            matches = matches + 1
+                        }
+                        attempts.push(attempt)
+                    }
+                    if matches == 0 {
+                        problems.push(format("{}: matches none of the oneOf alternatives; the closest says:", path))
+                        let mut best: List<String> = List<String>.new()
+                        let mut have_best = false
+                        for attempt in attempts.iter() {
+                            if !have_best || attempt.len() < best.len() {
+                                best = attempt.clone()
+                                have_best = true
+                            }
+                        }
+                        for line in best.iter() {
+                            problems.push(format("    {}", line))
+                        }
+                    } else if matches > 1 {
+                        problems.push(
+                            format("{}: matches {} of the oneOf alternatives, expected exactly 1", path, matches),
+                        )
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        Option.None => {}
+    }
+}
+
+fn validate61(value: &Json, schema: &Json): List<String> {
+    let mut problems = List<String>.new()
+    validate_rec61(value, schema, schema, "$", &mut problems)
+    problems
+}
+
+fn jset61(obj: &Json, key: str, value: Json): Json {
+    let mut members = List<JsonMember>.new()
+    let mut replaced = false
+    for member in jmembers61(obj).iter() {
+        if member.key.as_str() == key {
+            members.push(JsonMember { key: key.to_string(), value: value.clone() })
+            replaced = true
+        } else {
+            members.push(member.clone())
+        }
+    }
+    if !replaced {
+        members.push(JsonMember { key: key.to_string(), value: value })
+    }
+    Json.Obj(members)
+}
+
+fn jremove61(obj: &Json, key: str): Json {
+    let mut members = List<JsonMember>.new()
+    for member in jmembers61(obj).iter() {
+        if member.key.as_str() != key {
+            members.push(member.clone())
+        }
+    }
+    Json.Obj(members)
+}
+
+fn carrot_or_exit61(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("error: compiler driver not found. Build it first or set CARROT=/path/to/carrot")
+        process.exit(2)
+    }
+    carrot
+}
+
+fn out61(result: &ProcOut): String {
+    strip_cr(result.stdout.as_str())
+}
+
+fn err61(result: &ProcOut): String {
+    strip_cr(result.stderr.as_str())
+}
+
+fn merged61(result: &ProcOut): String {
+    format("{}{}", out61(result), err61(result))
+}
+
+fn code61(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn scrub61(root: str, output: str): String {
+    let check_dir = format("{}/tests/check", root)
+    let mut out = output.replace("\\", "/")
+    out = out.replace(format("{}/", check_dir).as_str(), "")
+    let resolved = match fs.canonicalize(check_dir.as_str()) {
+        Result.Ok(p) => p.replace("\\", "/"),
+        Result.Err(_) => check_dir,
+    }
+    out = out.replace(format("{}/", resolved).as_str(), "")
+    out
+}
+
+fn parse_diagnostic61(line: str): Option<(String, i64, String, String)> {
+    // `path:LINE:COL: severity[CODE]:` — severity/code captured for the caller.
+    for severity in ["error", "warning"] {
+        let marker = format(": {}[", severity)
+        match line.find_str(marker.as_str()) {
+            Option.Some(at) => {
+                let head = line.get(0, at).unwrap().to_string()
+                match head.rfind(':') {
+                    Option.Some(colon) => {
+                        let col_text = head.get(colon + 1, head.len()).unwrap().to_string()
+                        match head.get(0, colon).unwrap().rfind(':') {
+                            Option.Some(line_colon) => {
+                                let line_text = head.get(line_colon + 1, colon).unwrap().to_string()
+                                let path_part = head.get(0, line_colon).unwrap().to_string()
+                                let after = line.get(at + marker.len(), line.len()).unwrap().to_string()
+                                let code = after
+                                    .get(0, if after.len() >= 6 { 6 } else { after.len() })
+                                    .unwrap()
+                                    .to_string()
+                                if path_part.len() > 0
+                                    && is_digits61(line_text.as_str())
+                                    && is_digits61(col_text.as_str())
+                                    && code.len() == 6
+                                    && code.as_bytes()[5] == 93 {
+                                    let letters_ok =
+                                        code.as_bytes()[0] == 69
+                                        && code.as_bytes()[1] >= 48
+                                        && code.as_bytes()[1] <= 57
+                                        && code.as_bytes()[2] >= 48
+                                        && code.as_bytes()[2] <= 57
+                                        && code.as_bytes()[3] >= 48
+                                        && code.as_bytes()[3] <= 57
+                                        && code.as_bytes()[4] >= 48
+                                        && code.as_bytes()[4] <= 57
+                                    if letters_ok {
+                                        return Option.Some(
+                                            (
+                                                path_part,
+                                                parse_i64_61(line_text.as_str()),
+                                                severity.to_string(),
+                                                code.get(0, 5).unwrap().to_string(),
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                            Option.None => {}
+                        }
+                    }
+                    Option.None => {}
+                }
+            }
+            Option.None => {}
+        }
+    }
+    Option.None
+}
+
+fn is_digits61(text: str): bool {
+    if text.len() == 0 {
+        return false
+    }
+    for b in text.bytes() {
+        if b < 48 || b > 57 {
+            return false
+        }
+    }
+    true
+}
+
+fn parse_i64_61(text: str): i64 {
+    let mut value: i64 = 0
+    for b in text.bytes() {
+        value = value * 10 + (b as i64) - 48
+    }
+    value
+}
+
+fn diag_key61(path: str, line: i64, code: str): String {
+    format("{}:{}:{}", path, line, code)
+}
+
+fn diagnostics61(root: str, output: str, severity: str): List<String> {
+    let mut found = List<String>.new()
+    for line in text_lines(scrub61(root, output).as_str()).iter() {
+        match parse_diagnostic61(line.as_str()) {
+            Option.Some((path, line_no, sev, code)) => {
+                if sev.as_str() == severity {
+                    let key = diag_key61(path.as_str(), line_no, code.as_str())
+                    if !found.contains(&key) {
+                        found.push(key)
+                    }
+                }
+            }
+            Option.None => {}
+        }
+    }
+    found.sort()
+    found
+}
+
+fn tail_trim61(text: &String, start: usize): String {
+    text.get(start, text.len()).unwrap().trim_start().to_string()
+}
+
+fn slice_from61(text: &String, start: usize): String {
+    text.get(start, text.len()).unwrap().to_string()
+}
+
+fn splitlines61(text: str): List<String> {
+    let clean = strip_cr(text)
+    let mut lines = text_lines(clean.as_str())
+    if !lines.is_empty() && lines[lines.len() - 1].len() == 0 {
+        let _ = lines.pop()
+    }
+    lines
+}
+
+fn markers61(check_dir: str, path: str): List<String> {
+    let relative = path.get(check_dir.len() + 1, path.len()).unwrap().replace("\\", "/")
+    let mut found = List<String>.new()
+    let mut number: i64 = 0
+    for line in text_lines(read_text(path).as_str()).iter() {
+        number = number + 1
+        let mut from: usize = 0
+        loop {
+            match line.get(from, line.len()).unwrap().find_str("//~ ") {
+                Option.Some(off) => {
+                    let mut offset: usize = from + off + 4
+                    loop {
+                        let bytes = line.as_bytes()
+                        if offset + 5 > bytes.len() {
+                            break
+                        }
+                        if !(
+                            bytes[offset] == 69
+                                && bytes[offset + 1] >= 48
+                                && bytes[offset + 1] <= 57
+                                && bytes[offset + 2] >= 48
+                                && bytes[offset + 2] <= 57
+                                && bytes[offset + 3] >= 48
+                                && bytes[offset + 3] <= 57
+                                && bytes[offset + 4] >= 48
+                                && bytes[offset + 4] <= 57
+                        ) {
+                            break
+                        }
+                        let code = line.get(offset, offset + 5).unwrap().to_string()
+                        let key = diag_key61(relative.as_str(), number, code.as_str())
+                        if !found.contains(&key) {
+                            found.push(key)
+                        }
+                        offset = offset + 5
+                        while offset < bytes.len() && bytes[offset] == 32 {
+                            offset = offset + 1
+                        }
+                    }
+                    from = offset
+                }
+                Option.None => break,
+            }
+        }
+    }
+    found.sort()
+    found
+}
+
+struct Directives61 {
+    args_values: List<String>,
+    exit_value: String,
+    stderr_value: String,
+    has_stderr: bool,
+}
+
+fn directives61(path: str): Directives61 {
+    let mut result = Directives61 {
+        args_values: List<String>.new(),
+        exit_value: String.new(),
+        stderr_value: String.new(),
+        has_stderr: false,
+    }
+    for line in text_lines(read_text(path).as_str()).iter() {
+        if line.starts_with("//% ") {
+            let rest = line.get(4, line.len()).unwrap().to_string()
+            match rest.find(':') {
+                Option.Some(colon) => {
+                    let key = rest.get(0, colon).unwrap().to_string()
+                    let value_head = slice_from61(&rest, colon + 1)
+                    let value = if value_head.starts_with(" ") { slice_from61(&value_head, 1) } else { value_head }
+                    let mut key_ok = key.len() > 0
+                    for b in key.bytes() {
+                        if !(b >= 97 && b <= 122) {
+                            key_ok = false
+                        }
+                    }
+                    if key_ok {
+                        if key.as_str() == "args" {
+                            result.args_values.push(value.clone())
+                        } else if key.as_str() == "exit" {
+                            result.exit_value = value.clone()
+                        } else if key.as_str() == "stderr" {
+                            result.stderr_value = value
+                            result.has_stderr = true
+                        }
+                    }
+                }
+                Option.None => {}
+            }
+        }
+    }
+    result
+}
+
+fn driver61(carrot: str, command: str, args: &List<String>, cwd: str, envs: &List<String>): (String, i64) {
+    let mut full = List<String>.from([command.to_string()])
+    for a in args.iter() {
+        full.push(a.clone())
+    }
+    let result = run_command(carrot, &full, cwd, envs, "", 1800)
+    let code = match result.code {
+        Option.Some(c) => c as i64,
+        Option.None => -1,
+    }
+    (strip_cr(merged61(&result).as_str()), code)
+}
+
+fn compare_golden61(checker: &mut Checker, root: str, bless: bool, name: str, output: str) {
+    let golden = format("{}/tests/check/golden/{}.txt", root, name)
+    let scrubbed = scrub61(root, output)
+    if bless {
+        let _ = fs.create_dir_all(format("{}/tests/check/golden", root).as_str())
+        write_text(golden.as_str(), scrubbed.as_str())
+        return
+    }
+    checker.bump()
+    if !is_file(golden.as_str()) {
+        checker.problems.push(format("{}: no golden file tests/check/golden/{}.txt (run --bless)", name, name))
+    } else {
+        checker.bump()
+        if read_text(golden.as_str()).as_str() != scrubbed.as_str() {
+            checker.problems.push(
+                format(
+                    "{}: the output differs from its golden file:\n--- got\n{}--- want\n{}",
+                    name,
+                    scrubbed,
+                    read_text(golden.as_str()),
+                ),
+            )
+        }
+    }
+}
+
+fn check_fixture61(
+    checker: &mut Checker,
+    root: str,
+    bless: bool,
+    carrot: str,
+    common: &List<String>,
+    target: str,
+    args: &List<String>,
+    want_exit: i64,
+    want_markers: &List<String>,
+    want_text: str,
+    name: str,
+): String {
+    let check_dir = format("{}/tests/check", root)
+    let mut full_args = List<String>.new()
+    for a in common.iter() {
+        full_args.push(a.clone())
+    }
+    for a in args.iter() {
+        full_args.push(a.clone())
+    }
+    let rel_target = target.get(check_dir.len() + 1, target.len()).unwrap().replace("\\", "/")
+    full_args.push(rel_target)
+    let (output, status) = driver61(carrot, "check", &full_args, check_dir.as_str(), &List<String>.new())
+    checker.bump()
+    if status != want_exit {
+        checker.problems.push(format("{}: exit status {}, expected {}\n{}", name, status, want_exit, output))
+    }
+    let got = diagnostics61(root, output.as_str(), "error")
+    checker.bump()
+    if !same_list61(&got, want_markers) {
+        checker.problems.push(
+            format(
+                "{}: diagnostics differ from the //~ markers\n  expected: {:?}\n  actual:   {:?}",
+                name,
+                want_markers,
+                got,
+            ),
+        )
+    }
+    if want_text.len() > 0 {
+        checker.bump()
+        if !scrub61(root, output.as_str()).contains(want_text) {
+            checker.problems.push(format("{}: the output does not contain: {}", name, want_text))
+        }
+    }
+    if want_exit == 1 {
+        compare_golden61(checker, root, bless, name, output.as_str())
+    }
+    output
+}
+
+struct ConfCase61 : Clone {
+    root_file: String,
+    kind: String,
+    target: String,
+    rel: String,
+    markers: List<String>,
+    skip_platforms: List<String>,
+    release_only: bool,
+}
+
+fn has_directive61(directives: &List<String>, name: str): bool {
+    for d in directives.iter() {
+        if d.as_str() == name
+            || d.starts_with(format("{} ", name).as_str())
+            || d.starts_with(format("{}:", name).as_str()) {
+            return true
+        }
+    }
+    false
+}
+
+fn directive_values61(directives: &List<String>, name: str): List<String> {
+    let mut values = List<String>.new()
+    for d in directives.iter() {
+        if d.starts_with(format("{}:", name).as_str()) {
+            let value_head = slice_from61(&d, name.len() + 1)
+            let value = if value_head.starts_with(" ") { slice_from61(&value_head, 1) } else { value_head }
+            values.push(value)
+        }
+    }
+    values
+}
+
+fn kind_of61(directives: &List<String>): String {
+    if has_directive61(directives, "undecided") {
+        return "undecided".to_string()
+    }
+    for kind in [
+        "run-abort",
+        "run",
+        "test-compile-fail",
+        "compile-fail",
+        "carrot-test",
+        "bench-compile-fail",
+        "carrot-bench",
+    ] {
+        if has_directive61(directives, kind) {
+            return kind.to_string()
+        }
+    }
+    "unknown".to_string()
+}
+
+fn target_of61(root_file: str, tests_dir: str): String {
+    let mut directory = match root_file.rfind('/') {
+        Option.Some(at) => root_file.get(0, at).unwrap().to_string(),
+        Option.None => String.new(),
+    }
+    loop {
+        if directory.as_str() == tests_dir {
+            return root_file.to_string()
+        }
+        let parent = match directory.rfind('/') {
+            Option.Some(at) => {
+                if at == 0 {
+                    "/".to_string()
+                } else {
+                    directory.get(0, at).unwrap().to_string()
+                }
+            }
+            Option.None => directory.clone(),
+        }
+        if parent.as_str() == directory.as_str() {
+            return root_file.to_string()
+        }
+        if is_file(format("{}/carrot.toml", directory).as_str()) {
+            return directory.clone()
+        }
+        directory = parent
+    }
+}
+
+fn expected_markers61(lines: &List<String>): List<(i64, String)> {
+    let mut found = List<(i64, String)>.new()
+    let mut number: i64 = 0
+    for line in lines.iter() {
+        number = number + 1
+        let mut from: usize = 0
+        loop {
+            match line.get(from, line.len()).unwrap().find_str("//~ ") {
+                Option.Some(off) => {
+                    let mut offset: usize = from + off + 4
+                    loop {
+                        let bytes = line.as_bytes()
+                        if offset + 5 > bytes.len() {
+                            break
+                        }
+                        if !(
+                            bytes[offset] == 69
+                                && bytes[offset + 1] >= 48
+                                && bytes[offset + 1] <= 57
+                                && bytes[offset + 2] >= 48
+                                && bytes[offset + 2] <= 57
+                                && bytes[offset + 3] >= 48
+                                && bytes[offset + 3] <= 57
+                                && bytes[offset + 4] >= 48
+                                && bytes[offset + 4] <= 57
+                        ) {
+                            break
+                        }
+                        found.push((number, line.get(offset, offset + 5).unwrap().to_string()))
+                        offset = offset + 5
+                        while offset < bytes.len() && bytes[offset] == 32 {
+                            offset = offset + 1
+                        }
+                    }
+                    from = offset
+                }
+                Option.None => break,
+            }
+        }
+    }
+    found
+}
+
+fn conformance_cases61(root: str): List<ConfCase61> {
+    let tests_dir = format("{}/tests", root)
+    let mut paths = List<String>.new()
+    match fs.walk(tests_dir.as_str()) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                if entry.ends_with(".ct") {
+                    paths.push(entry.replace("\\", "/"))
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    let mut full_paths = List<String>.new()
+    for rel in paths.iter() {
+        full_paths.push(format("{}/{}", tests_dir, rel))
+    }
+    full_paths.sort()
+    let mut cases = List<ConfCase61>.new()
+    for full in full_paths.iter() {
+        let lines = text_lines(read_text(full.as_str()).as_str())
+        let mut directives = List<String>.new()
+        let mut has_marker = false
+        for line in lines.iter() {
+            if line.starts_with("//@ ") {
+                has_marker = true
+            }
+        }
+        if !has_marker {
+            continue
+        }
+        for line in lines.iter() {
+            if line.starts_with("//@ ") {
+                directives.push(line.get(4, line.len()).unwrap().trim().to_string())
+            }
+        }
+        let kind = kind_of61(&directives)
+        if kind.as_str() == "undecided" || kind.as_str() == "unknown" {
+            continue
+        }
+        let mut platform_skip = false
+        let skip_values = directive_values61(&directives, "skip-platform")
+        for raw_value in skip_values.iter() {
+            for token in raw_value.split(" ") {
+                if token.as_str() == platform61().as_str() {
+                    platform_skip = true
+                }
+            }
+        }
+        if platform_skip {
+            continue
+        }
+        cases.push(ConfCase61 {
+            root_file: full.clone(),
+            kind: kind,
+            target: target_of61(full.as_str(), tests_dir.as_str()),
+            rel: full.get(tests_dir.len() + 1, full.len()).unwrap().to_string(),
+            markers: expected_marker_keys61(&lines),
+            skip_platforms: directive_values61(&directives, "skip-platform"),
+            release_only: has_directive61(&directives, "release-only"),
+        })
+    }
+    cases
+}
+
+fn platform61(): String {
+    platform_name()
+}
+
+struct ConfWork61 {
+    cases: List<ConfCase61>,
+    counter: AtomicUsize,
+}
+
+fn elapsed_masked61(output: str): String {
+    let mut out = String.new()
+    let mut from: usize = 0
+    loop {
+        match output.get(from, output.len()).unwrap().find_str("\"elapsed_ms\":") {
+            Option.Some(off) => {
+                let at = from + off
+                out.push_str(output.get(from, at).unwrap())
+                let digits_start = at + "\"elapsed_ms\":".len()
+                let mut end = digits_start
+                while end < output.len() && output.as_bytes()[end] >= 48 && output.as_bytes()[end] <= 57 {
+                    end = end + 1
+                }
+                out.push_str("\"elapsed_ms\":0")
+                from = end
+            }
+            Option.None => {
+                out.push_str(output.get(from, output.len()).unwrap())
+                break
+            }
+        }
+    }
+    out
+}
+
+fn json_objects61(checker: &mut Checker, name: str, output: str, schema: &Json): List<Json> {
+    let mut objects = List<Json>.new()
+    for line in text_lines(output).iter() {
+        if line.len() == 0 {
+            continue
+        }
+        match parse_json(line.as_str()) {
+            Option.Some(obj) => {
+                let problems_found = validate61(&obj, schema)
+                checker.bump()
+                if !problems_found.is_empty() {
+                    checker.problems.push(
+                        format(
+                            "{}: a line does not match the schema: {:?}\n{}",
+                            name,
+                            first3_61(&problems_found),
+                            line,
+                        ),
+                    )
+                }
+                objects.push(obj)
+            }
+            Option.None => {
+                checker.problems.push(
+                    format(
+                        "{}: a line is not JSON: {:?}",
+                        name,
+                        line.get(0, if line.len() > 200 { 200 } else { line.len() }).unwrap().to_string(),
+                    ),
+                )
+            }
+        }
+    }
+    objects
+}
+
+fn check_summary61(
+    checker: &mut Checker,
+    name: str,
+    output: str,
+    want_errors: i64,
+    want_warnings: i64,
+    want_shown: i64,
+    want_limit: Option<i64>,
+    want_files: i64,
+    schema: &Json,
+    check_limit: bool,
+): Option<List<Json>> {
+    let objects = json_objects61(checker, name, output, schema)
+    let mut summaries = 0
+    for obj in objects.iter() {
+        if jstr61(&obj, "type").as_str() == "check-summary" {
+            summaries = summaries + 1
+        }
+    }
+    checker.bump()
+    if summaries != 1 {
+        checker.problems.push(format("{}: {} check summaries, expected one", name, summaries))
+    }
+    if objects.is_empty() || jstr61(&objects[objects.len() - 1], "type").as_str() != "check-summary" {
+        checker.problems.push(format("{}: the check summary is not the last line:\n{}", name, output))
+        return Option.None
+    }
+    let summary = objects[objects.len() - 1].clone()
+    let want_keys = List<String>.from(
+        [
+            "type".to_string(),
+            "version".to_string(),
+            "errors".to_string(),
+            "warnings".to_string(),
+            "shown".to_string(),
+            "limit".to_string(),
+            "files".to_string(),
+            "elapsed_ms".to_string(),
+        ],
+    )
+    let actual_keys = jkeys61(&summary)
+    checker.bump()
+    if !same_list61(&actual_keys, &want_keys) {
+        checker.problems.push(format("{}: the summary's fields are {:?}", name, actual_keys))
+    }
+    for (key, expected) in [
+        ("errors", want_errors),
+        ("warnings", want_warnings),
+        ("shown", want_shown),
+        ("files", want_files),
+    ] {
+        checker.bump()
+        if jget61(&summary, key).as_int() != Option.Some(expected) {
+            checker.problems.push(
+                format("{}: {} is {:?}, expected {}", name, key, jget61(&summary, key).show(), expected),
+            )
+        }
+    }
+    if check_limit {
+        checker.bump()
+    }
+    match want_limit {
+        Option.Some(limit) => {
+            if jget61(&summary, "limit").as_int() != Option.Some(limit) {
+                checker.problems.push(
+                    format("{}: limit is {:?}, expected {}", name, jget61(&summary, "limit").show(), limit),
+                )
+            }
+        }
+        Option.None => {
+            let limit_value = jget61(&summary, "limit")
+            if !is_null61(&limit_value) {
+                checker.problems.push(
+                    format("{}: limit is {:?}, expected null", name, jget61(&summary, "limit").show()),
+                )
+            }
+        }
+    }
+    checker.bump()
+    match jget61(&summary, "elapsed_ms").as_int() {
+        Option.Some(n) => {
+            if n < 0 {
+                checker.problems.push(format("{}: elapsed_ms is {:?}", name, n))
+            }
+        }
+        Option.None => {
+            checker.problems.push(format("{}: elapsed_ms is {:?}", name, jget61(&summary, "elapsed_ms").show()))
+        }
+    }
+    Option.Some(objects)
+}
+
+fn jkeys61(value: &Json): List<String> {
+    let mut keys = List<String>.new()
+    for member in jmembers61(value).iter() {
+        keys.push(member.key.clone())
+    }
+    keys
+}
+
+fn first3_61(values: &List<String>): List<String> {
+    let mut out = List<String>.new()
+    let mut i: usize = 0
+    while i < values.len() && i < 3 {
+        out.push(values[i].clone())
+        i = i + 1
+    }
+    out
+}
+
+fn expected_marker_keys61(lines: &List<String>): List<String> {
+    let mut keys = List<String>.new()
+    for (line_no, code) in expected_markers61(lines).iter() {
+        let key = format("{}:{}", line_no, code)
+        if !keys.contains(&key) {
+            keys.push(key)
+        }
+    }
+    keys.sort()
+    keys
+}
+
+fn fixture_run59(carrot: str, fixtures: str, args: &List<String>, envs: &List<String>): (i64, String, String) {
+    let result = run_command(carrot, args, fixtures, envs, "", 1800)
+    let code = match result.code {
+        Option.Some(c) => c as i64,
+        Option.None => -1,
+    }
+    (code, out61(&result), err61(&result))
+}
+
+/// `check_check`: `carrot check` fixtures, goldens, conformance equivalence, JSON/SARIF results, workspaces (CK1-CK14).
+fn check_check(args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = find_carrot(root.as_str())
+    if carrot.len() == 0 {
+        eprintln("error: compiler driver not found. Build it first or set CARROT=/path/to/carrot")
+        return 2
+    }
+    let mut checker = Checker.new()
+    let check_dir = format("{}/tests/check", root)
+    let common = List<String>.from(["--no-color".to_string(), "--diagnostic-format=short".to_string()])
+    let bless = args.iter().skip(1).any(|a: &String| a.as_str() == "--bless")
+    let no_envs = List<String>.new()
+
+    // ----- the fixtures -----
+    let mut sources = List<String>.new()
+    match fs.read_dir(check_dir.as_str()) {
+        Result.Ok(names) => {
+            for name in names.iter() {
+                if name.ends_with(".ct") {
+                    sources.push(name.clone())
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    sources.sort()
+    checker.bump()
+    if sources.len() < 8 {
+        checker.problems.push(format("tests/check has only {} single-file fixtures", sources.len()))
+    }
+    for source_name in sources.iter() {
+        let path = format("{}/{}", check_dir, source_name)
+        let found = directives61(path.as_str())
+        let expected = markers61(check_dir.as_str(), path.as_str())
+        let mut fixture_args = List<String>.new()
+        for value in found.args_values.iter() {
+            for word in value.split(" ") {
+                if word.len() > 0 {
+                    fixture_args.push(word.to_string())
+                }
+            }
+        }
+        let want_exit: i64 = if found.exit_value.len() > 0 {
+            parse_i64_61(found.exit_value.as_str())
+        } else if expected.is_empty() {
+            0
+        } else {
+            1
+        }
+        let stem = source_name.get(0, source_name.len() - 3).unwrap().to_string()
+        let output = check_fixture61(
+            &mut checker,
+            root.as_str(),
+            bless,
+            carrot.as_str(),
+            &common,
+            path.as_str(),
+            &fixture_args,
+            want_exit,
+            &expected,
+            found.stderr_value.as_str(),
+            stem.as_str(),
+        )
+        if want_exit == 0 && !found.has_stderr {
+            checker.bump()
+            if output.len() > 0 {
+                checker.problems.push(format("{}: a clean check printed output:\n{}", source_name, output))
+            }
+        }
+        if want_exit == 1 {
+            let mut build_args = List<String>.new()
+            for a in common.iter() {
+                build_args.push(a.clone())
+            }
+            for a in fixture_args.iter() {
+                build_args.push(a.clone())
+            }
+            build_args.push("-o".to_string())
+            build_args.push("never-built".to_string())
+            build_args.push(source_name.clone())
+            let (built, build_status) = driver61(carrot.as_str(), "build", &build_args, check_dir.as_str(), &no_envs)
+            checker.bump()
+            if build_status != 1 {
+                checker.problems.push(format("{}: `carrot build` exited {}, expected 1", source_name, build_status))
+            }
+            let mut want_lines = List<String>.new()
+            for line in text_lines(scrub61(root.as_str(), output.as_str()).as_str()).iter() {
+                if parse_diagnostic61(line.as_str()).is_some() {
+                    want_lines.push(line.clone())
+                }
+            }
+            let mut got_lines = List<String>.new()
+            for line in text_lines(scrub61(root.as_str(), built.as_str()).as_str()).iter() {
+                if parse_diagnostic61(line.as_str()).is_some() {
+                    got_lines.push(line.clone())
+                }
+            }
+            checker.bump()
+            if !same_list61(&want_lines, &got_lines) {
+                checker.problems.push(format("{}: `check` and `build` report different diagnostics", source_name))
+            }
+            checker.bump()
+            if is_file(format("{}/never-built", check_dir).as_str()) {
+                checker.problems.push(format("{}: a failed build left an output file", source_name))
+            }
+        }
+    }
+
+    // A constant that needs more steps than the budget.
+    {
+        let (output, status) = driver61(
+            carrot.as_str(),
+            "check",
+            &List<String>.from(
+                ["--no-color".to_string(), "--diagnostic-format=short".to_string(), "budget.ct".to_string()],
+            ),
+            check_dir.as_str(),
+            &no_envs,
+        )
+        checker.bump()
+        if !(status == 0 && output.len() == 0) {
+            checker.problems.push(format("budget.ct: with the default budget, exit {} and output {:?}", status, output))
+        }
+    }
+
+    // The packages.
+    let packages_modes: List<(String, List<(List<String>, i64, bool, String)>)> = List.from([
+        ("lib_tests".to_string(), List.from([
+                (List<String>.new(), 1, false, "package `lib_tests` has no entry point".to_string()),
+                (List.from(["--tests".to_string()]), 0, false, "".to_string()),
+            ])),
+        ("tests_error".to_string(), List.from([
+                (List<String>.new(), 0, false, "".to_string()),
+                (List.from(["--tests".to_string()]), 1, true, "".to_string()),
+            ])),
+        ("multi_module".to_string(), List.from([
+                (List<String>.new(), 1, true, "".to_string()),
+                (List.from(["--tests".to_string()]), 1, true, "".to_string()),
+            ])),
+        ("two_errors".to_string(), List.from([
+                (List<String>.new(), 1, true, "".to_string()),
+                (List.from(["--tests".to_string()]), 1, true, "".to_string()),
+            ])),
+        ("syntax_neighbors".to_string(), List.from([
+                (List<String>.new(), 1, true, "".to_string()),
+            ])),
+        ("syntax_no_main".to_string(), List.from([
+                (List<String>.new(), 1, true, "".to_string()),
+            ])),
+    ])
+    let mut package_mode_count: i64 = 0
+    for (package_name, modes) in packages_modes.iter() {
+        package_mode_count = package_mode_count + modes.len() as i64
+        let package_dir = format("{}/packages/{}", check_dir, package_name)
+        let mut expected = List<String>.new()
+        match fs.walk(package_dir.as_str()) {
+            Result.Ok(entries) => {
+                let mut ct_files = List<String>.new()
+                for entry in entries.iter() {
+                    if entry.ends_with(".ct") {
+                        ct_files.push(entry.replace("\\", "/"))
+                    }
+                }
+                ct_files.sort()
+                for rel in ct_files.iter() {
+                    for marker in markers61(check_dir.as_str(), format("{}/{}", package_dir, rel).as_str()).iter() {
+                        if !expected.contains(&marker) {
+                            expected.push(marker.clone())
+                        }
+                    }
+                }
+            }
+            Result.Err(_) => {}
+        }
+        expected.sort()
+        for (mode_args, want_exit, use_markers, want_text) in modes.iter() {
+            let label = if mode_args.contains(&"--tests".to_string()) {
+                format("{}.tests", package_name)
+            } else {
+                package_name.clone()
+            }
+            let want_set = if use_markers { expected.clone() } else { List<String>.new() }
+            let output = check_fixture61(
+                &mut checker,
+                root.as_str(),
+                bless,
+                carrot.as_str(),
+                &common,
+                package_dir.as_str(),
+                &mode_args,
+                want_exit,
+                &want_set,
+                want_text.as_str(),
+                label.as_str(),
+            )
+            if want_exit == 0 {
+                checker.bump()
+                if output.len() > 0 {
+                    checker.problems.push(format("{}: a clean check printed output:\n{}", label, output))
+                }
+            }
+        }
+    }
+
+    // ----- ownership annotations and step-by-step explanations (issue #587) -----
+    let ownership_dir = format("{}/ownership", check_dir)
+    let mut ownership_fixtures = List<String>.new()
+    match fs.read_dir(ownership_dir.as_str()) {
+        Result.Ok(names) => {
+            for name in names.iter() {
+                if name.ends_with(".ct") {
+                    ownership_fixtures.push(name.clone())
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    ownership_fixtures.sort()
+    checker.bump()
+    if ownership_fixtures.len() < 5 {
+        checker.problems.push(format("tests/check/ownership has only {} fixtures", ownership_fixtures.len()))
+    }
+    for fixture_name in ownership_fixtures.iter() {
+        let stem = fixture_name.get(0, fixture_name.len() - 3).unwrap().to_string()
+        let rel = format("ownership/{}", fixture_name)
+        let (output, status) = driver61(
+            carrot.as_str(),
+            "check",
+            &List<String>.from(
+                [
+                    "--no-color".to_string(),
+                    "--diagnostic-format=short".to_string(),
+                    "--explain-ownership".to_string(),
+                    rel,
+                ],
+            ),
+            check_dir.as_str(),
+            &no_envs,
+        )
+        checker.bump()
+        if status != 0 {
+            checker.problems.push(format("ownership/{}: exit {}, expected 0\n{}", stem, status, output))
+        }
+        compare_golden61(&mut checker, root.as_str(), bless, format("ownership_{}", stem).as_str(), output.as_str())
+    }
+    {
+        let (output, status) = driver61(
+            carrot.as_str(),
+            "check",
+            &List<String>.from(
+                [
+                    "--no-color".to_string(),
+                    "--diagnostic-format=short".to_string(),
+                    "--explain-ownership".to_string(),
+                    "--fn".to_string(),
+                    "main".to_string(),
+                    "ownership/moves.ct".to_string(),
+                ],
+            ),
+            check_dir.as_str(),
+            &no_envs,
+        )
+        checker.bump()
+        if status != 0 {
+            checker.problems.push(format("`--fn main`: exit {}, expected 0\n{}", status, output))
+        }
+        let mut headers: i64 = 0
+        for line in splitlines61(output.as_str()).iter() {
+            if line.starts_with("fn ") {
+                headers = headers + 1
+            }
+        }
+        checker.bump()
+        if headers != 1 {
+            checker.problems.push(format("--fn main printed {} functions, expected one", headers))
+        }
+        compare_golden61(&mut checker, root.as_str(), bless, "ownership_fn_main", output.as_str())
+    }
+    {
+        let (output, status) = driver61(
+            carrot.as_str(),
+            "check",
+            &List<String>.from(
+                [
+                    "--explain-ownership".to_string(),
+                    "--format".to_string(),
+                    "json".to_string(),
+                    "ownership/drops.ct".to_string(),
+                ],
+            ),
+            check_dir.as_str(),
+            &no_envs,
+        )
+        checker.bump()
+        if status != 0 {
+            checker.problems.push(format("`--format json`: exit {}, expected 0\n{}", status, output))
+        }
+        match parse_json(output.as_str()) {
+            Option.Some(functions_value) => {
+                match functions_value.as_list() {
+                    Option.Some(functions) => {
+                        checker.bump()
+                        if functions.is_empty() {
+                            checker.problems.push("`--format json` lists no functions".to_string())
+                        }
+                        let mut kinds = List<String>.new()
+                        let mut spans_ok = true
+                        for function in functions.iter() {
+                            match jget61(&function, "events").as_list() {
+                                Option.Some(events) => {
+                                    for event in events.iter() {
+                                        let kind = jstr61(&event, "kind")
+                                        if !kinds.contains(&kind) {
+                                            kinds.push(kind)
+                                        }
+                                        if jget61(&jget61(&event, "span"), "byte_start").as_int().is_none() {
+                                            spans_ok = false
+                                        }
+                                    }
+                                }
+                                Option.None => {}
+                            }
+                        }
+                        checker.bump()
+                        if !(
+                            kinds.contains(&"move".to_string())
+                                && kinds.contains(&"drop".to_string())
+                                && kinds.contains(&"drop_flag".to_string())
+                        ) {
+                            kinds.sort()
+                            checker.problems.push(format("the JSON events miss kinds: {:?}", kinds))
+                        }
+                        checker.bump()
+                        if !spans_ok {
+                            checker.problems.push("a JSON event has no span offsets".to_string())
+                        }
+                    }
+                    Option.None => {
+                        checker.bump()
+                        checker.problems.push("`--format json` lists no functions".to_string())
+                        checker.bump()
+                        checker.problems.push(format("the JSON events miss kinds: {:?}", List<String>.new()))
+                        checker.bump()
+                        checker.problems.push("a JSON event has no span offsets".to_string())
+                    }
+                }
+            }
+            Option.None => {
+                checker.bump()
+                checker.problems.push(
+                    format(
+                        "`--format json` is not one JSON document: {:?}",
+                        output.get(0, if output.len() > 400 { 400 } else { output.len() }).unwrap().to_string(),
+                    ),
+                )
+            }
+        }
+        compare_golden61(&mut checker, root.as_str(), bless, "ownership_drops_json", output.as_str())
+    }
+
+    // Every memory error code carries a `--explain` trace.
+    let explain_dir = format("{}/explain", check_dir)
+    let mut explain_fixtures = List<String>.new()
+    match fs.read_dir(explain_dir.as_str()) {
+        Result.Ok(names) => {
+            for name in names.iter() {
+                if name.ends_with(".ct") {
+                    explain_fixtures.push(name.clone())
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    explain_fixtures.sort()
+    checker.bump()
+    if explain_fixtures.len() < 9 {
+        checker.problems.push(format("tests/check/explain has only {} fixtures", explain_fixtures.len()))
+    }
+    for fixture_name in explain_fixtures.iter() {
+        let stem = fixture_name.get(0, fixture_name.len() - 3).unwrap().to_string()
+        let rel = format("explain/{}", fixture_name)
+        let path = format("{}/{}", explain_dir, fixture_name)
+        let (output, status) = driver61(
+            carrot.as_str(),
+            "check",
+            &List<String>.from(
+                [
+                    "--no-color".to_string(),
+                    "--diagnostic-format=short".to_string(),
+                    "--explain".to_string(),
+                    rel,
+                ],
+            ),
+            check_dir.as_str(),
+            &no_envs,
+        )
+        checker.bump()
+        if status != 1 {
+            checker.problems.push(format("explain/{}: exit {}, expected 1\n{}", stem, status, output))
+        }
+        let mut found_diag = List<String>.new()
+        for key in diagnostics61(root, output.as_str(), "error").iter() {
+            if !key.starts_with("trace") {
+                found_diag.push(key.clone())
+            }
+        }
+        let want_markers = markers61(check_dir.as_str(), path.as_str())
+        checker.bump()
+        if !same_list61(&found_diag, &want_markers) {
+            checker.problems.push(format("explain/{}: diagnostics differ from the //~ markers\n{}", stem, output))
+        }
+        checker.bump()
+        if !output.contains("trace for ") {
+            checker.problems.push(format("explain/{}: no trace", stem))
+        }
+        checker.bump()
+        if !output.contains("rule: spec/memory-rules.md ") {
+            checker.problems.push(format("explain/{}: no rule ID", stem))
+        }
+        checker.bump()
+        if !output.contains("fix: ") {
+            checker.problems.push(format("explain/{}: no suggested fix", stem))
+        }
+        compare_golden61(&mut checker, root.as_str(), bless, format("explain_{}", stem).as_str(), output.as_str())
+    }
+    {
+        let (output, status) = driver61(
+            carrot.as_str(),
+            "check",
+            &List<String>.from(["--no-color".to_string(), "explain/E0100.ct".to_string()]),
+            check_dir.as_str(),
+            &no_envs,
+        )
+        checker.bump()
+        if !(status == 1 && output.contains("run `carrot check --explain`")) {
+            checker.problems.push(format("the human diagnostic has no explanation note\n{}", output))
+        }
+    }
+
+    // Ownership options need their command.
+    for bad in [
+        List<String>.from(["--fn".to_string(), "main".to_string(), "ok_program.ct".to_string()]),
+        List<String>.from(["--format".to_string(), "json".to_string(), "ok_program.ct".to_string()]),
+        List<String>.from(
+            ["--format".to_string(), "x".to_string(), "--explain-ownership".to_string(), "ok_program.ct".to_string()],
+        ),
+    ] {
+        let (output, status) = driver61(carrot.as_str(), "check", &bad, check_dir.as_str(), &no_envs)
+        checker.bump()
+        if !(status == 2 && output.contains("usage:")) {
+            checker.problems.push(format("`carrot check {}` exited {}, expected 2", bad.join(" "), status))
+        }
+    }
+
+    // ----- the same front end as a build: the conformance suite -----
+    let cases = conformance_cases61(root.as_str())
+    checker.bump()
+    if cases.len() <= 500 {
+        checker.problems.push(format("only {} conformance tests found", cases.len()))
+    }
+    {
+        let work_shared = Shared.new(ConfWork61 { cases: cases.clone(), counter: AtomicUsize.new(0) })
+        let results_ch: Channel<(usize, Option<String>)> = Channel.unbounded()
+        let mut handles = List<Thread<()>>.new()
+        let cpus = thread.available_parallelism()
+        let mut workers: usize = 8
+        if cpus < workers {
+            workers = cpus
+        }
+        if workers < 1 {
+            workers = 1
+        }
+        let carrot_shared = carrot.clone()
+        let mut w: usize = 0
+        while w < workers {
+            let shared = work_shared.clone()
+            let carrot_w = carrot_shared.clone()
+            let root_w = root.clone()
+            let ch = results_ch.clone()
+            handles.push(thread.spawn(|| {
+                    loop {
+                        let state = shared.get()
+                        let pos = state.counter.fetch_add(1)
+                        if pos >= state.cases.len() {
+                            break
+                        }
+                        let case = state.cases[pos].clone()
+                        let mut args = List<String>.from(
+                            ["--no-color".to_string(), "--diagnostic-format=short".to_string()],
+                        )
+                        if case.kind.as_str() == "carrot-test" || case.kind.as_str() == "test-compile-fail" {
+                            args.push("--tests".to_string())
+                        }
+                        if case.release_only {
+                            args.push("--release".to_string())
+                        }
+                        args.push(case.target.clone())
+                        let mut full = List<String>.from(["check".to_string()])
+                        for a in args.iter() {
+                            full.push(a.clone())
+                        }
+                        let result = run_command(
+                            carrot_w.as_str(),
+                            &full,
+                            root_w.as_str(),
+                            &List<String>.new(),
+                            "",
+                            1800,
+                        )
+                        let status = match result.code {
+                            Option.Some(c) => c as i64,
+                            Option.None => -1,
+                        }
+                        let output = strip_cr(merged61(&result).as_str())
+                        let mut failure: Option<String> = Option.None
+                        if case.kind.as_str() == "compile-fail" || case.kind.as_str() == "test-compile-fail" {
+                            let root_name = match case.root_file.rfind('/') {
+                                Option.Some(at) => case.root_file
+                                    .get(at + 1, case.root_file.len())
+                                    .unwrap()
+                                    .to_string(),
+                                Option.None => case.root_file.clone(),
+                            }
+                            let mut got = List<String>.new()
+                            for line in text_lines(output.as_str()).iter() {
+                                if !line.contains(root_name.as_str()) {
+                                    continue
+                                }
+                                match parse_diagnostic61(line.as_str()) {
+                                    Option.Some((_, line_no, sev, code)) => {
+                                        if sev.as_str() == "error" {
+                                            let key = format("{}:{}", line_no, code)
+                                            if !got.contains(&key) {
+                                                got.push(key)
+                                            }
+                                        }
+                                    }
+                                    Option.None => {}
+                                }
+                            }
+                            got.sort()
+                            let expected_keys = case.markers.clone()
+                            if status != 1 || !same_list61(&got, &expected_keys) {
+                                failure = Option.Some(
+                                    format(
+                                        "{}: exit {}; diagnostics {:?}, markers {:?}",
+                                        case.rel,
+                                        status,
+                                        got,
+                                        expected_keys,
+                                    ),
+                                )
+                            }
+                        } else if status != 0 {
+                            failure = Option.Some(
+                                format(
+                                    "{}: expected the check to pass, exit {}\n{}",
+                                    case.rel,
+                                    status,
+                                    output
+                                        .get(0, if output.len() > 600 { 600 } else { output.len() })
+                                        .unwrap()
+                                        .to_string(),
+                                ),
+                            )
+                        }
+                        let _ = ch.send((pos, failure))
+                    }
+                }))
+            w = w + 1
+        }
+        let mut slots = List<Option<String>>.new()
+        let mut si: usize = 0
+        while si < cases.len() {
+            slots.push(Option.None)
+            si = si + 1
+        }
+        let mut received: usize = 0
+        while received < cases.len() {
+            match results_ch.recv() {
+                Option.Some((pos, failure)) => {
+                    slots[pos] = failure
+                    received = received + 1
+                }
+                Option.None => break,
+            }
+        }
+        for handle in handles.into_iter() {
+            let _ = handle.join()
+        }
+        for failure in slots.iter() {
+            checker.bump()
+            match failure {
+                Option.Some(message) => { checker.problems.push(format("conformance test: {}", message)) }
+                Option.None => {}
+            }
+        }
+    }
+
+    // ----- no code generation, no linking -----
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let program = format("{}/ok_program.ct", check_dir)
+        let envs = List<String>.from([format("CARROT_CC={}/no-such-linker", work_path)])
+        let (output, status) = driver61(
+            carrot.as_str(),
+            "check",
+            &List<String>.from([program.clone()]),
+            work_path.as_str(),
+            &envs,
+        )
+        checker.bump()
+        if !(status == 0 && output.len() == 0) {
+            checker.problems.push(format("a clean check with no linker: exit {}, output {:?}", status, output))
+        }
+        checker.bump()
+        if !is_empty_dir61(work_path.as_str()) {
+            checker.problems.push(format("a clean check wrote files: {:?}", dir_names61(work_path.as_str())))
+        }
+        let package = format("{}/packages/lib_tests", check_dir)
+        let (output2, status2) = driver61(
+            carrot.as_str(),
+            "check",
+            &List<String>.from(["--tests".to_string(), package]),
+            work_path.as_str(),
+            &envs,
+        )
+        checker.bump()
+        if !(status2 == 0 && is_empty_dir61(work_path.as_str())) {
+            checker.problems.push(
+                format("checking a package wrote files or needed a linker: exit {} output {:?}", status2, output2),
+            )
+        }
+        for option in [
+            List<String>.from(["-o".to_string(), "out".to_string()]),
+            List<String>.from(["--emit-ir".to_string(), "out.ll".to_string()]),
+            List<String>.from(["--link-lib".to_string(), "m".to_string()]),
+            List<String>.from(["--lto".to_string()]),
+            List<String>.from(["-g".to_string()]),
+            List<String>.from(["--strip".to_string()]),
+        ] {
+            let mut args = List<String>.new()
+            for a in option.iter() {
+                args.push(a.clone())
+            }
+            args.push(program.clone())
+            let (out3, status3) = driver61(carrot.as_str(), "check", &args, work_path.as_str(), &no_envs)
+            checker.bump()
+            if status3 != 2 {
+                checker.problems.push(format("`carrot check {}` exited {}, expected 2", option.join(" "), status3))
+            }
+            checker.bump()
+            if !out3.contains("unknown option") {
+                checker.problems.push(format("`carrot check {}` did not say the option is unknown", option.join(" ")))
+            }
+        }
+    }
+
+    // ----- options and the command line -----
+    {
+        let (output, status) = driver61(
+            carrot.as_str(),
+            "check",
+            &List<String>.from(
+                [
+                    "--no-color".to_string(),
+                    "--diagnostic-format=short".to_string(),
+                    "--release".to_string(),
+                    "ok_program.ct".to_string(),
+                ],
+            ),
+            check_dir.as_str(),
+            &no_envs,
+        )
+        checker.bump()
+        if !(status == 0 && output.len() == 0) {
+            checker.problems.push(format("`--release` on a clean program: exit {}, output {:?}", status, output))
+        }
+    }
+
+    // ----- the machine-readable result (CK12) -----
+    let schema = match parse_json(read_text(format("{}/docs/diagnostic.schema.json", root).as_str()).as_str()) {
+        Option.Some(v) => v,
+        Option.None => Json.Null,
+    }
+    {
+        let (output, status) = driver61(
+            carrot.as_str(),
+            "check",
+            &List<String>.from(["--diagnostic-format=json".to_string(), "ok_program.ct".to_string()]),
+            check_dir.as_str(),
+            &no_envs,
+        )
+        checker.bump()
+        if status != 0 {
+            checker.problems.push(format("json, clean program: exit {}, expected 0", status))
+        }
+        let summary = check_summary61(
+            &mut checker,
+            "json, clean program",
+            output.as_str(),
+            0,
+            0,
+            0,
+            Option.None,
+            1,
+            &schema,
+            true,
+        )
+        checker.bump()
+        let mut line_count: i64 = 0
+        for line in text_lines(output.as_str()).iter() {
+            if line.len() > 0 {
+                line_count = line_count + 1
+            }
+        }
+        if summary.is_none() || line_count != 1 {
+            checker.problems.push("json, clean program: the output is not the summary alone".to_string())
+        }
+    }
+    {
+        let (output, status) = driver61(
+            carrot.as_str(),
+            "check",
+            &List<String>.from(["--diagnostic-format=json".to_string(), "ok_warning.ct".to_string()]),
+            check_dir.as_str(),
+            &no_envs,
+        )
+        checker.bump()
+        if status != 0 {
+            checker.problems.push(format("json, warning-only program: exit {}, expected 0", status))
+        }
+        match check_summary61(
+            &mut checker,
+            "json, warning-only program",
+            output.as_str(),
+            0,
+            1,
+            1,
+            Option.None,
+            1,
+            &schema,
+            true,
+        ) {
+            Option.Some(objects) => {
+                checker.bump()
+                let mut severities = List<String>.new()
+                let mut i: usize = 0
+                while i + 1 < objects.len() {
+                    severities.push(jstr61(&objects[i], "severity"))
+                    i = i + 1
+                }
+                if !(severities.len() == 1 && severities[0].as_str() == "warning") {
+                    checker.problems.push("json, warning-only program: the diagnostic is not one warning".to_string())
+                }
+            }
+            Option.None => {}
+        }
+    }
+    {
+        let (output, status) = driver61(
+            carrot.as_str(),
+            "check",
+            &List<String>.from(["--diagnostic-format=json".to_string(), "err_types.ct".to_string()]),
+            check_dir.as_str(),
+            &no_envs,
+        )
+        checker.bump()
+        if status != 1 {
+            checker.problems.push(format("json, failing program: exit {}, expected 1", status))
+        }
+        match check_summary61(
+            &mut checker,
+            "json, failing program",
+            output.as_str(),
+            4,
+            0,
+            4,
+            Option.None,
+            1,
+            &schema,
+            true,
+        ) {
+            Option.Some(objects) => {
+                checker.bump()
+                let mut types_ok = objects.len() == 5
+                if types_ok {
+                    let mut ti: usize = 0
+                    while ti < 4 {
+                        if jstr61(&objects[ti], "type").as_str() != "diagnostic" {
+                            types_ok = false
+                        }
+                        ti = ti + 1
+                    }
+                    if jstr61(&objects[4], "type").as_str() != "check-summary" {
+                        types_ok = false
+                    }
+                }
+                if !types_ok {
+                    checker.problems.push(
+                        "json, failing program: the lines are not four diagnostics and the summary".to_string(),
+                    )
+                }
+                checker.bump()
+                let mut all_error = true
+                let mut si2: usize = 0
+                while si2 + 1 < objects.len() {
+                    if jstr61(&objects[si2], "severity").as_str() != "error" {
+                        all_error = false
+                    }
+                    si2 = si2 + 1
+                }
+                if !all_error {
+                    checker.problems.push("json, failing program: a diagnostic is not an error".to_string())
+                }
+            }
+            Option.None => {}
+        }
+        compare_golden61(
+            &mut checker,
+            root.as_str(),
+            bless,
+            "json_err_types",
+            elapsed_masked61(output.as_str()).as_str(),
+        )
+    }
+    {
+        let (output, status) = driver61(
+            carrot.as_str(),
+            "check",
+            &List<String>.from(
+                [
+                    "--diagnostic-format=json".to_string(),
+                    "--error-limit".to_string(),
+                    "2".to_string(),
+                    "err_types.ct".to_string(),
+                ],
+            ),
+            check_dir.as_str(),
+            &no_envs,
+        )
+        checker.bump()
+        if status != 1 {
+            checker.problems.push(format("json, --error-limit: exit {}, expected 1", status))
+        }
+        let _ = check_summary61(
+            &mut checker,
+            "json, --error-limit",
+            output.as_str(),
+            4,
+            0,
+            2,
+            Option.Some(2 as i64),
+            1,
+            &schema,
+            true,
+        )
+    }
+    {
+        let package = format("{}/packages/two_errors", check_dir)
+        let (output, status) = driver61(
+            carrot.as_str(),
+            "check",
+            &List<String>.from(["--diagnostic-format=json".to_string(), "packages/two_errors".to_string()]),
+            check_dir.as_str(),
+            &no_envs,
+        )
+        checker.bump()
+        if status != 1 {
+            checker.problems.push(format("json, package: exit {}, expected 1", status))
+        }
+        let mut package_files: i64 = 0
+        match fs.walk(format("{}/src", package).as_str()) {
+            Result.Ok(entries) => {
+                for entry in entries.iter() {
+                    if entry.ends_with(".ct") {
+                        package_files = package_files + 1
+                    }
+                }
+            }
+            Result.Err(_) => {}
+        }
+        checker.bump()
+        if check_summary61(
+            &mut checker,
+            "json, package",
+            output.as_str(),
+            2,
+            0,
+            2,
+            Option.None,
+            package_files,
+            &schema,
+            true,
+        ).is_none() {
+            checker.problems.push("json, package: the summary is wrong".to_string())
+        }
+    }
+    {
+        let (output, status) = driver61(
+            carrot.as_str(),
+            "check",
+            &List<String>.from(
+                ["--diagnostic-format=json".to_string(), "--explain".to_string(), "explain/E0100.ct".to_string()],
+            ),
+            check_dir.as_str(),
+            &no_envs,
+        )
+        checker.bump()
+        if !(status == 1 && !output.contains("trace for")) {
+            checker.problems.push(format("json, --explain: exit {}, a text trace was printed", status))
+        }
+        let _ = check_summary61(
+            &mut checker,
+            "json, --explain",
+            output.as_str(),
+            1,
+            0,
+            1,
+            Option.None,
+            1,
+            &schema,
+            true,
+        )
+    }
+    {
+        let (output, status) = driver61(
+            carrot.as_str(),
+            "check",
+            &List<String>.from(["--no-color".to_string(), "ok_warning.ct".to_string()]),
+            check_dir.as_str(),
+            &no_envs,
+        )
+        checker.bump()
+        if !(status == 0 && output.contains("warning[E0215]")) {
+            checker.problems.push(format("human, warning-only program: exit {}, the warning is not printed", status))
+        }
+        checker.bump()
+        if output.contains("check-summary") || output.contains("could not check") {
+            checker.problems.push("human output has a summary".to_string())
+        }
+    }
+    {
+        let (output, status) = driver61(
+            carrot.as_str(),
+            "check",
+            &List<String>.from(["--diagnostic-format=json".to_string(), "no-such-file.ct".to_string()]),
+            check_dir.as_str(),
+            &no_envs,
+        )
+        checker.bump()
+        if !(status == 1 && output.contains("cannot open")) {
+            checker.problems.push(format("json, a missing target: exit {}, output {:?}", status, output))
+        }
+        checker.bump()
+        let mut any_json = false
+        for line in text_lines(output.as_str()).iter() {
+            if line.starts_with("{{") {
+                any_json = true
+            }
+        }
+        if any_json {
+            checker.problems.push("json, a missing target: a JSON line was printed".to_string())
+        }
+    }
+    {
+        // The schema describes the summary.
+        let valid = Json.Obj(List<JsonMember>.from([
+                JsonMember { key: "type".to_string(), value: Json.Str("check-summary".to_string()) },
+                JsonMember { key: "version".to_string(), value: Json.Num("1".to_string()) },
+                JsonMember { key: "errors".to_string(), value: Json.Num("0".to_string()) },
+                JsonMember { key: "warnings".to_string(), value: Json.Num("0".to_string()) },
+                JsonMember { key: "shown".to_string(), value: Json.Num("0".to_string()) },
+                JsonMember { key: "limit".to_string(), value: Json.Null },
+                JsonMember { key: "files".to_string(), value: Json.Num("1".to_string()) },
+                JsonMember { key: "elapsed_ms".to_string(), value: Json.Num("0".to_string()) },
+            ]))
+        checker.bump()
+        if !validate61(&valid, &schema).is_empty() {
+            checker.problems.push("the schema rejects a valid check summary".to_string())
+        }
+        for (name, broken) in [
+            ("a check summary without files", jremove61(&valid, "files")),
+            ("a check summary with an extra field", jset61(&valid, "surprise", Json.Num("1".to_string()))),
+            ("a check summary with a negative time", jset61(&valid, "elapsed_ms", Json.Num("-1".to_string()))),
+        ] {
+            checker.bump()
+            if validate61(&broken, &schema).is_empty() {
+                checker.problems.push(format("the schema accepts {}", name))
+            }
+        }
+        checker.bump()
+        if !(
+            read_text(format("{}/docs/diagnostics.md", root).as_str()).contains("\"check-summary\"")
+                && read_text(format("{}/spec/check.md", root).as_str()).contains("CK12")
+        ) {
+            checker.problems.push("the docs do not describe the check summary".to_string())
+        }
+    }
+    {
+        let (output, status) = driver61(
+            carrot.as_str(),
+            "check",
+            &List<String>.from(
+                [
+                    "--no-color".to_string(),
+                    "--diagnostic-format=short".to_string(),
+                    "--error-limit".to_string(),
+                    "2".to_string(),
+                    "err_types.ct".to_string(),
+                ],
+            ),
+            check_dir.as_str(),
+            &no_envs,
+        )
+        checker.bump()
+        if !(status == 1 && diagnostics61(root, output.as_str(), "error").len() == 2) {
+            checker.problems.push(format("`--error-limit 2` did not show exactly two errors (exit {})", status))
+        }
+        checker.bump()
+        if !output.contains("2 more errors not shown") {
+            checker.problems.push("`--error-limit 2` did not say how many errors are hidden".to_string())
+        }
+    }
+
+    // SARIF: a check writes one log even when the package is clean (DG11).
+    {
+        let (output, status) = driver61(
+            carrot.as_str(),
+            "check",
+            &List<String>.from(["--diagnostic-format=sarif".to_string(), "ok_program.ct".to_string()]),
+            check_dir.as_str(),
+            &no_envs,
+        )
+        checker.bump()
+        if status != 0 {
+            checker.problems.push(format("sarif on a clean program: exit {}, expected 0", status))
+        }
+        match parse_json(output.as_str()) {
+            Option.Some(log) => {
+                checker.bump()
+                if jstr61(&log, "version").as_str() != "2.1.0" {
+                    checker.problems.push(format("sarif version is {:?}", jstr61(&log, "version")))
+                }
+                checker.bump()
+                let mut clean_bad = false
+                match jget61(&log, "runs").as_list() {
+                    Option.Some(runs) => {
+                        if runs.is_empty() {
+                            clean_bad = true
+                        } else {
+                            match jget61(&runs[0], "results").as_list() {
+                                Option.Some(items) => {
+                                    if !items.is_empty() {
+                                        clean_bad = true
+                                    }
+                                }
+                                Option.None => { clean_bad = true }
+                            }
+                        }
+                    }
+                    Option.None => { clean_bad = true }
+                }
+                if clean_bad {
+                    checker.problems.push("a clean sarif log reports results".to_string())
+                }
+            }
+            Option.None => {
+                checker.bump()
+                checker.problems.push(
+                    format(
+                        "a clean sarif log is not one JSON document: {:?}",
+                        output.get(0, if output.len() > 400 { 400 } else { output.len() }).unwrap().to_string(),
+                    ),
+                )
+            }
+        }
+    }
+    {
+        let (output, status) = driver61(
+            carrot.as_str(),
+            "check",
+            &List<String>.from(["--diagnostic-format=sarif".to_string(), "err_move.ct".to_string()]),
+            check_dir.as_str(),
+            &no_envs,
+        )
+        checker.bump()
+        if status != 1 {
+            checker.problems.push(format("sarif on a failing program: exit {}, expected 1", status))
+        }
+        let mut results: Option<List<Json>> = Option.None
+        match parse_json(output.as_str()) {
+            Option.Some(log) => {
+                match jget61(&log, "runs").as_list() {
+                    Option.Some(runs) => {
+                        if !runs.is_empty() {
+                            results = jget61(&runs[0], "results").as_list()
+                        }
+                    }
+                    Option.None => {}
+                }
+            }
+            Option.None => {}
+        }
+        match results {
+            Option.Some(items) => {
+                checker.bump()
+                if items.len() != 1 {
+                    checker.problems.push(format("the sarif log has {} results, expected 1", items.len()))
+                }
+                checker.bump()
+                if items.is_empty() || jstr61(&items[0], "ruleId").as_str() != "E0104" {
+                    let got_id = if items.is_empty() { "<none>".to_string() } else { jstr61(&items[0], "ruleId") }
+                    checker.problems.push(format("the sarif result names {:?}, expected E0104", got_id))
+                }
+            }
+            Option.None => {
+                checker.bump()
+                checker.problems.push(
+                    format(
+                        "the failing sarif output is not one log: {:?}",
+                        output.get(0, if output.len() > 400 { 400 } else { output.len() }).unwrap().to_string(),
+                    ),
+                )
+            }
+        }
+        checker.bump()
+        if output.contains("could not check") {
+            checker.problems.push("the sarif log is followed by a summary".to_string())
+        }
+    }
+    {
+        let (output, _) = driver61(
+            carrot.as_str(),
+            "check",
+            &List<String>.from(["--no-color".to_string(), "err_move.ct".to_string()]),
+            check_dir.as_str(),
+            &no_envs,
+        )
+        checker.bump()
+        if !output.contains("carrot explain <code>") {
+            checker.problems.push("human output does not point to `carrot explain`".to_string())
+        }
+        checker.bump()
+        if !output.contains("could not check err_move.ct (1 error)") {
+            checker.problems.push("human output does not end with the summary line".to_string())
+        }
+    }
+    {
+        let (output, status) = driver61(
+            carrot.as_str(),
+            "check",
+            &List<String>.from(["no-such-file.ct".to_string()]),
+            check_dir.as_str(),
+            &no_envs,
+        )
+        checker.bump()
+        if !(status == 1 && output.contains("cannot open")) {
+            checker.problems.push(format("a missing target: exit {}, output {:?}", status, output))
+        }
+    }
+    {
+        let (output, status) = driver61(carrot.as_str(), "check", &List<String>.new(), check_dir.as_str(), &no_envs)
+        checker.bump()
+        if !(status == 1 && output.contains("carrot.toml")) {
+            checker.problems.push(format("no target outside a package: exit {}, output {:?}", status, output))
+        }
+    }
+    for (bad, reason) in [
+        (List<String>.from(["a.ct".to_string(), "b.ct".to_string()]), "unexpected argument `b.ct`"),
+        (List<String>.from(["--bogus".to_string(), "a.ct".to_string()]), "unknown option `--bogus`"),
+        (List<String>.from(["--release=yes".to_string(), "a.ct".to_string()]), "takes no value"),
+        (
+            List<String>.from(["--const-steps".to_string(), "0".to_string(), "a.ct".to_string()]),
+            "positive number of steps",
+        ),
+        (
+            List<String>.from(["--diagnostic-format".to_string(), "xml".to_string(), "a.ct".to_string()]),
+            "unknown diagnostic format",
+        ),
+    ] {
+        let (output, status) = driver61(carrot.as_str(), "check", &bad, check_dir.as_str(), &no_envs)
+        checker.bump()
+        if status != 2 {
+            checker.problems.push(format("`carrot check {}` exited {}, expected 2", bad.join(" "), status))
+        }
+        checker.bump()
+        if !(output.contains(reason) && output.contains("usage:")) {
+            checker.problems.push(format("`carrot check {}` did not say: {}", bad.join(" "), reason))
+        }
+    }
+    {
+        let (output, status) = driver61(
+            carrot.as_str(),
+            "check",
+            &List<String>.from(["--help".to_string()]),
+            check_dir.as_str(),
+            &no_envs,
+        )
+        checker.bump()
+        if !(status == 0 && output.contains("carrot check [file.ct | package directory]")) {
+            checker.problems.push(format("`carrot check --help` is wrong (exit {})", status))
+        }
+    }
+
+    // ----- workspaces: `-p`, `--workspace`, `--exclude` (CK14) -----
+    {
+        let workspace_fixture = format("{}/workspace", check_dir)
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let ws_root = format("{}/ws", work_path)
+        copy_all(workspace_fixture.as_str(), ws_root.as_str())
+        let scrub_ws = |output: str| {
+            let mut out = output.replace("\\", "/")
+            let bases = List<String>.from([
+                ws_root.replace("\\", "/"),
+                match fs.canonicalize(ws_root.as_str()) {
+                    Result.Ok(p) => p.replace("\\", "/"),
+                    Result.Err(_) => ws_root.clone(),
+                },
+            ])
+            // Longest first (the Python check sorts by length descending).
+            let mut sorted_bases = List<String>.new()
+            if bases[0].len() >= bases[1].len() {
+                sorted_bases.push(bases[0].clone())
+                sorted_bases.push(bases[1].clone())
+            } else {
+                sorted_bases.push(bases[1].clone())
+                sorted_bases.push(bases[0].clone())
+            }
+            let mut bi: usize = 0
+            while bi < sorted_bases.len() {
+                let base = sorted_bases[bi].clone()
+                out = out.replace(format("//?/{}/", base).as_str(), "")
+                out = out.replace(format("{}/", base).as_str(), "")
+                bi = bi + 1
+            }
+            out
+        }
+        let check_workspace = |carrot_s: str, args: &List<String>, cwd: &String, _checker: &mut Checker| {
+            let mut full = List<String>.from(["--no-color".to_string(), "--diagnostic-format=short".to_string()])
+            for a in args.iter() {
+                full.push(a.clone())
+            }
+            let (output, status) = driver61(carrot_s, "check", &full, cwd.as_str(), &List<String>.new())
+            (scrub_ws(output.as_str()), status)
+        }
+        let app_diag: (String, i64, String) = ("app/src/main.ct".to_string(), 4, "E0003".to_string())
+        let kit_diag: (String, i64, String) = ("kit/src/kit.ct".to_string(), 5, "E0003".to_string())
+        let kit_test_diag: (String, i64, String) = ("kit/src/kit.ct".to_string(), 9, "E0003".to_string())
+        let has_diag = |diags: &List<String>, want: &(String, i64, String)| diags.contains(
+            &diag_key61(want.0.as_str(), want.1, want.2.as_str()),
+        )
+
+        // `--workspace`: `app` is checked, `kit` is skipped with a note.
+        {
+            let (output, status) = check_workspace(
+                carrot.as_str(),
+                &List<String>.from(["--workspace".to_string(), ".".to_string()]),
+                &ws_root,
+                &mut checker,
+            )
+            checker.bump()
+            if status != 1 {
+                checker.problems.push(format("`check --workspace`: exit {}, expected 1\n{}", status, output))
+            }
+            let diags = diagnostics61(root, output.as_str(), "error")
+            checker.bump()
+            if !(diags.len() == 2 && has_diag(&diags, &app_diag) && has_diag(&diags, &kit_diag)) {
+                checker.problems.push(format("`check --workspace` reported {:?}", diags))
+            }
+            checker.bump()
+            if !output.contains("note: skipped kit: it has no src/main.ct") {
+                checker.problems.push(format("`check --workspace` did not skip kit:\n{}", output))
+            }
+            checker.bump()
+            if !output.contains("error: could not check app (2 errors)") {
+                checker.problems.push(format("`check --workspace` closing line:\n{}", output))
+            }
+            compare_golden61(&mut checker, root, bless, "workspace", output.as_str())
+        }
+        // `--workspace --tests`
+        {
+            let (output, status) = check_workspace(
+                carrot.as_str(),
+                &List<String>.from(["--workspace".to_string(), "--tests".to_string(), ".".to_string()]),
+                &ws_root,
+                &mut checker,
+            )
+            checker.bump()
+            if status != 1 {
+                checker.problems.push(format("`check --workspace --tests`: exit {}, expected 1\n{}", status, output))
+            }
+            let diags = diagnostics61(root, output.as_str(), "error")
+            checker.bump()
+            if !(has_diag(&diags, &app_diag) && has_diag(&diags, &kit_diag) && has_diag(&diags, &kit_test_diag)) {
+                checker.problems.push(format("`check --workspace --tests` reported {:?}", diags))
+            }
+            checker.bump()
+            if count_sub61(output.as_str(), "kit/src/kit.ct:5:13:") != 1 {
+                checker.problems.push(format("the shared mistake is not printed once:\n{}", output))
+            }
+            checker.bump()
+            if output.contains("note: skipped") {
+                checker.problems.push("`--tests` skipped a member".to_string())
+            }
+            checker.bump()
+            if !(
+                count_sub61(output.as_str(), "error: could not check") == 1
+                    && output.contains("could not check app, kit (")
+            ) {
+                checker.problems.push(format("`check --workspace --tests` closing line:\n{}", output))
+            }
+            compare_golden61(&mut checker, root, bless, "workspace.tests", output.as_str())
+        }
+        // `-p` names the members.
+        {
+            let (output, status) = check_workspace(
+                carrot.as_str(),
+                &List<String>.from(["-p".to_string(), "tool".to_string(), ".".to_string()]),
+                &ws_root,
+                &mut checker,
+            )
+            checker.bump()
+            if !(status == 0 && output.len() == 0) {
+                checker.problems.push(format("`check -p tool`: exit {}, output {:?}", status, output))
+            }
+        }
+        {
+            let (output, status) = check_workspace(
+                carrot.as_str(),
+                &List<String>.from(["-p".to_string(), "kit".to_string(), ".".to_string()]),
+                &ws_root,
+                &mut checker,
+            )
+            checker.bump()
+            if !(status == 1 && output.contains("`kit` has no src/main.ct to check")) {
+                checker.problems.push(format("`check -p kit`: exit {}\n{}", status, output))
+            }
+        }
+        {
+            let (output, status) = check_workspace(
+                carrot.as_str(),
+                &List<String>.from(["-p".to_string(), "kit".to_string(), "--tests".to_string(), ".".to_string()]),
+                &ws_root,
+                &mut checker,
+            )
+            let diags = diagnostics61(root, output.as_str(), "error")
+            checker.bump()
+            if !(
+                status == 1
+                    && has_diag(&diags, &kit_diag)
+                    && has_diag(&diags, &kit_test_diag)
+                    && !has_diag(&diags, &app_diag)
+            ) {
+                checker.problems.push(format("`check -p kit --tests`: exit {}\n{}", status, output))
+            }
+            checker.bump()
+            if !output.contains("error: could not check kit (") {
+                checker.problems.push(format("`check -p kit --tests` does not name kit:\n{}", output))
+            }
+            compare_golden61(&mut checker, root, bless, "workspace_kit.tests", output.as_str())
+        }
+        {
+            let (single, _) = check_workspace(
+                carrot.as_str(),
+                &List<String>.from(["-p".to_string(), "app".to_string(), ".".to_string()]),
+                &ws_root,
+                &mut checker,
+            )
+            let app_dir = format("{}/app", ws_root)
+            let (own_output, _) = check_workspace(
+                carrot.as_str(),
+                &List<String>.from([".".to_string()]),
+                &app_dir,
+                &mut checker,
+            )
+            let found_single = found61(root, single.as_str())
+            let found_own = found61(root, own_output.as_str())
+            let mut want_found = List<String>.from(["main.ct:4:E0003".to_string(), "kit.ct:5:E0003".to_string()])
+            want_found.sort()
+            checker.bump()
+            if !(same_list61(&found_single, &want_found) && same_list61(&found_own, &want_found)) {
+                checker.problems.push(
+                    format("`check -p app` and a check of app's directory differ:\n{}\n---\n{}", single, own_output),
+                )
+            }
+        }
+        // `--exclude` leaves a member out; `-q` leaves out the skip note.
+        {
+            let (output, status) = check_workspace(
+                carrot.as_str(),
+                &List<String>.from(
+                    ["--workspace".to_string(), "--exclude".to_string(), "app".to_string(), ".".to_string()],
+                ),
+                &ws_root,
+                &mut checker,
+            )
+            checker.bump()
+            if !(status == 0 && output.starts_with("note: skipped kit")) {
+                checker.problems.push(format("`--exclude app`: exit {}, {:?}", status, output))
+            }
+            let (output2, status2) = check_workspace(
+                carrot.as_str(),
+                &List<String>.from(
+                    [
+                        "-q".to_string(),
+                        "--workspace".to_string(),
+                        "--exclude".to_string(),
+                        "app".to_string(),
+                        ".".to_string(),
+                    ],
+                ),
+                &ws_root,
+                &mut checker,
+            )
+            checker.bump()
+            if !(status2 == 0 && output2.len() == 0) {
+                checker.problems.push(format("`-q --exclude app`: exit {}, {:?}", status2, output2))
+            }
+        }
+        // A member's directory locates the workspace.
+        {
+            let tool_dir = format("{}/tool", ws_root)
+            let (output, status) = check_workspace(
+                carrot.as_str(),
+                &List<String>.from(["--workspace".to_string(), "--tests".to_string()]),
+                &tool_dir,
+                &mut checker,
+            )
+            let diags = diagnostics61(root, output.as_str(), "error")
+            checker.bump()
+            if !(
+                status == 1
+                    && has_diag(&diags, &app_diag)
+                    && has_diag(&diags, &kit_diag)
+                    && has_diag(&diags, &kit_test_diag)
+            ) {
+                checker.problems.push(format("`check --workspace` from a member: exit {}\n{}", status, output))
+            }
+        }
+        // JSON: one summary for the run, counting each file once.
+        {
+            let (output, status) = driver61(
+                carrot.as_str(),
+                "check",
+                &List<String>.from(
+                    [
+                        "--diagnostic-format=json".to_string(),
+                        "--workspace".to_string(),
+                        "--tests".to_string(),
+                        ".".to_string(),
+                    ],
+                ),
+                ws_root.as_str(),
+                &no_envs,
+            )
+            checker.bump()
+            if status != 1 {
+                checker.problems.push(format("json, workspace: exit {}, expected 1", status))
+            }
+            match check_summary61(
+                &mut checker,
+                "json, workspace",
+                output.as_str(),
+                3,
+                0,
+                3,
+                Option.None,
+                3,
+                &schema,
+                false,
+            ) {
+                Option.Some(objects) => {
+                    checker.bump()
+                    let mut types_ok = objects.len() == 4
+                    if types_ok {
+                        let mut ti: usize = 0
+                        while ti < 3 {
+                            if jstr61(&objects[ti], "type").as_str() != "diagnostic" {
+                                types_ok = false
+                            }
+                            ti = ti + 1
+                        }
+                        if jstr61(&objects[3], "type").as_str() != "check-summary" {
+                            types_ok = false
+                        }
+                    }
+                    if !types_ok {
+                        checker.problems.push(
+                            "json, workspace: the lines are not three diagnostics and one summary".to_string(),
+                        )
+                    }
+                    checker.bump()
+                    if output.contains("note: skipped") {
+                        checker.problems.push("json, workspace: a plain note was printed".to_string())
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        // The selection's usage errors.
+        for (bad, reason) in [
+            (List<String>.from(["-p".to_string(), "nope".to_string(), ".".to_string()]), "no member named `nope`"),
+            (
+                List<String>.from(["-p".to_string(), "app".to_string(), "--workspace".to_string(), ".".to_string()]),
+                "cannot be used together",
+            ),
+            (List<String>.from(["--exclude".to_string(), "app".to_string(), ".".to_string()]), "needs `--workspace`"),
+            (
+                List<String>.from(["--workspace".to_string(), "--explain".to_string(), ".".to_string()]),
+                "select one package with `-p`",
+            ),
+            (
+                List<String>.from(
+                    [
+                        "--workspace".to_string(),
+                        "--tests".to_string(),
+                        "--print-instances".to_string(),
+                        ".".to_string(),
+                    ],
+                ),
+                "select one package with `-p`",
+            ),
+        ] {
+            let (output, status) = check_workspace(carrot.as_str(), &bad, &ws_root, &mut checker)
+            checker.bump()
+            if !(status == 2 && output.contains(reason) && output.contains("usage:")) {
+                checker.problems.push(
+                    format(
+                        "`carrot check {}`: exit {}, expected 2 with {:?}\n{}",
+                        bad.join(" "),
+                        status,
+                        reason,
+                        output,
+                    ),
+                )
+            }
+        }
+        // Without a flag a virtual root is still not a package (WS8).
+        {
+            let (output, status) = check_workspace(
+                carrot.as_str(),
+                &List<String>.from([".".to_string()]),
+                &ws_root,
+                &mut checker,
+            )
+            checker.bump()
+            if !(status == 1 && output.contains("not a package") && output.contains("check")) {
+                checker.problems.push(format("`check` of the root: {:?}", output))
+            }
+        }
+    }
+    // Outside a workspace `--workspace` is the one package and `-p` takes only its own name (WS7).
+    {
+        let (output, status) = driver61(
+            carrot.as_str(),
+            "check",
+            &List<String>.from(
+                [
+                    "--no-color".to_string(),
+                    "--diagnostic-format=short".to_string(),
+                    "--workspace".to_string(),
+                    "packages/two_errors".to_string(),
+                ],
+            ),
+            check_dir.as_str(),
+            &no_envs,
+        )
+        checker.bump()
+        if !(status == 1 && diagnostics61(root, output.as_str(), "error").len() == 2) {
+            checker.problems.push(format("`--workspace` on a standalone package: exit {}", status))
+        }
+        let (output2, status2) = driver61(
+            carrot.as_str(),
+            "check",
+            &List<String>.from(
+                [
+                    "--no-color".to_string(),
+                    "--diagnostic-format=short".to_string(),
+                    "-p".to_string(),
+                    "other".to_string(),
+                    "packages/two_errors".to_string(),
+                ],
+            ),
+            check_dir.as_str(),
+            &no_envs,
+        )
+        checker.bump()
+        if !(status2 == 2 && output2.contains("the only package is `two_errors`")) {
+            checker.problems.push(format("`-p other` outside a workspace: {:?}", output2))
+        }
+    }
+
+    let fixture_count =
+        sources.len() as i64 + 1 + package_mode_count + ownership_fixtures.len() as i64 + explain_fixtures.len() as i64
+    println(
+        "Checked `carrot check` ({} checks, {} fixtures, {} conformance tests)",
+        checker.checks,
+        fixture_count,
+        cases.len(),
+    )
+    if bless {
+        println("Goldens rewritten; review the diff.")
+        return 0
+    }
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+fn is_empty_dir61(path: str): bool {
+    match fs.read_dir(path) {
+        Result.Ok(names) => names.is_empty(),
+        Result.Err(_) => true,
+    }
+}
+
+fn dir_names61(path: str): List<String> {
+    let mut names = List<String>.new()
+    match fs.read_dir(path) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                names.push(entry.clone())
+            }
+        }
+        Result.Err(_) => {}
+    }
+    names.sort()
+    names
+}
+
+fn count_sub61(text: str, needle: str): i64 {
+    let mut count: i64 = 0
+    let mut from: usize = 0
+    loop {
+        if from + needle.len() > text.len() {
+            return count
+        }
+        match text.get(from, text.len()).unwrap().find_str(needle) {
+            Option.Some(off) => {
+                count = count + 1
+                from = from + off + needle.len()
+            }
+            Option.None => return count,
+        }
+    }
+}
+
+fn found61(root: str, output: str): List<String> {
+    let mut found = List<String>.new()
+    for key in diagnostics61(root, output, "error").iter() {
+        // key is "path:line:code"; keep the basename form python's found() makes.
+        let last_colon = key.rfind(':').unwrap()
+        let before_code = key.get(0, last_colon).unwrap().to_string()
+        let prev_colon = before_code.rfind(':').unwrap()
+        let line_no = before_code.get(prev_colon + 1, before_code.len()).unwrap().to_string()
+        let path_part = before_code.get(0, prev_colon).unwrap().to_string()
+        let base = match path_part.rfind('/') {
+            Option.Some(at) => path_part.get(at + 1, path_part.len()).unwrap().to_string(),
+            Option.None => path_part,
+        }
+        let entry = format("{}:{}:{}", base, line_no, key.get(last_colon + 1, key.len()).unwrap())
+        if !found.contains(&entry) {
+            found.push(entry)
+        }
+    }
+    found.sort()
+    found
+}
+
+fn same_list61(a: &List<String>, b: &List<String>): bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i].as_str() != b[i].as_str() {
+            return false
+        }
+    }
+    true
+}

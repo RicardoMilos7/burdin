@@ -12,7 +12,7 @@ the fixtures under `crates/carrot_lsp/tests/fixtures/` copied to a fresh tempora
 answers with golden files in `crates/carrot_lsp/tests/golden/` (`CARROT_LSP_UPDATE=1` rewrites them; paths are
 written `ROOT/...` and the standard library `STD/...`, so the goldens hold on every platform). The unit tests inside the
 crate cover the JSON value, the framing, position conversion, the file index, and the text mapping of stale analyses.
-`tests/check_lsp.py` drives the real `carrot lsp` binary, including a test run through a lens. Every test file starts
+`carrot_test_driver check_lsp` drives the real `carrot lsp` binary, including a test run through a lens. Every test file starts
 with the rule IDs it covers.
 
 ## The decision (issue #365)
@@ -31,7 +31,7 @@ with the rule IDs it covers.
   else that speaks LSP over stdio works the same way. LS20 lists what is checked automatically and what is a manual
   checklist.
 - **Test path.** `cargo test -p carrot_lsp` (the integration tests above, in CI's Rust job on every platform) and
-  `python3 tests/check_lsp.py` (the driver's `carrot lsp`, in CI's LLVM jobs).
+  `target/carrot_test_driver check_lsp` (the driver's `carrot lsp`, in CI's LLVM jobs).
 
 ## Transport and lifecycle
 
@@ -675,7 +675,7 @@ configuration — `type: "carrot"`, the package root as `target`, and `test` for
 (`spec/debug.md`, DBG11-DBG12). The editor registers the `carrot` debug type against `carrot dap`, so no adapter has to
 be installed or configured.
 Tests: `lenses_run_and_debug_tests_and_main_with_exact_command_lines` (`code-lenses.json`),
-`the_test_command_reports_a_missing_compiler_and_rejects_other_commands`; `tests/check_lsp.py` runs a test through a
+`the_test_command_reports_a_missing_compiler_and_rejects_other_commands`; `carrot_test_driver check_lsp` runs a test through a
 lens with the real driver and checks the result lens.
 
 ## Protocol coverage
@@ -730,7 +730,7 @@ on purpose:
 Already implemented and recorded here: `workspace/didChangeWatchedFiles` (the server registers `**/*.ct` and
 `**/carrot.toml` watchers and reloads what changed, LS4), `workspace/didChangeWorkspaceFolders`, `$/cancelRequest`,
 `$/progress`, call and type hierarchies (LS10), selection ranges, folding ranges, semantic tokens (LS14), and the inlay
-hint refresh. `tests/check_lsp.py` checks that the driver's server announces the capabilities above.
+hint refresh. `carrot_test_driver check_lsp` checks that the driver's server announces the capabilities above.
 
 ## Editors
 
@@ -744,7 +744,7 @@ registers the `carrot` debug type against `carrot dap` (`spec/debug.md`, DBG12).
 `editors/zed` is a Zed extension: it registers the `Carrot` language for `.ct` files, highlighted by the tree-sitter
 grammar in `editors/tree-sitter-carrot`, and starts `carrot lsp` (`lsp.carrot.binary.path`, else `carrot` on `PATH`)
 with the `lsp.carrot.settings` object as the `carrot` settings. `editors/README.md` gives the Neovim and Helix
-configuration. `tests/check_lsp.py` checks what can be checked without an editor: the extension's manifest names the
+configuration. `carrot_test_driver check_lsp` checks what can be checked without an editor: the extension's manifest names the
 server command, the settings it declares are the ones LS5 lists, the grammar's keywords are exactly the lexer's, the Zed
 extension starts `carrot lsp` for a `.ct` language and pins its API crate, and the files parse. Installing and using the
 extension in a real editor is the manual checklist below, recorded in the closing comment of each editor change.
@@ -763,5 +763,5 @@ Manual checklist (VS Code; repeat the relevant items in Zed, Neovim, and Helix):
 
 ```
 cargo test -p carrot_lsp          the unit tests and the JSON-RPC integration tests (no LLVM)
-python3 tests/check_lsp.py        `carrot lsp` from the driver, a test run through a lens, and the editor files
+target/carrot_test_driver check_lsp        `carrot lsp` from the driver, a test run through a lens, and the editor files
 ```

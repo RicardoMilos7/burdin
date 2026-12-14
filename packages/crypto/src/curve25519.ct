@@ -684,8 +684,8 @@ fn ed25519_verify(public_key: [u8], message: [u8], signature: [u8]): bool {
     constant_time_eq(sum.as_slice(), signature[0..32])
 }
 
-// Tests (issue #941). `tests/check_source_tests.py` runs them; tests/crypto holds the published vectors that
-// tests/check_crypto.py runs, so these cover the round trips, the edges, and every documented error.
+// Tests (issue #941). `carrot_test_driver check_source_tests` runs them; tests/crypto holds the published vectors that
+// carrot_test_driver check_crypto runs, so these cover the round trips, the edges, and every documented error.
 
 test "X25519: RFC 7748 6.1, and both sides agree" {
     let alice = hex_decode("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a").unwrap()

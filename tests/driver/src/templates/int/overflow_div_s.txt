@@ -1,0 +1,1 @@
+(self == @t@_MIN && other == -1)

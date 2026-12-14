@@ -1,4 +1,4 @@
-// The redis driver against a real Redis server (spec/databases.md, RD1-RD10). tests/check_databases.py runs it with
+// The redis driver against a real Redis server (spec/databases.md, RD1-RD10). carrot_test_driver check_databases runs it with
 // CARROT_TEST_REDIS set to a URL of a server whose database 15 may be flushed; the output is compared with
 // tests/db_live/redis.out.
 

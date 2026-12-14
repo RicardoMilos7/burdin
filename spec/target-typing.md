@@ -102,8 +102,8 @@ or that closes a stage 0 gap. None of the three applies: every form has a spelli
 milestone folders CI checks for completeness. CI runs it with the other non-milestone folders.
 
 **TT12 (registry).** The forms of TT1-TT11 add no registry code, so `tests/README.md` gets a note pointing here and no
-new row. A new code would need a compile-fail test in the same change (`tests/check_tests.py`) and a checked example in
-`docs/error-codes.md` (`tests/check_error_docs.py`), and neither can exist before the compiler reports it. The one
+new row. A new code would need a compile-fail test in the same change (`carrot_test_driver check_tests`) and a checked example in
+`docs/error-codes.md` (`carrot_test_driver check_error_docs`), and neither can exist before the compiler reports it. The one
 code of TT13-TT19 is E0305 (TT15).
 
 ## Inferred variants, and `Option` and `Result` without bare names (issue #1069)

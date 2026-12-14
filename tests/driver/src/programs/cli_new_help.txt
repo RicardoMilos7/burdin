@@ -1,0 +1,13 @@
+Create a new package
+
+Usage: carrot new <name> [--lib | --bin]
+
+Arguments:
+  <name>  The package directory to create
+
+Options:
+      --lib   Create a library: src/lib.ct, which `carrot test` runs and other packages `use`
+      --bin   Create a program: src/main.ct, which `carrot run` runs (the default)
+  -h, --help  Print help
+
+Creates <name>/carrot.toml, <name>/src/main.ct (or <name>/src/lib.ct with --lib), and <name>/.gitignore. It refuses a path that already exists.

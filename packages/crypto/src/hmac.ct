@@ -236,8 +236,8 @@ fn pbkdf2(alg: HashAlg, password: [u8], salt: [u8], iterations: u32, length: usi
     Result.Ok(out)
 }
 
-// Tests (issue #941). `tests/check_source_tests.py` runs them; the known answers come from Python's hmac and hashlib,
-// and tests/crypto holds the RFC 4231, 5869, and 6070 vectors that tests/check_crypto.py runs.
+// Tests (issue #941). `carrot_test_driver check_source_tests` runs them; the known answers come from Python's hmac and hashlib,
+// and tests/crypto holds the RFC 4231, 5869, and 6070 vectors that carrot_test_driver check_crypto runs.
 
 test "hmac known answers" {
     let fox = "The quick brown fox jumps over the lazy dog".as_bytes()

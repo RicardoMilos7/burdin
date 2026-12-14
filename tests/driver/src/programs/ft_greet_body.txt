@@ -1,0 +1,9 @@
+use features.loud
+use features.polite
+
+fn answer(): i32 {
+    let base = 5
+    let loud_part = if loud { 2 } else { 0 }
+    let polite_part = if polite { 1 } else { 0 }
+    base + loud_part + polite_part
+}

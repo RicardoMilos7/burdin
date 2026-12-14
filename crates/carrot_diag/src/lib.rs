@@ -32,7 +32,7 @@ pub use sarif::{Rule, SARIF_SCHEMA, SARIF_VERSION, Tool};
 
 /// The root of the hosted error reference and lint reference. A code's page is `<URL_BASE>/errors/<code>` (and
 /// `<URL_BASE>/lints/<code>` for a lint), so every link ends in the code. The scheme is stable across versions:
-/// `tests/check_error_docs.py` pins it (`spec/diagnostics.md`, DG12).
+/// `carrot_test_driver check_error_docs` pins it (`spec/diagnostics.md`, DG12).
 pub const URL_BASE: &str = "https://ricardomilos7.github.io/burdin";
 
 /// Index of a file in a [`SourceMap`].
@@ -411,7 +411,7 @@ impl Code {
     /// (`spec/errors.md`, ERR9).
     pub const DISCARDED_ASSERT_RESULT: Code = Code("E0306");
     /// Not in the registry: a construct the language has but this compiler does not implement yet.
-    /// Every remaining site is assigned to a milestone in `spec/e9000-audit.md`, and `tests/check_e9000.py`
+    /// Every remaining site is assigned to a milestone in `spec/e9000-audit.md`, and `carrot_test_driver check_e9000`
     /// fails when a site is unassigned, stale, or belongs to a milestone that has shipped.
     pub const UNSUPPORTED: Code = Code(UNSUPPORTED_CODE);
 
@@ -424,7 +424,7 @@ impl Code {
 }
 
 /// The code of [`Code::UNSUPPORTED`] as a plain string. [`code_url`] compares against this rather than the
-/// constant, because `tests/check_e9000.py` audits every textual use of `Code::UNSUPPORTED` as a diagnostic site
+/// constant, because `carrot_test_driver check_e9000` audits every textual use of `Code::UNSUPPORTED` as a diagnostic site
 /// and the link rule is not one.
 const UNSUPPORTED_CODE: &str = "E9000";
 
@@ -442,11 +442,11 @@ pub fn code_url(code: &str) -> Option<String> {
 }
 
 /// The user-facing error-code reference, embedded so `carrot explain` and the REPL's `:explain` cannot disagree
-/// with the page that `tests/check_error_docs.py` checks (issue #437).
+/// with the page that `carrot_test_driver check_error_docs` checks (issue #437).
 const ERROR_DOCS: &str = include_str!("../../../docs/error-codes.md");
 
 /// The user-facing lint reference, embedded so `carrot explain`, `carrot lint --explain`, and the REPL's `:explain`
-/// cannot disagree with the page that `tests/check_lint.py` checks (issue #781).
+/// cannot disagree with the page that `carrot_test_driver check_lint` checks (issue #781).
 const LINT_DOCS: &str = include_str!("../../../docs/lints.md");
 
 /// Extracts the section starting at `start` in `docs` up to the next `## ` heading, stripping HTML comments used to
@@ -2337,7 +2337,7 @@ mod tests {
 
     /// A diagnostic that uses every field of the version 1 format: a primary span with a label, a second label, a
     /// note with a span and one without, help, a machine-applicable suggestion, and a child. The expected line is
-    /// the committed golden `tests/diagnostics/composite.golden.json`, which `tests/check_diagnostics.py` also
+    /// the committed golden `tests/diagnostics/composite.golden.json`, which `carrot_test_driver check_diagnostics` also
     /// validates against the schema. `CARROT_UPDATE_GOLDEN=1` rewrites it.
     #[test]
     fn json_golden_for_a_diagnostic_with_every_field() {

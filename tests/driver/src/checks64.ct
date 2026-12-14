@@ -1,0 +1,2478 @@
+use std.channel.{Channel, TryRecv}
+use std.encoding.hex_encode
+use std.env
+use std.fs
+use std.fs.set_permissions
+use std.net.TcpListener
+use std.thread
+use std.time.Duration
+
+use crypto.{sha256}
+
+// Driver checks, batch (issue #1446): toolchain manager and the `carrot` proxy (spec/toolchain.md).
+
+use harness.{
+    Checker,
+    base_name,
+    find_carrot,
+    is_dir,
+    is_file,
+    parent_dir,
+    platform_name,
+    read_bytes,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command_r,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    which,
+    write_bytes,
+    write_text,
+}
+
+fn exe64(): String {
+    if platform_name().as_str() == "windows" {
+        ".exe".to_string()
+    } else {
+        String.new()
+    }
+}
+
+fn parse_i64_64(text: str): i64 {
+    let mut neg = false
+    let mut value: i64 = 0
+    let mut body = text
+    if body.starts_with("-") {
+        neg = true
+        body = body.get(1, body.len()).unwrap()
+    }
+    for b in body.bytes() {
+        if b >= 48 && b <= 57 {
+            value = value * 10 + (b as i64) - 48
+        }
+    }
+    if neg {
+        -value
+    } else {
+        value
+    }
+}
+
+fn find_manager64(root: str): String {
+    let exe = exe64()
+    match env.get("CARROT_TOOLCHAIN_MANAGER") {
+        Option.Some(value) => {
+            if value.len() > 0 {
+                match fs.canonicalize(value.as_str()) {
+                    Result.Ok(abs) => return abs,
+                    Result.Err(_) => return value,
+                }
+            }
+            String.new()
+        }
+        Option.None => {
+            let mut best = String.new()
+            let mut best_time: i64 = -1
+            for profile in ["ci", "debug", "release"] {
+                let candidate = format("{}/target/{}/carrot-toolchain{}", root, profile, exe)
+                match fs.metadata(candidate.as_str()) {
+                    Result.Ok(m) => {
+                        if m.is_file() && m.modified > best_time {
+                            best_time = m.modified
+                            best = candidate
+                        }
+                    }
+                    Result.Err(_) => {}
+                }
+            }
+            best
+        }
+    }
+}
+
+fn norm64(text: str, work_natural: str, work_slash: str): String {
+    let mut out = strip_cr(text)
+    out = out.replace(work_natural, "<work>")
+    out = out.replace(work_slash, "<work>")
+    out.replace("\\", "/")
+}
+
+fn crc32_64(data: &List<u8>): i64 {
+    let mut table = List<i64>.new()
+    let mut n: usize = 0
+    while n < 256 {
+        let mut c: i64 = n as i64
+        let mut k: usize = 0
+        while k < 8 {
+            if c & 1 != 0 {
+                c = 3988292384 ^ (c >> 1)
+            } else {
+                c = c >> 1
+            }
+            k = k + 1
+        }
+        table.push(c)
+        n = n + 1
+    }
+    let mut crc: i64 = 4294967295
+    let mut i: usize = 0
+    while i < data.len() {
+        crc = table[(((crc ^ (data[i] as i64)) & 255) as usize)] ^ (crc >> 8)
+        i = i + 1
+    }
+    (crc ^ 4294967295) & 4294967295
+}
+
+fn gzip_stored64(data: &List<u8>): List<u8> {
+    let mut out = List<u8>.from(
+        [
+            (31 as u8),
+            (139 as u8),
+            (8 as u8),
+            (0 as u8),
+            (0 as u8),
+            (0 as u8),
+            (0 as u8),
+            (0 as u8),
+            (0 as u8),
+            (255 as u8),
+        ],
+    )
+    let mut pos: usize = 0
+    loop {
+        let remaining = data.len() - pos
+        let chunk: usize = if remaining > 65535 { 65535 } else { remaining }
+        let last = pos + chunk >= data.len()
+        out.push(if last { (1 as u8) } else { (0 as u8) })
+        out.push((chunk & 255) as u8)
+        out.push(((chunk >> 8) & 255) as u8)
+        let nlen = (!chunk) & 65535
+        out.push((nlen & 255) as u8)
+        out.push(((nlen >> 8) & 255) as u8)
+        let mut i: usize = 0
+        while i < chunk {
+            out.push(data[pos + i])
+            i = i + 1
+        }
+        pos = pos + chunk
+        if last {
+            break
+        }
+    }
+    let crc = crc32_64(data)
+    let size: i64 = (data.len() as i64) % 4294967296
+    out.push((crc & 255) as u8)
+    out.push(((crc >> 8) & 255) as u8)
+    out.push(((crc >> 16) & 255) as u8)
+    out.push(((crc >> 24) & 255) as u8)
+    out.push((size & 255) as u8)
+    out.push(((size >> 8) & 255) as u8)
+    out.push(((size >> 16) & 255) as u8)
+    out.push(((size >> 24) & 255) as u8)
+    out
+}
+
+fn octal_field64(value: usize, width: usize): List<u8> {
+    // ASCII octal, zero-padded to width-1 digits then a NUL (the tar numeric field shape).
+    let mut digits = List<u8>.new()
+    let mut v = value
+    if v == 0 {
+        digits.push(48 as u8)
+    }
+    while v > 0 {
+        digits.push((48 + (v % 8)) as u8)
+        v = v / 8
+    }
+    // reverse
+    let mut rev = List<u8>.new()
+    let mut i = digits.len()
+    while i > 0 {
+        i = i - 1
+        rev.push(digits[i])
+    }
+    while rev.len() < width - 1 {
+        let mut padded = List<u8>.from([(48 as u8)])
+        for b in rev.iter() {
+            padded.push(b)
+        }
+        rev = padded
+    }
+    rev.push(0 as u8)
+    rev
+}
+
+fn tar_header64(name: str, mode: usize, size: usize, is_dir: bool): List<u8> {
+    let mut block = List<u8>.new()
+    let mut i: usize = 0
+    while i < 512 {
+        block.push(0 as u8)
+        i = i + 1
+    }
+    let name_bytes = name.as_bytes().to_list()
+    let mut ni: usize = 0
+    while ni < name_bytes.len() && ni < 100 {
+        block[ni] = name_bytes[ni]
+        ni = ni + 1
+    }
+    let mode_field = octal_field64(mode, 8)
+    let mut mi: usize = 0
+    while mi < mode_field.len() {
+        block[100 + mi] = mode_field[mi]
+        mi = mi + 1
+    }
+    let zero_field = octal_field64(0, 8)
+    let mut zi: usize = 0
+    while zi < zero_field.len() {
+        block[108 + zi] = zero_field[zi]
+        block[116 + zi] = zero_field[zi]
+        zi = zi + 1
+    }
+    let size_field = octal_field64(size, 12)
+    let mut si: usize = 0
+    while si < size_field.len() {
+        block[124 + si] = size_field[si]
+        si = si + 1
+    }
+    let time_field = octal_field64(0, 12)
+    let mut ti: usize = 0
+    while ti < time_field.len() {
+        block[136 + ti] = time_field[ti]
+        ti = ti + 1
+    }
+    block[156] = if is_dir { (53 as u8) } else { (48 as u8) }
+    let magic = "ustar".to_string()
+    let magic_bytes = magic.as_bytes().to_list()
+    let mut gi: usize = 0
+    while gi < magic_bytes.len() {
+        block[257 + gi] = magic_bytes[gi]
+        gi = gi + 1
+    }
+    block[263] = 48 as u8
+    block[264] = 48 as u8
+    let mut di: usize = 0
+    while di < zero_field.len() {
+        block[329 + di] = zero_field[di]
+        block[337 + di] = zero_field[di]
+        di = di + 1
+    }
+    // checksum: six octal digits, NUL, space (computed with the field blanked to spaces)
+    let mut j: usize = 148
+    while j < 156 {
+        block[j] = 32 as u8
+        j = j + 1
+    }
+    let mut sum: usize = 0
+    let mut bi: usize = 0
+    while bi < 512 {
+        sum = sum + block[bi] as usize
+        bi = bi + 1
+    }
+    let check_field = octal_field64(sum, 7)
+    let mut ci: usize = 0
+    while ci < check_field.len() && ci < 7 {
+        block[148 + ci] = check_field[ci]
+        ci = ci + 1
+    }
+    block[155] = 32 as u8
+    block
+}
+
+struct TarEntry64 {
+    name: String,
+    data: List<u8>,
+    is_dir: bool,
+    mode: usize,
+}
+
+fn tar_bytes64(entries: &List<TarEntry64>): List<u8> {
+    let mut out = List<u8>.new()
+    for entry in entries.iter() {
+        let size: usize = if entry.is_dir { 0 } else { entry.data.len() }
+        let header = tar_header64(entry.name.as_str(), entry.mode, size, entry.is_dir)
+        for b in header.iter() {
+            out.push(b)
+        }
+        if !entry.is_dir {
+            for b in entry.data.iter() {
+                out.push(b)
+            }
+            let mut pad = entry.data.len() % 512
+            if pad > 0 {
+                pad = 512 - pad
+                let mut pi: usize = 0
+                while pi < pad {
+                    out.push(0 as u8)
+                    pi = pi + 1
+                }
+            }
+        }
+    }
+    let mut end: usize = 0
+    while end < 1024 {
+        out.push(0 as u8)
+        end = end + 1
+    }
+    out
+}
+
+struct TcCtx64 {
+    root: String,
+    dist: String,
+    host: String,
+    exe: String,
+    fake: List<u8>,
+    manager_bytes: List<u8>,
+}
+
+fn make_archive64(ctx: &TcCtx64, path: str, arch_root: str, files: &List<(String, List<u8>)>) {
+    let mut sorted_files = (*files).clone()
+    let mut sort_i: usize = 1
+    while sort_i < sorted_files.len() {
+        let mut sort_j: usize = sort_i
+        while sort_j > 0 {
+            let out_of_order = sorted_files[sort_j - 1].0.as_str() > sorted_files[sort_j].0.as_str()
+            if !out_of_order {
+                break
+            }
+            let tmp_file = sorted_files[sort_j - 1].clone()
+            sorted_files[sort_j - 1] = sorted_files[sort_j].clone()
+            sorted_files[sort_j] = tmp_file
+            sort_j = sort_j - 1
+        }
+        sort_i = sort_i + 1
+    }
+    let mut entries = List<TarEntry64>.new()
+    let mut seen_dirs = List<String>.new()
+    for (relative, data) in sorted_files.iter() {
+        let mut parts = List<String>.new()
+        for part in relative.split("/") {
+            parts.push(part.to_string())
+        }
+        let mut depth: usize = 0
+        while depth < parts.len() {
+            let mut dir = arch_root.to_string()
+            let mut di: usize = 0
+            while di < depth {
+                dir = format("{}/{}", dir, parts[di])
+                di = di + 1
+            }
+            if !seen_dirs.contains(&dir) {
+                seen_dirs.push(dir.clone())
+                entries.push(TarEntry64 { name: dir, data: List<u8>.new(), is_dir: true, mode: 493 })
+            }
+            depth = depth + 1
+        }
+        let base = base_name(relative.as_str())
+        let executable =
+            base.as_str() == format("carrot{}", ctx.exe).as_str()
+            || base.as_str() == format("carrot-lsp{}", ctx.exe).as_str()
+            || base.as_str() == format("carrot-toolchain{}", ctx.exe).as_str()
+        entries.push(TarEntry64 {
+            name: format("{}/{}", arch_root, relative),
+            data: data.clone(),
+            is_dir: false,
+            mode: if executable { 493 } else { 420 },
+        })
+    }
+    let tar = tar_bytes64(&entries)
+    let gz = gzip_stored64(&tar)
+    write_bytes(path, gz.as_slice())
+}
+
+fn sha256_hex64(path: str): String {
+    let data = read_bytes(path)
+    hex_encode(sha256(data.as_slice()).as_slice())
+}
+
+fn make_release64(
+    ctx: &TcCtx64,
+    version: str,
+    components: &List<String>,
+    manager_data: &List<u8>,
+    tamper: bool,
+    list_compiler: bool,
+) {
+    let release_dir = format("{}/v{}", ctx.dist, version)
+    let _ = fs.create_dir_all(release_dir.as_str())
+    let mut names = List<String>.new()
+    let compiler_name = format("carrot-{}-{}.tar.gz", version, ctx.host)
+    let compiler_files = List<(String, List<u8>)>.from([
+        (format("carrot{}", ctx.exe), ctx.fake.clone()),
+        ("VERSION".to_string(), format("{}\n", version).as_bytes().to_list()),
+        ("README.md".to_string(), "fixture release\n".as_bytes().to_list()),
+        (format("carrot-toolchain{}", ctx.exe), (*manager_data).clone()),
+    ])
+    make_archive64(
+        ctx,
+        format("{}/{}", release_dir, compiler_name).as_str(),
+        format("carrot-{}-{}", version, ctx.host).as_str(),
+        &compiler_files,
+    )
+    if list_compiler {
+        names.push(compiler_name.clone())
+    }
+    for component in components.iter() {
+        let comp_files: List<(String, List<u8>)> = if component.as_str() == "lsp" {
+            List<(String, List<u8>)>.from([(format("carrot-lsp{}", ctx.exe), ctx.fake.clone())])
+        } else if component.as_str() == "std-src" {
+            List<(String, List<u8>)>.from([
+                (
+                    "lib/std/src/list.ct".to_string(),
+                    format("// the standard library of {}\n", version).as_bytes().to_list(),
+                ),
+            ])
+        } else if component.as_str() == "docs" {
+            List<(String, List<u8>)>.from([
+                ("share/doc/docs/releasing.md".to_string(), "# Releasing\n".as_bytes().to_list()),
+                ("share/doc/spec/toolchain.md".to_string(), "# Toolchains\n".as_bytes().to_list()),
+            ])
+        } else if component.as_str() == "debuggers" {
+            List<(String, List<u8>)>.from([
+                (
+                    "debuggers/gdb/carrot_printers.py".to_string(),
+                    "# printers\n".as_bytes().to_list(),
+                ),
+            ])
+        } else {
+            List<(String, List<u8>)>.new()
+        }
+        let comp_name = format("carrot-{}-{}-{}.tar.gz", component, version, ctx.host)
+        make_archive64(
+            ctx,
+            format("{}/{}", release_dir, comp_name).as_str(),
+            format("carrot-{}-{}-{}", component, version, ctx.host).as_str(),
+            &comp_files,
+        )
+        names.push(comp_name)
+    }
+    names.sort()
+    let mut sums = String.new()
+    for name in names.iter() {
+        sums.push_str(format("{}  {}\n", sha256_hex64(format("{}/{}", release_dir, name).as_str()), name).as_str())
+    }
+    write_text(format("{}/SHA256SUMS", release_dir).as_str(), sums.as_str())
+    write_text(format("{}/VERSION", release_dir).as_str(), format("{}\n", version).as_str())
+    if tamper {
+        let archive_path = format("{}/{}", release_dir, compiler_name)
+        let mut data = read_bytes(archive_path.as_str())
+        let tamper_data = "tampered".as_bytes().to_list()
+        let mut ti: usize = 0
+        while ti < tamper_data.len() {
+            data.push(tamper_data[ti])
+            ti = ti + 1
+        }
+        write_bytes(archive_path.as_str(), data.as_slice())
+    }
+}
+
+fn set_channel64(dist: str, channel: str, version: str) {
+    let _ = fs.create_dir_all(dist.as_str())
+    write_text(format("{}/channels/{}", dist, channel).as_str(), format("{}\n", version).as_str())
+}
+
+fn base_removals64(): List<String> {
+    List<String>.from([
+        "CARROT_TOOLCHAIN".to_string(),
+        "CARROT_TOOLCHAIN_DIR".to_string(),
+        "CARROT_DIST_ROOT".to_string(),
+        "CARROT_HOME".to_string(),
+    ])
+}
+
+struct TcRun64 {
+    code: i64,
+    out: String,
+    err: String,
+}
+
+fn run_tc64(
+    exe: str,
+    args: &List<String>,
+    cwd: str,
+    additions: &List<String>,
+    removals: &List<String>,
+    work_natural: str,
+    work_slash: str,
+): TcRun64 {
+    let result = run_command_r(exe, args, cwd, additions, removals, "", 1800)
+    let code = match result.code {
+        Option.Some(c) => c as i64,
+        Option.None => -1,
+    }
+    TcRun64 {
+        code: code,
+        out: norm64(result.stdout.as_str(), work_natural, work_slash),
+        err: norm64(result.stderr.as_str(), work_natural, work_slash),
+    }
+}
+
+fn expect64(
+    checker: &mut Checker,
+    name: str,
+    outcome: &TcRun64,
+    status: i64,
+    stdout: &Option<String>,
+    needles: &List<String>,
+) {
+    checker.check(
+        outcome.code == status,
+        format(
+            "{}: exit status {}, expected {}\n    stdout: {}\n    stderr: {}",
+            name,
+            outcome.code,
+            status,
+            outcome.out,
+            outcome.err,
+        ),
+    )
+    if stdout.is_some() {
+        let want = (*stdout).clone().unwrap()
+        checker.check(
+            outcome.out.as_str() == want.as_str(),
+            format("{}: stdout\n    expected: {}\n    actual:   {}", name, want, outcome.out),
+        )
+    }
+    for needle in needles.iter() {
+        checker.check(
+            outcome.err.contains(needle.as_str()),
+            format("{}: stderr does not contain {}\n    stderr: {}", name, needle, outcome.err),
+        )
+    }
+}
+
+fn fake_line64(tool: str, version: str, args_text: str, toolchain: str): String {
+    format("fake {} {} [{}] toolchain={} dir=true\n", tool, version, args_text, toolchain)
+}
+
+fn dir_is_empty64(path: str): bool {
+    match fs.read_dir(path) {
+        Result.Ok(names) => names.is_empty(),
+        Result.Err(_) => true,
+    }
+}
+
+fn staging_left64(toolchains_dir: str): bool {
+    match fs.read_dir(toolchains_dir) {
+        Result.Ok(names) => {
+            for name in names.iter() {
+                if name.starts_with(".staging-") {
+                    return true
+                }
+            }
+            false
+        }
+        Result.Err(_) => false,
+    }
+}
+
+fn serve_http64(dist: String, events: Channel<String>) {
+    let listener = match TcpListener.bind("127.0.0.1:0") {
+        Result.Ok(l) => l,
+        Result.Err(_) => return,
+    }
+    let port = match listener.local_addr() {
+        Result.Ok(addr) => addr.port(),
+        Result.Err(_) => return,
+    }
+    let _ = events.send(format("{}", port))
+    let not_found_response = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+    loop {
+        let (mut stream, _) = match listener.accept() {
+            Result.Ok(pair) => pair,
+            Result.Err(_) => continue,
+        }
+        stream.set_read_timeout(Option.Some(Duration.from_secs(30)))
+        // Read the request head.
+        let mut data = List<u8>.new()
+        let mut head_end: i64 = -1
+        let mut iter_guard: i64 = 0
+        while head_end < 0 && iter_guard < 64 {
+            let before = data.len()
+            match stream.read(&mut data, 65536) {
+                Result.Ok(0) => break,
+                Result.Ok(_) => {
+                    if data.len() >= 4 {
+                        let mut i: usize = 0
+                        while i + 3 < data.len() {
+                            if data[i] == 13 && data[i + 1] == 10 && data[i + 2] == 13 && data[i + 3] == 10 {
+                                head_end = i as i64
+                                break
+                            }
+                            i = i + 1
+                        }
+                    }
+                    if data.len() == before {
+                        break
+                    }
+                }
+                Result.Err(_) => break,
+            }
+            iter_guard = iter_guard + 1
+        }
+        if head_end < 0 {
+            continue
+        }
+        let head_text = String.from_utf8_lossy(data[0..(head_end as usize + 4)].to_list().as_slice())
+        let lines = text_lines(head_text.replace("\r", "").as_str())
+        let mut path = "/".to_string()
+        let mut range_header = String.new()
+        let mut first_line = true
+        for line in lines.iter() {
+            if first_line {
+                first_line = false
+                match line.find(' ') {
+                    Option.Some(sp) => {
+                        let rest_line = line.get(sp + 1, line.len()).unwrap().to_string()
+                        match rest_line.find(' ') {
+                            Option.Some(sp2) => { path = rest_line.get(0, sp2).unwrap().to_string() }
+                            Option.None => {}
+                        }
+                    }
+                    Option.None => {}
+                }
+                continue
+            }
+            match line.find(':') {
+                Option.Some(ci) => {
+                    let hname = line.get(0, ci).unwrap().trim().to_lowercase()
+                    if hname.as_str() == "range" {
+                        range_header = line.get(ci + 1, line.len()).unwrap().trim().to_string()
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        let mut segments = List<String>.new()
+        let mut bad_path = false
+        let slashed_path = path.replace("\\", "/")
+        for segment in slashed_path.split("/") {
+            let seg = segment.to_string()
+            if seg.len() == 0 || seg.as_str() == "." {
+                continue
+            }
+            if seg.as_str() == ".." {
+                bad_path = true
+            }
+            segments.push(seg)
+        }
+        let file_path = format("{}/{}", dist, segments.join("/"))
+        if bad_path || !is_file(file_path.as_str()) {
+            let _ = stream.write_all(not_found_response.as_bytes().to_list().as_slice())
+            continue
+        }
+        let file_data = read_bytes(file_path.as_str())
+        let mut status_line = "HTTP/1.1 200 OK".to_string()
+        let mut body = file_data.clone()
+        let mut content_range = String.new()
+        if range_header.starts_with("bytes=") {
+            let spec = range_header.get(6, range_header.len()).unwrap().to_string()
+            let start_text = match spec.find('-') {
+                Option.Some(at) => spec.get(0, at).unwrap().to_string(),
+                Option.None => spec,
+            }
+            let start: usize = if start_text.len() == 0 { 0 } else { parse_i64_64(start_text.as_str()) as usize }
+            let _ = events.send(format("{} {}", path, start))
+            if start >= file_data.len() {
+                status_line = "HTTP/1.1 416 Range Not Satisfiable".to_string()
+                content_range = format("Content-Range: bytes */{}\r\n", file_data.len())
+                body = List<u8>.new()
+            } else {
+                status_line = "HTTP/1.1 206 Partial Content".to_string()
+                content_range = format("Content-Range: bytes {}-{}/{}\r\n", start, file_data.len() - 1, file_data.len())
+                body = file_data[start..file_data.len()].to_list()
+            }
+        }
+        let mut response = List<u8>.new()
+        let head = format(
+            "{}\r\nContent-Type: application/octet-stream\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n",
+            status_line,
+            content_range,
+            body.len(),
+        )
+        for b in head.as_bytes().iter() {
+            response.push(b)
+        }
+        for b in body.iter() {
+            response.push(b)
+        }
+        let _ = stream.write_all(response.as_slice())
+    }
+}
+
+/// `check_toolchain`: the toolchain manager and the `carrot` proxy over fixture releases (TC4-TC15).
+fn check_toolchain(_args: &List<String>): i32 {
+    let root = repo_root()
+    let manager = find_manager64(root.as_str())
+    if manager.len() == 0 {
+        eprintln("No toolchain manager found: build it with `cargo build` or set CARROT_TOOLCHAIN_MANAGER")
+        return 1
+    }
+    if which("rustc").len() == 0 {
+        eprintln("check_toolchain.py needs `rustc` on PATH to build the fake compiler")
+        return 1
+    }
+    let exe = exe64()
+    let mut checker = Checker.new()
+    let rustc_result = run_command_r(
+        "rustc",
+        &List<String>.from(["-vV".to_string()]),
+        "",
+        &List<String>.new(),
+        &List<String>.new(),
+        "",
+        300,
+    )
+    let rustc_info = strip_cr(rustc_result.stdout.as_str())
+    let mut host = String.new()
+    for line in text_lines(rustc_info.as_str()).iter() {
+        if line.starts_with("host: ") {
+            host = line.get(6, line.len()).unwrap().trim().to_string()
+        }
+    }
+    let other = if host.as_str() != "aarch64-unknown-linux-gnu" {
+        "aarch64-unknown-linux-gnu".to_string()
+    } else {
+        "x86_64-unknown-linux-gnu".to_string()
+    }
+    let components = List<String>.from(
+        ["debuggers".to_string(), "docs".to_string(), "lsp".to_string(), "std-src".to_string()],
+    )
+
+    let work_holder = temp_dir()
+    let work_raw = work_holder.path().to_string()
+    let work = match fs.canonicalize(work_raw.as_str()) {
+        Result.Ok(c) => c.replace("\\", "/"),
+        Result.Err(_) => work_raw.replace("\\", "/"),
+    }
+    let work_natural = match fs.canonicalize(work_raw.as_str()) {
+        Result.Ok(c) => c,
+        Result.Err(_) => work_raw,
+    }
+    let dist = format("{}/dist", work)
+    let home = format("{}/home", work)
+    let empty_needles = List<String>.new()
+    let no_stdout: Option<String> = Option.None
+
+    // Build the fake compiler.
+    let fake_path = format("{}/fake_carrot{}", work, exe)
+    let linker_var = format("CARGO_TARGET_{}_LINKER", host.replace("-", "_").to_uppercase())
+    let mut rustc_args = List<String>.from(["--edition".to_string(), "2021".to_string()])
+    match env.get(linker_var.as_str()) {
+        Option.Some(linker) => {
+            if linker.len() > 0 {
+                rustc_args.push("-C".to_string())
+                rustc_args.push(format("linker={}", linker))
+            }
+        }
+        Option.None => {}
+    }
+    rustc_args.push("-o".to_string())
+    rustc_args.push(fake_path.clone())
+    rustc_args.push(format("{}/tests/toolchain/fake_carrot.rs", root))
+    let built = run_command_r("rustc", &rustc_args, "", &List<String>.new(), &List<String>.new(), "", 1800)
+    if built.code != Option.Some(0) {
+        eprintln("cannot build the fake compiler:\n{}", strip_cr(format("{}{}", built.stdout, built.stderr).as_str()))
+        return 1
+    }
+    let fake_bytes = read_bytes(fake_path.as_str())
+    let manager_bytes = read_bytes(manager.as_str())
+    let ctx = TcCtx64 {
+        root: root.clone(),
+        dist: dist.clone(),
+        host: host.clone(),
+        exe: exe.clone(),
+        fake: fake_bytes.clone(),
+        manager_bytes: manager_bytes.clone(),
+    }
+    make_release64(&ctx, "0.3.0", &List<String>.from(["std-src".to_string()]), &manager_bytes, false, true)
+    make_release64(&ctx, "0.4.0", &components, &manager_bytes, false, true)
+    make_release64(&ctx, "0.4.1", &components, &manager_bytes, false, true)
+    make_release64(&ctx, "0.5.0-nightly.20261118", &components, &manager_bytes, false, true)
+    make_release64(&ctx, "0.5.0-nightly.20261119", &components, &manager_bytes, true, true)
+    make_release64(&ctx, "0.2.0", &components, &manager_bytes, false, false)
+    set_channel64(dist.as_str(), "stable", "0.4.0")
+    set_channel64(dist.as_str(), "nightly", "0.5.0-nightly.20261118")
+
+    let toolchains = format("{}/toolchains", home)
+    let make_env = |home_dir: &String, root_dir: &String, extra: &List<String>| {
+        let mut additions = List<String>.from([
+            format("CARROT_HOME={}", home_dir),
+            format("CARROT_DIST_ROOT={}", root_dir),
+        ])
+        for entry in extra.iter() {
+            additions.push(entry.clone())
+        }
+        additions
+    }
+    let run_tc = |exe_path: &String, run_args: &List<
+        String,
+    >, cwd: &String, home_dir: &String, root_dir: &String, extra: &List<String>| {
+        let additions = make_env(home_dir, root_dir, extra)
+        run_tc64(
+            exe_path.as_str(),
+            run_args,
+            cwd.as_str(),
+            &additions,
+            &base_removals64(),
+            work_natural.as_str(),
+            work.as_str(),
+        )
+    }
+    let default_home = home
+    let default_dist = dist.clone()
+    let no_extra = List<String>.new()
+
+    // The lsp proxy copy of the manager.
+    let lsp_proxy = format("{}/bin/carrot-lsp{}", work, exe)
+    let _ = fs.create_dir_all(format("{}/bin", work).as_str())
+    write_bytes(lsp_proxy.as_str(), manager_bytes.as_slice())
+    let _ = set_permissions(lsp_proxy.as_str(), 493)
+
+    // --- Nothing installed (TC7) ---
+    expect64(
+        &mut checker,
+        "proxy with nothing installed",
+        &run_tc(&manager, &List<String>.from(["build".to_string()]), &work, &default_home, &default_dist, &no_extra),
+        1,
+        &Option.Some(String.new()),
+        &List<String>.from(["no toolchain is selected and no default is set".to_string()]),
+    )
+    expect64(
+        &mut checker,
+        "list with nothing installed",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "list".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some("no toolchains are installed\n".to_string()),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "show with nothing installed",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "show".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some(
+            "active toolchain: none\nselected by: nothing (no +toolchain, CARROT_TOOLCHAIN, carrot-toolchain.toml, or default toolchain)\n".to_string(),
+        ),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "no command",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        2,
+        &Option.Some(String.new()),
+        &List<String>.from(["Usage: carrot [+<toolchain>] toolchain".to_string()]),
+    )
+    expect64(
+        &mut checker,
+        "unknown command",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "frobnicate".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        2,
+        &Option.Some(String.new()),
+        &List<String>.from(["unknown command `toolchain frobnicate`".to_string()]),
+    )
+
+    // --- Install, the proxy, list (TC6, TC9) ---
+    expect64(
+        &mut checker,
+        "install stable",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "install".to_string(), "stable".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some("installed stable 0.4.0\ndefault toolchain: stable\n".to_string()),
+        &List<String>.from([format("info: downloading <work>/dist/v0.4.0/carrot-0.4.0-{}.tar.gz", host)]),
+    )
+    checker.check(
+        dir_is_empty64(format("{}/downloads", toolchains).as_str()),
+        "install left a download behind".to_string(),
+    )
+    checker.check(!staging_left64(toolchains.as_str()), "install left a staging directory behind".to_string())
+    expect64(
+        &mut checker,
+        "proxy runs the default",
+        &run_tc(
+            &manager,
+            &List<String>.from(["build".to_string(), "main.ct".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some(fake_line64("carrot", "0.4.0", "build main.ct", "stable")),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "proxy passes the exit status",
+        &run_tc(
+            &manager,
+            &List<String>.from(["--exit".to_string(), "7".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        7,
+        &no_stdout,
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "install two more",
+        &run_tc(
+            &manager,
+            &List<String>.from(
+                ["toolchain".to_string(), "install".to_string(), "0.3.0".to_string(), "nightly".to_string()],
+            ),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some("installed 0.3.0 0.3.0\ninstalled nightly 0.5.0-nightly.20261118\n".to_string()),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "install again",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "install".to_string(), "stable".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some("stable 0.4.0 is already installed\n".to_string()),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "list",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "list".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some("0.3.0 0.3.0\nnightly 0.5.0-nightly.20261118\nstable 0.4.0 (default)\n".to_string()),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "install a bad name",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "install".to_string(), "beta".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        2,
+        &Option.Some(String.new()),
+        &List<String>.from(["`beta` is not a toolchain".to_string()]),
+    )
+    expect64(
+        &mut checker,
+        "install nothing",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "install".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        2,
+        &Option.Some(String.new()),
+        &List<String>.from(["needs at least one toolchain".to_string()]),
+    )
+
+    // --- Selection and its precedence (TC7, TC8) ---
+    expect64(
+        &mut checker,
+        "+toolchain",
+        &run_tc(
+            &manager,
+            &List<String>.from(["+nightly".to_string(), "run".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some(fake_line64("carrot", "0.5.0-nightly.20261118", "run", "nightly")),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "CARROT_TOOLCHAIN",
+        &run_tc(
+            &manager,
+            &List<String>.from(["test".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &List<String>.from(["CARROT_TOOLCHAIN=0.3.0".to_string()]),
+        ),
+        0,
+        &Option.Some(fake_line64("carrot", "0.3.0", "test", "0.3.0")),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "+toolchain before CARROT_TOOLCHAIN",
+        &run_tc(
+            &manager,
+            &List<String>.from(["+stable".to_string(), "test".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &List<String>.from(["CARROT_TOOLCHAIN=0.3.0".to_string()]),
+        ),
+        0,
+        &Option.Some(fake_line64("carrot", "0.4.0", "test", "stable")),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "+toolchain not installed",
+        &run_tc(
+            &manager,
+            &List<String>.from(["+0.9.9".to_string(), "build".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        1,
+        &Option.Some(String.new()),
+        &List<String>.from(
+            ["toolchain 0.9.9 is not installed; install it with `carrot toolchain install 0.9.9`".to_string()],
+        ),
+    )
+    expect64(
+        &mut checker,
+        "+toolchain not a name",
+        &run_tc(
+            &manager,
+            &List<String>.from(["+beta".to_string(), "build".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        1,
+        &Option.Some(String.new()),
+        &List<String>.from(["+beta: `beta` is not a toolchain".to_string()]),
+    )
+    expect64(
+        &mut checker,
+        "CARROT_TOOLCHAIN not a name",
+        &run_tc(
+            &manager,
+            &List<String>.from(["build".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &List<String>.from(["CARROT_TOOLCHAIN=beta".to_string()]),
+        ),
+        1,
+        &Option.Some(String.new()),
+        &List<String>.from(["CARROT_TOOLCHAIN: `beta`".to_string()]),
+    )
+
+    let project = format("{}/proj", work)
+    let sub = format("{}/src/deep", project)
+    let _ = fs.create_dir_all(sub.as_str())
+    write_text(
+        format("{}/carrot-toolchain.toml", project).as_str(),
+        "[toolchain]\nchannel = \"0.4.1\"\ncomponents = [\"lsp\"]\n",
+    )
+    expect64(
+        &mut checker,
+        "show selects the file",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "show".to_string()]),
+            &sub,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some(
+            "active toolchain: 0.4.1\nselected by: <work>/proj/carrot-toolchain.toml\ninstalled: no (installed on first use)\n".to_string(),
+        ),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "show selects CARROT_TOOLCHAIN before the file",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "show".to_string()]),
+            &sub,
+            &default_home,
+            &default_dist,
+            &List<String>.from(["CARROT_TOOLCHAIN=nightly".to_string()]),
+        ),
+        0,
+        &Option.Some(
+            "active toolchain: nightly\nselected by: the CARROT_TOOLCHAIN environment variable\ninstalled: 0.5.0-nightly.20261118\n".to_string(),
+        ),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "show selects +toolchain first",
+        &run_tc(
+            &manager,
+            &List<String>.from(["+0.3.0".to_string(), "toolchain".to_string(), "show".to_string()]),
+            &sub,
+            &default_home,
+            &default_dist,
+            &List<String>.from(["CARROT_TOOLCHAIN=nightly".to_string()]),
+        ),
+        0,
+        &Option.Some(
+            "active toolchain: 0.3.0\nselected by: the +toolchain argument on the command line\ninstalled: 0.3.0\n".to_string(),
+        ),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "show falls back to the default",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "show".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some("active toolchain: stable\nselected by: the default toolchain\ninstalled: 0.4.0\n".to_string()),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "the file's toolchain is installed on first use",
+        &run_tc(&manager, &List<String>.from(["check".to_string()]), &sub, &default_home, &default_dist, &no_extra),
+        0,
+        &Option.Some(fake_line64("carrot", "0.4.1", "check", "0.4.1")),
+        &List<String>.from(["info: installing 0.4.1 for <work>/proj/carrot-toolchain.toml".to_string()]),
+    )
+    expect64(
+        &mut checker,
+        "the file's components are installed with it",
+        &run_tc(&lsp_proxy, &List<String>.from(["--stdio".to_string()]), &sub, &default_home, &default_dist, &no_extra),
+        0,
+        &Option.Some(fake_line64("carrot-lsp", "0.4.1", "--stdio", "0.4.1")),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "second use installs nothing",
+        &run_tc(&manager, &List<String>.from(["check".to_string()]), &sub, &default_home, &default_dist, &no_extra),
+        0,
+        &Option.Some(fake_line64("carrot", "0.4.1", "check", "0.4.1")),
+        &empty_needles,
+    )
+    write_text(
+        format("{}/carrot-toolchain.toml", project).as_str(),
+        "[toolchain]\nchannel = \"0.4.1\"\ncomponents = [\"lsp\", \"std-src\"]\n",
+    )
+    expect64(
+        &mut checker,
+        "a component added to the file is installed on next use",
+        &run_tc(&manager, &List<String>.from(["check".to_string()]), &sub, &default_home, &default_dist, &no_extra),
+        0,
+        &Option.Some(fake_line64("carrot", "0.4.1", "check", "0.4.1")),
+        &List<String>.from(
+            ["info: installing component std-src of 0.4.1 for <work>/proj/carrot-toolchain.toml".to_string()],
+        ),
+    )
+    checker.check(
+        is_file(format("{}/0.4.1/lib/std/src/list.ct", toolchains).as_str()),
+        "std-src did not install lib/std/src".to_string(),
+    )
+
+    let bad = format("{}/bad-file", work)
+    let _ = fs.create_dir_all(bad.as_str())
+    write_text(format("{}/carrot-toolchain.toml", bad).as_str(), "[toolchain]\nchannel = \"beta\"\n")
+    expect64(
+        &mut checker,
+        "a bad toolchain file",
+        &run_tc(&manager, &List<String>.from(["build".to_string()]), &bad, &default_home, &default_dist, &no_extra),
+        1,
+        &Option.Some(String.new()),
+        &List<String>.from(["<work>/bad-file/carrot-toolchain.toml: line 2: `beta` is not a toolchain".to_string()]),
+    )
+    write_text(
+        format("{}/carrot-toolchain.toml", bad).as_str(),
+        "[toolchain]\nchannel = \"stable\"\nprofile = \"minimal\"\n",
+    )
+    expect64(
+        &mut checker,
+        "an unknown key",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "show".to_string()]),
+            &bad,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        1,
+        &Option.Some(String.new()),
+        &List<String>.from(["line 3: unknown key `profile`".to_string()]),
+    )
+    let cross = format("{}/cross", work)
+    let _ = fs.create_dir_all(cross.as_str())
+    write_text(
+        format("{}/carrot-toolchain.toml", cross).as_str(),
+        format("[toolchain]\nchannel = \"stable\"\ntargets = [\"{}\"]\n", other).as_str(),
+    )
+    expect64(
+        &mut checker,
+        "a file naming another target",
+        &run_tc(&manager, &List<String>.from(["build".to_string()]), &cross, &default_home, &default_dist, &no_extra),
+        1,
+        &Option.Some(String.new()),
+        &List<String>.from(
+            [format("cannot add the target {}: cross-compilation is not available yet (issue #282)", other)],
+        ),
+    )
+
+    // --- Update (TC5, TC6) ---
+    expect64(
+        &mut checker,
+        "component add before update",
+        &run_tc(
+            &manager,
+            &List<String>.from(
+                ["toolchain".to_string(), "component".to_string(), "add".to_string(), "lsp".to_string()],
+            ),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some("installed lsp in stable\n".to_string()),
+        &empty_needles,
+    )
+    set_channel64(dist.as_str(), "stable", "0.4.1")
+    expect64(
+        &mut checker,
+        "update",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "update".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some("nightly: 0.5.0-nightly.20261118 is up to date\nstable: updated 0.4.0 -> 0.4.1\n".to_string()),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "the updated toolchain runs",
+        &run_tc(&manager, &List<String>.from(["x".to_string()]), &work, &default_home, &default_dist, &no_extra),
+        0,
+        &Option.Some(fake_line64("carrot", "0.4.1", "x", "stable")),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "the update kept the components",
+        &run_tc(
+            &lsp_proxy,
+            &List<String>.from(["--stdio".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some(fake_line64("carrot-lsp", "0.4.1", "--stdio", "stable")),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "update again",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "update".to_string(), "stable".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some("stable: 0.4.1 is up to date\n".to_string()),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "update an exact version",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "update".to_string(), "0.3.0".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some("0.3.0: 0.3.0 is an exact version and never changes\n".to_string()),
+        &empty_needles,
+    )
+    set_channel64(dist.as_str(), "nightly", "0.5.0-nightly.20261119")
+    expect64(
+        &mut checker,
+        "an update that fails verification",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "update".to_string(), "nightly".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        1,
+        &Option.Some(String.new()),
+        &List<String>.from(
+            [format("error: nightly: checksum mismatch for carrot-0.5.0-nightly.20261119-{}.tar.gz", host)],
+        ),
+    )
+    expect64(
+        &mut checker,
+        "the old toolchain survives a failed update",
+        &run_tc(
+            &manager,
+            &List<String>.from(["+nightly".to_string(), "x".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some(fake_line64("carrot", "0.5.0-nightly.20261118", "x", "nightly")),
+        &empty_needles,
+    )
+    checker.check(
+        dir_is_empty64(format("{}/downloads", toolchains).as_str()),
+        "a failed update left a download behind".to_string(),
+    )
+    checker.check(!staging_left64(toolchains.as_str()), "a failed update left a staging directory behind".to_string())
+    set_channel64(dist.as_str(), "nightly", "0.5.0-nightly.20261118")
+
+    // --- Resumed and refused downloads (TC5) ---
+    let archive_030 = format("carrot-0.3.0-{}.tar.gz", host)
+    let data_030 = read_bytes(format("{}/v0.3.0/{}", dist, archive_030).as_str())
+    expect64(
+        &mut checker,
+        "remove",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "remove".to_string(), "0.3.0".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some("removed 0.3.0\n".to_string()),
+        &empty_needles,
+    )
+    let _ = fs.create_dir_all(format("{}/downloads", toolchains).as_str())
+    write_bytes(
+        format("{}/downloads/{}.part", toolchains, archive_030).as_str(),
+        data_030[0..data_030.len() / 2].to_list().as_slice(),
+    )
+    expect64(
+        &mut checker,
+        "a partial download is resumed",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "install".to_string(), "0.3.0".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some("installed 0.3.0 0.3.0\n".to_string()),
+        &List<String>.from([format("info: resuming the download of {}", archive_030)]),
+    )
+    expect64(
+        &mut checker,
+        "remove again",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "remove".to_string(), "0.3.0".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some("removed 0.3.0\n".to_string()),
+        &empty_needles,
+    )
+    let mut corrupt = data_030[0..data_030.len() / 2].to_list()
+    corrupt[10] = corrupt[10] ^ (255 as u8)
+    write_bytes(format("{}/downloads/{}.part", toolchains, archive_030).as_str(), corrupt.as_slice())
+    expect64(
+        &mut checker,
+        "a partial download that does not verify is fetched again",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "install".to_string(), "0.3.0".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some("installed 0.3.0 0.3.0\n".to_string()),
+        &List<String>.from(
+            [format("info: the resumed download of {} did not verify; downloading it again", archive_030)],
+        ),
+    )
+    expect64(
+        &mut checker,
+        "a release without the archive",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "install".to_string(), "0.2.0".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        1,
+        &Option.Some(String.new()),
+        &List<String>.from([format("release 0.2.0 has no archive for {}", host)]),
+    )
+    expect64(
+        &mut checker,
+        "a release that does not exist",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "install".to_string(), "0.1.5".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        1,
+        &Option.Some(String.new()),
+        &List<String>.from(["release 0.1.5: cannot read".to_string()]),
+    )
+    checker.check(
+        !is_dir(format("{}/0.2.0", toolchains).as_str())
+            && !is_file(format("{}/0.2.0", toolchains).as_str())
+            && !is_dir(format("{}/0.1.5", toolchains).as_str())
+            && !is_file(format("{}/0.1.5", toolchains).as_str()),
+        "a refused install left a toolchain".to_string(),
+    )
+
+    // --- Default, remove, which (TC6) ---
+    expect64(
+        &mut checker,
+        "set the default",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "default".to_string(), "nightly".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some("default toolchain: nightly\n".to_string()),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "print the default",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "default".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some("nightly\n".to_string()),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "default installs a missing toolchain",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "default".to_string(), "0.4.0".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some("installed 0.4.0 0.4.0\ndefault toolchain: 0.4.0\n".to_string()),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "removing the default",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "remove".to_string(), "0.4.0".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some("removed 0.4.0\n0.4.0 was the default toolchain; no default is set now\n".to_string()),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "no default",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "default".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        1,
+        &Option.Some(String.new()),
+        &List<String>.from(["no default toolchain is set".to_string()]),
+    )
+    expect64(
+        &mut checker,
+        "remove a missing toolchain",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "remove".to_string(), "0.4.0".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        1,
+        &Option.Some(String.new()),
+        &List<String>.from(["toolchain 0.4.0 is not installed".to_string()]),
+    )
+    expect64(
+        &mut checker,
+        "restore the default",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "default".to_string(), "stable".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some("default toolchain: stable\n".to_string()),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "which",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "which".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some(format("<work>/home/toolchains/stable/carrot{}\n", exe)),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "which carrot-lsp",
+        &run_tc(
+            &manager,
+            &List<String>.from(
+                ["+0.4.1".to_string(), "toolchain".to_string(), "which".to_string(), "carrot-lsp".to_string()],
+            ),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some(format("<work>/home/toolchains/0.4.1/carrot-lsp{}\n", exe)),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "which another tool",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "which".to_string(), "cargo".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        2,
+        &Option.Some(String.new()),
+        &List<String>.from(["`cargo` is not a toolchain binary".to_string()]),
+    )
+
+    // --- Components (TC10) ---
+    expect64(
+        &mut checker,
+        "component list",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "component".to_string(), "list".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some(
+            "debuggers (available): the gdb and lldb printers and the Windows Natvis file\ndocs (available): the offline documentation (the docs/ and spec/ pages)\nlsp (installed): carrot-lsp, the language server without the LLVM back end\nstd-src (available): the standard library's sources, for go-to-definition\n".to_string(),
+        ),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "component add",
+        &run_tc(
+            &manager,
+            &List<String>.from(
+                [
+                    "toolchain".to_string(),
+                    "component".to_string(),
+                    "add".to_string(),
+                    "docs".to_string(),
+                    "debuggers".to_string(),
+                ],
+            ),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some("installed docs in stable\ninstalled debuggers in stable\n".to_string()),
+        &empty_needles,
+    )
+    let stable_dir = format("{}/stable", toolchains)
+    checker.check(
+        is_file(format("{}/share/doc/spec/toolchain.md", stable_dir).as_str()),
+        "docs did not install share/doc".to_string(),
+    )
+    checker.check(
+        is_file(format("{}/debuggers/gdb/carrot_printers.py", stable_dir).as_str()),
+        "debuggers did not install debuggers/".to_string(),
+    )
+    expect64(
+        &mut checker,
+        "component add again",
+        &run_tc(
+            &manager,
+            &List<String>.from(
+                ["toolchain".to_string(), "component".to_string(), "add".to_string(), "docs".to_string()],
+            ),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some("docs is already installed in stable\n".to_string()),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "component remove",
+        &run_tc(
+            &manager,
+            &List<String>.from(
+                ["toolchain".to_string(), "component".to_string(), "remove".to_string(), "docs".to_string()],
+            ),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some("removed docs from stable\n".to_string()),
+        &empty_needles,
+    )
+    checker.check(
+        !is_dir(format("{}/share", stable_dir).as_str()) && !is_file(format("{}/share", stable_dir).as_str()),
+        "component remove left share/ behind".to_string(),
+    )
+    checker.check(
+        is_file(format("{}/debuggers/gdb/carrot_printers.py", stable_dir).as_str()),
+        "component remove removed another component".to_string(),
+    )
+    checker.check(
+        is_file(format("{}/carrot{}", stable_dir, exe).as_str()),
+        "component remove removed the compiler".to_string(),
+    )
+    expect64(
+        &mut checker,
+        "component unknown",
+        &run_tc(
+            &manager,
+            &List<String>.from(
+                ["toolchain".to_string(), "component".to_string(), "add".to_string(), "gui".to_string()],
+            ),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        2,
+        &Option.Some(String.new()),
+        &List<String>.from(["unknown component `gui`".to_string()]),
+    )
+    expect64(
+        &mut checker,
+        "component missing from the release",
+        &run_tc(
+            &manager,
+            &List<String>.from(
+                [
+                    "toolchain".to_string(),
+                    "component".to_string(),
+                    "add".to_string(),
+                    "lsp".to_string(),
+                    "--toolchain".to_string(),
+                    "0.3.0".to_string(),
+                ],
+            ),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        1,
+        &Option.Some(String.new()),
+        &List<String>.from([format("release 0.3.0 has no lsp component for {}", host)]),
+    )
+    expect64(
+        &mut checker,
+        "component remove not installed",
+        &run_tc(
+            &manager,
+            &List<String>.from(
+                [
+                    "toolchain".to_string(),
+                    "component".to_string(),
+                    "remove".to_string(),
+                    "lsp".to_string(),
+                    "--toolchain".to_string(),
+                    "0.3.0".to_string(),
+                ],
+            ),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        1,
+        &Option.Some(String.new()),
+        &List<String>.from(["0.3.0: component lsp is not installed".to_string()]),
+    )
+    expect64(
+        &mut checker,
+        "carrot-lsp without the component",
+        &run_tc(
+            &lsp_proxy,
+            &List<String>.from(["+0.3.0".to_string(), "--stdio".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        1,
+        &Option.Some(String.new()),
+        &List<String>.from(
+            ["toolchain 0.3.0 has no carrot-lsp; add it with `carrot toolchain component add lsp`".to_string()],
+        ),
+    )
+
+    // --- Targets (TC11) ---
+    let targets = List<String>.from([
+        "x86_64-unknown-linux-gnu".to_string(),
+        "aarch64-unknown-linux-gnu".to_string(),
+        "aarch64-apple-darwin".to_string(),
+        "x86_64-pc-windows-msvc".to_string(),
+        "aarch64-pc-windows-msvc".to_string(),
+    ])
+    let mut target_list_text = String.new()
+    for t in targets.iter() {
+        let label = if t.as_str() == host.as_str() {
+            "installed, host".to_string()
+        } else {
+            "not available".to_string()
+        }
+        target_list_text.push_str(format("{} ({})\n", t, label).as_str())
+    }
+    expect64(
+        &mut checker,
+        "target list",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "target".to_string(), "list".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some(target_list_text),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "target add the host",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "target".to_string(), "add".to_string(), host.clone()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        0,
+        &Option.Some(format("{} is already installed in stable: it is the host target\n", host)),
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "target add another",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "target".to_string(), "add".to_string(), other.clone()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        1,
+        &Option.Some(String.new()),
+        &List<String>.from(
+            [format("cannot add the target {}: cross-compilation is not available yet (issue #282)", other)],
+        ),
+    )
+    expect64(
+        &mut checker,
+        "target add unknown",
+        &run_tc(
+            &manager,
+            &List<String>.from(
+                [
+                    "toolchain".to_string(),
+                    "target".to_string(),
+                    "add".to_string(),
+                    "riscv64gc-unknown-linux-gnu".to_string(),
+                ],
+            ),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        2,
+        &Option.Some(String.new()),
+        &List<String>.from(["not one of the five".to_string()]),
+    )
+    expect64(
+        &mut checker,
+        "target remove the host",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "target".to_string(), "remove".to_string(), host.clone()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        1,
+        &Option.Some(String.new()),
+        &List<String>.from(["is the host target of stable".to_string()]),
+    )
+
+    // --- HTTP through curl, with a resumed download (TC4, TC5) ---
+    if which("curl").len() == 0 {
+        checker.check(false, "curl is not on PATH; the manager downloads through it".to_string())
+    } else {
+        let events: Channel<String> = Channel.unbounded()
+        let events_server = events.clone()
+        let dist_server = dist.clone()
+        let _handle = thread.spawn(|| { serve_http64(dist_server, events_server) })
+        let port_text = match events.recv() {
+            Option.Some(text) => text,
+            Option.None => String.new(),
+        }
+        let url = format("http://127.0.0.1:{}", port_text)
+        let http_home = format("{}/home-http", work)
+        expect64(
+            &mut checker,
+            "install over HTTP",
+            &run_tc(
+                &manager,
+                &List<String>.from(["toolchain".to_string(), "install".to_string(), "stable".to_string()]),
+                &work,
+                &http_home,
+                &url,
+                &no_extra,
+            ),
+            0,
+            &Option.Some("installed stable 0.4.1\ndefault toolchain: stable\n".to_string()),
+            &empty_needles,
+        )
+        let nightly_archive = format("carrot-0.5.0-nightly.20261118-{}.tar.gz", host)
+        let nightly_data = read_bytes(format("{}/v0.5.0-nightly.20261118/{}", dist, nightly_archive).as_str())
+        let http_downloads = format("{}/toolchains/downloads", http_home)
+        let _ = fs.create_dir_all(http_downloads.as_str())
+        let prefix = nightly_data.len() / 3
+        write_bytes(
+            format("{}/{}.part", http_downloads, nightly_archive).as_str(),
+            nightly_data[0..prefix].to_list().as_slice(),
+        )
+        expect64(
+            &mut checker,
+            "a resumed download over HTTP",
+            &run_tc(
+                &manager,
+                &List<String>.from(["toolchain".to_string(), "install".to_string(), "nightly".to_string()]),
+                &work,
+                &http_home,
+                &url,
+                &no_extra,
+            ),
+            0,
+            &Option.Some("installed nightly 0.5.0-nightly.20261118\n".to_string()),
+            &List<String>.from([format("info: resuming the download of {}", nightly_archive)]),
+        )
+        let mut range_seen = false
+        let mut range_log = List<String>.new()
+        loop {
+            match events.try_recv() {
+                TryRecv.Value(event) => {
+                    range_log.push(event.clone())
+                    if event.as_str() == format("/v0.5.0-nightly.20261118/{} {}", nightly_archive, prefix).as_str() {
+                        range_seen = true
+                    }
+                }
+                TryRecv.Empty => break,
+                TryRecv.Closed => break,
+            }
+        }
+        checker.check(
+            range_seen,
+            format("the resumed download sent no range request from byte {}: [{}]", prefix, range_log.join(", ")),
+        )
+        expect64(
+            &mut checker,
+            "the HTTP toolchain runs",
+            &run_tc(
+                &manager,
+                &List<String>.from(["+nightly".to_string(), "a".to_string()]),
+                &work,
+                &http_home,
+                &url,
+                &no_extra,
+            ),
+            0,
+            &Option.Some(fake_line64("carrot", "0.5.0-nightly.20261118", "a", "nightly")),
+            &empty_needles,
+        )
+        expect64(
+            &mut checker,
+            "a missing release over HTTP",
+            &run_tc(
+                &manager,
+                &List<String>.from(["toolchain".to_string(), "install".to_string(), "0.1.5".to_string()]),
+                &work,
+                &http_home,
+                &url,
+                &no_extra,
+            ),
+            1,
+            &Option.Some(String.new()),
+            &List<String>.from(["release 0.1.5: cannot fetch".to_string()]),
+        )
+    }
+
+    // --- The installer's bootstrap, self show, self update, self uninstall (TC12-TC15) ---
+    let own_version = {
+        let first_run = run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "self".to_string(), "show".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        )
+        let first_line = match first_run.out.find('\n') {
+            Option.Some(at) => first_run.out.get(0, at).unwrap().to_string(),
+            Option.None => first_run.out.clone(),
+        }
+        if first_line.starts_with("carrot toolchain ") {
+            first_line.get("carrot toolchain ".len(), first_line.len()).unwrap().trim().to_string()
+        } else {
+            first_line.trim().to_string()
+        }
+    }
+    let inst_home = format("{}/home-inst", work)
+    let inst_bin = format("{}/inst/bin", work)
+    let user_home = format("{}/userhome", work)
+    let _ = fs.create_dir_all(user_home.as_str())
+    let startup_name = if platform_name().as_str() == "macos" {
+        ".bash_profile".to_string()
+    } else {
+        ".bashrc".to_string()
+    }
+    let bashrc = format("{}/{}", user_home, startup_name)
+    write_text(bashrc.as_str(), "alias ll='ls -l'\n")
+    let inst_removals = {
+        let mut removals = base_removals64()
+        for extra in [
+            "CARROT_VERSION",
+            "CARROT_CHANNEL",
+            "CARROT_INSTALL_DIR",
+            "CARROT_TARGET",
+            "CARROT_BASE_URL",
+            "CARROT_RELEASE_DIR",
+            "CARROT_NO_MODIFY_PATH",
+            "XDG_CONFIG_HOME",
+        ] {
+            removals.push(extra.to_string())
+        }
+        removals
+    }
+    let inst_additions = List<String>.from([
+        format("CARROT_HOME={}", inst_home),
+        format("CARROT_DIST_ROOT={}", dist),
+    ])
+    let release_dir = format("{}/v0.4.1", dist)
+    let mut installed_status: i64 = -1
+    let mut install_log_raw = String.new()
+    if platform_name().as_str() == "windows" {
+        let mut powershell = which("powershell")
+        if powershell.len() == 0 {
+            powershell = which("pwsh")
+        }
+        let result = run_command_r(
+            powershell.as_str(),
+            &List<String>.from([
+                "-NoProfile".to_string(),
+                "-NonInteractive".to_string(),
+                "-ExecutionPolicy".to_string(),
+                "Bypass".to_string(),
+                "-File".to_string(),
+                format("{}/install.ps1", root),
+                "-Version".to_string(),
+                "0.4.1".to_string(),
+                "-ReleaseDir".to_string(),
+                release_dir.clone(),
+                "-InstallDir".to_string(),
+                inst_bin.clone(),
+                "-NoModifyPath".to_string(),
+            ]),
+            "",
+            &inst_additions,
+            &inst_removals,
+            "",
+            1800,
+        )
+        installed_status = match result.code {
+            Option.Some(c) => c as i64,
+            Option.None => -1,
+        }
+        install_log_raw = format("{}{}", result.stdout, result.stderr)
+    } else {
+        let mut sh_additions = inst_additions
+        sh_additions.push(format("HOME={}", user_home))
+        sh_additions.push("SHELL=/bin/bash".to_string())
+        sh_additions.push(format("CARROT_RELEASE_DIR={}", release_dir))
+        sh_additions.push("CARROT_VERSION=0.4.1".to_string())
+        sh_additions.push(format("CARROT_INSTALL_DIR={}", inst_bin))
+        let result = run_command_r(
+            "sh",
+            &List<String>.from([format("{}/install.sh", root)]),
+            "",
+            &sh_additions,
+            &inst_removals,
+            "",
+            1800,
+        )
+        installed_status = match result.code {
+            Option.Some(c) => c as i64,
+            Option.None => -1,
+        }
+        install_log_raw = format("{}{}", result.stdout, result.stderr)
+    }
+    let install_log = norm64(install_log_raw.as_str(), work_natural.as_str(), work.as_str())
+    checker.check(
+        installed_status == 0,
+        format("the installer failed with the manager in the release:\n{}", install_log),
+    )
+    checker.check(
+        install_log.contains("installed toolchain 0.4.1 0.4.1"),
+        format("the installer did not run the manager:\n{}", install_log),
+    )
+    checker.check(
+        !is_file(format("{}/LLVM-C.dll", inst_bin).as_str()),
+        "the installer put a runtime library beside the proxy".to_string(),
+    )
+    let proxy = format("{}/carrot{}", inst_bin, exe)
+    let inst_home_ref = inst_home.clone()
+    let inst_dist_ref = dist.clone()
+    expect64(
+        &mut checker,
+        "the installed proxy",
+        &run_tc(
+            &proxy,
+            &List<String>.from(["--version".to_string()]),
+            &work,
+            &inst_home_ref,
+            &inst_dist_ref,
+            &no_extra,
+        ),
+        0,
+        &Option.Some(fake_line64("carrot", "0.4.1", "--version", "0.4.1")),
+        &empty_needles,
+    )
+    let path_line = format("export PATH=\"{}:$PATH\"", inst_bin)
+    let mut startup_text = String.new()
+    if platform_name().as_str() != "windows" {
+        startup_text = format(
+            "startup line: <work>/userhome/{}: {}\n",
+            startup_name,
+            norm64(path_line.as_str(), work_natural.as_str(), work.as_str()),
+        )
+        checker.check(
+            read_text(bashrc.as_str()).contains(path_line.as_str()),
+            "install.sh did not add the PATH line".to_string(),
+        )
+    }
+    let self_show_expected = format(
+        "carrot toolchain {}\nhome: <work>/home-inst\ntoolchains: <work>/home-inst/toolchains\ntoolchain 0.4.1 0.4.1: <work>/home-inst/toolchains/0.4.1\nsettings: <work>/home-inst/toolchains/settings.toml\ndownloads: <work>/home-inst/toolchains/downloads\nreceipt: <work>/home-inst/toolchains/receipt\nproxy: <work>/inst/bin/carrot{}\nproxy: <work>/inst/bin/carrot-lsp{}\n{}",
+        own_version,
+        exe,
+        exe,
+        startup_text,
+    )
+    expect64(
+        &mut checker,
+        "self show",
+        &run_tc(
+            &proxy,
+            &List<String>.from(["toolchain".to_string(), "self".to_string(), "show".to_string()]),
+            &work,
+            &inst_home_ref,
+            &inst_dist_ref,
+            &no_extra,
+        ),
+        0,
+        &Option.Some(self_show_expected),
+        &empty_needles,
+    )
+    checker.check(
+        run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "self".to_string(), "show".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ).out.contains("proxy: none recorded"),
+        "self show does not say that no proxy is recorded".to_string(),
+    )
+    expect64(
+        &mut checker,
+        "self update without a receipt",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "self".to_string(), "update".to_string()]),
+            &work,
+            &default_home,
+            &default_dist,
+            &no_extra,
+        ),
+        1,
+        &Option.Some(String.new()),
+        &List<String>.from(["records no proxy to update".to_string()]),
+    )
+    set_channel64(dist.as_str(), "stable", own_version.as_str())
+    expect64(
+        &mut checker,
+        "self update when up to date",
+        &run_tc(
+            &proxy,
+            &List<String>.from(["toolchain".to_string(), "self".to_string(), "update".to_string()]),
+            &work,
+            &inst_home_ref,
+            &inst_dist_ref,
+            &no_extra,
+        ),
+        0,
+        &Option.Some(
+            format("carrot toolchain {} is up to date (the latest stable release is {})\n", own_version, own_version),
+        ),
+        &empty_needles,
+    )
+    make_release64(&ctx, "99.0.0", &List<String>.new(), &fake_bytes, false, true)
+    set_channel64(dist.as_str(), "stable", "99.0.0")
+    expect64(
+        &mut checker,
+        "self update",
+        &run_tc(
+            &proxy,
+            &List<String>.from(["toolchain".to_string(), "self".to_string(), "update".to_string()]),
+            &work,
+            &inst_home_ref,
+            &inst_dist_ref,
+            &no_extra,
+        ),
+        0,
+        &Option.Some(format("updated carrot toolchain {} -> 99.0.0\n", own_version)),
+        &empty_needles,
+    )
+    checker.check(
+        bytes_eq64(&read_bytes(proxy.as_str()), &fake_bytes),
+        "self update did not replace the carrot proxy".to_string(),
+    )
+    checker.check(
+        bytes_eq64(&read_bytes(format("{}/carrot-lsp{}", inst_bin, exe).as_str()), &fake_bytes),
+        "self update did not replace the carrot-lsp proxy".to_string(),
+    )
+    checker.check(
+        !staging_left64(format("{}/toolchains", inst_home).as_str()),
+        "self update left a staging directory behind".to_string(),
+    )
+
+    expect64(
+        &mut checker,
+        "self record usage",
+        &run_tc(
+            &manager,
+            &List<String>.from(
+                ["toolchain".to_string(), "self".to_string(), "record".to_string(), "--startup-line".to_string()],
+            ),
+            &work,
+            &inst_home_ref,
+            &inst_dist_ref,
+            &no_extra,
+        ),
+        2,
+        &no_stdout,
+        &empty_needles,
+    )
+    expect64(
+        &mut checker,
+        "self install from a directory that is not a release",
+        &run_tc(
+            &manager,
+            &List<String>.from(
+                [
+                    "toolchain".to_string(),
+                    "self".to_string(),
+                    "install".to_string(),
+                    "--from".to_string(),
+                    project,
+                    "--bin-dir".to_string(),
+                    format("{}/nowhere", work),
+                ],
+            ),
+            &work,
+            &inst_home_ref,
+            &inst_dist_ref,
+            &no_extra,
+        ),
+        1,
+        &Option.Some(String.new()),
+        &List<String>.from(["is not an unpacked release".to_string()]),
+    )
+
+    let _ = fs.create_dir_all(format("{}/git", inst_home).as_str())
+    write_text(format("{}/git/cache.txt", inst_home).as_str(), "a git checkout\n")
+    write_text(format("{}/toolchains/notes.txt", inst_home).as_str(), "mine\n")
+    write_text(format("{}/other.txt", inst_bin).as_str(), "mine\n")
+    expect64(
+        &mut checker,
+        "self uninstall without --yes",
+        &run_tc(
+            &manager,
+            &List<String>.from(["toolchain".to_string(), "self".to_string(), "uninstall".to_string()]),
+            &work,
+            &inst_home_ref,
+            &inst_dist_ref,
+            &no_extra,
+        ),
+        1,
+        &no_stdout,
+        &List<String>.from(["nothing was removed".to_string()]),
+    )
+    checker.check(
+        is_file(proxy.as_str()) && is_dir(format("{}/toolchains/0.4.1", inst_home).as_str()),
+        "self uninstall without --yes removed something".to_string(),
+    )
+    let uninstall = run_tc(
+        &manager,
+        &List<String>.from(["toolchain".to_string(), "self".to_string(), "uninstall".to_string(), "--yes".to_string()]),
+        &work,
+        &inst_home_ref,
+        &inst_dist_ref,
+        &no_extra,
+    )
+    checker.check(
+        uninstall.code == 0,
+        format(
+            "self uninstall --yes: status {}\n    stdout: {}\n    stderr: {}",
+            uninstall.code,
+            uninstall.out,
+            uninstall.err,
+        ),
+    )
+    for gone in [
+        proxy,
+        format("{}/carrot-lsp{}", inst_bin, exe),
+        format("{}/toolchains/0.4.1", inst_home),
+        format("{}/toolchains/settings.toml", inst_home),
+        format("{}/toolchains/receipt", inst_home),
+    ] {
+        checker.check(!is_file(gone.as_str()) && !is_dir(gone.as_str()), format("self uninstall left {}", gone))
+    }
+    for kept in [
+        format("{}/git/cache.txt", inst_home),
+        format("{}/toolchains/notes.txt", inst_home),
+        format("{}/other.txt", inst_bin),
+    ] {
+        checker.check(is_file(kept.as_str()), format("self uninstall removed {}, which it did not create", kept))
+    }
+    checker.check(
+        uninstall.out.contains("left <work>/home-inst/toolchains/notes.txt (not created by carrot toolchain)"),
+        format("self uninstall did not report the file it left: {}", uninstall.out),
+    )
+    if platform_name().as_str() != "windows" {
+        checker.check(
+            read_text(bashrc.as_str()).as_str() == "alias ll='ls -l'\n",
+            format("self uninstall did not restore {}: {}", startup_name, read_text(bashrc.as_str())),
+        )
+        checker.check(
+            uninstall.out.contains("removed the line"),
+            format("self uninstall did not report the startup line: {}", uninstall.out),
+        )
+    }
+
+    // A compiler run directly, not through the proxy, says where `toolchain` and `+toolchain` belong (TC9).
+    let driver = find_carrot(root.as_str())
+    let mut driver_base = base_name(driver.as_str())
+    if driver_base.ends_with(".exe") {
+        let trimmed_base = driver_base.get(0, driver_base.len() - 4).unwrap().to_string()
+        driver_base = trimmed_base
+    }
+    let driver_parent = base_name(parent_dir(driver.as_str()).as_str())
+    if driver_base.as_str() == "carrot"
+        && (
+            driver_parent.as_str() == "ci" || driver_parent.as_str() == "debug" || driver_parent.as_str() == "release"
+        ) {
+        for driver_args in [
+            List<String>.from(["toolchain".to_string(), "list".to_string()]),
+            List<String>.from(["+nightly".to_string(), "build".to_string()]),
+        ] {
+            let result = run_tc(&driver, &driver_args, &work, &default_home, &default_dist, &no_extra)
+            checker.check(
+                result.code == 2,
+                format("carrot {} run on the compiler: status {}", driver_args.join(" "), result.code),
+            )
+            checker.check(
+                result.err.contains("belongs to the toolchain manager"),
+                format("carrot {} run on the compiler: {}", driver_args.join(" "), result.err),
+            )
+        }
+    }
+
+    println("Checked the toolchain manager ({} checks)", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+fn bytes_eq64(a: &List<u8>, b: &List<u8>): bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let mut i: usize = 0
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}

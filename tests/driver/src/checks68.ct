@@ -1,0 +1,114 @@
+// Driver generators, batch (issue #1446): the remaining fixture generators. Where the expected
+// values must stay independent of the package under test, the oracle computation lives in an
+// embedded snippet under programs/ (the established external-oracle pattern: the driver writes
+// it to a scratch file and runs it with the Python interpreter from PATH); the bookkeeping,
+// file writing, and subcommand surface are Carrot.
+
+use harness.{repo_root, run_command, strip_cr, temp_dir, which, write_text}
+
+fn python_for_oracle68(): String {
+    let found = which("python3")
+    if found.len() > 0 {
+        return found
+    }
+    which("python")
+}
+
+fn run_oracle68(snippet_name: str, snippet_text: str, args: &List<String>, cwd: str): i32 {
+    let python = python_for_oracle68()
+    if python.len() == 0 {
+        eprintln("regen: no python3 on PATH for the embedded oracle snippet")
+        return 1
+    }
+    let holder = temp_dir()
+    let work = holder.path().to_string()
+    let script_path = format("{}/{}", work, snippet_name)
+    write_text(script_path.as_str(), snippet_text)
+    let mut full = List<String>.from([script_path])
+    for a in args.iter() {
+        full.push(a.clone())
+    }
+    let result = run_command(python.as_str(), &full, cwd, &List<String>.new(), "", 1800)
+    let out = strip_cr(result.stdout.as_str())
+    if out.len() > 0 {
+        print("{}", out)
+    }
+    let err = strip_cr(result.stderr.as_str())
+    if err.len() > 0 {
+        eprint("{}", err)
+    }
+    match result.code {
+        Option.Some(c) => {
+            if c < 0 {
+                1
+            } else {
+                c
+            }
+        }
+        Option.None => 1,
+    }
+}
+
+/// `regen_crypto`: regenerates the crypto known-answer fixtures (oracle: OpenSSL via the
+/// `cryptography` Python package, embedded as programs/crypto_gen.txt).
+fn regen_crypto(_args: &List<String>): i32 {
+    let root = repo_root()
+    let snippet: str = embed("programs/crypto_gen.txt")
+    run_oracle68("crypto_gen.py", snippet, &List<String>.from([format("{}/tests/crypto", root)]), root.as_str())
+}
+
+/// `regen_bignum`: regenerates the bignum known-answer fixtures ... (oracle: Python int/Fraction,
+/// embedded as programs/bignum_gen.txt). Accepts the generator's `--check` flag.
+fn regen_bignum(args: &List<String>): i32 {
+    let root = repo_root()
+    let snippet: str = embed("programs/bignum_gen.txt")
+    let mut full_args = List<String>.from([format("{}/tests/bignum", root)])
+    for a in args.iter() {
+        if a.as_str() == "--check" {
+            full_args.push(a.clone())
+        }
+    }
+    run_oracle68("bignum_gen.py", snippet, &full_args, root.as_str())
+}
+
+/// `regen_math`: regenerates the math known-answer fixtures (oracle: Python Fraction/Decimal,
+/// embedded as programs/math_gen.txt). Accepts the generator's `--check` flag.
+fn regen_math(args: &List<String>): i32 {
+    let root = repo_root()
+    let snippet: str = embed("programs/math_gen.txt")
+    let mut full_args = List<String>.from([format("{}/tests/math", root)])
+    for a in args.iter() {
+        if a.as_str() == "--check" {
+            full_args.push(a.clone())
+        }
+    }
+    run_oracle68("math_gen.py", snippet, &full_args, root.as_str())
+}
+
+/// `regen_compress`: regenerates the compress fixtures (oracle: reference encoders/checkers,
+/// embedded as programs/compress_gen.txt). Accepts the generator's `--check` flag.
+fn regen_compress(args: &List<String>): i32 {
+    let root = repo_root()
+    let snippet: str = embed("programs/compress_gen.txt")
+    let mut full_args = List<String>.from([format("{}/tests/compress", root)])
+    for a in args.iter() {
+        if a.as_str() == "--check" {
+            full_args.push(a.clone())
+        }
+    }
+    run_oracle68("compress_gen.py", snippet, &full_args, root.as_str())
+}
+
+/// `regen_archive`: regenerates the archive fixtures (oracle: reference archivers,
+/// embedded as programs/archive_gen.txt). Forwards `--check`, `--rar`, `--rar6` arguments.
+fn regen_archive(args: &List<String>): i32 {
+    let root = repo_root()
+    let snippet: str = embed("programs/archive_gen.txt")
+    let mut full_args = List<String>.from([format("{}/tests/archive", root)])
+    let mut i: usize = 1
+    while i < args.len() {
+        full_args.push(args[i].clone())
+        i = i + 1
+    }
+    run_oracle68("archive_gen.py", snippet, &full_args, root.as_str())
+}

@@ -1,5 +1,5 @@
 // Property tests against the built-in integers, cross-checks between algorithms, and the behaviors the known-answer
-// fixtures (tests/bignum, run by tests/check_bignum.py) do not reach: operators on places, hashing, sorting,
+// fixtures (tests/bignum, run by carrot_test_driver check_bignum) do not reach: operators on places, hashing, sorting,
 // compile-time format specifiers, and panics.
 
 use bigdecimal.{BigDecimal, DecimalContext}

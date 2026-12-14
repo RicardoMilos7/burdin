@@ -214,7 +214,7 @@ it. A reader's type error names the line and column of the value it rejects.
 
 ## Tests
 
-`tests/check_toml.py` runs the golden fixtures against the package and the conformance case:
+`carrot_test_driver check_toml` runs the golden fixtures against the package and the conformance case:
 
 | Folder | Mode | Rules |
 | --- | --- | --- |
@@ -223,7 +223,7 @@ it. A reader's type error names the line and column of the value it rejects.
 | `tests/toml/bad` | `roundtrip`: print the syntax error, one malformed document per file | TOML3-TOML11, TOML16 |
 | `tests/toml/config` | `config`: read a `Config` with `from_str` and print its fields, or the error | TOML14, TOML15 |
 | `tests/toml/write` | `write`: write a `Config` with `to_string`, print it, and read it back | TOML13, TOML14, TOML15 |
-| `packages/toml/src/toml.ct` | the `test` items, run by `tests/check_source_tests.py`: the mapping inside the package, and one test per rule through `parse` and `render` | TOML3-TOML11, TOML13-TOML16 |
+| `packages/toml/src/toml.ct` | the `test` items, run by `carrot_test_driver check_source_tests`: the mapping inside the package, and one test per rule through `parse` and `render` | TOML3-TOML11, TOML13-TOML16 |
 
 Every fixture has a `.expected` file next to it. The check also reads each valid `roundtrip` and `spans` fixture with
 CRLF line endings and expects the same output, which covers TOML2 without a second set of fixtures.

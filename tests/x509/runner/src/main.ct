@@ -1,4 +1,4 @@
-// The fixture runner behind tests/check_x509.py (issue #559): `x509kat <mode> <fixture.kat>`, or
+// The fixture runner behind carrot_test_driver check_x509 (issue #559): `x509kat <mode> <fixture.kat>`, or
 // `x509kat generate <dir> <rsa key>`.
 //
 // A fixture line is `name|field|...` (`-` is empty, lists are joined with `;`); the modes are der, key, cert, crl,

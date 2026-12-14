@@ -82,5 +82,5 @@ first. A failure is an `X509Error` naming the certificate: `Expired`, `UnknownIs
 
 ## Testing
 
-`python3 tests/check_x509.py` runs about 160 fixture cases made by OpenSSL (`tests/x509/`) and checks that OpenSSL
+`target/carrot_test_driver check_x509` runs about 160 fixture cases made by OpenSSL (`tests/x509/`) and checks that OpenSSL
 accepts what the package generates; `carrot test packages/x509` runs the package's own tests and examples.

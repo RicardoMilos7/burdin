@@ -1,0 +1,143 @@
+
+use csv
+use csv.{Reader, Writer}
+
+enum Role: Serialize, Deserialize, Debug {
+    Admin
+    Member
+    Guest
+}
+
+struct Person: Serialize, Deserialize, Debug {
+    name: String
+    age: u8
+    email: Option<String>
+    score: f64
+    active: bool
+    role: Role
+}
+
+fn escape(text: str, all: bool): String {
+    let mut out = text.replace("\r", "\\r")
+    if all {
+        out = out.replace("\n", "\\n")
+    }
+    out
+}
+
+fn columns(): List<String> {
+    let mut names = List<String>.new()
+    names.push("name".to_string())
+    names.push("age".to_string())
+    names.push("email".to_string())
+    names.push("score".to_string())
+    names.push("active".to_string())
+    names.push("role".to_string())
+    names
+}
+
+fn rows(text: str) {
+    let mut reader = match Reader.with_options(text, ',', false) {
+        Result.Ok(reader) => reader,
+        Result.Err(e) => {
+            println("error: {}", e.to_string())
+            return
+        }
+    }
+    let mut count: usize = 0
+    loop {
+        match reader.read_row() {
+            Result.Ok(Option.Some(fields)) => {
+                count = count + 1
+                println("row {} ({} fields): [{}]", count, fields.len(), escape(fields.join("|").as_str(), true))
+            }
+            Result.Ok(Option.None) => break,
+            Result.Err(e) => {
+                println("error: {}", e.to_string())
+                break
+            }
+        }
+    }
+    println("rows={}", count)
+}
+
+fn typed(mode: str, text: str) {
+    let semi = mode == "semi"
+    let headers = mode != "noheader"
+    let delimiter = if semi { ';' } else { ',' }
+    let mut reader = match Reader.with_options(text, delimiter, headers) {
+        Result.Ok(reader) => reader,
+        Result.Err(e) => {
+            println("error: {}", e.to_string())
+            return
+        }
+    }
+    if !headers {
+        reader.set_headers(columns())
+    }
+    let mut writer = match Writer.with_options(delimiter, headers) {
+        Result.Ok(writer) => writer,
+        Result.Err(e) => {
+            println("error: {}", e.to_string())
+            return
+        }
+    }
+    if mode == "crlf" {
+        writer.use_crlf()
+    }
+    let mut all = List<Person>.new()
+    let mut streamed = String.new()
+    loop {
+        let next: Result<Option<Person>, DeError> = reader.read()
+        match next {
+            Result.Ok(Option.Some(person)) => {
+                match writer.write(&person) {
+                    Result.Ok(_) => {}
+                    Result.Err(e) => {
+                        println("error: {}", e.to_string())
+                        return
+                    }
+                }
+                let chunk = writer.take()
+                print("{}", escape(chunk.as_str(), false))
+                streamed.push_str(chunk.as_str())
+                all.push(person)
+            }
+            Result.Ok(Option.None) => break,
+            Result.Err(e) => {
+                println("error: {}", e.to_string())
+                break
+            }
+        }
+    }
+    println("records={}", all.len())
+    if mode != "crlf" {
+        match csv.to_string_with(&all, delimiter, headers) {
+            Result.Ok(whole) => println("same={}", whole == streamed),
+            Result.Err(e) => println("error: {}", e.to_string()),
+        }
+    }
+    for person in all {
+        let email = match person.email {
+            Option.Some(address) => address.clone(),
+            Option.None => "<none>".to_string(),
+        }
+        let role = match person.role {
+            Role.Admin => "Admin",
+            Role.Member => "Member",
+            Role.Guest => "Guest",
+        }
+        println("{} | {} | {} | {} | {} | {}", escape(person.name.as_str(), true), person.age, escape(email.as_str(), true), person.score, person.active, role)
+    }
+}
+
+fn main() {
+    let args = env.args()
+    let mode = args[1]
+    let text = read_to_string(args[2].as_str()).unwrap()
+    if mode.as_str() == "rows" {
+        rows(text.as_str())
+    } else {
+        typed(mode.as_str(), text.as_str())
+    }
+}

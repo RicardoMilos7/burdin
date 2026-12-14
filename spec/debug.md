@@ -7,9 +7,9 @@ and symbolized frames), #574 (`carrot debug`), and #576 (`carrot dap`).
 
 `-g` itself — DWARF and the CodeView metadata the COFF backend carries, subprograms, parameters, locals, the line
 table — is issue #422 and stays as it is. This document is everything above it. The checks are
-`tests/check_debug_info.py` (issue #422 plus the lifetimes of #571) and `tests/check_debug_printers.py`
+`carrot_test_driver check_debug_info` (issue #422 plus the lifetimes of #571) and `carrot_test_driver check_debug_printers`
 (the printers, the panic hook, the symbolized frames, and `carrot debug`), both run by every CI job, and
-`tests/check_dap.py` plus `crates/carrot_dap/tests/protocol.rs` for the DAP server.
+`carrot_test_driver check_dap` plus `crates/carrot_dap/tests/protocol.rs` for the DAP server.
 
 ## The panic hook (issue #572)
 
@@ -20,7 +20,7 @@ panic, the bounds panic, and the stack-overflow guard. It is a breakpoint target
 with the whole stack intact — before the panic printing runs, the stack is unwound by nothing, and every frame
 above the panicking function can still be read. The symbol is external so the linker and `globaldce` keep it in
 every program, including ones that cannot panic; it is documented in the driver contract as the stable name.
-`tests/check_debug_printers.py` breaks on it under gdb and asserts the stack contains the Carrot frames.
+`carrot_test_driver check_debug_printers` breaks on it under gdb and asserts the stack contains the Carrot frames.
 
 **DBG2 — symbolized panic frames.** With `-g`, code generation emits one private constant per emitted body
 function — a frame entry `{ i64 addr, ptr name, usize name_len, ptr file, usize file_len, u32 line }` — plus the
@@ -83,7 +83,7 @@ layout and hide the local on another's. A partial move (a field moved out of a s
 location either; the debugger keeps showing the aggregate. Both are documented gaps, chosen because a linear
 location range cannot express them. The checker's kill list travels in `tir::Function::debug_kills`, so code
 generation learns it from the typed tree and depends on nothing else. The fixtures are in
-`tests/check_debug_info.py`: stop after a move, after a drop, and inside a branch with a conditional move, and
+`carrot_test_driver check_debug_info`: stop after a move, after a drop, and inside a branch with a conditional move, and
 assert what gdb (and lldb, where installed) print for the local.
 
 ## Pretty-printers (issues #567 and #569)
@@ -176,7 +176,7 @@ debugger engine. The adapter adds Carrot behavior at four points and forwards ev
 **DBG12 — the editor glue.** The VS Code extension registers the `carrot` debug type against `carrot dap` and
 keeps its CodeLLDB fallback for the program case; the Debug lens's launch configuration is the one the adapter
 accepts. `editors/README.md` documents the Neovim (`nvim-dap`) and Helix (`debug-adapter` binary) setups with
-the same launch fields. `tests/check_dap.py` drives `carrot dap` with a stub backend over the real protocol
+the same launch fields. `carrot_test_driver check_dap` drives `carrot dap` with a stub backend over the real protocol
 (initialize, launch, breakpoints, the panic filter, stepping, variables, disconnect) and checks the editor
 files; `crates/carrot_dap/tests/protocol.rs` runs the same sessions in-process; where a real `lldb-dap` is
 installed the script also runs one fixture end to end.

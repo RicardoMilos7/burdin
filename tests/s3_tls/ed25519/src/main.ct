@@ -8,7 +8,7 @@
 // Ed25519 on the OpenSSL backends (spec/tls.md, TLS1a): the key loads, a server configuration takes the certificate
 // and key, and a client that trusts the test root connects to a server that presents the Ed25519 leaf. Windows cannot
 // use an Ed25519 key, and `tests/s3_tls/ed25519_windows` checks what it reports. The certificate and key are copies
-// of the fixtures under `tests/s3_tls/conformance/src/certs` (made by `tests/tls/regenerate.py`).
+// of the fixtures under `tests/s3_tls/conformance/src/certs` (made by `carrot_test_driver regen_tls`).
 
 use tls.{ClientConfig, PrivateKey, ServerConfig, TlsStream, TrustStore}
 

@@ -1,0 +1,927 @@
+use std.fs
+use std.process
+
+// Driver checks, batch (issue #1446): cli (the build tool's command surface, BT1-BT9).
+
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    is_file,
+    platform_name,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    which,
+    write_text,
+}
+
+fn carrot_or_exit58(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        process.exit(1)
+    }
+    carrot
+}
+
+fn code58(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn out58(result: &ProcOut): String {
+    strip_cr(result.stdout.as_str())
+}
+
+fn err58(result: &ProcOut): String {
+    strip_cr(result.stderr.as_str())
+}
+
+fn head58(text: str, count: usize): String {
+    if text.len() <= count {
+        text.to_string()
+    } else {
+        text.get(0, count).unwrap().to_string()
+    }
+}
+
+fn commands58(): List<String> {
+    List<String>.from([
+        "build".to_string(),
+        "run".to_string(),
+        "test".to_string(),
+        "check".to_string(),
+        "new".to_string(),
+        "init".to_string(),
+        "add".to_string(),
+        "remove".to_string(),
+        "fmt".to_string(),
+        "lint".to_string(),
+        "fix".to_string(),
+        "doc".to_string(),
+        "std".to_string(),
+        "bench".to_string(),
+        "watch".to_string(),
+        "repl".to_string(),
+        "debug".to_string(),
+        "profile".to_string(),
+        "fuzz".to_string(),
+        "clean".to_string(),
+        "ssr".to_string(),
+        "refactor".to_string(),
+        "expand".to_string(),
+        "asm".to_string(),
+        "bloat".to_string(),
+        "explain".to_string(),
+        "package".to_string(),
+        "vendor".to_string(),
+        "install".to_string(),
+        "update".to_string(),
+        "tree".to_string(),
+        "audit".to_string(),
+        "deny".to_string(),
+        "metadata".to_string(),
+        "login".to_string(),
+        "logout".to_string(),
+        "publish".to_string(),
+        "yank".to_string(),
+        "search".to_string(),
+        "owner".to_string(),
+        "uninstall".to_string(),
+        "info".to_string(),
+        "bindgen".to_string(),
+        "lsp".to_string(),
+        "dap".to_string(),
+        "commands".to_string(),
+        "completions".to_string(),
+        "man".to_string(),
+        "help".to_string(),
+    ])
+}
+
+fn is_word_byte58(b: u8): bool {
+    b >= 65 && b <= 90 || b >= 97 && b <= 122 || b >= 48 && b <= 57 || b == 95
+}
+
+fn word_contains58(text: str, needle: str, hyphen_breaks: bool): bool {
+    if needle.len() == 0 {
+        return false
+    }
+    let mut from: usize = 0
+    loop {
+        if from + needle.len() > text.len() {
+            return false
+        }
+        match text.get(from, text.len()).unwrap().find_str(needle) {
+            Option.Some(off) => {
+                let at = from + off
+                let bytes = text.as_bytes()
+                let left_ok = at == 0 || !is_word_byte58(bytes[at - 1]) && !(hyphen_breaks && bytes[at - 1] == 45)
+                let end = at + needle.len()
+                let right_ok = end >= text.len() || !is_word_byte58(bytes[end]) && !(hyphen_breaks && bytes[end] == 45)
+                if left_ok && right_ok {
+                    return true
+                }
+                from = at + 1
+            }
+            Option.None => return false,
+        }
+    }
+}
+
+fn has_short_prefix58(text: str): bool {
+    let bytes = text.as_bytes()
+    bytes.len() >= 4 && bytes[0] == 45 && is_word_byte58(bytes[1]) && bytes[2] == 44 && bytes[3] == 32
+}
+
+fn long_options58(help_text: str): List<String> {
+    let mut options = List<String>.new()
+    for line in text_lines(help_text).iter() {
+        if line.len() == 0 {
+            continue
+        }
+        let first = line.as_bytes()[0]
+        if first != 32 && first != 9 {
+            continue
+        }
+        let mut rest = line.trim_start().to_string()
+        let skip_short = has_short_prefix58(rest.as_str())
+        if skip_short {
+            let shortened = rest.get(4, rest.len()).unwrap().to_string()
+            rest = shortened
+        }
+        if rest.starts_with("--") {
+            let mut end: usize = 2
+            let rest_bytes = rest.as_bytes()
+            while end < rest_bytes.len() {
+                let b = rest_bytes[end]
+                if b >= 97 && b <= 122 || b >= 48 && b <= 57 || b == 45 {
+                    end = end + 1
+                } else {
+                    break
+                }
+            }
+            if end > 2 {
+                let option = rest.get(0, end).unwrap().to_string()
+                if !options.contains(&option) {
+                    options.push(option)
+                }
+            }
+        }
+    }
+    options
+}
+
+fn alias_of58(section_lines: &List<String>, command: str): String {
+    for line in section_lines.iter() {
+        let trimmed = line.trim_start()
+        match trimmed.find_str("[alias: ") {
+            Option.Some(at) => {
+                let name = match trimmed.find(' ') {
+                    Option.Some(sp) => trimmed.get(0, sp).unwrap().to_string(),
+                    Option.None => trimmed.to_string(),
+                }
+                if name.as_str() == command {
+                    let start = at + "[alias: ".len()
+                    let rest = trimmed.get(start, trimmed.len()).unwrap().to_string()
+                    match rest.find(']') {
+                        Option.Some(close) => return rest.get(0, close).unwrap().to_string(),
+                        Option.None => return String.new(),
+                    }
+                }
+            }
+            Option.None => {}
+        }
+    }
+    String.new()
+}
+
+fn upper58(text: str): String {
+    let mut out = String.new()
+    for b in text.bytes() {
+        if b >= 97 && b <= 122 {
+            out.push((b - 32) as char)
+        } else {
+            out.push(b as char)
+        }
+    }
+    out
+}
+
+fn same_list58(a: &List<String>, b: &List<String>): bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i].as_str() != b[i].as_str() {
+            return false
+        }
+    }
+    true
+}
+
+fn slice_to58(text: &String, end: usize): String {
+    text.get(0, end).unwrap().to_string()
+}
+
+fn splitlines58(text: str): List<String> {
+    let clean = strip_cr(text)
+    let mut lines = text_lines(clean.as_str())
+    if !lines.is_empty() && lines[lines.len() - 1].len() == 0 {
+        let _ = lines.pop()
+    }
+    lines
+}
+
+/// `check_cli`: the build tool's command surface (golden root help, every command page, completions, man pages).
+fn check_cli(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit58(root.as_str())
+    let mut checker = Checker.new()
+    let commands = commands58()
+    let no_envs = List<String>.new()
+    let run58 = |args: &List<String>, cwd: &String| run_command(carrot.as_str(), args, cwd.as_str(), &no_envs, "", 1800)
+    let cwd_root = root
+
+    // BT4 and BT1: the root page is the golden command list, and every command has a page.
+    let root_help_result = run58(&List<String>.from(["--help".to_string()]), &cwd_root)
+    checker.check(
+        root_help_result.code == Option.Some(0),
+        format("`carrot --help` failed: {}", head58(err58(&root_help_result).as_str(), 400)).as_str(),
+    )
+    let root_help_text = out58(&root_help_result)
+    let golden_root: str = embed("programs/cli_root_help.txt")
+    checker.check(
+        root_help_text.as_str() == golden_root,
+        format("`carrot --help` is not the golden command list:\n{}", root_help_text).as_str(),
+    )
+
+    let mut command_section = String.new()
+    match root_help_text.find_str("Commands:\n") {
+        Option.Some(at) => {
+            let rest = root_help_text.get(at + "Commands:\n".len(), root_help_text.len()).unwrap().to_string()
+            let end_pos = rest.find_str("\n\nOptions:")
+            match end_pos {
+                Option.Some(end) => { command_section = slice_to58(&rest, end) }
+                Option.None => { command_section = rest }
+            }
+        }
+        Option.None => {}
+    }
+    let section_lines = text_lines(command_section.as_str())
+    let mut listed = List<String>.new()
+    for line in section_lines.iter() {
+        let trimmed = line.trim()
+        if trimmed.len() > 0 {
+            match trimmed.find(' ') {
+                Option.Some(at) => listed.push(trimmed.get(0, at).unwrap().to_string()),
+                Option.None => listed.push(trimmed.to_string()),
+            }
+        }
+    }
+    checker.check(
+        same_list58(&listed, &commands),
+        format("the root help lists {:?}, expected {:?}", listed, commands).as_str(),
+    )
+
+    let root_stdout_for_help = root_help_text
+    for command in commands.iter() {
+        if command.as_str() == "help" {
+            let page = run58(&List<String>.from(["help".to_string(), "help".to_string()]), &cwd_root)
+            checker.check(
+                out58(&page).as_str() == root_stdout_for_help.as_str(),
+                "`carrot help help` is not the command list",
+            )
+            continue
+        }
+        let page = run58(&List<String>.from(["help".to_string(), command.clone()]), &cwd_root)
+        checker.check(
+            page.code == Option.Some(0),
+            format("`carrot help {}` failed: {}", command, head58(err58(&page).as_str(), 300)).as_str(),
+        )
+        checker.check(
+            out58(&page).to_lowercase().contains(format("usage: carrot {}", command).as_str()),
+            format(
+                "`carrot help {}` does not name the command's usage:\n{}",
+                command,
+                head58(out58(&page).as_str(), 300),
+            ).as_str(),
+        )
+        let page2 = run58(&List<String>.from([command.clone(), "--help".to_string()]), &cwd_root)
+        checker.check(
+            page2.code == Option.Some(0),
+            format("`carrot {} --help` failed: {}", command, head58(err58(&page2).as_str(), 300)).as_str(),
+        )
+        checker.check(
+            out58(&page2).to_lowercase().contains(format("usage: carrot {}", command).as_str()),
+            format(
+                "`carrot {} --help` does not name the command's usage:\n{}",
+                command,
+                head58(out58(&page2).as_str(), 300),
+            ).as_str(),
+        )
+    }
+
+    // `carrot commands` lists every command alphabetically.
+    {
+        let listing = run58(&List<String>.from(["commands".to_string()]), &cwd_root)
+        checker.check(
+            listing.code == Option.Some(0),
+            format("`carrot commands` failed: {}", head58(err58(&listing).as_str(), 300)).as_str(),
+        )
+        let mut names = List<String>.new()
+        for line in splitlines58(out58(&listing).as_str()).iter() {
+            if line.trim().len() > 0 {
+                match line.find(' ') {
+                    Option.Some(at) => names.push(line.get(0, at).unwrap().to_string()),
+                    Option.None => names.push(line.clone()),
+                }
+            }
+        }
+        let mut sorted_commands = List<String>.new()
+        for c in commands.iter() {
+            sorted_commands.push(c.clone())
+        }
+        sorted_commands.sort()
+        checker.check(
+            same_list58(&names, &sorted_commands),
+            format("`carrot commands` lists {:?}, expected {:?}", names, sorted_commands).as_str(),
+        )
+        let extra = run58(&List<String>.from(["commands".to_string(), "extra".to_string()]), &cwd_root)
+        checker.check(extra.code == Option.Some(2), "`carrot commands extra` is not a usage error")
+    }
+
+    // A representative page is golden.
+    {
+        let new_help = run58(&List<String>.from(["help".to_string(), "new".to_string()]), &cwd_root)
+        let golden_new: str = embed("programs/cli_new_help.txt")
+        checker.check(
+            out58(&new_help).as_str() == golden_new,
+            format("`carrot help new` is not the golden page:\n{}", out58(&new_help)).as_str(),
+        )
+    }
+
+    // BT4: help after `--` belongs to the program, not to `carrot`.
+    {
+        let empty = temp_dir()
+        let empty_path = empty.path().to_string()
+        let program_help = run58(
+            &List<String>.from(["run".to_string(), "--".to_string(), "--help".to_string()]),
+            &empty_path,
+        )
+        checker.check(program_help.code != Option.Some(0), "`carrot run -- --help` ran without a package")
+        checker.check(
+            !out58(&program_help).to_lowercase().contains("usage: carrot run"),
+            format(
+                "`carrot run -- --help` printed carrot's help:\n{}",
+                head58(out58(&program_help).as_str(), 300),
+            ).as_str(),
+        )
+    }
+
+    // BT4: the short aliases name their commands.
+    for (alias, command) in [("b", "build"), ("r", "run"), ("t", "test"), ("c", "check")] {
+        let page = run58(&List<String>.from([alias.to_string(), "--help".to_string()]), &cwd_root)
+        checker.check(
+            page.code == Option.Some(0),
+            format("`carrot {} --help` failed: {}", alias, head58(err58(&page).as_str(), 300)).as_str(),
+        )
+        checker.check(
+            out58(&page).to_lowercase().contains(format("usage: carrot {}", command).as_str()),
+            format(
+                "`carrot {} --help` is not `{}`'s page:\n{}",
+                alias,
+                command,
+                head58(out58(&page).as_str(), 300),
+            ).as_str(),
+        )
+    }
+    {
+        let help_by_alias = run58(&List<String>.from(["h".to_string(), "run".to_string()]), &cwd_root)
+        let help_run = run58(&List<String>.from(["help".to_string(), "run".to_string()]), &cwd_root)
+        checker.check(
+            help_by_alias.code == Option.Some(0) && out58(&help_by_alias).as_str() == out58(&help_run).as_str(),
+            "`carrot h run` is not `carrot help run`",
+        )
+    }
+
+    // BT4: an unknown command is a usage error with a suggestion for a near miss.
+    {
+        let unknown = run58(&List<String>.from(["burld".to_string()]), &cwd_root)
+        checker.check(
+            unknown.code == Option.Some(2),
+            format("`carrot burld` exited {}, expected 2", code58(unknown.code)).as_str(),
+        )
+        checker.check(
+            err58(&unknown).contains("burld"),
+            format("`carrot burld` does not name the word:\n{}", head58(err58(&unknown).as_str(), 400)).as_str(),
+        )
+        checker.check(
+            err58(&unknown).contains("build"),
+            format("`carrot burld` gives no suggestion:\n{}", head58(err58(&unknown).as_str(), 400)).as_str(),
+        )
+    }
+
+    // BT4: the version.
+    {
+        let version = run58(&List<String>.from(["--version".to_string()]), &cwd_root)
+        checker.check(
+            version.code == Option.Some(0),
+            format("`carrot --version` failed: {}", head58(err58(&version).as_str(), 300)).as_str(),
+        )
+        let version_lines = splitlines58(out58(&version).as_str())
+        for prefix in ["carrot ", "channel: ", "target: ", "llvm: ", "commit: ", "profile: "] {
+            let mut found_line = false
+            for line in version_lines.iter() {
+                if line.starts_with(prefix) {
+                    found_line = true
+                }
+            }
+            checker.check(
+                found_line,
+                format("`carrot --version` is missing `{}`:\n{}", prefix, out58(&version)).as_str(),
+            )
+        }
+        let version_argument = run58(&List<String>.from(["--version".to_string(), "build".to_string()]), &cwd_root)
+        checker.check(
+            version_argument.code == Option.Some(2),
+            format("`carrot --version build` exited {}, expected 2", code58(version_argument.code)).as_str(),
+        )
+    }
+
+    // BT9: shell completions.
+    let mut command_aliases = List<String>.new()
+    for command in commands.iter() {
+        command_aliases.push(alias_of58(&section_lines, command.as_str()))
+    }
+    let mut long_options_per_command = List<List<String>>.new()
+    for command in commands.iter() {
+        if command.as_str() == "help" {
+            long_options_per_command.push(List<String>.new())
+        } else {
+            let page = run58(&List<String>.from(["help".to_string(), command.clone()]), &cwd_root)
+            long_options_per_command.push(long_options58(out58(&page).as_str()))
+        }
+    }
+    let mut scripts = List<String>.new()
+    let shells = ["bash", "zsh", "fish", "powershell"]
+    for shell in shells.iter() {
+        let result = run58(&List<String>.from(["completions".to_string(), shell.to_string()]), &cwd_root)
+        checker.check(
+            result.code == Option.Some(0),
+            format("`carrot completions {}` failed: {}", shell, head58(err58(&result).as_str(), 300)).as_str(),
+        )
+        let script = out58(&result)
+        scripts.push(script.clone())
+        let again = run58(&List<String>.from(["completions".to_string(), shell.to_string()]), &cwd_root)
+        checker.check(
+            out58(&again).as_str() == script.as_str(),
+            format("`carrot completions {}` is not deterministic", shell).as_str(),
+        )
+        checker.check(
+            script.starts_with("#"),
+            format(
+                "`carrot completions {}` does not start with a comment:\n{}",
+                shell,
+                head58(script.as_str(), 100),
+            ).as_str(),
+        )
+        let mut ci: usize = 0
+        while ci < commands.len() {
+            let command = commands[ci].clone()
+            checker.check(
+                word_contains58(script.as_str(), command.as_str(), false),
+                format("the {} script does not name `{}`", shell, command).as_str(),
+            )
+            let alias = command_aliases[ci].clone()
+            if alias.len() > 0 {
+                checker.check(
+                    word_contains58(script.as_str(), alias.as_str(), true),
+                    format("the {} script has no alias `{}`", shell, alias).as_str(),
+                )
+            }
+            ci = ci + 1
+        }
+        let mut oi: usize = 0
+        while oi < commands.len() {
+            let command = commands[oi].clone()
+            if command.as_str() != "help" {
+                for option in long_options_per_command[oi].iter() {
+                    // Fish spells long options as `-l <name>` words; the others spell them `--name`.
+                    let spelled = if shell.as_str() == "fish" {
+                        format("-l {}", option.get(2, option.len()).unwrap())
+                    } else {
+                        option.clone()
+                    }
+                    checker.check(
+                        script.contains(spelled.as_str()),
+                        format("the {} script does not offer `{}` of `{}`", shell, option, command).as_str(),
+                    )
+                }
+            }
+            oi = oi + 1
+        }
+        let version_spelled = if shell.as_str() == "fish" { "-l version".to_string() } else { "--version".to_string() }
+        checker.check(
+            script.contains(version_spelled.as_str()),
+            format("the {} script does not offer `--version`", shell).as_str(),
+        )
+    }
+    checker.check(scripts[0].contains("complete -o filenames -F _carrot carrot"), "the bash script is not registered")
+    checker.check(scripts[1].starts_with("#compdef carrot"), "the zsh script has no #compdef line")
+    checker.check(
+        scripts[2].contains("complete -c carrot -n __fish_use_subcommand -a build"),
+        "the fish script does not offer `build`",
+    )
+    checker.check(
+        scripts[3].contains("Register-ArgumentCompleter -Native -CommandName 'carrot'"),
+        "the PowerShell script is not registered",
+    )
+
+    // The scripts parse in their shells (those installed here).
+    {
+        let scratch = temp_dir()
+        let scratch_path = scratch.path().to_string()
+        let mut si: usize = 0
+        while si < shells.len() {
+            let shell = shells[si]
+            let ext = if shell.as_str() == "powershell" { "ps1" } else { shell }
+            let file = format("{}/carrot.{}", scratch_path, ext)
+            write_text(file.as_str(), scripts[si].as_str())
+            let mut syntax: List<String> = List<String>.new()
+            if shell.as_str() == "bash" {
+                syntax = List<String>.from(["bash".to_string(), "-n".to_string(), file.clone()])
+            } else if shell.as_str() == "zsh" {
+                syntax = List<String>.from(["zsh".to_string(), "-n".to_string(), file.clone()])
+            } else if shell.as_str() == "fish" {
+                syntax = List<String>.from(["fish".to_string(), "--no-execute".to_string(), file])
+            }
+            if !syntax.is_empty() && which(syntax[0].as_str()).len() > 0 && platform_name().as_str() != "windows" {
+                let mut tail_args = List<String>.new()
+                let mut tail_i: usize = 1
+                while tail_i < syntax.len() {
+                    tail_args.push(syntax[tail_i].clone())
+                    tail_i = tail_i + 1
+                }
+                let parsed = run_command(syntax[0].as_str(), &tail_args, "", &no_envs, "", 1800)
+                checker.check(
+                    parsed.code == Option.Some(0),
+                    format("the {} script does not parse: {}", shell, head58(err58(&parsed).as_str(), 300)).as_str(),
+                )
+            }
+            si = si + 1
+        }
+        let powershell = which("pwsh")
+        if powershell.len() > 0 {
+            let ps1_path = format("{}/carrot.ps1", scratch_path)
+            let probe = format(
+                ". '{}'; foreach ($line in 'carrot bu', 'carrot build --rel', 'carrot completions ') {{ $r = TabExpansion2 -inputScript $line -cursorColumn $line.Length; ($r.CompletionMatches | ForEach-Object CompletionText) -join ' ' }}",
+                ps1_path,
+            )
+            let completed = run_command(
+                powershell.as_str(),
+                &List<String>.from(
+                    ["-NoProfile".to_string(), "-NonInteractive".to_string(), "-Command".to_string(), probe],
+                ),
+                "",
+                &no_envs,
+                "",
+                1800,
+            )
+            let lines = splitlines58(out58(&completed).as_str())
+            checker.check(
+                completed.code == Option.Some(0) && lines.len() >= 1 && lines[0].as_str() == "build",
+                format("PowerShell completes `carrot bu` as {:?}", lines).as_str(),
+            )
+            checker.check(
+                lines.len() >= 2 && lines[1].as_str() == "--release",
+                format("PowerShell completes `carrot build --rel` as {:?}", lines).as_str(),
+            )
+            checker.check(
+                lines.len() >= 3 && lines[2].as_str() == "bash fish powershell zsh",
+                format("PowerShell completes `carrot completions ` as {:?}", lines).as_str(),
+            )
+        }
+        // Bash completes through its own machinery when it is installed.
+        if which("bash").len() > 0 && platform_name().as_str() != "windows" {
+            let file = format("{}/carrot.bash", scratch_path)
+            let probe = format(
+                "source '{}'\ncomp() {{ COMP_WORDS=(\"$@\"); COMP_CWORD=$((${{#COMP_WORDS[@]}}-1)); _carrot; echo \"${{COMPREPLY[*]}}\"; }}\ncomp carrot bu\ncomp carrot build --rel\ncomp carrot help ex\ncomp carrot completions ''\n",
+                file,
+            )
+            let completed = run_command("bash", &List<String>.from(["-c".to_string(), probe]), "", &no_envs, "", 1800)
+            let lines = splitlines58(out58(&completed).as_str())
+            checker.check(
+                lines.len() == 4
+                    && lines[0].as_str() == "build"
+                    && lines[1].as_str() == "--release"
+                    && lines[2].as_str() == "expand explain"
+                    && lines[3].as_str() == "bash zsh fish powershell",
+                format("bash completes {:?}", out58(&completed)).as_str(),
+            )
+        }
+    }
+
+    // BT9: no shell, a second word, and an unknown shell are usage errors.
+    for (arguments, fragment) in [
+        (List<String>.new(), "needs a shell"),
+        (List<String>.from(["bash".to_string(), "zsh".to_string()]), "takes one shell"),
+        (List<String>.from(["tcsh".to_string()]), "unknown shell `tcsh`"),
+    ] {
+        let mut args = List<String>.from(["completions".to_string()])
+        for a in arguments.iter() {
+            args.push(a.clone())
+        }
+        let result = run58(&args, &cwd_root)
+        checker.check(
+            result.code == Option.Some(2),
+            format("`carrot completions {}` exited {}, expected 2", args.join(" "), code58(result.code)).as_str(),
+        )
+        checker.check(
+            err58(&result).contains(fragment),
+            format("`carrot completions {}` says {:?}", args.join(" "), head58(err58(&result).as_str(), 200)).as_str(),
+        )
+        checker.check(
+            out58(&result).len() == 0,
+            format("`carrot completions {}` wrote to standard output", args.join(" ")).as_str(),
+        )
+    }
+
+    // BT9: manual pages.
+    {
+        let main_result = run58(&List<String>.from(["man".to_string()]), &cwd_root)
+        let main_page = out58(&main_result)
+        checker.check(
+            main_page.starts_with(".TH CARROT 1 \"\" \"carrot\""),
+            format("`carrot man` does not open with .TH:\n{}", head58(main_page.as_str(), 200)).as_str(),
+        )
+        for command in commands.iter() {
+            if command.as_str() == "help" {
+                continue
+            }
+            checker.check(
+                main_page.contains(format("\\fBcarrot\\-{}\\fR(1)", command).as_str()),
+                format("`carrot man` does not list `carrot-{}(1)`", command).as_str(),
+            )
+        }
+        checker.check(
+            main_page.contains(".SH ENVIRONMENT") && main_page.contains("CARROT_CC"),
+            "`carrot man` has no ENVIRONMENT section",
+        )
+        let mut ci2: usize = 0
+        while ci2 < commands.len() {
+            let command = commands[ci2].clone()
+            if command.as_str() != "help" {
+                let page_result = run58(&List<String>.from(["man".to_string(), command.clone()]), &cwd_root)
+                let page = out58(&page_result)
+                checker.check(
+                    page.starts_with(format(".TH CARROT\\-{} 1", upper58(command.as_str())).as_str()),
+                    format("`carrot man {}` does not open with .TH:\n{}", command, head58(page.as_str(), 120)).as_str(),
+                )
+                checker.check(
+                    page.contains("\\fB\\-\\-help\\fR"),
+                    format("`carrot man {}` does not document --help", command).as_str(),
+                )
+                for option in long_options_per_command[ci2].iter() {
+                    checker.check(
+                        page.contains(option.replace("-", "\\-").as_str()),
+                        format("`carrot man {}` does not document `{}`", command, option).as_str(),
+                    )
+                }
+                let alias = command_aliases[ci2].clone()
+                let alias_name = if alias.len() > 0 { alias } else { command.clone() }
+                let alias_result = run58(&List<String>.from(["man".to_string(), alias_name]), &cwd_root)
+                checker.check(
+                    out58(&alias_result).as_str() == page.as_str(),
+                    format("`carrot man` of `{}` differs by alias", command).as_str(),
+                )
+            }
+            ci2 = ci2 + 1
+        }
+        let new_man_result = run58(&List<String>.from(["man".to_string(), "new".to_string()]), &cwd_root)
+        let golden_new_man: str = embed("programs/cli_new_man.txt")
+        checker.check(
+            out58(&new_man_result).as_str() == golden_new_man,
+            format("`carrot man new` is not the golden page:\n{}", out58(&new_man_result)).as_str(),
+        )
+        for (arguments, fragment) in [
+            (List<String>.from(["nope".to_string()]), "`nope` is not a command"),
+            (List<String>.from(["new".to_string(), "run".to_string()]), "takes one command"),
+            (List<String>.from(["--out".to_string()]), "needs a directory"),
+            (List<String>.from(["--bogus".to_string()]), "unknown option"),
+        ] {
+            let mut args = List<String>.from(["man".to_string()])
+            for a in arguments.iter() {
+                args.push(a.clone())
+            }
+            let result = run58(&args, &cwd_root)
+            checker.check(
+                result.code == Option.Some(2) && err58(&result).contains(fragment),
+                format(
+                    "`carrot man {}` exited {}: {:?}",
+                    args.join(" "),
+                    code58(result.code),
+                    head58(err58(&result).as_str(), 200),
+                ).as_str(),
+            )
+        }
+        let pages = temp_dir()
+        let pages_path = pages.path().to_string()
+        let out_dir = format("{}/out", pages_path)
+        let written = run58(&List<String>.from(["man".to_string(), "--out".to_string(), out_dir.clone()]), &cwd_root)
+        checker.check(
+            written.code == Option.Some(0),
+            format("`carrot man --out` failed: {}", head58(err58(&written).as_str(), 300)).as_str(),
+        )
+        let mut names = List<String>.new()
+        match fs.read_dir(out_dir.as_str()) {
+            Result.Ok(entries) => {
+                for entry in entries.iter() {
+                    names.push(entry.clone())
+                }
+            }
+            Result.Err(_) => {}
+        }
+        names.sort()
+        let mut expected_names = List<String>.from(["carrot.1".to_string()])
+        for command in commands.iter() {
+            expected_names.push(format("carrot-{}.1", command))
+        }
+        expected_names.sort()
+        checker.check(
+            same_list58(&names, &expected_names),
+            format("`carrot man --out` wrote {:?}, expected {:?}", names, expected_names).as_str(),
+        )
+        checker.check(
+            strip_cr(read_text(format("{}/carrot.1", out_dir).as_str()).as_str()).as_str() == main_page.as_str(),
+            "carrot.1 is not `carrot man`",
+        )
+        let one_dir = format("{}/one", pages_path)
+        let one = run58(
+            &List<String>.from(["man".to_string(), "run".to_string(), "--out".to_string(), one_dir.clone()]),
+            &cwd_root,
+        )
+        let mut one_names = List<String>.new()
+        match fs.read_dir(one_dir.as_str()) {
+            Result.Ok(entries) => {
+                for entry in entries.iter() {
+                    one_names.push(entry.clone())
+                }
+            }
+            Result.Err(_) => {}
+        }
+        checker.check(
+            one.code == Option.Some(0) && one_names.len() == 1 && one_names[0].as_str() == "carrot-run.1",
+            "`carrot man run --out` did not write one page",
+        )
+        let groff = which("groff")
+        if groff.len() > 0 {
+            for name in names.iter() {
+                let path = format("{}/{}", out_dir, name)
+                let rendered = run_command(
+                    groff.as_str(),
+                    &List<String>.from(
+                        ["-man".to_string(), "-Tutf8".to_string(), "-ww".to_string(), "-z".to_string(), path],
+                    ),
+                    "",
+                    &no_envs,
+                    "",
+                    1800,
+                )
+                checker.check(
+                    rendered.code == Option.Some(0) && err58(&rendered).len() == 0,
+                    format("groff rejects {}: {}", name, head58(err58(&rendered).as_str(), 300)).as_str(),
+                )
+            }
+        }
+    }
+
+    // BT7: one fixture package through build, run, check, and test.
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let app = format("{}/app", work_path)
+        let _ = fs.create_dir_all(format("{}/src", app).as_str())
+        write_text(format("{}/carrot.toml", app).as_str(), "[package]\nname = \"app\"\nversion = \"0.1.0\"\n")
+        write_text(
+            format("{}/src/main.ct", app).as_str(),
+            "fn double(x: i32): i32 {{\n    x * 2\n}}\n\nfn main() {{\n    println(\"{{}}\", double(21))\n}}\n\ntest \"doubles\" {{\n    assert_eq(double(2), 4)?\n}}\n",
+        )
+        let exe = format("{}/appbin{}", work_path, if platform_name().as_str() == "windows" { ".exe" } else { "" })
+        let built = run58(
+            &List<String>.from(["build".to_string(), "app".to_string(), "-o".to_string(), exe.clone()]),
+            &work_path,
+        )
+        checker.check(
+            built.code == Option.Some(0),
+            format("`carrot build app` failed: {}", head58(err58(&built).as_str(), 600)).as_str(),
+        )
+        checker.check(is_file(exe.as_str()), format("`carrot build app` wrote no {}", exe).as_str())
+
+        let ran = run58(&List<String>.from(["run".to_string(), "app".to_string()]), &work_path)
+        checker.check(
+            ran.code == Option.Some(0),
+            format("`carrot run app` failed: {}", head58(err58(&ran).as_str(), 400)).as_str(),
+        )
+        checker.check(
+            out58(&ran).trim().as_str() == "42",
+            format("`carrot run app` printed {:?}", out58(&ran)).as_str(),
+        )
+
+        let checked = run58(&List<String>.from(["check".to_string(), "app".to_string()]), &work_path)
+        checker.check(
+            checked.code == Option.Some(0),
+            format("`carrot check app` failed: {}", head58(err58(&checked).as_str(), 400)).as_str(),
+        )
+        checker.check(out58(&checked).len() == 0, format("`carrot check app` printed {:?}", out58(&checked)).as_str())
+
+        let tested = run58(&List<String>.from(["test".to_string(), "app".to_string()]), &work_path)
+        checker.check(
+            tested.code == Option.Some(0),
+            format("`carrot test app` failed: {}", head58(err58(&tested).as_str(), 400)).as_str(),
+        )
+        checker.check(
+            out58(&tested).contains("1 passed"),
+            format("`carrot test app` printed {:?}", out58(&tested)).as_str(),
+        )
+
+        // BT4: an unknown option is a usage error.
+        let bogus = run58(
+            &List<String>.from(["build".to_string(), "app".to_string(), "--bogus".to_string()]),
+            &work_path,
+        )
+        checker.check(
+            bogus.code == Option.Some(2),
+            format("`carrot build app --bogus` exited {}, expected 2", code58(bogus.code)).as_str(),
+        )
+        checker.check(
+            err58(&bogus).contains("unknown option"),
+            format("`--bogus` is not reported:\n{}", head58(err58(&bogus).as_str(), 300)).as_str(),
+        )
+        // BT4: without a target the working directory is the target.
+        let outside = run58(&List<String>.from(["build".to_string()]), &work_path)
+        checker.check(
+            outside.code != Option.Some(0),
+            format("`carrot build` outside a package exited {}", code58(outside.code)).as_str(),
+        )
+
+        // BT4: the target may be left out.
+        let here = format("{}/here{}", work_path, if platform_name().as_str() == "windows" { ".exe" } else { "" })
+        let built_here = run58(&List<String>.from(["build".to_string(), "-o".to_string(), here.clone()]), &app)
+        checker.check(
+            built_here.code == Option.Some(0) && is_file(here.as_str()),
+            format("`carrot build` in the package failed: {}", head58(err58(&built_here).as_str(), 400)).as_str(),
+        )
+        let ran_here = run58(&List<String>.from(["run".to_string()]), &app)
+        checker.check(
+            ran_here.code == Option.Some(0) && out58(&ran_here).trim().as_str() == "42",
+            format(
+                "`carrot run` in the package printed {:?}: {}",
+                out58(&ran_here),
+                head58(err58(&ran_here).as_str(), 300),
+            ).as_str(),
+        )
+        let tested_here = run58(&List<String>.from(["test".to_string(), "doubles".to_string()]), &app)
+        checker.check(
+            tested_here.code == Option.Some(0) && out58(&tested_here).contains("1 passed"),
+            format(
+                "`carrot test doubles` in the package printed {:?}: {}",
+                out58(&tested_here),
+                head58(err58(&tested_here).as_str(), 300),
+            ).as_str(),
+        )
+
+        // BT4: the aliases run the same commands.
+        let aliased_run = run58(&List<String>.from(["r".to_string(), "app".to_string()]), &work_path)
+        checker.check(
+            aliased_run.code == Option.Some(0) && out58(&aliased_run).trim().as_str() == "42",
+            format(
+                "`carrot r app` printed {:?}: {}",
+                out58(&aliased_run),
+                head58(err58(&aliased_run).as_str(), 300),
+            ).as_str(),
+        )
+        let aliased_test = run58(&List<String>.from(["t".to_string()]), &app)
+        checker.check(
+            aliased_test.code == Option.Some(0) && out58(&aliased_test).contains("1 passed"),
+            format(
+                "`carrot t` in the package printed {:?}: {}",
+                out58(&aliased_test),
+                head58(err58(&aliased_test).as_str(), 300),
+            ).as_str(),
+        )
+    }
+
+    println("check_cli: {} checks", checker.checks)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    0
+}

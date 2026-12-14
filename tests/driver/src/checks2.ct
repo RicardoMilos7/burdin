@@ -1,0 +1,493 @@
+use std.atomic.AtomicUsize
+use std.channel.Channel
+use std.env
+use std.fs
+use std.process.Command
+use std.thread
+use std.thread.Thread
+
+// More ported checks (issue #1446): `bench_regression` and `check_source_tests`.
+
+use harness.{
+    find_carrot,
+    is_digits,
+    is_dir,
+    is_file,
+    join_path,
+    parent_dir,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    temp_dir,
+    text_lines,
+}
+
+fn env_or(name: str): String {
+    match env.get(name) {
+        Option.Some(v) => v,
+        Option.None => String.new(),
+    }
+}
+
+fn home_dir(): String {
+    let home = env_or("HOME")
+    if home.len() > 0 {
+        return home
+    }
+    env_or("USERPROFILE")
+}
+
+/// `bench_regression` (issue #446): run the compiler benchmarks and compare with the baseline.
+fn bench_regression(args: &List<String>): i32 {
+    let usage = "usage: tests/bench_regression.py [BASELINE]"
+    let i: usize = 1
+    if args.len() > 1 {
+        let first = args[1].clone()
+        if first.as_str() == "-h" || first.as_str() == "--help" {
+            println("{}", usage)
+            return 0
+        }
+    }
+    if args.len() > 2 {
+        eprintln("{}", usage)
+        return 2
+    }
+    let _ = i
+    let root = repo_root()
+    let mut baseline = String.new()
+    if args.len() > 1 {
+        baseline = args[1].clone()
+    } else {
+        let from_env = env_or("CARROT_BENCH_BASELINE")
+        if from_env.len() > 0 {
+            baseline = from_env
+        } else {
+            baseline = format("{}/.cache/carrot/bench/baseline.txt", home_dir())
+        }
+    }
+    let threshold = env_or("CARROT_BENCH_THRESHOLD")
+    let threshold = if threshold.len() == 0 { "25".to_string() } else { threshold }
+    let bench_filter = env_or("CARROT_BENCH_FILTER")
+    if !is_digits(threshold.as_str()) {
+        eprintln("bench-regression: CARROT_BENCH_THRESHOLD must be a whole percentage, got '{}'", threshold)
+        return 2
+    }
+    let work = temp_dir()
+    let current = join_path(work.path(), "current.txt")
+    let mut command = Command.new("cargo")
+    command.arg("bench")
+    command.arg("-p")
+    command.arg("carrot_bench")
+    command.arg("--")
+    command.arg("--save")
+    command.arg(current.as_str())
+    if is_file(baseline.as_str()) {
+        println("bench-regression: comparing this run with {} (threshold {}%)", baseline, threshold)
+        command.arg("--baseline")
+        command.arg(baseline.as_str())
+        command.arg("--threshold")
+        command.arg(threshold.as_str())
+    } else {
+        println("bench-regression: no baseline at {}; recording this run", baseline)
+    }
+    if bench_filter.len() > 0 {
+        command.arg(bench_filter.as_str())
+    }
+    command.cwd(root.as_str())
+    let mut status: i32 = 2
+    match command.status() {
+        Result.Ok(s) => {
+            status = match s.code() {
+                Option.Some(c) => c,
+                Option.None => 2,
+            }
+        }
+        Result.Err(_) => { status = 2 }
+    }
+    if env_or("CARROT_BENCH_UPDATE").as_str() == "1" && is_file(current.as_str()) {
+        let size = match fs.metadata(current.as_str()) {
+            Result.Ok(m) => m.size,
+            Result.Err(_) => 0,
+        }
+        if size > 0 {
+            let parent = parent_dir(baseline.as_str())
+            if parent.len() > 0 {
+                let _ = fs.create_dir_all(parent.as_str())
+            }
+            let _ = fs.copy_file(current.as_str(), baseline.as_str())
+            println("bench-regression: baseline updated: {}", baseline)
+        }
+    }
+    if status == 1 {
+        eprintln("bench-regression: at least one case is over the {}% threshold", threshold)
+    } else if status != 0 {
+        eprintln("bench-regression: the benchmark run failed (exit {})", status)
+    }
+    status
+}
+
+// ---- check_source_tests -------------------------------------------------------------------------
+
+struct SrcItem : Clone {
+    name: String,
+    dir: String,
+}
+
+struct SrcResult {
+    problem: String,
+    summary: String,
+}
+
+fn declared_tests(directory: str): i64 {
+    let mut total: i64 = 0
+    let src = join_path(directory, "src")
+    match fs.walk(src.as_str()) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                if entry.ends_with(".ct") {
+                    let full = join_path(src.as_str(), entry.replace("\\", "/").as_str())
+                    if is_file(full.as_str()) {
+                        for line in text_lines(read_text(full.as_str()).as_str()) {
+                            if line.starts_with("test \"") {
+                                total = total + 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    total
+}
+
+fn tail_text(text: str, limit: usize): String {
+    if text.len() <= limit {
+        return text.to_string()
+    }
+    let mut start = text.len() - limit
+    // Move to a character boundary (a continuation byte has its top two bits set).
+    while start < text.len() && (text.as_bytes()[start] & 192) == 128 {
+        start = start + 1
+    }
+    text.get(start, text.len()).unwrap().to_string()
+}
+
+fn copy_library(from: str, to: str) {
+    let _ = fs.create_dir_all(to)
+    match fs.walk(from) {
+        Result.Ok(entries) => {
+            for entry in entries.iter() {
+                let rel = entry.replace("\\", "/")
+                let mut skip = false
+                for part in rel.split("/") {
+                    if part == "target" {
+                        skip = true
+                    }
+                }
+                if skip {
+                    continue
+                }
+                let src = join_path(from, rel.as_str())
+                let dst = join_path(to, rel.as_str())
+                match fs.metadata(src.as_str()) {
+                    Result.Ok(m) => {
+                        if m.is_dir() {
+                            let _ = fs.create_dir_all(dst.as_str())
+                        } else {
+                            let _ = fs.copy_file(src.as_str(), dst.as_str())
+                        }
+                    }
+                    Result.Err(_) => {}
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+}
+
+fn find_summary_counts(text: str): (String, String, String) {
+    let mut passed = String.new()
+    let mut failed = String.new()
+    let mut ignored = String.new()
+    for line in text_lines(text) {
+        match line.find_str("test result: ") {
+            Option.Some(at) => {
+                let mut i = at + 13
+                let mut a = String.new()
+                while i < line.len() && is_digits(line.get(i, i + 1).unwrap()) {
+                    a.push(line.as_bytes()[i] as char)
+                    i = i + 1
+                }
+                let mut probe = i
+                while probe < line.len() && !is_digits(line.get(probe, probe + 1).unwrap()) {
+                    probe = probe + 1
+                }
+                i = probe
+                let mut b = String.new()
+                while i < line.len() && is_digits(line.get(i, i + 1).unwrap()) {
+                    b.push(line.as_bytes()[i] as char)
+                    i = i + 1
+                }
+                let mut c = String.new()
+                let mut after_failed = i
+                if line.get(i, line.len()).unwrap().starts_with(" failed") {
+                    after_failed = i + 7
+                }
+                if line.get(after_failed, line.len()).unwrap().starts_with(", ") {
+                    let mut k = after_failed + 2
+                    while k < line.len() && is_digits(line.get(k, k + 1).unwrap()) {
+                        c.push(line.as_bytes()[k] as char)
+                        k = k + 1
+                    }
+                    if !line.get(k, line.len()).unwrap().starts_with(" ignored") {
+                        c = String.new()
+                    }
+                }
+                if a.len() > 0 && b.len() > 0 {
+                    passed = a
+                    failed = b
+                    ignored = c
+                }
+            }
+            Option.None => {}
+        }
+    }
+    (passed, failed, ignored)
+}
+
+struct SrcWork {
+    items: List<SrcItem>,
+    carrot: String,
+    root: String,
+    release: bool,
+    counter: AtomicUsize,
+}
+
+fn run_library(work: &SrcWork, item: &SrcItem): SrcResult {
+    let expected = declared_tests(item.dir.as_str())
+    let temp = temp_dir()
+    let work_path = temp.path().to_string()
+    let copy = join_path(work_path.as_str(), item.name.as_str())
+    copy_library(item.dir.as_str(), copy.as_str())
+    let mut args = List<String>.new()
+    args.push("test".to_string())
+    args.push(copy)
+    args.push("--skip".to_string())
+    args.push("(line ".to_string())
+    if work.release {
+        args.push("--release".to_string())
+    }
+    let envs = List<String>.from([
+        format("CARROT_HOME={}/.carrot-home", work_path),
+        format("CARROT_PACKAGES={}/packages", work.root),
+    ])
+    let out = run_command(work.carrot.as_str(), &args, work_path.as_str(), &envs, "", 1800)
+    let output = format("{}\n{}", out.stdout, out.stderr)
+    let code = match out.code {
+        Option.Some(c) => c,
+        Option.None => -1,
+    }
+    let counts = find_summary_counts(output.as_str())
+    if counts.0.len() == 0 {
+        return SrcResult {
+            problem: format("{}: no test summary (status {})\n{}", item.name, code, tail_text(output.as_str(), 4000)),
+            summary: String.new(),
+        }
+    }
+    let passed: i64 = parse_count(counts.0.as_str())
+    let failed: i64 = parse_count(counts.1.as_str())
+    let ignored: i64 = if counts.2.len() == 0 { 0 } else { parse_count(counts.2.as_str()) }
+    let summary = format("{}: {} passed, {} failed, {} ignored", item.name, passed, failed, ignored)
+    if failed != 0 || code != 0 {
+        return SrcResult { problem: format("{}\n{}", summary, tail_text(output.as_str(), 8000)), summary: summary }
+    }
+    if passed + ignored != expected {
+        return SrcResult {
+            problem: format(
+                "{}: the sources declare {} tests, but the run reports {}",
+                item.name,
+                expected,
+                passed + ignored,
+            ),
+            summary: summary,
+        }
+    }
+    SrcResult { problem: String.new(), summary: summary }
+}
+
+fn parse_count(text: str): i64 {
+    let mut value: i64 = 0
+    let mut i: usize = 0
+    while i < text.len() {
+        let b = text.as_bytes()[i]
+        if b >= 48 && b <= 57 {
+            value = value * 10 + (b - 48) as i64
+        }
+        i = i + 1
+    }
+    value
+}
+
+/// `check_source_tests` (issues #940, #941): the `test` items in std and the official packages.
+fn check_source_tests(args: &List<String>): i32 {
+    let root = repo_root()
+    let mut release = false
+    let mut list_only = false
+    let mut names = List<String>.new()
+    let mut i: usize = 1
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "--release" {
+            release = true
+        } else if arg == "--list" {
+            list_only = true
+        } else if !arg.starts_with("--") {
+            names.push(arg.clone()) // lint: allow(redundant_clone)
+        }
+        i = i + 1
+    }
+    let mut selected = List<SrcItem>.new()
+    selected.push(SrcItem { name: "std".to_string(), dir: join_path(root.as_str(), "std") })
+    let packages_dir = join_path(root.as_str(), "packages")
+    match fs.read_dir(packages_dir.as_str()) {
+        Result.Ok(entries) => {
+            let mut sorted = entries
+            sorted.sort()
+            for entry in sorted.iter() {
+                let manifest = format("{}/{}/carrot.toml", packages_dir, entry)
+                if is_file(manifest.as_str()) {
+                    selected.push(
+                        SrcItem { name: entry.clone(), dir: join_path(packages_dir.as_str(), entry.as_str()) },
+                    )
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    if !names.is_empty() {
+        let mut kept = List<SrcItem>.new()
+        for item in selected.iter() {
+            if names.contains(&item.name) {
+                kept.push(item.clone())
+            }
+        }
+        selected = kept
+        let mut unknown = List<String>.new()
+        for name in names.iter() {
+            let mut known = false
+            for item in selected.iter() {
+                if item.name.as_str() == name.as_str() {
+                    known = true
+                }
+            }
+            if !known && !unknown.contains(&name) {
+                unknown.push(name.clone())
+            }
+        }
+        if !unknown.is_empty() {
+            unknown.sort()
+            eprintln("unknown library: {}", unknown.join(", "))
+            return 2
+        }
+    }
+    let mut with_tests = List<SrcItem>.new()
+    for item in selected.iter() {
+        if declared_tests(item.dir.as_str()) > 0 {
+            with_tests.push(item.clone())
+        }
+    }
+    if list_only {
+        for item in selected.iter() {
+            println("{}: {} tests", item.name, declared_tests(item.dir.as_str()))
+        }
+        return 0
+    }
+    let carrot = find_carrot(root.as_str())
+    if carrot.len() == 0 {
+        eprintln("No driver found: build it with `cargo build` or set CARROT")
+        return 1
+    }
+    let profile = if release { "release" } else { "debug" }
+    let state = Shared.new(SrcWork {
+        items: with_tests.clone(),
+        carrot: carrot,
+        root: root,
+        release: release,
+        counter: AtomicUsize.new(0),
+    })
+    let results_ch: Channel<(usize, SrcResult)> = Channel.unbounded()
+    let mut handles = List<Thread<()>>.new()
+    let mut w: i64 = 0
+    let workers = if with_tests.len() < 2 { with_tests.len() as i64 } else { 2 }
+    while w < workers {
+        let st = state.clone()
+        let ch = results_ch.clone()
+        handles.push(thread.spawn(|| {
+                loop {
+                    let shared = st.get()
+                    let pos = shared.counter.fetch_add(1)
+                    if pos >= shared.items.len() {
+                        break
+                    }
+                    let item = shared.items[pos].clone()
+                    let result = run_library(shared, &item)
+                    let _ = ch.send((pos, result))
+                }
+            }))
+        w = w + 1
+    }
+    let mut results = List<SrcResult>.new()
+    let mut ri: usize = 0
+    while ri < with_tests.len() {
+        results.push(SrcResult { problem: String.new(), summary: String.new() })
+        ri = ri + 1
+    }
+    let mut received: usize = 0
+    while received < with_tests.len() {
+        match results_ch.recv() {
+            Option.Some((pos, result)) => {
+                results[pos] = result
+                received = received + 1
+            }
+            Option.None => break,
+        }
+    }
+    for handle in handles.into_iter() {
+        let _ = handle.join()
+    }
+    let mut problems = List<String>.new()
+    for result in results.iter() {
+        if result.summary.len() > 0 {
+            println("{}", result.summary)
+        }
+        if result.problem.len() > 0 {
+            problems.push(result.problem.clone())
+        }
+    }
+    let mut skipped = List<String>.new()
+    for item in selected.iter() {
+        let mut tested = false
+        for other in with_tests.iter() {
+            if other.name.as_str() == item.name.as_str() {
+                tested = true
+            }
+        }
+        if !tested {
+            skipped.push(item.name.clone())
+        }
+    }
+    if !skipped.is_empty() {
+        println("no tests yet: {}", skipped.join(", "))
+    }
+    if report_problems(&problems, true) == 1 {
+        return 1
+    }
+    let mut total: i64 = 0
+    for item in with_tests.iter() {
+        total = total + declared_tests(item.dir.as_str())
+    }
+    println("Ran the source tests of {} libraries ({} tests, {})", with_tests.len(), total, profile)
+    0
+}

@@ -1144,7 +1144,7 @@ fn Map<K, V>.upsert<F: FnOnce(&mut V)>(&mut self, key: K, value: V, change: F) w
     self.put_or_change(key, value, change)
 }
 
-// Tests (issues #940, #1145). `tests/check_source_tests.py` runs them; a test's helpers are `priv` so they never
+// Tests (issues #940, #1145). `carrot_test_driver check_source_tests` runs them; a test's helpers are `priv` so they never
 // reach the prelude.
 
 priv struct TestPoint : Eq {

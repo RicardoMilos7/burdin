@@ -159,7 +159,7 @@ registry) and in the conformance steps of `.github/workflows/ci.yml`.
 | BP12 the `own`, `mut`, and marker errors | `convention_errors` (E0001 and E0002 with their suggestions) |
 | BP12 item 2, the 2026 deprecations | `deprecated_2026` (parameters and call sites, every suggestion applied and the result checked), `deprecated_2026_receivers` |
 | BP12 item 4, the bridge | `bridge/old_calls_new` (a 2026 package calls a 2027 one), `bridge/new_calls_old` (a 2027 package calls a 2026 one); each also implements the other edition's interface |
-| BP12 item 3, BP13 the mechanical rewrite | `tests/fix/migrate_2027` and `tests/check_fix.py`: the migrated package equals `after`, checks cleanly under 2027, and prints what the 2026 package printed; it covers a derive, `clone`, `==`, `match`, an assignment through a `&mut` parameter, `mem.swap`, a formatter, a `Heap` parameter, a raw pointer, an owned chain over a view, and a generic call that borrows |
+| BP12 item 3, BP13 the mechanical rewrite | `tests/fix/migrate_2027` and `carrot_test_driver check_fix`: the migrated package equals `after`, checks cleanly under 2027, and prints what the 2026 package printed; it covers a derive, `clone`, `==`, `match`, an assignment through a `&mut` parameter, `mem.swap`, a formatter, a `Heap` parameter, a raw pointer, an owned chain over a view, and a generic call that borrows |
 | BP13, BP14 as `std` needs them | `unit/src/std_conventions.ct`: a generic call that borrows reaches a `Copy` impl, an owned chain over a view is moved once (`collect` into a `Set` and a `Map`), a `Heap` parameter is read through its reference |
 
 The official packages in `packages/` are at edition 2027 (#1271); the fixture copies in

@@ -246,7 +246,7 @@ routing keys by hash slot across a cluster are later steps (issue #556).
 ## Tests
 
 - Each package's `test` items and documentation examples: `carrot test packages/<name>`, run by
-  `tests/check_databases.py` and `tests/check_source_tests.py`. The network clients' `selftest.ct` run them against
+  `carrot_test_driver check_databases` and `carrot_test_driver check_source_tests`. The network clients' `selftest.ct` run them against
   scripted servers in the same process.
 - `tests/s3_db/drivers`: SQLite end to end through a pool, and scripted PostgreSQL (cleartext and MD5, the extended
   protocol, the cache, an error) and MySQL (native password, a text result set, an OK, an error) servers. The expected

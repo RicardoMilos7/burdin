@@ -9,7 +9,7 @@ The lints and the machinery around them live in the `carrot_lint` crate. It read
 syntax tree for the lints about how code is written, the typed tree for the lints about what it means. It does not
 change either, and it is not part of `carrot build` or `carrot test`: a build never prints a lint.
 
-Every behavior below is covered by `tests/check_lint.py`, which runs the fixtures under `tests/lint/` and the examples
+Every behavior below is covered by `carrot_test_driver check_lint`, which runs the fixtures under `tests/lint/` and the examples
 in `docs/lints.md`. A fixture is a `.ct` file (or a package directory) whose `//~ L0000` markers name the exact
 diagnostics, by line, that the linter must report; a fixture with no markers proves that nothing is reported. The
 `//% args:`, `//% exit:`, and `//% stderr:` header lines (or an `expect.txt` next to a package's `carrot.toml`) set the
@@ -312,6 +312,6 @@ tests.
   positive that turned up (generated names, `test` bodies, writes inside closures, slices) was fixed
   and now has a fixture.
 - **Lint codes are not error codes.** `L0000`-`L0027` are not in the `E` registry of `tests/README.md`, so
-  `tests/check_tests.py` and `docs/error-codes.md` do not know them; `docs/lints.md` is their registry.
+  `carrot_test_driver check_tests` and `docs/error-codes.md` do not know them; `docs/lints.md` is their registry.
 - **Not part of this issue.** Editor integration of the suggestions (the LSP) is stage 3 work of its own. `missing_docs`
   (L0017, LN33) came with `carrot doc` (issue #657); it shares the machinery here.

@@ -1,4 +1,4 @@
-//! Unit tests for the `template` package (spec/template.md). `tests/check_template.py` runs the fixture cases.
+//! Unit tests for the `template` package (spec/template.md). `carrot_test_driver check_template` runs the fixture cases.
 
 use template
 use template.{Context, Environment, Value}

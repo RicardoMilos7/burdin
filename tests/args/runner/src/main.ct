@@ -1,4 +1,4 @@
-// The program tests/check_args.py drives (issue #561, #1216; spec/args.md). Its first argument is the mode:
+// The program carrot_test_driver check_args drives (issue #561, #1216; spec/args.md). Its first argument is the mode:
 //   parse <tool|git> <argfile>   parse the arguments in the file (one per line; a line `''` is an empty argument) and
 //                                print every argument's entry, or the error
 //   into <argfile>               parse them into the `derive Args` struct `Cli` and print it, or the error

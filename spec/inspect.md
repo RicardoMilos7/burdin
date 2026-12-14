@@ -3,7 +3,7 @@
 Stage 3 (issue #595). Four commands and one flag answer "what did the compiler do with my program?" without reading the
 compiler: `carrot expand` prints the source after expansion, `--emit` writes the artifacts of a build, `carrot asm` prints
 one function's assembly, `carrot bloat` says where a binary's size comes from, and `carrot check --print-instances` lists
-the generic instances and why each exists. Rule IDs are INS1-INS19; the tests are `tests/check_inspect.py` and the unit
+the generic instances and why each exists. Rule IDs are INS1-INS19; the tests are `carrot_test_driver check_inspect` and the unit
 tests of the `carrot_inspect` crate. All of them read what the compiler built and change nothing: they share the front end
 of `carrot build` (`spec/query.md`, QL4) and never add a pass of their own to it.
 
@@ -102,7 +102,7 @@ Tests: every golden with a built-in derive.
 ## INS6. The expansion is a program
 
 The output is Carrot source, and `carrot check` accepts it wherever it accepted the input: an expansion that did not
-re-check would be a printer lying about what the compiler built. `tests/check_inspect.py` expands every program of
+re-check would be a printer lying about what the compiler built. `carrot_test_driver check_inspect` expands every program of
 `m17_arguments`, `m19_operators`, `m20_const`, and `m21_reflect` that builds, checks the expansion with `carrot check`,
 and, for a program that runs, runs both and compares what they print. A rewrite that cannot be written as source is
 skipped (INS2), so the guarantee costs completeness, never correctness. Line and column numbers of untouched code do not
@@ -278,7 +278,7 @@ platform it runs on).
 
 | Rule | Tests |
 | --- | --- |
-| INS1 | `tests/check_inspect.py`: `check_expand_goldens`, `check_expand_item_and_instances`, `check_expand_package`, `check_expand_failures` |
+| INS1 | `carrot_test_driver check_inspect`: `check_expand_goldens`, `check_expand_item_and_instances`, `check_expand_package`, `check_expand_failures` |
 | INS2-INS5 | the goldens `tests/inspect/golden/expand/*.golden` |
 | INS6 | `check_expand_reparse` over `m17_arguments`, `m19_operators`, `m20_const`, `m21_reflect` |
 | INS7-INS8 | `check_emit`, the unit tests of `driver/src/emit.rs` |

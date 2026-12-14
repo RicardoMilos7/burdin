@@ -10,7 +10,7 @@ committed.
 - `carrot doc --std` renders the site, and `carrot doc --std --output-format json` prints the same API as JSON. The site lists every public item of every module, with its signature, its doc comment, and its examples.
 - Every public item has a doc comment and at least one example. Each example is a standalone program, built and run
   with the doc-test attributes (`ignore`, `no_run`, `should_panic`, `compile_fail`): `carrot doc --std` shows them, and
-  `tests/check_std_docs.py` runs them.
+  `carrot_test_driver check_std_docs` runs them.
 - Examples are shown with `fn main` left out; the checker wraps them in one and hoists their `use` lines and their
   top-level declarations above it.
 - Names that begin with `__` are compiler-internal: the language desugars `select` into calls to them. They stay public for that reason and are left out of the site (spec/doc.md, DC7).
@@ -80,15 +80,15 @@ with `--std`.
 
 ## Keeping the reference current
 
-`tests/check_std_docs.py` is the gate (spec/doc.md, DC25). It fails when a public item has no doc comment, when an item
+`carrot_test_driver check_std_docs` is the gate (spec/doc.md, DC25). It fails when a public item has no doc comment, when an item
 has no example and is not in `tests/std_docs/no_example.txt` (a list that may only shrink), when an example does not
 build or run as its attributes say. After a change to `std/src/`, rebuild the driver (the sources are compiled
 in) and run the gate:
 
 ```
-python3 tests/check_std_docs.py
+target/carrot_test_driver check_std_docs
 ```
 
-Generated files come from a template, not from their output: `std/src/int.ct` from `tests/gen_int_std.py`,
-`std/src/atomic.ct` from `tests/gen_atomic_std.py`. Their examples live in the template, so edit the template and
+Generated files come from a template, not from their output: `std/src/int.ct` from `carrot_test_driver gen_int_std`,
+`std/src/atomic.ct` from `carrot_test_driver gen_atomic_std`. Their examples live in the template, so edit the template and
 regenerate the file.

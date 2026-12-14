@@ -1,0 +1,2021 @@
+use std.fs
+use std.fs.set_permissions
+use std.process
+
+// Driver checks, batch (issue #1446): lint (`carrot lint`, docs/lints.md, fixtures, --fix, command line).
+
+use harness.{
+    Checker,
+    ProcOut,
+    find_carrot,
+    is_dir,
+    is_file,
+    platform_name,
+    read_text,
+    repo_root,
+    report_problems,
+    run_command,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    write_text,
+}
+
+fn carrot_or_exit62(root: str): String {
+    let carrot = find_carrot(root)
+    if carrot.len() == 0 {
+        eprintln("error: compiler driver not found. Build it first or set CARROT=/path/to/carrot")
+        process.exit(2)
+    }
+    carrot
+}
+
+fn code62(code: Option<i32>): String {
+    match code {
+        Option.Some(c) => format("{}", c),
+        Option.None => "signal".to_string(),
+    }
+}
+
+fn out62(result: &ProcOut): String {
+    strip_cr(result.stdout.as_str())
+}
+
+fn err62(result: &ProcOut): String {
+    strip_cr(result.stderr.as_str())
+}
+
+fn strip_head62(text: str, count: usize): String {
+    let trimmed = text.trim()
+    if trimmed.len() <= count {
+        trimmed.to_string()
+    } else {
+        trimmed.get(0, count).unwrap().to_string()
+    }
+}
+
+fn splitlines62(text: str): List<String> {
+    let clean = strip_cr(text)
+    let mut lines = text_lines(clean.as_str())
+    if !lines.is_empty() && lines[lines.len() - 1].len() == 0 {
+        let _ = lines.pop()
+    }
+    lines
+}
+
+fn split_including62(text: str): List<String> {
+    let mut lines = List<String>.new()
+    let mut start: usize = 0
+    let bytes = text.as_bytes()
+    let mut i: usize = 0
+    while i < bytes.len() {
+        if bytes[i] == 10 {
+            lines.push(text.get(start, i + 1).unwrap().to_string())
+            start = i + 1
+        }
+        i = i + 1
+    }
+    if start < text.len() {
+        lines.push(text.get(start, text.len()).unwrap().to_string())
+    }
+    lines
+}
+
+fn format_range62(start: usize, stop: usize): String {
+    let beginning = start + 1
+    let length = stop - start
+    if length == 1 {
+        format("{}", beginning)
+    } else if length == 0 {
+        format("{},0", beginning - 1)
+    } else {
+        format("{},{}", beginning, length)
+    }
+}
+
+// A unified diff in the shape of Python's difflib.unified_diff (n=3 context), over lines that may
+// carry their own endings (for `hunks`) or not (for the diagnostics comparison).
+fn unified_diff62(a: &List<String>, b: &List<String>, fromfile: str, tofile: str, lineterm: str): String {
+    let n: usize = 3
+    let a_len = a.len()
+    let b_len = b.len()
+    // LCS lengths table (a_len+1) x (b_len+1).
+    let mut dp = List<List<i64>>.new()
+    let mut ri: usize = 0
+    while ri <= a_len {
+        let mut row = List<i64>.new()
+        let mut ci: usize = 0
+        while ci <= b_len {
+            row.push(0)
+            ci = ci + 1
+        }
+        dp.push(row)
+        ri = ri + 1
+    }
+    let mut i2: usize = a_len
+    while i2 > 0 {
+        i2 = i2 - 1
+        let mut j2: usize = b_len
+        while j2 > 0 {
+            j2 = j2 - 1
+            if a[i2].as_str() == b[j2].as_str() {
+                dp[i2][j2] = dp[i2 + 1][j2 + 1] + 1
+            } else if dp[i2 + 1][j2] >= dp[i2][j2 + 1] {
+                dp[i2][j2] = dp[i2 + 1][j2]
+            } else {
+                dp[i2][j2] = dp[i2][j2 + 1]
+            }
+        }
+    }
+    // Edit ops: (kind, a_index, b_index); kind 0=eq, 1=del, 2=add.
+    let mut ops = List<(i64, usize, usize)>.new()
+    let mut x: usize = 0
+    let mut y: usize = 0
+    while x < a_len && y < b_len {
+        if a[x].as_str() == b[y].as_str() {
+            ops.push((0, x, y))
+            x = x + 1
+            y = y + 1
+        } else if dp[x + 1][y] >= dp[x][y + 1] {
+            ops.push((1, x, y))
+            x = x + 1
+        } else {
+            ops.push((2, x, y))
+            y = y + 1
+        }
+    }
+    while x < a_len {
+        ops.push((1, x, y))
+        x = x + 1
+    }
+    while y < b_len {
+        ops.push((2, x, y))
+        y = y + 1
+    }
+    let mut out = String.new()
+    out.push_str(format("--- {}{}", fromfile, lineterm).as_str())
+    out.push_str(format("+++ {}{}", tofile, lineterm).as_str())
+    // Opcodes: (0 = equal, 1 = change, a1, a2, b1, b2), merging consecutive ops
+    // of the same side, then difflib's get_grouped_opcodes with n context lines.
+    let mut blocks = List<(i64, usize, usize, usize, usize)>.new()
+    for op in ops.iter() {
+        let kind: i64 = if op.0 == 0 { 0 } else { 1 }
+        let mut a_next = op.1
+        let mut b_next = op.2
+        if kind == 0 {
+            a_next = a_next + 1
+            b_next = b_next + 1
+        } else if op.0 == 1 {
+            a_next = a_next + 1
+        } else {
+            b_next = b_next + 1
+        }
+        if !blocks.is_empty() && blocks[blocks.len() - 1].0 == kind {
+            let last_i = blocks.len() - 1
+            blocks[last_i] = (kind, blocks[last_i].1, a_next, blocks[last_i].3, b_next)
+        } else {
+            blocks.push((kind, op.1, a_next, op.2, b_next))
+        }
+    }
+    if !blocks.is_empty() && blocks[0].0 == 0 {
+        let first_block = blocks[0]
+        if first_block.2 - first_block.1 > n {
+            blocks[0] = (0, first_block.2 - n, first_block.2, first_block.4 - n, first_block.4)
+        }
+    }
+    if !blocks.is_empty() && blocks[blocks.len() - 1].0 == 0 {
+        let last_i2 = blocks.len() - 1
+        let last_block = blocks[last_i2]
+        if last_block.2 - last_block.1 > n {
+            blocks[last_i2] = (0, last_block.1, last_block.1 + n, last_block.3, last_block.3 + n)
+        }
+    }
+    let mut groups = List<List<(i64, usize, usize, usize, usize)>>.new()
+    let mut group = List<(i64, usize, usize, usize, usize)>.new()
+    let mut group_has_change = false
+    for block in blocks.iter() {
+        if block.0 == 0 && block.2 - block.1 > 2 * n {
+            group.push((0, block.1, block.1 + n, block.3, block.3 + n))
+            if group_has_change {
+                groups.push(group)
+            }
+            group = List<(i64, usize, usize, usize, usize)>.new()
+            group_has_change = false
+            group.push((0, block.2 - n, block.2, block.4 - n, block.4))
+            continue
+        }
+        group.push(block.clone())
+        if block.0 == 1 {
+            group_has_change = true
+        }
+    }
+    if group_has_change {
+        groups.push(group)
+    }
+    for emit_group in groups.iter() {
+        if emit_group.is_empty() {
+            continue
+        }
+        let group_first = emit_group[0]
+        let group_last = emit_group[emit_group.len() - 1]
+        out.push_str(
+            format(
+                "@@ -{} +{} @@{}",
+                format_range62(group_first.1, group_last.2),
+                format_range62(group_first.3, group_last.4),
+                lineterm,
+            ).as_str(),
+        )
+        for block in emit_group.iter() {
+            if block.0 == 0 {
+                let mut ai: usize = block.1
+                while ai < block.2 {
+                    out.push(' ')
+                    out.push_str(a[ai].as_str())
+                    ai = ai + 1
+                }
+            } else {
+                let mut ai2: usize = block.1
+                while ai2 < block.2 {
+                    out.push('-')
+                    out.push_str(a[ai2].as_str())
+                    ai2 = ai2 + 1
+                }
+                let mut bj: usize = block.3
+                while bj < block.4 {
+                    out.push('+')
+                    out.push_str(b[bj].as_str())
+                    bj = bj + 1
+                }
+            }
+        }
+    }
+    out
+}
+
+fn hunks62(old: str, new: str, path: str): String {
+    unified_diff62(
+        &split_including62(old),
+        &split_including62(new),
+        format("a/{}", path).as_str(),
+        format("b/{}", path).as_str(),
+        "\n",
+    )
+}
+
+fn shlex_split62(text: str): List<String> {
+    let mut words = List<String>.new()
+    let mut current = String.new()
+    let mut has_word = false
+    let mut in_single = false
+    let mut in_double = false
+    let bytes = text.as_bytes()
+    let mut i: usize = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if in_single {
+            if b == 39 {
+                in_single = false
+            } else {
+                current.push(b as char)
+            }
+        } else if in_double {
+            if b == 34 {
+                in_double = false
+            } else if b == 92 && i + 1 < bytes.len() {
+                i = i + 1
+                current.push(bytes[i] as char)
+            } else {
+                current.push(b as char)
+            }
+        } else if b == 39 {
+            in_single = true
+            has_word = true
+        } else if b == 34 {
+            in_double = true
+            has_word = true
+        } else if b == 92 && i + 1 < bytes.len() {
+            i = i + 1
+            current.push(bytes[i] as char)
+            has_word = true
+        } else if b == 32 || b == 9 {
+            if has_word {
+                words.push(current.clone())
+                current = String.new()
+                has_word = false
+            }
+        } else {
+            current.push(b as char)
+            has_word = true
+        }
+        i = i + 1
+    }
+    if has_word {
+        words.push(current)
+    }
+    words
+}
+
+fn first_word62(text: &String): String {
+    match text.split(" ").next() {
+        Option.Some(first) => first.to_string(),
+        Option.None => (*text).clone(),
+    }
+}
+
+fn lint62(carrot: str, args: &List<String>, cwd: str): (String, i64) {
+    let mut full = List<String>.from(["lint".to_string()])
+    for a in args.iter() {
+        full.push(a.clone())
+    }
+    let result = run_command(carrot, &full, cwd, &List<String>.new(), "", 1800)
+    let code = match result.code {
+        Option.Some(c) => c as i64,
+        Option.None => -1,
+    }
+    (format("{}{}", out62(&result), err62(&result)), code)
+}
+
+fn normalize_path62(path: str): String {
+    let slashed = path.replace("\\", "/")
+    if slashed.starts_with("./") {
+        slashed.get(2, slashed.len()).unwrap().to_string()
+    } else {
+        slashed
+    }
+}
+
+fn relative_to62(path: str, directory: str): String {
+    let slashed = path.replace("\\", "/")
+    let is_absolute = slashed.starts_with("/") || slashed.len() >= 2 && slashed.as_bytes()[1] == 58
+    if is_absolute {
+        for base in [
+            directory.replace("\\", "/"),
+            match fs.canonicalize(directory) {
+                Result.Ok(p) => p.replace("\\", "/"),
+                Result.Err(_) => directory.to_string(),
+            },
+        ] {
+            let prefix = format("{}/", base)
+            if slashed.starts_with(prefix.as_str()) {
+                return slashed.get(prefix.len(), slashed.len()).unwrap().to_string()
+            }
+        }
+    }
+    normalize_path62(path)
+}
+
+fn parse_diagnostic62(line: str): Option<(String, i64, String)> {
+    // ^(.+?):([0-9]+):([0-9]+): (warning|error)\[(L[0-9]{4})\]
+    for severity in ["warning", "error"] {
+        let marker = format(": {}[L", severity)
+        match line.find_str(marker.as_str()) {
+            Option.Some(at) => {
+                let head = line.get(0, at).unwrap().to_string()
+                match head.rfind(':') {
+                    Option.Some(colon) => {
+                        let col_text = head.get(colon + 1, head.len()).unwrap().to_string()
+                        match head.get(0, colon).unwrap().rfind(':') {
+                            Option.Some(line_colon) => {
+                                let line_text = head.get(line_colon + 1, colon).unwrap().to_string()
+                                let path_part = head.get(0, line_colon).unwrap().to_string()
+                                let after = line.get(at + marker.len(), line.len()).unwrap().to_string()
+                                if path_part.len() > 0
+                                    && is_digits62(line_text.as_str())
+                                    && is_digits62(col_text.as_str())
+                                    && after.len() >= 6 {
+                                    let code_bytes = after.as_bytes()
+                                    if code_bytes[0] >= 48
+                                        && code_bytes[0] <= 57
+                                        && code_bytes[1] >= 48
+                                        && code_bytes[1] <= 57
+                                        && code_bytes[2] >= 48
+                                        && code_bytes[2] <= 57
+                                        && code_bytes[3] >= 48
+                                        && code_bytes[3] <= 57
+                                        && code_bytes[4] == 93 {
+                                        return Option.Some(
+                                            (
+                                                path_part,
+                                                parse_i64_62(line_text.as_str()),
+                                                format("L{}", after.get(0, 4).unwrap()),
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                            Option.None => {}
+                        }
+                    }
+                    Option.None => {}
+                }
+            }
+            Option.None => {}
+        }
+    }
+    Option.None
+}
+
+fn is_digits62(text: str): bool {
+    if text.len() == 0 {
+        return false
+    }
+    for b in text.bytes() {
+        if b < 48 || b > 57 {
+            return false
+        }
+    }
+    true
+}
+
+fn parse_i64_62(text: str): i64 {
+    let mut value: i64 = 0
+    for b in text.bytes() {
+        value = value * 10 + (b as i64) - 48
+    }
+    value
+}
+
+fn diag_key62(path: str, line: i64, code: str): String {
+    format("{}:{}:{}", path, line, code)
+}
+
+fn diagnostics_of62(output: str, directory: str): List<String> {
+    let mut found = List<String>.new()
+    for line in text_lines(output).iter() {
+        match parse_diagnostic62(line.as_str()) {
+            Option.Some((path, line_no, code)) => {
+                let key = diag_key62(relative_to62(path.as_str(), directory).as_str(), line_no, code.as_str())
+                found.push(key)
+            }
+            Option.None => {}
+        }
+    }
+    found.sort()
+    found
+}
+
+fn markers_of62(directory: str, files: &List<String>): List<String> {
+    let mut expected = List<String>.new()
+    for name in files.iter() {
+        let text = read_text(format("{}/{}", directory, name).as_str())
+        let mut number: i64 = 0
+        for line in text_lines(text.as_str()).iter() {
+            number = number + 1
+            let mut from: usize = 0
+            loop {
+                match line.get(from, line.len()).unwrap().find_str("//~ ") {
+                    Option.Some(off) => {
+                        let mut offset: usize = from + off + 4
+                        loop {
+                            let bytes = line.as_bytes()
+                            if offset + 5 > bytes.len() {
+                                break
+                            }
+                            if !(
+                                bytes[offset] == 76
+                                    && bytes[offset + 1] >= 48
+                                    && bytes[offset + 1] <= 57
+                                    && bytes[offset + 2] >= 48
+                                    && bytes[offset + 2] <= 57
+                                    && bytes[offset + 3] >= 48
+                                    && bytes[offset + 3] <= 57
+                                    && bytes[offset + 4] >= 48
+                                    && bytes[offset + 4] <= 57
+                            ) {
+                                break
+                            }
+                            let code = line.get(offset, offset + 5).unwrap().to_string()
+                            expected.push(diag_key62(normalize_path62(name.as_str()).as_str(), number, code.as_str()))
+                            offset = offset + 5
+                            while offset < bytes.len() && bytes[offset] == 32 {
+                                offset = offset + 1
+                            }
+                        }
+                        from = offset
+                    }
+                    Option.None => break,
+                }
+            }
+        }
+    }
+    expected.sort()
+    expected
+}
+
+fn directives_of62(text: str, prefix: str): List<(String, String)> {
+    let mut found = List<(String, String)>.new()
+    for line in text_lines(text).iter() {
+        if line.starts_with(prefix) {
+            let rest = line.get(prefix.len(), line.len()).unwrap().to_string()
+            match rest.find(':') {
+                Option.Some(at) => {
+                    found.push(
+                        (
+                            rest.get(0, at).unwrap().trim().to_string(),
+                            rest.get(at + 1, rest.len()).unwrap().trim().to_string(),
+                        ),
+                    )
+                }
+                Option.None => { found.push((rest.trim().to_string(), String.new())) }
+            }
+        }
+    }
+    found
+}
+
+fn describe62(items: &List<String>): String {
+    if items.is_empty() {
+        "(none)".to_string()
+    } else {
+        let mut parts = List<String>.new()
+        for item in items.iter() {
+            // Stored as "path:line:code"; describe joins as "path:line code".
+            match item.rfind(':') {
+                Option.Some(at) => {
+                    parts.push(format("{} {}", item.get(0, at).unwrap(), item.get(at + 1, item.len()).unwrap()))
+                }
+                Option.None => parts.push(item.clone()),
+            }
+        }
+        parts.join("; ")
+    }
+}
+
+fn compare62(checker: &mut Checker, label: str, expected: &List<String>, actual: &List<String>, output: str): bool {
+    if expected.len() == actual.len() {
+        let mut same = true
+        for i in 0..expected.len() {
+            if expected[i].as_str() != actual[i].as_str() {
+                same = false
+            }
+        }
+        if same {
+            return true
+        }
+    }
+    let diff = unified_diff62(expected, actual, "expected", "actual", "")
+    checker.problems.push(
+        format(
+            "{}: diagnostics differ from the //~ markers: {}\n    output: {}",
+            label,
+            diff.replace("\n", ";"),
+            strip_head62(output, 600),
+        ),
+    )
+    false
+}
+
+fn lexer_keywords62(root: str): List<String> {
+    let source = read_text(format("{}/crates/carrot_syntax/src/token.rs", root).as_str())
+    let mut words = List<String>.new()
+    match source.find_str("pub fn keyword(") {
+        Option.Some(start) => {
+            let rest = source.get(start, source.len()).unwrap().to_string()
+            let body = match rest.find_str("_ => return None") {
+                Option.Some(end) => rest.get(0, end).unwrap().to_string(),
+                Option.None => format("{}", rest),
+            }
+            let mut from: usize = 0
+            loop {
+                match body.get(from, body.len()).unwrap().find('"') {
+                    Option.Some(open_off) => {
+                        let open = from + open_off
+                        match body.get(open + 1, body.len()).unwrap().find('"') {
+                            Option.Some(close_off) => {
+                                let word = body.get(open + 1, open + 1 + close_off).unwrap().to_string()
+                                let after = body.get(open + 1 + close_off + 1, body.len()).unwrap().to_string()
+                                if after.trim_start().starts_with("=>") {
+                                    let mut alpha_ok = word.len() > 0
+                                    for b in word.bytes() {
+                                        if !(b >= 65 && b <= 90 || b >= 97 && b <= 122) {
+                                            alpha_ok = false
+                                        }
+                                    }
+                                    if alpha_ok && !words.contains(&word) {
+                                        words.push(word)
+                                    }
+                                }
+                                from = open + 1 + close_off + 1
+                            }
+                            Option.None => break,
+                        }
+                    }
+                    Option.None => break,
+                }
+            }
+        }
+        Option.None => {}
+    }
+    words
+}
+
+fn section_of62(lines: &List<String>, code: str): String {
+    let mut section = List<String>.new()
+    let mut inside = false
+    for line in lines.iter() {
+        if line.starts_with(format("## {}:", code).as_str()) {
+            inside = true
+        } else if inside && line.starts_with("## ") {
+            break
+        }
+        if inside {
+            section.push(line.clone())
+        }
+    }
+    section.join("\n")
+}
+
+fn tree_sitter_keywords62(source: str): List<String> {
+    let mut words = List<String>.new()
+    match source.find_str("const KEYWORDS = [") {
+        Option.Some(start) => {
+            let rest = source.get(start, source.len()).unwrap().to_string()
+            let body = match rest.find_str("];") {
+                Option.Some(end) => rest.get(0, end).unwrap().to_string(),
+                Option.None => format("{}", rest),
+            }
+            let mut from: usize = 0
+            loop {
+                match body.get(from, body.len()).unwrap().find('\'') {
+                    Option.Some(open_off) => {
+                        let open = from + open_off
+                        match body.get(open + 1, body.len()).unwrap().find('\'') {
+                            Option.Some(close_off) => {
+                                let word = body.get(open + 1, open + 1 + close_off).unwrap().to_string()
+                                let mut ok = word.len() > 0
+                                for b in word.bytes() {
+                                    if !(b >= 65 && b <= 90 || b >= 97 && b <= 122) {
+                                        ok = false
+                                    }
+                                }
+                                if ok && !words.contains(&word) {
+                                    words.push(word)
+                                }
+                                from = open + 1 + close_off + 1
+                            }
+                            Option.None => break,
+                        }
+                    }
+                    Option.None => break,
+                }
+            }
+        }
+        Option.None => {}
+    }
+    words
+}
+
+fn strip_strings62(text: str): String {
+    let mut result = String.new()
+    let raw = text.as_bytes()
+    let mut pos: usize = 0
+    while pos < raw.len() {
+        let byte = raw[pos]
+        if byte == 34 {
+            result.push_str("\"\"")
+            pos = pos + 1
+            while pos < raw.len() {
+                let inner = raw[pos]
+                if inner == 92 {
+                    pos = pos + 2
+                    continue
+                }
+                pos = pos + 1
+                if inner == 34 {
+                    break
+                }
+            }
+        } else {
+            result.push(byte as char)
+            pos = pos + 1
+        }
+    }
+    result
+}
+
+/// `check_lint`: `carrot lint` docs, examples, fixtures, --fix, and the command line (LN1-LN32).
+fn check_lint(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = find_carrot(root.as_str())
+    if carrot.len() == 0 {
+        eprintln("error: compiler driver not found. Build it first or set CARROT=/path/to/carrot")
+        return 2
+    }
+    let mut checker = Checker.new()
+    let mut examples: i64 = 0
+    let mut fixtures: i64 = 0
+    let docs_path = format("{}/docs/lints.md", root)
+    let lint_dir = format("{}/tests/lint", root)
+    let common = List<String>.from(["--no-color".to_string(), "--diagnostic-format=short".to_string()])
+    let url_base = "https://ricardomilos7.github.io/burdin"
+
+    if !is_file(docs_path.as_str()) {
+        eprintln("missing {}", docs_path)
+        return 1
+    }
+
+    // The documentation page.
+    let lint_table = {
+        let (output, status) = lint62(carrot.as_str(), &List<String>.from(["--list".to_string()]), root.as_str())
+        let mut rows = List<(String, String)>.new()
+        for line in text_lines(output.as_str()).iter() {
+            let bytes = line.as_bytes()
+            if bytes.len() >= 9
+                && bytes[0] == 76
+                && bytes[1] >= 48
+                && bytes[1] <= 57
+                && bytes[2] >= 48
+                && bytes[2] <= 57
+                && bytes[3] >= 48
+                && bytes[3] <= 57
+                && bytes[4] >= 48
+                && bytes[4] <= 57
+                && bytes[5] == 32
+                && bytes[6] == 32 {
+                let code = line.get(0, 5).unwrap().to_string()
+                let rest = line.get(7, line.len()).unwrap().trim().to_string()
+                match rest.find(' ') {
+                    Option.Some(_) => {
+                        let name = first_word62(&rest)
+                        rows.push((code, name))
+                    }
+                    Option.None => rows.push((code, format("{}", rest))),
+                }
+            }
+        }
+        (rows, status)
+    }
+    let lint_names = lint_table.0.clone()
+    checker.bump()
+    if lint_table.1 != 0 || lint_names.len() < 2 {
+        checker.problems.push(format("carrot lint --list failed (status {})", lint_table.1))
+    }
+    let docs_lines = text_lines(read_text(docs_path.as_str()).as_str())
+    let mut doc_codes = List<String>.new()
+    for line in docs_lines.iter() {
+        if line.starts_with("## L") {
+            let bytes = line.as_bytes()
+            if bytes.len() >= 9
+                && bytes[3] == 76
+                && bytes[4] >= 48
+                && bytes[4] <= 57
+                && bytes[5] >= 48
+                && bytes[5] <= 57
+                && bytes[6] >= 48
+                && bytes[6] <= 57
+                && bytes[7] >= 48
+                && bytes[7] <= 57
+                && bytes[8] == 58 {
+                doc_codes.push(line.get(3, 8).unwrap().to_string())
+            }
+        }
+    }
+    checker.bump()
+    {
+        let mut sorted_doc = doc_codes.clone()
+        sorted_doc.sort()
+        let mut table_codes = List<String>.new()
+        for (code, _) in lint_names.iter() {
+            table_codes.push(code.clone())
+        }
+        table_codes.sort()
+        let mut same = sorted_doc.len() == table_codes.len()
+        if same {
+            for i in 0..sorted_doc.len() {
+                if sorted_doc[i].as_str() != table_codes[i].as_str() {
+                    same = false
+                }
+            }
+        }
+        if !same {
+            checker.problems.push(
+                format(
+                    "docs/lints.md and `carrot lint --list` disagree about the lints: list [{}], page [{}]",
+                    table_codes.join(" "),
+                    sorted_doc.join(" "),
+                ),
+            )
+        }
+    }
+    for code in doc_codes.iter() {
+        let mut count: i64 = 0
+        for other in doc_codes.iter() {
+            if other.as_str() == code.as_str() {
+                count = count + 1
+            }
+        }
+        if count > 1 {
+            checker.problems.push(format("docs/lints.md: duplicate section {}", code))
+        }
+    }
+    for line in docs_lines.iter() {
+        if line.starts_with("## L") {
+            let bytes = line.as_bytes()
+            if bytes.len() > 10
+                && bytes[3] == 76
+                && bytes[4] >= 48
+                && bytes[4] <= 57
+                && bytes[5] >= 48
+                && bytes[5] <= 57
+                && bytes[6] >= 48
+                && bytes[6] <= 57
+                && bytes[7] >= 48
+                && bytes[7] <= 57
+                && bytes[8] == 58
+                && bytes[9] == 32 {
+                let code = line.get(3, 8).unwrap().to_string()
+                let name = line.get(10, line.len()).unwrap().trim().to_string()
+                let mut expected_name = String.new()
+                let mut found_code = false
+                for (c, n) in lint_names.iter() {
+                    if c.as_str() == code.as_str() {
+                        expected_name = n.clone()
+                        found_code = true
+                    }
+                }
+                if found_code && expected_name.as_str() != name.as_str() {
+                    checker.problems.push(format("docs/lints.md: {} is `{}`, not `{}`", code, expected_name, name))
+                }
+            }
+        }
+    }
+    for (code, _) in lint_names.iter() {
+        checker.bump()
+        let section = section_of62(&docs_lines, code.as_str())
+        if section.len() == 0 {
+            checker.problems.push(format("docs/lints.md: no section for {}", code))
+            continue
+        }
+        if !section.contains("**How to fix:**") {
+            checker.problems.push(format("docs/lints.md: {} has no '**How to fix:**' paragraph", code))
+        }
+        if !section.contains(format("lint-example: {}", code).as_str()) {
+            checker.problems.push(format("docs/lints.md: {} has no checked example", code))
+        }
+    }
+    checker.bump()
+    if !read_text(format("{}/tests/README.md", root).as_str()).contains("docs/lints.md") {
+        checker.problems.push("tests/README.md: does not link docs/lints.md".to_string())
+    }
+
+    // The documented examples.
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        let mut state = "idle".to_string()
+        let mut code = String.new()
+        let mut target = String.new()
+        let mut files = List<String>.new()
+        let mut contents = List<(String, List<String>)>.new()
+        let mut current_path = String.new()
+        let mut count: i64 = 0
+        for line in docs_lines.iter() {
+            let state_now = state.clone()
+            if state_now.as_str() == "idle" {
+                if line.starts_with("<!-- lint-example:") {
+                    let attrs_text = line
+                        .get("<!-- lint-example:".len(), line.len())
+                        .unwrap()
+                        .replace("-->", "")
+                        .trim()
+                        .to_string()
+                    let mut attrs = List<String>.new()
+                    for attr in attrs_text.split(" ") {
+                        if attr.len() > 0 {
+                            attrs.push(attr.to_string())
+                        }
+                    }
+                    code = if attrs.is_empty() { String.new() } else { attrs[0].clone() }
+                    target = String.new()
+                    let mut ai: usize = 1
+                    while ai < attrs.len() {
+                        let attribute = attrs[ai].clone()
+                        if attribute.starts_with("target=") {
+                            target = attribute.get("target=".len(), attribute.len()).unwrap().to_string()
+                        } else {
+                            checker.problems.push(format("docs/lints.md: unknown example attribute: {}", attribute))
+                        }
+                        ai = ai + 1
+                    }
+                    count = count + 1
+                    let directory = format("{}/example-{}", work_path, count)
+                    let _ = fs.create_dir_all(directory.as_str())
+                    files = List<String>.new()
+                    contents = List<(String, List<String>)>.new()
+                    current_path = String.new()
+                    state = "await_fence".to_string()
+                } else if line.starts_with("```carrot") {
+                    checker.problems.push(format("docs/lints.md: a carrot block outside an example: {}", line))
+                }
+            } else if state_now.as_str() == "await_fence" {
+                if line.as_str() == "```carrot" {
+                    state = "in_code".to_string()
+                } else {
+                    checker.problems.push(
+                        format("docs/lints.md: example {} is not followed by a ```carrot fence", code),
+                    )
+                    state = "idle".to_string()
+                }
+            } else if state_now.as_str() == "in_code" {
+                if line.as_str() == "```" {
+                    state = "await_end".to_string()
+                } else if line.starts_with("// --- ") {
+                    let mut path = line.get("// --- ".len(), line.len()).unwrap().to_string()
+                    if path.ends_with(" ---") {
+                        let trimmed_path = path.get(0, path.len() - 4).unwrap().to_string()
+                        path = trimmed_path
+                    }
+                    if path.len() == 0 || path.starts_with("/") || path.contains("..") {
+                        checker.problems.push(format("docs/lints.md: example {} has an invalid path: {}", code, path))
+                        current_path = String.new()
+                    } else {
+                        files.push(path.clone())
+                        contents.push((path.clone(), List<String>.new()))
+                        current_path = path
+                    }
+                } else {
+                    if current_path.len() == 0 {
+                        current_path = "example.ct".to_string()
+                        files.push(current_path.clone())
+                        contents.push((current_path.clone(), List<String>.new()))
+                    }
+                    let mut found_entry = false
+                    let mut entry_i: usize = 0
+                    while entry_i < contents.len() {
+                        let is_current = contents[entry_i].0.as_str() == current_path.as_str()
+                        if is_current {
+                            contents[entry_i].1.push(line.clone())
+                            found_entry = true
+                        }
+                        entry_i = entry_i + 1
+                    }
+                    if !found_entry {
+                        contents.push((current_path.clone(), List<String>.from([line.clone()])))
+                    }
+                }
+            } else if state_now.as_str() == "await_end" {
+                if line.as_str() == "<!-- /lint-example -->" {
+                    let directory = format("{}/example-{}", work_path, count)
+                    check_example62(
+                        &mut checker,
+                        &mut examples,
+                        carrot.as_str(),
+                        directory.as_str(),
+                        code.as_str(),
+                        target.as_str(),
+                        &files,
+                        &contents,
+                        &lint_names,
+                        &common,
+                    )
+                    state = "idle".to_string()
+                } else {
+                    checker.problems.push(format("docs/lints.md: unexpected line after the example fence: {}", line))
+                }
+            }
+        }
+        if state.as_str() != "idle" {
+            checker.problems.push("docs/lints.md: unterminated example".to_string())
+        }
+    }
+
+    // `carrot explain` prints every section.
+    checker.bump()
+    {
+        let explain_list = run_command(
+            carrot.as_str(),
+            &List<String>.from(["explain".to_string()]),
+            root.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        let explain_out = strip_cr(merged62(&explain_list).as_str())
+        if explain_list.code != Option.Some(0) {
+            checker.problems.push(format("carrot explain (list) failed: {}", explain_out.trim()))
+        } else {
+            for (code, name) in lint_names.iter() {
+                if !explain_out.contains(format("{}: {}", code, name).as_str()) {
+                    checker.problems.push(format("carrot explain (list) omits {}: {}", code, name))
+                }
+            }
+        }
+    }
+    for (code, name) in lint_names.iter() {
+        for spelling in [code.clone(), name.clone(), code.to_lowercase()] {
+            checker.bump()
+            let (output, status) = lint62(
+                carrot.as_str(),
+                &List<String>.from(["--explain".to_string(), spelling.clone()]),
+                root.as_str(),
+            )
+            if status != 0 {
+                checker.problems.push(format("carrot lint --explain {} failed: {}", spelling, output.trim()))
+            } else if !output.contains(format("## {}: {}", code, name).as_str())
+                || (!output.contains(format("//~ {}", code).as_str()) && code.as_str() != "L0000") {
+                checker.problems.push(
+                    format("carrot lint --explain {} does not print the section of {}", spelling, code),
+                )
+            } else if output.contains("<!--") {
+                checker.problems.push(format("carrot lint --explain {} leaks HTML comment markers", spelling))
+            } else if !output.contains(format("Online: {}/lints/{}", url_base, code).as_str()) {
+                checker.problems.push(
+                    format("carrot lint --explain {} does not print its link {}/lints/{}", spelling, url_base, code),
+                )
+            }
+            checker.bump()
+            let explained = run_command(
+                carrot.as_str(),
+                &List<String>.from(["explain".to_string(), spelling.clone()]),
+                root.as_str(),
+                &List<String>.new(),
+                "",
+                1800,
+            )
+            let explained_out = strip_cr(merged62(&explained).as_str())
+            if explained.code != Option.Some(0) {
+                checker.problems.push(format("carrot explain {} failed: {}", spelling, explained_out.trim()))
+            } else if explained_out.as_str() != output.as_str() {
+                checker.problems.push(
+                    format("carrot explain {} disagrees with `carrot lint --explain {}`", spelling, spelling),
+                )
+            }
+        }
+    }
+    checker.bump()
+    {
+        let unknown_explain = run_command(
+            carrot.as_str(),
+            &List<String>.from(["explain".to_string(), "no_such_lint".to_string()]),
+            root.as_str(),
+            &List<String>.new(),
+            "",
+            1800,
+        )
+        if unknown_explain.code != Option.Some(2) {
+            checker.problems.push(
+                format("carrot explain no_such_lint: exit status {}, expected 2", code62(unknown_explain.code)),
+            )
+        }
+    }
+
+    // ----- fixtures -----
+    let lint_root = lint_dir
+    if !is_dir(lint_root.as_str()) {
+        checker.problems.push(format("missing {}", lint_root))
+    } else {
+        let mut all_entries = List<String>.new()
+        match fs.walk(lint_root.as_str()) {
+            Result.Ok(entries) => {
+                for entry in entries.iter() {
+                    all_entries.push(entry.clone())
+                }
+            }
+            Result.Err(_) => {}
+        }
+        let mut full_entries = List<String>.new()
+        for rel in all_entries.iter() {
+            full_entries.push(format("{}/{}", lint_root, rel))
+        }
+        full_entries.sort()
+        for entry in full_entries.iter() {
+            let relative = entry.get(lint_root.len() + 1, entry.len()).unwrap().replace("\\", "/")
+            let first_part = match relative.find('/') {
+                Option.Some(at) => relative.get(0, at).unwrap().to_string(),
+                Option.None => relative.clone(),
+            }
+            if first_part.as_str() == "fix" || first_part.as_str() == "fix_packages" {
+                continue
+            }
+            let label = format("tests/lint/{}", relative)
+            let mut parts = List<String>.new()
+            for part in relative.split("/") {
+                parts.push(part.to_string())
+            }
+            if entry.ends_with(".ct") && parts.len() >= 2 {
+                let mut in_package = false
+                let mut depth: usize = 1
+                while depth < parts.len() {
+                    let mut ancestor = lint_root.clone()
+                    let mut di: usize = 0
+                    while di < depth {
+                        ancestor = format("{}/{}", ancestor, parts[di])
+                        di = di + 1
+                    }
+                    if is_file(format("{}/carrot.toml", ancestor).as_str()) {
+                        in_package = true
+                    }
+                    depth = depth + 1
+                }
+                if in_package {
+                    continue
+                }
+                let parent = match entry.rfind('/') {
+                    Option.Some(at) => entry.get(0, at).unwrap().to_string(),
+                    Option.None => String.new(),
+                }
+                let entry_name = match entry.rfind('/') {
+                    Option.Some(at) => entry.get(at + 1, entry.len()).unwrap().to_string(),
+                    Option.None => entry.clone(),
+                }
+                let entry_file = entry_name.clone()
+                check_fixture62(
+                    &mut checker,
+                    &mut fixtures,
+                    carrot.as_str(),
+                    label.as_str(),
+                    parent.as_str(),
+                    entry_name.as_str(),
+                    &List<String>.from([entry_file]),
+                    read_text(entry.as_str()).as_str(),
+                    &common,
+                )
+            } else if is_dir(entry.as_str()) && is_file(format("{}/carrot.toml", entry).as_str()) {
+                let mut sources = List<String>.new()
+                match fs.walk(entry.as_str()) {
+                    Result.Ok(subs) => {
+                        for sub in subs.iter() {
+                            if sub.ends_with(".ct") {
+                                sources.push(sub.replace("\\", "/"))
+                            }
+                        }
+                    }
+                    Result.Err(_) => {}
+                }
+                sources.sort()
+                let mut header = String.new()
+                let expect_path = format("{}/expect.txt", entry)
+                if is_file(expect_path.as_str()) {
+                    for line in text_lines(read_text(expect_path.as_str()).as_str()).iter() {
+                        if line.len() > 0 {
+                            header.push_str(format("//% {}\n", line).as_str())
+                        }
+                    }
+                }
+                check_fixture62(
+                    &mut checker,
+                    &mut fixtures,
+                    carrot.as_str(),
+                    label.as_str(),
+                    entry.as_str(),
+                    ".",
+                    &sources,
+                    header.as_str(),
+                    &common,
+                )
+            }
+        }
+    }
+
+    // ----- --fix -----
+    {
+        let fix_dir = format("{}/fix", lint_root)
+        if is_dir(fix_dir.as_str()) {
+            let mut before_names = List<String>.new()
+            match fs.read_dir(fix_dir.as_str()) {
+                Result.Ok(names) => {
+                    for name in names.iter() {
+                        if name.ends_with(".ct") {
+                            before_names.push(name.clone())
+                        }
+                    }
+                }
+                Result.Err(_) => {}
+            }
+            before_names.sort()
+            for before_name in before_names.iter() {
+                if before_name.ends_with(".fixed.ct") {
+                    continue
+                }
+                let stem = before_name.get(0, before_name.len() - 3).unwrap().to_string()
+                let golden = format("{}/{}.fixed.ct", fix_dir, stem)
+                if !is_file(golden.as_str()) {
+                    checker.problems.push(format("tests/lint/fix/{}: no golden file {}.fixed.ct", before_name, stem))
+                    continue
+                }
+                let work = temp_dir()
+                let work_path = work.path().to_string()
+                let old_text = read_text(format("{}/{}", fix_dir, before_name).as_str())
+                write_text(format("{}/{}", work_path, before_name).as_str(), old_text.as_str())
+                check_fix62(
+                    &mut checker,
+                    &mut fixtures,
+                    carrot.as_str(),
+                    format("tests/lint/fix/{}", before_name).as_str(),
+                    work_path.as_str(),
+                    before_name.as_str(),
+                    &List<(String, String)>.from([(before_name.clone(), read_text(golden.as_str()))]),
+                    &List<(String, String)>.from([(before_name.clone(), old_text)]),
+                    &common,
+                )
+            }
+        }
+        let fix_packages_dir = format("{}/fix_packages", lint_root)
+        if is_dir(fix_packages_dir.as_str()) {
+            let mut package_names = List<String>.new()
+            match fs.read_dir(fix_packages_dir.as_str()) {
+                Result.Ok(names) => {
+                    for name in names.iter() {
+                        let candidate = format("{}/{}", fix_packages_dir, name)
+                        if is_dir(candidate.as_str()) && is_file(format("{}/carrot.toml", candidate).as_str()) {
+                            package_names.push(name.clone())
+                        }
+                    }
+                }
+                Result.Err(_) => {}
+            }
+            package_names.sort()
+            for package_name in package_names.iter() {
+                let package = format("{}/{}", fix_packages_dir, package_name)
+                let work = temp_dir()
+                let work_path = work.path().to_string()
+                let mut originals = List<(String, String)>.new()
+                match fs.walk(package.as_str()) {
+                    Result.Ok(files) => {
+                        let mut sorted_files = files
+                        sorted_files.sort()
+                        for rel in sorted_files.iter() {
+                            let rel = rel.replace("\\", "/")
+                            let first = match rel.find('/') {
+                                Option.Some(at) => rel.get(0, at).unwrap().to_string(),
+                                Option.None => rel.clone(),
+                            }
+                            if first.as_str() == "expect" {
+                                continue
+                            }
+                            let full = format("{}/{}", package, rel)
+                            if is_dir(full.as_str()) {
+                                continue
+                            }
+                            let text = read_text(full.as_str())
+                            originals.push((rel.clone(), text.clone()))
+                            write_text(format("{}/{}", work_path, rel).as_str(), text.as_str())
+                        }
+                    }
+                    Result.Err(_) => {}
+                }
+                let mut expected_files = List<String>.new()
+                let mut expected_texts = List<String>.new()
+                let expect_dir = format("{}/expect", package)
+                if is_dir(expect_dir.as_str()) {
+                    match fs.walk(expect_dir.as_str()) {
+                        Result.Ok(goldens) => {
+                            let mut sorted_goldens = goldens
+                            sorted_goldens.sort()
+                            for rel in sorted_goldens.iter() {
+                                let rel = rel.replace("\\", "/")
+                                let full = format("{}/{}", expect_dir, rel)
+                                if is_file(full.as_str()) {
+                                    expected_files.push(rel)
+                                    expected_texts.push(read_text(full.as_str()))
+                                }
+                            }
+                        }
+                        Result.Err(_) => {}
+                    }
+                }
+                let mut expected_pairs = List<(String, String)>.new()
+                let mut epi: usize = 0
+                while epi < expected_files.len() && epi < expected_texts.len() {
+                    expected_pairs.push((expected_files[epi].clone(), expected_texts[epi].clone()))
+                    epi = epi + 1
+                }
+                check_fix62(
+                    &mut checker,
+                    &mut fixtures,
+                    carrot.as_str(),
+                    format("tests/lint/fix_packages/{}", package_name).as_str(),
+                    work_path.as_str(),
+                    ".",
+                    &expected_pairs,
+                    &originals,
+                    &common,
+                )
+            }
+        }
+    }
+
+    // --- A write that fails changes nothing (POSIX only) ---
+    if platform_name().as_str() != "windows" {
+        let is_root = match std.env.get("USER") {
+            Option.Some(user) => user.as_str() == "root",
+            Option.None => false,
+        }
+        if !is_root {
+            checker.bump()
+            let work = temp_dir()
+            let work_path = work.path().to_string()
+            let _ = fs.create_dir_all(format("{}/src/sub", work_path).as_str())
+            write_text(
+                format("{}/carrot.toml", work_path).as_str(),
+                "[package]\nname = \"atomic\"\nversion = \"0.1.0\"\n",
+            )
+            let main_text = "use sub.zz.{{used, extra}}\n\nfn main() {{\n    println(\"{{}}\", used())\n}}\n"
+            let zz_text = "fn used(): i32 {{ 1 }}\nfn extra(): i32 {{ 2 }}\n\nfn other() {{\n    let unused = 3\n}}\n"
+            write_text(format("{}/src/main.ct", work_path).as_str(), main_text)
+            write_text(format("{}/src/sub/zz.ct", work_path).as_str(), zz_text)
+            let before = run_command(
+                carrot.as_str(),
+                &List<String>.from(
+                    [
+                        "lint".to_string(),
+                        ".".to_string(),
+                        "--fix".to_string(),
+                        "--dry-run".to_string(),
+                        "--no-color".to_string(),
+                        "--diagnostic-format=short".to_string(),
+                    ],
+                ),
+                work_path.as_str(),
+                &List<String>.new(),
+                "",
+                1800,
+            )
+            if !merged62(&before).contains("would apply 2 edits to 2 files") {
+                checker.problems.push(
+                    format(
+                        "all-or-nothing: the setup does not produce a fix in each file: {}",
+                        strip_head62(merged62(&before).as_str(), 600),
+                    ),
+                )
+            }
+            let _ = set_permissions(format("{}/src/sub", work_path).as_str(), 0o555)
+            let result = run_command(
+                carrot.as_str(),
+                &List<String>.from(
+                    [
+                        "lint".to_string(),
+                        ".".to_string(),
+                        "--fix".to_string(),
+                        "--no-color".to_string(),
+                        "--diagnostic-format=short".to_string(),
+                    ],
+                ),
+                work_path.as_str(),
+                &List<String>.new(),
+                "",
+                1800,
+            )
+            let err_text = err62(&result)
+            if result.code != Option.Some(2) {
+                checker.problems.push(
+                    format(
+                        "all-or-nothing: expected exit status 2 from a failed write, got {}: {}",
+                        code62(result.code),
+                        strip_head62(err_text.as_str(), 600),
+                    ),
+                )
+            }
+            if !err_text.contains("no files were changed") {
+                checker.problems.push(
+                    format(
+                        "all-or-nothing: the failed write did not say that no file was changed: {}",
+                        strip_head62(err_text.as_str(), 600),
+                    ),
+                )
+            }
+            if read_text(format("{}/src/main.ct", work_path).as_str()).as_str() != main_text
+                || read_text(format("{}/src/sub/zz.ct", work_path).as_str()).as_str() != zz_text {
+                checker.problems.push("all-or-nothing: a file changed although the write failed".to_string())
+            }
+            let _ = set_permissions(format("{}/src/sub", work_path).as_str(), 0o755)
+        }
+    }
+
+    // --- The command line ---
+    {
+        let work = temp_dir()
+        let work_path = work.path().to_string()
+        write_text(
+            format("{}/sample.ct", work_path).as_str(),
+            "fn main() {{\n    let unused = 5\n    println(\"hello\")\n}}\n",
+        )
+        let sample_args = |checker: &mut Checker, args: &List<String>, want_status: i64, want_text: str, label: str| {
+            checker.bump()
+            let (output, status) = lint62(carrot.as_str(), args, work_path.as_str())
+            if status != want_status {
+                checker.problems.push(
+                    format(
+                        "{}: exit status {}, expected {}: {}",
+                        label,
+                        status,
+                        want_status,
+                        strip_head62(output.as_str(), 400),
+                    ),
+                )
+            }
+            if want_text.len() > 0 && !output.contains(want_text) {
+                checker.problems.push(
+                    format(
+                        "{}: output does not contain `{}`: {}",
+                        label,
+                        want_text,
+                        strip_head62(output.as_str(), 400),
+                    ),
+                )
+            }
+            output
+        }
+        sample_args(
+            &mut checker,
+            &List<String>.from(
+                ["sample.ct".to_string(), "--no-color".to_string(), "--diagnostic-format=short".to_string()],
+            ),
+            0,
+            "warning[L0007]",
+            "default levels warn",
+        )
+        sample_args(
+            &mut checker,
+            &List<String>.from(
+                ["sample.ct".to_string(), "--no-color".to_string(), "--diagnostic-format=short".to_string()],
+            ),
+            0,
+            "lint: 1 warning, 0 errors",
+            "summary line",
+        )
+        sample_args(
+            &mut checker,
+            &List<String>.from(
+                [
+                    "sample.ct".to_string(),
+                    "-D".to_string(),
+                    "unused_variables".to_string(),
+                    "--no-color".to_string(),
+                    "--diagnostic-format=short".to_string(),
+                ],
+            ),
+            1,
+            "error[L0007]",
+            "-D by name",
+        )
+        sample_args(
+            &mut checker,
+            &List<String>.from(
+                [
+                    "sample.ct".to_string(),
+                    "--deny".to_string(),
+                    "L0007".to_string(),
+                    "--no-color".to_string(),
+                    "--diagnostic-format=short".to_string(),
+                ],
+            ),
+            1,
+            "error[L0007]",
+            "--deny by code",
+        )
+        sample_args(
+            &mut checker,
+            &List<String>.from(
+                [
+                    "sample.ct".to_string(),
+                    "--deny-warnings".to_string(),
+                    "--no-color".to_string(),
+                    "--diagnostic-format=short".to_string(),
+                ],
+            ),
+            1,
+            "error[L0007]",
+            "--deny-warnings",
+        )
+        sample_args(
+            &mut checker,
+            &List<String>.from(
+                [
+                    "sample.ct".to_string(),
+                    "-A".to_string(),
+                    "unused_variables".to_string(),
+                    "--no-color".to_string(),
+                    "--diagnostic-format=short".to_string(),
+                ],
+            ),
+            0,
+            "no warnings in",
+            "-A silences",
+        )
+        sample_args(
+            &mut checker,
+            &List<String>.from(
+                [
+                    "sample.ct".to_string(),
+                    "-A".to_string(),
+                    "all".to_string(),
+                    "--no-color".to_string(),
+                    "--diagnostic-format=short".to_string(),
+                ],
+            ),
+            0,
+            "no warnings in",
+            "-A all",
+        )
+        sample_args(
+            &mut checker,
+            &List<String>.from(
+                [
+                    "sample.ct".to_string(),
+                    "-A".to_string(),
+                    "unused_variables".to_string(),
+                    "-D".to_string(),
+                    "unused_variables".to_string(),
+                    "--no-color".to_string(),
+                    "--diagnostic-format=short".to_string(),
+                ],
+            ),
+            1,
+            "",
+            "a later flag wins",
+        )
+        sample_args(
+            &mut checker,
+            &List<String>.from(
+                [
+                    "sample.ct".to_string(),
+                    "-D".to_string(),
+                    "unused_variables".to_string(),
+                    "-W".to_string(),
+                    "unused_variables".to_string(),
+                    "--no-color".to_string(),
+                    "--diagnostic-format=short".to_string(),
+                ],
+            ),
+            0,
+            "warning[L0007]",
+            "-W undoes -D",
+        )
+        sample_args(
+            &mut checker,
+            &List<String>.from(
+                [
+                    "sample.ct".to_string(),
+                    "-D".to_string(),
+                    "no_such_lint".to_string(),
+                    "--no-color".to_string(),
+                    "--diagnostic-format=short".to_string(),
+                ],
+            ),
+            2,
+            "unknown lint",
+            "unknown lint",
+        )
+        sample_args(
+            &mut checker,
+            &List<String>.from(["sample.ct".to_string(), "--frobnicate".to_string()]),
+            2,
+            "usage",
+            "unknown option",
+        )
+        sample_args(
+            &mut checker,
+            &List<String>.from(["sample.ct".to_string(), "--dry-run".to_string()]),
+            2,
+            "--fix",
+            "--dry-run needs --fix",
+        )
+        sample_args(&mut checker, &List<String>.new(), 1, "carrot.toml", "no target is the working directory")
+        sample_args(
+            &mut checker,
+            &List<String>.from(
+                ["nope.ct".to_string(), "--no-color".to_string(), "--diagnostic-format=short".to_string()],
+            ),
+            1,
+            "cannot open",
+            "a missing file",
+        )
+        sample_args(
+            &mut checker,
+            &List<String>.from(["--explain".to_string(), "nope".to_string()]),
+            2,
+            "unknown lint",
+            "--explain an unknown lint",
+        )
+
+        write_text(format("{}/broken.ct", work_path).as_str(), "fn main() {{\n    let x: i32 = \"a\"\n}}\n")
+        sample_args(
+            &mut checker,
+            &List<String>.from(
+                ["broken.ct".to_string(), "--no-color".to_string(), "--diagnostic-format=short".to_string()],
+            ),
+            1,
+            "E0",
+            "compile errors stop the linter",
+        )
+
+        checker.bump()
+        {
+            let (output, _) = lint62(
+                carrot.as_str(),
+                &List<String>.from(["sample.ct".to_string(), "--diagnostic-format=json".to_string()]),
+                work_path.as_str(),
+            )
+            if !output.contains("\"code\":\"L0007\"")
+                || !output.contains("\"applicability\":\"machine\"")
+                || !output.contains("\"type\":\"lint-summary\"") {
+                checker.problems.push(
+                    format(
+                        "json output lacks the code, the applicability, or the summary: {}",
+                        strip_head62(output.as_str(), 600),
+                    ),
+                )
+            }
+        }
+
+        // The manifest table.
+        let package = format("{}/pkg", work_path)
+        let _ = fs.create_dir_all(format("{}/src", package).as_str())
+        write_text(
+            format("{}/src/main.ct", package).as_str(),
+            "fn main() {{\n    let unused = 5\n    println(\"hello\")\n}}\n",
+        )
+        let manifest62 = |body: str| {
+            write_text(
+                format("{}/carrot.toml", package).as_str(),
+                format("[package]\nname = \"pkg\"\nversion = \"0.1.0\"\n{}", body).as_str(),
+            )
+        }
+        manifest62("")
+        sample_args(
+            &mut checker,
+            &List<String>.from(["pkg".to_string(), "--no-color".to_string(), "--diagnostic-format=short".to_string()]),
+            0,
+            "warning[L0007]",
+            "a package without [lint]",
+        )
+        manifest62("\n[lint]\nunused_variables = \"deny\"\n")
+        sample_args(
+            &mut checker,
+            &List<String>.from(["pkg".to_string(), "--no-color".to_string(), "--diagnostic-format=short".to_string()]),
+            1,
+            "error[L0007]",
+            "[lint] deny",
+        )
+        sample_args(
+            &mut checker,
+            &List<String>.from(
+                [
+                    "pkg".to_string(),
+                    "-W".to_string(),
+                    "unused_variables".to_string(),
+                    "--no-color".to_string(),
+                    "--diagnostic-format=short".to_string(),
+                ],
+            ),
+            0,
+            "warning[L0007]",
+            "the command line beats the manifest",
+        )
+        manifest62("\n[lint]\nunused_variables = \"allow\"\n")
+        sample_args(
+            &mut checker,
+            &List<String>.from(["pkg".to_string(), "--no-color".to_string(), "--diagnostic-format=short".to_string()]),
+            0,
+            "no warnings in",
+            "[lint] allow",
+        )
+        manifest62("\n[lint]\nno_such_lint = \"deny\"\n")
+        sample_args(
+            &mut checker,
+            &List<String>.from(["pkg".to_string(), "--no-color".to_string(), "--diagnostic-format=short".to_string()]),
+            2,
+            "carrot.toml:6: unknown lint `no_such_lint`",
+            "[lint] unknown lint",
+        )
+        manifest62("\n[lint]\nunused_variables = \"loud\"\n")
+        sample_args(
+            &mut checker,
+            &List<String>.from(["pkg".to_string(), "--no-color".to_string(), "--diagnostic-format=short".to_string()]),
+            2,
+            "carrot.toml:6",
+            "[lint] unknown level",
+        )
+    }
+
+    // The standard library and every official package lint clean.
+    {
+        let mut targets = List<String>.from([format("{}/std", root)])
+        let mut package_dirs = List<String>.new()
+        match fs.read_dir(format("{}/packages", root).as_str()) {
+            Result.Ok(names) => {
+                for name in names.iter() {
+                    let candidate = format("{}/packages/{}", root, name)
+                    if is_dir(candidate.as_str()) && is_file(format("{}/carrot.toml", candidate).as_str()) {
+                        package_dirs.push(candidate)
+                    }
+                }
+            }
+            Result.Err(_) => {}
+        }
+        package_dirs.sort()
+        for dir in package_dirs.iter() {
+            targets.push(dir.clone())
+        }
+        for target in targets.iter() {
+            checker.bump()
+            let (output, status) = lint62(carrot.as_str(), &common, target.as_str())
+            if status != 0 || !output.contains("no warnings in") {
+                let rel = target.get(root.len() + 1, target.len()).unwrap().replace("\\", "/")
+                checker.problems.push(
+                    format(
+                        "`carrot lint` in {} is not clean (exit {}):\n{}",
+                        rel,
+                        status,
+                        strip_head62(output.as_str(), 1500),
+                    ),
+                )
+            }
+        }
+    }
+
+    println("Checked {} items: {} documented examples and {} fixtures", checker.checks, examples, fixtures)
+    if report_problems(&checker.problems, true) == 1 {
+        return 1
+    }
+    println("No problems.")
+    0
+}
+
+fn check_example62(
+    checker: &mut Checker,
+    examples: &mut i64,
+    carrot: str,
+    directory: str,
+    code: str,
+    target: str,
+    files: &List<String>,
+    contents: &List<(String, List<String>)>,
+    lint_names: &List<(String, String)>,
+    common: &List<String>,
+) {
+    for path in files.iter() {
+        let mut lines_text = String.new()
+        for (entry_path, entry_lines) in contents.iter() {
+            if entry_path.as_str() == path.as_str() {
+                for line in entry_lines.iter() {
+                    lines_text.push_str(line.as_str())
+                    lines_text.push('\n')
+                }
+            }
+        }
+        write_text(format("{}/{}", directory, path).as_str(), lines_text.as_str())
+    }
+    let mut target_name = target.to_string()
+    if target_name.len() == 0 {
+        if files.len() != 1 {
+            checker.problems.push(format("example {}: a multi-file example needs target=<path>", code))
+            return
+        }
+        target_name = files[0].clone()
+    }
+    let mut args = List<String>.from([target_name])
+    if code.as_str() == "none" {
+        args.push("--deny-warnings".to_string())
+    } else if code.as_str() == "L0000" {} else {
+        let mut lint_name = String.new()
+        let mut found_name = false
+        for (c, n) in lint_names.iter() {
+            if c.as_str() == code {
+                lint_name = n.clone()
+                found_name = true
+            }
+        }
+        if !found_name {
+            checker.problems.push(format("example {}: not a lint code", code))
+            return
+        }
+        args.push("-A".to_string())
+        args.push("all".to_string())
+        args.push("-W".to_string())
+        args.push(lint_name)
+    }
+    for a in common.iter() {
+        args.push(a.clone())
+    }
+    let (output, status) = lint62(carrot, &args, directory)
+    let mut sources = List<String>.new()
+    for path in files.iter() {
+        if path.ends_with(".ct") {
+            sources.push(path.clone())
+        }
+    }
+    let expected = markers_of62(directory, &sources)
+    for key in expected.iter() {
+        let marker_code = match key.rfind(':') {
+            Option.Some(at) => key.get(at + 1, key.len()).unwrap().to_string(),
+            Option.None => String.new(),
+        }
+        if marker_code.as_str() != code {
+            let at = key.rfind(':').unwrap()
+            let before_code = key.get(0, at).unwrap().to_string()
+            let prev = before_code.rfind(':').unwrap()
+            let path_part = before_code.get(0, prev).unwrap().to_string()
+            let line_part = before_code.get(prev + 1, before_code.len()).unwrap().to_string()
+            checker.problems.push(
+                format("example {}: {}:{} marks {} instead of {}", code, path_part, line_part, marker_code, code),
+            )
+        }
+    }
+    if code.as_str() == "none" {
+        if !expected.is_empty() {
+            checker.problems.push("example none: has //~ markers".to_string())
+        }
+        if status != 0 || !diagnostics_of62(output.as_str(), directory).is_empty() {
+            checker.problems.push(
+                format("example none: expected no lint findings, got: {}", strip_head62(output.as_str(), 600)),
+            )
+        }
+    } else if expected.is_empty() {
+        checker.problems.push(format("example {}: no //~ marker", code))
+    } else {
+        let _ = compare62(
+            checker,
+            format("example {}", code).as_str(),
+            &expected,
+            &diagnostics_of62(output.as_str(), directory),
+            output.as_str(),
+        )
+    }
+    *examples = *examples + 1
+    checker.bump()
+}
+
+fn check_fixture62(
+    checker: &mut Checker,
+    fixtures: &mut i64,
+    carrot: str,
+    label: str,
+    directory: str,
+    target: str,
+    sources: &List<String>,
+    header: str,
+    common: &List<String>,
+) {
+    checker.bump()
+    *fixtures = *fixtures + 1
+    let notes = directives_of62(header, "//% ")
+    let mut args = List<String>.new()
+    let mut exit_code: i64 = 0
+    let mut texts = List<String>.new()
+    for (key, value) in notes.iter() {
+        if key.as_str() == "args" {
+            args = shlex_split62(value.as_str())
+        } else if key.as_str() == "exit" {
+            exit_code = parse_i64_62(value.as_str())
+        } else if key.as_str() == "stderr" {
+            texts.push(value.clone())
+        }
+    }
+    args.insert(0, target.to_string())
+    for a in common.iter() {
+        args.push(a.clone())
+    }
+    let (output, status) = lint62(carrot, &args, directory)
+    if status != exit_code {
+        checker.problems.push(
+            format(
+                "{}: exit status {}, expected {}\n    output: {}",
+                label,
+                status,
+                exit_code,
+                strip_head62(output.as_str(), 600),
+            ),
+        )
+    }
+    for text in texts.iter() {
+        if !output.contains(text.as_str()) {
+            checker.problems.push(
+                format("{}: output does not contain `{}`: {}", label, text, strip_head62(output.as_str(), 600)),
+            )
+        }
+    }
+    if exit_code == 2 {
+        return
+    }
+    let expected = markers_of62(directory, sources)
+    let _ = compare62(checker, label, &expected, &diagnostics_of62(output.as_str(), directory), output.as_str())
+}
+
+fn check_fix62(
+    checker: &mut Checker,
+    fixtures: &mut i64,
+    carrot: str,
+    label: str,
+    work: str,
+    target: str,
+    expected: &List<(String, String)>,
+    originals: &List<(String, String)>,
+    common: &List<String>,
+) {
+    checker.bump()
+    *fixtures = *fixtures + 1
+    let mut dry_args = List<String>.from([target.to_string(), "--fix".to_string(), "--dry-run".to_string()])
+    for a in common.iter() {
+        dry_args.push(a.clone())
+    }
+    let dry = run_command(carrot, &prepend_lint62(dry_args), work, &List<String>.new(), "", 1800)
+    let dry_out = out62(&dry)
+    let dry_err = err62(&dry)
+    let dry_code = match dry.code {
+        Option.Some(c) => c as i64,
+        Option.None => -1,
+    }
+    if dry_code != 0 && dry_code != 1 {
+        checker.problems.push(
+            format(
+                "{}: --fix --dry-run exited with status {}: {}",
+                label,
+                dry_code,
+                strip_head62(dry_err.as_str(), 600),
+            ),
+        )
+    }
+    for (path, old_text) in originals.iter() {
+        if read_text(format("{}/{}", work, path).as_str()).as_str() != old_text.as_str() {
+            checker.problems.push(format("{}: --dry-run changed {}", label, path))
+        }
+    }
+    for (path, golden) in expected.iter() {
+        let mut old_text = String.new()
+        for (orig_path, orig_text) in originals.iter() {
+            if orig_path.as_str() == path.as_str() {
+                old_text = orig_text.clone()
+            }
+        }
+        let wanted = hunks62(old_text.as_str(), golden.as_str(), path.as_str())
+        if wanted.len() > 0 && !dry_out.replace("\r", "").contains(wanted.as_str()) {
+            checker.problems.push(
+                format(
+                    "{}: the --dry-run diff for {} is not the expected one:\n--- wanted\n{}--- got\n{}",
+                    label,
+                    path,
+                    wanted,
+                    dry_out,
+                ),
+            )
+        }
+    }
+    if !dry_err.contains("would apply") {
+        checker.problems.push(
+            format("{}: --dry-run did not say what it would apply: {}", label, strip_head62(dry_err.as_str(), 300)),
+        )
+    }
+    let mut real_args = List<String>.from([target.to_string(), "--fix".to_string()])
+    for a in common.iter() {
+        real_args.push(a.clone())
+    }
+    let real = run_command(carrot, &prepend_lint62(real_args), work, &List<String>.new(), "", 1800)
+    let real_err = err62(&real)
+    let real_code = match real.code {
+        Option.Some(c) => c as i64,
+        Option.None => -1,
+    }
+    if real_code != 0 && real_code != 1 {
+        checker.problems.push(
+            format("{}: --fix exited with status {}: {}", label, real_code, strip_head62(real_err.as_str(), 600)),
+        )
+    }
+    if !real_err.contains("applied") {
+        checker.problems.push(
+            format("{}: --fix did not say what it applied: {}", label, strip_head62(real_err.as_str(), 300)),
+        )
+    }
+    for (path, golden) in expected.iter() {
+        let got = read_text(format("{}/{}", work, path).as_str())
+        if got.as_str() != golden.as_str() {
+            checker.problems.push(format("{}: {} after --fix differs from the golden file", label, path))
+        }
+    }
+    for (path, old_text) in originals.iter() {
+        let mut in_expected = false
+        for (expected_path, _) in expected.iter() {
+            if expected_path.as_str() == path.as_str() {
+                in_expected = true
+            }
+        }
+        if !in_expected && read_text(format("{}/{}", work, path).as_str()).as_str() != old_text.as_str() {
+            checker.problems.push(format("{}: --fix changed {}, which has no golden file", label, path))
+        }
+    }
+    let mut again_args = List<String>.from([target.to_string(), "--fix".to_string()])
+    for a in common.iter() {
+        again_args.push(a.clone())
+    }
+    let again = run_command(carrot, &prepend_lint62(again_args), work, &List<String>.new(), "", 1800)
+    let again_err = err62(&again)
+    if !again_err.contains("nothing to fix") {
+        checker.problems.push(
+            format("{}: a second --fix still found something to do: {}", label, strip_head62(again_err.as_str(), 600)),
+        )
+    }
+}
+
+fn prepend_lint62(args: List<String>): List<String> {
+    let mut full = List<String>.from(["lint".to_string()])
+    for a in args.iter() {
+        full.push(a.clone())
+    }
+    full
+}
+
+fn merged62(result: &ProcOut): String {
+    format("{}{}", out62(result), err62(result))
+}

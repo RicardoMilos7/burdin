@@ -1,0 +1,144 @@
+use std.encoding.from_utf8
+use json
+use uuid.{Ulid, UlidBytes, UlidError, Uuid, UuidBytes, UuidError, UuidFormat, UuidGen, Variant}
+
+fn uuid_error_name(e: UuidError): String {
+    match e {
+        UuidError.InvalidLength { len: _ } => String.from("InvalidLength"),
+        UuidError.InvalidCharacter { index: _, found: _ } => String.from("InvalidCharacter"),
+        UuidError.InvalidHyphen { index: _ } => String.from("InvalidHyphen"),
+        UuidError.InvalidFormat { detail: _ } => String.from("InvalidFormat"),
+        UuidError.InvalidByteLength { len: _ } => String.from("InvalidByteLength"),
+    }
+}
+
+fn ulid_error_name(e: UlidError): String {
+    match e {
+        UlidError.InvalidLength { len: _ } => String.from("InvalidLength"),
+        UlidError.InvalidCharacter { index: _, found: _ } => String.from("InvalidCharacter"),
+        UlidError.Overflow => String.from("Overflow"),
+        UlidError.TimestampOverflow { millis: _ } => String.from("TimestampOverflow"),
+        UlidError.RandomOverflow => String.from("RandomOverflow"),
+        UlidError.InvalidByteLength { len: _ } => String.from("InvalidByteLength"),
+    }
+}
+
+fn namespace(name: str): Uuid {
+    if name == "dns" {
+        Uuid.namespace_dns()
+    } else if name == "url" {
+        Uuid.namespace_url()
+    } else if name == "oid" {
+        Uuid.namespace_oid()
+    } else {
+        Uuid.namespace_x500()
+    }
+}
+
+fn columns(line: str): List<String> {
+    let mut out = List<String>.new()
+    for part in line.split("\t") {
+        out.push(String.from(part))
+    }
+    out
+}
+
+fn run_row(cols: [String]): String {
+    let op = cols[0].as_str()
+    let a = cols[1].as_str()
+    let b = cols[2].as_str()
+    let c = cols[3].as_str()
+    if op == "parse" {
+        return match Uuid.parse(a) {
+            Result.Ok(id) => id.to_hyphenated(),
+            Result.Err(e) => format("ERR {}", uuid_error_name(e)),
+        }
+    }
+    if op == "v1" {
+        return Uuid.v1_from_parts(u64.parse(a).unwrap(), u16.parse(b).unwrap(), u64.parse(c).unwrap()).to_hyphenated()
+    }
+    if op == "v6" {
+        return Uuid.v6_from_parts(u64.parse(a).unwrap(), u16.parse(b).unwrap(), u64.parse(c).unwrap()).to_hyphenated()
+    }
+    if op == "v7" {
+        return Uuid.v7_from_parts(u64.parse(a).unwrap(), u16.parse(b).unwrap(), u64.parse(c).unwrap()).to_hyphenated()
+    }
+    if op == "v3" {
+        return Uuid.v3(namespace(a), b.as_bytes()).to_hyphenated()
+    }
+    if op == "v5" {
+        return Uuid.v5(namespace(a), b.as_bytes()).to_hyphenated()
+    }
+    if op == "v4" {
+        return Uuid.v4_from_parts(u64.parse(a).unwrap(), u64.parse(b).unwrap()).to_hyphenated()
+    }
+    if op == "v8" {
+        return Uuid.v8_from_parts(u64.parse(a).unwrap(), u64.parse(b).unwrap()).to_hyphenated()
+    }
+    if op == "ns" {
+        return namespace(a).to_hyphenated()
+    }
+    if op == "encode" {
+        return match Ulid.from_parts(u64.parse(a).unwrap(), u16.parse(b).unwrap(), u64.parse(c).unwrap()) {
+            Result.Ok(id) => id.to_string(),
+            Result.Err(e) => format("ERR {}", ulid_error_name(e)),
+        }
+    }
+    if op == "decode" {
+        return match Ulid.parse(a) {
+            Result.Ok(id) => {
+                let r = id.random()
+                format("{} {} {}", id.unix_millis(), be(r.as_slice(), 0, 2), be(r.as_slice(), 2, 8))
+            }
+            Result.Err(e) => format("ERR {}", ulid_error_name(e)),
+        }
+    }
+    if op == "json_uuid" {
+        return json.to_string(&Uuid.parse(a).unwrap()).unwrap()
+    }
+    if op == "json_uuid_bytes" {
+        return json.to_string(&UuidBytes { value: Uuid.parse(a).unwrap() }).unwrap()
+    }
+    if op == "json_ulid" {
+        return json.to_string(&Ulid.parse(a).unwrap()).unwrap()
+    }
+    if op == "json_ulid_bytes" {
+        return json.to_string(&UlidBytes { value: Ulid.parse(a).unwrap() }).unwrap()
+    }
+    if op == "roundtrip_uuid" {
+        let text = json.to_string(&Uuid.parse(a).unwrap()).unwrap()
+        let back = json.from_str<Uuid>(text.as_str()).unwrap()
+        return back.to_hyphenated()
+    }
+    if op == "roundtrip_ulid" {
+        let text = json.to_string(&Ulid.parse(a).unwrap()).unwrap()
+        let back = json.from_str<Ulid>(text.as_str()).unwrap()
+        return back.to_string()
+    }
+    format("unknown op {}", op)
+}
+
+/// The big-endian value of `count` bytes of `bytes` starting at `from`.
+fn be(bytes: [u8], from: usize, count: usize): u64 {
+    let mut v: u64 = 0
+    let mut i: usize = 0
+    while i < count {
+        v = (v << 8) | (bytes[from + i] as u64)
+        i += 1
+    }
+    v
+}
+
+fn main() {
+    let args = env.args()
+    let path = args[1].as_str()
+    let bytes = fs.read(path).unwrap()
+    let text = from_utf8(bytes.as_slice()).unwrap()
+    for line in text.split("\n") {
+        if line.len() == 0 || line.starts_with("#") {
+            continue
+        }
+        let cols = columns(line)
+        println("{}", run_row(cols.as_slice()))
+    }
+}

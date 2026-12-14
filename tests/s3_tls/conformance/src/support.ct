@@ -7,7 +7,7 @@
 
 use tls.{ClientConfig, ServerConfig, TlsError, TlsStream, TrustStore}
 
-// The fixtures are produced by tests/tls/regenerate.py and committed. `embed` reads them while compiling.
+// The fixtures are produced by carrot_test_driver regen_tls and committed. `embed` reads them while compiling.
 const ROOT: str = embed("certs/root.pem")
 const INTER: str = embed("certs/inter.pem")
 const SERVER: str = embed("certs/server.pem")

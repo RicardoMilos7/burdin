@@ -3,7 +3,7 @@
 A profile is the set of settings a build compiles with: the optimization level, whether debug information is
 emitted, whether debug assertions and integer-overflow checks are on, and the panic strategy. The switch used to be
 one `--release` flag; issue #339 replaced it with named profiles that a package can define and customize. The
-behavior is `spec/profiles.md`; the tests are `tests/check_profiles.py`, plus the unit tests in
+behavior is `spec/profiles.md`; the tests are `carrot_test_driver check_profiles`, plus the unit tests in
 `crates/carrot_driver/src/profile.rs`.
 
 ## BP1. The built-in profiles
@@ -157,7 +157,7 @@ parallelism rather than the meaning of the code.
 
 ## Tests
 
-`tests/check_profiles.py` runs fixture packages and checks:
+`carrot_test_driver check_profiles` runs fixture packages and checks:
 
 | Check | Covers |
 | --- | --- |

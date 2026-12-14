@@ -1,4 +1,4 @@
-// A fuzz target with a planted bug (spec/fuzz.md, issue #618). `tests/check_fuzz.py` runs `carrot fuzz . header
+// A fuzz target with a planted bug (spec/fuzz.md, issue #618). `carrot_test_driver check_fuzz` runs `carrot fuzz . header
 // --max-time 60`, which must find the crash, and `carrot test --fuzz-replay`, which must replay the saved crash
 // (`fuzz/artifacts/header/crash-planted` is committed, so the replay is checked on every platform).
 

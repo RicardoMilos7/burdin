@@ -2,7 +2,7 @@ use std.env
 use std.fs
 use std.fs.File
 
-// The fixture runner behind tests/check_archive.py (issue #265; spec/archive.md, ARC15). The format comes from the file
+// The fixture runner behind carrot_test_driver check_archive (issue #265; spec/archive.md, ARC15). The format comes from the file
 // name: `.zip`, `.tar`, `.tar.gz` (a tar archive read through compress's `GzipReader`), or `.rar` (read through
 // `RarVolumes`, so the first volume of a multi-volume archive names them all).
 //

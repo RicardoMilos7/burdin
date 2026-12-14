@@ -115,12 +115,12 @@ and a value that does not parse are all reports, and after a syntax error the re
 
 ## Tests
 
-`tests/check_csv.py` drives this package through fixture files: `tests/csv/roundtrip` (read each record, write it
+`carrot_test_driver check_csv` drives this package through fixture files: `tests/csv/roundtrip` (read each record, write it
 back as it is read, and compare with writing the whole list), `semicolon`, `noheader`, `crlf` (converted to
 `\r\n` by the script), `raw` and `crlf_raw` and `cr_raw` (the text fields of every record), and `bad` and `bad_raw`
 (malformed input, one document per file), each with an `.expected` golden. It also checks the implicit `use csv` load and
 the official pin in `carrot.lock`. The `test` items in
-`src/csv.ct` run the writer errors and the hand-written sequence record (`tests/check_source_tests.py`).
+`src/csv.ct` run the writer errors and the hand-written sequence record (`carrot_test_driver check_source_tests`).
 
 
 ## Parallel encoding and decoding

@@ -1,0 +1,2 @@
+use windows.fs.OPEN_EXISTING
+fn main() { assert(OPEN_EXISTING == 3) }

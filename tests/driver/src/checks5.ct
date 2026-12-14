@@ -1,0 +1,686 @@
+use std.fs
+
+// `check_tests` (issue #1446 successor of tests/check_tests.py): validates the structure of the
+// conformance tests — directives, error-code registry coverage, unit-package table — and that the
+// generated std sources match their generators.
+
+use genatomic.render_atomic
+use genint.render_int
+use harness.{is_file, join_path, parent_dir, read_text, repo_root, text_lines}
+use runner.{discover, make_case}
+
+fn map_count_of(map: &Map<String, i64>, key: &String): i64 {
+    match map.get(key) {
+        Option.Some(v) => *v,
+        Option.None => 0,
+    }
+}
+
+fn section_of(lines: &List<String>, start_marker: str, end_marker: str): List<String> {
+    let mut start: i64 = -1
+    let mut i: usize = 0
+    while i < lines.len() {
+        if lines[i].starts_with(start_marker) {
+            start = i as i64
+            break
+        }
+        i = i + 1
+    }
+    if start < 0 {
+        return List<String>.new()
+    }
+    let mut end = lines.len()
+    let mut j = (start as usize) + 1
+    while j < lines.len() {
+        if end_marker.len() > 0 && lines[j].starts_with(end_marker) {
+            end = j + 1
+            break
+        }
+        j = j + 1
+    }
+    let mut out = List<String>.new()
+    let mut k = start as usize
+    while k < end {
+        out.push(lines[k].clone())
+        k = k + 1
+    }
+    out
+}
+
+fn is_code_at(text: str, at: usize): bool {
+    // E + four digits at `at`.
+    if at + 5 > text.len() || text.as_bytes()[at] != 69 {
+        return false
+    }
+    let mut i: usize = at + 1
+    while i < at + 5 {
+        let b = text.as_bytes()[i]
+        if b < 48 || b > 57 {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+/// The code of a `| E#### |...` registry line at the line's start, or the empty string.
+fn registry_code(line: str): String {
+    if line.len() >= 7
+        && line.as_bytes()[0] == 124
+        && line.as_bytes()[1] == 32
+        && is_code_at(line, 2)
+        && line.as_bytes()[7] == 32 {
+        return line.get(2, 7).unwrap().to_string()
+    }
+    String.new()
+}
+
+fn codes_in(lines: &List<String>): List<String> {
+    let mut out = List<String>.new()
+    for line in lines.iter() {
+        let code = registry_code(line.as_str())
+        if code.len() > 0 && !out.contains(&code) {
+            out.push(code)
+        }
+    }
+    out
+}
+
+fn package_of(root_path: str, tests_dir: str): String {
+    let mut dir = parent_dir(root_path)
+    while dir.len() > 0 {
+        if dir.as_str() == tests_dir {
+            break
+        }
+        let candidate = join_path(dir.as_str(), "carrot.toml")
+        if is_file(candidate.as_str()) {
+            return dir.clone()
+        }
+        dir = parent_dir(dir.as_str())
+    }
+    String.new()
+}
+
+fn test_items_count(root_path: str, tests_dir: str): i64 {
+    let package = package_of(root_path, tests_dir)
+    let mut sources = List<String>.new()
+    if package.len() == 0 {
+        sources.push(root_path.to_string())
+    } else {
+        let src = join_path(package.as_str(), "src")
+        match fs.walk(src.as_str()) {
+            Result.Ok(entries) => {
+                for entry in entries.iter() {
+                    if entry.ends_with(".ct") {
+                        sources.push(join_path(src.as_str(), entry.replace("\\", "/").as_str()))
+                    }
+                }
+            }
+            Result.Err(_) => {}
+        }
+        sources.sort()
+    }
+    let mut total: i64 = 0
+    for source in sources.iter() {
+        for line in text_lines(read_text(source.as_str()).as_str()) {
+            if line.trim_start().starts_with("test \"") {
+                total = total + 1
+            }
+        }
+    }
+    total
+}
+
+/// Parses a unit-package table row `| \`NAME\` | \`NAME/unit\` | (all|new tests) |`.
+fn parse_unit_row(line: str): (String, String, String) {
+    // Returns (name1, name2, status); empty name1 when malformed.
+    if !line.starts_with("| `") {
+        return (String.new(), String.new(), String.new())
+    }
+    let rest1 = line.get(3, line.len()).unwrap()
+    let tick1 = match rest1.find('`') {
+        Option.Some(at) => at,
+        Option.None => return (String.new(), String.new(), String.new()),
+    }
+    let name1 = rest1.get(0, tick1).unwrap().to_string()
+    let rest2 = rest1.get(tick1 + 1, rest1.len()).unwrap()
+    if !rest2.starts_with(" | `") {
+        return (String.new(), String.new(), String.new())
+    }
+    let rest3 = rest2.get(4, rest2.len()).unwrap()
+    let tick2 = match rest3.find('`') {
+        Option.Some(at) => at,
+        Option.None => return (String.new(), String.new(), String.new()),
+    }
+    let name2_full = rest3.get(0, tick2).unwrap()
+    if !name2_full.ends_with("/unit") {
+        return (String.new(), String.new(), String.new())
+    }
+    let name2 = name2_full.get(0, name2_full.len() - 5).unwrap().to_string()
+    let rest4 = rest3.get(tick2 + 1, rest3.len()).unwrap()
+    if !rest4.starts_with(" | ") || !rest4.ends_with(" |") {
+        return (String.new(), String.new(), String.new())
+    }
+    let status = rest4.get(3, rest4.len() - 2).unwrap().to_string()
+    if status.as_str() != "all" && status.as_str() != "new tests" {
+        return (String.new(), String.new(), String.new())
+    }
+    (name1, name2, status)
+}
+
+fn unit_table(readme_lines: &List<String>, tests_dir: str, problems: &mut List<String>): List<String> {
+    let rows = section_of(readme_lines, "## Unit packages", "## Running")
+    if rows.is_empty() {
+        problems.push("README.md: missing the \"## Unit packages\" section".to_string())
+    }
+    let mut converted = List<String>.new()
+    let mut listed = List<String>.new()
+    for line in rows.iter() {
+        if !line.starts_with("| `") {
+            continue
+        }
+        let (name1, name2, status) = parse_unit_row(line.as_str())
+        if name1.len() == 0 || name1.as_str() != name2.as_str() {
+            problems.push(format("README.md: malformed unit package row: {}", line))
+            continue
+        }
+        listed.push(name1.clone())
+        if !is_file(format("{}/{}/unit/carrot.toml", tests_dir, name1).as_str()) {
+            problems.push(format("README.md: {}/unit is listed but has no carrot.toml", name1))
+        }
+        if status.as_str() == "all" {
+            converted.push(name1)
+        }
+    }
+    let mut manifests = List<String>.new()
+    match fs.read_dir(tests_dir) {
+        Result.Ok(names) => {
+            for name in names.iter() {
+                let manifest = format("{}/{}/unit/carrot.toml", tests_dir, name)
+                if is_file(manifest.as_str()) {
+                    manifests.push(name.clone())
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    manifests.sort()
+    for folder in manifests.iter() {
+        if !listed.contains(&folder) {
+            problems.push(format("{}/unit: a unit package missing from README.md's \"Unit packages\" table", folder))
+        }
+    }
+    converted
+}
+
+fn split_marker(marker: str): (String, String) {
+    match marker.find(' ') {
+        Option.Some(at) => (
+            marker.get(0, at).unwrap().to_string(),
+            marker.get(at + 1, marker.len()).unwrap().to_string(),
+        ),
+        Option.None => (marker.to_string(), String.new()),
+    }
+}
+
+fn kind_word(directive: str): String {
+    let mut i: usize = 0
+    while i < directive.len() {
+        let b = directive.as_bytes()[i]
+        if b == 32 || b == 58 {
+            break
+        }
+        i = i + 1
+    }
+    directive.get(0, i).unwrap().to_string()
+}
+
+fn pad_kind(text: str, width: usize): String {
+    let mut out = text.to_string()
+    while out.len() < width {
+        out.push_str(" ")
+    }
+    out
+}
+
+fn parse_carrot_test_counts(directive: str): (String, String, String, bool) {
+    // ^carrot-test passed=N failed=M (ignored=I)?$
+    let tokens = split_ws(directive)
+    if tokens.len() < 3 || tokens.len() > 4 || tokens[0].as_str() != "carrot-test" {
+        return (String.new(), String.new(), String.new(), false)
+    }
+    let mut passed = String.new()
+    let mut failed = String.new()
+    let mut ignored = String.new()
+    if tokens[1].starts_with("passed=") {
+        passed = tokens[1].get(7, tokens[1].len()).unwrap().to_string()
+    }
+    if tokens[2].starts_with("failed=") {
+        failed = tokens[2].get(7, tokens[2].len()).unwrap().to_string()
+    }
+    if tokens.len() == 4 && tokens[3].starts_with("ignored=") {
+        ignored = tokens[3].get(8, tokens[3].len()).unwrap().to_string()
+    }
+    if !all_digits(passed.as_str())
+        || !all_digits(failed.as_str())
+        || (tokens.len() == 4 && !all_digits(ignored.as_str())) {
+        return (String.new(), String.new(), String.new(), false)
+    }
+    (passed, failed, ignored, true)
+}
+
+fn split_ws(text: str): List<String> {
+    let mut out = List<String>.new()
+    for word in text.split_whitespace() {
+        out.push(word.to_string())
+    }
+    out
+}
+
+fn all_digits(text: str): bool {
+    if text.len() == 0 {
+        return false
+    }
+    for b in text.bytes() {
+        if b < 48 || b > 57 {
+            return false
+        }
+    }
+    true
+}
+
+fn parse_suggest_code(directive: str): String {
+    // ^suggest: E#### (machine-applicable|maybe-incorrect|has-placeholders|unspecified): .+$
+    if !directive.starts_with("suggest: ") {
+        return String.new()
+    }
+    let rest = directive.get(9, directive.len()).unwrap()
+    if !is_code_at(rest, 0) || rest.len() < 7 || rest.as_bytes()[5] != 32 {
+        return String.new()
+    }
+    let code = rest.get(0, 5).unwrap().to_string()
+    let tail = rest.get(6, rest.len()).unwrap()
+    for appl in ["machine-applicable", "maybe-incorrect", "has-placeholders", "unspecified"] {
+        let prefix = format("{}: ", appl)
+        if tail.starts_with(prefix.as_str()) && tail.len() > prefix.len() {
+            return code
+        }
+    }
+    String.new()
+}
+
+fn is_fixed_error(directive: str): bool {
+    directive.starts_with("fixed-error: ") && directive.len() == 18 && is_code_at(directive, 13)
+}
+
+/// `check_tests`: validates the structure of the conformance tests (directives and error codes).
+fn check_tests(_args: &List<String>): i32 {
+    let root = repo_root()
+    let tests_dir = join_path(root.as_str(), "tests")
+    let readme_path = join_path(tests_dir.as_str(), "README.md")
+    if !is_file(readme_path.as_str()) {
+        eprintln("missing {}", readme_path)
+        return 1
+    }
+    let readme_lines = text_lines(read_text(readme_path.as_str()).as_str())
+    let exceptions_heading = "### Codes without a compile-fail test"
+    let registry = section_of(&readme_lines, "## Error codes", exceptions_heading)
+    let known = codes_in(&registry)
+    let exceptions = section_of(&readme_lines, exceptions_heading, "#")
+    let mut documented = List<(String, String)>.new()
+    for line in exceptions.iter() {
+        let code = registry_code(line.as_str())
+        if code.len() > 0 && line.len() > 8 && line.as_bytes()[8] == 124 {
+            // `| E#### |reason|` - the reason is the second cell.
+            let rest = line.get(9, line.len()).unwrap()
+            let reason = match rest.find('|') {
+                Option.Some(at) => rest.get(0, at).unwrap().trim().to_string(),
+                Option.None => String.new(),
+            }
+            documented.push((code, reason))
+        }
+    }
+    let mut documented_codes = List<String>.new()
+    for entry in documented.iter() {
+        if !documented_codes.contains(&entry.0) {
+            documented_codes.push(entry.0.clone())
+        }
+    }
+    let suggestion_rows = section_of(&readme_lines, "### Codes with suggestions", "## ")
+    let suggestion_codes = codes_in(&suggestion_rows)
+    let mut suggested = List<String>.new()
+    let mut problems = List<String>.new()
+    let converted = unit_table(&readme_lines, tests_dir.as_str(), &mut problems)
+    let mut counts = Map<String, i64>.new()
+    for kind in [
+        "run",
+        "run-abort",
+        "compile-fail",
+        "test-compile-fail",
+        "carrot-test",
+        "bench-compile-fail",
+        "carrot-bench",
+        "undecided",
+    ] {
+        counts.insert(kind.to_string(), 0)
+    }
+    let mut total: i64 = 0
+    let mut used = List<String>.new()
+    let kind_words = [
+        "run",
+        "run-abort",
+        "compile-fail",
+        "test-compile-fail",
+        "carrot-test",
+        "bench-compile-fail",
+        "carrot-bench",
+        "undecided",
+    ]
+    let rels = discover(tests_dir.as_str())
+    for rel in rels.iter() {
+        total = total + 1
+        let case = make_case(tests_dir.as_str(), rel.as_str())
+        let lines = text_lines(read_text(case.root_path.as_str()).as_str())
+        let mut n_expected: i64 = 0
+        for line in lines.iter() {
+            if line.starts_with("//> ") {
+                n_expected = n_expected + 1
+            }
+        }
+        let mut kinds = List<String>.new()
+        for directive in case.directives.iter() {
+            let word = kind_word(directive.as_str())
+            let mut is_kind = false
+            for kw in kind_words {
+                if word.as_str() == kw {
+                    is_kind = true
+                }
+            }
+            if is_kind {
+                kinds.push(word)
+            }
+        }
+        if kinds.is_empty() {
+            problems.push(format("{}: no test kind directive", rel))
+            continue
+        }
+        let mut primary = kinds[0].clone()
+        let mut undecided = false
+        for kind in kinds.iter() {
+            if kind.as_str() == "undecided" {
+                undecided = true
+            }
+        }
+        if undecided {
+            primary = "undecided".to_string()
+        }
+        let primary_count: i64 = map_count_of(&counts, &primary)
+        counts.insert(primary.clone(), primary_count + 1)
+        if !undecided && kinds.len() > 1 {
+            problems.push(format("{}: more than one test kind", rel))
+        }
+        if undecided {
+            continue
+        }
+        // Converted-folder keep-run rule.
+        let mut parts = List<String>.new()
+        for part in rel.split("/") {
+            parts.push(part.to_string())
+        }
+        let mut converted_folder = String.new()
+        if parts.len() >= 2 && converted.contains(&parts[0]) && parts[1].as_str() != "unit" {
+            converted_folder = parts[0].clone()
+        }
+        if (primary.as_str() == "run" || primary.as_str() == "run-abort") && converted_folder.len() > 0 {
+            let mut has_keep = false
+            for directive in case.directives.iter() {
+                for prefix in ["keep-run:", "stdin:", "stdin-eof:", "args:", "exit-code:"] {
+                    if directive.starts_with(prefix) {
+                        has_keep = true
+                    }
+                }
+            }
+            if !has_keep {
+                problems.push(
+                    format(
+                        "{}: a {} program in a converted folder; move it into {}/unit as `test` items or give it a `//@ keep-run: reason`",
+                        rel,
+                        primary,
+                        converted_folder,
+                    ),
+                )
+            }
+        }
+        for directive in case.directives.iter() {
+            if directive.starts_with("keep-run") {
+                let has_reason =
+                    directive.len() > 11 && directive.starts_with("keep-run: ") && directive.as_bytes()[10] != 32
+                if !has_reason {
+                    problems.push(format("{}: `//@ keep-run` needs a reason (keep-run: reason)", rel))
+                } else if primary.as_str() != "run" && primary.as_str() != "run-abort" {
+                    problems.push(format("{}: `//@ keep-run` only applies to a run or run-abort test", rel))
+                }
+            }
+        }
+        if primary.as_str() == "run" {
+            if !case.markers.is_empty() {
+                problems.push(format("{}: run test has //~ markers", rel))
+            }
+        } else if primary.as_str() == "run-abort" {
+            let mut has_stderr = false
+            for directive in case.directives.iter() {
+                if directive.starts_with("stderr:") {
+                    has_stderr = true
+                }
+            }
+            if !has_stderr {
+                problems.push(format("{}: run-abort needs a //@ stderr: line", rel))
+            }
+        } else if primary.as_str() == "compile-fail" || primary.as_str() == "test-compile-fail" {
+            if case.markers.is_empty() {
+                problems.push(format("{}: {} needs at least one //~ marker", rel, primary))
+            }
+            if n_expected > 0 {
+                problems.push(format("{}: {} must not have //> lines", rel, primary))
+            }
+        } else if primary.as_str() == "carrot-test" {
+            let mut want: (String, String, String) = (String.new(), String.new(), String.new())
+            let mut have = false
+            for directive in case.directives.iter() {
+                let parsed = parse_carrot_test_counts(directive.as_str())
+                if parsed.3 {
+                    want = (parsed.0, parsed.1, parsed.2)
+                    have = true
+                    break
+                }
+            }
+            let package = package_of(case.root_path.as_str(), tests_dir.as_str())
+            if !have {
+                problems.push(format("{}: carrot-test needs passed=N failed=M [ignored=N]", rel))
+            } else if package.len() > 0 && is_file(join_path(package.as_str(), "build.ct").as_str()) {
+                // a build script may generate test items
+            } else if file_has_any(
+                case.root_path.as_str(),
+                &List<String>.from(
+                    [
+                        "#[case(".to_string(),
+                        "#[values(".to_string(),
+                        "#[cases_from(".to_string(),
+                        "#[files(".to_string(),
+                    ],
+                ),
+            ) {
+                // parameterized tests expand at compile time
+            } else {
+                let declared = count_of(want.0.as_str()) + count_of(want.1.as_str()) + count_of(want.2.as_str())
+                let found = test_items_count(case.root_path.as_str(), tests_dir.as_str())
+                if declared != found {
+                    problems.push(
+                        format(
+                            "{}: carrot-test counts {} tests, but the package declares {} `test` items",
+                            rel,
+                            declared,
+                            found,
+                        ),
+                    )
+                }
+            }
+        }
+        let mut suggests = List<String>.new()
+        let mut fixed = List<String>.new()
+        for directive in case.directives.iter() {
+            if directive.starts_with("suggest:") {
+                suggests.push(directive.clone())
+            }
+            if directive.starts_with("fixed-error:") {
+                fixed.push(directive.clone())
+            }
+        }
+        for directive in suggests.iter() {
+            let code = parse_suggest_code(directive.as_str())
+            if code.len() == 0 {
+                problems.push(
+                    format("{}: invalid directive `//@ {}` (suggest: CODE APPLICABILITY: message)", rel, directive),
+                )
+                continue
+            }
+            if !suggested.contains(&code) {
+                suggested.push(code.clone())
+            }
+            if !suggestion_codes.contains(&code) {
+                problems.push(
+                    format("{}: {} has a suggestion but is not in README.md's codes with suggestions", rel, code),
+                )
+            }
+        }
+        for directive in fixed.iter() {
+            if !is_fixed_error(directive.as_str()) {
+                problems.push(format("{}: invalid directive `//@ {}` (fixed-error: CODE)", rel, directive))
+            }
+        }
+        if !fixed.is_empty() && suggests.is_empty() {
+            problems.push(format("{}: fixed-error without a suggest directive", rel))
+        }
+        if !suggests.is_empty()
+            && primary.as_str() != "run"
+            && primary.as_str() != "run-abort"
+            && primary.as_str() != "compile-fail"
+            && primary.as_str() != "test-compile-fail" {
+            problems.push(
+                format("{}: suggest directives need a run, run-abort, compile-fail, or test-compile-fail test", rel),
+            )
+        }
+        for marker in case.markers.iter() {
+            let (number, code) = split_marker(marker.as_str())
+            if !used.contains(&code) {
+                used.push(code.clone())
+            }
+            if !known.contains(&code) {
+                problems.push(format("{}:{}: unknown error code {}", rel, number, code))
+            }
+        }
+    }
+    println("Checked {} tests:", total)
+    for kind in [
+        "compile-fail",
+        "test-compile-fail",
+        "bench-compile-fail",
+        "carrot-test",
+        "carrot-bench",
+        "run",
+        "run-abort",
+        "undecided",
+    ] {
+        let kind_count: i64 = map_count_of(&counts, &kind.to_string())
+        println("  {} {}", pad_kind(kind, 18), kind_count)
+    }
+    let mut has_exceptions_heading = false
+    for line in readme_lines.iter() {
+        if line.contains(exceptions_heading) {
+            has_exceptions_heading = true
+        }
+    }
+    if !has_exceptions_heading {
+        problems.push(format("README.md: missing the \"{}\" section", exceptions_heading))
+    }
+    for code in sorted_strings(&documented_codes) {
+        if !known.contains(&code) {
+            problems.push(format("README.md: documented exception {} is not in the registry", code))
+        } else if used.contains(&code) {
+            problems.push(
+                format("README.md: {} has a compile-fail test; remove it from the documented exceptions", code),
+            )
+        }
+    }
+    for entry in documented.iter() {
+        if entry.1.len() == 0 {
+            problems.push(format("README.md: the exception for {} has no reason", entry.0))
+        }
+    }
+    for code in sorted_strings(&known) {
+        if !used.contains(&code) && !documented_codes.contains(&code) {
+            problems.push(
+                format("error code {} has no compile-fail test; add one or document why it cannot have one", code),
+            )
+        }
+    }
+    if suggestion_rows.is_empty() {
+        problems.push("README.md: missing the \"### Codes with suggestions\" section".to_string())
+    }
+    for code in sorted_strings(&suggestion_codes) {
+        if !known.contains(&code) {
+            problems.push(format("README.md: {} is listed with suggestions but is not in the registry", code))
+        } else if !suggested.contains(&code) {
+            problems.push(
+                format("README.md: {} is listed with suggestions but no test has a `//@ suggest: {}` line", code, code),
+            )
+        }
+    }
+    let int_path = join_path(root.as_str(), "std/src/int.ct")
+    if read_text(int_path.as_str()).as_str() != render_int().as_str() {
+        problems.push("std/src/int.ct is out of date: run carrot_test_driver gen_int_std".to_string())
+    }
+    let atomic_path = join_path(root.as_str(), "std/src/atomic.ct")
+    if read_text(atomic_path.as_str()).as_str() != render_atomic().as_str() {
+        problems.push("std/src/atomic.ct is out of date: run carrot_test_driver gen_atomic_std".to_string())
+    }
+    if !problems.is_empty() {
+        println("")
+        println("Problems:")
+        for problem in problems.iter() {
+            println("  {}", problem)
+        }
+        return 1
+    }
+    println("No structural problems.")
+    0
+}
+
+fn file_has_any(path: str, needles: &List<String>): bool {
+    let text = read_text(path)
+    for needle in needles.iter() {
+        if text.contains(needle.as_str()) {
+            return true
+        }
+    }
+    false
+}
+
+fn count_of(text: str): i64 {
+    let mut value: i64 = 0
+    let mut i: usize = 0
+    while i < text.len() {
+        let b = text.as_bytes()[i]
+        if b >= 48 && b <= 57 {
+            value = value * 10 + (b - 48) as i64
+        }
+        i = i + 1
+    }
+    value
+}
+
+fn sorted_strings(items: &List<String>): List<String> {
+    let mut out = (*items).clone()
+    out.sort()
+    out
+}

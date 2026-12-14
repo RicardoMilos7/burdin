@@ -1,0 +1,9 @@
+fn main() {
+    println("the script ran")
+    let args = env.args()
+    let out = args[2]
+    match write_file("{out}/inputs", "../shared-include\n") {
+        Result.Ok(_) => {}
+        Result.Err(_) => panic("cannot write the input list"),
+    }
+}

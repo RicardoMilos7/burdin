@@ -1,0 +1,5 @@
+
+if self == @t@_MIN {
+    return Option.None
+}
+Option.Some(0 - self)

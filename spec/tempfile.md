@@ -83,9 +83,9 @@ are `IoError.InvalidInput`.
 | Rule | Tests |
 | --- | --- |
 | TMP1 | `packages/tempfile/src/tests.ct` (`temp names are unique and follow the options`, `bad options are invalid input`, `temp_dir is a directory`) |
-| TMP2, TMP3 | `tests/check_tempfile.py` (`keep`: modes `0600` and `0700`), `packages/tempfile/src/tests.ct` (`a temp file in a missing directory is not found`) |
-| TMP4 | `packages/tempfile/src/tests.ct` (`... is removed on drop`, `keep leaves the file and close removes it`, `temp dir keep and close`), `tests/check_tempfile.py` (`drop`) |
-| TMP5 | `packages/tempfile/src/tests.ct` (`persist renames atomically ...`, `persist_noclobber refuses an existing name`), `tests/check_tempfile.py` (`persist` of `tests/tempfile/sample.txt`) |
+| TMP2, TMP3 | `carrot_test_driver check_tempfile` (`keep`: modes `0600` and `0700`), `packages/tempfile/src/tests.ct` (`a temp file in a missing directory is not found`) |
+| TMP4 | `packages/tempfile/src/tests.ct` (`... is removed on drop`, `keep leaves the file and close removes it`, `temp dir keep and close`), `carrot_test_driver check_tempfile` (`drop`) |
+| TMP5 | `packages/tempfile/src/tests.ct` (`persist renames atomically ...`, `persist_noclobber refuses an existing name`), `carrot_test_driver check_tempfile` (`persist` of `tests/tempfile/sample.txt`) |
 | TMP6 | `packages/tempfile/src/tests.ct` (`a temp file round-trips its bytes ...`, `set_len truncates and extends`) |
 
-`python3 tests/check_tempfile.py` runs them all; CI runs it on Linux, macOS, and Windows.
+`target/carrot_test_driver check_tempfile` runs them all; CI runs it on Linux, macOS, and Windows.

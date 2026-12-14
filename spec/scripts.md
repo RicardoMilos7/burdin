@@ -7,7 +7,7 @@ with a rule ID for each point and the tests that cover it.
 The pieces live where the behavior belongs: the shebang in the lexer (`crates/carrot_syntax/src/lexer.rs`), the
 manifest fragment in the package loader (`crates/carrot_query/src/package.rs`), and the binary cache in the driver
 (`crates/carrot_driver/src/scripts.rs`). The conformance tests are `tests/s3_scripts/`; the black-box driver checks
-are `tests/check_scripts.py`, run by every CI job with a built driver.
+are `carrot_test_driver check_scripts`, run by every CI job with a built driver.
 
 ## The decision
 
@@ -37,8 +37,8 @@ Tests: `tests/s3_scripts/shebang.ct`, `shebang_not_first.ct`.
 **SC2. Rejected anywhere else.** `#!` that is not at byte 0 is E0300 (`Code::SHEBANG_PLACEMENT`), reported at the
 `#!` with the span of those two bytes; the rest of the line is skipped so one mistake is one error. A bare `#`
 without `!` keeps the plain "unexpected character" E0001. Registry: `tests/README.md`. Reference entry with a
-checked example: `docs/error-codes.md` (`tests/check_error_docs.py` compiles it).
-Tests: `tests/s3_scripts/shebang_not_first.ct`, `tests/check_scripts.py` (`misplaced.ct`).
+checked example: `docs/error-codes.md` (`carrot_test_driver check_error_docs` compiles it).
+Tests: `tests/s3_scripts/shebang_not_first.ct`, `carrot_test_driver check_scripts` (`misplaced.ct`).
 
 ## The manifest fragment
 
@@ -64,7 +64,7 @@ Carrot identifier, a dependency declared twice, and a second `[section]` header 
 sections; its name is its file stem) are load errors reported as `<script>:<line>: <message>` before any source
 is checked. An empty `[dependencies]` section is a valid script with no dependencies. A doc block that does not
 contain `[dependencies]` is documentation only, never a manifest.
-Tests: `tests/s3_scripts/manifest_deps.ct`, `tests/check_scripts.py` (the malformed and sectioned fragments).
+Tests: `tests/s3_scripts/manifest_deps.ct`, `carrot_test_driver check_scripts` (the malformed and sectioned fragments).
 
 **SC4. Loading.** Any command that loads a one-file target resolves the fragment: the entry package is the script
 itself (one module, the empty module path, the file's stem as the package name), and its `deps` are the packages
@@ -72,7 +72,7 @@ the entries name, loaded by the ordinary path-dependency loader (`spec/build-scr
 dependency with a `build.ct` is not granted by a script, so it is E0260). The package exists only in memory —
 "the cached, hidden package": no directory or `carrot.toml` is created for it. Dependency names must be unique and
 must differ from the script's own stem.
-Tests: `manifest_deps.ct`; `tests/check_scripts.py` (`build` and `check` on a script with a dependency).
+Tests: `manifest_deps.ct`; `carrot_test_driver check_scripts` (`build` and `check` on a script with a dependency).
 
 ## The binary cache
 
@@ -83,7 +83,7 @@ closure — its name, its `carrot.toml`, and every file under its directory in s
 (`--release`, `-g`, `--strip`, `--lto`, PGO, `--link-lib`). Program arguments, the working directory, the script's
 path, and `CARROT_CC`/`CARROT_LD` are not part of it: the same content builds the same binary. A plain one-file
 target — no shebang, no fragment — is never cached.
-Tests: `tests/check_scripts.py` (the cache hit with a broken linker, the content change that forces a rebuild, the
+Tests: `carrot_test_driver check_scripts` (the cache hit with a broken linker, the content change that forces a rebuild, the
 dependency change, `touch`, and the plain-file negative).
 
 **SC6. Where, and how it is published.** Entries live at `<carrot home>/cache/scripts/<key>/script[.exe]`
@@ -91,7 +91,7 @@ dependency change, `touch`, and the plain-file negative).
 with one rename, so an interrupted build never leaves a binary a later run would trust; a build that fails leaves
 nothing. A Carrot home that cannot be written is not a failure of the script: the build is made in a temporary
 directory and run, uncached. Any extra files beside a staged binary stay in the entry for inspection.
-Tests: `tests/check_scripts.py`.
+Tests: `carrot_test_driver check_scripts`.
 
 **SC7. Running.** The cached binary is started with the arguments after `--`, its exit status passed through as
 `carrot run` always does, and its standard streams inherited.
