@@ -6,7 +6,7 @@ use std.time.{Instant, sleep}
 extern "C" {
     fn GetStdHandle(which: i32): i32
     fn GetConsoleMode(handle: i32, mode: CPtr<u32>): i32
-    fn ioctl(fd: i32, request: usize, arg: CPtr<RawWinSize48>): i32
+    fn ioctl(fd: i32, request: usize, ...): i32
 }
 
 struct RawWinSize48 repr(C) {
