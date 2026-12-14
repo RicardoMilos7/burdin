@@ -1,4 +1,3 @@
-
 // Driver generators, batch (issue #1446): the remaining fixture generators. Where the expected
 // values must stay independent of the package under test, the oracle computation lives in an
 // embedded snippet under programs/ (the established external-oracle pattern: the driver writes
@@ -70,4 +69,46 @@ fn regen_bignum(args: &List<String>): i32 {
         }
     }
     run_oracle68("bignum_gen.py", snippet, &full_args, root.as_str())
+}
+
+/// `regen_math`: regenerates the math known-answer fixtures (oracle: Python Fraction/Decimal,
+/// embedded as programs/math_gen.txt). Accepts the generator's `--check` flag.
+fn regen_math(args: &List<String>): i32 {
+    let root = repo_root()
+    let snippet: str = embed("programs/math_gen.txt")
+    let mut full_args = List<String>.from([format("{}/tests/math", root)])
+    for a in args.iter() {
+        if a.as_str() == "--check" {
+            full_args.push(a.clone())
+        }
+    }
+    run_oracle68("math_gen.py", snippet, &full_args, root.as_str())
+}
+
+/// `regen_compress`: regenerates the compress fixtures (oracle: reference encoders/checkers,
+/// embedded as programs/compress_gen.txt). Accepts the generator's `--check` flag.
+fn regen_compress(args: &List<String>): i32 {
+    let root = repo_root()
+    let snippet: str = embed("programs/compress_gen.txt")
+    let mut full_args = List<String>.from([format("{}/tests/compress", root)])
+    for a in args.iter() {
+        if a.as_str() == "--check" {
+            full_args.push(a.clone())
+        }
+    }
+    run_oracle68("compress_gen.py", snippet, &full_args, root.as_str())
+}
+
+/// `regen_archive`: regenerates the archive fixtures (oracle: reference archivers,
+/// embedded as programs/archive_gen.txt). Forwards `--check`, `--rar`, `--rar6` arguments.
+fn regen_archive(args: &List<String>): i32 {
+    let root = repo_root()
+    let snippet: str = embed("programs/archive_gen.txt")
+    let mut full_args = List<String>.from([format("{}/tests/archive", root)])
+    let mut i: usize = 1
+    while i < args.len() {
+        full_args.push(args[i].clone())
+        i = i + 1
+    }
+    run_oracle68("archive_gen.py", snippet, &full_args, root.as_str())
 }

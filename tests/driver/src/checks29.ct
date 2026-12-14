@@ -263,8 +263,8 @@ fn python_binary29(): String {
 /// `check_compress` (issue #265): the compress package, its vectors, and the reference decoders. The
 /// independent reference decoders are Python's standard library (gzip/zlib/bz2) plus whatever optional
 /// modules this host has, invoked as an external oracle (`programs/compress_ref.txt`) the way the x509
-/// check invokes OpenSSL; the fixture-regeneration oracle (`tests/compress/regenerate.py --check`) is
-/// likewise still run with the host Python, as with the math/bignum regenerate halves.
+/// check invokes OpenSSL; the fixture-regeneration oracle (`programs/compress_gen.txt` `--check`)
+/// likewise runs with the host Python, as with the math/bignum/archive regenerate halves.
 fn check_compress(_args: &List<String>): i32 {
     let root = repo_root()
     let carrot = carrot_or_exit29(root.as_str())
@@ -316,9 +316,13 @@ fn check_compress(_args: &List<String>): i32 {
 
     let python = python_binary29()
     if python.len() > 0 {
+        let holder = temp_dir()
+        let script_path = format("{}/compress_gen.py", holder.path().to_string())
+        let snippet: str = embed("programs/compress_gen.txt")
+        write_text(script_path.as_str(), snippet)
         let regenerated = run_command(
             python.as_str(),
-            &List<String>.from([format("{}/regenerate.py", fixtures), "--check".to_string()]),
+            &List<String>.from([script_path, fixtures.clone(), "--check".to_string()]),
             root.as_str(),
             &List<String>.new(),
             "",
@@ -332,7 +336,10 @@ fn check_compress(_args: &List<String>): i32 {
             ).as_str(),
         )
     } else {
-        checker.check(false, "tests/compress fixtures are out of date: no python3 on PATH to run regenerate.py --check")
+        checker.check(
+            false,
+            "tests/compress fixtures are out of date: no python3 on PATH to run compress_gen.py --check",
+        )
     }
 
     let work = temp_dir()

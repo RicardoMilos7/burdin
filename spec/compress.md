@@ -47,7 +47,7 @@ Every fallible function reports `CompressError`: `Corrupt { format, detail }`, `
 `checksum` has `crc32` (IEEE, reflected), `crc32c` (Castagnoli), `crc64` (ECMA-182 reflected, the xz check),
 `adler32`, `xxh32(data, seed)`, and `xxh64(data, seed)`, and the incremental `Crc32`, `Adler32`, `Xxh32`, and `Xxh64`
 with `update` and `value`. A format's checksum is always verified; a mismatch is `Checksum`, even when the data decoded.
-Witnessed by `tests/compress/checksums.kat` (answers from the plain implementations in `regenerate.py`, anchored to
+Witnessed by `tests/compress/checksums.kat` (answers from the plain implementations in `carrot_test_driver regen_compress`, anchored to
 the published check values) and by the damaged vectors.
 
 ## CMP4. Streaming
@@ -150,7 +150,7 @@ The LZW of GIF and TIFF is a different variant and is not this format.
 
 ## CMP18. Fixtures (verification)
 
-`tests/compress/regenerate.py` writes the fixtures: eight inputs made by a fixed generator (empty, one byte, text,
+`carrot_test_driver regen_compress` writes the fixtures: eight inputs made by a fixed generator (empty, one byte, text,
 zeros, random bytes, a mix, x86-like code, and random bytes repeated past 32 KiB), about 200 vectors compressed by the
 reference implementations (Python's `gzip`, `zlib`, `bz2`, and `lzma`, the `gzip` command, the `zstandard`, `lz4`,
 `python-snappy`, `brotli`, and `ncompress` bindings of the reference C libraries, and 7-Zip for Deflate64) at several

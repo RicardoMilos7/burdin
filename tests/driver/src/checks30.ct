@@ -268,7 +268,7 @@ fn oracle_members30(out_text: str): OracleOut30 {
 /// `check_archive` (issue #265): the archive package against reference-written archives, and back.
 /// Python's zipfile/tarfile (and rarfile when installed) are invoked as the reference readers through
 /// `programs/archive_ref.txt`, the way the x509 check invokes OpenSSL; the fixture-regeneration oracle
-/// (`tests/archive/regenerate.py --check`) likewise still runs with the host Python.
+/// (`programs/archive_gen.txt` `--check`) likewise runs with the host Python.
 fn check_archive(_args: &List<String>): i32 {
     let root = repo_root()
     let carrot = carrot_or_exit30(root.as_str())
@@ -342,9 +342,13 @@ fn check_archive(_args: &List<String>): i32 {
 
     let python = python_binary30()
     if python.len() > 0 {
+        let holder = temp_dir()
+        let script_path = format("{}/archive_gen.py", holder.path().to_string())
+        let snippet: str = embed("programs/archive_gen.txt")
+        write_text(script_path.as_str(), snippet)
         let regenerated = run_command(
             python.as_str(),
-            &List<String>.from([format("{}/regenerate.py", fixtures), "--check".to_string()]),
+            &List<String>.from([script_path, fixtures.clone(), "--check".to_string()]),
             root.as_str(),
             &List<String>.new(),
             "",
@@ -358,7 +362,7 @@ fn check_archive(_args: &List<String>): i32 {
             ).as_str(),
         )
     } else {
-        checker.check(false, "tests/archive fixtures are out of date: no python3 on PATH to run regenerate.py --check")
+        checker.check(false, "tests/archive fixtures are out of date: no python3 on PATH to run archive_gen.py --check")
     }
 
     let work = temp_dir()

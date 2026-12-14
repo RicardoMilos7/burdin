@@ -132,7 +132,7 @@ schemes, encrypted entries and headers) and the `*-encrypted*.rar` archives.
 Blocks of Huffman-coded literals, lengths, and distances with the four-entry distance cache, dictionaries from 128 KiB
 to 4 GiB (the larger dictionaries of RAR 7's version-1 coder are `Unsupported`), and the delta, E8, E8E9, and ARM
 filters. Neither RAR 6 nor RAR 7 can be made to choose the ARM filter (not for ARM objects, executables, or code made
-to look linked), so `rar5-arm.rar` holds a block that `tests/archive/regenerate.py` encodes from RARLAB's description:
+to look linked), so `rar5-arm.rar` holds a block that `carrot_test_driver regen_archive` encodes from RARLAB's description:
 a filter command, then the filtered bytes as literals; the `test` item in `rar5.ct` also checks the transform itself.
 Damaged input never reads past a block: reads beyond it see zeros, and the decoder reports the overrun. A file's CRC-32 or BLAKE2sp hash is checked when its data ends;
 a mismatch is `Checksum`.
@@ -153,7 +153,7 @@ by `rar4-m5-solid.rar`, `rar4-ppmd-solid.rar`, and `rar5-m5-solid.rar`.
 
 ## ARC15. Fixtures (verification)
 
-`tests/archive/regenerate.py` packs a fixed tree (text, zeros, x86-like code, 24-bit pixels, 16-bit audio, random
+`carrot_test_driver regen_archive` packs a fixed tree (text, zeros, x86-like code, 24-bit pixels, 16-bit audio, random
 bytes, an empty file, a Unicode name, and a path longer than a tar name field) with Info-ZIP, 7-Zip, Python's
 `zipfile` and `tarfile`, GNU tar in its four formats, pyppmd, and RAR 7 (RAR 5 archives) and RAR 6 (RAR 4 archives,
 `-ma4`): each compression level, Deflate64, PPMd with both restore methods (with larger files that fill a 1 MB model),

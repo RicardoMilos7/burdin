@@ -1,4 +1,6 @@
-#!/usr/bin/env python3
+# Embedded oracle for `regen_compress` (issue #1446): the tests/compress/regenerate.py generator,
+# computing expected values with independent reference encoders and checksums. argv[1] is the
+# tests/compress directory; an optional --check argument verifies instead of writing.
 """Writes the fixtures of the `compress` official package (issue #265; spec/compress.md, CMP18).
 
     python3 tests/compress/regenerate.py           write every fixture next to this script (needs the reference encoders)
@@ -38,7 +40,7 @@ import zipfile
 import zlib
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(sys.argv[1])
 INPUTS = HERE / "inputs"
 VECTORS = HERE / "vectors"
 
@@ -453,7 +455,7 @@ def check(inputs):
 
 def main():
     inputs = make_inputs()
-    if sys.argv[1:] == ["--check"]:
+    if sys.argv[2:] == ["--check"]:
         problems = check(inputs)
         for problem in problems:
             print(problem)

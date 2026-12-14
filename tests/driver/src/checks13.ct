@@ -4,7 +4,7 @@ use std.fs
 // runner program from tests/<pkg>/runner/src/main.ct against a copy of packages/ and run it over
 // the known-answer fixtures.
 
-use harness.{head_text, is_file, read_text, repo_root, strip_cr, temp_dir, text_lines, write_text}
+use harness.{head_text, is_file, read_text, repo_root, run_command, strip_cr, temp_dir, text_lines, which, write_text}
 use pkgcheck.PackageCheck
 
 fn kat_report_ok(last_line: str): bool {
@@ -331,8 +331,34 @@ fn check_math(_args: &List<String>): i32 {
         Result.Err(_) => {}
     }
     c.check(!mentions_f32, "packages/math mentions f32, which spec/math.md (MA1) leaves out")
-    // Every fixture file is accounted for. (The regenerate.py --check half of the Python check is
-    // not ported yet: it needs the 60-digit Decimal oracles in tests/math/regenerate.py.)
+    // Verify the committed fixtures against the 60-digit Decimal/Fraction oracle (`programs/math_gen.txt`).
+    {
+        let mut python = which("python3")
+        if python.len() == 0 {
+            python = which("python")
+        }
+        if python.len() == 0 {
+            c.check(false, "tests/math fixtures are out of date: no python3 on PATH to run the math oracle snippet")
+        } else {
+            let holder = temp_dir()
+            let script_path = format("{}/math_gen.py", holder.path().to_string())
+            let snippet: str = embed("programs/math_gen.txt")
+            write_text(script_path.as_str(), snippet)
+            let result = run_command(
+                python.as_str(),
+                &List<String>.from([script_path, fixtures.clone(), "--check".to_string()]),
+                root.as_str(),
+                &List<String>.new(),
+                "",
+                1800,
+            )
+            let out_text = head_text(strip_cr(result.stdout.as_str()).trim(), 300)
+            c.check(
+                result.code == Option.Some(0),
+                format("tests/math fixtures are out of date: {}", out_text).as_str(),
+            )
+        }
+    }
     let known_names = List<String>.from(
         [
             "num.kat".to_string(),

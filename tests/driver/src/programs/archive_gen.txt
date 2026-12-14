@@ -1,4 +1,6 @@
-#!/usr/bin/env python3
+# Embedded oracle for `regen_archive` (issue #1446): the tests/archive/regenerate.py generator,
+# packing and verifying the reference archive fixtures. argv[1] is the tests/archive directory;
+# remaining arguments (--check, --rar, --rar6) are parsed as before.
 """Writes the fixtures of the `archive` official package (issue #265; spec/archive.md, ARC15).
 
     python3 tests/archive/regenerate.py --rar <rar 7> --rar6 <rar 6>   write every archive (needs the reference tools)
@@ -38,7 +40,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(sys.argv[1])
 ARCHIVES = HERE / "archives"
 MTIME = 1700000000
 
@@ -581,7 +583,7 @@ def main():
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--rar", help="RAR 7 or later, for RAR 5 archives")
     parser.add_argument("--rar6", help="RAR 6, for RAR 4 archives (-ma4)")
-    options = parser.parse_args()
+    options = parser.parse_args(sys.argv[2:])
     if not options.check:
         if not options.rar or not options.rar6:
             parser.error("writing the fixtures needs --rar and --rar6")

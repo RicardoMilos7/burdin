@@ -61,7 +61,7 @@ use checks64.check_toolchain
 use checks65.check_test_runner
 use checks66.check_release
 use checks67.{regen_tls, regen_uuid, regen_x509}
-use checks68.{regen_bignum, regen_crypto}
+use checks68.{regen_archive, regen_bignum, regen_compress, regen_crypto, regen_math}
 use checks7.{check_datetime, check_dotenv, check_ini, check_log}
 use checks8.{check_charset, check_rand, check_tempfile, check_uuid}
 use checks9.{check_json, check_protobuf}
@@ -425,6 +425,15 @@ fn dispatch(name: str, args: &List<String>): i32 {
     }
     if name == "regen_bignum" {
         return regen_bignum(args)
+    }
+    if name == "regen_math" {
+        return regen_math(args)
+    }
+    if name == "regen_compress" {
+        return regen_compress(args)
+    }
+    if name == "regen_archive" {
+        return regen_archive(args)
     }
     eprintln("unknown check: {}", name)
     let script = format("{}/tests/{}.py", repo_root(), name)

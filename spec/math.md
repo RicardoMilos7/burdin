@@ -237,7 +237,7 @@ Every rule is witnessed by one of these:
 
 - `tests/math/` holds the known-answer fixtures, one file per module: `num.kat` (MA3), `scalar.kat` (MA4), `gamma.kat`
   (MA4), `stats.kat` (MA5), `vector.kat` (MA6), `matrix.kat` (MA7), and `linalg.kat` (MA8), about 2,400 cases.
-  `tests/math/regenerate.py` writes the expected values with exact rational arithmetic (`fractions.Fraction`) where a
+  `carrot_test_driver regen_math` writes the expected values with exact rational arithmetic (`fractions.Fraction`) where a
   result is rational, and with Python's `math` module where it is not, so no expected value is copied from the code
   under test. `--check` fails when the committed files differ from what it writes.
 - `tests/math/runner` is the program that reads a fixture and calls the package. `carrot_test_driver check_math` builds it, runs
