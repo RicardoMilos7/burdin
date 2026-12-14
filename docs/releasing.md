@@ -34,7 +34,7 @@ outside a git checkout still reports where it came from.
 
 | Channel | Built by | Version | Published? |
 | --- | --- | --- | --- |
-| `dev` | a local `cargo build`, or `tests/build_release.py` without `--channel` | the manifest version | never |
+| `dev` | a local `cargo build`, or `carrot_test_driver build_release` without `--channel` | the manifest version | never |
 | `nightly` | the weekly schedule or a manual workflow run | `<manifest>-nightly.YYYYMMDD` | only when a manual run sets `publish`, as a prerelease |
 | `stable` | a push of a `vMAJOR.MINOR.PATCH` tag | exactly the manifest version | yes |
 
@@ -93,7 +93,7 @@ Five native targets are built, each on a hosted runner of the same architecture 
 | `x86_64-pc-windows-msvc` | `windows-2025` |
 | `aarch64-pc-windows-msvc` | `windows-11-arm` |
 
-Each job runs `tests/build_release.py --target <triple> --out dist`, which
+Each job runs `target/carrot_test_driver build_release --target <triple> --out dist`, which
 
 1. builds the compiler, the toolchain manager, and `carrot-lsp` with `cargo build --release --locked -p carrot_driver
    -p carrot_toolchain -p carrot_lsp` and the pinned toolchain;
@@ -120,14 +120,14 @@ Each target also gets the optional components of `spec/toolchain.md` (TC10) as s
 `SHA256SUMS`. The release job requires all five compiler archives and every component archive.
 
 **Runtime requirement.** Development builds link LLVM 21 as a shared library (the static Windows archives crash in a
-dynamic-CRT Rust binary). Release builds on Linux and macOS link it statically: `tests/build_release.py` sets
+dynamic-CRT Rust binary). Release builds on Linux and macOS link it statically: `carrot_test_driver build_release` sets
 `CARROT_STATIC_LLVM=1`, `crates/carrot_driver/build.rs` passes the archives `llvm-config --link-static --libs` names
 and the C++ runtime as link arguments of the `carrot` binary (they must come after `inkwell` and `llvm-sys` on the
 link line; a native library declared by `carrot_codegen` comes before them and leaves symbols unresolved on arm64
 Linux), and the script fails the build if `ldd` or `otool -L` still lists an LLVM library. The binary is about 70 MB
 and needs only the system C and C++ libraries (`libz`, `libzstd`, `libstdc++` on Linux), plus the `cc` that linking
 programs needs anyway; the archive stays under 30 MB. The Windows archives carry the `LLVM-C.dll` from the LLVM 21
-release the build linked against (found through `LLVM_SYS_211_PREFIX`, or `--llvm-dll`; `build_release.py` refuses to
+release the build linked against (found through `LLVM_SYS_211_PREFIX`, or `--llvm-dll`; `build_release` refuses to
 package a Windows build without it), and `install.ps1` installs it beside `carrot.exe`. Linking programs on Windows
 still needs the MSVC `cl`. A static Windows build is wired but unproven: `CARROT_STATIC_LLVM=1` there builds with
 `-C target-feature=+crt-static` and links the `LLVM*.lib` archives, so try it in a dry-run release before relying on it.
@@ -156,7 +156,7 @@ A release build is made reproducible rather than merely repeatable:
 - archive entries are sorted, every mtime is pinned to `SOURCE_DATE_EPOCH`, uid/gid are `0` (GNU tar) or
   `0`/`root` (bsdtar), the tar format is `ustar`, and gzip is run with `-n`, so the archive has no timestamp or
   builder identity;
-- `python3 tests/build_release.py --verify-reproducible` copies the tree to a second path, builds both copies into separate
+- `target/carrot_test_driver build_release --verify-reproducible` copies the tree to a second path, builds both copies into separate
   target directories, and requires the two archives to have the same SHA-256. The release workflow's
   `reproducible` job runs it on Linux for every release.
 
@@ -212,7 +212,7 @@ Release notes are generated automatically by GitHub (`gh release create --genera
    new workspace versions, and commit both.
 2. Run the full local gate: `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`,
    `cargo test --workspace`, `tests/driver` and `tests/driver --release`, `carrot_test_driver check_release`, and
-   `python3 tests/build_release.py --verify-reproducible`.
+   `target/carrot_test_driver build_release --verify-reproducible`.
 3. Run the release workflow by hand with `publish: false` and inspect the five archives, `SHA256SUMS`, and the
    reproducibility job. Install the Linux archive with `install.sh` and run `carrot build/run/test` on a sample
    package.
@@ -230,8 +230,8 @@ Every item below is automated; run it before the first real tag and after a chan
 | --- | --- | --- |
 | Policy and scripts | `carrot_test_driver check_release` | `No problems.` |
 | Version metadata | `target/debug/carrot --version` | six lines, and `channel:` is `dev` for a local build |
-| Local package | `python3 tests/build_release.py --target <host> --out dist` | an archive and two checksum files; the script's smoke test passes |
-| Reproducibility | `python3 tests/build_release.py --verify-reproducible` | `reproducible: <same SHA-256>` for two checkout paths |
+| Local package | `target/carrot_test_driver build_release --target <host> --out dist` | an archive and two checksum files; the script's smoke test passes |
+| Reproducibility | `target/carrot_test_driver build_release --verify-reproducible` | `reproducible: <same SHA-256>` for two checkout paths |
 | Install rehearsal | `CARROT_RELEASE_DIR=$PWD/dist CARROT_VERSION=<v> CARROT_INSTALL_DIR=$PWD/bin sh install.sh` | the installed compiler prints `<v>`; a sample `build`, `run`, and `test` pass |
 | Checksum refusal | append a byte to the archive and rerun the installer | `checksum mismatch`, non-zero exit, nothing installed |
 | Dry run | Actions → Release → Run workflow, `publish` unchecked | five artifacts, a verified `SHA256SUMS`, no GitHub release |

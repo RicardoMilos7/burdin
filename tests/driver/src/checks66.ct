@@ -6,9 +6,8 @@ use std.time.{Duration, sleep}
 
 use crypto.{sha256}
 
-// Driver checks, batch (issue #1446): the release pipeline (release.yml, build_release.py packaging,
-// the installers, the version report). tests/build_release.py stays the release tool the workflow
-// invokes; this check runs it with the Python interpreter found on PATH.
+// Driver checks, batch (issue #1446): the release pipeline (release.yml, build_release packaging,
+// the installers, the version report). build_release is implemented in tests/driver/src/build_release.ct.
 
 use harness.{
     Checker,
@@ -105,26 +104,25 @@ fn is_version66(text: str): bool {
     true
 }
 
-fn python66(): String {
-    let found = which("python3")
-    if found.len() > 0 {
-        return found
+fn driver_exe66(): String {
+    let args = env.args()
+    if args.len() > 0 {
+        return args[0].clone()
     }
-    which("python")
+    "target/carrot_test_driver".to_string()
 }
 
 fn run_release66(
-    python: str,
-    script: str,
+    driver: str,
     args: &List<String>,
     additions: &List<String>,
     removals: &List<String>,
 ): ProcOut {
-    let mut full = List<String>.from([script.to_string()])
+    let mut full = List<String>.from(["build_release".to_string()])
     for a in args.iter() {
         full.push(a.clone())
     }
-    run_command_r(python, &full, "", additions, removals, "", 1800)
+    run_command_r(driver, &full, "", additions, removals, "", 1800)
 }
 
 fn run_binary66(
@@ -332,9 +330,9 @@ fn check_release(_args: &List<String>): i32 {
         return 2
     }
     let mut checker = Checker.new()
-    let python = python66()
+    let driver = driver_exe66()
     let workflow_path = format("{}/.github/workflows/release.yml", root)
-    let release_script = format("{}/tests/build_release.py", root)
+    let release_script = format("{}/tests/driver/src/build_release.ct", root)
     let install_sh = format("{}/install.sh", root)
     let install_ps1 = format("{}/install.ps1", root)
     let policy_path = format("{}/docs/releasing.md", root)
@@ -363,10 +361,10 @@ fn check_release(_args: &List<String>): i32 {
             "macos-15",
             "windows-2025",
             "windows-11-arm",
-            "tests/build_release.py",
+            "carrot_test_driver build_release",
             "--verify-reproducible",
             "--generate-notes",
-            "tests/check_release.py",
+            "carrot_test_driver check_release",
             "CARROT_VERSION",
             "CARROT_CHANNEL",
             "SHA256SUMS",
@@ -462,7 +460,7 @@ fn check_release(_args: &List<String>): i32 {
     }
 
     // --- Packaging and checksums ---
-    expect_file66(&mut checker, "tests/build_release.py", release_script.as_str())
+    expect_file66(&mut checker, "tests/driver/src/build_release.ct", release_script.as_str())
     expect_file66(&mut checker, "install.sh", install_sh.as_str())
     expect_file66(&mut checker, "install.ps1", install_ps1.as_str())
 
@@ -473,28 +471,25 @@ fn check_release(_args: &List<String>): i32 {
     if is_file(release_script.as_str()) {
         let release_text = read_text(release_script.as_str())
         for needle in [
-            "smoke_test",
-            "\"--release\", \"--locked\", \"-p\", \"carrot_driver\"",
+            "smoke_test_br",
+            "\"carrot_driver\".to_string()",
             "--remap-path-prefix",
             "SOURCE_DATE_EPOCH",
-            "GzipFile",
-            "sha256_of",
+            "gzip.compress",
+            "sha256_of_br",
         ] {
             checker.bump()
             if !release_text.contains(needle) {
-                checker.problems.push(format("build_release.py: no longer contains: {}", needle))
+                checker.problems.push(format("build_release.ct: no longer contains: {}", needle))
             }
         }
         checker.bump()
         let manifest = manifest_version66(root.as_str())
-        let printed = run_command_r(
-            python.as_str(),
-            &List<String>.from([release_script.clone(), "--print-version".to_string()]),
-            "",
+        let printed = run_release66(
+            driver.as_str(),
+            &List<String>.from(["--print-version".to_string()]),
             &no_env,
             &no_env,
-            "",
-            300,
         )
         let printed_version = strip_cr(printed.stdout.as_str()).trim().to_string()
         if printed_version.as_str() != manifest.as_str() {
@@ -517,8 +512,7 @@ fn check_release(_args: &List<String>): i32 {
 
         checker.bump()
         let first = run_release66(
-            python.as_str(),
-            release_script.as_str(),
+            driver.as_str(),
             &List<String>.from([
                 "--binary".to_string(),
                 fake.clone(),
@@ -621,8 +615,7 @@ fn check_release(_args: &List<String>): i32 {
             let dist_c = format("{}/dist-components", work)
             checker.bump()
             let packaged_components = run_release66(
-                python.as_str(),
-                release_script.as_str(),
+                driver.as_str(),
                 &List<String>.from([
                     "--binary".to_string(),
                     fake.clone(),
@@ -703,8 +696,7 @@ fn check_release(_args: &List<String>): i32 {
             }
             checker.bump()
             let bad_components = run_release66(
-                python.as_str(),
-                release_script.as_str(),
+                driver.as_str(),
                 &List<String>.from([
                     "--target".to_string(),
                     target.clone(),
@@ -726,8 +718,7 @@ fn check_release(_args: &List<String>): i32 {
             sleep(Duration.from_secs(1))
             checker.bump()
             let second = run_release66(
-                python.as_str(),
-                release_script.as_str(),
+                driver.as_str(),
                 &List<String>.from([
                     "--binary".to_string(),
                     fake.clone(),
@@ -762,8 +753,7 @@ fn check_release(_args: &List<String>): i32 {
             let _ = set_permissions(wrong.as_str(), 493)
             checker.bump()
             let packaged_wrong = run_release66(
-                python.as_str(),
-                release_script.as_str(),
+                driver.as_str(),
                 &List<String>.from([
                     "--binary".to_string(),
                     wrong,
@@ -787,8 +777,7 @@ fn check_release(_args: &List<String>): i32 {
 
             checker.bump()
             let bad_version = run_release66(
-                python.as_str(),
-                release_script.as_str(),
+                driver.as_str(),
                 &List<String>.from([
                     "--binary".to_string(),
                     fake.clone(),
@@ -809,8 +798,7 @@ fn check_release(_args: &List<String>): i32 {
             }
             checker.bump()
             let bad_channel = run_release66(
-                python.as_str(),
-                release_script.as_str(),
+                driver.as_str(),
                 &List<String>.from([
                     "--binary".to_string(),
                     fake.clone(),
@@ -833,8 +821,7 @@ fn check_release(_args: &List<String>): i32 {
             let fake_dll_arg = format("{}/LLVM-C.dll", work)
             write_bytes(fake_dll_arg.as_str(), List<u8>.from([120]).as_slice())
             let dll_arg_run = run_release66(
-                python.as_str(),
-                release_script.as_str(),
+                driver.as_str(),
                 &List<String>.from([
                     "--binary".to_string(),
                     fake.clone(),
@@ -857,8 +844,7 @@ fn check_release(_args: &List<String>): i32 {
             }
             checker.bump()
             let bad_target = run_release66(
-                python.as_str(),
-                release_script.as_str(),
+                driver.as_str(),
                 &List<String>.from([
                     "--binary".to_string(),
                     fake,
@@ -979,7 +965,7 @@ fn check_release(_args: &List<String>): i32 {
             )
             checker.bump()
             let version_run = run_binary66(
-                python.as_str(),
+                driver.as_str(),
                 format("{}/install/carrot", work).as_str(),
                 &List<String>.from(["--version".to_string()]),
                 &no_env,
@@ -1313,8 +1299,7 @@ fn check_release(_args: &List<String>): i32 {
             write_text(fake_dll.as_str(), "not a real dll")
             checker.bump()
             let packaged = run_release66(
-                python.as_str(),
-                release_script.as_str(),
+                driver.as_str(),
                 &List<String>.from([
                     "--binary".to_string(),
                     fake_windows,

@@ -1,3 +1,4 @@
+use build_release.build_release_main
 use checks10.{check_csv, check_toml, check_xml, check_yaml}
 use checks11.check_config
 use checks12.check_args
@@ -434,6 +435,9 @@ fn dispatch(name: str, args: &List<String>): i32 {
     }
     if name == "regen_archive" {
         return regen_archive(args)
+    }
+    if name == "build_release" {
+        return build_release_main(args)
     }
     eprintln("unknown check: {}", name)
     let script = format("{}/tests/{}.py", repo_root(), name)

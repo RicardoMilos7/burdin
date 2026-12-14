@@ -293,22 +293,21 @@ The runner expects the driver contract summarized at the top of `tests/driver/sr
 test passes. The runner runs tests in parallel by default; `-j N` sets the worker count, and results are printed in
 the same order either way.
 
-### The Python scripts that remain (issue #1446)
+### All Python test scripts migrated (issue #1446)
 
-Every `tests/check_*.py` black-box check is ported to `carrot_test_driver` (`tests/driver/src/`), and each
-port deleted its script and moved its CI step to the driver. What remains is not a check:
+Every `tests/check_*.py` black-box check, `tests/run_tests.py`, `tests/pkgcheck.py`, `tests/build_release.py`,
+`tests/harness.py`, and every `tests/*/regenerate.py` fixture generator is now part of `carrot_test_driver`
+(`tests/driver/src/`), with no `.py` files remaining under `tests/`:
 
-| Python | Why it stays |
-| --- | --- |
-| `tests/build_release.py` | The release packager the release workflow invokes directly (`carrot_test_driver check_release` runs it through Python). It is release tooling, not a test; porting it means moving the release pipeline's tooling onto a built driver first. |
-| `tests/harness.py` | Shared by `build_release.py` and the generator scripts below; deleted with the last of them. |
-| `tests/crypto/regenerate.py`, `tests/math/regenerate.py`, `tests/bignum/regenerate.py`, `tests/compress/regenerate.py`, `tests/archive/regenerate.py` | Independent-oracle fixture generators: they compute expected values with Python's `cryptography`/`hashlib`, exact `fractions.Fraction`/`decimal` arithmetic, the reference compression libraries, and the reference archivers, so the fixtures stay independent of the package under test (a Carrot port would generate them with that package). They are not part of CI; the fixtures are committed. `check_compress` and `check_archive` still run their `--check` halves through Python when one is on PATH. |
-| `carrot_test_driver regen_tls`, `carrot_test_driver regen_uuid`, `carrot_test_driver regen_x509`, `carrot_test_driver gen_encoding_reference`, `carrot_test_driver gen_int_std`, `carrot_test_driver gen_atomic_std` | The fixture generators already ported to Carrot (their oracles are OpenSSL, the crypto package's MD5/SHA-1 for UUID v3/v5, and the std templates). |
-| `carrot_test_driver fuzz` | The long fuzzing-session driver for the scheduled CI job. |
-
-`tests/run_tests.py`, `tests/pkgcheck.py`, `carrot_test_driver bench_regression`, the JSON-schema validator
-(now inside `check_diagnostics`), and every `tests/check_*.py` are Carrot now (`tests/driver/src/`); their
-old names appear only in `git log`.
+- **Checks and conformance runner:** `carrot_test_driver` (`tests/driver/src/`) runs the conformance suite and
+  all `check_*` commands directly in Carrot.
+- **Release packager:** `carrot_test_driver build_release` (`tests/driver/src/build_release.ct`) builds,
+  smoke-tests, packages, and checksums release archives.
+- **Fixture generators:** `regen_tls`, `regen_uuid`, `regen_x509`, `gen_encoding_reference`, `gen_int_std`,
+  `gen_atomic_std`, and the independent-oracle generators `regen_crypto`, `regen_bignum`, `regen_math`,
+  `regen_compress`, `regen_archive` (which keep their external oracles as embedded snippets in
+  `tests/driver/src/programs/*.txt` so expected values stay independent of the package under test).
+- **Fuzzing:** `carrot_test_driver fuzz` drives the long fuzzing session for the scheduled CI job.
 
 ## Benchmarks
 

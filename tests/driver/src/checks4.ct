@@ -1017,7 +1017,7 @@ fn check_ci(_args: &List<String>): i32 {
             ],
         ),
     )
-    for relative in ["docs/releasing.md", "tests/build_release.py", "install.sh", "install.ps1"] {
+    for relative in ["docs/releasing.md", "tests/driver/src/build_release.ct", "install.sh", "install.ps1"] {
         if !is_file(ci_join(root.as_str(), relative).as_str()) {
             problems.push(format("{}: missing", relative))
         }
@@ -1151,11 +1151,10 @@ fn same_string_lists(a: &List<String>, b: &List<String>): bool {
 /// Ported scripts are the driver sources that replaced them.
 fn check_scripts_exist(problems: &mut List<String>, root: str) {
     let executable_scripts = [
-        "tests/build_release.py",
-        "tests/harness.py",
         "install.sh",
     ]
     let driver_sources = [
+        "tests/driver/src/build_release.ct",
         "tests/driver/src/runner.ct",
         "tests/driver/src/checks.ct",
         "tests/driver/src/checks2.ct",

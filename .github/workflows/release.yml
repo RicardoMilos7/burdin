@@ -58,7 +58,7 @@ jobs:
           INPUT_PUBLISH: ${{ inputs.publish }}
         run: |
           set -eu
-          manifest=$(python3 tests/build_release.py --print-version)
+          manifest=$(grep -m1 '^version = ' Cargo.toml | sed 's/version = "\(.*\)"/\1/')
           channel=nightly
           publish=false
           tag=""
@@ -217,7 +217,12 @@ jobs:
           key: release-${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
 
       - name: Build, smoke-test, and package
-        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} tests/build_release.py --target "${{ matrix.target }}" --out dist
+        shell: bash
+        run: |
+          set -eu
+          cargo build --release --locked -p carrot_driver
+          target/release/carrot build tests/driver -o target/carrot_test_driver
+          target/carrot_test_driver build_release --target "${{ matrix.target }}" --out dist
 
       - name: Upload the archive and checksum
         uses: actions/upload-artifact@v4
@@ -263,7 +268,11 @@ jobs:
         env:
           CARROT_VERSION: ${{ needs.plan.outputs.version }}
           CARROT_CHANNEL: ${{ needs.plan.outputs.channel }}
-        run: python3 tests/build_release.py --target x86_64-unknown-linux-gnu --verify-reproducible
+        run: |
+          set -eu
+          cargo build --release --locked -p carrot_driver
+          target/release/carrot build tests/driver -o target/carrot_test_driver
+          target/carrot_test_driver build_release --target x86_64-unknown-linux-gnu --verify-reproducible
 
   release:
     needs: [plan, build, reproducible]
@@ -334,7 +343,10 @@ jobs:
         env:
           CARROT: ${{ github.workspace }}/installed/bin/carrot
           CARROT_VERSION: ${{ needs.plan.outputs.version }}
-        run: python3 tests/check_release.py
+        run: |
+          set -eu
+          installed/bin/carrot build tests/driver -o target/carrot_test_driver
+          target/carrot_test_driver check_release
 
       - name: Create the GitHub release
         if: needs.plan.outputs.publish == 'true'

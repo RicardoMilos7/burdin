@@ -1,0 +1,1182 @@
+use std.env
+use std.fs
+
+use compress.gzip
+use crypto.{sha256}
+
+// Release packager (issues #452-#456, #1446): builds, smoke-tests, packages, and checksums one
+// Carrot compiler release archive. Successor to `tests/build_release.py`.
+
+use harness.{
+    ProcOut,
+    base_name,
+    is_dir,
+    is_file,
+    join_path,
+    parse_i64,
+    platform_name,
+    read_bytes,
+    read_text,
+    repo_root,
+    run_command,
+    run_command_r,
+    strip_cr,
+    temp_dir,
+    text_lines,
+    which,
+    write_bytes,
+    write_text,
+}
+
+const RELEASE_USAGE: str = "Builds, smoke-tests, packages, and checksums one Carrot compiler release archive (issues #452-#456).\n\nUsage: carrot_test_driver build_release [options]\n  --target <triple>       target triple for the archive name (default: the host triple)\n  --version <x.y.z>       version (default: the workspace version in Cargo.toml)\n  --channel <channel>     dev, nightly, or stable (default: CARROT_CHANNEL, else dev)\n  --out <dir>             output directory (default: dist/)\n  --binary <path>         package this binary instead of building; its --version must match\n  --llvm-dll <path>       Windows: bundle this LLVM-C.dll beside carrot.exe (default for a build: LLVM-C.dll in\n                          LLVM_SYS_211_PREFIX/bin, else on PATH; --binary bundles one only when this is given)\n  --manager <path>        with --binary: bundle this toolchain manager as carrot-toolchain (a build bundles its own)\n  --lsp <path>            with --binary: package this carrot-lsp as the lsp component (a build packages its own)\n  --components            with --binary: also package the std-src, docs, and debuggers components (a build always does)\n  --skip-smoke            do not run build/run/test with the binary\n  --verify-reproducible   build twice from two copies and require identical archives\n  --print-version         print the workspace version and exit\n  -h, --help              show this help"
+
+fn die_br(message: str) {
+    eprintln("error: {}", message)
+}
+
+fn is_supported_target_br(target: str): bool {
+    target == "x86_64-unknown-linux-gnu"
+        || target == "aarch64-unknown-linux-gnu"
+        || target == "aarch64-apple-darwin"
+        || target == "x86_64-pc-windows-msvc"
+        || target == "aarch64-pc-windows-msvc"
+}
+
+fn exe_suffix_br(target: str): str {
+    if target.ends_with("-pc-windows-msvc") {
+        ".exe"
+    } else {
+        ""
+    }
+}
+
+fn env_var_br(name: str): String {
+    match env.get(name) {
+        Option.Some(v) => v,
+        Option.None => String.new(),
+    }
+}
+
+fn manifest_version_br(root: str): String {
+    let text = read_text(format("{}/Cargo.toml", root).as_str())
+    for line in text_lines(text.as_str()).iter() {
+        if line.starts_with("version = \"") && line.ends_with("\"") && line.len() >= 12 {
+            return line.get(11, line.len() - 1).unwrap().to_string()
+        }
+    }
+    String.new()
+}
+
+fn host_target_br(): String {
+    let out = run_command("rustc", &List<String>.from(["-vV".to_string()]), "", &List<String>.new(), "", 60)
+    let text = strip_cr(out.stdout.as_str())
+    for line in text_lines(text.as_str()).iter() {
+        if line.starts_with("host: ") {
+            return line.get(6, line.len()).unwrap().trim().to_string()
+        }
+    }
+    String.new()
+}
+
+fn is_valid_version_br(v: str): bool {
+    let bytes = v.as_bytes()
+    let n = bytes.len()
+    let mut i: usize = 0
+    let mut dots: usize = 0
+    while dots < 3 {
+        let start = i
+        while i < n && bytes[i] >= 48 && bytes[i] <= 57 {
+            i = i + 1
+        }
+        if i == start {
+            return false
+        }
+        if dots < 2 {
+            if i >= n || bytes[i] != 46 {
+                return false
+            }
+            i = i + 1
+        }
+        dots = dots + 1
+    }
+    if i == n {
+        return true
+    }
+    if bytes[i] != 45 && bytes[i] != 43 {
+        return false
+    }
+    i = i + 1
+    if i >= n {
+        return false
+    }
+    while i < n {
+        let b = bytes[i]
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 46 || b == 45
+        if !ok {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+fn hex_lower_br(bytes: [u8]): String {
+    let digits = "0123456789abcdef".as_bytes()
+    let mut out = String.new()
+    for b in bytes.iter() {
+        let v = b as usize
+        out.push(digits[(v >> 4) & 15] as char)
+        out.push(digits[v & 15] as char)
+    }
+    out
+}
+
+fn sha256_of_br(path: str): String {
+    let data = read_bytes(path)
+    let digest = sha256(data.as_slice())
+    hex_lower_br(digest[0..32])
+}
+
+fn rstrip_nl_br(text: str): String {
+    let mut end = text.len()
+    let bytes = text.as_bytes()
+    while end > 0 && (bytes[end - 1] == 10 || bytes[end - 1] == 13) {
+        end = end - 1
+    }
+    text.get(0, end).unwrap().to_string()
+}
+
+fn binary_command_br(path: str): (String, List<String>) {
+    if path.ends_with(".py") {
+        let mut py = which("python3")
+        if py.len() == 0 {
+            py = which("python")
+        }
+        return (py, List<String>.from([path.to_string()]))
+    }
+    if platform_name().as_str() == "windows" && !path.to_lowercase().ends_with(".exe") {
+        return ("sh".to_string(), List<String>.from([path.to_string()]))
+    }
+    (path.to_string(), List<String>.new())
+}
+
+fn run_binary_br(path: str, args: &List<String>, cwd: str, merge: bool): ProcOut {
+    let (prog, mut full) = binary_command_br(path)
+    for a in args.iter() {
+        full.push(a.clone())
+    }
+    let no_env = List<String>.new()
+    if merge {
+        let mut res = run_command(prog.as_str(), &full, cwd, &no_env, "", 300)
+        res.stdout = format("{}{}", res.stdout, res.stderr)
+        res.stderr = String.new()
+        res
+    } else {
+        run_command(prog.as_str(), &full, cwd, &no_env, "", 300)
+    }
+}
+
+fn check_binary_version_br(binary: str, version: str, channel: str, target: str): bool {
+    let res = run_binary_br(binary, &List<String>.from(["--version".to_string()]), "", true)
+    let output = rstrip_nl_br(strip_cr(res.stdout.as_str()).as_str())
+    if res.code != Option.Some(0) {
+        die_br(format("{} --version failed: {}", binary, output).as_str())
+        return false
+    }
+    let lines = text_lines(output.as_str())
+    for expected in [
+        format("carrot {}", version),
+        format("channel: {}", channel),
+        format("target: {}", target),
+    ] {
+        let mut found = false
+        for line in lines.iter() {
+            if line.as_str() == expected.as_str() {
+                found = true
+            }
+        }
+        if !found {
+            die_br(format("{} --version does not report {}: {}", binary, expected, output).as_str())
+            return false
+        }
+    }
+    true
+}
+
+fn uses_static_llvm_br(target: str): bool {
+    match env.get("CARROT_STATIC_LLVM") {
+        Option.Some(s) => s.as_str() != "" && s.as_str() != "0",
+        Option.None => !target.ends_with("-pc-windows-msvc"),
+    }
+}
+
+fn check_no_llvm_library_br(binary: str): bool {
+    let is_mac = platform_name().as_str() == "macos"
+    let tool = if is_mac { "otool" } else { "ldd" }
+    let mut args = List<String>.new()
+    if is_mac {
+        args.push("-L".to_string())
+    }
+    args.push(binary.to_string())
+    let res = run_command(tool, &args, "", &List<String>.new(), "", 60)
+    let listing = strip_cr(format("{}{}", res.stdout, res.stderr).as_str())
+    if res.code != Option.Some(0) {
+        die_br(format("{} {} failed: {}", tool, binary, listing).as_str())
+        return false
+    }
+    for line in text_lines(listing.as_str()).iter() {
+        if line.contains("libLLVM") || line.contains("LLVM-C") {
+            die_br(format("{} still depends on an LLVM shared library: {}", binary, line.trim()).as_str())
+            return false
+        }
+    }
+    true
+}
+
+fn is_abs_path_br(p: str): bool {
+    if p.starts_with("/") || p.starts_with("\\") {
+        return true
+    }
+    let b = p.as_bytes()
+    b.len() >= 2 && b[1] == 58
+}
+
+fn resolve_path_br(base: str, p: str): String {
+    if is_abs_path_br(p) {
+        p.to_string()
+    } else {
+        join_path(base, p)
+    }
+}
+
+fn companions_br(binary: str, target: str): (String, String) {
+    let normalized = binary.replace("\\", "/")
+    let parent = match normalized.rfind('/') {
+        Option.Some(idx) => normalized.get(0, idx).unwrap().to_string(),
+        Option.None => ".".to_string(),
+    }
+    let suffix = exe_suffix_br(target)
+    (format("{}/carrot-toolchain{}", parent, suffix), format("{}/carrot-lsp{}", parent, suffix))
+}
+
+fn build_binary_br(
+    source_root: str,
+    target_dir_in: str,
+    version: str,
+    channel: str,
+    target: str,
+    commit: str,
+    epoch_text: str,
+): String {
+    let target_dir = resolve_path_br(source_root, target_dir_in)
+    let mut flags = format(
+        "--remap-path-prefix={}=/carrot --remap-path-prefix={}=/carrot/target",
+        source_root,
+        target_dir,
+    )
+    if target.ends_with("-pc-windows-msvc") && uses_static_llvm_br(target) {
+        flags = format("{} -C target-feature=+crt-static", flags)
+    }
+    let existing_rf = env_var_br("RUSTFLAGS")
+    if existing_rf.len() > 0 {
+        flags = format("{} {}", existing_rf, flags)
+    }
+    eprintln("building {} ({}) for {} from {}", version, channel, target, source_root)
+    let mut envs = List<String>.from([
+        "CARGO_INCREMENTAL=0".to_string(),
+        format("RUSTFLAGS={}", flags),
+        format("CARGO_TARGET_DIR={}", target_dir),
+        format("CARROT_VERSION={}", version),
+        format("CARROT_CHANNEL={}", channel),
+        format("CARROT_COMMIT={}", commit),
+        format("SOURCE_DATE_EPOCH={}", epoch_text),
+    ])
+    if uses_static_llvm_br(target) {
+        envs.push("CARROT_STATIC_LLVM=1".to_string())
+    }
+    let res = run_command_r(
+        "cargo",
+        &List<String>.from([
+            "build".to_string(),
+            "--release".to_string(),
+            "--locked".to_string(),
+            "-p".to_string(),
+            "carrot_driver".to_string(),
+            "-p".to_string(),
+            "carrot_toolchain".to_string(),
+            "-p".to_string(),
+            "carrot_lsp".to_string(),
+        ]),
+        source_root,
+        &envs,
+        &List<String>.new(),
+        "",
+        1800,
+    )
+    if res.stdout.len() > 0 {
+        eprint("{}", strip_cr(res.stdout.as_str()))
+    }
+    if res.stderr.len() > 0 {
+        eprint("{}", strip_cr(res.stderr.as_str()))
+    }
+    if res.code != Option.Some(0) {
+        die_br("cargo build failed")
+        return String.new()
+    }
+    let binary = format("{}/release/carrot{}", target_dir, exe_suffix_br(target))
+    if !is_file(binary.as_str()) {
+        die_br(format("cargo did not produce {}", binary).as_str())
+        return String.new()
+    }
+    if uses_static_llvm_br(target) && !target.ends_with("-pc-windows-msvc") {
+        if !check_no_llvm_library_br(binary.as_str()) {
+            return String.new()
+        }
+    }
+    let (mgr, lsp) = companions_br(binary.as_str(), target)
+    if !is_file(mgr.as_str()) {
+        die_br(format("cargo did not produce {}", mgr).as_str())
+        return String.new()
+    }
+    if !is_file(lsp.as_str()) {
+        die_br(format("cargo did not produce {}", lsp).as_str())
+        return String.new()
+    }
+    binary
+}
+
+fn smoke_test_manager_br(manager: str): bool {
+    eprintln("smoke-testing the toolchain manager")
+    let res = run_binary_br(manager, &List<String>.from(["toolchain".to_string(), "--help".to_string()]), "", true)
+    let out = strip_cr(res.stdout.as_str())
+    if res.code != Option.Some(0) || !out.contains("carrot [+<toolchain>] toolchain") {
+        die_br(format("carrot-toolchain toolchain --help failed: {}", out).as_str())
+        return false
+    }
+    true
+}
+
+fn smoke_test_br(binary: str, work: str): bool {
+    write_text(format("{}/smoke_main.ct", work).as_str(), "fn main() {{\n    println(\"release smoke\")\n}}\n")
+    write_text(format("{}/smoke_test.ct", work).as_str(), "test \"release smoke\" {{\n    assert_eq(1 + 1, 2)?\n}}\n")
+    eprintln("smoke-testing build, run, and test")
+    let built = run_binary_br(
+        binary,
+        &List<String>.from(
+            ["build".to_string(), "smoke_main.ct".to_string(), "-o".to_string(), "smoke_program".to_string()],
+        ),
+        work,
+        false,
+    )
+    if built.code != Option.Some(0) {
+        die_br("carrot build failed in the smoke test")
+        return false
+    }
+    let mut prog = format("{}/smoke_program", work)
+    if !is_file(prog.as_str()) {
+        prog = format("{}/smoke_program.exe", work)
+    }
+    if !is_file(prog.as_str()) {
+        die_br("carrot build did not produce a program")
+        return false
+    }
+    let ran = run_command(prog.as_str(), &List<String>.new(), work, &List<String>.new(), "", 60)
+    if rstrip_nl_br(strip_cr(ran.stdout.as_str()).as_str()).as_str() != "release smoke" {
+        die_br("the smoke program printed the wrong output")
+        return false
+    }
+    let executed = run_binary_br(
+        binary,
+        &List<String>.from(["run".to_string(), "smoke_main.ct".to_string()]),
+        work,
+        false,
+    )
+    if rstrip_nl_br(strip_cr(executed.stdout.as_str()).as_str()).as_str() != "release smoke" {
+        die_br("carrot run printed the wrong output")
+        return false
+    }
+    let tested = run_binary_br(
+        binary,
+        &List<String>.from(["test".to_string(), "smoke_test.ct".to_string()]),
+        work,
+        true,
+    )
+    let log = strip_cr(tested.stdout.as_str())
+    if tested.code != Option.Some(0) {
+        die_br(format("carrot test failed: {}", log).as_str())
+        return false
+    }
+    if !log.contains("test result: 1 passed, 0 failed") {
+        die_br(format("carrot test printed an unexpected summary: {}", log).as_str())
+        return false
+    }
+    true
+}
+
+// ---- Deterministic ustar + gzip archive writer --------------------------------------------------
+
+struct TarEntryBr {
+    arcname: String,
+    data: List<u8>,
+    is_dir: bool,
+    mode: usize,
+}
+
+fn octal_field_br(value: usize, width: usize): List<u8> {
+    let mut rev = List<u8>.new()
+    let mut n = value
+    if n == 0 {
+        rev.push(48 as u8)
+    } else {
+        while n > 0 {
+            rev.push((48 + (n % 8)) as u8)
+            n = n / 8
+        }
+    }
+    let digits_len = width - 1
+    let mut out = List<u8>.new()
+    while out.len() + rev.len() < digits_len {
+        out.push(48 as u8)
+    }
+    let mut ri = rev.len()
+    while ri > 0 {
+        ri = ri - 1
+        out.push(rev[ri])
+    }
+    out.push(0 as u8)
+    out
+}
+
+fn write_field_br(block: &mut List<u8>, offset: usize, bytes: &List<u8>, max_len: usize) {
+    let mut i: usize = 0
+    while i < bytes.len() && i < max_len {
+        block[offset + i] = bytes[i]
+        i = i + 1
+    }
+}
+
+fn split_ustar_name_br(arcname: str): (String, String) {
+    if arcname.len() <= 100 {
+        return (String.new(), arcname.to_string())
+    }
+    // Find the last '/' such that suffix <= 100 bytes and prefix <= 155 bytes.
+    let bytes = arcname.as_bytes()
+    let mut i: usize = bytes.len()
+    while i > 0 {
+        i = i - 1
+        if bytes[i] == 47 {
+            let suffix_len = bytes.len() - (i + 1)
+            if i <= 155 && suffix_len <= 100 && suffix_len > 0 {
+                return (
+                    arcname.get(0, i).unwrap().to_string(),
+                    arcname.get(i + 1, bytes.len()).unwrap().to_string(),
+                )
+            }
+        }
+    }
+    (String.new(), arcname.to_string())
+}
+
+fn tar_header_br(arcname: str, mode: usize, size: usize, epoch: usize, is_dir: bool): List<u8> {
+    let mut block = List<u8>.new()
+    let mut i: usize = 0
+    while i < 512 {
+        block.push(0 as u8)
+        i = i + 1
+    }
+    let (prefix, short_name) = split_ustar_name_br(arcname)
+    let name_bytes = short_name.as_bytes().to_list()
+    write_field_br(&mut block, 0, &name_bytes, 100)
+    let mode_field = octal_field_br(mode, 8)
+    write_field_br(&mut block, 100, &mode_field, 8)
+    let zero_field = octal_field_br(0, 8)
+    write_field_br(&mut block, 108, &zero_field, 8)
+    write_field_br(&mut block, 116, &zero_field, 8)
+    let size_field = octal_field_br(size, 12)
+    write_field_br(&mut block, 124, &size_field, 12)
+    let time_field = octal_field_br(epoch, 12)
+    write_field_br(&mut block, 136, &time_field, 12)
+    block[156] = if is_dir { 53 as u8 } else { 48 as u8 }
+    let magic = "ustar".as_bytes().to_list()
+    write_field_br(&mut block, 257, &magic, 5)
+    block[263] = 48 as u8
+    block[264] = 48 as u8
+    write_field_br(&mut block, 329, &zero_field, 8)
+    write_field_br(&mut block, 337, &zero_field, 8)
+    if prefix.len() > 0 {
+        let prefix_bytes = prefix.as_bytes().to_list()
+        write_field_br(&mut block, 345, &prefix_bytes, 155)
+    }
+    let mut j: usize = 148
+    while j < 156 {
+        block[j] = 32 as u8
+        j = j + 1
+    }
+    let mut sum: usize = 0
+    let mut bi: usize = 0
+    while bi < 512 {
+        sum = sum + block[bi] as usize
+        bi = bi + 1
+    }
+    let check_field = octal_field_br(sum, 7)
+    write_field_br(&mut block, 148, &check_field, 7)
+    block[155] = 32 as u8
+    block
+}
+
+fn write_tar_gz_br(entries: &List<TarEntryBr>, archive_path: str, epoch: usize) {
+    let mut tar = List<u8>.new()
+    for entry in entries.iter() {
+        let size: usize = if entry.is_dir { 0 } else { entry.data.len() }
+        let hdr = tar_header_br(entry.arcname.as_str(), entry.mode, size, epoch, entry.is_dir)
+        for b in hdr.iter() {
+            tar.push(b)
+        }
+        if !entry.is_dir {
+            for b in entry.data.iter() {
+                tar.push(b)
+            }
+            let mut pad = entry.data.len() % 512
+            if pad > 0 {
+                pad = 512 - pad
+                let mut pi: usize = 0
+                while pi < pad {
+                    tar.push(0 as u8)
+                    pi = pi + 1
+                }
+            }
+        }
+    }
+    let mut ti: usize = 0
+    while ti < 1024 {
+        tar.push(0 as u8)
+        ti = ti + 1
+    }
+    let gz = gzip.compress(tar.as_slice(), 9)
+    write_bytes(archive_path, gz.as_slice())
+}
+
+// ---- Tree walking & staging ---------------------------------------------------------------------
+
+fn walk_collect_br(
+    base_dir: str,
+    arc_prefix: str,
+    ignore_target_git: bool,
+    out_dirs: &mut List<String>,
+    out_files: &mut List<(String, String)>,
+) {
+    let entries = match fs.read_dir(base_dir) {
+        Result.Ok(e) => e,
+        Result.Err(_) => return,
+    }
+    let mut sorted = entries
+    sorted.sort()
+    for name in sorted.iter() {
+        if ignore_target_git && (name.as_str() == "target" || name.as_str() == ".git" || name.as_str() == "dist") {
+            continue
+        }
+        let full = join_path(base_dir, name.as_str())
+        let arc = format("{}/{}", arc_prefix, name)
+        if is_dir(full.as_str()) {
+            out_dirs.push(arc.clone())
+            walk_collect_br(full.as_str(), arc.as_str(), ignore_target_git, out_dirs, out_files)
+        } else if is_file(full.as_str()) {
+            out_files.push((arc, full))
+        }
+    }
+}
+
+fn ensure_parent_dirs_br(arc_path: str, seen_dirs: &mut Map<String, bool>) {
+    let mut parts = List<String>.new()
+    for p in arc_path.split("/") {
+        parts.push(p.to_string())
+    }
+    let mut cur = String.new()
+    let mut i: usize = 0
+    while i + 1 < parts.len() {
+        if cur.len() > 0 {
+            cur = format("{}/{}", cur, parts[i])
+        } else {
+            cur = parts[i].clone()
+        }
+        seen_dirs.insert(cur.clone(), true)
+        i = i + 1
+    }
+}
+
+fn build_entries_from_pairs_br(
+    root: str,
+    dir_list: &List<String>,
+    file_pairs: &List<(String, String, usize)>,
+): List<TarEntryBr> {
+    let mut dir_map = Map<String, bool>.new()
+    dir_map.insert(root.to_string(), true)
+    for d in dir_list.iter() {
+        dir_map.insert(d.clone(), true)
+    }
+    for pair in file_pairs.iter() {
+        ensure_parent_dirs_br(pair.0.as_str(), &mut dir_map)
+    }
+    let mut keys = List<String>.new()
+    let mut file_map = Map<String, usize>.new()
+    for k in dir_map.keys() {
+        keys.push((*k).clone())
+    }
+    let mut i: usize = 0
+    while i < file_pairs.len() {
+        keys.push(file_pairs[i].0.clone())
+        file_map.insert(file_pairs[i].0.clone(), i)
+        i = i + 1
+    }
+    keys.sort()
+    let mut entries = List<TarEntryBr>.new()
+    for k in keys.iter() {
+        match file_map.get(&k) {
+            Option.Some(idx_ref) => {
+                let idx = *idx_ref
+                let src = file_pairs[idx].1.as_str()
+                let mode = file_pairs[idx].2
+                entries.push(TarEntryBr {
+                    arcname: k.clone(),
+                    data: read_bytes(src),
+                    is_dir: false,
+                    mode: mode,
+                })
+            }
+            Option.None => { entries.push(TarEntryBr {
+                    arcname: k.clone(),
+                    data: List<u8>.new(),
+                    is_dir: true,
+                    mode: 493,
+                }) }
+        }
+    }
+    entries
+}
+
+fn package_component_br(
+    repo: str,
+    component: str,
+    out: str,
+    version: str,
+    target: str,
+    lsp: str,
+    epoch: usize,
+): String {
+    let root = format("carrot-{}-{}-{}", component, version, target)
+    let archive = format("{}/{}.tar.gz", out, root)
+    let mut dirs = List<String>.new()
+    let mut pairs = List<(String, String, usize)>.new()
+    if component == "lsp" {
+        let name = format("{}/carrot-lsp{}", root, exe_suffix_br(target))
+        pairs.push((name, lsp.to_string(), 493))
+    } else {
+        let mut sources = List<(String, String)>.new()
+        if component == "std-src" {
+            sources.push((format("{}/std/src", repo), format("{}/lib/std/src", root)))
+        } else if component == "docs" {
+            sources.push((format("{}/docs", repo), format("{}/share/doc/docs", root)))
+            sources.push((format("{}/spec", repo), format("{}/share/doc/spec", root)))
+        } else if component == "debuggers" {
+            sources.push((format("{}/debuggers", repo), format("{}/debuggers", root)))
+        }
+        for s in sources.iter() {
+            let mut raw_files = List<(String, String)>.new()
+            walk_collect_br(s.0.as_str(), s.1.as_str(), false, &mut dirs, &mut raw_files)
+            for rf in raw_files.iter() {
+                pairs.push((rf.0.clone(), rf.1.clone(), 420))
+            }
+        }
+    }
+    let entries = build_entries_from_pairs_br(root.as_str(), &dirs, &pairs)
+    write_tar_gz_br(&entries, archive.as_str(), epoch)
+    archive
+}
+
+fn package_binary_br(
+    repo: str,
+    binary: str,
+    out: str,
+    version: str,
+    target: str,
+    epoch: usize,
+    llvm_dll: str,
+    manager: str,
+    lsp: str,
+    components: bool,
+): String {
+    let root = format("carrot-{}-{}", version, target)
+    let name = format("{}.tar.gz", root)
+    let archive = format("{}/{}", out, name)
+    let _ = fs.create_dir_all(out)
+
+    let mut dirs = List<String>.from([format("{}/docs", root)])
+    let mut pairs = List<(String, String, usize)>.new()
+    pairs.push((format("{}/carrot{}", root, exe_suffix_br(target)), binary.to_string(), 493))
+    if manager.len() > 0 {
+        pairs.push((format("{}/carrot-toolchain{}", root, exe_suffix_br(target)), manager.to_string(), 493))
+    }
+    if llvm_dll.len() > 0 {
+        pairs.push((format("{}/LLVM-C.dll", root), llvm_dll.to_string(), 420))
+    }
+    pairs.push((format("{}/README.md", root), format("{}/README.md", repo), 420))
+    pairs.push((format("{}/docs/error-codes.md", root), format("{}/docs/error-codes.md", repo), 420))
+    pairs.push((format("{}/docs/lints.md", root), format("{}/docs/lints.md", repo), 420))
+
+    let mut pkg_files = List<(String, String)>.new()
+    walk_collect_br(
+        format("{}/packages", repo).as_str(),
+        format("{}/packages", root).as_str(),
+        true,
+        &mut dirs,
+        &mut pkg_files,
+    )
+    for pf in pkg_files.iter() {
+        pairs.push((pf.0.clone(), pf.1.clone(), 420))
+    }
+
+    let entries = build_entries_from_pairs_br(root.as_str(), &dirs, &pairs)
+    write_tar_gz_br(&entries, archive.as_str(), epoch)
+
+    if !is_file(archive.as_str()) {
+        die_br(format("the archive is empty: {}", archive).as_str())
+        return String.new()
+    }
+
+    let mut archives = List<String>.from([archive.clone()])
+    let mut selected = List<String>.new()
+    if components {
+        selected.push("debuggers".to_string())
+        selected.push("docs".to_string())
+        selected.push("std-src".to_string())
+    }
+    if lsp.len() > 0 {
+        selected.push("lsp".to_string())
+    }
+    selected.sort()
+    for comp in selected.iter() {
+        archives.push(package_component_br(repo, comp.as_str(), out, version, target, lsp, epoch))
+    }
+
+    let mut by_name = Map<String, String>.new()
+    let mut names = List<String>.new()
+    for a in archives.iter() {
+        let bn = base_name(a.as_str())
+        by_name.insert(bn.clone(), a.clone())
+        names.push(bn)
+    }
+    names.sort()
+
+    let mut sums_lines = String.new()
+    for bn in names.iter() {
+        let path = by_name.get(&bn).unwrap().as_str()
+        let digest = sha256_of_br(path)
+        let line = format("{}  {}\n", digest, bn)
+        write_text(format("{}/{}.sha256", out, bn).as_str(), line.as_str())
+        sums_lines = format("{}{}", sums_lines, line)
+        eprintln("archive: {}", path)
+        eprintln("sha256:  {}", digest)
+    }
+    write_text(format("{}/SHA256SUMS.{}", out, target).as_str(), sums_lines.as_str())
+    archive
+}
+
+fn find_llvm_dll_br(): String {
+    let prefix = env_var_br("LLVM_SYS_211_PREFIX")
+    if prefix.len() > 0 {
+        let candidate = format("{}/bin/LLVM-C.dll", prefix)
+        if is_file(candidate.as_str()) {
+            return candidate
+        }
+    }
+    which("LLVM-C.dll")
+}
+
+fn copy_tree_filtered_br(src: str, dst: str) {
+    let _ = fs.create_dir_all(dst)
+    let entries = match fs.read_dir(src) {
+        Result.Ok(e) => e,
+        Result.Err(_) => return,
+    }
+    for name in entries.iter() {
+        if name.as_str() == "target" || name.as_str() == "dist" || name.as_str() == ".git" {
+            continue
+        }
+        let s = join_path(src, name.as_str())
+        let d = join_path(dst, name.as_str())
+        if is_dir(s.as_str()) {
+            copy_tree_filtered_br(s.as_str(), d.as_str())
+        } else if is_file(s.as_str()) {
+            let data = read_bytes(s.as_str())
+            write_bytes(d.as_str(), data.as_slice())
+        }
+    }
+}
+
+/// Entry point for `carrot_test_driver build_release [options]`.
+fn build_release_main(raw_args: &List<String>): i32 {
+    let root = repo_root()
+    let mut target = String.new()
+    let mut version = String.new()
+    let mut channel = String.new()
+    let mut out = format("{}/dist", root)
+    let mut binary = String.new()
+    let mut llvm_dll = String.new()
+    let mut manager = String.new()
+    let mut lsp = String.new()
+    let mut components = false
+    let mut skip_smoke = false
+    let mut reproducible = false
+
+    let mut i: usize = 1
+    while i < raw_args.len() {
+        let arg = raw_args[i].as_str()
+        if arg == "--print-version" {
+            println("{}", manifest_version_br(root.as_str()))
+            return 0
+        }
+        if arg == "-h" || arg == "--help" {
+            println("{}", RELEASE_USAGE)
+            return 0
+        }
+        if arg == "--skip-smoke" {
+            skip_smoke = true
+            i = i + 1
+            continue
+        }
+        if arg == "--verify-reproducible" {
+            reproducible = true
+            i = i + 1
+            continue
+        }
+        if arg == "--components" {
+            components = true
+            i = i + 1
+            continue
+        }
+        if arg == "--target"
+            || arg == "--version"
+            || arg == "--channel"
+            || arg == "--out"
+            || arg == "--binary"
+            || arg == "--llvm-dll"
+            || arg == "--manager"
+            || arg == "--lsp" {
+            if i + 1 >= raw_args.len() {
+                die_br(format("{} needs a value", arg).as_str())
+                return 1
+            }
+            let val = raw_args[i + 1].clone()
+            if arg == "--target" {
+                target = val
+            } else if arg == "--version" {
+                version = val
+            } else if arg == "--channel" {
+                channel = val
+            } else if arg == "--out" {
+                out = val
+            } else if arg == "--binary" {
+                binary = val
+            } else if arg == "--llvm-dll" {
+                llvm_dll = val
+            } else if arg == "--manager" {
+                manager = val
+            } else if arg == "--lsp" {
+                lsp = val
+            }
+            i = i + 2
+            continue
+        }
+        die_br(format("unknown option: {} (try --help)", arg).as_str())
+        return 1
+    }
+
+    if target.len() == 0 {
+        target = host_target_br()
+    }
+    if target.len() == 0 {
+        die_br("cannot determine the host triple; pass --target")
+        return 1
+    }
+    if !is_supported_target_br(target.as_str()) {
+        die_br(format("unsupported release target: {} (see docs/releasing.md)", target).as_str())
+        return 1
+    }
+    if version.len() == 0 {
+        version = env_var_br("CARROT_VERSION")
+    }
+    if version.len() == 0 {
+        version = manifest_version_br(root.as_str())
+    }
+    if version.len() == 0 {
+        die_br("cannot read the workspace version from Cargo.toml; pass --version")
+        return 1
+    }
+    if channel.len() == 0 {
+        channel = env_var_br("CARROT_CHANNEL")
+    }
+    if channel.len() == 0 {
+        channel = "dev".to_string()
+    }
+    if channel.as_str() != "dev" && channel.as_str() != "nightly" && channel.as_str() != "stable" {
+        die_br(format("the channel must be dev, nightly, or stable, not: {}", channel).as_str())
+        return 1
+    }
+    if !is_valid_version_br(version.as_str()) {
+        die_br(format("not a MAJOR.MINOR.PATCH version: {}", version).as_str())
+        return 1
+    }
+    if reproducible && binary.len() > 0 {
+        die_br("--verify-reproducible builds the compiler; it cannot be combined with --binary")
+        return 1
+    }
+    if llvm_dll.len() > 0 && !target.ends_with("-pc-windows-msvc") {
+        die_br("--llvm-dll only applies to a Windows target")
+        return 1
+    }
+    if llvm_dll.len() > 0 && !is_file(llvm_dll.as_str()) {
+        die_br(format("--llvm-dll is not a file: {}", llvm_dll).as_str())
+        return 1
+    }
+    if binary.len() > 0 && !is_file(binary.as_str()) {
+        die_br(format("the binary is missing or not executable: {}", binary).as_str())
+        return 1
+    }
+    if (manager.len() > 0 || lsp.len() > 0 || components) && binary.len() == 0 {
+        die_br("--manager, --lsp, and --components apply to --binary; a build packages its own")
+        return 1
+    }
+    if manager.len() > 0 && !is_file(manager.as_str()) {
+        die_br(format("--manager is not a file: {}", manager).as_str())
+        return 1
+    }
+    if lsp.len() > 0 && !is_file(lsp.as_str()) {
+        die_br(format("--lsp is not a file: {}", lsp).as_str())
+        return 1
+    }
+
+    let mut commit = env_var_br("CARROT_COMMIT")
+    if commit.len() == 0 {
+        let resolved = run_command(
+            "git",
+            &List<String>.from(
+                ["-C".to_string(), root.clone(), "rev-parse".to_string(), "--short=12".to_string(), "HEAD".to_string()],
+            ),
+            "",
+            &List<String>.new(),
+            "",
+            60,
+        )
+        if resolved.code == Option.Some(0) {
+            commit = strip_cr(resolved.stdout.as_str()).trim().to_string()
+        }
+    }
+    if commit.len() == 0 {
+        commit = "unknown".to_string()
+    }
+
+    let mut epoch_text = env_var_br("SOURCE_DATE_EPOCH")
+    if epoch_text.len() == 0 {
+        let resolved = run_command(
+            "git",
+            &List<String>.from(
+                ["-C".to_string(), root.clone(), "log".to_string(), "-1".to_string(), "--format=%ct".to_string()],
+            ),
+            "",
+            &List<String>.new(),
+            "",
+            60,
+        )
+        if resolved.code == Option.Some(0) {
+            epoch_text = strip_cr(resolved.stdout.as_str()).trim().to_string()
+        }
+    }
+    if epoch_text.len() == 0 {
+        epoch_text = "315532800".to_string()
+    }
+    let epoch: usize = match parse_i64(epoch_text.as_str()) {
+        Option.Some(n) => {
+            if n < 0 {
+                0 as usize
+            } else {
+                n as usize
+            }
+        }
+        Option.None => 315532800 as usize,
+    }
+
+    if binary.len() > 0 {
+        if !check_binary_version_br(binary.as_str(), version.as_str(), channel.as_str(), target.as_str()) {
+            return 1
+        }
+        let packaged = package_binary_br(
+            root.as_str(),
+            binary.as_str(),
+            out.as_str(),
+            version.as_str(),
+            target.as_str(),
+            epoch,
+            llvm_dll.as_str(),
+            manager.as_str(),
+            lsp.as_str(),
+            components,
+        )
+        if packaged.len() == 0 {
+            return 1
+        }
+        return 0
+    }
+
+    if llvm_dll.len() == 0 && target.ends_with("-pc-windows-msvc") && !uses_static_llvm_br(target.as_str()) {
+        llvm_dll = find_llvm_dll_br()
+        if llvm_dll.len() == 0 {
+            die_br("LLVM-C.dll not found; set LLVM_SYS_211_PREFIX to the LLVM 21 install or pass --llvm-dll")
+            return 1
+        }
+    }
+
+    if reproducible {
+        let holder = temp_dir()
+        let work = holder.path().to_string()
+        let copy = format("{}/source", work)
+        copy_tree_filtered_br(root.as_str(), copy.as_str())
+        eprintln("reproducibility run 1")
+        let binary_a = build_binary_br(
+            root.as_str(),
+            format("{}/target-a", work).as_str(),
+            version.as_str(),
+            channel.as_str(),
+            target.as_str(),
+            commit.as_str(),
+            epoch_text.as_str(),
+        )
+        if binary_a.len() == 0 {
+            return 1
+        }
+        if !check_binary_version_br(binary_a.as_str(), version.as_str(), channel.as_str(), target.as_str()) {
+            return 1
+        }
+        if !skip_smoke && !smoke_test_br(binary_a.as_str(), work.as_str()) {
+            return 1
+        }
+        let (manager_a, lsp_a) = companions_br(binary_a.as_str(), target.as_str())
+        let archive_a = package_binary_br(
+            root.as_str(),
+            binary_a.as_str(),
+            format("{}/out-a", work).as_str(),
+            version.as_str(),
+            target.as_str(),
+            epoch,
+            llvm_dll.as_str(),
+            manager_a.as_str(),
+            lsp_a.as_str(),
+            true,
+        )
+        if archive_a.len() == 0 {
+            return 1
+        }
+
+        eprintln("reproducibility run 2 (different checkout path)")
+        let binary_b = build_binary_br(
+            copy.as_str(),
+            format("{}/target-b", work).as_str(),
+            version.as_str(),
+            channel.as_str(),
+            target.as_str(),
+            commit.as_str(),
+            epoch_text.as_str(),
+        )
+        if binary_b.len() == 0 {
+            return 1
+        }
+        if !check_binary_version_br(binary_b.as_str(), version.as_str(), channel.as_str(), target.as_str()) {
+            return 1
+        }
+        if !skip_smoke && !smoke_test_br(binary_b.as_str(), work.as_str()) {
+            return 1
+        }
+        let (manager_b, lsp_b) = companions_br(binary_b.as_str(), target.as_str())
+        let archive_b = package_binary_br(
+            copy.as_str(),
+            binary_b.as_str(),
+            format("{}/out-b", work).as_str(),
+            version.as_str(),
+            target.as_str(),
+            epoch,
+            llvm_dll.as_str(),
+            manager_b.as_str(),
+            lsp_b.as_str(),
+            true,
+        )
+        if archive_b.len() == 0 {
+            return 1
+        }
+
+        let hash_a = sha256_of_br(archive_a.as_str())
+        let hash_b = sha256_of_br(archive_b.as_str())
+        if hash_a.as_str() != hash_b.as_str() {
+            die_br(format("archives differ: {} ({}) vs {} ({})", hash_a, archive_a, hash_b, archive_b).as_str())
+            return 1
+        }
+        println("reproducible: {}", hash_a)
+        return 0
+    }
+
+    let native = host_target_br()
+    if target.as_str() != native.as_str() {
+        die_br(
+            format(
+                "--target {} is not the host triple ({}); release jobs use a native runner per target",
+                target,
+                native,
+            ).as_str(),
+        )
+        return 1
+    }
+    let mut target_dir = env_var_br("CARGO_TARGET_DIR")
+    if target_dir.len() == 0 {
+        target_dir = format("{}/target", root)
+    }
+    let binary_built = build_binary_br(
+        root.as_str(),
+        target_dir.as_str(),
+        version.as_str(),
+        channel.as_str(),
+        target.as_str(),
+        commit.as_str(),
+        epoch_text.as_str(),
+    )
+    if binary_built.len() == 0 {
+        return 1
+    }
+    if !check_binary_version_br(binary_built.as_str(), version.as_str(), channel.as_str(), target.as_str()) {
+        return 1
+    }
+    let (mgr, lsp_built) = companions_br(binary_built.as_str(), target.as_str())
+    if !skip_smoke {
+        let holder = temp_dir()
+        let work = holder.path().to_string()
+        if !smoke_test_br(binary_built.as_str(), work.as_str()) {
+            return 1
+        }
+        if !smoke_test_manager_br(mgr.as_str()) {
+            return 1
+        }
+    }
+    let packaged = package_binary_br(
+        root.as_str(),
+        binary_built.as_str(),
+        out.as_str(),
+        version.as_str(),
+        target.as_str(),
+        epoch,
+        llvm_dll.as_str(),
+        mgr.as_str(),
+        lsp_built.as_str(),
+        true,
+    )
+    if packaged.len() == 0 {
+        return 1
+    }
+    0
+}
