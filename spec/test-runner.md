@@ -4,7 +4,7 @@ This file is the behavior of `carrot test`: the `test` items of a package, their
 the code blocks in its doc comments. The syntax is in
 [`grammar.md`](grammar.md) (`TestItem`); see the [README command overview](../README.md#everyday-commands).
 The black-box checks are in
-[`carrot_test_driver check_test_runner`](../carrot_test_driver check_test_runner) with the conformance tests in
+`carrot_test_driver check_test_runner` with the conformance tests in
 [`tests/m10_test_runner`](../tests/m10_test_runner).
 
 The runner builds the selected packages in test mode, into a cached binary under

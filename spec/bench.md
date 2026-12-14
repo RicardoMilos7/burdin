@@ -3,7 +3,7 @@
 This file is the behavior of `carrot bench`, of the `bench` items it measures, and of the `black_box` hint
 (`spec/grammar.md`, `BenchItem`; `spec/stdlib.md`, "The optimizer barrier"). See the
 [README command overview](../README.md#everyday-commands). The black-box checks are in
-[`carrot_test_driver check_bench`](../carrot_test_driver check_bench) with the conformance tests in [`tests/s3_bench`](../tests/s3_bench)
+`carrot_test_driver check_bench` with the conformance tests in [`tests/s3_bench`](../tests/s3_bench)
 and the Rust unit tests in `crates/carrot_driver/src/bench_runner.rs`.
 
 ## Bench items

@@ -111,5 +111,5 @@ pinning, the [dashboard fixture](../tests/tui/dashboard.txt), exact ANSI changes
 and redirected-stream errors. Unix pseudo-terminals additionally check raw
 mode, resize, input, task messages, timer ticks, inline output and restoration.
 
-The integration suite invokes [panic cleanup](../carrot_test_driver check_tui_panic) and
-[native operations](../carrot_test_driver check_tui_operations) on supported hosts.
+The integration suite invokes [panic cleanup](../tests/driver/src/checks48.ct) and
+[native operations](../tests/driver/src/checks48.ct) on supported hosts.

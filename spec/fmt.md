@@ -3,7 +3,7 @@
 This file is the behavior of `carrot fmt` (stage 3, issues #229, #460, #461, #462, #463, #659, #660). The formatter is
 opinionated and has **no options**: one style, so every Carrot program looks the same. The syntax it reads is in
 [`grammar.md`](grammar.md). See the [README command overview](../README.md#everyday-commands). The black-box
-checks are in [`carrot_test_driver check_fmt`](../carrot_test_driver check_fmt) with the fixtures in [`tests/fmt/`](../tests/fmt), and the
+checks are in `carrot_test_driver check_fmt` with the fixtures in [`tests/fmt/`](../tests/fmt), and the
 unit and corpus tests are in [`crates/carrot_fmt`](../crates/carrot_fmt).
 
 The formatter lives in its own crate, `carrot_fmt`, which depends only on `carrot_diag` and `carrot_syntax`. It reads

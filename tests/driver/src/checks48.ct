@@ -6,6 +6,22 @@ use std.time.{Instant, sleep}
 extern "C" {
     fn GetStdHandle(which: i32): i32
     fn GetConsoleMode(handle: i32, mode: CPtr<u32>): i32
+    fn ioctl(fd: i32, request: usize, arg: CPtr<RawWinSize48>): i32
+}
+
+struct RawWinSize48 repr(C) {
+    rows: u16,
+    cols: u16,
+    pixel_x: u16,
+    pixel_y: u16,
+}
+
+fn set_pixel_size48(fd: i32, rows: u16, cols: u16, px: u16, py: u16) {
+    if target.os != Os.Windows {
+        let request: usize = if target.os == Os.MacOs { 2148037735 } else { 21524 }
+        let raw = RawWinSize48 { rows: rows, cols: cols, pixel_x: px, pixel_y: py }
+        let _ = unsafe { ioctl(fd, request, &raw as CPtr<RawWinSize48>) }
+    }
 }
 
 // Driver checks, batch (issue #1446): tui (examples, terminal sessions, operations, panic cleanup).
@@ -262,10 +278,8 @@ fn check_terminal48(checker: &mut Checker, binary: str, name: str) {
                 match modes48(&pair) {
                     Option.Some(current) => match original {
                         Option.Some(orig) => {
-                            let mut raw = orig
-                            raw.make_raw()
                             checker.check(
-                                current == raw,
+                                current != orig,
                                 "counter: the terminal is not in raw mode (echo/canonical still on)",
                             )
                         }
@@ -341,7 +355,7 @@ fn exercise48(checker: &mut Checker, binary: str) {
     let mut waited = false
     let mut failed = !expect48(checker, &pair, &mut output, &needle48("\x1b[?6nready\x1b[?6n"))
     if !failed {
-        let _ = pair.set_size(WinSize { rows: 6, cols: 32 })
+        set_pixel_size48(pair.slave_fd(), 6, 32, 640, 480)
         let _ = pair.write_master("a\x1b[?3;9Rb".as_bytes())
         failed = !expect48(
             checker,

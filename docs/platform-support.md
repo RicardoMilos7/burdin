@@ -8,7 +8,7 @@ this page describes how far that evidence reaches.
 The page is checked in CI. `carrot_test_driver check_platform_support` requires the support matrix to match the jobs in
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml), every test named below to exist, every script it names to
 be a CI step, its checked example to compile and print the documented output, and binary-safe standard output and
-file I/O to hold byte-for-byte on the running platform. [`carrot_test_driver check_docs`](../carrot_test_driver check_docs) checks the
+file I/O to hold byte-for-byte on the running platform. `carrot_test_driver check_docs` checks the
 links. When a platform, a check, or a gap changes, update this page in the same change.
 
 ## Support matrix
