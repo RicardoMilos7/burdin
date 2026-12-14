@@ -574,6 +574,93 @@ fn check_uuid(_args: &List<String>): i32 {
     checker_finish_counted(&checker, "uuid")
 }
 
+/// `check_url` (issue #547): the package tests and doc tests, a built program with `use url`, and the
+/// Web Platform Tests cases in `tests/url/urltestdata.json`.
+fn check_url(_args: &List<String>): i32 {
+    let program: str = embed("programs/url.txt")
+    let root = repo_root()
+    let fixture_path = format("{}/tests/url/urltestdata.json", root)
+    let mut checker = Checker.new()
+    let carrot = carrot_or_exit(root.as_str())
+    let envs = packages_env(root.as_str())
+    test_package_paren(&mut checker, carrot.as_str(), root.as_str(), "url", &envs)
+    let doc_args = List<String>.from(["test".to_string(), "--doc".to_string(), format("{}/packages/url", root)])
+    let doc = run_command(carrot.as_str(), &doc_args, root.as_str(), &envs, "", 1800)
+    checker.check(
+        doc.code == Option.Some(0),
+        format(
+            "carrot test --doc packages/url failed:\n{}{}",
+            strip_cr(doc.stdout.as_str()),
+            strip_cr(doc.stderr.as_str()),
+        ).as_str(),
+    )
+    let work = temp_dir()
+    let app = format("{}/app", work.path())
+    let binary = build_app(
+        &mut checker,
+        carrot.as_str(),
+        root.as_str(),
+        app.as_str(),
+        "app",
+        program,
+        "app",
+        "carrot build with `use url` failed",
+        &envs,
+    )
+    if binary.len() == 0 {
+        return checker_finish_counted(&checker, "url")
+    }
+    let lock_path = format("{}/carrot.lock", app)
+    checker.check(is_file(lock_path.as_str()), "carrot.lock was not written")
+    if is_file(lock_path.as_str()) {
+        let lock_text = read_text(lock_path.as_str())
+        checker.check(lock_text.contains("name = \"url\""), "carrot.lock missing `name = \"url\"`")
+        checker.check(lock_text.contains("source = \"official\""), "carrot.lock missing `source = \"official\"`")
+    }
+    checker.check(is_file(fixture_path.as_str()), "tests/url/urltestdata.json is missing")
+    let no_envs = List<String>.new()
+    let proc = run_bin(binary.as_str(), &List<String>.from([fixture_path]), root.as_str(), &no_envs)
+    checker.check(
+        proc.code == Option.Some(0),
+        format(
+            "the urltestdata program failed:\n{}{}",
+            strip_cr(proc.stdout.as_str()),
+            strip_cr(proc.stderr.as_str()),
+        ).as_str(),
+    )
+    let mut fail_lines: i64 = 0
+    let mut saw_summary = false
+    let mut cases_ok = false
+    for line in text_lines(proc.stdout.as_str()).iter() {
+        if line.starts_with("FAIL ") {
+            fail_lines = fail_lines + 1
+        }
+        if line.starts_with("cases=") {
+            saw_summary = true
+            match line.find(' ') {
+                Option.Some(sp) => {
+                    let count_text = line.get(6, sp).unwrap().to_string()
+                    match u64.parse(count_text.as_str()) {
+                        Result.Ok(n) => { cases_ok = n >= 900 }
+                        Result.Err(e) => {
+                            let _ = e
+                        }
+                    }
+                }
+                Option.None => {}
+            }
+            checker.check(
+                line.ends_with("failures=0"),
+                format("urltestdata summary reports failures: {}", line).as_str(),
+            )
+        }
+    }
+    checker.check(fail_lines == 0, format("urltestdata reported {} failing cases", fail_lines).as_str())
+    checker.check(saw_summary, "the urltestdata program printed no cases= summary")
+    checker.check(cases_ok, "urltestdata has fewer than 900 cases (the fixture is truncated)")
+    checker_finish_counted(&checker, "url")
+}
+
 fn fixture_rows(checker: &mut Checker, path: str, name: str): List<List<String>> {
     let mut rows = List<List<String>>.new()
     let all_lines = text_lines(read_text(path).as_str())

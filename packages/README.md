@@ -55,6 +55,9 @@ Official packages today:
   `packages/images/README.md`).
 - `websocket` — RFC 6455 WebSocket handshake and frame protocol on top of `http`, `crypto`, and tasks, with ping/pong
   and close handling (issue #263; `packages/websocket/README.md`).
+- `url` — WHATWG URL parsing and serializing: the full state machine with IDNA/punycode, IPv4/IPv6, and opaque
+  hosts, relative resolution, typed component accessors and setters, and `application/x-www-form-urlencoded`
+  parsing (issue #547; `packages/url/README.md`, `spec/url.md`).
 - `bincode` — compact, fast, non-self-describing binary serialization (varint and fixed-width integers, endianness,
   safety limits, and trailing optional fields) on the serialization framework (issue #540; `packages/bincode/README.md`).
 - `msgpack` — MessagePack reader and writer on the serialization framework: all MessagePack types including `ext` and

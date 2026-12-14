@@ -1,0 +1,386 @@
+// The `application/x-www-form-urlencoded` format and its URLSearchParams-style list (issue #547;
+// spec/url.md, URL9). Parsing and serialization follow section 5 of the URL Standard over UTF-8 bytes.
+
+/// The value of a hexadecimal digit byte, or `None`.
+fn __hex_digit(b: u8): Option<u8> {
+    if b >= 48 && b <= 57 {
+        Option.Some(b - 48)
+    } else if b >= 65 && b <= 70 {
+        Option.Some(b - 55)
+    } else if b >= 97 && b <= 102 {
+        Option.Some(b - 87)
+    } else {
+        Option.None
+    }
+}
+
+/// Percent-decodes bytes the lenient way a form parser does: `%XX` becomes its byte, and a `%` not
+/// followed by two hex digits stays as it is.
+fn __form_percent_decode(data: [u8]): List<u8> {
+    let mut out = List<u8>.new()
+    let mut i: usize = 0
+    while i < data.len() {
+        let b = data[i]
+        if b == 37 && i + 2 < data.len() {
+            match (__hex_digit(data[i + 1]), __hex_digit(data[i + 2])) {
+                (Option.Some(hi), Option.Some(lo)) => {
+                    out.push(hi * 16 + lo)
+                    i = i + 3
+                    continue
+                }
+                else => {}
+            }
+        }
+        out.push(b)
+        i = i + 1
+    }
+    out
+}
+
+/// One form field (a name or a value) as text: `+` became a space before percent-decoding, and the
+/// decoded bytes are UTF-8-decoded without BOM (invalid bytes become U+FFFD).
+fn __form_field(data: &List<u8>): String {
+    let mut replaced = List<u8>.new()
+    for b in data.iter() {
+        replaced.push(if b == 43 { 32 } else { b })
+    }
+    let decoded = __form_percent_decode(replaced.as_slice())
+    let bytes = if decoded.len() >= 3 && decoded[0] == 239 && decoded[1] == 187 && decoded[2] == 191 {
+        decoded[3..decoded.len()]
+    } else {
+        decoded.as_slice()
+    }
+    String.from_utf8_lossy(bytes)
+}
+
+/// Parses an `application/x-www-form-urlencoded` string into name-value pairs, in order: fields split on
+/// `&`, each field splits on its first `=`, a missing `=` means an empty value, and empty fields (from a
+/// leading, trailing, or doubled `&`) are skipped.
+///
+/// ```
+/// # use url
+/// assert_eq(url.parse_form("a=1&b=two+words&=x&").len(), 3)
+/// assert_eq(url.parse_form("a=1")[0].1.as_str(), "1")
+/// ```
+fn parse_form(text: str): List<(String, String)> {
+    let mut out = List<(String, String)>.new()
+    let bytes = text.as_bytes().to_list()
+    let mut start: usize = 0
+    let mut i: usize = 0
+    while i <= bytes.len() {
+        if i == bytes.len() || bytes[i] == 38 {
+            if i > start {
+                let field = bytes[start..i].to_list()
+                let mut eq: i64 = -1
+                let mut j: usize = 0
+                while j < field.len() {
+                    if field[j] == 61 {
+                        eq = j as i64
+                        break
+                    }
+                    j = j + 1
+                }
+                if eq >= 0 {
+                    let at = eq as usize
+                    let name = __form_field(&field[0..at].to_list())
+                    let value = __form_field(&field[at + 1..field.len()].to_list())
+                    out.push((name, value))
+                } else {
+                    out.push((__form_field(&field), String.new()))
+                }
+            }
+            start = i + 1
+        }
+        i = i + 1
+    }
+    out
+}
+
+/// Serializes name-value pairs as `application/x-www-form-urlencoded`: each name and value is
+/// percent-encoded with the form set (space as `+`), joined as `name=value` with `&`.
+///
+/// ```
+/// # use url
+/// let pairs = [("a b".to_string(), "1&2".to_string())].to_list()
+/// assert_eq(url.serialize_form(&pairs).as_str(), "a+b=1%262")
+/// ```
+fn serialize_form(pairs: &List<(String, String)>): String {
+    let mut out = String.new()
+    for (name, value) in pairs.iter() {
+        if out.len() > 0 {
+            out.push('&')
+        }
+        out.push_str(form_encode(name.as_str()).as_str())
+        out.push('=')
+        out.push_str(form_encode(value.as_str()).as_str())
+    }
+    out
+}
+
+/// An ordered list of query name-value pairs, as `URLSearchParams` holds them. A `SearchParams` is a
+/// snapshot: `Url.query_pairs` reads a URL's pairs, and `Url.set_search_params` writes them back.
+///
+/// ```
+/// # use url
+/// let mut params = url.SearchParams.parse("?a=1&a=2&b=x")
+/// assert_eq(params.get("a"), Option.Some("1".to_string()))
+/// params.set("a", "9")
+/// assert_eq(params.to_string().as_str(), "a=9&b=x")
+/// ```
+struct SearchParams : Clone, Eq, Debug {
+    priv pairs: List<(String, String)>,
+}
+
+SearchParams {
+    /// An empty parameter list.
+    ///
+    /// ```
+    /// # use url
+    /// assert_eq(url.SearchParams.new().size(), 0)
+    /// ```
+    fn new(): SearchParams {
+        SearchParams { pairs: List<(String, String)>.new() }
+    }
+
+    /// Parses a form string (a leading `?` is removed first, as the `URLSearchParams` constructor does).
+    ///
+    /// ```
+    /// # use url
+    /// let params = url.SearchParams.parse("?flag&x=1")
+    /// assert_eq(params.get("flag"), Option.Some("".to_string()))
+    /// assert_eq(params.size(), 2)
+    /// ```
+    fn parse(text: str): SearchParams {
+        let body = if text.starts_with("?") { text.get(1, text.len()).unwrap() } else { text }
+        SearchParams { pairs: parse_form(body) }
+    }
+
+    /// A parameter list from pairs, in order.
+    ///
+    /// ```
+    /// # use url
+    /// let params = url.SearchParams.from_pairs([("a".to_string(), "1".to_string())].to_list())
+    /// assert_eq(params.get("a"), Option.Some("1".to_string()))
+    /// ```
+    fn from_pairs(pairs: List<(String, String)>): SearchParams {
+        SearchParams { pairs: pairs }
+    }
+
+    /// The pairs, in order.
+    ///
+    /// ```
+    /// # use url
+    /// let params = url.SearchParams.parse("a=1&b=2")
+    /// assert_eq(params.pairs().len(), 2)
+    /// assert_eq(params.pairs()[1].0.as_str(), "b")
+    /// ```
+    fn pairs(&self): List<(String, String)> {
+        self.pairs.clone()
+    }
+
+    /// How many pairs there are.
+    ///
+    /// ```
+    /// # use url
+    /// assert_eq(url.SearchParams.parse("a=1&b=2").size(), 2)
+    /// ```
+    fn size(&self): usize {
+        self.pairs.len()
+    }
+
+    /// Whether there are no pairs.
+    ///
+    /// ```
+    /// # use url
+    /// assert(url.SearchParams.new().is_empty())
+    /// assert(!url.SearchParams.parse("a=1").is_empty())
+    /// ```
+    fn is_empty(&self): bool {
+        self.pairs.len() == 0
+    }
+
+    /// The value of the first pair named `name`, or `None`.
+    ///
+    /// ```
+    /// # use url
+    /// let params = url.SearchParams.parse("a=1&a=2")
+    /// assert_eq(params.get("a"), Option.Some("1".to_string()))
+    /// assert_eq(params.get("b"), Option.None)
+    /// ```
+    fn get(&self, name: str): Option<String> {
+        for (k, v) in self.pairs.iter() {
+            if k.as_str() == name {
+                return Option.Some(v.clone())
+            }
+        }
+        Option.None
+    }
+
+    /// The values of every pair named `name`, in order.
+    ///
+    /// ```
+    /// # use url
+    /// let params = url.SearchParams.parse("a=1&b=2&a=3")
+    /// assert_eq(params.get_all("a"), ["1".to_string(), "3".to_string()].to_list())
+    /// ```
+    fn get_all(&self, name: str): List<String> {
+        let mut out = List<String>.new()
+        for (k, v) in self.pairs.iter() {
+            if k.as_str() == name {
+                out.push(v.clone())
+            }
+        }
+        out
+    }
+
+    /// Whether a pair named `name` is present.
+    ///
+    /// ```
+    /// # use url
+    /// let params = url.SearchParams.parse("a=1")
+    /// assert(params.has("a"))
+    /// assert(!params.has("b"))
+    /// ```
+    fn has(&self, name: str): bool {
+        self.get(name).is_some()
+    }
+
+    /// Whether a pair (`name`, `value`) is present.
+    ///
+    /// ```
+    /// # use url
+    /// let params = url.SearchParams.parse("a=1&a=2")
+    /// assert(params.has_value("a", "2"))
+    /// assert(!params.has_value("a", "3"))
+    /// ```
+    fn has_value(&self, name: str, value: str): bool {
+        for (k, v) in self.pairs.iter() {
+            if k.as_str() == name && v.as_str() == value {
+                return true
+            }
+        }
+        false
+    }
+
+    /// Appends (`name`, `value`) at the end.
+    ///
+    /// ```
+    /// # use url
+    /// let mut params = url.SearchParams.parse("a=1")
+    /// params.append("a", "2")
+    /// assert_eq(params.get_all("a").len(), 2)
+    /// ```
+    fn append(&mut self, name: str, value: str) {
+        self.pairs.push((name.to_string(), value.to_string()))
+    }
+
+    /// Sets the first pair named `name` to `value` and removes the others; appends when there is none.
+    ///
+    /// ```
+    /// # use url
+    /// let mut params = url.SearchParams.parse("a=1&a=2")
+    /// params.set("a", "9")
+    /// params.set("b", "3")
+    /// assert_eq(params.to_string().as_str(), "a=9&b=3")
+    /// ```
+    fn set(&mut self, name: str, value: str) {
+        let mut done = false
+        let mut out = List<(String, String)>.new()
+        for (k, v) in self.pairs.iter() {
+            if k.as_str() == name {
+                if !done {
+                    out.push((name.to_string(), value.to_string()))
+                    done = true
+                }
+            } else {
+                out.push((k.clone(), v.clone()))
+            }
+        }
+        if !done {
+            out.push((name.to_string(), value.to_string()))
+        }
+        self.pairs = out
+    }
+
+    /// Removes every pair named `name`. Reports whether any was removed.
+    ///
+    /// ```
+    /// # use url
+    /// let mut params = url.SearchParams.parse("a=1&b=2")
+    /// assert(params.delete("a"))
+    /// assert(!params.delete("a"))
+    /// assert_eq(params.to_string().as_str(), "b=2")
+    /// ```
+    fn delete(&mut self, name: str): bool {
+        let before = self.pairs.len()
+        let mut out = List<(String, String)>.new()
+        for (k, v) in self.pairs.iter() {
+            if k.as_str() != name {
+                out.push((k.clone(), v.clone()))
+            }
+        }
+        self.pairs = out
+        self.pairs.len() < before
+    }
+
+    /// Removes every pair (`name`, `value`). Reports whether any was removed.
+    ///
+    /// ```
+    /// # use url
+    /// let mut params = url.SearchParams.parse("a=1&a=2")
+    /// assert(params.delete_value("a", "2"))
+    /// assert_eq(params.get_all("a"), ["1".to_string()].to_list())
+    /// ```
+    fn delete_value(&mut self, name: str, value: str): bool {
+        let before = self.pairs.len()
+        let mut out = List<(String, String)>.new()
+        for (k, v) in self.pairs.iter() {
+            if !(k.as_str() == name && v.as_str() == value) {
+                out.push((k.clone(), v.clone()))
+            }
+        }
+        self.pairs = out
+        self.pairs.len() < before
+    }
+
+    /// Sorts the pairs by name, keeping the order of pairs with the same name (a stable sort).
+    ///
+    /// ```
+    /// # use url
+    /// let mut params = url.SearchParams.parse("b=1&a=x&a=y")
+    /// params.sort()
+    /// assert_eq(params.to_string().as_str(), "a=x&a=y&b=1")
+    /// ```
+    fn sort(&mut self) {
+        // Insertion sort: stable, and parameter lists are short.
+        let mut i: usize = 1
+        while i < self.pairs.len() {
+            let item = self.pairs[i].clone()
+            let mut j = i
+            while j > 0 && self.pairs[j - 1].0.cmp(&item.0) == Ordering.Greater {
+                let prev = self.pairs[j - 1].clone()
+                self.pairs[j] = prev
+                j = j - 1
+            }
+            self.pairs[j] = item
+            i = i + 1
+        }
+    }
+
+    /// The pairs serialized as `application/x-www-form-urlencoded`.
+    ///
+    /// ```
+    /// # use url
+    /// assert_eq(url.SearchParams.parse("a=hello+world").to_string().as_str(), "a=hello+world")
+    /// ```
+    fn to_string(&self): String {
+        serialize_form(&self.pairs)
+    }
+}
+
+SearchParams : Display {
+    /// Writes the serialized form.
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad_plain(serialize_form(&self.pairs).as_str())
+    }
+}

@@ -1,0 +1,286 @@
+// IDNA mapping and normalization tables (issue #547; spec/url.md, URL8).
+//
+// The mapping comes from Unicode's IdnaMappingTable.txt 15.1.0, processed for the non-transitional,
+// no-STD3 profile the URL Standard uses: `mapped` and `disallowed_STD3_mapped` entries become mappings,
+// `ignored` entries drop their code points, `disallowed` entries fail, and `valid`, `deviation` (U+00DF,
+// U+03C2, U+200C..U+200D), and `disallowed_STD3_valid` entries keep their code points. The tables are
+// binary files in `tables/`, in the style of the `charset` package:
+//
+// - `idna_seq.bin`: 16-byte records (start, end, delta, status) for mapping ranges whose output is the
+//   input plus a constant delta (one output code point per input code point).
+// - `idna_irr.bin`: 16-byte records (start, end, blob offset, output length, status) for ranges that map
+//   as a whole to one output sequence (possibly empty, for `ignored`); the output code points are in
+//   `idna_blob.bin` as little-endian `u32`s.
+// - `idna_dis.bin`: 8-byte records (start, end) for the merged `disallowed` ranges.
+// - `nfc_pairs.bin`: 12-byte records (base, mark, composed) for canonical compositions of length two,
+//   used by the NFC step (Hangul syllables are composed algorithmically).
+// - `marks.bin`: 8-byte records (start, end) for general-category Mn, Me, and Mc ranges (combining marks).
+
+/// How the IDNA mapping table treats one code point. The mapping is what makes
+/// `domain_to_ascii("Ｇｏ.com")` come out as `go.com`.
+///
+/// ```
+/// # use url
+/// assert_eq(url.domain_to_ascii("Ｇｏ.com").unwrap().as_str(), "go.com")
+/// ```
+enum IdnaMapped : Clone, Debug {
+    /// Keep it as it is.
+    Keep,
+    /// Drop it (an `ignored` entry).
+    Drop,
+    /// Fail: the code point is `disallowed`.
+    Disallowed,
+    /// Replace it with these code points.
+    Mapped(List<u32>),
+}
+
+fn __read_u32(data: [u8], offset: usize): u32 {
+    let b0 = data[offset] as u32
+    let b1 = data[offset + 1] as u32
+    let b2 = data[offset + 2] as u32
+    let b3 = data[offset + 3] as u32
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+fn __seq_data(): [u8] {
+    embed("tables/idna_seq.bin")
+}
+
+fn __irr_data(): [u8] {
+    embed("tables/idna_irr.bin")
+}
+
+fn __blob_data(): [u8] {
+    embed("tables/idna_blob.bin")
+}
+
+fn __dis_data(): [u8] {
+    embed("tables/idna_dis.bin")
+}
+
+fn __nfc_data(): [u8] {
+    embed("tables/nfc_pairs.bin")
+}
+
+fn __marks_data(): [u8] {
+    embed("tables/marks.bin")
+}
+
+/// The index of the record whose range may contain `cp`, or -1. Records are `record` bytes each, sorted by
+/// their start, and the start and end sit at `start_at` and `end_at` within a record.
+fn __find_range(data: [u8], record: usize, start_at: usize, cp: u32): i64 {
+    let count = (data.len() / record) as i64
+    let mut lo: i64 = 0
+    let mut hi: i64 = count - 1
+    let mut found: i64 = -1
+    while lo <= hi {
+        let mid = (lo + hi) / 2
+        let start = __read_u32(data, (mid as usize) * record + start_at)
+        if cp < start {
+            hi = mid - 1
+        } else {
+            found = mid
+            lo = mid + 1
+        }
+    }
+    found
+}
+
+/// Whether `cp` falls in record `index` of a range table.
+fn __in_range(data: [u8], record: usize, start_at: usize, end_at: usize, index: i64, cp: u32): bool {
+    if index < 0 {
+        return false
+    }
+    let base = (index as usize) * record
+    let start = __read_u32(data, base + start_at)
+    let end = __read_u32(data, base + end_at)
+    cp >= start && cp <= end
+}
+
+/// The mapping-table treatment of `cp` (see the file header for the profile).
+fn __idna_lookup(cp: u32): IdnaMapped {
+    let dis = __dis_data()
+    let at = __find_range(dis, 8, 0, cp)
+    if __in_range(dis, 8, 0, 4, at, cp) {
+        return IdnaMapped.Disallowed
+    }
+    let seq = __seq_data()
+    let at = __find_range(seq, 16, 0, cp)
+    if __in_range(seq, 16, 0, 4, at, cp) {
+        let base = (at as usize) * 16
+        let delta = __read_u32(seq, base + 8) as i32
+        return IdnaMapped.Mapped([(cp as i32 + delta) as u32].to_list())
+    }
+    let irr = __irr_data()
+    let at = __find_range(irr, 16, 0, cp)
+    if __in_range(irr, 16, 0, 4, at, cp) {
+        let base = (at as usize) * 16
+        let offset = __read_u32(irr, base + 8) as usize
+        let count = irr[base + 12] as usize
+        let status = irr[base + 13]
+        if status == 3 {
+            return IdnaMapped.Drop
+        }
+        let blob = __blob_data()
+        let mut out = List<u32>.new()
+        let mut k: usize = 0
+        while k < count {
+            out.push(__read_u32(blob, (offset + k) * 4))
+            k = k + 1
+        }
+        return IdnaMapped.Mapped(out)
+    }
+    IdnaMapped.Keep
+}
+
+/// Whether `cp` is a combining mark (general category Mn, Me, or Mc).
+fn __is_mark(cp: u32): bool {
+    let data = __marks_data()
+    let at = __find_range(data, 8, 0, cp)
+    __in_range(data, 8, 0, 4, at, cp)
+}
+
+/// The code points with canonical combining class 9 (virama). UTS46's CheckJoiners rule for U+200D looks
+/// for one of these before it.
+fn __is_virama(cp: u32): bool {
+    cp == 0x094D
+        || cp == 0x09CD
+        || cp == 0x0A4D
+        || cp == 0x0ACD
+        || cp == 0x0B4D
+        || cp == 0x0BCD
+        || cp == 0x0C4D
+        || cp == 0x0CCD
+        || cp == 0x0D3B
+        || cp == 0x0D3C
+        || cp == 0x0D4D
+        || cp == 0x0DCA
+        || cp == 0x0E3A
+        || cp == 0x0EBA
+        || cp == 0x0F84
+        || cp == 0x1039
+        || cp == 0x103A
+        || cp == 0x1714
+        || cp == 0x1715
+        || cp == 0x1734
+        || cp == 0x17D2
+        || cp == 0x1A60
+        || cp == 0x1B44
+        || cp == 0x1BAA
+        || cp == 0x1BAB
+        || cp == 0x1BF2
+        || cp == 0x1BF3
+        || cp == 0x2D7F
+        || cp == 0xA806
+        || cp == 0xA82C
+        || cp == 0xA8C4
+        || cp == 0xA953
+        || cp == 0xA9C0
+        || cp == 0xAAF6
+        || cp == 0xABED
+        || cp == 0x10A3F
+        || cp == 0x11046
+        || cp == 0x11070
+        || cp == 0x1107F
+        || cp == 0x110B9
+        || cp == 0x11133
+        || cp == 0x11134
+        || cp == 0x111C0
+        || cp == 0x11235
+        || cp == 0x112EA
+        || cp == 0x1134D
+        || cp == 0x113CE
+        || cp == 0x113CF
+        || cp == 0x113D0
+        || cp == 0x11442
+        || cp == 0x114C2
+        || cp == 0x115BF
+        || cp == 0x1163F
+        || cp == 0x116B6
+        || cp == 0x1172B
+        || cp == 0x11839
+        || cp == 0x1193D
+        || cp == 0x1193E
+        || cp == 0x119E0
+        || cp == 0x11A34
+        || cp == 0x11A47
+        || cp == 0x11A99
+        || cp == 0x11C3F
+        || cp == 0x11D44
+        || cp == 0x11D45
+        || cp == 0x11D97
+        || cp == 0x11F41
+        || cp == 0x11F42
+        || cp == 0x1612F
+}
+
+/// The composed code point for (`base`, `mark`), or `None`.
+fn __nfc_pair(base: u32, mark: u32): Option<u32> {
+    let data = __nfc_data()
+    let count = (data.len() / 12) as i64
+    let mut lo: i64 = 0
+    let mut hi: i64 = count - 1
+    while lo <= hi {
+        let mid = (lo + hi) / 2
+        let at = (mid as usize) * 12
+        let b = __read_u32(data, at)
+        let m = __read_u32(data, at + 4)
+        if base < b || (base == b && mark < m) {
+            hi = mid - 1
+        } else if base > b || (base == b && mark > m) {
+            lo = mid + 1
+        } else {
+            return Option.Some(__read_u32(data, at + 8))
+        }
+    }
+    Option.None
+}
+
+/// Hangul composition of `last` with `cp`: an L jamo with a V jamo, or an LV syllable with a T jamo.
+fn __hangul_compose(last: u32, cp: u32): Option<u32> {
+    let is_v = (cp >= 0x1160 && cp <= 0x11A7) || (cp >= 0xD7B0 && cp <= 0xD7C6)
+    let last_is_l = (last >= 0x1100 && last <= 0x115F) || (last >= 0xA960 && last <= 0xA97C)
+    if last_is_l && is_v {
+        let l_index = if last >= 0xA960 { last - 0xA960 } else { last - 0x1100 }
+        let v_index = if cp >= 0xD7B0 { cp - 0xD7B0 } else { cp - 0x1160 }
+        return Option.Some(0xAC00 + (l_index * 21 + v_index) * 28)
+    }
+    let is_t = cp >= 0x11A8 && cp <= 0x11C2
+    if last >= 0xAC00 && last <= 0xD7A3 && (last - 0xAC00) % 28 == 0 && is_t {
+        return Option.Some(last + (cp - 0x11A8) + 1)
+    }
+    Option.None
+}
+
+/// NFC-normalizes `input`: Hangul syllables and starter+mark pairs compose left to right. A mark whose
+/// pair does not compose stays after its base. (Canonical ordering of several marks is not reordered; see
+/// spec/url.md, URL8.)
+fn __nfc_normalize(input: &List<u32>): List<u32> {
+    let mut out = List<u32>.new()
+    let mut i: usize = 0
+    while i < input.len() {
+        let cp = input[i]
+        if out.len() > 0 {
+            let last_at = out.len() - 1
+            match __hangul_compose(out[last_at], cp) {
+                Option.Some(composed) => {
+                    out[last_at] = composed
+                    i = i + 1
+                    continue
+                }
+                Option.None => {}
+            }
+            match __nfc_pair(out[last_at], cp) {
+                Option.Some(composed) => {
+                    out[last_at] = composed
+                    i = i + 1
+                    continue
+                }
+                Option.None => {}
+            }
+        }
+        out.push(cp)
+        i = i + 1
+    }
+    out
+}

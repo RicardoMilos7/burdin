@@ -1,0 +1,1759 @@
+// WHATWG URLs: the parser, serializer, and components of the URL Standard (issue #547; spec/url.md),
+// shared in spirit by the HTTP client and server and by WebSockets. The parser is the Standard's state
+// machine over code points; hosts go through IDNA and the IPv4/IPv6 parsers (`host.ct`).
+//! ```
+//! # use url
+//! let u = url.Url.parse("HTTPS://User:Pw@Example.COM:443/a/../b?x=1#frag").unwrap()
+//! assert_eq(u.href().as_str(), "https://User:Pw@example.com/b?x=1#frag")
+//! ```
+
+use std.serialize.{DeError, Deserialize, Deserializer, Serialize, Serializer}
+
+use errors.UrlError
+use form.{SearchParams, parse_form, serialize_form}
+use host.{domain_to_ascii, domain_to_unicode, punycode_decode, punycode_encode}
+priv use host.{Host, __host_parse, __host_serialize}
+
+/// The parser's states (URL Standard 4.4).
+priv enum State : Copy, Clone, Eq, Debug {
+    SchemeStart,
+    Scheme,
+    NoScheme,
+    SpecialRelativeOrAuthority,
+    PathOrAuthority,
+    Relative,
+    RelativeSlash,
+    SpecialAuthoritySlashes,
+    SpecialAuthorityIgnoreSlashes,
+    Authority,
+    HostState,
+    PortState,
+    FileState,
+    FileSlashState,
+    FileHostState,
+    PathStart,
+    Path,
+    OpaquePath,
+    Query,
+    Fragment,
+}
+
+/// Which state-override entry a setter used, if any. The parser's checks that end early ("return") only
+/// happen under an override.
+priv enum OverrideKind : Copy, Clone, Eq, Debug {
+    None,
+    SchemeStart,
+    Host,
+    Hostname,
+    Port,
+    PathStart,
+    Query,
+    Fragment,
+}
+
+/// A parsed URL, as the URL Standard's URL record: sure, piece by piece (`spec/url.md`).
+///
+/// ```
+/// # use url
+/// let u = url.Url.parse("https://example.com/search?q=carrot").unwrap()
+/// assert_eq(u.scheme(), "https")
+/// assert_eq(u.hostname().as_str(), "example.com")
+/// assert_eq(u.pathname().as_str(), "/search")
+/// assert_eq(u.get_query("q"), Option.Some("carrot".to_string()))
+/// ```
+struct Url : Clone, Eq, Debug {
+    priv scheme: String,
+    priv username: String,
+    priv password: String,
+    priv host: Option<Host>,
+    priv port: Option<u16>,
+    priv segments: List<String>,
+    priv opaque_path: Option<String>,
+    priv query: Option<String>,
+    priv fragment: Option<String>,
+}
+
+// ---- small helpers ----------------------------------------------------------------------------
+
+fn __is_alpha(c: char): bool {
+    (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+}
+
+fn __is_alphanumeric(c: char): bool {
+    __is_alpha(c) || (c >= '0' && c <= '9')
+}
+
+fn __lower_char(c: char): char {
+    if c >= 'A' && c <= 'Z' {
+        (c as u32 + 32) as u8 as char
+    } else {
+        c
+    }
+}
+
+/// Whether `scheme` is a special scheme.
+fn __is_special_scheme(scheme: str): bool {
+    scheme == "ftp" || scheme == "file" || scheme == "http" || scheme == "https" || scheme == "ws" || scheme == "wss"
+}
+
+/// The default port of a scheme, if it has one.
+fn __default_port(scheme: str): Option<u16> {
+    if scheme == "ftp" {
+        Option.Some(21)
+    } else if scheme == "http" || scheme == "ws" {
+        Option.Some(80)
+    } else if scheme == "https" || scheme == "wss" {
+        Option.Some(443)
+    } else {
+        Option.None
+    }
+}
+
+fn __includes_credentials(url: &Url): bool {
+    url.username.len() > 0 || url.password.len() > 0
+}
+
+/// The URL-cannot-have-a-username/password/port check.
+fn __cannot_have_credentials(url: &Url): bool {
+    if url.scheme.as_str() == "file" {
+        return true
+    }
+    match url.host {
+        Option.None => true,
+        Option.Some(Host.Empty) => true,
+        else => false,
+    }
+}
+
+/// Appends the percent-encoding of one code point to `out`.
+fn __encode_char(c: char, set: AsciiSet, out: &mut String) {
+    let mut one = String.new()
+    one.push(c)
+    out.push_str(percent_encode_bytes(one.as_bytes(), set).as_str())
+}
+
+fn __is_windows_drive_letter(text: str): bool {
+    let chars: List<char> = text.chars().collect()
+    chars.len() == 2 && __is_alpha(chars[0]) && (chars[1] == ':' || chars[1] == '|')
+}
+
+fn __is_normalized_drive_letter(text: str): bool {
+    let chars: List<char> = text.chars().collect()
+    chars.len() == 2 && __is_alpha(chars[0]) && chars[1] == ':'
+}
+
+/// Whether the text from `at` starts with a Windows drive letter (followed by nothing or a separator).
+fn __starts_with_drive_letter(chars: &List<char>, at: usize): bool {
+    if at + 1 >= chars.len() {
+        return false
+    }
+    if !(__is_alpha(chars[at]) && (chars[at + 1] == ':' || chars[at + 1] == '|')) {
+        return false
+    }
+    if at + 2 >= chars.len() {
+        return true
+    }
+    let third = chars[at + 2]
+    third == '/' || third == '\\' || third == '?' || third == '#'
+}
+
+fn __is_single_dot(segment: str): bool {
+    segment == "." || segment.eq_ignore_ascii_case("%2e")
+}
+
+fn __is_double_dot(segment: str): bool {
+    segment == ".."
+        || segment.eq_ignore_ascii_case(".%2e")
+        || segment.eq_ignore_ascii_case("%2e.")
+        || segment.eq_ignore_ascii_case("%2e%2e")
+}
+
+/// Shortens a URL's path: drops the last segment, except a file URL's lone drive letter stays.
+fn __shorten_path(url: &mut Url) {
+    if url.scheme.as_str() == "file"
+        && url.segments.len() == 1
+        && __is_normalized_drive_letter(url.segments[0].as_str()) {
+        return
+    }
+    let _ = url.segments.pop()
+}
+
+/// Whether `chars` from `pointer + 1` starts with `prefix`.
+fn __remaining_starts(chars: &List<char>, pointer: i64, prefix: str): bool {
+    let start = (pointer + 1) as usize
+    let pre: List<char> = prefix.chars().collect()
+    if start + pre.len() > chars.len() {
+        return false
+    }
+    let mut i: usize = 0
+    while i < pre.len() {
+        if chars[start + i] != pre[i] {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+/// Appends `text` to a URL's opaque path (or starts it).
+fn __push_opaque(url: &mut Url, text: str) {
+    let mut current = match url.opaque_path.clone() {
+        Option.Some(p) => p,
+        Option.None => String.new(),
+    }
+    current.push_str(text)
+    url.opaque_path = Option.Some(current)
+}
+
+/// Appends `text` to a URL's fragment (or starts it).
+fn __push_fragment(url: &mut Url, text: str) {
+    let mut current = match url.fragment.clone() {
+        Option.Some(p) => p,
+        Option.None => String.new(),
+    }
+    current.push_str(text)
+    url.fragment = Option.Some(current)
+}
+
+/// A fresh URL record, as the parser starts from.
+fn __fresh_url(): Url {
+    Url {
+        scheme: String.new(),
+        username: String.new(),
+        password: String.new(),
+        host: Option.None,
+        port: Option.None,
+        segments: List<String>.new(),
+        opaque_path: Option.None,
+        query: Option.None,
+        fragment: Option.None,
+    }
+}
+
+// ---- the basic URL parser (URL Standard 4.4) ----------------------------------------------------
+
+priv fn __basic_parse(
+    raw_input: str,
+    base: Option<&Url>,
+    start_url: Url,
+    initial_state: State,
+    override_kind: OverrideKind,
+): Result<Url, UrlError> {
+    let has_override = override_kind != OverrideKind.None
+    // Preprocessing: trim C0-control-or-space at both ends (only for a fresh parse), then remove every
+    // ASCII tab and newline.
+    let raw_chars: List<char> = raw_input.chars().collect()
+    let mut lo: usize = 0
+    let mut hi: usize = raw_chars.len()
+    if !has_override {
+        while lo < hi && (raw_chars[lo] as u32) <= 32 {
+            lo = lo + 1
+        }
+        while hi > lo && (raw_chars[hi - 1] as u32) <= 32 {
+            hi = hi - 1
+        }
+    }
+    let mut chars = List<char>.new()
+    let mut ci: usize = lo
+    while ci < hi {
+        let c = raw_chars[ci]
+        if c != '\t' && c != '\n' && c != '\r' {
+            chars.push(c)
+        }
+        ci = ci + 1
+    }
+    let n = chars.len() as i64
+
+    let mut url = start_url
+    let mut state = initial_state
+    let mut buffer = String.new()
+    let mut at_seen = false
+    let mut inside_brackets = false
+    let mut password_seen = false
+    let mut pointer: i64 = 0
+    let mut finished: Option<Result<Url, UrlError>> = Option.None
+    let mut steps: i64 = 0
+    let step_limit: i64 = 20 * (n + 2) + 10000
+
+    let base_scheme_is_file = match base {
+        Option.Some(b) => b.scheme.as_str() == "file",
+        Option.None => false,
+    }
+    let base_has_opaque = match base {
+        Option.Some(b) => b.opaque_path.is_some(),
+        Option.None => false,
+    }
+
+    while finished.is_none() {
+        steps = steps + 1
+        if steps > step_limit {
+            finished = Option.Some(Result.Err(UrlError.InvalidUrl("the URL did not parse".to_string())))
+            break
+        }
+        let c: Option<char> = if pointer >= 0 && pointer < n {
+            Option.Some(chars[pointer as usize])
+        } else {
+            Option.None
+        }
+        let special = __is_special_scheme(url.scheme.as_str())
+        let scheme_is_file = url.scheme.as_str() == "file"
+
+        match state {
+            State.SchemeStart => {
+                match c {
+                    Option.Some(ch) if __is_alpha(ch) => {
+                        buffer.push(__lower_char(ch))
+                        state = State.Scheme
+                    }
+                    else => {
+                        if has_override {
+                            finished = Option.Some(
+                                Result.Err(UrlError.InvalidUrl(format("{:?} has no scheme", raw_input))),
+                            )
+                        } else {
+                            state = State.NoScheme
+                            pointer = pointer - 1
+                        }
+                    }
+                }
+            }
+            State.Scheme => {
+                let ch = c.unwrap_or('\0')
+                let scheme_char = c.is_some() && (__is_alphanumeric(ch) || ch == '+' || ch == '-' || ch == '.')
+                if scheme_char {
+                    buffer.push(__lower_char(ch))
+                } else if c == Option.Some(':') {
+                    let new_scheme = buffer.clone()
+                    let new_special = __is_special_scheme(new_scheme.as_str())
+                    let buffer_is_file = new_scheme.as_str() == "file"
+                    if has_override {
+                        let creds = __includes_credentials(&url)
+                        let has_port = url.port.is_some()
+                        let old_is_file = scheme_is_file
+                        let host_empty = match url.host {
+                            Option.Some(Host.Empty) => true,
+                            else => false,
+                        }
+                        if special && !new_special {
+                            finished = Option.Some(Result.Ok(url.clone()))
+                        } else if !special && new_special {
+                            finished = Option.Some(Result.Ok(url.clone()))
+                        } else if (creds || has_port) && buffer_is_file {
+                            finished = Option.Some(Result.Ok(url.clone()))
+                        } else if old_is_file && host_empty {
+                            finished = Option.Some(Result.Ok(url.clone()))
+                        } else {
+                            url.scheme = new_scheme.clone()
+                            match __default_port(new_scheme.as_str()) {
+                                Option.Some(d) => {
+                                    if url.port == Option.Some(d) {
+                                        url.port = Option.None
+                                    }
+                                }
+                                Option.None => {}
+                            }
+                            finished = Option.Some(Result.Ok(url.clone()))
+                        }
+                    } else {
+                        url.scheme = new_scheme.clone()
+                        buffer = String.new()
+                        let base_same_scheme = match base {
+                            Option.Some(b) => b.scheme.as_str() == new_scheme.as_str(),
+                            Option.None => false,
+                        }
+                        if buffer_is_file {
+                            state = State.FileState
+                        } else if new_special && base_same_scheme {
+                            state = State.SpecialRelativeOrAuthority
+                        } else if new_special {
+                            state = State.SpecialAuthoritySlashes
+                        } else if __remaining_starts(&chars, pointer, "/") {
+                            state = State.PathOrAuthority
+                            pointer = pointer + 1
+                        } else {
+                            url.opaque_path = Option.Some(String.new())
+                            url.segments = List<String>.new()
+                            state = State.OpaquePath
+                        }
+                    }
+                } else if has_override {
+                    finished = Option.Some(Result.Err(UrlError.InvalidUrl(format("{:?} has no scheme", raw_input))))
+                } else {
+                    buffer = String.new()
+                    state = State.NoScheme
+                    pointer = -1
+                }
+            }
+            State.NoScheme => {
+                match base {
+                    Option.None => { finished = Option.Some(Result.Err(UrlError.RelativeWithoutBase)) }
+                    Option.Some(b) => {
+                        if base_has_opaque && c != Option.Some('#') {
+                            finished = Option.Some(
+                                Result.Err(
+                                    UrlError.InvalidUrl(
+                                        "a relative URL cannot be resolved against an opaque path".to_string(),
+                                    ),
+                                ),
+                            )
+                        } else if base_has_opaque && c == Option.Some('#') {
+                            url.scheme = b.scheme.clone()
+                            url.segments = b.segments.clone()
+                            url.opaque_path = b.opaque_path.clone()
+                            url.query = b.query.clone()
+                            url.fragment = Option.Some(String.new())
+                            state = State.Fragment
+                        } else if !base_scheme_is_file {
+                            state = State.Relative
+                            pointer = pointer - 1
+                        } else {
+                            state = State.FileState
+                            pointer = pointer - 1
+                        }
+                    }
+                }
+            }
+            State.SpecialRelativeOrAuthority => {
+                if c == Option.Some('/') && __remaining_starts(&chars, pointer, "/") {
+                    state = State.SpecialAuthorityIgnoreSlashes
+                    pointer = pointer + 1
+                } else {
+                    state = State.Relative
+                    pointer = pointer - 1
+                }
+            }
+            State.PathOrAuthority => {
+                if c == Option.Some('/') {
+                    state = State.Authority
+                } else {
+                    state = State.Path
+                    pointer = pointer - 1
+                }
+            }
+            State.Relative => {
+                match base {
+                    Option.Some(b) => {
+                        let base_special = __is_special_scheme(b.scheme.as_str())
+                        url.scheme = b.scheme.clone()
+                        if c == Option.Some('/') {
+                            state = State.RelativeSlash
+                        } else if base_special && c == Option.Some('\\') {
+                            state = State.RelativeSlash
+                        } else {
+                            url.username = b.username.clone()
+                            url.password = b.password.clone()
+                            url.host = b.host.clone()
+                            url.port = b.port
+                            url.segments = b.segments.clone()
+                            url.opaque_path = b.opaque_path.clone()
+                            url.query = b.query.clone()
+                            if c == Option.Some('?') {
+                                url.query = Option.Some(String.new())
+                                state = State.Query
+                            } else if c == Option.Some('#') {
+                                url.fragment = Option.Some(String.new())
+                                state = State.Fragment
+                            } else if c.is_some() {
+                                url.query = Option.None
+                                __shorten_path(&mut url)
+                                state = State.Path
+                                pointer = pointer - 1
+                            }
+                        }
+                    }
+                    Option.None => { finished = Option.Some(Result.Err(UrlError.RelativeWithoutBase)) }
+                }
+            }
+            State.RelativeSlash => {
+                if special && (c == Option.Some('/') || c == Option.Some('\\')) {
+                    state = State.SpecialAuthorityIgnoreSlashes
+                } else if c == Option.Some('/') {
+                    state = State.Authority
+                } else {
+                    match base {
+                        Option.Some(b) => {
+                            url.username = b.username.clone()
+                            url.password = b.password.clone()
+                            url.host = b.host.clone()
+                            url.port = b.port
+                        }
+                        Option.None => {}
+                    }
+                    state = State.Path
+                    pointer = pointer - 1
+                }
+            }
+            State.SpecialAuthoritySlashes => {
+                if c == Option.Some('/') && __remaining_starts(&chars, pointer, "/") {
+                    state = State.SpecialAuthorityIgnoreSlashes
+                    pointer = pointer + 1
+                } else {
+                    state = State.SpecialAuthorityIgnoreSlashes
+                    pointer = pointer - 1
+                }
+            }
+            State.SpecialAuthorityIgnoreSlashes => {
+                if c == Option.Some('/') || c == Option.Some('\\') {
+                    // A separator: keep ignoring slashes.
+                } else {
+                    state = State.Authority
+                    pointer = pointer - 1
+                }
+            }
+            State.Authority => {
+                if c == Option.Some('@') {
+                    if at_seen {
+                        buffer = format("%40{}", buffer)
+                    }
+                    at_seen = true
+                    let buffer_chars: List<char> = buffer.chars().collect()
+                    let mut bi: usize = 0
+                    while bi < buffer_chars.len() {
+                        let ch = buffer_chars[bi]
+                        if ch == ':' && !password_seen {
+                            password_seen = true
+                            bi = bi + 1
+                            continue
+                        }
+                        let mut encoded = String.new()
+                        __encode_char(ch, URL_USERINFO.remove(37), &mut encoded)
+                        if password_seen {
+                            url.password.push_str(encoded.as_str())
+                        } else {
+                            url.username.push_str(encoded.as_str())
+                        }
+                        bi = bi + 1
+                    }
+                    buffer = String.new()
+                } else if c.is_none()
+                    || c == Option.Some('/')
+                    || c == Option.Some('?')
+                    || c == Option.Some('#')
+                    || (special && c == Option.Some('\\')) {
+                    if at_seen && buffer.len() == 0 {
+                        finished = Option.Some(
+                            Result.Err(UrlError.InvalidHost("a host is missing after @".to_string())),
+                        )
+                    } else {
+                        pointer = pointer - (buffer.char_count() as i64) - 1
+                        buffer = String.new()
+                        state = State.HostState
+                    }
+                } else {
+                    buffer.push(c.unwrap())
+                }
+            }
+            State.HostState => {
+                if has_override && scheme_is_file {
+                    state = State.FileHostState
+                    pointer = pointer - 1
+                } else if c == Option.Some(':') && !inside_brackets {
+                    if buffer.len() == 0 {
+                        finished = Option.Some(
+                            Result.Err(UrlError.InvalidHost("a host is missing before the port".to_string())),
+                        )
+                    } else if override_kind == OverrideKind.Hostname {
+                        finished = Option.Some(
+                            Result.Err(UrlError.InvalidHost("a hostname cannot contain a port".to_string())),
+                        )
+                    } else {
+                        match __host_parse(buffer.as_str(), !special) {
+                            Result.Ok(h) => {
+                                url.host = Option.Some(h)
+                                buffer = String.new()
+                                state = State.PortState
+                            }
+                            Result.Err(e) => { finished = Option.Some(Result.Err(e)) }
+                        }
+                    }
+                } else if c.is_none()
+                    || c == Option.Some('/')
+                    || c == Option.Some('?')
+                    || c == Option.Some('#')
+                    || (special && c == Option.Some('\\')) {
+                    pointer = pointer - 1
+                    if special && buffer.len() == 0 {
+                        finished = Option.Some(
+                            Result.Err(UrlError.InvalidHost("a host is missing for a special scheme".to_string())),
+                        )
+                    } else if has_override
+                        && buffer.len() == 0
+                        && (__includes_credentials(&url) || url.port.is_some()) {
+                        finished = Option.Some(Result.Err(UrlError.InvalidHost("a host is missing".to_string())))
+                    } else {
+                        match __host_parse(buffer.as_str(), !special) {
+                            Result.Ok(h) => {
+                                url.host = Option.Some(h)
+                                buffer = String.new()
+                                state = State.PathStart
+                                if has_override {
+                                    finished = Option.Some(Result.Ok(url.clone()))
+                                }
+                            }
+                            Result.Err(e) => { finished = Option.Some(Result.Err(e)) }
+                        }
+                    }
+                } else {
+                    let ch = c.unwrap()
+                    if ch == '[' {
+                        inside_brackets = true
+                    }
+                    if ch == ']' {
+                        inside_brackets = false
+                    }
+                    buffer.push(ch)
+                }
+            }
+            State.PortState => {
+                let ch = c.unwrap_or('\0')
+                if c.is_some() && ch >= '0' && ch <= '9' {
+                    buffer.push(ch)
+                } else if c.is_none()
+                    || c == Option.Some('/')
+                    || c == Option.Some('?')
+                    || c == Option.Some('#')
+                    || (special && c == Option.Some('\\'))
+                    || has_override {
+                    if buffer.len() > 0 {
+                        let mut value: u32 = 0
+                        let mut too_big = false
+                        for d in buffer.bytes() {
+                            if value <= 65535 {
+                                value = value * 10 + ((d - 48) as u32)
+                            }
+                            if value > 65535 {
+                                too_big = true
+                            }
+                        }
+                        if too_big {
+                            finished = Option.Some(
+                                Result.Err(UrlError.InvalidPort(format("{:?} is not a port from 0 to 65535", buffer))),
+                            )
+                        } else {
+                            match __default_port(url.scheme.as_str()) {
+                                Option.Some(def) if value == (def as u32) => { url.port = Option.None }
+                                else => { url.port = Option.Some(value as u16) }
+                            }
+                            buffer = String.new()
+                            if has_override {
+                                finished = Option.Some(Result.Ok(url.clone()))
+                            }
+                        }
+                    }
+                    if finished.is_none() {
+                        if has_override {
+                            finished = Option.Some(
+                                Result.Err(UrlError.InvalidPort(format("{:?} is not a port", raw_input))),
+                            )
+                        } else {
+                            state = State.PathStart
+                            pointer = pointer - 1
+                        }
+                    }
+                } else {
+                    finished = Option.Some(Result.Err(UrlError.InvalidPort(format("{:?} is not a port", raw_input))))
+                }
+            }
+            State.FileState => {
+                url.scheme = "file".to_string()
+                url.host = Option.Some(Host.Empty)
+                if c == Option.Some('/') || c == Option.Some('\\') {
+                    state = State.FileSlashState
+                } else if base_scheme_is_file {
+                    match base {
+                        Option.Some(b) => {
+                            url.host = b.host.clone()
+                            url.segments = b.segments.clone()
+                            url.opaque_path = b.opaque_path.clone()
+                            url.query = b.query.clone()
+                        }
+                        Option.None => {}
+                    }
+                    if c == Option.Some('?') {
+                        url.query = Option.Some(String.new())
+                        state = State.Query
+                    } else if c == Option.Some('#') {
+                        url.fragment = Option.Some(String.new())
+                        state = State.Fragment
+                    } else if c.is_some() {
+                        url.query = Option.None
+                        if !__starts_with_drive_letter(&chars, pointer as usize) {
+                            __shorten_path(&mut url)
+                        } else {
+                            url.segments = List<String>.new()
+                        }
+                        state = State.Path
+                        pointer = pointer - 1
+                    }
+                    // At EOF the state stays FileState; the loop ends with the base copy.
+                } else {
+                    state = State.Path
+                    pointer = pointer - 1
+                }
+            }
+            State.FileSlashState => {
+                if c == Option.Some('/') || c == Option.Some('\\') {
+                    state = State.FileHostState
+                } else {
+                    if base_scheme_is_file {
+                        match base {
+                            Option.Some(b) => {
+                                url.host = b.host.clone()
+                                let base_drive =
+                                    b.segments.len() > 0 && __is_normalized_drive_letter(b.segments[0].as_str())
+                                if !__starts_with_drive_letter(&chars, pointer as usize) && base_drive {
+                                    let drive = b.segments[0].clone()
+                                    url.segments.push(drive)
+                                }
+                            }
+                            Option.None => {}
+                        }
+                    }
+                    state = State.Path
+                    pointer = pointer - 1
+                }
+            }
+            State.FileHostState => {
+                if c.is_none()
+                    || c == Option.Some('/')
+                    || c == Option.Some('\\')
+                    || c == Option.Some('?')
+                    || c == Option.Some('#') {
+                    pointer = pointer - 1
+                    if !has_override && __is_windows_drive_letter(buffer.as_str()) {
+                        state = State.Path
+                    } else if buffer.len() == 0 {
+                        url.host = Option.Some(Host.Empty)
+                        if has_override {
+                            finished = Option.Some(Result.Ok(url.clone()))
+                        } else {
+                            state = State.PathStart
+                        }
+                    } else {
+                        match __host_parse(buffer.as_str(), !special) {
+                            Result.Ok(h) => {
+                                let is_localhost = match h.clone() {
+                                    Host.Domain(d) => d.as_str() == "localhost",
+                                    // lint: allow(else_on_local_enum)
+                                    else => false,
+                                }
+                                url.host = Option.Some(if is_localhost { Host.Empty } else { h })
+                                if has_override {
+                                    finished = Option.Some(Result.Ok(url.clone()))
+                                } else {
+                                    buffer = String.new()
+                                    state = State.PathStart
+                                }
+                            }
+                            Result.Err(e) => { finished = Option.Some(Result.Err(e)) }
+                        }
+                    }
+                } else {
+                    buffer.push(c.unwrap())
+                }
+            }
+            State.PathStart => {
+                if special {
+                    state = State.Path
+                    if !(c == Option.Some('/') || c == Option.Some('\\')) {
+                        pointer = pointer - 1
+                    }
+                } else if !has_override && c == Option.Some('?') {
+                    url.query = Option.Some(String.new())
+                    state = State.Query
+                } else if !has_override && c == Option.Some('#') {
+                    url.fragment = Option.Some(String.new())
+                    state = State.Fragment
+                } else if c.is_some() {
+                    state = State.Path
+                    if c != Option.Some('/') {
+                        pointer = pointer - 1
+                    }
+                } else if has_override && url.host.is_none() && url.opaque_path.is_none() {
+                    url.segments.push(String.new())
+                }
+            }
+            State.Path => {
+                let terminator =
+                    c.is_none()
+                    || c == Option.Some('/')
+                    || (special && c == Option.Some('\\'))
+                    || (!has_override && (c == Option.Some('?') || c == Option.Some('#')))
+                if terminator {
+                    let slash_like = c == Option.Some('/') || (special && c == Option.Some('\\'))
+                    if __is_double_dot(buffer.as_str()) {
+                        __shorten_path(&mut url)
+                        if !slash_like {
+                            url.segments.push(String.new())
+                        }
+                    } else if __is_single_dot(buffer.as_str()) {
+                        if !slash_like {
+                            url.segments.push(String.new())
+                        }
+                    } else {
+                        if scheme_is_file
+                            && url.segments.len() == 0
+                            && url.opaque_path.is_none()
+                            && __is_windows_drive_letter(buffer.as_str()) {
+                            let first = buffer.chars().next().unwrap()
+                            buffer = format("{}:", first)
+                        }
+                        let segment = buffer.clone()
+                        url.segments.push(segment)
+                    }
+                    buffer = String.new()
+                    if c == Option.Some('?') {
+                        url.query = Option.Some(String.new())
+                        state = State.Query
+                    }
+                    if c == Option.Some('#') {
+                        url.fragment = Option.Some(String.new())
+                        state = State.Fragment
+                    }
+                } else {
+                    __encode_char(c.unwrap(), URL_PATH.remove(37), &mut buffer)
+                }
+            }
+            State.OpaquePath => {
+                if c == Option.Some('?') {
+                    url.query = Option.Some(String.new())
+                    state = State.Query
+                } else if c == Option.Some('#') {
+                    url.fragment = Option.Some(String.new())
+                    state = State.Fragment
+                } else if c == Option.Some(' ') {
+                    if __remaining_starts(&chars, pointer, "?") || __remaining_starts(&chars, pointer, "#") {
+                        __push_opaque(&mut url, "%20")
+                    } else {
+                        __push_opaque(&mut url, " ")
+                    }
+                } else if c.is_some() {
+                    let mut encoded = String.new()
+                    __encode_char(c.unwrap(), ASCII_CONTROLS.remove(37), &mut encoded)
+                    __push_opaque(&mut url, encoded.as_str())
+                }
+            }
+            State.Query => {
+                if (c == Option.Some('#') && !has_override) || c.is_none() {
+                    let set = if special { URL_QUERY.add(39) } else { URL_QUERY }
+                    let encoded = percent_encode(buffer.as_str(), set.remove(37))
+                    let mut current = match url.query.clone() {
+                        Option.Some(q) => q,
+                        Option.None => String.new(),
+                    }
+                    current.push_str(encoded.as_str())
+                    url.query = Option.Some(current)
+                    buffer = String.new()
+                    if c == Option.Some('#') {
+                        url.fragment = Option.Some(String.new())
+                        state = State.Fragment
+                    }
+                } else if c.is_some() {
+                    buffer.push(c.unwrap())
+                }
+            }
+            State.Fragment => {
+                match c {
+                    Option.Some(ch) => {
+                        let mut encoded = String.new()
+                        __encode_char(ch, URL_FRAGMENT.remove(37), &mut encoded)
+                        __push_fragment(&mut url, encoded.as_str())
+                    }
+                    Option.None => {}
+                }
+            }
+        }
+        if finished.is_none() {
+            if pointer >= n {
+                finished = Option.Some(Result.Ok(url.clone()))
+            } else {
+                pointer = pointer + 1
+            }
+        }
+    }
+    match finished {
+        Option.Some(r) => r,
+        Option.None => Result.Ok(url),
+    }
+}
+
+// ---- the caller-facing URL type -----------------------------------------------------------------------------------------------------
+
+Url {
+    /// Parses `text` as an absolute URL (the URL Standard's basic parser with no base: scheme-relative and
+    /// relative references fail).
+    ///
+    /// ```
+    /// # use url
+    /// let u = url.Url.parse("HTTP://Example.COM/a/./b/../c").unwrap()
+    /// assert_eq(u.href().as_str(), "http://example.com/a/c")
+    /// assert(url.Url.parse("/relative").is_err())
+    /// ```
+    fn parse(text: str): Result<Url, UrlError> {
+        __basic_parse(text, Option.None, __fresh_url(), State.SchemeStart, OverrideKind.None)
+    }
+
+    /// Parses `text` as a URL reference resolved against `base` (relative references, `//host`, `?query`,
+    /// `#fragment`, and absolute URLs all follow the Standard).
+    ///
+    /// ```
+    /// # use url
+    /// let base = url.Url.parse("http://example.com/a/b").unwrap()
+    /// let resolved = url.Url.parse_with_base("../c?x=1", &base).unwrap()
+    /// assert_eq(resolved.href().as_str(), "http://example.com/c?x=1")
+    /// ```
+    fn parse_with_base(text: str, base: &Url): Result<Url, UrlError> {
+        __basic_parse(text, Option.Some(base), __fresh_url(), State.SchemeStart, OverrideKind.None)
+    }
+
+    /// Whether `text` parses as an absolute URL.
+    ///
+    /// ```
+    /// # use url
+    /// assert(url.Url.can_parse("https://example.com/"))
+    /// assert(!url.Url.can_parse("https://"))
+    /// ```
+    fn can_parse(text: str): bool {
+        Url.parse(text).is_ok()
+    }
+
+    /// Resolves the reference `reference` against this URL. The same as `parse_with_base(reference, &self)`.
+    ///
+    /// ```
+    /// # use url
+    /// let base = url.Url.parse("http://example.com/a/b").unwrap()
+    /// assert_eq(base.join("c").unwrap().href().as_str(), "http://example.com/a/c")
+    /// assert_eq(base.join("#frag").unwrap().href().as_str(), "http://example.com/a/b#frag")
+    /// ```
+    fn join(&self, reference: str): Result<Url, UrlError> {
+        Url.parse_with_base(reference, self)
+    }
+
+    /// Replaces this URL with the parse of `text` (which must be absolute). On failure this URL is unchanged.
+    ///
+    /// ```
+    /// # use url
+    /// let mut u = url.Url.parse("http://example.com/").unwrap()
+    /// assert(u.set_href("https://other.test/x").is_ok())
+    /// assert_eq(u.hostname().as_str(), "other.test")
+    /// assert(u.set_href("/relative").is_err())
+    /// ```
+    fn set_href(&mut self, text: str): Result<(), UrlError> {
+        match Url.parse(text) {
+            Result.Ok(parsed) => {
+                *self = parsed
+                Result.Ok(())
+            }
+            Result.Err(e) => Result.Err(e),
+        }
+    }
+
+    /// The scheme, lowercased, without the colon: `https`.
+    ///
+    /// ```
+    /// # use url
+    /// assert_eq(url.Url.parse("HTTPS://example.com/").unwrap().scheme(), "https")
+    /// ```
+    fn scheme(&self): str {
+        self.scheme.as_str()
+    }
+
+    /// The scheme with its colon, as the `protocol` attribute gives it: `https:`.
+    ///
+    /// ```
+    /// # use url
+    /// assert_eq(url.Url.parse("https://example.com/").unwrap().protocol().as_str(), "https:")
+    /// ```
+    fn protocol(&self): String {
+        format("{}:", self.scheme)
+    }
+
+    /// Sets the scheme (the value is read with a trailing colon, as the `protocol` setter reads it).
+    /// Returns whether the change was accepted: a special scheme cannot be traded for a non-special one
+    /// or back, and `file` cannot be set on a URL with credentials or a port, or with an empty file host.
+    ///
+    /// ```
+    /// # use url
+    /// let mut u = url.Url.parse("http://example.com/").unwrap()
+    /// assert(!u.set_scheme("ssh"))
+    /// assert(u.set_scheme("https"))
+    /// assert_eq(u.protocol().as_str(), "https:")
+    /// ```
+    fn set_scheme(&mut self, value: str): bool {
+        let input = format("{}:", value)
+        let wanted = value.to_ascii_lowercase()
+        let work = (*self).clone()
+        match __basic_parse(input.as_str(), Option.None, work, State.SchemeStart, OverrideKind.SchemeStart) {
+            Result.Ok(parsed) => {
+                // The scheme state can also end by returning without a change (a special-scheme swap the
+                // Standard forbids, or `file` over credentials); that is not an accepted set.
+                let accepted = parsed.scheme.as_str() == wanted.as_str()
+                if accepted {
+                    *self = parsed
+                    true
+                } else {
+                    false
+                }
+            }
+            Result.Err(_) => false,
+        }
+    }
+
+    /// The username, percent-encoded as in the serialization (empty when there is none).
+    ///
+    /// ```
+    /// # use url
+    /// assert_eq(url.Url.parse("http://user:pw@example.com/").unwrap().username(), "user")
+    /// ```
+    fn username(&self): str {
+        self.username.as_str()
+    }
+
+    /// The password, percent-encoded as in the serialization (empty when there is none).
+    ///
+    /// ```
+    /// # use url
+    /// assert_eq(url.Url.parse("http://user:pw@example.com/").unwrap().password(), "pw")
+    /// ```
+    fn password(&self): str {
+        self.password.as_str()
+    }
+
+    /// Whether the URL has a username or a password.
+    ///
+    /// ```
+    /// # use url
+    /// assert(url.Url.parse("http://user@example.com/").unwrap().includes_credentials())
+    /// assert(!url.Url.parse("http://example.com/").unwrap().includes_credentials())
+    /// ```
+    fn includes_credentials(&self): bool {
+        __includes_credentials(self)
+    }
+
+    /// Sets the username, percent-encoding it with the userinfo set. No-op (false) on a URL that cannot
+    /// have credentials: no host, an empty host, or the `file` scheme.
+    ///
+    /// ```
+    /// # use url
+    /// let mut u = url.Url.parse("http://example.com/").unwrap()
+    /// assert(u.set_username("a b"))
+    /// assert_eq(u.username(), "a%20b")
+    /// assert(!url.Url.parse("file:///tmp/x").unwrap().set_username("a"))
+    /// ```
+    fn set_username(&mut self, value: str): bool {
+        if __cannot_have_credentials(&*self) {
+            return false
+        }
+        self.username = percent_encode(value, URL_USERINFO.remove(37))
+        true
+    }
+
+    /// Sets the password, percent-encoding it with the userinfo set. No-op (false) on a URL that cannot
+    /// have credentials.
+    ///
+    /// ```
+    /// # use url
+    /// let mut u = url.Url.parse("http://user@example.com/").unwrap()
+    /// assert(u.set_password("s:cret"))
+    /// assert_eq(u.password(), "s%3Acret")
+    /// ```
+    fn set_password(&mut self, value: str): bool {
+        if __cannot_have_credentials(&*self) {
+            return false
+        }
+        self.password = percent_encode(value, URL_USERINFO.remove(37))
+        true
+    }
+
+    /// The host, serialized (an IPv6 host keeps its brackets), or empty for a null or empty host.
+    ///
+    /// ```
+    /// # use url
+    /// assert_eq(url.Url.parse("http://[2001:db8::1]/").unwrap().hostname().as_str(), "[2001:db8::1]")
+    /// assert_eq(url.Url.parse("mailto:a@example.com").unwrap().hostname().as_str(), "")
+    /// ```
+    fn hostname(&self): String {
+        match self.host {
+            Option.Some(h) => __host_serialize(&h),
+            Option.None => String.new(),
+        }
+    }
+
+    /// The host with its port when the port is set: `example.com:8443` (the `host` attribute).
+    ///
+    /// ```
+    /// # use url
+    /// assert_eq(url.Url.parse("https://example.com:8443/").unwrap().host().as_str(), "example.com:8443")
+    /// assert_eq(url.Url.parse("https://example.com/").unwrap().host().as_str(), "example.com")
+    /// ```
+    fn host(&self): String {
+        let name = self.hostname()
+        match self.port {
+            Option.Some(p) => format("{}:{}", name, p),
+            Option.None => name,
+        }
+    }
+
+    /// Sets the host and port from a host string (`name`, `name:port`, or `[v6]:port`), as the `host`
+    /// setter reads it. A missing port keeps the current one. No-op (false) for an opaque-path URL or an
+    /// unparsable host.
+    ///
+    /// ```
+    /// # use url
+    /// let mut u = url.Url.parse("http://example.com:8080/a").unwrap()
+    /// assert(u.set_host("other.test"))
+    /// assert_eq(u.href().as_str(), "http://other.test:8080/a")
+    /// assert(!u.set_host("bad host"))
+    /// ```
+    fn set_host(&mut self, value: str): bool {
+        if self.opaque_path.is_some() {
+            return false
+        }
+        let work = (*self).clone()
+        match __basic_parse(value, Option.None, work, State.HostState, OverrideKind.Host) {
+            Result.Ok(parsed) => {
+                *self = parsed
+                true
+            }
+            Result.Err(_) => false,
+        }
+    }
+
+    /// Sets only the host (a port in the value is rejected), as the `hostname` setter reads it. No-op
+    /// (false) for an opaque-path URL, or when the value cannot be a host.
+    ///
+    /// ```
+    /// # use url
+    /// let mut u = url.Url.parse("http://example.com:8080/a").unwrap()
+    /// assert(u.set_hostname("OTHER.test"))
+    /// assert_eq(u.href().as_str(), "http://other.test:8080/a")
+    /// assert(!u.set_hostname("other.test:9090"))
+    /// ```
+    fn set_hostname(&mut self, value: str): bool {
+        if self.opaque_path.is_some() {
+            return false
+        }
+        let work = (*self).clone()
+        match __basic_parse(value, Option.None, work, State.HostState, OverrideKind.Hostname) {
+            Result.Ok(parsed) => {
+                *self = parsed
+                true
+            }
+            Result.Err(_) => false,
+        }
+    }
+
+    /// The port, or `None` when the URL names none or names its scheme's default port.
+    ///
+    /// ```
+    /// # use url
+    /// assert_eq(url.Url.parse("http://example.com:8080/").unwrap().port(), Option.Some(8080))
+    /// assert_eq(url.Url.parse("http://example.com:80/").unwrap().port(), Option.None)
+    /// ```
+    fn port(&self): Option<u16> {
+        self.port
+    }
+
+    /// The port as text: `8080`, or empty when there is none (the `port` attribute).
+    ///
+    /// ```
+    /// # use url
+    /// assert_eq(url.Url.parse("http://example.com/").unwrap().port_text().as_str(), "")
+    /// assert_eq(url.Url.parse("http://example.com:81/").unwrap().port_text().as_str(), "81")
+    /// ```
+    fn port_text(&self): String {
+        match self.port {
+            Option.Some(p) => format("{}", p),
+            Option.None => String.new(),
+        }
+    }
+
+    /// Sets the port from its text form. The empty string clears the port. No-op (false) on a URL that
+    /// cannot have a port.
+    ///
+    /// ```
+    /// # use url
+    /// let mut u = url.Url.parse("http://example.com:8080/").unwrap()
+    /// assert(u.set_port("9090"))
+    /// assert_eq(u.port_text().as_str(), "9090")
+    /// assert(u.set_port(""))
+    /// assert_eq(u.port(), Option.None)
+    /// assert(!u.set_port("eighty"))
+    /// ```
+    fn set_port(&mut self, value: str): bool {
+        if __cannot_have_credentials(&*self) {
+            return false
+        }
+        if value.len() == 0 {
+            self.port = Option.None
+            return true
+        }
+        let work = (*self).clone()
+        match __basic_parse(value, Option.None, work, State.PortState, OverrideKind.Port) {
+            Result.Ok(parsed) => {
+                *self = parsed
+                true
+            }
+            Result.Err(_) => false,
+        }
+    }
+
+    /// The port a connection uses: the explicit port, or the scheme's default (`80` for `http`).
+    ///
+    /// ```
+    /// # use url
+    /// assert_eq(url.Url.parse("https://example.com/").unwrap().effective_port(), Option.Some(443))
+    /// assert_eq(url.Url.parse("mailto:a@example.com").unwrap().effective_port(), Option.None)
+    /// ```
+    fn effective_port(&self): Option<u16> {
+        match self.port {
+            Option.Some(p) => Option.Some(p),
+            Option.None => __default_port(self.scheme.as_str()),
+        }
+    }
+
+    /// Whether the scheme is a special scheme (`ftp`, `file`, `http`, `https`, `ws`, `wss`).
+    ///
+    /// ```
+    /// # use url
+    /// assert(url.Url.parse("http://example.com/").unwrap().is_special())
+    /// assert(!url.Url.parse("ssh://example.com/").unwrap().is_special())
+    /// ```
+    fn is_special(&self): bool {
+        __is_special_scheme(self.scheme.as_str())
+    }
+
+    /// The scheme's default port, if it has one.
+    ///
+    /// ```
+    /// # use url
+    /// assert_eq(url.Url.parse("http://example.com/").unwrap().default_port(), Option.Some(80))
+    /// assert_eq(url.Url.parse("file:///tmp").unwrap().default_port(), Option.None)
+    /// ```
+    fn default_port(&self): Option<u16> {
+        __default_port(self.scheme.as_str())
+    }
+
+    /// Whether the path is opaque (a single path string, as in `mailto:a@example.com`).
+    ///
+    /// ```
+    /// # use url
+    /// assert(url.Url.parse("mailto:a@example.com").unwrap().is_opaque_path())
+    /// assert(!url.Url.parse("https://example.com/a").unwrap().is_opaque_path())
+    /// ```
+    fn is_opaque_path(&self): bool {
+        self.opaque_path.is_some()
+    }
+
+    /// The path as it serializes: `/a/b` for a segmented path; the opaque string itself when opaque.
+    ///
+    /// ```
+    /// # use url
+    /// assert_eq(url.Url.parse("https://example.com/a/b").unwrap().pathname().as_str(), "/a/b")
+    /// assert_eq(url.Url.parse("mailto:a@example.com").unwrap().pathname().as_str(), "a@example.com")
+    /// ```
+    fn pathname(&self): String {
+        match self.opaque_path {
+            Option.Some(p) => p.clone(),
+            Option.None => {
+                let mut out = String.new()
+                for segment in self.segments.iter() {
+                    out.push('/')
+                    out.push_str(segment.as_str())
+                }
+                out
+            }
+        }
+    }
+
+    /// The path segments (already percent-encoded), or `None` for an opaque path.
+    ///
+    /// ```
+    /// # use url
+    /// let u = url.Url.parse("https://example.com/a/b%20c/").unwrap()
+    /// assert_eq(u.path_segments(), Option.Some(["a".to_string(), "b%20c".to_string(), "".to_string()].to_list()))
+    /// assert_eq(url.Url.parse("mailto:a@example.com").unwrap().path_segments(), Option.None)
+    /// ```
+    fn path_segments(&self): Option<List<String>> {
+        match self.opaque_path {
+            Option.Some(_) => Option.None,
+            Option.None => Option.Some(self.segments.clone()),
+        }
+    }
+
+    /// Replaces the path segments. Each segment is percent-encoded as one path segment (a `/` inside it
+    /// becomes `%2F`). No-op (false) for an opaque path.
+    ///
+    /// ```
+    /// # use url
+    /// let mut u = url.Url.parse("https://example.com/a").unwrap()
+    /// assert(u.set_path_segments(["x y".to_string(), "z".to_string()].to_list()))
+    /// assert_eq(u.pathname().as_str(), "/x%20y/z")
+    /// ```
+    fn set_path_segments(&mut self, segments: List<String>): bool {
+        if self.is_opaque_path() {
+            return false
+        }
+        let mut joined = String.new()
+        let mut i: usize = 0
+        while i < segments.len() {
+            if i > 0 {
+                joined.push('/')
+            }
+            joined.push_str(percent_encode(segments[i].as_str(), URL_COMPONENT.remove(37)).as_str())
+            i = i + 1
+        }
+        let text = if segments.len() == 0 { String.new() } else { format("/{}", joined) }
+        self.set_pathname(text.as_str())
+    }
+
+    /// Sets the path from a pathname string, as the `pathname` setter reads it (dot segments resolve,
+    /// a leading `/` is honored). No-op (false) for an opaque path.
+    ///
+    /// ```
+    /// # use url
+    /// let mut u = url.Url.parse("https://example.com/a/b").unwrap()
+    /// assert(u.set_pathname("/x/../y"))
+    /// assert_eq(u.pathname().as_str(), "/y")
+    /// ```
+    fn set_pathname(&mut self, value: str): bool {
+        if self.is_opaque_path() {
+            return false
+        }
+        let mut work = (*self).clone()
+        work.segments = List<String>.new()
+        match __basic_parse(value, Option.None, work, State.PathStart, OverrideKind.PathStart) {
+            Result.Ok(parsed) => {
+                *self = parsed
+                true
+            }
+            Result.Err(_) => false,
+        }
+    }
+
+    /// The query string without its `?`, or `None` when the URL has none.
+    ///
+    /// ```
+    /// # use url
+    /// assert_eq(url.Url.parse("https://example.com/?a=1").unwrap().query(), Option.Some("a=1".to_string()))
+    /// assert_eq(url.Url.parse("https://example.com/").unwrap().query(), Option.None)
+    /// ```
+    fn query(&self): Option<String> {
+        self.query.clone()
+    }
+
+    /// The query with its `?`, or empty when the query is null or empty (the `search` attribute).
+    ///
+    /// ```
+    /// # use url
+    /// assert_eq(url.Url.parse("https://example.com/?a=1").unwrap().search().as_str(), "?a=1")
+    /// assert_eq(url.Url.parse("https://example.com/?").unwrap().search().as_str(), "")
+    /// ```
+    fn search(&self): String {
+        match self.query {
+            Option.Some(q) => {
+                if q.len() == 0 {
+                    String.new()
+                } else {
+                    format("?{}", q)
+                }
+            }
+            Option.None => String.new(),
+        }
+    }
+
+    /// Sets the query from a search string (one leading `?` is removed). The empty string clears the
+    /// query. The value is percent-encoded with the query set, as the `search` setter does.
+    ///
+    /// ```
+    /// # use url
+    /// let mut u = url.Url.parse("https://example.com/?a=1").unwrap()
+    /// assert(u.set_search("?b=two words"))
+    /// assert_eq(u.search().as_str(), "?b=two%20words")
+    /// assert(u.set_search(""))
+    /// assert_eq(u.query(), Option.None)
+    /// ```
+    fn set_search(&mut self, value: str): bool {
+        if value.len() == 0 {
+            self.query = Option.None
+            return true
+        }
+        let input = if value.starts_with("?") { value.get(1, value.len()).unwrap() } else { value }
+        let mut work = (*self).clone()
+        work.query = Option.Some(String.new())
+        match __basic_parse(input, Option.None, work, State.Query, OverrideKind.Query) {
+            Result.Ok(parsed) => {
+                *self = parsed
+                true
+            }
+            Result.Err(_) => false,
+        }
+    }
+
+    /// The fragment without its `#`, or `None` when the URL has none.
+    ///
+    /// ```
+    /// # use url
+    /// assert_eq(url.Url.parse("https://example.com/#top").unwrap().fragment(), Option.Some("top".to_string()))
+    /// assert_eq(url.Url.parse("https://example.com/").unwrap().fragment(), Option.None)
+    /// ```
+    fn fragment(&self): Option<String> {
+        self.fragment.clone()
+    }
+
+    /// The fragment with its `#`, or empty when the fragment is null or empty (the `hash` attribute).
+    ///
+    /// ```
+    /// # use url
+    /// assert_eq(url.Url.parse("https://example.com/#top").unwrap().hash().as_str(), "#top")
+    /// assert_eq(url.Url.parse("https://example.com/#").unwrap().hash().as_str(), "")
+    /// ```
+    fn hash(&self): String {
+        match self.fragment {
+            Option.Some(f) => {
+                if f.len() == 0 {
+                    String.new()
+                } else {
+                    format("#{}", f)
+                }
+            }
+            Option.None => String.new(),
+        }
+    }
+
+    /// Sets the fragment from a hash string (one leading `#` is removed). The empty string clears the
+    /// fragment. The value is percent-encoded with the fragment set, as the `hash` setter does.
+    ///
+    /// ```
+    /// # use url
+    /// let mut u = url.Url.parse("https://example.com/").unwrap()
+    /// assert(u.set_hash("#a b"))
+    /// assert_eq(u.hash().as_str(), "#a%20b")
+    /// assert(u.set_hash(""))
+    /// assert_eq(u.fragment(), Option.None)
+    /// ```
+    fn set_hash(&mut self, value: str): bool {
+        if value.len() == 0 {
+            self.fragment = Option.None
+            return true
+        }
+        let input = if value.starts_with("#") { value.get(1, value.len()).unwrap() } else { value }
+        let mut work = (*self).clone()
+        work.fragment = Option.Some(String.new())
+        match __basic_parse(input, Option.None, work, State.Fragment, OverrideKind.Fragment) {
+            Result.Ok(parsed) => {
+                *self = parsed
+                true
+            }
+            Result.Err(_) => false,
+        }
+    }
+
+    /// The URL serialized: scheme, authority, path, query, and fragment.
+    ///
+    /// ```
+    /// # use url
+    /// let u = url.Url.parse("https://User:Pw@Example.COM:8443/a?x=1#f").unwrap()
+    /// assert_eq(u.href().as_str(), "https://User:Pw@example.com:8443/a?x=1#f")
+    /// ```
+    fn href(&self): String {
+        let mut out = String.new()
+        out.push_str(self.scheme.as_str())
+        out.push(':')
+        match self.host {
+            Option.Some(h) => {
+                out.push_str("//")
+                if __includes_credentials(self) {
+                    out.push_str(self.username.as_str())
+                    if self.password.len() > 0 {
+                        out.push(':')
+                        out.push_str(self.password.as_str())
+                    }
+                    out.push('@')
+                }
+                out.push_str(__host_serialize(&h).as_str())
+                match self.port {
+                    Option.Some(p) => {
+                        out.push(':')
+                        out.push_str(format("{}", p).as_str())
+                    }
+                    Option.None => {}
+                }
+            }
+            Option.None => {
+                if self.opaque_path.is_none() && self.segments.len() > 1 && self.segments[0].len() == 0 {
+                    out.push_str("/.")
+                }
+            }
+        }
+        match self.opaque_path {
+            Option.Some(p) => out.push_str(p.as_str()),
+            Option.None => {
+                for segment in self.segments.iter() {
+                    out.push('/')
+                    out.push_str(segment.as_str())
+                }
+            }
+        }
+        match self.query {
+            Option.Some(q) => {
+                out.push('?')
+                out.push_str(q.as_str())
+            }
+            Option.None => {}
+        }
+        match self.fragment {
+            Option.Some(f) => {
+                out.push('#')
+                out.push_str(f.as_str())
+            }
+            Option.None => {}
+        }
+        out
+    }
+
+    /// The serialization without its fragment.
+    ///
+    /// ```
+    /// # use url
+    /// let u = url.Url.parse("https://example.com/a#frag").unwrap()
+    /// assert_eq(u.href_without_fragment().as_str(), "https://example.com/a")
+    /// ```
+    fn href_without_fragment(&self): String {
+        let mut work = (*self).clone()
+        work.fragment = Option.None
+        work.href()
+    }
+
+    /// The origin, serialized: `scheme://host[:port]` for the tuple-origin schemes, delegating for
+    /// `blob:`, and `null` (an opaque origin) for everything else, including `file:`.
+    ///
+    /// ```
+    /// # use url
+    /// assert_eq(url.Url.parse("https://user:pw@example.com:8443/").unwrap().origin().as_str(), "https://example.com:8443")
+    /// assert_eq(url.Url.parse("mailto:a@example.com").unwrap().origin().as_str(), "null")
+    /// ```
+    fn origin(&self): String {
+        let s = self.scheme.as_str()
+        if s == "ftp" || s == "http" || s == "https" || s == "ws" || s == "wss" {
+            format("{}://{}", self.scheme, self.host())
+        } else if s == "blob" {
+            let inner = self.pathname()
+            match Url.parse(inner.as_str()) {
+                Result.Ok(u) => {
+                    let us = u.scheme.as_str()
+                    if us == "http" || us == "https" || us == "file" {
+                        u.origin()
+                    } else {
+                        "null".to_string()
+                    }
+                }
+                Result.Err(_) => "null".to_string(),
+            }
+        } else {
+            "null".to_string()
+        }
+    }
+
+    /// Whether the two URLs have the same origin. Two opaque origins (`null`) are never the same origin.
+    ///
+    /// ```
+    /// # use url
+    /// let a = url.Url.parse("https://example.com/a").unwrap()
+    /// let b = url.Url.parse("https://EXAMPLE.com:443/b").unwrap()
+    /// assert(a.same_origin(&b))
+    /// assert(!a.same_origin(&url.Url.parse("http://example.com/b").unwrap()))
+    /// ```
+    fn same_origin(&self, other: &Url): bool {
+        let mine = self.origin()
+        mine.as_str() != "null" && mine.as_str() == other.origin().as_str()
+    }
+
+    /// The query pairs, form-parsed from the query string, in order (empty when there is no query).
+    ///
+    /// ```
+    /// # use url
+    /// let u = url.Url.parse("https://example.com/?a=1&a=2&b=x+y").unwrap()
+    /// assert_eq(u.query_pairs().len(), 3)
+    /// assert_eq(u.query_pairs()[2].1.as_str(), "x y")
+    /// ```
+    fn query_pairs(&self): List<(String, String)> {
+        match self.query {
+            Option.Some(q) => parse_form(q.as_str()),
+            Option.None => List<(String, String)>.new(),
+        }
+    }
+
+    /// The value of the first query pair named `name` (form-decoded), or `None`.
+    ///
+    /// ```
+    /// # use url
+    /// let u = url.Url.parse("https://example.com/?a=1&a=2").unwrap()
+    /// assert_eq(u.get_query("a"), Option.Some("1".to_string()))
+    /// ```
+    fn get_query(&self, name: str): Option<String> {
+        self.search_params().get(name)
+    }
+
+    /// The values of every query pair named `name`, in order.
+    ///
+    /// ```
+    /// # use url
+    /// let u = url.Url.parse("https://example.com/?a=1&a=2").unwrap()
+    /// assert_eq(u.get_all_query("a"), ["1".to_string(), "2".to_string()].to_list())
+    /// ```
+    fn get_all_query(&self, name: str): List<String> {
+        self.search_params().get_all(name)
+    }
+
+    /// Whether a query pair named `name` is present.
+    ///
+    /// ```
+    /// # use url
+    /// let u = url.Url.parse("https://example.com/?a=1").unwrap()
+    /// assert(u.has_query("a"))
+    /// assert(!u.has_query("b"))
+    /// ```
+    fn has_query(&self, name: str): bool {
+        self.search_params().has(name)
+    }
+
+    /// The query as a `SearchParams` snapshot. Mutating the snapshot does not change this URL; write it
+    /// back with `set_search_params`, or use the `*_query` methods, which update the URL.
+    ///
+    /// ```
+    /// # use url
+    /// let u = url.Url.parse("https://example.com/?a=1").unwrap()
+    /// assert_eq(u.search_params().get("a"), Option.Some("1".to_string()))
+    /// ```
+    fn search_params(&self): SearchParams {
+        SearchParams.from_pairs(self.query_pairs())
+    }
+
+    /// Replaces the query with `params`, serialized as a form string (an empty list clears the query).
+    ///
+    /// ```
+    /// # use url
+    /// let mut u = url.Url.parse("https://example.com/?a=1").unwrap()
+    /// u.set_search_params(&url.SearchParams.parse("b=two+words"))
+    /// assert_eq(u.search().as_str(), "?b=two+words")
+    /// ```
+    fn set_search_params(&mut self, params: &SearchParams) {
+        let pairs = params.pairs()
+        if pairs.len() == 0 {
+            self.query = Option.None
+        } else {
+            self.query = Option.Some(serialize_form(&pairs))
+        }
+    }
+
+    /// Sets the first pair named `name` to `value` and removes the others (form-encoded on write-back).
+    ///
+    /// ```
+    /// # use url
+    /// let mut u = url.Url.parse("https://example.com/?a=1&a=2").unwrap()
+    /// u.set_query("a", "x y")
+    /// assert_eq(u.search().as_str(), "?a=x+y")
+    /// ```
+    fn set_query(&mut self, name: str, value: str) {
+        let mut params = self.search_params()
+        params.set(name, value)
+        self.set_search_params(&params)
+    }
+
+    /// Appends a (`name`, `value`) pair to the query.
+    ///
+    /// ```
+    /// # use url
+    /// let mut u = url.Url.parse("https://example.com/").unwrap()
+    /// u.append_query("a", "1")
+    /// u.append_query("a", "2")
+    /// assert_eq(u.get_all_query("a").len(), 2)
+    /// ```
+    fn append_query(&mut self, name: str, value: str) {
+        let mut params = self.search_params()
+        params.append(name, value)
+        self.set_search_params(&params)
+    }
+
+    /// Removes every query pair named `name`. Reports whether any was removed.
+    ///
+    /// ```
+    /// # use url
+    /// let mut u = url.Url.parse("https://example.com/?a=1&b=2").unwrap()
+    /// assert(u.delete_query("a"))
+    /// assert_eq(u.search().as_str(), "?b=2")
+    /// ```
+    fn delete_query(&mut self, name: str): bool {
+        let mut params = self.search_params()
+        let removed = params.delete(name)
+        if removed {
+            self.set_search_params(&params)
+        }
+        removed
+    }
+
+    /// Removes every query pair (`name`, `value`). Reports whether any was removed.
+    ///
+    /// ```
+    /// # use url
+    /// let mut u = url.Url.parse("https://example.com/?a=1&a=2").unwrap()
+    /// assert(u.delete_query_value("a", "2"))
+    /// assert_eq(u.get_all_query("a"), ["1".to_string()].to_list())
+    /// ```
+    fn delete_query_value(&mut self, name: str, value: str): bool {
+        let mut params = self.search_params()
+        let removed = params.delete_value(name, value)
+        if removed {
+            self.set_search_params(&params)
+        }
+        removed
+    }
+
+    /// Sorts the query pairs by name (stable), rewriting the query as a form string.
+    ///
+    /// ```
+    /// # use url
+    /// let mut u = url.Url.parse("https://example.com/?b=1&a=x&a=y").unwrap()
+    /// u.sort_query()
+    /// assert_eq(u.search().as_str(), "?a=x&a=y&b=1")
+    /// ```
+    fn sort_query(&mut self) {
+        let mut params = self.search_params()
+        params.sort()
+        self.set_search_params(&params)
+    }
+}
+
+Url : Display {
+    /// Writes the serialized URL.
+    ///
+    /// ```
+    /// # use url
+    /// let u = url.Url.parse("https://example.com/").unwrap()
+    /// assert_eq(format("{}", u).as_str(), "https://example.com/")
+    /// ```
+    fn fmt(&self, f: &mut Formatter) {
+        let text = self.href()
+        f.pad_plain(text.as_str())
+    }
+}
+
+Url : Serialize {
+    /// Serializes as the href string.
+    fn serialize<S: Serializer>(&self, s: &mut S): Result<(), DeError> {
+        let text = self.href()
+        s.serialize_str(text.as_str())
+    }
+}
+
+Url : Deserialize {
+    /// Deserializes by parsing the string as an absolute URL.
+    fn deserialize<D: Deserializer>(d: &mut D): Result<Url, DeError> {
+        let text = d.deserialize_str()?
+        match Url.parse(text.as_str()) {
+            Result.Ok(v) => Result.Ok(v),
+            Result.Err(e) => Result.Err(DeError { message: format("{}", e), path: String.new() }),
+        }
+    }
+}
