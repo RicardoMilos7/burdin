@@ -1,0 +1,357 @@
+// RFC 9110 / RFC 2045 media-type parsing, formatting, and comparison (spec/mime.md, MM1).
+
+priv use errors.MimeError
+
+/// A parameter `(name, value)` on a media type, with `name` normalized to ASCII lowercase.
+struct MediaParam : Clone, Eq, Debug {
+    name: String,
+    value: String,
+}
+
+/// A parsed MIME media type: `type/subtype` with optional parameters (e.g. `text/html; charset=utf-8`).
+///
+/// ```
+/// # use mime
+/// let mt = mime.MediaType.parse("TEXT/HTML; charset=utf-8").unwrap()
+/// assert_eq(mt.type_name.as_str(), "text")
+/// assert_eq(mt.subtype.as_str(), "html")
+/// assert_eq(mt.charset().unwrap().as_str(), "utf-8")
+/// ```
+struct MediaType : Clone, Eq, Debug {
+    type_name: String,
+    subtype: String,
+    params: List<MediaParam>,
+}
+
+priv fn is_tchar(b: u8): bool {
+    if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) {
+        return true
+    }
+    b == 33
+        || b == 35
+        || b == 36
+        || b == 37
+        || b == 38
+        || b == 39
+        || b == 42
+        || b == 43
+        || b == 45
+        || b == 46
+        || b == 94
+        || b == 95
+        || b == 96
+        || b == 124
+        || b == 126
+}
+
+priv fn is_ows(b: u8): bool {
+    b == 32 || b == 9
+}
+
+priv fn ascii_lower_byte(b: u8): u8 {
+    if b >= 65 && b <= 90 {
+        return b + 32
+    }
+    b
+}
+
+priv fn to_ascii_lower(s: str): String {
+    let bytes = s.as_bytes()
+    let mut out = List<u8>.with_capacity(bytes.len())
+    let mut i: usize = 0
+    while i < bytes.len() {
+        out.push(ascii_lower_byte(bytes[i]))
+        i = i + 1
+    }
+    String.from_utf8(out).unwrap()
+}
+
+priv fn needs_quoting(s: str): bool {
+    let bytes = s.as_bytes()
+    if bytes.is_empty() {
+        return true
+    }
+    let mut i: usize = 0
+    while i < bytes.len() {
+        if !is_tchar(bytes[i]) {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+priv fn push_quoted(out: &mut String, value: str) {
+    out.push('"')
+    let bytes = value.as_bytes()
+    let mut i: usize = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == 34 || b == 92 {
+            out.push('\\')
+        }
+        out.push((b as u32).to_char().unwrap())
+        i = i + 1
+    }
+    out.push('"')
+}
+
+priv fn skip_ows(bytes: [u8], pos: usize): usize {
+    let mut i = pos
+    while i < bytes.len() && is_ows(bytes[i]) {
+        i = i + 1
+    }
+    i
+}
+
+MediaType {
+    /// Creates a `MediaType` from lowercase `type_name` and `subtype` with no parameters.
+    fn new(type_name: str, subtype: str): Result<MediaType, MimeError> {
+        let t_bytes = type_name.as_bytes()
+        let s_bytes = subtype.as_bytes()
+        if t_bytes.is_empty() || s_bytes.is_empty() {
+            return Result.Err(MimeError.InvalidMediaType("empty type or subtype".to_string()))
+        }
+        let mut i: usize = 0
+        while i < t_bytes.len() {
+            if !is_tchar(t_bytes[i]) {
+                return Result.Err(MimeError.InvalidMediaType(format("invalid character in type: {}", type_name)))
+            }
+            i = i + 1
+        }
+        i = 0
+        while i < s_bytes.len() {
+            if !is_tchar(s_bytes[i]) {
+                return Result.Err(MimeError.InvalidMediaType(format("invalid character in subtype: {}", subtype)))
+            }
+            i = i + 1
+        }
+        Result.Ok(
+            MediaType {
+                type_name: to_ascii_lower(type_name),
+                subtype: to_ascii_lower(subtype),
+                params: List<MediaParam>.new(),
+            },
+        )
+    }
+
+    /// Parses a media type string such as `text/html; charset=utf-8` or `multipart/form-data; boundary="abc"`.
+    fn parse(text: str): Result<MediaType, MimeError> {
+        let bytes = text.as_bytes()
+        let len = bytes.len()
+        let mut i = skip_ows(bytes, 0)
+        if i >= len {
+            return Result.Err(MimeError.InvalidMediaType("empty media type".to_string()))
+        }
+
+        // Parse type
+        let type_start = i
+        while i < len && is_tchar(bytes[i]) {
+            i = i + 1
+        }
+        if i == type_start {
+            return Result.Err(MimeError.InvalidMediaType("missing type token".to_string()))
+        }
+        let type_raw = text.get(type_start, i).unwrap()
+
+        // Expect '/'
+        if i >= len || bytes[i] != 47 {
+            return Result.Err(MimeError.InvalidMediaType("expected '/' after type".to_string()))
+        }
+        i = i + 1
+
+        // Parse subtype
+        let sub_start = i
+        while i < len && is_tchar(bytes[i]) {
+            i = i + 1
+        }
+        if i == sub_start {
+            return Result.Err(MimeError.InvalidMediaType("missing subtype token".to_string()))
+        }
+        let sub_raw = text.get(sub_start, i).unwrap()
+
+        let mut params = List<MediaParam>.new()
+        i = skip_ows(bytes, i)
+
+        while i < len {
+            if bytes[i] != 59 {
+                return Result.Err(MimeError.InvalidMediaType("expected ';' before parameter".to_string()))
+            }
+            i = i + 1
+            i = skip_ows(bytes, i)
+            if i >= len {
+                // Trailing semicolon is tolerated only if nothing follows? RFC 9110 forbids empty param, reject it.
+                return Result.Err(MimeError.InvalidMediaType("trailing ';' without parameter".to_string()))
+            }
+
+            // Parameter name
+            let name_start = i
+            while i < len && is_tchar(bytes[i]) {
+                i = i + 1
+            }
+            if i == name_start {
+                return Result.Err(MimeError.InvalidMediaType("missing parameter name".to_string()))
+            }
+            let pname = to_ascii_lower(text.get(name_start, i).unwrap())
+
+            // Check duplicate parameter name
+            for existing in params.iter() {
+                if existing.name == pname {
+                    return Result.Err(MimeError.InvalidMediaType(format("duplicate parameter: {}", pname)))
+                }
+            }
+
+            if i >= len || bytes[i] != 61 {
+                return Result.Err(MimeError.InvalidMediaType(format("expected '=' after parameter {}", pname)))
+            }
+            i = i + 1
+
+            if i >= len {
+                return Result.Err(MimeError.InvalidMediaType(format("missing value for parameter {}", pname)))
+            }
+
+            let pvalue = if bytes[i] == 34 {
+                // Quoted string
+                i = i + 1
+                let mut buf = List<u8>.new()
+                let mut closed = false
+                while i < len {
+                    let b = bytes[i]
+                    if b == 92 {
+                        i = i + 1
+                        if i >= len {
+                            return Result.Err(
+                                MimeError.InvalidMediaType("unterminated escape in quoted-string".to_string()),
+                            )
+                        }
+                        buf.push(bytes[i])
+                        i = i + 1
+                    } else if b == 34 {
+                        i = i + 1
+                        closed = true
+                        break
+                    } else if b < 32 && b != 9 {
+                        return Result.Err(MimeError.InvalidMediaType("control character in quoted-string".to_string()))
+                    } else {
+                        buf.push(b)
+                        i = i + 1
+                    }
+                }
+                if !closed {
+                    return Result.Err(MimeError.InvalidMediaType("unterminated quoted-string".to_string()))
+                }
+                match String.from_utf8(buf) {
+                    Result.Ok(s) => s,
+                    Result.Err(_) => return Result.Err(
+                        MimeError.InvalidMediaType("invalid UTF-8 in parameter value".to_string()),
+                    ),
+                }
+            } else {
+                // Token value
+                let val_start = i
+                while i < len && is_tchar(bytes[i]) {
+                    i = i + 1
+                }
+                if i == val_start {
+                    return Result.Err(MimeError.InvalidMediaType(format("invalid value for parameter {}", pname)))
+                }
+                text.get(val_start, i).unwrap().to_string()
+            }
+
+            params.push(MediaParam { name: pname, value: pvalue })
+            i = skip_ows(bytes, i)
+        }
+
+        Result.Ok(
+            MediaType {
+                type_name: to_ascii_lower(type_raw),
+                subtype: to_ascii_lower(sub_raw),
+                params: params,
+            },
+        )
+    }
+
+    /// Returns `"{type_name}/{subtype}"` without parameters.
+    fn essence(&self): String {
+        format("{}/{}", self.type_name, self.subtype)
+    }
+
+    /// Returns `true` if `self` and `other` have the same `type_name` and `subtype`, ignoring parameters.
+    fn eq_essence(&self, other: &MediaType): bool {
+        self.type_name == other.type_name && self.subtype == other.subtype
+    }
+
+    /// Looks up a parameter value by name (case-insensitive).
+    fn param(&self, name: str): Option<String> {
+        let lower = to_ascii_lower(name)
+        for p in self.params.iter() {
+            if p.name == lower {
+                return Option.Some(p.value.clone())
+            }
+        }
+        Option.None
+    }
+
+    /// Convenience for `self.param("charset")`.
+    fn charset(&self): Option<String> {
+        self.param("charset")
+    }
+
+    /// Returns a copy of this media type with the given parameter added or replaced.
+    fn with_param(&self, name: str, value: str): Result<MediaType, MimeError> {
+        let n_bytes = name.as_bytes()
+        if n_bytes.is_empty() {
+            return Result.Err(MimeError.InvalidMediaType("empty parameter name".to_string()))
+        }
+        let mut i: usize = 0
+        while i < n_bytes.len() {
+            if !is_tchar(n_bytes[i]) {
+                return Result.Err(MimeError.InvalidMediaType(format("invalid parameter name: {}", name)))
+            }
+            i = i + 1
+        }
+        let lower = to_ascii_lower(name)
+        let mut next = (*self).clone()
+        let mut replaced = false
+        let mut j: usize = 0
+        while j < next.params.len() {
+            if next.params[j].name == lower {
+                next.params[j].value = value.to_string()
+                replaced = true
+                break
+            }
+            j = j + 1
+        }
+        if !replaced {
+            next.params.push(MediaParam { name: lower, value: value.to_string() })
+        }
+        Result.Ok(next)
+    }
+
+    /// Returns `true` if `self` matches `pattern`, supporting `*/*` and `type/*` wildcards.
+    fn matches(&self, pattern: &MediaType): bool {
+        if pattern.type_name == "*" && pattern.subtype == "*" {
+            return true
+        }
+        if pattern.type_name == self.type_name && pattern.subtype == "*" {
+            return true
+        }
+        self.type_name == pattern.type_name && self.subtype == pattern.subtype
+    }
+
+    /// Formats the media type canonically, quoting parameter values that require it.
+    fn to_string(&self): String {
+        let mut out = format("{}/{}", self.type_name, self.subtype)
+        for p in self.params.iter() {
+            out.push_str("; ")
+            out.push_str(p.name.as_str())
+            out.push('=')
+            if needs_quoting(p.value.as_str()) {
+                push_quoted(&mut out, p.value.as_str())
+            } else {
+                out.push_str(p.value.as_str())
+            }
+        }
+        out
+    }
+}

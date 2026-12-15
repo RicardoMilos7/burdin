@@ -1,0 +1,159 @@
+// Multipart/form-data writer for the HTTP client (spec/mime.md, MM5).
+
+use std.fs
+use std.random.Random
+
+priv use errors.{MimeError, io_err}
+priv use ext.from_path
+priv use multipart.validate_boundary
+priv use sniff.sniff
+
+priv const BOUNDARY_CHARS: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+priv fn generate_boundary(): String {
+    let mut rng = Random.from_entropy()
+    let chars = BOUNDARY_CHARS.as_bytes()
+    let mut out = String.from("----CarrotBoundary")
+    let mut i: usize = 0
+    while i < 24 {
+        let idx = rng.below(chars.len() as u64) as usize
+        out.push((chars[idx] as u32).to_char().unwrap())
+        i = i + 1
+    }
+    out
+}
+
+priv fn escape_param_value(s: str): String {
+    let mut out = String.new()
+    let bytes = s.as_bytes()
+    let mut i: usize = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == 34 {
+            out.push_str("\\\"")
+        } else if b == 92 {
+            out.push_str("\\\\")
+        } else if b == 13 || b == 10 {
+            out.push(' ')
+        } else {
+            out.push((b as u32).to_char().unwrap())
+        }
+        i = i + 1
+    }
+    out
+}
+
+priv fn basename_of(path: str): str {
+    let bytes = path.as_bytes()
+    let mut last_sep: usize = 0
+    let mut has_sep = false
+    let mut i: usize = 0
+    while i < bytes.len() {
+        if bytes[i] == 47 || bytes[i] == 92 {
+            last_sep = i
+            has_sep = true
+        }
+        i = i + 1
+    }
+    if has_sep {
+        return path.get(last_sep + 1, bytes.len()).unwrap()
+    }
+    path
+}
+
+priv fn push_str_bytes(buf: &mut List<u8>, s: str) {
+    let bytes = s.as_bytes()
+    let mut i: usize = 0
+    while i < bytes.len() {
+        buf.push(bytes[i])
+        i = i + 1
+    }
+}
+
+/// Builds a `multipart/form-data` request body for use with `http.Request`.
+///
+/// ```
+/// # use mime
+/// let mut w = mime.MultipartWriter.with_boundary("abc123").unwrap()
+/// w.field("title", "hello")
+/// let ct = w.content_type()
+/// let body = w.finish()
+/// assert_eq(ct.as_str(), "multipart/form-data; boundary=abc123")
+/// assert(body.len() > 0)
+/// ```
+struct MultipartWriter {
+    boundary: String,
+    priv buf: List<u8>,
+}
+
+MultipartWriter {
+    /// Creates a `MultipartWriter` with a randomly generated boundary.
+    fn new(): MultipartWriter {
+        MultipartWriter { boundary: generate_boundary(), buf: List<u8>.new() }
+    }
+
+    /// Creates a `MultipartWriter` with an explicit boundary (validated per RFC 2046).
+    fn with_boundary(boundary: str): Result<MultipartWriter, MimeError> {
+        validate_boundary(boundary)?
+        Result.Ok(MultipartWriter { boundary: boundary.to_string(), buf: List<u8>.new() })
+    }
+
+    /// Returns the `Content-Type` header value (`multipart/form-data; boundary=<boundary>`).
+    fn content_type(&self): String {
+        format("multipart/form-data; boundary={}", self.boundary)
+    }
+
+    /// Appends a plain text form field.
+    fn field(&mut self, name: str, value: str) {
+        push_str_bytes(&mut self.buf, "--")
+        push_str_bytes(&mut self.buf, self.boundary.as_str())
+        push_str_bytes(&mut self.buf, "\r\nContent-Disposition: form-data; name=\"")
+        push_str_bytes(&mut self.buf, escape_param_value(name).as_str())
+        push_str_bytes(&mut self.buf, "\"\r\n\r\n")
+        push_str_bytes(&mut self.buf, value)
+        push_str_bytes(&mut self.buf, "\r\n")
+    }
+
+    /// Appends a file part from raw bytes.
+    fn file_bytes(&mut self, name: str, filename: str, content_type: str, data: [u8]) {
+        push_str_bytes(&mut self.buf, "--")
+        push_str_bytes(&mut self.buf, self.boundary.as_str())
+        push_str_bytes(&mut self.buf, "\r\nContent-Disposition: form-data; name=\"")
+        push_str_bytes(&mut self.buf, escape_param_value(name).as_str())
+        push_str_bytes(&mut self.buf, "\"; filename=\"")
+        push_str_bytes(&mut self.buf, escape_param_value(filename).as_str())
+        push_str_bytes(&mut self.buf, "\"\r\nContent-Type: ")
+        push_str_bytes(&mut self.buf, content_type)
+        push_str_bytes(&mut self.buf, "\r\n\r\n")
+        let mut i: usize = 0
+        while i < data.len() {
+            self.buf.push(data[i])
+            i = i + 1
+        }
+        push_str_bytes(&mut self.buf, "\r\n")
+    }
+
+    /// Reads a file from `path`, guesses its `Content-Type` from its extension or bytes, and appends it as a file part.
+    fn file_from_path(&mut self, name: str, path: str): Result<(), MimeError> {
+        let data = match fs.read(path) {
+            Result.Ok(b) => b,
+            Result.Err(e) => return Result.Err(io_err(e)),
+        }
+        let ct = match from_path(path) {
+            Option.Some(mt) => mt.to_string(),
+            Option.None => sniff(data.as_slice()).to_string(),
+        }
+        let filename = basename_of(path)
+        self.file_bytes(name, filename, ct.as_str(), data.as_slice())
+        Result.Ok(())
+    }
+
+    /// Finalizes the multipart body with the closing boundary and returns the wire bytes.
+    fn finish(self): List<u8> {
+        let mut out = self.buf
+        push_str_bytes(&mut out, "--")
+        push_str_bytes(&mut out, self.boundary.as_str())
+        push_str_bytes(&mut out, "--\r\n")
+        out
+    }
+}

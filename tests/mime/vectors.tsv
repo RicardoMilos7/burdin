@@ -1,0 +1,57 @@
+# Fixture vectors for the official `mime` package (issue #548; spec/mime.md).
+# Format: kind<TAB>input<TAB>expected
+#
+# kind=parse_ok   : input is a media type string, expected is canonical to_string()
+# kind=parse_err  : input is an invalid media type string, expected is "err"
+# kind=ext        : input is an extension or path, expected is essence (or "none")
+# kind=sniff_hex  : input is hex-encoded bytes, expected is essence
+# kind=sniff_text : input is UTF-8 text, expected is essence
+
+parse_ok	text/plain	text/plain
+parse_ok	TEXT/HTML; Charset=UTF-8	text/html; charset=UTF-8
+parse_ok	application/json; charset="utf-8"	application/json; charset=utf-8
+parse_ok	multipart/form-data; boundary="----abc 123"	multipart/form-data; boundary="----abc 123"
+parse_ok	text/plain; a=1; b="hello \"world\""	text/plain; a=1; b="hello \"world\""
+parse_ok	  image/svg+xml ; version=1.1  	image/svg+xml; version=1.1
+
+parse_err		err
+parse_err	text	err
+parse_err	text/	err
+parse_err	/plain	err
+parse_err	text/plain;	err
+parse_err	text/plain; a=1; A=2	err
+parse_err	text/plain; a="unterminated	err
+parse_err	text/plain; =value	err
+
+ext	png	image/png
+ext	.JPEG	image/jpeg
+ext	/var/www/app.js	text/javascript
+ext	C:\docs\report.pdf	application/pdf
+ext	archive.tar.gz	application/gzip
+ext	dir.with.dots/README	none
+ext	unknown_ext_xyz	none
+
+sniff_hex	89504e470d0a1a0a0000000d	image/png
+sniff_hex	ffd8ffe000104a464946	image/jpeg
+sniff_hex	47494638396101000100	image/gif
+sniff_hex	524946462400000057454250	image/webp
+sniff_hex	524946462400000057415645	audio/wav
+sniff_hex	255044462d312e370a	application/pdf
+sniff_hex	0061736d01000000	application/wasm
+sniff_hex	504b030414000000	application/zip
+sniff_hex	1f8b080000000000	application/gzip
+sniff_hex	28b52ffd00580000	application/zstd
+sniff_hex	4f67675300020000	audio/ogg
+sniff_hex	664c614300000022	audio/flac
+sniff_hex	4944330300000000	audio/mpeg
+sniff_hex	1a45dfa39f428681	video/webm
+sniff_hex	000000186674797069736f6d	video/mp4
+sniff_hex	000000186674797061766966	image/avif
+sniff_hex	774f463200010000	font/woff2
+sniff_hex	0001020304050607	application/octet-stream
+
+sniff_text	<!DOCTYPE html><html><body>hi</body></html>	text/html
+sniff_text	<?xml version="1.0"?><doc/>	application/xml
+sniff_text	<svg xmlns="http://www.w3.org/2000/svg"></svg>	image/svg+xml
+sniff_text	{"key": "value"}	application/json
+sniff_text	plain utf-8 text	text/plain

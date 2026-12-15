@@ -237,7 +237,7 @@ needs to do as well as by the API name you expect.
 | layered configuration (files, environment, defaults) | `config` |
 | hashes, HMAC, key derivation, ciphers, signatures | `crypto` (and `x509` for certificates) |
 | compression and archives | `compress`, `archive` |
-| HTTP, TLS, WebSocket, URLs | `http`, `tls`, `websocket`, `url` |
+| HTTP, TLS, WebSocket, URLs, MIME | `http`, `tls`, `websocket`, `url`, `mime` |
 | databases | `db` with `sqlite`, `postgres`, `mysql`, `mssql`, `redis`, `mongodb` |
 | regular expressions, numerics, images | `regex`, `math`, `images` |
 
