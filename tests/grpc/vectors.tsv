@@ -1,0 +1,12 @@
+# gRPC known-answer fixture vectors (issue #551)
+# kind	input	expected
+lpm_identity	68656c6c6f	000000000568656c6c6f
+timeout_encode	500	500m
+timeout_encode	5000	5S
+timeout_encode	120000	2M
+timeout_encode	7200000	2H
+timeout_parse	500m	500
+timeout_parse	5S	5000
+timeout_parse	1500u	2
+grpc_message	hello 100%	hello 100%25
+status_code	12	UNIMPLEMENTED

@@ -68,6 +68,23 @@ struct MessageDef : Eq, Debug {
     nested_enums: List<EnumDef>,
 }
 
+/// A parsed `rpc` method inside a `service`.
+struct RpcDef : Eq, Debug {
+    name: String,
+    input_type: String,
+    output_type: String,
+    client_streaming: bool,
+    server_streaming: bool,
+    options: List<ProtoOption>,
+}
+
+/// A parsed `service` definition.
+struct ServiceDef : Eq, Debug {
+    name: String,
+    methods: List<RpcDef>,
+    options: List<ProtoOption>,
+}
+
 /// A parsed `.proto` file.
 struct ProtoFile : Eq, Debug {
     syntax: Syntax,
@@ -76,6 +93,7 @@ struct ProtoFile : Eq, Debug {
     options: List<ProtoOption>,
     messages: List<MessageDef>,
     enums: List<EnumDef>,
+    services: List<ServiceDef>,
 }
 
 /// Parses a `.proto` source string into a `ProtoFile`.
@@ -372,6 +390,7 @@ Parser {
             options: List<ProtoOption>.new(),
             messages: List<MessageDef>.new(),
             enums: List<EnumDef>.new(),
+            services: List<ServiceDef>.new(),
         }
         while !self.is_eof() {
             if self.consume_byte(59) {
@@ -410,8 +429,7 @@ Parser {
             } else if kw.as_str() == "enum" {
                 file.enums.push(self.parse_enum()?)
             } else if kw.as_str() == "service" {
-                let _ = self.read_ident()?
-                self.skip_block()?
+                file.services.push(self.parse_service()?)
             } else {
                 return Result.Err(ProtoError.at(self.pos, format("unexpected top-level keyword: {kw}")))
             }
@@ -419,6 +437,94 @@ Parser {
         Result.Ok(file)
     }
 
+    priv fn parse_service(&mut self): Result<ServiceDef, ProtoError> {
+        let name = self.read_ident()?
+        self.expect_byte(123)?
+        let mut methods = List<RpcDef>.new()
+        let mut options = List<ProtoOption>.new()
+        loop {
+            if self.consume_byte(125) {
+                break
+            }
+            if self.consume_byte(59) {
+                continue
+            }
+            let kw = self.read_ident()?
+            if kw.as_str() == "rpc" {
+                methods.push(self.parse_rpc()?)
+            } else if kw.as_str() == "option" {
+                let opt_name = self.read_option_name()?
+                self.expect_byte(61)?
+                let opt_val = self.read_option_value()?
+                self.expect_byte(59)?
+                options.push(ProtoOption { name: opt_name, value: opt_val })
+            } else {
+                return Result.Err(ProtoError.at(self.pos, format("unexpected keyword in service: {kw}")))
+            }
+        }
+        Result.Ok(ServiceDef { name, methods, options })
+    }
+
+    priv fn parse_rpc(&mut self): Result<RpcDef, ProtoError> {
+        let name = self.read_ident()?
+        self.expect_byte(40)?
+        let mut client_streaming = false
+        let first = self.read_qualified_ident()?
+        let input_type = if first.as_str() == "stream" {
+            client_streaming = true
+            self.read_qualified_ident()?
+        } else {
+            first
+        }
+        self.expect_byte(41)?
+        let ret_kw = self.read_ident()?
+        if ret_kw.as_str() != "returns" {
+            return Result.Err(ProtoError.at(self.pos, format("expected 'returns', got '{ret_kw}'")))
+        }
+        self.expect_byte(40)?
+        let mut server_streaming = false
+        let out_first = self.read_qualified_ident()?
+        let output_type = if out_first.as_str() == "stream" {
+            server_streaming = true
+            self.read_qualified_ident()?
+        } else {
+            out_first
+        }
+        self.expect_byte(41)?
+        let mut options = List<ProtoOption>.new()
+        if self.consume_byte(123) {
+            loop {
+                if self.consume_byte(125) {
+                    break
+                }
+                if self.consume_byte(59) {
+                    continue
+                }
+                let opt_kw = self.read_ident()?
+                if opt_kw.as_str() == "option" {
+                    let opt_name = self.read_option_name()?
+                    self.expect_byte(61)?
+                    let opt_val = self.read_option_value()?
+                    self.expect_byte(59)?
+                    options.push(ProtoOption { name: opt_name, value: opt_val })
+                } else {
+                    return Result.Err(ProtoError.at(self.pos, format("unexpected keyword in rpc: {opt_kw}")))
+                }
+            }
+        } else {
+            self.expect_byte(59)?
+        }
+        Result.Ok(RpcDef {
+            name,
+            input_type,
+            output_type,
+            client_streaming,
+            server_streaming,
+            options,
+        })
+    }
+
+    // lint: allow(dead_code)
     priv fn skip_block(&mut self): Result<(), ProtoError> {
         self.expect_byte(123)?
         let mut depth: i32 = 1

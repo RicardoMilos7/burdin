@@ -12,7 +12,7 @@
 //   `<Msg><PascalName>` with one tuple variant per field, and the message
 //   struct holds `<name>: Option<<Msg><PascalName>>`.
 
-use parser.{EnumDef, FieldDef, FieldLabel, MessageDef, ProtoFile, Syntax, parse_proto}
+use parser.{EnumDef, FieldDef, FieldLabel, MessageDef, ProtoFile, ServiceDef, Syntax, parse_proto}
 use proto_json.{snake_to_lower_camel, snake_to_pascal}
 use wire.ProtoError
 
@@ -1176,6 +1176,186 @@ priv fn map_key_from_str(key_ty: str, var: str): String {
     } else {
         format("{var}")
     }
+}
+
+/// Generates gRPC service traits (`<Service>Server`), client stubs (`<Service>Client`),
+/// and server dispatchers for every `service` in `file` (issue #551).
+fn generate_grpc_services(file: &ProtoFile): String {
+    let mut out = String.new()
+    if file.services.is_empty() {
+        return out
+    }
+    out.push_str("use grpc\n\n")
+    let mut i: usize = 0
+    while i < file.services.len() {
+        emit_grpc_service(&mut out, file.package_name.as_str(), &file.services[i])
+        i = i + 1
+    }
+    out
+}
+
+/// Generates a complete Carrot module containing both protobuf messages/enums
+/// and gRPC service traits/client stubs for `file` (issue #551).
+fn generate_grpc_module(file: &ProtoFile): String {
+    let mut out = generate_module(file)
+    if !file.services.is_empty() {
+        out.push_str("\n// ----- gRPC services ---------------------------------------------------------\n\n")
+        out.push_str(generate_grpc_services(file).as_str())
+    }
+    out
+}
+
+priv fn emit_grpc_service(out: &mut String, pkg: str, svc: &ServiceDef) {
+    let full_name = if pkg.len() > 0 { format("{pkg}.{}", svc.name) } else { svc.name.clone() }
+    let svc_name = svc.name.as_str()
+    out.push_str(format("const {svc_name}_SERVICE_NAME: str = \"{full_name}\"\n\n").as_str())
+
+    // Server trait (interface)
+    out.push_str(format("interface {svc_name}Server {{\n").as_str())
+    let mut i: usize = 0
+    while i < svc.methods.len() {
+        let m = &svc.methods[i]
+        let fn_name = pascal_to_snake(m.name.as_str())
+        let in_ty = strip_pkg(m.input_type.as_str())
+        let out_ty = strip_pkg(m.output_type.as_str())
+        let req_ty = if m.client_streaming {
+            format("grpc.Request<List<{in_ty}>>")
+        } else {
+            format("grpc.Request<{in_ty}>")
+        }
+        let resp_ty = if m.server_streaming {
+            format("grpc.Response<List<{out_ty}>>")
+        } else {
+            format("grpc.Response<{out_ty}>")
+        }
+        out.push_str(format("    fn {fn_name}(&self, req: {req_ty}): Result<{resp_ty}, grpc.Status>\n").as_str())
+        i = i + 1
+    }
+    out.push_str("}}\n\n")
+
+    // Client stub
+    out.push_str(format("struct {svc_name}Client {{\n").as_str())
+    out.push_str("    channel: grpc.GrpcChannel,\n")
+    out.push_str("}}\n\n")
+    out.push_str(format("{svc_name}Client {{\n").as_str())
+    out.push_str(format("    fn new(channel: grpc.GrpcChannel): {svc_name}Client {{\n").as_str())
+    out.push_str(format("        {svc_name}Client {{ channel }}\n").as_str())
+    out.push_str("    }}\n")
+    let mut j: usize = 0
+    while j < svc.methods.len() {
+        let m = &svc.methods[j]
+        let fn_name = pascal_to_snake(m.name.as_str())
+        let in_ty = strip_pkg(m.input_type.as_str())
+        let out_ty = strip_pkg(m.output_type.as_str())
+        let path = format("/{full_name}/{}", m.name)
+        out.push('\n')
+        if !m.client_streaming && !m.server_streaming {
+            out.push_str(
+                format("    fn {fn_name}(&mut self, req: &{in_ty}): Result<{out_ty}, grpc.Status> {{\n").as_str(),
+            )
+            out.push_str("        let raw = req.encode()\n")
+            out.push_str(format("        let resp = self.channel.unary_call(\"{path}\", raw.as_slice())?\n").as_str())
+            out.push_str(format("        match {out_ty}.decode(resp.message.as_slice()) {{\n").as_str())
+            out.push_str("            Result.Ok(v) => Result.Ok(v),\n")
+            out.push_str(
+                "            Result.Err(e) => Result.Err(grpc.Status.internal(format(\"decode error: {{e}}\").as_str())),\n",
+            )
+            out.push_str("        }}\n")
+            out.push_str("    }}\n")
+        } else if !m.client_streaming && m.server_streaming {
+            out.push_str(
+                format("    fn {fn_name}(&mut self, req: &{in_ty}): Result<List<{out_ty}>, grpc.Status> {{\n").as_str(),
+            )
+            out.push_str("        let raw = req.encode()\n")
+            out.push_str(
+                format("        let resp = self.channel.server_streaming_call(\"{path}\", raw.as_slice())?\n").as_str(),
+            )
+            out.push_str(format("        let mut items = List<{out_ty}>.new()\n").as_str())
+            out.push_str("        let mut idx: usize = 0\n")
+            out.push_str("        while idx < resp.message.len() {{\n")
+            out.push_str(format("            match {out_ty}.decode(resp.message[idx].as_slice()) {{\n").as_str())
+            out.push_str("                Result.Ok(v) => items.push(v),\n")
+            out.push_str(
+                "                Result.Err(e) => return Result.Err(grpc.Status.internal(format(\"decode error: {{e}}\").as_str())),\n",
+            )
+            out.push_str("            }}\n")
+            out.push_str("            idx = idx + 1\n")
+            out.push_str("        }}\n")
+            out.push_str("        Result.Ok(items)\n")
+            out.push_str("    }}\n")
+        } else if m.client_streaming && !m.server_streaming {
+            out.push_str(
+                format(
+                    "    fn {fn_name}(&mut self, reqs: &List<{in_ty}>): Result<{out_ty}, grpc.Status> {{\n",
+                ).as_str(),
+            )
+            out.push_str("        let mut encoded = List<List<u8>>.new()\n")
+            out.push_str("        let mut idx: usize = 0\n")
+            out.push_str("        while idx < reqs.len() {{\n")
+            out.push_str("            encoded.push(reqs[idx].encode())\n")
+            out.push_str("            idx = idx + 1\n")
+            out.push_str("        }}\n")
+            out.push_str(
+                format("        let resp = self.channel.client_streaming_call(\"{path}\", &encoded)?\n").as_str(),
+            )
+            out.push_str(format("        match {out_ty}.decode(resp.message.as_slice()) {{\n").as_str())
+            out.push_str("            Result.Ok(v) => Result.Ok(v),\n")
+            out.push_str(
+                "            Result.Err(e) => Result.Err(grpc.Status.internal(format(\"decode error: {{e}}\").as_str())),\n",
+            )
+            out.push_str("        }}\n")
+            out.push_str("    }}\n")
+        } else {
+            out.push_str(
+                format(
+                    "    fn {fn_name}(&mut self, reqs: &List<{in_ty}>): Result<List<{out_ty}>, grpc.Status> {{\n",
+                ).as_str(),
+            )
+            out.push_str("        let mut encoded = List<List<u8>>.new()\n")
+            out.push_str("        let mut idx: usize = 0\n")
+            out.push_str("        while idx < reqs.len() {{\n")
+            out.push_str("            encoded.push(reqs[idx].encode())\n")
+            out.push_str("            idx = idx + 1\n")
+            out.push_str("        }}\n")
+            out.push_str(
+                format("        let resp = self.channel.bidi_streaming_call(\"{path}\", &encoded)?\n").as_str(),
+            )
+            out.push_str(format("        let mut items = List<{out_ty}>.new()\n").as_str())
+            out.push_str("        let mut k: usize = 0\n")
+            out.push_str("        while k < resp.message.len() {{\n")
+            out.push_str(format("            match {out_ty}.decode(resp.message[k].as_slice()) {{\n").as_str())
+            out.push_str("                Result.Ok(v) => items.push(v),\n")
+            out.push_str(
+                "                Result.Err(e) => return Result.Err(grpc.Status.internal(format(\"decode error: {{e}}\").as_str())),\n",
+            )
+            out.push_str("            }}\n")
+            out.push_str("            k = k + 1\n")
+            out.push_str("        }}\n")
+            out.push_str("        Result.Ok(items)\n")
+            out.push_str("    }}\n")
+        }
+        j = j + 1
+    }
+    out.push_str("}}\n\n")
+}
+
+priv fn pascal_to_snake(name: str): String {
+    let b = name.as_bytes()
+    let mut out = String.new()
+    let mut i: usize = 0
+    while i < b.len() {
+        let c = b[i]
+        if c >= 65 && c <= 90 {
+            if i > 0 {
+                out.push('_')
+            }
+            out.push((c + 32) as char)
+        } else {
+            out.push(c as char)
+        }
+        i = i + 1
+    }
+    out
 }
 
 priv fn strip_pkg(ty: str): String {

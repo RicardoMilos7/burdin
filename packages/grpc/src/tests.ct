@@ -1,0 +1,281 @@
+// Unit and in-process client/server tests for `grpc` (issue #551).
+
+use channel.{CallOptions, CancellationToken, GrpcChannel, Response}
+use std.net.TcpListener
+use std.task
+
+use protobuf.{generate_grpc_module, parse_proto}
+
+use framing.{Compression, DEFAULT_MAX_MESSAGE_SIZE, decode_lpms, encode_lpm}
+use health.{HEALTH_CHECK_PATH, HEALTH_WATCH_PATH, HealthCheckRequest, HealthCheckResponse, HealthService, ServingStatus}
+use metadata.{Metadata, decode_grpc_message, encode_grpc_message, encode_grpc_timeout_ms, parse_grpc_timeout_ms}
+use reflection.{REFLECTION_INFO_PATH, ReflectionRequest, ReflectionResponse, ReflectionService}
+use server.{GrpcHandler, GrpcServer, ServerContext}
+use status.{Status, StatusCode, StatusDetail}
+
+test "status_codes_and_details_roundtrip" {
+    assert_eq(StatusCode.Ok.as_u32(), 0 as u32)?
+    assert_eq(StatusCode.DeadlineExceeded.as_u32(), 4 as u32)?
+    assert_eq(StatusCode.Unauthenticated.as_u32(), 16 as u32)?
+    assert_eq(StatusCode.from_u32(12), StatusCode.Unimplemented)?
+
+    let detail = StatusDetail.new("type.googleapis.com/google.rpc.ErrorInfo", List<u8>.from([1 as u8, 2, 3, 4]))
+    let st = Status.invalid_argument("bad field").with_detail(detail.clone())
+    let b64 = st.encode_details_base64()
+    let decoded = Status.decode_details_base64(b64.as_str()).unwrap()
+    assert_eq(decoded.code, StatusCode.InvalidArgument)?
+    assert_eq(decoded.message.as_str(), "bad field")?
+    assert_eq(decoded.details.len(), 1 as usize)?
+    assert_eq(decoded.details[0], detail)?
+}
+
+test "metadata_ascii_bin_and_timeout" {
+    let mut md = Metadata.new()
+    md.insert("X-Trace-Id", "abc-123")
+    let trace_bytes = List<u8>.from([0xDE as u8, 0xAD, 0xBE, 0xEF])
+    md.insert_bin("x-trace-bin", trace_bytes.as_slice()).unwrap()
+    assert_eq(md.get("x-trace-id"), Option.Some("abc-123".to_string()))?
+    let bin = md.get_bin("x-trace-bin").unwrap().unwrap()
+    assert_eq(bin, List<u8>.from([0xDE as u8, 0xAD, 0xBE, 0xEF]))?
+
+    // Binary key without -bin suffix is rejected.
+    let one_byte = List<u8>.from([1 as u8])
+    assert(md.insert_bin("x-invalid", one_byte.as_slice()).is_err())?
+
+    // grpc-message percent encoding/decoding.
+    let enc = encode_grpc_message("hello 100%\nworld")
+    assert_eq(enc.as_str(), "hello 100%25%0Aworld")?
+    assert_eq(decode_grpc_message(enc.as_str()).as_str(), "hello 100%\nworld")?
+
+    // grpc-timeout encoding/parsing.
+    assert_eq(encode_grpc_timeout_ms(500).as_str(), "500m")?
+    assert_eq(encode_grpc_timeout_ms(5000).as_str(), "5S")?
+    assert_eq(encode_grpc_timeout_ms(120_000).as_str(), "2M")?
+    assert_eq(encode_grpc_timeout_ms(7_200_000).as_str(), "2H")?
+    assert_eq(parse_grpc_timeout_ms("500m").unwrap(), 500 as u64)?
+    assert_eq(parse_grpc_timeout_ms("5S").unwrap(), 5000 as u64)?
+    assert_eq(parse_grpc_timeout_ms("1500u").unwrap(), 2 as u64)?
+}
+
+test "lpm_framing_identity_and_gzip" {
+    let payload = "hello gRPC over HTTP/2!".as_bytes()
+    let raw = encode_lpm(payload, Compression.Identity).unwrap()
+    assert_eq(raw[0], 0 as u8)?
+    let decoded = decode_lpms(raw.as_slice(), Compression.Identity, DEFAULT_MAX_MESSAGE_SIZE).unwrap()
+    assert_eq(decoded.len(), 1 as usize)?
+    assert_eq(String.from_utf8(decoded[0].clone()).unwrap().as_str(), "hello gRPC over HTTP/2!")?
+
+    let gz = encode_lpm(payload, Compression.Gzip).unwrap()
+    assert_eq(gz[0], 1 as u8)?
+    let gz_decoded = decode_lpms(gz.as_slice(), Compression.Gzip, DEFAULT_MAX_MESSAGE_SIZE).unwrap()
+    assert_eq(gz_decoded.len(), 1 as usize)?
+    assert_eq(String.from_utf8(gz_decoded[0].clone()).unwrap().as_str(), "hello gRPC over HTTP/2!")?
+
+    // Exceeding max message size fails with ResourceExhausted.
+    let err = decode_lpms(raw.as_slice(), Compression.Identity, 4).unwrap_err()
+    assert_eq(err.code, StatusCode.ResourceExhausted)?
+}
+
+test "proto_service_parse_and_grpc_codegen" {
+    let proto = "
+syntax = \"proto3\";
+package helloworld;
+
+message HelloRequest {{
+  string name = 1;
+}}
+
+message HelloReply {{
+  string message = 1;
+}}
+
+service Greeter {{
+  rpc SayHello (HelloRequest) returns (HelloReply);
+  rpc LotsOfReplies (HelloRequest) returns (stream HelloReply);
+  rpc LotsOfGreetings (stream HelloRequest) returns (HelloReply);
+  rpc BidiHello (stream HelloRequest) returns (stream HelloReply);
+}}
+"
+    let parsed = parse_proto(proto).unwrap()
+    assert_eq(parsed.services.len(), 1 as usize)?
+    assert_eq(parsed.services[0].name.as_str(), "Greeter")?
+    assert_eq(parsed.services[0].methods.len(), 4 as usize)?
+    assert(!parsed.services[0].methods[0].client_streaming)?
+    assert(!parsed.services[0].methods[0].server_streaming)?
+    assert(!parsed.services[0].methods[1].client_streaming)?
+    assert(parsed.services[0].methods[1].server_streaming)?
+    assert(parsed.services[0].methods[2].client_streaming)?
+    assert(!parsed.services[0].methods[2].server_streaming)?
+    assert(parsed.services[0].methods[3].client_streaming)?
+    assert(parsed.services[0].methods[3].server_streaming)?
+
+    let code = generate_grpc_module(&parsed)
+    assert(code.as_str().contains("interface GreeterServer"))?
+    assert(code.as_str().contains("struct GreeterClient"))?
+    assert(code.as_str().contains("/helloworld.Greeter/SayHello"))?
+    assert(code.as_str().contains("server_streaming_call"))?
+    assert(code.as_str().contains("client_streaming_call"))?
+    assert(code.as_str().contains("bidi_streaming_call"))?
+}
+
+priv struct EchoHandler {}
+
+EchoHandler : GrpcHandler {
+    fn handle(&self, ctx: &ServerContext, requests: &List<List<u8>>): Result<Response<List<List<u8>>>, Status> {
+        let mut resp_md = Metadata.new()
+        match ctx.metadata.get("x-client-tag") {
+            Option.Some(v) => resp_md.insert("x-server-echo", v.as_str()),
+            Option.None => {}
+        }
+        let mut out = List<List<u8>>.new()
+        let mut i: usize = 0
+        while i < requests.len() {
+            out.push(requests[i].clone())
+            i = i + 1
+        }
+        Result.Ok(Response.with_metadata(out, resp_md))
+    }
+}
+
+priv struct ServerStreamHandler {}
+
+ServerStreamHandler : GrpcHandler {
+    fn handle(&self, _ctx: &ServerContext, requests: &List<List<u8>>): Result<Response<List<List<u8>>>, Status> {
+        let mut out = List<List<u8>>.new()
+        let base = if requests.is_empty() { List<u8>.new() } else { requests[0].clone() }
+        out.push(base.clone())
+        out.push(base.clone())
+        out.push(base)
+        Result.Ok(Response.new(out))
+    }
+}
+
+priv struct ClientStreamSumHandler {}
+
+ClientStreamSumHandler : GrpcHandler {
+    fn handle(&self, _ctx: &ServerContext, requests: &List<List<u8>>): Result<Response<List<List<u8>>>, Status> {
+        let mut total: usize = 0
+        let mut i: usize = 0
+        while i < requests.len() {
+            total = total + requests[i].len()
+            i = i + 1
+        }
+        let mut out = List<List<u8>>.new()
+        out.push(format("{total}").as_bytes().to_list())
+        Result.Ok(Response.new(out))
+    }
+}
+
+priv struct ErrorDetailHandler {}
+
+ErrorDetailHandler : GrpcHandler {
+    fn handle(&self, _ctx: &ServerContext, _requests: &List<List<u8>>): Result<Response<List<List<u8>>>, Status> {
+        let detail = StatusDetail.new("type.googleapis.com/test.Detail", List<u8>.from([7 as u8, 8, 9]))
+        Result.Err(Status.invalid_argument("invalid payload").with_detail(detail))
+    }
+}
+
+test "in_process_h2_unary_streaming_health_reflection" {
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let addr = listener.local_addr().unwrap().to_string()
+
+    task.scope(|s| {
+        s.spawn(|| {
+            let mut srv = GrpcServer.new()
+            srv.route("/test.Echo/Unary", EchoHandler {})
+            srv.route("/test.Echo/ServerStream", ServerStreamHandler {})
+            srv.route("/test.Echo/ClientStream", ClientStreamSumHandler {})
+            srv.route("/test.Echo/Bidi", EchoHandler {})
+            srv.route("/test.Echo/FailWithDetails", ErrorDetailHandler {})
+
+            let mut health = HealthService.new()
+            health.set_serving_status("test.Echo", ServingStatus.Serving)
+            health.register_on(&mut srv)
+
+            let mut refl = ReflectionService.new()
+            refl.register_service("test.Echo", "echo.proto", List<u8>.from([0x0A as u8, 0x0A]))
+            refl.register_on(&mut srv)
+
+            let _ = srv.serve_one(&listener)
+        })
+
+        let mut ch = GrpcChannel.connect(addr.as_str()).unwrap()
+
+        // 1. Unary call with metadata + gzip compression.
+        let mut md = Metadata.new()
+        md.insert("x-client-tag", "carrot-grpc")
+        let opts = CallOptions.default().with_metadata(md).with_compression(Compression.Gzip).with_timeout_ms(5000)
+        let u = ch.unary_call_with_options("/test.Echo/Unary", "ping".as_bytes(), &opts).unwrap()
+        assert_eq(String.from_utf8(u.message).unwrap().as_str(), "ping")
+        assert_eq(u.metadata.get("x-server-echo"), Option.Some("carrot-grpc".to_string()))
+
+        // 2. Server-streaming call (1 -> 3).
+        let ss = ch.server_streaming_call("/test.Echo/ServerStream", "hi".as_bytes()).unwrap()
+        assert_eq(ss.message.len(), 3 as usize)
+
+        // 3. Client-streaming call (3 -> 1).
+        let mut cs_reqs = List<List<u8>>.new()
+        cs_reqs.push("ab".as_bytes().to_list())
+        cs_reqs.push("cde".as_bytes().to_list())
+        cs_reqs.push("f".as_bytes().to_list())
+        let cs = ch.client_streaming_call("/test.Echo/ClientStream", &cs_reqs).unwrap()
+        assert_eq(String.from_utf8(cs.message).unwrap().as_str(), "6")
+
+        // 4. Bidirectional streaming call (2 -> 2).
+        let mut bidi_reqs = List<List<u8>>.new()
+        bidi_reqs.push("one".as_bytes().to_list())
+        bidi_reqs.push("two".as_bytes().to_list())
+        let bidi = ch.bidi_streaming_call("/test.Echo/Bidi", &bidi_reqs).unwrap()
+        assert_eq(bidi.message.len(), 2 as usize)
+        assert_eq(String.from_utf8(bidi.message[1].clone()).unwrap().as_str(), "two")
+
+        // 5. Status with rich details.
+        let err = ch.unary_call("/test.Echo/FailWithDetails", "".as_bytes()).unwrap_err()
+        assert_eq(err.code, StatusCode.InvalidArgument)
+        assert_eq(err.message.as_str(), "invalid payload")
+        assert_eq(err.details.len(), 1 as usize)
+
+        // 6. Deadline exceeded (0ms timeout).
+        let dl_opts = CallOptions.default().with_timeout_ms(0)
+        let dl_err = ch.unary_call_with_options("/test.Echo/Unary", "x".as_bytes(), &dl_opts).unwrap_err()
+        assert_eq(dl_err.code, StatusCode.DeadlineExceeded)
+
+        // 7. Cooperative cancellation.
+        let tok = CancellationToken.new()
+        tok.cancel()
+        let cancel_opts = CallOptions.default().with_cancel(tok)
+        let cancel_err = ch.unary_call_with_options("/test.Echo/Unary", "x".as_bytes(), &cancel_opts).unwrap_err()
+        assert_eq(cancel_err.code, StatusCode.Cancelled)
+
+        // 8. Health checking (`grpc.health.v1.Health/Check` and `Watch`).
+        let hreq = HealthCheckRequest.new("test.Echo").encode()
+        let hresp_raw = ch.unary_call(HEALTH_CHECK_PATH, hreq.as_slice()).unwrap()
+        let hresp = HealthCheckResponse.decode(hresp_raw.message.as_slice()).unwrap()
+        assert_eq(hresp.status, ServingStatus.Serving)
+
+        let wreq = HealthCheckRequest.new("unknown.Svc").encode()
+        let wresp_raw = ch.server_streaming_call(HEALTH_WATCH_PATH, wreq.as_slice()).unwrap()
+        let wresp = HealthCheckResponse.decode(wresp_raw.message[0].as_slice()).unwrap()
+        assert_eq(wresp.status, ServingStatus.ServiceUnknown)
+
+        // 9. Server reflection (`grpc.reflection.v1.ServerReflection/ServerReflectionInfo`).
+        let mut rreqs = List<List<u8>>.new()
+        rreqs.push(ReflectionRequest.ListServices(String.new()).encode())
+        rreqs.push(ReflectionRequest.FileContainingSymbol("test.Echo".to_string()).encode())
+        let rresp = ch.bidi_streaming_call(REFLECTION_INFO_PATH, &rreqs).unwrap()
+        assert_eq(rresp.message.len(), 2 as usize)
+        let r0 = ReflectionResponse.decode(rresp.message[0].as_slice()).unwrap()
+        match r0 {
+            ReflectionResponse.ListServices(svcs) => {
+                assert_eq(svcs.len(), 1 as usize)
+                assert_eq(svcs[0].as_str(), "test.Echo")
+            }
+            _ => assert(false),
+        }
+        let r1 = ReflectionResponse.decode(rresp.message[1].as_slice()).unwrap()
+        match r1 {
+            ReflectionResponse.FileDescriptors(fds) => { assert_eq(fds.len(), 1 as usize) }
+            _ => assert(false),
+        }
+    })
+}
