@@ -58,6 +58,7 @@ Official packages today:
 - `url` — WHATWG URL parsing and serializing: the full state machine with IDNA/punycode, IPv4/IPv6, and opaque
   hosts, relative resolution, typed component accessors and setters, and `application/x-www-form-urlencoded`
   parsing (issue #547; `packages/url/README.md`, `spec/url.md`).
+- [`parser`](parser/README.md) — combinators for text and binary input, streaming, recovery, and Pratt parsing (issue #579; `spec/parser.md`).
 - `checksum` — fast checksums and non-cryptographic hashes: CRC-32 (IEEE and Castagnoli), CRC-64 (ECMA-182 and XZ),
   Adler-32, xxHash (XXH32, XXH64, XXH3-64, XXH3-128), FNV-1a, SipHash-1-3/2-4, and wyhash, with streaming and one-shot
   APIs and a `HashAdapter` for `std.hash.Hash` (issue #560; `packages/checksum/README.md`, `spec/checksum.md`).

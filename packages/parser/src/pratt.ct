@@ -1,0 +1,84 @@
+use lib.{Input, Outcome, ParseError, Span}
+
+/// An infix operator and the minimum binding powers on either side.
+/// Equal powers make an operator right-associative. A higher right power
+/// makes an operator left-associative when repeated at the same left power.
+struct Infix<O> {
+    operator: O,
+    left: u32,
+    right: u32,
+}
+
+/// The grammar and semantic actions for a Pratt expression parser.
+interface PrattGrammar<T, O> {
+    /// Parse an atom or a prefix expression. Call pratt recursively for
+    /// grouped expressions or for the operand of a prefix operator.
+    fn atom(&self, input: &mut Input): Outcome<T>
+
+    /// Consume an infix operator. Failed ends the expression, while Incomplete
+    /// asks the caller to supply more input and retry the expression.
+    fn infix(&self, input: &mut Input): Outcome<Infix<O>>
+
+    /// Combine the parsed operands.
+    fn combine(&self, operator: O, lhs: T, rhs: T): T
+}
+
+/// Parse an expression whose operators have at least the given left binding
+/// power. Begin at zero to allow every operator. On failure or incomplete input,
+/// the cursor returns to the start of the expression.
+fn pratt<T, O, G: PrattGrammar<T, O>>(input: &mut Input, grammar: &G, minimum: u32): Outcome<T> {
+    let start = input.position()
+    let mut lhs = match grammar.atom(&mut *input) {
+        Outcome.Match(value, _) => value,
+        Outcome.Failed(issue) => {
+            input.restore(start)
+            return Outcome.Failed(issue)
+        }
+        Outcome.Incomplete(issue) => {
+            input.restore(start)
+            return Outcome.Incomplete(issue)
+        }
+    }
+
+    loop {
+        let operator_start = input.position()
+        let binding = match grammar.infix(&mut *input) {
+            Outcome.Match(binding, _) => binding,
+            Outcome.Failed(_) => {
+                input.restore(operator_start)
+                break
+            }
+            Outcome.Incomplete(issue) => {
+                input.restore(start)
+                return Outcome.Incomplete(issue)
+            }
+        }
+        if binding.left < minimum {
+            input.restore(operator_start)
+            break
+        }
+        if input.position() <= operator_start {
+            input.restore(start)
+            return Outcome.Failed(
+                ParseError.new(
+                    Span { start: operator_start, end: operator_start },
+                    "an infix operator that consumes input",
+                ),
+            )
+        }
+        let rhs = match pratt<T, O, G>(&mut *input, grammar, binding.right) {
+            Outcome.Match(value, _) => value,
+            Outcome.Failed(issue) => {
+                input.restore(start)
+                return Outcome.Failed(issue)
+            }
+            Outcome.Incomplete(issue) => {
+                input.restore(start)
+                return Outcome.Incomplete(issue)
+            }
+        }
+        lhs = grammar.combine(binding.operator, lhs, rhs)
+    }
+
+    Outcome.Match(lhs, Span { start, end: input.position() })
+}

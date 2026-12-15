@@ -184,7 +184,7 @@ to a C function is `unsafe`. See [coming from C and C++](/coming-from/c-and-cpp/
 ## Official packages
 
 Some libraries ship with the compiler. A `use` line loads one, with no entry in `carrot.toml`: `use json`. The official
-packages are `json`, `bincode`, `toml`, `csv`, `yaml`, `xml`, `ini`, `dotenv`, `charset`, `config`, `datetime`, `log`, `msgpack`, `cbor`, `protobuf`, `http`, `tls`, `websocket`, `url`, `mime`, `checksum`, `jwt`, `regex`, `crypto`, `x509`, `args`, `math`, `bignum`, `rand`, `uuid`, `watch`, `collections`, `compress`, `archive`, `tempfile`, `mmap`, `filelock`, `html`, `markdown`, `template`, `images`, `tui`, platform bindings (`linux`, `macos`, `windows`), and the database packages `db`, `sqlite`, `postgres`, `mysql`, `mssql`, `redis`, and `mongodb`. Their specifications are in the repository:
+packages are `json`, `bincode`, `toml`, `csv`, `yaml`, `xml`, `ini`, `dotenv`, `charset`, `config`, `datetime`, `log`, `msgpack`, `cbor`, `protobuf`, `http`, `tls`, `websocket`, `url`, `mime`, `checksum`, `jwt`, `regex`, `parser`, `crypto`, `x509`, `args`, `math`, `bignum`, `rand`, `uuid`, `watch`, `collections`, `compress`, `archive`, `tempfile`, `mmap`, `filelock`, `html`, `markdown`, `template`, `images`, `tui`, platform bindings (`linux`, `macos`, `windows`), and the database packages `db`, `sqlite`, `postgres`, `mysql`, `mssql`, `redis`, and `mongodb`. Their specifications are in the repository:
 [packages](https://github.com/RicardoMilos7/carrot/blob/main/spec/packages.md),
 [http](https://github.com/RicardoMilos7/carrot/blob/main/spec/http-client.md),
 [crypto](https://github.com/RicardoMilos7/carrot/blob/main/spec/crypto.md),
@@ -210,3 +210,33 @@ packages are `json`, `bincode`, `toml`, `csv`, `yaml`, `xml`, `ini`, `dotenv`, `
 For exact fractions and arbitrary-precision integer and decimal calculations, see the [bignum guide](/guide/bignum/).
 
 Use [tui](/guide/tui/) for interactive terminal applications. The [package specification](https://github.com/RicardoMilos7/carrot/blob/main/spec/tui.md) describes the layout, rendering and event rules.
+
+### Parsing text and binary data
+
+Use [`parser`](https://github.com/RicardoMilos7/carrot/blob/main/spec/parser.md) to
+combine small parsers. `Input.text` and `Input.bytes` copy their input. Pass
+`true` for a complete buffer. Spans count bytes, so the two characters in
+`é!` occupy three bytes.
+
+```carrot
+use parser.{Input, Outcome}
+
+fn main() {
+    let mut input = Input.text("é!", true)
+    match input.literal("é!") {
+        Outcome.Match(_, span) => println("{}..{}", span.start, span.end),
+        Outcome.Failed(err) => println("mismatch at {}", err.span.start),
+        Outcome.Incomplete(_) => println("need more input"),
+    }
+}
+```
+
+For a stream, start with `false`. On `Incomplete`, append another chunk with
+`append_text` or `append_bytes` and retry. Call `finish()` before the last retry.
+The buffer retains all chunks. Use `end()` to reject trailing input.
+
+Combine parsers with `sequence`, `choice`, `repeat`, `separated` and `optional`.
+Use `map` to transform a result or `recognize` to keep its span. When alternatives
+fail at the same farthest byte, `err.expected` lists the distinct expectations.
+Use `recover` to resume at a delimiter after a failure. For expression grammars,
+implement `PrattGrammar` and give each infix operator left and right binding powers.

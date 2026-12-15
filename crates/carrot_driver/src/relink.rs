@@ -199,7 +199,8 @@ pub(crate) fn attempt(
     if output.is_dir() {
         return Ok(Attempt::Full(opened));
     }
-    if plan.is_fresh() {
+    let blocked = |error| crate::antivirus_error(&plan.exe, error);
+    if plan.is_fresh().map_err(blocked)? {
         if options.verbose {
             eprintln!("phase cache: the executable is up to date, so codegen and link are skipped");
         }
@@ -219,7 +220,11 @@ pub(crate) fn attempt(
         )
     });
     if let Some(staged) = linked {
-        if plan.publish(&staged).is_ok() {
+        let published = artifact::cache_result(plan.publish(&staged)).map_err(|error| {
+            let _ = std::fs::remove_file(&staged);
+            blocked(error)
+        })?;
+        if published.is_some() {
             crate::copy_executable(&plan.exe, &output)?;
             return Ok(Attempt::Linked(Compiled::program(output)));
         }
