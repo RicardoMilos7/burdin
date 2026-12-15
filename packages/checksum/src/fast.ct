@@ -1,0 +1,405 @@
+// FNV-1a (32-bit and 64-bit), SipHash-1-3, SipHash-2-4, and wyhash (final4).
+
+priv fn read_u64_le(data: [u8], off: usize): u64 {
+    (data[off] as u64) |
+        ((data[off + 1] as u64) << 8) |
+        ((data[off + 2] as u64) << 16) |
+        ((data[off + 3] as u64) << 24) |
+        ((data[off + 4] as u64) << 32) |
+        ((data[off + 5] as u64) << 40) |
+        ((data[off + 6] as u64) << 48) |
+        ((data[off + 7] as u64) << 56)
+}
+
+priv fn read_u32_le(data: [u8], off: usize): u32 {
+    (data[off] as u32) | ((data[off + 1] as u32) << 8) | ((data[off + 2] as u32) << 16) | ((data[off + 3] as u32) << 24)
+}
+
+// ---------------------------------------------------------------------------
+// FNV-1a (32-bit and 64-bit)
+// ---------------------------------------------------------------------------
+
+priv const FNV32_OFFSET: u32 = 0x811c9dc5
+priv const FNV32_PRIME: u32 = 0x01000193
+priv const FNV64_OFFSET: u64 = 0xcbf29ce484222325
+priv const FNV64_PRIME: u64 = 0x00000100000001b3
+
+/// Computes the 32-bit FNV-1a hash of `data`.
+fn fnv1a_32(data: [u8]): u32 {
+    let mut h = Fnv1a32.new()
+    h.update(data)
+    h.finish()
+}
+
+/// Incremental 32-bit FNV-1a hasher.
+struct Fnv1a32 : Copy, Clone, Eq, Debug {
+    priv state: u32,
+}
+
+Fnv1a32 {
+    /// Creates a new 32-bit FNV-1a hasher with the standard offset basis.
+    fn new(): Fnv1a32 {
+        Fnv1a32 { state: FNV32_OFFSET }
+    }
+
+    /// Creates a new 32-bit FNV-1a hasher with a custom initial state.
+    fn with_seed(seed: u32): Fnv1a32 {
+        Fnv1a32 { state: seed }
+    }
+
+    /// Feeds `data` into the hasher.
+    fn update(&mut self, data: [u8]) {
+        let mut h = self.state
+        let mut i: usize = 0
+        let n = data.len()
+        while i < n {
+            h = (h ^ (data[i] as u32)).wrapping_mul(FNV32_PRIME)
+            i = i + 1
+        }
+        self.state = h
+    }
+
+    /// Returns the current 32-bit FNV-1a hash without consuming the hasher.
+    fn finish(&self): u32 {
+        self.state
+    }
+
+    /// Resets the hasher to the standard offset basis.
+    fn reset(&mut self) {
+        self.state = FNV32_OFFSET
+    }
+}
+
+/// Computes the 64-bit FNV-1a hash of `data`.
+fn fnv1a_64(data: [u8]): u64 {
+    let mut h = Fnv1a64.new()
+    h.update(data)
+    h.finish()
+}
+
+/// Incremental 64-bit FNV-1a hasher.
+struct Fnv1a64 : Copy, Clone, Eq, Debug {
+    priv state: u64,
+}
+
+Fnv1a64 {
+    /// Creates a new 64-bit FNV-1a hasher with the standard offset basis.
+    fn new(): Fnv1a64 {
+        Fnv1a64 { state: FNV64_OFFSET }
+    }
+
+    /// Creates a new 64-bit FNV-1a hasher with a custom initial state.
+    fn with_seed(seed: u64): Fnv1a64 {
+        Fnv1a64 { state: seed }
+    }
+
+    /// Feeds `data` into the hasher.
+    fn update(&mut self, data: [u8]) {
+        let mut h = self.state
+        let mut i: usize = 0
+        let n = data.len()
+        while i < n {
+            h = (h ^ (data[i] as u64)).wrapping_mul(FNV64_PRIME)
+            i = i + 1
+        }
+        self.state = h
+    }
+
+    /// Returns the current 64-bit FNV-1a hash without consuming the hasher.
+    fn finish(&self): u64 {
+        self.state
+    }
+
+    /// Resets the hasher to the standard offset basis.
+    fn reset(&mut self) {
+        self.state = FNV64_OFFSET
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SipHash-1-3 and SipHash-2-4
+// ---------------------------------------------------------------------------
+
+priv const SIP_V0: u64 = 0x736f6d6570736575
+priv const SIP_V1: u64 = 0x646f72616e646f6d
+priv const SIP_V2: u64 = 0x6c7967656e657261
+priv const SIP_V3: u64 = 0x7465646279746573
+
+priv struct SipState : Copy, Clone, Eq {
+    v0: u64,
+    v1: u64,
+    v2: u64,
+    v3: u64,
+    buf: [u8; 8],
+    buf_len: usize,
+    total_len: u64,
+}
+
+priv fn sip_round(s: &mut SipState) {
+    s.v0 = s.v0.wrapping_add(s.v1)
+    s.v1 = s.v1.rotate_left(13)
+    s.v1 = s.v1 ^ s.v0
+    s.v0 = s.v0.rotate_left(32)
+
+    s.v2 = s.v2.wrapping_add(s.v3)
+    s.v3 = s.v3.rotate_left(16)
+    s.v3 = s.v3 ^ s.v2
+
+    s.v0 = s.v0.wrapping_add(s.v3)
+    s.v3 = s.v3.rotate_left(21)
+    s.v3 = s.v3 ^ s.v0
+
+    s.v2 = s.v2.wrapping_add(s.v1)
+    s.v1 = s.v1.rotate_left(17)
+    s.v1 = s.v1 ^ s.v2
+    s.v2 = s.v2.rotate_left(32)
+}
+
+priv fn sip_new(k0: u64, k1: u64): SipState {
+    SipState {
+        v0: SIP_V0 ^ k0,
+        v1: SIP_V1 ^ k1,
+        v2: SIP_V2 ^ k0,
+        v3: SIP_V3 ^ k1,
+        buf: [0; 8],
+        buf_len: 0,
+        total_len: 0,
+    }
+}
+
+priv fn sip_compress(s: &mut SipState, m: u64, c_rounds: i32) {
+    s.v3 = s.v3 ^ m
+    let mut r = 0
+    while r < c_rounds {
+        sip_round(s)
+        r = r + 1
+    }
+    s.v0 = s.v0 ^ m
+}
+
+priv fn sip_update(s: &mut SipState, data: [u8], c_rounds: i32) {
+    let n = data.len()
+    s.total_len = s.total_len.wrapping_add(n as u64)
+    let mut i: usize = 0
+
+    if s.buf_len > 0 {
+        while i < n && s.buf_len < 8 {
+            s.buf[s.buf_len] = data[i]
+            s.buf_len = s.buf_len + 1
+            i = i + 1
+        }
+        if s.buf_len == 8 {
+            let m = read_u64_le(s.buf[0..8], 0)
+            sip_compress(s, m, c_rounds)
+            s.buf_len = 0
+        }
+    }
+
+    while i + 8 <= n {
+        let m = read_u64_le(data, i)
+        sip_compress(s, m, c_rounds)
+        i = i + 8
+    }
+
+    while i < n {
+        s.buf[s.buf_len] = data[i]
+        s.buf_len = s.buf_len + 1
+        i = i + 1
+    }
+}
+
+priv fn sip_finish(s: &SipState, c_rounds: i32, d_rounds: i32): u64 {
+    let mut st = *s
+    let mut b: u64 = (st.total_len & 0xff) << 56
+    let mut i: usize = 0
+    while i < st.buf_len {
+        b = b | ((st.buf[i] as u64) << ((i * 8) as u32))
+        i = i + 1
+    }
+    sip_compress(&mut st, b, c_rounds)
+    st.v2 = st.v2 ^ 0xff
+    let mut r = 0
+    while r < d_rounds {
+        sip_round(&mut st)
+        r = r + 1
+    }
+    st.v0 ^ st.v1 ^ st.v2 ^ st.v3
+}
+
+/// Computes the SipHash-1-3 hash of `data` with 128-bit key `(k0, k1)`.
+fn siphash13(k0: u64, k1: u64, data: [u8]): u64 {
+    let mut h = SipHash13.new(k0, k1)
+    h.update(data)
+    h.finish()
+}
+
+/// Incremental SipHash-1-3 hasher.
+struct SipHash13 : Copy, Clone, Eq {
+    priv state: SipState,
+    priv k0: u64,
+    priv k1: u64,
+}
+
+SipHash13 {
+    /// Creates a new SipHash-1-3 hasher keyed with `(k0, k1)`.
+    fn new(k0: u64, k1: u64): SipHash13 {
+        SipHash13 { state: sip_new(k0, k1), k0: k0, k1: k1 }
+    }
+
+    /// Feeds `data` into the hasher.
+    fn update(&mut self, data: [u8]) {
+        sip_update(&mut self.state, data, 1)
+    }
+
+    /// Returns the SipHash-1-3 digest without consuming the hasher.
+    fn finish(&self): u64 {
+        sip_finish(&self.state, 1, 3)
+    }
+
+    /// Resets the hasher to its initial keyed state.
+    fn reset(&mut self) {
+        self.state = sip_new(self.k0, self.k1)
+    }
+}
+
+/// Computes the SipHash-2-4 hash of `data` with 128-bit key `(k0, k1)`.
+fn siphash24(k0: u64, k1: u64, data: [u8]): u64 {
+    let mut h = SipHash24.new(k0, k1)
+    h.update(data)
+    h.finish()
+}
+
+/// Incremental SipHash-2-4 hasher.
+struct SipHash24 : Copy, Clone, Eq {
+    priv state: SipState,
+    priv k0: u64,
+    priv k1: u64,
+}
+
+SipHash24 {
+    /// Creates a new SipHash-2-4 hasher keyed with `(k0, k1)`.
+    fn new(k0: u64, k1: u64): SipHash24 {
+        SipHash24 { state: sip_new(k0, k1), k0: k0, k1: k1 }
+    }
+
+    /// Feeds `data` into the hasher.
+    fn update(&mut self, data: [u8]) {
+        sip_update(&mut self.state, data, 2)
+    }
+
+    /// Returns the SipHash-2-4 digest without consuming the hasher.
+    fn finish(&self): u64 {
+        sip_finish(&self.state, 2, 4)
+    }
+
+    /// Resets the hasher to its initial keyed state.
+    fn reset(&mut self) {
+        self.state = sip_new(self.k0, self.k1)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// wyhash (final4)
+// ---------------------------------------------------------------------------
+
+priv const WY_S0: u64 = 0xa0761d6478bd642f
+priv const WY_S1: u64 = 0xe7037ed1a0b428db
+priv const WY_S2: u64 = 0x8ebc6af09c88c6e3
+priv const WY_S3: u64 = 0x589965cc75374cc3
+
+priv fn mul64_to_128(a: u64, b: u64): (u64, u64) {
+    let a_lo = a & 0xffffffff
+    let a_hi = a >> 32
+    let b_lo = b & 0xffffffff
+    let b_hi = b >> 32
+
+    let p0 = a_lo.wrapping_mul(b_lo)
+    let p1 = a_lo.wrapping_mul(b_hi)
+    let p2 = a_hi.wrapping_mul(b_lo)
+    let p3 = a_hi.wrapping_mul(b_hi)
+
+    let mid = (p0 >> 32).wrapping_add(p1 & 0xffffffff).wrapping_add(p2 & 0xffffffff)
+    let lo = (p0 & 0xffffffff) | (mid << 32)
+    let hi = p3.wrapping_add(p1 >> 32).wrapping_add(p2 >> 32).wrapping_add(mid >> 32)
+    (lo, hi)
+}
+
+priv fn wymix(a: u64, b: u64): u64 {
+    let (lo, hi) = mul64_to_128(a, b)
+    lo ^ hi
+}
+
+priv fn wyr3(data: [u8], off: usize, k: usize): u64 {
+    ((data[off] as u64) << 16) | ((data[off + (k >> 1)] as u64) << 8) | (data[off + k - 1] as u64)
+}
+
+/// Computes the wyhash (final4) 64-bit hash of `data` with `seed`.
+fn wyhash(seed: u64, data: [u8]): u64 {
+    let len = data.len()
+    let mut s = seed ^ wymix(seed ^ WY_S0, WY_S1)
+    let mut a: u64 = 0
+    let mut b: u64 = 0
+    if len <= 16 {
+        if len >= 4 {
+            a = ((read_u32_le(data, 0) as u64) << 32) | (read_u32_le(data, (len >> 3) << 2) as u64)
+            b = ((read_u32_le(data, len - 4) as u64) << 32) | (read_u32_le(data, len - 4 - ((len >> 3) << 2)) as u64)
+        } else if len > 0 {
+            a = wyr3(data, 0, len)
+            b = 0
+        }
+    } else {
+        let mut i = len
+        let mut off: usize = 0
+        if i > 48 {
+            let mut see1 = s
+            let mut see2 = s
+            while i > 48 {
+                s = wymix(read_u64_le(data, off) ^ WY_S1, read_u64_le(data, off + 8) ^ s)
+                see1 = wymix(read_u64_le(data, off + 16) ^ WY_S2, read_u64_le(data, off + 24) ^ see1)
+                see2 = wymix(read_u64_le(data, off + 32) ^ WY_S3, read_u64_le(data, off + 40) ^ see2)
+                off = off + 48
+                i = i - 48
+            }
+            s = s ^ see1 ^ see2
+        }
+        while i > 16 {
+            s = wymix(read_u64_le(data, off) ^ WY_S1, read_u64_le(data, off + 8) ^ s)
+            off = off + 16
+            i = i - 16
+        }
+        a = read_u64_le(data, off + i - 16)
+        b = read_u64_le(data, off + i - 8)
+    }
+    a = a ^ WY_S1
+    b = b ^ s
+    let (lo, hi) = mul64_to_128(a, b)
+    wymix(lo ^ WY_S0 ^ (len as u64), hi ^ WY_S1)
+}
+
+/// Incremental wyhash (final4) hasher.
+struct WyHash : Clone, Eq, Debug {
+    priv seed: u64,
+    priv buf: List<u8>,
+}
+
+WyHash {
+    /// Creates a new wyhash hasher with `seed`.
+    fn new(seed: u64): WyHash {
+        WyHash { seed: seed, buf: List<u8>.new() }
+    }
+
+    /// Feeds `data` into the hasher.
+    fn update(&mut self, data: [u8]) {
+        self.buf.extend_from_slice(data)
+    }
+
+    /// Returns the wyhash (final4) digest without consuming the hasher.
+    fn finish(&self): u64 {
+        wyhash(self.seed, self.buf.as_slice())
+    }
+
+    /// Resets the hasher to its initial seeded state.
+    fn reset(&mut self) {
+        self.buf.clear()
+    }
+}

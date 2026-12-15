@@ -1,0 +1,318 @@
+// CRC-32 (IEEE and Castagnoli), CRC-64 (ECMA-182 and XZ), and Adler-32.
+//
+// All CRC variants use slice-by-8 lookup tables computed at compile time.
+
+priv fn make_crc32_table(poly: u32): [u32; 2048] {
+    let mut t: [u32; 2048] = [0; 2048]
+    let mut i: usize = 0
+    while i < 256 {
+        let mut c = i as u32
+        let mut k = 0
+        while k < 8 {
+            if (c & 1) != 0 {
+                c = poly ^ (c >> 1)
+            } else {
+                c = c >> 1
+            }
+            k = k + 1
+        }
+        t[i] = c
+        i = i + 1
+    }
+    let mut s: usize = 1
+    while s < 8 {
+        let mut j: usize = 0
+        while j < 256 {
+            let prev = t[(s - 1) * 256 + j]
+            t[s * 256 + j] = (prev >> 8) ^ t[(prev & 0xff) as usize]
+            j = j + 1
+        }
+        s = s + 1
+    }
+    t
+}
+
+priv static CRC32_IEEE_TABLE: [u32; 2048] = make_crc32_table(0xEDB88320)
+priv static CRC32_CASTAGNOLI_TABLE: [u32; 2048] = make_crc32_table(0x82F63B78)
+
+priv fn crc32_update_table(table: &[u32; 2048], crc: u32, data: [u8]): u32 {
+    let mut c = crc ^ 0xFFFFFFFF
+    let mut i: usize = 0
+    let n = data.len()
+    while i + 8 <= n {
+        let a =
+            c ^
+            (
+                (data[i] as u32) |
+                    ((data[i + 1] as u32) << 8) |
+                    ((data[i + 2] as u32) << 16) |
+                    ((data[i + 3] as u32) << 24)
+            )
+        c =
+            table[1792 + (a & 0xff) as usize] ^
+            table[1536 + ((a >> 8) & 0xff) as usize] ^
+            table[1280 + ((a >> 16) & 0xff) as usize] ^
+            table[1024 + ((a >> 24) & 0xff) as usize] ^
+            table[768 + data[i + 4] as usize] ^
+            table[512 + data[i + 5] as usize] ^
+            table[256 + data[i + 6] as usize] ^
+            table[data[i + 7] as usize]
+        i = i + 8
+    }
+    while i < n {
+        c = table[((c ^ (data[i] as u32)) & 0xff) as usize] ^ (c >> 8)
+        i = i + 1
+    }
+    c ^ 0xFFFFFFFF
+}
+
+/// Computes the CRC-32 (IEEE 802.3) checksum of `data`.
+fn crc32(data: [u8]): u32 {
+    crc32_update_table(&CRC32_IEEE_TABLE, 0, data)
+}
+
+/// Incremental CRC-32 (IEEE 802.3) hasher.
+struct Crc32 : Copy, Clone, Eq, Debug {
+    priv state: u32,
+}
+
+Crc32 {
+    /// Creates a new CRC-32 hasher initialized to empty input.
+    fn new(): Crc32 {
+        Crc32 { state: 0 }
+    }
+
+    /// Feeds `data` into the running CRC-32 checksum.
+    fn update(&mut self, data: [u8]) {
+        self.state = crc32_update_table(&CRC32_IEEE_TABLE, self.state, data)
+    }
+
+    /// Returns the current CRC-32 checksum without consuming the hasher.
+    fn finish(&self): u32 {
+        self.state
+    }
+
+    /// Resets the hasher to its initial empty state.
+    fn reset(&mut self) {
+        self.state = 0
+    }
+}
+
+/// Computes the CRC-32C (Castagnoli) checksum of `data`.
+fn crc32c(data: [u8]): u32 {
+    crc32_update_table(&CRC32_CASTAGNOLI_TABLE, 0, data)
+}
+
+/// Incremental CRC-32C (Castagnoli) hasher.
+struct Crc32c : Copy, Clone, Eq, Debug {
+    priv state: u32,
+}
+
+Crc32c {
+    /// Creates a new CRC-32C hasher initialized to empty input.
+    fn new(): Crc32c {
+        Crc32c { state: 0 }
+    }
+
+    /// Feeds `data` into the running CRC-32C checksum.
+    fn update(&mut self, data: [u8]) {
+        self.state = crc32_update_table(&CRC32_CASTAGNOLI_TABLE, self.state, data)
+    }
+
+    /// Returns the current CRC-32C checksum without consuming the hasher.
+    fn finish(&self): u32 {
+        self.state
+    }
+
+    /// Resets the hasher to its initial empty state.
+    fn reset(&mut self) {
+        self.state = 0
+    }
+}
+
+priv fn make_crc64_table(poly: u64): [u64; 2048] {
+    let mut t: [u64; 2048] = [0; 2048]
+    let mut i: usize = 0
+    while i < 256 {
+        let mut c = i as u64
+        let mut k = 0
+        while k < 8 {
+            if (c & 1) != 0 {
+                c = poly ^ (c >> 1)
+            } else {
+                c = c >> 1
+            }
+            k = k + 1
+        }
+        t[i] = c
+        i = i + 1
+    }
+    let mut s: usize = 1
+    while s < 8 {
+        let mut j: usize = 0
+        while j < 256 {
+            let prev = t[(s - 1) * 256 + j]
+            t[s * 256 + j] = (prev >> 8) ^ t[(prev & 0xff) as usize]
+            j = j + 1
+        }
+        s = s + 1
+    }
+    t
+}
+
+// Reflected ECMA-182 polynomial (0x42F0E1EBA9EA3693 reversed).
+priv static CRC64_ECMA_TABLE: [u64; 2048] = make_crc64_table(0xC96C5795D7870F42)
+
+priv fn crc64_update_raw(crc: u64, data: [u8]): u64 {
+    let mut c = crc
+    let mut i: usize = 0
+    let n = data.len()
+    while i + 8 <= n {
+        let a =
+            c ^
+            (
+                (data[i] as u64) |
+                    ((data[i + 1] as u64) << 8) |
+                    ((data[i + 2] as u64) << 16) |
+                    ((data[i + 3] as u64) << 24) |
+                    ((data[i + 4] as u64) << 32) |
+                    ((data[i + 5] as u64) << 40) |
+                    ((data[i + 6] as u64) << 48) |
+                    ((data[i + 7] as u64) << 56)
+            )
+        c =
+            CRC64_ECMA_TABLE[1792 + (a & 0xff) as usize] ^
+            CRC64_ECMA_TABLE[1536 + ((a >> 8) & 0xff) as usize] ^
+            CRC64_ECMA_TABLE[1280 + ((a >> 16) & 0xff) as usize] ^
+            CRC64_ECMA_TABLE[1024 + ((a >> 24) & 0xff) as usize] ^
+            CRC64_ECMA_TABLE[768 + ((a >> 32) & 0xff) as usize] ^
+            CRC64_ECMA_TABLE[512 + ((a >> 40) & 0xff) as usize] ^
+            CRC64_ECMA_TABLE[256 + ((a >> 48) & 0xff) as usize] ^
+            CRC64_ECMA_TABLE[((a >> 56) & 0xff) as usize]
+        i = i + 8
+    }
+    while i < n {
+        c = CRC64_ECMA_TABLE[((c ^ (data[i] as u64)) & 0xff) as usize] ^ (c >> 8)
+        i = i + 1
+    }
+    c
+}
+
+/// Computes the CRC-64/ECMA-182 (reflected, init 0, xorout 0) checksum of `data`.
+fn crc64(data: [u8]): u64 {
+    crc64_update_raw(0, data)
+}
+
+/// Incremental CRC-64/ECMA-182 hasher.
+struct Crc64 : Copy, Clone, Eq, Debug {
+    priv state: u64,
+}
+
+Crc64 {
+    /// Creates a new CRC-64/ECMA-182 hasher initialized to empty input.
+    fn new(): Crc64 {
+        Crc64 { state: 0 }
+    }
+
+    /// Feeds `data` into the running CRC-64 checksum.
+    fn update(&mut self, data: [u8]) {
+        self.state = crc64_update_raw(self.state, data)
+    }
+
+    /// Returns the current CRC-64 checksum without consuming the hasher.
+    fn finish(&self): u64 {
+        self.state
+    }
+
+    /// Resets the hasher to its initial empty state.
+    fn reset(&mut self) {
+        self.state = 0
+    }
+}
+
+/// Computes the CRC-64/XZ (ECMA-182 reflected, init ~0, xorout ~0) checksum of `data`.
+fn crc64_xz(data: [u8]): u64 {
+    crc64_update_raw(0xFFFFFFFFFFFFFFFF, data) ^ 0xFFFFFFFFFFFFFFFF
+}
+
+/// Incremental CRC-64/XZ hasher.
+struct Crc64Xz : Copy, Clone, Eq, Debug {
+    priv state: u64,
+}
+
+Crc64Xz {
+    /// Creates a new CRC-64/XZ hasher initialized to empty input.
+    fn new(): Crc64Xz {
+        Crc64Xz { state: 0xFFFFFFFFFFFFFFFF }
+    }
+
+    /// Feeds `data` into the running CRC-64/XZ checksum.
+    fn update(&mut self, data: [u8]) {
+        self.state = crc64_update_raw(self.state, data)
+    }
+
+    /// Returns the current CRC-64/XZ checksum without consuming the hasher.
+    fn finish(&self): u64 {
+        self.state ^ 0xFFFFFFFFFFFFFFFF
+    }
+
+    /// Resets the hasher to its initial empty state.
+    fn reset(&mut self) {
+        self.state = 0xFFFFFFFFFFFFFFFF
+    }
+}
+
+priv const ADLER_MOD: u32 = 65521
+// Largest number of bytes that can be summed before `s2` could overflow u32.
+priv const ADLER_NMAX: usize = 5552
+
+/// Computes the Adler-32 (RFC 1950) checksum of `data`.
+fn adler32(data: [u8]): u32 {
+    let mut h = Adler32.new()
+    h.update(data)
+    h.finish()
+}
+
+/// Incremental Adler-32 (RFC 1950) hasher.
+struct Adler32 : Copy, Clone, Eq, Debug {
+    priv s1: u32,
+    priv s2: u32,
+}
+
+Adler32 {
+    /// Creates a new Adler-32 hasher initialized to empty input (`1`).
+    fn new(): Adler32 {
+        Adler32 { s1: 1, s2: 0 }
+    }
+
+    /// Feeds `data` into the running Adler-32 checksum.
+    fn update(&mut self, data: [u8]) {
+        let mut s1 = self.s1
+        let mut s2 = self.s2
+        let mut i: usize = 0
+        let n = data.len()
+        while i < n {
+            let end = if i + ADLER_NMAX < n { i + ADLER_NMAX } else { n }
+            while i < end {
+                s1 = s1 + (data[i] as u32)
+                s2 = s2 + s1
+                i = i + 1
+            }
+            s1 = s1 % ADLER_MOD
+            s2 = s2 % ADLER_MOD
+        }
+        self.s1 = s1
+        self.s2 = s2
+    }
+
+    /// Returns the current Adler-32 checksum without consuming the hasher.
+    fn finish(&self): u32 {
+        (self.s2 << 16) | self.s1
+    }
+
+    /// Resets the hasher to its initial empty state.
+    fn reset(&mut self) {
+        self.s1 = 1
+        self.s2 = 0
+    }
+}

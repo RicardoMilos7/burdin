@@ -1,0 +1,284 @@
+use std.hash.Hash
+
+// Adapter bridging streaming checksums/hashes to the `std.hash.Hash` interface (spec/derives.md).
+
+use crc.{Adler32, Crc32, Crc32c, Crc64, Crc64Xz}
+use fast.{Fnv1a32, Fnv1a64, SipHash13, SipHash24, WyHash}
+use xxhash.{Xxh32, Xxh3_128, Xxh3_64, Xxh64}
+
+/// Common streaming interface implemented by every hasher in `checksum`.
+interface ChecksumHasher {
+    /// Feeds `data` into the running hash state.
+    fn hash_update(&mut self, data: [u8])
+
+    /// Returns the current digest as a `u64` without consuming the hasher.
+    fn hash_finish_u64(&self): u64
+
+    /// Resets the hasher to its initial state.
+    fn hash_reset(&mut self)
+}
+
+Crc32 : ChecksumHasher {
+    fn hash_update(&mut self, data: [u8]) {
+        self.update(data)
+    }
+
+    fn hash_finish_u64(&self): u64 {
+        self.finish() as u64
+    }
+
+    fn hash_reset(&mut self) {
+        self.reset()
+    }
+}
+
+Crc32c : ChecksumHasher {
+    fn hash_update(&mut self, data: [u8]) {
+        self.update(data)
+    }
+
+    fn hash_finish_u64(&self): u64 {
+        self.finish() as u64
+    }
+
+    fn hash_reset(&mut self) {
+        self.reset()
+    }
+}
+
+Crc64 : ChecksumHasher {
+    fn hash_update(&mut self, data: [u8]) {
+        self.update(data)
+    }
+
+    fn hash_finish_u64(&self): u64 {
+        self.finish()
+    }
+
+    fn hash_reset(&mut self) {
+        self.reset()
+    }
+}
+
+Crc64Xz : ChecksumHasher {
+    fn hash_update(&mut self, data: [u8]) {
+        self.update(data)
+    }
+
+    fn hash_finish_u64(&self): u64 {
+        self.finish()
+    }
+
+    fn hash_reset(&mut self) {
+        self.reset()
+    }
+}
+
+Adler32 : ChecksumHasher {
+    fn hash_update(&mut self, data: [u8]) {
+        self.update(data)
+    }
+
+    fn hash_finish_u64(&self): u64 {
+        self.finish() as u64
+    }
+
+    fn hash_reset(&mut self) {
+        self.reset()
+    }
+}
+
+Fnv1a32 : ChecksumHasher {
+    fn hash_update(&mut self, data: [u8]) {
+        self.update(data)
+    }
+
+    fn hash_finish_u64(&self): u64 {
+        self.finish() as u64
+    }
+
+    fn hash_reset(&mut self) {
+        self.reset()
+    }
+}
+
+Fnv1a64 : ChecksumHasher {
+    fn hash_update(&mut self, data: [u8]) {
+        self.update(data)
+    }
+
+    fn hash_finish_u64(&self): u64 {
+        self.finish()
+    }
+
+    fn hash_reset(&mut self) {
+        self.reset()
+    }
+}
+
+SipHash13 : ChecksumHasher {
+    fn hash_update(&mut self, data: [u8]) {
+        self.update(data)
+    }
+
+    fn hash_finish_u64(&self): u64 {
+        self.finish()
+    }
+
+    fn hash_reset(&mut self) {
+        self.reset()
+    }
+}
+
+SipHash24 : ChecksumHasher {
+    fn hash_update(&mut self, data: [u8]) {
+        self.update(data)
+    }
+
+    fn hash_finish_u64(&self): u64 {
+        self.finish()
+    }
+
+    fn hash_reset(&mut self) {
+        self.reset()
+    }
+}
+
+WyHash : ChecksumHasher {
+    fn hash_update(&mut self, data: [u8]) {
+        self.update(data)
+    }
+
+    fn hash_finish_u64(&self): u64 {
+        self.finish()
+    }
+
+    fn hash_reset(&mut self) {
+        self.reset()
+    }
+}
+
+Xxh32 : ChecksumHasher {
+    fn hash_update(&mut self, data: [u8]) {
+        self.update(data)
+    }
+
+    fn hash_finish_u64(&self): u64 {
+        self.finish() as u64
+    }
+
+    fn hash_reset(&mut self) {
+        self.reset()
+    }
+}
+
+Xxh64 : ChecksumHasher {
+    fn hash_update(&mut self, data: [u8]) {
+        self.update(data)
+    }
+
+    fn hash_finish_u64(&self): u64 {
+        self.finish()
+    }
+
+    fn hash_reset(&mut self) {
+        self.reset()
+    }
+}
+
+Xxh3_64 : ChecksumHasher {
+    fn hash_update(&mut self, data: [u8]) {
+        self.update(data)
+    }
+
+    fn hash_finish_u64(&self): u64 {
+        self.finish()
+    }
+
+    fn hash_reset(&mut self) {
+        self.reset()
+    }
+}
+
+Xxh3_128 : ChecksumHasher {
+    fn hash_update(&mut self, data: [u8]) {
+        self.update(data)
+    }
+
+    fn hash_finish_u64(&self): u64 {
+        self.finish().low64
+    }
+
+    fn hash_reset(&mut self) {
+        self.reset()
+    }
+}
+
+priv fn u64_to_le_bytes(v: u64): [u8; 8] {
+    [
+        (v & 0xff) as u8,
+        ((v >> 8) & 0xff) as u8,
+        ((v >> 16) & 0xff) as u8,
+        ((v >> 24) & 0xff) as u8,
+        ((v >> 32) & 0xff) as u8,
+        ((v >> 40) & 0xff) as u8,
+        ((v >> 48) & 0xff) as u8,
+        ((v >> 56) & 0xff) as u8,
+    ]
+}
+
+/// Adapts any `ChecksumHasher` to hash arbitrary values implementing `std.hash.Hash`.
+struct HashAdapter<H: ChecksumHasher> {
+    priv inner: H,
+}
+
+HashAdapter<H> where H: ChecksumHasher {
+    /// Wraps `hasher` in a `HashAdapter`.
+    fn new(hasher: H): HashAdapter<H> {
+        HashAdapter { inner: hasher }
+    }
+
+    /// Feeds any `Hash` value into the underlying hasher.
+    fn write<T: Hash>(&mut self, value: &T) {
+        let bytes = u64_to_le_bytes(value.hash())
+        self.inner.hash_update(bytes[0..8])
+    }
+
+    /// Feeds raw bytes into the underlying hasher.
+    fn write_bytes(&mut self, data: [u8]) {
+        self.inner.hash_update(data)
+    }
+
+    /// Feeds a UTF-8 string into the underlying hasher.
+    fn write_str(&mut self, text: str) {
+        self.inner.hash_update(text.as_bytes())
+    }
+
+    /// Feeds a 64-bit integer (little-endian) into the underlying hasher.
+    fn write_u64(&mut self, value: u64) {
+        let bytes = u64_to_le_bytes(value)
+        self.inner.hash_update(bytes[0..8])
+    }
+
+    /// Returns the current 64-bit digest without consuming the adapter.
+    fn finish(&self): u64 {
+        self.inner.hash_finish_u64()
+    }
+
+    /// Resets the underlying hasher.
+    fn reset(&mut self) {
+        self.inner.hash_reset()
+    }
+
+    /// Unwraps and returns the underlying hasher.
+    fn into_inner(self): H {
+        self.inner
+    }
+}
+
+/// Hashes `value` (which implements `std.hash.Hash`) using `hasher` and returns the 64-bit digest.
+fn hash_value_with<T: Hash, H: ChecksumHasher>(value: &T, hasher: &mut H): u64 {
+    let bytes = u64_to_le_bytes(value.hash())
+    hasher.hash_update(bytes[0..8])
+    hasher.hash_finish_u64()
+}

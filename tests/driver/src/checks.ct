@@ -64,7 +64,17 @@ use checks66.check_release
 use checks67.{regen_tls, regen_uuid, regen_x509}
 use checks68.{regen_archive, regen_bignum, regen_compress, regen_crypto, regen_math}
 use checks7.{check_datetime, check_dotenv, check_ini, check_log}
-use checks8.{check_charset, check_http2, check_mime, check_quic, check_rand, check_tempfile, check_url, check_uuid}
+use checks8.{
+    check_charset,
+    check_checksum,
+    check_http2,
+    check_mime,
+    check_quic,
+    check_rand,
+    check_tempfile,
+    check_url,
+    check_uuid,
+}
 use checks9.{check_json, check_protobuf}
 use genatomic.gen_atomic_std
 use genint.gen_int_std
@@ -160,6 +170,9 @@ fn dispatch(name: str, args: &List<String>): i32 {
     }
     if name == "check_quic" {
         return check_quic(args)
+    }
+    if name == "check_checksum" {
+        return check_checksum(args)
     }
     if name == "check_protobuf" {
         return check_protobuf(args)
@@ -377,6 +390,9 @@ fn dispatch(name: str, args: &List<String>): i32 {
         println("check_mime                      mime package: media types, sniffing, and HTTP multipart (#548)")
         println("check_http2                     http2 package: HTTP/2 framing, HPACK, flood limits, h2c (#549)")
         println("check_quic                      quic package: QUIC v1, QPACK, and HTTP/3 over UDP (#550)")
+        println(
+            "check_checksum                  checksum package: CRC, Adler-32, xxHash, FNV-1a, SipHash, wyhash (#560)",
+        )
         println("fuzz                            long lexer/parser fuzzing session (#288, #447)")
         return 0
     }
