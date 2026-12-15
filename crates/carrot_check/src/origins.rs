@@ -13,7 +13,7 @@
 //! errors are reported on a final pass over the stable summaries.
 
 use carrot_diag::{Code, Diagnostics, Span};
-use carrot_tir::{self as tir, BindMode, LocalId, LocalKind, Pat, Signature};
+use carrot_tir::{self as tir, BindMode, LazyVec, LocalId, LocalKind, Pat, Signature};
 use std::collections::BTreeSet;
 
 /// Where a value may borrow from, and whether it borrows from storage that does not live long enough for a
@@ -82,18 +82,16 @@ impl Origin {
 
 /// Computes every signature's return origin and reports E0121, E0122, and E0123.
 pub(crate) fn check(
-    sigs: &mut [Signature],
-    functions: &mut [tir::Function],
-    enums: &[tir::EnumDef],
+    sigs: &mut LazyVec<'static, Signature>,
+    functions: &mut LazyVec<'static, tir::Function>,
+    enums: &LazyVec<'static, tir::EnumDef>,
     diags: &mut Diagnostics,
 ) {
+    let checked: Vec<usize> = functions.made().filter(|(_, f)| crate::to_check(f)).map(|(i, _)| i).collect();
     // The summary of one function can feed the next, so iterate until nothing changes.
-    for _ in 0..=functions.len() {
+    for _ in 0..=checked.len() {
         let mut changed = false;
-        for i in 0..functions.len() {
-            if functions[i].symbolic || !functions[i].body_checked {
-                continue;
-            }
+        for &i in &checked {
             let origin = {
                 let mut analyzer = Analyzer::new(sigs, &functions[i], None);
                 analyzer.body()
@@ -110,10 +108,7 @@ pub(crate) fn check(
             break;
         }
     }
-    for i in 0..functions.len() {
-        if functions[i].symbolic || !functions[i].body_checked {
-            continue;
-        }
+    for i in checked {
         let origin = {
             let mut analyzer = Analyzer::new(sigs, &functions[i], Some(diags));
             analyzer.body()
@@ -155,7 +150,7 @@ pub(crate) fn check(
 
 /// Runs the RT5 check (a view stored in a binding) on a closure body. A closure's return type is never
 /// second-class (sema rejects it), so the return-origin part reports nothing.
-pub(crate) fn check_closure(func: &tir::Function, sigs: &[Signature], diags: &mut Diagnostics) {
+pub(crate) fn check_closure(func: &tir::Function, sigs: &LazyVec<'static, Signature>, diags: &mut Diagnostics) {
     // A closure's return type is never second-class: sema already reported E0171, so the return-origin rules
     // would only add a second diagnostic for the same mistake.
     if func.symbolic || func.ret.is_second_class() {
@@ -166,7 +161,7 @@ pub(crate) fn check_closure(func: &tir::Function, sigs: &[Signature], diags: &mu
 }
 
 struct Analyzer<'a> {
-    sigs: &'a [Signature],
+    sigs: &'a LazyVec<'static, Signature>,
     f: &'a tir::Function,
     /// The origin of every local that is not a borrowed parameter; borrowed parameters are computed from the
     /// signature, and view bindings inherit the origin of their scrutinee.
@@ -195,7 +190,7 @@ struct LoopOrigin {
 }
 
 impl<'a> Analyzer<'a> {
-    fn new(sigs: &'a [Signature], f: &'a tir::Function, report: Option<&'a mut Diagnostics>) -> Self {
+    fn new(sigs: &'a LazyVec<'static, Signature>, f: &'a tir::Function, report: Option<&'a mut Diagnostics>) -> Self {
         let mut local_block = vec![None; f.locals.len()];
         for (i, local) in f.locals.iter().enumerate() {
             // An owned parameter lives until the function returns; a view of it kept in a local is fine, but

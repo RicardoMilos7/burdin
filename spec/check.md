@@ -188,6 +188,8 @@ package — through calls, method calls, function values, constants, default arg
 vtables, allocator hooks, `Drop`/`Eq`/`Ord`/`Clone` methods of types mentioned in checked bodies, or `blocking` extern
 shims. Checking or testing a package directly makes it the entry package, so all of its bodies are checked eagerly.
 Code generation asserts that every reachable function it emits was body-checked (issue #1119).
+This says what a run reports. A dependency is first checked whole, once, as a library (`spec/ctlib.md`, CL11), and later
+runs reuse that; when the check reports anything, the dependency is checked on demand with the program, as above.
 
 Tests: `carrot_test_driver check_check` (the `machine-readable result` section): a clean program prints only the summary, a
 warning-only program prints its warning and a summary with `warnings` 1, a failing program's summary counts four errors

@@ -554,7 +554,12 @@ impl Analysis {
         let program = self.program.as_ref()?;
         let file = self.file_id(path)?;
         let mut best: Option<&Function> = None;
-        for function in program.functions.iter().filter(|f| !f.symbolic).chain(program.closures.iter().map(|c| &c.func))
+        for function in program
+            .functions
+            .made()
+            .map(|(_, f)| f)
+            .filter(|f| !f.symbolic)
+            .chain(program.closures.iter().map(|c| &c.func))
         {
             let s = function.span;
             if s.file != file || !(s.lo <= offset && offset < s.hi) {
@@ -601,7 +606,8 @@ impl Analysis {
         let Some(file) = self.file_id(path) else { return Vec::new() };
         let mut out: Vec<FunctionOwnership> = program
             .functions
-            .iter()
+            .made()
+            .map(|(_, f)| f)
             .filter(|f| !f.symbolic && f.span.file == file)
             .map(|f| self.function_ownership(f))
             .collect();
@@ -617,7 +623,12 @@ impl Analysis {
         let program = self.program.as_ref()?;
         let file = self.file_id(path)?;
         let mut best: Option<&Function> = None;
-        for function in program.functions.iter().filter(|f| !f.symbolic).chain(program.closures.iter().map(|c| &c.func))
+        for function in program
+            .functions
+            .made()
+            .map(|(_, f)| f)
+            .filter(|f| !f.symbolic)
+            .chain(program.closures.iter().map(|c| &c.func))
         {
             let s = function.span;
             if s.file != file || !(s.lo <= offset && offset < s.hi) {
@@ -640,7 +651,12 @@ impl Analysis {
     fn found_at<'a>(&self, program: &'a Program, path: &str, offset: u32) -> Option<(Found, &'a Function)> {
         let file = self.file_id(path)?;
         let mut best: Option<(Found, &Function)> = None;
-        let bodies = program.functions.iter().filter(|f| !f.symbolic).chain(program.closures.iter().map(|c| &c.func));
+        let bodies = program
+            .functions
+            .made()
+            .map(|(_, f)| f)
+            .filter(|f| !f.symbolic)
+            .chain(program.closures.iter().map(|c| &c.func));
         for function in bodies {
             // A function's span is its declaration, so one in another file cannot hold the position; a closure's is
             // its expression.
@@ -663,7 +679,7 @@ impl Analysis {
     pub fn statements_of(&self, path: &str, function: &str) -> Option<Vec<StmtInfo>> {
         let program = self.program.as_ref()?;
         let file = self.file_id(path)?;
-        for f in program.functions.iter().filter(|f| !f.symbolic) {
+        for f in program.functions.made().map(|(_, f)| f).filter(|f| !f.symbolic) {
             if f.span.file != file || source_text(&f.name) != function {
                 continue;
             }
@@ -714,7 +730,13 @@ impl Analysis {
     pub fn expr_facts(&self, path: &str, lo: u32, hi: u32) -> Option<ExprFacts> {
         let program = self.program.as_ref()?;
         let file = self.file_id(path)?;
-        for f in program.functions.iter().filter(|f| !f.symbolic).chain(program.closures.iter().map(|c| &c.func)) {
+        for f in program
+            .functions
+            .made()
+            .map(|(_, f)| f)
+            .filter(|f| !f.symbolic)
+            .chain(program.closures.iter().map(|c| &c.func))
+        {
             if f.span.file != file {
                 continue;
             }
@@ -735,7 +757,7 @@ impl Analysis {
         let name = ty.split('<').next().unwrap_or(ty);
         let name = name.split('.').next_back().unwrap_or(name).trim();
         let mut out = Vec::new();
-        for def in &program.structs {
+        for def in program.structs.iter() {
             if def.name == name {
                 out.extend(def.fields.iter().filter(|f| !f.is_priv).map(|f| Member {
                     name: f.name.clone(),
@@ -744,7 +766,7 @@ impl Analysis {
                 }));
             }
         }
-        for def in &program.enums {
+        for def in program.enums.iter() {
             if def.name == name {
                 out.extend(def.variants.iter().map(|v| Member {
                     name: v.name.clone(),

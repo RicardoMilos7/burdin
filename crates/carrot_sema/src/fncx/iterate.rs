@@ -86,7 +86,7 @@ impl FnCx<'_> {
             && self.is_iterable_adapter_or_consumer(&name.name, args)
         {
             if let Some(key) = adt_key(&recv_ty)
-                && !self.globals.methods.contains_key(&(key, "iter".to_string()))
+                && !self.globals.methods.func(key, "iter").is_some()
                 && crate::builtins::method(self.globals, "iter", &recv_ty).is_none()
             {
                 self.diags.error(
@@ -244,7 +244,7 @@ impl FnCx<'_> {
         if matches!(base, Ty::Any(_) | Ty::Error) || crate::builtins::method(self.globals, name, base).is_some() {
             return false;
         }
-        if adt_key(base).is_some_and(|key| self.globals.methods.contains_key(&(key, name.to_string()))) {
+        if adt_key(base).is_some_and(|key| self.globals.has_method(key, name)) {
             return false;
         }
         self.globals.iterator_item(base, &self.bounds).is_some()
@@ -333,7 +333,7 @@ impl FnCx<'_> {
         if let Ty::Param(_) = &it.ty {
             return mk(tir::ExprKind::Call(SYMBOLIC_CALL, vec![it], Vec::new()), ret, span);
         }
-        match adt_key(&it.ty).and_then(|key| self.globals.methods.get(&(key, "next".to_string())).copied()) {
+        match adt_key(&it.ty).and_then(|key| self.globals.methods.func(key, "next")) {
             Some(f) => mk(tir::ExprKind::Call(f, vec![it], Vec::new()), ret, span),
             None => {
                 self.diags.error(
@@ -467,7 +467,7 @@ impl FnCx<'_> {
         }
         // `iter` is a method of `Iterable`; an impl on a type without one was already reported there (E0140).
         if let Some(key) = adt_key(&iterable.ty)
-            && !self.globals.methods.contains_key(&(key, "iter".to_string()))
+            && !self.globals.methods.func(key, "iter").is_some()
         {
             return error_expr(span);
         }

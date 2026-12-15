@@ -49,9 +49,8 @@ fn impl_self_and_methods(
         .methods
         .iter()
         .filter_map(|m| {
-            let func = *globals.methods.get(&(key, m.name.clone()))?;
-            let span = *globals.method_spans.get(&(key, m.name.clone()))?;
-            Some((m.name.clone(), func, span))
+            let method = globals.methods.get(key, &m.name)?;
+            Some((m.name.clone(), method.created()?, method.span))
         })
         .collect();
     Some((ty, methods))
@@ -293,10 +292,12 @@ fn same_by_value(g: &carrot_tir::ParamSig, w: &carrot_tir::ParamSig) -> bool {
 /// package could otherwise be handed a value whose type it cannot name (issue #78).
 pub(crate) fn check_public_signatures(
     globals: &Globals,
-    items: &[crate::session::FnItem<'_>],
+    items: &carrot_tir::LazyVec<'_, crate::session::FnItem<'_>>,
+    start: &crate::session::Start,
     diags: &mut Diagnostics,
 ) {
-    for (i, item) in items.iter().enumerate() {
+    for i in start.func..items.len() {
+        let item = &items[i];
         if item.decl.is_priv {
             continue;
         }
@@ -322,7 +323,7 @@ pub(crate) fn check_public_signatures(
             );
         }
     }
-    for (id, s) in globals.structs.iter().enumerate() {
+    for (id, s) in globals.structs.iter_from(start.strukt) {
         if globals.adt_priv.get(&(false, id)).copied().unwrap_or(false) || globals.adt_origin.contains_key(&(false, id))
         {
             continue;
@@ -336,7 +337,7 @@ pub(crate) fn check_public_signatures(
             }
         }
     }
-    for (id, e) in globals.enums.iter().enumerate() {
+    for (id, e) in globals.enums.iter_from(start.enumeration) {
         if globals.adt_priv.get(&(true, id)).copied().unwrap_or(false) || globals.adt_origin.contains_key(&(true, id)) {
             continue;
         }
@@ -393,17 +394,14 @@ pub(crate) fn check_infinite_size(
         }
     };
     // A wrapper of an `impl Interface` return has no declaration, so it has no source name to report.
-    let keys = (0..src.structs.len())
-        .filter(|&i| src.structs[i].is_some())
-        .map(|i| (false, i))
-        .chain((0..src.enums.len()).map(|i| (true, i)));
+    let keys = (0..src.structs.len()).map(|i| (false, i)).chain((0..src.enums.len()).map(|i| (true, i)));
     for key in keys {
         let already_clean = if key.0 {
             enum_cycle_free.get(key.1).copied().unwrap_or(false)
         } else {
             struct_cycle_free.get(key.1).copied().unwrap_or(false)
         };
-        if already_clean {
+        if already_clean || (!key.0 && src.structs[key.1].is_none()) {
             continue;
         }
         let mut seen = Vec::new();

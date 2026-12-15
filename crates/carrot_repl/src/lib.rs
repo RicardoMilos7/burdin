@@ -161,6 +161,8 @@ impl<'a, 'n> Repl<'a, 'n> {
             const_steps: config.steps,
             no_cache: false,
             jobs: config.jobs,
+            lazy_methods: false,
+            every_const: false,
         };
         let mut repl = Repl {
             config,
@@ -182,6 +184,7 @@ impl<'a, 'n> Repl<'a, 'n> {
             overflow_checks: !self.config.release,
             debug_assertions: !self.config.release,
             steps: self.config.steps.unwrap_or(carrot_interp::DEFAULT_STEPS),
+            every_const: false,
         }
     }
 

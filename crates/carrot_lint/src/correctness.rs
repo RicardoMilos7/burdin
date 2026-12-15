@@ -27,8 +27,8 @@ pub fn check(cx: &Ctx, out: &mut Vec<Finding>) {
     let mut found = Vec::new();
     let bodies = program
         .functions
-        .iter()
-        .map(|f| (f.span, &f.body))
+        .made()
+        .map(|(_, f)| (f.span, &f.body))
         .chain(program.closures.iter().map(|c| (c.span, &c.func.body)));
     for (span, body) in bodies {
         if !cx.in_package(span) || cx.is_generated(span) {

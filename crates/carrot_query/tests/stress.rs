@@ -43,13 +43,13 @@ fn the_budget_evicts_bodies_and_the_next_analysis_is_still_right() {
     let mut db = open();
     db.analyze().unwrap();
     let full = db.remembered_bodies();
-    assert!(full > 50, "the analyzed program should exceed the eviction budget: {full}");
-    db.set_budget(Budget { bodies: 50 });
+    assert!(full > 5, "the analyzed program should exceed the eviction budget: {full}");
+    db.set_budget(Budget { bodies: 5 });
     // A body edit runs an analysis, which evicts down to the budget at its end.
     db.set_file("math.ct", &replace(MATH, "a + b", "a + b + 0"));
     let analysis = db.analyze().unwrap();
     assert_eq!(render(&db, &analysis), "");
-    assert!(db.remembered_bodies() <= 50, "{} bodies after eviction", db.remembered_bodies());
+    assert!(db.remembered_bodies() <= 5, "{} bodies after eviction", db.remembered_bodies());
     // Everything evicted is checked again rather than answered wrongly.
     db.set_file("math.ct", &replace(MATH, "a * b", "a * \"two\""));
     let analysis = db.analyze().unwrap();

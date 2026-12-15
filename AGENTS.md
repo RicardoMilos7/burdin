@@ -103,6 +103,7 @@ target/carrot_test_driver check_tui                check terminal widgets, ANSI 
 target/carrot_test_driver check_watch             check `carrot watch`: reruns on edits, ignored files, `run` restarts, changed-modules-first `test`
 target/carrot_test_driver check_cli               check the command surface: every command's help, the golden command list, unknown commands
 target/carrot_test_driver check_verbosity          check `-q`/`--quiet` and `-v`/`--verbose` on build, run, and check: the golden quiet errors, the phases and codegen units
+target/carrot_test_driver check_ctlib             check that builds with the checked and compiled libraries say and do what builds from source do (spec/ctlib.md, CL18)
 target/carrot_test_driver check_profiles          check named build profiles: inheritance, settings, overflow, debug info, per-package overrides
 target/carrot_test_driver check_release           check the release workflow, archives, checksums, installers, and version policy
 target/carrot_test_driver build_release   build, smoke-test, and package one release target (--verify-reproducible)
@@ -246,7 +247,7 @@ docs/                     the user-facing error-code reference (checked against 
                           reference (docs/lints.md, checked by carrot_test_driver check_lint), the platform support matrix
                           and known limitations, and the version/release policy (docs/releasing.md)
 install.sh, install.ps1   the one-line installers for Unix and Windows, with SHA-256 verification
-.github/workflows/        ci.yml (pull requests and main; each OS split into fourteen small parallel parts: Rust checks, command checks, and conformance groups) and release.yml (tag, nightly schedule, or manual dry run)
+.github/workflows/        ci.yml (pull requests and main; each OS split into small parallel parts: Rust checks, command checks, and conformance groups) and release.yml (tag, nightly schedule, or manual dry run)
 tests/                    conformance suite, README with the format and error codes, and the release scripts
 crates/                   carrot_diag, carrot_syntax, carrot_tir, carrot_sema,
                           carrot_check, carrot_interp, carrot_codegen, carrot_driver, carrot_fmt (the formatter),
@@ -254,6 +255,7 @@ crates/                   carrot_diag, carrot_syntax, carrot_tir, carrot_sema,
                           carrot_query (the query-based compiler library),
                           carrot_pkg (the package resolver: git dependencies, `carrot.lock`, `carrot add`),
                           carrot_toolchain (`carrot toolchain` and the `carrot` proxy), carrot_sha256 (SHA-256),
+                          carrot_ctlib (the `.ctlib` compiled-library format, spec/ctlib.md),
                           carrot_lsp (the language server behind `carrot lsp`),
                           carrot_refactor (the refactoring engine: `carrot ssr` and `carrot refactor`, spec/refactor.md),
                           carrot_json (the JSON value and framing both protocol servers share),

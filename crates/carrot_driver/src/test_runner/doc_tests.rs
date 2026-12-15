@@ -607,6 +607,7 @@ fn build_one(
         pgo_use: options.pgo_use,
         emit_ir: None,
         emit: None,
+        check_only: false,
         link_libs: options.link_libs,
         mode: EntryMode::Build,
         diagnostics: options.diagnostics,
@@ -787,7 +788,7 @@ fn map_diagnostics(
         if id == generated {
             remapped.add(example.file.clone(), example.text.as_ref().clone());
         } else {
-            remapped.add(file.path.clone(), file.text.clone());
+            remapped.add_shared(file.path.clone(), file.text.clone());
         }
     }
     (mapped, remapped)

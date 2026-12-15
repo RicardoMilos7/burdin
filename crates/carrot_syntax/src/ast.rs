@@ -22,7 +22,7 @@ impl Ident {
 }
 
 #[derive(Debug, Default, Clone)]
-pub struct File {
+pub struct Tree {
     /// Module-level `#![...]` annotations written at the top of the file (e.g. `#![tag("slow")]`, `#![serial]`).
     pub annotations: Vec<Annotation>,
     pub items: Vec<Item>,
@@ -411,7 +411,8 @@ pub struct FnDecl {
     pub is_vararg: bool,
     pub ret: Option<Type>,
     pub where_clause: Vec<WherePred>,
-    pub body: Block,
+    /// The body, read through [`LazyBlock`]: a tree loaded from a library decodes it the first time it is used.
+    pub body: LazyBlock,
     /// `false` for a declaration without a body: an `extern` function, an interface method that is only declared,
     /// or a free function or extension method written for the tools, such as `fn List<T>.push(mut self, own x: T)`
     /// in `std/src/builtins.ct`, the signature of a compiler-provided method (`spec/stdlib.md`). In a program, the
@@ -435,7 +436,7 @@ impl FnDecl {
     /// the edition of the package, so edition rules about those forms do not apply to it
     /// (`spec/reference-parameters.md`, BP12).
     pub fn is_generated(&self) -> bool {
-        self.name.span == self.body.span || self.params.iter().any(|p| p.span == self.name.span)
+        self.name.span == self.body.span() || self.params.iter().any(|p| p.span == self.name.span)
     }
 }
 
@@ -547,10 +548,194 @@ pub struct Type {
     pub span: Span,
 }
 
+/// One parsed file. A file of a compiled library is decoded from its encoded form the first time anything reads it
+/// (`spec/ctlib.md`, CL8), so the modules a program never uses are never decoded. It reads as its [`Tree`] through
+/// `Deref`.
+pub struct File {
+    tree: std::sync::OnceLock<Tree>,
+    pending: Option<PendingFile>,
+    /// The items decoded alone by [`File::item`].
+    alone: std::sync::OnceLock<Box<[std::sync::OnceLock<Item>]>>,
+}
+
+/// The encoded form of a [`File`] that has not been decoded: what a [`PendingBlock`] is for a body.
+#[derive(Clone, Copy)]
+pub struct PendingFile {
+    pub bytes: &'static [u8],
+    pub file: carrot_diag::FileId,
+    pub decode: fn(&'static [u8], carrot_diag::FileId) -> Tree,
+    /// How many items the file has.
+    pub item_count: fn(&'static [u8], carrot_diag::FileId) -> usize,
+    /// Decodes one item of the file.
+    pub decode_item: fn(&'static [u8], carrot_diag::FileId, usize) -> Item,
+}
+
+impl File {
+    /// A file that is decoded when first read.
+    pub fn pending(pending: PendingFile) -> File {
+        File { tree: std::sync::OnceLock::new(), pending: Some(pending), alone: Default::default() }
+    }
+
+    /// Item `index` of the file. In a file that has not been decoded, only that item is. It is then a value of its
+    /// own, apart from the one in the tree a later read of the whole file makes.
+    pub fn item(&self, index: usize) -> Option<&Item> {
+        let Some(pending) = self.pending.filter(|_| !self.is_decoded()) else { return self.items.get(index) };
+        let alone = self.alone.get_or_init(|| {
+            let count = (pending.item_count)(pending.bytes, pending.file);
+            std::iter::repeat_with(Default::default).take(count).collect()
+        });
+        alone.get(index).map(|item| item.get_or_init(|| (pending.decode_item)(pending.bytes, pending.file, index)))
+    }
+
+    /// The items [`File::item`] decoded alone, with their numbers.
+    pub fn items_alone(&self) -> impl Iterator<Item = (usize, &Item)> {
+        self.alone.get().into_iter().flatten().enumerate().filter_map(|(i, item)| Some((i, item.get()?)))
+    }
+
+    /// Whether the file has been decoded (or never needed decoding).
+    pub fn is_decoded(&self) -> bool {
+        self.tree.get().is_some()
+    }
+
+    pub fn into_tree(mut self) -> Tree {
+        std::mem::take(&mut *self)
+    }
+
+    fn get(&self) -> &Tree {
+        self.tree.get_or_init(|| {
+            let pending = self.pending.expect("a file without a tree has its encoded form");
+            (pending.decode)(pending.bytes, pending.file)
+        })
+    }
+}
+
+impl From<Tree> for File {
+    fn from(tree: Tree) -> File {
+        File { tree: tree.into(), pending: None, alone: Default::default() }
+    }
+}
+
+impl Default for File {
+    fn default() -> File {
+        Tree::default().into()
+    }
+}
+
+impl std::ops::Deref for File {
+    type Target = Tree;
+    fn deref(&self) -> &Tree {
+        self.get()
+    }
+}
+
+impl std::ops::DerefMut for File {
+    fn deref_mut(&mut self) -> &mut Tree {
+        self.get();
+        self.tree.get_mut().expect("decoded just above")
+    }
+}
+
+impl Clone for File {
+    fn clone(&self) -> File {
+        File { tree: self.tree.clone(), pending: self.pending, alone: Default::default() }
+    }
+}
+
+impl std::fmt::Debug for File {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.get().fmt(f)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Block {
     pub stmts: Vec<Stmt>,
     pub span: Span,
+}
+
+/// A function body that may still be encoded (`spec/ctlib.md`, CL8). A parsed body is ready; a body loaded from a
+/// library is decoded by its `decode` function the first time anything reads it, so the bodies a build never checks
+/// are never decoded. It reads as a [`Block`] through `Deref`, so code that uses a body does not change.
+pub struct LazyBlock {
+    cell: std::sync::OnceLock<Block>,
+    pending: Option<PendingBlock>,
+    /// The block's span, known without decoding it.
+    span: Span,
+}
+
+/// The encoded form of a [`LazyBlock`] that has not been decoded: its bytes, the file its spans take, and the
+/// decoder. The bytes are `'static` because only a library compiled into the compiler is read lazily.
+#[derive(Clone, Copy)]
+pub struct PendingBlock {
+    pub bytes: &'static [u8],
+    pub file: carrot_diag::FileId,
+    pub decode: fn(&'static [u8], carrot_diag::FileId) -> Block,
+}
+
+impl LazyBlock {
+    /// A body that is decoded when first read.
+    pub fn pending(pending: PendingBlock, span: Span) -> LazyBlock {
+        LazyBlock { cell: std::sync::OnceLock::new(), pending: Some(pending), span }
+    }
+
+    /// The span of the block, without decoding it.
+    pub fn span(&self) -> Span {
+        match self.cell.get() {
+            Some(block) => block.span,
+            None => self.span,
+        }
+    }
+
+    /// Whether the body has been decoded (or never needed decoding).
+    pub fn is_decoded(&self) -> bool {
+        self.cell.get().is_some()
+    }
+
+    /// The body, decoding it on the first call.
+    pub fn get(&self) -> &Block {
+        self.cell.get_or_init(|| {
+            let pending = self.pending.expect("a lazy block without a value has its encoded form");
+            (pending.decode)(pending.bytes, pending.file)
+        })
+    }
+}
+
+impl From<Block> for LazyBlock {
+    fn from(block: Block) -> LazyBlock {
+        let span = block.span;
+        let cell = std::sync::OnceLock::new();
+        let _ = cell.set(block);
+        LazyBlock { cell, pending: None, span }
+    }
+}
+
+impl std::ops::Deref for LazyBlock {
+    type Target = Block;
+    fn deref(&self) -> &Block {
+        self.get()
+    }
+}
+
+impl std::ops::DerefMut for LazyBlock {
+    fn deref_mut(&mut self) -> &mut Block {
+        self.get();
+        self.cell.get_mut().expect("decoded just above")
+    }
+}
+
+impl Clone for LazyBlock {
+    fn clone(&self) -> LazyBlock {
+        match self.cell.get() {
+            Some(block) => LazyBlock::from(block.clone()),
+            None => LazyBlock { cell: std::sync::OnceLock::new(), pending: self.pending, span: self.span },
+        }
+    }
+}
+
+impl std::fmt::Debug for LazyBlock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.get().fmt(f)
+    }
 }
 
 #[derive(Debug, Clone)]

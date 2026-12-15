@@ -1067,14 +1067,7 @@ impl<'a> FnCx<'a> {
 
     /// Reports E0150 when a member of a type from another package is package-private.
     pub(super) fn check_member_access(&mut self, ty: &Ty, key: (bool, usize), name: &ast::Ident) {
-        let method_key = (key, name.name.clone());
-        let owner = self
-            .globals
-            .method_pkg
-            .get(&method_key)
-            .copied()
-            .unwrap_or_else(|| if key.0 { self.globals.enum_pkg[key.1] } else { self.globals.struct_pkg[key.1] });
-        if owner != self.package() && self.globals.method_priv.get(&method_key).copied().unwrap_or(false) {
+        if self.globals.methods.get(key, &name.name).is_some_and(|m| m.is_priv && m.package != self.package()) {
             self.diags.error(
                 Code::PRIVATE_ITEM,
                 name.span,

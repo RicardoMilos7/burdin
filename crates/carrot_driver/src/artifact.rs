@@ -99,6 +99,16 @@ impl Plan {
         Some(plan)
     }
 
+    /// The text every input of the build is listed in.
+    pub(crate) fn body(&self) -> &str {
+        &self.body
+    }
+
+    /// Where what a relink needs is kept ([`crate::relink`]).
+    pub(crate) fn relink_path(&self) -> PathBuf {
+        self.dir.join(format!("{}.relink", self.name))
+    }
+
     /// Whether the cached executable was built from exactly this plan's inputs and is still intact (TG3, TG7): the
     /// fingerprint file holds this body and an `artifact` line with the executable's SHA-256.
     pub(crate) fn is_fresh(&self) -> bool {
@@ -469,6 +479,11 @@ fn digest(path: &Path) -> String {
         Ok(bytes) => carrot_sha256::hex(&bytes),
         Err(_) => "missing".to_string(),
     }
+}
+
+/// How the fingerprint of a build of the package in `package_dir` names `path`.
+pub(crate) fn fingerprint_name(package_dir: &Path, path: &Path) -> Option<String> {
+    Some(relative(&package_dir.canonicalize().ok()?, path))
 }
 
 /// The path as the fingerprint names it: relative to the entry package when inside it, otherwise absolute. The file

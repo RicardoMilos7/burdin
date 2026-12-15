@@ -239,7 +239,7 @@ impl FnCx<'_> {
                     let decl_span = globals.fn_spans[info.identity.0];
                     let fn_name = info.name.clone();
                     if self.check_instantiation_depth(&targs, None, span, "function", &fn_name, Some(decl_span)) {
-                        self.globals.call_origins.borrow_mut().entry((false, g, targs.clone())).or_insert(span);
+                        self.globals.call_origins.borrow_mut().or_insert((false, g, targs.clone()), span);
                         self.globals.requests.borrow_mut().push(Request::Func(g, targs));
                     }
                     return error_expr(span);
@@ -732,11 +732,7 @@ impl FnCx<'_> {
         // A function of a block for the instance with the default arguments (`List<T> { fn from(...) }` of
         // `List<T, A = Global>`) gives the parameters to infer from just as well; the call below resolves the
         // instance's own function.
-        let method = globals
-            .methods
-            .get(&(key, name.name.clone()))
-            .copied()
-            .or_else(|| globals.default_instance_method(g, &name.name));
+        let method = globals.methods.func(key, &name.name).or_else(|| globals.default_instance_method(g, &name.name));
         // Only a method with type parameters of its own takes type arguments (TA5).
         if !explicit.is_empty() && !method.is_some_and(|f| globals.method_templates.contains_key(&f)) {
             return self.reject_type_args(&name.name, explicit, args, span);
@@ -810,7 +806,7 @@ impl FnCx<'_> {
             return error_expr(span);
         }
         let Some(actual) = crate::globals::adt_key(&ty) else { return error_expr(span) };
-        let Some(&func) = globals.methods.get(&(actual, name.name.clone())) else {
+        let Some(func) = globals.method(actual, &name.name) else {
             // The inferred instance does not meet the `where` clause of the block that declares the function. An
             // error already reported for the call (an argument, or a bound of the type itself) is the reason.
             if self.diags.error_count() == errors_before && !self.map_key_unusable(&ty, span) {
@@ -1073,7 +1069,7 @@ impl FnCx<'_> {
         use tir::ExprKind as K;
         if let Some(key) = crate::globals::adt_key(ty)
             && self.globals.implements_default_iface(ty, &self.bounds)
-            && let Some(&f) = self.globals.methods.get(&(key, "default".to_string()))
+            && let Some(f) = self.globals.methods.func(key, "default")
         {
             return mk(K::Call(f, Vec::new(), Vec::new()), ty.clone(), span);
         }
@@ -1251,7 +1247,7 @@ impl FnCx<'_> {
         let Some(&f) = globals.method_instances.get(&(info.template, targs.clone())) else {
             let decl_span = globals.fn_spans[info.identity.0];
             if self.check_instantiation_depth(&targs, Some(&recv.ty), span, "method", name, Some(decl_span)) {
-                self.globals.call_origins.borrow_mut().entry((true, info.template, targs.clone())).or_insert(span);
+                self.globals.call_origins.borrow_mut().or_insert((true, info.template, targs.clone()), span);
                 self.globals.requests.borrow_mut().push(Request::Method(info.template, targs));
             }
             return error_expr(span);
@@ -1367,7 +1363,7 @@ impl FnCx<'_> {
         let Some(&f) = globals.method_instances.get(&(info.template, targs.clone())) else {
             let decl_span = globals.fn_spans[info.identity.0];
             if self.check_instantiation_depth(&targs, None, span, "method", name, Some(decl_span)) {
-                self.globals.call_origins.borrow_mut().entry((true, info.template, targs.clone())).or_insert(span);
+                self.globals.call_origins.borrow_mut().or_insert((true, info.template, targs.clone()), span);
                 self.globals.requests.borrow_mut().push(Request::Method(info.template, targs));
             }
             return error_expr(span);
@@ -1510,7 +1506,7 @@ impl FnCx<'_> {
             let decl_span = globals.fn_spans[info.identity.0];
             let fn_name = info.name.clone();
             if self.check_instantiation_depth(&targs, Some(&recv.ty), span, "function", &fn_name, Some(decl_span)) {
-                self.globals.call_origins.borrow_mut().entry((false, g, targs.clone())).or_insert(span);
+                self.globals.call_origins.borrow_mut().or_insert((false, g, targs.clone()), span);
                 self.globals.requests.borrow_mut().push(Request::Func(g, targs));
             }
             return error_expr(span);

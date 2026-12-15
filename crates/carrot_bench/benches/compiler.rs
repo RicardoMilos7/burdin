@@ -11,6 +11,8 @@
 //! `query-cold/SIZE` is the first analysis of the same package. The package has one module per file for the
 //! larger sizes, so the edit cannot be absorbed by a single small file.
 //!
+//! `ctlib/open` and `ctlib/verify` open the embedded `std.ctlib` and look up eight names (issue #1489, `spec/ctlib.md`).
+//!
 //! The `fmt/SIZE` cases format the generated program with `carrot fmt`'s formatter (issue #773), including the
 //! check of its own output that every run does.
 //!
@@ -369,6 +371,26 @@ fn measure(filter: Option<&str>) -> Vec<Measurement> {
                 report("enum-codegen", size, stats);
                 measurements.push(measurement("enum-codegen", size, stats.median));
             }
+        }
+    }
+
+    // `std.ctlib` (spec/ctlib.md): opening the library and finding the modules that declare the names a program uses.
+    // `open` is what every compiler run does with its embedded copy; `verify` checks every byte too, as for a file.
+    for (case, verify) in [("open", false), ("verify", true)] {
+        if enabled(filter, "ctlib", case) {
+            let bytes = carrot_query::package::std_library().bytes();
+            let stats = run_iterations(
+                || {
+                    let library = carrot_ctlib::Library::open_with(black_box(bytes), verify).expect("std.ctlib opens");
+                    for name in ["List", "Map", "Option", "Result", "Range", "Iterator", "Shared", "Mutex"] {
+                        assert!(library.lookup(name).next().is_some(), "std declares `{name}`");
+                    }
+                },
+                20,
+                2_000,
+            );
+            report("ctlib", case, stats);
+            measurements.push(measurement("ctlib", case, stats.median));
         }
     }
 

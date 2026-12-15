@@ -44,8 +44,8 @@ Tests: `carrot_test_driver check_target` (`-g` links every time, and the cache i
 **TG3. The fingerprint.** A fingerprint file is text. Its first line is `carrot-artifact-v3`, so a change to the format
 makes every older fingerprint mismatch. Then come one line per input, in this order:
 
-- `compiler <identity>`: the compiler's version, commit, LLVM version, and its own file's length and modification time
-  (the identity that BS5 uses for build scripts);
+- `compiler <identity>`: the compiler's version, commit, LLVM version, and its own file's length and modification time,
+  or its SHA-256 for a packaged release (`spec/ctlib.md`, CL17). It is the identity that BS5 uses for build scripts;
 - `host <os> <arch>`;
 - `profile <profile>`, `kind <kind>`, and `name <name>`, the package's name;
 - `settings <key>`: the profile's code generation settings as `spec/profiles.md` spells the cache key
@@ -85,7 +85,9 @@ generation, and linking, replays any recorded warnings to standard error (unless
 executable. Under `-v`, it prints `phase cache: the executable is up to date, so the front end, codegen, and link are
 skipped`. Whenever anything changed — including a new `.ct` file in `src/`, a manifest or source edit, a build input, a
 profile or flag change, or a different compiler build — the full front end runs; a type error fails the build and leaves
-the cache untouched.
+the cache untouched. The exception is an edit that changed only private function bodies of the program's dependencies:
+the edited packages are checked and compiled, and the program is linked from the objects of its last build, which the
+cache keeps beside the record `<name>.relink` (`spec/ctlib.md`, CL16).
 Tests: `carrot_test_driver check_target` (a fast hit skips the front end; a new module file forces a rebuild; warnings replay on a
 fast hit; a type error with a cached program leaves the cache untouched).
 
@@ -136,7 +138,8 @@ Issue #243. The artifact cache above skips code generation when nothing changed.
 did change cheaper: each codegen unit's object file (`crates/carrot_codegen/src/split.rs`, issue #334) is kept under
 a hash of its module, so only the units whose code changed are optimized and compiled again. The linker still runs
 whenever the artifact cache misses. The decision on the parallel code generation model is that it stays as it is:
-code generation is whole-program (the typed tree is lowered to one LLVM module on one thread), the module is cut into
+code generation covers the whole program except the libraries' compiled code (`spec/ctlib.md`, CL14): the typed tree is
+lowered to one LLVM module on one thread, the module is cut into
 units by function, and the units are compiled in parallel on `-j` threads. The object cache sits on top of that split;
 it does not change it.
 
@@ -181,10 +184,10 @@ in the module, so a result that changes changes the key of the units it reaches.
 
 ## Notes
 
-**TG9. Dependencies share no build output.** Git dependencies are shared through the Carrot home's checkouts (PKG3 in
-`spec/packages.md`). Code generation is whole-program, so no dependency has an object file of its own to share, and
-the build cache is per package. The object cache is per package too. The per-package build script cache (BS5) and the Rust shims (RI8) are unchanged. A
-cache of per-dependency objects is not built; it would need code generation that is separate per package.
+**TG9. What dependencies share.** Git dependencies are shared through the Carrot home's checkouts (PKG3 in
+`spec/packages.md`), and the checked and compiled form of every library, dependencies included, through the user's
+library cache (`spec/ctlib.md`, CL13, CL14). What is in `target/carrot` is the package's own: its programs, its objects,
+the per-package build script cache (BS5), and the Rust shims (RI8).
 
 **TG10. Concurrent builds.** Two builds of one package may run at once. Each stages under its own process id, and the
 last publish wins; two builds of the same inputs publish the same program. A rename over an executable that another

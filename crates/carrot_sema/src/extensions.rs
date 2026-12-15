@@ -17,7 +17,7 @@ impl<'t> Sema<'t> {
     /// Registers the function of every extension declaration. This runs after imports (`use ext.shout` names the
     /// extension) and after the impl blocks, so the shadowing check can see the receiver type's methods.
     pub(crate) fn register_extensions(&mut self, diags: &mut Diagnostics) {
-        for id in 0..self.extension_srcs.len() {
+        for id in self.start.extension..self.extension_srcs.len() {
             self.register_extension(id, diags);
         }
     }
@@ -193,7 +193,8 @@ impl<'t> Sema<'t> {
     /// as len`) is checked under that name, at its declaration.
     pub(crate) fn check_extension_problems(&self, diags: &mut Diagnostics) {
         let mut warned_aliases = std::collections::HashSet::new();
-        for module in 0..self.globals.modules.len() {
+        // The modules of a library were checked with it.
+        for module in self.start.module..self.globals.modules.len() {
             for (method, ids) in &self.globals.modules[module].extensions {
                 for (k, &id) in ids.iter().enumerate() {
                     let ext = &self.globals.extensions[id];
@@ -215,7 +216,7 @@ impl<'t> Sema<'t> {
                             );
                             d.label(ext.span, "extension method shadowed here");
                             if let Some(key) = adt_key(&ext.recv)
-                                && let Some(&mspan) = self.globals.method_spans.get(&(key, method.clone()))
+                                && let Some(mspan) = self.globals.methods.get(key, method).map(|m| m.span)
                             {
                                 d.label(mspan, format!("method `{method}` on `{}` declared here", ext.recv));
                             }
@@ -251,7 +252,7 @@ impl<'t> Sema<'t> {
                         );
                         d.label(ext.span, "extension method shadowed here");
                         if let Some(key) = adt_key(&ext.recv)
-                            && let Some(&mspan) = self.globals.method_spans.get(&(key, ext.name.clone()))
+                            && let Some(mspan) = self.globals.methods.get(key, &ext.name).map(|m| m.span)
                         {
                             d.label(mspan, format!("method `{}` on `{}` declared here", ext.name, ext.recv));
                         }
@@ -265,7 +266,7 @@ impl<'t> Sema<'t> {
     /// interface implementation provides, or one the compiler provides for it.
     fn receiver_has_method(&self, recv: &Ty, name: &str, include_iterator: bool) -> bool {
         if let Some(key) = adt_key(recv)
-            && self.globals.methods.contains_key(&(key, name.to_string()))
+            && self.globals.has_method(key, name)
         {
             return true;
         }

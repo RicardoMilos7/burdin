@@ -79,7 +79,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         // lines, the generated glue and the task runtime with their symbol names.
         let program = self.program;
         let mut entries: Vec<inkwell::values::StructValue<'ctx>> = Vec::new();
-        for (i, f) in program.functions.iter().enumerate() {
+        for (i, f) in program.functions.made() {
             if !reach.functions[i] {
                 continue;
             }

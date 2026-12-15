@@ -27,8 +27,6 @@ impl<'t> Sema<'t> {
             let repr_c = !g.is_enum && self.tpl.structs[g.decl].repr_c;
             (g.name.clone(), g.module, g.is_enum, g.params.clone(), g.decl, g.bounds.clone(), repr_c)
         };
-        let symbolic = args.iter().any(|a| self.globals.ty_has_param(a));
-        let identity = args.iter().zip(&params).all(|(a, p)| matches!(a, Ty::Param(n) if **n == **p));
         // A list with the default allocator is named `List<i32>`, the way it is written, not `List<i32, Global>`.
         let is_list = Some(template) == self.globals.lang_list || Some(template) == self.globals.lang_list_into_iter;
         let is_map = Some(template) == self.globals.lang_map || Some(template) == self.globals.lang_map_into_iter;
@@ -123,54 +121,108 @@ impl<'t> Sema<'t> {
         };
         self.globals.adt_instances.insert((template, args.clone()), key);
         self.globals.adt_origin.insert(key, (template, args.clone()));
-        let impls: Vec<ImplTemplate<'t>> = self.tpl.impls.iter().filter(|i| i.template == template).cloned().collect();
+        let impls: Vec<ImplTemplate<'t>> = {
+            let of = self.tpl.impls_of.get(&template).map(Vec::as_slice).unwrap_or_default();
+            of.iter().map(|&i| self.tpl.impls[i].clone()).collect()
+        };
+        // Only its own package can have made an instance with a package-private argument. An impl block of another one
+        // is code the program has there when it calls it, as on any instance of a library.
+        let owner = self
+            .globals
+            .private_adt_key(&ty)
+            .map(|(is_enum, id)| if is_enum { self.globals.enum_pkg[id] } else { self.globals.struct_pkg[id] });
         for imp in &impls {
-            // The block applies to the instances its arguments match (`spec/impls.md`, IM1).
-            let Some(isubst) = self.globals.match_impl_args(&imp.params, &imp.args, &args) else { continue };
-            // A clause that names a free parameter (IM11) depends on the call, so each method checks it there.
-            let mentions_free = |n: &String, bounds: &[Bound]| {
-                imp.free.contains(n)
-                    || bounds.iter().any(|b| imp.free.iter().any(|f| self.globals.bound_mentions(b, f)))
-            };
-            let met = symbolic
-                || imp.wheres.iter().all(|(n, bounds)| {
-                    let arg = isubst.iter().find(|(m, _)| m == n).map(|(_, t)| t);
-                    mentions_free(n, bounds)
-                        || arg
-                            .is_none_or(|arg| bounds.iter().all(|b| self.globals.satisfies_with(arg, b, &[], &isubst)))
-                });
-            if !met {
-                continue;
+            let before = self.fn_items.len();
+            self.apply_impl(imp, args.clone(), &ty, diags);
+            if owner.is_some_and(|owner| owner != self.globals.package_of(imp.module)) {
+                self.on_demand_fns.extend((before..self.fn_items.len()).filter(|&i| !self.fn_items[i].symbolic));
             }
-            // A name the block gives a whole argument carries that parameter's declared bounds.
-            let mut env: Vec<(String, Vec<Bound>)> = Vec::new();
-            for (written, bounds) in imp.args.iter().zip(&adt_bounds) {
-                if let Ty::Param(n) = written
-                    && !env.iter().any(|(m, _)| m == &**n)
-                {
-                    env.push((n.to_string(), bounds.clone()));
+        }
+    }
+
+    /// Gives the instance `ty` of a generic type with the arguments `args` the methods of one impl block, when the
+    /// block is for that instance.
+    fn apply_impl(&mut self, imp: &ImplTemplate<'t>, args: Vec<Ty>, ty: &Ty, diags: &mut Diagnostics) {
+        let (params, adt_bounds) = {
+            let g = &self.globals.generic_adts[imp.template];
+            (g.params.clone(), g.bounds.clone())
+        };
+        let symbolic = args.iter().any(|a| self.globals.ty_has_param(a));
+        let identity = args.iter().zip(&params).all(|(a, p)| matches!(a, Ty::Param(n) if **n == **p));
+        // The block applies to the instances its arguments match (`spec/impls.md`, IM1).
+        let Some(isubst) = self.globals.match_impl_args(&imp.params, &imp.args, &args) else { return };
+        // A clause that names a free parameter (IM11) depends on the call, so each method checks it there.
+        let mentions_free = |n: &String, bounds: &[Bound]| {
+            imp.free.contains(n) || bounds.iter().any(|b| imp.free.iter().any(|f| self.globals.bound_mentions(b, f)))
+        };
+        let met = symbolic
+            || imp.wheres.iter().all(|(n, bounds)| {
+                let arg = isubst.iter().find(|(m, _)| m == n).map(|(_, t)| t);
+                mentions_free(n, bounds)
+                    || arg.is_none_or(|arg| bounds.iter().all(|b| self.globals.satisfies_with(arg, b, &[], &isubst)))
+            });
+        if !met {
+            return;
+        }
+        // A name the block gives a whole argument carries that parameter's declared bounds.
+        let mut env: Vec<(String, Vec<Bound>)> = Vec::new();
+        for (written, bounds) in imp.args.iter().zip(&adt_bounds) {
+            if let Ty::Param(n) = written
+                && !env.iter().any(|(m, _)| m == &**n)
+            {
+                env.push((n.to_string(), bounds.clone()));
+            }
+        }
+        env.extend(imp.wheres.iter().cloned());
+        // The instance an impl on specific arguments is declared for is the one that checks its bodies; the
+        // type's identity instance checks the impls that cover every instance.
+        let own = !crate::impl_match::is_plain_pattern(&imp.args) && imp.args == args;
+        // A free parameter named like one of the type's own parameters (`T` in `Option<C>: FromIterator<Option<T>>`,
+        // where `Option` declares `T`) would be captured on the identity instance, which maps `C` to `T`; such a
+        // block is checked on the instance whose arguments are its pattern (`Option<C>`) instead (IM11).
+        let captured = imp.free.iter().any(|f| params.contains(f));
+        let check_body = !symbolic || (identity && !captured) || own || (captured && imp.args == args);
+        if imp.is_drop {
+            let scope = MethodScope { subst: &isubst, bounds: &env, free: &imp.free, symbolic, check_body };
+            self.register_generic_drop(imp.decl, imp.module, ty, &scope, diags);
+            return;
+        }
+        let iface = imp.iface.map(|i| {
+            let args: Vec<Ty> = imp.iface_args.iter().map(|a| self.globals.subst_ty(a, &isubst)).collect();
+            (i, args)
+        });
+        let scope = MethodScope { subst: &isubst, bounds: &env, free: &imp.free, symbolic, check_body };
+        self.register_methods(imp.decl, imp.module, iface, ty, scope, diags);
+    }
+
+    /// Gives the instances an earlier round made (`spec/ctlib.md`, CL11) the methods of the impl blocks this round
+    /// registered from `first` on: an instance made in this round finds them when it is made.
+    pub(crate) fn add_impls_to_library_instances(&mut self, first: usize, diags: &mut Diagnostics) {
+        let impls: Vec<ImplTemplate<'t>> = (first..self.tpl.impls.len()).map(|i| self.tpl.impls[i].clone()).collect();
+        if impls.iter().all(|imp| imp.template >= self.start.generic_adt) {
+            return;
+        }
+        let mut instances: Vec<((bool, usize), usize, Vec<Ty>)> = (self.globals.adt_origin.iter())
+            .filter(|(key, _)| key.1 < if key.0 { self.start.enumeration } else { self.start.strukt })
+            .filter(|(_, (template, _))| impls.iter().any(|imp| imp.template == *template))
+            .map(|(&key, (template, args))| (key, *template, args.clone()))
+            .collect();
+        instances.sort_unstable_by_key(|(key, ..)| *key);
+        for ((is_enum, id), template, args) in instances {
+            let ty = match is_enum {
+                true => Ty::Enum(self.globals.enum_refs[id].clone()),
+                false => Ty::Struct(self.globals.struct_refs[id].clone()),
+            };
+            for imp in impls.iter().filter(|imp| imp.template == template) {
+                let before = self.fn_items.len();
+                self.apply_impl(imp, args.clone(), &ty, diags);
+                // The block's body is checked on its pattern's instance; on an instance only the library asked for,
+                // it is code the program has when it calls it.
+                if imp.args != args {
+                    let added = before..self.fn_items.len();
+                    self.on_demand_fns.extend(added.filter(|&i| !self.fn_items[i].symbolic));
                 }
             }
-            env.extend(imp.wheres.iter().cloned());
-            // The instance an impl on specific arguments is declared for is the one that checks its bodies; the
-            // type's identity instance checks the impls that cover every instance.
-            let own = !crate::impl_match::is_plain_pattern(&imp.args) && imp.args == args;
-            // A free parameter named like one of the type's own parameters (`T` in `Option<C>: FromIterator<Option<T>>`,
-            // where `Option` declares `T`) would be captured on the identity instance, which maps `C` to `T`; such a
-            // block is checked on the instance whose arguments are its pattern (`Option<C>`) instead (IM11).
-            let captured = imp.free.iter().any(|f| params.contains(f));
-            let check_body = !symbolic || (identity && !captured) || own || (captured && imp.args == args);
-            if imp.is_drop {
-                let scope = MethodScope { subst: &isubst, bounds: &env, free: &imp.free, symbolic, check_body };
-                self.register_generic_drop(imp.decl, imp.module, &ty, &scope, diags);
-                continue;
-            }
-            let iface = imp.iface.map(|i| {
-                let args: Vec<Ty> = imp.iface_args.iter().map(|a| self.globals.subst_ty(a, &isubst)).collect();
-                (i, args)
-            });
-            let scope = MethodScope { subst: &isubst, bounds: &env, free: &imp.free, symbolic, check_body };
-            self.register_methods(imp.decl, imp.module, iface, &ty, scope, diags);
         }
     }
 
@@ -295,6 +347,7 @@ impl<'t> Sema<'t> {
         let identity = self.push_fn(item);
         let template = crate::session::MethodTemplate {
             decl,
+            identity,
             name: format!("{self_ty}.{}", decl.name.name),
             module,
             self_ty: Some(self_ty.clone()),
@@ -400,6 +453,9 @@ impl<'t> Sema<'t> {
                         self.allocate_method(template, args);
                         any = true;
                     }
+                }
+                Request::DeferredMethod(key, name) => {
+                    any |= self.create_deferred_method(key, name, diags);
                 }
                 Request::BuiltinMethodTemplate { iface, method, self_ty, iface_args } => {
                     let key = (iface, method, self_ty.clone(), iface_args.clone());

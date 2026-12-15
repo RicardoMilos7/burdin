@@ -1900,12 +1900,12 @@ mod tests {
     #[test]
     fn strings_hash_byte_by_byte() {
         let p = Program {
-            functions: vec![],
+            functions: Default::default(),
             closures: vec![],
             consts: vec![],
-            structs: vec![],
-            enums: vec![],
-            signatures: vec![],
+            structs: Default::default(),
+            enums: Default::default(),
+            signatures: Default::default(),
             externs: vec![],
             main: None,
             tests: vec![],
@@ -1921,6 +1921,9 @@ mod tests {
             build_inputs: vec![],
             allocator_fns: vec![],
             global_alloc_ty: None,
+            precompiled: None,
+            evaluated: vec![],
+            bundled_consts: 0,
         };
         let h = hash(&p, &Value::str("a"), &Ty::Str, FNV_OFFSET);
         assert_eq!(h, (FNV_OFFSET ^ 0x61).wrapping_mul(FNV_PRIME));
@@ -1931,12 +1934,12 @@ mod tests {
     #[test]
     fn hash_continues_from_a_state() {
         let p = Program {
-            functions: vec![],
+            functions: Default::default(),
             closures: vec![],
             consts: vec![],
-            structs: vec![],
-            enums: vec![],
-            signatures: vec![],
+            structs: Default::default(),
+            enums: Default::default(),
+            signatures: Default::default(),
             externs: vec![],
             main: None,
             tests: vec![],
@@ -1952,6 +1955,9 @@ mod tests {
             build_inputs: vec![],
             allocator_fns: vec![],
             global_alloc_ty: None,
+            precompiled: None,
+            evaluated: vec![],
+            bundled_consts: 0,
         };
         let whole = hash(&p, &Value::str("abc"), &Ty::Str, FNV_OFFSET);
         let first = hash(&p, &Value::str("ab"), &Ty::Str, FNV_OFFSET);

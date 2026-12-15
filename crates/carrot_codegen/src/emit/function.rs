@@ -1,6 +1,7 @@
 //! Functions: the program, one function body, and the helpers every body uses.
 
 use super::{Codegen, GenResult, Glue, Mode, llvm_err, undef};
+use crate::LibraryCode;
 use carrot_tir::{self as tir, LocalKind, Ty};
 use inkwell::AddressSpace;
 use inkwell::basic_block::BasicBlock;
@@ -36,7 +37,10 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             };
             self.externs.push((value, fn_ty));
         }
-        for f in &program.functions {
+        // Nothing refers to a function that is not made: this stands in its place.
+        let unused = self.module.add_function("carrot.unused", self.cx.void_type().fn_type(&[], false), None);
+        self.functions = vec![unused; program.functions.len()];
+        for (i, f) in program.functions.made() {
             let ptr_ty = self.cx.ptr_type(AddressSpace::default());
             let params: Vec<BasicMetadataTypeEnum> = f
                 .params
@@ -62,7 +66,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 }
                 None => self.module.add_function(&name, fn_ty, Some(Linkage::External)),
             };
-            self.functions.push(value);
+            self.functions[i] = value;
         }
         // Every static is one global, zeroed until the static initializer stores its value (`spec/globals.md`, GL1).
         self.declare_statics();
@@ -70,16 +74,23 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         // Closures: their functions are declared (and their record destructors generated) before any body that
         // may create a closure value.
         self.declare_closures()?;
-        self.define_closure_drops()?;
+        self.find_library_owned();
         // A function nothing reaches is not emitted (see `reach.rs`): its declaration is enough.
         let reach = self.reachable();
         self.task_safepoint = reach.task_safepoint.map(|i| (self.functions[i], program.functions[i].span.file));
-        for (i, f) in program.functions.iter().enumerate() {
+        self.define_closure_drops(&reach.closures)?;
+        for (i, &value) in self.functions.clone().iter().enumerate() {
+            if self.is_library_leaf(i) || (value == unused && !reach.functions[i]) {
+                // The declaration is enough: the body is in the library archive.
+                continue;
+            }
+            let f = &program.functions[i];
             if reach.functions[i] {
                 assert!(f.body_checked, "codegen reached unchecked dependency function `{}` (issue #1119)", f.name);
-                self.function(self.functions[i], f)?;
+                self.compiled.push(i);
+                self.function(value, f)?;
             } else {
-                self.dead_function(self.functions[i])?;
+                self.dead_function(value)?;
             }
         }
         for (i, clos) in program.closures.iter().enumerate() {
@@ -89,6 +100,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 self.dead_function(self.closure_funcs[i])?;
             }
         }
+        // SAFETY: nothing holds the stand-in but the places of functions nothing reaches.
+        unsafe { unused.delete() };
         // Drop, clone, and hash glue may declare more glue for the types they contain; generate until there is none left.
         while let Some((kind, ty, value)) = self.pending_glue.pop() {
             match kind {
@@ -99,6 +112,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         }
 
         match program.main {
+            None if matches!(self.library_code, LibraryCode::Build { .. }) => {}
             Some(main) => crate::runtime::define_main(
                 self.cx,
                 self.module,
@@ -163,6 +177,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         if self.debug.is_some() {
             self.emit_debug_scripts()?;
         }
+        self.finish_library_code()?;
         if self.library {
             self.finish_library_linkage();
         }
@@ -175,7 +190,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
     /// what it reads from C) and the constructor list are left alone.
     fn finish_library_linkage(&self) {
         let exported: std::collections::HashSet<&str> =
-            self.program.functions.iter().filter(|f| f.exported).map(|f| f.name.as_str()).collect();
+            self.program.functions.made().filter(|(_, f)| f.exported).map(|(_, f)| f.name.as_str()).collect();
         for function in self.module.get_functions() {
             if function.count_basic_blocks() == 0 {
                 continue;
@@ -282,7 +297,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
 
     /// The body of a function nothing reaches: `unreachable`, so the declaration stays defined and the IR of an
     /// unused standard-library function costs two lines.
-    fn dead_function(&mut self, value: FunctionValue<'ctx>) -> GenResult<()> {
+    pub(super) fn dead_function(&mut self, value: FunctionValue<'ctx>) -> GenResult<()> {
         // A function nothing reaches never runs, so nothing can see its name in a backtrace. Internal linkage
         // keeps the name in `-g` builds but leaves it out of the dynamic symbol table that `-rdynamic` exports
         // for backtraces on Linux, so the embedded standard library does not inflate every executable.

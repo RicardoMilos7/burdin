@@ -738,7 +738,7 @@ impl FnCx<'_> {
             }
             ty @ (Ty::Struct(_) | Ty::Enum(_)) => {
                 let key = adt_key(&ty).expect("a struct or enum has a key");
-                let Some(&f) = self.globals.methods.get(&(key, method.to_string())) else {
+                let Some(f) = self.globals.method(key, method) else {
                     return self.index_missing(ty, mutable, span);
                 };
                 let sig = self.globals.sigs[f.0].clone();

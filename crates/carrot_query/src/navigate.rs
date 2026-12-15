@@ -219,7 +219,7 @@ impl Analysis {
     pub fn calls(&self) -> Vec<CallSite> {
         let Some(program) = self.program.as_ref() else { return Vec::new() };
         let mut out: Vec<CallSite> = Vec::new();
-        let functions: Vec<&Function> = program.functions.iter().collect();
+        let functions: Vec<&Function> = program.functions.made().map(|(_, f)| f).collect();
         for function in bodies(program) {
             // A closure's calls belong to the function it is written in: the smallest declared function around it.
             let owner = if function.name.starts_with("carrot.closure.") {
@@ -291,7 +291,7 @@ impl Analysis {
 /// Every body of the program: functions (the symbolic declarations of generic functions too, so a generic body that
 /// is never instantiated still has its names) and closures.
 fn bodies(program: &Program) -> impl Iterator<Item = &Function> {
-    program.functions.iter().chain(program.closures.iter().map(|c| &c.func))
+    program.functions.made().map(|(_, f)| f).chain(program.closures.iter().map(|c| &c.func))
 }
 
 /// The name a caller is shown with: a test body by its test name.

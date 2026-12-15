@@ -113,7 +113,7 @@ pub(crate) fn fix_loop(
         let mut round_originals = Vec::new();
         for (file, fixes) in offered(&outcome) {
             let path = outcome.front.files[file.0 as usize].0.clone();
-            let text = outcome.front.sources.get(file).text.clone();
+            let text = outcome.front.sources.get(file).text.to_string();
             let groups: Vec<Vec<TextEdit>> = fixes.iter().map(|(_, edits)| edits.clone()).collect();
             let result = apply_groups(&text, &groups);
             skipped.extend(result.conflicts.iter().map(|&i| fixes[i].0.clone()));
@@ -312,6 +312,7 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
         pgo_use: None,
         emit_ir: None,
         emit: None,
+        check_only: false,
         link_libs: &[],
         // Test blocks are fixed too, and a library package has no `main`.
         mode: EntryMode::Test,

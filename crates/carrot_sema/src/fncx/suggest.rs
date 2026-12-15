@@ -279,7 +279,7 @@ impl FnCx<'_> {
             ty = inner;
         }
         if call {
-            crate::globals::adt_key(ty).is_some_and(|key| self.globals.methods.contains_key(&(key, name.to_string())))
+            crate::globals::adt_key(ty).is_some_and(|key| self.globals.has_method(key, name))
         } else {
             matches!(ty, carrot_tir::Ty::Struct(a) if self.globals.structs[a.id].fields.iter().any(|f| f.name == name))
         }
@@ -336,8 +336,8 @@ impl FnCx<'_> {
         let mut available: Vec<String> =
             crate::builtins::builtin_method_names(recv_ty).iter().map(|s| (*s).to_string()).collect();
         if let Some(key) = crate::globals::adt_key(recv_ty) {
-            for (k, m) in self.globals.methods.keys() {
-                if *k == key && !available.iter().any(|a| a == m) {
+            for m in self.globals.methods.names(key) {
+                if !available.iter().any(|a| a == m) {
                     available.push(m.clone());
                 }
             }

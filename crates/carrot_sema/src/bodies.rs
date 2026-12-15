@@ -3,18 +3,20 @@
 use crate::cache::{CheckCache, Fingerprinter, ItemKey, Mark, Value, fp_of_str};
 use crate::fncx::{check_const, check_default_const, check_function};
 use crate::globals::Globals;
-use crate::session::{FnItem, Sema};
+use crate::session::{FnHeader, FnItem, NOT_FROZEN, Sema};
 use carrot_diag::{Diagnostics, Span};
 use carrot_syntax::ast;
-use carrot_tir::{self as tir, FxHashSet as HashSet};
+use carrot_tir::{self as tir, FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::hash::Hash;
 use std::rc::Rc;
 
 pub(crate) struct CheckedBodies {
-    pub(crate) fns: Vec<Option<tir::Function>>,
-    pub(crate) used_clean_fns: Vec<bool>,
+    pub(crate) fns: HashMap<usize, tir::Function>,
+    pub(crate) used_clean_fns: Vec<usize>,
+    /// The frozen bodies (`Sema::frozen`) the program reaches.
+    pub(crate) used_frozen: Vec<usize>,
     pub(crate) consts: Vec<Option<tir::Const>>,
     pub(crate) closures: Vec<tir::Closure>,
 }
@@ -28,10 +30,11 @@ impl Sema<'_> {
     pub(crate) fn check_bodies(&mut self, diags: &mut Diagnostics, cache: &mut CheckCache) -> Option<CheckedBodies> {
         self.clean_consts.resize(self.const_decls.len(), None);
         self.clean_const_deps.resize_with(self.const_decls.len(), || None);
-        self.clean_bodies.resize_with(self.fn_items.len(), || None);
-        let closures = Rc::new(RefCell::new(Vec::new()));
+        // The closures of the bodies an earlier round froze keep their ids: they come first (`spec/ctlib.md`, CL11).
+        let closures = Rc::new(RefCell::new(self.frozen_closures.clone()));
         let mut pass = cache.begin_pass(&self.globals, || self.instance_fingerprint());
-        let needs_const_check = self.clean_consts.iter().any(Option::is_none);
+        let needs_const_check = (self.clean_consts.iter().enumerate())
+            .any(|(i, clean)| clean.is_none() && self.is_std_dep_module(self.const_decls[i].module));
         let std_key = if !needs_const_check || crate::std_cache::is_disabled() {
             None
         } else {
@@ -41,15 +44,21 @@ impl Sema<'_> {
         let mut new_std_entries = crate::std_cache::StdConstCache::default();
         let mut consts: Vec<Option<tir::Const>> =
             Vec::with_capacity(self.const_decls.len() + self.default_consts.len());
-        for (i, src) in self.const_decls.iter().enumerate() {
+        for i in 0..self.const_decls.len() {
             if cache.cancelled() {
                 return None;
+            }
+            if i < self.library_consts && self.clean_consts[i].is_some() {
+                // Part of the libraries' state, which the fingerprint of the declarations covers.
+                consts.push(None);
+                continue;
             }
             if self.clean_consts[i].is_some() {
                 cache.record_std_cache_hit(&mut pass);
                 consts.push(None);
                 continue;
             }
+            let src = &self.const_decls[i];
             let is_std_dep = self.is_std_dep_module(src.module);
             if is_std_dep && let Some(cached_map) = &std_cached {
                 let mod_path = self.globals.modules[src.module].path.join(".");
@@ -139,7 +148,8 @@ impl Sema<'_> {
         }
         // Check concrete-typed defaults on uncalled generic functions of the entry package so errors in them are
         // still reported.
-        for (i, item) in self.fn_items.iter().enumerate() {
+        for i in self.start.func..self.fn_items.len() {
+            let item = &self.fn_items[i];
             if !item.symbolic || !self.is_root_module(item.module) {
                 continue;
             }
@@ -176,14 +186,33 @@ impl Sema<'_> {
         // Demand-driven body checking (`spec/check.md`, CK13): seed the worklist with every entry-package function,
         // exported function, constant/default reference, vtable entry, allocator hook, and blocking-extern shim.
         let n_fns = self.fn_items.len();
-        let mut checked_fns: Vec<Option<tir::Function>> = (0..n_fns).map(|_| None).collect();
-        let mut used_clean_fns = vec![false; n_fns];
+        let mut checked_fns: HashMap<usize, tir::Function> = HashMap::default();
+        let mut used_clean_fns = Vec::new();
+        let mut used_frozen = Vec::new();
+        let mut library_failed: Vec<usize> = Vec::new();
         let mut demand = DemandWalker::new(&self.globals, n_fns);
 
-        for (i, item) in self.fn_items.iter().enumerate() {
-            if self.is_root_module(item.module) || item.is_exported {
+        for i in self.start.func..n_fns {
+            let item = &self.fn_items[i];
+            // A library round checks every body that has code, as the build of any program could need it (CL11).
+            if self.on_demand_fns.contains(&i) {
+                continue;
+            }
+            if self.is_root_module(item.module) || (self.library && !item.symbolic) {
                 demand.enqueue(tir::FuncId(i));
             }
+        }
+        for &(id, _) in &self.export_srcs {
+            if self.fn_items[id.0].is_exported {
+                demand.enqueue(id);
+            }
+        }
+        if let Some(layer) = self.library_program {
+            for (i, _) in self.frozen_in.iter().enumerate().filter(|&(_, &owner)| owner == layer as u32) {
+                demand.enqueue(tir::FuncId(i));
+            }
+            // Code generation gives the library's loops their safepoints, whatever the library itself calls.
+            self.task_poll.into_iter().for_each(|poll| demand.enqueue(poll));
         }
         // Anything referenced by a checked constant or default-argument constant is reachable.
         for (i, maybe_c) in consts.iter().enumerate() {
@@ -211,8 +240,9 @@ impl Sema<'_> {
                 demand.expr(&c.value);
             }
         }
-        // Closures created while checking constants are walked as well.
-        let mut walked_closures = 0usize;
+        // Closures created while checking constants are walked as well. A frozen closure is walked through the body
+        // that creates it, whose recorded edges include the closure's.
+        let mut walked_closures = self.frozen_closures.len();
         {
             let borrowed = closures.borrow();
             while walked_closures < borrowed.len() {
@@ -221,9 +251,9 @@ impl Sema<'_> {
             }
         }
         if self.globals.externs.iter().any(|e| e.blocking)
-            && let Some(shim) = self.fn_items.iter().position(|f| f.name == "std.reactor.offload_blocking")
+            && let Some(shim) = self.offload_shim
         {
-            demand.enqueue(tir::FuncId(shim));
+            demand.enqueue(shim);
         }
         let mut walked_vtables = 0usize;
         let mut walked_allocators = 0usize;
@@ -233,15 +263,18 @@ impl Sema<'_> {
             if cache.cancelled() {
                 return None;
             }
-            let item = &self.fn_items[i];
-            // Codegen can insert safepoint calls once the task worker is reachable.
-            if item.name == "std.task.worker_main"
-                && let Some(poll) = self.fn_items.iter().position(|f| f.name == "std.task.yield_if_needed")
+            if self.is_frozen(i)
+                && let Some(frozen) = &self.frozen[i]
             {
-                demand.enqueue(tir::FuncId(poll));
+                demand.replay(&frozen.direct_fns, &frozen.direct_adts);
+                used_frozen.push(i);
+                demand.drain_registries(&mut walked_vtables, &mut walked_allocators);
+                continue;
             }
+            let item = &self.fn_items[i];
+            self.codegen_calls(item).for_each(|poll| demand.enqueue(poll));
             let sink_len = if item.symbolic { 0 } else { closures.borrow().len() };
-            if let Some(cached) = &self.clean_bodies[i]
+            if let Some(cached) = self.clean_bodies.get(&i)
                 && cached.opaque_epoch == self.opaque_epoch
                 && (cached.closures.is_empty() || cached.closure_base == sink_len)
             {
@@ -257,13 +290,17 @@ impl Sema<'_> {
                     }
                 }
                 cache.record_std_cache_hit(&mut pass);
-                used_clean_fns[i] = true;
+                used_clean_fns.push(i);
                 demand.drain_registries(&mut walked_vtables, &mut walked_allocators);
                 continue;
             }
             // A symbolic function has no code, so its closures must not reach the program.
             let sink = if item.symbolic { Rc::new(RefCell::new(Vec::new())) } else { closures.clone() };
-            let mark = Mark::take(&self.globals, diags, sink_len);
+            // A library round keeps each body's diagnostics apart: a body that does not check is not frozen, and a
+            // later round checks it again if a program reaches it (`spec/ctlib.md`, CL11).
+            let mut scratch = Diagnostics::default();
+            let body_diags: &mut Diagnostics = if self.library { &mut scratch } else { &mut *diags };
+            let mark = Mark::take(&self.globals, body_diags, sink_len);
             let live = |diags: &mut Diagnostics| {
                 Value::Function(check_function(
                     &self.globals,
@@ -278,11 +315,14 @@ impl Sema<'_> {
             // A declaration that is only found by name has no body to check and nothing to remember.
             let value = if item.check_body {
                 let key = self.item_key(item);
-                cache.run(&mut pass, &self.globals, &key, diags, &sink, live)
+                cache.run(&mut pass, &self.globals, &key, body_diags, &sink, live)
             } else {
-                live(diags)
+                live(body_diags)
             };
             let Value::Function(f) = value else { unreachable!("a function produces a function") };
+            if self.library && (!body_diags.is_empty() || fn_has_error(&f)) {
+                library_failed.push(i);
+            }
             if !item.symbolic {
                 demand.start_recording();
                 demand.walk_function(&f);
@@ -293,84 +333,88 @@ impl Sema<'_> {
                     walked_closures += 1;
                 }
                 drop(borrowed);
-                if item.check_body && mark.registries_and_diags_unchanged(&self.globals, diags) && !fn_has_error(&f) {
+                if item.check_body
+                    && mark.registries_and_diags_unchanged(&self.globals, body_diags)
+                    && !fn_has_error(&f)
+                {
                     let added_closures = closures.borrow()[sink_len..].to_vec();
-                    self.clean_bodies[i] = Some(crate::session::CleanBody {
+                    let body = crate::session::CleanBody {
                         func: f,
                         closures: added_closures,
                         closure_base: sink_len,
                         opaque_epoch: self.opaque_epoch,
                         direct_fns,
                         direct_adts,
-                    });
-                    used_clean_fns[i] = true;
+                    };
+                    self.clean_bodies.insert(i, body);
+                    used_clean_fns.push(i);
                 } else {
-                    checked_fns[i] = Some(f);
+                    checked_fns.insert(i, f);
                 }
             } else {
-                if item.check_body && mark.registries_and_diags_unchanged(&self.globals, diags) && !fn_has_error(&f) {
-                    self.clean_bodies[i] = Some(crate::session::CleanBody {
+                if item.check_body
+                    && mark.registries_and_diags_unchanged(&self.globals, body_diags)
+                    && !fn_has_error(&f)
+                {
+                    let body = crate::session::CleanBody {
                         func: f,
                         closures: Vec::new(),
                         closure_base: sink_len,
                         opaque_epoch: self.opaque_epoch,
                         direct_fns: Vec::new(),
                         direct_adts: Vec::new(),
-                    });
-                    used_clean_fns[i] = true;
+                    };
+                    self.clean_bodies.insert(i, body);
+                    used_clean_fns.push(i);
                 } else {
-                    checked_fns[i] = Some(f);
+                    checked_fns.insert(i, f);
                 }
             }
             demand.drain_registries(&mut walked_vtables, &mut walked_allocators);
         }
 
+        self.library_failed = library_failed;
         let closures = match Rc::try_unwrap(closures) {
             Ok(cell) => cell.into_inner(),
             // Every `FnCx` that received a clone has been dropped by now.
             Err(_) => unreachable!("every closure sink was dropped"),
         };
-        Some(CheckedBodies { fns: checked_fns, used_clean_fns, consts, closures })
+        Some(CheckedBodies { fns: checked_fns, used_clean_fns, used_frozen, consts, closures })
+    }
+
+    /// Whether an earlier round froze the body of function `i`.
+    fn is_frozen(&self, i: usize) -> bool {
+        self.frozen_in.get(i).is_some_and(|&layer| layer != NOT_FROZEN)
+    }
+
+    /// The functions code generation calls itself once `item` is in the program: safepoints, when tasks run.
+    fn codegen_calls(&self, item: &FnItem<'_>) -> impl Iterator<Item = tir::FuncId> + use<> {
+        self.task_poll.filter(|_| item.name == "std.task.worker_main").into_iter()
     }
 
     /// Materializes the final function and constant vectors after `settle` finishes, moving clean entries without
-    /// cloning them.
+    /// cloning them. The functions of earlier rounds that the program does not reach are left to be made from their
+    /// headers (`spec/ctlib.md`, CL12).
     pub(crate) fn materialize_bodies(
         &mut self,
-        checked: CheckedBodies,
-    ) -> (Vec<tir::Function>, Vec<tir::Const>, Vec<tir::Closure>) {
-        let functions: Vec<tir::Function> = checked
-            .fns
-            .into_iter()
-            .enumerate()
-            .map(|(i, maybe)| {
-                if let Some(f) = maybe {
-                    return f;
-                }
-                if checked.used_clean_fns[i]
-                    && let Some(cached) = self.clean_bodies[i].take()
-                {
-                    return cached.func;
-                }
-                let item = &self.fn_items[i];
-                tir::Function {
-                    name: item.name.clone(),
-                    span: item.decl.span,
-                    params: Vec::new(),
-                    ret: tir::Ty::Unit,
-                    locals: Vec::new(),
-                    body: tir::Block { stmts: Vec::new(), tail: None, close: item.decl.span },
-                    moved: Vec::new(),
-                    debug_kills: Vec::new(),
-                    ret_origins: Vec::new(),
-                    symbolic: item.symbolic,
-                    exported: item.is_exported,
-                    events: Vec::new(),
-                    internal: item.decl.is_priv && self.globals.std_modules.contains(&item.module),
-                    body_checked: false,
-                }
-            })
-            .collect();
+        mut checked: CheckedBodies,
+    ) -> (tir::LazyVec<'static, tir::Function>, Vec<tir::Const>, Vec<tir::Closure>) {
+        let headers = self.fn_headers.clone();
+        let mut functions = tir::LazyVec::new(headers.len(), Rc::new(move |i| headers[i].function()));
+        for i in functions.len()..self.fn_items.len() {
+            functions.push(match checked.fns.remove(&i) {
+                Some(f) => f,
+                None => self.header(i).function(),
+            });
+        }
+        for (i, f) in checked.fns {
+            functions.set(i, f);
+        }
+        for i in checked.used_clean_fns {
+            if let Some(cached) = self.clean_bodies.remove(&i) {
+                functions.set(i, cached.func);
+            }
+        }
         let consts: Vec<tir::Const> = checked
             .consts
             .into_iter()
@@ -380,7 +424,180 @@ impl Sema<'_> {
                 None => self.clean_consts[i].take().expect("clean const slot"),
             })
             .collect();
-        (functions, consts, checked.closures)
+        let mut closures = checked.closures;
+        // A library round leaves what earlier rounds froze as it is, for the rounds after it.
+        if !self.library {
+            self.strip_unused_frozen_closures(&checked.used_frozen, &consts, &mut closures);
+            for i in checked.used_frozen {
+                if let Some(frozen) = self.frozen[i].take() {
+                    functions.set(i, *frozen.func);
+                }
+            }
+        }
+        (functions, consts, closures)
+    }
+
+    fn header(&self, i: usize) -> FnHeader {
+        let item = &self.fn_items[i];
+        FnHeader {
+            name: item.name.clone(),
+            span: item.decl.span,
+            symbolic: item.symbolic,
+            exported: item.is_exported,
+            internal: item.decl.is_priv && self.globals.std_modules.contains(&item.module),
+        }
+    }
+
+    /// Empties the closures of the frozen bodies the program does not reach (`spec/ctlib.md`, CL11). They keep their
+    /// ids, so the closures after them do not move, but lose their captures and body: a capture's type may own a
+    /// destructor nothing else reaches, and code generation builds a record destructor for every closure.
+    fn strip_unused_frozen_closures(
+        &self,
+        used_frozen: &[usize],
+        consts: &[tir::Const],
+        closures: &mut [tir::Closure],
+    ) {
+        let n = self.frozen_closures.len().min(closures.len());
+        if n == 0 {
+            return;
+        }
+        let mut reached = vec![false; n];
+        let mut stack: Vec<usize> = Vec::new();
+        for &i in used_frozen {
+            if let Some(frozen) = &self.frozen[i] {
+                stack.extend(frozen.closures.iter().copied());
+            }
+        }
+        for c in consts {
+            stack.extend(closure_ids_in_expr(&c.value));
+        }
+        while let Some(c) = stack.pop() {
+            if c < n && !reached[c] {
+                reached[c] = true;
+                stack.extend(closure_ids(&closures[c].func.body));
+            }
+        }
+        for (c, closure) in closures[..n].iter_mut().enumerate() {
+            if !reached[c] {
+                closure.captures.clear();
+                let f = &mut closure.func;
+                f.params.clear();
+                f.code = tir::Code::empty(f.span).into();
+                f.body_checked = false;
+            }
+        }
+    }
+
+    /// Keeps the bodies a library round checked, so later rounds reuse them (`spec/ctlib.md`, CL11). Each body keeps
+    /// the functions and types it reaches, its closures' included, so a later round's demand walk replays them.
+    ///
+    /// The checked constants are kept too. A default argument's constant becomes a hidden constant of its own, so
+    /// its id stays where it is when a later round declares more constants: a default's id otherwise follows every
+    /// declared constant.
+    pub(crate) fn freeze(
+        &mut self,
+        functions: tir::LazyVec<'static, tir::Function>,
+        consts: Vec<tir::Const>,
+        closures: Vec<tir::Closure>,
+    ) {
+        for d in std::mem::take(&mut self.default_consts) {
+            let item = &self.fn_items[d.func_id];
+            let module = item.module;
+            let ty = item
+                .decl
+                .params
+                .iter()
+                .find(|p| p.default.as_ref().is_some_and(|e| e.span == d.default.span))
+                .and_then(|p| match &p.kind {
+                    ast::ParamKind::Named { ty, .. } => Some(ty.clone()),
+                    ast::ParamKind::SelfParam => None,
+                })
+                .expect("a default belongs to a named parameter");
+            let name = format!("#default.{}.{}", item.name, d.param_name);
+            let decl: &'static ast::ConstDecl = Box::leak(Box::new(ast::ConstDecl {
+                is_priv: true,
+                kind: ast::ConstKind::Const,
+                name: ast::Ident { name: name.clone(), span: d.default.span },
+                ty,
+                value: d.default.clone(),
+                span: d.default.span,
+            }));
+            let id = self.push_hidden_const(decl, name, module);
+            self.globals.const_tys[id.0] = self.globals.sigs[d.func_id].params[d.param_idx].ty.clone();
+        }
+        debug_assert_eq!(self.const_decls.len(), consts.len());
+        self.const_clean = vec![true; self.const_decls.len()];
+        self.clean_consts = consts.into_iter().map(Some).collect();
+        let first = self.start.func;
+        let mut demand = DemandWalker::new(&self.globals, functions.len());
+        let mut frozen = Vec::with_capacity(functions.len() - first);
+        let failed: HashSet<usize> = self.library_failed.iter().copied().collect();
+        for (i, mut f) in functions.into_made().skip_while(|&(i, _)| i < first) {
+            if !f.body_checked || f.symbolic || failed.contains(&i) {
+                frozen.push(None);
+                continue;
+            }
+            demand.start_recording();
+            demand.walk_function(&f);
+            let mut stack = closure_ids(&f.body);
+            let mut seen: HashSet<usize> = HashSet::default();
+            while let Some(c) = stack.pop() {
+                if seen.insert(c) {
+                    demand.walk_function(&closures[c].func);
+                    stack.extend(closure_ids(&closures[c].func.body));
+                }
+            }
+            self.codegen_calls(&self.fn_items[i]).for_each(|poll| demand.enqueue(poll));
+            let (direct_fns, direct_adts) = demand.take_recording();
+            let own_closures = closure_ids(&f.body);
+            settle_function(&mut f);
+            frozen.push(Some(crate::session::FrozenBody {
+                func: Box::new(f),
+                direct_fns,
+                direct_adts,
+                closures: own_closures,
+            }));
+        }
+        self.thaw_callers(&mut frozen);
+        let layer = self.library_keys.len() as u32;
+        for body in frozen {
+            self.frozen_in.push(if body.is_some() { layer } else { NOT_FROZEN });
+            self.fn_headers.push(self.header(self.frozen.len()));
+            self.frozen.push(body);
+        }
+        debug_assert_eq!(self.frozen.len(), self.fn_items.len());
+        self.frozen_closures = closures;
+        self.frozen_closures.iter_mut().for_each(|c| settle_function(&mut c.func));
+        // Every clean body is frozen now, or did not check.
+        self.clean_bodies.clear();
+    }
+
+    /// Drops from `frozen`, the bodies of this round's functions, every one that can reach a function that did not
+    /// check, so the kept bodies need no other: the program of the libraries alone (`spec/ctlib.md`, CL14) is made of
+    /// them. `std` has such bodies, the helpers of its tests.
+    fn thaw_callers(&self, frozen: &mut [Option<crate::session::FrozenBody>]) {
+        let first = self.start.func;
+        let mut callers: HashMap<usize, Vec<usize>> = HashMap::default();
+        // An earlier round already left out the callers of what did not check in it.
+        let mut stack = self.library_failed.clone();
+        for (i, body) in frozen.iter().enumerate() {
+            let Some(body) = body else { continue };
+            let mut demand = DemandWalker::new(&self.globals, self.fn_items.len());
+            demand.replay(&body.direct_fns, &body.direct_adts);
+            for callee in demand.worklist {
+                callers.entry(callee).or_default().push(i);
+                if callee < first && !self.is_frozen(callee) && !self.fn_items[callee].symbolic {
+                    stack.push(callee);
+                }
+            }
+        }
+        while let Some(i) = stack.pop() {
+            for caller in callers.remove(&i).unwrap_or_default() {
+                if frozen[caller].take().is_some() {
+                    stack.push(first + caller);
+                }
+            }
+        }
     }
 
     /// Whether `module` belongs to the entry package (`is_root`).
@@ -396,12 +613,14 @@ impl Sema<'_> {
     }
 
     /// The fingerprint of every function, struct, and enum the program has so far, in allocation order. Generic
-    /// instances are named by their type arguments, so this identifies the instances exactly.
+    /// instances are named by their type arguments, so this identifies the instances exactly; the keys of the
+    /// libraries the round starts from stand for theirs.
     fn instance_fingerprint(&self) -> crate::cache::Fp {
         let mut h = Fingerprinter::new();
-        self.fn_items.iter().for_each(|item| item.name.hash(&mut h));
-        self.globals.structs.iter().for_each(|s| s.name.hash(&mut h));
-        self.globals.enums.iter().for_each(|e| e.name.hash(&mut h));
+        self.library_keys.hash(&mut h);
+        (self.start.func..self.fn_items.len()).for_each(|i| self.fn_items[i].name.hash(&mut h));
+        self.globals.structs.iter_from(self.start.strukt).for_each(|(_, s)| s.name.hash(&mut h));
+        self.globals.enums.iter_from(self.start.enumeration).for_each(|(_, e)| e.name.hash(&mut h));
         // A body that calls an `impl Interface` function depends on the concrete type it returns.
         self.globals.opaques.iter().for_each(|o| format!("{:?}", o.concrete).hash(&mut h));
         h.finish_fp()
@@ -437,6 +656,12 @@ impl Sema<'_> {
         let text = &self.sources.get(span.file).text;
         fp_of_str(text.get(span.lo as usize..span.hi as usize).unwrap_or(""))
     }
+}
+
+/// Records what a program on top of the library need not do again for a body of it.
+fn settle_function(f: &mut tir::Function) {
+    f.memory_checked = true;
+    f.no_const_conds = !tir::visit::has_const_conds(&f.body);
 }
 
 /// Discovers dependency functions reachable from checked bodies (`spec/check.md`, CK13), mirroring codegen's
@@ -586,22 +811,22 @@ impl<'a> DemandWalker<'a> {
         }
         let key = (is_enum, id);
         if !derives.eq
-            && let Some(&eq) = self.globals.methods.get(&(key, "eq".to_string()))
+            && let Some(eq) = self.globals.methods.func(key, "eq")
         {
             self.enqueue(eq);
         }
         if !derives.ord
-            && let Some(&lt) = self.globals.methods.get(&(key, "lt".to_string()))
+            && let Some(lt) = self.globals.methods.func(key, "lt")
         {
             self.enqueue(lt);
         }
         if !derives.clone
-            && let Some(&c) = self.globals.methods.get(&(key, "clone".to_string()))
+            && let Some(c) = self.globals.methods.func(key, "clone")
         {
             self.enqueue(c);
         }
         if !derives.hash
-            && let Some(&h) = self.globals.methods.get(&(key, "hash_from".to_string()))
+            && let Some(h) = self.globals.methods.func(key, "hash_from")
         {
             self.enqueue(h);
         }
@@ -761,6 +986,32 @@ fn fn_has_error(f: &tir::Function) -> bool {
     finder.found
 }
 
+/// Collects the closures an expression or block creates directly (not those its closures create).
+struct ClosureFinder(Vec<usize>);
+
+impl tir::visit::Visit for ClosureFinder {
+    fn expr(&mut self, e: &tir::Expr) {
+        if let tir::ExprKind::Closure { closure, .. } = &e.kind {
+            self.0.push(*closure);
+        }
+        tir::visit::walk_expr(self, e);
+    }
+}
+
+/// The closures an expression creates directly.
+fn closure_ids_in_expr(e: &tir::Expr) -> Vec<usize> {
+    let mut finder = ClosureFinder(Vec::new());
+    tir::visit::walk_expr(&mut finder, e);
+    finder.0
+}
+
+/// The closures a block creates directly.
+pub(crate) fn closure_ids(b: &tir::Block) -> Vec<usize> {
+    let mut finder = ClosureFinder(Vec::new());
+    tir::visit::walk_block(&mut finder, b);
+    finder.0
+}
+
 #[cfg(test)]
 mod tests {
     use crate::{Edition, EntryMode, Module, Package, check};
@@ -782,6 +1033,8 @@ mod tests {
                 deps: Vec::new(),
                 root_module: Some(0),
                 official: Vec::new(),
+                library: crate::library::Library::No,
+                link_libs: Vec::new(),
                 modules: vec![Module { file: dep_id, path: vec!["lib".to_string()], ast: &dep_ast }],
             }]
         } else {
@@ -793,6 +1046,8 @@ mod tests {
                     deps: Vec::new(),
                     root_module: Some(0),
                     official: Vec::new(),
+                    library: crate::library::Library::No,
+                    link_libs: Vec::new(),
                     modules: vec![Module { file: dep_id, path: vec!["lib".to_string()], ast: &dep_ast }],
                 },
                 Package {
@@ -802,6 +1057,8 @@ mod tests {
                     deps: vec![("dep".to_string(), 0)],
                     root_module: Some(0),
                     official: Vec::new(),
+                    library: crate::library::Library::No,
+                    link_libs: Vec::new(),
                     modules: vec![Module { file: app_id, path: vec!["main".to_string()], ast: &app_ast }],
                 },
             ]

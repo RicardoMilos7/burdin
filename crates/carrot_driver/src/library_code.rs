@@ -1,0 +1,324 @@
+//! The archives of the libraries' compiled code (`spec/ctlib.md`, CL14, CL16): one per library of a program, found in
+//! the cache, or made once by compiling every function of the library.
+
+use crate::{TempDir, archive, build, format_ms, platform};
+use carrot_codegen::LibraryCode;
+use carrot_diag::{FileId, SourceMap};
+use carrot_query::{Layer, library};
+use carrot_sha256::Sha256;
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+/// The checked libraries of one front-end run.
+pub(crate) struct Libraries<'a> {
+    pub(crate) checked: &'a carrot_query::Libraries,
+    pub(crate) parsed: &'a [(FileId, carrot_syntax::ast::File)],
+}
+
+/// The archives a program links, and the functions they define for it.
+pub(crate) struct Archives {
+    /// In link order: each library before the ones it uses.
+    pub(crate) paths: Vec<PathBuf>,
+    pub(crate) functions: HashSet<String>,
+    /// The libraries they are of, in the order of the chain.
+    pub(crate) layers: Vec<Layer>,
+    /// Whether a library other than the first can start the scheduler of `std.task`.
+    pub(crate) runs_tasks: bool,
+    /// The files the libraries embed.
+    pub(crate) embedded: Vec<String>,
+}
+
+/// What an archive holds and what it was made from besides its key, kept in a text file beside it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Manifest {
+    /// The library functions the archive defines, and those of earlier libraries it uses.
+    defines: Vec<String>,
+    needs: Vec<String>,
+    /// Each file an `embed` of the library read, and the hash of its contents.
+    embedded: Vec<(String, String)>,
+    /// The earlier libraries whose private bodies are in the archive, and the hash of their content: compile-time
+    /// evaluation ran one, or the archive holds a copy of one that cannot be called from another object.
+    copied: Vec<(String, String)>,
+    /// Whether the library's code can start the scheduler of `std.task`.
+    runs_tasks: bool,
+}
+
+impl Manifest {
+    fn render(&self) -> String {
+        let mut text = String::new();
+        let pairs = |tag: char, list: &[(String, String)]| {
+            list.iter().map(|(name, hash)| format!("{tag}{hash} {name}\n")).collect::<String>()
+        };
+        text.extend(self.defines.iter().map(|name| format!("+{name}\n")));
+        text.extend(self.needs.iter().map(|name| format!("-{name}\n")));
+        text.push_str(&pairs('e', &self.embedded));
+        text.push_str(&pairs('c', &self.copied));
+        if self.runs_tasks {
+            text.push_str("tasks\n");
+        }
+        text
+    }
+
+    fn parse(text: &str) -> Option<Manifest> {
+        let mut manifest = Manifest::default();
+        for line in text.lines() {
+            if line == "tasks" {
+                manifest.runs_tasks = true;
+                continue;
+            }
+            let rest = line.get(1..)?;
+            let pair = || rest.split_once(' ').map(|(hash, name)| (name.to_string(), hash.to_string()));
+            match line.as_bytes()[0] {
+                b'+' => manifest.defines.push(rest.to_string()),
+                b'-' => manifest.needs.push(rest.to_string()),
+                b'e' => manifest.embedded.push(pair()?),
+                b'c' => manifest.copied.push(pair()?),
+                _ => return None,
+            }
+        }
+        Some(manifest)
+    }
+
+    /// Whether the archive is right for a program whose earlier libraries are `before`, which define `functions`.
+    fn fits(&self, before: &[Layer], functions: &HashSet<String>) -> bool {
+        self.needs.iter().all(|name| functions.contains(name))
+            && self.embedded.iter().all(|(path, hash)| library::content_hash(path).as_ref() == Some(hash))
+            && self.copied.iter().all(|(name, hash)| before.iter().any(|l| l.package == *name && l.content == *hash))
+    }
+}
+
+/// An archive in the cache.
+struct Stored {
+    path: PathBuf,
+    manifest: Manifest,
+}
+
+/// What the cache has under a key.
+enum Lookup {
+    Missing,
+    /// The library does not compile on its own: a program compiles what it uses of it.
+    Refused,
+    Found(Stored),
+}
+
+/// The first line of the manifest of a library that does not compile on its own.
+const REFUSED: &str = "refused";
+
+fn lookup(stem: &str) -> Lookup {
+    let Some(text) = library::library_file(&format!("{stem}.code")).and_then(|path| std::fs::read_to_string(path).ok())
+    else {
+        return Lookup::Missing;
+    };
+    if text.starts_with(REFUSED) {
+        return Lookup::Refused;
+    }
+    match (Manifest::parse(&text), library::library_file(&archive_name(stem, &text))) {
+        (Some(manifest), Some(path)) if path.is_file() => {
+            library::mark_used(&path);
+            if let Some(manifest_path) = library::library_file(&format!("{stem}.code")) {
+                library::mark_used(&manifest_path);
+            }
+            Lookup::Found(Stored { path, manifest })
+        }
+        _ => Lookup::Missing,
+    }
+}
+
+/// The name of the archive the manifest `text` is of. Two builds can make different archives for one key at the same
+/// time, so each has a name of its own, and the manifest that is stored last decides.
+fn archive_name(stem: &str, text: &str) -> String {
+    let extension = if platform::windows() { "lib" } else { "a" };
+    format!("{stem}-{}.{extension}", &carrot_sha256::hex(text.as_bytes())[..8])
+}
+
+fn hash_parts<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
+    let mut key = Sha256::new();
+    for part in parts {
+        key.update(part.as_bytes());
+        key.update(b"\0");
+    }
+    key.finish_hex()
+}
+
+impl Libraries<'_> {
+    /// The archives to link a program with that is checked on top of the first `count` libraries of the chain, each
+    /// made now when this is the first build to need it. `None` when the build compiles the libraries' functions
+    /// itself, because not even the first archive can be made or kept; `-v` says why. They are only a faster way to
+    /// the same program, so a failure is not an error: the program compiles what an archive that is not there would
+    /// have held.
+    pub(crate) fn archives(
+        &self,
+        count: usize,
+        checking: bool,
+        sources: &SourceMap,
+        opts: &carrot_codegen::Options,
+        verbose: bool,
+    ) -> Option<Archives> {
+        let mut layers = self.checked.layers(sources);
+        let mut made = Archives {
+            paths: Vec::new(),
+            functions: HashSet::new(),
+            layers: Vec::new(),
+            runs_tasks: false,
+            embedded: Vec::new(),
+        };
+        for index in 0..count.min(layers.len()) {
+            let Some(stored) = self.archive(&layers[..=index], checking, &made.functions, sources, opts, verbose)
+            else {
+                break;
+            };
+            made.paths.insert(0, stored.path);
+            made.functions.extend(stored.manifest.defines);
+            made.runs_tasks |= index > 0 && stored.manifest.runs_tasks;
+            made.embedded.extend(stored.manifest.embedded.into_iter().map(|(path, _)| path));
+        }
+        layers.truncate(made.paths.len());
+        made.layers = layers;
+        (!made.paths.is_empty()).then_some(made)
+    }
+
+    /// The archive of the last of `layers`, whose earlier libraries define `functions`.
+    fn archive(
+        &self,
+        layers: &[Layer],
+        checking: bool,
+        functions: &HashSet<String>,
+        sources: &SourceMap,
+        opts: &carrot_codegen::Options,
+        verbose: bool,
+    ) -> Option<Stored> {
+        let (layer, before) = layers.split_last()?;
+        // The key of `std` stands for the target and everything else every library is checked under.
+        let flags = format!(
+            "{} {} {checking} {} {}",
+            layers[0].key,
+            opts.opt_level.number(),
+            opts.debug_assertions,
+            opts.overflow_checks
+        );
+        let fingerprint = build::compiler_fingerprint();
+        // The library itself, and what it can see of the ones before it: an edit inside a private body of one of
+        // those leaves this archive as it is (CL16).
+        let key = hash_parts(
+            [fingerprint.as_str(), &flags, &layer.package, &layer.content]
+                .into_iter()
+                .chain(before.iter().flat_map(|l| [l.package.as_str(), &l.interface])),
+        );
+        let stem = library::file_stem(&layer.package, &key);
+        let stale = match lookup(&stem) {
+            Lookup::Refused => return None,
+            Lookup::Found(stored) if stored.manifest.fits(before, functions) => return Some(stored),
+            Lookup::Found(_) => true,
+            Lookup::Missing => false,
+        };
+        let started = std::time::Instant::now();
+        let failed = |message: &str| {
+            if verbose {
+                eprintln!("phase library code `{}`: not kept: {message}", layer.package);
+            }
+            None
+        };
+        let store = |stem: &str, text: &str| {
+            let path = library::library_file(&format!("{stem}.code")).ok_or("the library cache is off")?;
+            library::store(&path, |staged| std::fs::write(staged, text).map_err(|e| e.to_string()))
+        };
+        let program = match self.checked.program(before.len(), self.parsed, sources) {
+            Ok(program) => program,
+            Err(message) => {
+                let _ = store(&stem, REFUSED);
+                return failed(&message);
+            }
+        };
+        // An archive that is right for other versions of the earlier libraries keeps its place, and this one is
+        // stored under everything it was made from.
+        let stem = if stale {
+            let embedded = library::Inputs::of(&layer.package, &layer.key).unwrap_or_default().embedded;
+            let hashes = embedded.iter().map(|(_, hash)| hash.as_str());
+            let key = hash_parts([key.as_str(), &layer.key].into_iter().chain(hashes));
+            let stem = library::file_stem(&layer.package, &key);
+            if let Lookup::Found(stored) = lookup(&stem)
+                && stored.manifest.fits(before, functions)
+            {
+                return Some(stored);
+            }
+            stem
+        } else {
+            stem
+        };
+        let build = || -> Result<Stored, String> {
+            let dir = TempDir::new().map_err(|e| e.to_string())?;
+            let object = dir.path.join(if platform::windows() { "library.obj" } else { "library.o" });
+            let options = carrot_codegen::Options {
+                opt_level: opts.opt_level,
+                debug_assertions: opts.debug_assertions,
+                overflow_checks: opts.overflow_checks,
+                jobs: opts.jobs,
+                library_code: LibraryCode::Build { checking, layer: before.len() },
+                library_functions: functions.clone(),
+                local_prefix: format!("carrot.lib.{stem}"),
+                ..Default::default()
+            };
+            let emitted = carrot_codegen::emit_object_timed(&program, sources, "library", &object, &options)?;
+            let bodies = emitted.compiled.iter().copied().chain(program.evaluated.iter().map(|f| f.0));
+            let copied = self.checked.private_bodies(&program, bodies, self.parsed);
+            let embedded = program.build_inputs.iter();
+            let manifest = Manifest {
+                defines: emitted.library_functions,
+                needs: emitted.library_needs,
+                embedded: embedded.filter_map(|p| Some((p.clone(), library::content_hash(p)?))).collect(),
+                copied: (before.iter().filter(|l| copied.contains(&l.package)))
+                    .map(|l| (l.package.clone(), l.content.clone()))
+                    .collect(),
+                runs_tasks: emitted.runs_tasks,
+            };
+            let text = manifest.render();
+            let path = library::library_file(&archive_name(&stem, &text)).ok_or("the library cache is off")?;
+            // The manifest goes last: an archive is used only when its manifest names it.
+            library::store(&path, |staged| archive(&emitted.objects, staged))?;
+            store(&stem, &text)?;
+            Ok(Stored { path, manifest })
+        };
+        match build() {
+            Ok(stored) => {
+                if verbose {
+                    eprintln!("phase library code `{}`: {}", layer.package, format_ms(started.elapsed()));
+                }
+                Some(stored)
+            }
+            Err(message) => failed(&message),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layer(package: &str, content: &str) -> Layer {
+        let text = |s: &str| s.to_string();
+        Layer { package: text(package), key: text("k"), content: text(content), interface: text("i") }
+    }
+
+    #[test]
+    fn a_manifest_reads_back_and_fits_only_the_libraries_it_was_made_with() {
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        let manifest = Manifest {
+            defines: vec!["app.f".to_string(), "std.vec.List<(i32, str)>.push".to_string()],
+            needs: vec!["std.vec.grow".to_string()],
+            embedded: Vec::new(),
+            copied: vec![pair("geometry", "abc")],
+            runs_tasks: true,
+        };
+        assert_eq!(Manifest::parse(&manifest.render()), Some(manifest.clone()));
+        let with_input = Manifest { embedded: vec![pair("no such file", "def")], ..manifest.clone() };
+        assert_eq!(Manifest::parse(&with_input.render()), Some(with_input.clone()));
+        assert_eq!(Manifest::parse("what is this"), None);
+
+        let defined: HashSet<String> = ["std.vec.grow".to_string()].into();
+        let before = [layer("std", "s"), layer("geometry", "abc")];
+        assert!(manifest.fits(&before, &defined));
+        assert!(!manifest.fits(&before, &HashSet::new()), "a function it uses is gone");
+        assert!(!manifest.fits(&[layer("geometry", "other")], &defined), "a body it holds a copy of changed");
+        assert!(!with_input.fits(&before, &defined), "a file it embeds changed");
+    }
+}

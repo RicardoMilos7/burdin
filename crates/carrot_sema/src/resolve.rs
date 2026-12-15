@@ -66,9 +66,8 @@ impl Sema<'_> {
                 template.module,
                 &mut quiet,
             ));
-            let Some((identity, entry)) =
-                self.globals.method_templates.iter_mut().find(|(_, m)| m.template == t).map(|(k, m)| (*k, m))
-            else {
+            let identity = template.identity;
+            let Some(entry) = self.globals.method_templates.get_mut(&identity).filter(|m| m.template == t) else {
                 continue;
             };
             self.method_bounds_clean[t] = !bounds_have_error(&bounds);
@@ -126,7 +125,8 @@ impl Sema<'_> {
             let diags_before = diags.len();
             let reqs_before = self.globals.requests.borrow().len();
             let mut state = vec![0u8; self.alias_decls.len()];
-            for i in 0..self.alias_decls.len() {
+            state[..self.start.alias].fill(2);
+            for i in self.start.alias..self.alias_decls.len() {
                 resolve_alias(i, &self.alias_decls, &mut self.globals, &mut state, diags);
             }
             self.aliases_clean = diags.len() == diags_before
@@ -451,16 +451,17 @@ impl Sema<'_> {
                 && diags.len() == diags_before
                 && self.globals.requests.borrow().len() == reqs_before
                 && !sig_has_error(&sig);
-            self.globals.sigs[i] = sig;
+            self.globals.sigs.set(i, sig);
             self.sig_clean[i] = clean;
         }
         self.resolve_passes += 1;
         if !self.all_consts_clean {
             let mut all_clean = true;
-            for (i, c) in self.const_decls.iter().enumerate() {
+            for i in 0..self.const_decls.len() {
                 if self.const_clean[i] {
                     continue;
                 }
+                let c = &self.const_decls[i];
                 let diags_before = diags.len();
                 let reqs_before = self.globals.requests.borrow().len();
                 let ty = self.globals.resolve_type(&c.decl.ty, None, c.module, diags);
@@ -515,9 +516,9 @@ impl Sema<'_> {
         if !self.externs_clean {
             let diags_before = diags.len();
             let reqs_before = self.globals.requests.borrow().len();
-            let externs: Vec<(usize, &ast::FnDecl, usize, String)> = self
-                .extern_srcs
-                .iter()
+            let first = self.start.extern_src;
+            let externs: Vec<(usize, &ast::FnDecl, usize, String)> = (first..self.extern_srcs.len())
+                .map(|i| &self.extern_srcs[i])
                 .map(|s| (s.extern_id, s.decl, s.module, self.globals.externs[s.extern_id].symbol.clone()))
                 .collect();
             let mut signatures: Vec<(usize, String, Signature)> = Vec::new();
@@ -532,8 +533,11 @@ impl Sema<'_> {
                         format!("the C function `{symbol}` is declared both with and without `blocking`"),
                     );
                 }
-                match signatures.iter().find(|(other, _, _)| *other == id) {
-                    Some((_, _, first)) if !same_signature(first, &sig) => {
+                // A symbol an earlier round declared has its signature already.
+                let declared = || (id < self.start.extern_id).then_some(&self.globals.externs[id].sig);
+                let first = signatures.iter().find(|(other, _, _)| *other == id).map(|(_, _, sig)| sig);
+                match first.or_else(declared) {
+                    Some(first) if !same_signature(first, &sig) => {
                         diags.error(
                             Code::INVALID_EXTERN,
                             decl.name.span,
@@ -564,7 +568,7 @@ impl Sema<'_> {
         // Duplicate declarations and shadowed extensions need the resolved receiver and every method in place
         // (`spec/extensions.md`, EX4 and EX5).
         let all_ext_clean = self.first_dirty_extension >= self.extension_clean.len();
-        let methods_len = self.globals.methods.len();
+        let methods_len = self.globals.methods.created;
         if !(all_ext_clean && self.ext_problems_clean == Some(methods_len)) {
             let diags_before = diags.len();
             self.check_extension_problems(diags);
@@ -596,10 +600,10 @@ impl Sema<'_> {
             self.first_dirty_pending_assoc += 1;
         }
         for idx in self.first_dirty_pending_assoc..self.pending_assoc.len() {
-            let p = &self.pending_assoc[idx];
             if self.pending_assoc_clean[idx] {
                 continue;
             }
+            let p = &self.pending_assoc[idx];
             let diags_before = diags.len();
             let reqs_before = self.globals.requests.borrow().len();
             let self_ty = match &p.generic {
@@ -642,7 +646,7 @@ impl Sema<'_> {
 
 pub(crate) fn resolve_alias(
     i: usize,
-    decls: &[NamedSrc<ast::TypeAliasDecl>],
+    decls: &tir::LazyVec<'_, NamedSrc<'_, ast::TypeAliasDecl>>,
     globals: &mut Globals,
     state: &mut [u8],
     diags: &mut Diagnostics,
@@ -812,7 +816,7 @@ pub(crate) fn fn_signature(
     let mut sig = Signature::new(params, ret, has_self);
     // `next` and `next_back` of an `unsafe` impl of `Iterator` or `DoubleEndedIterator` promise distinct items
     // (`spec/memory-rules.md`, RT6).
-    sig.distinct_items = globals.distinct_item_fns.contains(&(f.name.span.file.0, f.name.span.lo));
+    sig.distinct_items = globals.distinct_item_fns.contains(&(f.name.span.file, f.name.span.lo));
     if f.annotations.iter().any(|a| a.name.name == "track_caller") {
         sig.params.push(ParamSig::plain(Ty::Str));
         sig.track_caller = true;

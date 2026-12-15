@@ -9,7 +9,7 @@ use carrot_tir::{
     self as tir, BindMode, Block, Builtin, Expr, ExprKind as K, FuncId, Local, LocalKind, Method, Pat, Program, Stmt,
     Ty, TypeDefs,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 /// Why an evaluation stopped without a value.
 #[derive(Debug)]
@@ -146,6 +146,8 @@ pub(crate) struct Interp<'p, 'c> {
     models: HashMap<usize, Option<SharedOp>>,
     /// The same for the methods of `std`'s `List<T>`, `Map<K, V>`, and `ListIntoIter<T>`.
     list_models: HashMap<usize, Option<ListModel>>,
+    /// The functions the evaluation ran.
+    pub(crate) ran: BTreeSet<usize>,
 }
 
 /// The operations of `std`'s `Shared<T>` the interpreter models instead of running: the type is a handle to a cell in
@@ -308,6 +310,7 @@ impl<'p, 'c> Interp<'p, 'c> {
             raw_memory: false,
             models: HashMap::new(),
             list_models: HashMap::new(),
+            ran: BTreeSet::new(),
         }
     }
 
@@ -1221,6 +1224,7 @@ impl<'p, 'c> Interp<'p, 'c> {
 
     /// Runs `f` with its parameter slots filled.
     fn finish_call(&mut self, f: FuncId, slots: Vec<Slot>, borrowed_temps: Vec<usize>, span: Span) -> R<Value> {
+        self.ran.insert(f.0);
         let func = &self.p.functions[f.0];
         if let Some(op) = self.shared_model(f) {
             let first = match func.params.first().map(|p| &slots[p.0]) {
@@ -1510,6 +1514,7 @@ impl<'p, 'c> Interp<'p, 'c> {
         if matches!(self.shared_model(f), Some(SharedOp::Drop)) {
             return Ok(Value::Moved);
         }
+        self.ran.insert(f.0);
         let func = &self.p.functions[f.0];
         let mut slots: Vec<Slot> = func.locals.iter().map(|_| Slot::Val(Value::Moved)).collect();
         let this = func.params[0].0;

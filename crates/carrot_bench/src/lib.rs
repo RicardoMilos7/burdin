@@ -261,6 +261,8 @@ pub fn check(generated: &Generated) -> (Program, Diagnostics) {
         deps: Vec::new(),
         root_module: Some(0),
         official: Vec::new(),
+        library: carrot_sema::library::Library::No,
+        link_libs: Vec::new(),
         modules: vec![carrot_sema::Module { file: generated.file, path: Vec::new(), ast: &generated.ast }],
     }];
     let mut diags = Diagnostics::default();

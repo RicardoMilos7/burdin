@@ -313,6 +313,7 @@ pub(crate) fn run(args: &Args) -> ExitCode {
         pgo_use: args.pgo_use.as_deref(),
         emit_ir: args.emit_ir.as_deref(),
         emit: None,
+        check_only: false,
         link_libs: &args.link_libs,
         mode: EntryMode::Test,
         diagnostics: &args.diagnostics,
@@ -775,6 +776,7 @@ fn run_interpreted(args: &Args) -> ExitCode {
         pgo_use: None,
         emit_ir: None,
         emit: None,
+        check_only: false,
         link_libs: &[],
         mode: EntryMode::Test,
         diagnostics: &args.diagnostics,
@@ -792,6 +794,7 @@ fn run_interpreted(args: &Args) -> ExitCode {
     };
     let compile_options = CompileOptions { link_libs: args.link_libs.as_slice(), ..options };
     let interp_options = carrot_interp::Options {
+        every_const: true,
         overflow_checks: args.profile.overflow_checks,
         debug_assertions: args.profile.debug_assertions,
         steps: args.const_steps.unwrap_or(carrot_interp::DEFAULT_STEPS),

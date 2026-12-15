@@ -1,0 +1,405 @@
+//! The libraries' compiled code (`spec/ctlib.md`, CL14): made once, linked by every development build that can, and
+//! the same program as compiling the libraries with it.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+/// What crosses the line between the program and the archive: output from both sides in order, a library's static set
+/// through one library function and read by another, a type's identity, a closure and a user type given to library
+/// generics, an instance both sides use, and the task runtime.
+const PROGRAM: &str = r#"
+use std.task
+use std.time.{Duration, Instant, advance_virtual_time, enable_virtual_time}
+
+struct Named: Eq, Ord {
+    name: String
+}
+
+Named: Drop {
+    fn drop(&mut self) {
+        println("drop {self.name}")
+    }
+}
+
+
+fn io_error(): AnyError {
+    IoError.Read { path: "cfg".to_string(), kind: IoErrorKind.NotFound, os_code: Option.None }
+}
+
+fn main() {
+    let words = "b a c".split(" ").map(|w| w.to_string()).collect<List<String>>()
+    println("{words.len()} {words[0]}")
+    enable_virtual_time()
+    let start = Instant.now()
+    advance_virtual_time(Duration.from_millis(25))
+    println("{start.elapsed().as_millis()}")
+    println("{io_error().is<IoError>()}")
+    let mut names: List<Named> = List.new()
+    names.push(Named { name: "two".to_string() })
+    names.push(Named { name: "one".to_string() })
+    names.sort()
+    println("{names[0].name}")
+    let h = task.spawn(|| 20 + 22)
+    println("{h.join()}")
+}
+"#;
+
+const BASE: &str = r#"
+priv fn helper(n: i64): i64 {
+    n * 2
+}
+
+fn scaled(n: i64): i64 {
+    helper(n) + 1
+}
+
+fn largest<T: Ord + Copy>(a: T, b: T): T {
+    if a > b { a } else { b }
+}
+"#;
+
+const MIDDLE: &str = r#"
+use base.{scaled, largest}
+
+fn summed(n: i64): i64 {
+    let mut total: i64 = 0
+    for i in 0..n {
+        total += scaled(i)
+    }
+    largest(total, 10)
+}
+"#;
+
+const APP: &str = r#"
+use base.largest
+use middle.summed
+
+fn main() {
+    println("{summed(5)} {largest(1, 2)}")
+}
+"#;
+
+const TESTS: &str = r#"
+test "passes" {
+    let text = "a,b".split(",").map(|w| w.to_string()).collect<List<String>>()
+    assert(text.len() == 2)?
+}
+
+test "leaks" {
+    unsafe {
+        let p = __alloc(16, 8)
+        assert(p != CPtr.null())?
+    }
+}
+"#;
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> TempDir {
+        let path = std::env::temp_dir().join(format!("carrot-library-code-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("create a temporary directory");
+        TempDir(path)
+    }
+
+    fn carrot(&self, args: &[&str], inline: bool) -> Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_carrot"));
+        command.args(args).current_dir(&self.0).env("CARROT_HOME", self.0.join("home"));
+        for name in ["CARROT_NO_LIBRARY_CODE", "CARROT_NO_STD_CACHE", "CARROT_STD_CACHE_DIR"] {
+            command.env_remove(name);
+        }
+        if inline {
+            command.env("CARROT_NO_LIBRARY_CODE", "1");
+        }
+        command.output().expect("run carrot")
+    }
+
+    /// The archives in the cache.
+    fn archives(&self) -> Vec<PathBuf> {
+        let Ok(entries) = fs::read_dir(self.0.join("home/cache/std/libraries")) else { return Vec::new() };
+        let mut found: Vec<PathBuf> = entries
+            .map(|e| e.expect("read the cache").path())
+            .filter(|p| p.extension().is_some_and(|e| e == "lib" || e == "a"))
+            .collect();
+        found.sort();
+        found
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let path = self.0.join(path);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("create the directory");
+        fs::write(path, text).expect("write a source file");
+    }
+
+    /// Builds the package `app`, and gives the log of the phases and what the program prints.
+    fn build_app(&self, inline: bool) -> (String, String) {
+        let exe = self.0.join(if cfg!(windows) { "app.exe" } else { "app.out" });
+        let out = self.carrot(&["build", "-v", "app", "-o", exe.to_str().expect("a UTF-8 path")], inline);
+        let log = text(&out.stderr);
+        assert!(out.status.success(), "{log}");
+        (log, run(&exe))
+    }
+}
+
+/// `app` uses `middle`, which uses `base`.
+fn workspace(tag: &str) -> TempDir {
+    let dir = TempDir::new(tag);
+    dir.write("base/carrot.toml", "[package]\nname = \"base\"\nversion = \"0.1.0\"\nedition = \"2027\"\n");
+    dir.write("base/src/base.ct", BASE);
+    dir.write(
+        "middle/carrot.toml",
+        "[package]\nname = \"middle\"\nversion = \"0.1.0\"\nedition = \"2027\"\n\n[dependencies]\nbase = { path = \"../base\" }\n",
+    );
+    dir.write("middle/src/middle.ct", MIDDLE);
+    dir.write(
+        "app/carrot.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2027\"\n\n[dependencies]\nmiddle = { path = \"../middle\" }\nbase = { path = \"../base\" }\n",
+    );
+    dir.write("app/src/main.ct", APP);
+    dir
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).replace("\r\n", "\n")
+}
+
+fn run(exe: &Path) -> String {
+    let out = Command::new(exe).output().expect("run the program");
+    assert!(out.status.success(), "{}{}", text(&out.stdout), text(&out.stderr));
+    text(&out.stdout)
+}
+
+#[test]
+fn the_archive_is_made_once_and_gives_the_same_program() {
+    let dir = TempDir::new("build");
+    fs::write(dir.0.join("main.ct"), PROGRAM).expect("write the program");
+    let exe = dir.0.join(if cfg!(windows) { "main.exe" } else { "main" });
+    let output = exe.to_str().expect("a UTF-8 path");
+    let mut printed = Vec::new();
+    for inline in [true, false, false] {
+        let out = dir.carrot(&["build", "-v", "main.ct", "-o", output], inline);
+        let log = text(&out.stderr);
+        assert!(out.status.success(), "{log}");
+        // The first build that may use the archive makes it, and no other does.
+        assert_eq!(log.contains("phase library code `std`:"), !inline && printed.len() == 1, "{log}");
+        assert_eq!(dir.archives().len(), usize::from(!inline), "{log}");
+        printed.push(run(&exe));
+    }
+    assert_eq!(printed[0], "3 b\n25\ntrue\none\n42\ndrop one\ndrop two\n");
+    assert_eq!(printed[1], printed[0]);
+    assert_eq!(printed[2], printed[0]);
+    // An optimized build has an optimized archive.
+    for _ in 0..2 {
+        let out = dir.carrot(&["build", "--release", "-v", "main.ct", "-o", output], false);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert_eq!(dir.archives().len(), 2);
+        assert_eq!(run(&exe), printed[0]);
+    }
+}
+
+#[test]
+fn a_test_build_has_an_archive_with_the_checking_allocator() {
+    let dir = TempDir::new("test");
+    fs::write(dir.0.join("main.ct"), TESTS).expect("write the tests");
+    for _ in 0..2 {
+        let out = dir.carrot(&["test", "main.ct"], false);
+        let log = text(&out.stdout) + &text(&out.stderr);
+        assert!(!out.status.success(), "{log}");
+        // The buffer a library function allocated is the one the program's runtime reports.
+        assert!(log.contains("1 passed") && log.contains("1 failed") && log.contains("leak"), "{log}");
+        assert_eq!(dir.archives().len(), 1, "{log}");
+    }
+}
+
+#[test]
+fn a_damaged_cache_directory_does_not_fail_the_build() {
+    let dir = TempDir::new("blocked");
+    fs::write(dir.0.join("main.ct"), "fn main() {\n    println(\"ok\")\n}\n").expect("write the program");
+    // A file where the cache directory should be: nothing can be stored.
+    fs::write(dir.0.join("home"), "").expect("write the file");
+    let exe = dir.0.join(if cfg!(windows) { "main.exe" } else { "main" });
+    let out = dir.carrot(&["build", "-v", "main.ct", "-o", exe.to_str().expect("a UTF-8 path")], false);
+    let log = text(&out.stderr);
+    assert!(out.status.success(), "{log}");
+    assert!(log.contains("phase library code `std`: not kept:"), "{log}");
+    assert_eq!(run(&exe), "ok\n");
+}
+
+/// The packages whose checks or code generation ran, by the `-v` log: an archive that was made names its library.
+fn made(log: &str) -> Vec<&str> {
+    let names = log.lines().filter_map(|line| line.strip_prefix("phase library code `")?.split_once('`'));
+    names.map(|(name, _)| name).collect()
+}
+
+const RELINKED: &str = "only private bodies of dependencies changed";
+
+#[test]
+fn an_edit_in_a_private_body_of_a_dependency_compiles_that_package_and_links() {
+    let dir = workspace("relink");
+    let (log, printed) = dir.build_app(false);
+    assert_eq!(made(&log), ["std", "base", "middle"], "{log}");
+    assert_eq!(printed, "25 2\n");
+
+    // `middle` and `app` see the same interface: neither is checked or compiled.
+    dir.write("base/src/base.ct", &BASE.replace("n * 2", "n * 3"));
+    let (log, printed) = dir.build_app(false);
+    assert_eq!(made(&log), ["base"], "{log}");
+    assert!(log.contains(RELINKED) && !log.contains("phase codegen"), "{log}");
+    assert_eq!(printed, "35 2\n");
+    assert_eq!(dir.build_app(true).1, printed, "the same program as without the archives");
+
+    // Back to a version that has an archive: only the link runs.
+    dir.write("base/src/base.ct", BASE);
+    let (log, printed) = dir.build_app(false);
+    assert_eq!((made(&log), printed.as_str()), (vec![], "25 2\n"), "{log}");
+
+    // An edit in `middle` leaves `base` alone.
+    dir.write("middle/src/middle.ct", &MIDDLE.replace("i64 = 0", "i64 = 100"));
+    let (log, printed) = dir.build_app(false);
+    assert_eq!((made(&log), printed.as_str()), (vec!["middle"], "125 2\n"), "{log}");
+    assert!(log.contains(RELINKED), "{log}");
+}
+
+#[test]
+fn a_change_dependents_can_see_compiles_them_again() {
+    let dir = workspace("interface");
+    assert_eq!(dir.build_app(false).1, "25 2\n");
+    // A generic body is compiled into the packages that use it.
+    dir.write("base/src/base.ct", &BASE.replace("a > b", "a < b"));
+    let (log, printed) = dir.build_app(false);
+    assert!(!log.contains(RELINKED) && made(&log).contains(&"middle"), "{log}");
+    assert_eq!(printed, "10 1\n");
+    // A signature: the error is in the dependent, as in a build without libraries.
+    dir.write(
+        "base/src/base.ct",
+        &BASE.replace("scaled(n: i64)", "scaled(n: String)").replace("helper(n)", "helper(1)"),
+    );
+    let out = dir.carrot(&["build", "app", "-o", "bad"], false);
+    let log = text(&out.stderr);
+    assert!(!out.status.success() && log.contains("middle") && log.contains("E0003"), "{log}");
+    assert_eq!(log, text(&dir.carrot(&["build", "app", "-o", "bad"], true).stderr));
+    // An error in a private body is reported too.
+    dir.write("base/src/base.ct", &BASE.replace("n * 2", "\"two\""));
+    let out = dir.carrot(&["build", "app", "-o", "bad"], false);
+    assert!(!out.status.success() && text(&out.stderr).contains("base"), "{}", text(&out.stderr));
+}
+
+#[test]
+fn a_constant_made_by_a_dependencys_private_body_follows_it() {
+    let dir = workspace("const");
+    let app = APP.replace("fn main", "const FIXED: i64 = summed(5)\n\nfn main").replace("{summed(5)}", "{FIXED}");
+    dir.write("app/src/main.ct", &app);
+    assert_eq!(dir.build_app(false).1, "25 2\n");
+    dir.write("base/src/base.ct", &BASE.replace("n * 2", "n * 3"));
+    let (log, printed) = dir.build_app(false);
+    assert_eq!(printed, "35 2\n", "{log}");
+    assert!(!log.contains(RELINKED), "{log}");
+}
+
+#[test]
+fn builds_at_the_same_time_share_one_cache() {
+    let dir = workspace("concurrent");
+    // Each builder has a program and a target directory of its own; the libraries are shared, and one is edited.
+    let builders = 6;
+    for i in 0..builders {
+        let manifest = fs::read_to_string(dir.0.join("app/carrot.toml")).expect("read the manifest");
+        dir.write(&format!("app{i}/carrot.toml"), &manifest.replace("\"app\"", &format!("\"app{i}\"")));
+        dir.write(&format!("app{i}/src/main.ct"), &APP.replace("(1, 2)", &format!("({i}, 0)")));
+    }
+    for round in 2..4 {
+        dir.write("base/src/base.ct", &BASE.replace("n * 2", &format!("n * {round}")));
+        std::thread::scope(|scope| {
+            for i in 0..builders {
+                let dir = &dir;
+                scope.spawn(move || {
+                    let exe = dir.0.join(format!("out{i}{}", std::env::consts::EXE_SUFFIX));
+                    let args = ["build", &format!("app{i}"), "-o", exe.to_str().expect("a UTF-8 path")];
+                    let out = dir.carrot(&args, false);
+                    assert!(out.status.success(), "{}", text(&out.stderr));
+                    assert_eq!(run(&exe), format!("{} {i}\n", 5 + 10 * round));
+                });
+            }
+        });
+    }
+    // Nothing is left half written.
+    let left = fs::read_dir(dir.0.join("home/cache/std/libraries")).expect("read the cache");
+    for entry in left {
+        let name = entry.expect("read the cache").file_name().to_string_lossy().to_string();
+        let known = [".ctlib", ".code", ".lib", ".a"].iter().any(|end| name.ends_with(end));
+        assert!(known, "{name}");
+    }
+}
+
+#[test]
+fn a_package_with_a_module_named_like_a_dependency_links() {
+    let dir = workspace("names");
+    dir.write("app/src/base.ct", "fn scaled(n: i64): i64 {\n    n + 1000\n}\n");
+    dir.write(
+        "app/src/main.ct",
+        "use base.scaled\nuse middle.summed\n\nfn main() {\n    println(\"{scaled(1)} {summed(5)}\")\n}\n",
+    );
+    let (log, printed) = dir.build_app(false);
+    assert_eq!(printed, "1001 25\n", "{log}");
+    assert_eq!(dir.build_app(true).1, printed);
+}
+
+#[test]
+fn a_packaged_compiler_uses_the_std_it_came_with() {
+    let dir = TempDir::new("packaged");
+    dir.write("main.ct", "fn main() {\n    println(\"ok\")\n}\n");
+    let compiler = Path::new(env!("CARGO_BIN_EXE_carrot"));
+    let bytes = fs::read(compiler).expect("read the compiler");
+    let identity = format!("{} {}\n", bytes.len(), carrot_sha256::hex(&bytes));
+    let name = compiler.file_name().expect("a file name");
+    let carrot = |release: &str, variables: &[(&str, PathBuf)]| {
+        let exe = dir.0.join(if cfg!(windows) { "main.exe" } else { "main" });
+        let mut command = Command::new(dir.0.join(release).join(name));
+        command.args(["build", "-v", "main.ct", "-o"]).arg(&exe).current_dir(&dir.0);
+        command
+            .env_remove("CARROT_NO_LIBRARY_CODE")
+            .env_remove("CARROT_NO_STD_CACHE")
+            .env_remove("CARROT_STD_CACHE_DIR");
+        command.env("CARROT_HOME", dir.0.join(release).join("home")).envs(variables.iter().cloned());
+        let out = command.output().expect("run the packaged compiler");
+        let log = text(&out.stderr);
+        assert!(out.status.success(), "{log}");
+        assert_eq!(run(&exe), "ok\n");
+        log.contains("phase library code `std`:")
+    };
+    // Two releases made from one compiler, in different places and at different times, hold the same files.
+    let library_files = |release: &str| -> Vec<(String, Vec<u8>)> {
+        let entries = fs::read_dir(dir.0.join(release).join("lib/carrot/libraries")).expect("read the libraries");
+        let mut files: Vec<(String, Vec<u8>)> = entries
+            .map(|entry| entry.expect("read an entry"))
+            .map(|entry| {
+                (entry.file_name().to_string_lossy().to_string(), fs::read(entry.path()).expect("read a file"))
+            })
+            .collect();
+        files.sort();
+        files
+    };
+    for release in ["one", "two"] {
+        dir.write(&format!("{release}/lib/carrot/compiler"), &identity);
+        fs::copy(compiler, dir.0.join(release).join(name)).expect("copy the compiler");
+        assert!(carrot(release, &[("CARROT_STD_CACHE_DIR", dir.0.join(release).join("lib/carrot"))]));
+    }
+    let names = |files: &[(String, Vec<u8>)]| files.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
+    let (one, two) = (library_files("one"), library_files("two"));
+    assert_eq!(names(&one), names(&two));
+    assert!(one == two, "the files of one compiler differ: {:?}", names(&one));
+
+    // An installed release makes nothing again, and leaves the cache alone.
+    assert!(!carrot("two", &[]), "the packaged code was not used");
+    assert!(!dir.0.join("two/home/cache/std/libraries").exists());
+    // Files packaged with another compiler are not this one's.
+    dir.write("two/lib/carrot/compiler", "1 other\n");
+    assert!(carrot("two", &[]), "another compiler's files were used");
+}

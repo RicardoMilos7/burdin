@@ -17,6 +17,7 @@ mod frames;
 mod function;
 mod glue;
 mod iterate;
+mod library_code;
 mod locals;
 mod ops;
 mod panics;
@@ -138,6 +139,19 @@ pub(crate) struct Codegen<'ctx, 'a> {
     pub(crate) sanitized: bool,
     /// Building a library: no entry point, and its own linkage (`spec/library.md`).
     pub(crate) library: bool,
+    /// Whether the libraries' code is compiled here, apart, or not at all (`spec/ctlib.md`, CL14).
+    library_code: crate::LibraryCode,
+    /// With [`crate::LibraryCode::Link`], the names of the functions the archive defines, and a flag per function
+    /// of the program.
+    pub(crate) library_functions: HashSet<String>,
+    library_owned: Vec<bool>,
+    /// Compile the small functions of other archives for the inliner, and which ones those are.
+    pub(crate) import_library: bool,
+    library_imported: Vec<bool>,
+    /// The functions of the program whose bodies were compiled, by index.
+    compiled: Vec<usize>,
+    /// The functions and variables the runtime defines, by name.
+    runtime_symbols: HashSet<String>,
     builder: Builder<'ctx>,
     /// Positioned at the end of the current function's `entry` block, for stack slots.
     entry_builder: Builder<'ctx>,
@@ -246,6 +260,7 @@ pub(crate) struct ProfileFlags {
     pub(crate) library: bool,
     /// Install the allocation-profiling tracking allocator (`carrot run --profile-alloc`).
     pub(crate) profile_alloc: bool,
+    pub(crate) library_code: crate::LibraryCode,
 }
 
 impl<'ctx, 'a> Codegen<'ctx, 'a> {
@@ -272,8 +287,10 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         // The checking allocator is a `carrot test` build's (`spec/allocators.md`, AL9): a bench build measures the
         // plain C heap, so its numbers are not the allocator's bookkeeping.
         // A library has no test entry point either, so it is not a `carrot test` build (`spec/library.md`, LB6).
-        let checking =
-            !flags.library && program.main.is_none() && program.benches.is_empty() && program.fuzz_target.is_none();
+        let checking = match flags.library_code {
+            crate::LibraryCode::Build { checking, .. } => checking,
+            _ => !flags.library && crate::uses_checking_allocator(program),
+        };
         // A linked package can supply this C ABI hook for cleanup before the panic diagnostic.
         // Predeclare it so the runtime can call it before program bodies are emitted.
         if program
@@ -306,6 +323,13 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             undefined_checks: false,
             sanitized: false,
             library: flags.library,
+            library_code: flags.library_code,
+            library_functions: HashSet::new(),
+            library_owned: Vec::new(),
+            import_library: false,
+            library_imported: Vec::new(),
+            compiled: Vec::new(),
+            runtime_symbols: library_code::defined_symbols(module),
             builder: cx.create_builder(),
             entry_builder: cx.create_builder(),
             usize_ty,

@@ -15,6 +15,7 @@ impl Sema<'_> {
             .module_asts
             .iter()
             .enumerate()
+            .skip(self.start.module)
             .flat_map(|(module, ast)| (0..ast.uses.len()).map(move |index| (module, index)))
             .collect();
         while !pending.is_empty() {
@@ -171,7 +172,7 @@ impl Sema<'_> {
     /// `text` declares and re-exports come along; a `priv` extension of another package does not, and that is not
     /// an error.
     pub(crate) fn import_module_extensions(&mut self, diags: &mut Diagnostics) {
-        for module in 0..self.globals.modules.len() {
+        for module in self.start.module..self.globals.modules.len() {
             let imports = self.globals.modules[module].module_imports.clone();
             for (target, span) in imports {
                 let mut names: Vec<String> = self.globals.modules[target]

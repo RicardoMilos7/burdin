@@ -325,6 +325,23 @@ pub fn free_locals(e: &Expr) -> Vec<(crate::LocalId, carrot_diag::Span)> {
     out
 }
 
+/// Whether a block has any compile-time condition to evaluate.
+pub fn has_const_conds(b: &Block) -> bool {
+    struct Find(bool);
+    impl Visit for Find {
+        fn expr(&mut self, e: &Expr) {
+            if matches!(e.kind, ExprKind::ConstCond(_) | ExprKind::ConstAssert { .. }) {
+                self.0 = true;
+            } else if !self.0 {
+                walk_expr(self, e);
+            }
+        }
+    }
+    let mut f = Find(false);
+    f.block(b);
+    f.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

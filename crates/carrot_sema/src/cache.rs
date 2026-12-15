@@ -79,7 +79,7 @@ pub struct CheckStats {
     /// The name of every body checked from scratch, in order. Generic code is checked once per pass that needs it,
     /// so a name can repeat; [`CheckStats::distinct_checked`] is the set.
     pub checked: Vec<String>,
-    /// How many bodies were taken from the cache.
+    /// How many bodies were taken from the cache, or from a checked library.
     pub reused: usize,
     /// How many passes over the bodies the run took (a pass that allocates a generic instance asks for another).
     pub passes: usize,
@@ -327,6 +327,11 @@ impl CheckCache {
         self.enabled = enabled;
     }
 
+    /// Whether runs store and reuse bodies.
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
     /// The flag a run polls between bodies; setting it makes [`crate::check_cached`] return `None`.
     pub fn set_cancel(&mut self, cancel: Option<Arc<AtomicBool>>) {
         self.cancel = cancel;
@@ -341,6 +346,11 @@ impl CheckCache {
     pub(crate) fn record_timings(&mut self, resolve_time: std::time::Duration, check_bodies_time: std::time::Duration) {
         self.stats.resolve_time = resolve_time;
         self.stats.check_bodies_time = check_bodies_time;
+    }
+
+    /// Counts the bodies the program took from its checked libraries (`spec/ctlib.md`, CL11).
+    pub(crate) fn record_library_bodies(&mut self, count: usize) {
+        self.stats.reused += count;
     }
 
     /// Counts a body served from the persistent standard-library cache (`spec/query.md`, QL11) and advances the
@@ -525,22 +535,25 @@ impl visit::VisitMut for SpanWalker<'_> {
 
 /// The fingerprint of everything in the program but the function bodies: the package layout, the file paths, the
 /// options that change what a body produces, and the text of every file with each body removed. A body edit leaves
-/// it alone; any other edit changes it.
+/// it alone; any other edit changes it. `keys` are the keys of the libraries the program is checked on top of, which
+/// cover their packages; `packages` are the others. `lazy` says whether methods are created on demand.
 pub(crate) fn declaration_fingerprint(
+    keys: &[String],
     packages: &[crate::Package<'_>],
+    lazy: bool,
     entry: (usize, usize),
     mode: crate::EntryMode,
     traces: bool,
     sources: &SourceMap,
 ) -> Fp {
     let mut h = Fingerprinter::new();
-    (entry, mode, traces).hash(&mut h);
+    (keys, lazy, entry, mode, traces).hash(&mut h);
     for package in packages {
         (&package.name, package.is_root, package.edition, &package.deps, package.root_module).hash(&mut h);
         for module in &package.modules {
             let file = sources.get(module.file);
             (&module.path, &file.path).hash(&mut h);
-            let text = file.text.as_str();
+            let text = &*file.text;
             let mut bodies: Vec<Span> = module.ast.bodies.clone();
             bodies.sort_by_key(|s| s.lo);
             let mut at = 0usize;
@@ -570,12 +583,13 @@ impl CheckCache {
     /// Starts a run: forgets the entries a different set of declarations made, and resets the counters. A run with
     /// the cache switched off stores and reads nothing, so it keeps the entries of the last run: they are valid again
     /// when the declarations of that run come back (a partial program's declarations differ only while it is partial).
-    pub(crate) fn begin(&mut self, declarations: Fp) {
+    pub(crate) fn begin(&mut self, declarations: impl FnOnce() -> Fp) {
         self.generation += 1;
         self.stats = CheckStats::default();
         if !self.enabled {
             return;
         }
+        let declarations = declarations();
         if self.declarations != Some(declarations) {
             self.entries.clear();
             self.declarations = Some(declarations);
@@ -594,6 +608,14 @@ impl CheckCache {
         h.fp(registry_fingerprint(globals));
         h.fp(instances());
         Pass { chain: h.finish_fp() }
+    }
+
+    /// A cache that stores nothing and is cancelled with this one: what a library round runs with, whose results are
+    /// stored in the library (`spec/ctlib.md`, CL12).
+    pub(crate) fn detached(&self) -> CheckCache {
+        let mut cache = CheckCache::disabled();
+        cache.set_cancel(self.cancel.clone());
+        cache
     }
 
     pub(crate) fn cancelled(&self) -> bool {

@@ -412,7 +412,7 @@ mod tests {
 
     #[test]
     fn temp_projection_paths_stop_at_temporary_roots_only() {
-        let defs = TypeDefs { structs: &[], enums: &[] };
+        let defs = TypeDefs { structs: &[].into(), enums: &[].into() };
         let c = call(vec![]);
         let nested = field(field(c.clone(), 1), 0);
         let (root, path) = temp_projection_path(&defs, &nested).expect("temporary field chain");

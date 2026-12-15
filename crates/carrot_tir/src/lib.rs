@@ -6,6 +6,7 @@ pub mod defs;
 pub mod exhaust;
 pub mod fx;
 pub mod ioerror;
+pub mod lazy;
 pub mod ops;
 pub mod place;
 pub mod profile;
@@ -18,6 +19,7 @@ pub mod visit;
 
 pub use defs::*;
 pub use fx::{BuildFxHasher, FxHashMap, FxHashSet, FxHasher};
+pub use lazy::{Lazy, LazyMap, LazyVec};
 pub use ops::*;
 pub use program::*;
 pub use query::TypeDefs;

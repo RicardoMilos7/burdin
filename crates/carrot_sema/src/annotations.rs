@@ -149,7 +149,7 @@ impl<'t> Sema<'t> {
     }
 
     /// A constant no program can name: a field default or an annotation's value.
-    fn push_hidden_const(&mut self, decl: &'static ast::ConstDecl, name: String, module: usize) -> ConstId {
+    pub(crate) fn push_hidden_const(&mut self, decl: &'static ast::ConstDecl, name: String, module: usize) -> ConstId {
         let id = ConstId(self.const_decls.len());
         self.globals.const_tys.push(Ty::Error);
         self.globals.const_kinds.push(tir::ConstKind::Const);
@@ -163,7 +163,7 @@ impl<'t> Sema<'t> {
     /// written on a declaration and makes the constant of its value (RFL16, RFL17).
     pub(crate) fn declare_annotation_uses(&mut self, diags: &mut Diagnostics) {
         self.resolve_annotation_rules(diags);
-        for module in 0..self.module_asts.len() {
+        for module in self.start.module..self.module_asts.len() {
             let mod_ast = self.module_asts[module];
             if !mod_ast.annotations.is_empty() {
                 let mod_key = decl_key(&["module", &self.globals.modules[module].path.join(".")]);
@@ -212,7 +212,7 @@ impl<'t> Sema<'t> {
     }
 
     fn resolve_annotation_rules(&mut self, diags: &mut Diagnostics) {
-        for index in 0..self.annotation_srcs.len() {
+        for index in self.start.annotation..self.annotation_srcs.len() {
             let a = self.annotation_srcs[index];
             let module = self.globals.annotations[index].module;
             let resolve = |names: &[ast::Ident], what: &str, diags: &mut Diagnostics| -> Vec<usize> {

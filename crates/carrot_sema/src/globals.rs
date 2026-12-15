@@ -130,6 +130,26 @@ pub(crate) struct ModuleInfo {
     /// has an empty path.
     pub(crate) path: Vec<String>,
     pub(crate) file: FileId,
+    /// What its items bind. A library's module is read when something looks a name up in it.
+    pub(crate) names: tir::Lazy<ModuleNames>,
+}
+
+impl std::ops::Deref for ModuleInfo {
+    type Target = ModuleNames;
+    fn deref(&self) -> &ModuleNames {
+        &self.names
+    }
+}
+
+impl std::ops::DerefMut for ModuleInfo {
+    fn deref_mut(&mut self) -> &mut ModuleNames {
+        &mut self.names
+    }
+}
+
+/// The names one module sees, by namespace.
+#[derive(Default)]
+pub(crate) struct ModuleNames {
     pub(crate) values: HashMap<String, Global>,
     pub(crate) types: HashMap<String, TypeName>,
     pub(crate) ifaces: HashMap<String, usize>,
@@ -162,6 +182,25 @@ pub(crate) struct ModuleInfo {
     /// The modules this module imports whole (`use text`, `use text as t`), with the span of the `use`. Their
     /// extensions are brought in by `Sema::import_module_extensions`, after every `use` is resolved (EX2).
     pub(crate) module_imports: Vec<(usize, Span)>,
+}
+
+/// The public names one module of `std` gives every other package: values, types, interfaces, extensions by name, and
+/// annotations.
+pub(crate) type Exports = (
+    Vec<(String, Global)>,
+    Vec<(String, TypeName)>,
+    Vec<(String, usize)>,
+    Vec<(String, Vec<usize>)>,
+    Vec<(String, usize)>,
+);
+
+/// What every module outside `std` sees without a `use` (`crate::prelude`).
+#[derive(Default)]
+pub(crate) struct Prelude {
+    /// The one-segment modules of `std`, by name.
+    pub(crate) aliases: Vec<(String, usize)>,
+    /// The exports of each module of `std`.
+    pub(crate) exports: Vec<Exports>,
 }
 
 /// One extension method declaration: `fn Type.name(self, ...)`.
@@ -275,16 +314,17 @@ pub(crate) struct Globals {
     /// How many instances of each spelled name were made. Two instances can spell alike and still differ (a borrowing
     /// closure and an owning one are both `Fn(i64): i64`), and code generation names a function or type by its
     /// name, so the later one gets a suffix.
-    pub(crate) instance_name_counts: HashMap<String, usize>,
+    pub(crate) instance_name_counts: tir::LazyMap<String, usize>,
     pub(crate) modules: Vec<ModuleInfo>,
+    pub(crate) prelude: tir::Lazy<Prelude>,
     pub(crate) packages: Vec<PackageInfo>,
     /// `(package, module path joined with '.')` to the module index.
     pub(crate) module_index: HashMap<(usize, String), usize>,
     pub(crate) aliases: Vec<Ty>,
-    pub(crate) structs: Vec<tir::StructDef>,
-    pub(crate) enums: Vec<tir::EnumDef>,
-    pub(crate) struct_refs: Vec<AdtRef>,
-    pub(crate) enum_refs: Vec<AdtRef>,
+    pub(crate) structs: tir::LazyVec<'static, tir::StructDef>,
+    pub(crate) enums: tir::LazyVec<'static, tir::EnumDef>,
+    pub(crate) struct_refs: tir::LazyVec<'static, AdtRef>,
+    pub(crate) enum_refs: tir::LazyVec<'static, AdtRef>,
     /// The package that declares each struct or enum, for field visibility (E0150).
     pub(crate) struct_pkg: Vec<usize>,
     pub(crate) enum_pkg: Vec<usize>,
@@ -292,24 +332,21 @@ pub(crate) struct Globals {
     pub(crate) adt_priv: HashMap<(bool, usize), bool>,
     /// Every extension method declaration of the program, in declaration order, followed by the methods of impl
     /// blocks on built-in types.
-    pub(crate) extensions: Vec<ExtensionInfo>,
+    pub(crate) extensions: tir::LazyVec<'static, ExtensionInfo>,
     /// The methods of impl blocks on built-in types (`[T]: Describe { ... }`), by name: [`Globals::extensions`]
     /// entries that every module sees, because a method belongs to its type (`spec/impls.md`, IM10). An entry
     /// whose function takes no `self` is an associated function (`String.from_iter(it)`).
     pub(crate) builtin_impl_methods: HashMap<String, Vec<usize>>,
-    /// Methods by the type they belong to (`(false, struct)` or `(true, enum)`) and name.
-    pub(crate) methods: HashMap<((bool, usize), String), FuncId>,
-    /// Whether each method is package-private.
-    pub(crate) method_priv: HashMap<((bool, usize), String), bool>,
-    /// The methods that are associated constants, `const NAME: Ty = expr` (`spec/associated-types.md`, AT8).
-    pub(crate) const_methods: std::collections::HashSet<((bool, usize), String)>,
-    /// Where each method was declared, for signature diagnostics.
-    pub(crate) method_spans: HashMap<((bool, usize), String), carrot_diag::Span>,
-    /// The package of the impl block or interface that defines each method, for visibility.
-    pub(crate) method_pkg: HashMap<((bool, usize), String), usize>,
+    /// The methods of every struct and enum. Ask for one through [`Globals::method`], which makes a deferred method
+    /// exist for the next pass.
+    pub(crate) methods: crate::methods::MethodTable,
+    /// The hand-written interface methods of the types an earlier round declared ([`Globals::derive_methods_from`]).
+    pub(crate) derive_methods: Vec<BuiltinDeriveMethods>,
+    /// The types an earlier round declared that got a method in this one.
+    pub(crate) extended_types: Vec<(bool, usize)>,
     /// The `Drop::drop` method of a type that has a `Type: Drop` block.
     pub(crate) drop_methods: HashMap<(bool, usize), FuncId>,
-    pub(crate) sigs: Vec<Signature>,
+    pub(crate) sigs: tir::LazyVec<'static, Signature>,
     /// The functions whose return type is `impl I`, in the order they were resolved (`crate::opaque`).
     pub(crate) opaques: Vec<OpaqueRet>,
     pub(crate) const_tys: Vec<Ty>,
@@ -319,20 +356,18 @@ pub(crate) struct Globals {
     pub(crate) const_names: Vec<String>,
     /// Whether each function is `unsafe` (`unsafe fn`), by function index.
     pub(crate) fn_unsafe: Vec<bool>,
-    /// Declaration name span, parameter spans, and return-type span for each function, for diagnostics.
+    /// Where each function's name is declared, for diagnostics.
     pub(crate) fn_spans: Vec<Span>,
-    pub(crate) param_spans: Vec<Vec<Span>>,
-    pub(crate) ret_spans: Vec<Option<Span>>,
     // Interfaces and generics (see `generics.rs`).
-    pub(crate) interfaces: Vec<InterfaceInfo>,
-    pub(crate) generic_adts: Vec<GenericAdt>,
-    pub(crate) generic_fns: Vec<GenericFn>,
+    pub(crate) interfaces: tir::LazyVec<'static, InterfaceInfo>,
+    pub(crate) generic_adts: tir::LazyVec<'static, GenericAdt>,
+    pub(crate) generic_fns: tir::LazyVec<'static, GenericFn>,
     pub(crate) impls: Vec<ImplInfo>,
     /// The struct or enum for a generic type and its arguments.
-    pub(crate) adt_instances: HashMap<(usize, Vec<Ty>), (bool, usize)>,
+    pub(crate) adt_instances: tir::LazyMap<(usize, Vec<Ty>), (bool, usize)>,
     /// The other way around: the generic type and arguments of an instance.
-    pub(crate) adt_origin: HashMap<(bool, usize), (usize, Vec<Ty>)>,
-    pub(crate) fn_instances: HashMap<(usize, Vec<Ty>), FuncId>,
+    pub(crate) adt_origin: tir::LazyMap<(bool, usize), (usize, Vec<Ty>)>,
+    pub(crate) fn_instances: tir::LazyMap<(usize, Vec<Ty>), FuncId>,
     /// `extern "C"` declarations, by symbol (a symbol is declared once).
     pub(crate) externs: Vec<ExternInfo>,
     pub(crate) extern_symbols: HashMap<(usize, String), usize>,
@@ -353,7 +388,7 @@ pub(crate) struct Globals {
     pub(crate) sym_exprs: RefCell<Vec<crate::consteval::ConstExpr>>,
     /// The initializer of each constant and the module it is written in, by constant index: an array length may
     /// name a constant.
-    pub(crate) const_inits: Vec<(usize, &'static carrot_syntax::ast::Expr)>,
+    pub(crate) const_inits: tir::LazyVec<'static, (usize, &'static carrot_syntax::ast::Expr)>,
     /// The files `embed` read, in the order they were first read: inputs of the build (`spec/const-eval.md`, CE12).
     pub(crate) embedded: RefCell<Vec<String>>,
     /// The methods of `Type: From<..>` and `Type: TryFrom<..>` blocks: their one parameter is taken by ownership
@@ -364,9 +399,9 @@ pub(crate) struct Globals {
     /// The call that first asked for each function (`false`) or method (`true`) instance, by template and
     /// arguments. An error a `str` const argument causes in the instance is reported there (`spec/reflection.md`,
     /// RFL15).
-    pub(crate) call_origins: RefCell<HashMap<InstanceKey, carrot_diag::Span>>,
+    pub(crate) call_origins: RefCell<tir::LazyMap<InstanceKey, carrot_diag::Span>>,
     /// The same calls by the name of the instance they made.
-    pub(crate) instance_origins: HashMap<String, carrot_diag::Span>,
+    pub(crate) instance_origins: tir::LazyMap<String, carrot_diag::Span>,
     /// Every `annotation` declaration of the program (`spec/reflection.md`, RFL16).
     pub(crate) annotations: Vec<crate::annotations::AnnotationInfo>,
     /// Every annotation written on a declaration, with the hidden constant that holds its value (RFL17).
@@ -378,7 +413,7 @@ pub(crate) struct Globals {
     /// The `next` and `next_back` methods of `unsafe` impls of `Iterator` and `DoubleEndedIterator`, by the file and
     /// offset of their names: their mutable items borrow the collection, not the iterator (`spec/memory-rules.md`,
     /// RT6).
-    pub(crate) distinct_item_fns: std::collections::HashSet<(u32, u32)>,
+    pub(crate) distinct_item_fns: HashSet<(FileId, u32)>,
     pub(crate) iterable_iface: Option<usize>,
     /// The `std` parallel-iteration interfaces whose default methods are instantiated on demand (spec/parallel.md,
     /// PR13), not registered on every impl block.
@@ -466,11 +501,11 @@ pub(crate) struct Globals {
     /// `std.int.TryFromIntError`, the error of `T.try_from(v)` for an integer `T` (spec/stdlib.md, "Conversions").
     pub(crate) try_from_int_error_ty: Option<Ty>,
     /// The generic method template each registered generic method stands for.
-    pub(crate) method_templates: HashMap<FuncId, crate::generics::GenericMethod>,
+    pub(crate) method_templates: tir::LazyMap<FuncId, crate::generics::GenericMethod>,
     /// The instance of each generic method for its method-level type arguments.
-    pub(crate) method_instances: HashMap<(usize, Vec<Ty>), FuncId>,
+    pub(crate) method_instances: tir::LazyMap<(usize, Vec<Ty>), FuncId>,
     /// The lazily created default-method templates of interface methods for built-in receiver types.
-    pub(crate) builtin_method_templates: HashMap<(usize, usize, Ty, Vec<Ty>), crate::generics::GenericMethod>,
+    pub(crate) builtin_method_templates: tir::LazyMap<(usize, usize, Ty, Vec<Ty>), crate::generics::GenericMethod>,
     /// The `any Interface` instances, vtables, and type identities (`any.rs`).
     pub(crate) any: RefCell<crate::any::AnyState>,
     /// The concrete allocator types a container in the program stores (`spec/allocators.md`, AL4), collected as
@@ -503,6 +538,23 @@ pub(crate) enum DeriveQuery {
 
 /// `(type key, eq, lt, clone, hash_from)` of a type with hand-written built-in derive interface methods.
 pub(crate) type BuiltinDeriveMethods = ((bool, usize), Option<FuncId>, Option<FuncId>, Option<FuncId>, Option<FuncId>);
+
+impl Globals {
+    /// The method `name` of the struct or enum `key`. A deferred method is requested by the lookup and is `None` in
+    /// this pass, so the pass that asked is followed by one in which it exists (`spec/query.md`, QL12).
+    pub(crate) fn method(&self, key: (bool, usize), name: &str) -> Option<FuncId> {
+        let method = self.methods.get(key, name)?;
+        if method.created().is_none() {
+            self.requests.borrow_mut().push(crate::generics::Request::DeferredMethod(key, name.to_string()));
+        }
+        method.created()
+    }
+
+    /// Whether the struct or enum `key` has a method `name`, created or deferred.
+    pub(crate) fn has_method(&self, key: (bool, usize), name: &str) -> bool {
+        self.methods.get(key, name).is_some()
+    }
+}
 
 pub(crate) fn adt_key(ty: &Ty) -> Option<(bool, usize)> {
     match ty {
@@ -548,7 +600,7 @@ impl Globals {
         let mut out = Vec::new();
         for ty in self.allocator_requests.borrow().iter() {
             let Some(key) = adt_key(ty) else { continue };
-            let method = |name: &str| self.methods.get(&(key, name.to_string())).copied();
+            let method = |name: &str| self.methods.func(key, name);
             if let (Some(allocate), Some(reallocate), Some(deallocate)) =
                 (method("allocate"), method("reallocate"), method("deallocate"))
             {
@@ -560,41 +612,36 @@ impl Globals {
 
     /// The hand-written `eq`, `lt`, `clone`, and `hash_from` of every concrete struct and enum that implements
     /// `Eq`, `Ord`, `Clone`, or `Hash` by hand instead of deriving it. The built-in operations of code generation
-    /// call them (`spec/derives.md`, issues #918 and #1191).
-    pub(crate) fn builtin_derive_methods(&self) -> Vec<BuiltinDeriveMethods> {
-        let mut out = Vec::new();
-        let types = self
-            .struct_refs
-            .iter()
-            .map(|r| Ty::Struct(r.clone()))
-            .chain(self.enum_refs.iter().map(|r| Ty::Enum(r.clone())));
-        for ty in types {
-            let Some(key) = adt_key(&ty) else { continue };
-            if self.ty_has_param(&ty) {
-                continue;
-            }
-            let derives = if key.0 { &self.enums[key.1].derives } else { &self.structs[key.1].derives };
-            let eq = (!derives.eq
-                && self.methods.contains_key(&(key, "eq".to_string()))
-                && self.implements_eq_iface(&ty, &[]))
-            .then(|| self.methods[&(key, "eq".to_string())]);
-            let lt = (!derives.ord
-                && self.methods.contains_key(&(key, "lt".to_string()))
-                && self.implements_ord_iface(&ty, &[]))
-            .then(|| self.methods[&(key, "lt".to_string())]);
-            let clone = (!derives.clone
-                && self.methods.contains_key(&(key, "clone".to_string()))
-                && self.implements_clone_iface(&ty, &[]))
-            .then(|| self.methods[&(key, "clone".to_string())]);
-            let hash = (!derives.hash
-                && self.methods.contains_key(&(key, "hash_from".to_string()))
-                && self.implements_hash_iface(&ty, &[]))
-            .then(|| self.methods[&(key, "hash_from".to_string())]);
-            if eq.is_some() || lt.is_some() || clone.is_some() || hash.is_some() {
-                out.push((key, eq, lt, clone, hash));
-            }
-        }
+    /// call them (`spec/derives.md`, issues #918 and #1191). An earlier round left those of the first `structs` and
+    /// `enums` in [`Globals::derive_methods`].
+    pub(crate) fn derive_methods_from(&self, structs: usize, enums: usize) -> Vec<BuiltinDeriveMethods> {
+        let new = (structs..self.structs.len()).map(|i| (false, i)).chain((enums..self.enums.len()).map(|i| (true, i)));
+        let mut out: Vec<BuiltinDeriveMethods> =
+            self.derive_methods.iter().filter(|m| !self.extended_types.contains(&m.0)).copied().collect();
+        out.extend(self.extended_types.iter().copied().chain(new).filter_map(|key| self.derive_methods_of(key)));
         out
+    }
+
+    fn derive_methods_of(&self, key: (bool, usize)) -> Option<BuiltinDeriveMethods> {
+        let named = |name: &str| self.methods.func(key, name);
+        let derives = if key.0 { &self.enums[key.1].derives } else { &self.structs[key.1].derives };
+        let eq = named("eq").filter(|_| !derives.eq);
+        let lt = named("lt").filter(|_| !derives.ord);
+        let clone = named("clone").filter(|_| !derives.clone);
+        let hash = named("hash_from").filter(|_| !derives.hash);
+        if eq.is_none() && lt.is_none() && clone.is_none() && hash.is_none() {
+            return None;
+        }
+        let ty =
+            if key.0 { Ty::Enum(self.enum_refs[key.1].clone()) } else { Ty::Struct(self.struct_refs[key.1].clone()) };
+        if self.ty_has_param(&ty) {
+            return None;
+        }
+        let eq = eq.filter(|_| self.implements_eq_iface(&ty, &[]));
+        let lt = lt.filter(|_| self.implements_ord_iface(&ty, &[]));
+        let clone = clone.filter(|_| self.implements_clone_iface(&ty, &[]));
+        let hash = hash.filter(|_| self.implements_hash_iface(&ty, &[]));
+        (eq.is_some() || lt.is_some() || clone.is_some() || hash.is_some()).then_some((key, eq, lt, clone, hash))
     }
 
     /// The allocator of a container after substituting type parameters. The result is canonicalized, so a
@@ -793,32 +840,31 @@ impl Globals {
         })
     }
 
-    /// The first package-private struct or enum a type mentions, for the public-signature rule (E0150).
+    /// The name of the first package-private struct or enum a type mentions, for the public-signature rule (E0150).
     pub(crate) fn private_adt(&self, ty: &Ty) -> Option<String> {
+        let (is_enum, id) = self.private_adt_key(ty)?;
+        let refs = if is_enum { &self.enum_refs } else { &self.struct_refs };
+        Some(refs[id].name.to_string())
+    }
+
+    /// The first package-private struct or enum a type mentions.
+    pub(crate) fn private_adt_key(&self, ty: &Ty) -> Option<(bool, usize)> {
         match ty {
-            Ty::Struct(a) => {
-                if self.adt_priv.get(&(false, a.id)).copied().unwrap_or(false) {
-                    Some(a.name.to_string())
-                } else {
-                    // An instance of a generic type mentions its arguments too (`Option<Hidden>`).
-                    self.origin_of(ty).and_then(|(_, args)| args.iter().find_map(|t| self.private_adt(t)))
+            Ty::Struct(_) | Ty::Enum(_) => {
+                let key = adt_key(ty)?;
+                if self.adt_priv.get(&key).copied().unwrap_or(false) {
+                    return Some(key);
                 }
-            }
-            Ty::Enum(a) => {
-                if self.adt_priv.get(&(true, a.id)).copied().unwrap_or(false) {
-                    Some(a.name.to_string())
-                } else {
-                    // An instance of a generic type mentions its arguments too (`Option<Hidden>`).
-                    self.origin_of(ty).and_then(|(_, args)| args.iter().find_map(|t| self.private_adt(t)))
-                }
+                // An instance of a generic type mentions its arguments too (`Option<Hidden>`).
+                self.origin_of(ty).and_then(|(_, args)| args.iter().find_map(|t| self.private_adt_key(t)))
             }
             Ty::Ref { inner, .. } | Ty::Slice(inner) | Ty::Array(inner, _) | Ty::Heap(inner, _) | Ty::CPtr(inner) => {
-                self.private_adt(inner)
+                self.private_adt_key(inner)
             }
             Ty::Fn { sig, .. } => {
-                sig.params.iter().find_map(|t| self.private_adt(t)).or_else(|| self.private_adt(&sig.ret))
+                sig.params.iter().find_map(|t| self.private_adt_key(t)).or_else(|| self.private_adt_key(&sig.ret))
             }
-            Ty::Tuple(ts) => ts.iter().find_map(|t| self.private_adt(t)),
+            Ty::Tuple(ts) => ts.iter().find_map(|t| self.private_adt_key(t)),
             _ => None,
         }
     }
@@ -844,6 +890,11 @@ impl Globals {
             // of the standard library's own types read.
             format!("std.{path}")
         } else if pkg.is_root {
+            // A module of the program named as a package it uses: its items need a name of their own.
+            let first = self.modules[module].path.first();
+            if self.packages.iter().any(|p| !p.is_root && Some(&p.name) == first) {
+                return format!("{}.{path}", pkg.name);
+            }
             path
         } else if pkg.root_module == Some(module) || path.is_empty() {
             pkg.name.clone()

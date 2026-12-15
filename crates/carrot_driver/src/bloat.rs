@@ -98,6 +98,7 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
         pgo_use: None,
         emit_ir: None,
         emit: Some(&emit),
+        check_only: false,
         link_libs: &[],
         mode: EntryMode::Build,
         diagnostics: &args.diagnostics,

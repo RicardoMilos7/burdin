@@ -28,28 +28,46 @@ pub(crate) fn is_disabled() -> bool {
     std::env::var("CARROT_NO_STD_CACHE").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
+/// What tells this compiler from every other one, part of the key of everything it keeps between runs: the size and
+/// modification time of its executable. A release is told apart by the hash of the executable instead, which the file
+/// `compiler` in its library directory holds after the executable's size, so the libraries packaged with it are right
+/// wherever and whenever it is unpacked. `CARROT_STD_CACHE_BUILD_ID` overrides both, for tests.
+pub fn compiler_identity() -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    if let Ok(id) = std::env::var("CARROT_STD_CACHE_BUILD_ID") {
+        return format!("{version} {id}");
+    }
+    static EXECUTABLE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let executable = EXECUTABLE.get_or_init(|| {
+        let meta = std::env::current_exe().and_then(std::fs::metadata);
+        let length = meta.as_ref().map_or(0, |meta| meta.len());
+        let packaged = toolchain_dir().and_then(|dir| std::fs::read_to_string(dir.join("compiler")).ok());
+        if let Some(text) = packaged
+            && let Some((size, hash)) = text.trim().split_once(' ')
+            && size == length.to_string()
+        {
+            return hash.to_string();
+        }
+        let modified = (meta.as_ref().ok())
+            .and_then(|meta| meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok())
+            .unwrap_or_default();
+        format!("{length} {}", modified.as_nanos())
+    });
+    format!("{version} {executable}")
+}
+
+/// Where a release keeps the files it was packaged with: `lib/carrot` beside the executable.
+fn toolchain_dir() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.join("lib").join("carrot"))
+}
+
 /// Computes the 64-hex-char SHA-256 key for the standard library in `globals`. Returns `None` if there is no
 /// non-root `std` package loaded.
 pub(crate) fn compute_key(globals: &Globals, sources: &SourceMap, traces: bool) -> Option<String> {
     let std_pkg = globals.packages.iter().position(|p| p.name == "std" && !p.is_root)?;
     let mut hasher = Sha256::new();
     hasher.update(MAGIC);
-    hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
-    hasher.update(b"\0");
-    // Compiler build identity: `CARROT_STD_CACHE_BUILD_ID` overrides for tests; otherwise current exe size + mtime.
-    if let Ok(build_id) = std::env::var("CARROT_STD_CACHE_BUILD_ID") {
-        hasher.update(build_id.as_bytes());
-    } else if let Ok(exe) = std::env::current_exe()
-        && let Ok(meta) = std::fs::metadata(&exe)
-    {
-        hasher.update(&meta.len().to_le_bytes());
-        if let Ok(modified) = meta.modified()
-            && let Ok(dur) = modified.duration_since(std::time::UNIX_EPOCH)
-        {
-            hasher.update(&dur.as_secs().to_le_bytes());
-            hasher.update(&dur.subsec_nanos().to_le_bytes());
-        }
-    }
+    hasher.update(compiler_identity().as_bytes());
     hasher.update(b"\0");
     hasher.update(carrot_tir::target::current().triple().as_bytes());
     hasher.update(&[u8::from(traces)]);
@@ -71,20 +89,21 @@ pub(crate) fn compute_key(globals: &Globals, sources: &SourceMap, traces: bool) 
     Some(hasher.finish_hex())
 }
 
-/// Resolves the cache file path for `key`: prefers a toolchain-bundled cache beside the executable if present,
-/// otherwise `<cache_root>/std/<key16>.bstd`.
+/// Resolves the cache file path for `key`.
 pub(crate) fn cache_path(key: &str) -> PathBuf {
-    let short = &key[..16.min(key.len())];
-    let file_name = format!("std-{short}.bstd");
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        let bundled = dir.join("..").join("lib").join("carrot").join(&file_name);
-        if bundled.is_file() {
-            return bundled;
-        }
+    find(&format!("std-{}.bstd", &key[..16.min(key.len())]))
+}
+
+/// Where the cache file `file_name` is: beside the executable when the toolchain came with it
+/// (`<exe_dir>/lib/carrot`), otherwise in `CARROT_STD_CACHE_DIR`, otherwise in `<cache_root>/std`.
+pub(crate) fn find(file_name: &str) -> PathBuf {
+    if let Some(packaged) = toolchain_dir().map(|dir| dir.join(file_name)).filter(|path| path.is_file()) {
+        return packaged;
     }
-    cache_root().join("std").join(file_name)
+    match std::env::var_os("CARROT_STD_CACHE_DIR").filter(|dir| !dir.is_empty()) {
+        Some(dir) => PathBuf::from(dir).join(file_name),
+        None => cache_root().join("std").join(file_name),
+    }
 }
 
 fn cache_root() -> PathBuf {

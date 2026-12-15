@@ -32,6 +32,7 @@ pub(crate) fn run(target: &Path, out: &Path, guard: Option<&str>, diagnostics: &
         pgo_use: None,
         emit_ir: None,
         emit: None,
+        check_only: false,
         link_libs: &[],
         // A library package has no `main`, and the checks are the same.
         mode: EntryMode::Test,

@@ -32,7 +32,7 @@ jobs:
       fail-fast: false
       matrix:
         part: [lint, unit, parity, build, bench, tools-lang, std-docs, tools-run, tools-build, tools-pkg,
-               tools-inspect, check, flags, debug-1, debug-2, release-1, release-2]
+               tools-inspect, ctlib, check, flags, debug-1, debug-2, release-1, release-2]
     env:
       LLVM_SYS_231_PREFIX: /usr/lib/llvm-23
     steps:
@@ -50,7 +50,7 @@ jobs:
             target
           key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           # A dependency change starts a new key; this still restores the last target directory, so cargo
-          # rebuilds only what changed instead of all fourteen parts starting cold.
+          # rebuilds only what changed instead of all parts starting cold.
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-cargo-
 
@@ -671,6 +671,12 @@ jobs:
         if: matrix.part == 'tools-build'
         run: target/carrot_test_driver check_target
 
+      # Programs built with the checked and compiled libraries against the same programs built from source
+      # (spec/ctlib.md, CL18, issue #1490): diagnostics, the conformance suite, and the official packages' tests.
+      - name: Check the compiled libraries
+        if: matrix.part == 'ctlib'
+        run: target/carrot_test_driver check_ctlib
+
       - name: Check host target
         if: matrix.part == 'unit'
         run: target/carrot_test_driver check_platform
@@ -740,7 +746,7 @@ jobs:
       fail-fast: false
       matrix:
         part: [lint, unit, parity, build, bench, tools-lang, std-docs, tools-run, tools-build, tools-pkg,
-               tools-inspect, check, flags, debug-1, debug-2, release-1, release-2]
+               tools-inspect, ctlib, check, flags, debug-1, debug-2, release-1, release-2]
     steps:
       - uses: actions/checkout@v4
 
@@ -756,7 +762,7 @@ jobs:
             target
           key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           # A dependency change starts a new key; this still restores the last target directory, so cargo
-          # rebuilds only what changed instead of all fourteen parts starting cold.
+          # rebuilds only what changed instead of all parts starting cold.
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-cargo-
 
@@ -1343,6 +1349,12 @@ jobs:
         if: matrix.part == 'tools-build'
         run: target/carrot_test_driver check_target
 
+      # Programs built with the checked and compiled libraries against the same programs built from source
+      # (spec/ctlib.md, CL18, issue #1490): diagnostics, the conformance suite, and the official packages' tests.
+      - name: Check the compiled libraries
+        if: matrix.part == 'ctlib'
+        run: target/carrot_test_driver check_ctlib
+
       # The LLVM target machine, isize/usize width, and generated object must follow the arm64 host.
       - name: Check host target
         if: matrix.part == 'unit'
@@ -1397,7 +1409,7 @@ jobs:
       fail-fast: false
       matrix:
         part: [lint, unit, parity, build, bench, tools-lang, std-docs, tools-run, tools-build, tools-pkg,
-               tools-inspect, check, flags, debug-1, debug-2, release-1, release-2]
+               tools-inspect, ctlib, check, flags, debug-1, debug-2, release-1, release-2]
     defaults:
       run:
         shell: bash
@@ -1434,7 +1446,7 @@ jobs:
             target
           key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           # A dependency change starts a new key; this still restores the last target directory, so cargo
-          # rebuilds only what changed instead of all fourteen parts starting cold.
+          # rebuilds only what changed instead of all parts starting cold.
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-cargo-
 
@@ -2086,6 +2098,12 @@ jobs:
       - name: Check target cache
         if: matrix.part == 'tools-build'
         run: target/carrot_test_driver check_target
+
+      # Programs built with the checked and compiled libraries against the same programs built from source
+      # (spec/ctlib.md, CL18, issue #1490): diagnostics, the conformance suite, and the official packages' tests.
+      - name: Check the compiled libraries
+        if: matrix.part == 'ctlib'
+        run: target/carrot_test_driver check_ctlib
 
       - name: Check host target
         if: matrix.part == 'unit'

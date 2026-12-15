@@ -54,7 +54,7 @@ pub(crate) fn parse_derives(list: &[ast::Type]) -> tir::Derives {
 
 /// The requirements of the derives that depend on the memory rules (CP in memory-rules.md): `Copy` needs every
 /// field to be Copy and the type to have no `Drop`; `Clone` needs every field to be Clone.
-pub(crate) fn validate_derives(globals: &Globals, diags: &mut Diagnostics) {
+pub(crate) fn validate_derives(globals: &Globals, start: &crate::session::Start, diags: &mut Diagnostics) {
     // A derive on a generic type holds for the instances whose fields allow it (`Pair<A, B>` is `Eq` when `A` and
     // `B` are), so only the fields that do not mention a type parameter are checked, once, on the identity
     // instance.
@@ -64,7 +64,7 @@ pub(crate) fn validate_derives(globals: &Globals, diags: &mut Diagnostics) {
     };
     let mut fields: Vec<(Ty, Span)> = Vec::new();
     let mut default_fields: Vec<(Ty, Span)> = Vec::new();
-    for i in 0..globals.structs.len() {
+    for i in start.strukt..globals.structs.len() {
         if !checked((false, i)) {
             continue;
         }
@@ -74,7 +74,7 @@ pub(crate) fn validate_derives(globals: &Globals, diags: &mut Diagnostics) {
         fields.extend(s.fields.iter().filter(|f| !globals.ty_has_param(&f.ty)).map(|f| (f.ty.clone(), f.span)));
         check_derives(globals, diags, &ty, &s.derives, &fields, &fields);
     }
-    for i in 0..globals.enums.len() {
+    for i in start.enumeration..globals.enums.len() {
         if !checked((true, i)) {
             continue;
         }

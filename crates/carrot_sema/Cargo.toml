@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 carrot_diag.workspace = true
+carrot_ctlib.workspace = true
 carrot_json.workspace = true
 carrot_sha256.workspace = true
 carrot_syntax.workspace = true

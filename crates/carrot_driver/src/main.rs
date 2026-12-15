@@ -27,6 +27,7 @@ mod fmt;
 mod fuzz_runner;
 mod install;
 mod library;
+mod library_code;
 mod linker;
 mod lint;
 mod migrate;
@@ -38,6 +39,7 @@ mod platform;
 mod profile;
 mod refactor;
 mod registry;
+mod relink;
 mod remove;
 mod repl;
 mod rust_build;
@@ -1164,6 +1166,7 @@ fn driver_main() -> ExitCode {
         pgo_use: args.pgo_use.as_deref(),
         emit_ir: args.emit_ir.as_deref(),
         emit: emit.as_ref(),
+        check_only: false,
         link_libs: &args.link_libs,
         mode: if args.tests { EntryMode::Test } else { EntryMode::Build },
         diagnostics: &args.diagnostics,
@@ -1704,6 +1707,8 @@ pub(crate) struct CompileOptions<'a> {
     pub(crate) emit_ir: Option<&'a Path>,
     /// The artifacts `--emit` asked for (`spec/inspect.md`, INS7); `None` writes none.
     pub(crate) emit: Option<&'a emit::Emit>,
+    /// No code is generated from the checked program, and nothing shows the value of a constant.
+    pub(crate) check_only: bool,
     pub(crate) link_libs: &'a [String],
     /// `carrot test`: declare and check the package's `test` blocks, and emit the test dispatcher instead of
     /// `main`. `carrot bench` does the same for `bench` blocks (`EntryMode::Bench`).
@@ -1757,6 +1762,23 @@ pub(crate) struct Compiled {
     pub(crate) build_inputs: Vec<String>,
 }
 
+impl Compiled {
+    /// A program built without its front end: nothing but the executable is known of it.
+    pub(crate) fn program(exe: PathBuf) -> Compiled {
+        Compiled {
+            exe,
+            tests: Vec::new(),
+            test_sites: Vec::new(),
+            test_hooks: Vec::new(),
+            benches: Vec::new(),
+            bench_sites: Vec::new(),
+            fuzzes: Vec::new(),
+            fuzz_sites: Vec::new(),
+            build_inputs: Vec::new(),
+        }
+    }
+}
+
 /// The source file and line a `test` or `bench` block is declared at.
 pub(crate) struct Site {
     pub(crate) file: String,
@@ -1771,6 +1793,8 @@ pub(crate) struct FrontEnd {
     pub(crate) files: Vec<(PathBuf, bool)>,
     /// The parsed files, in `FileId` order.
     pub(crate) parsed: Vec<(carrot_diag::FileId, carrot_syntax::ast::File)>,
+    /// The checked libraries among `loaded`, to compile their code apart (`spec/ctlib.md`, CL14).
+    pub(crate) libraries: carrot_query::Libraries,
     pub(crate) sources: SourceMap,
     /// `None` when a file has syntax errors: the other modules are still checked and reported, but the tree is partial.
     pub(crate) program: Option<carrot_tir::Program>,
@@ -1911,6 +1935,27 @@ pub(crate) fn front_end_bin(
     overrides: &SourceOverrides,
     bin: Option<&str>,
 ) -> Result<FrontEnd, ExitCode> {
+    open_front_end(target, options, overrides, bin)?.check(options)
+}
+
+/// A target with its dependencies resolved, its build scripts run, and its files read, before anything is checked.
+pub(crate) struct Opened {
+    loaded: package::Workspace,
+    /// Per file, its path and whether it is held in memory, in `FileId` order.
+    files: Vec<(PathBuf, bool)>,
+    db: carrot_query::Db,
+    query_options: carrot_query::Options,
+    script_inputs: Vec<String>,
+    rust_libs: Vec<String>,
+    phases: Phases,
+}
+
+pub(crate) fn open_front_end(
+    target: &Path,
+    options: &CompileOptions,
+    overrides: &SourceOverrides,
+    bin: Option<&str>,
+) -> Result<Opened, ExitCode> {
     // A library is checked the way `carrot check --tests` checks one: its `main` is not required, and its tests are
     // checked (`spec/library.md`, LB3). Only a build or a check asks for that; `test`, `bench`, and `fuzz` already do.
     let mode = if bin.is_none() && options.mode == EntryMode::Build && library::dir_is_library(target) {
@@ -1989,90 +2034,103 @@ pub(crate) fn front_end_bin(
         const_steps: options.const_steps,
         no_cache: true,
         jobs: options.jobs,
+        // Methods of `std` instances that nothing names are not created (`spec/query.md`, QL12); `--emit` shows the
+        // whole typed program, so it keeps them.
+        lazy_methods: options.emit.is_none(),
+        every_const: !options.check_only,
     };
-    let mut db = match carrot_query::Db::from_workspace(&loaded, overrides, query_options) {
-        Ok(db) => db,
+    match carrot_query::Db::from_workspace(&loaded, overrides, query_options.clone()) {
+        Ok(db) => Ok(Opened { loaded, files: file_info, db, query_options, script_inputs, rust_libs, phases }),
         Err(message) => {
             eprintln!("error: {message}");
-            return Err(ExitCode::from(1));
-        }
-    };
-    // Nothing cancels a batch run, so the only failure here is a bug in the database itself.
-    let analysis = match db.analyze() {
-        Ok(analysis) => analysis,
-        Err(cancelled) => {
-            eprintln!("error: {cancelled}");
-            return Err(ExitCode::from(1));
-        }
-    };
-    phases.mark("parse and check");
-    if options.verbose || timings::is_active() {
-        let stats = db.stats();
-        let t = stats.timings;
-        if options.verbose {
-            eprintln!("  parse ({} files): {}", stats.files_parsed.len(), format_ms(t.parse));
-            eprintln!("  resolve: {}", format_ms(t.resolve));
-            eprintln!(
-                "  check bodies ({} checked, {} cached): {}",
-                stats.body_checks,
-                stats.bodies_reused,
-                format_ms(t.check_bodies),
-            );
-            eprintln!("  memory checks: {}", format_ms(t.memory_checks));
-            eprintln!("  const eval: {}", format_ms(t.const_eval));
-        }
-        if timings::is_active() {
-            phases.attach_subphases(vec![
-                timings::SubPhaseTiming {
-                    name: "parse",
-                    duration: t.parse,
-                    files: Some(stats.files_parsed.len()),
-                    checked: None,
-                    cached: None,
-                },
-                timings::SubPhaseTiming {
-                    name: "resolve",
-                    duration: t.resolve,
-                    files: None,
-                    checked: None,
-                    cached: None,
-                },
-                timings::SubPhaseTiming {
-                    name: "check bodies",
-                    duration: t.check_bodies,
-                    files: None,
-                    checked: Some(stats.body_checks),
-                    cached: Some(stats.bodies_reused),
-                },
-                timings::SubPhaseTiming {
-                    name: "memory checks",
-                    duration: t.memory_checks,
-                    files: None,
-                    checked: None,
-                    cached: None,
-                },
-                timings::SubPhaseTiming {
-                    name: "const eval",
-                    duration: t.const_eval,
-                    files: None,
-                    checked: None,
-                    cached: None,
-                },
-            ]);
+            Err(ExitCode::from(1))
         }
     }
-    let (sources, parsed) = db.into_parts();
-    Ok(FrontEnd {
-        loaded,
-        files: file_info,
-        parsed,
-        sources,
-        program: analysis.program,
-        diags: analysis.diagnostics,
-        script_inputs,
-        rust_libs,
-        phases: phases.into_recorded(),
-    })
+}
+
+impl Opened {
+    /// Checks the program.
+    fn check(self, options: &CompileOptions) -> Result<FrontEnd, ExitCode> {
+        let Opened { loaded, files: file_info, mut db, query_options: _, script_inputs, rust_libs, mut phases } = self;
+        // Nothing cancels a batch run, so the only failure here is a bug in the database itself.
+        let analysis = match db.analyze() {
+            Ok(analysis) => analysis,
+            Err(cancelled) => {
+                eprintln!("error: {cancelled}");
+                return Err(ExitCode::from(1));
+            }
+        };
+        phases.mark("parse and check");
+        if options.verbose || timings::is_active() {
+            let stats = db.stats();
+            let t = stats.timings;
+            if options.verbose {
+                eprintln!("  parse ({} files): {}", stats.files_parsed.len(), format_ms(t.parse));
+                eprintln!("  resolve: {}", format_ms(t.resolve));
+                eprintln!(
+                    "  check bodies ({} checked, {} cached): {}",
+                    stats.body_checks,
+                    stats.bodies_reused,
+                    format_ms(t.check_bodies),
+                );
+                eprintln!("  memory checks: {}", format_ms(t.memory_checks));
+                eprintln!("  const eval: {}", format_ms(t.const_eval));
+            }
+            if timings::is_active() {
+                phases.attach_subphases(vec![
+                    timings::SubPhaseTiming {
+                        name: "parse",
+                        duration: t.parse,
+                        files: Some(stats.files_parsed.len()),
+                        checked: None,
+                        cached: None,
+                    },
+                    timings::SubPhaseTiming {
+                        name: "resolve",
+                        duration: t.resolve,
+                        files: None,
+                        checked: None,
+                        cached: None,
+                    },
+                    timings::SubPhaseTiming {
+                        name: "check bodies",
+                        duration: t.check_bodies,
+                        files: None,
+                        checked: Some(stats.body_checks),
+                        cached: Some(stats.bodies_reused),
+                    },
+                    timings::SubPhaseTiming {
+                        name: "memory checks",
+                        duration: t.memory_checks,
+                        files: None,
+                        checked: None,
+                        cached: None,
+                    },
+                    timings::SubPhaseTiming {
+                        name: "const eval",
+                        duration: t.const_eval,
+                        files: None,
+                        checked: None,
+                        cached: None,
+                    },
+                ]);
+            }
+        }
+        let libraries = db.libraries();
+        let (sources, parsed) = db.into_parts();
+        Ok(FrontEnd {
+            loaded,
+            files: file_info,
+            parsed,
+            libraries,
+            sources,
+            program: analysis.program,
+            diags: analysis.diagnostics,
+            script_inputs,
+            rust_libs,
+            phases: phases.into_recorded(),
+        })
+    }
 }
 
 /// Compiles `target` into an executable: `output` when given, otherwise `<output_dir>/<package name>`. On failure
@@ -2132,25 +2190,29 @@ pub(crate) fn compile_bin(
                 generic_instances: timings::GenericInstancesSummary::default(),
             });
         }
-        return Ok(Compiled {
-            exe: out_path,
-            tests: Vec::new(),
-            test_sites: Vec::new(),
-            test_hooks: Vec::new(),
-            benches: Vec::new(),
-            bench_sites: Vec::new(),
-            fuzzes: Vec::new(),
-            fuzz_sites: Vec::new(),
-            build_inputs: Vec::new(),
-        });
+        return Ok(Compiled::program(out_path));
     }
-    let FrontEnd { loaded, files, parsed, sources, program, diags, script_inputs, rust_libs, phases: front_phases } =
-        front_end_bin(target, options, &SourceOverrides::new(), bin)?;
-    // `compile` never reads the syntax trees after checking; skip dropping 43+ ASTs in a one-shot build (issue #1117).
-    forget_on_exit(parsed);
+    let opened = open_front_end(target, options, &SourceOverrides::new(), bin)?;
+    // Only a dependency's private bodies changed: the program's own code is up to date (`spec/ctlib.md`, CL16).
+    let opened = match relink::attempt(target, output_dir, output, options, opened)? {
+        relink::Attempt::Linked(compiled) => return Ok(compiled),
+        relink::Attempt::Full(opened) => opened,
+    };
+    let FrontEnd {
+        loaded,
+        files,
+        parsed,
+        libraries,
+        sources,
+        program,
+        diags,
+        script_inputs,
+        rust_libs,
+        phases: front_phases,
+    } = opened.check(options)?;
     if diags.has_errors() {
         report_errors("compile", target, &diags, &sources, options.diagnostics, None);
-        forget_on_exit((loaded, files, sources, program, diags, script_inputs, rust_libs));
+        forget_on_exit((loaded, files, parsed, sources, program, diags, script_inputs, rust_libs));
         return Err(ExitCode::from(1));
     }
     let mut program = program.expect("no errors means checking produced a program");
@@ -2243,7 +2305,18 @@ pub(crate) fn compile_bin(
             }
         }
         None => {
-            write_executable(&program, &sources, &loaded, &files, &output, options, &rust_libs, &recorded_warnings)?
+            let libraries = library_code::Libraries { checked: &libraries, parsed: &parsed };
+            write_executable(
+                &program,
+                &sources,
+                &loaded,
+                &files,
+                &output,
+                options,
+                &rust_libs,
+                &recorded_warnings,
+                &libraries,
+            )?
         }
     }
     if let Some(header) = library.as_ref().and_then(|library| library.c_header.as_deref()) {
@@ -2293,7 +2366,8 @@ pub(crate) fn compile_bin(
         fuzz_sites,
         build_inputs: std::mem::take(&mut program.build_inputs),
     };
-    forget_on_exit((loaded, files, sources, program, diags, rust_libs));
+    // Dropping the syntax trees of every module takes longer than the process has left (issue #1117).
+    forget_on_exit((loaded, files, parsed, sources, program, diags, rust_libs));
     Ok(compiled)
 }
 
@@ -2310,12 +2384,25 @@ fn write_executable(
     options: &CompileOptions,
     rust_libs: &[String],
     warnings: &str,
+    libraries: &library_code::Libraries<'_>,
 ) -> Result<(), ExitCode> {
     let package_flags = package_flags(loaded, &options.profile);
     let Some(plan) =
         artifact::Plan::for_build(loaded, files, sources, &program.build_inputs, rust_libs, warnings, options)
     else {
-        return emit_program(program, sources, &loaded.stem, output, options, rust_libs, &package_flags);
+        return emit_program_cached(
+            program,
+            sources,
+            &loaded.stem,
+            output,
+            options,
+            rust_libs,
+            &package_flags,
+            None,
+            Product::Program,
+            Some(libraries),
+            None,
+        );
     };
     if plan.is_fresh() {
         if options.verbose {
@@ -2329,7 +2416,19 @@ fn write_executable(
     let Ok(staged) = plan.staging() else {
         // A cache that cannot be created is not a failed build: link straight into the output, as an uncached
         // build does.
-        return emit_program(program, sources, &loaded.stem, output, options, rust_libs, &package_flags);
+        return emit_program_cached(
+            program,
+            sources,
+            &loaded.stem,
+            output,
+            options,
+            rust_libs,
+            &package_flags,
+            None,
+            Product::Program,
+            Some(libraries),
+            None,
+        );
     };
     let objects = carrot_codegen::ObjectCache { dir: plan.objects.clone(), identity: build::compiler_fingerprint() };
     if let Err(code) = emit_program_cached(
@@ -2342,6 +2441,8 @@ fn write_executable(
         &package_flags,
         Some(objects),
         Product::Program,
+        Some(libraries),
+        warnings.is_empty().then_some(&plan),
     ) {
         let _ = std::fs::remove_file(&staged);
         return Err(code);
@@ -2395,6 +2496,8 @@ fn write_library(
         &package_flags,
         None,
         Product::Library(kind),
+        None,
+        None,
     )
 }
 
@@ -2417,7 +2520,7 @@ fn write_c_header(target: &Path, header: &str, options: &CompileOptions) -> Resu
 /// Archives the objects of a static library into `output` (`spec/library.md`, LB7). Unix uses `ar`; with MSVC it is
 /// the `lib` tool beside the `cl` the link uses, or the one on `PATH`. An archive from an earlier build is replaced
 /// whole, so it cannot keep a member this build no longer has.
-fn archive(objects: &[PathBuf], output: &Path) -> Result<(), String> {
+pub(crate) fn archive(objects: &[PathBuf], output: &Path) -> Result<(), String> {
     let _ = std::fs::remove_file(output);
     let mut args: Vec<OsString> = Vec::new();
     let tool = if platform::is_cross() {
@@ -2428,7 +2531,9 @@ fn archive(objects: &[PathBuf], output: &Path) -> Result<(), String> {
             std::env::var("CARROT_AR").ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| "llvm-ar".into()),
         )
     } else if cfg!(windows) {
+        // `/Brepro` leaves the time out, so the same objects make the same archive.
         args.push("/nologo".into());
+        args.push("/Brepro".into());
         args.push(format!("/OUT:{}", output.display()).into());
         msvc_lib_tool()
     } else {
@@ -2436,8 +2541,18 @@ fn archive(objects: &[PathBuf], output: &Path) -> Result<(), String> {
         args.push(output.into());
         PathBuf::from("ar")
     };
-    args.extend(objects.iter().map(OsString::from));
-    run_tool(&tool, &args)
+    // `lib` writes each object's path as it was given, so it gets the plain names, from the directory they are in.
+    let dir = objects.first().and_then(|object| object.parent());
+    match dir.filter(|dir| cfg!(windows) && output.is_absolute() && objects.iter().all(|o| o.parent() == Some(dir))) {
+        Some(dir) => {
+            args.extend(objects.iter().filter_map(|object| object.file_name().map(OsString::from)));
+            run_tool_in(Command::new(&tool).current_dir(dir), &args)
+        }
+        None => {
+            args.extend(objects.iter().map(OsString::from));
+            run_tool(&tool, &args)
+        }
+    }
 }
 
 /// The MSVC `lib` tool: the one beside the `cl` that the installation's link uses, or `lib.exe` on `PATH`.
@@ -2504,7 +2619,8 @@ pub(crate) fn emit_program(
     rust_libs: &[String],
     package_flags: &[carrot_codegen::PackageFlags],
 ) -> Result<(), ExitCode> {
-    emit_program_cached(program, sources, stem, output, options, rust_libs, package_flags, None, Product::Program)
+    let product = Product::Program;
+    emit_program_cached(program, sources, stem, output, options, rust_libs, package_flags, None, product, None, None)
 }
 
 /// [`emit_program`] with the object cache of a cacheable build (`spec/target.md`, TG11), and for the product to link:
@@ -2520,6 +2636,8 @@ fn emit_program_cached(
     package_flags: &[carrot_codegen::PackageFlags],
     object_cache: Option<carrot_codegen::ObjectCache>,
     product: Product,
+    libraries: Option<&library_code::Libraries<'_>>,
+    relink: Option<&artifact::Plan>,
 ) -> Result<(), ExitCode> {
     let fail = |msg: String| {
         eprintln!("error: {msg}");
@@ -2537,7 +2655,7 @@ fn emit_program_cached(
     let pgo_ir = options.pgo_use.map(|_| dir.path.join("program.pgo.ll"));
     let emit = options.emit;
     let artifact = |kind: emit::EmitKind| emit.filter(|e| e.wants(kind)).map(|e| e.path(output, kind));
-    let opts = carrot_codegen::Options {
+    let mut opts = carrot_codegen::Options {
         opt_level: options.profile.opt_level,
         debug_assertions: options.profile.debug_assertions,
         overflow_checks: options.profile.overflow_checks,
@@ -2556,15 +2674,32 @@ fn emit_program_cached(
         asm_syntax: emit.map_or(Default::default(), |e| e.asm_syntax),
         sanitize: options.sanitize,
         object_cache,
+        library_code: carrot_codegen::LibraryCode::Inline,
+        library_functions: Default::default(),
+        local_prefix: "carrot.cgu".to_string(),
         library: matches!(product, Product::Library(_)),
         profile_alloc: options.profile_alloc,
         profile_cpu: options.profile_cpu,
     };
+    // A development build links the code of `std` and the official packages instead of compiling it (CL14).
+    let archives = libraries.filter(|_| opts.can_link_library_code(program)).and_then(|libraries| {
+        let checking = carrot_codegen::uses_checking_allocator(program);
+        let count = program.precompiled.as_ref()?.layers.len();
+        libraries.archives(count, checking, sources, &opts, options.verbose)
+    });
+    let archives = archives.filter(|archives| carrot_codegen::symbols_are_apart(program, &archives.functions));
+    if let Some(archives) = &archives {
+        opts.library_code = carrot_codegen::LibraryCode::Link;
+        opts.library_functions = archives.functions.clone();
+    }
     // A large program is split into codegen units compiled on several threads, one object each (issue #334).
     let cg_start = if timings::is_active() { timings::session_elapsed() } else { std::time::Duration::ZERO };
     let started = std::time::Instant::now();
     let emitted = carrot_codegen::emit_object_timed(program, sources, stem, &object, &opts).map_err(fail)?;
     let cg_elapsed = started.elapsed();
+    if let Some(plan) = relink {
+        relink::record(plan, program, &emitted, libraries, archives.as_ref());
+    }
     let objects = emitted.objects;
     if options.verbose {
         eprintln!("phase codegen: {}", format_ms(cg_elapsed));
@@ -2599,17 +2734,15 @@ fn emit_program_cached(
             pgo_object(&dir.path, &ir, profile, options.profile.opt_level).map_err(fail)?;
             vec![dir.path.join(if cfg!(windows) { "program.pgo.obj" } else { "program.pgo.o" })]
         }
-        None => objects,
+        None => objects.into_iter().chain(archives.into_iter().flat_map(|a| a.paths)).collect(),
     };
+    let program_options = LinkOptions::program(options);
     let link_opts = LinkOptions {
         // A library's exports are its C symbols already; only a program re-exports its symbols for backtraces.
-        export_dynamic: platform::linux() && product == Product::Program,
-        debug: options.debug,
-        strip: options.strip,
-        lto: options.lto,
-        pgo_generate: options.pgo_generate,
-        sanitize: options.sanitize,
+        export_dynamic: program_options.export_dynamic && product == Product::Program,
         shared: product == Product::Library(library::Kind::Shared),
+        drop_unused: opts.library_code == carrot_codegen::LibraryCode::Link,
+        ..program_options
     };
     let libs: Vec<String> = options.link_libs.iter().chain(rust_libs).cloned().collect();
     match product {
@@ -2921,7 +3054,13 @@ fn pgo_object(dir: &Path, ir: &Path, profile: &Path, level: carrot_codegen::OptL
 
 /// Runs `tool` with `args`, reporting its output when it fails.
 fn run_tool(tool: &Path, args: &[OsString]) -> Result<(), String> {
-    let out = Command::new(tool).args(args).output().map_err(|e| format!("cannot run {}: {e}", tool.display()))?;
+    run_tool_in(&mut Command::new(tool), args)
+}
+
+/// Runs the tool of `command`, which may name the directory to run it in.
+fn run_tool_in(command: &mut Command, args: &[OsString]) -> Result<(), String> {
+    let tool = PathBuf::from(command.get_program());
+    let out = command.args(args).output().map_err(|e| format!("cannot run {}: {e}", tool.display()))?;
     if !out.status.success() {
         return Err(format!(
             "{} failed:\n{}{}",
@@ -2973,6 +3112,25 @@ struct LinkOptions {
     sanitize: carrot_codegen::Sanitizers,
     /// Link a shared library rather than a program: `-shared`, or `/LD` with MSVC (`spec/library.md`, LB7).
     shared: bool,
+    /// Leave out the functions nothing reaches: the libraries' archive gives each one a section (`spec/ctlib.md`,
+    /// CL15). MSVC's linker does it by default.
+    drop_unused: bool,
+}
+
+impl LinkOptions {
+    /// How a program built with `options` is linked.
+    fn program(options: &CompileOptions) -> LinkOptions {
+        LinkOptions {
+            export_dynamic: platform::linux(),
+            debug: options.debug,
+            strip: options.strip,
+            lto: options.lto,
+            pgo_generate: options.pgo_generate,
+            sanitize: options.sanitize,
+            shared: false,
+            drop_unused: false,
+        }
+    }
 }
 
 /// Links the object files (which define `main` and the runtime) with libc into the executable `output`.
@@ -2986,7 +3144,7 @@ fn link(objects: &[PathBuf], output: &Path, libs: &[String], opts: &LinkOptions)
         let choice = linker::choose_for_runtime(carrot_ld.as_deref())?;
         let cc = sanitize::linker()?;
         let out = Command::new(&cc)
-            .args(unix_link_args(objects, output, libs, opts, choice.linker.fuse_ld()))
+            .args(clang_link_args(objects, output, libs, opts, choice.linker.fuse_ld()))
             .output()
             .map_err(|e| linker_error(&cc, e))?;
         if !out.status.success() {
@@ -3136,12 +3294,7 @@ fn link_cross(
         args.extend(link_args(&cc, objects, output, libs, opts, None));
     } else {
         // `cross_prefix` already holds the `-fuse-ld=` flag.
-        args.extend(unix_link_args(objects, output, libs, opts, None));
-        if platform::windows() {
-            // The math functions are in the C runtime on Windows; there is no `libm`.
-            args.retain(|arg| arg != "-lm");
-            args.extend(["-lkernel32", "-lws2_32"].map(OsString::from));
-        }
+        args.extend(clang_link_args(objects, output, libs, opts, None));
     }
     let out = Command::new(&cc).args(&args).output().map_err(|e| linker_error(&cc, e))?;
     if !out.status.success() {
@@ -3229,8 +3382,26 @@ fn link_args(
         }
         args
     } else {
-        unix_link_args(objects, output, libs, opts, fuse)
+        clang_link_args(objects, output, libs, opts, fuse)
     }
+}
+
+/// The command line of a compiler driver that is not MSVC-style (`unix_link_args`), with the system libraries of the
+/// target in place of Unix's.
+fn clang_link_args(
+    objects: &[PathBuf],
+    output: &Path,
+    libs: &[String],
+    opts: &LinkOptions,
+    fuse: Option<&str>,
+) -> Vec<OsString> {
+    let mut args = unix_link_args(objects, output, libs, opts, fuse);
+    if platform::windows() {
+        // The math functions are in the C runtime on Windows; there is no `libm`.
+        args.retain(|arg| arg != "-lm");
+        args.extend(["-lkernel32", "-lws2_32"].map(OsString::from));
+    }
+    args
 }
 
 /// `PATH` with `dir` in front.
@@ -3333,6 +3504,10 @@ fn unix_link_args(
     }
     if opts.shared {
         args.push("-shared".into());
+    }
+    // A compiler driver for Windows links with `link.exe` or `lld-link`, which do it by default.
+    if opts.drop_unused && !platform::windows() {
+        args.push(if platform::macos() { "-Wl,-dead_strip" } else { "-Wl,--gc-sections" }.into());
     }
     if opts.lto {
         args.push("-flto".into());
@@ -3700,6 +3875,10 @@ mod tests {
 
     #[test]
     fn unix_link_args_export_symbols_for_backtraces() {
+        let dropping = LinkOptions { drop_unused: true, ..Default::default() };
+        let args = as_strings(unix_link_args(&["a.o".into()], Path::new("a"), &[], &dropping, None));
+        let flag = if platform::macos() { "-Wl,-dead_strip" } else { "-Wl,--gc-sections" };
+        assert_eq!(args.contains(&flag.to_string()), !platform::windows(), "{args:?}");
         let opts = LinkOptions { export_dynamic: true, ..Default::default() };
         let args = as_strings(unix_link_args(&[PathBuf::from("program.o")], Path::new("out"), &[], &opts, None));
         assert!(args.contains(&"-rdynamic".to_string()), "{args:?}");

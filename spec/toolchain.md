@@ -25,7 +25,7 @@ manager's own architecture and operating system. On any other host the manager r
 **TC3. Where state lives.** Under the Carrot home (`CARROT_HOME`, else the platform directory of `spec/repl.md` RP14):
 
 ```
-<home>/toolchains/<name>/            one toolchain: the unpacked release archive, plus
+<home>/toolchains/<name>/            one toolchain: the unpacked release archive (with the compiled `std`, spec/ctlib.md CL17), plus
 <home>/toolchains/<name>/.installed.toml      its version, target, and components (and the mark that the manager made it)
 <home>/toolchains/<name>/.components/<c>.files   the files each component added
 <home>/toolchains/settings.toml      the default toolchain

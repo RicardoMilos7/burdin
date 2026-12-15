@@ -1,13 +1,14 @@
 //! Questions about types that need the struct and enum definitions: `Copy`, `Clone`, `Drop`.
 
+use crate::LazyVec;
 use crate::defs::{Derives, EnumDef, LangItem, StructDef};
 use crate::ty::{Alloc, Ty};
 
 /// The struct and enum definitions of a program, for the questions a [`Ty`] cannot answer alone.
 #[derive(Clone, Copy)]
 pub struct TypeDefs<'a> {
-    pub structs: &'a [StructDef],
-    pub enums: &'a [EnumDef],
+    pub structs: &'a LazyVec<'static, StructDef>,
+    pub enums: &'a LazyVec<'static, EnumDef>,
 }
 
 /// The two built-in interfaces that follow from a type's parts.
@@ -350,7 +351,7 @@ mod tests {
             struct_def("Plain", vec![field("x", int())], Derives::default(), None),
             list_def(int(), global()),
         ];
-        let defs = TypeDefs { structs: &structs, enums: &[] };
+        let defs = TypeDefs { structs: &structs.into(), enums: &[].into() };
         assert!(defs.is_copy(&Ty::Struct(adt("Point", 0))));
         assert!(!defs.is_copy(&Ty::Struct(adt("Text", 1))), "String is not Copy");
         assert!(!defs.is_copy(&Ty::Struct(adt("Plain", 2))), "no derive");
@@ -366,7 +367,7 @@ mod tests {
 
     #[test]
     fn an_any_box_is_owned_droppable_and_not_copy_or_clone() {
-        let defs = TypeDefs { structs: &[], enums: &[] };
+        let defs = TypeDefs { structs: &[].into(), enums: &[].into() };
         let any = Ty::Any(crate::ty::AnyRef { id: 0, name: "Shape".into(), iface: 0, args: Vec::new() });
         assert!(!defs.is_copy(&any));
         assert!(!defs.is_clone(&any));
@@ -377,7 +378,7 @@ mod tests {
 
     #[test]
     fn closures_own_their_record_and_are_never_copied_or_cloned() {
-        let defs = TypeDefs { structs: &[], enums: &[] };
+        let defs = TypeDefs { structs: &[].into(), enums: &[].into() };
         let closure = Ty::Fn {
             sig: std::rc::Rc::new(crate::ty::FnSig { params: Vec::new(), ret: Box::new(Ty::Unit) }),
             kind: crate::ty::FnKind::Fn,
@@ -393,7 +394,7 @@ mod tests {
     #[test]
     fn clone_follows_the_parts() {
         let structs = [list_def(Ty::String, global())];
-        let defs = TypeDefs { structs: &structs, enums: &[] };
+        let defs = TypeDefs { structs: &structs.into(), enums: &[].into() };
         assert!(defs.is_clone(&Ty::String));
         assert!(defs.is_clone(&Ty::Heap(Box::new(int()), crate::ty::Alloc::Global)));
         assert!(defs.is_clone(&Ty::Struct(adt("List", 0))));
@@ -412,7 +413,7 @@ mod tests {
             map_def(Ty::Str, int(), Ty::Struct(adt("Pool", 0))),
             map_def(Ty::Str, int(), Ty::Struct(adt("Raw", 1))),
         ];
-        let defs = TypeDefs { structs: &structs, enums: &[] };
+        let defs = TypeDefs { structs: &structs.into(), enums: &[].into() };
         let pool = Alloc::Value(Box::new(Ty::Struct(adt("Pool", 0))));
         let raw = Alloc::Value(Box::new(Ty::Struct(adt("Raw", 1))));
         assert!(defs.is_clone(&Ty::Struct(adt("List", 2))));
@@ -432,7 +433,7 @@ mod tests {
             list_def(int(), global()),
             map_def(Ty::Str, int(), global()),
         ];
-        let defs = TypeDefs { structs: &structs, enums: &[] };
+        let defs = TypeDefs { structs: &structs.into(), enums: &[].into() };
         assert!(defs.needs_drop(&Ty::String));
         assert!(!defs.needs_drop(&int()));
         assert!(defs.needs_drop(&Ty::Struct(adt("Owns", 0))));
@@ -449,7 +450,7 @@ mod tests {
     #[test]
     fn drop_impl_question_is_separate_from_drop_glue() {
         let structs = [struct_def("WithDrop", vec![], Derives::default(), Some(FuncId(0)))];
-        let defs = TypeDefs { structs: &structs, enums: &[] };
+        let defs = TypeDefs { structs: &structs.into(), enums: &[].into() };
         assert!(defs.has_drop_impl(&Ty::Struct(adt("WithDrop", 0))));
         assert!(!defs.has_drop_impl(&Ty::String));
     }
@@ -460,7 +461,7 @@ mod tests {
         // any cycle a definition could describe.
         let node = Ty::Struct(adt("Node", 0));
         let structs = [struct_def("Node", vec![field("next", node.clone())], derives(true, true), None)];
-        let defs = TypeDefs { structs: &structs, enums: &[] };
+        let defs = TypeDefs { structs: &structs.into(), enums: &[].into() };
         assert!(!defs.needs_drop(&node));
         assert!(defs.is_copy(&node));
         assert!(defs.is_clone(&node));
@@ -483,7 +484,7 @@ mod tests {
             drop_method: None,
             lang: None,
         };
-        let defs = TypeDefs { structs: &[], enums: &[with_string] };
+        let defs = TypeDefs { structs: &[].into(), enums: &[with_string].into() };
         let ty = Ty::Enum(adt("E", 0));
         assert!(defs.needs_drop(&ty));
         assert!(!defs.is_copy(&ty));

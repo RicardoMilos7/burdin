@@ -56,10 +56,15 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
 
     /// Generates every capture-record destructor: it drops the moved-in captures and frees the record. A closure
     /// with no dropped captures still frees the record.
-    pub(super) fn define_closure_drops(&mut self) -> GenResult<()> {
+    pub(super) fn define_closure_drops(&mut self, reached: &[bool]) -> GenResult<()> {
         let program = self.program;
         for (i, clos) in program.closures.iter().enumerate() {
             let value = self.closure_drops[i];
+            if !reached[i] {
+                // Nothing emitted creates the closure, so nothing names its destructor.
+                self.dead_function(value)?;
+                continue;
+            }
             self.start_glue(value)?;
             let env = value.get_nth_param(0).expect("the destructor takes a record").into_pointer_value();
             let env_ty = self.closure_env_ty(clos);

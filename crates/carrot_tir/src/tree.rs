@@ -1,5 +1,6 @@
 //! Function bodies: blocks, statements, expressions, and patterns.
 
+use crate::lazy::Lazy;
 use crate::ops::*;
 use crate::program::ParamSig;
 use crate::ty::*;
@@ -30,6 +31,7 @@ pub struct Const {
     pub locals: Vec<Local>,
 }
 
+/// A function: what calls and the rest of the program see of it, and its [`Code`], whose fields it derefs to.
 #[derive(Clone, Debug)]
 pub struct Function {
     pub name: String,
@@ -37,6 +39,33 @@ pub struct Function {
     pub span: Span,
     pub params: Vec<LocalId>,
     pub ret: Ty,
+    /// The parameters a second-class return value derives from (memory-rules.md, RT1, RT3a). Empty when the
+    /// result is static (or the return type is not second-class). The borrow checker uses them to keep the
+    /// arguments borrowed until the last use of the result (RF5).
+    pub ret_origins: Vec<usize>,
+    /// A generic function or method checked against its bounds, with type parameters still in its types. It has
+    /// no code: every use calls an instantiation, which is an ordinary function.
+    pub symbolic: bool,
+    /// An `extern "C" fn`: the function is exported under its plain name with the C ABI (issue #489).
+    pub exported: bool,
+    /// A package-private function of the standard library (`priv` in `std/src`). The compiler calls some of them
+    /// itself (an interpolated string's formatter, an eager `List` method, an integer's associated function), and
+    /// the ownership events leave those calls out: the lens shows what the program wrote.
+    pub internal: bool,
+    /// Whether this function's body was type-checked (`false` for unreachable dependency functions skipped on demand,
+    /// `spec/check.md` CK13). Memory checks skip unchecked bodies, and codegen asserts every reachable body is checked.
+    pub body_checked: bool,
+    /// The memory checks were done when the body's library was checked (`spec/ctlib.md`, CL11).
+    pub memory_checked: bool,
+    /// The body is known to hold no compile-time condition or assertion, so evaluation has nothing to do in it.
+    pub no_const_conds: bool,
+    /// Read from the library the function comes from when something looks at it.
+    pub code: Lazy<Code>,
+}
+
+/// The body of a function and what the memory checks say of it.
+#[derive(Clone, Debug)]
+pub struct Code {
     pub locals: Vec<Local>,
     pub body: Block,
     /// Every place read in a move context, as a local and a field path from it. The code generator
@@ -47,26 +76,35 @@ pub struct Function {
     /// conditional branch, or inside a loop over a local that was already in scope there — is not listed, and
     /// the local keeps showing its (stale) bytes, which the drop flag is the honest answer for.
     pub debug_kills: Vec<DebugKill>,
-    /// The parameters a second-class return value derives from (memory-rules.md, RT1, RT3a). Empty when the
-    /// result is static (or the return type is not second-class). The borrow checker uses them to keep the
-    /// arguments borrowed until the last use of the result (RF5).
-    pub ret_origins: Vec<usize>,
-    /// A generic function or method checked against its bounds, with type parameters still in its types. It has
-    /// no code: every use calls an instantiation, which is an ordinary function.
-    pub symbolic: bool,
-    /// An `extern "C" fn`: the function is exported under its plain name with the C ABI (issue #489).
-    pub exported: bool,
     /// Every ownership fact of the body, in source order (`spec/check.md`, CK10). The command line's
     /// `--explain-ownership`, the language server's ownership lens, and the REPL render these; no tool recomputes
     /// them.
     pub events: Vec<OwnershipEvent>,
-    /// A package-private function of the standard library (`priv` in `std/src`). The compiler calls some of them
-    /// itself (an interpolated string's formatter, an eager `List` method, an integer's associated function), and
-    /// the ownership events leave those calls out: the lens shows what the program wrote.
-    pub internal: bool,
-    /// Whether this function's body was type-checked (`false` for unreachable dependency functions skipped on demand,
-    /// `spec/check.md` CK13). Memory checks skip unchecked bodies, and codegen asserts every reachable body is checked.
-    pub body_checked: bool,
+}
+
+impl Code {
+    /// A body the memory checks have not seen.
+    pub fn new(locals: Vec<Local>, body: Block) -> Code {
+        Code { locals, body, moved: Vec::new(), debug_kills: Vec::new(), events: Vec::new() }
+    }
+
+    /// No code, at `span`.
+    pub fn empty(span: Span) -> Code {
+        Code::new(Vec::new(), Block { stmts: Vec::new(), tail: None, close: span })
+    }
+}
+
+impl std::ops::Deref for Function {
+    type Target = Code;
+    fn deref(&self) -> &Code {
+        &self.code
+    }
+}
+
+impl std::ops::DerefMut for Function {
+    fn deref_mut(&mut self) -> &mut Code {
+        &mut self.code
+    }
 }
 
 /// A whole local whose location the debug information ends after `span`: the statement that moved it out

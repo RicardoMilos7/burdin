@@ -26,6 +26,7 @@ version = "0.9.0"
 dependencies = [
  "carrot_check",
  "carrot_codegen",
+ "carrot_ctlib",
  "carrot_diag",
  "carrot_fmt",
  "carrot_query",
@@ -58,6 +59,16 @@ dependencies = [
  "carrot_tir",
  "inkwell",
  "libc",
+]
+
+[[package]]
+name = "carrot_ctlib"
+version = "0.9.0"
+dependencies = [
+ "carrot_diag",
+ "carrot_sha256",
+ "carrot_syntax",
+ "carrot_tir",
 ]
 
 [[package]]
@@ -179,9 +190,11 @@ name = "carrot_query"
 version = "0.9.0"
 dependencies = [
  "carrot_check",
+ "carrot_ctlib",
  "carrot_diag",
  "carrot_interp",
  "carrot_sema",
+ "carrot_sha256",
  "carrot_syntax",
  "carrot_tir",
 ]
@@ -217,6 +230,7 @@ dependencies = [
 name = "carrot_sema"
 version = "0.9.0"
 dependencies = [
+ "carrot_ctlib",
  "carrot_diag",
  "carrot_json",
  "carrot_sha256",

@@ -48,6 +48,14 @@ pub(crate) fn legalize_large_aggregates(module: &Module<'_>, c_abi: &HashSet<Str
     }
 }
 
+/// Whether the pass rewrites a Carrot function of type `fn_ty`: the function cannot be called from another object
+/// through a plain declaration.
+pub(crate) fn rewrites_signature(module: &Module<'_>, fn_ty: inkwell::types::FunctionType<'_>) -> bool {
+    use inkwell::types::AsTypeRef;
+    // SAFETY: the type belongs to the module's context, and the pass only reads types here.
+    unsafe { Pass::new(module.as_mut_ptr()).signature_is_large(fn_ty.as_type_ref()) }
+}
+
 struct Pass {
     module: LLVMModuleRef,
     cx: LLVMContextRef,

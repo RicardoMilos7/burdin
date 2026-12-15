@@ -44,7 +44,7 @@ pub struct FieldDef {
     pub is_priv: bool,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct StructDef {
     pub name: String,
     pub fields: Vec<FieldDef>,
@@ -94,7 +94,7 @@ pub enum LangItem {
     RangeIterInclusive,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct VariantDef {
     pub default_span: Option<Span>,
     pub name: String,
@@ -103,7 +103,7 @@ pub struct VariantDef {
     pub fields: Vec<FieldDef>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct EnumDef {
     pub name: String,
     pub variants: Vec<VariantDef>,

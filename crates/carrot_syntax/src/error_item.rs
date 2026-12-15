@@ -100,7 +100,7 @@ fn parse_generated(text: &str, id: FileId, span: Span) -> Vec<Item> {
     }
     let parsed = parse_file(id, lexed, &mut scratch);
     debug_assert!(!scratch.has_errors(), "generated error item does not parse:\n{text}");
-    parsed.items
+    parsed.into_tree().items
 }
 
 // ----- message templates ---------------------------------------------------
@@ -639,7 +639,7 @@ mod tests {
         let lexed = crate::lexer::lex(FileId(0), src, &mut diags);
         let file = parse_file(FileId(0), lexed, &mut diags);
         assert!(!diags.has_errors());
-        match file.items.into_iter().next() {
+        match file.into_tree().items.into_iter().next() {
             Some(Item::ErrorEnum(e)) => e,
             other => panic!("not an error enum: {other:?}"),
         }
