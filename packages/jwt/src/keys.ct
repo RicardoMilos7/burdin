@@ -1,0 +1,368 @@
+// Signing and verifying keys, algorithm-key compatibility checks, and raw JWS sign/verify.
+
+use crypto.{HashAlg, ed25519_public_key, ed25519_sign, ed25519_verify, hmac, hmac_verify}
+use x509.{
+    Curve,
+    DerReader,
+    DerWriter,
+    EcPrivateKey,
+    EcPublicKey,
+    PrivateKey,
+    PublicKey,
+    RsaPrivateKey,
+    RsaPublicKey,
+    SignatureAlgorithm,
+}
+
+use alg.Algorithm
+use errors.JwtError
+
+/// A key used to sign JWS / JWT tokens.
+enum SigningKey : Clone, Eq, Debug {
+    /// A symmetric HMAC secret (for HS256, HS384, HS512).
+    Hmac(List<u8>),
+    /// An RSA private key (for RS256, PS256).
+    Rsa(RsaPrivateKey),
+    /// An EC private key (for ES256 on P-256, ES384 on P-384).
+    Ec(EcPrivateKey),
+    /// An Ed25519 32-byte seed (for EdDSA).
+    Ed25519(List<u8>),
+}
+
+/// A key used to verify JWS / JWT tokens.
+enum VerifyingKey : Clone, Eq, Debug {
+    /// A symmetric HMAC secret (for HS256, HS384, HS512).
+    Hmac(List<u8>),
+    /// An RSA public key (for RS256, PS256).
+    Rsa(RsaPublicKey),
+    /// An EC public key (for ES256 on P-256, ES384 on P-384).
+    Ec(EcPublicKey),
+    /// An Ed25519 32-byte public key (for EdDSA).
+    Ed25519(List<u8>),
+}
+
+SigningKey {
+    /// Creates an HMAC signing key from raw secret bytes.
+    fn from_hmac_secret(secret: [u8]): SigningKey {
+        SigningKey.Hmac(secret.to_list())
+    }
+
+    /// Creates a signing key from an `x509.PrivateKey`.
+    fn from_x509(key: PrivateKey): Result<SigningKey, JwtError> {
+        match key {
+            PrivateKey.Rsa(rsa) => Result.Ok(SigningKey.Rsa(rsa)),
+            PrivateKey.Ec(ec) => Result.Ok(SigningKey.Ec(ec)),
+            PrivateKey.Ed25519(seed) => Result.Ok(SigningKey.Ed25519(seed)),
+        }
+    }
+
+    /// Parses a PEM-encoded private key (PKCS#8, PKCS#1 RSA, or SEC 1 EC).
+    fn from_pem(pem: str): Result<SigningKey, JwtError> {
+        match PrivateKey.from_pem(pem) {
+            Result.Ok(k) => SigningKey.from_x509(k),
+            Result.Err(e) => Result.Err(JwtError.InvalidKey(format("{}", e))),
+        }
+    }
+
+    /// Creates an Ed25519 signing key from a 32-byte seed.
+    fn from_ed25519_seed(seed: [u8]): Result<SigningKey, JwtError> {
+        if seed.len() != 32 {
+            return Result.Err(JwtError.InvalidKey("Ed25519 seed must be 32 bytes".to_string()))
+        }
+        Result.Ok(SigningKey.Ed25519(seed.to_list()))
+    }
+
+    /// Derives the corresponding verifying key.
+    fn verifying_key(&self): Result<VerifyingKey, JwtError> {
+        match *self {
+            SigningKey.Hmac(s) => Result.Ok(VerifyingKey.Hmac(s.clone())),
+            SigningKey.Rsa(rsa) => Result.Ok(VerifyingKey.Rsa(rsa.public_key())),
+            SigningKey.Ec(ec) => Result.Ok(VerifyingKey.Ec(ec.public_key())),
+            SigningKey.Ed25519(seed) => {
+                match ed25519_public_key(seed.as_slice()) {
+                    Result.Ok(pub_bytes) => Result.Ok(VerifyingKey.Ed25519(pub_bytes)),
+                    Result.Err(e) => Result.Err(JwtError.InvalidKey(format("{}", e))),
+                }
+            }
+        }
+    }
+}
+
+VerifyingKey {
+    /// Creates an HMAC verifying key from raw secret bytes.
+    fn from_hmac_secret(secret: [u8]): VerifyingKey {
+        VerifyingKey.Hmac(secret.to_list())
+    }
+
+    /// Creates a verifying key from an `x509.PublicKey`.
+    fn from_x509(key: PublicKey): Result<VerifyingKey, JwtError> {
+        match key {
+            PublicKey.Rsa(rsa) => Result.Ok(VerifyingKey.Rsa(rsa)),
+            PublicKey.Ec(ec) => Result.Ok(VerifyingKey.Ec(ec)),
+            PublicKey.Ed25519(pub_bytes) => Result.Ok(VerifyingKey.Ed25519(pub_bytes)),
+        }
+    }
+
+    /// Parses a PEM-encoded public key (SPKI `PUBLIC KEY` or PKCS#1 `RSA PUBLIC KEY`).
+    fn from_pem(pem: str): Result<VerifyingKey, JwtError> {
+        match PublicKey.from_pem(pem) {
+            Result.Ok(k) => VerifyingKey.from_x509(k),
+            Result.Err(e) => Result.Err(JwtError.InvalidKey(format("{}", e))),
+        }
+    }
+
+    /// Creates an Ed25519 verifying key from a 32-byte public key.
+    fn from_ed25519_public(public_key: [u8]): Result<VerifyingKey, JwtError> {
+        if public_key.len() != 32 {
+            return Result.Err(JwtError.InvalidKey("Ed25519 public key must be 32 bytes".to_string()))
+        }
+        Result.Ok(VerifyingKey.Ed25519(public_key.to_list()))
+    }
+}
+
+// Strict algorithm-key family check: prevents algorithm confusion (e.g. verifying HS256 with an RSA/EC public key).
+priv fn check_signing_key_alg(alg: Algorithm, key: &SigningKey): Result<(), JwtError> {
+    match *key {
+        SigningKey.Hmac(_) => {
+            if !alg.is_hmac() {
+                return Result.Err(
+                    JwtError.AlgorithmMismatch(format("HMAC key cannot be used with {}", alg.name())),
+                )
+            }
+            Result.Ok(())
+        }
+        SigningKey.Rsa(_) => {
+            if !alg.is_rsa() {
+                return Result.Err(
+                    JwtError.AlgorithmMismatch(format("RSA key cannot be used with {}", alg.name())),
+                )
+            }
+            Result.Ok(())
+        }
+        SigningKey.Ec(ec) => {
+            if alg == Algorithm.ES256 && ec.curve == Curve.P256 {
+                Result.Ok(())
+            } else if alg == Algorithm.ES384 && ec.curve == Curve.P384 {
+                Result.Ok(())
+            } else {
+                Result.Err(
+                    JwtError.AlgorithmMismatch(
+                        format("EC {} key cannot be used with {}", ec.curve.name(), alg.name()),
+                    ),
+                )
+            }
+        }
+        SigningKey.Ed25519(_) => {
+            if !alg.is_eddsa() {
+                return Result.Err(
+                    JwtError.AlgorithmMismatch(format("Ed25519 key cannot be used with {}", alg.name())),
+                )
+            }
+            Result.Ok(())
+        }
+    }
+}
+
+priv fn check_verifying_key_alg(alg: Algorithm, key: &VerifyingKey): Result<(), JwtError> {
+    match *key {
+        VerifyingKey.Hmac(_) => {
+            if !alg.is_hmac() {
+                return Result.Err(
+                    JwtError.AlgorithmMismatch(format("HMAC key cannot verify {}", alg.name())),
+                )
+            }
+            Result.Ok(())
+        }
+        VerifyingKey.Rsa(_) => {
+            if !alg.is_rsa() {
+                return Result.Err(
+                    JwtError.AlgorithmMismatch(format("RSA key cannot verify {}", alg.name())),
+                )
+            }
+            Result.Ok(())
+        }
+        VerifyingKey.Ec(ec) => {
+            if alg == Algorithm.ES256 && ec.curve == Curve.P256 {
+                Result.Ok(())
+            } else if alg == Algorithm.ES384 && ec.curve == Curve.P384 {
+                Result.Ok(())
+            } else {
+                Result.Err(
+                    JwtError.AlgorithmMismatch(
+                        format("EC {} key cannot verify {}", ec.curve.name(), alg.name()),
+                    ),
+                )
+            }
+        }
+        VerifyingKey.Ed25519(_) => {
+            if !alg.is_eddsa() {
+                return Result.Err(
+                    JwtError.AlgorithmMismatch(format("Ed25519 key cannot verify {}", alg.name())),
+                )
+            }
+            Result.Ok(())
+        }
+    }
+}
+
+priv fn sign_raw(alg: Algorithm, key: &SigningKey, signing_input: [u8]): Result<List<u8>, JwtError> {
+    check_signing_key_alg(alg, key)?
+    match *key {
+        SigningKey.Hmac(secret) => {
+            let hash = match alg {
+                Algorithm.HS256 => HashAlg.Sha256,
+                Algorithm.HS384 => HashAlg.Sha384,
+                Algorithm.HS512 => HashAlg.Sha512,
+                // lint: allow(else_on_local_enum)
+                else => return Result.Err(JwtError.AlgorithmMismatch(alg.name().to_string())),
+            }
+            Result.Ok(hmac(hash, secret.as_slice(), signing_input))
+        }
+        SigningKey.Rsa(rsa) => {
+            let res = match alg {
+                Algorithm.RS256 => rsa.sign_pkcs1(HashAlg.Sha256, signing_input),
+                Algorithm.PS256 => rsa.sign_pss(HashAlg.Sha256, signing_input),
+                // lint: allow(else_on_local_enum)
+                else => return Result.Err(JwtError.AlgorithmMismatch(alg.name().to_string())),
+            }
+            match res {
+                Result.Ok(sig) => Result.Ok(sig),
+                Result.Err(e) => Result.Err(JwtError.InvalidKey(format("{}", e))),
+            }
+        }
+        SigningKey.Ec(ec) => {
+            let (hash, coord_len) = match alg {
+                Algorithm.ES256 => (HashAlg.Sha256, 32 as usize),
+                Algorithm.ES384 => (HashAlg.Sha384, 48 as usize),
+                // lint: allow(else_on_local_enum)
+                else => return Result.Err(JwtError.AlgorithmMismatch(alg.name().to_string())),
+            }
+            let pk = PrivateKey.Ec(ec.clone())
+            let der_sig = match pk.sign(SignatureAlgorithm.Ecdsa { hash }, signing_input) {
+                Result.Ok(s) => s,
+                Result.Err(e) => return Result.Err(JwtError.InvalidKey(format("{}", e))),
+            }
+            der_ecdsa_to_raw(der_sig.as_slice(), coord_len)
+        }
+        SigningKey.Ed25519(seed) => {
+            match ed25519_sign(seed.as_slice(), signing_input) {
+                Result.Ok(sig) => Result.Ok(sig),
+                Result.Err(e) => Result.Err(JwtError.InvalidKey(format("{}", e))),
+            }
+        }
+    }
+}
+
+priv fn verify_raw(alg: Algorithm, key: &VerifyingKey, signing_input: [u8], signature: [u8]): Result<(), JwtError> {
+    check_verifying_key_alg(alg, key)?
+    match *key {
+        VerifyingKey.Hmac(secret) => {
+            let hash = match alg {
+                Algorithm.HS256 => HashAlg.Sha256,
+                Algorithm.HS384 => HashAlg.Sha384,
+                Algorithm.HS512 => HashAlg.Sha512,
+                // lint: allow(else_on_local_enum)
+                else => return Result.Err(JwtError.AlgorithmMismatch(alg.name().to_string())),
+            }
+            if hmac_verify(hash, secret.as_slice(), signing_input, signature) {
+                Result.Ok(())
+            } else {
+                Result.Err(JwtError.InvalidSignature)
+            }
+        }
+        VerifyingKey.Rsa(rsa) => {
+            let ok = match alg {
+                Algorithm.RS256 => rsa.verify_pkcs1(HashAlg.Sha256, signing_input, signature),
+                Algorithm.PS256 => rsa.verify_pss(HashAlg.Sha256, 32, signing_input, signature),
+                // lint: allow(else_on_local_enum)
+                else => return Result.Err(JwtError.AlgorithmMismatch(alg.name().to_string())),
+            }
+            if ok {
+                Result.Ok(())
+            } else {
+                Result.Err(JwtError.InvalidSignature)
+            }
+        }
+        VerifyingKey.Ec(ec) => {
+            let (hash, coord_len) = match alg {
+                Algorithm.ES256 => (HashAlg.Sha256, 32 as usize),
+                Algorithm.ES384 => (HashAlg.Sha384, 48 as usize),
+                // lint: allow(else_on_local_enum)
+                else => return Result.Err(JwtError.AlgorithmMismatch(alg.name().to_string())),
+            }
+            if signature.len() != coord_len * 2 {
+                return Result.Err(JwtError.InvalidSignature)
+            }
+            let der_sig = raw_ecdsa_to_der(signature, coord_len)
+            let pk = PublicKey.Ec(ec.clone())
+            match pk.verify(SignatureAlgorithm.Ecdsa { hash }, signing_input, der_sig.as_slice()) {
+                Result.Ok(()) => Result.Ok(()),
+                Result.Err(_) => Result.Err(JwtError.InvalidSignature),
+            }
+        }
+        VerifyingKey.Ed25519(pub_bytes) => {
+            if ed25519_verify(pub_bytes.as_slice(), signing_input, signature) {
+                Result.Ok(())
+            } else {
+                Result.Err(JwtError.InvalidSignature)
+            }
+        }
+    }
+}
+
+// Converts an ASN.1 DER ECDSA signature `SEQUENCE { r INTEGER, s INTEGER }` to JWS raw `r || s` (2 * coord_len bytes).
+priv fn der_ecdsa_to_raw(der: [u8], coord_len: usize): Result<List<u8>, JwtError> {
+    let mut r = DerReader.new(der)
+    let mut seq = match r.read_sequence() {
+        Result.Ok(s) => s,
+        Result.Err(_) => return Result.Err(JwtError.InvalidSignature),
+    }
+    let r_int = match seq.read_unsigned() {
+        Result.Ok(b) => b,
+        Result.Err(_) => return Result.Err(JwtError.InvalidSignature),
+    }
+    let s_int = match seq.read_unsigned() {
+        Result.Ok(b) => b,
+        Result.Err(_) => return Result.Err(JwtError.InvalidSignature),
+    }
+    let mut out = List<u8>.new()
+    push_be_padded(&mut out, r_int.as_slice(), coord_len)?
+    push_be_padded(&mut out, s_int.as_slice(), coord_len)?
+    Result.Ok(out)
+}
+
+// Converts a JWS raw `r || s` ECDSA signature to ASN.1 DER `SEQUENCE { r INTEGER, s INTEGER }`.
+priv fn raw_ecdsa_to_der(raw: [u8], coord_len: usize): List<u8> {
+    let r_bytes = raw[0..coord_len]
+    let s_bytes = raw[coord_len..coord_len * 2]
+    let mut inner = DerWriter.new()
+    inner.write_unsigned(r_bytes)
+    inner.write_unsigned(s_bytes)
+    let mut outer = DerWriter.new()
+    outer.write_sequence(inner)
+    outer.finish()
+}
+
+priv fn push_be_padded(out: &mut List<u8>, bytes: [u8], width: usize): Result<(), JwtError> {
+    // Strip leading zeros.
+    let mut start: usize = 0
+    while start < bytes.len() && bytes[start] == 0 {
+        start = start + 1
+    }
+    let trimmed_len = bytes.len() - start
+    if trimmed_len > width {
+        return Result.Err(JwtError.InvalidSignature)
+    }
+    let pad = width - trimmed_len
+    let mut i: usize = 0
+    while i < pad {
+        out.push(0)
+        i = i + 1
+    }
+    let mut j = start
+    while j < bytes.len() {
+        out.push(bytes[j])
+        j = j + 1
+    }
+    Result.Ok(())
+}

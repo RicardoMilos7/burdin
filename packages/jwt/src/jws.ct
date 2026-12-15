@@ -1,0 +1,401 @@
+// JSON Web Signature (JWS, RFC 7515): compact, flattened JSON, and general JSON serializations.
+
+use alg.Algorithm
+use errors.JwtError
+use json_util.{JsonValue, encode_json_value, parse_json}
+use keys.{SigningKey, VerifyingKey, sign_raw, verify_raw}
+
+/// A JWS JOSE Header (RFC 7515 Section 4).
+struct JwsHeader : Clone, Eq, Debug {
+    /// Signing algorithm (`alg`).
+    alg: Algorithm,
+    /// Token type (`typ`), e.g. `"JWT"`.
+    typ: Option<String>,
+    /// Content type (`cty`).
+    cty: Option<String>,
+    /// Key ID (`kid`).
+    kid: Option<String>,
+    /// JWK Set URL (`jku`).
+    jku: Option<String>,
+    /// Critical header parameter names (`crit`).
+    crit: Option<List<String>>,
+}
+
+/// A single signature entry in JWS General JSON Serialization (RFC 7515 Section 7.2.1).
+struct JwsSignature : Clone, Eq, Debug {
+    /// Base64url-encoded protected header (empty string if absent).
+    protected_header: String,
+    /// Optional unprotected header JSON object text.
+    unprotected_header: Option<String>,
+    /// Base64url-encoded signature bytes.
+    signature: String,
+}
+
+/// A JWS General JSON Serialization object (RFC 7515 Section 7.2.1).
+struct JwsJson : Clone, Eq, Debug {
+    /// Base64url-encoded payload.
+    payload: String,
+    /// One or more signatures over `protected_header.payload`.
+    signatures: List<JwsSignature>,
+}
+
+/// The verified result of a JWS verification: the parsed header and raw payload bytes.
+struct VerifiedJws : Clone, Eq, Debug {
+    header: JwsHeader,
+    payload: List<u8>,
+}
+
+JwsHeader {
+    /// Creates a minimal JWS header with the given algorithm and no optional fields.
+    fn new(alg: Algorithm): JwsHeader {
+        JwsHeader {
+            alg,
+            typ: Option.None,
+            cty: Option.None,
+            kid: Option.None,
+            jku: Option.None,
+            crit: Option.None,
+        }
+    }
+
+    /// Creates a JWT header with `alg` and `typ = "JWT"`.
+    fn jwt(alg: Algorithm): JwsHeader {
+        JwsHeader {
+            alg,
+            typ: Option.Some("JWT".to_string()),
+            cty: Option.None,
+            kid: Option.None,
+            jku: Option.None,
+            crit: Option.None,
+        }
+    }
+
+    /// Serializes this header to compact JSON.
+    fn to_json(&self): String {
+        let mut entries = List<(String, JsonValue)>.new()
+        entries.push(("alg".to_string(), JsonValue.Str(self.alg.name().to_string())))
+        match self.typ {
+            Option.Some(s) => entries.push(("typ".to_string(), JsonValue.Str(s.clone()))),
+            Option.None => {}
+        }
+        match self.cty {
+            Option.Some(s) => entries.push(("cty".to_string(), JsonValue.Str(s.clone()))),
+            Option.None => {}
+        }
+        match self.kid {
+            Option.Some(s) => entries.push(("kid".to_string(), JsonValue.Str(s.clone()))),
+            Option.None => {}
+        }
+        match self.jku {
+            Option.Some(s) => entries.push(("jku".to_string(), JsonValue.Str(s.clone()))),
+            Option.None => {}
+        }
+        match self.crit {
+            Option.Some(list) => {
+                let mut arr = List<JsonValue>.new()
+                for item in list.iter() {
+                    arr.push(JsonValue.Str(item.clone()))
+                }
+                entries.push(("crit".to_string(), JsonValue.Array(arr)))
+            }
+            Option.None => {}
+        }
+        encode_json_value(&JsonValue.Object(entries))
+    }
+
+    /// Parses a JWS header from a JSON string.
+    fn from_json(text: str): Result<JwsHeader, JwtError> {
+        let val = parse_json(text)?
+        header_from_json_value(&val)
+    }
+}
+
+priv fn header_from_json_value(val: &JsonValue): Result<JwsHeader, JwtError> {
+    if val.as_object().is_none() {
+        return Result.Err(JwtError.InvalidHeader("JWS header must be a JSON object".to_string()))
+    }
+    let alg_str = match val.get("alg") {
+        Option.Some(v) => {
+            match v.as_str() {
+                Option.Some(s) => s,
+                Option.None => return Result.Err(JwtError.InvalidHeader("'alg' must be a string".to_string())),
+            }
+        }
+        Option.None => return Result.Err(JwtError.InvalidHeader("missing 'alg' in JWS header".to_string())),
+    }
+    let alg = Algorithm.from_name(alg_str.as_str())?
+    let typ = header_opt_str(val, "typ")?
+    let cty = header_opt_str(val, "cty")?
+    let kid = header_opt_str(val, "kid")?
+    let jku = header_opt_str(val, "jku")?
+    let crit: Option<List<String>> = match val.get("crit") {
+        Option.None => Option.None,
+        Option.Some(v) => {
+            match v.as_array() {
+                Option.Some(arr) => {
+                    let mut list = List<String>.new()
+                    for item in arr.iter() {
+                        match item.as_str() {
+                            Option.Some(s) => list.push(s),
+                            Option.None => return Result.Err(
+                                JwtError.InvalidHeader("'crit' must contain strings".to_string()),
+                            ),
+                        }
+                    }
+                    Option.Some(list)
+                }
+                Option.None => return Result.Err(JwtError.InvalidHeader("'crit' must be an array".to_string())),
+            }
+        }
+    }
+    Result.Ok(JwsHeader { alg, typ, cty, kid, jku, crit })
+}
+
+priv fn header_opt_str(val: &JsonValue, name: str): Result<Option<String>, JwtError> {
+    match val.get(name) {
+        Option.None => Result.Ok(Option.None),
+        Option.Some(v) => {
+            match v {
+                JsonValue.Null => Result.Ok(Option.None),
+                JsonValue.Str(s) => Result.Ok(Option.Some(s)),
+                // lint: allow(else_on_local_enum)
+                else => Result.Err(JwtError.InvalidHeader(format("'{}' must be a string", name))),
+            }
+        }
+    }
+}
+
+/// Decodes the unprotected JOSE header of a compact JWS without verifying the signature.
+///
+/// Useful for inspecting `kid` or `alg` before selecting a key. Always verify the token afterwards.
+fn jws_decode_header(token: str): Result<JwsHeader, JwtError> {
+    let parts = split_dot_parts(token)
+    if parts.len() != 3 {
+        return Result.Err(JwtError.InvalidToken("compact JWS must have 3 dot-separated parts".to_string()))
+    }
+    let header_bytes = match base64_url_decode(parts[0].as_str()) {
+        Result.Ok(b) => b,
+        Result.Err(_) => return Result.Err(JwtError.InvalidHeader("invalid base64url in JWS header".to_string())),
+    }
+    let header_str = match from_utf8(header_bytes.as_slice()) {
+        Result.Ok(s) => s,
+        Result.Err(_) => return Result.Err(JwtError.InvalidHeader("invalid UTF-8 in JWS header".to_string())),
+    }
+    JwsHeader.from_json(header_str.as_str())
+}
+
+/// Signs `payload` and returns a JWS Compact Serialization (`header.payload.signature`).
+fn jws_sign_compact(header: &JwsHeader, payload: [u8], key: &SigningKey): Result<String, JwtError> {
+    let header_json = header.to_json()
+    let header_b64 = base64_url_encode(header_json.as_bytes())
+    let payload_b64 = base64_url_encode(payload)
+    let signing_input = format("{}.{}", header_b64, payload_b64)
+    let sig = sign_raw(header.alg, key, signing_input.as_bytes())?
+    let sig_b64 = base64_url_encode(sig.as_slice())
+    Result.Ok(format("{}.{}", signing_input, sig_b64))
+}
+
+/// Verifies a JWS Compact Serialization against `key` and an explicit `allowed_algs` list.
+///
+/// Rejects `alg: none`, any algorithm not in `allowed_algs`, and any key/algorithm family mismatch.
+fn jws_verify_compact(token: str, key: &VerifyingKey, allowed_algs: [Algorithm]): Result<VerifiedJws, JwtError> {
+    if allowed_algs.len() == 0 {
+        return Result.Err(JwtError.AlgorithmMismatch("allowed_algs must not be empty".to_string()))
+    }
+    let parts = split_dot_parts(token)
+    if parts.len() != 3 {
+        return Result.Err(JwtError.InvalidToken("compact JWS must have 3 dot-separated parts".to_string()))
+    }
+    let header_bytes = match base64_url_decode(parts[0].as_str()) {
+        Result.Ok(b) => b,
+        Result.Err(_) => return Result.Err(JwtError.InvalidHeader("invalid base64url in JWS header".to_string())),
+    }
+    let header_str = match from_utf8(header_bytes.as_slice()) {
+        Result.Ok(s) => s,
+        Result.Err(_) => return Result.Err(JwtError.InvalidHeader("invalid UTF-8 in JWS header".to_string())),
+    }
+    let header = JwsHeader.from_json(header_str.as_str())?
+    if !alg_is_allowed(header.alg, allowed_algs) {
+        return Result.Err(
+            JwtError.AlgorithmMismatch(format("algorithm '{}' is not in the allowed list", header.alg.name())),
+        )
+    }
+    let sig_bytes = match base64_url_decode(parts[2].as_str()) {
+        Result.Ok(b) => b,
+        Result.Err(_) => return Result.Err(JwtError.InvalidToken("invalid base64url in JWS signature".to_string())),
+    }
+    let signing_input = format("{}.{}", parts[0], parts[1])
+    verify_raw(header.alg, key, signing_input.as_bytes(), sig_bytes.as_slice())?
+    let payload = match base64_url_decode(parts[1].as_str()) {
+        Result.Ok(b) => b,
+        Result.Err(_) => return Result.Err(JwtError.InvalidToken("invalid base64url in JWS payload".to_string())),
+    }
+    Result.Ok(VerifiedJws { header, payload })
+}
+
+/// Signs `payload` with one or more `(JwsHeader, SigningKey)` pairs and returns JWS General JSON Serialization.
+fn jws_sign_json(signers: &List<(JwsHeader, SigningKey)>, payload: [u8]): Result<String, JwtError> {
+    if signers.is_empty() {
+        return Result.Err(JwtError.InvalidToken("JWS JSON serialization requires at least one signer".to_string()))
+    }
+    let payload_b64 = base64_url_encode(payload)
+    let mut sig_items = List<JsonValue>.new()
+    for signer in signers.iter() {
+        let protected_b64 = base64_url_encode(signer.0.to_json().as_bytes())
+        let signing_input = format("{}.{}", protected_b64, payload_b64)
+        let sig = sign_raw(signer.0.alg, &signer.1, signing_input.as_bytes())?
+        let sig_b64 = base64_url_encode(sig.as_slice())
+        let mut entry = List<(String, JsonValue)>.new()
+        entry.push(("protected".to_string(), JsonValue.Str(protected_b64)))
+        entry.push(("signature".to_string(), JsonValue.Str(sig_b64)))
+        sig_items.push(JsonValue.Object(entry))
+    }
+    let mut root = List<(String, JsonValue)>.new()
+    root.push(("payload".to_string(), JsonValue.Str(payload_b64)))
+    root.push(("signatures".to_string(), JsonValue.Array(sig_items)))
+    Result.Ok(encode_json_value(&JsonValue.Object(root)))
+}
+
+/// Signs `payload` and returns JWS Flattened JSON Serialization (RFC 7515 Section 7.2.2).
+fn jws_sign_flattened(header: &JwsHeader, payload: [u8], key: &SigningKey): Result<String, JwtError> {
+    let payload_b64 = base64_url_encode(payload)
+    let protected_b64 = base64_url_encode(header.to_json().as_bytes())
+    let signing_input = format("{}.{}", protected_b64, payload_b64)
+    let sig = sign_raw(header.alg, key, signing_input.as_bytes())?
+    let sig_b64 = base64_url_encode(sig.as_slice())
+    let mut root = List<(String, JsonValue)>.new()
+    root.push(("payload".to_string(), JsonValue.Str(payload_b64)))
+    root.push(("protected".to_string(), JsonValue.Str(protected_b64)))
+    root.push(("signature".to_string(), JsonValue.Str(sig_b64)))
+    Result.Ok(encode_json_value(&JsonValue.Object(root)))
+}
+
+/// Verifies either JWS General JSON Serialization or JWS Flattened JSON Serialization against `key`.
+///
+/// For General JSON Serialization with multiple signatures, succeeds as soon as one signature verifies
+/// under `key` and `allowed_algs`.
+fn jws_verify_json(json_text: str, key: &VerifyingKey, allowed_algs: [Algorithm]): Result<VerifiedJws, JwtError> {
+    if allowed_algs.len() == 0 {
+        return Result.Err(JwtError.AlgorithmMismatch("allowed_algs must not be empty".to_string()))
+    }
+    let val = parse_json(json_text)?
+    let payload_b64 = match val.get("payload") {
+        Option.Some(v) => {
+            match v.as_str() {
+                Option.Some(s) => s,
+                Option.None => return Result.Err(JwtError.InvalidToken("'payload' must be a string".to_string())),
+            }
+        }
+        Option.None => return Result.Err(JwtError.InvalidToken("missing 'payload' in JWS JSON".to_string())),
+    }
+    let payload = match base64_url_decode(payload_b64.as_str()) {
+        Result.Ok(b) => b,
+        Result.Err(_) => return Result.Err(JwtError.InvalidToken("invalid base64url in JWS JSON payload".to_string())),
+    }
+    // General JSON serialization has "signatures"; Flattened has top-level "signature".
+    match val.get("signatures") {
+        Option.Some(sigs_val) => {
+            let sigs = match sigs_val.as_array() {
+                Option.Some(a) => a,
+                Option.None => return Result.Err(JwtError.InvalidToken("'signatures' must be an array".to_string())),
+            }
+            if sigs.is_empty() {
+                return Result.Err(JwtError.InvalidToken("'signatures' array is empty".to_string()))
+            }
+            let mut last_err = JwtError.InvalidSignature
+            for sig_obj in sigs.iter() {
+                match verify_json_sig_entry(&sig_obj, payload_b64.as_str(), key, allowed_algs) {
+                    Result.Ok(header) => return Result.Ok(VerifiedJws { header, payload }),
+                    Result.Err(e) => { last_err = e }
+                }
+            }
+            Result.Err(last_err)
+        }
+        Option.None => {
+            let header = verify_json_sig_entry(&val, payload_b64.as_str(), key, allowed_algs)?
+            Result.Ok(VerifiedJws { header, payload })
+        }
+    }
+}
+
+priv fn verify_json_sig_entry(
+    entry: &JsonValue,
+    payload_b64: str,
+    key: &VerifyingKey,
+    allowed_algs: [Algorithm],
+): Result<JwsHeader, JwtError> {
+    let protected_b64 = match entry.get("protected") {
+        Option.Some(v) => {
+            match v.as_str() {
+                Option.Some(s) => s,
+                Option.None => return Result.Err(JwtError.InvalidHeader("'protected' must be a string".to_string())),
+            }
+        }
+        Option.None => String.new(),
+    }
+    let sig_b64 = match entry.get("signature") {
+        Option.Some(v) => {
+            match v.as_str() {
+                Option.Some(s) => s,
+                Option.None => return Result.Err(JwtError.InvalidToken("'signature' must be a string".to_string())),
+            }
+        }
+        Option.None => return Result.Err(JwtError.InvalidToken("missing 'signature' in JWS JSON".to_string())),
+    }
+    let header = if protected_b64.len() > 0 {
+        let header_bytes = match base64_url_decode(protected_b64.as_str()) {
+            Result.Ok(b) => b,
+            Result.Err(_) => return Result.Err(
+                JwtError.InvalidHeader("invalid base64url in protected header".to_string()),
+            ),
+        }
+        let header_str = match from_utf8(header_bytes.as_slice()) {
+            Result.Ok(s) => s,
+            Result.Err(_) => return Result.Err(JwtError.InvalidHeader("invalid UTF-8 in protected header".to_string())),
+        }
+        JwsHeader.from_json(header_str.as_str())?
+    } else {
+        match entry.get("header") {
+            Option.Some(h) => header_from_json_value(&h)?,
+            Option.None => return Result.Err(
+                JwtError.InvalidHeader("missing protected and unprotected header".to_string()),
+            ),
+        }
+    }
+    if !alg_is_allowed(header.alg, allowed_algs) {
+        return Result.Err(
+            JwtError.AlgorithmMismatch(format("algorithm '{}' is not in the allowed list", header.alg.name())),
+        )
+    }
+    let sig_bytes = match base64_url_decode(sig_b64.as_str()) {
+        Result.Ok(b) => b,
+        Result.Err(_) => return Result.Err(JwtError.InvalidToken("invalid base64url in signature".to_string())),
+    }
+    let signing_input = format("{}.{}", protected_b64, payload_b64)
+    verify_raw(header.alg, key, signing_input.as_bytes(), sig_bytes.as_slice())?
+    Result.Ok(header)
+}
+
+priv fn alg_is_allowed(alg: Algorithm, allowed: [Algorithm]): bool {
+    for a in allowed.iter() {
+        if a == alg {
+            return true
+        }
+    }
+    false
+}
+
+priv fn split_dot_parts(s: str): List<String> {
+    let mut parts = List<String>.new()
+    let mut current = String.new()
+    for ch in s.chars() {
+        if ch == '.' {
+            parts.push(current)
+            current = String.new()
+        } else {
+            current.push(ch)
+        }
+    }
+    parts.push(current)
+    parts
+}

@@ -1,0 +1,343 @@
+use std.time.SystemTime
+
+// JWT Claims, Validation, and typed encode/decode on top of the serialization framework (RFC 7519).
+
+use json
+
+use alg.Algorithm
+use errors.JwtError
+use json_util.{JsonValue, parse_json}
+use jwk.JwkSet
+use jws.{JwsHeader, jws_decode_header, jws_sign_compact, jws_verify_compact}
+use keys.{SigningKey, VerifyingKey}
+
+/// Standard JWT registered claims (RFC 7519 Section 4.1).
+///
+/// Can be used directly with `encode` and `decode`, or users can define their own
+/// `Serialize` / `Deserialize` structs with any subset of registered and custom claims.
+struct RegisteredClaims : Clone, Eq, Debug, Serialize, Deserialize {
+    /// Issuer (`iss`).
+    iss: Option<String>,
+    /// Subject (`sub`).
+    sub: Option<String>,
+    /// Audience (`aud`, single string form).
+    aud: Option<String>,
+    /// Expiration Time (`exp`, seconds since Unix epoch).
+    exp: Option<i64>,
+    /// Not Before (`nbf`, seconds since Unix epoch).
+    nbf: Option<i64>,
+    /// Issued At (`iat`, seconds since Unix epoch).
+    iat: Option<i64>,
+    /// JWT ID (`jti`).
+    jti: Option<String>,
+}
+
+RegisteredClaims {
+    /// Creates an empty `RegisteredClaims` with all fields set to `Option.None`.
+    fn new(): RegisteredClaims {
+        RegisteredClaims {
+            iss: Option.None,
+            sub: Option.None,
+            aud: Option.None,
+            exp: Option.None,
+            nbf: Option.None,
+            iat: Option.None,
+            jti: Option.None,
+        }
+    }
+}
+
+/// Validation policy for decoding and verifying a JWT.
+struct Validation : Clone, Eq, Debug {
+    /// Explicitly allowed JWS algorithms. Must be non-empty. `alg: none` is never allowed.
+    algorithms: List<Algorithm>,
+    /// Clock-skew leeway in seconds applied to `exp`, `nbf`, and `iat` checks.
+    leeway: i64,
+    /// Optional fixed current Unix timestamp (seconds) for deterministic testing.
+    /// When `Option.None`, uses `SystemTime.now().unix_secs()`.
+    now: Option<i64>,
+    /// Whether to validate `exp` when present (default `true`).
+    validate_exp: bool,
+    /// Whether to validate `nbf` when present (default `true`).
+    validate_nbf: bool,
+    /// Whether to reject `iat` in the future when present (default `false`).
+    validate_iat: bool,
+    /// Require the `exp` claim to be present (default `false`).
+    require_exp: bool,
+    /// Require the `nbf` claim to be present (default `false`).
+    require_nbf: bool,
+    /// Require the `iat` claim to be present (default `false`).
+    require_iat: bool,
+    /// Expected `iss` claim value, if any.
+    iss: Option<String>,
+    /// Expected `aud` claim value (matched against string or array of strings), if any.
+    aud: Option<String>,
+    /// Expected `sub` claim value, if any.
+    sub: Option<String>,
+}
+
+Validation {
+    /// Creates a default `Validation` allowing only `alg`, with `validate_exp = true`,
+    /// `validate_nbf = true`, `leeway = 0`, and no required `iss`/`aud`/`sub`.
+    fn new(alg: Algorithm): Validation {
+        let mut algorithms = List<Algorithm>.new()
+        algorithms.push(alg)
+        Validation {
+            algorithms,
+            leeway: 0,
+            now: Option.None,
+            validate_exp: true,
+            validate_nbf: true,
+            validate_iat: false,
+            require_exp: false,
+            require_nbf: false,
+            require_iat: false,
+            iss: Option.None,
+            aud: Option.None,
+            sub: Option.None,
+        }
+    }
+
+    /// Creates a `Validation` allowing any algorithm in `algorithms`.
+    fn with_algorithms(algorithms: List<Algorithm>): Validation {
+        Validation {
+            algorithms,
+            leeway: 0,
+            now: Option.None,
+            validate_exp: true,
+            validate_nbf: true,
+            validate_iat: false,
+            require_exp: false,
+            require_nbf: false,
+            require_iat: false,
+            iss: Option.None,
+            aud: Option.None,
+            sub: Option.None,
+        }
+    }
+}
+
+/// The verified header and deserialized claims of a decoded JWT.
+struct TokenData<T> : Clone, Eq, Debug {
+    header: JwsHeader,
+    claims: T,
+}
+
+/// Serializes `claims` to JSON using the serialization framework and signs a compact JWT.
+fn encode<T: Serialize>(header: &JwsHeader, claims: &T, key: &SigningKey): Result<String, JwtError> {
+    let payload_json = match json.to_string(claims) {
+        Result.Ok(s) => s,
+        Result.Err(e) => return Result.Err(JwtError.InvalidPayload(format("{}", e))),
+    }
+    jws_sign_compact(header, payload_json.as_bytes(), key)
+}
+
+/// Verifies a compact JWT's signature, validates registered claims (`exp`, `nbf`, `iat`, `iss`, `aud`, `sub`),
+/// and deserializes the payload into `T` using the serialization framework.
+fn decode<T: Deserialize>(token: str, key: &VerifyingKey, validation: &Validation): Result<TokenData<T>, JwtError> {
+    let verified = jws_verify_compact(token, key, validation.algorithms.as_slice())?
+    let payload_str = match from_utf8(verified.payload.as_slice()) {
+        Result.Ok(s) => s,
+        Result.Err(_) => return Result.Err(JwtError.InvalidPayload("JWT payload is not valid UTF-8".to_string())),
+    }
+    validate_registered_claims(payload_str.as_str(), validation)?
+    let claims = match json.from_str<T>(payload_str.as_str()) {
+        Result.Ok(c) => c,
+        Result.Err(e) => return Result.Err(JwtError.InvalidPayload(format("{}", e))),
+    }
+    Result.Ok(TokenData { header: verified.header, claims })
+}
+
+/// Verifies and decodes a compact JWT by looking up its header `kid` in `jwks`.
+///
+/// If the matched JWK specifies an `alg` field, it must match the token header's `alg`.
+fn decode_with_jwks<T: Deserialize>(
+    token: str,
+    jwks: &JwkSet,
+    validation: &Validation,
+): Result<TokenData<T>, JwtError> {
+    let header = jws_decode_header(token)?
+    let kid = match header.kid {
+        Option.Some(k) => k,
+        Option.None => return Result.Err(JwtError.KeyNotFound("JWT header has no 'kid'".to_string())),
+    }
+    let jwk = match jwks.find_by_kid(kid.as_str()) {
+        Option.Some(k) => k,
+        Option.None => return Result.Err(JwtError.KeyNotFound(format("no JWK with kid '{}'", kid))),
+    }
+    match jwk.alg.clone() {
+        Option.Some(jwk_alg) => {
+            if jwk_alg.as_str() != header.alg.name() {
+                return Result.Err(
+                    JwtError.AlgorithmMismatch(
+                        format("JWK alg '{}' does not match token alg '{}'", jwk_alg, header.alg.name()),
+                    ),
+                )
+            }
+        }
+        Option.None => {}
+    }
+    let key = jwk.to_verifying_key()?
+    decode<T>(token, &key, validation)
+}
+
+/// Validates RFC 7519 registered claims (`exp`, `nbf`, `iat`, `iss`, `aud`, `sub`) on a raw JSON payload string.
+fn validate_registered_claims(payload_json: str, validation: &Validation): Result<(), JwtError> {
+    let val = parse_json(payload_json)?
+    if val.as_object().is_none() {
+        return Result.Err(JwtError.InvalidPayload("JWT payload must be a JSON object".to_string()))
+    }
+    let now = match validation.now {
+        Option.Some(t) => t,
+        Option.None => SystemTime.now().unix_secs(),
+    }
+    let leeway = validation.leeway
+
+    // exp
+    match val.get("exp") {
+        Option.None | Option.Some(JsonValue.Null) => {
+            if validation.require_exp {
+                return Result.Err(JwtError.MissingClaim("exp".to_string()))
+            }
+        }
+        Option.Some(v) => {
+            let exp = match v.as_i64() {
+                Option.Some(n) => n,
+                Option.None => return Result.Err(JwtError.InvalidPayload("'exp' must be a number".to_string())),
+            }
+            if validation.validate_exp && now >= exp + leeway {
+                return Result.Err(JwtError.Expired)
+            }
+        }
+    }
+
+    // nbf
+    match val.get("nbf") {
+        Option.None | Option.Some(JsonValue.Null) => {
+            if validation.require_nbf {
+                return Result.Err(JwtError.MissingClaim("nbf".to_string()))
+            }
+        }
+        Option.Some(v) => {
+            let nbf = match v.as_i64() {
+                Option.Some(n) => n,
+                Option.None => return Result.Err(JwtError.InvalidPayload("'nbf' must be a number".to_string())),
+            }
+            if validation.validate_nbf && now < nbf - leeway {
+                return Result.Err(JwtError.NotYetValid)
+            }
+        }
+    }
+
+    // iat
+    match val.get("iat") {
+        Option.None | Option.Some(JsonValue.Null) => {
+            if validation.require_iat {
+                return Result.Err(JwtError.MissingClaim("iat".to_string()))
+            }
+        }
+        Option.Some(v) => {
+            let iat = match v.as_i64() {
+                Option.Some(n) => n,
+                Option.None => return Result.Err(JwtError.InvalidPayload("'iat' must be a number".to_string())),
+            }
+            if validation.validate_iat && iat > now + leeway {
+                return Result.Err(JwtError.IssuedInFuture)
+            }
+        }
+    }
+
+    // iss
+    match validation.iss {
+        Option.Some(expected_iss) => {
+            match val.get("iss") {
+                Option.None | Option.Some(JsonValue.Null) => {
+                    return Result.Err(JwtError.MissingClaim("iss".to_string()))
+                }
+                Option.Some(v) => {
+                    match v.as_str() {
+                        Option.Some(actual) => {
+                            if actual != expected_iss {
+                                return Result.Err(
+                                    JwtError.InvalidIssuer(
+                                        format("expected '{}', got '{}'", expected_iss, actual),
+                                    ),
+                                )
+                            }
+                        }
+                        Option.None => return Result.Err(JwtError.InvalidPayload("'iss' must be a string".to_string())),
+                    }
+                }
+            }
+        }
+        Option.None => {}
+    }
+
+    // aud (RFC 7519 Section 4.1.3: may be a single string or an array of strings)
+    match validation.aud {
+        Option.Some(expected_aud) => {
+            match val.get("aud") {
+                Option.None | Option.Some(JsonValue.Null) => {
+                    return Result.Err(JwtError.MissingClaim("aud".to_string()))
+                }
+                Option.Some(v) => {
+                    let matched = match v {
+                        JsonValue.Str(s) => s == expected_aud,
+                        JsonValue.Array(arr) => {
+                            let mut found = false
+                            for item in arr.iter() {
+                                match item.as_str() {
+                                    Option.Some(s) => {
+                                        if s == expected_aud {
+                                            found = true
+                                        }
+                                    }
+                                    Option.None => return Result.Err(
+                                        JwtError.InvalidPayload("'aud' array must contain strings".to_string()),
+                                    ),
+                                }
+                            }
+                            found
+                        }
+                        // lint: allow(else_on_local_enum)
+                        else => return Result.Err(
+                            JwtError.InvalidPayload("'aud' must be a string or array of strings".to_string()),
+                        ),
+                    }
+                    if !matched {
+                        return Result.Err(JwtError.InvalidAudience(format("expected '{}'", expected_aud)))
+                    }
+                }
+            }
+        }
+        Option.None => {}
+    }
+
+    // sub
+    match validation.sub {
+        Option.Some(expected_sub) => {
+            match val.get("sub") {
+                Option.None | Option.Some(JsonValue.Null) => {
+                    return Result.Err(JwtError.MissingClaim("sub".to_string()))
+                }
+                Option.Some(v) => {
+                    match v.as_str() {
+                        Option.Some(actual) => {
+                            if actual != expected_sub {
+                                return Result.Err(
+                                    JwtError.InvalidSubject(
+                                        format("expected '{}', got '{}'", expected_sub, actual),
+                                    ),
+                                )
+                            }
+                        }
+                        Option.None => return Result.Err(JwtError.InvalidPayload("'sub' must be a string".to_string())),
+                    }
+                }
+            }
+        }
+        Option.None => {}
+    }
+
+    Result.Ok(())
+}

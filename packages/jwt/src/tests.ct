@@ -1,0 +1,354 @@
+use std.net.TcpListener
+use std.thread
+
+// Package tests for `jwt` (issue #558).
+
+use crypto.ed25519_generate
+use x509.{Curve, EcPrivateKey, RsaPrivateKey}
+
+use alg.{Algorithm, JweAlg, JweEnc}
+use claims.{RegisteredClaims, Validation, decode, decode_with_jwks, encode}
+use errors.JwtError
+use jwe.{JweHeader, aes_key_unwrap, aes_key_wrap, jwe_decrypt, jwe_encrypt}
+use jwk.{Jwk, JwkSet}
+use jwks.jwks_cache_http
+use jws.{
+    JwsHeader,
+    jws_decode_header,
+    jws_sign_compact,
+    jws_sign_flattened,
+    jws_sign_json,
+    jws_verify_compact,
+    jws_verify_json,
+}
+use keys.{SigningKey, VerifyingKey}
+
+priv struct CustomClaims : Clone, Eq, Debug, Serialize, Deserialize {
+    sub: String,
+    role: String,
+    exp: i64,
+    iss: String,
+    aud: List<String>,
+}
+
+priv fn one_alg(a: Algorithm): List<Algorithm> {
+    let mut list = List<Algorithm>.new()
+    list.push(a)
+    list
+}
+
+priv fn one_jwe_alg(a: JweAlg): List<JweAlg> {
+    let mut list = List<JweAlg>.new()
+    list.push(a)
+    list
+}
+
+priv fn one_jwe_enc(e: JweEnc): List<JweEnc> {
+    let mut list = List<JweEnc>.new()
+    list.push(e)
+    list
+}
+
+test "jws_compact_hmac_all" {
+    let secret = "super-secret-key-for-hmac-testing-123456".as_bytes()
+    let sk = SigningKey.from_hmac_secret(secret)
+    let vk = VerifyingKey.from_hmac_secret(secret)
+    for alg in [Algorithm.HS256, Algorithm.HS384, Algorithm.HS512] {
+        let header = JwsHeader.jwt(alg)
+        let token = jws_sign_compact(&header, "hello carrot".as_bytes(), &sk).unwrap()
+        let verified = jws_verify_compact(token.as_str(), &vk, one_alg(alg).as_slice()).unwrap()
+        assert(verified.header.alg == alg)?
+        assert_eq(from_utf8(verified.payload.as_slice()).unwrap().as_str(), "hello carrot")?
+    }
+}
+
+test "jws_compact_asymmetric_all" {
+    // EdDSA (Ed25519)
+    let (seed, pub_bytes) = ed25519_generate()
+    let ed_sk = SigningKey.from_ed25519_seed(seed.as_slice()).unwrap()
+    let ed_vk = VerifyingKey.from_ed25519_public(pub_bytes.as_slice()).unwrap()
+    let ed_tok = jws_sign_compact(&JwsHeader.jwt(Algorithm.EdDSA), "eddsa payload".as_bytes(), &ed_sk).unwrap()
+    let ed_ok = jws_verify_compact(ed_tok.as_str(), &ed_vk, one_alg(Algorithm.EdDSA).as_slice()).unwrap()
+    assert_eq(from_utf8(ed_ok.payload.as_slice()).unwrap().as_str(), "eddsa payload")?
+
+    // ES256 (P-256)
+    let ec256 = EcPrivateKey.generate(Curve.P256)
+    let es256_sk = SigningKey.Ec(ec256.clone())
+    let es256_vk = VerifyingKey.Ec(ec256.public_key())
+    let es256_tok = jws_sign_compact(&JwsHeader.jwt(Algorithm.ES256), "es256 payload".as_bytes(), &es256_sk).unwrap()
+    let es256_ok = jws_verify_compact(es256_tok.as_str(), &es256_vk, one_alg(Algorithm.ES256).as_slice()).unwrap()
+    assert_eq(from_utf8(es256_ok.payload.as_slice()).unwrap().as_str(), "es256 payload")?
+
+    // ES384 (P-384)
+    let ec384 = EcPrivateKey.generate(Curve.P384)
+    let es384_sk = SigningKey.Ec(ec384.clone())
+    let es384_vk = VerifyingKey.Ec(ec384.public_key())
+    let es384_tok = jws_sign_compact(&JwsHeader.jwt(Algorithm.ES384), "es384 payload".as_bytes(), &es384_sk).unwrap()
+    let es384_ok = jws_verify_compact(es384_tok.as_str(), &es384_vk, one_alg(Algorithm.ES384).as_slice()).unwrap()
+    assert_eq(from_utf8(es384_ok.payload.as_slice()).unwrap().as_str(), "es384 payload")?
+
+    // RS256 and PS256 (RSA 2048)
+    let rsa = RsaPrivateKey.generate(2048).unwrap()
+    let rsa_sk = SigningKey.Rsa(rsa.clone())
+    let rsa_vk = VerifyingKey.Rsa(rsa.public_key())
+    let rs256_tok = jws_sign_compact(&JwsHeader.jwt(Algorithm.RS256), "rs256 payload".as_bytes(), &rsa_sk).unwrap()
+    let rs256_ok = jws_verify_compact(rs256_tok.as_str(), &rsa_vk, one_alg(Algorithm.RS256).as_slice()).unwrap()
+    assert_eq(from_utf8(rs256_ok.payload.as_slice()).unwrap().as_str(), "rs256 payload")?
+
+    let ps256_tok = jws_sign_compact(&JwsHeader.jwt(Algorithm.PS256), "ps256 payload".as_bytes(), &rsa_sk).unwrap()
+    let ps256_ok = jws_verify_compact(ps256_tok.as_str(), &rsa_vk, one_alg(Algorithm.PS256).as_slice()).unwrap()
+    assert_eq(from_utf8(ps256_ok.payload.as_slice()).unwrap().as_str(), "ps256 payload")?
+}
+
+test "jws_json_general_and_flattened" {
+    let sk1 = SigningKey.from_hmac_secret("key-one-secret-0123456789".as_bytes())
+    let vk1 = VerifyingKey.from_hmac_secret("key-one-secret-0123456789".as_bytes())
+    let (seed, pub_bytes) = ed25519_generate()
+    let sk2 = SigningKey.from_ed25519_seed(seed.as_slice()).unwrap()
+    let vk2 = VerifyingKey.from_ed25519_public(pub_bytes.as_slice()).unwrap()
+
+    let mut signers = List<(JwsHeader, SigningKey)>.new()
+    signers.push((JwsHeader.new(Algorithm.HS256), sk1.clone()))
+    signers.push((JwsHeader.new(Algorithm.EdDSA), sk2))
+
+    let general = jws_sign_json(&signers, "multi-signed".as_bytes()).unwrap()
+    let v1 = jws_verify_json(general.as_str(), &vk1, one_alg(Algorithm.HS256).as_slice()).unwrap()
+    assert_eq(from_utf8(v1.payload.as_slice()).unwrap().as_str(), "multi-signed")?
+    let v2 = jws_verify_json(general.as_str(), &vk2, one_alg(Algorithm.EdDSA).as_slice()).unwrap()
+    assert_eq(from_utf8(v2.payload.as_slice()).unwrap().as_str(), "multi-signed")?
+
+    let flattened = jws_sign_flattened(&JwsHeader.new(Algorithm.HS256), "flat-signed".as_bytes(), &sk1).unwrap()
+    let vf = jws_verify_json(flattened.as_str(), &vk1, one_alg(Algorithm.HS256).as_slice()).unwrap()
+    assert_eq(from_utf8(vf.payload.as_slice()).unwrap().as_str(), "flat-signed")?
+}
+
+test "alg_none_and_confusion_rejected" {
+    let secret = "hmac-secret".as_bytes()
+    let vk_hmac = VerifyingKey.from_hmac_secret(secret)
+
+    // alg: none must be rejected even with empty signature
+    let none_hdr = base64_url_encode("{{\"alg\":\"none\",\"typ\":\"JWT\"}}".as_bytes())
+    let payload = base64_url_encode("{{\"sub\":\"admin\"}}".as_bytes())
+    let none_tok = format("{}.{}.", none_hdr, payload)
+    match jws_verify_compact(none_tok.as_str(), &vk_hmac, one_alg(Algorithm.HS256).as_slice()) {
+        Result.Err(JwtError.AlgorithmMismatch(_)) => {}
+        else => assert(false)?,
+    }
+
+    // Algorithm confusion: EC public key cannot verify HS256 token
+    let ec = EcPrivateKey.generate(Curve.P256)
+    let ec_vk = VerifyingKey.Ec(ec.public_key())
+    let hs_tok = jws_sign_compact(
+        &JwsHeader.jwt(Algorithm.HS256),
+        "{{\"sub\":\"user\"}}".as_bytes(),
+        &SigningKey.from_hmac_secret(secret),
+    ).unwrap()
+    match jws_verify_compact(hs_tok.as_str(), &ec_vk, one_alg(Algorithm.HS256).as_slice()) {
+        Result.Err(JwtError.AlgorithmMismatch(_)) => {}
+        else => assert(false)?,
+    }
+
+    // Curve confusion: P-256 key cannot verify ES384
+    let ec384 = EcPrivateKey.generate(Curve.P384)
+    let es384_tok = jws_sign_compact(
+        &JwsHeader.jwt(Algorithm.ES384),
+        "{{\"sub\":\"user\"}}".as_bytes(),
+        &SigningKey.Ec(ec384),
+    ).unwrap()
+    match jws_verify_compact(es384_tok.as_str(), &ec_vk, one_alg(Algorithm.ES384).as_slice()) {
+        Result.Err(JwtError.AlgorithmMismatch(_)) => {}
+        else => assert(false)?,
+    }
+}
+
+test "jwt_claims_validation_and_custom_claims" {
+    let secret = "jwt-claims-secret-key".as_bytes()
+    let sk = SigningKey.from_hmac_secret(secret)
+    let vk = VerifyingKey.from_hmac_secret(secret)
+
+    let claims = CustomClaims {
+        sub: "user-42".to_string(),
+        role: "admin".to_string(),
+        exp: 2000,
+        iss: "https://auth.example.com".to_string(),
+        aud: List<String>.from(["api".to_string(), "web".to_string()]),
+    }
+    let token = encode(&JwsHeader.jwt(Algorithm.HS256), &claims, &sk).unwrap()
+
+    // Valid at t=1990
+    let mut val = Validation.new(Algorithm.HS256)
+    val.now = Option.Some(1990)
+    val.iss = Option.Some("https://auth.example.com".to_string())
+    val.aud = Option.Some("api".to_string())
+    val.sub = Option.Some("user-42".to_string())
+    let decoded = decode<CustomClaims>(token.as_str(), &vk, &val).unwrap()
+    assert_eq(decoded.claims.role.as_str(), "admin")?
+    assert_eq(decoded.claims.sub.as_str(), "user-42")?
+
+    // Expired at t=2000 with leeway=0
+    val.now = Option.Some(2000)
+    match decode<CustomClaims>(token.as_str(), &vk, &val) {
+        Result.Err(JwtError.Expired) => {}
+        else => assert(false)?,
+    }
+
+    // Accepted at t=2005 with leeway=10
+    val.now = Option.Some(2005)
+    val.leeway = 10
+    assert(decode<CustomClaims>(token.as_str(), &vk, &val).is_ok())?
+
+    // Wrong audience rejected
+    val.aud = Option.Some("other".to_string())
+    match decode<CustomClaims>(token.as_str(), &vk, &val) {
+        Result.Err(JwtError.InvalidAudience(_)) => {}
+        else => assert(false)?,
+    }
+
+    // nbf and iat checks with RegisteredClaims
+    let mut reg = RegisteredClaims.new()
+    reg.nbf = Option.Some(1500)
+    reg.iat = Option.Some(1400)
+    reg.exp = Option.Some(2000)
+    let reg_tok = encode(&JwsHeader.jwt(Algorithm.HS256), &reg, &sk).unwrap()
+    let mut reg_val = Validation.new(Algorithm.HS256)
+    reg_val.now = Option.Some(1450)
+    match decode<RegisteredClaims>(reg_tok.as_str(), &vk, &reg_val) {
+        Result.Err(JwtError.NotYetValid) => {}
+        else => assert(false)?,
+    }
+    reg_val.leeway = 60
+    assert(decode<RegisteredClaims>(reg_tok.as_str(), &vk, &reg_val).is_ok())?
+}
+
+test "jwk_and_jwks_roundtrip_and_thumbprint" {
+    let (seed, pub_bytes) = ed25519_generate()
+    let mut jwk = Jwk.from_ed25519_seed(seed.as_slice(), pub_bytes.as_slice()).unwrap()
+    jwk.kid = Option.Some("ed-key-1".to_string())
+    jwk.alg = Option.Some("EdDSA".to_string())
+    jwk.key_use = Option.Some("sig".to_string())
+
+    let pub_jwk = jwk.to_public()
+    assert(pub_jwk.d.is_none())?
+    assert_eq(jwk.thumbprint_sha256().unwrap(), pub_jwk.thumbprint_sha256().unwrap())?
+
+    let mut set = JwkSet.new()
+    set.keys.push(pub_jwk)
+    let set_json = set.to_json()
+    let parsed_set = JwkSet.from_json(set_json.as_str()).unwrap()
+    assert_eq(parsed_set.keys.len(), 1)?
+
+    let mut header = JwsHeader.jwt(Algorithm.EdDSA)
+    header.kid = Option.Some("ed-key-1".to_string())
+    let mut reg = RegisteredClaims.new()
+    reg.sub = Option.Some("alice".to_string())
+    let sk = jwk.to_signing_key().unwrap()
+    let tok = encode(&header, &reg, &sk).unwrap()
+    assert_eq(jws_decode_header(tok.as_str()).unwrap().kid.unwrap().as_str(), "ed-key-1")?
+
+    let val = Validation.new(Algorithm.EdDSA)
+    let decoded = decode_with_jwks<RegisteredClaims>(tok.as_str(), &parsed_set, &val).unwrap()
+    assert_eq(decoded.claims.sub.unwrap().as_str(), "alice")?
+}
+
+test "jwe_roundtrip_and_tamper" {
+    // AES Key Wrap RFC 3394 self-test
+    let kek = hex_decode("000102030405060708090A0B0C0D0E0F").unwrap()
+    let key_data = hex_decode("00112233445566778899AABBCCDDEEFF").unwrap()
+    let wrapped = aes_key_wrap(kek.as_slice(), key_data.as_slice()).unwrap()
+    assert_eq(wrapped.to_hex().as_str(), "1fa68b0a8112b447aef34bd8fb5a7b829d3e862371d2cfe5")?
+    let unwrapped = aes_key_unwrap(kek.as_slice(), wrapped.as_slice()).unwrap()
+    assert_eq(unwrapped, key_data)?
+
+    // dir + A128GCM
+    let key16 = hex_decode("000102030405060708090a0b0c0d0e0f").unwrap()
+    let h1 = JweHeader.new(JweAlg.Dir, JweEnc.A128GCM)
+    let tok1 = jwe_encrypt(&h1, "secret message".as_bytes(), key16.as_slice()).unwrap()
+    let dec1 = jwe_decrypt(
+        tok1.as_str(),
+        key16.as_slice(),
+        one_jwe_alg(JweAlg.Dir).as_slice(),
+        one_jwe_enc(JweEnc.A128GCM).as_slice(),
+    ).unwrap()
+    assert_eq(from_utf8(dec1.plaintext.as_slice()).unwrap().as_str(), "secret message")?
+
+    // A256KW + A256CBC-HS512
+    let key32 = hex_decode("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f").unwrap()
+    let h2 = JweHeader.new(JweAlg.A256KW, JweEnc.A256CBC_HS512)
+    let tok2 = jwe_encrypt(&h2, "cbc-hmac payload".as_bytes(), key32.as_slice()).unwrap()
+    let dec2 = jwe_decrypt(
+        tok2.as_str(),
+        key32.as_slice(),
+        one_jwe_alg(JweAlg.A256KW).as_slice(),
+        one_jwe_enc(JweEnc.A256CBC_HS512).as_slice(),
+    ).unwrap()
+    assert_eq(from_utf8(dec2.plaintext.as_slice()).unwrap().as_str(), "cbc-hmac payload")?
+
+    // Tampered token rejected
+    let mut bad_bytes = tok2.as_bytes().to_list()
+    let last = bad_bytes.len() - 1
+    bad_bytes[last] = if bad_bytes[last] == 65 { 66 } else { 65 }
+    let bad_tok = from_utf8(bad_bytes.as_slice()).unwrap()
+    match jwe_decrypt(
+        bad_tok.as_str(),
+        key32.as_slice(),
+        one_jwe_alg(JweAlg.A256KW).as_slice(),
+        one_jwe_enc(JweEnc.A256CBC_HS512).as_slice(),
+    ) {
+        Result.Err(JwtError.DecryptionFailed(_)) => {}
+        else => assert(false)?,
+    }
+}
+
+test "jwks_http_fetch_and_cache" {
+    let (seed, pub_bytes) = ed25519_generate()
+    let mut jwk = Jwk.from_ed25519_public(pub_bytes.as_slice()).unwrap()
+    jwk.kid = Option.Some("live-key-1".to_string())
+    let mut set = JwkSet.new()
+    set.keys.push(jwk)
+    let body = set.to_json()
+
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let body_for_server = body
+    let server = thread.spawn(|| {
+        // Serve 2 requests (initial fetch + post-TTL refresh).
+        let mut served: usize = 0
+        while served < 2 {
+            match listener.accept() {
+                Result.Ok((mut stream, _)) => {
+                    let mut req_buf = List<u8>.new()
+                    let _ = stream.read(&mut req_buf, 1024)
+                    let resp = format(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/jwk-set+json\r\nCache-Control: public, max-age=60\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body_for_server.len(),
+                        body_for_server,
+                    )
+                    let _ = stream.write_all(resp.as_bytes())
+                    served = served + 1
+                }
+                Result.Err(_) => break,
+            }
+        }
+    })
+
+    let url = format("http://127.0.0.1:{}/.well-known/jwks.json", port)
+    let mut cache = jwks_cache_http(url.as_str(), 300)
+
+    // First fetch at t=1000
+    let k1 = cache.get_key("live-key-1", Option.Some(1000)).unwrap()
+    assert_eq(k1.kid.unwrap().as_str(), "live-key-1")?
+    assert_eq(cache.fetch_count(), 1)?
+
+    // Cached hit at t=1050 (within Cache-Control max-age=60)
+    let k2 = cache.get_key("live-key-1", Option.Some(1050)).unwrap()
+    assert_eq(k2.kid.unwrap().as_str(), "live-key-1")?
+    assert_eq(cache.fetch_count(), 1)?
+
+    // Expired at t=1061 -> triggers second fetch
+    let k3 = cache.get_key("live-key-1", Option.Some(1061)).unwrap()
+    assert_eq(k3.kid.unwrap().as_str(), "live-key-1")?
+    assert_eq(cache.fetch_count(), 2)?
+
+    let _ = server.join()
+    let _ = seed
+}

@@ -519,6 +519,10 @@ jobs:
       - name: Check the checksum package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_checksum
+      # The `jwt` official package (issue #558; spec/jwt.md): JWS, JWE, JWK/JWKS, JWT claims, RFC 7520 vectors.
+      - name: Check the jwt package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_jwt
       - name: Check http2 package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_http2
@@ -1189,6 +1193,10 @@ jobs:
       - name: Check the checksum package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_checksum
+      # The `jwt` official package (issue #558; spec/jwt.md): JWS, JWE, JWK/JWKS, JWT claims, RFC 7520 vectors.
+      - name: Check the jwt package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_jwt
       - name: Check http2 package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_http2
@@ -1926,6 +1934,10 @@ jobs:
       - name: Check the checksum package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_checksum
+      # The `jwt` official package (issue #558; spec/jwt.md): JWS, JWE, JWK/JWKS, JWT claims, RFC 7520 vectors.
+      - name: Check the jwt package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_jwt
       - name: Check http2 package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_http2

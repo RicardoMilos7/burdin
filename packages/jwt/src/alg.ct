@@ -1,0 +1,228 @@
+// JWS and JWE algorithm identifiers (RFC 7518).
+
+use errors.JwtError
+
+/// A JWS signing algorithm (RFC 7518 Section 3.1).
+///
+/// `none` is intentionally not a variant: unsigned tokens are rejected by default.
+enum Algorithm : Copy, Clone, Eq, Debug {
+    /// HMAC using SHA-256.
+    HS256,
+    /// HMAC using SHA-384.
+    HS384,
+    /// HMAC using SHA-512.
+    HS512,
+    /// RSASSA-PKCS1-v1_5 using SHA-256.
+    RS256,
+    /// RSASSA-PSS using SHA-256 and MGF1 with SHA-256.
+    PS256,
+    /// ECDSA using P-256 and SHA-256.
+    ES256,
+    /// ECDSA using P-384 and SHA-384.
+    ES384,
+    /// EdDSA using Ed25519 (RFC 8037).
+    EdDSA,
+}
+
+Algorithm {
+    /// The JOSE `alg` header string for this algorithm.
+    fn name(self): str {
+        match self {
+            Algorithm.HS256 => "HS256",
+            Algorithm.HS384 => "HS384",
+            Algorithm.HS512 => "HS512",
+            Algorithm.RS256 => "RS256",
+            Algorithm.PS256 => "PS256",
+            Algorithm.ES256 => "ES256",
+            Algorithm.ES384 => "ES384",
+            Algorithm.EdDSA => "EdDSA",
+        }
+    }
+
+    /// Parses a JOSE `alg` header string.
+    ///
+    /// Returns `JwtError.AlgorithmMismatch` for `"none"` (case-insensitive) and
+    /// `JwtError.UnsupportedAlgorithm` for any other unknown algorithm name.
+    fn from_name(name: str): Result<Algorithm, JwtError> {
+        if name == "HS256" {
+            Result.Ok(Algorithm.HS256)
+        } else if name == "HS384" {
+            Result.Ok(Algorithm.HS384)
+        } else if name == "HS512" {
+            Result.Ok(Algorithm.HS512)
+        } else if name == "RS256" {
+            Result.Ok(Algorithm.RS256)
+        } else if name == "PS256" {
+            Result.Ok(Algorithm.PS256)
+        } else if name == "ES256" {
+            Result.Ok(Algorithm.ES256)
+        } else if name == "ES384" {
+            Result.Ok(Algorithm.ES384)
+        } else if name == "EdDSA" {
+            Result.Ok(Algorithm.EdDSA)
+        } else if name.to_ascii_lowercase().as_str() == "none" {
+            Result.Err(JwtError.AlgorithmMismatch("alg 'none' is rejected by default".to_string()))
+        } else {
+            Result.Err(JwtError.UnsupportedAlgorithm(name.to_string()))
+        }
+    }
+
+    /// Whether this algorithm uses a symmetric HMAC key.
+    fn is_hmac(self): bool {
+        match self {
+            Algorithm.HS256 | Algorithm.HS384 | Algorithm.HS512 => true,
+            // lint: allow(else_on_local_enum)
+            else => false,
+        }
+    }
+
+    /// Whether this algorithm uses an RSA key.
+    fn is_rsa(self): bool {
+        match self {
+            Algorithm.RS256 | Algorithm.PS256 => true,
+            // lint: allow(else_on_local_enum)
+            else => false,
+        }
+    }
+
+    /// Whether this algorithm uses an EC key.
+    fn is_ec(self): bool {
+        match self {
+            Algorithm.ES256 | Algorithm.ES384 => true,
+            // lint: allow(else_on_local_enum)
+            else => false,
+        }
+    }
+
+    /// Whether this algorithm uses an Ed25519 OKP key.
+    fn is_eddsa(self): bool {
+        match self {
+            Algorithm.EdDSA => true,
+            // lint: allow(else_on_local_enum)
+            else => false,
+        }
+    }
+}
+
+/// A JWE key management algorithm (RFC 7518 Section 4.1).
+enum JweAlg : Copy, Clone, Eq, Debug {
+    /// Direct use of a shared symmetric key as the CEK.
+    Dir,
+    /// AES Key Wrap with default initial value using 128-bit key (RFC 3394).
+    A128KW,
+    /// AES Key Wrap with default initial value using 192-bit key (RFC 3394).
+    A192KW,
+    /// AES Key Wrap with default initial value using 256-bit key (RFC 3394).
+    A256KW,
+}
+
+JweAlg {
+    /// The JOSE `alg` header string for this JWE key management algorithm.
+    fn name(self): str {
+        match self {
+            JweAlg.Dir => "dir",
+            JweAlg.A128KW => "A128KW",
+            JweAlg.A192KW => "A192KW",
+            JweAlg.A256KW => "A256KW",
+        }
+    }
+
+    /// Parses a JWE `alg` header string.
+    fn from_name(name: str): Result<JweAlg, JwtError> {
+        if name == "dir" {
+            Result.Ok(JweAlg.Dir)
+        } else if name == "A128KW" {
+            Result.Ok(JweAlg.A128KW)
+        } else if name == "A192KW" {
+            Result.Ok(JweAlg.A192KW)
+        } else if name == "A256KW" {
+            Result.Ok(JweAlg.A256KW)
+        } else {
+            Result.Err(JwtError.UnsupportedAlgorithm(name.to_string()))
+        }
+    }
+
+    /// The required key-encryption key length in bytes, or `Option.None` for `dir` (which uses the CEK length).
+    fn kek_len(self): Option<usize> {
+        match self {
+            JweAlg.Dir => Option.None,
+            JweAlg.A128KW => Option.Some(16),
+            JweAlg.A192KW => Option.Some(24),
+            JweAlg.A256KW => Option.Some(32),
+        }
+    }
+}
+
+/// A JWE content encryption algorithm (RFC 7518 Section 5.1).
+enum JweEnc : Copy, Clone, Eq, Debug {
+    /// AES GCM using 128-bit key.
+    A128GCM,
+    /// AES GCM using 192-bit key.
+    A192GCM,
+    /// AES GCM using 256-bit key.
+    A256GCM,
+    /// AES_128_CBC_HMAC_SHA_256 authenticated encryption.
+    // lint: allow(non_pascal_case)
+    A128CBC_HS256,
+    /// AES_256_CBC_HMAC_SHA_512 authenticated encryption.
+    // lint: allow(non_pascal_case)
+    A256CBC_HS512,
+}
+
+JweEnc {
+    /// The JOSE `enc` header string for this content encryption algorithm.
+    fn name(self): str {
+        match self {
+            JweEnc.A128GCM => "A128GCM",
+            JweEnc.A192GCM => "A192GCM",
+            JweEnc.A256GCM => "A256GCM",
+            JweEnc.A128CBC_HS256 => "A128CBC-HS256",
+            JweEnc.A256CBC_HS512 => "A256CBC-HS512",
+        }
+    }
+
+    /// Parses a JWE `enc` header string.
+    fn from_name(name: str): Result<JweEnc, JwtError> {
+        if name == "A128GCM" {
+            Result.Ok(JweEnc.A128GCM)
+        } else if name == "A192GCM" {
+            Result.Ok(JweEnc.A192GCM)
+        } else if name == "A256GCM" {
+            Result.Ok(JweEnc.A256GCM)
+        } else if name == "A128CBC-HS256" {
+            Result.Ok(JweEnc.A128CBC_HS256)
+        } else if name == "A256CBC-HS512" {
+            Result.Ok(JweEnc.A256CBC_HS512)
+        } else {
+            Result.Err(JwtError.UnsupportedAlgorithm(name.to_string()))
+        }
+    }
+
+    /// Content Encryption Key (CEK) length in bytes.
+    fn cek_len(self): usize {
+        match self {
+            JweEnc.A128GCM => 16,
+            JweEnc.A192GCM => 24,
+            JweEnc.A256GCM => 32,
+            JweEnc.A128CBC_HS256 => 32,
+            JweEnc.A256CBC_HS512 => 64,
+        }
+    }
+
+    /// Initialization Vector (IV) length in bytes.
+    fn iv_len(self): usize {
+        match self {
+            JweEnc.A128GCM | JweEnc.A192GCM | JweEnc.A256GCM => 12,
+            JweEnc.A128CBC_HS256 | JweEnc.A256CBC_HS512 => 16,
+        }
+    }
+
+    /// Authentication tag length in bytes.
+    fn tag_len(self): usize {
+        match self {
+            JweEnc.A128GCM | JweEnc.A192GCM | JweEnc.A256GCM => 16,
+            JweEnc.A128CBC_HS256 => 16,
+            JweEnc.A256CBC_HS512 => 32,
+        }
+    }
+}

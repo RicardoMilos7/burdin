@@ -1,0 +1,238 @@
+// Remote JWKS fetching and TTL-based caching (RFC 7517 Section 5).
+
+use std.net.TcpStream
+use std.time.SystemTime
+
+use errors.JwtError
+use jwk.{Jwk, JwkSet}
+
+/// Response from a `JwksFetcher`: the JSON body and an optional `Cache-Control` max-age in seconds.
+struct JwksResponse : Clone, Eq, Debug {
+    body: String,
+    max_age_secs: Option<u64>,
+}
+
+/// Pluggable transport for fetching a remote JWKS document.
+///
+/// Implement this interface to plug in `http.Client` (for HTTPS / custom headers) or a mock fetcher in tests.
+interface JwksFetcher {
+    fn fetch(&self, url: str): Result<JwksResponse, JwtError>
+}
+
+/// A minimal HTTP/1.1 `GET` fetcher over `std.net.TcpStream` for `http://` JWKS endpoints.
+struct HttpJwksFetcher : Copy, Clone, Eq, Debug {}
+
+HttpJwksFetcher {
+    /// Creates a new `HttpJwksFetcher`.
+    fn new(): HttpJwksFetcher {
+        HttpJwksFetcher {}
+    }
+}
+
+HttpJwksFetcher : JwksFetcher {
+    fn fetch(&self, url: str): Result<JwksResponse, JwtError> {
+        let (host, port, path) = parse_http_url(url)?
+        let addr = format("{}:{}", host, port)
+        let mut stream = match TcpStream.connect(addr.as_str()) {
+            Result.Ok(s) => s,
+            Result.Err(e) => return Result.Err(JwtError.FetchFailed(format("connect {}: {}", addr, e))),
+        }
+        let req = format(
+            "GET {} HTTP/1.1\r\nHost: {}\r\nAccept: application/jwk-set+json, application/json\r\nConnection: close\r\n\r\n",
+            path,
+            host,
+        )
+        match stream.write_all(req.as_bytes()) {
+            Result.Ok(()) => {}
+            Result.Err(e) => return Result.Err(JwtError.FetchFailed(format("write request: {}", e))),
+        }
+        let mut raw = List<u8>.new()
+        loop {
+            match stream.read(&mut raw, 4096) {
+                Result.Ok(n) => {
+                    if n == 0 {
+                        break
+                    }
+                }
+                Result.Err(e) => return Result.Err(JwtError.FetchFailed(format("read response: {}", e))),
+            }
+        }
+        let text = match from_utf8(raw.as_slice()) {
+            Result.Ok(s) => s,
+            Result.Err(_) => return Result.Err(JwtError.FetchFailed("non-UTF-8 HTTP response".to_string())),
+        }
+        parse_http_response(text.as_str())
+    }
+}
+
+/// A caching client for a remote JWKS URL.
+///
+/// Caches the fetched `JwkSet` for `Cache-Control: max-age` seconds when present, or `default_ttl_secs` otherwise.
+struct JwksCache<F> {
+    url: String,
+    fetcher: F,
+    default_ttl_secs: u64,
+    cached: Option<JwkSet>,
+    expires_at: i64,
+    fetch_count: u64,
+}
+
+JwksCache<F> where F: JwksFetcher {
+    /// Creates a new `JwksCache` with a custom `JwksFetcher` and default TTL in seconds.
+    fn with_fetcher(url: str, fetcher: F, default_ttl_secs: u64): JwksCache<F> {
+        JwksCache {
+            url: url.to_string(),
+            fetcher,
+            default_ttl_secs,
+            cached: Option.None,
+            expires_at: 0,
+            fetch_count: 0,
+        }
+    }
+
+    /// Returns the number of times the remote endpoint has been fetched.
+    fn fetch_count(&self): u64 {
+        self.fetch_count
+    }
+
+    /// Clears the cached JWK Set so the next lookup triggers a fresh fetch.
+    fn invalidate(&mut self) {
+        self.cached = Option.None
+        self.expires_at = 0
+    }
+
+    /// Returns the cached `JwkSet`, fetching or refreshing it if missing or expired at `now_secs`.
+    fn get_set(&mut self, now_secs: Option<i64>): Result<JwkSet, JwtError> {
+        let now = match now_secs {
+            Option.Some(t) => t,
+            Option.None => SystemTime.now().unix_secs(),
+        }
+        match self.cached {
+            Option.Some(set) => {
+                if now < self.expires_at {
+                    return Result.Ok(set.clone())
+                }
+            }
+            Option.None => {}
+        }
+        let resp = self.fetcher.fetch(self.url.as_str())?
+        let set = JwkSet.from_json(resp.body.as_str())?
+        let ttl = match resp.max_age_secs {
+            Option.Some(m) => m,
+            Option.None => self.default_ttl_secs,
+        }
+        self.expires_at = now + (ttl as i64)
+        self.fetch_count = self.fetch_count + 1
+        self.cached = Option.Some(set.clone())
+        Result.Ok(set)
+    }
+
+    /// Looks up a JWK by `kid`. If not found in a cached set, refreshes once in case of key rotation.
+    fn get_key(&mut self, kid: str, now_secs: Option<i64>): Result<Jwk, JwtError> {
+        let had_cache = self.cached.is_some()
+        let set = self.get_set(now_secs)?
+        match set.find_by_kid(kid) {
+            Option.Some(jwk) => Result.Ok(jwk),
+            Option.None => {
+                if had_cache {
+                    self.invalidate()
+                    let fresh = self.get_set(now_secs)?
+                    match fresh.find_by_kid(kid) {
+                        Option.Some(jwk) => return Result.Ok(jwk),
+                        Option.None => {}
+                    }
+                }
+                Result.Err(JwtError.KeyNotFound(format("no JWK with kid '{}'", kid)))
+            }
+        }
+    }
+}
+
+/// Creates a `JwksCache` backed by `HttpJwksFetcher` for an `http://` JWKS URL.
+fn jwks_cache_http(url: str, default_ttl_secs: u64): JwksCache<HttpJwksFetcher> {
+    JwksCache.with_fetcher(url, HttpJwksFetcher.new(), default_ttl_secs)
+}
+
+priv fn parse_http_url(url: str): Result<(String, u16, String), JwtError> {
+    if !url.starts_with("http://") {
+        return Result.Err(
+            JwtError.FetchFailed(
+                "HttpJwksFetcher only supports http:// URLs; use a custom JwksFetcher for https://".to_string(),
+            ),
+        )
+    }
+    let rest = url.get(7, url.len()).unwrap()
+    let (authority, path) = match rest.find_str("/") {
+        Option.Some(idx) => (rest.get(0, idx).unwrap(), rest.get(idx, rest.len()).unwrap()),
+        Option.None => (rest, "/"),
+    }
+    let (host, port) = match authority.find_str(":") {
+        Option.Some(idx) => {
+            let h = authority.get(0, idx).unwrap()
+            let p_str = authority.get(idx + 1, authority.len()).unwrap()
+            match u64.parse(p_str) {
+                Result.Ok(p) => {
+                    if p == 0 || p > 65535 {
+                        return Result.Err(JwtError.FetchFailed("invalid port in URL".to_string()))
+                    }
+                    (h, p as u16)
+                }
+                Result.Err(_) => return Result.Err(JwtError.FetchFailed("invalid port in URL".to_string())),
+            }
+        }
+        Option.None => (authority, 80 as u16),
+    }
+    if host.len() == 0 {
+        return Result.Err(JwtError.FetchFailed("empty host in URL".to_string()))
+    }
+    Result.Ok((host.to_string(), port, path.to_string()))
+}
+
+priv fn parse_http_response(raw: str): Result<JwksResponse, JwtError> {
+    let sep = match raw.find_str("\r\n\r\n") {
+        Option.Some(idx) => idx,
+        Option.None => return Result.Err(JwtError.FetchFailed("malformed HTTP response".to_string())),
+    }
+    let head = raw.get(0, sep).unwrap()
+    let body = raw.get(sep + 4, raw.len()).unwrap()
+    let mut lines = head.split("\r\n")
+    let status_line = match lines.next() {
+        Option.Some(l) => l,
+        Option.None => return Result.Err(JwtError.FetchFailed("empty HTTP status line".to_string())),
+    }
+    if !status_line.contains(" 200") {
+        return Result.Err(JwtError.FetchFailed(format("HTTP error: {}", status_line)))
+    }
+    let mut max_age: Option<u64> = Option.None
+    for line in lines {
+        let lower = line.to_ascii_lowercase()
+        if lower.starts_with("cache-control:") {
+            max_age = parse_cache_control_max_age(lower.as_str())
+        }
+    }
+    Result.Ok(JwksResponse { body: body.to_string(), max_age_secs: max_age })
+}
+
+priv fn parse_cache_control_max_age(header_lower: str): Option<u64> {
+    match header_lower.find_str("max-age=") {
+        Option.Some(idx) => {
+            let rest = header_lower.get(idx + 8, header_lower.len()).unwrap()
+            let mut digits = String.new()
+            for ch in rest.chars() {
+                if ch >= '0' && ch <= '9' {
+                    digits.push(ch)
+                } else {
+                    break
+                }
+            }
+            if digits.len() == 0 {
+                return Option.None
+            }
+            match u64.parse(digits.as_str()) {
+                Result.Ok(n) => Option.Some(n),
+                Result.Err(_) => Option.None,
+            }
+        }
+        Option.None => Option.None,
+    }
+}
