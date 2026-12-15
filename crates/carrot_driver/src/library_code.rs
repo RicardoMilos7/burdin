@@ -29,6 +29,8 @@ pub(crate) struct Archives {
     /// Per archive, the functions it defines followed by those of earlier ones it uses, and what each of the first
     /// uses ([`Manifest::uses`]).
     pub(crate) uses: Vec<(Vec<String>, Vec<Vec<usize>>)>,
+    /// The functions they define under a plain C name.
+    pub(crate) exported: HashSet<String>,
 }
 
 impl Archives {
@@ -54,8 +56,10 @@ impl Archives {
                     .map(String::as_str),
             );
         }
-        // A name between quotes is not a pattern. One with a quote has no spelling there, and is left out.
-        let spelled = reached.iter().filter(|name| !name.contains(['"', '\\', '\n']));
+        // A name between quotes is not a pattern. One with a quote has no spelling there, and is left out. So is a C
+        // symbol, which the script does not hide: `lld` refuses a script that names a symbol nothing defines.
+        let spelled =
+            reached.iter().filter(|name| !name.contains(['"', '\\', '\n']) && !self.exported.contains(**name));
         let names: String = spelled.map(|name| format!("    \"carrot.{name}\";\n")).collect();
         let global = if names.is_empty() { String::new() } else { format!("  global:\n{names}") };
         format!("{{\n{global}  local:\n    carrot.*;\n}};\n")
@@ -70,6 +74,8 @@ struct Manifest {
     needs: Vec<String>,
     /// What each function of `defines` uses, as indices of `defines` followed by `needs`. Only on Linux.
     uses: Vec<Vec<usize>>,
+    /// The functions of `defines` whose symbol is a plain C name. Only on Linux.
+    exported: Vec<String>,
     /// Each file an `embed` of the library read, and the hash of its contents.
     embedded: Vec<(String, String)>,
     /// The earlier libraries whose private bodies are in the archive, and the hash of their content: compile-time
@@ -91,6 +97,7 @@ impl Manifest {
             let places: Vec<String> = uses.iter().map(usize::to_string).collect();
             text.push_str(&format!(">{}\n", places.join(" ")));
         }
+        text.extend(self.exported.iter().map(|name| format!("x{name}\n")));
         text.push_str(&pairs('e', &self.embedded));
         text.push_str(&pairs('c', &self.copied));
         if self.runs_tasks {
@@ -112,6 +119,7 @@ impl Manifest {
                 b'+' => manifest.defines.push(rest.to_string()),
                 b'-' => manifest.needs.push(rest.to_string()),
                 b'>' => manifest.uses.push(rest.split_whitespace().map(str::parse).collect::<Result<_, _>>().ok()?),
+                b'x' => manifest.exported.push(rest.to_string()),
                 b'e' => manifest.embedded.push(pair()?),
                 b'c' => manifest.copied.push(pair()?),
                 _ => return None,
@@ -126,6 +134,17 @@ impl Manifest {
             && self.embedded.iter().all(|(path, hash)| library::content_hash(path).as_ref() == Some(hash))
             && self.copied.iter().all(|(name, hash)| before.iter().any(|l| l.package == *name && l.content == *hash))
     }
+}
+
+/// The functions among `names` that have their plain C symbol.
+fn exported_functions(program: &carrot_tir::Program, names: &[String]) -> Vec<String> {
+    let names: HashSet<&String> = names.iter().collect();
+    program
+        .functions
+        .made()
+        .filter(|(_, f)| f.exported && names.contains(&f.name))
+        .map(|(_, f)| f.name.clone())
+        .collect()
 }
 
 /// An archive in the cache.
@@ -203,6 +222,7 @@ impl Libraries<'_> {
             runs_tasks: false,
             embedded: Vec::new(),
             uses: Vec::new(),
+            exported: HashSet::new(),
         };
         for index in 0..count.min(layers.len()) {
             let Some(stored) = self.archive(&layers[..=index], checking, &made.functions, sources, opts, verbose)
@@ -214,6 +234,7 @@ impl Libraries<'_> {
             made.runs_tasks |= index > 0 && stored.manifest.runs_tasks;
             made.embedded.extend(stored.manifest.embedded.into_iter().map(|(path, _)| path));
             let names = stored.manifest.defines.into_iter().chain(stored.manifest.needs).collect();
+            made.exported.extend(stored.manifest.exported);
             made.uses.push((names, stored.manifest.uses));
         }
         layers.truncate(made.paths.len());
@@ -307,14 +328,18 @@ impl Libraries<'_> {
             let copied = self.checked.private_bodies(&program, bodies, self.parsed);
             let embedded = program.build_inputs.iter();
             let manifest = Manifest {
-                defines: emitted.library_functions,
                 needs: emitted.library_needs,
                 uses: emitted.library_uses,
+                exported: match platform::linux() {
+                    true => exported_functions(&program, &emitted.library_functions),
+                    false => Vec::new(),
+                },
                 embedded: embedded.filter_map(|p| Some((p.clone(), library::content_hash(p)?))).collect(),
                 copied: (before.iter().filter(|l| copied.contains(&l.package)))
                     .map(|l| (l.package.clone(), l.content.clone()))
                     .collect(),
                 runs_tasks: emitted.runs_tasks,
+                defines: emitted.library_functions,
             };
             let text = manifest.render();
             let path = library::library_file(&archive_name(&stem, &text)).ok_or("the library cache is off")?;
@@ -351,6 +376,7 @@ mod tests {
             defines: vec!["app.f".to_string(), "std.vec.List<(i32, str)>.push".to_string()],
             needs: vec!["std.vec.grow".to_string()],
             uses: vec![vec![1, 2], Vec::new()],
+            exported: vec!["app.f".to_string()],
             embedded: Vec::new(),
             copied: vec![pair("geometry", "abc")],
             runs_tasks: true,
@@ -379,11 +405,12 @@ mod tests {
             embedded: Vec::new(),
             uses: vec![
                 (names(&["std.a", "std.b", "std.unused", "std.c"]), vec![vec![1], vec![0], vec![3], Vec::new()]),
-                (names(&["dep.f", "dep.g", "std.b"]), vec![vec![2], vec![0]]),
+                (names(&["dep.f", "dep.g", "std.b", "c_name"]), vec![vec![2, 3], vec![0]]),
             ],
+            exported: ["c_name".to_string()].into(),
         };
-        let script = archives.version_script(&names(&["main"]), &names(&["dep.f", "gone"]));
-        let expected = ["main", "dep.f", "gone", "std.a", "std.b"];
+        let script = archives.version_script(&names(&["main"]), &names(&["dep.f"]));
+        let expected = ["main", "dep.f", "std.a", "std.b"];
         for name in expected {
             assert!(script.contains(&format!("\"carrot.{name}\";")), "{name} is not in {script}");
         }

@@ -157,10 +157,15 @@ pub(crate) fn record(
     });
 }
 
-/// The functions the objects of `emitted` define under names another object could use.
+/// The functions the objects of `emitted` define under `carrot.` names another object could use.
 pub(crate) fn own_functions(program: &carrot_tir::Program, emitted: &carrot_codegen::Emitted) -> Vec<String> {
     let owned = |i: usize| program.precompiled.as_ref().is_some_and(|p| p.owner(i).is_some());
-    emitted.compiled.iter().filter(|&&i| !owned(i)).map(|&i| program.functions[i].name.clone()).collect()
+    emitted
+        .compiled
+        .iter()
+        .filter(|&&i| !owned(i) && !program.functions[i].exported)
+        .map(|&i| program.functions[i].name.clone())
+        .collect()
 }
 
 /// The name of the copy of object `index` that the record at `path` keeps.
@@ -365,6 +370,7 @@ mod tests {
             runs_tasks: false,
             embedded: Vec::new(),
             uses: Vec::new(),
+            exported: HashSet::new(),
         }
     }
 
