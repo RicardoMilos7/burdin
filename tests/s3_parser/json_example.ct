@@ -1,0 +1,286 @@
+//@ run
+//> JSON fixtures agree
+
+use std.env
+
+// A JSON grammar built with parser combinators. Run from the repository root.
+use json
+use parser.{Input, Outcome, ParseError, Span, choice, optional, recognize, repeat, separated, sequence}
+
+fn discard<T>(outcome: Outcome<T>): Outcome<()> {
+    match outcome {
+        Outcome.Match(_, span) => Outcome.Match((), span),
+        Outcome.Failed(failure) => Outcome.Failed(failure),
+        Outcome.Incomplete(failure) => Outcome.Incomplete(failure),
+    }
+}
+
+fn whitespace_char(input: &mut Input): Outcome<()> {
+    match input.character() {
+        Outcome.Match(ch, span) => {
+            if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+                Outcome.Match((), span)
+            } else {
+                Outcome.Failed(ParseError.new(span, "JSON whitespace"))
+            }
+        }
+        other => discard(other),
+    }
+}
+
+fn whitespace(input: &mut Input): Outcome<()> {
+    discard(repeat(input, whitespace_char))
+}
+
+fn quote(input: &mut Input): Outcome<()> {
+    input.literal("\"")
+}
+
+fn string_char(input: &mut Input): Outcome<()> {
+    match input.character() {
+        Outcome.Match(ch, span) => {
+            if ch == '\\' {
+                return escape(input, span.start)
+            }
+            if ch == '"' || (ch as u32) < 32 {
+                return Outcome.Failed(ParseError.new(span, "JSON string character"))
+            }
+            Outcome.Match((), span)
+        }
+        other => discard(other),
+    }
+}
+
+fn escape(input: &mut Input, start: usize): Outcome<()> {
+    let kind = match input.character() {
+        Outcome.Match(ch, _) => ch,
+        other => return discard(other),
+    }
+    if kind == 'u' {
+        return unicode_escape(input, start)
+    }
+    if "\"\\/bfnrt".find(kind).is_some() {
+        return Outcome.Match((), Span { start, end: input.position() })
+    }
+    input.reject("JSON escape")
+}
+
+fn hex_quad(input: &mut Input): Outcome<u32> {
+    let start = input.position()
+    let mut value: u32 = 0
+    for _ in 0..4 {
+        match input.character() {
+            Outcome.Match(ch, span) => {
+                let digit = match ch.to_digit(16) {
+                    Option.Some(digit) => digit,
+                    Option.None => return Outcome.Failed(ParseError.new(span, "hex digit")),
+                }
+                value = value * 16 + digit
+            }
+            Outcome.Failed(failure) => return Outcome.Failed(failure),
+            Outcome.Incomplete(failure) => return Outcome.Incomplete(failure),
+        }
+    }
+    Outcome.Match(value, Span { start, end: input.position() })
+}
+
+fn unicode_escape(input: &mut Input, start: usize): Outcome<()> {
+    let first = match hex_quad(input) {
+        Outcome.Match(value, _) => value,
+        other => return discard(other),
+    }
+    if first >= 0xD800 && first <= 0xDBFF {
+        let pair = sequence(input, |p: &mut Input| { p.literal("\\u") }, hex_quad)
+        match pair {
+            Outcome.Match((_, second), span) => {
+                if second < 0xDC00 || second > 0xDFFF {
+                    return Outcome.Failed(ParseError.new(span, "low surrogate"))
+                }
+            }
+            other => return discard(other),
+        }
+    } else if first >= 0xDC00 && first <= 0xDFFF {
+        return input.reject("Unicode scalar or surrogate pair")
+    }
+    Outcome.Match((), Span { start, end: input.position() })
+}
+
+fn string_tail(input: &mut Input): Outcome<()> {
+    discard(sequence(input, |p: &mut Input| { repeat(p, string_char) }, quote))
+}
+
+fn string(input: &mut Input): Outcome<()> {
+    discard(sequence(input, quote, string_tail))
+}
+
+fn digit(input: &mut Input): Outcome<()> {
+    match input.character() {
+        Outcome.Match(ch, span) => {
+            if ch >= '0' && ch <= '9' {
+                Outcome.Match((), span)
+            } else {
+                Outcome.Failed(ParseError.new(span, "decimal digit"))
+            }
+        }
+        other => discard(other),
+    }
+}
+
+fn digits(input: &mut Input): Outcome<()> {
+    discard(sequence(input, digit, |p: &mut Input| { repeat(p, digit) }))
+}
+
+fn integer(input: &mut Input): Outcome<()> {
+    // The zero alternative consumes just one digit, so a leading zero leaves
+    // extra input for the enclosing array, object, or document to reject.
+    choice(input, |p: &mut Input| { p.literal("0") }, digits)
+}
+
+fn fraction(input: &mut Input): Outcome<()> {
+    discard(sequence(input, |p: &mut Input| { p.literal(".") }, digits))
+}
+
+fn exponent_sign(input: &mut Input): Outcome<()> {
+    choice(input, |p: &mut Input| { p.literal("+") }, |p: &mut Input| { p.literal("-") })
+}
+
+fn exponent_digits(input: &mut Input): Outcome<()> {
+    discard(sequence(input, |p: &mut Input| { optional(p, exponent_sign) }, digits))
+}
+
+fn exponent_marker(input: &mut Input): Outcome<()> {
+    choice(input, |p: &mut Input| { p.literal("e") }, |p: &mut Input| { p.literal("E") })
+}
+
+fn exponent(input: &mut Input): Outcome<()> {
+    discard(sequence(input, exponent_marker, exponent_digits))
+}
+
+fn number_tail(input: &mut Input): Outcome<()> {
+    discard(sequence(input, |p: &mut Input| { optional(p, fraction) }, |p: &mut Input| { optional(p, exponent) }))
+}
+
+fn unsigned_number(input: &mut Input): Outcome<()> {
+    discard(sequence(input, integer, number_tail))
+}
+
+fn number(input: &mut Input): Outcome<()> {
+    discard(sequence(input, |p: &mut Input| { optional(p, |q: &mut Input| { q.literal("-") }) }, unsigned_number))
+}
+
+fn comma(input: &mut Input): Outcome<()> {
+    discard(sequence(input, |p: &mut Input| { p.literal(",") }, whitespace))
+}
+
+fn array_items(input: &mut Input): Outcome<()> {
+    discard(sequence(input, |p: &mut Input| { separated(p, value, comma) }, |p: &mut Input| { p.literal("]") }))
+}
+
+fn array(input: &mut Input): Outcome<()> {
+    discard(
+        sequence(input, |p: &mut Input| { p.literal("[") }, |p: &mut Input| { sequence(p, whitespace, array_items) }),
+    )
+}
+
+fn member_value(input: &mut Input): Outcome<()> {
+    discard(sequence(input, |p: &mut Input| { p.literal(":") }, |p: &mut Input| { sequence(p, whitespace, value) }))
+}
+
+fn member(input: &mut Input): Outcome<()> {
+    discard(sequence(input, string, |p: &mut Input| { sequence(p, whitespace, member_value) }))
+}
+
+fn object_members(input: &mut Input): Outcome<()> {
+    discard(sequence(input, |p: &mut Input| { separated(p, member, comma) }, |p: &mut Input| { p.literal("}}") }))
+}
+
+fn object(input: &mut Input): Outcome<()> {
+    discard(
+        sequence(input, |p: &mut Input| { p.literal("{{") }, |p: &mut Input| {
+            sequence(p, whitespace, object_members)
+        }),
+    )
+}
+
+fn keyword(input: &mut Input): Outcome<()> {
+    choice(input, |p: &mut Input| { p.literal("null") }, |p: &mut Input| {
+        choice(p, |q: &mut Input| { q.literal("true") }, |q: &mut Input| { q.literal("false") })
+    })
+}
+
+fn scalar(input: &mut Input): Outcome<()> {
+    choice(input, string, |p: &mut Input| { choice(p, number, keyword) })
+}
+
+fn raw_value(input: &mut Input): Outcome<()> {
+    choice(input, object, |p: &mut Input| { choice(p, array, scalar) })
+}
+
+fn value(input: &mut Input): Outcome<()> {
+    discard(sequence(input, raw_value, whitespace))
+}
+
+fn document(input: &mut Input): Outcome<()> {
+    discard(sequence(input, whitespace, |p: &mut Input| { sequence(p, value, |q: &mut Input| { q.end() }) }))
+}
+
+struct Group : Serialize, Deserialize {
+    entries: List<bool>,
+}
+
+struct Document : Serialize, Deserialize {
+    name: String,
+    enabled: bool,
+    fallback: Option<String>,
+    limits: List<f64>,
+    labels: List<String>,
+    groups: List<Group>,
+}
+
+fn check_fixture<T: Deserialize + Serialize>(name: str, valid: bool) {
+    let root = env.get("CARROT_TESTS_DIR").unwrap_or(String.from("tests"))
+    let text = read_to_string("{root}/parser/json/{name}.json").unwrap()
+    let reference: Result<T, DeError> = json.from_str(text.as_str())
+    if reference.is_ok() != valid {
+        panic("official JSON package disagrees with fixture {name}")
+    }
+
+    if valid {
+        let value = reference.unwrap()
+        let encoded = json.to_string(&value).unwrap()
+        let mut round_trip = Input.text(encoded.as_str(), true)
+        match recognize(&mut round_trip, document) {
+            Outcome.Match(span, _) if span.end == encoded.len() => {}
+            _ => panic("could not parse re-encoded fixture {name}"),
+        }
+    }
+
+    let mut input = Input.text(text.as_str(), true)
+    match recognize(&mut input, document) {
+        Outcome.Match(span, _) => {
+            if !valid || span.start != 0 || span.end != text.len() {
+                panic("unexpected JSON match for {name} at bytes {span.start}..{span.end}")
+            }
+        }
+        Outcome.Failed(failure) => {
+            if valid {
+                panic("JSON example rejected {name} at byte {failure.span.start}: {failure.expected:?}")
+            }
+        }
+        Outcome.Incomplete(_) => panic("final JSON fixture {name} reported incomplete input"),
+    }
+}
+
+fn main() {
+    check_fixture<Document>("document", true)
+    check_fixture<Map<String, bool>>("empty-object", true)
+    check_fixture<List<bool>>("empty-array", true)
+    check_fixture<List<bool>>("trailing-comma", false)
+    check_fixture<List<f64>>("leading-zero", false)
+    check_fixture<List<String>>("unpaired-surrogate", false)
+    check_fixture<Map<String, bool>>("missing-colon", false)
+    check_fixture<List<f64>>("incomplete-exponent", false)
+    check_fixture<List<String>>("invalid-escape", false)
+    check_fixture<bool>("trailing-value", false)
+    println("JSON fixtures agree")
+}

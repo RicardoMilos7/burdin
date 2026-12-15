@@ -89,6 +89,7 @@ struct Verdict : Clone {
 }
 
 struct Opts {
+    tests_dir: String,
     carrot: String,
     release: bool,
     timeout: i64,
@@ -278,29 +279,29 @@ fn code_display(out: &ProcOut): String {
 
 fn unescape_stdin(value: str): String {
     let mut out = String.new()
-    let bytes = value.as_bytes().to_list()
+    let chars: List<char> = value.chars().collect()
     let mut i: usize = 0
-    while i < bytes.len() {
-        let b = bytes[i]
-        if b == 92 && i + 1 < bytes.len() {
-            let next = bytes[i + 1]
-            if next == 110 {
+    while i < chars.len() {
+        let ch = chars[i]
+        if ch == '\\' && i + 1 < chars.len() {
+            let next = chars[i + 1]
+            if next == 'n' {
                 out.push('\n')
                 i = i + 2
                 continue
             }
-            if next == 114 {
+            if next == 'r' {
                 out.push('\r')
                 i = i + 2
                 continue
             }
-            if next == 92 {
+            if next == '\\' {
                 out.push('\\')
                 i = i + 2
                 continue
             }
         }
-        out.push(b as char)
+        out.push(ch)
         i = i + 1
     }
     out
@@ -500,7 +501,9 @@ fn first_lines_of(text: str, limit: usize): String {
 fn run_carrot(opts: &Opts, args: &List<String>, stdin: str): ProcOut {
     let work = temp_dir()
     let work_path = work.path().to_string()
-    let envs = List<String>.from([format("CARROT_HOME={}/.carrot-home", work_path)])
+    let envs = List<String>.from(
+        [format("CARROT_HOME={}/.carrot-home", work_path), format("CARROT_TESTS_DIR={}", opts.tests_dir)],
+    )
     let mut full = List<String>.new()
     full.push(opts.carrot.clone())
     for a in args.iter() {
@@ -1477,7 +1480,13 @@ fn conformance_main(argv: &List<String>): i32 {
         cases[ci].skip = skip
         ci = ci + 1
     }
-    let opts = Opts { carrot: carrot, release: release, timeout: timeout, sanitize: sanitize }
+    let opts = Opts {
+        tests_dir: tests_dir.clone(),
+        carrot: carrot,
+        release: release,
+        timeout: timeout,
+        sanitize: sanitize,
+    }
     let mut runnable = List<usize>.new()
     let mut ri: usize = 0
     while ri < cases.len() {
@@ -1570,6 +1579,7 @@ fn run_parallel(cases: &List<Case>, runnable: &List<usize>, opts: &Opts, jobs: i
         cases: (*cases).clone(),
         runnable: (*runnable).clone(),
         opts: Opts {
+            tests_dir: opts.tests_dir.clone(),
             carrot: opts.carrot.clone(),
             release: opts.release,
             timeout: opts.timeout,
