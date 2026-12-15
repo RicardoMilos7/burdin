@@ -43,6 +43,7 @@ tests/
   s2_io/               stage 2.4: the reactor, timers, the file helper pool, `blocking` extern functions, TCP and
                        UDP sockets, name resolution, and their stress tests
   s3_bench/            stage 3: `bench` blocks, `black_box`, and `carrot bench` (spec/bench.md)
+  s3_parser/           stage 3: streaming parser combinators and byte spans (spec/parser.md)
   s3_parallel/         stage 3: parallel iteration in `std.parallel` (`spec/parallel.md`): ordered pipelines, owned and
                        borrowed sources, `par_iter_mut`, nested pipelines, stress, `Send`/`Sync` and compile-time evaluation errors,
                        a panic abort, a leak check under `carrot test`, the scaling bench, stable parallel sort, scoped OS
@@ -130,6 +131,7 @@ by `carrot_test_driver check_interpret`, and their `//~ interpret-error: <text>`
 `carrot test --interpret` run must report (`spec/test-runner.md`, IN2-IN5). The conformance runner ignores them, as
 it ignores `tests/sanitize/` and `tests/fuzz/`.
 
+The runner sets `CARROT_TESTS_DIR` to the tests directory so cases can read shared fixtures.
 Runner rules: run each test in a fresh empty temporary directory as the working directory; give standard input
 the `//@ stdin:`/`//@ stdin-eof:` bytes (an empty pipe when neither is present, so a test never waits for input);
 compare stdout after normalizing `\r\n` to `\n`; every `compile-fail` file must report all of its errors (no

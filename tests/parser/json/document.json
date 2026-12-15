@@ -1,0 +1,8 @@
+{
+  "name": "Carrot \uD83E\uDD55",
+  "enabled": true,
+  "fallback": null,
+  "limits": [0, -12.5, 6.02e+23, 1E-2],
+  "labels": ["", "café", "a\tb\nc", "\"\\\/\b\f\r"],
+  "groups": [{"entries": [false, true]}, {"entries": []}]
+}

@@ -11,6 +11,15 @@ use crate::{CompileOptions, EntryMode, package::Workspace};
 use carrot_diag::SourceMap;
 use std::path::{Path, PathBuf};
 
+/// Ordinary cache I/O failures allow an uncached build. Preserve Windows
+/// ERROR_VIRUS_INFECTED and ERROR_VIRUS_DELETED so callers stop instead of retrying.
+pub(crate) fn cache_result<T>(result: std::io::Result<T>) -> std::io::Result<Option<T>> {
+    match result {
+        Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(225 | 226)) => Err(e),
+        other => Ok(other.ok()),
+    }
+}
+
 /// The first line of every fingerprint file (TG3). A change to the format changes this line, so every older
 /// fingerprint mismatches and its artifact is built again.
 const FORMAT: &str = "carrot-artifact-v3";
@@ -101,20 +110,20 @@ impl Plan {
 
     /// Whether the cached executable was built from exactly this plan's inputs and is still intact (TG3, TG7): the
     /// fingerprint file holds this body and an `artifact` line with the executable's SHA-256.
-    pub(crate) fn is_fresh(&self) -> bool {
+    pub(crate) fn is_fresh(&self) -> std::io::Result<bool> {
         let Ok(text) = std::fs::read_to_string(self.fingerprint_path()) else {
-            return false;
+            return Ok(false);
         };
         let Some(rest) = text.strip_prefix(self.body.as_str()) else {
-            return false;
+            return Ok(false);
         };
         let Some(recorded) = rest.strip_prefix("artifact ").and_then(|hash| hash.strip_suffix('\n')) else {
-            return false;
+            return Ok(false);
         };
-        match std::fs::read(&self.exe) {
-            Ok(bytes) => recorded == carrot_sha256::hex(&bytes),
-            Err(_) => false,
-        }
+        Ok(match cache_result(std::fs::read(&self.exe))? {
+            Some(bytes) => recorded == carrot_sha256::hex(&bytes),
+            None => false,
+        })
     }
 
     /// Where the linker writes a build before it is published (TG5), in the cache directory, which is created here. The
@@ -125,7 +134,7 @@ impl Plan {
     }
 
     /// Publishes the staged executable as the cached one and records its fingerprint (TG5). The old fingerprint goes
-    /// first, so it never vouches for the new executable. An error means the staged file was not moved: the caller
+    /// first, so it never vouches for the new executable. An ordinary rename failure means the caller
     /// uses it directly. A fingerprint that cannot be written is not an error; the next build simply links again.
     pub(crate) fn publish(&self, staged: &Path) -> std::io::Result<()> {
         let _ = std::fs::remove_file(self.fingerprint_path());
@@ -135,7 +144,7 @@ impl Plan {
         } else {
             let _ = std::fs::write(self.warnings_path(), &self.warnings);
         }
-        let Ok(bytes) = std::fs::read(&self.exe) else {
+        let Some(bytes) = cache_result(std::fs::read(&self.exe))? else {
             return Ok(());
         };
         let text = format!("{}artifact {}\n", self.body, carrot_sha256::hex(&bytes));
@@ -164,10 +173,14 @@ pub(crate) struct FastHit {
 }
 
 /// Checks whether a cacheable `build` or `run` of a package directory is already fresh before running the front end
-/// (`spec/target.md`, TG4). Returns `Some(FastHit)` only when every input recorded in `<name>.fingerprint` —
+/// (`spec/target.md`, TG4). Returns `Some(Ok(hit))` only when every input recorded in `<name>.fingerprint` —
 /// compiler identity, settings, options, features, manifests, `src/` directory listings, source files, build inputs,
 /// Rust libraries, warnings, and the cached executable — matches the current invocation and disk state.
-pub(crate) fn try_fast_hit_bin(target: &Path, options: &CompileOptions, bin: Option<&str>) -> Option<FastHit> {
+pub(crate) fn try_fast_hit_bin(
+    target: &Path,
+    options: &CompileOptions,
+    bin: Option<&str>,
+) -> Option<Result<FastHit, (PathBuf, std::io::Error)>> {
     if !target.is_dir()
         || !target.join("carrot.toml").is_file()
         || carrot_tir::target::is_cross()
@@ -316,11 +329,14 @@ pub(crate) fn try_fast_hit_bin(target: &Path, options: &CompileOptions, bin: Opt
         }
     }
     let recorded = artifact_hash?;
-    let exe_bytes = std::fs::read(&exe_path).ok()?;
+    let exe_bytes = match cache_result(std::fs::read(&exe_path)) {
+        Ok(bytes) => bytes?,
+        Err(error) => return Some(Err((exe_path, error))),
+    };
     if carrot_sha256::hex(&exe_bytes) != recorded {
         return None;
     }
-    Some(FastHit { cached_exe: exe_path, stem, warnings })
+    Some(Ok(FastHit { cached_exe: exe_path, stem, warnings }))
 }
 
 fn resolve_rel(package_dir: &Path, rel: &str) -> PathBuf {
@@ -520,15 +536,27 @@ mod tests {
     fn publishing_moves_the_staged_program_and_records_it() {
         let scratch = Scratch::new("publish");
         let plan = Plan::new(scratch.0.join("bin"), "app", "compiler x\n".to_string());
-        assert!(!plan.is_fresh(), "nothing is cached before the first build");
+        assert!(!plan.is_fresh().unwrap(), "nothing is cached before the first build");
         let staged = plan.staging().expect("the cache directory is created");
         std::fs::write(&staged, b"program bytes").unwrap();
         plan.publish(&staged).expect("the staged program moves into place");
         assert!(!staged.exists(), "publishing moves the staged file, it does not copy it");
         assert!(plan.exe.is_file());
-        assert!(plan.is_fresh(), "the fingerprint describes the executable it was written with");
+        assert!(plan.is_fresh().unwrap(), "the fingerprint describes the executable it was written with");
         let recorded = std::fs::read_to_string(plan.fingerprint_path()).unwrap();
         assert_eq!(recorded, format!("compiler x\nartifact {}\n", carrot_sha256::hex(b"program bytes")));
+    }
+
+    #[test]
+    fn windows_virus_errors_stop_cache_fallback() {
+        for code in [225, 226] {
+            let error = std::io::Error::from_raw_os_error(code);
+            assert_eq!(cache_result::<()>(Err(error)).is_err(), cfg!(windows));
+        }
+        for code in [2, 5, 32] {
+            assert!(cache_result::<()>(Err(std::io::Error::from_raw_os_error(code))).unwrap().is_none());
+        }
+        assert_eq!(cache_result(Ok(42)).unwrap(), Some(42));
     }
 
     #[test]
@@ -540,15 +568,15 @@ mod tests {
         plan.publish(&staged).unwrap();
 
         std::fs::write(&plan.exe, b"truncated").unwrap();
-        assert!(!plan.is_fresh(), "an executable whose hash changed must be built again");
+        assert!(!plan.is_fresh().unwrap(), "an executable whose hash changed must be built again");
         std::fs::write(&plan.exe, b"program bytes").unwrap();
-        assert!(plan.is_fresh(), "restoring the bytes restores the hit");
+        assert!(plan.is_fresh().unwrap(), "restoring the bytes restores the hit");
 
         let other_inputs = Plan::new(scratch.0.join("bin"), "app", "compiler y\n".to_string());
-        assert!(!other_inputs.is_fresh(), "a different body is a different build");
+        assert!(!other_inputs.is_fresh().unwrap(), "a different body is a different build");
 
         std::fs::remove_file(plan.fingerprint_path()).unwrap();
-        assert!(!plan.is_fresh(), "an executable without its fingerprint is not trusted");
+        assert!(!plan.is_fresh().unwrap(), "an executable without its fingerprint is not trusted");
     }
 
     #[test]
@@ -557,6 +585,6 @@ mod tests {
         let plan = Plan::new(scratch.0.join("bin"), "app", "compiler x\n".to_string());
         assert!(plan.publish(&scratch.0.join("never-staged")).is_err());
         assert!(!plan.fingerprint_path().exists(), "no fingerprint is written for a program that was not moved");
-        assert!(!plan.is_fresh());
+        assert!(!plan.is_fresh().unwrap());
     }
 }

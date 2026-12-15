@@ -95,7 +95,9 @@ cache directory, which is created then. Then:
 1. If the link fails, the staging file is removed, the cache is left as it was, and the build fails as a link failure
    does (exit status 2). Nothing is published for a failed link.
 2. Otherwise the old fingerprint is removed first, so it never vouches for the new executable.
-3. The staging file is renamed over the executable.
+3. The staging file is renamed over the executable. If Windows reports a virus block or removal (225 or 226)
+   while checking or publishing the executable, the build stops with status 2. It must not retry by linking again
+   or copying the staging file. Tested by `windows_virus_errors_stop_cache_fallback`.
 4. The new fingerprint is written under a temporary name and renamed into place. A failure here is not an error: the
    next build links again.
 

@@ -1,0 +1,163 @@
+//@ run
+
+use std.env
+
+use math.approx_eq
+use parser.{Infix, Input, Outcome, PrattGrammar, Span, pratt}
+
+struct Arithmetic {}
+
+enum Operator {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Power,
+}
+
+fn skip_space(input: &mut Input) {
+    loop {
+        let start = input.position()
+        match input.character() {
+            Outcome.Match(ch, _) if ch.is_ascii_whitespace() => {}
+            _ => {
+                input.restore(start)
+                return
+            }
+        }
+    }
+}
+
+fn number(input: &mut Input): Outcome<f64> {
+    let start = input.position()
+    let mut text = String.new()
+    let mut decimal = false
+    loop {
+        let at = input.position()
+        match input.character() {
+            Outcome.Match(ch, _) if ch.is_ascii_digit() => text.push(ch),
+            Outcome.Match('.', _) if !decimal => {
+                text.push('.')
+                decimal = true
+            }
+            Outcome.Incomplete(issue) => return Outcome.Incomplete(issue),
+            _ => {
+                input.restore(at)
+                break
+            }
+        }
+    }
+    match f64.parse(text) {
+        Result.Ok(value) => Outcome.Match(value, Span { start, end: input.position() }),
+        Result.Err(_) => {
+            input.restore(start)
+            input.reject("number")
+        }
+    }
+}
+
+Arithmetic : PrattGrammar<f64, Operator> {
+    fn atom(&self, input: &mut Input): Outcome<f64> {
+        skip_space(&mut *input)
+        let start = input.position()
+        match input.character() {
+            Outcome.Match('-', _) => match pratt<f64, Operator, Arithmetic>(&mut *input, self, 30) {
+                Outcome.Match(value, span) => Outcome.Match(-value, Span { start, end: span.end }),
+                Outcome.Failed(issue) => Outcome.Failed(issue),
+                Outcome.Incomplete(issue) => Outcome.Incomplete(issue),
+            }
+            Outcome.Match('(', _) => {
+                let value = match pratt<f64, Operator, Arithmetic>(&mut *input, self, 0) {
+                    Outcome.Match(value, _) => value,
+                    Outcome.Failed(issue) => return Outcome.Failed(issue),
+                    Outcome.Incomplete(issue) => return Outcome.Incomplete(issue),
+                }
+                skip_space(&mut *input)
+                match input.literal(")") {
+                    Outcome.Match(_, span) => Outcome.Match(value, Span { start, end: span.end }),
+                    Outcome.Failed(issue) => Outcome.Failed(issue),
+                    Outcome.Incomplete(issue) => Outcome.Incomplete(issue),
+                }
+            }
+            Outcome.Incomplete(issue) => Outcome.Incomplete(issue),
+            _ => {
+                input.restore(start)
+                number(&mut *input)
+            }
+        }
+    }
+
+    fn infix(&self, input: &mut Input): Outcome<Infix<Operator>> {
+        skip_space(&mut *input)
+        match input.character() {
+            Outcome.Match('+', span) => Outcome.Match(Infix { operator: Operator.Add, left: 10, right: 11 }, span),
+            Outcome.Match('-', span) => Outcome.Match(Infix { operator: Operator.Subtract, left: 10, right: 11 }, span),
+            Outcome.Match('*', span) => Outcome.Match(Infix { operator: Operator.Multiply, left: 20, right: 21 }, span),
+            Outcome.Match('/', span) => Outcome.Match(Infix { operator: Operator.Divide, left: 20, right: 21 }, span),
+            Outcome.Match('^', span) => Outcome.Match(Infix { operator: Operator.Power, left: 30, right: 30 }, span),
+            Outcome.Incomplete(issue) => Outcome.Incomplete(issue),
+            _ => input.reject("infix operator"),
+        }
+    }
+
+    fn combine(&self, operator: Operator, lhs: f64, rhs: f64): f64 {
+        match operator {
+            Operator.Add => lhs + rhs,
+            Operator.Subtract => lhs - rhs,
+            Operator.Multiply => lhs * rhs,
+            Operator.Divide => lhs / rhs,
+            Operator.Power => lhs.powf(rhs),
+        }
+    }
+}
+
+fn main(): Result<()> {
+    let root = env.get("CARROT_TESTS_DIR").unwrap_or(String.from("tests"))
+    let fixture = io.read_to_string("{root}/parser/arithmetic.txt")?
+    let grammar = Arithmetic {}
+    for row in fixture.lines() {
+        let mut columns = row.split("|")
+        let source = columns.next().unwrap()
+        let want = columns.next().unwrap()
+        let mut input = Input.text(source, true)
+        match pratt<f64, Operator, Arithmetic>(&mut input, &grammar, 0) {
+            Outcome.Failed(issue) => {
+                if want != "error" || input.position() != 0 {
+                    panic("unexpected parse failure for {source}: {issue:?}")
+                }
+            }
+            Outcome.Match(value, span) => {
+                if span.start != 0 || span.end != input.position() || want == "error" {
+                    panic("unexpected match for {source}: {span:?}")
+                }
+                skip_space(&mut input)
+                match input.end() {
+                    Outcome.Failed(_) if want == "trailing" => {}
+                    Outcome.Match(_, _) if want != "trailing" => {
+                        let expected_value = f64.parse(want).unwrap()
+                        if !approx_eq(value, expected_value, 1e-12, 1e-12) {
+                            panic("{source} evaluated to {value}, expected {expected_value}")
+                        }
+                    }
+                    _ => panic("unexpected end-of-input result for {source}"),
+                }
+            }
+            Outcome.Incomplete(_) => panic("incomplete expression with finalized input: {source}"),
+        }
+    }
+
+    let mut streaming = Input.text("2^", false)
+    match pratt<f64, Operator, Arithmetic>(&mut streaming, &grammar, 0) {
+        Outcome.Incomplete(_) if streaming.position() == 0 => {}
+        _ => panic("expected incomplete expression and a restored cursor"),
+    }
+    if !streaming.append_text("3") {
+        panic("could not append the exponent")
+    }
+    streaming.finish()
+    match pratt<f64, Operator, Arithmetic>(&mut streaming, &grammar, 0) {
+        Outcome.Match(value, span) if value == 8.0 && span.start == 0 && span.end == 3 => {}
+        _ => panic("expected expression after appending the exponent"),
+    }
+    Result.Ok(())
+}
