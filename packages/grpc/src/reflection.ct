@@ -1,0 +1,309 @@
+// Standard `grpc.reflection.v1.ServerReflection` service (`ServerReflectionInfo`).
+
+use channel.Response
+
+use protobuf.{Decoder, Encoder, WireType}
+
+use server.{GrpcHandler, GrpcServer, ServerContext}
+use status.Status
+
+const REFLECTION_SERVICE_NAME: str = "grpc.reflection.v1.ServerReflection"
+const REFLECTION_INFO_PATH: str = "/grpc.reflection.v1.ServerReflection/ServerReflectionInfo"
+
+/// A simplified `ServerReflectionRequest` supporting `file_by_filename` (field 3),
+/// `file_containing_symbol` (field 4), and `list_services` (field 7).
+enum ReflectionRequest : Clone, Eq, Debug {
+    FileByFilename(String),
+    FileContainingSymbol(String),
+    ListServices(String),
+}
+
+ReflectionRequest {
+    fn encode(&self): List<u8> {
+        let mut enc = Encoder.new()
+        match (*self).clone() {
+            ReflectionRequest.FileByFilename(f) => {
+                enc.write_tag(3, WireType.LengthDelimited)
+                enc.write_string(f.as_str())
+            }
+            ReflectionRequest.FileContainingSymbol(s) => {
+                enc.write_tag(4, WireType.LengthDelimited)
+                enc.write_string(s.as_str())
+            }
+            ReflectionRequest.ListServices(q) => {
+                enc.write_tag(7, WireType.LengthDelimited)
+                enc.write_string(q.as_str())
+            }
+        }
+        enc.finish()
+    }
+
+    fn decode(data: [u8]): Result<ReflectionRequest, Status> {
+        let mut dec = Decoder.new(data)
+        while !dec.is_eof() {
+            let tag = match dec.read_tag() {
+                Result.Ok(Option.Some(t)) => t,
+                Result.Ok(Option.None) => break,
+                Result.Err(e) => return Result.Err(Status.invalid_argument(format("reflection tag: {e:?}").as_str())),
+            }
+            if tag.field_number == 3 && tag.wire_type == WireType.LengthDelimited {
+                let s = match dec.read_string() {
+                    Result.Ok(v) => v,
+                    Result.Err(e) => return Result.Err(
+                        Status.invalid_argument(format("reflection field 3: {e:?}").as_str()),
+                    ),
+                }
+                return Result.Ok(ReflectionRequest.FileByFilename(s))
+            } else if tag.field_number == 4 && tag.wire_type == WireType.LengthDelimited {
+                let s = match dec.read_string() {
+                    Result.Ok(v) => v,
+                    Result.Err(e) => return Result.Err(
+                        Status.invalid_argument(format("reflection field 4: {e:?}").as_str()),
+                    ),
+                }
+                return Result.Ok(ReflectionRequest.FileContainingSymbol(s))
+            } else if tag.field_number == 7 && tag.wire_type == WireType.LengthDelimited {
+                let s = match dec.read_string() {
+                    Result.Ok(v) => v,
+                    Result.Err(e) => return Result.Err(
+                        Status.invalid_argument(format("reflection field 7: {e:?}").as_str()),
+                    ),
+                }
+                return Result.Ok(ReflectionRequest.ListServices(s))
+            } else {
+                let _ = dec.skip_field(tag.field_number, tag.wire_type)
+            }
+        }
+        Result.Ok(ReflectionRequest.ListServices(String.new()))
+    }
+}
+
+/// A `ServerReflectionResponse` carrying either `file_descriptor_response` (field 4),
+/// `list_services_response` (field 6), or `error_response` (field 7).
+enum ReflectionResponse : Clone, Eq, Debug {
+    FileDescriptors(List<List<u8>>),
+    ListServices(List<String>),
+    Error { code: i32, message: String },
+}
+
+ReflectionResponse {
+    fn encode(&self): List<u8> {
+        let mut enc = Encoder.new()
+        match (*self).clone() {
+            ReflectionResponse.FileDescriptors(files) => {
+                let mut sub = Encoder.new()
+                let mut i: usize = 0
+                while i < files.len() {
+                    sub.write_tag(1, WireType.LengthDelimited)
+                    sub.write_bytes(files[i].as_slice())
+                    i = i + 1
+                }
+                let raw = sub.finish()
+                enc.write_tag(4, WireType.LengthDelimited)
+                enc.write_bytes(raw.as_slice())
+            }
+            ReflectionResponse.ListServices(services) => {
+                let mut sub = Encoder.new()
+                let mut i: usize = 0
+                while i < services.len() {
+                    let mut svc_enc = Encoder.new()
+                    svc_enc.write_tag(1, WireType.LengthDelimited)
+                    svc_enc.write_string(services[i].as_str())
+                    let svc_raw = svc_enc.finish()
+                    sub.write_tag(1, WireType.LengthDelimited)
+                    sub.write_bytes(svc_raw.as_slice())
+                    i = i + 1
+                }
+                let raw = sub.finish()
+                enc.write_tag(6, WireType.LengthDelimited)
+                enc.write_bytes(raw.as_slice())
+            }
+            ReflectionResponse.Error { code, message } => {
+                let mut sub = Encoder.new()
+                sub.write_tag(1, WireType.Varint)
+                sub.write_varint_u64(code as u64)
+                if message.len() > 0 {
+                    sub.write_tag(2, WireType.LengthDelimited)
+                    sub.write_string(message.as_str())
+                }
+                let raw = sub.finish()
+                enc.write_tag(7, WireType.LengthDelimited)
+                enc.write_bytes(raw.as_slice())
+            }
+        }
+        enc.finish()
+    }
+
+    fn decode(data: [u8]): Result<ReflectionResponse, Status> {
+        let mut dec = Decoder.new(data)
+        while !dec.is_eof() {
+            let tag = match dec.read_tag() {
+                Result.Ok(Option.Some(t)) => t,
+                Result.Ok(Option.None) => break,
+                Result.Err(e) => return Result.Err(Status.internal(format("reflection resp tag: {e:?}").as_str())),
+            }
+            if tag.field_number == 4 && tag.wire_type == WireType.LengthDelimited {
+                let raw = match dec.read_bytes() {
+                    Result.Ok(b) => b,
+                    Result.Err(e) => return Result.Err(Status.internal(format("reflection fd: {e:?}").as_str())),
+                }
+                let mut sub = Decoder.new(raw.as_slice())
+                let mut files = List<List<u8>>.new()
+                while !sub.is_eof() {
+                    let st = match sub.read_tag() {
+                        Result.Ok(Option.Some(t)) => t,
+                        _ => break,
+                    }
+                    if st.field_number == 1 && st.wire_type == WireType.LengthDelimited {
+                        match sub.read_bytes() {
+                            Result.Ok(b) => files.push(b),
+                            Result.Err(_) => {}
+                        }
+                    } else {
+                        let _ = sub.skip_field(st.field_number, st.wire_type)
+                    }
+                }
+                return Result.Ok(ReflectionResponse.FileDescriptors(files))
+            } else if tag.field_number == 6 && tag.wire_type == WireType.LengthDelimited {
+                let raw = match dec.read_bytes() {
+                    Result.Ok(b) => b,
+                    Result.Err(e) => return Result.Err(Status.internal(format("reflection list: {e:?}").as_str())),
+                }
+                let mut sub = Decoder.new(raw.as_slice())
+                let mut services = List<String>.new()
+                while !sub.is_eof() {
+                    let st = match sub.read_tag() {
+                        Result.Ok(Option.Some(t)) => t,
+                        _ => break,
+                    }
+                    if st.field_number == 1 && st.wire_type == WireType.LengthDelimited {
+                        match sub.read_bytes() {
+                            Result.Ok(svc_raw) => {
+                                let mut sdec = Decoder.new(svc_raw.as_slice())
+                                while !sdec.is_eof() {
+                                    let sst = match sdec.read_tag() {
+                                        Result.Ok(Option.Some(t)) => t,
+                                        _ => break,
+                                    }
+                                    if sst.field_number == 1 && sst.wire_type == WireType.LengthDelimited {
+                                        match sdec.read_string() {
+                                            Result.Ok(name) => services.push(name),
+                                            Result.Err(_) => {}
+                                        }
+                                    } else {
+                                        let _ = sdec.skip_field(sst.field_number, sst.wire_type)
+                                    }
+                                }
+                            }
+                            Result.Err(_) => {}
+                        }
+                    } else {
+                        let _ = sub.skip_field(st.field_number, st.wire_type)
+                    }
+                }
+                return Result.Ok(ReflectionResponse.ListServices(services))
+            } else if tag.field_number == 7 && tag.wire_type == WireType.LengthDelimited {
+                let raw = match dec.read_bytes() {
+                    Result.Ok(b) => b,
+                    Result.Err(e) => return Result.Err(Status.internal(format("reflection err: {e:?}").as_str())),
+                }
+                let mut sub = Decoder.new(raw.as_slice())
+                let mut code: i32 = 0
+                let mut message = String.new()
+                while !sub.is_eof() {
+                    let st = match sub.read_tag() {
+                        Result.Ok(Option.Some(t)) => t,
+                        _ => break,
+                    }
+                    if st.field_number == 1 && st.wire_type == WireType.Varint {
+                        match sub.read_varint_u64() {
+                            Result.Ok(c) => { code = c as i32 }
+                            Result.Err(_) => {}
+                        }
+                    } else if st.field_number == 2 && st.wire_type == WireType.LengthDelimited {
+                        match sub.read_string() {
+                            Result.Ok(m) => { message = m }
+                            Result.Err(_) => {}
+                        }
+                    } else {
+                        let _ = sub.skip_field(st.field_number, st.wire_type)
+                    }
+                }
+                return Result.Ok(ReflectionResponse.Error { code, message })
+            } else {
+                let _ = dec.skip_field(tag.field_number, tag.wire_type)
+            }
+        }
+        Result.Ok(ReflectionResponse.ListServices(List<String>.new()))
+    }
+}
+
+/// In-memory gRPC server reflection registry.
+struct ReflectionService : Clone {
+    services: List<String>,
+    files: Map<String, List<u8>>,
+    symbol_to_file: Map<String, String>,
+}
+
+ReflectionService {
+    fn new(): ReflectionService {
+        ReflectionService {
+            services: List<String>.new(),
+            files: Map<String, List<u8>>.new(),
+            symbol_to_file: Map<String, String>.new(),
+        }
+    }
+
+    fn register_service(&mut self, service_name: str, filename: str, descriptor_bytes: List<u8>) {
+        self.services.push(service_name.to_string())
+        self.files.insert(filename.to_string(), descriptor_bytes)
+        self.symbol_to_file.insert(service_name.to_string(), filename.to_string())
+    }
+
+    fn handle_request(&self, req: &ReflectionRequest): ReflectionResponse {
+        match (*req).clone() {
+            ReflectionRequest.ListServices(_) => ReflectionResponse.ListServices(self.services.clone()),
+            ReflectionRequest.FileByFilename(name) => match self.files.get(&name) {
+                Option.Some(b) => {
+                    let mut out = List<List<u8>>.new()
+                    out.push((*b).clone())
+                    ReflectionResponse.FileDescriptors(out)
+                }
+                Option.None => ReflectionResponse.Error { code: 5, message: format("file not found: {name}") },
+            }
+            ReflectionRequest.FileContainingSymbol(sym) => match self.symbol_to_file.get(&sym) {
+                Option.Some(fname) => match self.files.get(fname) {
+                    Option.Some(b) => {
+                        let mut out = List<List<u8>>.new()
+                        out.push((*b).clone())
+                        ReflectionResponse.FileDescriptors(out)
+                    }
+                    Option.None => ReflectionResponse.Error { code: 5, message: format("symbol not found: {sym}") },
+                }
+                Option.None => ReflectionResponse.Error { code: 5, message: format("symbol not found: {sym}") },
+            }
+        }
+    }
+
+    fn register_on(&self, server: &mut GrpcServer) {
+        server.route(REFLECTION_INFO_PATH, ReflectionHandler { svc: (*self).clone() })
+    }
+}
+
+priv struct ReflectionHandler {
+    svc: ReflectionService,
+}
+
+ReflectionHandler : GrpcHandler {
+    fn handle(&self, _ctx: &ServerContext, requests: &List<List<u8>>): Result<Response<List<List<u8>>>, Status> {
+        let mut out = List<List<u8>>.new()
+        let mut i: usize = 0
+        while i < requests.len() {
+            let req = ReflectionRequest.decode(requests[i].as_slice())?
+            let resp = self.svc.handle_request(&req)
+            out.push(resp.encode())
+            i = i + 1
+        }
+        Result.Ok(Response.new(out))
+    }
+}

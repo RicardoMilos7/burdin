@@ -1,0 +1,131 @@
+// gRPC Length-Prefixed-Message (LPM) framing and compression (`identity`, `gzip`).
+
+use compress.gzip
+
+use status.{Status, StatusCode}
+
+/// Default maximum gRPC message size (4 MiB).
+const DEFAULT_MAX_MESSAGE_SIZE: usize = 4 * 1024 * 1024
+
+/// Supported gRPC message compression encodings.
+enum Compression : Copy, Clone, Eq, Debug {
+    Identity,
+    Gzip,
+}
+
+Compression {
+    fn as_header_value(&self): str {
+        match *self {
+            Compression.Identity => "identity",
+            Compression.Gzip => "gzip",
+        }
+    }
+
+    fn from_header_value(s: str): Result<Compression, Status> {
+        if s == "identity" || s == "" {
+            Result.Ok(Compression.Identity)
+        } else if s == "gzip" {
+            Result.Ok(Compression.Gzip)
+        } else {
+            Result.Err(Status.new(StatusCode.Unimplemented, format("unsupported grpc-encoding: {s}").as_str()))
+        }
+    }
+}
+
+/// Encodes a single gRPC Length-Prefixed-Message:
+/// `[compressed_flag: u8][length: u32 big-endian][payload: bytes]`.
+fn encode_lpm(payload: [u8], compression: Compression): Result<List<u8>, Status> {
+    let (flag, body): (u8, List<u8>) = match compression {
+        Compression.Identity => {
+            let mut copy = List<u8>.with_capacity(payload.len())
+            let mut i: usize = 0
+            while i < payload.len() {
+                copy.push(payload[i])
+                i = i + 1
+            }
+            (0, copy)
+        }
+        Compression.Gzip => (1, gzip.compress(payload)),
+    }
+    let len = body.len() as u32
+    let mut out = List<u8>.with_capacity(5 + body.len())
+    out.push(flag)
+    out.push(((len >> 24) & 0xFF) as u8)
+    out.push(((len >> 16) & 0xFF) as u8)
+    out.push(((len >> 8) & 0xFF) as u8)
+    out.push((len & 0xFF) as u8)
+    let mut i: usize = 0
+    while i < body.len() {
+        out.push(body[i])
+        i = i + 1
+    }
+    Result.Ok(out)
+}
+
+/// Decodes all Length-Prefixed-Messages from `data`, enforcing `max_message_size`.
+fn decode_lpms(
+    data: [u8],
+    compression: Compression,
+    max_message_size: usize,
+): Result<List<List<u8>>, Status> {
+    let mut messages = List<List<u8>>.new()
+    let mut pos: usize = 0
+    while pos < data.len() {
+        if pos + 5 > data.len() {
+            return Result.Err(Status.internal("truncated gRPC LPM header"))
+        }
+        let flag = data[pos]
+        if flag != 0 && flag != 1 {
+            return Result.Err(Status.internal(format("invalid gRPC LPM compressed flag: {flag}").as_str()))
+        }
+        let b1 = (data[pos + 1] as usize) << 24
+        let b2 = (data[pos + 2] as usize) << 16
+        let b3 = (data[pos + 3] as usize) << 8
+        let b4 = data[pos + 4] as usize
+        let msg_len: usize = b1 | b2 | b3 | b4
+        pos = pos + 5
+        if msg_len > max_message_size {
+            return Result.Err(
+                Status.resource_exhausted(
+                    format("gRPC message size {msg_len} exceeds limit {max_message_size}").as_str(),
+                ),
+            )
+        }
+        if pos + msg_len > data.len() {
+            return Result.Err(Status.internal("truncated gRPC LPM payload"))
+        }
+        let mut slice = List<u8>.with_capacity(msg_len)
+        let mut i: usize = 0
+        while i < msg_len {
+            slice.push(data[pos + i])
+            i = i + 1
+        }
+        pos = pos + msg_len
+        if flag == 1 {
+            match compression {
+                Compression.Identity => {
+                    return Result.Err(Status.internal("received compressed gRPC message with identity encoding"))
+                }
+                Compression.Gzip => {
+                    let decompressed = match gzip.decompress(slice.as_slice()) {
+                        Result.Ok(d) => d,
+                        Result.Err(e) => {
+                            return Result.Err(Status.internal(format("gzip decompress failed: {e}").as_str()))
+                        }
+                    }
+                    if decompressed.len() > max_message_size {
+                        return Result.Err(
+                            Status.resource_exhausted(
+                                format("decompressed gRPC message exceeds limit {max_message_size}").as_str(),
+                            ),
+                        )
+                    }
+                    messages.push(decompressed)
+                }
+            }
+        } else {
+            messages.push(slice)
+        }
+    }
+    Result.Ok(messages)
+}

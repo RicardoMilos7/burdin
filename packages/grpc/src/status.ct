@@ -1,0 +1,294 @@
+use std.encoding.{base64_decode, base64_encode}
+
+// gRPC status codes and rich error details (`google.rpc.Status` wire format).
+
+use protobuf.{Decoder, Encoder, WireType}
+
+/// Standard gRPC status codes (0..=16).
+enum StatusCode : Copy, Clone, Eq, Debug {
+    Ok,
+    Cancelled,
+    Unknown,
+    InvalidArgument,
+    DeadlineExceeded,
+    NotFound,
+    AlreadyExists,
+    PermissionDenied,
+    ResourceExhausted,
+    FailedPrecondition,
+    Aborted,
+    OutOfRange,
+    Unimplemented,
+    Internal,
+    Unavailable,
+    DataLoss,
+    Unauthenticated,
+}
+
+StatusCode {
+    fn as_u32(&self): u32 {
+        match *self {
+            StatusCode.Ok => 0,
+            StatusCode.Cancelled => 1,
+            StatusCode.Unknown => 2,
+            StatusCode.InvalidArgument => 3,
+            StatusCode.DeadlineExceeded => 4,
+            StatusCode.NotFound => 5,
+            StatusCode.AlreadyExists => 6,
+            StatusCode.PermissionDenied => 7,
+            StatusCode.ResourceExhausted => 8,
+            StatusCode.FailedPrecondition => 9,
+            StatusCode.Aborted => 10,
+            StatusCode.OutOfRange => 11,
+            StatusCode.Unimplemented => 12,
+            StatusCode.Internal => 13,
+            StatusCode.Unavailable => 14,
+            StatusCode.DataLoss => 15,
+            StatusCode.Unauthenticated => 16,
+        }
+    }
+
+    fn from_u32(v: u32): StatusCode {
+        match v {
+            0 => StatusCode.Ok,
+            1 => StatusCode.Cancelled,
+            2 => StatusCode.Unknown,
+            3 => StatusCode.InvalidArgument,
+            4 => StatusCode.DeadlineExceeded,
+            5 => StatusCode.NotFound,
+            6 => StatusCode.AlreadyExists,
+            7 => StatusCode.PermissionDenied,
+            8 => StatusCode.ResourceExhausted,
+            9 => StatusCode.FailedPrecondition,
+            10 => StatusCode.Aborted,
+            11 => StatusCode.OutOfRange,
+            12 => StatusCode.Unimplemented,
+            13 => StatusCode.Internal,
+            14 => StatusCode.Unavailable,
+            15 => StatusCode.DataLoss,
+            16 => StatusCode.Unauthenticated,
+            _ => StatusCode.Unknown,
+        }
+    }
+
+    fn name(&self): str {
+        match *self {
+            StatusCode.Ok => "OK",
+            StatusCode.Cancelled => "CANCELLED",
+            StatusCode.Unknown => "UNKNOWN",
+            StatusCode.InvalidArgument => "INVALID_ARGUMENT",
+            StatusCode.DeadlineExceeded => "DEADLINE_EXCEEDED",
+            StatusCode.NotFound => "NOT_FOUND",
+            StatusCode.AlreadyExists => "ALREADY_EXISTS",
+            StatusCode.PermissionDenied => "PERMISSION_DENIED",
+            StatusCode.ResourceExhausted => "RESOURCE_EXHAUSTED",
+            StatusCode.FailedPrecondition => "FAILED_PRECONDITION",
+            StatusCode.Aborted => "ABORTED",
+            StatusCode.OutOfRange => "OUT_OF_RANGE",
+            StatusCode.Unimplemented => "UNIMPLEMENTED",
+            StatusCode.Internal => "INTERNAL",
+            StatusCode.Unavailable => "UNAVAILABLE",
+            StatusCode.DataLoss => "DATA_LOSS",
+            StatusCode.Unauthenticated => "UNAUTHENTICATED",
+        }
+    }
+}
+
+/// A `google.protobuf.Any`-encoded error detail attached to a `Status`.
+struct StatusDetail : Clone, Eq, Debug {
+    type_url: String,
+    value: List<u8>,
+}
+
+StatusDetail {
+    fn new(type_url: str, value: List<u8>): StatusDetail {
+        StatusDetail { type_url: type_url.to_string(), value }
+    }
+
+    fn encode(&self): List<u8> {
+        let mut enc = Encoder.new()
+        if self.type_url.len() > 0 {
+            enc.write_tag(1, WireType.LengthDelimited)
+            enc.write_string(self.type_url.as_str())
+        }
+        if self.value.len() > 0 {
+            enc.write_tag(2, WireType.LengthDelimited)
+            enc.write_bytes(self.value.as_slice())
+        }
+        enc.finish()
+    }
+
+    fn decode(data: [u8]): Result<StatusDetail, String> {
+        let mut dec = Decoder.new(data)
+        let mut type_url = String.new()
+        let mut value = List<u8>.new()
+        while !dec.is_eof() {
+            let tag = match dec.read_tag() {
+                Result.Ok(Option.Some(t)) => t,
+                Result.Ok(Option.None) => break,
+                Result.Err(e) => return Result.Err(format("status detail tag: {e:?}")),
+            }
+            if tag.field_number == 1 && tag.wire_type == WireType.LengthDelimited {
+                type_url = match dec.read_string() {
+                    Result.Ok(s) => s,
+                    Result.Err(e) => return Result.Err(format("status detail type_url: {e:?}")),
+                }
+            } else if tag.field_number == 2 && tag.wire_type == WireType.LengthDelimited {
+                value = match dec.read_bytes() {
+                    Result.Ok(b) => b,
+                    Result.Err(e) => return Result.Err(format("status detail value: {e:?}")),
+                }
+            } else {
+                match dec.skip_field(tag.field_number, tag.wire_type) {
+                    Result.Ok(_) => {}
+                    Result.Err(e) => return Result.Err(format("status detail skip: {e:?}")),
+                }
+            }
+        }
+        Result.Ok(StatusDetail { type_url, value })
+    }
+}
+
+/// A gRPC status with code, message, and optional `google.rpc.Status` details.
+struct Status : Clone, Eq, Debug {
+    code: StatusCode,
+    message: String,
+    details: List<StatusDetail>,
+}
+
+Status {
+    fn new(code: StatusCode, message: str): Status {
+        Status {
+            code,
+            message: message.to_string(),
+            details: List<StatusDetail>.new(),
+        }
+    }
+
+    fn ok(): Status {
+        Status.new(StatusCode.Ok, "")
+    }
+
+    fn cancelled(msg: str): Status {
+        Status.new(StatusCode.Cancelled, msg)
+    }
+
+    fn invalid_argument(msg: str): Status {
+        Status.new(StatusCode.InvalidArgument, msg)
+    }
+
+    fn deadline_exceeded(msg: str): Status {
+        Status.new(StatusCode.DeadlineExceeded, msg)
+    }
+
+    fn not_found(msg: str): Status {
+        Status.new(StatusCode.NotFound, msg)
+    }
+
+    fn resource_exhausted(msg: str): Status {
+        Status.new(StatusCode.ResourceExhausted, msg)
+    }
+
+    fn unimplemented(msg: str): Status {
+        Status.new(StatusCode.Unimplemented, msg)
+    }
+
+    fn internal(msg: str): Status {
+        Status.new(StatusCode.Internal, msg)
+    }
+
+    fn unavailable(msg: str): Status {
+        Status.new(StatusCode.Unavailable, msg)
+    }
+
+    fn unauthenticated(msg: str): Status {
+        Status.new(StatusCode.Unauthenticated, msg)
+    }
+
+    fn with_detail(self, detail: StatusDetail): Status {
+        let mut s = self
+        s.details.push(detail)
+        s
+    }
+
+    fn is_ok(&self): bool {
+        self.code == StatusCode.Ok
+    }
+
+    /// Encodes `google.rpc.Status` protobuf wire bytes for `grpc-status-details-bin`.
+    fn encode_details_bin(&self): List<u8> {
+        let mut enc = Encoder.new()
+        let code_u32 = self.code.as_u32()
+        if code_u32 != 0 {
+            enc.write_tag(1, WireType.Varint)
+            enc.write_varint_u64(code_u32 as u64)
+        }
+        if self.message.len() > 0 {
+            enc.write_tag(2, WireType.LengthDelimited)
+            enc.write_string(self.message.as_str())
+        }
+        let mut i: usize = 0
+        while i < self.details.len() {
+            let any_bytes = self.details[i].encode()
+            enc.write_tag(3, WireType.LengthDelimited)
+            enc.write_bytes(any_bytes.as_slice())
+            i = i + 1
+        }
+        enc.finish()
+    }
+
+    /// Encodes `grpc-status-details-bin` as standard base64 without padding.
+    fn encode_details_base64(&self): String {
+        let raw = self.encode_details_bin()
+        base64_encode(raw.as_slice())
+    }
+
+    /// Decodes `google.rpc.Status` protobuf wire bytes.
+    fn decode_details_bin(data: [u8]): Result<Status, String> {
+        let mut dec = Decoder.new(data)
+        let mut code = StatusCode.Ok
+        let mut message = String.new()
+        let mut details = List<StatusDetail>.new()
+        while !dec.is_eof() {
+            let tag = match dec.read_tag() {
+                Result.Ok(Option.Some(t)) => t,
+                Result.Ok(Option.None) => break,
+                Result.Err(e) => return Result.Err(format("status tag: {e:?}")),
+            }
+            if tag.field_number == 1 && tag.wire_type == WireType.Varint {
+                let c = match dec.read_varint_u64() {
+                    Result.Ok(v) => v,
+                    Result.Err(e) => return Result.Err(format("status code: {e:?}")),
+                }
+                code = StatusCode.from_u32(c as u32)
+            } else if tag.field_number == 2 && tag.wire_type == WireType.LengthDelimited {
+                message = match dec.read_string() {
+                    Result.Ok(s) => s,
+                    Result.Err(e) => return Result.Err(format("status message: {e:?}")),
+                }
+            } else if tag.field_number == 3 && tag.wire_type == WireType.LengthDelimited {
+                let raw = match dec.read_bytes() {
+                    Result.Ok(b) => b,
+                    Result.Err(e) => return Result.Err(format("status detail: {e:?}")),
+                }
+                let detail = StatusDetail.decode(raw.as_slice())?
+                details.push(detail)
+            } else {
+                match dec.skip_field(tag.field_number, tag.wire_type) {
+                    Result.Ok(_) => {}
+                    Result.Err(e) => return Result.Err(format("status skip: {e:?}")),
+                }
+            }
+        }
+        Result.Ok(Status { code, message, details })
+    }
+
+    /// Decodes a base64-encoded `grpc-status-details-bin` header value.
+    fn decode_details_base64(encoded: str): Result<Status, String> {
+        let raw = match base64_decode(encoded) {
+            Result.Ok(b) => b,
+            Result.Err(e) => return Result.Err(format("invalid base64 in grpc-status-details-bin: {e}")),
+        }
+        Status.decode_details_bin(raw.as_slice())
+    }
+}

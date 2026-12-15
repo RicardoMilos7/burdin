@@ -1,0 +1,198 @@
+// Standard `grpc.health.v1.Health` health checking service (`Check` and `Watch`).
+
+use channel.Response
+
+use protobuf.{Decoder, Encoder, WireType}
+
+use server.{GrpcHandler, GrpcServer, ServerContext}
+use status.Status
+
+const HEALTH_SERVICE_NAME: str = "grpc.health.v1.Health"
+const HEALTH_CHECK_PATH: str = "/grpc.health.v1.Health/Check"
+const HEALTH_WATCH_PATH: str = "/grpc.health.v1.Health/Watch"
+
+/// `grpc.health.v1.HealthCheckResponse.ServingStatus`
+enum ServingStatus : Copy, Clone, Eq, Debug {
+    Unknown,
+    Serving,
+    NotServing,
+    ServiceUnknown,
+}
+
+ServingStatus {
+    fn as_i32(&self): i32 {
+        match *self {
+            ServingStatus.Unknown => 0,
+            ServingStatus.Serving => 1,
+            ServingStatus.NotServing => 2,
+            ServingStatus.ServiceUnknown => 3,
+        }
+    }
+
+    fn from_i32(v: i32): ServingStatus {
+        match v {
+            1 => ServingStatus.Serving,
+            2 => ServingStatus.NotServing,
+            3 => ServingStatus.ServiceUnknown,
+            _ => ServingStatus.Unknown,
+        }
+    }
+}
+
+/// `grpc.health.v1.HealthCheckRequest` (field 1: `string service`).
+struct HealthCheckRequest : Clone, Eq, Debug {
+    service: String,
+}
+
+HealthCheckRequest {
+    fn new(service: str): HealthCheckRequest {
+        HealthCheckRequest { service: service.to_string() }
+    }
+
+    fn encode(&self): List<u8> {
+        let mut enc = Encoder.new()
+        if self.service.len() > 0 {
+            enc.write_tag(1, WireType.LengthDelimited)
+            enc.write_string(self.service.as_str())
+        }
+        enc.finish()
+    }
+
+    fn decode(data: [u8]): Result<HealthCheckRequest, Status> {
+        let mut dec = Decoder.new(data)
+        let mut service = String.new()
+        while !dec.is_eof() {
+            let tag = match dec.read_tag() {
+                Result.Ok(Option.Some(t)) => t,
+                Result.Ok(Option.None) => break,
+                Result.Err(e) => return Result.Err(
+                    Status.invalid_argument(format("health request tag: {e:?}").as_str()),
+                ),
+            }
+            if tag.field_number == 1 && tag.wire_type == WireType.LengthDelimited {
+                service = match dec.read_string() {
+                    Result.Ok(s) => s,
+                    Result.Err(e) => {
+                        return Result.Err(Status.invalid_argument(format("health request service: {e:?}").as_str()))
+                    }
+                }
+            } else {
+                let _ = dec.skip_field(tag.field_number, tag.wire_type)
+            }
+        }
+        Result.Ok(HealthCheckRequest { service })
+    }
+}
+
+/// `grpc.health.v1.HealthCheckResponse` (field 1: `ServingStatus status`).
+struct HealthCheckResponse : Clone, Eq, Debug {
+    status: ServingStatus,
+}
+
+HealthCheckResponse {
+    fn new(status: ServingStatus): HealthCheckResponse {
+        HealthCheckResponse { status }
+    }
+
+    fn encode(&self): List<u8> {
+        let mut enc = Encoder.new()
+        let v = self.status.as_i32()
+        if v != 0 {
+            enc.write_tag(1, WireType.Varint)
+            enc.write_varint_u64(v as u64)
+        }
+        enc.finish()
+    }
+
+    fn decode(data: [u8]): Result<HealthCheckResponse, Status> {
+        let mut dec = Decoder.new(data)
+        let mut status = ServingStatus.Unknown
+        while !dec.is_eof() {
+            let tag = match dec.read_tag() {
+                Result.Ok(Option.Some(t)) => t,
+                Result.Ok(Option.None) => break,
+                Result.Err(e) => return Result.Err(Status.internal(format("health response tag: {e:?}").as_str())),
+            }
+            if tag.field_number == 1 && tag.wire_type == WireType.Varint {
+                let v = match dec.read_varint_u64() {
+                    Result.Ok(x) => x as i32,
+                    Result.Err(e) => return Result.Err(
+                        Status.internal(format("health response status: {e:?}").as_str()),
+                    ),
+                }
+                status = ServingStatus.from_i32(v)
+            } else {
+                let _ = dec.skip_field(tag.field_number, tag.wire_type)
+            }
+        }
+        Result.Ok(HealthCheckResponse { status })
+    }
+}
+
+/// In-memory health service storing per-service `ServingStatus`.
+struct HealthService : Clone {
+    statuses: Map<String, ServingStatus>,
+}
+
+HealthService {
+    fn new(): HealthService {
+        let mut statuses = Map<String, ServingStatus>.new()
+        statuses.insert("".to_string(), ServingStatus.Serving)
+        HealthService { statuses }
+    }
+
+    fn set_serving_status(&mut self, service: str, status: ServingStatus) {
+        self.statuses.insert(service.to_string(), status)
+    }
+
+    fn check(&self, service: str): Result<HealthCheckResponse, Status> {
+        match self.statuses.get(&service.to_string()) {
+            Option.Some(st) => Result.Ok(HealthCheckResponse.new(*st)),
+            Option.None => Result.Err(Status.not_found(format("unknown service: {service}").as_str())),
+        }
+    }
+
+    fn register_on(&self, server: &mut GrpcServer) {
+        server.route(HEALTH_CHECK_PATH, HealthCheckHandler { svc: (*self).clone() })
+        server.route(HEALTH_WATCH_PATH, HealthWatchHandler { svc: (*self).clone() })
+    }
+}
+
+priv struct HealthCheckHandler {
+    svc: HealthService,
+}
+
+HealthCheckHandler : GrpcHandler {
+    fn handle(&self, _ctx: &ServerContext, requests: &List<List<u8>>): Result<Response<List<List<u8>>>, Status> {
+        let req = if requests.is_empty() {
+            HealthCheckRequest.new("")
+        } else {
+            HealthCheckRequest.decode(requests[0].as_slice())?
+        }
+        let resp = self.svc.check(req.service.as_str())?
+        let mut out = List<List<u8>>.new()
+        out.push(resp.encode())
+        Result.Ok(Response.new(out))
+    }
+}
+
+priv struct HealthWatchHandler {
+    svc: HealthService,
+}
+
+HealthWatchHandler : GrpcHandler {
+    fn handle(&self, _ctx: &ServerContext, requests: &List<List<u8>>): Result<Response<List<List<u8>>>, Status> {
+        let req = if requests.is_empty() {
+            HealthCheckRequest.new("")
+        } else {
+            HealthCheckRequest.decode(requests[0].as_slice())?
+        }
+        let resp = match self.svc.statuses.get(&req.service) {
+            Option.Some(st) => HealthCheckResponse.new(*st),
+            Option.None => HealthCheckResponse.new(ServingStatus.ServiceUnknown),
+        }
+        let mut out = List<List<u8>>.new()
+        out.push(resp.encode())
+        Result.Ok(Response.new(out))
+    }
+}

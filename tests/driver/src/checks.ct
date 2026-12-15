@@ -67,6 +67,7 @@ use checks7.{check_datetime, check_dotenv, check_ini, check_log}
 use checks8.{
     check_charset,
     check_checksum,
+    check_grpc,
     check_http2,
     check_mime,
     check_quic,
@@ -167,6 +168,9 @@ fn dispatch(name: str, args: &List<String>): i32 {
     }
     if name == "check_http2" {
         return check_http2(args)
+    }
+    if name == "check_grpc" {
+        return check_grpc(args)
     }
     if name == "check_quic" {
         return check_quic(args)
@@ -389,6 +393,7 @@ fn dispatch(name: str, args: &List<String>): i32 {
         println("check_url                       url package against the WPT urltestdata.json cases (#547)")
         println("check_mime                      mime package: media types, sniffing, and HTTP multipart (#548)")
         println("check_http2                     http2 package: HTTP/2 framing, HPACK, flood limits, h2c (#549)")
+        println("check_grpc                      grpc package: gRPC over HTTP/2, streaming, health, reflection (#551)")
         println("check_quic                      quic package: QUIC v1, QPACK, and HTTP/3 over UDP (#550)")
         println(
             "check_checksum                  checksum package: CRC, Adler-32, xxHash, FNV-1a, SipHash, wyhash (#560)",
