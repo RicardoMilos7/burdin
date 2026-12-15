@@ -74,6 +74,7 @@ use checks8.{
     check_mime,
     check_quic,
     check_rand,
+    check_semver,
     check_tempfile,
     check_url,
     check_uuid,
@@ -180,6 +181,9 @@ fn dispatch(name: str, args: &List<String>): i32 {
     }
     if name == "check_checksum" {
         return check_checksum(args)
+    }
+    if name == "check_semver" {
+        return check_semver(args)
     }
     if name == "check_jwt" {
         return check_jwt(args)
@@ -410,6 +414,7 @@ fn dispatch(name: str, args: &List<String>): i32 {
         println(
             "check_checksum                  checksum package: CRC, Adler-32, xxHash, FNV-1a, SipHash, wyhash (#560)",
         )
+        println("check_semver                    semver package: versions, precedence, requirements, `||` (#575)")
         println("check_jwt                       jwt package: JWS, JWE, JWK/JWKS, JWT claims, RFC 7520 vectors (#558)")
         println("check_window                    window package: windows, input events, clipboard, raw handles (#623)")
         println("fuzz                            long lexer/parser fuzzing session (#288, #447)")

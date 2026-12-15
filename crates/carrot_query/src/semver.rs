@@ -7,6 +7,7 @@
 //! - Exact: `=1.2.3`, `=1.2`, `=1`
 //! - Comparisons: `>`, `>=`, `<`, `<=` with full or partial versions
 //! - Compound requirements: comma-separated comparators (logical AND), e.g. `>=1.2.0, <2.0.0`
+//! - Alternatives: `||`-separated groups (logical OR), e.g. `^1.2.3 || ~2.4`
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -182,6 +183,11 @@ impl Comparator {
         if version.is_prerelease() && !self.matches_prerelease_core(version) {
             return false;
         }
+        self.matches_ignoring_prerelease(version)
+    }
+
+    /// The operator test alone, without the pre-release opt-in rule (which a whole alternative applies).
+    fn matches_ignoring_prerelease(&self, version: &Version) -> bool {
         match self.op {
             Op::Wildcard => self.matches_wildcard(version),
             Op::Exact => self.matches_exact(version),
@@ -382,17 +388,23 @@ impl fmt::Display for Comparator {
     }
 }
 
-/// A SemVer version requirement consisting of one or more comma-separated comparators.
+/// A SemVer version requirement: `||`-separated alternatives, each a comma-separated AND of comparators.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VersionReq {
-    pub comparators: Vec<Comparator>,
+    pub alternatives: Vec<Vec<Comparator>>,
 }
 
 impl VersionReq {
     /// A requirement matching any release version (`*`).
     pub fn any() -> Self {
         Self {
-            comparators: vec![Comparator { op: Op::Wildcard, major: None, minor: None, patch: None, pre: Vec::new() }],
+            alternatives: vec![vec![Comparator {
+                op: Op::Wildcard,
+                major: None,
+                minor: None,
+                patch: None,
+                pre: Vec::new(),
+            }]],
         }
     }
 
@@ -402,48 +414,57 @@ impl VersionReq {
         if trimmed.is_empty() {
             return Err("version requirement cannot be empty".to_string());
         }
-        let mut comparators = Vec::new();
-        for part in trimmed.split(',') {
-            let part = part.trim();
-            if part.is_empty() {
-                return Err(format!("invalid version requirement `{trimmed}`: empty comparator"));
+        let mut alternatives = Vec::new();
+        for alternative in trimmed.split("||") {
+            let alternative = alternative.trim();
+            if alternative.is_empty() {
+                return Err(format!("invalid version requirement `{trimmed}`: empty alternative"));
             }
-            comparators.push(parse_comparator(part, trimmed)?);
+            let mut comparators = Vec::new();
+            for part in alternative.split(',') {
+                let part = part.trim();
+                if part.is_empty() {
+                    return Err(format!("invalid version requirement `{trimmed}`: empty comparator"));
+                }
+                comparators.push(parse_comparator(part, trimmed)?);
+            }
+            alternatives.push(comparators);
         }
-        Ok(Self { comparators })
+        Ok(Self { alternatives })
     }
 
-    /// Whether `version` satisfies every comparator in this requirement.
+    /// Whether `version` satisfies any alternative of this requirement.
     pub fn matches(&self, version: &Version) -> bool {
-        if version.is_prerelease() {
-            // At least one comparator must explicitly opt into this pre-release's major.minor.patch,
-            // and all comparators must otherwise match.
-            let opted_in = self.comparators.iter().any(|c| c.matches_prerelease_core(version));
-            if !opted_in {
-                return false;
-            }
-            return self.comparators.iter().all(|c| match c.op {
-                Op::Wildcard => c.matches_wildcard(version),
-                Op::Exact => c.matches_exact(version),
-                Op::Greater => c.matches_greater(version),
-                Op::GreaterEq => c.matches_greater_eq(version),
-                Op::Less => c.matches_less(version),
-                Op::LessEq => c.matches_less_eq(version),
-                Op::Tilde => c.matches_tilde(version),
-                Op::Caret => c.matches_caret(version),
-            });
-        }
-        self.comparators.iter().all(|c| c.matches(version))
+        self.alternatives.iter().any(|comparators| matches_all(comparators, version))
     }
+}
+
+/// Whether `version` satisfies every comparator of one alternative.
+fn matches_all(comparators: &[Comparator], version: &Version) -> bool {
+    if version.is_prerelease() {
+        // Within the alternative, one comparator must explicitly opt into this pre-release's major.minor.patch,
+        // and all comparators must otherwise match.
+        let opted_in = comparators.iter().any(|c| c.matches_prerelease_core(version));
+        if !opted_in {
+            return false;
+        }
+        return comparators.iter().all(|c| c.matches_ignoring_prerelease(version));
+    }
+    comparators.iter().all(|c| c.matches(version))
 }
 
 impl fmt::Display for VersionReq {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, comp) in self.comparators.iter().enumerate() {
+        for (i, alternative) in self.alternatives.iter().enumerate() {
             if i > 0 {
-                f.write_str(", ")?;
+                f.write_str(" || ")?;
             }
-            write!(f, "{comp}")?;
+            for (j, comp) in alternative.iter().enumerate() {
+                if j > 0 {
+                    f.write_str(", ")?;
+                }
+                write!(f, "{comp}")?;
+            }
         }
         Ok(())
     }
@@ -671,9 +692,103 @@ mod tests {
     }
 
     #[test]
+    fn or_requirements_match_any_alternative() {
+        let req = VersionReq::parse("^1.2.3 || ~2.0.1").unwrap();
+        assert!(req.matches(&Version::parse("1.9.0").unwrap()));
+        assert!(req.matches(&Version::parse("2.0.9").unwrap()));
+        assert!(!req.matches(&Version::parse("2.1.0").unwrap()));
+        assert_eq!(req.to_string(), "^1.2.3 || ~2.0.1");
+
+        // A comma group stays AND inside its alternative.
+        let mixed = VersionReq::parse(">=1.2.0, <2.0.0 || =3.0.0").unwrap();
+        assert!(mixed.matches(&Version::parse("1.5.0").unwrap()));
+        assert!(mixed.matches(&Version::parse("3.0.0").unwrap()));
+        assert!(!mixed.matches(&Version::parse("2.5.0").unwrap()));
+        assert!(!mixed.matches(&Version::parse("3.0.1").unwrap()));
+
+        // The pre-release opt-in is per alternative.
+        let pre = VersionReq::parse(">=1.2.3-alpha.1, <2.0.0 || =3.0.0").unwrap();
+        assert!(pre.matches(&Version::parse("1.2.3-alpha.2").unwrap()));
+        assert!(!pre.matches(&Version::parse("1.2.4-alpha.1").unwrap()));
+    }
+
+    #[test]
     fn rejects_malformed_requirements() {
-        for bad in ["", ">=", "^1.2.*", "1.2.3, ", "1.2-alpha", "1.*.3", "==1.0.0"] {
+        for bad in [
+            "",
+            ">=",
+            "^1.2.*",
+            "1.2.3, ",
+            "1.2-alpha",
+            "1.*.3",
+            "==1.0.0",
+            "1.2.3 ||",
+            "|| 1.2.3",
+            "1.2.3 || || 2.0.0",
+            "1.2.3,,2.0.0",
+        ] {
             assert!(VersionReq::parse(bad).is_err(), "`{bad}` should fail");
+        }
+    }
+
+    fn fixture_rows(name: &str) -> Vec<(usize, Vec<String>)> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/semver").join(name);
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        text.lines()
+            .enumerate()
+            .filter_map(|(i, line)| {
+                let cols: Vec<String> = line.split('\t').map(str::to_string).collect();
+                if cols[0].trim().is_empty() || cols[0].starts_with('#') { None } else { Some((i + 1, cols)) }
+            })
+            .collect()
+    }
+
+    /// The fixture files under `tests/semver` are shared with the `semver` official package and the driver check, so
+    /// the build tool's resolver and the package keep one meaning (PKG38, issue #575).
+    #[test]
+    fn the_shared_fixtures_agree_with_the_carrot_package() {
+        let versions = fixture_rows("versions.tsv");
+        assert!(versions.len() >= 20, "versions.tsv has {} rows", versions.len());
+        for (line, cols) in &versions {
+            let v = Version::parse(&cols[0]).unwrap_or_else(|e| panic!("versions.tsv:{line}: {e}"));
+            assert_eq!(v.to_string(), cols[1], "versions.tsv:{line}");
+            assert_eq!(v.major, cols[2].parse::<u64>().unwrap(), "versions.tsv:{line}");
+            assert_eq!(v.minor, cols[3].parse::<u64>().unwrap(), "versions.tsv:{line}");
+            assert_eq!(v.patch, cols[4].parse::<u64>().unwrap(), "versions.tsv:{line}");
+            assert_eq!(v.is_prerelease(), cols[5] == "1", "versions.tsv:{line}");
+        }
+
+        let order = fixture_rows("order.tsv");
+        assert!(order.len() >= 20, "order.tsv has {} rows", order.len());
+        for (line, cols) in &order {
+            let left = Version::parse(&cols[0]).unwrap();
+            let right = Version::parse(&cols[2]).unwrap();
+            let ok = match cols[1].as_str() {
+                "<" => left < right && left != right && !(right < left),
+                "=" => left == right && !(left < right) && !(right < left),
+                ">" => right < left && left != right && !(left < right),
+                other => panic!("order.tsv:{line}: unknown operator `{other}`"),
+            };
+            assert!(ok, "order.tsv:{line}: {} {} {}", cols[0], cols[1], cols[2]);
+        }
+
+        let requirements = fixture_rows("requirements.tsv");
+        assert!(requirements.len() >= 40, "requirements.tsv has {} rows", requirements.len());
+        for (line, cols) in &requirements {
+            let req = VersionReq::parse(&cols[0]).unwrap_or_else(|e| panic!("requirements.tsv:{line}: {e}"));
+            let v = Version::parse(&cols[1]).unwrap_or_else(|e| panic!("requirements.tsv:{line}: {e}"));
+            assert_eq!(req.matches(&v), cols[2] == "1", "requirements.tsv:{line}: `{}` with `{}`", cols[0], cols[1]);
+        }
+
+        let invalid = fixture_rows("invalid.tsv");
+        assert!(invalid.len() >= 20, "invalid.tsv has {} rows", invalid.len());
+        for (line, cols) in &invalid {
+            let parsed = match cols[0].as_str() {
+                "version" => Version::parse(&cols[1]).is_ok(),
+                "requirement" => VersionReq::parse(&cols[1]).is_ok(),
+                other => panic!("invalid.tsv:{line}: unknown kind `{other}`"),
+            };
+            assert!(!parsed, "invalid.tsv:{line}: `{}` should not parse", cols[1]);
         }
     }
 }

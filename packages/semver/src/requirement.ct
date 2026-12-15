@@ -1,0 +1,644 @@
+use std.fmt.{Display, Formatter}
+
+// Version requirements: comparators, comma groups (AND), and `||` alternatives (OR) (issue #575; spec/semver.md,
+// SV5-SV8).
+
+use errors.SemverError
+use version.{PrereleaseId, Version}
+
+/// The operator of one version comparator.
+enum Op : Copy, Clone, Eq, Debug {
+    /// `=1.2.3`: exactly this version.
+    Exact,
+    /// `>1.2.3`: any greater version.
+    Greater,
+    /// `>=1.2.3`: this version or any greater one.
+    GreaterEq,
+    /// `<1.2.3`: any smaller version.
+    Less,
+    /// `<=1.2.3`: this version or any smaller one.
+    LessEq,
+    /// `~1.2.3`: from this version up to the next minor (or major) release.
+    Tilde,
+    /// `^1.2.3`, and a bare `1.2.3`: from this version up to the next incompatible release.
+    Caret,
+    /// `*`, `1.*`, or `1.2.*`: any version with the named prefix.
+    Wildcard,
+}
+
+/// One comparator inside a `VersionReq`, such as `^1.2.3` or `<2.0.0`.
+struct Comparator : Clone, Eq {
+    /// The comparison operator.
+    op: Op,
+    /// The major number, or `Option.None` only for a bare `*` wildcard.
+    major: Option<u64>,
+    /// The minor number, when the comparator names one.
+    minor: Option<u64>,
+    /// The patch number, when the comparator names one.
+    patch: Option<u64>,
+    /// The pre-release identifiers the comparator names, if any.
+    pre: List<PrereleaseId>,
+}
+
+Comparator {
+    /// Whether `version` satisfies this comparator and its pre-release opt-in rule.
+    fn matches(&self, version: &Version): bool {
+        if version.is_prerelease() && !self.matches_prerelease_core(version) {
+            return false
+        }
+        self.matches_ignoring_prerelease(version)
+    }
+
+    /// The operator test alone, without the pre-release opt-in rule (which a whole requirement applies).
+    fn matches_ignoring_prerelease(&self, version: &Version): bool {
+        match self.op {
+            Op.Wildcard => self.matches_wildcard(version),
+            Op.Exact => self.matches_exact(version),
+            Op.Greater => self.matches_greater(version),
+            Op.GreaterEq => self.matches_greater_eq(version),
+            Op.Less => self.matches_less(version),
+            Op.LessEq => self.matches_less_eq(version),
+            Op.Tilde => self.matches_tilde(version),
+            Op.Caret => self.matches_caret(version),
+        }
+    }
+
+    /// Whether this comparator explicitly names a pre-release tag on the same `major.minor.patch` as `version`.
+    priv fn matches_prerelease_core(&self, version: &Version): bool {
+        if self.pre.is_empty() {
+            return false
+        }
+        self.major == Option.Some(version.major)
+            && self.minor.unwrap_or(0) == version.minor
+            && self.patch.unwrap_or(0) == version.patch
+    }
+
+    priv fn matches_wildcard(&self, version: &Version): bool {
+        let major = match self.major {
+            Option.Some(major) => major,
+            Option.None => return true,
+        }
+        if version.major != major {
+            return false
+        }
+        match self.minor {
+            Option.None => true,
+            Option.Some(minor) => version.minor == minor,
+        }
+    }
+
+    priv fn matches_exact(&self, version: &Version): bool {
+        let major = self.major.unwrap_or(0)
+        if version.major != major {
+            return false
+        }
+        let minor = match self.minor {
+            Option.Some(minor) => minor,
+            Option.None => return true,
+        }
+        if version.minor != minor {
+            return false
+        }
+        let patch = match self.patch {
+            Option.Some(patch) => patch,
+            Option.None => return true,
+        }
+        version.patch == patch && version.pre == self.pre
+    }
+
+    priv fn matches_greater(&self, version: &Version): bool {
+        let major = self.major.unwrap_or(0)
+        if version.major != major {
+            return version.major > major
+        }
+        let minor = match self.minor {
+            Option.Some(minor) => minor,
+            Option.None => return false,
+        }
+        if version.minor != minor {
+            return version.minor > minor
+        }
+        let patch = match self.patch {
+            Option.Some(patch) => patch,
+            Option.None => return false,
+        }
+        if version.patch != patch {
+            return version.patch > patch
+        }
+        cmp_pre_against(version.pre.as_slice(), self.pre.as_slice()) == Ordering.Greater
+    }
+
+    priv fn matches_greater_eq(&self, version: &Version): bool {
+        let target = self.target_version()
+        version.cmp(&target) != Ordering.Less
+    }
+
+    priv fn matches_less(&self, version: &Version): bool {
+        let target = self.target_version()
+        version.cmp(&target) == Ordering.Less
+    }
+
+    priv fn matches_less_eq(&self, version: &Version): bool {
+        let major = self.major.unwrap_or(0)
+        if version.major != major {
+            return version.major < major
+        }
+        let minor = match self.minor {
+            Option.Some(minor) => minor,
+            Option.None => return true,
+        }
+        if version.minor != minor {
+            return version.minor < minor
+        }
+        let patch = match self.patch {
+            Option.Some(patch) => patch,
+            Option.None => return true,
+        }
+        if version.patch != patch {
+            return version.patch < patch
+        }
+        cmp_pre_against(version.pre.as_slice(), self.pre.as_slice()) != Ordering.Greater
+    }
+
+    priv fn matches_tilde(&self, version: &Version): bool {
+        if !self.matches_greater_eq(version) {
+            return false
+        }
+        let major = self.major.unwrap_or(0)
+        match self.minor {
+            Option.None => version.major == major,
+            Option.Some(minor) => version.major == major && version.minor == minor,
+        }
+    }
+
+    priv fn matches_caret(&self, version: &Version): bool {
+        if !self.matches_greater_eq(version) {
+            return false
+        }
+        let major = self.major.unwrap_or(0)
+        if major > 0 {
+            return version.major == major
+        }
+        if version.major != 0 {
+            return false
+        }
+        let minor = match self.minor {
+            Option.Some(minor) => minor,
+            Option.None => return true,
+        }
+        if minor > 0 {
+            return version.minor == minor
+        }
+        if version.minor != 0 {
+            return false
+        }
+        match self.patch {
+            Option.None => true,
+            Option.Some(patch) => version.patch == patch,
+        }
+    }
+
+    /// The version a `>=`, `<`, or `<=` comparator compares against, with missing parts read as zero.
+    priv fn target_version(&self): Version {
+        Version {
+            major: self.major.unwrap_or(0),
+            minor: self.minor.unwrap_or(0),
+            patch: self.patch.unwrap_or(0),
+            pre: self.pre.clone(),
+            build: List<String>.new(),
+        }
+    }
+}
+
+Comparator : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        match self.op {
+            Op.Wildcard => match self.major {
+                Option.None => f.write_str("*"),
+                Option.Some(major) => match self.minor {
+                    Option.None => f.write_str(format("{}.*", major).as_str()),
+                    Option.Some(minor) => f.write_str(format("{}.{}.*", major, minor).as_str()),
+                }
+            }
+            op => {
+                let prefix = match op {
+                    Op.Exact => "=",
+                    Op.Greater => ">",
+                    Op.GreaterEq => ">=",
+                    Op.Less => "<",
+                    Op.LessEq => "<=",
+                    Op.Tilde => "~",
+                    Op.Caret => "^",
+                    Op.Wildcard => "*",
+                }
+                let mut out = format("{}{}", prefix, self.major.unwrap_or(0))
+                match self.minor {
+                    Option.None => {}
+                    Option.Some(minor) => {
+                        out.push_str(format(".{}", minor).as_str())
+                        match self.patch {
+                            Option.None => {}
+                            Option.Some(patch) => out.push_str(format(".{}", patch).as_str()),
+                        }
+                    }
+                }
+                if !self.pre.is_empty() {
+                    out.push_str("-")
+                    let mut first = true
+                    for id in self.pre.iter() {
+                        if !first {
+                            out.push_str(".")
+                        }
+                        first = false
+                        out.push_str(id.to_string().as_str())
+                    }
+                }
+                f.write_str(out.as_str())
+            }
+        }
+    }
+}
+
+/// A SemVer version requirement: `||`-separated alternatives, each a comma-separated AND of comparators.
+///
+/// A version matches when it satisfies every comparator of at least one alternative. Pre-release versions match only
+/// when, within that alternative, at least one comparator explicitly names a pre-release tag on the same
+/// `major.minor.patch` (`spec/packages.md`, PKG38).
+///
+/// ```carrot
+/// use semver.{Version, VersionReq}
+///
+/// fn main() {
+///     let req = VersionReq.parse("^1.2.3 || ~2.4").unwrap()
+///     assert(req.matches(&Version.parse("1.9.0").unwrap()))
+///     assert(req.matches(&Version.parse("2.4.7").unwrap()))
+///     assert(!req.matches(&Version.parse("2.5.0").unwrap()))
+/// }
+/// ```
+struct VersionReq : Clone, Eq {
+    /// The `||` alternatives; each inner list is one comma-separated AND group.
+    alternatives: List<List<Comparator>>,
+}
+
+VersionReq {
+    /// A requirement matching any release version (`*`).
+    fn any(): VersionReq {
+        let mut group = List<Comparator>.new()
+        group.push(Comparator {
+            op: Op.Wildcard,
+            major: Option.None,
+            minor: Option.None,
+            patch: Option.None,
+            pre: List<PrereleaseId>.new(),
+        })
+        let mut alternatives = List<List<Comparator>>.new()
+        alternatives.push(group)
+        VersionReq { alternatives }
+    }
+
+    /// Parses `text`: `||`-separated alternatives, each a comma-separated list of comparators.
+    ///
+    /// ```carrot
+    /// use semver.VersionReq
+    ///
+    /// fn main() {
+    ///     assert_eq(format("{}", VersionReq.parse(">= 1.2.0,<2").unwrap()).as_str(), ">=1.2.0, <2")
+    /// }
+    /// ```
+    fn parse(text: str): Result<VersionReq, SemverError> {
+        match parse_requirement(text) {
+            Result.Ok(req) => Result.Ok(req),
+            Result.Err(reason) => Result.Err(
+                SemverError.InvalidRequirement { input: String.from(text.trim()), reason },
+            ),
+        }
+    }
+
+    /// Whether `version` satisfies any alternative of this requirement.
+    ///
+    /// ```carrot
+    /// use semver.{Version, VersionReq}
+    ///
+    /// fn main() {
+    ///     let req = VersionReq.parse(">=1.2.0, <2.0.0").unwrap()
+    ///     assert(req.matches(&Version.parse("1.4.9").unwrap()))
+    ///     assert(!req.matches(&Version.parse("2.0.0").unwrap()))
+    /// }
+    /// ```
+    fn matches(&self, version: &Version): bool {
+        for group in self.alternatives.iter() {
+            if matches_group(&group, version) {
+                return true
+            }
+        }
+        false
+    }
+}
+
+VersionReq : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        let mut out = String.new()
+        let mut first = true
+        for group in self.alternatives.iter() {
+            if !first {
+                out.push_str(" || ")
+            }
+            first = false
+            let mut first_comparator = true
+            for comparator in group.iter() {
+                if !first_comparator {
+                    out.push_str(", ")
+                }
+                first_comparator = false
+                out.push_str(comparator.to_string().as_str())
+            }
+        }
+        f.write_str(out.as_str())
+    }
+}
+
+/// Whether `version` satisfies every comparator of one alternative, applying the pre-release opt-in rule to it.
+priv fn matches_group(comparators: &List<Comparator>, version: &Version): bool {
+    if version.is_prerelease() {
+        let mut opted_in = false
+        for comparator in comparators.iter() {
+            if comparator.matches_prerelease_core(version) {
+                opted_in = true
+            }
+        }
+        if !opted_in {
+            return false
+        }
+        for comparator in comparators.iter() {
+            if !comparator.matches_ignoring_prerelease(version) {
+                return false
+            }
+        }
+        return true
+    }
+    for comparator in comparators.iter() {
+        if !comparator.matches(version) {
+            return false
+        }
+    }
+    true
+}
+
+/// The comparison of a version's pre-release list against a comparator's list, where an empty list (a release) sorts
+/// after any pre-release.
+priv fn cmp_pre_against(version: [PrereleaseId], requirement: [PrereleaseId]): Ordering {
+    if version.len() == 0 && requirement.len() == 0 {
+        return Ordering.Equal
+    }
+    if version.len() == 0 {
+        return Ordering.Greater
+    }
+    if requirement.len() == 0 {
+        return Ordering.Less
+    }
+    let mut i: usize = 0
+    while i < version.len() && i < requirement.len() {
+        let order = version[i].cmp(&requirement[i])
+        if order != Ordering.Equal {
+            return order
+        }
+        i = i + 1
+    }
+    if version.len() == requirement.len() {
+        return Ordering.Equal
+    }
+    if version.len() < requirement.len() {
+        Ordering.Less
+    } else {
+        Ordering.Greater
+    }
+}
+
+/// Parses a trimmed requirement; the caller wraps the reason in a `SemverError`.
+priv fn parse_requirement(text: str): Result<VersionReq, String> {
+    let trimmed = text.trim()
+    if trimmed.len() == 0 {
+        return Result.Err("the requirement is empty".to_string())
+    }
+    let mut alternatives = List<List<Comparator>>.new()
+    for alternative in trimmed.split("||") {
+        let piece = alternative.trim()
+        if piece.len() == 0 {
+            return Result.Err("empty alternative".to_string())
+        }
+        let mut group = List<Comparator>.new()
+        for part in piece.split(",") {
+            let comparator_text = part.trim()
+            if comparator_text.len() == 0 {
+                return Result.Err("empty comparator".to_string())
+            }
+            match parse_comparator(comparator_text) {
+                Result.Ok(comparator) => group.push(comparator),
+                Result.Err(reason) => {
+                    return Result.Err(format("invalid comparator `{}`: {}", comparator_text, reason))
+                }
+            }
+        }
+        alternatives.push(group)
+    }
+    Result.Ok(VersionReq { alternatives })
+}
+
+/// Parses one comparator, such as `^1.2.3`, `>=2`, `1.2.*`, or `*`.
+priv fn parse_comparator(part: str): Result<Comparator, String> {
+    if is_wildcard_token(part) {
+        return Result.Ok(Comparator {
+            op: Op.Wildcard,
+            major: Option.None,
+            minor: Option.None,
+            patch: Option.None,
+            pre: List<PrereleaseId>.new(),
+        })
+    }
+    let mut op = Op.Caret
+    let mut op_len: usize = 0
+    if part.starts_with(">=") {
+        op = Op.GreaterEq
+        op_len = 2
+    } else if part.starts_with("<=") {
+        op = Op.LessEq
+        op_len = 2
+    } else if part.starts_with(">") {
+        op = Op.Greater
+        op_len = 1
+    } else if part.starts_with("<") {
+        op = Op.Less
+        op_len = 1
+    } else if part.starts_with("=") {
+        op = Op.Exact
+        op_len = 1
+    } else if part.starts_with("~") {
+        op = Op.Tilde
+        op_len = 1
+    } else if part.starts_with("^") {
+        op = Op.Caret
+        op_len = 1
+    }
+    let has_op = op_len > 0
+    let rest = if has_op { part[op_len..part.len()].trim() } else { part }
+    if rest.len() == 0 {
+        return Result.Err("missing a version after the operator".to_string())
+    }
+    let mut core_and_pre = rest
+    match rest.find_str("+") {
+        Option.Some(at) => match parse_build(rest[at + 1..rest.len()]) {
+            Result.Ok(_) => core_and_pre = rest[0..at],
+            Result.Err(reason) => return Result.Err(reason),
+        }
+        Option.None => {}
+    }
+    let mut core = core_and_pre
+    let mut pre = List<PrereleaseId>.new()
+    match core_and_pre.find_str("-") {
+        Option.Some(at) => match parse_prerelease(core_and_pre[at + 1..core_and_pre.len()]) {
+            Result.Ok(ids) => {
+                pre = ids
+                core = core_and_pre[0..at]
+            }
+            Result.Err(reason) => return Result.Err(reason),
+        }
+        Option.None => {}
+    }
+    let segs = core.split(".").collect<List<String>>()
+    if segs.len() == 0 || segs.len() > 3 {
+        return Result.Err(format("invalid version `{}`", core))
+    }
+    let mut has_wildcard = false
+    for seg in segs.iter() {
+        if is_wildcard_token(seg.as_str()) {
+            has_wildcard = true
+        }
+    }
+    if has_wildcard {
+        if has_op {
+            return Result.Err("a wildcard cannot be combined with an operator".to_string())
+        }
+        if !pre.is_empty() {
+            return Result.Err("a wildcard cannot have a pre-release tag".to_string())
+        }
+        if segs.len() == 2 && is_wildcard_token(segs[1].as_str()) {
+            match parse_numeric_id(segs[0].as_str(), "major") {
+                Result.Ok(major) => { return Result.Ok(Comparator {
+                        op: Op.Wildcard,
+                        major: Option.Some(major),
+                        minor: Option.None,
+                        patch: Option.None,
+                        pre,
+                    }) }
+                Result.Err(reason) => return Result.Err(reason),
+            }
+        }
+        if segs.len() == 3 && is_wildcard_token(segs[2].as_str()) {
+            match parse_numeric_id(segs[0].as_str(), "major") {
+                Result.Ok(major) => match parse_numeric_id(segs[1].as_str(), "minor") {
+                    Result.Ok(minor) => { return Result.Ok(Comparator {
+                            op: Op.Wildcard,
+                            major: Option.Some(major),
+                            minor: Option.Some(minor),
+                            patch: Option.None,
+                            pre,
+                        }) }
+                    Result.Err(reason) => return Result.Err(reason),
+                }
+                Result.Err(reason) => return Result.Err(reason),
+            }
+        }
+        return Result.Err(format("malformed wildcard `{}`", part))
+    }
+    let major = parse_numeric_id(segs[0].as_str(), "major")?
+    let minor = if segs.len() >= 2 { Option.Some(parse_numeric_id(segs[1].as_str(), "minor")?) } else { Option.None }
+    let patch = if segs.len() == 3 { Option.Some(parse_numeric_id(segs[2].as_str(), "patch")?) } else { Option.None }
+    if !pre.is_empty() && patch.is_none() {
+        return Result.Err("a pre-release tag requires `major.minor.patch`".to_string())
+    }
+    let chosen = if has_op { op } else { Op.Caret }
+    Result.Ok(Comparator { op: chosen, major: Option.Some(major), minor, patch, pre })
+}
+
+/// Whether `text` is `*`, `x`, or `X`.
+priv fn is_wildcard_token(text: str): bool {
+    text == "*" || text == "x" || text == "X"
+}
+
+/// A numeric component: digits only, no leading zero unless the value is zero, and at most `u64.max_value()`.
+priv fn parse_numeric_id(text: str, label: str): Result<u64, String> {
+    if text.len() == 0 {
+        return Result.Err(format("invalid {} version number ``", label))
+    }
+    for b in text.as_bytes() {
+        if b < 48 || b > 57 {
+            return Result.Err(format("invalid {} version number `{}`", label, text))
+        }
+    }
+    if text.len() > 1 && text[0..1] == "0" {
+        return Result.Err(format("invalid {} version number `{}`: leading zeros are not allowed", label, text))
+    }
+    match u64.parse(text) {
+        Result.Ok(value) => Result.Ok(value),
+        Result.Err(_) => Result.Err(format("invalid {} version number `{}`: out of range", label, text)),
+    }
+}
+
+/// The pre-release identifiers after `-`, as `version.parse` reads them.
+priv fn parse_prerelease(text: str): Result<List<PrereleaseId>, String> {
+    if text.len() == 0 {
+        return Result.Err("pre-release tag cannot be empty".to_string())
+    }
+    let mut ids = List<PrereleaseId>.new()
+    for seg in text.split(".") {
+        if seg.len() == 0 || !is_identifier(seg) {
+            return Result.Err(format("invalid pre-release identifier `{}`", seg))
+        }
+        let mut digits = true
+        for b in seg.as_bytes() {
+            if b < 48 || b > 57 {
+                digits = false
+            }
+        }
+        if digits {
+            if seg.len() > 1 && seg[0..1] == "0" {
+                return Result.Err(
+                    format("invalid numeric pre-release identifier `{}`: leading zeros are not allowed", seg),
+                )
+            }
+            match u64.parse(seg) {
+                Result.Ok(n) => ids.push(PrereleaseId.Numeric(n)),
+                Result.Err(_) => return Result.Err(format("pre-release number `{}` out of range", seg)),
+            }
+        } else {
+            ids.push(PrereleaseId.AlphaNumeric(String.from(seg)))
+        }
+    }
+    Result.Ok(ids)
+}
+
+/// The build identifiers after `+`; they are validated and then ignored, as SemVer requires.
+priv fn parse_build(text: str): Result<List<String>, String> {
+    if text.len() == 0 {
+        return Result.Err("build metadata cannot be empty".to_string())
+    }
+    let mut ids = List<String>.new()
+    for seg in text.split(".") {
+        if seg.len() == 0 || !is_identifier(seg) {
+            return Result.Err(format("invalid build metadata identifier `{}`", seg))
+        }
+        ids.push(String.from(seg))
+    }
+    Result.Ok(ids)
+}
+
+/// Whether `text` is non-empty and uses only ASCII letters, digits, and hyphens.
+priv fn is_identifier(text: str): bool {
+    for b in text.as_bytes() {
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45
+        if !ok {
+            return false
+        }
+    }
+    true
+}
