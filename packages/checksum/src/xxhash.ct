@@ -1,0 +1,1050 @@
+// xxHash family: XXH32, XXH64, XXH3-64, and XXH3-128 (xxHash v0.8.2 specification).
+
+priv fn read_u32_le(data: [u8], off: usize): u32 {
+    (data[off] as u32) | ((data[off + 1] as u32) << 8) | ((data[off + 2] as u32) << 16) | ((data[off + 3] as u32) << 24)
+}
+
+priv fn read_u64_le(data: [u8], off: usize): u64 {
+    (data[off] as u64) |
+        ((data[off + 1] as u64) << 8) |
+        ((data[off + 2] as u64) << 16) |
+        ((data[off + 3] as u64) << 24) |
+        ((data[off + 4] as u64) << 32) |
+        ((data[off + 5] as u64) << 40) |
+        ((data[off + 6] as u64) << 48) |
+        ((data[off + 7] as u64) << 56)
+}
+
+priv fn write_u64_le(buf: &mut [u8; 192], off: usize, v: u64) {
+    buf[off] = (v & 0xff) as u8
+    buf[off + 1] = ((v >> 8) & 0xff) as u8
+    buf[off + 2] = ((v >> 16) & 0xff) as u8
+    buf[off + 3] = ((v >> 24) & 0xff) as u8
+    buf[off + 4] = ((v >> 32) & 0xff) as u8
+    buf[off + 5] = ((v >> 40) & 0xff) as u8
+    buf[off + 6] = ((v >> 48) & 0xff) as u8
+    buf[off + 7] = ((v >> 56) & 0xff) as u8
+}
+
+priv fn swap32(x: u32): u32 {
+    ((x & 0x000000ff) << 24) | ((x & 0x0000ff00) << 8) | ((x & 0x00ff0000) >> 8) | ((x & 0xff000000) >> 24)
+}
+
+priv fn swap64(x: u64): u64 {
+    ((x & 0x00000000000000ff) << 56) |
+        ((x & 0x000000000000ff00) << 40) |
+        ((x & 0x0000000000ff0000) << 24) |
+        ((x & 0x00000000ff000000) << 8) |
+        ((x & 0x000000ff00000000) >> 8) |
+        ((x & 0x0000ff0000000000) >> 24) |
+        ((x & 0x00ff000000000000) >> 40) |
+        ((x & 0xff00000000000000) >> 56)
+}
+
+priv fn mul64_to_128(a: u64, b: u64): (u64, u64) {
+    let a_lo = a & 0xffffffff
+    let a_hi = a >> 32
+    let b_lo = b & 0xffffffff
+    let b_hi = b >> 32
+
+    let p0 = a_lo.wrapping_mul(b_lo)
+    let p1 = a_lo.wrapping_mul(b_hi)
+    let p2 = a_hi.wrapping_mul(b_lo)
+    let p3 = a_hi.wrapping_mul(b_hi)
+
+    let mid = (p0 >> 32).wrapping_add(p1 & 0xffffffff).wrapping_add(p2 & 0xffffffff)
+    let lo = (p0 & 0xffffffff) | (mid << 32)
+    let hi = p3.wrapping_add(p1 >> 32).wrapping_add(p2 >> 32).wrapping_add(mid >> 32)
+    (lo, hi)
+}
+
+priv fn mul128_fold64(lhs: u64, rhs: u64): u64 {
+    let (lo, hi) = mul64_to_128(lhs, rhs)
+    lo ^ hi
+}
+
+// ---------------------------------------------------------------------------
+// XXH32
+// ---------------------------------------------------------------------------
+
+priv const XXH32_PRIME1: u32 = 0x9E3779B1
+priv const XXH32_PRIME2: u32 = 0x85EBCA77
+priv const XXH32_PRIME3: u32 = 0xC2B2AE3D
+priv const XXH32_PRIME4: u32 = 0x27D4EB2F
+priv const XXH32_PRIME5: u32 = 0x165667B1
+
+priv fn xxh32_round(acc: u32, lane: u32): u32 {
+    acc.wrapping_add(lane.wrapping_mul(XXH32_PRIME2)).rotate_left(13).wrapping_mul(XXH32_PRIME1)
+}
+
+/// Computes the XXH32 hash of `data` with `seed`.
+fn xxh32(seed: u32, data: [u8]): u32 {
+    let mut h = Xxh32.new(seed)
+    h.update(data)
+    h.finish()
+}
+
+/// Incremental XXH32 hasher.
+struct Xxh32 : Copy, Clone, Eq {
+    priv seed: u32,
+    priv total_len: u64,
+    priv v1: u32,
+    priv v2: u32,
+    priv v3: u32,
+    priv v4: u32,
+    priv buf: [u8; 16],
+    priv buf_len: usize,
+}
+
+Xxh32 {
+    /// Creates a new XXH32 hasher with `seed`.
+    fn new(seed: u32): Xxh32 {
+        Xxh32 {
+            seed: seed,
+            total_len: 0,
+            v1: seed.wrapping_add(XXH32_PRIME1).wrapping_add(XXH32_PRIME2),
+            v2: seed.wrapping_add(XXH32_PRIME2),
+            v3: seed,
+            v4: seed.wrapping_sub(XXH32_PRIME1),
+            buf: [0; 16],
+            buf_len: 0,
+        }
+    }
+
+    /// Feeds `data` into the hasher.
+    fn update(&mut self, data: [u8]) {
+        let n = data.len()
+        self.total_len = self.total_len.wrapping_add(n as u64)
+        let mut i: usize = 0
+
+        if self.buf_len + n < 16 {
+            while i < n {
+                self.buf[self.buf_len] = data[i]
+                self.buf_len = self.buf_len + 1
+                i = i + 1
+            }
+            return
+        }
+
+        if self.buf_len > 0 {
+            while self.buf_len < 16 {
+                self.buf[self.buf_len] = data[i]
+                self.buf_len = self.buf_len + 1
+                i = i + 1
+            }
+            let b = self.buf[0..16]
+            self.v1 = xxh32_round(self.v1, read_u32_le(b, 0))
+            self.v2 = xxh32_round(self.v2, read_u32_le(b, 4))
+            self.v3 = xxh32_round(self.v3, read_u32_le(b, 8))
+            self.v4 = xxh32_round(self.v4, read_u32_le(b, 12))
+            self.buf_len = 0
+        }
+
+        while i + 16 <= n {
+            self.v1 = xxh32_round(self.v1, read_u32_le(data, i))
+            self.v2 = xxh32_round(self.v2, read_u32_le(data, i + 4))
+            self.v3 = xxh32_round(self.v3, read_u32_le(data, i + 8))
+            self.v4 = xxh32_round(self.v4, read_u32_le(data, i + 12))
+            i = i + 16
+        }
+
+        while i < n {
+            self.buf[self.buf_len] = data[i]
+            self.buf_len = self.buf_len + 1
+            i = i + 1
+        }
+    }
+
+    /// Returns the XXH32 digest without consuming the hasher.
+    fn finish(&self): u32 {
+        let mut h = if self.total_len >= 16 {
+            self.v1
+                .rotate_left(1)
+                .wrapping_add(self.v2.rotate_left(7))
+                .wrapping_add(self.v3.rotate_left(12))
+                .wrapping_add(self.v4.rotate_left(18))
+        } else {
+            self.seed.wrapping_add(XXH32_PRIME5)
+        }
+        h = h.wrapping_add(self.total_len as u32)
+
+        let b = self.buf[0..16]
+        let mut i: usize = 0
+        while i + 4 <= self.buf_len {
+            h = h.wrapping_add(read_u32_le(b, i).wrapping_mul(XXH32_PRIME3))
+            h = h.rotate_left(17).wrapping_mul(XXH32_PRIME4)
+            i = i + 4
+        }
+        while i < self.buf_len {
+            h = h.wrapping_add((b[i] as u32).wrapping_mul(XXH32_PRIME5))
+            h = h.rotate_left(11).wrapping_mul(XXH32_PRIME1)
+            i = i + 1
+        }
+
+        h = h ^ (h >> 15)
+        h = h.wrapping_mul(XXH32_PRIME2)
+        h = h ^ (h >> 13)
+        h = h.wrapping_mul(XXH32_PRIME3)
+        h ^ (h >> 16)
+    }
+
+    /// Resets the hasher to its initial seeded state.
+    fn reset(&mut self) {
+        *self = Xxh32.new(self.seed)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// XXH64
+// ---------------------------------------------------------------------------
+
+priv const XXH64_PRIME1: u64 = 0x9E3779B185EBCA87
+priv const XXH64_PRIME2: u64 = 0xC2B2AE3D27D4EB4F
+priv const XXH64_PRIME3: u64 = 0x165667B19E3779F9
+priv const XXH64_PRIME4: u64 = 0x85EBCA77C2B2AE63
+priv const XXH64_PRIME5: u64 = 0x27D4EB2F165667C5
+
+priv fn xxh64_round(acc: u64, lane: u64): u64 {
+    acc.wrapping_add(lane.wrapping_mul(XXH64_PRIME2)).rotate_left(31).wrapping_mul(XXH64_PRIME1)
+}
+
+priv fn xxh64_merge_round(acc: u64, val: u64): u64 {
+    let v = xxh64_round(0, val)
+    (acc ^ v).wrapping_mul(XXH64_PRIME1).wrapping_add(XXH64_PRIME4)
+}
+
+priv fn xxh64_avalanche(h_in: u64): u64 {
+    let mut h = h_in
+    h = h ^ (h >> 33)
+    h = h.wrapping_mul(XXH64_PRIME2)
+    h = h ^ (h >> 29)
+    h = h.wrapping_mul(XXH64_PRIME3)
+    h ^ (h >> 32)
+}
+
+/// Computes the XXH64 hash of `data` with `seed`.
+fn xxh64(seed: u64, data: [u8]): u64 {
+    let mut h = Xxh64.new(seed)
+    h.update(data)
+    h.finish()
+}
+
+/// Incremental XXH64 hasher.
+struct Xxh64 : Copy, Clone, Eq {
+    priv seed: u64,
+    priv total_len: u64,
+    priv v1: u64,
+    priv v2: u64,
+    priv v3: u64,
+    priv v4: u64,
+    priv buf: [u8; 32],
+    priv buf_len: usize,
+}
+
+Xxh64 {
+    /// Creates a new XXH64 hasher with `seed`.
+    fn new(seed: u64): Xxh64 {
+        Xxh64 {
+            seed: seed,
+            total_len: 0,
+            v1: seed.wrapping_add(XXH64_PRIME1).wrapping_add(XXH64_PRIME2),
+            v2: seed.wrapping_add(XXH64_PRIME2),
+            v3: seed,
+            v4: seed.wrapping_sub(XXH64_PRIME1),
+            buf: [0; 32],
+            buf_len: 0,
+        }
+    }
+
+    /// Feeds `data` into the hasher.
+    fn update(&mut self, data: [u8]) {
+        let n = data.len()
+        self.total_len = self.total_len.wrapping_add(n as u64)
+        let mut i: usize = 0
+
+        if self.buf_len + n < 32 {
+            while i < n {
+                self.buf[self.buf_len] = data[i]
+                self.buf_len = self.buf_len + 1
+                i = i + 1
+            }
+            return
+        }
+
+        if self.buf_len > 0 {
+            while self.buf_len < 32 {
+                self.buf[self.buf_len] = data[i]
+                self.buf_len = self.buf_len + 1
+                i = i + 1
+            }
+            let b = self.buf[0..32]
+            self.v1 = xxh64_round(self.v1, read_u64_le(b, 0))
+            self.v2 = xxh64_round(self.v2, read_u64_le(b, 8))
+            self.v3 = xxh64_round(self.v3, read_u64_le(b, 16))
+            self.v4 = xxh64_round(self.v4, read_u64_le(b, 24))
+            self.buf_len = 0
+        }
+
+        while i + 32 <= n {
+            self.v1 = xxh64_round(self.v1, read_u64_le(data, i))
+            self.v2 = xxh64_round(self.v2, read_u64_le(data, i + 8))
+            self.v3 = xxh64_round(self.v3, read_u64_le(data, i + 16))
+            self.v4 = xxh64_round(self.v4, read_u64_le(data, i + 24))
+            i = i + 32
+        }
+
+        while i < n {
+            self.buf[self.buf_len] = data[i]
+            self.buf_len = self.buf_len + 1
+            i = i + 1
+        }
+    }
+
+    /// Returns the XXH64 digest without consuming the hasher.
+    fn finish(&self): u64 {
+        let mut h = if self.total_len >= 32 {
+            let mut acc = self.v1
+                .rotate_left(1)
+                .wrapping_add(self.v2.rotate_left(7))
+                .wrapping_add(self.v3.rotate_left(12))
+                .wrapping_add(self.v4.rotate_left(18))
+            acc = xxh64_merge_round(acc, self.v1)
+            acc = xxh64_merge_round(acc, self.v2)
+            acc = xxh64_merge_round(acc, self.v3)
+            xxh64_merge_round(acc, self.v4)
+        } else {
+            self.seed.wrapping_add(XXH64_PRIME5)
+        }
+        h = h.wrapping_add(self.total_len)
+
+        let b = self.buf[0..32]
+        let mut i: usize = 0
+        while i + 8 <= self.buf_len {
+            let k1 = xxh64_round(0, read_u64_le(b, i))
+            h = h ^ k1
+            h = h.rotate_left(27).wrapping_mul(XXH64_PRIME1).wrapping_add(XXH64_PRIME4)
+            i = i + 8
+        }
+        if i + 4 <= self.buf_len {
+            h = h ^ (read_u32_le(b, i) as u64).wrapping_mul(XXH64_PRIME1)
+            h = h.rotate_left(23).wrapping_mul(XXH64_PRIME2).wrapping_add(XXH64_PRIME3)
+            i = i + 4
+        }
+        while i < self.buf_len {
+            h = h ^ (b[i] as u64).wrapping_mul(XXH64_PRIME5)
+            h = h.rotate_left(11).wrapping_mul(XXH64_PRIME1)
+            i = i + 1
+        }
+        xxh64_avalanche(h)
+    }
+
+    /// Resets the hasher to its initial seeded state.
+    fn reset(&mut self) {
+        *self = Xxh64.new(self.seed)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// XXH3-64 and XXH3-128
+// ---------------------------------------------------------------------------
+
+priv const XXH3_PRIME_MX1: u64 = 0x165667919E3779F9
+priv const XXH3_PRIME_MX2: u64 = 0x9FB21C651E98DF25
+
+priv const XXH3_SECRET_DEFAULT_SIZE: usize = 192
+priv const XXH3_STRIPE_LEN: usize = 64
+priv const XXH3_SECRET_CONSUME_RATE: usize = 8
+priv const XXH3_ACC_NB: usize = 8
+priv const XXH3_SECRET_LASTACC_START: usize = 7
+priv const XXH3_SECRET_MERGEACCS_START: usize = 11
+
+priv static XXH3_KSECRET: [u8; 192] = [
+    0xb8,
+    0xfe,
+    0x6c,
+    0x39,
+    0x23,
+    0xa4,
+    0x4b,
+    0xbe,
+    0x7c,
+    0x01,
+    0x81,
+    0x2c,
+    0xf7,
+    0x21,
+    0xad,
+    0x1c,
+    0xde,
+    0xd4,
+    0x6d,
+    0xe9,
+    0x83,
+    0x90,
+    0x97,
+    0xdb,
+    0x72,
+    0x40,
+    0xa4,
+    0xa4,
+    0xb7,
+    0xb3,
+    0x67,
+    0x1f,
+    0xcb,
+    0x79,
+    0xe6,
+    0x4e,
+    0xcc,
+    0xc0,
+    0xe5,
+    0x78,
+    0x82,
+    0x5a,
+    0xd0,
+    0x7d,
+    0xcc,
+    0xff,
+    0x72,
+    0x21,
+    0xb8,
+    0x08,
+    0x46,
+    0x74,
+    0xf7,
+    0x43,
+    0x24,
+    0x8e,
+    0xe0,
+    0x35,
+    0x90,
+    0xe6,
+    0x81,
+    0x3a,
+    0x26,
+    0x4c,
+    0x3c,
+    0x28,
+    0x52,
+    0xbb,
+    0x91,
+    0xc3,
+    0x00,
+    0xcb,
+    0x88,
+    0xd0,
+    0x65,
+    0x8b,
+    0x1b,
+    0x53,
+    0x2e,
+    0xa3,
+    0x71,
+    0x64,
+    0x48,
+    0x97,
+    0xa2,
+    0x0d,
+    0xf9,
+    0x4e,
+    0x38,
+    0x19,
+    0xef,
+    0x46,
+    0xa9,
+    0xde,
+    0xac,
+    0xd8,
+    0xa8,
+    0xfa,
+    0x76,
+    0x3f,
+    0xe3,
+    0x9c,
+    0x34,
+    0x3f,
+    0xf9,
+    0xdc,
+    0xbb,
+    0xc7,
+    0xc7,
+    0x0b,
+    0x4f,
+    0x1d,
+    0x8a,
+    0x51,
+    0xe0,
+    0x4b,
+    0xcd,
+    0xb4,
+    0x59,
+    0x31,
+    0xc8,
+    0x9f,
+    0x7e,
+    0xc9,
+    0xd9,
+    0x78,
+    0x73,
+    0x64,
+    0xea,
+    0xc5,
+    0xac,
+    0x83,
+    0x34,
+    0xd3,
+    0xeb,
+    0xc3,
+    0xc5,
+    0x81,
+    0xa0,
+    0xff,
+    0xfa,
+    0x13,
+    0x63,
+    0xeb,
+    0x17,
+    0x0d,
+    0xdd,
+    0x51,
+    0xb7,
+    0xf0,
+    0xda,
+    0x49,
+    0xd3,
+    0x16,
+    0x55,
+    0x26,
+    0x29,
+    0xd4,
+    0x68,
+    0x9e,
+    0x2b,
+    0x16,
+    0xbe,
+    0x58,
+    0x7d,
+    0x47,
+    0xa1,
+    0xfc,
+    0x8f,
+    0xf8,
+    0xb8,
+    0xd1,
+    0x7a,
+    0xd0,
+    0x31,
+    0xce,
+    0x45,
+    0xcb,
+    0x3a,
+    0x8f,
+    0x95,
+    0x16,
+    0x04,
+    0x28,
+    0xaf,
+    0xd7,
+    0xfb,
+    0xca,
+    0xbb,
+    0x4b,
+    0x40,
+    0x7e,
+]
+
+priv fn xxh3_avalanche(h_in: u64): u64 {
+    let mut h = h_in
+    h = h ^ (h >> 37)
+    h = h.wrapping_mul(XXH3_PRIME_MX1)
+    h ^ (h >> 32)
+}
+
+priv fn xxh3_rrmxmx(h_in: u64, len: u64): u64 {
+    let mut h = h_in
+    h = h ^ h.rotate_left(49) ^ h.rotate_left(24)
+    h = h.wrapping_mul(XXH3_PRIME_MX2)
+    h = h ^ ((h >> 35).wrapping_add(len))
+    h = h.wrapping_mul(XXH3_PRIME_MX2)
+    h ^ (h >> 28)
+}
+
+priv fn xxh3_mix16b(data: [u8], off: usize, secret: [u8], soff: usize, seed: u64): u64 {
+    let lo = read_u64_le(data, off)
+    let hi = read_u64_le(data, off + 8)
+    mul128_fold64(
+        lo ^ read_u64_le(secret, soff).wrapping_add(seed),
+        hi ^ read_u64_le(secret, soff + 8).wrapping_sub(seed),
+    )
+}
+
+priv fn xxh3_init_custom_secret(seed: u64): [u8; 192] {
+    let mut out: [u8; 192] = [0; 192]
+    let nb_rounds = XXH3_SECRET_DEFAULT_SIZE / 16
+    let mut i: usize = 0
+    let k = XXH3_KSECRET[0..192]
+    while i < nb_rounds {
+        let lo = read_u64_le(k, i * 16).wrapping_add(seed)
+        let hi = read_u64_le(k, i * 16 + 8).wrapping_sub(seed)
+        write_u64_le(&mut out, i * 16, lo)
+        write_u64_le(&mut out, i * 16 + 8, hi)
+        i = i + 1
+    }
+    out
+}
+
+priv fn xxh3_init_acc(): [u64; 8] {
+    [
+        XXH32_PRIME3 as u64,
+        XXH64_PRIME1,
+        XXH64_PRIME2,
+        XXH64_PRIME3,
+        XXH64_PRIME4,
+        XXH32_PRIME2 as u64,
+        XXH64_PRIME5,
+        XXH32_PRIME1 as u64,
+    ]
+}
+
+priv fn xxh3_accumulate_512(acc: &mut [u64; 8], data: [u8], off: usize, secret: [u8], soff: usize) {
+    let mut i: usize = 0
+    while i < XXH3_ACC_NB {
+        let data_val = read_u64_le(data, off + i * 8)
+        let data_key = data_val ^ read_u64_le(secret, soff + i * 8)
+        acc[i ^ 1] = acc[i ^ 1].wrapping_add(data_val)
+        acc[i] = acc[i].wrapping_add((data_key & 0xffffffff).wrapping_mul(data_key >> 32))
+        i = i + 1
+    }
+}
+
+priv fn xxh3_scramble_acc(acc: &mut [u64; 8], secret: [u8], soff: usize) {
+    let mut i: usize = 0
+    while i < XXH3_ACC_NB {
+        let key64 = read_u64_le(secret, soff + i * 8)
+        let mut a = acc[i]
+        a = a ^ (a >> 47)
+        a = a ^ key64
+        a = a.wrapping_mul(XXH32_PRIME1 as u64)
+        acc[i] = a
+        i = i + 1
+    }
+}
+
+priv fn xxh3_merge_accs(acc: &[u64; 8], secret: [u8], soff: usize, start: u64): u64 {
+    let mut r = start
+    let mut i: usize = 0
+    while i < 4 {
+        let lhs = acc[2 * i] ^ read_u64_le(secret, soff + 16 * i)
+        let rhs = acc[2 * i + 1] ^ read_u64_le(secret, soff + 16 * i + 8)
+        r = r.wrapping_add(mul128_fold64(lhs, rhs))
+        i = i + 1
+    }
+    xxh3_avalanche(r)
+}
+
+priv fn xxh3_hash_long_internal_loop(acc: &mut [u64; 8], data: [u8], secret: [u8]) {
+    let nb_stripes_per_block = (secret.len() - XXH3_STRIPE_LEN) / XXH3_SECRET_CONSUME_RATE
+    let block_len = XXH3_STRIPE_LEN * nb_stripes_per_block
+    let nb_blocks = (data.len() - 1) / block_len
+
+    let mut n: usize = 0
+    while n < nb_blocks {
+        let mut s: usize = 0
+        while s < nb_stripes_per_block {
+            xxh3_accumulate_512(
+                acc,
+                data,
+                n * block_len + s * XXH3_STRIPE_LEN,
+                secret,
+                s * XXH3_SECRET_CONSUME_RATE,
+            )
+            s = s + 1
+        }
+        xxh3_scramble_acc(acc, secret, secret.len() - XXH3_STRIPE_LEN)
+        n = n + 1
+    }
+
+    let nb_stripes = ((data.len() - 1) - (block_len * nb_blocks)) / XXH3_STRIPE_LEN
+    let mut s: usize = 0
+    while s < nb_stripes {
+        xxh3_accumulate_512(
+            acc,
+            data,
+            nb_blocks * block_len + s * XXH3_STRIPE_LEN,
+            secret,
+            s * XXH3_SECRET_CONSUME_RATE,
+        )
+        s = s + 1
+    }
+    xxh3_accumulate_512(
+        acc,
+        data,
+        data.len() - XXH3_STRIPE_LEN,
+        secret,
+        secret.len() - XXH3_STRIPE_LEN - XXH3_SECRET_LASTACC_START,
+    )
+}
+
+priv fn xxh3_64_len_1to3(data: [u8], secret: [u8], seed: u64): u64 {
+    let len = data.len()
+    let c1 = data[0] as u32
+    let c2 = data[len >> 1] as u32
+    let c3 = data[len - 1] as u32
+    let combined = (c1 << 16) | (c2 << 24) | c3 | ((len as u32) << 8)
+    let bitflip = ((read_u32_le(secret, 0) ^ read_u32_le(secret, 4)) as u64).wrapping_add(seed)
+    let keyed = (combined as u64) ^ bitflip
+    xxh64_avalanche(keyed)
+}
+
+priv fn xxh3_64_len_4to8(data: [u8], secret: [u8], seed_in: u64): u64 {
+    let mut seed = seed_in
+    let len = data.len()
+    seed = seed ^ ((swap32(seed as u32) as u64) << 32)
+    let input1 = read_u32_le(data, 0) as u64
+    let input2 = read_u32_le(data, len - 4) as u64
+    let bitflip = (read_u64_le(secret, 8) ^ read_u64_le(secret, 16)).wrapping_sub(seed)
+    let input64 = input2.wrapping_add(input1 << 32)
+    let keyed = input64 ^ bitflip
+    xxh3_rrmxmx(keyed, len as u64)
+}
+
+priv fn xxh3_64_len_9to16(data: [u8], secret: [u8], seed: u64): u64 {
+    let len = data.len()
+    let bitflip1 = (read_u64_le(secret, 24) ^ read_u64_le(secret, 32)).wrapping_add(seed)
+    let bitflip2 = (read_u64_le(secret, 40) ^ read_u64_le(secret, 48)).wrapping_sub(seed)
+    let input_lo = read_u64_le(data, 0) ^ bitflip1
+    let input_hi = read_u64_le(data, len - 8) ^ bitflip2
+    let acc = (len as u64)
+        .wrapping_add(swap64(input_lo))
+        .wrapping_add(input_hi)
+        .wrapping_add(mul128_fold64(input_lo, input_hi))
+    xxh3_avalanche(acc)
+}
+
+priv fn xxh3_64_len_0to16(data: [u8], secret: [u8], seed: u64): u64 {
+    let len = data.len()
+    if len > 8 {
+        return xxh3_64_len_9to16(data, secret, seed)
+    }
+    if len >= 4 {
+        return xxh3_64_len_4to8(data, secret, seed)
+    }
+    if len > 0 {
+        return xxh3_64_len_1to3(data, secret, seed)
+    }
+    xxh64_avalanche(seed ^ read_u64_le(secret, 56) ^ read_u64_le(secret, 64))
+}
+
+priv fn xxh3_64_len_17to128(data: [u8], secret: [u8], seed: u64): u64 {
+    let len = data.len()
+    let mut acc = (len as u64).wrapping_mul(XXH64_PRIME1)
+    if len > 32 {
+        if len > 64 {
+            if len > 96 {
+                acc = acc.wrapping_add(xxh3_mix16b(data, 48, secret, 96, seed))
+                acc = acc.wrapping_add(xxh3_mix16b(data, len - 64, secret, 112, seed))
+            }
+            acc = acc.wrapping_add(xxh3_mix16b(data, 32, secret, 64, seed))
+            acc = acc.wrapping_add(xxh3_mix16b(data, len - 48, secret, 80, seed))
+        }
+        acc = acc.wrapping_add(xxh3_mix16b(data, 16, secret, 32, seed))
+        acc = acc.wrapping_add(xxh3_mix16b(data, len - 32, secret, 48, seed))
+    }
+    acc = acc.wrapping_add(xxh3_mix16b(data, 0, secret, 0, seed))
+    acc = acc.wrapping_add(xxh3_mix16b(data, len - 16, secret, 16, seed))
+    xxh3_avalanche(acc)
+}
+
+priv fn xxh3_64_len_129to240(data: [u8], secret: [u8], seed: u64): u64 {
+    let len = data.len()
+    let mut acc = (len as u64).wrapping_mul(XXH64_PRIME1)
+    let nb_rounds = len / 16
+    let mut i: usize = 0
+    while i < 8 {
+        acc = acc.wrapping_add(xxh3_mix16b(data, 16 * i, secret, 16 * i, seed))
+        i = i + 1
+    }
+    acc = xxh3_avalanche(acc)
+    while i < nb_rounds {
+        acc = acc.wrapping_add(xxh3_mix16b(data, 16 * i, secret, 16 * (i - 8) + 3, seed))
+        i = i + 1
+    }
+    acc = acc.wrapping_add(xxh3_mix16b(data, len - 16, secret, 119, seed))
+    xxh3_avalanche(acc)
+}
+
+/// Computes the XXH3 64-bit hash of `data` with default seed `0`.
+fn xxh3_64(data: [u8]): u64 {
+    xxh3_64_seeded(0, data)
+}
+
+/// Computes the XXH3 64-bit hash of `data` with `seed`.
+fn xxh3_64_seeded(seed: u64, data: [u8]): u64 {
+    let len = data.len()
+    let k = XXH3_KSECRET[0..192]
+    if len <= 16 {
+        return xxh3_64_len_0to16(data, k, seed)
+    }
+    if len <= 128 {
+        return xxh3_64_len_17to128(data, k, seed)
+    }
+    if len <= 240 {
+        return xxh3_64_len_129to240(data, k, seed)
+    }
+    let mut acc = xxh3_init_acc()
+    if seed == 0 {
+        xxh3_hash_long_internal_loop(&mut acc, data, k)
+        return xxh3_merge_accs(&acc, k, XXH3_SECRET_MERGEACCS_START, (len as u64).wrapping_mul(XXH64_PRIME1))
+    }
+    let custom = xxh3_init_custom_secret(seed)
+    let cs = custom[0..192]
+    xxh3_hash_long_internal_loop(&mut acc, data, cs)
+    xxh3_merge_accs(&acc, cs, XXH3_SECRET_MERGEACCS_START, (len as u64).wrapping_mul(XXH64_PRIME1))
+}
+
+/// Incremental XXH3-64 hasher.
+// lint: allow(non_pascal_case)
+struct Xxh3_64 : Clone, Eq, Debug {
+    priv seed: u64,
+    priv buf: List<u8>,
+}
+
+Xxh3_64 {
+    /// Creates a new XXH3-64 hasher with default seed `0`.
+    fn new(): Xxh3_64 {
+        Xxh3_64 { seed: 0, buf: List<u8>.new() }
+    }
+
+    /// Creates a new XXH3-64 hasher with `seed`.
+    fn with_seed(seed: u64): Xxh3_64 {
+        Xxh3_64 { seed: seed, buf: List<u8>.new() }
+    }
+
+    /// Feeds `data` into the hasher.
+    fn update(&mut self, data: [u8]) {
+        self.buf.extend_from_slice(data)
+    }
+
+    /// Returns the XXH3-64 digest without consuming the hasher.
+    fn finish(&self): u64 {
+        xxh3_64_seeded(self.seed, self.buf.as_slice())
+    }
+
+    /// Resets the hasher to its initial seeded state.
+    fn reset(&mut self) {
+        self.buf.clear()
+    }
+}
+
+/// A 128-bit XXH3 digest (`high64` and `low64`).
+struct Xxh128Hash : Copy, Clone, Eq, Debug {
+    low64: u64,
+    high64: u64,
+}
+
+priv fn xxh3_128_mix32b(
+    acc: Xxh128Hash,
+    data: [u8],
+    off1: usize,
+    off2: usize,
+    secret: [u8],
+    soff: usize,
+    seed: u64,
+): Xxh128Hash {
+    let mut lo = acc.low64.wrapping_add(xxh3_mix16b(data, off1, secret, soff, seed))
+    lo = lo ^ read_u64_le(data, off2).wrapping_add(read_u64_le(data, off2 + 8))
+    let mut hi = acc.high64.wrapping_add(xxh3_mix16b(data, off2, secret, soff + 16, seed))
+    hi = hi ^ read_u64_le(data, off1).wrapping_add(read_u64_le(data, off1 + 8))
+    Xxh128Hash { low64: lo, high64: hi }
+}
+
+priv fn xxh3_128_len_1to3(data: [u8], secret: [u8], seed: u64): Xxh128Hash {
+    let len = data.len()
+    let c1 = data[0] as u32
+    let c2 = data[len >> 1] as u32
+    let c3 = data[len - 1] as u32
+    let combinedl = (c1 << 16) | (c2 << 24) | c3 | ((len as u32) << 8)
+    let combinedh = swap32(combinedl).rotate_left(13)
+    let bitflipl = ((read_u32_le(secret, 0) ^ read_u32_le(secret, 4)) as u64).wrapping_add(seed)
+    let bitfliph = ((read_u32_le(secret, 8) ^ read_u32_le(secret, 12)) as u64).wrapping_sub(seed)
+    Xxh128Hash {
+        low64: xxh64_avalanche((combinedl as u64) ^ bitflipl),
+        high64: xxh64_avalanche((combinedh as u64) ^ bitfliph),
+    }
+}
+
+priv fn xxh3_128_len_4to8(data: [u8], secret: [u8], seed_in: u64): Xxh128Hash {
+    let mut seed = seed_in
+    let len = data.len()
+    seed = seed ^ ((swap32(seed as u32) as u64) << 32)
+    let input_lo = read_u32_le(data, 0) as u64
+    let input_hi = read_u32_le(data, len - 4) as u64
+    let input64 = input_lo.wrapping_add(input_hi << 32)
+    let bitflip = (read_u64_le(secret, 16) ^ read_u64_le(secret, 24)).wrapping_add(seed)
+    let keyed = input64 ^ bitflip
+    let (mut m_lo, mut m_hi) = mul64_to_128(keyed, XXH64_PRIME1.wrapping_add((len as u64) << 2))
+    m_hi = m_hi.wrapping_add(m_lo << 1)
+    m_lo = m_lo ^ (m_hi >> 3)
+    m_lo = m_lo ^ (m_lo >> 35)
+    m_lo = m_lo.wrapping_mul(XXH3_PRIME_MX2)
+    m_lo = m_lo ^ (m_lo >> 28)
+    m_hi = xxh3_avalanche(m_hi)
+    Xxh128Hash { low64: m_lo, high64: m_hi }
+}
+
+priv fn xxh3_128_len_9to16(data: [u8], secret: [u8], seed: u64): Xxh128Hash {
+    let len = data.len()
+    let bitflipl = (read_u64_le(secret, 32) ^ read_u64_le(secret, 40)).wrapping_sub(seed)
+    let bitfliph = (read_u64_le(secret, 48) ^ read_u64_le(secret, 56)).wrapping_add(seed)
+    let input_lo = read_u64_le(data, 0)
+    let mut input_hi = read_u64_le(data, len - 8)
+    let (mut m_lo, mut m_hi) = mul64_to_128(input_lo ^ input_hi ^ bitflipl, XXH64_PRIME1)
+    m_lo = m_lo.wrapping_add(((len as u64).wrapping_sub(1)) << 54)
+    input_hi = input_hi ^ bitfliph
+    m_hi = m_hi.wrapping_add(input_hi.wrapping_add((input_hi & 0xffffffff).wrapping_mul(XXH32_PRIME2 as u64 - 1)))
+    m_lo = m_lo ^ swap64(m_hi)
+    let (h_lo, mut h_hi) = mul64_to_128(m_lo, XXH64_PRIME2)
+    h_hi = h_hi.wrapping_add(m_hi.wrapping_mul(XXH64_PRIME2))
+    Xxh128Hash { low64: xxh3_avalanche(h_lo), high64: xxh3_avalanche(h_hi) }
+}
+
+priv fn xxh3_128_len_0to16(data: [u8], secret: [u8], seed: u64): Xxh128Hash {
+    let len = data.len()
+    if len > 8 {
+        return xxh3_128_len_9to16(data, secret, seed)
+    }
+    if len >= 4 {
+        return xxh3_128_len_4to8(data, secret, seed)
+    }
+    if len > 0 {
+        return xxh3_128_len_1to3(data, secret, seed)
+    }
+    let bitflipl = read_u64_le(secret, 64) ^ read_u64_le(secret, 72)
+    let bitfliph = read_u64_le(secret, 80) ^ read_u64_le(secret, 88)
+    Xxh128Hash {
+        low64: xxh64_avalanche(seed ^ bitflipl),
+        high64: xxh64_avalanche(seed ^ bitfliph),
+    }
+}
+
+priv fn xxh3_128_len_17to128(data: [u8], secret: [u8], seed: u64): Xxh128Hash {
+    let len = data.len()
+    let mut acc = Xxh128Hash { low64: (len as u64).wrapping_mul(XXH64_PRIME1), high64: 0 }
+    if len > 32 {
+        if len > 64 {
+            if len > 96 {
+                acc = xxh3_128_mix32b(acc, data, 48, len - 64, secret, 96, seed)
+            }
+            acc = xxh3_128_mix32b(acc, data, 32, len - 48, secret, 64, seed)
+        }
+        acc = xxh3_128_mix32b(acc, data, 16, len - 32, secret, 32, seed)
+    }
+    acc = xxh3_128_mix32b(acc, data, 0, len - 16, secret, 0, seed)
+    let lo = acc.low64.wrapping_add(acc.high64)
+    let hi = acc.low64
+        .wrapping_mul(XXH64_PRIME1)
+        .wrapping_add(acc.high64.wrapping_mul(XXH64_PRIME4))
+        .wrapping_add(((len as u64).wrapping_sub(seed)).wrapping_mul(XXH64_PRIME2))
+    Xxh128Hash { low64: xxh3_avalanche(lo), high64: (0 as u64).wrapping_sub(xxh3_avalanche(hi)) }
+}
+
+priv fn xxh3_128_len_129to240(data: [u8], secret: [u8], seed: u64): Xxh128Hash {
+    let len = data.len()
+    let mut acc = Xxh128Hash { low64: (len as u64).wrapping_mul(XXH64_PRIME1), high64: 0 }
+    let nb_rounds = len / 32
+    let mut i: usize = 0
+    while i < 4 {
+        acc = xxh3_128_mix32b(acc, data, 32 * i, 32 * i + 16, secret, 32 * i, seed)
+        i = i + 1
+    }
+    acc.low64 = xxh3_avalanche(acc.low64)
+    acc.high64 = xxh3_avalanche(acc.high64)
+    while i < nb_rounds {
+        acc = xxh3_128_mix32b(acc, data, 32 * i, 32 * i + 16, secret, 3 + 32 * (i - 4), seed)
+        i = i + 1
+    }
+    acc = xxh3_128_mix32b(acc, data, len - 16, len - 32, secret, 103, (0 as u64).wrapping_sub(seed))
+    let lo = acc.low64.wrapping_add(acc.high64)
+    let hi = acc.low64
+        .wrapping_mul(XXH64_PRIME1)
+        .wrapping_add(acc.high64.wrapping_mul(XXH64_PRIME4))
+        .wrapping_add(((len as u64).wrapping_sub(seed)).wrapping_mul(XXH64_PRIME2))
+    Xxh128Hash { low64: xxh3_avalanche(lo), high64: (0 as u64).wrapping_sub(xxh3_avalanche(hi)) }
+}
+
+/// Computes the XXH3 128-bit hash of `data` with default seed `0`.
+fn xxh3_128(data: [u8]): Xxh128Hash {
+    xxh3_128_seeded(0, data)
+}
+
+/// Computes the XXH3 128-bit hash of `data` with `seed`.
+fn xxh3_128_seeded(seed: u64, data: [u8]): Xxh128Hash {
+    let len = data.len()
+    let k = XXH3_KSECRET[0..192]
+    if len <= 16 {
+        return xxh3_128_len_0to16(data, k, seed)
+    }
+    if len <= 128 {
+        return xxh3_128_len_17to128(data, k, seed)
+    }
+    if len <= 240 {
+        return xxh3_128_len_129to240(data, k, seed)
+    }
+    let mut acc = xxh3_init_acc()
+    if seed == 0 {
+        xxh3_hash_long_internal_loop(&mut acc, data, k)
+        let lo = xxh3_merge_accs(&acc, k, XXH3_SECRET_MERGEACCS_START, (len as u64).wrapping_mul(XXH64_PRIME1))
+        let hi = xxh3_merge_accs(
+            &acc,
+            k,
+            k.len() - 64 - XXH3_SECRET_MERGEACCS_START,
+            !(len as u64).wrapping_mul(XXH64_PRIME2),
+        )
+        return Xxh128Hash { low64: lo, high64: hi }
+    }
+    let custom = xxh3_init_custom_secret(seed)
+    let cs = custom[0..192]
+    xxh3_hash_long_internal_loop(&mut acc, data, cs)
+    let lo = xxh3_merge_accs(&acc, cs, XXH3_SECRET_MERGEACCS_START, (len as u64).wrapping_mul(XXH64_PRIME1))
+    let hi = xxh3_merge_accs(
+        &acc,
+        cs,
+        cs.len() - 64 - XXH3_SECRET_MERGEACCS_START,
+        !(len as u64).wrapping_mul(XXH64_PRIME2),
+    )
+    Xxh128Hash { low64: lo, high64: hi }
+}
+
+/// Incremental XXH3-128 hasher.
+// lint: allow(non_pascal_case)
+struct Xxh3_128 : Clone, Eq, Debug {
+    priv seed: u64,
+    priv buf: List<u8>,
+}
+
+Xxh3_128 {
+    /// Creates a new XXH3-128 hasher with default seed `0`.
+    fn new(): Xxh3_128 {
+        Xxh3_128 { seed: 0, buf: List<u8>.new() }
+    }
+
+    /// Creates a new XXH3-128 hasher with `seed`.
+    fn with_seed(seed: u64): Xxh3_128 {
+        Xxh3_128 { seed: seed, buf: List<u8>.new() }
+    }
+
+    /// Feeds `data` into the hasher.
+    fn update(&mut self, data: [u8]) {
+        self.buf.extend_from_slice(data)
+    }
+
+    /// Returns the XXH3-128 digest without consuming the hasher.
+    fn finish(&self): Xxh128Hash {
+        xxh3_128_seeded(self.seed, self.buf.as_slice())
+    }
+
+    /// Resets the hasher to its initial seeded state.
+    fn reset(&mut self) {
+        self.buf.clear()
+    }
+}
