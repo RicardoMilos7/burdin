@@ -1,0 +1,232 @@
+// gRPC metadata (ASCII & `-bin` binary headers), `grpc-message` percent-encoding,
+// and `grpc-timeout` encoding/parsing per the gRPC over HTTP/2 specification.
+
+use std.encoding.{base64_decode, base64_encode}
+
+/// A single metadata key/value entry.
+struct MetadataEntry : Clone, Eq, Debug {
+    key: String,
+    value: String,
+}
+
+/// Ordered collection of gRPC metadata headers/trailers.
+/// Keys are lowercased. Keys ending in `-bin` carry base64-encoded binary values.
+struct Metadata : Clone, Eq, Debug {
+    entries: List<MetadataEntry>,
+}
+
+Metadata {
+    fn new(): Metadata {
+        Metadata { entries: List<MetadataEntry>.new() }
+    }
+
+    fn is_empty(&self): bool {
+        self.entries.is_empty()
+    }
+
+    fn len(&self): usize {
+        self.entries.len()
+    }
+
+    /// Appends an ASCII metadata header (key is lowercased).
+    fn insert(&mut self, key: str, value: str) {
+        self.entries.push(MetadataEntry {
+            key: to_lower_ascii(key),
+            value: value.to_string(),
+        })
+    }
+
+    /// Appends a binary metadata header (key must end with `-bin`; value is base64-encoded).
+    fn insert_bin(&mut self, key: str, value: [u8]): Result<(), String> {
+        let lower = to_lower_ascii(key)
+        if !lower.as_str().ends_with("-bin") {
+            return Result.Err(format("binary metadata key must end with '-bin': {key}"))
+        }
+        self.entries.push(MetadataEntry {
+            key: lower,
+            value: base64_encode(value),
+        })
+        Result.Ok(())
+    }
+
+    /// Returns the first ASCII value for `key`.
+    fn get(&self, key: str): Option<String> {
+        let lower = to_lower_ascii(key)
+        let mut i: usize = 0
+        while i < self.entries.len() {
+            if self.entries[i].key.as_str() == lower.as_str() {
+                return Option.Some(self.entries[i].value.clone())
+            }
+            i = i + 1
+        }
+        Option.None
+    }
+
+    /// Returns all values for `key`.
+    fn get_all(&self, key: str): List<String> {
+        let lower = to_lower_ascii(key)
+        let mut out = List<String>.new()
+        let mut i: usize = 0
+        while i < self.entries.len() {
+            if self.entries[i].key.as_str() == lower.as_str() {
+                out.push(self.entries[i].value.clone())
+            }
+            i = i + 1
+        }
+        out
+    }
+
+    /// Decodes the first binary `-bin` value for `key`.
+    fn get_bin(&self, key: str): Result<Option<List<u8>>, String> {
+        match self.get(key) {
+            Option.None => Result.Ok(Option.None),
+            Option.Some(v) => match base64_decode(v.as_str()) {
+                Result.Ok(bytes) => Result.Ok(Option.Some(bytes)),
+                Result.Err(e) => Result.Err(format("invalid base64 for {key}: {e}")),
+            }
+        }
+    }
+}
+
+/// Percent-encodes a `grpc-message` string per gRPC over HTTP/2 (printable ASCII 0x20..=0x7E except `%`).
+fn encode_grpc_message(msg: str): String {
+    let b = msg.as_bytes()
+    let mut out = String.new()
+    let mut i: usize = 0
+    while i < b.len() {
+        let c = b[i]
+        if c >= 0x20 && c <= 0x7E && c != 0x25 {
+            out.push(c as char)
+        } else {
+            out.push('%')
+            out.push(hex_upper((c >> 4) & 0x0F))
+            out.push(hex_upper(c & 0x0F))
+        }
+        i = i + 1
+    }
+    out
+}
+
+/// Percent-decodes a `grpc-message` string.
+fn decode_grpc_message(encoded: str): String {
+    let b = encoded.as_bytes()
+    let mut raw = List<u8>.new()
+    let mut i: usize = 0
+    while i < b.len() {
+        if b[i] == 0x25 && i + 2 < b.len() {
+            match (from_hex(b[i + 1]), from_hex(b[i + 2])) {
+                (Option.Some(hi), Option.Some(lo)) => {
+                    raw.push((hi << 4) | lo)
+                    i = i + 3
+                    continue
+                }
+                _ => {}
+            }
+        }
+        raw.push(b[i])
+        i = i + 1
+    }
+    match String.from_utf8(raw) {
+        Result.Ok(s) => s,
+        Result.Err(_) => encoded.to_string(),
+    }
+}
+
+/// Encodes a timeout in milliseconds into gRPC `grpc-timeout` wire format (`<digits><unit>`).
+fn encode_grpc_timeout_ms(ms: u64): String {
+    if ms >= 1000 && ms % 1000 == 0 {
+        let secs = ms / 1000
+        if secs >= 3600 && secs % 3600 == 0 {
+            return format("{}H", secs / 3600)
+        }
+        if secs >= 60 && secs % 60 == 0 {
+            return format("{}M", secs / 60)
+        }
+        return format("{}S", secs)
+    }
+    format("{}m", ms)
+}
+
+/// Parses a gRPC `grpc-timeout` header value into milliseconds (rounding sub-ms up to 1ms if > 0).
+fn parse_grpc_timeout_ms(s: str): Result<u64, String> {
+    let b = s.as_bytes()
+    if b.len() < 2 {
+        return Result.Err(format("invalid grpc-timeout: {s}"))
+    }
+    let unit = b[b.len() - 1]
+    let mut val: u64 = 0
+    let mut i: usize = 0
+    while i + 1 < b.len() {
+        let c = b[i]
+        if c < 48 || c > 57 {
+            return Result.Err(format("invalid grpc-timeout digit in: {s}"))
+        }
+        val = val * 10 + ((c - 48) as u64)
+        i = i + 1
+    }
+    if unit == 72 {
+        // 'H' hours
+        Result.Ok(val * 3_600_000)
+    } else if unit == 77 {
+        // 'M' minutes
+        Result.Ok(val * 60_000)
+    } else if unit == 83 {
+        // 'S' seconds
+        Result.Ok(val * 1_000)
+    } else if unit == 109 {
+        // 'm' milliseconds
+        Result.Ok(val)
+    } else if unit == 117 {
+        // 'u' microseconds
+        if val == 0 {
+            Result.Ok(0)
+        } else {
+            Result.Ok((val + 999) / 1000)
+        }
+    } else if unit == 110 {
+        // 'n' nanoseconds
+        if val == 0 {
+            Result.Ok(0)
+        } else {
+            Result.Ok((val + 999_999) / 1_000_000)
+        }
+    } else {
+        Result.Err(format("unknown grpc-timeout unit in: {s}"))
+    }
+}
+
+priv fn to_lower_ascii(s: str): String {
+    let b = s.as_bytes()
+    let mut out = String.new()
+    let mut i: usize = 0
+    while i < b.len() {
+        let c = b[i]
+        if c >= 65 && c <= 90 {
+            out.push((c + 32) as char)
+        } else {
+            out.push(c as char)
+        }
+        i = i + 1
+    }
+    out
+}
+
+priv fn hex_upper(nibble: u8): char {
+    if nibble < 10 {
+        (48 + nibble) as char
+    } else {
+        (65 + (nibble - 10)) as char
+    }
+}
+
+priv fn from_hex(c: u8): Option<u8> {
+    if c >= 48 && c <= 57 {
+        Option.Some(c - 48)
+    } else if c >= 65 && c <= 70 {
+        Option.Some(c - 65 + 10)
+    } else if c >= 97 && c <= 102 {
+        Option.Some(c - 97 + 10)
+    } else {
+        Option.None
+    }
+}

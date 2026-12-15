@@ -283,10 +283,10 @@ test "jwe_roundtrip_and_tamper" {
     ).unwrap()
     assert_eq(from_utf8(dec2.plaintext.as_slice()).unwrap().as_str(), "cbc-hmac payload")?
 
-    // Tampered token rejected
+    // Tampered token rejected (flip a non-trailing character in the tag so base64url stays canonical)
     let mut bad_bytes = tok2.as_bytes().to_list()
-    let last = bad_bytes.len() - 1
-    bad_bytes[last] = if bad_bytes[last] == 65 { 66 } else { 65 }
+    let flip = bad_bytes.len() - 3
+    bad_bytes[flip] = if bad_bytes[flip] == 65 { 66 } else { 65 }
     let bad_tok = from_utf8(bad_bytes.as_slice()).unwrap()
     match jwe_decrypt(
         bad_tok.as_str(),

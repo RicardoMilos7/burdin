@@ -1,0 +1,504 @@
+use std.atomic.AtomicBool
+use std.net.TcpStream
+
+use http.{CONNECTION_PREFACE, H2Connection, H2ErrorCode, H2Frame, H2FrameHeader, HpackHeader}
+
+// gRPC client channel over HTTP/2 (unary, server-streaming, client-streaming, bidirectional),
+// with metadata, deadlines (`grpc-timeout`), cooperative cancellation, and compression.
+
+use framing.{Compression, DEFAULT_MAX_MESSAGE_SIZE, decode_lpms, encode_lpm}
+use metadata.{Metadata, decode_grpc_message, encode_grpc_timeout_ms}
+use status.{Status, StatusCode}
+
+/// A gRPC request envelope carrying metadata and payload `T`.
+struct Request<T> {
+    metadata: Metadata,
+    message: T,
+}
+
+Request<T> {
+    fn new(message: T): Request<T> {
+        Request { metadata: Metadata.new(), message }
+    }
+
+    fn with_metadata(message: T, metadata: Metadata): Request<T> {
+        Request { metadata, message }
+    }
+}
+
+/// A gRPC response envelope carrying response headers, trailers, and payload `T`.
+struct Response<T> {
+    metadata: Metadata,
+    trailers: Metadata,
+    message: T,
+}
+
+Response<T> {
+    fn new(message: T): Response<T> {
+        Response {
+            metadata: Metadata.new(),
+            trailers: Metadata.new(),
+            message,
+        }
+    }
+
+    fn with_metadata(message: T, metadata: Metadata): Response<T> {
+        Response {
+            metadata,
+            trailers: Metadata.new(),
+            message,
+        }
+    }
+}
+
+/// Cooperative cancellation token shared across a gRPC call.
+struct CancellationToken : Clone {
+    cancelled: Shared<AtomicBool>,
+}
+
+CancellationToken {
+    fn new(): CancellationToken {
+        CancellationToken { cancelled: Shared.new(AtomicBool.new(false)) }
+    }
+
+    fn cancel(&self) {
+        self.cancelled.get().store(true)
+    }
+
+    fn is_cancelled(&self): bool {
+        self.cancelled.get().load()
+    }
+}
+
+/// Per-call options: custom metadata, timeout, compression, message size limit, and cancellation.
+struct CallOptions : Clone {
+    metadata: Metadata,
+    timeout_ms: Option<u64>,
+    compression: Compression,
+    max_recv_message_size: usize,
+    cancel: Option<CancellationToken>,
+}
+
+CallOptions {
+    fn default(): CallOptions {
+        CallOptions {
+            metadata: Metadata.new(),
+            timeout_ms: Option.None,
+            compression: Compression.Identity,
+            max_recv_message_size: DEFAULT_MAX_MESSAGE_SIZE,
+            cancel: Option.None,
+        }
+    }
+
+    fn with_timeout_ms(self, ms: u64): CallOptions {
+        let mut o = self
+        o.timeout_ms = Option.Some(ms)
+        o
+    }
+
+    fn with_compression(self, c: Compression): CallOptions {
+        let mut o = self
+        o.compression = c
+        o
+    }
+
+    fn with_metadata(self, md: Metadata): CallOptions {
+        let mut o = self
+        o.metadata = md
+        o
+    }
+
+    fn with_cancel(self, token: CancellationToken): CallOptions {
+        let mut o = self
+        o.cancel = Option.Some(token)
+        o
+    }
+}
+
+/// A gRPC client channel connected to a server over HTTP/2 (`h2c`).
+struct GrpcChannel {
+    authority: String,
+    scheme: String,
+    stream: TcpStream,
+    conn: H2Connection,
+    default_options: CallOptions,
+}
+
+GrpcChannel {
+    /// Connects to a gRPC server over cleartext HTTP/2 (`h2c`, e.g. `"127.0.0.1:50051"`).
+    fn connect(addr: str): Result<GrpcChannel, Status> {
+        let mut stream = match TcpStream.connect(addr) {
+            Result.Ok(s) => s,
+            Result.Err(e) => return Result.Err(Status.unavailable(format("connect failed: {e}").as_str())),
+        }
+        let conn = H2Connection.new_client()
+        // Send HTTP/2 client connection preface + initial SETTINGS frame.
+        tcp_write_all(&mut stream, CONNECTION_PREFACE.as_bytes())?
+        let settings_frame = H2Frame.Settings { ack: false, entries: List<(u16, u32)>.new() }
+        tcp_write_all(&mut stream, settings_frame.encode().as_slice())?
+        Result.Ok(GrpcChannel {
+            authority: addr.to_string(),
+            scheme: "http".to_string(),
+            stream,
+            conn,
+            default_options: CallOptions.default(),
+        })
+    }
+
+    fn set_default_options(&mut self, opts: CallOptions) {
+        self.default_options = opts
+    }
+
+    /// Performs a unary RPC call (`1 request -> 1 response`).
+    fn unary_call(&mut self, path: str, request_bytes: [u8]): Result<Response<List<u8>>, Status> {
+        let opts = self.default_options.clone()
+        self.unary_call_with_options(path, request_bytes, &opts)
+    }
+
+    fn unary_call_with_options(
+        &mut self,
+        path: str,
+        request_bytes: [u8],
+        opts: &CallOptions,
+    ): Result<Response<List<u8>>, Status> {
+        let mut reqs = List<List<u8>>.new()
+        let mut copy = List<u8>.with_capacity(request_bytes.len())
+        let mut i: usize = 0
+        while i < request_bytes.len() {
+            copy.push(request_bytes[i])
+            i = i + 1
+        }
+        reqs.push(copy)
+        let resp = self.execute_call(path, &reqs, opts)?
+        if resp.message.is_empty() {
+            return Result.Err(Status.unimplemented("missing unary response message"))
+        }
+        Result.Ok(Response {
+            metadata: resp.metadata,
+            trailers: resp.trailers,
+            message: resp.message[0].clone(),
+        })
+    }
+
+    /// Performs a server-streaming RPC call (`1 request -> N responses`).
+    fn server_streaming_call(&mut self, path: str, request_bytes: [u8]): Result<Response<List<List<u8>>>, Status> {
+        let opts = self.default_options.clone()
+        self.server_streaming_call_with_options(path, request_bytes, &opts)
+    }
+
+    fn server_streaming_call_with_options(
+        &mut self,
+        path: str,
+        request_bytes: [u8],
+        opts: &CallOptions,
+    ): Result<Response<List<List<u8>>>, Status> {
+        let mut reqs = List<List<u8>>.new()
+        let mut copy = List<u8>.with_capacity(request_bytes.len())
+        let mut i: usize = 0
+        while i < request_bytes.len() {
+            copy.push(request_bytes[i])
+            i = i + 1
+        }
+        reqs.push(copy)
+        self.execute_call(path, &reqs, opts)
+    }
+
+    /// Performs a client-streaming RPC call (`N requests -> 1 response`).
+    fn client_streaming_call(&mut self, path: str, requests: &List<List<u8>>): Result<Response<List<u8>>, Status> {
+        let opts = self.default_options.clone()
+        self.client_streaming_call_with_options(path, requests, &opts)
+    }
+
+    fn client_streaming_call_with_options(
+        &mut self,
+        path: str,
+        requests: &List<List<u8>>,
+        opts: &CallOptions,
+    ): Result<Response<List<u8>>, Status> {
+        let resp = self.execute_call(path, requests, opts)?
+        if resp.message.is_empty() {
+            return Result.Err(Status.internal("missing client-streaming response message"))
+        }
+        Result.Ok(Response {
+            metadata: resp.metadata,
+            trailers: resp.trailers,
+            message: resp.message[0].clone(),
+        })
+    }
+
+    /// Performs a bidirectional streaming RPC call (`N requests -> M responses`).
+    fn bidi_streaming_call(
+        &mut self,
+        path: str,
+        requests: &List<List<u8>>,
+    ): Result<Response<List<List<u8>>>, Status> {
+        let opts = self.default_options.clone()
+        self.bidi_streaming_call_with_options(path, requests, &opts)
+    }
+
+    fn bidi_streaming_call_with_options(
+        &mut self,
+        path: str,
+        requests: &List<List<u8>>,
+        opts: &CallOptions,
+    ): Result<Response<List<List<u8>>>, Status> {
+        self.execute_call(path, requests, opts)
+    }
+
+    priv fn execute_call(
+        &mut self,
+        path: str,
+        requests: &List<List<u8>>,
+        opts: &CallOptions,
+    ): Result<Response<List<List<u8>>>, Status> {
+        match opts.cancel.clone() {
+            Option.Some(tok) => {
+                if tok.is_cancelled() {
+                    return Result.Err(Status.cancelled("call cancelled before send"))
+                }
+            }
+            Option.None => {}
+        }
+
+        let stream_id = self.conn.allocate_stream_id()
+        let mut headers = List<HpackHeader>.new()
+        headers.push(HpackHeader.new(":method", "POST"))
+        headers.push(HpackHeader.new(":scheme", self.scheme.as_str()))
+        headers.push(HpackHeader.new(":path", path))
+        headers.push(HpackHeader.new(":authority", self.authority.as_str()))
+        headers.push(HpackHeader.new("content-type", "application/grpc"))
+        headers.push(HpackHeader.new("te", "trailers"))
+        headers.push(HpackHeader.new("grpc-encoding", opts.compression.as_header_value()))
+        headers.push(HpackHeader.new("grpc-accept-encoding", "identity,gzip"))
+        match opts.timeout_ms {
+            Option.Some(ms) => { headers.push(HpackHeader.new("grpc-timeout", encode_grpc_timeout_ms(ms).as_str())) }
+            Option.None => {}
+        }
+        let mut m_idx: usize = 0
+        while m_idx < opts.metadata.entries.len() {
+            let e = &opts.metadata.entries[m_idx]
+            headers.push(HpackHeader.new(e.key.as_str(), e.value.as_str()))
+            m_idx = m_idx + 1
+        }
+
+        let hdr_block = self.conn.encoder.encode(headers.as_slice())
+        let hdr_frame = H2Frame.Headers {
+            stream_id,
+            end_stream: false,
+            end_headers: true,
+            exclusive: false,
+            stream_dependency: 0,
+            weight: 16,
+            header_block: hdr_block,
+        }
+        tcp_write_all(&mut self.stream, hdr_frame.encode().as_slice())?
+
+        // Encode all request messages as Length-Prefixed-Messages into DATA frames.
+        let mut body = List<u8>.new()
+        let mut r_idx: usize = 0
+        while r_idx < requests.len() {
+            let lpm = encode_lpm(requests[r_idx].as_slice(), opts.compression)?
+            let mut k: usize = 0
+            while k < lpm.len() {
+                body.push(lpm[k])
+                k = k + 1
+            }
+            r_idx = r_idx + 1
+        }
+        let data_frame = H2Frame.Data {
+            stream_id,
+            end_stream: true,
+            data: body,
+        }
+        tcp_write_all(&mut self.stream, data_frame.encode().as_slice())?
+
+        // Read HTTP/2 frames until our stream receives END_STREAM or RST_STREAM.
+        let mut resp_data = List<u8>.new()
+        let mut resp_headers = Metadata.new()
+        let mut resp_trailers = Metadata.new()
+        let mut got_initial_headers = false
+        let mut resp_compression = Compression.Identity
+        let mut stream_done = false
+
+        while !stream_done {
+            match opts.cancel.clone() {
+                Option.Some(tok) => {
+                    if tok.is_cancelled() {
+                        let rst = H2Frame.RstStream { stream_id, error_code: H2ErrorCode.Cancel }
+                        let _ = tcp_write_all(&mut self.stream, rst.encode().as_slice())
+                        return Result.Err(Status.cancelled("call cancelled"))
+                    }
+                }
+                Option.None => {}
+            }
+            let frame = tcp_read_frame(&mut self.stream, self.conn.local_settings.max_frame_size)?
+            match frame {
+                H2Frame.Settings { ack, entries: _ } => {
+                    if !ack {
+                        let ack_frame = H2Frame.Settings { ack: true, entries: List<(u16, u32)>.new() }
+                        tcp_write_all(&mut self.stream, ack_frame.encode().as_slice())?
+                    }
+                }
+                H2Frame.Ping { ack, opaque } => {
+                    if !ack {
+                        let pong = H2Frame.Ping { ack: true, opaque }
+                        tcp_write_all(&mut self.stream, pong.encode().as_slice())?
+                    }
+                }
+                H2Frame.WindowUpdate { stream_id: _, increment: _ } => {}
+                H2Frame.GoAway { last_stream_id: _, error_code: _, debug_data: _ } => {
+                    return Result.Err(Status.unavailable("server sent GOAWAY"))
+                }
+                H2Frame.RstStream { stream_id: sid, error_code } => {
+                    if sid == stream_id {
+                        return Result.Err(Status.cancelled(format("stream reset: {error_code:?}").as_str()))
+                    }
+                }
+                H2Frame.Headers {
+                    stream_id: sid,
+                    end_stream,
+                    end_headers: _,
+                    exclusive: _,
+                    stream_dependency: _,
+                    weight: _,
+                    header_block,
+                } => {
+                    if sid == stream_id {
+                        let decoded = match self.conn.decoder.decode(header_block.as_slice()) {
+                            Result.Ok(h) => h,
+                            Result.Err(e) => return Result.Err(Status.internal(format("HPACK decode: {e}").as_str())),
+                        }
+                        let mut hi: usize = 0
+                        while hi < decoded.len() {
+                            let h = &decoded[hi]
+                            if !got_initial_headers {
+                                if h.name.as_str() == "grpc-encoding" {
+                                    resp_compression = Compression.from_header_value(h.value.as_str())?
+                                }
+                                resp_headers.insert(h.name.as_str(), h.value.as_str())
+                            } else {
+                                resp_trailers.insert(h.name.as_str(), h.value.as_str())
+                            }
+                            hi = hi + 1
+                        }
+                        if !got_initial_headers && end_stream {
+                            // Trailers-Only response: status headers are in the initial HEADERS frame.
+                            resp_trailers = resp_headers.clone()
+                        }
+                        got_initial_headers = true
+                        if end_stream {
+                            stream_done = true
+                        }
+                    }
+                }
+                H2Frame.Data { stream_id: sid, end_stream, data } => {
+                    if sid == stream_id {
+                        let mut di: usize = 0
+                        while di < data.len() {
+                            resp_data.push(data[di])
+                            di = di + 1
+                        }
+                        if end_stream {
+                            stream_done = true
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Check `grpc-status` in trailers.
+        let status = extract_grpc_status(&resp_trailers)?
+        if !status.is_ok() {
+            return Result.Err(status)
+        }
+
+        let messages = decode_lpms(resp_data.as_slice(), resp_compression, opts.max_recv_message_size)?
+        Result.Ok(Response {
+            metadata: resp_headers,
+            trailers: resp_trailers,
+            message: messages,
+        })
+    }
+}
+
+priv fn extract_grpc_status(trailers: &Metadata): Result<Status, Status> {
+    let code_str = match trailers.get("grpc-status") {
+        Option.Some(s) => s,
+        Option.None => return Result.Ok(Status.ok()),
+    }
+    let code_u32 = parse_u32_simple(code_str.as_str())
+    let code = StatusCode.from_u32(code_u32)
+    let msg = match trailers.get("grpc-message") {
+        Option.Some(m) => decode_grpc_message(m.as_str()),
+        Option.None => String.new(),
+    }
+    match trailers.get("grpc-status-details-bin") {
+        Option.Some(b64) => match Status.decode_details_base64(b64.as_str()) {
+            Result.Ok(detailed) => Result.Ok(detailed),
+            Result.Err(_) => Result.Ok(Status.new(code, msg.as_str())),
+        }
+        Option.None => Result.Ok(Status.new(code, msg.as_str())),
+    }
+}
+
+priv fn parse_u32_simple(s: str): u32 {
+    let b = s.as_bytes()
+    let mut v: u32 = 0
+    let mut i: usize = 0
+    while i < b.len() {
+        let c = b[i]
+        if c >= 48 && c <= 57 {
+            v = v * 10 + ((c - 48) as u32)
+        }
+        i = i + 1
+    }
+    v
+}
+
+fn tcp_write_all(stream: &mut TcpStream, bytes: [u8]): Result<(), Status> {
+    let mut written: usize = 0
+    while written < bytes.len() {
+        match stream.write(bytes[written..bytes.len()]) {
+            Result.Ok(0) => return Result.Err(Status.unavailable("connection closed while writing")),
+            Result.Ok(n) => { written = written + n }
+            Result.Err(e) => return Result.Err(Status.unavailable(format("write error: {e}").as_str())),
+        }
+    }
+    Result.Ok(())
+}
+
+fn tcp_read_exact(stream: &mut TcpStream, n: usize): Result<List<u8>, Status> {
+    let mut out = List<u8>.with_capacity(n)
+    while out.len() < n {
+        let want = n - out.len()
+        match stream.read(&mut out, want) {
+            Result.Ok(0) => return Result.Err(Status.unavailable("connection closed while reading")),
+            Result.Ok(_) => {}
+            Result.Err(e) => return Result.Err(Status.unavailable(format("read error: {e}").as_str())),
+        }
+    }
+    Result.Ok(out)
+}
+
+fn tcp_read_frame(stream: &mut TcpStream, max_frame_size: u32): Result<H2Frame, Status> {
+    let hdr_bytes = tcp_read_exact(stream, 9)?
+    let hdr = match H2FrameHeader.decode(hdr_bytes.as_slice()) {
+        Result.Ok(h) => h,
+        Result.Err(e) => return Result.Err(Status.internal(format("HTTP/2 header decode: {e}").as_str())),
+    }
+    if hdr.length > max_frame_size {
+        return Result.Err(Status.resource_exhausted("HTTP/2 frame exceeds max_frame_size"))
+    }
+    let payload = if hdr.length > 0 { tcp_read_exact(stream, hdr.length as usize)? } else { List<u8>.new() }
+    let mut full = hdr_bytes
+    let mut i: usize = 0
+    while i < payload.len() {
+        full.push(payload[i])
+        i = i + 1
+    }
+    match H2Frame.decode(full.as_slice(), max_frame_size) {
+        Result.Ok((f, _)) => Result.Ok(f),
+        Result.Err(e) => Result.Err(Status.internal(format("HTTP/2 frame decode: {e}").as_str())),
+    }
+}

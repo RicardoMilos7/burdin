@@ -529,6 +529,9 @@ jobs:
       - name: Check quic package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_quic
+      - name: Check grpc package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_grpc
       # The `bignum` official package (issue #568): BigUint/BigInt, Rational, Decimal, and BigDecimal against ~5,000 known answers.
       - name: Check the bignum package
         if: matrix.part == 'tools-pkg'
@@ -1203,6 +1206,9 @@ jobs:
       - name: Check quic package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_quic
+      - name: Check grpc package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_grpc
       # The `bignum` official package (issue #568): BigUint/BigInt, Rational, Decimal, and BigDecimal against ~5,000 known answers.
       - name: Check the bignum package
         if: matrix.part == 'tools-pkg'
@@ -1944,6 +1950,9 @@ jobs:
       - name: Check quic package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_quic
+      - name: Check grpc package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_grpc
       # The `bignum` official package (issue #568): BigUint/BigInt, Rational, Decimal, and BigDecimal against ~5,000 known answers.
       - name: Check the bignum package
         if: matrix.part == 'tools-pkg'
