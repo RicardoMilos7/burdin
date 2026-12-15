@@ -1,0 +1,690 @@
+// Streaming multipart/form-data parser with per-part size limits and disk spooling (spec/mime.md, MM4).
+
+use std.io.IoError
+use std.rw.{Read, SeekFrom}
+priv use tempfile.{TempFile, TempOptions}
+
+priv use errors.{MimeError, io_err}
+priv use media_type.{MediaType, to_ascii_lower}
+
+/// A `Read` adapter over an in-memory `List<u8>`, useful for feeding HTTP request bodies into `MultipartReader`.
+struct ByteReader {
+    data: List<u8>,
+    pos: usize,
+}
+
+ByteReader {
+    /// Creates a `ByteReader` over `data`.
+    fn new(data: List<u8>): ByteReader {
+        ByteReader { data: data, pos: 0 }
+    }
+}
+
+ByteReader : Read {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        if self.pos >= self.data.len() || max == 0 {
+            return Result.Ok(0)
+        }
+        let avail = self.data.len() - self.pos
+        let n = if max < avail { max } else { avail }
+        let mut i: usize = 0
+        while i < n {
+            buf.push(self.data[self.pos + i])
+            i = i + 1
+        }
+        self.pos = self.pos + n
+        Result.Ok(n)
+    }
+}
+
+/// Validates a multipart boundary per RFC 2046 (1..=70 printable ASCII characters).
+priv fn validate_boundary(boundary: str): Result<(), MimeError> {
+    let bytes = boundary.as_bytes()
+    if bytes.is_empty() || bytes.len() > 70 {
+        return Result.Err(MimeError.InvalidBoundary("boundary must be 1 to 70 bytes".to_string()))
+    }
+    let mut i: usize = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b < 32 || b > 126 {
+            return Result.Err(MimeError.InvalidBoundary("boundary contains non-printable character".to_string()))
+        }
+        i = i + 1
+    }
+    if bytes[bytes.len() - 1] == 32 {
+        return Result.Err(MimeError.InvalidBoundary("boundary must not end with space".to_string()))
+    }
+    Result.Ok(())
+}
+
+/// Extracts and validates the `boundary` parameter from a `multipart/*` `Content-Type` header.
+///
+/// ```
+/// # use mime
+/// let b = mime.parse_boundary("multipart/form-data; boundary=----WebKitFormBoundary").unwrap()
+/// assert_eq(b.as_str(), "----WebKitFormBoundary")
+/// ```
+fn parse_boundary(content_type: str): Result<String, MimeError> {
+    let mt = MediaType.parse(content_type)?
+    if mt.type_name != "multipart" {
+        return Result.Err(MimeError.InvalidBoundary(format("expected multipart/* media type, got {}", mt.essence())))
+    }
+    match mt.param("boundary") {
+        Option.Some(b) => {
+            validate_boundary(b.as_str())?
+            Result.Ok(b)
+        }
+        Option.None => Result.Err(MimeError.InvalidBoundary("missing boundary parameter".to_string())),
+    }
+}
+
+/// Resource limits and spooling threshold for `MultipartReader`.
+struct MultipartLimits : Copy, Clone, Eq, Debug {
+    /// Maximum number of parts allowed in a single multipart body (default 1000).
+    max_parts: usize,
+    /// Maximum header bytes per part (default 16 KiB).
+    max_header_bytes: usize,
+    /// Maximum body bytes per part (default 10 MiB).
+    max_part_bytes: u64,
+    /// Maximum total body bytes across all parts (default 50 MiB).
+    max_total_bytes: u64,
+    /// File parts larger than this many bytes are spooled to a temporary file on disk (default 64 KiB).
+    /// Set to `0` to always spool file parts to disk.
+    spool_threshold: usize,
+}
+
+MultipartLimits {
+    /// Default limits: 1000 parts, 16 KiB headers, 10 MiB per part, 50 MiB total, 64 KiB spool threshold.
+    fn default(): MultipartLimits {
+        MultipartLimits {
+            max_parts: 1000,
+            max_header_bytes: 16384,
+            max_part_bytes: 10485760,
+            max_total_bytes: 52428800,
+            spool_threshold: 65536,
+        }
+    }
+}
+
+/// A single header on a multipart part.
+struct PartHeader : Clone, Eq, Debug {
+    name: String,
+    value: String,
+}
+
+/// Storage for a parsed multipart part: either in memory or spooled to a temporary file on disk.
+enum PartData {
+    Memory(List<u8>),
+    File(TempFile),
+}
+
+/// One parsed part from a `multipart/form-data` body.
+struct Part {
+    /// The `name` parameter from `Content-Disposition` (empty if absent).
+    name: String,
+    /// The `filename` parameter from `Content-Disposition`, if this is a file upload part.
+    filename: Option<String>,
+    /// The parsed `Content-Type` header of the part, if present.
+    content_type: Option<MediaType>,
+    /// All headers on this part.
+    headers: List<PartHeader>,
+    /// Total byte length of the part body.
+    size: u64,
+    /// The body payload, in memory or spooled to disk.
+    data: PartData,
+}
+
+Part {
+    /// Returns `true` if this part has a `filename` in its `Content-Disposition`.
+    fn is_file(&self): bool {
+        self.filename.is_some()
+    }
+
+    /// Returns `true` if this part's body was spooled to a temporary file on disk.
+    fn is_spooled(&self): bool {
+        match self.data {
+            PartData.File(_) => true,
+            PartData.Memory(_) => false,
+        }
+    }
+
+    /// Returns the temporary file path if this part was spooled to disk.
+    fn temp_path(&self): Option<String> {
+        match self.data {
+            PartData.File(f) => Option.Some(f.path().to_string()),
+            PartData.Memory(_) => Option.None,
+        }
+    }
+
+    /// Looks up a part header value by name (case-insensitive).
+    fn header(&self, name: str): Option<String> {
+        let lower = to_ascii_lower(name)
+        for h in self.headers.iter() {
+            if to_ascii_lower(h.name.as_str()) == lower {
+                return Option.Some(h.value.clone())
+            }
+        }
+        Option.None
+    }
+
+    /// Reads the entire part body into memory as bytes (re-reading from the temp file if spooled).
+    fn bytes(&mut self): Result<List<u8>, MimeError> {
+        match self.data {
+            PartData.Memory(buf) => Result.Ok(buf.clone()),
+            PartData.File(mut f) => {
+                match f.seek(SeekFrom.Start(0)) {
+                    Result.Ok(_) => {}
+                    Result.Err(e) => return Result.Err(io_err(e)),
+                }
+                let mut out = List<u8>.new()
+                loop {
+                    match f.read(&mut out, 8192) {
+                        Result.Ok(0) => break,
+                        Result.Ok(_) => {}
+                        Result.Err(e) => return Result.Err(io_err(e)),
+                    }
+                }
+                Result.Ok(out)
+            }
+        }
+    }
+
+    /// Reads the part body as a UTF-8 `String`.
+    fn text(&mut self): Result<String, MimeError> {
+        let raw = self.bytes()?
+        match String.from_utf8(raw) {
+            Result.Ok(s) => Result.Ok(s),
+            Result.Err(_) => Result.Err(MimeError.MalformedMultipart("part body is not valid UTF-8".to_string())),
+        }
+    }
+}
+
+priv fn find_subslice(haystack: [u8], needle: [u8]): Option<usize> {
+    if needle.is_empty() {
+        return Option.Some(0)
+    }
+    if haystack.len() < needle.len() {
+        return Option.None
+    }
+    let last = haystack.len() - needle.len()
+    let mut i: usize = 0
+    while i <= last {
+        let mut ok = true
+        let mut j: usize = 0
+        while j < needle.len() {
+            if haystack[i + j] != needle[j] {
+                ok = false
+                break
+            }
+            j = j + 1
+        }
+        if ok {
+            return Option.Some(i)
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+priv fn drain_prefix(buf: &mut List<u8>, count: usize) {
+    if count == 0 {
+        return
+    }
+    if count >= buf.len() {
+        buf.clear()
+        return
+    }
+    let rem = buf.len() - count
+    let mut i: usize = 0
+    while i < rem {
+        buf[i] = buf[i + count]
+        i = i + 1
+    }
+    buf.truncate(rem)
+}
+
+priv fn parse_disposition_param(header_val: str, target_name: str): Option<String> {
+    // Parse semicolon-separated parameters from Content-Disposition: form-data; name="foo"; filename="bar.txt"
+    let bytes = header_val.as_bytes()
+    let len = bytes.len()
+    let mut i: usize = 0
+    // Skip disposition type up to first ';'
+    while i < len && bytes[i] != 59 {
+        i = i + 1
+    }
+    while i < len {
+        if bytes[i] == 59 {
+            i = i + 1
+        }
+        while i < len && (bytes[i] == 32 || bytes[i] == 9) {
+            i = i + 1
+        }
+        let name_start = i
+        while i < len && bytes[i] != 61 && bytes[i] != 59 {
+            i = i + 1
+        }
+        let pname = to_ascii_lower(header_val.get(name_start, i).unwrap().trim())
+        if i >= len || bytes[i] != 61 {
+            continue
+        }
+        i = i + 1
+        while i < len && (bytes[i] == 32 || bytes[i] == 9) {
+            i = i + 1
+        }
+        let pvalue = if i < len && bytes[i] == 34 {
+            i = i + 1
+            let mut out = List<u8>.new()
+            while i < len {
+                if bytes[i] == 92 && i + 1 < len {
+                    i = i + 1
+                    out.push(bytes[i])
+                    i = i + 1
+                } else if bytes[i] == 34 {
+                    i = i + 1
+                    break
+                } else {
+                    out.push(bytes[i])
+                    i = i + 1
+                }
+            }
+            String.from_utf8(out).unwrap_or_else(|_| String.new())
+        } else {
+            let val_start = i
+            while i < len && bytes[i] != 59 {
+                i = i + 1
+            }
+            header_val.get(val_start, i).unwrap().trim().to_string()
+        }
+        if pname == target_name {
+            return Option.Some(pvalue)
+        }
+    }
+    Option.None
+}
+
+/// Streaming `multipart/form-data` parser.
+///
+/// Reads from any `Read` source, enforces per-part and total size limits, and spools large file parts to temporary
+/// files on disk via `tempfile`.
+struct MultipartReader<R: Read> {
+    reader: R,
+    boundary: String,
+    limits: MultipartLimits,
+    priv buf: List<u8>,
+    priv eof: bool,
+    priv started: bool,
+    priv finished: bool,
+    priv parts_read: usize,
+    priv total_bytes: u64,
+}
+
+MultipartReader<R> where R: Read {
+    /// Creates a `MultipartReader` with default limits.
+    fn new(reader: R, boundary: str): Result<MultipartReader<R>, MimeError> {
+        MultipartReader.with_limits(reader, boundary, MultipartLimits.default())
+    }
+
+    /// Creates a `MultipartReader` with custom `MultipartLimits`.
+    fn with_limits(reader: R, boundary: str, limits: MultipartLimits): Result<MultipartReader<R>, MimeError> {
+        validate_boundary(boundary)?
+        Result.Ok(
+            MultipartReader {
+                reader: reader,
+                boundary: boundary.to_string(),
+                limits: limits,
+                buf: List<u8>.new(),
+                eof: false,
+                started: false,
+                finished: false,
+                parts_read: 0,
+                total_bytes: 0,
+            },
+        )
+    }
+
+    priv fn fill(&mut self): Result<usize, MimeError> {
+        if self.eof {
+            return Result.Ok(0)
+        }
+        match self.reader.read(&mut self.buf, 8192) {
+            Result.Ok(0) => {
+                self.eof = true
+                Result.Ok(0)
+            }
+            Result.Ok(n) => Result.Ok(n),
+            Result.Err(e) => Result.Err(io_err(e)),
+        }
+    }
+
+    priv fn ensure_started(&mut self): Result<(), MimeError> {
+        if self.started {
+            return Result.Ok(())
+        }
+        let dash_boundary = format("--{}", self.boundary)
+        let db_bytes = dash_boundary.as_bytes()
+        loop {
+            match find_subslice(self.buf.as_slice(), db_bytes) {
+                Option.Some(pos) => {
+                    let after = pos + db_bytes.len()
+                    while self.buf.len() < after + 2 && !self.eof {
+                        self.fill()?
+                    }
+                    if self.buf.len() < after + 2 {
+                        return Result.Err(MimeError.MalformedMultipart("truncated opening boundary".to_string()))
+                    }
+                    if self.buf[after] == 45 && self.buf[after + 1] == 45 {
+                        // Immediate closing boundary: empty multipart body
+                        drain_prefix(&mut self.buf, after + 2)
+                        self.started = true
+                        self.finished = true
+                        return Result.Ok(())
+                    }
+                    if self.buf[after] == 13 && self.buf[after + 1] == 10 {
+                        drain_prefix(&mut self.buf, after + 2)
+                        self.started = true
+                        return Result.Ok(())
+                    }
+                    if self.buf[after] == 10 {
+                        drain_prefix(&mut self.buf, after + 1)
+                        self.started = true
+                        return Result.Ok(())
+                    }
+                    return Result.Err(
+                        MimeError.MalformedMultipart("invalid line ending after opening boundary".to_string()),
+                    )
+                }
+                Option.None => {
+                    if self.eof {
+                        return Result.Err(MimeError.MalformedMultipart("opening boundary not found".to_string()))
+                    }
+                    // Keep only enough tail bytes to match a split boundary
+                    if self.buf.len() > db_bytes.len() {
+                        let drop_n = self.buf.len() - db_bytes.len()
+                        drain_prefix(&mut self.buf, drop_n)
+                    }
+                    self.fill()?
+                }
+            }
+        }
+    }
+
+    priv fn read_headers(&mut self): Result<List<PartHeader>, MimeError> {
+        let crlf2 = "\r\n\r\n".as_bytes()
+        let lf2 = "\n\n".as_bytes()
+        let mut header_end: usize = 0
+        let mut sep_len: usize = 0
+        loop {
+            let p_crlf = find_subslice(self.buf.as_slice(), crlf2)
+            let p_lf = find_subslice(self.buf.as_slice(), lf2)
+            match (p_crlf, p_lf) {
+                (Option.Some(a), Option.Some(b)) => {
+                    if a <= b {
+                        header_end = a
+                        sep_len = 4
+                    } else {
+                        header_end = b
+                        sep_len = 2
+                    }
+                    break
+                }
+                (Option.Some(a), Option.None) => {
+                    header_end = a
+                    sep_len = 4
+                    break
+                }
+                (Option.None, Option.Some(b)) => {
+                    header_end = b
+                    sep_len = 2
+                    break
+                }
+                (Option.None, Option.None) => {
+                    if self.buf.len() > self.limits.max_header_bytes {
+                        return Result.Err(MimeError.LimitExceeded("part headers exceed max_header_bytes".to_string()))
+                    }
+                    if self.eof {
+                        return Result.Err(MimeError.MalformedMultipart("unexpected EOF in part headers".to_string()))
+                    }
+                    self.fill()?
+                }
+            }
+        }
+        if header_end > self.limits.max_header_bytes {
+            return Result.Err(MimeError.LimitExceeded("part headers exceed max_header_bytes".to_string()))
+        }
+        let mut raw_bytes = List<u8>.with_capacity(header_end)
+        let mut i: usize = 0
+        while i < header_end {
+            raw_bytes.push(self.buf[i])
+            i = i + 1
+        }
+        drain_prefix(&mut self.buf, header_end + sep_len)
+
+        let raw_text = match String.from_utf8(raw_bytes) {
+            Result.Ok(s) => s,
+            Result.Err(_) => return Result.Err(
+                MimeError.MalformedMultipart("part headers are not valid UTF-8".to_string()),
+            ),
+        }
+
+        let mut headers = List<PartHeader>.new()
+        for line in raw_text.split("\n") {
+            let clean = if line.ends_with("\r") { line.get(0, line.len() - 1).unwrap() } else { line }
+            if clean.is_empty() {
+                continue
+            }
+            match clean.find(':') {
+                Option.Some(colon) => {
+                    let hname = clean.get(0, colon).unwrap().trim().to_string()
+                    let hval = clean.get(colon + 1, clean.len()).unwrap().trim().to_string()
+                    headers.push(PartHeader { name: hname, value: hval })
+                }
+                Option.None => {
+                    return Result.Err(MimeError.MalformedMultipart(format("malformed header line: {}", clean)))
+                }
+            }
+        }
+        Result.Ok(headers)
+    }
+
+    /// Reads the next part from the multipart stream, or `Option.None` after the closing boundary.
+    fn next_part(&mut self): Result<Option<Part>, MimeError> {
+        self.ensure_started()?
+        if self.finished {
+            return Result.Ok(Option.None)
+        }
+        if self.parts_read >= self.limits.max_parts {
+            return Result.Err(MimeError.LimitExceeded("part count exceeds max_parts".to_string()))
+        }
+
+        let headers = self.read_headers()?
+        let mut part_name = String.new()
+        let mut filename: Option<String> = Option.None
+        let mut content_type: Option<MediaType> = Option.None
+
+        for h in headers.iter() {
+            let lname = to_ascii_lower(h.name.as_str())
+            if lname == "content-disposition" {
+                match parse_disposition_param(h.value.as_str(), "name") {
+                    Option.Some(n) => { part_name = n }
+                    Option.None => {}
+                }
+                filename = parse_disposition_param(h.value.as_str(), "filename")
+            } else if lname == "content-type" {
+                let parsed = MediaType.parse(h.value.as_str())?
+                content_type = Option.Some(parsed)
+            }
+        }
+
+        let is_file = filename.is_some()
+        let delim_crlf = format("\r\n--{}", self.boundary)
+        let delim_lf = format("\n--{}", self.boundary)
+        let d_crlf_bytes = delim_crlf.as_bytes()
+        let d_lf_bytes = delim_lf.as_bytes()
+        let keep_tail = d_crlf_bytes.len()
+
+        let mut mem_buf = List<u8>.new()
+        let mut spooled: Option<TempFile> = Option.None
+        let mut part_size: u64 = 0
+
+        if is_file && self.limits.spool_threshold == 0 {
+            let mut opts = TempOptions.new()
+            opts.prefix("carrot-mime-")
+            match opts.file() {
+                Result.Ok(tf) => { spooled = Option.Some(tf) }
+                Result.Err(e) => return Result.Err(io_err(e)),
+            }
+        }
+
+        loop {
+            let p_crlf = find_subslice(self.buf.as_slice(), d_crlf_bytes)
+            let p_lf = find_subslice(self.buf.as_slice(), d_lf_bytes)
+            let mut found_pos: Option<usize> = Option.None
+            let mut found_len: usize = 0
+            match (p_crlf, p_lf) {
+                (Option.Some(a), Option.Some(b)) => {
+                    if a <= b {
+                        found_pos = Option.Some(a)
+                        found_len = d_crlf_bytes.len()
+                    } else {
+                        found_pos = Option.Some(b)
+                        found_len = d_lf_bytes.len()
+                    }
+                }
+                (Option.Some(a), Option.None) => {
+                    found_pos = Option.Some(a)
+                    found_len = d_crlf_bytes.len()
+                }
+                (Option.None, Option.Some(b)) => {
+                    found_pos = Option.Some(b)
+                    found_len = d_lf_bytes.len()
+                }
+                (Option.None, Option.None) => {}
+            }
+
+            match found_pos {
+                Option.Some(pos) => {
+                    // Flush bytes [0..pos] into part storage
+                    if pos > 0 {
+                        part_size = part_size + (pos as u64)
+                        self.total_bytes = self.total_bytes + (pos as u64)
+                        if part_size > self.limits.max_part_bytes {
+                            return Result.Err(MimeError.LimitExceeded("part body exceeds max_part_bytes".to_string()))
+                        }
+                        if self.total_bytes > self.limits.max_total_bytes {
+                            return Result.Err(
+                                MimeError.LimitExceeded("multipart body exceeds max_total_bytes".to_string()),
+                            )
+                        }
+                        self.append_part_bytes(is_file, &mut mem_buf, &mut spooled, pos)?
+                    }
+                    // Consume delimiter
+                    drain_prefix(&mut self.buf, pos + found_len)
+                    // Inspect the 2 bytes after the boundary
+                    while self.buf.len() < 2 && !self.eof {
+                        self.fill()?
+                    }
+                    if self.buf.len() >= 2 && self.buf[0] == 45 && self.buf[1] == 45 {
+                        drain_prefix(&mut self.buf, 2)
+                        self.finished = true
+                    } else if self.buf.len() >= 2 && self.buf[0] == 13 && self.buf[1] == 10 {
+                        drain_prefix(&mut self.buf, 2)
+                    } else if self.buf.len() >= 1 && self.buf[0] == 10 {
+                        drain_prefix(&mut self.buf, 1)
+                    } else {
+                        return Result.Err(MimeError.MalformedMultipart("invalid characters after boundary".to_string()))
+                    }
+                    break
+                }
+                Option.None => {
+                    if self.eof {
+                        return Result.Err(
+                            MimeError.MalformedMultipart("unexpected EOF before closing boundary".to_string()),
+                        )
+                    }
+                    if self.buf.len() > keep_tail {
+                        let safe = self.buf.len() - keep_tail
+                        part_size = part_size + (safe as u64)
+                        self.total_bytes = self.total_bytes + (safe as u64)
+                        if part_size > self.limits.max_part_bytes {
+                            return Result.Err(MimeError.LimitExceeded("part body exceeds max_part_bytes".to_string()))
+                        }
+                        if self.total_bytes > self.limits.max_total_bytes {
+                            return Result.Err(
+                                MimeError.LimitExceeded("multipart body exceeds max_total_bytes".to_string()),
+                            )
+                        }
+                        self.append_part_bytes(is_file, &mut mem_buf, &mut spooled, safe)?
+                        drain_prefix(&mut self.buf, safe)
+                    }
+                    self.fill()?
+                }
+            }
+        }
+
+        self.parts_read = self.parts_read + 1
+        let data = match spooled {
+            Option.Some(tf) => PartData.File(tf),
+            Option.None => PartData.Memory(mem_buf),
+        }
+
+        Result.Ok(
+            Option.Some(
+                Part {
+                    name: part_name,
+                    filename: filename,
+                    content_type: content_type,
+                    headers: headers,
+                    size: part_size,
+                    data: data,
+                },
+            ),
+        )
+    }
+
+    priv fn append_part_bytes(
+        &self,
+        is_file: bool,
+        mem_buf: &mut List<u8>,
+        spooled: &mut Option<TempFile>,
+        count: usize,
+    ): Result<(), MimeError> {
+        if spooled.is_none() && is_file && mem_buf.len() + count > self.limits.spool_threshold {
+            let mut opts = TempOptions.new()
+            opts.prefix("carrot-mime-")
+            let mut tf = match opts.file() {
+                Result.Ok(f) => f,
+                Result.Err(e) => return Result.Err(io_err(e)),
+            }
+            if !mem_buf.is_empty() {
+                match tf.write_all(mem_buf.as_slice()) {
+                    Result.Ok(_) => {}
+                    Result.Err(e) => return Result.Err(io_err(e)),
+                }
+                mem_buf.clear()
+            }
+            *spooled = Option.Some(tf)
+        }
+        match *spooled {
+            Option.Some(mut tf) => {
+                let mut slice_buf = List<u8>.with_capacity(count)
+                let mut i: usize = 0
+                while i < count {
+                    slice_buf.push(self.buf[i])
+                    i = i + 1
+                }
+                match tf.write_all(slice_buf.as_slice()) {
+                    Result.Ok(_) => Result.Ok(()),
+                    Result.Err(e) => Result.Err(io_err(e)),
+                }
+            }
+            Option.None => {
+                let mut i: usize = 0
+                while i < count {
+                    mem_buf.push(self.buf[i])
+                    i = i + 1
+                }
+                Result.Ok(())
+            }
+        }
+    }
+}

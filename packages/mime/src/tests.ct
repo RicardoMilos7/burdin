@@ -1,0 +1,204 @@
+// Unit tests for the official `mime` package (issue #548; spec/mime.md).
+
+use std.fs
+use std.io.IoError
+use std.rw.Read
+
+use errors.MimeError
+use ext.{extensions_for, from_extension, from_path}
+use media_type.MediaType
+use multipart.{ByteReader, MultipartLimits, MultipartReader, parse_boundary}
+use sniff.sniff
+use writer.MultipartWriter
+
+/// A `Read` adapter that delivers at most `step` bytes per `read()` call, to test boundary splitting across chunks.
+struct ChunkedReader {
+    data: List<u8>,
+    pos: usize,
+    step: usize,
+}
+
+ChunkedReader : Read {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        if self.pos >= self.data.len() || max == 0 {
+            return Result.Ok(0)
+        }
+        let avail = self.data.len() - self.pos
+        let mut n = if max < avail { max } else { avail }
+        if n > self.step {
+            n = self.step
+        }
+        let mut i: usize = 0
+        while i < n {
+            buf.push(self.data[self.pos + i])
+            i = i + 1
+        }
+        self.pos = self.pos + n
+        Result.Ok(n)
+    }
+}
+
+test "media type parse, compare, and format" {
+    let mt = MediaType.parse("TEXT/HTML; Charset=UTF-8; title=\"Hello \\\"World\\\"\"").unwrap()
+    assert_eq(mt.type_name.as_str(), "text")?
+    assert_eq(mt.subtype.as_str(), "html")?
+    assert_eq(mt.essence().as_str(), "text/html")?
+    assert_eq(mt.charset().unwrap().as_str(), "UTF-8")?
+    assert_eq(mt.param("TITLE").unwrap().as_str(), "Hello \"World\"")?
+
+    let other = MediaType.parse("text/html; charset=iso-8859-1").unwrap()
+    assert(mt.eq_essence(&other))?
+    assert(mt != other)?
+
+    let formatted = mt.to_string()
+    let reparsed = MediaType.parse(formatted.as_str()).unwrap()
+    assert_eq(mt, reparsed)?
+
+    // Wildcard matching
+    let any_all = MediaType.parse("*/*").unwrap()
+    let any_text = MediaType.parse("text/*").unwrap()
+    let any_img = MediaType.parse("image/*").unwrap()
+    assert(mt.matches(&any_all))?
+    assert(mt.matches(&any_text))?
+    assert(!mt.matches(&any_img))?
+
+    // with_param add and replace
+    let updated = mt.with_param("charset", "utf-16").unwrap()
+    assert_eq(updated.charset().unwrap().as_str(), "utf-16")?
+    let added = updated.with_param("version", "2").unwrap()
+    assert_eq(added.param("version").unwrap().as_str(), "2")?
+
+    // Invalid media types
+    assert(MediaType.parse("").is_err())?
+    assert(MediaType.parse("text").is_err())?
+    assert(MediaType.parse("text/").is_err())?
+    assert(MediaType.parse("/html").is_err())?
+    assert(MediaType.parse("text/html;").is_err())?
+    assert(MediaType.parse("text/html; a=1; A=2").is_err())?
+    assert(MediaType.parse("text/html; a=\"unterminated").is_err())?
+}
+
+test "extension lookup and path detection" {
+    assert_eq(from_extension("png").unwrap().essence().as_str(), "image/png")?
+    assert_eq(from_extension(".PNG").unwrap().essence().as_str(), "image/png")?
+    assert_eq(from_extension("json").unwrap().essence().as_str(), "application/json")?
+    assert_eq(from_extension("html").unwrap().to_string().as_str(), "text/html; charset=utf-8")?
+    assert(from_extension("unknownext123").is_none())?
+
+    assert_eq(from_path("/var/www/index.html").unwrap().essence().as_str(), "text/html")?
+    assert_eq(from_path("C:\\Users\\demo\\photo.JPG").unwrap().essence().as_str(), "image/jpeg")?
+    assert(from_path("dir.with.dots/README").is_none())?
+    assert(from_path(".gitignore").is_none())?
+
+    let jpeg_exts = extensions_for("image/jpeg")
+    assert(jpeg_exts.contains(&"jpg".to_string()))?
+    assert(jpeg_exts.contains(&"jpeg".to_string()))?
+    assert(extensions_for("application/x-does-not-exist").is_empty())?
+}
+
+test "content sniffing magic numbers and text" {
+    let png: List<u8> = List.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0])
+    assert_eq(sniff(png.as_slice()).essence().as_str(), "image/png")?
+
+    let jpg: List<u8> = List.from([255, 216, 255, 224, 0, 16])
+    assert_eq(sniff(jpg.as_slice()).essence().as_str(), "image/jpeg")?
+
+    let gif: List<u8> = List.from([71, 73, 70, 56, 57, 97, 1, 0])
+    assert_eq(sniff(gif.as_slice()).essence().as_str(), "image/gif")?
+
+    let pdf: List<u8> = List.from([37, 80, 68, 70, 45, 49, 46, 55])
+    assert_eq(sniff(pdf.as_slice()).essence().as_str(), "application/pdf")?
+
+    let zip: List<u8> = List.from([80, 75, 3, 4, 20, 0])
+    assert_eq(sniff(zip.as_slice()).essence().as_str(), "application/zip")?
+
+    let gzip: List<u8> = List.from([31, 139, 8, 0])
+    assert_eq(sniff(gzip.as_slice()).essence().as_str(), "application/gzip")?
+
+    let wasm: List<u8> = List.from([0, 97, 115, 109, 1, 0, 0, 0])
+    assert_eq(sniff(wasm.as_slice()).essence().as_str(), "application/wasm")?
+
+    assert_eq(sniff("  <!DOCTYPE html><html></html>".as_bytes()).essence().as_str(), "text/html")?
+    assert_eq(sniff("{{\"ok\": true}}".as_bytes()).essence().as_str(), "application/json")?
+    assert_eq(sniff("<?xml version=\"1.0\"?><root/>".as_bytes()).essence().as_str(), "application/xml")?
+    assert_eq(sniff("hello world\n".as_bytes()).essence().as_str(), "text/plain")?
+
+    let bin: List<u8> = List.from([0, 1, 2, 3, 4, 5])
+    assert_eq(sniff(bin.as_slice()).essence().as_str(), "application/octet-stream")?
+}
+
+test "multipart writer and streaming reader round-trip" {
+    let mut w = MultipartWriter.new()
+    w.field("username", "alice")
+    let payload: List<u8> = List.from([137, 80, 78, 71, 13, 10, 26, 10, 42, 99])
+    w.file_bytes("avatar", "pic.png", "image/png", payload.as_slice())
+    let ct = w.content_type()
+    let wire = w.finish()
+
+    let boundary = parse_boundary(ct.as_str()).unwrap()
+    // Feed 3 bytes at a time to stress split-boundary detection
+    let reader = ChunkedReader { data: wire, pos: 0, step: 3 }
+    let mut mp = MultipartReader.new(reader, boundary.as_str()).unwrap()
+
+    let mut p1 = mp.next_part().unwrap().unwrap()
+    assert_eq(p1.name.as_str(), "username")?
+    assert(!p1.is_file())?
+    assert(!p1.is_spooled())?
+    assert_eq(p1.text().unwrap().as_str(), "alice")?
+
+    let mut p2 = mp.next_part().unwrap().unwrap()
+    assert_eq(p2.name.as_str(), "avatar")?
+    assert(p2.is_file())?
+    assert_eq(p2.filename.clone().unwrap().as_str(), "pic.png")?
+    assert_eq(p2.content_type.clone().unwrap().essence().as_str(), "image/png")?
+    assert_eq(p2.bytes().unwrap(), payload)?
+
+    assert(mp.next_part().unwrap().is_none())?
+}
+
+test "multipart file spooling to disk and size limits" {
+    let mut w = MultipartWriter.with_boundary("spoolbound").unwrap()
+    let mut big = List<u8>.with_capacity(2048)
+    let mut i: usize = 0
+    while i < 2048 {
+        big.push((i % 251) as u8)
+        i = i + 1
+    }
+    w.file_bytes("upload", "data.bin", "application/octet-stream", big.as_slice())
+    let wire = w.finish()
+
+    // Spool files larger than 256 bytes to disk
+    let mut limits = MultipartLimits.default()
+    limits.spool_threshold = 256
+    let mut mp = MultipartReader.with_limits(ByteReader.new(wire.clone()), "spoolbound", limits).unwrap()
+    let mut part = mp.next_part().unwrap().unwrap()
+    assert(part.is_file())?
+    assert(part.is_spooled())?
+    assert(part.temp_path().is_some())?
+    assert_eq(part.size, 2048)?
+    assert_eq(part.bytes().unwrap(), big)?
+
+    // Enforce max_part_bytes limit
+    let mut strict = MultipartLimits.default()
+    strict.max_part_bytes = 512
+    let mut mp2 = MultipartReader.with_limits(ByteReader.new(wire), "spoolbound", strict).unwrap()
+    let mut hit_limit = false
+    match mp2.next_part() {
+        Result.Err(MimeError.LimitExceeded(_)) => { hit_limit = true }
+        _ => {}
+    }
+    assert(hit_limit)?
+}
+
+test "multipart file_from_path" {
+    fs.write("sample.json", "{{\"hello\":1}}".as_bytes()).unwrap()
+    let mut w = MultipartWriter.with_boundary("pathbound").unwrap()
+    w.file_from_path("doc", "sample.json").unwrap()
+    let wire = w.finish()
+
+    let mut mp = MultipartReader.new(ByteReader.new(wire), "pathbound").unwrap()
+    let mut part = mp.next_part().unwrap().unwrap()
+    assert_eq(part.filename.clone().unwrap().as_str(), "sample.json")?
+    assert_eq(part.content_type.clone().unwrap().essence().as_str(), "application/json")?
+    assert_eq(part.text().unwrap().as_str(), "{{\"hello\":1}}")?
+}

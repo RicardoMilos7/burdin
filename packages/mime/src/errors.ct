@@ -1,0 +1,26 @@
+// Errors returned by MIME media-type and multipart parsing (issue #548; spec/mime.md).
+
+use std.io.IoError
+
+/// An error from parsing a media type or reading/writing a multipart body.
+///
+/// ```
+/// # use mime
+/// assert(mime.MediaType.parse("not-a-mime-type").is_err())
+/// ```
+error enum MimeError : Clone, Eq, Debug {
+    /// The media type string is malformed or has duplicate parameters.
+    InvalidMediaType(String) "invalid media type: {0}",
+    /// The multipart boundary is missing, empty, or invalid per RFC 2046.
+    InvalidBoundary(String) "invalid multipart boundary: {0}",
+    /// The multipart body is malformed (missing boundary, bad headers, truncated stream).
+    MalformedMultipart(String) "malformed multipart body: {0}",
+    /// A configured limit (`max_parts`, `max_header_bytes`, `max_part_bytes`, `max_total_bytes`) was exceeded.
+    LimitExceeded(String) "multipart limit exceeded: {0}",
+    /// An underlying I/O error while reading the stream or spooling a file part to disk.
+    Io(String) "multipart I/O error: {0}",
+}
+
+priv fn io_err(err: IoError): MimeError {
+    MimeError.Io(format("{}", err))
+}

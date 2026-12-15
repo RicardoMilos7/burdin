@@ -64,7 +64,7 @@ use checks66.check_release
 use checks67.{regen_tls, regen_uuid, regen_x509}
 use checks68.{regen_archive, regen_bignum, regen_compress, regen_crypto, regen_math}
 use checks7.{check_datetime, check_dotenv, check_ini, check_log}
-use checks8.{check_charset, check_rand, check_tempfile, check_url, check_uuid}
+use checks8.{check_charset, check_mime, check_rand, check_tempfile, check_url, check_uuid}
 use checks9.{check_json, check_protobuf}
 use genatomic.gen_atomic_std
 use genint.gen_int_std
@@ -151,6 +151,9 @@ fn dispatch(name: str, args: &List<String>): i32 {
     }
     if name == "check_url" {
         return check_url(args)
+    }
+    if name == "check_mime" {
+        return check_mime(args)
     }
     if name == "check_protobuf" {
         return check_protobuf(args)
@@ -365,6 +368,7 @@ fn dispatch(name: str, args: &List<String>): i32 {
         println("check_markdown                  markdown package against CommonMark/GFM (#545)")
         println("check_template                  template package cases and escaping corpus (#546)")
         println("check_url                       url package against the WPT urltestdata.json cases (#547)")
+        println("check_mime                      mime package: media types, sniffing, and HTTP multipart (#548)")
         println("fuzz                            long lexer/parser fuzzing session (#288, #447)")
         return 0
     }

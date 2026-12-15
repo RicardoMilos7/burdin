@@ -1,0 +1,189 @@
+// Extension-to-MIME lookup table (spec/mime.md, MM2).
+
+priv use media_type.{MediaType, to_ascii_lower}
+
+/// Maps a file extension (case-insensitive, with or without a leading `.`) to its canonical `MediaType`.
+///
+/// ```
+/// # use mime
+/// assert_eq(mime.from_extension("png").unwrap().essence().as_str(), "image/png")
+/// assert_eq(mime.from_extension(".HTML").unwrap().essence().as_str(), "text/html")
+/// ```
+fn from_extension(ext: str): Option<MediaType> {
+    let trimmed = if ext.starts_with(".") { ext.get(1, ext.len()).unwrap() } else { ext }
+    if trimmed.is_empty() {
+        return Option.None
+    }
+    let lower = to_ascii_lower(trimmed)
+    let raw = match lower.as_str() {
+        // Text
+        "txt" | "text" | "log" => "text/plain; charset=utf-8",
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "csv" => "text/csv; charset=utf-8",
+        "md" | "markdown" => "text/markdown; charset=utf-8",
+        "js" | "mjs" | "cjs" => "text/javascript; charset=utf-8",
+        "ts" | "mts" | "cts" => "text/typescript; charset=utf-8",
+        "xml" => "application/xml",
+        "ics" => "text/calendar; charset=utf-8",
+        "vcf" => "text/vcard; charset=utf-8",
+        "yaml" | "yml" => "application/yaml",
+        "toml" => "application/toml",
+        "ini" | "cfg" | "conf" => "text/plain; charset=utf-8",
+        // Application / data
+        "json" | "map" => "application/json",
+        "jsonld" => "application/ld+json",
+        "pdf" => "application/pdf",
+        "wasm" => "application/wasm",
+        "zip" => "application/zip",
+        "gz" | "gzip" => "application/gzip",
+        "tar" => "application/x-tar",
+        "zst" | "zstd" => "application/zstd",
+        "7z" => "application/x-7z-compressed",
+        "rar" => "application/x-rar-compressed",
+        "bz2" => "application/x-bzip2",
+        "xz" => "application/x-xz",
+        "bin" | "exe" | "dll" | "so" | "dylib" => "application/octet-stream",
+        "cbor" => "application/cbor",
+        "msgpack" => "application/msgpack",
+        "rtf" => "application/rtf",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "epub" => "application/epub+zip",
+        // Images
+        "png" => "image/png",
+        "jpg" | "jpeg" | "jpe" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" | "svgz" => "image/svg+xml",
+        "ico" => "image/x-icon",
+        "bmp" => "image/bmp",
+        "tif" | "tiff" => "image/tiff",
+        "avif" => "image/avif",
+        "heic" => "image/heic",
+        "heif" => "image/heif",
+        // Audio
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" | "oga" => "audio/ogg",
+        "flac" => "audio/flac",
+        "aac" => "audio/aac",
+        "m4a" => "audio/mp4",
+        "opus" => "audio/opus",
+        "weba" => "audio/webm",
+        "mid" | "midi" => "audio/midi",
+        // Video
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "ogv" => "video/ogg",
+        "mov" => "video/quicktime",
+        "avi" => "video/x-msvideo",
+        "mkv" => "video/x-matroska",
+        "mpeg" | "mpg" => "video/mpeg",
+        // Fonts
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "eot" => "application/vnd.ms-fontobject",
+        // Email / multipart
+        "eml" => "message/rfc822",
+        _ => return Option.None,
+    }
+    Option.Some(MediaType.parse(raw).unwrap())
+}
+
+/// Extracts the file extension from `path` (ignoring directory components separated by `/` or `\`) and looks up its
+/// `MediaType`.
+///
+/// ```
+/// # use mime
+/// assert_eq(mime.from_path("/var/www/index.html").unwrap().essence().as_str(), "text/html")
+/// assert(mime.from_path("dir.with.dots/README").is_none())
+/// ```
+fn from_path(path: str): Option<MediaType> {
+    let bytes = path.as_bytes()
+    let mut last_sep: usize = 0
+    let mut has_sep = false
+    let mut i: usize = 0
+    while i < bytes.len() {
+        if bytes[i] == 47 || bytes[i] == 92 {
+            last_sep = i
+            has_sep = true
+        }
+        i = i + 1
+    }
+    let name_start = if has_sep { last_sep + 1 } else { 0 }
+    let mut last_dot: usize = 0
+    let mut has_dot = false
+    i = name_start
+    while i < bytes.len() {
+        if bytes[i] == 46 {
+            last_dot = i
+            has_dot = true
+        }
+        i = i + 1
+    }
+    if !has_dot || last_dot == name_start || last_dot + 1 >= bytes.len() {
+        return Option.None
+    }
+    from_extension(path.get(last_dot + 1, bytes.len()).unwrap())
+}
+
+/// Returns the known file extensions (lowercase, without leading `.`) for a media-type essence.
+///
+/// ```
+/// # use mime
+/// let exts = mime.extensions_for("image/jpeg")
+/// assert(exts.contains(&"jpg".to_string()))
+/// ```
+fn extensions_for(essence: str): List<String> {
+    let lower = to_ascii_lower(essence.trim())
+    match lower.as_str() {
+        "text/plain" => List<String>.from(["txt".to_string(), "text".to_string(), "log".to_string()]),
+        "text/html" => List<String>.from(["html".to_string(), "htm".to_string()]),
+        "text/css" => List<String>.from(["css".to_string()]),
+        "text/csv" => List<String>.from(["csv".to_string()]),
+        "text/markdown" => List<String>.from(["md".to_string(), "markdown".to_string()]),
+        "text/javascript" => List<String>.from(["js".to_string(), "mjs".to_string(), "cjs".to_string()]),
+        "text/typescript" => List<String>.from(["ts".to_string(), "mts".to_string(), "cts".to_string()]),
+        "application/xml" => List<String>.from(["xml".to_string()]),
+        "application/json" => List<String>.from(["json".to_string()]),
+        "application/pdf" => List<String>.from(["pdf".to_string()]),
+        "application/wasm" => List<String>.from(["wasm".to_string()]),
+        "application/zip" => List<String>.from(["zip".to_string()]),
+        "application/gzip" => List<String>.from(["gz".to_string(), "gzip".to_string()]),
+        "application/x-tar" => List<String>.from(["tar".to_string()]),
+        "application/zstd" => List<String>.from(["zst".to_string(), "zstd".to_string()]),
+        "application/x-7z-compressed" => List<String>.from(["7z".to_string()]),
+        "application/x-rar-compressed" => List<String>.from(["rar".to_string()]),
+        "application/yaml" => List<String>.from(["yaml".to_string(), "yml".to_string()]),
+        "application/toml" => List<String>.from(["toml".to_string()]),
+        "application/octet-stream" => List<String>.from(["bin".to_string()]),
+        "image/png" => List<String>.from(["png".to_string()]),
+        "image/jpeg" => List<String>.from(["jpg".to_string(), "jpeg".to_string(), "jpe".to_string()]),
+        "image/gif" => List<String>.from(["gif".to_string()]),
+        "image/webp" => List<String>.from(["webp".to_string()]),
+        "image/svg+xml" => List<String>.from(["svg".to_string()]),
+        "image/x-icon" => List<String>.from(["ico".to_string()]),
+        "image/bmp" => List<String>.from(["bmp".to_string()]),
+        "image/tiff" => List<String>.from(["tif".to_string(), "tiff".to_string()]),
+        "image/avif" => List<String>.from(["avif".to_string()]),
+        "audio/mpeg" => List<String>.from(["mp3".to_string()]),
+        "audio/wav" => List<String>.from(["wav".to_string()]),
+        "audio/ogg" => List<String>.from(["ogg".to_string(), "oga".to_string()]),
+        "audio/flac" => List<String>.from(["flac".to_string()]),
+        "video/mp4" => List<String>.from(["mp4".to_string(), "m4v".to_string()]),
+        "video/webm" => List<String>.from(["webm".to_string()]),
+        "font/woff" => List<String>.from(["woff".to_string()]),
+        "font/woff2" => List<String>.from(["woff2".to_string()]),
+        "font/ttf" => List<String>.from(["ttf".to_string()]),
+        "font/otf" => List<String>.from(["otf".to_string()]),
+        "message/rfc822" => List<String>.from(["eml".to_string()]),
+        _ => List<String>.new(),
+    }
+}

@@ -1,0 +1,220 @@
+// Content sniffing for common magic numbers and text formats (spec/mime.md, MM3).
+
+priv use media_type.{MediaType, ascii_lower_byte}
+
+priv fn eq2(b: [u8], o: usize, b0: u8, b1: u8): bool {
+    b.len() >= o + 2 && b[o] == b0 && b[o + 1] == b1
+}
+
+priv fn eq3(b: [u8], o: usize, b0: u8, b1: u8, b2: u8): bool {
+    b.len() >= o + 3 && b[o] == b0 && b[o + 1] == b1 && b[o + 2] == b2
+}
+
+priv fn eq4(b: [u8], o: usize, b0: u8, b1: u8, b2: u8, b3: u8): bool {
+    b.len() >= o + 4 && b[o] == b0 && b[o + 1] == b1 && b[o + 2] == b2 && b[o + 3] == b3
+}
+
+priv fn eq5(b: [u8], o: usize, b0: u8, b1: u8, b2: u8, b3: u8, b4: u8): bool {
+    b.len() >= o + 5 && b[o] == b0 && b[o + 1] == b1 && b[o + 2] == b2 && b[o + 3] == b3 && b[o + 4] == b4
+}
+
+priv fn eq6(b: [u8], o: usize, b0: u8, b1: u8, b2: u8, b3: u8, b4: u8, b5: u8): bool {
+    b.len() >= o + 6
+        && b[o] == b0
+        && b[o + 1] == b1
+        && b[o + 2] == b2
+        && b[o + 3] == b3
+        && b[o + 4] == b4
+        && b[o + 5] == b5
+}
+
+priv fn starts_with_ascii_ci(data: [u8], offset: usize, lower_prefix: str): bool {
+    let p = lower_prefix.as_bytes()
+    if data.len() < offset + p.len() {
+        return false
+    }
+    let mut i: usize = 0
+    while i < p.len() {
+        if ascii_lower_byte(data[offset + i]) != p[i] {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+priv fn is_binary_byte(b: u8): bool {
+    if b <= 8 {
+        return true
+    }
+    if b == 11 {
+        return true
+    }
+    if b >= 14 && b <= 26 {
+        return true
+    }
+    if b >= 28 && b <= 31 {
+        return true
+    }
+    false
+}
+
+/// Sniffs the MIME media type from the leading bytes of a payload.
+///
+/// Inspects common magic numbers (images, archives, PDF, WASM, audio, video, fonts) and text formats
+/// (HTML, XML, JSON, UTF-8 plain text), falling back to `application/octet-stream` for binary data.
+///
+/// ```
+/// # use mime
+/// let png: List<u8> = List.from([137, 80, 78, 71, 13, 10, 26, 10])
+/// assert_eq(mime.sniff(png.as_slice()).essence().as_str(), "image/png")
+/// ```
+fn sniff(bytes: [u8]): MediaType {
+    if bytes.is_empty() {
+        return MediaType.parse("text/plain; charset=utf-8").unwrap()
+    }
+
+    // PNG: 89 50 4E 47 0D 0A 1A 0A
+    if eq4(bytes, 0, 137, 80, 78, 71) && eq4(bytes, 4, 13, 10, 26, 10) {
+        return MediaType.parse("image/png").unwrap()
+    }
+    // JPEG: FF D8 FF
+    if eq3(bytes, 0, 255, 216, 255) {
+        return MediaType.parse("image/jpeg").unwrap()
+    }
+    // GIF87a / GIF89a
+    if eq6(bytes, 0, 71, 73, 70, 56, 55, 97) || eq6(bytes, 0, 71, 73, 70, 56, 57, 97) {
+        return MediaType.parse("image/gif").unwrap()
+    }
+    // RIFF....WEBP / RIFF....WAVE
+    if eq4(bytes, 0, 82, 73, 70, 70) {
+        if eq4(bytes, 8, 87, 69, 66, 80) {
+            return MediaType.parse("image/webp").unwrap()
+        }
+        if eq4(bytes, 8, 87, 65, 86, 69) {
+            return MediaType.parse("audio/wav").unwrap()
+        }
+    }
+    // BMP: BM
+    if eq2(bytes, 0, 66, 77) && bytes.len() >= 14 {
+        return MediaType.parse("image/bmp").unwrap()
+    }
+    // ICO: 00 00 01 00
+    if eq4(bytes, 0, 0, 0, 1, 0) {
+        return MediaType.parse("image/x-icon").unwrap()
+    }
+    // PDF: %PDF-
+    if eq5(bytes, 0, 37, 80, 68, 70, 45) {
+        return MediaType.parse("application/pdf").unwrap()
+    }
+    // WASM: \0asm
+    if eq4(bytes, 0, 0, 97, 115, 109) {
+        return MediaType.parse("application/wasm").unwrap()
+    }
+    // ZIP: PK\x03\x04 | PK\x05\x06 | PK\x07\x08
+    if eq4(bytes, 0, 80, 75, 3, 4) || eq4(bytes, 0, 80, 75, 5, 6) || eq4(bytes, 0, 80, 75, 7, 8) {
+        return MediaType.parse("application/zip").unwrap()
+    }
+    // GZIP: 1F 8B
+    if eq2(bytes, 0, 31, 139) {
+        return MediaType.parse("application/gzip").unwrap()
+    }
+    // Zstandard: 28 B5 2F FD
+    if eq4(bytes, 0, 40, 181, 47, 253) {
+        return MediaType.parse("application/zstd").unwrap()
+    }
+    // 7-Zip: 37 7A BC AF 27 1C
+    if eq6(bytes, 0, 55, 122, 188, 175, 39, 28) {
+        return MediaType.parse("application/x-7z-compressed").unwrap()
+    }
+    // RAR: Rar!\x1A\x07
+    if eq6(bytes, 0, 82, 97, 114, 33, 26, 7) {
+        return MediaType.parse("application/x-rar-compressed").unwrap()
+    }
+    // TAR: ustar at offset 257
+    if eq5(bytes, 257, 117, 115, 116, 97, 114) {
+        return MediaType.parse("application/x-tar").unwrap()
+    }
+    // OGG: OggS
+    if eq4(bytes, 0, 79, 103, 103, 83) {
+        return MediaType.parse("audio/ogg").unwrap()
+    }
+    // FLAC: fLaC
+    if eq4(bytes, 0, 102, 76, 97, 67) {
+        return MediaType.parse("audio/flac").unwrap()
+    }
+    // MP3: ID3 or frame sync
+    if eq3(bytes, 0, 73, 68, 51) || eq2(bytes, 0, 255, 251) || eq2(bytes, 0, 255, 243) || eq2(bytes, 0, 255, 242) {
+        return MediaType.parse("audio/mpeg").unwrap()
+    }
+    // WebM / EBML: 1A 45 DF A3
+    if eq4(bytes, 0, 26, 69, 223, 163) {
+        return MediaType.parse("video/webm").unwrap()
+    }
+    // ISO BMFF (MP4 / AVIF): ....ftyp
+    if bytes.len() >= 12 && eq4(bytes, 4, 102, 116, 121, 112) {
+        if eq4(bytes, 8, 97, 118, 105, 102) || eq4(bytes, 8, 97, 118, 105, 115) {
+            return MediaType.parse("image/avif").unwrap()
+        }
+        return MediaType.parse("video/mp4").unwrap()
+    }
+    // WOFF2 / WOFF
+    if eq4(bytes, 0, 119, 79, 70, 50) {
+        return MediaType.parse("font/woff2").unwrap()
+    }
+    if eq4(bytes, 0, 119, 79, 70, 70) {
+        return MediaType.parse("font/woff").unwrap()
+    }
+
+    // Skip leading UTF-8 BOM and ASCII whitespace for text sniffing
+    let mut i: usize = 0
+    if eq3(bytes, 0, 239, 187, 191) {
+        i = 3
+    }
+    while i < bytes.len() && (bytes[i] == 32 || bytes[i] == 9 || bytes[i] == 10 || bytes[i] == 13) {
+        i = i + 1
+    }
+
+    if i < bytes.len() {
+        if starts_with_ascii_ci(bytes, i, "<!doctype html")
+            || starts_with_ascii_ci(bytes, i, "<html")
+            || starts_with_ascii_ci(bytes, i, "<head")
+            || starts_with_ascii_ci(bytes, i, "<script")
+            || starts_with_ascii_ci(bytes, i, "<body") {
+            return MediaType.parse("text/html; charset=utf-8").unwrap()
+        }
+        if starts_with_ascii_ci(bytes, i, "<?xml") {
+            return MediaType.parse("application/xml").unwrap()
+        }
+        if starts_with_ascii_ci(bytes, i, "<svg") {
+            return MediaType.parse("image/svg+xml").unwrap()
+        }
+        if bytes[i] == 123 || bytes[i] == 91 {
+            let mut is_bin = false
+            let check_len = if bytes.len() < 512 { bytes.len() } else { 512 }
+            let mut j = i
+            while j < check_len {
+                if is_binary_byte(bytes[j]) {
+                    is_bin = true
+                    break
+                }
+                j = j + 1
+            }
+            if !is_bin {
+                return MediaType.parse("application/json").unwrap()
+            }
+        }
+    }
+
+    // Check first 512 bytes for binary data bytes
+    let limit = if bytes.len() < 512 { bytes.len() } else { 512 }
+    let mut k: usize = 0
+    while k < limit {
+        if is_binary_byte(bytes[k]) {
+            return MediaType.parse("application/octet-stream").unwrap()
+        }
+        k = k + 1
+    }
+
+    MediaType.parse("text/plain; charset=utf-8").unwrap()
+}

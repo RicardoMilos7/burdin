@@ -511,6 +511,10 @@ jobs:
       - name: Check the url package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_url
+      # The `mime` official package (issue #548; spec/mime.md): media types, extension lookup, sniffing, and HTTP multipart.
+      - name: Check the mime package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_mime
       # The `bignum` official package (issue #568): BigUint/BigInt, Rational, Decimal, and BigDecimal against ~5,000 known answers.
       - name: Check the bignum package
         if: matrix.part == 'tools-pkg'
@@ -1167,6 +1171,10 @@ jobs:
       - name: Check the url package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_url
+      # The `mime` official package (issue #548; spec/mime.md): media types, extension lookup, sniffing, and HTTP multipart.
+      - name: Check the mime package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_mime
       # The `bignum` official package (issue #568): BigUint/BigInt, Rational, Decimal, and BigDecimal against ~5,000 known answers.
       - name: Check the bignum package
         if: matrix.part == 'tools-pkg'
@@ -1890,6 +1898,10 @@ jobs:
       - name: Check the url package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_url
+      # The `mime` official package (issue #548; spec/mime.md): media types, extension lookup, sniffing, and HTTP multipart.
+      - name: Check the mime package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_mime
       # The `bignum` official package (issue #568): BigUint/BigInt, Rational, Decimal, and BigDecimal against ~5,000 known answers.
       - name: Check the bignum package
         if: matrix.part == 'tools-pkg'
