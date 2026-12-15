@@ -1,0 +1,18 @@
+// Fast checksums and non-cryptographic hashes (issue #560; spec/checksum.md).
+
+use adapter.{ChecksumHasher, HashAdapter, hash_value_with}
+use crc.{Adler32, Crc32, Crc32c, Crc64, Crc64Xz, adler32, crc32, crc32c, crc64, crc64_xz}
+use fast.{Fnv1a32, Fnv1a64, SipHash13, SipHash24, WyHash, fnv1a_32, fnv1a_64, siphash13, siphash24, wyhash}
+use xxhash.{
+    Xxh128Hash,
+    Xxh32,
+    Xxh3_128,
+    Xxh3_64,
+    Xxh64,
+    xxh32,
+    xxh3_128,
+    xxh3_128_seeded,
+    xxh3_64,
+    xxh3_64_seeded,
+    xxh64,
+}

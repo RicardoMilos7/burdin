@@ -1,0 +1,192 @@
+use checksum.{
+    Adler32,
+    Crc32,
+    Crc32c,
+    Crc64,
+    Crc64Xz,
+    Fnv1a32,
+    Fnv1a64,
+    HashAdapter,
+    SipHash13,
+    SipHash24,
+    WyHash,
+    Xxh3_128,
+    Xxh3_64,
+    Xxh32,
+    Xxh64,
+    adler32,
+    crc32,
+    crc32c,
+    crc64,
+    crc64_xz,
+    fnv1a_32,
+    fnv1a_64,
+    siphash13,
+    siphash24,
+    wyhash,
+    xxh3_128_seeded,
+    xxh3_64_seeded,
+    xxh32,
+    xxh64,
+}
+use std.env
+use std.fs
+use std.process
+
+fn parse_hex_u64(s: str): u64 {
+    let mut acc: u64 = 0
+    for b in s.as_bytes() {
+        let d: u64 = if b >= 48 && b <= 57 {
+            (b - 48) as u64
+        } else if b >= 97 && b <= 102 {
+            (b - 87) as u64
+        } else if b >= 65 && b <= 70 {
+            (b - 55) as u64
+        } else {
+            0
+        }
+        acc = (acc << 4) | d
+    }
+    acc
+}
+
+fn parse_hex_bytes(s: str): List<u8> {
+    let mut out = List<u8>.new()
+    let bs = s.as_bytes()
+    let mut i: usize = 0
+    while i + 1 < bs.len() {
+        let hi = parse_hex_u64(s[i..i + 1]) as u8
+        let lo = parse_hex_u64(s[i + 1..i + 2]) as u8
+        out.push((hi << 4) | lo)
+        i = i + 2
+    }
+    out
+}
+
+fn eval_algo(algo: str, k0: u64, k1: u64, data: [u8]): (u64, u64) {
+    if algo == "crc32" {
+        let mut h = Crc32.new()
+        h.update(data)
+        return (crc32(data) as u64, h.finish() as u64)
+    }
+    if algo == "crc32c" {
+        let mut h = Crc32c.new()
+        h.update(data)
+        return (crc32c(data) as u64, h.finish() as u64)
+    }
+    if algo == "crc64" {
+        let mut h = Crc64.new()
+        h.update(data)
+        return (crc64(data), h.finish())
+    }
+    if algo == "crc64_xz" {
+        let mut h = Crc64Xz.new()
+        h.update(data)
+        return (crc64_xz(data), h.finish())
+    }
+    if algo == "adler32" {
+        let mut h = Adler32.new()
+        h.update(data)
+        return (adler32(data) as u64, h.finish() as u64)
+    }
+    if algo == "fnv1a_32" {
+        let mut h = Fnv1a32.new()
+        h.update(data)
+        return (fnv1a_32(data) as u64, h.finish() as u64)
+    }
+    if algo == "fnv1a_64" {
+        let mut h = Fnv1a64.new()
+        h.update(data)
+        return (fnv1a_64(data), h.finish())
+    }
+    if algo == "siphash24" {
+        let mut h = SipHash24.new(k0, k1)
+        h.update(data)
+        return (siphash24(k0, k1, data), h.finish())
+    }
+    if algo == "siphash13" {
+        let mut h = SipHash13.new(k0, k1)
+        h.update(data)
+        return (siphash13(k0, k1, data), h.finish())
+    }
+    if algo == "xxh32" {
+        let mut h = Xxh32.new(k0 as u32)
+        h.update(data)
+        return (xxh32(k0 as u32, data) as u64, h.finish() as u64)
+    }
+    if algo == "xxh64" {
+        let mut h = Xxh64.new(k0)
+        h.update(data)
+        return (xxh64(k0, data), h.finish())
+    }
+    if algo == "xxh3_64" {
+        let mut h = Xxh3_64.with_seed(k0)
+        h.update(data)
+        return (xxh3_64_seeded(k0, data), h.finish())
+    }
+    if algo == "xxh3_128_lo" {
+        let mut h = Xxh3_128.with_seed(k0)
+        h.update(data)
+        return (xxh3_128_seeded(k0, data).low64, h.finish().low64)
+    }
+    if algo == "xxh3_128_hi" {
+        let mut h = Xxh3_128.with_seed(k0)
+        h.update(data)
+        return (xxh3_128_seeded(k0, data).high64, h.finish().high64)
+    }
+    if algo == "wyhash" {
+        let mut h = WyHash.new(k0)
+        h.update(data)
+        return (wyhash(k0, data), h.finish())
+    }
+    (0, 1)
+}
+
+fn main() {
+    let args = env.args()
+    if args.len() < 2 {
+        eprintln("usage: checksum_vectors <vectors.tsv>")
+        process.exit(2)
+    }
+    let text = String.from_utf8(fs.read(args[1].as_str()).unwrap()).unwrap()
+    let mut cases: i64 = 0
+    let mut failures: i64 = 0
+    for raw_line in text.lines() {
+        let line = raw_line.trim_end()
+        if line.len() == 0 || line.starts_with("#") {
+            continue
+        }
+        let mut cols = List<String>.new()
+        for part in line.split("\t") {
+            cols.push(String.from(part))
+        }
+        if cols.len() < 5 {
+            continue
+        }
+        let algo = cols[0].as_str()
+        let k0 = parse_hex_u64(cols[1].as_str())
+        let k1 = parse_hex_u64(cols[2].as_str())
+        let input = parse_hex_bytes(cols[3].as_str())
+        let expected = parse_hex_u64(cols[4].as_str())
+        let (oneshot, streaming) = eval_algo(algo, k0, k1, input.as_slice())
+        cases = cases + 1
+        if oneshot != expected || streaming != expected {
+            println("FAIL {algo} input={cols[3]} expected={expected} oneshot={oneshot} streaming={streaming}")
+            failures = failures + 1
+        }
+    }
+
+    // Smoke-check HashAdapter across a custom Hash type.
+    let mut adapter = HashAdapter.new(Xxh64.new(0))
+    adapter.write_str("carrot")
+    if adapter.finish() != xxh64(0, "carrot".as_bytes()) {
+        println("FAIL HashAdapter mismatch")
+        failures = failures + 1
+    }
+    cases = cases + 1
+
+    println("cases={cases} failures={failures}")
+    if failures > 0 {
+        process.exit(1)
+    }
+}

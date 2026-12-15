@@ -1,0 +1,235 @@
+// Unit tests and benchmarks for the `checksum` package.
+
+use adapter.{HashAdapter, hash_value_with}
+use crc.{Adler32, Crc32, Crc32c, Crc64, Crc64Xz, adler32, crc32, crc32c, crc64, crc64_xz}
+use fast.{Fnv1a64, SipHash13, SipHash24, WyHash, fnv1a_32, fnv1a_64, siphash13, siphash24, wyhash}
+use xxhash.{Xxh32, Xxh3_128, Xxh3_64, Xxh64, xxh32, xxh3_128, xxh3_128_seeded, xxh3_64, xxh3_64_seeded, xxh64}
+
+test "crc32 ieee and castagnoli known answers" {
+    let check = "123456789".as_bytes()
+    assert_eq(crc32("".as_bytes()), 0x00000000)?
+    assert_eq(crc32(check), 0xCBF43926)?
+    assert_eq(crc32c("".as_bytes()), 0x00000000)?
+    assert_eq(crc32c(check), 0xE3069283)?
+
+    let mut h1 = Crc32.new()
+    h1.update("1234".as_bytes())
+    h1.update("56789".as_bytes())
+    assert_eq(h1.finish(), 0xCBF43926)?
+    h1.reset()
+    assert_eq(h1.finish(), 0)?
+
+    let mut h2 = Crc32c.new()
+    h2.update("12345".as_bytes())
+    h2.update("6789".as_bytes())
+    assert_eq(h2.finish(), 0xE3069283)?
+}
+
+test "crc64 ecma and xz known answers" {
+    let check = "123456789".as_bytes()
+    assert_eq(crc64("".as_bytes()), 0x0000000000000000)?
+    assert_eq(crc64_xz("".as_bytes()), 0x0000000000000000)?
+    assert_eq(crc64_xz(check), 0x995DC9BBDF1939FA)?
+
+    let mut h1 = Crc64.new()
+    h1.update("1234".as_bytes())
+    h1.update("56789".as_bytes())
+    assert_eq(h1.finish(), crc64(check))?
+
+    let mut h2 = Crc64Xz.new()
+    h2.update("1234".as_bytes())
+    h2.update("56789".as_bytes())
+    assert_eq(h2.finish(), 0x995DC9BBDF1939FA)?
+}
+
+test "adler32 known answers and streaming" {
+    assert_eq(adler32("".as_bytes()), 0x00000001)?
+    assert_eq(adler32("Wikipedia".as_bytes()), 0x11E60398)?
+    assert_eq(adler32("123456789".as_bytes()), 0x091E01DE)?
+
+    let mut h = Adler32.new()
+    h.update("Wiki".as_bytes())
+    h.update("pedia".as_bytes())
+    assert_eq(h.finish(), 0x11E60398)?
+    h.reset()
+    assert_eq(h.finish(), 1)?
+}
+
+test "fnv1a 32 and 64 known answers" {
+    assert_eq(fnv1a_32("".as_bytes()), 0x811c9dc5)?
+    assert_eq(fnv1a_32("a".as_bytes()), 0xe40c292c)?
+    assert_eq(fnv1a_32("foobar".as_bytes()), 0xbf9cf968)?
+
+    assert_eq(fnv1a_64("".as_bytes()), 0xcbf29ce484222325)?
+    assert_eq(fnv1a_64("a".as_bytes()), 0xaf63dc4c8601ec8c)?
+    assert_eq(fnv1a_64("foobar".as_bytes()), 0x85944171f73967e8)?
+
+    let mut h = Fnv1a64.new()
+    h.update("foo".as_bytes())
+    h.update("bar".as_bytes())
+    assert_eq(h.finish(), 0x85944171f73967e8)?
+}
+
+test "siphash 2-4 and 1-3 known answers" {
+    // Official SipHash reference key: 00 01 02 ... 0f
+    let k0: u64 = 0x0706050403020100
+    let k1: u64 = 0x0f0e0d0c0b0a0908
+    assert_eq(siphash24(k0, k1, "".as_bytes()), 0x726fdb47dd0e0e31)?
+    let msg15: [u8; 15] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+    assert_eq(siphash24(k0, k1, msg15[0..15]), 0xa129ca6149be45e5)?
+
+    // Streaming equivalence
+    let mut s24 = SipHash24.new(k0, k1)
+    s24.update(msg15[0..5])
+    s24.update(msg15[5..15])
+    assert_eq(s24.finish(), 0xa129ca6149be45e5)?
+
+    let mut s13 = SipHash13.new(k0, k1)
+    s13.update(msg15[0..3])
+    s13.update(msg15[3..15])
+    assert_eq(s13.finish(), siphash13(k0, k1, msg15[0..15]))?
+}
+
+test "xxh32 and xxh64 known answers and streaming" {
+    assert_eq(xxh32(0, "".as_bytes()), 0x02CC5D05)?
+    assert_eq(xxh64(0, "".as_bytes()), 0xEF46DB3751D8E999)?
+
+    let mut data = List<u8>.new()
+    let mut i: usize = 0
+    while i < 100 {
+        data.push(((i * 37) & 0xff) as u8)
+        i = i + 1
+    }
+    let slice = data.as_slice()
+    let mut h32 = Xxh32.new(42)
+    h32.update(slice[0..17])
+    h32.update(slice[17..63])
+    h32.update(slice[63..100])
+    assert_eq(h32.finish(), xxh32(42, slice))?
+
+    let mut h64 = Xxh64.new(42)
+    h64.update(slice[0..19])
+    h64.update(slice[19..71])
+    h64.update(slice[71..100])
+    assert_eq(h64.finish(), xxh64(42, slice))?
+}
+
+test "xxh3 64 and 128 known answers and streaming" {
+    assert_eq(xxh3_64("".as_bytes()), 0x2D06800538D394C2)?
+    let h128_empty = xxh3_128("".as_bytes())
+    assert_eq(h128_empty.low64, 0x6001C324468D497F)?
+    assert_eq(h128_empty.high64, 0x99AA06D3014798D8)?
+
+    // Test across all length regimes: 0..16, 17..128, 129..240, >240
+    let mut data = List<u8>.new()
+    let mut i: usize = 0
+    while i < 512 {
+        data.push(((i * 131 + 7) & 0xff) as u8)
+        i = i + 1
+    }
+    let slice = data.as_slice()
+    let mut s64 = Xxh3_64.with_seed(99)
+    s64.update(slice[0..100])
+    s64.update(slice[100..512])
+    assert_eq(s64.finish(), xxh3_64_seeded(99, slice))?
+
+    let mut s128 = Xxh3_128.with_seed(99)
+    s128.update(slice[0..250])
+    s128.update(slice[250..512])
+    assert_eq(s128.finish(), xxh3_128_seeded(99, slice))?
+}
+
+test "wyhash known answers and streaming" {
+    assert_eq(wyhash(0, "".as_bytes()), 0x0409638ee2bde459)?
+    let mut h = WyHash.new(0)
+    h.update("hello ".as_bytes())
+    h.update("world".as_bytes())
+    assert_eq(h.finish(), wyhash(0, "hello world".as_bytes()))?
+}
+
+struct SampleKey : Eq, Hash {
+    id: i32,
+    tag: i32,
+}
+
+test "hash adapter bridges std.hash.Hash to custom hashers" {
+    let k1 = SampleKey { id: 42, tag: 7 }
+    let k2 = SampleKey { id: 42, tag: 7 }
+    let k3 = SampleKey { id: 42, tag: 8 }
+
+    let mut a1 = HashAdapter.new(Xxh64.new(0))
+    a1.write(&k1)
+    let mut a2 = HashAdapter.new(Xxh64.new(0))
+    a2.write(&k2)
+    let mut a3 = HashAdapter.new(Xxh64.new(0))
+    a3.write(&k3)
+    assert_eq(a1.finish(), a2.finish())?
+    assert(a1.finish() != a3.finish())?
+
+    let mut direct = Xxh64.new(0)
+    let via_helper = hash_value_with(&k1, &mut direct)
+    assert_eq(via_helper, a1.finish())?
+}
+
+// Benchmarks (run with `carrot bench -p checksum`).
+
+// lint: allow(dead_code)
+priv fn bench_buf(): [u8; 1024] {
+    let mut b: [u8; 1024] = [0; 1024]
+    let mut i: usize = 0
+    while i < 1024 {
+        b[i] = ((i * 31 + 17) & 0xff) as u8
+        i = i + 1
+    }
+    b
+}
+
+bench "crc32_1k" {
+    let b = bench_buf()
+    black_box(crc32(b[0..1024]))
+}
+
+bench "crc32c_1k" {
+    let b = bench_buf()
+    black_box(crc32c(b[0..1024]))
+}
+
+bench "crc64_1k" {
+    let b = bench_buf()
+    black_box(crc64(b[0..1024]))
+}
+
+bench "adler32_1k" {
+    let b = bench_buf()
+    black_box(adler32(b[0..1024]))
+}
+
+bench "xxh32_1k" {
+    let b = bench_buf()
+    black_box(xxh32(0, b[0..1024]))
+}
+
+bench "xxh64_1k" {
+    let b = bench_buf()
+    black_box(xxh64(0, b[0..1024]))
+}
+
+bench "xxh3_64_1k" {
+    let b = bench_buf()
+    black_box(xxh3_64(b[0..1024]))
+}
+
+bench "fnv1a_64_1k" {
+    let b = bench_buf()
+    black_box(fnv1a_64(b[0..1024]))
+}
+
+bench "siphash24_1k" {
+    let b = bench_buf()
+    black_box(siphash24(0x0706050403020100, 0x0f0e0d0c0b0a0908, b[0..1024]))
+}
+
+bench "wyhash_1k" {
+    let b = bench_buf()
+    black_box(wyhash(0, b[0..1024]))
+}

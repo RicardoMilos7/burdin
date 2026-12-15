@@ -515,6 +515,10 @@ jobs:
       - name: Check the mime package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_mime
+      # The `checksum` official package (issue #560; spec/checksum.md): CRC, Adler-32, xxHash, FNV-1a, SipHash, and wyhash.
+      - name: Check the checksum package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_checksum
       # The `bignum` official package (issue #568): BigUint/BigInt, Rational, Decimal, and BigDecimal against ~5,000 known answers.
       - name: Check the bignum package
         if: matrix.part == 'tools-pkg'
@@ -1175,6 +1179,10 @@ jobs:
       - name: Check the mime package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_mime
+      # The `checksum` official package (issue #560; spec/checksum.md): CRC, Adler-32, xxHash, FNV-1a, SipHash, and wyhash.
+      - name: Check the checksum package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_checksum
       # The `bignum` official package (issue #568): BigUint/BigInt, Rational, Decimal, and BigDecimal against ~5,000 known answers.
       - name: Check the bignum package
         if: matrix.part == 'tools-pkg'
@@ -1902,6 +1910,10 @@ jobs:
       - name: Check the mime package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_mime
+      # The `checksum` official package (issue #560; spec/checksum.md): CRC, Adler-32, xxHash, FNV-1a, SipHash, and wyhash.
+      - name: Check the checksum package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_checksum
       # The `bignum` official package (issue #568): BigUint/BigInt, Rational, Decimal, and BigDecimal against ~5,000 known answers.
       - name: Check the bignum package
         if: matrix.part == 'tools-pkg'
