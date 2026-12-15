@@ -1,0 +1,154 @@
+// QUIC transport error codes (RFC 9000 Section 20.1) and HTTP/3 error codes (RFC 9114 Section 8.1).
+
+/// QUIC transport error codes (RFC 9000 Section 20.1).
+enum TransportError : Copy, Clone, Eq, Debug {
+    NoError,
+    InternalError,
+    ConnectionRefused,
+    FlowControlError,
+    StreamLimitError,
+    StreamStateError,
+    FinalSizeError,
+    FrameEncodingError,
+    TransportParameterError,
+    ConnectionIdLimitError,
+    ProtocolViolation,
+    InvalidToken,
+    ApplicationError,
+    CryptoBufferExceeded,
+    KeyUpdateError,
+    AeadLimitReached,
+    NoViablePath,
+    CryptoError(u8),
+    Unknown(u64),
+}
+
+TransportError {
+    fn to_u64(self): u64 {
+        match self {
+            TransportError.NoError => 0x00,
+            TransportError.InternalError => 0x01,
+            TransportError.ConnectionRefused => 0x02,
+            TransportError.FlowControlError => 0x03,
+            TransportError.StreamLimitError => 0x04,
+            TransportError.StreamStateError => 0x05,
+            TransportError.FinalSizeError => 0x06,
+            TransportError.FrameEncodingError => 0x07,
+            TransportError.TransportParameterError => 0x08,
+            TransportError.ConnectionIdLimitError => 0x09,
+            TransportError.ProtocolViolation => 0x0a,
+            TransportError.InvalidToken => 0x0b,
+            TransportError.ApplicationError => 0x0c,
+            TransportError.CryptoBufferExceeded => 0x0d,
+            TransportError.KeyUpdateError => 0x0e,
+            TransportError.AeadLimitReached => 0x0f,
+            TransportError.NoViablePath => 0x10,
+            TransportError.CryptoError(alert) => 0x100 + (alert as u64),
+            TransportError.Unknown(v) => v,
+        }
+    }
+
+    fn from_u64(v: u64): TransportError {
+        if v >= 0x100 && v <= 0x1ff {
+            return TransportError.CryptoError((v - 0x100) as u8)
+        }
+        match v {
+            0x00 => TransportError.NoError,
+            0x01 => TransportError.InternalError,
+            0x02 => TransportError.ConnectionRefused,
+            0x03 => TransportError.FlowControlError,
+            0x04 => TransportError.StreamLimitError,
+            0x05 => TransportError.StreamStateError,
+            0x06 => TransportError.FinalSizeError,
+            0x07 => TransportError.FrameEncodingError,
+            0x08 => TransportError.TransportParameterError,
+            0x09 => TransportError.ConnectionIdLimitError,
+            0x0a => TransportError.ProtocolViolation,
+            0x0b => TransportError.InvalidToken,
+            0x0c => TransportError.ApplicationError,
+            0x0d => TransportError.CryptoBufferExceeded,
+            0x0e => TransportError.KeyUpdateError,
+            0x0f => TransportError.AeadLimitReached,
+            0x10 => TransportError.NoViablePath,
+            other => TransportError.Unknown(other),
+        }
+    }
+}
+
+/// HTTP/3 application error codes (RFC 9114 Section 8.1).
+enum H3Error : Copy, Clone, Eq, Debug {
+    NoError,
+    GeneralProtocolError,
+    InternalError,
+    StreamCreationError,
+    ClosedCriticalStream,
+    FrameUnexpected,
+    FrameError,
+    ExcessiveLoad,
+    IdError,
+    SettingsError,
+    MissingSettings,
+    RequestRejected,
+    RequestCancelled,
+    RequestIncomplete,
+    MessageError,
+    ConnectError,
+    VersionFallback,
+    Unknown(u64),
+}
+
+H3Error {
+    fn to_u64(self): u64 {
+        match self {
+            H3Error.NoError => 0x100,
+            H3Error.GeneralProtocolError => 0x101,
+            H3Error.InternalError => 0x102,
+            H3Error.StreamCreationError => 0x103,
+            H3Error.ClosedCriticalStream => 0x104,
+            H3Error.FrameUnexpected => 0x105,
+            H3Error.FrameError => 0x106,
+            H3Error.ExcessiveLoad => 0x107,
+            H3Error.IdError => 0x108,
+            H3Error.SettingsError => 0x109,
+            H3Error.MissingSettings => 0x10a,
+            H3Error.RequestRejected => 0x10b,
+            H3Error.RequestCancelled => 0x10c,
+            H3Error.RequestIncomplete => 0x10d,
+            H3Error.MessageError => 0x10e,
+            H3Error.ConnectError => 0x10f,
+            H3Error.VersionFallback => 0x110,
+            H3Error.Unknown(v) => v,
+        }
+    }
+}
+
+/// Errors returned by QUIC, QPACK, and HTTP/3 operations.
+enum QuicError : Clone, Eq, Debug {
+    InvalidVarint(String),
+    Packet(String),
+    Crypto(String),
+    Frame(String),
+    FlowControl(String),
+    Qpack(String),
+    Http3(H3Error, String),
+    Transport(TransportError, String),
+    Io(String),
+}
+
+QuicError : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        match *self {
+            QuicError.InvalidVarint(m) => f.write_str("quic varint error: {m}"),
+            QuicError.Packet(m) => f.write_str("quic packet error: {m}"),
+            QuicError.Crypto(m) => f.write_str("quic crypto error: {m}"),
+            QuicError.Frame(m) => f.write_str("quic frame error: {m}"),
+            QuicError.FlowControl(m) => f.write_str("quic flow control error: {m}"),
+            QuicError.Qpack(m) => f.write_str("qpack error: {m}"),
+            QuicError.Http3(c, m) => f.write_str("http3 error ({c:?}): {m}"),
+            QuicError.Transport(c, m) => f.write_str("quic transport error ({c:?}): {m}"),
+            QuicError.Io(m) => f.write_str("quic io error: {m}"),
+        }
+    }
+}
+
+QuicError : Error {}

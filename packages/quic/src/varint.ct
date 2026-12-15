@@ -1,0 +1,59 @@
+// QUIC variable-length integer encoding (RFC 9000 Section 16).
+
+use errors.{QuicError}
+
+/// Maximum representable QUIC variable-length integer: `2^62 - 1`.
+const MAX_VARINT: u64 = 4611686018427387903
+
+/// Encodes `value` into 1, 2, 4, or 8 bytes and appends them to `out`.
+fn varint_encode(out: &mut List<u8>, value: u64): Result<(), QuicError> {
+    if value <= 63 {
+        out.push(value as u8)
+        return Result.Ok(())
+    }
+    if value <= 16383 {
+        out.push((0x40 | ((value >> 8) & 0x3f)) as u8)
+        out.push((value & 0xff) as u8)
+        return Result.Ok(())
+    }
+    if value <= 1073741823 {
+        out.push((0x80 | ((value >> 24) & 0x3f)) as u8)
+        out.push(((value >> 16) & 0xff) as u8)
+        out.push(((value >> 8) & 0xff) as u8)
+        out.push((value & 0xff) as u8)
+        return Result.Ok(())
+    }
+    if value <= MAX_VARINT {
+        out.push((0xc0 | ((value >> 56) & 0x3f)) as u8)
+        out.push(((value >> 48) & 0xff) as u8)
+        out.push(((value >> 40) & 0xff) as u8)
+        out.push(((value >> 32) & 0xff) as u8)
+        out.push(((value >> 24) & 0xff) as u8)
+        out.push(((value >> 16) & 0xff) as u8)
+        out.push(((value >> 8) & 0xff) as u8)
+        out.push((value & 0xff) as u8)
+        return Result.Ok(())
+    }
+    Result.Err(QuicError.InvalidVarint("value exceeds 2^62 - 1".to_string()))
+}
+
+/// Decodes a QUIC variable-length integer starting at `pos` in `buf`.
+/// Returns `(value, next_pos)`.
+fn varint_decode(buf: [u8], pos: usize): Result<(u64, usize), QuicError> {
+    if pos >= buf.len() {
+        return Result.Err(QuicError.InvalidVarint("truncated varint".to_string()))
+    }
+    let first = buf[pos]
+    let tag = first >> 6
+    let len: usize = (1 as usize) << (tag as usize)
+    if pos + len > buf.len() {
+        return Result.Err(QuicError.InvalidVarint("truncated multi-byte varint".to_string()))
+    }
+    let mut val: u64 = (first & 0x3f) as u64
+    let mut i: usize = 1
+    while i < len {
+        val = (val << 8) | (buf[pos + i] as u64)
+        i = i + 1
+    }
+    Result.Ok((val, pos + len))
+}

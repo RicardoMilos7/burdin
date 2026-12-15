@@ -1,0 +1,594 @@
+use quic.{H3Client, H3Request, QpackHeader}
+
+// Built-in HTTP/2 (RFC 9113) and HTTP/3 (RFC 9114 over `quic`) support for `http`.
+
+use errors.{HttpError}
+use h2_errors.{H2Error, H2ErrorCode}
+use h2_frame.{H2FloodLimits, H2Frame, H2FrameHeader, H2Settings}
+use h2_hpack.{HpackDecoder, HpackEncoder, HpackHeader}
+use h2_stream.{DEFAULT_INITIAL_WINDOW, H2FlowWindow, H2PrioritySpec, H2Stream, H2StreamState}
+use headers.{Headers}
+use request.{Request}
+use response.{Body, Response, Transport}
+use wire.{reason_phrase}
+
+/// RFC 9113 Section 3.4 client connection preface (24 bytes).
+const CONNECTION_PREFACE: str = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+
+/// HTTP protocol version preference for `http.Client`.
+/// `Auto` (the default) uses the latest version available: HTTP/3 when `Alt-Svc: h3=...` is advertised,
+/// HTTP/2 when TLS ALPN negotiates `"h2"`, and HTTP/1.1 otherwise.
+enum HttpVersion : Copy, Clone, Eq, Debug {
+    Auto,
+    Http11,
+    Http2,
+    Http3,
+}
+
+/// Sans-I/O HTTP/2 connection state machine: framing, HPACK, streams, flow control, flood limits, and GOAWAY.
+struct H2Connection {
+    is_server: bool,
+    local_settings: H2Settings,
+    remote_settings: H2Settings,
+    limits: H2FloodLimits,
+    window: H2FlowWindow,
+    encoder: HpackEncoder,
+    decoder: HpackDecoder,
+    streams: Map<u32, H2Stream>,
+    next_stream_id: u32,
+    last_remote_stream_id: u32,
+    goaway_sent: bool,
+    goaway_received: Option<u32>,
+    rst_count: u32,
+    settings_count: u32,
+    continuation_stream: u32,
+    continuation_count: u32,
+    continuation_buf: List<u8>,
+    continuation_end_stream: bool,
+}
+
+H2Connection {
+    fn new_client(): H2Connection {
+        let local = H2Settings.default()
+        H2Connection {
+            is_server: false,
+            local_settings: local,
+            remote_settings: H2Settings.default(),
+            limits: H2FloodLimits.default(),
+            window: H2FlowWindow.new(DEFAULT_INITIAL_WINDOW),
+            encoder: HpackEncoder.new(local.header_table_size as usize),
+            decoder: HpackDecoder.new(local.header_table_size as usize),
+            streams: Map<u32, H2Stream>.new(),
+            next_stream_id: 1,
+            last_remote_stream_id: 0,
+            goaway_sent: false,
+            goaway_received: Option.None,
+            rst_count: 0,
+            settings_count: 0,
+            continuation_stream: 0,
+            continuation_count: 0,
+            continuation_buf: List<u8>.new(),
+            continuation_end_stream: false,
+        }
+    }
+
+    fn new_server(): H2Connection {
+        let local = H2Settings.default()
+        H2Connection {
+            is_server: true,
+            local_settings: local,
+            remote_settings: H2Settings.default(),
+            limits: H2FloodLimits.default(),
+            window: H2FlowWindow.new(DEFAULT_INITIAL_WINDOW),
+            encoder: HpackEncoder.new(local.header_table_size as usize),
+            decoder: HpackDecoder.new(local.header_table_size as usize),
+            streams: Map<u32, H2Stream>.new(),
+            next_stream_id: 2,
+            last_remote_stream_id: 0,
+            goaway_sent: false,
+            goaway_received: Option.None,
+            rst_count: 0,
+            settings_count: 0,
+            continuation_stream: 0,
+            continuation_count: 0,
+            continuation_buf: List<u8>.new(),
+            continuation_end_stream: false,
+        }
+    }
+
+    fn set_flood_limits(&mut self, limits: H2FloodLimits) {
+        self.limits = limits
+        self.decoder.set_max_header_list_size(limits.max_header_list_size)
+    }
+
+    fn allocate_stream_id(&mut self): u32 {
+        let id = self.next_stream_id
+        self.next_stream_id = self.next_stream_id + 2
+        id
+    }
+
+    fn make_goaway(&mut self, code: H2ErrorCode, debug: str): H2Frame {
+        self.goaway_sent = true
+        let mut dbg = List<u8>.new()
+        let raw = debug.as_bytes()
+        let mut i: usize = 0
+        while i < raw.len() {
+            dbg.push(raw[i])
+            i = i + 1
+        }
+        H2Frame.GoAway {
+            last_stream_id: self.last_remote_stream_id,
+            error_code: code,
+            debug_data: dbg,
+        }
+    }
+
+    fn on_frame(&mut self, frame: H2Frame): Result<List<H2Frame>, H2Error> {
+        let mut replies = List<H2Frame>.new()
+
+        if self.continuation_stream != 0 {
+            match frame {
+                H2Frame.Continuation { stream_id, end_headers, header_block } => {
+                    if stream_id != self.continuation_stream {
+                        return Result.Err(
+                            H2Error.Protocol(H2ErrorCode.ProtocolError, "CONTINUATION on wrong stream".to_string()),
+                        )
+                    }
+                    self.continuation_count = self.continuation_count + 1
+                    if self.continuation_count > self.limits.max_continuations {
+                        return Result.Err(H2Error.FloodLimit("CONTINUATION flood limit exceeded".to_string()))
+                    }
+                    let mut i: usize = 0
+                    while i < header_block.len() {
+                        self.continuation_buf.push(header_block[i])
+                        i = i + 1
+                    }
+                    if end_headers {
+                        let sid = self.continuation_stream
+                        let end_s = self.continuation_end_stream
+                        let block = self.continuation_buf.clone()
+                        self.continuation_stream = 0
+                        self.continuation_count = 0
+                        self.continuation_buf.clear()
+                        self.finish_headers(sid, end_s, block.as_slice())?
+                    }
+                    return Result.Ok(replies)
+                }
+                _ => {
+                    return Result.Err(
+                        H2Error.Protocol(H2ErrorCode.ProtocolError, "expected CONTINUATION frame".to_string()),
+                    )
+                }
+            }
+        }
+
+        match frame {
+            H2Frame.Settings { ack, entries } => {
+                if !ack {
+                    self.settings_count = self.settings_count + 1
+                    if self.settings_count > self.limits.max_settings_frames {
+                        return Result.Err(H2Error.FloodLimit("SETTINGS flood limit exceeded".to_string()))
+                    }
+                    let mut i: usize = 0
+                    while i < entries.len() {
+                        let (id, val) = entries[i]
+                        self.remote_settings.apply_pair(id, val)?
+                        i = i + 1
+                    }
+                    self.encoder.set_max_table_size(self.remote_settings.header_table_size as usize)
+                    replies.push(H2Frame.Settings {
+                        ack: true,
+                        entries: List<(u16, u32)>.new(),
+                    })
+                }
+            }
+            H2Frame.Ping { ack, opaque } => {
+                if !ack {
+                    replies.push(H2Frame.Ping { ack: true, opaque: opaque })
+                }
+            }
+            H2Frame.WindowUpdate { stream_id, increment } => { self.on_window_update(stream_id, increment)? }
+            H2Frame.Priority { stream_id, exclusive, stream_dependency, weight } => {
+                self.on_priority(stream_id, exclusive, stream_dependency, weight)?
+            }
+            H2Frame.RstStream { stream_id, error_code: _ } => { self.on_rst_stream(stream_id)? }
+            H2Frame.GoAway { last_stream_id, error_code: _, debug_data: _ } => {
+                self.goaway_received = Option.Some(last_stream_id)
+            }
+            H2Frame.Headers {
+                stream_id,
+                end_stream,
+                end_headers,
+                exclusive,
+                stream_dependency,
+                weight,
+                header_block,
+            } => {
+                if self.goaway_sent && stream_id > self.last_remote_stream_id {
+                    replies.push(H2Frame.RstStream {
+                        stream_id: stream_id,
+                        error_code: H2ErrorCode.RefusedStream,
+                    })
+                    return Result.Ok(replies)
+                }
+                self.on_headers(stream_id, end_stream, end_headers, exclusive, stream_dependency, weight, header_block)?
+            }
+            H2Frame.Data { stream_id, end_stream, data } => {
+                let n = data.len()
+                self.on_data(stream_id, end_stream, data)?
+                if n > 0 {
+                    replies.push(H2Frame.WindowUpdate { stream_id: 0, increment: n as u32 })
+                    replies.push(H2Frame.WindowUpdate { stream_id: stream_id, increment: n as u32 })
+                }
+            }
+            H2Frame.Continuation { stream_id: _, end_headers: _, header_block: _ } => {
+                return Result.Err(
+                    H2Error.Protocol(H2ErrorCode.ProtocolError, "unexpected CONTINUATION frame".to_string()),
+                )
+            }
+            H2Frame.PushPromise { stream_id: _, promised_stream_id: _, end_headers: _, header_block: _ } => {
+                if !self.local_settings.enable_push {
+                    return Result.Err(
+                        H2Error.Protocol(
+                            H2ErrorCode.ProtocolError,
+                            "PUSH_PROMISE received when push is disabled".to_string(),
+                        ),
+                    )
+                }
+            }
+            H2Frame.Unknown { frame_type: _, flags: _, stream_id: _, payload: _ } => {}
+        }
+        Result.Ok(replies)
+    }
+
+    priv fn on_window_update(&mut self, stream_id: u32, increment: u32): Result<(), H2Error> {
+        if stream_id == 0 {
+            return self.window.update_send(increment)
+        }
+        match self.streams.get_mut(&stream_id) {
+            Option.Some(st) => st.window.update_send(increment),
+            Option.None => Result.Ok(()),
+        }
+    }
+
+    priv fn on_priority(&mut self, stream_id: u32, exclusive: bool, stream_dependency: u32, weight: u8): Result<
+        (),
+        H2Error,
+    > {
+        if stream_dependency == stream_id {
+            return Result.Err(H2Error.Protocol(H2ErrorCode.ProtocolError, "stream cannot depend on itself".to_string()))
+        }
+        match self.streams.get_mut(&stream_id) {
+            Option.Some(st) => {
+                st.priority = H2PrioritySpec {
+                    exclusive: exclusive,
+                    stream_dependency: stream_dependency,
+                    weight: weight,
+                }
+            }
+            Option.None => {}
+        }
+        Result.Ok(())
+    }
+
+    priv fn on_rst_stream(&mut self, stream_id: u32): Result<(), H2Error> {
+        self.rst_count = self.rst_count + 1
+        if self.rst_count > self.limits.max_rst_streams {
+            return Result.Err(H2Error.FloodLimit("rapid reset (RST_STREAM) flood limit exceeded".to_string()))
+        }
+        match self.streams.get_mut(&stream_id) {
+            Option.Some(st) => { st.on_rst_stream() }
+            Option.None => {}
+        }
+        Result.Ok(())
+    }
+
+    priv fn on_headers(
+        &mut self,
+        stream_id: u32,
+        end_stream: bool,
+        end_headers: bool,
+        exclusive: bool,
+        stream_dependency: u32,
+        weight: u8,
+        header_block: List<u8>,
+    ): Result<(), H2Error> {
+        if stream_id > self.last_remote_stream_id {
+            self.last_remote_stream_id = stream_id
+        }
+        if !self.streams.contains_key(&stream_id) {
+            let mut st = H2Stream.new(stream_id, self.local_settings.initial_window_size as i64)
+            st.priority = H2PrioritySpec {
+                exclusive: exclusive,
+                stream_dependency: stream_dependency,
+                weight: weight,
+            }
+            self.streams.insert(stream_id, st)
+        }
+        if end_headers {
+            self.finish_headers(stream_id, end_stream, header_block.as_slice())
+        } else {
+            self.continuation_stream = stream_id
+            self.continuation_count = 0
+            self.continuation_end_stream = end_stream
+            self.continuation_buf = header_block
+            Result.Ok(())
+        }
+    }
+
+    priv fn on_data(&mut self, stream_id: u32, end_stream: bool, data: List<u8>): Result<(), H2Error> {
+        let n = data.len()
+        self.window.consume_recv(n)?
+        match self.streams.get_mut(&stream_id) {
+            Option.Some(st) => {
+                st.on_recv_data(n, end_stream)?
+                let mut i: usize = 0
+                while i < data.len() {
+                    st.body.push(data[i])
+                    i = i + 1
+                }
+                Result.Ok(())
+            }
+            Option.None => Result.Err(H2Error.Protocol(H2ErrorCode.StreamClosed, "DATA on unknown stream".to_string())),
+        }
+    }
+
+    priv fn finish_headers(&mut self, stream_id: u32, end_stream: bool, block: [u8]): Result<(), H2Error> {
+        let decoded = self.decoder.decode(block)?
+        match self.streams.get_mut(&stream_id) {
+            Option.Some(st) => {
+                st.on_recv_headers(end_stream)?
+                let mut i: usize = 0
+                while i < decoded.len() {
+                    st.headers.push(decoded[i].clone())
+                    i = i + 1
+                }
+                Result.Ok(())
+            }
+            Option.None => Result.Err(H2Error.Protocol(H2ErrorCode.StreamClosed, "stream missing".to_string())),
+        }
+    }
+
+    fn get_stream(&self, stream_id: u32): Option<H2Stream> {
+        match self.streams.get(&stream_id) {
+            Option.Some(st) => Option.Some((*st).clone()),
+            Option.None => Option.None,
+        }
+    }
+}
+
+priv fn parse_status_u16(s: str): Option<u16> {
+    let bytes = s.as_bytes()
+    if bytes.len() == 0 || bytes.len() > 5 {
+        return Option.None
+    }
+    let mut val: u32 = 0
+    let mut i: usize = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b < 48 || b > 57 {
+            return Option.None
+        }
+        val = val * 10 + ((b - 48) as u32)
+        if val > 65535 {
+            return Option.None
+        }
+        i = i + 1
+    }
+    Option.Some(val as u16)
+}
+
+priv fn transport_read_exact(stream: &mut Transport, n: usize): Result<List<u8>, HttpError> {
+    let mut out = List<u8>.new()
+    while out.len() < n {
+        let want = n - out.len()
+        match stream.read(&mut out, want) {
+            Result.Ok(0) => return Result.Err(HttpError.ConnectionClosed),
+            Result.Ok(_) => {}
+            Result.Err(e) => return Result.Err(HttpError.Io { op: "reading HTTP/2 frame".to_string(), reason: "{e}" }),
+        }
+    }
+    Result.Ok(out)
+}
+
+priv fn transport_read_frame(stream: &mut Transport, max_frame_size: u32): Result<H2Frame, HttpError> {
+    let hdr_bytes = transport_read_exact(stream, 9)?
+    let hdr = match H2FrameHeader.decode(hdr_bytes.as_slice()) {
+        Result.Ok(h) => h,
+        Result.Err(e) => return Result.Err(HttpError.BadResponse("{e}")),
+    }
+    if hdr.length > max_frame_size {
+        return Result.Err(HttpError.BadResponse("HTTP/2 frame exceeds max_frame_size".to_string()))
+    }
+    let payload = if hdr.length > 0 { transport_read_exact(stream, hdr.length as usize)? } else { List<u8>.new() }
+    let mut full = hdr_bytes
+    let mut i: usize = 0
+    while i < payload.len() {
+        full.push(payload[i])
+        i = i + 1
+    }
+    match H2Frame.decode(full.as_slice(), max_frame_size) {
+        Result.Ok((f, _)) => Result.Ok(f),
+        Result.Err(e) => Result.Err(HttpError.BadResponse("{e}")),
+    }
+}
+
+priv fn transport_write_frame(stream: &mut Transport, frame: &H2Frame): Result<(), HttpError> {
+    let bytes = frame.encode()
+    match stream.write_all(bytes.as_slice()) {
+        Result.Ok(_) => Result.Ok(()),
+        Result.Err(e) => Result.Err(HttpError.Io { op: "writing HTTP/2 frame".to_string(), reason: "{e}" }),
+    }
+}
+
+/// Executes a single HTTP/2 request/response round-trip over an open `Transport` (TLS ALPN `"h2"` or `h2c`).
+fn h2_roundtrip_transport(stream: &mut Transport, request: &Request, max_body: usize): Result<Response, HttpError> {
+    match stream.write_all(CONNECTION_PREFACE.as_bytes()) {
+        Result.Ok(_) => {}
+        Result.Err(e) => return Result.Err(HttpError.Io { op: "writing HTTP/2 preface".to_string(), reason: "{e}" }),
+    }
+    let mut conn = H2Connection.new_client()
+    let settings = H2Frame.Settings { ack: false, entries: conn.local_settings.to_pairs() }
+    transport_write_frame(stream, &settings)?
+
+    let sid = conn.allocate_stream_id()
+    let mut hdrs = List<HpackHeader>.new()
+    hdrs.push(HpackHeader.new(":method", request.method.to_text()))
+    hdrs.push(HpackHeader.new(":scheme", request.url.scheme.as_str()))
+    let authority = request.url.address()
+    hdrs.push(HpackHeader.new(":authority", authority.as_str()))
+    let path_str = match request.url.query.clone() {
+        Option.Some(q) => "{request.url.path}?{q}",
+        Option.None => request.url.path.clone(),
+    }
+    hdrs.push(HpackHeader.new(":path", path_str.as_str()))
+    for h in request.headers.as_slice().iter() {
+        hdrs.push(HpackHeader.new(h.name.to_lowercase().as_str(), h.value.as_str()))
+    }
+    let block = conn.encoder.encode(hdrs.as_slice())
+    let has_body = request.body.len() > 0
+
+    let mut st = H2Stream.new(sid, conn.remote_settings.initial_window_size as i64)
+    let _ = st.on_send_headers(!has_body)
+    conn.streams.insert(sid, st)
+
+    let hdr_frame = H2Frame.Headers {
+        stream_id: sid,
+        end_stream: !has_body,
+        end_headers: true,
+        exclusive: false,
+        stream_dependency: 0,
+        weight: 16,
+        header_block: block,
+    }
+    transport_write_frame(stream, &hdr_frame)?
+
+    if has_body {
+        let data_frame = H2Frame.Data {
+            stream_id: sid,
+            end_stream: true,
+            data: request.body.clone(),
+        }
+        transport_write_frame(stream, &data_frame)?
+    }
+
+    while true {
+        let frame = transport_read_frame(stream, conn.local_settings.max_frame_size)?
+        let replies = match conn.on_frame(frame) {
+            Result.Ok(r) => r,
+            Result.Err(e) => return Result.Err(HttpError.BadResponse("{e}")),
+        }
+        let mut i: usize = 0
+        while i < replies.len() {
+            transport_write_frame(stream, &replies[i])?
+            i = i + 1
+        }
+        match conn.get_stream(sid) {
+            Option.Some(s) => {
+                if s.state == H2StreamState.Closed || s.state == H2StreamState.HalfClosedRemote {
+                    let mut status: u16 = 200
+                    let mut resp_headers = Headers.new()
+                    let mut hi: usize = 0
+                    while hi < s.headers.len() {
+                        let hname = s.headers[hi].name.clone()
+                        let hval = s.headers[hi].value.clone()
+                        if hname == ":status" {
+                            match parse_status_u16(hval.as_str()) {
+                                Option.Some(code) => { status = code }
+                                Option.None => {}
+                            }
+                        } else {
+                            let _ = resp_headers.add(hname.as_str(), hval.as_str())
+                        }
+                        hi = hi + 1
+                    }
+                    let ga = conn.make_goaway(H2ErrorCode.NoError, "done")
+                    let _ = transport_write_frame(stream, &ga)
+                    return Result.Ok(Response {
+                        status: status,
+                        reason: reason_phrase(status).to_string(),
+                        minor: 2,
+                        headers: resp_headers,
+                        url: request.url.clone(),
+                        redirects: 0,
+                        body: Body.from_bytes(s.body, max_body),
+                    })
+                }
+            }
+            Option.None => {}
+        }
+    }
+    Result.Err(HttpError.ConnectionClosed)
+}
+
+/// Executes a single HTTP/3 request/response round-trip over QUIC (`quic.H3Client`).
+fn h3_roundtrip(addr: str, request: &Request, max_body: usize): Result<Response, HttpError> {
+    let mut client = match H3Client.connect(addr) {
+        Result.Ok(c) => c,
+        Result.Err(e) => return Result.Err(HttpError.Connect { addr: addr.to_string(), reason: "{e}" }),
+    }
+    let mut extra = List<QpackHeader>.new()
+    for h in request.headers.as_slice().iter() {
+        extra.push(QpackHeader.new(h.name.to_lowercase().as_str(), h.value.as_str()))
+    }
+    let path_str = match request.url.query.clone() {
+        Option.Some(q) => "{request.url.path}?{q}",
+        Option.None => request.url.path.clone(),
+    }
+    let h3_req = H3Request {
+        method: request.method.to_text(),
+        scheme: request.url.scheme.clone(),
+        authority: request.url.address(),
+        path: path_str,
+        headers: extra,
+        body: request.body.clone(),
+    }
+    let h3_resp = match client.send(&h3_req) {
+        Result.Ok(r) => r,
+        Result.Err(e) => {
+            let _ = client.close()
+            return Result.Err(HttpError.BadResponse("HTTP/3 error: {e}"))
+        }
+    }
+    let _ = client.close()
+    let mut resp_headers = Headers.new()
+    let mut i: usize = 0
+    while i < h3_resp.headers.len() {
+        let hname = h3_resp.headers[i].name.clone()
+        let hval = h3_resp.headers[i].value.clone()
+        let _ = resp_headers.add(hname.as_str(), hval.as_str())
+        i = i + 1
+    }
+    Result.Ok(Response {
+        status: h3_resp.status,
+        reason: reason_phrase(h3_resp.status).to_string(),
+        minor: 3,
+        headers: resp_headers,
+        url: request.url.clone(),
+        redirects: 0,
+        body: Body.from_bytes(h3_resp.body, max_body),
+    })
+}
+
+/// Parses an `Alt-Svc` header value for an `h3="host:port"` or `h3=":port"` authority.
+fn parse_alt_svc_h3(header_val: str, default_host: str): Option<String> {
+    for part in header_val.split(",") {
+        let p = part.trim()
+        if p.starts_with("h3=\"") {
+            let rest = p[4..p.len()]
+            let bytes = rest.as_bytes()
+            let mut end: usize = 0
+            while end < bytes.len() && bytes[end] != 34 {
+                end = end + 1
+            }
+            if end > 0 {
+                let auth = rest[0..end]
+                if auth.starts_with(":") {
+                    return Option.Some("{default_host}{auth}")
+                }
+                return Option.Some(auth.to_string())
+            }
+        }
+    }
+    Option.None
+}

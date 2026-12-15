@@ -3,6 +3,7 @@ priv use tls.{ClientConfig, TlsError, TlsStream, TrustStore}
 // HTTP/1.1 client: timeouts, redirects, retries, TLS, and connection reuse.
 
 priv use errors.{HttpError, __io_failure}
+priv use h2.{HttpVersion, h2_roundtrip_transport, h3_roundtrip, parse_alt_svc_h3}
 priv use method.{Method}
 priv use request.{Request}
 priv use response.{Body, Budget, Conn, Idle, Pool, Response, Transport}
@@ -66,7 +67,11 @@ struct Client : Clone {
     idle_timeout: Duration,
     /// The most `Response.bytes` and `Response.text` read.
     max_body: usize,
+    /// Protocol version preference (`Auto` uses HTTP/3 via Alt-Svc, HTTP/2 via ALPN, or HTTP/1.1).
+    version: HttpVersion,
     priv pool: Pool,
+    /// Origins that have advertised `Alt-Svc: h3=...`, mapped from origin to UDP `host:port`.
+    priv alt_svc: Shared<Mutex<Map<String, String>>>,
     /// The configuration of `https` connections set by `tls_config`, `trust`, or `insecure_skip_verify` (HC17); `None`
     /// means the default, which verifies against the system's trust store.
     priv tls: Option<Shared<ClientConfig>>,
@@ -75,10 +80,11 @@ struct Client : Clone {
     tls_default: Shared<Mutex<List<Shared<ClientConfig>>>>,
 }
 
-/// `config` with `http/1.1` as the only ALPN protocol: this package speaks HTTP/1.1 and nothing else.
+/// `config` with `h2` and `http/1.1` ALPN protocols so HTTPS automatically negotiates HTTP/2 when available.
 priv fn __with_alpn(config: ClientConfig): Result<ClientConfig, HttpError> {
     let mut config = config
     let mut names = List<String>.new()
+    names.push("h2".to_string())
     names.push("http/1.1".to_string())
     match config.alpn(&names) {
         Result.Ok(_) => Result.Ok(config),
@@ -127,7 +133,9 @@ Client {
             max_idle_per_host: 4,
             idle_timeout: Duration.from_secs(30),
             max_body: 16777216,
+            version: HttpVersion.Auto,
             pool: Shared.new(Mutex.new(List<Idle>.new())),
+            alt_svc: Shared.new(Mutex.new(Map<String, String>.new())),
             tls: Option.None,
             tls_default: Shared.new(Mutex.new(List<Shared<ClientConfig>>.new())),
         }
@@ -435,12 +443,55 @@ Client {
     }
 
     /// Opens a connection, sends the request, and reads the response head.
+    /// Automatically uses HTTP/3 (when `Alt-Svc: h3=...` is cached or `HttpVersion.Http3` is set),
+    /// HTTP/2 (when TLS ALPN negotiates `"h2"` or `HttpVersion.Http2` is set), or HTTP/1.1.
     priv fn attempt(&self, request: &Request, budget: Budget, use_pool: bool): Result<Response, Failure> {
+        if self.version == HttpVersion.Http3 {
+            return match h3_roundtrip(request.url.address().as_str(), request, self.max_body) {
+                Result.Ok(r) => Result.Ok(r),
+                Result.Err(e) => Result.Err(Failure { cause: e, reused: false, received: false }),
+            }
+        }
+        if self.version == HttpVersion.Auto {
+            let origin = request.url.origin()
+            let cached_h3: Option<String> = self.alt_svc.get().lock(|m| {
+                    match m.get(&origin) {
+                        Option.Some(addr) => Option.Some((*addr).clone()),
+                        Option.None => Option.None,
+                    }
+                })
+            match cached_h3 {
+                Option.Some(h3_addr) => {
+                    match h3_roundtrip(h3_addr.as_str(), request, self.max_body) {
+                        Result.Ok(r) => return Result.Ok(r),
+                        Result.Err(_) => {}
+                    }
+                }
+                Option.None => {}
+            }
+        }
         let conn = match self.open(request.url.clone(), budget, use_pool) {
             Result.Ok(c) => c,
             Result.Err(e) => return Result.Err(Failure { cause: e, reused: false, received: false }),
         }
-        self.roundtrip(conn, request, budget)
+        let resp = self.roundtrip(conn, request, budget)?
+        self.record_alt_svc(&request.url, &resp)
+        Result.Ok(resp)
+    }
+
+    priv fn record_alt_svc(&self, url: &Url, resp: &Response) {
+        match resp.headers.get("alt-svc") {
+            Option.Some(val) => {
+                match parse_alt_svc_h3(val, url.host.as_str()) {
+                    Option.Some(h3_addr) => {
+                        let origin = url.origin()
+                        self.alt_svc.get().lock(|m| { m.insert(origin.clone(), h3_addr.clone()) })
+                    }
+                    Option.None => {}
+                }
+            }
+            Option.None => {}
+        }
     }
 
     /// An idle connection to the origin, or a new one (HC15, HC13); for an `https` URL a new one has completed its TLS
@@ -580,6 +631,24 @@ Client {
     priv fn roundtrip(&self, conn: Conn, request: &Request, budget: Budget): Result<Response, Failure> {
         let mut conn = conn
         let reused = conn.reused
+        let use_h2 = if self.version == HttpVersion.Http2 {
+            true
+        } else if self.version == HttpVersion.Auto {
+            match conn.stream.alpn_protocol() {
+                Option.Some(proto) => proto == "h2",
+                Option.None => false,
+            }
+        } else {
+            false
+        }
+        if use_h2 {
+            conn.stream.set_write_timeout(budget.limit(self.read_timeout))
+            conn.stream.set_read_timeout(budget.limit(self.read_timeout))
+            return match h2_roundtrip_transport(&mut conn.stream, request, self.max_body) {
+                Result.Ok(r) => Result.Ok(r),
+                Result.Err(e) => Result.Err(Failure { cause: e, reused: reused, received: false }),
+            }
+        }
         let close = self.max_idle_per_host == 0
         let mut wire = request.to_wire_head(self.user_agent.as_str(), close).to_utf8()
         wire.extend_from_slice(request.body[0..request.body.len()])

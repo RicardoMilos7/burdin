@@ -74,6 +74,17 @@ Transport {
         Transport { plain: Option.None, secure: Option.Some(stream) }
     }
 
+    fn alpn_protocol(&mut self): Option<String> {
+        match self.secure.take() {
+            Option.Some(stream) => {
+                let proto = stream.alpn_protocol()
+                self.secure = Option.Some(stream)
+                proto
+            }
+            Option.None => Option.None,
+        }
+    }
+
     fn write_all(&mut self, data: [u8]): Result<(), IoError> {
         match self.secure.take() {
             Option.Some(mut stream) => {
@@ -259,6 +270,8 @@ Conn : Read {
 /// ```
 struct Body {
     priv reader: Option<BodyReader<Conn>>,
+    priv buffered: Option<List<u8>>,
+    priv buffered_pos: usize,
     priv trailers: Headers,
     /// The failure that ended the body early, if any; every later read reports it again.
     priv failure: Option<HttpError>,
@@ -268,13 +281,32 @@ struct Body {
 
 Body {
     fn new(reader: BodyReader<Conn>, limit: usize): Body {
-        let mut body = Body { reader: Option.None, trailers: Headers.new(), failure: Option.None, limit: limit }
+        let mut body = Body {
+            reader: Option.None,
+            buffered: Option.None,
+            buffered_pos: 0,
+            trailers: Headers.new(),
+            failure: Option.None,
+            limit: limit,
+        }
         if reader.is_complete() {
             body.finish(reader)
         } else {
             body.reader = Option.Some(reader)
         }
         body
+    }
+
+    fn from_bytes(bytes: List<u8>, limit: usize): Body {
+        let has_data = bytes.len() > 0
+        Body {
+            reader: Option.None,
+            buffered: if has_data { Option.Some(bytes) } else { Option.None },
+            buffered_pos: 0,
+            trailers: Headers.new(),
+            failure: Option.None,
+            limit: limit,
+        }
     }
 
     /// The body is complete: keep its trailers and give the connection back if it can be used again.
@@ -295,7 +327,7 @@ Body {
     /// assert(!response.body.is_finished())
     /// ```
     fn is_finished(&self): bool {
-        self.reader.is_none() && self.failure.is_none()
+        self.reader.is_none() && self.buffered.is_none() && self.failure.is_none()
     }
 
     /// The trailer fields of a chunked body (HC9); empty until the body has been read to its end.
@@ -324,6 +356,24 @@ Body {
     fn read_http(&mut self, buf: &mut List<u8>, max: usize): Result<usize, HttpError> {
         match self.failure.clone() {
             Option.Some(failure) => return Result.Err(failure),
+            Option.None => {}
+        }
+        match self.buffered.take() {
+            Option.Some(data) => {
+                let rem = data.len() - self.buffered_pos
+                let take = if max < rem { max } else { rem }
+                let end = self.buffered_pos + take
+                let mut i = self.buffered_pos
+                while i < end {
+                    buf.push(data[i])
+                    i = i + 1
+                }
+                self.buffered_pos = end
+                if self.buffered_pos < data.len() {
+                    self.buffered = Option.Some(data)
+                }
+                return Result.Ok(take)
+            }
             Option.None => {}
         }
         let mut reader = match self.reader.take() {

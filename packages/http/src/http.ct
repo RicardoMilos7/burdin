@@ -4,6 +4,16 @@ use client
 use client.{Client}
 use errors
 use errors.{HttpError}
+use h2
+use h2.{CONNECTION_PREFACE, H2Connection, HttpVersion, parse_alt_svc_h3}
+use h2_errors
+use h2_errors.{H2Error, H2ErrorCode}
+use h2_frame
+use h2_frame.{H2FloodLimits, H2Frame, H2FrameFlags, H2FrameHeader, H2FrameType, H2Settings}
+use h2_hpack
+use h2_hpack.{HpackDecoder, HpackEncoder, HpackHeader, hpack_decode_int, hpack_encode_int}
+use h2_stream
+use h2_stream.{H2FlowWindow, H2PrioritySpec, H2Stream, H2StreamState}
 use handler
 use handler.{Extensions, Handler, IntoResponse, Router, ServerBody, ServerRequest, ServerResponse}
 use headers

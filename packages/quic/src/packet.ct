@@ -1,0 +1,295 @@
+// QUIC v1 packet headers (RFC 9000 Section 17) and packet protection (RFC 9001 Section 5).
+
+use crypto.{HashAlg, aes_gcm_open, aes_gcm_seal, hkdf_expand, hkdf_extract}
+
+use errors.{QuicError}
+use varint.{varint_decode, varint_encode}
+
+/// QUIC v1 version number (RFC 9000 Section 15).
+const QUIC_V1_VERSION: u32 = 0x00000001
+
+/// RFC 9000 Section 17 packet types.
+enum PacketType : Copy, Clone, Eq, Debug {
+    Initial,
+    ZeroRtt,
+    Handshake,
+    Retry,
+    OneRtt,
+}
+
+/// Decoded QUIC packet header (Long or Short).
+struct PacketHeader : Clone, Eq, Debug {
+    packet_type: PacketType,
+    version: u32,
+    dcid: List<u8>,
+    scid: List<u8>,
+    token: List<u8>,
+    packet_number: u64,
+    spin_bit: bool,
+}
+
+/// Keys for one direction of a QUIC encryption level (AES-128-GCM + header protection).
+struct PacketKeys : Clone, Eq, Debug {
+    key: List<u8>,
+    iv: List<u8>,
+    hp: List<u8>,
+}
+
+/// Client and server Initial packet keys derived from the client's Destination Connection ID.
+struct InitialKeys : Clone, Eq, Debug {
+    client: PacketKeys,
+    server: PacketKeys,
+}
+
+priv fn push_u32_be(out: &mut List<u8>, v: u32) {
+    out.push(((v >> 24) & 0xff) as u8)
+    out.push(((v >> 16) & 0xff) as u8)
+    out.push(((v >> 8) & 0xff) as u8)
+    out.push((v & 0xff) as u8)
+}
+
+priv fn read_u32_be(buf: [u8], pos: usize): u32 {
+    ((buf[pos] as u32) << 24) | ((buf[pos + 1] as u32) << 16) | ((buf[pos + 2] as u32) << 8) | (buf[pos + 3] as u32)
+}
+
+priv fn append_bytes(out: &mut List<u8>, src: [u8]) {
+    let mut i: usize = 0
+    while i < src.len() {
+        out.push(src[i])
+        i = i + 1
+    }
+}
+
+/// RFC 8446 / RFC 9001 HKDF-Expand-Label(Secret, Label, "", Length).
+priv fn hkdf_expand_label(secret: [u8], label: str, length: usize): Result<List<u8>, QuicError> {
+    let prefix = "tls13 ".as_bytes()
+    let lbl = label.as_bytes()
+    let full_len = prefix.len() + lbl.len()
+    let mut info = List<u8>.new()
+    info.push(((length >> 8) & 0xff) as u8)
+    info.push((length & 0xff) as u8)
+    info.push(full_len as u8)
+    append_bytes(&mut info, prefix)
+    append_bytes(&mut info, lbl)
+    info.push(0) // empty context
+    match hkdf_expand(HashAlg.Sha256, secret, info.as_slice(), length) {
+        Result.Ok(k) => Result.Ok(k),
+        Result.Err(e) => Result.Err(QuicError.Crypto("hkdf_expand failed: {e}")),
+    }
+}
+
+priv fn derive_direction_keys(secret: [u8]): Result<PacketKeys, QuicError> {
+    let key = hkdf_expand_label(secret, "quic key", 16)?
+    let iv = hkdf_expand_label(secret, "quic iv", 12)?
+    let hp = hkdf_expand_label(secret, "quic hp", 16)?
+    Result.Ok(PacketKeys { key: key, iv: iv, hp: hp })
+}
+
+/// Derives RFC 9001 Section 5.2 QUIC v1 Initial keys from `client_dcid`.
+fn derive_initial_keys(client_dcid: [u8]): Result<InitialKeys, QuicError> {
+    // RFC 9001 Section 5.2: initial_salt = 0x38762cf7f55934b34d179ae6a4c80cadccbb7f0a
+    let salt: [u8; 20] = [
+        0x38,
+        0x76,
+        0x2c,
+        0xf7,
+        0xf5,
+        0x59,
+        0x34,
+        0xb3,
+        0x4d,
+        0x17,
+        0x9a,
+        0xe6,
+        0xa4,
+        0xc8,
+        0x0c,
+        0xad,
+        0xcc,
+        0xbb,
+        0x7f,
+        0x0a,
+    ]
+    let initial_secret = hkdf_extract(HashAlg.Sha256, salt[0..20], client_dcid)
+    let client_secret = hkdf_expand_label(initial_secret.as_slice(), "client in", 32)?
+    let server_secret = hkdf_expand_label(initial_secret.as_slice(), "server in", 32)?
+    let client = derive_direction_keys(client_secret.as_slice())?
+    let server = derive_direction_keys(server_secret.as_slice())?
+    Result.Ok(InitialKeys { client: client, server: server })
+}
+
+priv fn make_nonce(iv: [u8], packet_number: u64): List<u8> {
+    let mut nonce = List<u8>.new()
+    let mut i: usize = 0
+    while i < 12 {
+        nonce.push(iv[i])
+        i = i + 1
+    }
+    // XOR the 64-bit packet number into the last 8 bytes of the 12-byte IV (RFC 9001 Section 5.3).
+    let mut b: usize = 0
+    while b < 8 {
+        let shift = (7 - b) * 8
+        let pn_byte = ((packet_number >> (shift as u64)) & 0xff) as u8
+        nonce[4 + b] = nonce[4 + b] ^ pn_byte
+        b = b + 1
+    }
+    nonce
+}
+
+/// Encrypts a QUIC packet payload with AES-128-GCM using `keys`, `packet_number`, and `aad` (header bytes).
+fn protect_payload(keys: &PacketKeys, packet_number: u64, aad: [u8], plaintext: [u8]): Result<List<u8>, QuicError> {
+    let nonce = make_nonce(keys.iv.as_slice(), packet_number)
+    match aes_gcm_seal(keys.key.as_slice(), nonce.as_slice(), aad, plaintext) {
+        Result.Ok(ct) => Result.Ok(ct),
+        Result.Err(e) => Result.Err(QuicError.Crypto("aes_gcm_seal failed: {e}")),
+    }
+}
+
+/// Decrypts a QUIC packet payload with AES-128-GCM using `keys`, `packet_number`, and `aad` (header bytes).
+fn unprotect_payload(keys: &PacketKeys, packet_number: u64, aad: [u8], ciphertext: [u8]): Result<List<u8>, QuicError> {
+    let nonce = make_nonce(keys.iv.as_slice(), packet_number)
+    match aes_gcm_open(keys.key.as_slice(), nonce.as_slice(), aad, ciphertext) {
+        Result.Ok(pt) => Result.Ok(pt),
+        Result.Err(e) => Result.Err(QuicError.Crypto("aes_gcm_open failed: {e}")),
+    }
+}
+
+PacketHeader {
+    /// Encodes a packet header (with 4-byte packet number) and returns the header bytes.
+    /// For Long headers, `payload_len` is the byte length of the encrypted payload (not including the 4-byte PN).
+    fn encode(&self, payload_len: usize): Result<List<u8>, QuicError> {
+        let mut out = List<u8>.new()
+        match self.packet_type {
+            PacketType.OneRtt => {
+                let first: u8 = 0x43 | (if self.spin_bit { 0x20 } else { 0 })
+                out.push(first)
+                append_bytes(&mut out, self.dcid.as_slice())
+                push_u32_be(&mut out, (self.packet_number & 0xffffffff) as u32)
+            }
+            _ => {
+                let tbits: u8 = match self.packet_type {
+                    PacketType.Initial => 0x00,
+                    PacketType.ZeroRtt => 0x10,
+                    PacketType.Handshake => 0x20,
+                    PacketType.Retry => 0x30,
+                    PacketType.OneRtt => 0x00,
+                }
+                // Long Header (0x80) | Fixed Bit (0x40) | Type | PN length = 4 bytes (0x03)
+                out.push(0xc0 | tbits | 0x03)
+                push_u32_be(&mut out, self.version)
+                out.push(self.dcid.len() as u8)
+                append_bytes(&mut out, self.dcid.as_slice())
+                out.push(self.scid.len() as u8)
+                append_bytes(&mut out, self.scid.as_slice())
+                if self.packet_type == PacketType.Initial {
+                    varint_encode(&mut out, self.token.len() as u64)?
+                    append_bytes(&mut out, self.token.as_slice())
+                }
+                varint_encode(&mut out, (payload_len + 4) as u64)?
+                push_u32_be(&mut out, (self.packet_number & 0xffffffff) as u32)
+            }
+        }
+        Result.Ok(out)
+    }
+
+    /// Decodes a packet header from `buf` (`dcid_len` is used for Short/1-RTT headers).
+    /// Returns `(header, header_len, payload_len)`.
+    fn decode(buf: [u8], dcid_len: usize): Result<(PacketHeader, usize, usize), QuicError> {
+        if buf.len() == 0 {
+            return Result.Err(QuicError.Packet("empty packet".to_string()))
+        }
+        let first = buf[0]
+        if (first & 0x40) == 0 {
+            return Result.Err(QuicError.Packet("missing QUIC fixed bit".to_string()))
+        }
+        let pn_len = ((first & 0x03) as usize) + 1
+        if (first & 0x80) == 0 {
+            // Short (1-RTT) header
+            if buf.len() < 1 + dcid_len + pn_len {
+                return Result.Err(QuicError.Packet("truncated 1-RTT header".to_string()))
+            }
+            let mut dcid = List<u8>.new()
+            append_bytes(&mut dcid, buf[1..(1 + dcid_len)])
+            let mut pn: u64 = 0
+            let mut i: usize = 0
+            while i < pn_len {
+                pn = (pn << 8) | (buf[1 + dcid_len + i] as u64)
+                i = i + 1
+            }
+            let hdr_len = 1 + dcid_len + pn_len
+            let hdr = PacketHeader {
+                packet_type: PacketType.OneRtt,
+                version: QUIC_V1_VERSION,
+                dcid: dcid,
+                scid: List<u8>.new(),
+                token: List<u8>.new(),
+                packet_number: pn,
+                spin_bit: (first & 0x20) != 0,
+            }
+            return Result.Ok((hdr, hdr_len, buf.len() - hdr_len))
+        }
+
+        // Long header
+        if buf.len() < 7 {
+            return Result.Err(QuicError.Packet("truncated long header".to_string()))
+        }
+        let ptype = match (first >> 4) & 0x03 {
+            0 => PacketType.Initial,
+            1 => PacketType.ZeroRtt,
+            2 => PacketType.Handshake,
+            _ => PacketType.Retry,
+        }
+        let version = read_u32_be(buf, 1)
+        let dlen = buf[5] as usize
+        let mut pos: usize = 6
+        if pos + dlen + 1 > buf.len() {
+            return Result.Err(QuicError.Packet("truncated DCID".to_string()))
+        }
+        let mut dcid = List<u8>.new()
+        append_bytes(&mut dcid, buf[pos..(pos + dlen)])
+        pos = pos + dlen
+        let slen = buf[pos] as usize
+        pos = pos + 1
+        if pos + slen > buf.len() {
+            return Result.Err(QuicError.Packet("truncated SCID".to_string()))
+        }
+        let mut scid = List<u8>.new()
+        append_bytes(&mut scid, buf[pos..(pos + slen)])
+        pos = pos + slen
+
+        let mut token = List<u8>.new()
+        if ptype == PacketType.Initial {
+            let (tlen, next) = varint_decode(buf, pos)?
+            pos = next
+            if pos + (tlen as usize) > buf.len() {
+                return Result.Err(QuicError.Packet("truncated Initial token".to_string()))
+            }
+            append_bytes(&mut token, buf[pos..(pos + (tlen as usize))])
+            pos = pos + (tlen as usize)
+        }
+
+        let (rem_len, next2) = varint_decode(buf, pos)?
+        pos = next2
+        if (rem_len as usize) < pn_len || pos + pn_len > buf.len() {
+            return Result.Err(QuicError.Packet("truncated packet number".to_string()))
+        }
+        let mut pn: u64 = 0
+        let mut i: usize = 0
+        while i < pn_len {
+            pn = (pn << 8) | (buf[pos + i] as u64)
+            i = i + 1
+        }
+        pos = pos + pn_len
+        let payload_len = (rem_len as usize) - pn_len
+        let hdr = PacketHeader {
+            packet_type: ptype,
+            version: version,
+            dcid: dcid,
+            scid: scid,
+            token: token,
+            packet_number: pn,
+            spin_bit: false,
+        }
+        Result.Ok((hdr, pos, payload_len))
+    }
+}
