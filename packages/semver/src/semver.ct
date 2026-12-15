@@ -1,0 +1,18 @@
+// Semantic versions: parse, compare, and format versions, and match version requirements (issue #575;
+// spec/semver.md).
+//
+// ```carrot
+// use semver.{Version, VersionReq}
+//
+// fn main() {
+//     let version = Version.parse("1.4.2-beta.1+build.7").unwrap()
+//     assert(version < Version.parse("1.4.2").unwrap())
+//
+//     let req = VersionReq.parse("^1.2.3 || ~2.4").unwrap()
+//     assert(req.matches(&Version.parse("1.9.0").unwrap()))
+// }
+// ```
+
+use errors.SemverError
+use requirement.{Comparator, Op, VersionReq}
+use version.{PrereleaseId, Version}

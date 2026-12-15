@@ -1,0 +1,192 @@
+//! Unit tests for the `semver` package: parsing, precedence, formatting, and requirement matching. The fixture-driven
+//! known-answer cases are in `carrot_test_driver check_semver`.
+
+use semver.{SemverError, Version, VersionReq}
+
+test "a version parses into its parts" {
+    let v = Version.parse("1.2.3").unwrap()
+    assert_eq(v.major, 1)?
+    assert_eq(v.minor, 2)?
+    assert_eq(v.patch, 3)?
+    assert(!v.is_prerelease())?
+    assert_eq(format("{}", v).as_str(), "1.2.3")?
+    let full = Version.parse("1.2.3-alpha.1+build.7").unwrap()
+    assert(full.is_prerelease())?
+    assert_eq(format("{}", full).as_str(), "1.2.3-alpha.1+build.7")?
+}
+
+test "the parser trims surrounding spaces" {
+    assert_eq(Version.parse("  2.1.0  ").unwrap(), Version.new(2, 1, 0))?
+}
+
+test "malformed versions are rejected" {
+    for bad in [
+        "",
+        "1",
+        "1.2",
+        "1.2.3.4",
+        "1.2.3-",
+        "1.2.3+",
+        "1.2.3-alpha..1",
+        "1.2.3-alpha+",
+        "01.2.3",
+        "1.02.3",
+        "1.2.03",
+        "1.2.3-01",
+        "1.2.3-alpha_1",
+        "1.2.3+build..1",
+        "v1.2.3",
+        "-1.2.3",
+    ] {
+        assert(Version.parse(bad).is_err())?
+    }
+    assert_eq(Version.parse("  ").is_err(), true)?
+    assert(Version.parse("18446744073709551616.0.0").is_err())?
+}
+
+test "the error names the input and the reason" {
+    match Version.parse("1.2") {
+        Result.Ok(_) => assert(false)?,
+        Result.Err(e) => {
+            assert_eq(e, SemverError.InvalidVersion {
+                input: String.from("1.2"),
+                reason: String.from("expected `major.minor.patch`"),
+            })?
+            assert(format("{}", e).contains("invalid version `1.2`"))?
+        }
+    }
+}
+
+test "precedence follows SemVer 2.0.0 section 11" {
+    let ordered = [
+        "1.0.0-alpha",
+        "1.0.0-alpha.1",
+        "1.0.0-alpha.beta",
+        "1.0.0-beta",
+        "1.0.0-beta.2",
+        "1.0.0-beta.11",
+        "1.0.0-rc.1",
+        "1.0.0",
+        "1.0.1",
+        "1.1.0",
+        "2.0.0",
+    ]
+    let mut i: usize = 0
+    while i + 1 < ordered.len() {
+        let a = Version.parse(ordered[i]).unwrap()
+        let b = Version.parse(ordered[i + 1]).unwrap()
+        assert(a < b)?
+        assert(b > a)?
+        assert(a != b)?
+        i = i + 1
+    }
+}
+
+test "build metadata is ignored by equality and ordering" {
+    let plain = Version.parse("1.0.0").unwrap()
+    let built = Version.parse("1.0.0+20130313144700").unwrap()
+    assert_eq(plain, built)?
+    assert(!(plain < built))?
+    assert(!(built < plain))?
+    assert_eq(format("{}", built).as_str(), "1.0.0+20130313144700")?
+}
+
+test "requirements parse and format" {
+    for (text, shown) in [
+        ("1.2.3", "^1.2.3"),
+        ("^1.2.3", "^1.2.3"),
+        ("~1.2", "~1.2"),
+        ("=1.2.3", "=1.2.3"),
+        (">= 1.2.0, <2", ">=1.2.0, <2"),
+        ("1.*", "1.*"),
+        ("1.2.*", "1.2.*"),
+        ("*", "*"),
+        ("x", "*"),
+        ("^1.2.3 || ~2.4", "^1.2.3 || ~2.4"),
+        (">=1.2.0, <2.0.0 || =3.0.0", ">=1.2.0, <2.0.0 || =3.0.0"),
+    ] {
+        assert_eq(format("{}", VersionReq.parse(text).unwrap()).as_str(), shown)?
+    }
+    assert_eq(format("{}", VersionReq.any()).as_str(), "*")?
+}
+
+test "malformed requirements are rejected" {
+    for bad in [
+        "",
+        "  ",
+        ">=",
+        "^1.2.*",
+        "1.2.3, ",
+        "1.2-alpha",
+        "1.*.3",
+        "==1.0.0",
+        "1.2.3 ||",
+        "|| 1.2.3",
+        "1.2.3 || || 2.0.0",
+        "1.2.3,,2.0.0",
+        "1.2.3.4",
+        "01.2.3",
+        "1.2.3-alpha+",
+    ] {
+        assert(VersionReq.parse(bad).is_err())?
+    }
+}
+
+test "a caret requirement stays inside the compatible range" {
+    let req = VersionReq.parse("^1.2.3").unwrap()
+    assert(!req.matches(&Version.parse("1.2.2").unwrap()))?
+    assert(req.matches(&Version.parse("1.2.3").unwrap()))?
+    assert(req.matches(&Version.parse("1.9.9").unwrap()))?
+    assert(!req.matches(&Version.parse("2.0.0").unwrap()))?
+    let zero = VersionReq.parse("^0.2.3").unwrap()
+    assert(zero.matches(&Version.parse("0.2.9").unwrap()))?
+    assert(!zero.matches(&Version.parse("0.3.0").unwrap()))?
+    let patch = VersionReq.parse("^0.0.3").unwrap()
+    assert(patch.matches(&Version.parse("0.0.3").unwrap()))?
+    assert(!patch.matches(&Version.parse("0.0.4").unwrap()))?
+}
+
+test "a tilde requirement stays inside the named component" {
+    let req = VersionReq.parse("~1.2.3").unwrap()
+    assert(!req.matches(&Version.parse("1.2.2").unwrap()))?
+    assert(req.matches(&Version.parse("1.2.9").unwrap()))?
+    assert(!req.matches(&Version.parse("1.3.0").unwrap()))?
+    let minor = VersionReq.parse("~1").unwrap()
+    assert(minor.matches(&Version.parse("1.9.0").unwrap()))?
+    assert(!minor.matches(&Version.parse("2.0.0").unwrap()))?
+}
+
+test "wildcards and comparators match their ranges" {
+    assert(VersionReq.parse("*").unwrap().matches(&Version.parse("9.8.7").unwrap()))?
+    let major = VersionReq.parse("1.*").unwrap()
+    assert(major.matches(&Version.parse("1.4.2").unwrap()))?
+    assert(!major.matches(&Version.parse("2.0.0").unwrap()))?
+    let minor = VersionReq.parse("1.4.*").unwrap()
+    assert(minor.matches(&Version.parse("1.4.9").unwrap()))?
+    assert(!minor.matches(&Version.parse("1.5.0").unwrap()))?
+    let range = VersionReq.parse(">=1.2.0, <2.0.0").unwrap()
+    assert(!range.matches(&Version.parse("1.1.9").unwrap()))?
+    assert(range.matches(&Version.parse("1.2.0").unwrap()))?
+    assert(range.matches(&Version.parse("1.9.9").unwrap()))?
+    assert(!range.matches(&Version.parse("2.0.0").unwrap()))?
+}
+
+test "alternatives match any one group" {
+    let req = VersionReq.parse("^1.2.3 || ~2.4").unwrap()
+    assert(req.matches(&Version.parse("1.9.0").unwrap()))?
+    assert(req.matches(&Version.parse("2.4.7").unwrap()))?
+    assert(!req.matches(&Version.parse("2.5.0").unwrap()))?
+    assert(!req.matches(&Version.parse("0.9.0").unwrap()))?
+}
+
+test "a pre-release matches only when a comparator names one" {
+    let plain = VersionReq.parse(">=1.2.0").unwrap()
+    assert(!plain.matches(&Version.parse("1.5.0-beta.1").unwrap()))?
+    let named = VersionReq.parse(">=1.2.3-alpha.1, <2.0.0").unwrap()
+    assert(named.matches(&Version.parse("1.2.3-alpha.2").unwrap()))?
+    assert(named.matches(&Version.parse("1.2.3").unwrap()))?
+    assert(!named.matches(&Version.parse("1.2.4-alpha.1").unwrap()))?
+    let other = VersionReq.parse("^1.2.3 || >=2.0.0-rc.1").unwrap()
+    assert(other.matches(&Version.parse("2.0.0-rc.2").unwrap()))?
+    assert(!other.matches(&Version.parse("1.3.0-alpha.1").unwrap()))?
+}

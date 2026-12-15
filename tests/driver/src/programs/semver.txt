@@ -1,0 +1,195 @@
+use semver.{Version, VersionReq}
+use std.env
+use std.fs
+use std.process
+
+fn split_cols(line: str): List<String> {
+    let mut cols = List<String>.new()
+    for part in line.split("\t") {
+        cols.push(String.from(part))
+    }
+    cols
+}
+
+fn fixture_lines(text: str): List<String> {
+    let mut out = List<String>.new()
+    for raw in text.lines() {
+        let line = raw.trim_end()
+        if line.len() == 0 || line.starts_with("#") {
+            continue
+        }
+        out.push(String.from(line))
+    }
+    out
+}
+
+fn read_fixture(dir: str, name: str): String {
+    let path = format("{}/{}", dir, name)
+    String.from_utf8(fs.read(path.as_str()).unwrap()).unwrap()
+}
+
+fn parse_or_report(text: str): Option<Version> {
+    match Version.parse(text) {
+        Result.Ok(v) => Option.Some(v),
+        Result.Err(_) => {
+            println("FAIL version `{text}` did not parse")
+            Option.None
+        }
+    }
+}
+
+fn check_version(line: str): bool {
+    let cols = split_cols(line)
+    if cols.len() < 6 {
+        println("FAIL versions.tsv row has fewer than 6 columns: `{line}`")
+        return false
+    }
+    let v = match parse_or_report(cols[0].as_str()) {
+        Option.Some(v) => v,
+        Option.None => return false,
+    }
+    let want_major = u64.parse(cols[2].as_str()).unwrap()
+    let want_minor = u64.parse(cols[3].as_str()).unwrap()
+    let want_patch = u64.parse(cols[4].as_str()).unwrap()
+    let want_pre = cols[5].as_str() == "1"
+    let ok = format("{}", v).as_str() == cols[1].as_str()
+        && v.major == want_major
+        && v.minor == want_minor
+        && v.patch == want_patch
+        && v.is_prerelease() == want_pre
+    if !ok {
+        let pre = if v.is_prerelease() { "true" } else { "false" }
+        println("FAIL version `{cols[0]}`: got `{v}` {v.major}.{v.minor}.{v.patch} pre={pre}")
+    }
+    ok
+}
+
+fn check_order(line: str): bool {
+    let cols = split_cols(line)
+    if cols.len() < 3 {
+        println("FAIL order.tsv row has fewer than 3 columns: `{line}`")
+        return false
+    }
+    let left = match parse_or_report(cols[0].as_str()) {
+        Option.Some(v) => v,
+        Option.None => return false,
+    }
+    let right = match parse_or_report(cols[2].as_str()) {
+        Option.Some(v) => v,
+        Option.None => return false,
+    }
+    let op = cols[1].as_str()
+    let ok = if op == "<" {
+        left < right && !(left == right) && !(right < left)
+    } else if op == "=" {
+        left == right && !(left < right) && !(right < left)
+    } else if op == ">" {
+        right < left && !(left == right) && !(left < right)
+    } else {
+        println("FAIL order.tsv has an unknown operator `{op}`")
+        false
+    }
+    if !ok {
+        println("FAIL order: `{cols[0]}` {op} `{cols[2]}` is false")
+    }
+    ok
+}
+
+fn check_requirement(line: str): bool {
+    let cols = split_cols(line)
+    if cols.len() < 3 {
+        println("FAIL requirements.tsv row has fewer than 3 columns: `{line}`")
+        return false
+    }
+    let req = match VersionReq.parse(cols[0].as_str()) {
+        Result.Ok(req) => req,
+        Result.Err(_) => {
+            println("FAIL requirement `{cols[0]}` did not parse")
+            return false
+        }
+    }
+    let v = match parse_or_report(cols[1].as_str()) {
+        Option.Some(v) => v,
+        Option.None => return false,
+    }
+    let want = cols[2].as_str() == "1"
+    let got = req.matches(&v)
+    if got != want {
+        let got_text = if got { "a match" } else { "no match" }
+        let want_text = if want { "a match" } else { "no match" }
+        println("FAIL requirement `{cols[0]}` with `{cols[1]}`: got {got_text}, want {want_text}")
+        return false
+    }
+    true
+}
+
+fn check_invalid(line: str): bool {
+    let cols = split_cols(line)
+    if cols.len() < 2 {
+        println("FAIL invalid.tsv row has fewer than 2 columns: `{line}`")
+        return false
+    }
+    let kind = cols[0].as_str()
+    let input = cols[1].as_str()
+    if kind == "version" {
+        match Version.parse(input) {
+            Result.Err(_) => true,
+            Result.Ok(v) => {
+                println("FAIL invalid version `{input}` parsed as `{v}`")
+                false
+            }
+        }
+    } else if kind == "requirement" {
+        match VersionReq.parse(input) {
+            Result.Err(_) => true,
+            Result.Ok(req) => {
+                println("FAIL invalid requirement `{input}` parsed as `{req}`")
+                false
+            }
+        }
+    } else {
+        println("FAIL invalid.tsv has an unknown kind `{kind}`")
+        false
+    }
+}
+
+fn main() {
+    let args = env.args()
+    if args.len() < 2 {
+        eprintln("usage: semver_fixture <fixture-dir>")
+        process.exit(2)
+    }
+    let dir = args[1].as_str()
+    let mut cases: i64 = 0
+    let mut failures: i64 = 0
+
+    for line in fixture_lines(read_fixture(dir, "versions.tsv").as_str()).iter() {
+        cases = cases + 1
+        if !check_version(line.as_str()) {
+            failures = failures + 1
+        }
+    }
+    for line in fixture_lines(read_fixture(dir, "order.tsv").as_str()).iter() {
+        cases = cases + 1
+        if !check_order(line.as_str()) {
+            failures = failures + 1
+        }
+    }
+    for line in fixture_lines(read_fixture(dir, "requirements.tsv").as_str()).iter() {
+        cases = cases + 1
+        if !check_requirement(line.as_str()) {
+            failures = failures + 1
+        }
+    }
+    for line in fixture_lines(read_fixture(dir, "invalid.tsv").as_str()).iter() {
+        cases = cases + 1
+        if !check_invalid(line.as_str()) {
+            failures = failures + 1
+        }
+    }
+
+    println("cases={cases} failures={failures}")
+    if failures > 0 {
+        process.exit(1)
+    }
+}
