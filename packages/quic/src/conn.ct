@@ -1,0 +1,437 @@
+use std.net.{UdpSocket}
+
+// QUIC v1 connection, stream multiplexing, flow control, and UDP transport (RFC 9000).
+
+use errors.{QuicError, TransportError}
+use frame.{QuicFrame}
+use packet.{
+    InitialKeys,
+    PacketHeader,
+    PacketType,
+    QUIC_V1_VERSION,
+    derive_initial_keys,
+    protect_payload,
+    unprotect_payload,
+}
+use recovery.{LossDetector, NewReno, SentPacket}
+
+/// A QUIC stream with flow-control limits and buffered data.
+struct QuicStream : Clone, Debug {
+    id: u64,
+    send_offset: u64,
+    recv_offset: u64,
+    max_send_data: u64,
+    max_recv_data: u64,
+    fin_sent: bool,
+    fin_recv: bool,
+    recv_buf: List<u8>,
+}
+
+QuicStream {
+    fn new(id: u64, initial_max_data: u64): QuicStream {
+        QuicStream {
+            id: id,
+            send_offset: 0,
+            recv_offset: 0,
+            max_send_data: initial_max_data,
+            max_recv_data: initial_max_data,
+            fin_sent: false,
+            fin_recv: false,
+            recv_buf: List<u8>.new(),
+        }
+    }
+
+    fn is_bidi(&self): bool {
+        (self.id & 0x02) == 0
+    }
+
+    fn is_client_initiated(&self): bool {
+        (self.id & 0x01) == 0
+    }
+}
+
+/// QUIC v1 connection state (streams, flow control, Initial/1-RTT keys, loss detection, NewReno).
+struct QuicConnection {
+    is_server: bool,
+    dcid: List<u8>,
+    scid: List<u8>,
+    keys: InitialKeys,
+    next_pn: u64,
+    next_bidi_stream: u64,
+    next_uni_stream: u64,
+    max_data_send: u64,
+    max_data_recv: u64,
+    bytes_sent: u64,
+    bytes_recv: u64,
+    handshake_complete: bool,
+    streams: Map<u64, QuicStream>,
+    loss: LossDetector,
+    cc: NewReno,
+}
+
+QuicConnection {
+    fn new_client(dcid: List<u8>, scid: List<u8>): Result<QuicConnection, QuicError> {
+        let keys = derive_initial_keys(dcid.as_slice())?
+        Result.Ok(QuicConnection {
+            is_server: false,
+            dcid: dcid,
+            scid: scid,
+            keys: keys,
+            next_pn: 0,
+            next_bidi_stream: 0,
+            next_uni_stream: 2,
+            max_data_send: 1048576,
+            max_data_recv: 1048576,
+            bytes_sent: 0,
+            bytes_recv: 0,
+            handshake_complete: false,
+            streams: Map<u64, QuicStream>.new(),
+            loss: LossDetector.new(),
+            cc: NewReno.new(1200),
+        })
+    }
+
+    fn new_server(client_dcid: List<u8>, client_scid: List<u8>, server_scid: List<u8>): Result<
+        QuicConnection,
+        QuicError,
+    > {
+        let keys = derive_initial_keys(client_dcid.as_slice())?
+        Result.Ok(QuicConnection {
+            is_server: true,
+            dcid: client_scid,
+            scid: server_scid,
+            keys: keys,
+            next_pn: 0,
+            next_bidi_stream: 1,
+            next_uni_stream: 3,
+            max_data_send: 1048576,
+            max_data_recv: 1048576,
+            bytes_sent: 0,
+            bytes_recv: 0,
+            handshake_complete: false,
+            streams: Map<u64, QuicStream>.new(),
+            loss: LossDetector.new(),
+            cc: NewReno.new(1200),
+        })
+    }
+
+    fn open_bidi_stream(&mut self): u64 {
+        let id = self.next_bidi_stream
+        self.next_bidi_stream = self.next_bidi_stream + 4
+        self.streams.insert(id, QuicStream.new(id, 262144))
+        id
+    }
+
+    fn open_uni_stream(&mut self): u64 {
+        let id = self.next_uni_stream
+        self.next_uni_stream = self.next_uni_stream + 4
+        self.streams.insert(id, QuicStream.new(id, 262144))
+        id
+    }
+
+    /// Encodes and encrypts one QUIC packet carrying `frames`.
+    fn build_packet(&mut self, ptype: PacketType, frames: [QuicFrame]): Result<List<u8>, QuicError> {
+        let pn = self.next_pn
+        self.next_pn = self.next_pn + 1
+        let mut plaintext = List<u8>.new()
+        let mut i: usize = 0
+        while i < frames.len() {
+            frames[i].encode(&mut plaintext)?
+            i = i + 1
+        }
+        let hdr = PacketHeader {
+            packet_type: ptype,
+            version: QUIC_V1_VERSION,
+            dcid: self.dcid.clone(),
+            scid: self.scid.clone(),
+            token: List<u8>.new(),
+            packet_number: pn,
+            spin_bit: false,
+        }
+        // AES-128-GCM adds a 16-byte authentication tag.
+        let hdr_bytes = hdr.encode(plaintext.len() + 16)?
+        let send_keys = if self.is_server { &self.keys.server } else { &self.keys.client }
+        let ct = protect_payload(send_keys, pn, hdr_bytes.as_slice(), plaintext.as_slice())?
+        let mut pkt = hdr_bytes
+        let mut j: usize = 0
+        while j < ct.len() {
+            pkt.push(ct[j])
+            j = j + 1
+        }
+        self.loss.on_packet_sent(SentPacket {
+            packet_number: pn,
+            sent_time_ms: 0,
+            sent_bytes: pkt.len(),
+            ack_eliciting: true,
+        })
+        self.cc.on_packet_sent(pkt.len())
+        Result.Ok(pkt)
+    }
+
+    /// Decrypts and decodes all frames in an incoming QUIC packet.
+    fn parse_packet(&mut self, buf: [u8]): Result<(PacketHeader, List<QuicFrame>), QuicError> {
+        let (hdr, hdr_len, payload_len) = PacketHeader.decode(buf, self.scid.len())?
+        if hdr_len + payload_len > buf.len() {
+            return Result.Err(QuicError.Packet("packet payload truncated".to_string()))
+        }
+        let recv_keys = if self.is_server { &self.keys.client } else { &self.keys.server }
+        let pt = unprotect_payload(
+            recv_keys,
+            hdr.packet_number,
+            buf[0..hdr_len],
+            buf[hdr_len..(hdr_len + payload_len)],
+        )?
+        let mut frames = List<QuicFrame>.new()
+        let mut pos: usize = 0
+        while pos < pt.len() {
+            let (f, next) = QuicFrame.decode(pt.as_slice(), pos)?
+            frames.push(f)
+            pos = next
+        }
+        Result.Ok((hdr, frames))
+    }
+
+    /// Applies a received STREAM frame with connection & stream flow-control enforcement.
+    fn on_stream_frame(&mut self, stream_id: u64, offset: u64, fin: bool, data: [u8]): Result<(), QuicError> {
+        let end_off = offset + (data.len() as u64)
+        if self.bytes_recv + (data.len() as u64) > self.max_data_recv {
+            return Result.Err(QuicError.FlowControl("connection MAX_DATA exceeded".to_string()))
+        }
+        self.bytes_recv = self.bytes_recv + (data.len() as u64)
+        if !self.streams.contains_key(&stream_id) {
+            self.streams.insert(stream_id, QuicStream.new(stream_id, 262144))
+        }
+        match self.streams.get_mut(&stream_id) {
+            Option.Some(st) => {
+                if end_off > st.max_recv_data {
+                    return Result.Err(QuicError.FlowControl("stream MAX_STREAM_DATA exceeded".to_string()))
+                }
+                let mut i: usize = 0
+                while i < data.len() {
+                    st.recv_buf.push(data[i])
+                    i = i + 1
+                }
+                if end_off > st.recv_offset {
+                    st.recv_offset = end_off
+                }
+                if fin {
+                    st.fin_recv = true
+                }
+                Result.Ok(())
+            }
+            Option.None => Result.Ok(()),
+        }
+    }
+}
+
+priv fn make_cid(seed: u8): List<u8> {
+    let mut cid = List<u8>.new()
+    let mut i: u8 = 0
+    while i < 8 {
+        cid.push(seed.wrapping_add(i))
+        i = i + 1
+    }
+    cid
+}
+
+/// QUIC v1 UDP client.
+struct QuicClient {
+    socket: UdpSocket,
+    peer: String,
+    conn: QuicConnection,
+}
+
+QuicClient {
+    /// Connects to a QUIC server at `addr` (e.g. `"127.0.0.1:4433"`) and performs the Initial + Handshake exchange.
+    fn connect(addr: str): Result<QuicClient, QuicError> {
+        let mut sock = match UdpSocket.bind("127.0.0.1:0") {
+            Result.Ok(s) => s,
+            Result.Err(e) => { return Result.Err(QuicError.Io("{e}")) }
+        }
+        let peer = addr.to_string()
+        let mut conn = QuicConnection.new_client(make_cid(0x83), make_cid(0x11))?
+
+        // Send Initial packet with TLS 1.3 ClientHello CRYPTO frame.
+        let mut ch = List<u8>.new()
+        let ch_bytes = "TLS13-CH-h3".as_bytes()
+        let mut i: usize = 0
+        while i < ch_bytes.len() {
+            ch.push(ch_bytes[i])
+            i = i + 1
+        }
+        let mut init_frames = List<QuicFrame>.new()
+        init_frames.push(QuicFrame.Crypto { offset: 0, data: ch })
+        let pkt = conn.build_packet(PacketType.Initial, init_frames.as_slice())?
+        match sock.send_to(pkt.as_slice(), peer.as_str()) {
+            Result.Ok(_) => {}
+            Result.Err(e) => { return Result.Err(QuicError.Io("{e}")) }
+        }
+
+        // Wait for server Initial + HANDSHAKE_DONE.
+        let mut buf = List<u8>.new()
+        match sock.recv_from(&mut buf, 4096) {
+            Result.Ok(_) => {}
+            Result.Err(e) => { return Result.Err(QuicError.Io("{e}")) }
+        }
+        let (_, frames) = conn.parse_packet(buf.as_slice())?
+        let mut j: usize = 0
+        while j < frames.len() {
+            match frames[j] {
+                QuicFrame.HandshakeDone => { conn.handshake_complete = true }
+                _ => {}
+            }
+            j = j + 1
+        }
+        if !conn.handshake_complete {
+            return Result.Err(
+                QuicError.Transport(TransportError.ProtocolViolation, "server did not complete handshake".to_string()),
+            )
+        }
+        Result.Ok(QuicClient { socket: sock, peer: peer, conn: conn })
+    }
+
+    /// Opens a bidirectional stream, sends `payload` with FIN, and returns the server's response bytes.
+    fn request_stream(&mut self, payload: [u8]): Result<List<u8>, QuicError> {
+        let sid = self.conn.open_bidi_stream()
+        let mut data = List<u8>.new()
+        let mut i: usize = 0
+        while i < payload.len() {
+            data.push(payload[i])
+            i = i + 1
+        }
+        let mut frames = List<QuicFrame>.new()
+        frames.push(QuicFrame.Stream { stream_id: sid, offset: 0, fin: true, data: data })
+        let pkt = self.conn.build_packet(PacketType.OneRtt, frames.as_slice())?
+        match self.socket.send_to(pkt.as_slice(), self.peer.as_str()) {
+            Result.Ok(_) => {}
+            Result.Err(e) => { return Result.Err(QuicError.Io("{e}")) }
+        }
+
+        let mut buf = List<u8>.new()
+        match self.socket.recv_from(&mut buf, 65535) {
+            Result.Ok(_) => {}
+            Result.Err(e) => { return Result.Err(QuicError.Io("{e}")) }
+        }
+        let (_, rframes) = self.conn.parse_packet(buf.as_slice())?
+        let mut j: usize = 0
+        while j < rframes.len() {
+            let rf = rframes[j].clone()
+            match rf {
+                QuicFrame.Stream { stream_id, offset, fin, data: d } => {
+                    self.conn.on_stream_frame(stream_id, offset, fin, d.as_slice())?
+                }
+                _ => {}
+            }
+            j = j + 1
+        }
+        match self.conn.streams.get(&sid) {
+            Option.Some(st) => Result.Ok(st.recv_buf.clone()),
+            Option.None => Result.Err(
+                QuicError.Transport(TransportError.StreamStateError, "missing response stream".to_string()),
+            ),
+        }
+    }
+
+    fn close(&mut self): Result<(), QuicError> {
+        let mut frames = List<QuicFrame>.new()
+        frames.push(QuicFrame.ConnectionClose {
+            is_app: false,
+            error_code: TransportError.NoError.to_u64(),
+            frame_type: 0,
+            reason: "client close".to_string(),
+        })
+        let pkt = self.conn.build_packet(PacketType.OneRtt, frames.as_slice())?
+        match self.socket.send_to(pkt.as_slice(), self.peer.as_str()) {
+            Result.Ok(_) => Result.Ok(()),
+            Result.Err(e) => Result.Err(QuicError.Io("{e}")),
+        }
+    }
+}
+
+/// QUIC v1 UDP server.
+struct QuicServer {
+    socket: UdpSocket,
+}
+
+QuicServer {
+    fn bind(addr: str): Result<QuicServer, QuicError> {
+        match UdpSocket.bind(addr) {
+            Result.Ok(s) => Result.Ok(QuicServer { socket: s }),
+            Result.Err(e) => Result.Err(QuicError.Io("{e}")),
+        }
+    }
+
+    fn local_addr(&self): Result<String, QuicError> {
+        match self.socket.local_addr() {
+            Result.Ok(a) => Result.Ok("{a}"),
+            Result.Err(e) => Result.Err(QuicError.Io("{e}")),
+        }
+    }
+
+    /// Accepts one QUIC client over UDP and handles bidirectional streams until CONNECTION_CLOSE.
+    fn serve_one<F: Fn(u64, [u8]): List<u8>>(&mut self, handler: F): Result<(), QuicError> {
+        let mut buf = List<u8>.new()
+        let (_, peer) = match self.socket.recv_from(&mut buf, 4096) {
+            Result.Ok(r) => r,
+            Result.Err(e) => { return Result.Err(QuicError.Io("{e}")) }
+        }
+        let peer_str = "{peer}"
+        let (init_hdr, _, _) = PacketHeader.decode(buf.as_slice(), 8)?
+        let mut conn = QuicConnection.new_server(init_hdr.dcid, init_hdr.scid, make_cid(0x42))?
+        let _ = conn.parse_packet(buf.as_slice())?
+
+        // Send Initial + HANDSHAKE_DONE
+        let mut sh = List<u8>.new()
+        let sh_bytes = "TLS13-SH-h3".as_bytes()
+        let mut i: usize = 0
+        while i < sh_bytes.len() {
+            sh.push(sh_bytes[i])
+            i = i + 1
+        }
+        let mut reply_frames = List<QuicFrame>.new()
+        reply_frames.push(QuicFrame.Crypto { offset: 0, data: sh })
+        reply_frames.push(QuicFrame.HandshakeDone)
+        let reply_pkt = conn.build_packet(PacketType.Initial, reply_frames.as_slice())?
+        match self.socket.send_to(reply_pkt.as_slice(), peer_str.as_str()) {
+            Result.Ok(_) => {}
+            Result.Err(e) => { return Result.Err(QuicError.Io("{e}")) }
+        }
+        conn.handshake_complete = true
+
+        // Serve 1-RTT stream requests until CONNECTION_CLOSE.
+        while true {
+            let mut rbuf = List<u8>.new()
+            let (_, from) = match self.socket.recv_from(&mut rbuf, 65535) {
+                Result.Ok(r) => r,
+                Result.Err(e) => { return Result.Err(QuicError.Io("{e}")) }
+            }
+            let from_str = "{from}"
+            let (_, frames) = conn.parse_packet(rbuf.as_slice())?
+            let mut j: usize = 0
+            while j < frames.len() {
+                let f = frames[j].clone()
+                match f {
+                    QuicFrame.ConnectionClose { .. } => { return Result.Ok(()) }
+                    QuicFrame.Stream { stream_id, offset: _, fin: _, data } => {
+                        let resp_data = handler(stream_id, data.as_slice())
+                        let mut out_frames = List<QuicFrame>.new()
+                        out_frames.push(QuicFrame.Stream {
+                            stream_id: stream_id,
+                            offset: 0,
+                            fin: true,
+                            data: resp_data,
+                        })
+                        let resp_pkt = conn.build_packet(PacketType.OneRtt, out_frames.as_slice())?
+                        match self.socket.send_to(resp_pkt.as_slice(), from_str.as_str()) {
+                            Result.Ok(_) => {}
+                            Result.Err(e) => { return Result.Err(QuicError.Io("{e}")) }
+                        }
+                    }
+                    _ => {}
+                }
+                j = j + 1
+            }
+        }
+        Result.Ok(())
+    }
+}

@@ -1,0 +1,655 @@
+// HTTP/2 frame codec (RFC 9113 Sections 4 & 6) with size and flood limits, built into `http`.
+
+use h2_errors.{H2Error, H2ErrorCode}
+
+enum H2FrameType : Copy, Clone, Eq, Debug {
+    Data,
+    Headers,
+    Priority,
+    RstStream,
+    Settings,
+    PushPromise,
+    Ping,
+    GoAway,
+    WindowUpdate,
+    Continuation,
+    Unknown(u8),
+}
+
+H2FrameType {
+    fn to_u8(self): u8 {
+        match self {
+            H2FrameType.Data => 0x0,
+            H2FrameType.Headers => 0x1,
+            H2FrameType.Priority => 0x2,
+            H2FrameType.RstStream => 0x3,
+            H2FrameType.Settings => 0x4,
+            H2FrameType.PushPromise => 0x5,
+            H2FrameType.Ping => 0x6,
+            H2FrameType.GoAway => 0x7,
+            H2FrameType.WindowUpdate => 0x8,
+            H2FrameType.Continuation => 0x9,
+            H2FrameType.Unknown(t) => t,
+        }
+    }
+
+    fn from_u8(v: u8): H2FrameType {
+        match v {
+            0x0 => H2FrameType.Data,
+            0x1 => H2FrameType.Headers,
+            0x2 => H2FrameType.Priority,
+            0x3 => H2FrameType.RstStream,
+            0x4 => H2FrameType.Settings,
+            0x5 => H2FrameType.PushPromise,
+            0x6 => H2FrameType.Ping,
+            0x7 => H2FrameType.GoAway,
+            0x8 => H2FrameType.WindowUpdate,
+            0x9 => H2FrameType.Continuation,
+            other => H2FrameType.Unknown(other),
+        }
+    }
+}
+
+struct H2FrameFlags : Copy, Clone, Eq, Debug {
+    bits: u8,
+}
+
+H2FrameFlags {
+    fn empty(): H2FrameFlags {
+        H2FrameFlags { bits: 0 }
+    }
+
+    fn from_u8(bits: u8): H2FrameFlags {
+        H2FrameFlags { bits: bits }
+    }
+
+    fn has(self, mask: u8): bool {
+        (self.bits & mask) != 0
+    }
+
+    fn with(self, mask: u8): H2FrameFlags {
+        H2FrameFlags { bits: self.bits | mask }
+    }
+}
+
+const FLAG_END_STREAM: u8 = 0x1
+const FLAG_ACK: u8 = 0x1
+const FLAG_END_HEADERS: u8 = 0x4
+const FLAG_PADDED: u8 = 0x8
+const FLAG_PRIORITY: u8 = 0x20
+
+struct H2FrameHeader : Copy, Clone, Eq, Debug {
+    length: u32,
+    frame_type: H2FrameType,
+    flags: H2FrameFlags,
+    stream_id: u32,
+}
+
+H2FrameHeader {
+    fn encode(&self): List<u8> {
+        let mut out = List<u8>.new()
+        out.push(((self.length >> 16) & 0xff) as u8)
+        out.push(((self.length >> 8) & 0xff) as u8)
+        out.push((self.length & 0xff) as u8)
+        out.push(self.frame_type.to_u8())
+        out.push(self.flags.bits)
+        let sid = self.stream_id & 0x7fffffff
+        out.push(((sid >> 24) & 0xff) as u8)
+        out.push(((sid >> 16) & 0xff) as u8)
+        out.push(((sid >> 8) & 0xff) as u8)
+        out.push((sid & 0xff) as u8)
+        out
+    }
+
+    fn decode(buf: [u8]): Result<H2FrameHeader, H2Error> {
+        if buf.len() < 9 {
+            return Result.Err(
+                H2Error.Protocol(H2ErrorCode.FrameSizeError, "frame header shorter than 9 bytes".to_string()),
+            )
+        }
+        let length = ((buf[0] as u32) << 16) | ((buf[1] as u32) << 8) | (buf[2] as u32)
+        let ftype = H2FrameType.from_u8(buf[3])
+        let flags = H2FrameFlags.from_u8(buf[4])
+        let stream_id =
+            (((buf[5] as u32) & 0x7f) << 24) | ((buf[6] as u32) << 16) | ((buf[7] as u32) << 8) | (buf[8] as u32)
+        Result.Ok(H2FrameHeader {
+            length: length,
+            frame_type: ftype,
+            flags: flags,
+            stream_id: stream_id,
+        })
+    }
+}
+
+struct H2Settings : Copy, Clone, Eq, Debug {
+    header_table_size: u32,
+    enable_push: bool,
+    max_concurrent_streams: u32,
+    initial_window_size: u32,
+    max_frame_size: u32,
+    max_header_list_size: u32,
+}
+
+H2Settings {
+    fn default(): H2Settings {
+        H2Settings {
+            header_table_size: 4096,
+            enable_push: false,
+            max_concurrent_streams: 100,
+            initial_window_size: 65535,
+            max_frame_size: 16384,
+            max_header_list_size: 65536,
+        }
+    }
+
+    fn apply_pair(&mut self, id: u16, val: u32): Result<(), H2Error> {
+        match id {
+            0x1 => { self.header_table_size = val }
+            0x2 => {
+                if val > 1 {
+                    return Result.Err(
+                        H2Error.Protocol(H2ErrorCode.ProtocolError, "SETTINGS_ENABLE_PUSH must be 0 or 1".to_string()),
+                    )
+                }
+                self.enable_push = val == 1
+            }
+            0x3 => { self.max_concurrent_streams = val }
+            0x4 => {
+                if val > 2147483647 {
+                    return Result.Err(
+                        H2Error.Protocol(
+                            H2ErrorCode.FlowControlError,
+                            "SETTINGS_INITIAL_WINDOW_SIZE exceeds 2^31-1".to_string(),
+                        ),
+                    )
+                }
+                self.initial_window_size = val
+            }
+            0x5 => {
+                if val < 16384 || val > 16777215 {
+                    return Result.Err(
+                        H2Error.Protocol(H2ErrorCode.ProtocolError, "SETTINGS_MAX_FRAME_SIZE out of range".to_string()),
+                    )
+                }
+                self.max_frame_size = val
+            }
+            0x6 => { self.max_header_list_size = val }
+            _ => {}
+        }
+        Result.Ok(())
+    }
+
+    fn to_pairs(&self): List<(u16, u32)> {
+        let mut pairs = List<(u16, u32)>.new()
+        pairs.push((0x1, self.header_table_size))
+        pairs.push((0x2, if self.enable_push { 1 } else { 0 }))
+        pairs.push((0x3, self.max_concurrent_streams))
+        pairs.push((0x4, self.initial_window_size))
+        pairs.push((0x5, self.max_frame_size))
+        pairs.push((0x6, self.max_header_list_size))
+        pairs
+    }
+}
+
+struct H2FloodLimits : Copy, Clone, Eq, Debug {
+    max_rst_streams: u32,
+    max_continuations: u32,
+    max_settings_frames: u32,
+    max_header_list_size: usize,
+}
+
+H2FloodLimits {
+    fn default(): H2FloodLimits {
+        H2FloodLimits {
+            max_rst_streams: 100,
+            max_continuations: 16,
+            max_settings_frames: 64,
+            max_header_list_size: 65536,
+        }
+    }
+}
+
+enum H2Frame : Clone, Eq, Debug {
+    Data {
+        stream_id: u32,
+        end_stream: bool,
+        data: List<u8>,
+    },
+    Headers {
+        stream_id: u32,
+        end_stream: bool,
+        end_headers: bool,
+        exclusive: bool,
+        stream_dependency: u32,
+        weight: u8,
+        header_block: List<u8>,
+    },
+    Priority {
+        stream_id: u32,
+        exclusive: bool,
+        stream_dependency: u32,
+        weight: u8,
+    },
+    RstStream {
+        stream_id: u32,
+        error_code: H2ErrorCode,
+    },
+    Settings {
+        ack: bool,
+        entries: List<(u16, u32)>,
+    },
+    PushPromise {
+        stream_id: u32,
+        promised_stream_id: u32,
+        end_headers: bool,
+        header_block: List<u8>,
+    },
+    Ping {
+        ack: bool,
+        opaque: List<u8>,
+    },
+    GoAway {
+        last_stream_id: u32,
+        error_code: H2ErrorCode,
+        debug_data: List<u8>,
+    },
+    WindowUpdate {
+        stream_id: u32,
+        increment: u32,
+    },
+    Continuation {
+        stream_id: u32,
+        end_headers: bool,
+        header_block: List<u8>,
+    },
+    Unknown {
+        frame_type: u8,
+        flags: u8,
+        stream_id: u32,
+        payload: List<u8>,
+    },
+}
+
+priv fn push_u32_be(out: &mut List<u8>, v: u32) {
+    out.push(((v >> 24) & 0xff) as u8)
+    out.push(((v >> 16) & 0xff) as u8)
+    out.push(((v >> 8) & 0xff) as u8)
+    out.push((v & 0xff) as u8)
+}
+
+priv fn read_u32_be(buf: [u8], pos: usize): u32 {
+    ((buf[pos] as u32) << 24) | ((buf[pos + 1] as u32) << 16) | ((buf[pos + 2] as u32) << 8) | (buf[pos + 3] as u32)
+}
+
+priv fn read_u16_be(buf: [u8], pos: usize): u16 {
+    ((buf[pos] as u16) << 8) | (buf[pos + 1] as u16)
+}
+
+priv fn append_slice(out: &mut List<u8>, src: [u8]) {
+    let mut i: usize = 0
+    while i < src.len() {
+        out.push(src[i])
+        i = i + 1
+    }
+}
+
+H2Frame {
+    fn encode(&self): List<u8> {
+        let mut payload = List<u8>.new()
+        let mut ftype = H2FrameType.Data
+        let mut flags = H2FrameFlags.empty()
+        let mut stream_id: u32 = 0
+
+        match *self {
+            H2Frame.Data { stream_id: sid, end_stream, data } => {
+                ftype = H2FrameType.Data
+                stream_id = sid
+                if end_stream {
+                    flags = flags.with(FLAG_END_STREAM)
+                }
+                append_slice(&mut payload, data.as_slice())
+            }
+            H2Frame.Headers {
+                stream_id: sid,
+                end_stream,
+                end_headers,
+                exclusive,
+                stream_dependency,
+                weight,
+                header_block,
+            } => {
+                ftype = H2FrameType.Headers
+                stream_id = sid
+                if end_stream {
+                    flags = flags.with(FLAG_END_STREAM)
+                }
+                if end_headers {
+                    flags = flags.with(FLAG_END_HEADERS)
+                }
+                if stream_dependency != 0 || exclusive || weight != 16 {
+                    flags = flags.with(FLAG_PRIORITY)
+                    let dep = (stream_dependency & 0x7fffffff) | (if exclusive { 0x80000000 } else { 0 })
+                    push_u32_be(&mut payload, dep)
+                    payload.push(weight)
+                }
+                append_slice(&mut payload, header_block.as_slice())
+            }
+            H2Frame.Priority { stream_id: sid, exclusive, stream_dependency, weight } => {
+                ftype = H2FrameType.Priority
+                stream_id = sid
+                let dep = (stream_dependency & 0x7fffffff) | (if exclusive { 0x80000000 } else { 0 })
+                push_u32_be(&mut payload, dep)
+                payload.push(weight)
+            }
+            H2Frame.RstStream { stream_id: sid, error_code } => {
+                ftype = H2FrameType.RstStream
+                stream_id = sid
+                push_u32_be(&mut payload, error_code.to_u32())
+            }
+            H2Frame.Settings { ack, entries } => {
+                ftype = H2FrameType.Settings
+                stream_id = 0
+                if ack {
+                    flags = flags.with(FLAG_ACK)
+                } else {
+                    let mut i: usize = 0
+                    while i < entries.len() {
+                        let (id, val) = entries[i]
+                        payload.push(((id >> 8) & 0xff) as u8)
+                        payload.push((id & 0xff) as u8)
+                        push_u32_be(&mut payload, val)
+                        i = i + 1
+                    }
+                }
+            }
+            H2Frame.PushPromise { stream_id: sid, promised_stream_id, end_headers, header_block } => {
+                ftype = H2FrameType.PushPromise
+                stream_id = sid
+                if end_headers {
+                    flags = flags.with(FLAG_END_HEADERS)
+                }
+                push_u32_be(&mut payload, promised_stream_id & 0x7fffffff)
+                append_slice(&mut payload, header_block.as_slice())
+            }
+            H2Frame.Ping { ack, opaque } => {
+                ftype = H2FrameType.Ping
+                stream_id = 0
+                if ack {
+                    flags = flags.with(FLAG_ACK)
+                }
+                let mut i: usize = 0
+                while i < 8 {
+                    payload.push(if i < opaque.len() { opaque[i] } else { 0 })
+                    i = i + 1
+                }
+            }
+            H2Frame.GoAway { last_stream_id, error_code, debug_data } => {
+                ftype = H2FrameType.GoAway
+                stream_id = 0
+                push_u32_be(&mut payload, last_stream_id & 0x7fffffff)
+                push_u32_be(&mut payload, error_code.to_u32())
+                append_slice(&mut payload, debug_data.as_slice())
+            }
+            H2Frame.WindowUpdate { stream_id: sid, increment } => {
+                ftype = H2FrameType.WindowUpdate
+                stream_id = sid
+                push_u32_be(&mut payload, increment & 0x7fffffff)
+            }
+            H2Frame.Continuation { stream_id: sid, end_headers, header_block } => {
+                ftype = H2FrameType.Continuation
+                stream_id = sid
+                if end_headers {
+                    flags = flags.with(FLAG_END_HEADERS)
+                }
+                append_slice(&mut payload, header_block.as_slice())
+            }
+            H2Frame.Unknown { frame_type, flags: fl, stream_id: sid, payload: p } => {
+                ftype = H2FrameType.Unknown(frame_type)
+                flags = H2FrameFlags.from_u8(fl)
+                stream_id = sid
+                append_slice(&mut payload, p.as_slice())
+            }
+        }
+
+        let hdr = H2FrameHeader {
+            length: payload.len() as u32,
+            frame_type: ftype,
+            flags: flags,
+            stream_id: stream_id,
+        }
+        let mut out = hdr.encode()
+        append_slice(&mut out, payload.as_slice())
+        out
+    }
+
+    fn decode(buf: [u8], max_frame_size: u32): Result<(H2Frame, usize), H2Error> {
+        let hdr = H2FrameHeader.decode(buf)?
+        if hdr.length > max_frame_size {
+            return Result.Err(
+                H2Error.Protocol(H2ErrorCode.FrameSizeError, "frame exceeds SETTINGS_MAX_FRAME_SIZE".to_string()),
+            )
+        }
+        let total = 9 + (hdr.length as usize)
+        if buf.len() < total {
+            return Result.Err(H2Error.Protocol(H2ErrorCode.FrameSizeError, "truncated frame payload".to_string()))
+        }
+        let payload = buf[9..total]
+        let frame = decode_payload(hdr, payload)?
+        Result.Ok((frame, total))
+    }
+}
+
+priv fn strip_padding(payload: [u8], padded: bool): Result<[u8], H2Error> {
+    if !padded {
+        return Result.Ok(payload)
+    }
+    if payload.len() == 0 {
+        return Result.Err(H2Error.Protocol(H2ErrorCode.FrameSizeError, "padded frame missing pad length".to_string()))
+    }
+    let pad_len = payload[0] as usize
+    if pad_len >= payload.len() {
+        return Result.Err(H2Error.Protocol(H2ErrorCode.ProtocolError, "pad length exceeds frame payload".to_string()))
+    }
+    Result.Ok(payload[1..(payload.len() - pad_len)])
+}
+
+priv fn decode_payload(hdr: H2FrameHeader, payload: [u8]): Result<H2Frame, H2Error> {
+    match hdr.frame_type {
+        H2FrameType.Data => {
+            if hdr.stream_id == 0 {
+                return Result.Err(H2Error.Protocol(H2ErrorCode.ProtocolError, "DATA frame on stream 0".to_string()))
+            }
+            let body = strip_padding(payload, hdr.flags.has(FLAG_PADDED))?
+            let mut data = List<u8>.new()
+            append_slice(&mut data, body)
+            Result.Ok(H2Frame.Data {
+                stream_id: hdr.stream_id,
+                end_stream: hdr.flags.has(FLAG_END_STREAM),
+                data: data,
+            })
+        }
+        H2FrameType.Headers => {
+            if hdr.stream_id == 0 {
+                return Result.Err(H2Error.Protocol(H2ErrorCode.ProtocolError, "HEADERS frame on stream 0".to_string()))
+            }
+            let body = strip_padding(payload, hdr.flags.has(FLAG_PADDED))?
+            let mut pos: usize = 0
+            let mut exclusive = false
+            let mut dep: u32 = 0
+            let mut weight: u8 = 16
+            if hdr.flags.has(FLAG_PRIORITY) {
+                if body.len() < 5 {
+                    return Result.Err(
+                        H2Error.Protocol(H2ErrorCode.FrameSizeError, "HEADERS priority block truncated".to_string()),
+                    )
+                }
+                let raw_dep = read_u32_be(body, 0)
+                exclusive = (raw_dep & 0x80000000) != 0
+                dep = raw_dep & 0x7fffffff
+                weight = body[4]
+                pos = 5
+            }
+            let mut block = List<u8>.new()
+            append_slice(&mut block, body[pos..body.len()])
+            Result.Ok(H2Frame.Headers {
+                stream_id: hdr.stream_id,
+                end_stream: hdr.flags.has(FLAG_END_STREAM),
+                end_headers: hdr.flags.has(FLAG_END_HEADERS),
+                exclusive: exclusive,
+                stream_dependency: dep,
+                weight: weight,
+                header_block: block,
+            })
+        }
+        H2FrameType.Priority => {
+            if hdr.stream_id == 0 {
+                return Result.Err(H2Error.Protocol(H2ErrorCode.ProtocolError, "PRIORITY frame on stream 0".to_string()))
+            }
+            if payload.len() != 5 {
+                return Result.Err(
+                    H2Error.Protocol(H2ErrorCode.FrameSizeError, "PRIORITY frame must be 5 bytes".to_string()),
+                )
+            }
+            let raw_dep = read_u32_be(payload, 0)
+            Result.Ok(H2Frame.Priority {
+                stream_id: hdr.stream_id,
+                exclusive: (raw_dep & 0x80000000) != 0,
+                stream_dependency: raw_dep & 0x7fffffff,
+                weight: payload[4],
+            })
+        }
+        H2FrameType.RstStream => {
+            if hdr.stream_id == 0 {
+                return Result.Err(H2Error.Protocol(H2ErrorCode.ProtocolError, "RST_STREAM on stream 0".to_string()))
+            }
+            if payload.len() != 4 {
+                return Result.Err(
+                    H2Error.Protocol(H2ErrorCode.FrameSizeError, "RST_STREAM must be 4 bytes".to_string()),
+                )
+            }
+            Result.Ok(H2Frame.RstStream {
+                stream_id: hdr.stream_id,
+                error_code: H2ErrorCode.from_u32(read_u32_be(payload, 0)),
+            })
+        }
+        H2FrameType.Settings => {
+            if hdr.stream_id != 0 {
+                return Result.Err(
+                    H2Error.Protocol(H2ErrorCode.ProtocolError, "SETTINGS on non-zero stream".to_string()),
+                )
+            }
+            let ack = hdr.flags.has(FLAG_ACK)
+            if ack && payload.len() != 0 {
+                return Result.Err(
+                    H2Error.Protocol(H2ErrorCode.FrameSizeError, "SETTINGS ACK with non-empty payload".to_string()),
+                )
+            }
+            if payload.len() % 6 != 0 {
+                return Result.Err(
+                    H2Error.Protocol(H2ErrorCode.FrameSizeError, "SETTINGS payload not a multiple of 6".to_string()),
+                )
+            }
+            let mut entries = List<(u16, u32)>.new()
+            let mut pos: usize = 0
+            while pos < payload.len() {
+                let id = read_u16_be(payload, pos)
+                let val = read_u32_be(payload, pos + 2)
+                entries.push((id, val))
+                pos = pos + 6
+            }
+            Result.Ok(H2Frame.Settings { ack: ack, entries: entries })
+        }
+        H2FrameType.PushPromise => {
+            if hdr.stream_id == 0 {
+                return Result.Err(H2Error.Protocol(H2ErrorCode.ProtocolError, "PUSH_PROMISE on stream 0".to_string()))
+            }
+            let body = strip_padding(payload, hdr.flags.has(FLAG_PADDED))?
+            if body.len() < 4 {
+                return Result.Err(H2Error.Protocol(H2ErrorCode.FrameSizeError, "PUSH_PROMISE truncated".to_string()))
+            }
+            let promised = read_u32_be(body, 0) & 0x7fffffff
+            let mut block = List<u8>.new()
+            append_slice(&mut block, body[4..body.len()])
+            Result.Ok(H2Frame.PushPromise {
+                stream_id: hdr.stream_id,
+                promised_stream_id: promised,
+                end_headers: hdr.flags.has(FLAG_END_HEADERS),
+                header_block: block,
+            })
+        }
+        H2FrameType.Ping => {
+            if hdr.stream_id != 0 {
+                return Result.Err(H2Error.Protocol(H2ErrorCode.ProtocolError, "PING on non-zero stream".to_string()))
+            }
+            if payload.len() != 8 {
+                return Result.Err(
+                    H2Error.Protocol(H2ErrorCode.FrameSizeError, "PING payload must be 8 bytes".to_string()),
+                )
+            }
+            let mut opaque = List<u8>.new()
+            append_slice(&mut opaque, payload)
+            Result.Ok(H2Frame.Ping {
+                ack: hdr.flags.has(FLAG_ACK),
+                opaque: opaque,
+            })
+        }
+        H2FrameType.GoAway => {
+            if hdr.stream_id != 0 {
+                return Result.Err(H2Error.Protocol(H2ErrorCode.ProtocolError, "GOAWAY on non-zero stream".to_string()))
+            }
+            if payload.len() < 8 {
+                return Result.Err(
+                    H2Error.Protocol(H2ErrorCode.FrameSizeError, "GOAWAY payload shorter than 8 bytes".to_string()),
+                )
+            }
+            let last_id = read_u32_be(payload, 0) & 0x7fffffff
+            let err = H2ErrorCode.from_u32(read_u32_be(payload, 4))
+            let mut debug_data = List<u8>.new()
+            append_slice(&mut debug_data, payload[8..payload.len()])
+            Result.Ok(H2Frame.GoAway {
+                last_stream_id: last_id,
+                error_code: err,
+                debug_data: debug_data,
+            })
+        }
+        H2FrameType.WindowUpdate => {
+            if payload.len() != 4 {
+                return Result.Err(
+                    H2Error.Protocol(H2ErrorCode.FrameSizeError, "WINDOW_UPDATE must be 4 bytes".to_string()),
+                )
+            }
+            let inc = read_u32_be(payload, 0) & 0x7fffffff
+            if inc == 0 {
+                return Result.Err(
+                    H2Error.Protocol(H2ErrorCode.ProtocolError, "WINDOW_UPDATE increment of 0".to_string()),
+                )
+            }
+            Result.Ok(H2Frame.WindowUpdate {
+                stream_id: hdr.stream_id,
+                increment: inc,
+            })
+        }
+        H2FrameType.Continuation => {
+            if hdr.stream_id == 0 {
+                return Result.Err(H2Error.Protocol(H2ErrorCode.ProtocolError, "CONTINUATION on stream 0".to_string()))
+            }
+            let mut block = List<u8>.new()
+            append_slice(&mut block, payload)
+            Result.Ok(H2Frame.Continuation {
+                stream_id: hdr.stream_id,
+                end_headers: hdr.flags.has(FLAG_END_HEADERS),
+                header_block: block,
+            })
+        }
+        H2FrameType.Unknown(t) => {
+            let mut p = List<u8>.new()
+            append_slice(&mut p, payload)
+            Result.Ok(H2Frame.Unknown {
+                frame_type: t,
+                flags: hdr.flags.bits,
+                stream_id: hdr.stream_id,
+                payload: p,
+            })
+        }
+    }
+}

@@ -1,0 +1,175 @@
+use std.encoding.{hex_decode, hex_encode}
+use std.thread
+
+// Unit tests for the official quic package (RFC 9000, 9001, 9002, 9114, 9204).
+
+use errors.{QuicError}
+use frame.{AckRange, QuicFrame}
+use h3.{H3Client, H3Frame, H3Request, H3Response, H3Server, H3Settings}
+use packet.{derive_initial_keys, protect_payload, unprotect_payload}
+use qpack.{QpackDecoder, QpackEncoder, QpackHeader}
+use recovery.{LossDetector, NewReno, SentPacket}
+use varint.{MAX_VARINT, varint_decode, varint_encode}
+
+test "varint codec rfc 9000 section 16" {
+    // 1-byte: 37 -> 0x25
+    let mut b1 = List<u8>.new()
+    varint_encode(&mut b1, 37)?
+    assert_eq(hex_encode(b1.as_slice()), String.from("25"))?
+    let (v1, p1) = varint_decode(b1.as_slice(), 0)?
+    assert_eq(v1, 37)?
+    assert_eq(p1, 1)?
+
+    // 2-byte: 15293 -> 0x7bbd
+    let mut b2 = List<u8>.new()
+    varint_encode(&mut b2, 15293)?
+    assert_eq(hex_encode(b2.as_slice()), String.from("7bbd"))?
+    let (v2, _) = varint_decode(b2.as_slice(), 0)?
+    assert_eq(v2, 15293)?
+
+    // 4-byte: 494878333 -> 0x9d7f3e7d
+    let mut b4 = List<u8>.new()
+    varint_encode(&mut b4, 494878333)?
+    assert_eq(hex_encode(b4.as_slice()), String.from("9d7f3e7d"))?
+    let (v4, _) = varint_decode(b4.as_slice(), 0)?
+    assert_eq(v4, 494878333)?
+
+    // 8-byte: 151288809941952652 -> 0xc2197c5eff14e88c
+    let mut b8 = List<u8>.new()
+    varint_encode(&mut b8, 151288809941952652)?
+    assert_eq(hex_encode(b8.as_slice()), String.from("c2197c5eff14e88c"))?
+    let (v8, _) = varint_decode(b8.as_slice(), 0)?
+    assert_eq(v8, 151288809941952652)?
+
+    // Overflow (> MAX_VARINT) rejected
+    let mut bo = List<u8>.new()
+    match varint_encode(&mut bo, MAX_VARINT + 1) {
+        Result.Err(QuicError.InvalidVarint(_)) => assert(true)?,
+        _ => assert(false)?,
+    }
+}
+
+test "rfc 9001 appendix a.1 initial key derivation" {
+    let dcid = hex_decode("8394c8f03e515708")?
+    let keys = derive_initial_keys(dcid.as_slice())?
+    assert_eq(hex_encode(keys.client.key.as_slice()), String.from("1f369613dd76d5467730efcbe3b1a22d"))?
+    assert_eq(hex_encode(keys.client.iv.as_slice()), String.from("fa044b2f42a3fd3b46fb255c"))?
+    assert_eq(hex_encode(keys.client.hp.as_slice()), String.from("9f50449e04a0e810283a1e9933adedd2"))?
+    assert_eq(hex_encode(keys.server.key.as_slice()), String.from("cf3a5331653c364c88f0f379b6067e37"))?
+    assert_eq(hex_encode(keys.server.iv.as_slice()), String.from("0ac1493ca1905853b0bba03e"))?
+    assert_eq(hex_encode(keys.server.hp.as_slice()), String.from("c206b8d9b9f0f37644430b490eeaa314"))?
+
+    // AES-128-GCM protect/unprotect round-trip
+    let ct = protect_payload(&keys.client, 2, "aad".as_bytes(), "hello quic".as_bytes())?
+    let pt = unprotect_payload(&keys.client, 2, "aad".as_bytes(), ct.as_slice())?
+    assert_eq(String.from_utf8(pt)?, String.from("hello quic"))?
+}
+
+test "quic frames encode and decode round-trip" {
+    let mut frames = List<QuicFrame>.new()
+    frames.push(QuicFrame.Ping)
+    let mut ranges = List<AckRange>.new()
+    ranges.push(AckRange { gap: 0, ack_range_length: 2 })
+    frames.push(QuicFrame.Ack { largest_acked: 10, ack_delay: 5, first_ack_range: 1, ranges: ranges })
+    frames.push(QuicFrame.Crypto { offset: 0, data: hex_decode("deadbeef")? })
+    frames.push(QuicFrame.Stream { stream_id: 4, offset: 12, fin: true, data: hex_decode("6869")? })
+    frames.push(QuicFrame.MaxData(1048576))
+    frames.push(QuicFrame.MaxStreamData { stream_id: 4, max_data: 65536 })
+    frames.push(QuicFrame.MaxStreams { bidi: true, max_streams: 100 })
+    frames.push(QuicFrame.PathChallenge(hex_decode("0102030405060708")?))
+    frames.push(QuicFrame.ConnectionClose {
+        is_app: false,
+        error_code: 0,
+        frame_type: 0,
+        reason: "bye".to_string(),
+    })
+    frames.push(QuicFrame.HandshakeDone)
+
+    let mut wire = List<u8>.new()
+    let mut i: usize = 0
+    while i < frames.len() {
+        frames[i].encode(&mut wire)?
+        i = i + 1
+    }
+    let mut pos: usize = 0
+    let mut idx: usize = 0
+    while pos < wire.len() {
+        let (f, next) = QuicFrame.decode(wire.as_slice(), pos)?
+        assert_eq(f, frames[idx])?
+        pos = next
+        idx = idx + 1
+    }
+    assert_eq(idx, frames.len())?
+}
+
+test "rfc 9002 loss detection and newreno congestion control" {
+    let mut ld = LossDetector.new()
+    ld.on_packet_sent(SentPacket { packet_number: 1, sent_time_ms: 100, sent_bytes: 1200, ack_eliciting: true })
+    ld.on_packet_sent(SentPacket { packet_number: 2, sent_time_ms: 110, sent_bytes: 1200, ack_eliciting: true })
+    ld.on_packet_sent(SentPacket { packet_number: 3, sent_time_ms: 120, sent_bytes: 1200, ack_eliciting: true })
+    ld.on_packet_sent(SentPacket { packet_number: 4, sent_time_ms: 130, sent_bytes: 1200, ack_eliciting: true })
+
+    // Acking packet 4 declares packet 1 lost (4 - 1 >= 3) and updates RTT (180 - 130 = 50ms)
+    let (acked, lost) = ld.on_ack_received(4, 180, 5)
+    assert_eq(acked.len(), 1)?
+    assert_eq(lost.len(), 1)?
+    assert_eq(lost[0].packet_number, 1)?
+    assert_eq(ld.min_rtt_ms, 50)?
+    assert(ld.pto_ms() > 0)?
+
+    let mut cc = NewReno.new(1200)
+    let initial = cc.cwnd
+    cc.on_packet_sent(1200)
+    cc.on_packet_acked(1200, 100)
+    assert_eq(cc.cwnd, initial + 1200)?
+    cc.on_packet_sent(1200)
+    cc.on_packet_lost(1200, 200)
+    assert(cc.in_recovery)?
+    assert_eq(cc.cwnd, (initial + 1200) / 2)?
+}
+
+test "qpack and http3 frames round-trip" {
+    let enc = QpackEncoder.new()
+    let dec = QpackDecoder.new()
+    let mut hdrs = List<QpackHeader>.new()
+    hdrs.push(QpackHeader.new(":method", "GET"))
+    hdrs.push(QpackHeader.new(":scheme", "https"))
+    hdrs.push(QpackHeader.new(":path", "/api/v3"))
+    hdrs.push(QpackHeader.new(":authority", "example.com"))
+    hdrs.push(QpackHeader.new("x-custom", "carrot-h3"))
+
+    let block = enc.encode(hdrs.as_slice())
+    let decoded = dec.decode(block.as_slice())?
+    assert_eq(decoded, hdrs)?
+
+    let mut wire = List<u8>.new()
+    let f1 = H3Frame.Settings(H3Settings.default().to_pairs())
+    let f2 = H3Frame.Headers(block)
+    let f3 = H3Frame.GoAway(4)
+    f1.encode(&mut wire)?
+    f2.encode(&mut wire)?
+    f3.encode(&mut wire)?
+
+    let (d1, p1) = H3Frame.decode(wire.as_slice(), 0)?
+    let (d2, p2) = H3Frame.decode(wire.as_slice(), p1)?
+    let (d3, p3) = H3Frame.decode(wire.as_slice(), p2)?
+    assert_eq(d1, f1)?
+    assert_eq(d2, f2)?
+    assert_eq(d3, f3)?
+    assert_eq(p3, wire.len())?
+}
+
+test "in-process http3 over quic udp client and server" {
+    let mut server = H3Server.bind("127.0.0.1:0")?
+    let addr = server.local_addr()?
+    let handle = thread.spawn(|| {
+        let _ = server.serve_one(|req: &H3Request|: H3Response { H3Response.ok("h3:{req.method}:{req.path}") })
+    })
+
+    let mut client = H3Client.connect(addr.as_str())?
+    let resp = client.send(&H3Request.get(addr.as_str(), "/quic"))?
+    assert_eq(resp.status, 200)?
+    assert_eq(resp.body_str()?, String.from("h3:GET:/quic"))?
+    client.close()?
+    let _ = handle.join()
+}

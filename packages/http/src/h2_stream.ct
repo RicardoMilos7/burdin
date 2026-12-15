@@ -1,0 +1,211 @@
+// HTTP/2 stream state machine (RFC 9113 Section 5.1) and flow-control windows (Section 5.2).
+
+use h2_errors.{H2Error, H2ErrorCode}
+use h2_hpack.{HpackHeader}
+
+const MAX_WINDOW_SIZE: i64 = 2147483647
+const DEFAULT_INITIAL_WINDOW: i64 = 65535
+
+enum H2StreamState : Copy, Clone, Eq, Debug {
+    Idle,
+    ReservedLocal,
+    ReservedRemote,
+    Open,
+    HalfClosedLocal,
+    HalfClosedRemote,
+    Closed,
+}
+
+struct H2PrioritySpec : Copy, Clone, Eq, Debug {
+    exclusive: bool,
+    stream_dependency: u32,
+    weight: u8,
+}
+
+H2PrioritySpec {
+    fn default(): H2PrioritySpec {
+        H2PrioritySpec {
+            exclusive: false,
+            stream_dependency: 0,
+            weight: 16,
+        }
+    }
+}
+
+struct H2FlowWindow : Copy, Clone, Eq, Debug {
+    send_window: i64,
+    recv_window: i64,
+}
+
+H2FlowWindow {
+    fn new(initial: i64): H2FlowWindow {
+        H2FlowWindow {
+            send_window: initial,
+            recv_window: initial,
+        }
+    }
+
+    fn consume_send(&mut self, amount: usize): Result<(), H2Error> {
+        let amt = amount as i64
+        if amt > self.send_window {
+            return Result.Err(H2Error.FlowControl("send window exhausted".to_string()))
+        }
+        self.send_window = self.send_window - amt
+        Result.Ok(())
+    }
+
+    fn consume_recv(&mut self, amount: usize): Result<(), H2Error> {
+        let amt = amount as i64
+        if amt > self.recv_window {
+            return Result.Err(H2Error.FlowControl("receive window exceeded".to_string()))
+        }
+        self.recv_window = self.recv_window - amt
+        Result.Ok(())
+    }
+
+    fn update_send(&mut self, increment: u32): Result<(), H2Error> {
+        if increment == 0 {
+            return Result.Err(
+                H2Error.Protocol(H2ErrorCode.ProtocolError, "WINDOW_UPDATE increment must be > 0".to_string()),
+            )
+        }
+        let next = self.send_window + (increment as i64)
+        if next > MAX_WINDOW_SIZE {
+            return Result.Err(H2Error.FlowControl("send window overflow (> 2^31-1)".to_string()))
+        }
+        self.send_window = next
+        Result.Ok(())
+    }
+}
+
+struct H2Stream : Clone, Debug {
+    id: u32,
+    state: H2StreamState,
+    window: H2FlowWindow,
+    priority: H2PrioritySpec,
+    headers: List<HpackHeader>,
+    body: List<u8>,
+}
+
+H2Stream {
+    fn new(id: u32, initial_window: i64): H2Stream {
+        H2Stream {
+            id: id,
+            state: H2StreamState.Idle,
+            window: H2FlowWindow.new(initial_window),
+            priority: H2PrioritySpec.default(),
+            headers: List<HpackHeader>.new(),
+            body: List<u8>.new(),
+        }
+    }
+
+    fn on_send_headers(&mut self, end_stream: bool): Result<(), H2Error> {
+        match self.state {
+            H2StreamState.Idle => {
+                self.state = if end_stream { H2StreamState.HalfClosedLocal } else { H2StreamState.Open }
+                Result.Ok(())
+            }
+            H2StreamState.ReservedLocal => {
+                self.state = if end_stream { H2StreamState.Closed } else { H2StreamState.HalfClosedRemote }
+                Result.Ok(())
+            }
+            H2StreamState.Open => {
+                if end_stream {
+                    self.state = H2StreamState.HalfClosedLocal
+                }
+                Result.Ok(())
+            }
+            H2StreamState.HalfClosedRemote => {
+                if end_stream {
+                    self.state = H2StreamState.Closed
+                }
+                Result.Ok(())
+            }
+            _ => Result.Err(
+                H2Error.StreamError(
+                    self.id,
+                    H2ErrorCode.StreamClosed,
+                    "cannot send HEADERS in current state".to_string(),
+                ),
+            ),
+        }
+    }
+
+    fn on_recv_headers(&mut self, end_stream: bool): Result<(), H2Error> {
+        match self.state {
+            H2StreamState.Idle => {
+                self.state = if end_stream { H2StreamState.HalfClosedRemote } else { H2StreamState.Open }
+                Result.Ok(())
+            }
+            H2StreamState.ReservedRemote => {
+                self.state = if end_stream { H2StreamState.Closed } else { H2StreamState.HalfClosedLocal }
+                Result.Ok(())
+            }
+            H2StreamState.Open => {
+                if end_stream {
+                    self.state = H2StreamState.HalfClosedRemote
+                }
+                Result.Ok(())
+            }
+            H2StreamState.HalfClosedLocal => {
+                if end_stream {
+                    self.state = H2StreamState.Closed
+                }
+                Result.Ok(())
+            }
+            _ => Result.Err(
+                H2Error.StreamError(
+                    self.id,
+                    H2ErrorCode.StreamClosed,
+                    "cannot receive HEADERS in current state".to_string(),
+                ),
+            ),
+        }
+    }
+
+    fn on_send_data(&mut self, len: usize, end_stream: bool): Result<(), H2Error> {
+        match self.state {
+            H2StreamState.Open | H2StreamState.HalfClosedRemote => {
+                self.window.consume_send(len)?
+                if end_stream {
+                    self.state = if self.state == H2StreamState.Open {
+                        H2StreamState.HalfClosedLocal
+                    } else {
+                        H2StreamState.Closed
+                    }
+                }
+                Result.Ok(())
+            }
+            _ => Result.Err(
+                H2Error.StreamError(self.id, H2ErrorCode.StreamClosed, "cannot send DATA in current state".to_string()),
+            ),
+        }
+    }
+
+    fn on_recv_data(&mut self, len: usize, end_stream: bool): Result<(), H2Error> {
+        match self.state {
+            H2StreamState.Open | H2StreamState.HalfClosedLocal => {
+                self.window.consume_recv(len)?
+                if end_stream {
+                    self.state = if self.state == H2StreamState.Open {
+                        H2StreamState.HalfClosedRemote
+                    } else {
+                        H2StreamState.Closed
+                    }
+                }
+                Result.Ok(())
+            }
+            _ => Result.Err(
+                H2Error.StreamError(
+                    self.id,
+                    H2ErrorCode.StreamClosed,
+                    "cannot receive DATA in current state".to_string(),
+                ),
+            ),
+        }
+    }
+
+    fn on_rst_stream(&mut self) {
+        self.state = H2StreamState.Closed
+    }
+}

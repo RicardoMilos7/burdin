@@ -793,6 +793,124 @@ fn check_checksum(args: &List<String>): i32 {
     checker_finish_counted(&checker, "checksum")
 }
 
+/// Check HTTP/2 built into the `http` official package (issue #549).
+fn check_http2(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit(root.as_str())
+    let envs = packages_env(root.as_str())
+    let mut checker = Checker.new()
+
+    test_package_paren(&mut checker, carrot.as_str(), root.as_str(), "http", &envs)
+
+    let work = temp_dir()
+    let app = format("{}/app", work.path())
+    let program = read_text(format("{}/tests/driver/src/programs/http2.txt", root).as_str())
+    let fixture_path = format("{}/tests/http2/hpack_vectors.tsv", root)
+    let binary = build_app(
+        &mut checker,
+        carrot.as_str(),
+        root.as_str(),
+        app.as_str(),
+        "http2_fixture",
+        program.as_str(),
+        "http2_fixture",
+        "building the http2 fixture program failed",
+        &envs,
+    )
+    if binary.len() == 0 {
+        return checker_finish_counted(&checker, "http2")
+    }
+    let lock_path = format("{}/carrot.lock", app)
+    checker.check(is_file(lock_path.as_str()), "carrot.lock was not written")
+    if is_file(lock_path.as_str()) {
+        let lock_text = read_text(lock_path.as_str())
+        checker.check(lock_text.contains("name = \"http\""), "carrot.lock missing `name = \"http\"`")
+        checker.check(lock_text.contains("source = \"official\""), "carrot.lock missing `source = \"official\"`")
+    }
+    checker.check(is_file(fixture_path.as_str()), "tests/http2/hpack_vectors.tsv is missing")
+    let no_envs = List<String>.new()
+    let proc = run_bin(binary.as_str(), &List<String>.from([fixture_path]), root.as_str(), &no_envs)
+    checker.check(
+        proc.code == Option.Some(0),
+        format(
+            "the http2 fixture program failed:\n{}{}",
+            strip_cr(proc.stdout.as_str()),
+            strip_cr(proc.stderr.as_str()),
+        ).as_str(),
+    )
+    let mut saw_summary = false
+    for line in text_lines(proc.stdout.as_str()).iter() {
+        if line.starts_with("cases=") {
+            saw_summary = true
+            checker.check(
+                line.ends_with("failures=0"),
+                format("http2 fixture summary reports failures: {}", line).as_str(),
+            )
+        }
+    }
+    checker.check(saw_summary, "the http2 fixture program printed no cases= summary")
+    checker_finish_counted(&checker, "http2")
+}
+
+/// Check the `quic` official package (issue #550).
+fn check_quic(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit(root.as_str())
+    let envs = packages_env(root.as_str())
+    let mut checker = Checker.new()
+
+    test_package_paren(&mut checker, carrot.as_str(), root.as_str(), "quic", &envs)
+
+    let work = temp_dir()
+    let app = format("{}/app", work.path())
+    let program = read_text(format("{}/tests/driver/src/programs/quic.txt", root).as_str())
+    let fixture_path = format("{}/tests/quic/vectors.tsv", root)
+    let binary = build_app(
+        &mut checker,
+        carrot.as_str(),
+        root.as_str(),
+        app.as_str(),
+        "quic_fixture",
+        program.as_str(),
+        "quic_fixture",
+        "building the quic fixture program failed",
+        &envs,
+    )
+    if binary.len() == 0 {
+        return checker_finish_counted(&checker, "quic")
+    }
+    let lock_path = format("{}/carrot.lock", app)
+    checker.check(is_file(lock_path.as_str()), "carrot.lock was not written")
+    if is_file(lock_path.as_str()) {
+        let lock_text = read_text(lock_path.as_str())
+        checker.check(lock_text.contains("name = \"quic\""), "carrot.lock missing `name = \"quic\"`")
+        checker.check(lock_text.contains("source = \"official\""), "carrot.lock missing `source = \"official\"`")
+    }
+    checker.check(is_file(fixture_path.as_str()), "tests/quic/vectors.tsv is missing")
+    let no_envs = List<String>.new()
+    let proc = run_bin(binary.as_str(), &List<String>.from([fixture_path]), root.as_str(), &no_envs)
+    checker.check(
+        proc.code == Option.Some(0),
+        format(
+            "the quic fixture program failed:\n{}{}",
+            strip_cr(proc.stdout.as_str()),
+            strip_cr(proc.stderr.as_str()),
+        ).as_str(),
+    )
+    let mut saw_summary = false
+    for line in text_lines(proc.stdout.as_str()).iter() {
+        if line.starts_with("cases=") {
+            saw_summary = true
+            checker.check(
+                line.ends_with("failures=0"),
+                format("quic fixture summary reports failures: {}", line).as_str(),
+            )
+        }
+    }
+    checker.check(saw_summary, "the quic fixture program printed no cases= summary")
+    checker_finish_counted(&checker, "quic")
+}
+
 fn fixture_rows(checker: &mut Checker, path: str, name: str): List<List<String>> {
     let mut rows = List<List<String>>.new()
     let all_lines = text_lines(read_text(path).as_str())

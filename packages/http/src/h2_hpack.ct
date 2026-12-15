@@ -1,0 +1,454 @@
+use quic.{huffman_decode, huffman_encode}
+
+// HPACK header compression (RFC 7541), built into `http`.
+
+use h2_errors.{H2Error}
+
+/// A decoded HTTP/2 header name-value pair.
+struct HpackHeader : Clone, Eq, Debug {
+    name: String,
+    value: String,
+}
+
+HpackHeader {
+    fn new(name: str, value: str): HpackHeader {
+        HpackHeader {
+            name: name.to_string(),
+            value: value.to_string(),
+        }
+    }
+
+    fn entry_size(&self): usize {
+        self.name.len() + self.value.len() + 32
+    }
+}
+
+priv fn static_table_get(index: usize): Option<(str, str)> {
+    match index {
+        1 => Option.Some((":authority", "")),
+        2 => Option.Some((":method", "GET")),
+        3 => Option.Some((":method", "POST")),
+        4 => Option.Some((":path", "/")),
+        5 => Option.Some((":path", "/index.html")),
+        6 => Option.Some((":scheme", "http")),
+        7 => Option.Some((":scheme", "https")),
+        8 => Option.Some((":status", "200")),
+        9 => Option.Some((":status", "204")),
+        10 => Option.Some((":status", "206")),
+        11 => Option.Some((":status", "304")),
+        12 => Option.Some((":status", "400")),
+        13 => Option.Some((":status", "404")),
+        14 => Option.Some((":status", "500")),
+        15 => Option.Some(("accept-charset", "")),
+        16 => Option.Some(("accept-encoding", "gzip, deflate")),
+        17 => Option.Some(("accept-language", "")),
+        18 => Option.Some(("accept-ranges", "")),
+        19 => Option.Some(("accept", "")),
+        20 => Option.Some(("access-control-allow-origin", "")),
+        21 => Option.Some(("age", "")),
+        22 => Option.Some(("allow", "")),
+        23 => Option.Some(("authorization", "")),
+        24 => Option.Some(("cache-control", "")),
+        25 => Option.Some(("content-disposition", "")),
+        26 => Option.Some(("content-encoding", "")),
+        27 => Option.Some(("content-language", "")),
+        28 => Option.Some(("content-length", "")),
+        29 => Option.Some(("content-location", "")),
+        30 => Option.Some(("content-range", "")),
+        31 => Option.Some(("content-type", "")),
+        32 => Option.Some(("cookie", "")),
+        33 => Option.Some(("date", "")),
+        34 => Option.Some(("etag", "")),
+        35 => Option.Some(("expect", "")),
+        36 => Option.Some(("expires", "")),
+        37 => Option.Some(("from", "")),
+        38 => Option.Some(("host", "")),
+        39 => Option.Some(("if-match", "")),
+        40 => Option.Some(("if-modified-since", "")),
+        41 => Option.Some(("if-none-match", "")),
+        42 => Option.Some(("if-range", "")),
+        43 => Option.Some(("if-unmodified-since", "")),
+        44 => Option.Some(("last-modified", "")),
+        45 => Option.Some(("link", "")),
+        46 => Option.Some(("location", "")),
+        47 => Option.Some(("max-forwards", "")),
+        48 => Option.Some(("proxy-authenticate", "")),
+        49 => Option.Some(("proxy-authorization", "")),
+        50 => Option.Some(("range", "")),
+        51 => Option.Some(("referer", "")),
+        52 => Option.Some(("refresh", "")),
+        53 => Option.Some(("retry-after", "")),
+        54 => Option.Some(("server", "")),
+        55 => Option.Some(("set-cookie", "")),
+        56 => Option.Some(("strict-transport-security", "")),
+        57 => Option.Some(("transfer-encoding", "")),
+        58 => Option.Some(("user-agent", "")),
+        59 => Option.Some(("vary", "")),
+        60 => Option.Some(("via", "")),
+        61 => Option.Some(("www-authenticate", "")),
+        _ => Option.None,
+    }
+}
+
+fn hpack_encode_int(out: &mut List<u8>, value: usize, prefix_bits: u8, prefix_mask: u8) {
+    let max_prefix: usize = ((1 as usize) << (prefix_bits as usize)) - 1
+    if value < max_prefix {
+        out.push(prefix_mask | (value as u8))
+        return
+    }
+    out.push(prefix_mask | (max_prefix as u8))
+    let mut rem = value - max_prefix
+    while rem >= 128 {
+        out.push(((rem % 128) + 128) as u8)
+        rem = rem / 128
+    }
+    out.push(rem as u8)
+}
+
+fn hpack_decode_int(data: [u8], pos: usize, prefix_bits: u8): Result<(usize, usize), H2Error> {
+    if pos >= data.len() {
+        return Result.Err(H2Error.Hpack("truncated integer".to_string()))
+    }
+    let max_prefix: usize = ((1 as usize) << (prefix_bits as usize)) - 1
+    let first = (data[pos] as usize) & max_prefix
+    let mut idx = pos + 1
+    if first < max_prefix {
+        return Result.Ok((first, idx))
+    }
+    let mut value = first
+    let mut shift: usize = 0
+    while true {
+        if idx >= data.len() {
+            return Result.Err(H2Error.Hpack("truncated multi-byte integer".to_string()))
+        }
+        let b = data[idx] as usize
+        idx = idx + 1
+        if shift > 56 {
+            return Result.Err(H2Error.Hpack("integer overflow".to_string()))
+        }
+        value = value + ((b & 0x7f) << shift)
+        if (b & 0x80) == 0 {
+            return Result.Ok((value, idx))
+        }
+        shift = shift + 7
+    }
+    Result.Err(H2Error.Hpack("unreachable".to_string()))
+}
+
+priv fn encode_string(out: &mut List<u8>, s: str, use_huffman: bool) {
+    let raw = s.as_bytes()
+    if use_huffman {
+        let encoded = huffman_encode(raw)
+        if encoded.len() < raw.len() {
+            hpack_encode_int(out, encoded.len(), 7, 0x80)
+            let mut i: usize = 0
+            while i < encoded.len() {
+                out.push(encoded[i])
+                i = i + 1
+            }
+            return
+        }
+    }
+    hpack_encode_int(out, raw.len(), 7, 0x00)
+    let mut i: usize = 0
+    while i < raw.len() {
+        out.push(raw[i])
+        i = i + 1
+    }
+}
+
+priv fn decode_string(data: [u8], pos: usize): Result<(String, usize), H2Error> {
+    if pos >= data.len() {
+        return Result.Err(H2Error.Hpack("truncated string".to_string()))
+    }
+    let huffman = (data[pos] & 0x80) != 0
+    let (len, start) = hpack_decode_int(data, pos, 7)?
+    if start + len > data.len() {
+        return Result.Err(H2Error.Hpack("truncated string payload".to_string()))
+    }
+    let slice = data[start..(start + len)]
+    let bytes = if huffman {
+        match huffman_decode(slice) {
+            Result.Ok(b) => b,
+            Result.Err(e) => { return Result.Err(H2Error.Hpack("huffman decode failed: {e}")) }
+        }
+    } else {
+        let mut raw = List<u8>.new()
+        let mut i: usize = 0
+        while i < slice.len() {
+            raw.push(slice[i])
+            i = i + 1
+        }
+        raw
+    }
+    match String.from_utf8(bytes) {
+        Result.Ok(s) => Result.Ok((s, start + len)),
+        Result.Err(_) => Result.Err(H2Error.Hpack("invalid UTF-8 in header string".to_string())),
+    }
+}
+
+priv struct DynamicTable : Clone {
+    entries: List<HpackHeader>,
+    size: usize,
+    max_size: usize,
+}
+
+DynamicTable {
+    priv fn new(max_size: usize): DynamicTable {
+        DynamicTable {
+            entries: List<HpackHeader>.new(),
+            size: 0,
+            max_size: max_size,
+        }
+    }
+
+    priv fn evict_to_fit(&mut self, limit: usize) {
+        while self.size > limit && self.entries.len() > 0 {
+            let last_idx = self.entries.len() - 1
+            let entry_sz = self.entries[last_idx].entry_size()
+            let _ = self.entries.pop()
+            self.size = self.size - entry_sz
+        }
+    }
+
+    priv fn set_max_size(&mut self, new_max: usize) {
+        self.max_size = new_max
+        self.evict_to_fit(new_max)
+    }
+
+    priv fn insert(&mut self, header: HpackHeader) {
+        let sz = header.entry_size()
+        if sz > self.max_size {
+            self.entries.clear()
+            self.size = 0
+            return
+        }
+        let limit = self.max_size - sz
+        self.evict_to_fit(limit)
+        let mut next = List<HpackHeader>.new()
+        next.push(header)
+        let mut i: usize = 0
+        while i < self.entries.len() {
+            next.push(self.entries[i].clone())
+            i = i + 1
+        }
+        self.entries = next
+        self.size = self.size + sz
+    }
+
+    priv fn get(&self, dyn_idx: usize): Option<HpackHeader> {
+        if dyn_idx < self.entries.len() {
+            Option.Some(self.entries[dyn_idx].clone())
+        } else {
+            Option.None
+        }
+    }
+}
+
+struct HpackEncoder {
+    priv table: DynamicTable,
+    use_huffman: bool,
+    pending_size_update: Option<usize>,
+}
+
+HpackEncoder {
+    fn new(max_table_size: usize): HpackEncoder {
+        HpackEncoder {
+            table: DynamicTable.new(max_table_size),
+            use_huffman: true,
+            pending_size_update: Option.None,
+        }
+    }
+
+    fn set_max_table_size(&mut self, new_max: usize) {
+        self.table.set_max_size(new_max)
+        self.pending_size_update = Option.Some(new_max)
+    }
+
+    fn dynamic_table_size(&self): usize {
+        self.table.size
+    }
+
+    priv fn find_match(&self, name: str, value: str): (usize, bool) {
+        let mut name_match: usize = 0
+        let mut i: usize = 1
+        while i <= 61 {
+            match static_table_get(i) {
+                Option.Some((sn, sv)) => {
+                    if sn == name {
+                        if sv == value {
+                            return (i, true)
+                        }
+                        if name_match == 0 {
+                            name_match = i
+                        }
+                    }
+                }
+                Option.None => {}
+            }
+            i = i + 1
+        }
+        let mut d: usize = 0
+        while d < self.table.entries.len() {
+            let e = &self.table.entries[d]
+            if e.name.as_str() == name {
+                if e.value.as_str() == value {
+                    return (62 + d, true)
+                }
+                if name_match == 0 {
+                    name_match = 62 + d
+                }
+            }
+            d = d + 1
+        }
+        (name_match, false)
+    }
+
+    fn encode(&mut self, headers: [HpackHeader]): List<u8> {
+        let mut out = List<u8>.new()
+        match self.pending_size_update {
+            Option.Some(sz) => {
+                hpack_encode_int(&mut out, sz, 5, 0x20)
+                self.pending_size_update = Option.None
+            }
+            Option.None => {}
+        }
+        let mut i: usize = 0
+        while i < headers.len() {
+            let h = &headers[i]
+            let (idx, exact) = self.find_match(h.name.as_str(), h.value.as_str())
+            if exact {
+                hpack_encode_int(&mut out, idx, 7, 0x80)
+            } else {
+                if idx > 0 {
+                    hpack_encode_int(&mut out, idx, 6, 0x40)
+                } else {
+                    out.push(0x40)
+                    encode_string(&mut out, h.name.as_str(), self.use_huffman)
+                }
+                encode_string(&mut out, h.value.as_str(), self.use_huffman)
+                self.table.insert((*h).clone())
+            }
+            i = i + 1
+        }
+        out
+    }
+}
+
+struct HpackDecoder {
+    priv table: DynamicTable,
+    max_allowed_table_size: usize,
+    max_header_list_size: usize,
+}
+
+HpackDecoder {
+    fn new(max_table_size: usize): HpackDecoder {
+        HpackDecoder {
+            table: DynamicTable.new(max_table_size),
+            max_allowed_table_size: max_table_size,
+            max_header_list_size: 65536,
+        }
+    }
+
+    fn set_max_table_size(&mut self, new_max: usize) {
+        self.max_allowed_table_size = new_max
+        self.table.set_max_size(new_max)
+    }
+
+    fn set_max_header_list_size(&mut self, limit: usize) {
+        self.max_header_list_size = limit
+    }
+
+    fn dynamic_table_size(&self): usize {
+        self.table.size
+    }
+
+    priv fn lookup(&self, index: usize): Result<HpackHeader, H2Error> {
+        if index == 0 {
+            return Result.Err(H2Error.Hpack("index 0 is invalid".to_string()))
+        }
+        if index <= 61 {
+            match static_table_get(index) {
+                Option.Some((n, v)) => Result.Ok(HpackHeader.new(n, v)),
+                Option.None => Result.Err(H2Error.Hpack("invalid static index".to_string())),
+            }
+        } else {
+            match self.table.get(index - 62) {
+                Option.Some(h) => Result.Ok(h),
+                Option.None => Result.Err(H2Error.Hpack("dynamic table index out of range".to_string())),
+            }
+        }
+    }
+
+    fn decode(&mut self, block: [u8]): Result<List<HpackHeader>, H2Error> {
+        let mut out = List<HpackHeader>.new()
+        let mut pos: usize = 0
+        let mut total_size: usize = 0
+        let mut seen_header = false
+
+        while pos < block.len() {
+            let b = block[pos]
+            if (b & 0x80) != 0 {
+                seen_header = true
+                let (idx, next) = hpack_decode_int(block, pos, 7)?
+                pos = next
+                let h = self.lookup(idx)?
+                total_size = total_size + h.entry_size()
+                if total_size > self.max_header_list_size {
+                    return Result.Err(H2Error.FloodLimit("decoded header list size exceeded".to_string()))
+                }
+                out.push(h)
+            } else if (b & 0x40) != 0 {
+                seen_header = true
+                let (idx, next) = hpack_decode_int(block, pos, 6)?
+                pos = next
+                let name = if idx > 0 {
+                    self.lookup(idx)?.name
+                } else {
+                    let (n, nnext) = decode_string(block, pos)?
+                    pos = nnext
+                    n
+                }
+                let (value, vnext) = decode_string(block, pos)?
+                pos = vnext
+                let h = HpackHeader { name: name, value: value }
+                total_size = total_size + h.entry_size()
+                if total_size > self.max_header_list_size {
+                    return Result.Err(H2Error.FloodLimit("decoded header list size exceeded".to_string()))
+                }
+                self.table.insert(h.clone())
+                out.push(h)
+            } else if (b & 0x20) != 0 {
+                if seen_header {
+                    return Result.Err(H2Error.Hpack("dynamic table size update after header field".to_string()))
+                }
+                let (new_max, next) = hpack_decode_int(block, pos, 5)?
+                pos = next
+                if new_max > self.max_allowed_table_size {
+                    return Result.Err(H2Error.Hpack("dynamic table size exceeds protocol maximum".to_string()))
+                }
+                self.table.set_max_size(new_max)
+            } else {
+                seen_header = true
+                let (idx, next) = hpack_decode_int(block, pos, 4)?
+                pos = next
+                let name = if idx > 0 {
+                    self.lookup(idx)?.name
+                } else {
+                    let (n, nnext) = decode_string(block, pos)?
+                    pos = nnext
+                    n
+                }
+                let (value, vnext) = decode_string(block, pos)?
+                pos = vnext
+                let h = HpackHeader { name: name, value: value }
+                total_size = total_size + h.entry_size()
+                if total_size > self.max_header_list_size {
+                    return Result.Err(H2Error.FloodLimit("decoded header list size exceeded".to_string()))
+                }
+                out.push(h)
+            }
+        }
+        Result.Ok(out)
+    }
+}

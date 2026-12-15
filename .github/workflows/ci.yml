@@ -519,6 +519,12 @@ jobs:
       - name: Check the checksum package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_checksum
+      - name: Check http2 package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_http2
+      - name: Check quic package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_quic
       # The `bignum` official package (issue #568): BigUint/BigInt, Rational, Decimal, and BigDecimal against ~5,000 known answers.
       - name: Check the bignum package
         if: matrix.part == 'tools-pkg'
@@ -1183,6 +1189,12 @@ jobs:
       - name: Check the checksum package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_checksum
+      - name: Check http2 package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_http2
+      - name: Check quic package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_quic
       # The `bignum` official package (issue #568): BigUint/BigInt, Rational, Decimal, and BigDecimal against ~5,000 known answers.
       - name: Check the bignum package
         if: matrix.part == 'tools-pkg'
@@ -1914,6 +1926,12 @@ jobs:
       - name: Check the checksum package
         if: matrix.part == 'tools-pkg'
         run: target/carrot_test_driver check_checksum
+      - name: Check http2 package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_http2
+      - name: Check quic package
+        if: matrix.part == 'tools-pkg'
+        run: target/carrot_test_driver check_quic
       # The `bignum` official package (issue #568): BigUint/BigInt, Rational, Decimal, and BigDecimal against ~5,000 known answers.
       - name: Check the bignum package
         if: matrix.part == 'tools-pkg'

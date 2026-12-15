@@ -1,0 +1,360 @@
+// QPACK header compression for HTTP/3 (RFC 9204).
+
+use errors.{QuicError}
+use huffman.{huffman_decode, huffman_encode}
+
+/// A QPACK header field name-value pair.
+struct QpackHeader : Clone, Eq, Debug {
+    name: String,
+    value: String,
+}
+
+QpackHeader {
+    fn new(name: str, value: str): QpackHeader {
+        QpackHeader {
+            name: name.to_string(),
+            value: value.to_string(),
+        }
+    }
+}
+
+/// RFC 9204 Appendix A static table (0-based index 0..=98).
+priv fn qpack_static_get(index: usize): Option<(str, str)> {
+    match index {
+        0 => Option.Some((":authority", "")),
+        1 => Option.Some((":path", "/")),
+        2 => Option.Some(("age", "0")),
+        3 => Option.Some(("content-disposition", "")),
+        4 => Option.Some(("content-length", "0")),
+        5 => Option.Some(("cookie", "")),
+        6 => Option.Some(("date", "")),
+        7 => Option.Some(("etag", "")),
+        8 => Option.Some(("if-modified-since", "")),
+        9 => Option.Some(("if-none-match", "")),
+        10 => Option.Some(("last-modified", "")),
+        11 => Option.Some(("link", "")),
+        12 => Option.Some(("location", "")),
+        13 => Option.Some(("referer", "")),
+        14 => Option.Some(("set-cookie", "")),
+        15 => Option.Some((":method", "CONNECT")),
+        16 => Option.Some((":method", "DELETE")),
+        17 => Option.Some((":method", "GET")),
+        18 => Option.Some((":method", "HEAD")),
+        19 => Option.Some((":method", "OPTIONS")),
+        20 => Option.Some((":method", "POST")),
+        21 => Option.Some((":method", "PUT")),
+        22 => Option.Some((":scheme", "http")),
+        23 => Option.Some((":scheme", "https")),
+        24 => Option.Some((":status", "103")),
+        25 => Option.Some((":status", "200")),
+        26 => Option.Some((":status", "304")),
+        27 => Option.Some((":status", "404")),
+        28 => Option.Some((":status", "503")),
+        29 => Option.Some(("accept", "*/*")),
+        30 => Option.Some(("accept", "application/dns-message")),
+        31 => Option.Some(("accept-encoding", "gzip, deflate, br")),
+        32 => Option.Some(("accept-ranges", "bytes")),
+        33 => Option.Some(("access-control-allow-headers", "cache-control")),
+        34 => Option.Some(("access-control-allow-headers", "content-type")),
+        35 => Option.Some(("access-control-allow-origin", "*")),
+        36 => Option.Some(("cache-control", "max-age=0")),
+        37 => Option.Some(("cache-control", "max-age=2592000")),
+        38 => Option.Some(("cache-control", "max-age=604800")),
+        39 => Option.Some(("cache-control", "no-cache")),
+        40 => Option.Some(("cache-control", "no-store")),
+        41 => Option.Some(("cache-control", "public, max-age=31536000")),
+        42 => Option.Some(("content-encoding", "br")),
+        43 => Option.Some(("content-encoding", "gzip")),
+        44 => Option.Some(("content-type", "application/dns-message")),
+        45 => Option.Some(("content-type", "application/javascript")),
+        46 => Option.Some(("content-type", "application/json")),
+        47 => Option.Some(("content-type", "application/x-www-form-urlencoded")),
+        48 => Option.Some(("content-type", "image/gif")),
+        49 => Option.Some(("content-type", "image/jpeg")),
+        50 => Option.Some(("content-type", "image/png")),
+        51 => Option.Some(("content-type", "text/css")),
+        52 => Option.Some(("content-type", "text/html; charset=utf-8")),
+        53 => Option.Some(("content-type", "text/plain")),
+        54 => Option.Some(("content-type", "text/plain;charset=utf-8")),
+        55 => Option.Some(("range", "bytes=0-")),
+        56 => Option.Some(("strict-transport-security", "max-age=31536000")),
+        57 => Option.Some(("strict-transport-security", "max-age=31536000; includesubdomains")),
+        58 => Option.Some(("strict-transport-security", "max-age=31536000; includesubdomains; preload")),
+        59 => Option.Some(("vary", "accept-encoding")),
+        60 => Option.Some(("vary", "origin")),
+        61 => Option.Some(("x-content-type-options", "nosniff")),
+        62 => Option.Some(("x-xss-protection", "1; mode=block")),
+        63 => Option.Some((":status", "100")),
+        64 => Option.Some((":status", "204")),
+        65 => Option.Some((":status", "206")),
+        66 => Option.Some((":status", "302")),
+        67 => Option.Some((":status", "400")),
+        68 => Option.Some((":status", "403")),
+        69 => Option.Some((":status", "421")),
+        70 => Option.Some((":status", "425")),
+        71 => Option.Some((":status", "500")),
+        72 => Option.Some(("accept-language", "")),
+        73 => Option.Some(("access-control-allow-credentials", "FALSE")),
+        74 => Option.Some(("access-control-allow-credentials", "TRUE")),
+        75 => Option.Some(("access-control-allow-headers", "*")),
+        76 => Option.Some(("access-control-allow-methods", "get")),
+        77 => Option.Some(("access-control-allow-methods", "get, post, options")),
+        78 => Option.Some(("access-control-allow-methods", "options")),
+        79 => Option.Some(("access-control-expose-headers", "content-length")),
+        80 => Option.Some(("access-control-request-headers", "content-type")),
+        81 => Option.Some(("access-control-request-method", "get")),
+        82 => Option.Some(("access-control-request-method", "post")),
+        83 => Option.Some(("alt-svc", "clear")),
+        84 => Option.Some(("authorization", "")),
+        85 => Option.Some(("content-security-policy", "script-src 'none'; object-src 'none'; base-uri 'none'")),
+        86 => Option.Some(("early-data", "1")),
+        87 => Option.Some(("expect-ct", "")),
+        88 => Option.Some(("forwarded", "")),
+        89 => Option.Some(("if-range", "")),
+        90 => Option.Some(("origin", "")),
+        91 => Option.Some(("purpose", "prefetch")),
+        92 => Option.Some(("server", "")),
+        93 => Option.Some(("timing-allow-origin", "*")),
+        94 => Option.Some(("upgrade-insecure-requests", "1")),
+        95 => Option.Some(("user-agent", "")),
+        96 => Option.Some(("x-forwarded-for", "")),
+        97 => Option.Some(("x-frame-options", "deny")),
+        98 => Option.Some(("x-frame-options", "sameorigin")),
+        _ => Option.None,
+    }
+}
+
+priv fn encode_prefixed_int(out: &mut List<u8>, value: usize, prefix_bits: u8, prefix_mask: u8) {
+    let max_prefix: usize = ((1 as usize) << (prefix_bits as usize)) - 1
+    if value < max_prefix {
+        out.push(prefix_mask | (value as u8))
+        return
+    }
+    out.push(prefix_mask | (max_prefix as u8))
+    let mut rem = value - max_prefix
+    while rem >= 128 {
+        out.push(((rem % 128) + 128) as u8)
+        rem = rem / 128
+    }
+    out.push(rem as u8)
+}
+
+priv fn decode_prefixed_int(data: [u8], pos: usize, prefix_bits: u8): Result<(usize, usize), QuicError> {
+    if pos >= data.len() {
+        return Result.Err(QuicError.Qpack("truncated integer".to_string()))
+    }
+    let max_prefix: usize = ((1 as usize) << (prefix_bits as usize)) - 1
+    let first = (data[pos] as usize) & max_prefix
+    let mut idx = pos + 1
+    if first < max_prefix {
+        return Result.Ok((first, idx))
+    }
+    let mut value = first
+    let mut shift: usize = 0
+    while true {
+        if idx >= data.len() {
+            return Result.Err(QuicError.Qpack("truncated multi-byte integer".to_string()))
+        }
+        let b = data[idx] as usize
+        idx = idx + 1
+        value = value + ((b & 0x7f) << shift)
+        if (b & 0x80) == 0 {
+            return Result.Ok((value, idx))
+        }
+        shift = shift + 7
+    }
+    Result.Err(QuicError.Qpack("unreachable".to_string()))
+}
+
+priv fn encode_str(out: &mut List<u8>, s: str, prefix_bits: u8, huff_bit: u8, base_mask: u8, use_huffman: bool) {
+    let raw = s.as_bytes()
+    if use_huffman {
+        let enc = huffman_encode(raw)
+        if enc.len() < raw.len() {
+            encode_prefixed_int(out, enc.len(), prefix_bits, base_mask | huff_bit)
+            let mut i: usize = 0
+            while i < enc.len() {
+                out.push(enc[i])
+                i = i + 1
+            }
+            return
+        }
+    }
+    encode_prefixed_int(out, raw.len(), prefix_bits, base_mask)
+    let mut i: usize = 0
+    while i < raw.len() {
+        out.push(raw[i])
+        i = i + 1
+    }
+}
+
+priv fn decode_str(data: [u8], pos: usize, prefix_bits: u8, huff_bit: u8): Result<(String, usize), QuicError> {
+    if pos >= data.len() {
+        return Result.Err(QuicError.Qpack("truncated string".to_string()))
+    }
+    let huff = (data[pos] & huff_bit) != 0
+    let (len, start) = decode_prefixed_int(data, pos, prefix_bits)?
+    if start + len > data.len() {
+        return Result.Err(QuicError.Qpack("truncated string payload".to_string()))
+    }
+    let slice = data[start..(start + len)]
+    let bytes = if huff {
+        match huffman_decode(slice) {
+            Result.Ok(b) => b,
+            Result.Err(e) => { return Result.Err(QuicError.Qpack("huffman decode failed: {e}")) }
+        }
+    } else {
+        let mut raw = List<u8>.new()
+        let mut i: usize = 0
+        while i < slice.len() {
+            raw.push(slice[i])
+            i = i + 1
+        }
+        raw
+    }
+    match String.from_utf8(bytes) {
+        Result.Ok(s) => Result.Ok((s, start + len)),
+        Result.Err(_) => Result.Err(QuicError.Qpack("invalid UTF-8 in QPACK string".to_string())),
+    }
+}
+
+/// QPACK encoder (RFC 9204). Uses static table + literal/Huffman representations (zero-blocking by default).
+struct QpackEncoder {
+    use_huffman: bool,
+}
+
+QpackEncoder {
+    fn new(): QpackEncoder {
+        QpackEncoder { use_huffman: true }
+    }
+
+    priv fn find_static(name: str, value: str): (Option<usize>, bool) {
+        let mut name_idx: Option<usize> = Option.None
+        let mut i: usize = 0
+        while i < 99 {
+            match qpack_static_get(i) {
+                Option.Some((sn, sv)) => {
+                    if sn == name {
+                        if sv == value {
+                            return (Option.Some(i), true)
+                        }
+                        if name_idx.is_none() {
+                            name_idx = Option.Some(i)
+                        }
+                    }
+                }
+                Option.None => {}
+            }
+            i = i + 1
+        }
+        (name_idx, false)
+    }
+
+    /// Encodes a QPACK field section (RFC 9204 Section 4.5).
+    fn encode(&self, headers: [QpackHeader]): List<u8> {
+        let mut out = List<u8>.new()
+        // Encoded Field Section Prefix: Required Insert Count = 0, Delta Base = 0
+        out.push(0x00)
+        out.push(0x00)
+        let mut i: usize = 0
+        while i < headers.len() {
+            let h = &headers[i]
+            let (idx_opt, exact) = QpackEncoder.find_static(h.name.as_str(), h.value.as_str())
+            if exact {
+                match idx_opt {
+                    Option.Some(idx) => {
+                        // Indexed Field Line, static table (T=1): 11xxxxxx (6-bit prefix)
+                        encode_prefixed_int(&mut out, idx, 6, 0xc0)
+                    }
+                    Option.None => {}
+                }
+            } else {
+                match idx_opt {
+                    Option.Some(idx) => {
+                        // Literal Field Line with Name Reference, static (T=1, N=0): 0101xxxx (4-bit prefix)
+                        encode_prefixed_int(&mut out, idx, 4, 0x50)
+                        encode_str(&mut out, h.value.as_str(), 7, 0x80, 0x00, self.use_huffman)
+                    }
+                    Option.None => {
+                        // Literal Field Line with Literal Name (N=0): 001Hxxxx (3-bit name prefix)
+                        encode_str(&mut out, h.name.as_str(), 3, 0x08, 0x20, self.use_huffman)
+                        encode_str(&mut out, h.value.as_str(), 7, 0x80, 0x00, self.use_huffman)
+                    }
+                }
+            }
+            i = i + 1
+        }
+        out
+    }
+}
+
+/// QPACK decoder (RFC 9204).
+struct QpackDecoder {
+    dynamic_table: List<QpackHeader>,
+}
+
+QpackDecoder {
+    fn new(): QpackDecoder {
+        QpackDecoder {
+            dynamic_table: List<QpackHeader>.new(),
+        }
+    }
+
+    fn decode(&self, block: [u8]): Result<List<QpackHeader>, QuicError> {
+        if block.len() < 2 {
+            return Result.Err(QuicError.Qpack("QPACK field section missing prefix".to_string()))
+        }
+        let (_, p1) = decode_prefixed_int(block, 0, 8)?
+        let (_, mut pos) = decode_prefixed_int(block, p1, 7)?
+
+        let mut out = List<QpackHeader>.new()
+        while pos < block.len() {
+            let b = block[pos]
+            if (b & 0x80) != 0 {
+                // Indexed Field Line: 1Txxxxxx
+                let is_static = (b & 0x40) != 0
+                let (idx, next) = decode_prefixed_int(block, pos, 6)?
+                pos = next
+                if is_static {
+                    match qpack_static_get(idx) {
+                        Option.Some((n, v)) => out.push(QpackHeader.new(n, v)),
+                        Option.None => { return Result.Err(QuicError.Qpack("invalid QPACK static index".to_string())) }
+                    }
+                } else if idx < self.dynamic_table.len() {
+                    out.push(self.dynamic_table[idx].clone())
+                } else {
+                    return Result.Err(QuicError.Qpack("invalid QPACK dynamic index".to_string()))
+                }
+            } else if (b & 0x40) != 0 {
+                // Literal Field Line with Name Reference: 01NTxxxx
+                let is_static = (b & 0x10) != 0
+                let (idx, next) = decode_prefixed_int(block, pos, 4)?
+                pos = next
+                let name = if is_static {
+                    match qpack_static_get(idx) {
+                        Option.Some((n, _)) => n.to_string(),
+                        Option.None => {
+                            return Result.Err(QuicError.Qpack("invalid QPACK static name index".to_string()))
+                        }
+                    }
+                } else if idx < self.dynamic_table.len() {
+                    self.dynamic_table[idx].name.clone()
+                } else {
+                    return Result.Err(QuicError.Qpack("invalid QPACK dynamic name index".to_string()))
+                }
+                let (val, vnext) = decode_str(block, pos, 7, 0x80)?
+                pos = vnext
+                out.push(QpackHeader { name: name, value: val })
+            } else if (b & 0x20) != 0 {
+                // Literal Field Line with Literal Name: 001NHxxx
+                let (name, nnext) = decode_str(block, pos, 3, 0x08)?
+                let (val, vnext) = decode_str(block, nnext, 7, 0x80)?
+                pos = vnext
+                out.push(QpackHeader { name: name, value: val })
+            } else {
+                return Result.Err(QuicError.Qpack("unsupported post-base QPACK field line".to_string()))
+            }
+        }
+        Result.Ok(out)
+    }
+}

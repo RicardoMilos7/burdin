@@ -1,0 +1,87 @@
+// HTTP/2 error codes (RFC 9113 Section 7) and error values, built into `http`.
+
+/// RFC 9113 Section 7 error codes.
+enum H2ErrorCode : Copy, Clone, Eq, Debug {
+    NoError,
+    ProtocolError,
+    InternalError,
+    FlowControlError,
+    SettingsTimeout,
+    StreamClosed,
+    FrameSizeError,
+    RefusedStream,
+    Cancel,
+    CompressionError,
+    ConnectError,
+    EnhanceYourCalm,
+    InadequateSecurity,
+    Http11Required,
+    Unknown(u32),
+}
+
+H2ErrorCode {
+    fn to_u32(self): u32 {
+        match self {
+            H2ErrorCode.NoError => 0x0,
+            H2ErrorCode.ProtocolError => 0x1,
+            H2ErrorCode.InternalError => 0x2,
+            H2ErrorCode.FlowControlError => 0x3,
+            H2ErrorCode.SettingsTimeout => 0x4,
+            H2ErrorCode.StreamClosed => 0x5,
+            H2ErrorCode.FrameSizeError => 0x6,
+            H2ErrorCode.RefusedStream => 0x7,
+            H2ErrorCode.Cancel => 0x8,
+            H2ErrorCode.CompressionError => 0x9,
+            H2ErrorCode.ConnectError => 0xa,
+            H2ErrorCode.EnhanceYourCalm => 0xb,
+            H2ErrorCode.InadequateSecurity => 0xc,
+            H2ErrorCode.Http11Required => 0xd,
+            H2ErrorCode.Unknown(v) => v,
+        }
+    }
+
+    fn from_u32(code: u32): H2ErrorCode {
+        match code {
+            0x0 => H2ErrorCode.NoError,
+            0x1 => H2ErrorCode.ProtocolError,
+            0x2 => H2ErrorCode.InternalError,
+            0x3 => H2ErrorCode.FlowControlError,
+            0x4 => H2ErrorCode.SettingsTimeout,
+            0x5 => H2ErrorCode.StreamClosed,
+            0x6 => H2ErrorCode.FrameSizeError,
+            0x7 => H2ErrorCode.RefusedStream,
+            0x8 => H2ErrorCode.Cancel,
+            0x9 => H2ErrorCode.CompressionError,
+            0xa => H2ErrorCode.ConnectError,
+            0xb => H2ErrorCode.EnhanceYourCalm,
+            0xc => H2ErrorCode.InadequateSecurity,
+            0xd => H2ErrorCode.Http11Required,
+            other => H2ErrorCode.Unknown(other),
+        }
+    }
+}
+
+/// Errors produced by HTTP/2 framing, HPACK, flow control, or transport I/O.
+enum H2Error : Clone, Eq, Debug {
+    Protocol(H2ErrorCode, String),
+    Hpack(String),
+    FloodLimit(String),
+    FlowControl(String),
+    StreamError(u32, H2ErrorCode, String),
+    Io(String),
+}
+
+H2Error : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        match *self {
+            H2Error.Protocol(code, msg) => f.write_str("http2 protocol error ({code:?}): {msg}"),
+            H2Error.Hpack(msg) => f.write_str("hpack error: {msg}"),
+            H2Error.FloodLimit(msg) => f.write_str("http2 flood limit exceeded: {msg}"),
+            H2Error.FlowControl(msg) => f.write_str("http2 flow control error: {msg}"),
+            H2Error.StreamError(id, code, msg) => { f.write_str("http2 stream {id} error ({code:?}): {msg}") }
+            H2Error.Io(msg) => f.write_str("http2 io error: {msg}"),
+        }
+    }
+}
+
+H2Error : Error {}

@@ -1,0 +1,5 @@
+# RFC 7541 HPACK test vectors: kind	hex_input	expected
+huffman	f1e3c2e5f23a6ba0ab90f4ff	www.example.com
+huffman	a8eb10649cbf	no-cache
+hpack	828684410f7777772e6578616d706c652e636f6d	:method=GET;:scheme=http;:path=/;:authority=www.example.com
+hpack	828684418cf1e3c2e5f23a6ba0ab90f4ff	:method=GET;:scheme=http;:path=/;:authority=www.example.com

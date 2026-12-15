@@ -1,0 +1,7 @@
+# RFC 9000 varint & RFC 9001 Initial key derivation vectors: kind	input	expected
+varint	37	25
+varint	15293	7bbd
+varint	494878333	9d7f3e7d
+varint	151288809941952652	c2197c5eff14e88c
+initial_client_key	8394c8f03e515708	1f369613dd76d5467730efcbe3b1a22d
+initial_server_key	8394c8f03e515708	cf3a5331653c364c88f0f379b6067e37

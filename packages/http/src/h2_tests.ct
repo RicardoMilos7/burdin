@@ -1,0 +1,81 @@
+use std.encoding.{hex_decode, hex_encode}
+use std.thread
+
+use quic.{H3Request, H3Response, H3Server, huffman_decode, huffman_encode}
+
+// Built-in HTTP/2 (RFC 9113 / RFC 7541) and HTTP/3 auto-negotiation tests for `http`.
+
+use client.{Client}
+use h2.{H2Connection, HttpVersion, parse_alt_svc_h3}
+use h2_errors.{H2Error, H2ErrorCode}
+use h2_frame.{H2FloodLimits, H2Frame, H2Settings}
+use h2_hpack.{HpackDecoder, HpackEncoder, HpackHeader, hpack_decode_int, hpack_encode_int}
+use h2_stream.{H2FlowWindow, H2Stream, H2StreamState}
+
+test "http2 hpack rfc 7541 vectors" {
+    let mut b2 = List<u8>.new()
+    hpack_encode_int(&mut b2, 1337, 5, 0x00)
+    assert_eq(hex_encode(b2.as_slice()), String.from("1f9a0a"))?
+    let (v2, _) = hpack_decode_int(b2.as_slice(), 0, 5)?
+    assert_eq(v2, 1337)?
+
+    let enc_h = huffman_encode("www.example.com".as_bytes())
+    assert_eq(hex_encode(enc_h.as_slice()), String.from("f1e3c2e5f23a6ba0ab90f4ff"))?
+    assert_eq(String.from_utf8(huffman_decode(enc_h.as_slice())?)?, String.from("www.example.com"))?
+
+    let raw1 = hex_decode("828684410f7777772e6578616d706c652e636f6d")?
+    let mut dec = HpackDecoder.new(4096)
+    let hdrs1 = dec.decode(raw1.as_slice())?
+    assert_eq(hdrs1.len(), 4)?
+    assert_eq(hdrs1[3], HpackHeader.new(":authority", "www.example.com"))?
+    assert_eq(dec.dynamic_table_size(), 57)?
+
+    let mut enc = HpackEncoder.new(4096)
+    let mut dec2 = HpackDecoder.new(4096)
+    let block = enc.encode(hdrs1.as_slice())
+    assert_eq(dec2.decode(block.as_slice())?, hdrs1)?
+}
+
+test "http2 frames, flood limits, and flow control" {
+    let f = H2Frame.Settings { ack: false, entries: H2Settings.default().to_pairs() }
+    let wire = f.encode()
+    let (decoded, consumed) = H2Frame.decode(wire.as_slice(), 16384)?
+    assert_eq(consumed, wire.len())?
+    assert_eq(decoded, f)?
+
+    let mut limits = H2FloodLimits.default()
+    limits.max_rst_streams = 1
+    let mut conn = H2Connection.new_server()
+    conn.set_flood_limits(limits)
+    let _ = conn.on_frame(H2Frame.RstStream { stream_id: 1, error_code: H2ErrorCode.Cancel })?
+    match conn.on_frame(H2Frame.RstStream { stream_id: 3, error_code: H2ErrorCode.Cancel }) {
+        Result.Err(H2Error.FloodLimit(_)) => assert(true)?,
+        _ => assert(false)?,
+    }
+
+    let mut st = H2Stream.new(1, 65535)
+    st.on_send_headers(false)?
+    st.on_send_data(100, true)?
+    assert_eq(st.state, H2StreamState.HalfClosedLocal)?
+    let mut w = H2FlowWindow.new(65535)
+    w.update_send(1000)?
+    assert_eq(w.send_window, 66535)?
+}
+
+test "http client auto alt-svc and http3 integration" {
+    assert_eq(parse_alt_svc_h3("h3=\":4433\"; ma=86400", "127.0.0.1"), Option.Some(String.from("127.0.0.1:4433")))?
+
+    let mut server = H3Server.bind("127.0.0.1:0")?
+    let addr = server.local_addr()?
+    let handle = thread.spawn(|| {
+        let _ = server.serve_one(|req: &H3Request|: H3Response { H3Response.ok("via-h3:{req.path}") })
+    })
+
+    let mut client = Client.new()
+    client.version = HttpVersion.Http3
+    let mut resp = client.get("http://{addr}/auto")?
+    assert_eq(resp.status, 200)?
+    assert_eq(resp.minor, 3)?
+    assert_eq(resp.text()?, String.from("via-h3:/auto"))?
+    let _ = handle.join()
+}

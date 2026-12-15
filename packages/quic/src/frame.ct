@@ -1,0 +1,419 @@
+// QUIC v1 frame codec (RFC 9000 Section 19).
+
+use errors.{QuicError}
+use varint.{varint_decode, varint_encode}
+
+/// Additional ACK range in an ACK frame.
+struct AckRange : Copy, Clone, Eq, Debug {
+    gap: u64,
+    ack_range_length: u64,
+}
+
+/// QUIC v1 transport frames (RFC 9000 Section 19).
+enum QuicFrame : Clone, Eq, Debug {
+    Padding,
+    Ping,
+    Ack {
+        largest_acked: u64,
+        ack_delay: u64,
+        first_ack_range: u64,
+        ranges: List<AckRange>,
+    },
+    ResetStream {
+        stream_id: u64,
+        error_code: u64,
+        final_size: u64,
+    },
+    StopSending {
+        stream_id: u64,
+        error_code: u64,
+    },
+    Crypto {
+        offset: u64,
+        data: List<u8>,
+    },
+    NewToken {
+        token: List<u8>,
+    },
+    Stream {
+        stream_id: u64,
+        offset: u64,
+        fin: bool,
+        data: List<u8>,
+    },
+    MaxData(u64),
+    MaxStreamData {
+        stream_id: u64,
+        max_data: u64,
+    },
+    MaxStreams {
+        bidi: bool,
+        max_streams: u64,
+    },
+    DataBlocked(u64),
+    StreamDataBlocked {
+        stream_id: u64,
+        limit: u64,
+    },
+    StreamsBlocked {
+        bidi: bool,
+        limit: u64,
+    },
+    NewConnectionId {
+        sequence: u64,
+        retire_prior_to: u64,
+        cid: List<u8>,
+        reset_token: List<u8>,
+    },
+    RetireConnectionId(u64),
+    PathChallenge(List<u8>),
+    PathResponse(List<u8>),
+    ConnectionClose {
+        is_app: bool,
+        error_code: u64,
+        frame_type: u64,
+        reason: String,
+    },
+    HandshakeDone,
+}
+
+priv fn append_bytes(out: &mut List<u8>, src: [u8]) {
+    let mut i: usize = 0
+    while i < src.len() {
+        out.push(src[i])
+        i = i + 1
+    }
+}
+
+QuicFrame {
+    /// Encodes a QUIC frame and appends it to `out`.
+    fn encode(&self, out: &mut List<u8>): Result<(), QuicError> {
+        match *self {
+            QuicFrame.Padding => { out.push(0x00) }
+            QuicFrame.Ping => { out.push(0x01) }
+            QuicFrame.Ack { largest_acked, ack_delay, first_ack_range, ranges } => {
+                out.push(0x02)
+                varint_encode(out, largest_acked)?
+                varint_encode(out, ack_delay)?
+                varint_encode(out, ranges.len() as u64)?
+                varint_encode(out, first_ack_range)?
+                let mut i: usize = 0
+                while i < ranges.len() {
+                    varint_encode(out, ranges[i].gap)?
+                    varint_encode(out, ranges[i].ack_range_length)?
+                    i = i + 1
+                }
+            }
+            QuicFrame.ResetStream { stream_id, error_code, final_size } => {
+                out.push(0x04)
+                varint_encode(out, stream_id)?
+                varint_encode(out, error_code)?
+                varint_encode(out, final_size)?
+            }
+            QuicFrame.StopSending { stream_id, error_code } => {
+                out.push(0x05)
+                varint_encode(out, stream_id)?
+                varint_encode(out, error_code)?
+            }
+            QuicFrame.Crypto { offset, data } => {
+                out.push(0x06)
+                varint_encode(out, offset)?
+                varint_encode(out, data.len() as u64)?
+                append_bytes(out, data.as_slice())
+            }
+            QuicFrame.NewToken { token } => {
+                out.push(0x07)
+                varint_encode(out, token.len() as u64)?
+                append_bytes(out, token.as_slice())
+            }
+            QuicFrame.Stream { stream_id, offset, fin, data } => {
+                // Always include LEN (0x02), include OFF (0x04) if offset > 0, FIN (0x01) if fin.
+                let mut ftype: u8 = 0x08 | 0x02
+                if offset > 0 {
+                    ftype = ftype | 0x04
+                }
+                if fin {
+                    ftype = ftype | 0x01
+                }
+                out.push(ftype)
+                varint_encode(out, stream_id)?
+                if offset > 0 {
+                    varint_encode(out, offset)?
+                }
+                varint_encode(out, data.len() as u64)?
+                append_bytes(out, data.as_slice())
+            }
+            QuicFrame.MaxData(limit) => {
+                out.push(0x10)
+                varint_encode(out, limit)?
+            }
+            QuicFrame.MaxStreamData { stream_id, max_data } => {
+                out.push(0x11)
+                varint_encode(out, stream_id)?
+                varint_encode(out, max_data)?
+            }
+            QuicFrame.MaxStreams { bidi, max_streams } => {
+                out.push(if bidi { 0x12 } else { 0x13 })
+                varint_encode(out, max_streams)?
+            }
+            QuicFrame.DataBlocked(limit) => {
+                out.push(0x14)
+                varint_encode(out, limit)?
+            }
+            QuicFrame.StreamDataBlocked { stream_id, limit } => {
+                out.push(0x15)
+                varint_encode(out, stream_id)?
+                varint_encode(out, limit)?
+            }
+            QuicFrame.StreamsBlocked { bidi, limit } => {
+                out.push(if bidi { 0x16 } else { 0x17 })
+                varint_encode(out, limit)?
+            }
+            QuicFrame.NewConnectionId { sequence, retire_prior_to, cid, reset_token } => {
+                out.push(0x18)
+                varint_encode(out, sequence)?
+                varint_encode(out, retire_prior_to)?
+                out.push(cid.len() as u8)
+                append_bytes(out, cid.as_slice())
+                let mut i: usize = 0
+                while i < 16 {
+                    out.push(if i < reset_token.len() { reset_token[i] } else { 0 })
+                    i = i + 1
+                }
+            }
+            QuicFrame.RetireConnectionId(seq) => {
+                out.push(0x19)
+                varint_encode(out, seq)?
+            }
+            QuicFrame.PathChallenge(data) => {
+                out.push(0x1a)
+                let mut i: usize = 0
+                while i < 8 {
+                    out.push(if i < data.len() { data[i] } else { 0 })
+                    i = i + 1
+                }
+            }
+            QuicFrame.PathResponse(data) => {
+                out.push(0x1b)
+                let mut i: usize = 0
+                while i < 8 {
+                    out.push(if i < data.len() { data[i] } else { 0 })
+                    i = i + 1
+                }
+            }
+            QuicFrame.ConnectionClose { is_app, error_code, frame_type, reason } => {
+                out.push(if is_app { 0x1d } else { 0x1c })
+                varint_encode(out, error_code)?
+                if !is_app {
+                    varint_encode(out, frame_type)?
+                }
+                let raw = reason.as_bytes()
+                varint_encode(out, raw.len() as u64)?
+                append_bytes(out, raw)
+            }
+            QuicFrame.HandshakeDone => { out.push(0x1e) }
+        }
+        Result.Ok(())
+    }
+
+    /// Decodes a single QUIC frame starting at `pos` in `buf`. Returns `(frame, next_pos)`.
+    fn decode(buf: [u8], pos: usize): Result<(QuicFrame, usize), QuicError> {
+        let (ftype, mut p) = varint_decode(buf, pos)?
+        if ftype == 0x00 {
+            return Result.Ok((QuicFrame.Padding, p))
+        }
+        if ftype == 0x01 {
+            return Result.Ok((QuicFrame.Ping, p))
+        }
+        if ftype == 0x02 || ftype == 0x03 {
+            let (largest, p1) = varint_decode(buf, p)?
+            let (delay, p2) = varint_decode(buf, p1)?
+            let (count, p3) = varint_decode(buf, p2)?
+            let (first, p4) = varint_decode(buf, p3)?
+            p = p4
+            let mut ranges = List<AckRange>.new()
+            let mut i: u64 = 0
+            while i < count {
+                let (gap, pa) = varint_decode(buf, p)?
+                let (rlen, pb) = varint_decode(buf, pa)?
+                ranges.push(AckRange { gap: gap, ack_range_length: rlen })
+                p = pb
+                i = i + 1
+            }
+            if ftype == 0x03 {
+                // Skip ECN counts (3 varints)
+                let (_, e1) = varint_decode(buf, p)?
+                let (_, e2) = varint_decode(buf, e1)?
+                let (_, e3) = varint_decode(buf, e2)?
+                p = e3
+            }
+            return Result.Ok(
+                (
+                    QuicFrame.Ack {
+                        largest_acked: largest,
+                        ack_delay: delay,
+                        first_ack_range: first,
+                        ranges: ranges,
+                    },
+                    p,
+                ),
+            )
+        }
+        if ftype == 0x04 {
+            let (sid, p1) = varint_decode(buf, p)?
+            let (err, p2) = varint_decode(buf, p1)?
+            let (fsz, p3) = varint_decode(buf, p2)?
+            return Result.Ok((QuicFrame.ResetStream { stream_id: sid, error_code: err, final_size: fsz }, p3))
+        }
+        if ftype == 0x05 {
+            let (sid, p1) = varint_decode(buf, p)?
+            let (err, p2) = varint_decode(buf, p1)?
+            return Result.Ok((QuicFrame.StopSending { stream_id: sid, error_code: err }, p2))
+        }
+        if ftype == 0x06 {
+            let (off, p1) = varint_decode(buf, p)?
+            let (dlen, p2) = varint_decode(buf, p1)?
+            let end = p2 + (dlen as usize)
+            if end > buf.len() {
+                return Result.Err(QuicError.Frame("truncated CRYPTO frame".to_string()))
+            }
+            let mut data = List<u8>.new()
+            append_bytes(&mut data, buf[p2..end])
+            return Result.Ok((QuicFrame.Crypto { offset: off, data: data }, end))
+        }
+        if ftype == 0x07 {
+            let (tlen, p1) = varint_decode(buf, p)?
+            let end = p1 + (tlen as usize)
+            if end > buf.len() {
+                return Result.Err(QuicError.Frame("truncated NEW_TOKEN frame".to_string()))
+            }
+            let mut tok = List<u8>.new()
+            append_bytes(&mut tok, buf[p1..end])
+            return Result.Ok((QuicFrame.NewToken { token: tok }, end))
+        }
+        if ftype >= 0x08 && ftype <= 0x0f {
+            let has_off = (ftype & 0x04) != 0
+            let has_len = (ftype & 0x02) != 0
+            let fin = (ftype & 0x01) != 0
+            let (sid, p1) = varint_decode(buf, p)?
+            p = p1
+            let off = if has_off {
+                let (o, po) = varint_decode(buf, p)?
+                p = po
+                o
+            } else {
+                0
+            }
+            let end = if has_len {
+                let (dlen, pl) = varint_decode(buf, p)?
+                p = pl
+                p + (dlen as usize)
+            } else {
+                buf.len()
+            }
+            if end > buf.len() {
+                return Result.Err(QuicError.Frame("truncated STREAM frame".to_string()))
+            }
+            let mut data = List<u8>.new()
+            append_bytes(&mut data, buf[p..end])
+            return Result.Ok((QuicFrame.Stream { stream_id: sid, offset: off, fin: fin, data: data }, end))
+        }
+        if ftype == 0x10 {
+            let (lim, p1) = varint_decode(buf, p)?
+            return Result.Ok((QuicFrame.MaxData(lim), p1))
+        }
+        if ftype == 0x11 {
+            let (sid, p1) = varint_decode(buf, p)?
+            let (lim, p2) = varint_decode(buf, p1)?
+            return Result.Ok((QuicFrame.MaxStreamData { stream_id: sid, max_data: lim }, p2))
+        }
+        if ftype == 0x12 || ftype == 0x13 {
+            let (lim, p1) = varint_decode(buf, p)?
+            return Result.Ok((QuicFrame.MaxStreams { bidi: ftype == 0x12, max_streams: lim }, p1))
+        }
+        if ftype == 0x14 {
+            let (lim, p1) = varint_decode(buf, p)?
+            return Result.Ok((QuicFrame.DataBlocked(lim), p1))
+        }
+        if ftype == 0x15 {
+            let (sid, p1) = varint_decode(buf, p)?
+            let (lim, p2) = varint_decode(buf, p1)?
+            return Result.Ok((QuicFrame.StreamDataBlocked { stream_id: sid, limit: lim }, p2))
+        }
+        if ftype == 0x16 || ftype == 0x17 {
+            let (lim, p1) = varint_decode(buf, p)?
+            return Result.Ok((QuicFrame.StreamsBlocked { bidi: ftype == 0x16, limit: lim }, p1))
+        }
+        if ftype == 0x18 {
+            let (seq, p1) = varint_decode(buf, p)?
+            let (ret, p2) = varint_decode(buf, p1)?
+            if p2 >= buf.len() {
+                return Result.Err(QuicError.Frame("truncated NEW_CONNECTION_ID".to_string()))
+            }
+            let clen = buf[p2] as usize
+            let p3 = p2 + 1
+            if p3 + clen + 16 > buf.len() {
+                return Result.Err(QuicError.Frame("truncated NEW_CONNECTION_ID payload".to_string()))
+            }
+            let mut cid = List<u8>.new()
+            append_bytes(&mut cid, buf[p3..(p3 + clen)])
+            let mut token = List<u8>.new()
+            append_bytes(&mut token, buf[(p3 + clen)..(p3 + clen + 16)])
+            return Result.Ok(
+                (
+                    QuicFrame.NewConnectionId {
+                        sequence: seq,
+                        retire_prior_to: ret,
+                        cid: cid,
+                        reset_token: token,
+                    },
+                    p3 + clen + 16,
+                ),
+            )
+        }
+        if ftype == 0x19 {
+            let (seq, p1) = varint_decode(buf, p)?
+            return Result.Ok((QuicFrame.RetireConnectionId(seq), p1))
+        }
+        if ftype == 0x1a || ftype == 0x1b {
+            if p + 8 > buf.len() {
+                return Result.Err(QuicError.Frame("truncated PATH frame".to_string()))
+            }
+            let mut data = List<u8>.new()
+            append_bytes(&mut data, buf[p..(p + 8)])
+            let f = if ftype == 0x1a { QuicFrame.PathChallenge(data) } else { QuicFrame.PathResponse(data) }
+            return Result.Ok((f, p + 8))
+        }
+        if ftype == 0x1c || ftype == 0x1d {
+            let is_app = ftype == 0x1d
+            let (err, p1) = varint_decode(buf, p)?
+            let (ft, p2) = if !is_app { varint_decode(buf, p1)? } else { (0 as u64, p1) }
+            let (rlen, p3) = varint_decode(buf, p2)?
+            let end = p3 + (rlen as usize)
+            if end > buf.len() {
+                return Result.Err(QuicError.Frame("truncated CONNECTION_CLOSE reason".to_string()))
+            }
+            let mut rbytes = List<u8>.new()
+            append_bytes(&mut rbytes, buf[p3..end])
+            let reason = match String.from_utf8(rbytes) {
+                Result.Ok(s) => s,
+                Result.Err(_) => "".to_string(),
+            }
+            return Result.Ok(
+                (
+                    QuicFrame.ConnectionClose {
+                        is_app: is_app,
+                        error_code: err,
+                        frame_type: ft,
+                        reason: reason,
+                    },
+                    end,
+                ),
+            )
+        }
+        if ftype == 0x1e {
+            return Result.Ok((QuicFrame.HandshakeDone, p))
+        }
+        Result.Err(QuicError.Frame("unknown QUIC frame type {ftype}"))
+    }
+}

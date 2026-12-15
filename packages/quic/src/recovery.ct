@@ -1,0 +1,181 @@
+// QUIC loss detection and NewReno congestion control (RFC 9002).
+
+/// Metadata tracked for an in-flight QUIC packet.
+struct SentPacket : Copy, Clone, Eq, Debug {
+    packet_number: u64,
+    sent_time_ms: u64,
+    sent_bytes: usize,
+    ack_eliciting: bool,
+}
+
+/// RFC 9002 loss detection and RTT estimator.
+struct LossDetector {
+    smoothed_rtt_ms: u64,
+    rttvar_ms: u64,
+    min_rtt_ms: u64,
+    has_rtt_sample: bool,
+    max_ack_delay_ms: u64,
+    largest_acked: u64,
+    in_flight: List<SentPacket>,
+    pto_count: u32,
+}
+
+LossDetector {
+    fn new(): LossDetector {
+        // RFC 9002 Section 6.2.2: kInitialRtt = 333ms
+        LossDetector {
+            smoothed_rtt_ms: 333,
+            rttvar_ms: 166,
+            min_rtt_ms: 333,
+            has_rtt_sample: false,
+            max_ack_delay_ms: 25,
+            largest_acked: 0,
+            in_flight: List<SentPacket>.new(),
+            pto_count: 0,
+        }
+    }
+
+    fn on_packet_sent(&mut self, pkt: SentPacket) {
+        self.in_flight.push(pkt)
+    }
+
+    /// Updates RTT statistics per RFC 9002 Section 5.3.
+    fn update_rtt(&mut self, latest_rtt_ms: u64, ack_delay_ms: u64) {
+        if !self.has_rtt_sample {
+            self.min_rtt_ms = latest_rtt_ms
+            self.smoothed_rtt_ms = latest_rtt_ms
+            self.rttvar_ms = latest_rtt_ms / 2
+            self.has_rtt_sample = true
+            return
+        }
+        if latest_rtt_ms < self.min_rtt_ms {
+            self.min_rtt_ms = latest_rtt_ms
+        }
+        let clamped_delay = if ack_delay_ms < self.max_ack_delay_ms { ack_delay_ms } else { self.max_ack_delay_ms }
+        let adjusted_rtt = if latest_rtt_ms >= self.min_rtt_ms + clamped_delay {
+            latest_rtt_ms - clamped_delay
+        } else {
+            latest_rtt_ms
+        }
+        let diff = if self.smoothed_rtt_ms >= adjusted_rtt {
+            self.smoothed_rtt_ms - adjusted_rtt
+        } else {
+            adjusted_rtt - self.smoothed_rtt_ms
+        }
+        self.rttvar_ms = (3 * self.rttvar_ms + diff) / 4
+        self.smoothed_rtt_ms = (7 * self.smoothed_rtt_ms + adjusted_rtt) / 8
+    }
+
+    /// Processes an ACK for `largest_acked` and returns `(acked_packets, lost_packets)`.
+    /// Uses RFC 9002 Section 6.1.1 packet threshold `kPacketThreshold = 3`.
+    fn on_ack_received(&mut self, largest_acked: u64, now_ms: u64, ack_delay_ms: u64): (
+        List<SentPacket>,
+        List<SentPacket>,
+    ) {
+        if largest_acked > self.largest_acked {
+            self.largest_acked = largest_acked
+        }
+        self.pto_count = 0
+        let mut acked = List<SentPacket>.new()
+        let mut lost = List<SentPacket>.new()
+        let mut remaining = List<SentPacket>.new()
+        let mut i: usize = 0
+        while i < self.in_flight.len() {
+            let p = self.in_flight[i]
+            if p.packet_number == largest_acked {
+                if now_ms >= p.sent_time_ms {
+                    self.update_rtt(now_ms - p.sent_time_ms, ack_delay_ms)
+                }
+                acked.push(p)
+            } else if p.packet_number + 3 <= self.largest_acked {
+                lost.push(p)
+            } else {
+                remaining.push(p)
+            }
+            i = i + 1
+        }
+        self.in_flight = remaining
+        (acked, lost)
+    }
+
+    /// Computes Probe Timeout (PTO) in milliseconds per RFC 9002 Section 6.2.1.
+    fn pto_ms(&self): u64 {
+        let four_var = 4 * self.rttvar_ms
+        let gran: u64 = 1
+        let k = if four_var > gran { four_var } else { gran }
+        let base = self.smoothed_rtt_ms + k + self.max_ack_delay_ms
+        base << (self.pto_count as u64)
+    }
+}
+
+/// RFC 9002 Section 7 NewReno congestion controller.
+struct NewReno : Copy, Clone, Eq, Debug {
+    max_datagram_size: usize,
+    cwnd: usize,
+    ssthresh: usize,
+    bytes_in_flight: usize,
+    in_recovery: bool,
+    recovery_start_ms: u64,
+}
+
+NewReno {
+    fn new(max_datagram_size: usize): NewReno {
+        // RFC 9002 Section 7.2: initial_window = min(10 * max_datagram_size, max(14720, 2 * max_datagram_size))
+        let ten = 10 * max_datagram_size
+        let two = 2 * max_datagram_size
+        let min_init: usize = 14720
+        let floor = if min_init > two { min_init } else { two }
+        let initial = if ten < floor { ten } else { floor }
+        NewReno {
+            max_datagram_size: max_datagram_size,
+            cwnd: initial,
+            ssthresh: 1000000000,
+            bytes_in_flight: 0,
+            in_recovery: false,
+            recovery_start_ms: 0,
+        }
+    }
+
+    fn can_send(&self, bytes: usize): bool {
+        self.bytes_in_flight + bytes <= self.cwnd
+    }
+
+    fn on_packet_sent(&mut self, bytes: usize) {
+        self.bytes_in_flight = self.bytes_in_flight + bytes
+    }
+
+    fn on_packet_acked(&mut self, bytes: usize, sent_time_ms: u64) {
+        if self.bytes_in_flight >= bytes {
+            self.bytes_in_flight = self.bytes_in_flight - bytes
+        } else {
+            self.bytes_in_flight = 0
+        }
+        if self.in_recovery && sent_time_ms <= self.recovery_start_ms {
+            return
+        }
+        if self.cwnd < self.ssthresh {
+            // Slow start
+            self.cwnd = self.cwnd + bytes
+        } else {
+            // Congestion avoidance
+            let inc = (self.max_datagram_size * bytes) / self.cwnd
+            self.cwnd = self.cwnd + (if inc > 0 { inc } else { 1 })
+        }
+    }
+
+    fn on_packet_lost(&mut self, bytes: usize, now_ms: u64) {
+        if self.bytes_in_flight >= bytes {
+            self.bytes_in_flight = self.bytes_in_flight - bytes
+        } else {
+            self.bytes_in_flight = 0
+        }
+        if !self.in_recovery {
+            self.in_recovery = true
+            self.recovery_start_ms = now_ms
+            let min_win = 2 * self.max_datagram_size
+            let halved = self.cwnd / 2
+            self.cwnd = if halved > min_win { halved } else { min_win }
+            self.ssthresh = self.cwnd
+        }
+    }
+}

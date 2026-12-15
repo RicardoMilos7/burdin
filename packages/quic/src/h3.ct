@@ -1,0 +1,410 @@
+// HTTP/3 framing (RFC 9114) and request/response client & server over QUIC.
+
+use conn.{QuicClient, QuicServer}
+use errors.{H3Error, QuicError}
+use qpack.{QpackDecoder, QpackEncoder, QpackHeader}
+use varint.{varint_decode, varint_encode}
+
+/// HTTP/3 SETTINGS parameters (RFC 9114 Section 7.2.4.1).
+struct H3Settings : Copy, Clone, Eq, Debug {
+    qpack_max_table_capacity: u64,
+    max_field_section_size: u64,
+    qpack_blocked_streams: u64,
+}
+
+H3Settings {
+    fn default(): H3Settings {
+        H3Settings {
+            qpack_max_table_capacity: 0,
+            max_field_section_size: 65536,
+            qpack_blocked_streams: 0,
+        }
+    }
+
+    fn to_pairs(&self): List<(u64, u64)> {
+        let mut out = List<(u64, u64)>.new()
+        out.push((0x01, self.qpack_max_table_capacity))
+        out.push((0x06, self.max_field_section_size))
+        out.push((0x07, self.qpack_blocked_streams))
+        out
+    }
+}
+
+/// RFC 9114 Section 7.2 HTTP/3 frame types.
+enum H3Frame : Clone, Eq, Debug {
+    Data(List<u8>),
+    Headers(List<u8>),
+    CancelPush(u64),
+    Settings(List<(u64, u64)>),
+    PushPromise {
+        push_id: u64,
+        encoded_field_section: List<u8>,
+    },
+    GoAway(u64),
+    MaxPushId(u64),
+    Unknown {
+        frame_type: u64,
+        payload: List<u8>,
+    },
+}
+
+priv fn append_bytes(out: &mut List<u8>, src: [u8]) {
+    let mut i: usize = 0
+    while i < src.len() {
+        out.push(src[i])
+        i = i + 1
+    }
+}
+
+H3Frame {
+    fn encode(&self, out: &mut List<u8>): Result<(), QuicError> {
+        let mut payload = List<u8>.new()
+        let ftype: u64 = match *self {
+            H3Frame.Data(data) => {
+                append_bytes(&mut payload, data.as_slice())
+                0x00
+            }
+            H3Frame.Headers(block) => {
+                append_bytes(&mut payload, block.as_slice())
+                0x01
+            }
+            H3Frame.CancelPush(id) => {
+                varint_encode(&mut payload, id)?
+                0x03
+            }
+            H3Frame.Settings(pairs) => {
+                let mut i: usize = 0
+                while i < pairs.len() {
+                    let (k, v) = pairs[i]
+                    varint_encode(&mut payload, k)?
+                    varint_encode(&mut payload, v)?
+                    i = i + 1
+                }
+                0x04
+            }
+            H3Frame.PushPromise { push_id, encoded_field_section } => {
+                varint_encode(&mut payload, push_id)?
+                append_bytes(&mut payload, encoded_field_section.as_slice())
+                0x05
+            }
+            H3Frame.GoAway(id) => {
+                varint_encode(&mut payload, id)?
+                0x07
+            }
+            H3Frame.MaxPushId(id) => {
+                varint_encode(&mut payload, id)?
+                0x0d
+            }
+            H3Frame.Unknown { frame_type, payload: p } => {
+                append_bytes(&mut payload, p.as_slice())
+                frame_type
+            }
+        }
+        varint_encode(out, ftype)?
+        varint_encode(out, payload.len() as u64)?
+        append_bytes(out, payload.as_slice())
+        Result.Ok(())
+    }
+
+    fn decode(buf: [u8], pos: usize): Result<(H3Frame, usize), QuicError> {
+        let (ftype, p1) = varint_decode(buf, pos)?
+        let (flen, p2) = varint_decode(buf, p1)?
+        let end = p2 + (flen as usize)
+        if end > buf.len() {
+            return Result.Err(QuicError.Http3(H3Error.FrameError, "truncated HTTP/3 frame".to_string()))
+        }
+        let slice = buf[p2..end]
+        if ftype == 0x00 {
+            let mut data = List<u8>.new()
+            append_bytes(&mut data, slice)
+            return Result.Ok((H3Frame.Data(data), end))
+        }
+        if ftype == 0x01 {
+            let mut block = List<u8>.new()
+            append_bytes(&mut block, slice)
+            return Result.Ok((H3Frame.Headers(block), end))
+        }
+        if ftype == 0x03 {
+            let (id, _) = varint_decode(slice, 0)?
+            return Result.Ok((H3Frame.CancelPush(id), end))
+        }
+        if ftype == 0x04 {
+            let mut pairs = List<(u64, u64)>.new()
+            let mut sp: usize = 0
+            while sp < slice.len() {
+                let (k, s1) = varint_decode(slice, sp)?
+                let (v, s2) = varint_decode(slice, s1)?
+                pairs.push((k, v))
+                sp = s2
+            }
+            return Result.Ok((H3Frame.Settings(pairs), end))
+        }
+        if ftype == 0x05 {
+            let (pid, sp) = varint_decode(slice, 0)?
+            let mut block = List<u8>.new()
+            append_bytes(&mut block, slice[sp..slice.len()])
+            return Result.Ok((H3Frame.PushPromise { push_id: pid, encoded_field_section: block }, end))
+        }
+        if ftype == 0x07 {
+            let (id, _) = varint_decode(slice, 0)?
+            return Result.Ok((H3Frame.GoAway(id), end))
+        }
+        if ftype == 0x0d {
+            let (id, _) = varint_decode(slice, 0)?
+            return Result.Ok((H3Frame.MaxPushId(id), end))
+        }
+        let mut raw = List<u8>.new()
+        append_bytes(&mut raw, slice)
+        Result.Ok((H3Frame.Unknown { frame_type: ftype, payload: raw }, end))
+    }
+}
+
+/// An HTTP/3 request message.
+struct H3Request : Clone, Eq, Debug {
+    method: String,
+    scheme: String,
+    authority: String,
+    path: String,
+    headers: List<QpackHeader>,
+    body: List<u8>,
+}
+
+H3Request {
+    fn get(authority: str, path: str): H3Request {
+        H3Request {
+            method: "GET".to_string(),
+            scheme: "https".to_string(),
+            authority: authority.to_string(),
+            path: path.to_string(),
+            headers: List<QpackHeader>.new(),
+            body: List<u8>.new(),
+        }
+    }
+
+    fn encode_frames(&self, enc: &QpackEncoder): Result<List<u8>, QuicError> {
+        let mut hdrs = List<QpackHeader>.new()
+        hdrs.push(QpackHeader.new(":method", self.method.as_str()))
+        hdrs.push(QpackHeader.new(":scheme", self.scheme.as_str()))
+        hdrs.push(QpackHeader.new(":authority", self.authority.as_str()))
+        hdrs.push(QpackHeader.new(":path", self.path.as_str()))
+        let mut i: usize = 0
+        while i < self.headers.len() {
+            hdrs.push(self.headers[i].clone())
+            i = i + 1
+        }
+        let mut out = List<u8>.new()
+        let hframe = H3Frame.Headers(enc.encode(hdrs.as_slice()))
+        hframe.encode(&mut out)?
+        if self.body.len() > 0 {
+            let dframe = H3Frame.Data(self.body.clone())
+            dframe.encode(&mut out)?
+        }
+        Result.Ok(out)
+    }
+
+    fn decode_frames(buf: [u8], dec: &QpackDecoder): Result<H3Request, QuicError> {
+        let mut method = String.new()
+        let mut scheme = "https".to_string()
+        let mut authority = String.new()
+        let mut path = String.new()
+        let mut extra = List<QpackHeader>.new()
+        let mut body = List<u8>.new()
+        let mut pos: usize = 0
+        while pos < buf.len() {
+            let (frame, next) = H3Frame.decode(buf, pos)?
+            pos = next
+            match frame {
+                H3Frame.Headers(block) => {
+                    let hdrs = dec.decode(block.as_slice())?
+                    let mut i: usize = 0
+                    while i < hdrs.len() {
+                        let h = &hdrs[i]
+                        if h.name == ":method" {
+                            method = h.value.clone()
+                        } else if h.name == ":scheme" {
+                            scheme = h.value.clone()
+                        } else if h.name == ":authority" {
+                            authority = h.value.clone()
+                        } else if h.name == ":path" {
+                            path = h.value.clone()
+                        } else {
+                            extra.push((*h).clone())
+                        }
+                        i = i + 1
+                    }
+                }
+                H3Frame.Data(d) => { append_bytes(&mut body, d.as_slice()) }
+                _ => {}
+            }
+        }
+        Result.Ok(H3Request {
+            method: method,
+            scheme: scheme,
+            authority: authority,
+            path: path,
+            headers: extra,
+            body: body,
+        })
+    }
+}
+
+/// An HTTP/3 response message.
+struct H3Response : Clone, Eq, Debug {
+    status: u16,
+    headers: List<QpackHeader>,
+    body: List<u8>,
+}
+
+priv fn parse_u16(s: str): Option<u16> {
+    let bytes = s.as_bytes()
+    if bytes.len() == 0 || bytes.len() > 5 {
+        return Option.None
+    }
+    let mut v: u32 = 0
+    let mut i: usize = 0
+    while i < bytes.len() {
+        if bytes[i] < 48 || bytes[i] > 57 {
+            return Option.None
+        }
+        v = v * 10 + ((bytes[i] - 48) as u32)
+        if v > 65535 {
+            return Option.None
+        }
+        i = i + 1
+    }
+    Option.Some(v as u16)
+}
+
+H3Response {
+    fn ok(body: str): H3Response {
+        let mut bytes = List<u8>.new()
+        append_bytes(&mut bytes, body.as_bytes())
+        H3Response {
+            status: 200,
+            headers: List<QpackHeader>.new(),
+            body: bytes,
+        }
+    }
+
+    fn body_str(&self): Result<String, QuicError> {
+        match String.from_utf8(self.body.clone()) {
+            Result.Ok(s) => Result.Ok(s),
+            Result.Err(_) => Result.Err(QuicError.Http3(H3Error.MessageError, "non-UTF8 body".to_string())),
+        }
+    }
+
+    fn encode_frames(&self, enc: &QpackEncoder): Result<List<u8>, QuicError> {
+        let mut hdrs = List<QpackHeader>.new()
+        hdrs.push(QpackHeader.new(":status", "{self.status}"))
+        let mut i: usize = 0
+        while i < self.headers.len() {
+            hdrs.push(self.headers[i].clone())
+            i = i + 1
+        }
+        let mut out = List<u8>.new()
+        let hframe = H3Frame.Headers(enc.encode(hdrs.as_slice()))
+        hframe.encode(&mut out)?
+        if self.body.len() > 0 {
+            let dframe = H3Frame.Data(self.body.clone())
+            dframe.encode(&mut out)?
+        }
+        Result.Ok(out)
+    }
+
+    fn decode_frames(buf: [u8], dec: &QpackDecoder): Result<H3Response, QuicError> {
+        let mut status: u16 = 0
+        let mut extra = List<QpackHeader>.new()
+        let mut body = List<u8>.new()
+        let mut pos: usize = 0
+        while pos < buf.len() {
+            let (frame, next) = H3Frame.decode(buf, pos)?
+            pos = next
+            match frame {
+                H3Frame.Headers(block) => {
+                    let hdrs = dec.decode(block.as_slice())?
+                    let mut i: usize = 0
+                    while i < hdrs.len() {
+                        let h = &hdrs[i]
+                        if h.name == ":status" {
+                            match parse_u16(h.value.as_str()) {
+                                Option.Some(code) => { status = code }
+                                Option.None => {}
+                            }
+                        } else {
+                            extra.push((*h).clone())
+                        }
+                        i = i + 1
+                    }
+                }
+                H3Frame.Data(d) => { append_bytes(&mut body, d.as_slice()) }
+                _ => {}
+            }
+        }
+        Result.Ok(H3Response {
+            status: status,
+            headers: extra,
+            body: body,
+        })
+    }
+}
+
+/// HTTP/3 client over QUIC v1.
+struct H3Client {
+    quic: QuicClient,
+    encoder: QpackEncoder,
+    decoder: QpackDecoder,
+}
+
+H3Client {
+    fn connect(addr: str): Result<H3Client, QuicError> {
+        let q = QuicClient.connect(addr)?
+        Result.Ok(H3Client {
+            quic: q,
+            encoder: QpackEncoder.new(),
+            decoder: QpackDecoder.new(),
+        })
+    }
+
+    fn send(&mut self, req: &H3Request): Result<H3Response, QuicError> {
+        let payload = req.encode_frames(&self.encoder)?
+        let resp_bytes = self.quic.request_stream(payload.as_slice())?
+        H3Response.decode_frames(resp_bytes.as_slice(), &self.decoder)
+    }
+
+    fn close(&mut self): Result<(), QuicError> {
+        self.quic.close()
+    }
+}
+
+/// HTTP/3 server over QUIC v1.
+struct H3Server {
+    quic: QuicServer,
+}
+
+H3Server {
+    fn bind(addr: str): Result<H3Server, QuicError> {
+        let q = QuicServer.bind(addr)?
+        Result.Ok(H3Server { quic: q })
+    }
+
+    fn local_addr(&self): Result<String, QuicError> {
+        self.quic.local_addr()
+    }
+
+    fn serve_one<F: Fn(&H3Request): H3Response>(&mut self, handler: F): Result<(), QuicError> {
+        let enc = QpackEncoder.new()
+        let dec = QpackDecoder.new()
+        self.quic.serve_one(|_sid: u64, data: [u8]|: List<u8> {
+            match H3Request.decode_frames(data, &dec) {
+                Result.Ok(req) => {
+                    let resp = handler(&req)
+                    match resp.encode_frames(&enc) {
+                        Result.Ok(b) => b,
+                        Result.Err(_) => List<u8>.new(),
+                    }
+                }
+                Result.Err(_) => List<u8>.new(),
+            }
+        })
+    }
+}
