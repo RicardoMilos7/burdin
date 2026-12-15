@@ -1,0 +1,601 @@
+/// A half-open range of byte offsets in the input, including for UTF-8 text.
+struct Span : Copy, Clone, Eq, Debug {
+    start: usize,
+    end: usize,
+}
+
+/// The offending byte (or empty range at EOF) and the alternatives expected there.
+struct ParseError : Clone, Debug {
+    span: Span,
+    expected: List<String>,
+}
+
+ParseError {
+    fn new(span: Span, expected: str): ParseError {
+        let mut labels = List<String>.new()
+        labels.push(String.from(expected))
+        ParseError { span: span, expected: labels }
+    }
+
+    priv fn merge(self, other: ParseError): ParseError {
+        if self.span.start < other.span.start {
+            return other
+        }
+        if self.span.start > other.span.start {
+            return self
+        }
+        let mut merged = self
+        if other.span.end > merged.span.end {
+            merged.span.end = other.span.end
+        }
+        for label in other.expected.iter() {
+            if !merged.expected.contains(&label) {
+                merged.expected.push(label.clone())
+            }
+        }
+        merged
+    }
+}
+
+/// A parser either matches, rejects, or needs another chunk before it can decide.
+enum Outcome<T> : Debug {
+    Match(T, Span),
+    Failed(ParseError),
+    Incomplete(ParseError),
+}
+
+/// Buffered input with a byte cursor. Append chunks after an incomplete attempt,
+/// then rerun the parser at the same cursor. Call finish when no chunks remain.
+struct Input {
+    priv data: List<u8>,
+    priv cursor: usize,
+    priv final_chunk: bool,
+}
+
+Input {
+    fn text(source: str, final_chunk: bool): Input {
+        Input.bytes(source.bytes(), final_chunk)
+    }
+
+    fn bytes(source: [u8], final_chunk: bool): Input {
+        let mut data = List<u8>.new()
+        data.extend_from_slice(source)
+        Input { data: data, cursor: 0, final_chunk: final_chunk }
+    }
+
+    fn position(&self): usize {
+        self.cursor
+    }
+
+    /// Restore a previously saved byte position from this input.
+    fn restore(&mut self, position: usize) {
+        if position > self.data.len() {
+            panic("parser checkpoint is outside the input")
+        }
+        self.cursor = position
+    }
+
+    /// Append data before finish. Returns false if input was already finalized.
+    fn append_bytes(&mut self, chunk: [u8]): bool {
+        if self.final_chunk {
+            return false
+        }
+        self.data.extend_from_slice(chunk)
+        true
+    }
+
+    fn append_text(&mut self, chunk: str): bool {
+        self.append_bytes(chunk.bytes())
+    }
+
+    fn finish(&mut self) {
+        self.final_chunk = true
+    }
+
+    /// Borrow the bytes identified by a span from this input.
+    fn view(&self, span: Span): Option<[u8]> {
+        if span.start > span.end || span.end > self.data.len() {
+            return Option.None
+        }
+        Option.Some(self.data.as_slice()[span.start..span.end])
+    }
+
+    priv fn span_from(&self, start: usize): Span {
+        Span { start: start, end: self.cursor }
+    }
+
+    priv fn error_at(&self, at: usize, expected: str): ParseError {
+        let end = if at < self.data.len() { at + 1 } else { at }
+        ParseError.new(Span { start: at, end: end }, expected)
+    }
+
+    priv fn missing<T>(&self, expected: str): Outcome<T> {
+        let failure = self.error_at(self.data.len(), expected)
+        if self.final_chunk {
+            Outcome.Failed(failure)
+        } else {
+            Outcome.Incomplete(failure)
+        }
+    }
+
+    fn literal(&mut self, token: str): Outcome<()> {
+        self.tag(token.bytes(), token)
+    }
+
+    fn tag(&mut self, token: [u8], expected: str): Outcome<()> {
+        let start = self.cursor
+        let mut offset: usize = 0
+        while offset < token.len() {
+            let at = start + offset
+            if at == self.data.len() {
+                return self.missing(expected)
+            }
+            if self.data[at] != token[offset] {
+                return Outcome.Failed(self.error_at(at, expected))
+            }
+            offset = offset + 1
+        }
+        self.cursor = start + token.len()
+        Outcome.Match((), self.span_from(start))
+    }
+
+    fn byte(&mut self): Outcome<u8> {
+        let start = self.cursor
+        if start == self.data.len() {
+            return self.missing("byte")
+        }
+        let value = self.data[start]
+        self.cursor = start + 1
+        Outcome.Match(value, self.span_from(start))
+    }
+
+    /// Consume one UTF-8 scalar. A partial but valid prefix is incomplete.
+    fn character(&mut self): Outcome<char> {
+        let start = self.cursor
+        let expected = "UTF-8 character"
+        if start == self.data.len() {
+            return self.missing(expected)
+        }
+        let lead = self.data[start]
+        let (width, mask): (usize, u8) = if lead < 128 {
+            (1, 127)
+        } else if lead >= 194 && lead <= 223 {
+            (2, 31)
+        } else if lead >= 224 && lead <= 239 {
+            (3, 15)
+        } else if lead >= 240 && lead <= 244 {
+            (4, 7)
+        } else {
+            return Outcome.Failed(self.error_at(start, expected))
+        }
+        let mut code = (lead & mask) as u32
+        let mut offset: usize = 1
+        while offset < width {
+            let at = start + offset
+            if at == self.data.len() {
+                return self.missing(expected)
+            }
+            let byte = self.data[at]
+            let mut min: u8 = 128
+            let mut max: u8 = 191
+            if offset == 1 {
+                match lead {
+                    224 => { min = 160 }
+                    237 => { max = 159 }
+                    240 => { min = 144 }
+                    244 => { max = 143 }
+                    _ => {}
+                }
+            }
+            if byte < min || byte > max {
+                return Outcome.Failed(self.error_at(at, expected))
+            }
+            code = (code << 6) | ((byte & 63) as u32)
+            offset = offset + 1
+        }
+        self.cursor = start + width
+        Outcome.Match(code.to_char().unwrap(), self.span_from(start))
+    }
+
+    /// Match end of input only after the final chunk.
+    fn end(&mut self): Outcome<()> {
+        if self.cursor < self.data.len() {
+            return Outcome.Failed(self.error_at(self.cursor, "end of input"))
+        }
+        if !self.final_chunk {
+            return self.missing("end of input")
+        }
+        Outcome.Match((), self.span_from(self.cursor))
+    }
+
+    /// Construct a rejection at the cursor with a grammar-specific expectation.
+    fn reject<T>(&self, expected: str): Outcome<T> {
+        Outcome.Failed(self.error_at(self.cursor, expected))
+    }
+}
+
+/// Run both parsers in order and return their values together.
+fn sequence<A, B, F: Fn(&mut Input): Outcome<A>, G: Fn(&mut Input): Outcome<B>>(
+    input: &mut Input,
+    first: F,
+    second: G,
+): Outcome<(A, B)> {
+    let start = input.cursor
+    let a = match first(&mut *input) {
+        Outcome.Match(value, _) => value,
+        Outcome.Failed(failure) => {
+            input.cursor = start
+            return Outcome.Failed(failure)
+        }
+        Outcome.Incomplete(failure) => {
+            input.cursor = start
+            return Outcome.Incomplete(failure)
+        }
+    }
+    match second(&mut *input) {
+        Outcome.Match(b, _) => Outcome.Match((a, b), input.span_from(start)),
+        Outcome.Failed(failure) => {
+            input.cursor = start
+            Outcome.Failed(failure)
+        }
+        Outcome.Incomplete(failure) => {
+            input.cursor = start
+            Outcome.Incomplete(failure)
+        }
+    }
+}
+
+/// Try the second alternative after a rejection. A partial first alternative
+/// takes priority until more input resolves it.
+fn choice<T, F: Fn(&mut Input): Outcome<T>, G: Fn(&mut Input): Outcome<T>>(
+    input: &mut Input,
+    first: F,
+    second: G,
+): Outcome<T> {
+    let start = input.cursor
+    let first_error = match first(&mut *input) {
+        Outcome.Failed(failure) => failure,
+        Outcome.Incomplete(failure) => {
+            input.cursor = start
+            return Outcome.Incomplete(failure)
+        }
+        Outcome.Match(value, _) => return Outcome.Match(value, input.span_from(start)),
+    }
+    input.cursor = start
+    match second(&mut *input) {
+        Outcome.Match(value, _) => Outcome.Match(value, input.span_from(start)),
+        Outcome.Failed(failure) => {
+            input.cursor = start
+            Outcome.Failed(first_error.merge(failure))
+        }
+        Outcome.Incomplete(failure) => {
+            input.cursor = start
+            Outcome.Incomplete(failure)
+        }
+    }
+}
+
+/// Match zero or more items. A successful item must consume input.
+fn repeat<T, F: Fn(&mut Input): Outcome<T>>(input: &mut Input, item: F): Outcome<List<T>> {
+    let start = input.cursor
+    let mut values = List<T>.new()
+    loop {
+        let before = input.cursor
+        match item(&mut *input) {
+            Outcome.Match(value, _) => {
+                if input.cursor == before {
+                    input.cursor = start
+                    return Outcome.Failed(input.error_at(before, "item that consumes input"))
+                }
+                values.push(value)
+            }
+            Outcome.Failed(_) => {
+                input.cursor = before
+                return Outcome.Match(values, input.span_from(start))
+            }
+            Outcome.Incomplete(failure) => {
+                input.cursor = start
+                return Outcome.Incomplete(failure)
+            }
+        }
+    }
+}
+
+/// Match zero or more separated items. After a separator matches, another item
+/// is required. Each item must consume input.
+fn separated<T, S, F: Fn(&mut Input): Outcome<T>, G: Fn(&mut Input): Outcome<S>>(
+    input: &mut Input,
+    item: F,
+    separator: G,
+): Outcome<List<T>> {
+    let start = input.cursor
+    let mut values = List<T>.new()
+    loop {
+        let before = input.cursor
+        match item(&mut *input) {
+            Outcome.Match(value, _) => {
+                if input.cursor == before {
+                    input.cursor = start
+                    return Outcome.Failed(input.error_at(before, "item that consumes input"))
+                }
+                values.push(value)
+            }
+            Outcome.Failed(failure) => {
+                input.cursor = start
+                if values.is_empty() {
+                    return Outcome.Match(values, input.span_from(start))
+                }
+                return Outcome.Failed(failure)
+            }
+            Outcome.Incomplete(failure) => {
+                input.cursor = start
+                return Outcome.Incomplete(failure)
+            }
+        }
+        let before_separator = input.cursor
+        match separator(&mut *input) {
+            Outcome.Match(_, _) => {}
+            Outcome.Failed(_) => {
+                input.cursor = before_separator
+                return Outcome.Match(values, input.span_from(start))
+            }
+            Outcome.Incomplete(failure) => {
+                input.cursor = start
+                return Outcome.Incomplete(failure)
+            }
+        }
+    }
+}
+
+/// Convert rejection to an absent value. Partial input still needs a retry.
+fn optional<T, F: Fn(&mut Input): Outcome<T>>(input: &mut Input, parser: F): Outcome<Option<T>> {
+    let start = input.cursor
+    match parser(&mut *input) {
+        Outcome.Match(value, _) => Outcome.Match(Option.Some(value), input.span_from(start)),
+        Outcome.Failed(_) => {
+            input.cursor = start
+            Outcome.Match(Option<T>.None, input.span_from(start))
+        }
+        Outcome.Incomplete(failure) => {
+            input.cursor = start
+            Outcome.Incomplete(failure)
+        }
+    }
+}
+
+/// Transform a matched value without changing its span.
+fn map<A, B, F: Fn(&mut Input): Outcome<A>, M: Fn(A): B>(
+    input: &mut Input,
+    parser: F,
+    transform: M,
+): Outcome<B> {
+    let start = input.cursor
+    match parser(&mut *input) {
+        Outcome.Match(value, _) => Outcome.Match(transform(value), input.span_from(start)),
+        Outcome.Failed(failure) => {
+            input.cursor = start
+            Outcome.Failed(failure)
+        }
+        Outcome.Incomplete(failure) => {
+            input.cursor = start
+            Outcome.Incomplete(failure)
+        }
+    }
+}
+
+/// Return the consumed span in place of the matched value.
+fn recognize<T, F: Fn(&mut Input): Outcome<T>>(input: &mut Input, parser: F): Outcome<Span> {
+    let start = input.cursor
+    match parser(&mut *input) {
+        Outcome.Match(_, _) => {
+            let span = input.span_from(start)
+            Outcome.Match(span, span)
+        }
+        Outcome.Failed(failure) => {
+            input.cursor = start
+            Outcome.Failed(failure)
+        }
+        Outcome.Incomplete(failure) => {
+            input.cursor = start
+            Outcome.Incomplete(failure)
+        }
+    }
+}
+
+/// After rejection, restart at the original cursor and call the recovery hook.
+/// The hook may consume input and supply a replacement value or propagate the failure.
+fn recover<T, F: Fn(&mut Input): Outcome<T>, R: Fn(&mut Input, ParseError): Outcome<T>>(
+    input: &mut Input,
+    parser: F,
+    recovery: R,
+): Outcome<T> {
+    let start = input.cursor
+    let result = match parser(&mut *input) {
+        Outcome.Failed(failure) => {
+            input.cursor = start
+            recovery(&mut *input, failure)
+        }
+        other => other,
+    }
+    match result {
+        Outcome.Match(value, _) => Outcome.Match(value, input.span_from(start)),
+        Outcome.Failed(failure) => {
+            input.cursor = start
+            Outcome.Failed(failure)
+        }
+        Outcome.Incomplete(failure) => {
+            input.cursor = start
+            Outcome.Incomplete(failure)
+        }
+    }
+}
+
+priv fn test_a(input: &mut Input): Outcome<()> {
+    input.literal("a")
+}
+
+priv fn test_b(input: &mut Input): Outcome<()> {
+    input.literal("b")
+}
+
+priv fn test_comma(input: &mut Input): Outcome<()> {
+    input.literal(",")
+}
+
+priv fn test_ab(input: &mut Input): Outcome<()> {
+    input.literal("ab")
+}
+
+priv fn test_ac(input: &mut Input): Outcome<()> {
+    input.literal("ac")
+}
+
+test "sequence rolls back failure and incomplete input" {
+    let mut input = Input.text("a", false)
+    match sequence(&mut input, test_a, test_b) {
+        Outcome.Incomplete(failure) => assert_eq(failure.span, Span { start: 1, end: 1 })?,
+        _ => assert(false)?,
+    }
+    assert_eq(input.position(), 0)?
+    assert(input.append_text("c"))?
+    match sequence(&mut input, test_a, test_b) {
+        Outcome.Failed(failure) => assert_eq(failure.span, Span { start: 1, end: 2 })?,
+        _ => assert(false)?,
+    }
+    assert_eq(input.position(), 0)?
+}
+
+test "choice merges unique expectations only at the farthest offset" {
+    let mut input = Input.text("ax", true)
+    let alternatives = |source: &mut Input|: Outcome<()> { choice(&mut *source, test_ab, test_ac) }
+    match choice(&mut input, alternatives, test_ab) {
+        Outcome.Failed(failure) => {
+            assert_eq(failure.span.start, 1)?
+            assert_eq(failure.expected.len(), 2)?
+            assert_eq(failure.expected[0], String.from("ab"))?
+            assert_eq(failure.expected[1], String.from("ac"))?
+        }
+        _ => assert(false)?,
+    }
+    match choice(&mut input, test_b, test_ab) {
+        Outcome.Failed(failure) => assert_eq(failure.expected.len(), 1)?,
+        _ => assert(false)?,
+    }
+    assert_eq(input.position(), 0)?
+}
+
+test "ordered choice waits for a longer first alternative" {
+    let mut input = Input.text("a", false)
+    match choice(&mut input, test_ab, test_a) {
+        Outcome.Incomplete(_) => {}
+        _ => assert(false)?,
+    }
+    input.finish()
+    assert(!input.append_text("b"))?
+    match choice(&mut input, test_ab, test_a) {
+        Outcome.Match(_, span) => assert_eq(span.end, 1)?,
+        _ => assert(false)?,
+    }
+    match input.end() {
+        Outcome.Match(_, _) => {}
+        _ => assert(false)?,
+    }
+}
+
+test "repeat rejects zero-width items and separated rejects a trailing delimiter" {
+    let empty = |source: &mut Input|: Outcome<()> { source.literal("") }
+    let mut input = Input.text("a,a,", true)
+    match repeat(&mut input, empty) {
+        Outcome.Failed(failure) => assert_eq(failure.span.start, 0)?,
+        _ => assert(false)?,
+    }
+    match separated(&mut input, test_a, test_comma) {
+        Outcome.Failed(failure) => assert_eq(failure.span.start, 4)?,
+        _ => assert(false)?,
+    }
+    assert_eq(input.position(), 0)?
+    match repeat(&mut input, test_a) {
+        Outcome.Match(values, span) => {
+            assert_eq(values.len(), 1)?
+            assert_eq(span.end, 1)?
+        }
+        _ => assert(false)?,
+    }
+}
+
+test "optional, map, recognize, and recovery compose" {
+    let mut input = Input.text("a!", true)
+    match optional(&mut input, test_b) {
+        Outcome.Match(Option.None, span) => assert_eq(span.end, 0)?,
+        _ => assert(false)?,
+    }
+    let counted = |source: &mut Input|: Outcome<i32> { map(&mut *source, test_a, |_: ()|: i32 { 1 }) }
+    match recognize(&mut input, counted) {
+        Outcome.Match(value, span) => {
+            assert_eq(value, span)?
+            let bytes = input.view(span).unwrap()
+            assert_eq(bytes[0], 97 as u8)?
+        }
+        _ => assert(false)?,
+    }
+    let skip = |source: &mut Input, _failure: ParseError|: Outcome<()> { source.literal("!") }
+    match recover(&mut input, test_a, skip) {
+        Outcome.Match(_, span) => assert_eq(span, Span { start: 1, end: 2 })?,
+        _ => assert(false)?,
+    }
+}
+
+test "binary and UTF-8 parsers retry across chunks" {
+    let prefix = [240 as u8, 159 as u8]
+    let mut input = Input.bytes(prefix[0..2], false)
+    match input.character() {
+        Outcome.Incomplete(failure) => assert_eq(failure.span.start, 2)?,
+        _ => assert(false)?,
+    }
+    assert_eq(input.position(), 0)?
+    let suffix = [152 as u8, 128 as u8, 255 as u8]
+    assert(input.append_bytes(suffix[0..3]))?
+    match input.character() {
+        Outcome.Match(value, span) => {
+            assert_eq(value, (128512 as u32).to_char().unwrap())?
+            assert_eq(span.end, 4)?
+        }
+        _ => assert(false)?,
+    }
+    match input.byte() {
+        Outcome.Match(value, span) => {
+            assert_eq(value, 255 as u8)?
+            assert_eq(span.start, 4)?
+        }
+        _ => assert(false)?,
+    }
+    let invalid = [237 as u8, 160 as u8]
+    let mut bad = Input.bytes(invalid[0..2], false)
+    match bad.character() {
+        Outcome.Failed(failure) => assert_eq(failure.span.start, 1)?,
+        _ => assert(false)?,
+    }
+}
+
+test "partial lists roll back and recovery waits for a decision" {
+    let mut input = Input.text("a,a", false)
+    match separated(&mut input, test_a, test_comma) {
+        Outcome.Incomplete(issue) => assert_eq(issue.span.start, 3)?,
+        _ => assert(false)?,
+    }
+    assert_eq(input.position(), 0)?
+    let replace = |source: &mut Input, _issue: ParseError|: Outcome<()> { source.literal("a") }
+    match recover(&mut input, |p: &mut Input|: Outcome<()> { p.literal("a,ab") }, replace) {
+        Outcome.Incomplete(issue) => assert_eq(issue.span.start, 3)?,
+        _ => assert(false)?,
+    }
+    assert_eq(input.position(), 0)?
+    input.finish()
+    match separated(&mut input, test_a, test_comma) {
+        Outcome.Match(items, span) => {
+            assert_eq(items.len(), 2)?
+            assert_eq(span.end, 3)?
+        }
+        _ => assert(false)?,
+    }
+}

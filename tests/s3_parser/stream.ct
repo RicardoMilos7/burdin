@@ -1,0 +1,29 @@
+//@ run
+//@ stdin: café
+//@ stdin-eof: !
+//> retry at 0
+//> matched 0..6
+//> final error at 6
+
+use parser.{Input, Outcome}
+
+fn main() {
+    let mut lines = stdin()
+    let prefix = lines.read_line().unwrap().unwrap()
+    let mut input = Input.text(prefix.as_str(), false)
+    match input.literal("café!") {
+        Outcome.Incomplete(_) => println("retry at {}", input.position()),
+        _ => panic("expected a partial match"),
+    }
+    let suffix = lines.read_line().unwrap().unwrap()
+    input.append_text(suffix.as_str())
+    input.finish()
+    match input.literal("café!") {
+        Outcome.Match(_, span) => println("matched {}..{}", span.start, span.end),
+        _ => panic("expected a complete match"),
+    }
+    match input.literal("?") {
+        Outcome.Failed(err) => println("final error at {}", err.span.start),
+        _ => panic("a finished stream cannot request more input"),
+    }
+}
