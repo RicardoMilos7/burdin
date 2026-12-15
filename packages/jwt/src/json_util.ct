@@ -1,0 +1,514 @@
+// Minimal JSON value model and parser/writer for JOSE headers, JWKs, JWS JSON serialization,
+// and extracting registered claims from arbitrary JWT payloads.
+
+use errors.JwtError
+
+priv enum JsonValue : Clone, Eq, Debug {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Array(List<JsonValue>),
+    Object(List<(String, JsonValue)>),
+}
+
+JsonValue {
+    priv fn as_str(&self): Option<String> {
+        match *self {
+            JsonValue.Str(s) => Option.Some(s.clone()),
+            // lint: allow(else_on_local_enum)
+            else => Option.None,
+        }
+    }
+
+    priv fn as_i64(&self): Option<i64> {
+        match *self {
+            JsonValue.Int(n) => Option.Some(n),
+            JsonValue.Float(f) => {
+                if f.is_finite() {
+                    Option.Some(f as i64)
+                } else {
+                    Option.None
+                }
+            }
+            // lint: allow(else_on_local_enum)
+            else => Option.None,
+        }
+    }
+
+    priv fn as_object(&self): Option<List<(String, JsonValue)>> {
+        match *self {
+            JsonValue.Object(entries) => Option.Some(entries.clone()),
+            // lint: allow(else_on_local_enum)
+            else => Option.None,
+        }
+    }
+
+    priv fn as_array(&self): Option<List<JsonValue>> {
+        match *self {
+            JsonValue.Array(items) => Option.Some(items.clone()),
+            // lint: allow(else_on_local_enum)
+            else => Option.None,
+        }
+    }
+
+    priv fn get(&self, key: str): Option<JsonValue> {
+        match *self {
+            JsonValue.Object(entries) => {
+                for entry in entries.iter() {
+                    if entry.0.as_str() == key {
+                        return Option.Some(entry.1.clone())
+                    }
+                }
+                Option.None
+            }
+            // lint: allow(else_on_local_enum)
+            else => Option.None,
+        }
+    }
+}
+
+priv struct JsonParser {
+    bytes: List<u8>,
+    pos: usize,
+    depth: usize,
+}
+
+JsonParser {
+    priv fn new(text: str): JsonParser {
+        JsonParser { bytes: text.as_bytes().to_list(), pos: 0, depth: 0 }
+    }
+
+    priv fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos]
+            if b == 0x20 || b == 0x09 || b == 0x0a || b == 0x0d {
+                self.pos = self.pos + 1
+            } else {
+                break
+            }
+        }
+    }
+
+    priv fn peek(&self): Option<u8> {
+        if self.pos < self.bytes.len() {
+            Option.Some(self.bytes[self.pos])
+        } else {
+            Option.None
+        }
+    }
+
+    priv fn parse_value(&mut self): Result<JsonValue, JwtError> {
+        if self.depth >= 64 {
+            return Result.Err(JwtError.InvalidToken("JSON nesting depth exceeded".to_string()))
+        }
+        self.skip_ws()
+        match self.peek() {
+            Option.None => Result.Err(JwtError.InvalidToken("unexpected end of JSON".to_string())),
+            Option.Some(b) => {
+                if b == 123 {
+                    // '{'
+                    self.parse_object()
+                } else if b == 91 {
+                    // '['
+                    self.parse_array()
+                } else if b == 34 {
+                    // '"'
+                    let s = self.parse_string()?
+                    Result.Ok(JsonValue.Str(s))
+                } else if b == 116 {
+                    // 't'
+                    self.expect_literal("true")?
+                    Result.Ok(JsonValue.Bool(true))
+                } else if b == 102 {
+                    // 'f'
+                    self.expect_literal("false")?
+                    Result.Ok(JsonValue.Bool(false))
+                } else if b == 110 {
+                    // 'n'
+                    self.expect_literal("null")?
+                    Result.Ok(JsonValue.Null)
+                } else if b == 45 || (b >= 48 && b <= 57) {
+                    // '-' or '0'..'9'
+                    self.parse_number()
+                } else {
+                    Result.Err(JwtError.InvalidToken(format("unexpected byte {} in JSON", b)))
+                }
+            }
+        }
+    }
+
+    priv fn expect_literal(&mut self, lit: str): Result<(), JwtError> {
+        let want = lit.as_bytes()
+        if self.pos + want.len() > self.bytes.len() {
+            return Result.Err(JwtError.InvalidToken(format("expected '{}'", lit)))
+        }
+        let mut i: usize = 0
+        while i < want.len() {
+            if self.bytes[self.pos + i] != want[i] {
+                return Result.Err(JwtError.InvalidToken(format("expected '{}'", lit)))
+            }
+            i = i + 1
+        }
+        self.pos = self.pos + want.len()
+        Result.Ok(())
+    }
+
+    priv fn parse_object(&mut self): Result<JsonValue, JwtError> {
+        self.pos = self.pos + 1 // '{'
+        self.depth = self.depth + 1
+        self.skip_ws()
+        let mut entries = List<(String, JsonValue)>.new()
+        if self.peek() == Option.Some(125 as u8) {
+            // '}'
+            self.pos = self.pos + 1
+            self.depth = self.depth - 1
+            return Result.Ok(JsonValue.Object(entries))
+        }
+        loop {
+            self.skip_ws()
+            if self.peek() != Option.Some(34 as u8) {
+                return Result.Err(JwtError.InvalidToken("expected string key in JSON object".to_string()))
+            }
+            let key = self.parse_string()?
+            for existing in entries.iter() {
+                if existing.0 == key {
+                    return Result.Err(JwtError.InvalidToken(format("duplicate JSON key '{}'", key)))
+                }
+            }
+            self.skip_ws()
+            if self.peek() != Option.Some(58 as u8) {
+                // ':'
+                return Result.Err(JwtError.InvalidToken("expected ':' in JSON object".to_string()))
+            }
+            self.pos = self.pos + 1
+            let val = self.parse_value()?
+            entries.push((key, val))
+            self.skip_ws()
+            match self.peek() {
+                Option.Some(44) => {
+                    // ','
+                    self.pos = self.pos + 1
+                }
+                Option.Some(125) => {
+                    // '}'
+                    self.pos = self.pos + 1
+                    break
+                }
+                else => return Result.Err(JwtError.InvalidToken("expected ',' or '}}' in JSON object".to_string())),
+            }
+        }
+        self.depth = self.depth - 1
+        Result.Ok(JsonValue.Object(entries))
+    }
+
+    priv fn parse_array(&mut self): Result<JsonValue, JwtError> {
+        self.pos = self.pos + 1 // '['
+        self.depth = self.depth + 1
+        self.skip_ws()
+        let mut items = List<JsonValue>.new()
+        if self.peek() == Option.Some(93 as u8) {
+            // ']'
+            self.pos = self.pos + 1
+            self.depth = self.depth - 1
+            return Result.Ok(JsonValue.Array(items))
+        }
+        loop {
+            let val = self.parse_value()?
+            items.push(val)
+            self.skip_ws()
+            match self.peek() {
+                Option.Some(44) => {
+                    // ','
+                    self.pos = self.pos + 1
+                }
+                Option.Some(93) => {
+                    // ']'
+                    self.pos = self.pos + 1
+                    break
+                }
+                else => return Result.Err(JwtError.InvalidToken("expected ',' or ']' in JSON array".to_string())),
+            }
+        }
+        self.depth = self.depth - 1
+        Result.Ok(JsonValue.Array(items))
+    }
+
+    priv fn parse_string(&mut self): Result<String, JwtError> {
+        self.pos = self.pos + 1 // '"'
+        let mut out = List<u8>.new()
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos]
+            self.pos = self.pos + 1
+            if b == 34 {
+                // '"'
+                match from_utf8(out.as_slice()) {
+                    Result.Ok(s) => return Result.Ok(s),
+                    Result.Err(_) => return Result.Err(
+                        JwtError.InvalidToken("invalid UTF-8 in JSON string".to_string()),
+                    ),
+                }
+            }
+            if b < 0x20 {
+                return Result.Err(JwtError.InvalidToken("unescaped control character in JSON string".to_string()))
+            }
+            if b == 92 {
+                // '\\'
+                if self.pos >= self.bytes.len() {
+                    return Result.Err(JwtError.InvalidToken("unterminated escape in JSON string".to_string()))
+                }
+                let esc = self.bytes[self.pos]
+                self.pos = self.pos + 1
+                if esc == 34 || esc == 92 || esc == 47 {
+                    out.push(esc)
+                } else if esc == 98 {
+                    out.push(0x08)
+                } else if esc == 102 {
+                    out.push(0x0c)
+                } else if esc == 110 {
+                    out.push(0x0a)
+                } else if esc == 114 {
+                    out.push(0x0d)
+                } else if esc == 116 {
+                    out.push(0x09)
+                } else if esc == 117 {
+                    // 'u'
+                    let cp = self.parse_hex4()?
+                    let scalar = if cp >= 0xD800 && cp <= 0xDBFF {
+                        if self.pos + 2 > self.bytes.len()
+                            || self.bytes[self.pos] != 92
+                            || self.bytes[self.pos + 1] != 117 {
+                            return Result.Err(JwtError.InvalidToken("lone high surrogate in JSON string".to_string()))
+                        }
+                        self.pos = self.pos + 2
+                        let lo = self.parse_hex4()?
+                        if lo < 0xDC00 || lo > 0xDFFF {
+                            return Result.Err(JwtError.InvalidToken("invalid low surrogate in JSON string".to_string()))
+                        }
+                        0x10000 + (((cp - 0xD800) << 10) | (lo - 0xDC00))
+                    } else if cp >= 0xDC00 && cp <= 0xDFFF {
+                        return Result.Err(JwtError.InvalidToken("lone low surrogate in JSON string".to_string()))
+                    } else {
+                        cp
+                    }
+                    push_utf8_scalar(&mut out, scalar)
+                } else {
+                    return Result.Err(JwtError.InvalidToken("invalid escape sequence in JSON string".to_string()))
+                }
+            } else {
+                out.push(b)
+            }
+        }
+        Result.Err(JwtError.InvalidToken("unterminated JSON string".to_string()))
+    }
+
+    priv fn parse_hex4(&mut self): Result<u32, JwtError> {
+        if self.pos + 4 > self.bytes.len() {
+            return Result.Err(JwtError.InvalidToken("truncated \\u escape in JSON string".to_string()))
+        }
+        let mut val: u32 = 0
+        let mut i: usize = 0
+        while i < 4 {
+            let b = self.bytes[self.pos + i]
+            let d: u32 = if b >= 48 && b <= 57 {
+                (b - 48) as u32
+            } else if b >= 97 && b <= 102 {
+                (b - 97 + 10) as u32
+            } else if b >= 65 && b <= 70 {
+                (b - 65 + 10) as u32
+            } else {
+                return Result.Err(JwtError.InvalidToken("invalid hex digit in \\u escape".to_string()))
+            }
+            val = (val << 4) | d
+            i = i + 1
+        }
+        self.pos = self.pos + 4
+        Result.Ok(val)
+    }
+
+    priv fn parse_number(&mut self): Result<JsonValue, JwtError> {
+        let start = self.pos
+        let mut is_float = false
+        if self.pos < self.bytes.len() && self.bytes[self.pos] == 45 {
+            self.pos = self.pos + 1
+        }
+        if self.pos >= self.bytes.len() {
+            return Result.Err(JwtError.InvalidToken("invalid JSON number".to_string()))
+        }
+        if self.bytes[self.pos] == 48 {
+            self.pos = self.pos + 1
+        } else if self.bytes[self.pos] >= 49 && self.bytes[self.pos] <= 57 {
+            while self.pos < self.bytes.len() && self.bytes[self.pos] >= 48 && self.bytes[self.pos] <= 57 {
+                self.pos = self.pos + 1
+            }
+        } else {
+            return Result.Err(JwtError.InvalidToken("invalid JSON number".to_string()))
+        }
+        if self.pos < self.bytes.len() && self.bytes[self.pos] == 46 {
+            is_float = true
+            self.pos = self.pos + 1
+            let frac_start = self.pos
+            while self.pos < self.bytes.len() && self.bytes[self.pos] >= 48 && self.bytes[self.pos] <= 57 {
+                self.pos = self.pos + 1
+            }
+            if self.pos == frac_start {
+                return Result.Err(JwtError.InvalidToken("invalid JSON number fraction".to_string()))
+            }
+        }
+        if self.pos < self.bytes.len() && (self.bytes[self.pos] == 101 || self.bytes[self.pos] == 69) {
+            is_float = true
+            self.pos = self.pos + 1
+            if self.pos < self.bytes.len() && (self.bytes[self.pos] == 43 || self.bytes[self.pos] == 45) {
+                self.pos = self.pos + 1
+            }
+            let exp_start = self.pos
+            while self.pos < self.bytes.len() && self.bytes[self.pos] >= 48 && self.bytes[self.pos] <= 57 {
+                self.pos = self.pos + 1
+            }
+            if self.pos == exp_start {
+                return Result.Err(JwtError.InvalidToken("invalid JSON number exponent".to_string()))
+            }
+        }
+        let slice = self.bytes.as_slice()[start..self.pos]
+        let text = from_utf8(slice).unwrap()
+        if is_float {
+            match f64.parse(text.as_str()) {
+                Result.Ok(f) => {
+                    if !f.is_finite() {
+                        Result.Err(JwtError.InvalidToken("non-finite JSON number".to_string()))
+                    } else {
+                        Result.Ok(JsonValue.Float(f))
+                    }
+                }
+                Result.Err(_) => Result.Err(JwtError.InvalidToken("invalid JSON float".to_string())),
+            }
+        } else {
+            match i64.parse(text.as_str()) {
+                Result.Ok(n) => Result.Ok(JsonValue.Int(n)),
+                Result.Err(_) => {
+                    match f64.parse(text.as_str()) {
+                        Result.Ok(f) => Result.Ok(JsonValue.Float(f)),
+                        Result.Err(_) => Result.Err(JwtError.InvalidToken("invalid JSON integer".to_string())),
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn push_utf8_scalar(out: &mut List<u8>, cp: u32) {
+    if cp <= 0x7F {
+        out.push(cp as u8)
+    } else if cp <= 0x7FF {
+        out.push((0xC0 | (cp >> 6)) as u8)
+        out.push((0x80 | (cp & 0x3F)) as u8)
+    } else if cp <= 0xFFFF {
+        out.push((0xE0 | (cp >> 12)) as u8)
+        out.push((0x80 | ((cp >> 6) & 0x3F)) as u8)
+        out.push((0x80 | (cp & 0x3F)) as u8)
+    } else {
+        out.push((0xF0 | (cp >> 18)) as u8)
+        out.push((0x80 | ((cp >> 12) & 0x3F)) as u8)
+        out.push((0x80 | ((cp >> 6) & 0x3F)) as u8)
+        out.push((0x80 | (cp & 0x3F)) as u8)
+    }
+}
+
+priv fn parse_json(text: str): Result<JsonValue, JwtError> {
+    let mut p = JsonParser.new(text)
+    let val = p.parse_value()?
+    p.skip_ws()
+    if p.pos != p.bytes.len() {
+        return Result.Err(JwtError.InvalidToken("trailing characters after JSON value".to_string()))
+    }
+    Result.Ok(val)
+}
+
+priv fn escape_json_string(s: str, out: &mut String) {
+    out.push('"')
+    for ch in s.chars() {
+        let code = ch as u32
+        if ch == '"' {
+            out.push_str("\\\"")
+        } else if ch == '\\' {
+            out.push_str("\\\\")
+        } else if code == 0x08 {
+            out.push_str("\\b")
+        } else if code == 0x0c {
+            out.push_str("\\f")
+        } else if code == 0x0a {
+            out.push_str("\\n")
+        } else if code == 0x0d {
+            out.push_str("\\r")
+        } else if code == 0x09 {
+            out.push_str("\\t")
+        } else if code < 0x20 {
+            let b = code as u8
+            let hi = (b >> 4) & 0x0f
+            let lo = b & 0x0f
+            out.push_str("\\u00")
+            out.push(hex_nibble(hi))
+            out.push(hex_nibble(lo))
+        } else {
+            out.push(ch)
+        }
+    }
+    out.push('"')
+}
+
+priv fn hex_nibble(n: u8): char {
+    if n < 10 {
+        ((48 + n) as u32).to_char().unwrap()
+    } else {
+        ((97 + (n - 10)) as u32).to_char().unwrap()
+    }
+}
+
+priv fn write_json_value(val: &JsonValue, out: &mut String) {
+    match *val {
+        JsonValue.Null => out.push_str("null"),
+        JsonValue.Bool(b) => {
+            if b {
+                out.push_str("true")
+            } else {
+                out.push_str("false")
+            }
+        }
+        JsonValue.Int(n) => out.push_str(format("{}", n).as_str()),
+        JsonValue.Float(f) => out.push_str(format("{}", f).as_str()),
+        JsonValue.Str(s) => escape_json_string(s.as_str(), out),
+        JsonValue.Array(items) => {
+            out.push('[')
+            let mut i: usize = 0
+            while i < items.len() {
+                if i > 0 {
+                    out.push(',')
+                }
+                write_json_value(&items[i], out)
+                i = i + 1
+            }
+            out.push(']')
+        }
+        JsonValue.Object(entries) => {
+            out.push('{')
+            let mut i: usize = 0
+            while i < entries.len() {
+                if i > 0 {
+                    out.push(',')
+                }
+                escape_json_string(entries[i].0.as_str(), out)
+                out.push(':')
+                write_json_value(&entries[i].1, out)
+                i = i + 1
+            }
+            out.push('}')
+        }
+    }
+}
+
+priv fn encode_json_value(val: &JsonValue): String {
+    let mut out = String.new()
+    write_json_value(val, &mut out)
+    out
+}

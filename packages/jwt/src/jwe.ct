@@ -1,0 +1,500 @@
+// JSON Web Encryption (JWE, RFC 7516) with a small, recorded algorithm set:
+//   alg: dir, A128KW, A192KW, A256KW (RFC 3394 AES Key Wrap)
+//   enc: A128GCM, A192GCM, A256GCM, A128CBC-HS256, A256CBC-HS512
+
+use crypto.{
+    Aes,
+    HashAlg,
+    aes_cbc_decrypt,
+    aes_cbc_encrypt,
+    aes_gcm_open,
+    aes_gcm_seal,
+    constant_time_eq,
+    hmac,
+    random_bytes,
+}
+
+use alg.{JweAlg, JweEnc}
+use errors.JwtError
+use json_util.{JsonValue, encode_json_value, parse_json}
+use jws.split_dot_parts
+
+/// A JWE Protected Header (RFC 7516 Section 4).
+struct JweHeader : Clone, Eq, Debug {
+    /// Key management algorithm (`alg`).
+    alg: JweAlg,
+    /// Content encryption algorithm (`enc`).
+    enc: JweEnc,
+    /// Optional key ID (`kid`).
+    kid: Option<String>,
+    /// Optional token type (`typ`).
+    typ: Option<String>,
+    /// Optional content type (`cty`).
+    cty: Option<String>,
+}
+
+/// The decrypted result of a JWE decryption: the parsed protected header and plaintext bytes.
+struct DecryptedJwe : Clone, Eq, Debug {
+    header: JweHeader,
+    plaintext: List<u8>,
+}
+
+JweHeader {
+    /// Creates a minimal JWE header with `alg` and `enc`.
+    fn new(alg: JweAlg, enc: JweEnc): JweHeader {
+        JweHeader {
+            alg,
+            enc,
+            kid: Option.None,
+            typ: Option.None,
+            cty: Option.None,
+        }
+    }
+
+    /// Serializes this JWE header to compact JSON.
+    fn to_json(&self): String {
+        let mut entries = List<(String, JsonValue)>.new()
+        entries.push(("alg".to_string(), JsonValue.Str(self.alg.name().to_string())))
+        entries.push(("enc".to_string(), JsonValue.Str(self.enc.name().to_string())))
+        match self.kid {
+            Option.Some(s) => entries.push(("kid".to_string(), JsonValue.Str(s.clone()))),
+            Option.None => {}
+        }
+        match self.typ {
+            Option.Some(s) => entries.push(("typ".to_string(), JsonValue.Str(s.clone()))),
+            Option.None => {}
+        }
+        match self.cty {
+            Option.Some(s) => entries.push(("cty".to_string(), JsonValue.Str(s.clone()))),
+            Option.None => {}
+        }
+        encode_json_value(&JsonValue.Object(entries))
+    }
+
+    /// Parses a JWE header from compact JSON.
+    fn from_json(text: str): Result<JweHeader, JwtError> {
+        let val = parse_json(text)?
+        if val.as_object().is_none() {
+            return Result.Err(JwtError.InvalidHeader("JWE header must be a JSON object".to_string()))
+        }
+        let alg_str = match val.get("alg") {
+            Option.Some(v) => {
+                match v.as_str() {
+                    Option.Some(s) => s,
+                    Option.None => return Result.Err(JwtError.InvalidHeader("'alg' must be a string".to_string())),
+                }
+            }
+            Option.None => return Result.Err(JwtError.InvalidHeader("missing 'alg' in JWE header".to_string())),
+        }
+        let enc_str = match val.get("enc") {
+            Option.Some(v) => {
+                match v.as_str() {
+                    Option.Some(s) => s,
+                    Option.None => return Result.Err(JwtError.InvalidHeader("'enc' must be a string".to_string())),
+                }
+            }
+            Option.None => return Result.Err(JwtError.InvalidHeader("missing 'enc' in JWE header".to_string())),
+        }
+        let alg = JweAlg.from_name(alg_str.as_str())?
+        let enc = JweEnc.from_name(enc_str.as_str())?
+        let kid = jwe_opt_str(&val, "kid")?
+        let typ = jwe_opt_str(&val, "typ")?
+        let cty = jwe_opt_str(&val, "cty")?
+        Result.Ok(JweHeader { alg, enc, kid, typ, cty })
+    }
+}
+
+priv fn jwe_opt_str(val: &JsonValue, name: str): Result<Option<String>, JwtError> {
+    match val.get(name) {
+        Option.None => Result.Ok(Option.None),
+        Option.Some(v) => {
+            match v {
+                JsonValue.Null => Result.Ok(Option.None),
+                JsonValue.Str(s) => Result.Ok(Option.Some(s)),
+                // lint: allow(else_on_local_enum)
+                else => Result.Err(JwtError.InvalidHeader(format("'{}' must be a string", name))),
+            }
+        }
+    }
+}
+
+/// Encrypts `plaintext` into a JWE Compact Serialization (`protected.encrypted_key.iv.ciphertext.tag`).
+///
+/// For `JweAlg.Dir`, `key` is used directly as the Content Encryption Key (CEK).
+/// For `A128KW`/`A192KW`/`A256KW`, `key` is the Key Encryption Key (KEK) and a random CEK is generated.
+fn jwe_encrypt(header: &JweHeader, plaintext: [u8], key: [u8]): Result<String, JwtError> {
+    let cek = match header.alg {
+        JweAlg.Dir => {
+            if key.len() != header.enc.cek_len() {
+                return Result.Err(
+                    JwtError.InvalidKey(
+                        format("dir {} requires a {}-byte key", header.enc.name(), header.enc.cek_len()),
+                    ),
+                )
+            }
+            key.to_list()
+        }
+        // lint: allow(else_on_local_enum)
+        else => random_bytes(header.enc.cek_len()),
+    }
+    let iv = random_bytes(header.enc.iv_len())
+    jwe_encrypt_with_params(header, plaintext, key, cek.as_slice(), iv.as_slice())
+}
+
+/// Encrypts `plaintext` with caller-supplied CEK and IV (useful for RFC 7520 known-answer tests).
+fn jwe_encrypt_with_params(
+    header: &JweHeader,
+    plaintext: [u8],
+    key: [u8],
+    cek: [u8],
+    iv: [u8],
+): Result<String, JwtError> {
+    if cek.len() != header.enc.cek_len() {
+        return Result.Err(JwtError.InvalidKey("CEK length does not match enc".to_string()))
+    }
+    if iv.len() != header.enc.iv_len() {
+        return Result.Err(JwtError.InvalidKey("IV length does not match enc".to_string()))
+    }
+    let encrypted_key = match header.alg {
+        JweAlg.Dir => List<u8>.new(),
+        JweAlg.A128KW | JweAlg.A192KW | JweAlg.A256KW => {
+            let need = header.alg.kek_len().unwrap()
+            if key.len() != need {
+                return Result.Err(
+                    JwtError.InvalidKey(format("{} requires a {}-byte KEK", header.alg.name(), need)),
+                )
+            }
+            aes_key_wrap(key, cek)?
+        }
+    }
+    let protected_b64 = base64_url_encode(header.to_json().as_bytes())
+    let aad = protected_b64.as_bytes()
+    let (ciphertext, tag) = encrypt_content(header.enc, cek, iv, aad, plaintext)?
+    let ek_b64 = base64_url_encode(encrypted_key.as_slice())
+    let iv_b64 = base64_url_encode(iv)
+    let ct_b64 = base64_url_encode(ciphertext.as_slice())
+    let tag_b64 = base64_url_encode(tag.as_slice())
+    Result.Ok(format("{}.{}.{}.{}.{}", protected_b64, ek_b64, iv_b64, ct_b64, tag_b64))
+}
+
+/// Decrypts a JWE Compact Serialization, checking that `alg` is in `allowed_algs` and `enc` is in `allowed_encs`.
+fn jwe_decrypt(
+    token: str,
+    key: [u8],
+    allowed_algs: [JweAlg],
+    allowed_encs: [JweEnc],
+): Result<DecryptedJwe, JwtError> {
+    if allowed_algs.len() == 0 || allowed_encs.len() == 0 {
+        return Result.Err(JwtError.AlgorithmMismatch("allowed JWE algorithms must not be empty".to_string()))
+    }
+    let parts = split_dot_parts(token)
+    if parts.len() != 5 {
+        return Result.Err(JwtError.InvalidToken("compact JWE must have 5 dot-separated parts".to_string()))
+    }
+    let header_bytes = match base64_url_decode(parts[0].as_str()) {
+        Result.Ok(b) => b,
+        Result.Err(_) => return Result.Err(JwtError.InvalidHeader("invalid base64url in JWE header".to_string())),
+    }
+    let header_str = match from_utf8(header_bytes.as_slice()) {
+        Result.Ok(s) => s,
+        Result.Err(_) => return Result.Err(JwtError.InvalidHeader("invalid UTF-8 in JWE header".to_string())),
+    }
+    let header = JweHeader.from_json(header_str.as_str())?
+    if !jwe_alg_allowed(header.alg, allowed_algs) {
+        return Result.Err(JwtError.AlgorithmMismatch(format("JWE alg '{}' is not allowed", header.alg.name())))
+    }
+    if !jwe_enc_allowed(header.enc, allowed_encs) {
+        return Result.Err(JwtError.AlgorithmMismatch(format("JWE enc '{}' is not allowed", header.enc.name())))
+    }
+    let encrypted_key = match base64_url_decode(parts[1].as_str()) {
+        Result.Ok(b) => b,
+        Result.Err(_) => return Result.Err(JwtError.InvalidToken("invalid base64url in JWE encrypted key".to_string())),
+    }
+    let iv = match base64_url_decode(parts[2].as_str()) {
+        Result.Ok(b) => b,
+        Result.Err(_) => return Result.Err(JwtError.InvalidToken("invalid base64url in JWE IV".to_string())),
+    }
+    let ciphertext = match base64_url_decode(parts[3].as_str()) {
+        Result.Ok(b) => b,
+        Result.Err(_) => return Result.Err(JwtError.InvalidToken("invalid base64url in JWE ciphertext".to_string())),
+    }
+    let tag = match base64_url_decode(parts[4].as_str()) {
+        Result.Ok(b) => b,
+        Result.Err(_) => return Result.Err(JwtError.InvalidToken("invalid base64url in JWE tag".to_string())),
+    }
+
+    let cek = match header.alg {
+        JweAlg.Dir => {
+            if !encrypted_key.is_empty() {
+                return Result.Err(JwtError.InvalidToken("dir JWE must have an empty encrypted key".to_string()))
+            }
+            if key.len() != header.enc.cek_len() {
+                return Result.Err(JwtError.InvalidKey("dir key length does not match enc".to_string()))
+            }
+            key.to_list()
+        }
+        JweAlg.A128KW | JweAlg.A192KW | JweAlg.A256KW => {
+            let need = header.alg.kek_len().unwrap()
+            if key.len() != need {
+                return Result.Err(
+                    JwtError.InvalidKey(format("{} requires a {}-byte KEK", header.alg.name(), need)),
+                )
+            }
+            aes_key_unwrap(key, encrypted_key.as_slice())?
+        }
+    }
+    if cek.len() != header.enc.cek_len() {
+        return Result.Err(JwtError.DecryptionFailed("unwrapped CEK length does not match enc".to_string()))
+    }
+    let aad = parts[0].as_bytes()
+    let plaintext = decrypt_content(
+        header.enc,
+        cek.as_slice(),
+        iv.as_slice(),
+        aad,
+        ciphertext.as_slice(),
+        tag.as_slice(),
+    )?
+    Result.Ok(DecryptedJwe { header, plaintext })
+}
+
+priv fn jwe_alg_allowed(alg: JweAlg, allowed: [JweAlg]): bool {
+    for a in allowed.iter() {
+        if a == alg {
+            return true
+        }
+    }
+    false
+}
+
+priv fn jwe_enc_allowed(enc: JweEnc, allowed: [JweEnc]): bool {
+    for e in allowed.iter() {
+        if e == enc {
+            return true
+        }
+    }
+    false
+}
+
+// ---- RFC 3394 AES Key Wrap / Unwrap ----
+
+/// Wraps `plaintext_key` (multiple of 8 bytes, >= 16 bytes) using AES Key Wrap (RFC 3394).
+fn aes_key_wrap(kek: [u8], plaintext_key: [u8]): Result<List<u8>, JwtError> {
+    if plaintext_key.len() < 16 || (plaintext_key.len() % 8) != 0 {
+        return Result.Err(JwtError.InvalidKey("AES Key Wrap input must be a multiple of 8 bytes (>= 16)".to_string()))
+    }
+    let aes = match Aes.new(kek) {
+        Result.Ok(c) => c,
+        Result.Err(e) => return Result.Err(JwtError.InvalidKey(format("{}", e))),
+    }
+    let n = plaintext_key.len() / 8
+    let mut a = List<u8>.new()
+    a.resize(8, 0xA6)
+    let mut r = List<List<u8>>.new()
+    let mut idx: usize = 0
+    while idx < n {
+        r.push(plaintext_key[idx * 8..(idx + 1) * 8].to_list())
+        idx = idx + 1
+    }
+    let mut j: usize = 0
+    while j < 6 {
+        let mut i: usize = 0
+        while i < n {
+            let mut block = List<u8>.new()
+            for b in a.iter() {
+                block.push(b)
+            }
+            for b in r[i].iter() {
+                block.push(b)
+            }
+            let enc = aes.encrypt_block(block.as_slice())
+            let t: u64 = ((n * j) + i + 1) as u64
+            let mut next_a = enc.as_slice()[0..8].to_list()
+            xor_u64_be(&mut next_a, t)
+            a = next_a
+            r[i] = enc.as_slice()[8..16].to_list()
+            i = i + 1
+        }
+        j = j + 1
+    }
+    let mut out = List<u8>.new()
+    for b in a.iter() {
+        out.push(b)
+    }
+    for blk in r.iter() {
+        for b in blk.iter() {
+            out.push(b)
+        }
+    }
+    Result.Ok(out)
+}
+
+/// Unwraps `wrapped_key` using AES Key Wrap (RFC 3394) and verifies the integrity check value.
+fn aes_key_unwrap(kek: [u8], wrapped_key: [u8]): Result<List<u8>, JwtError> {
+    if wrapped_key.len() < 24 || (wrapped_key.len() % 8) != 0 {
+        return Result.Err(JwtError.DecryptionFailed("invalid AES Key Wrap ciphertext length".to_string()))
+    }
+    let aes = match Aes.new(kek) {
+        Result.Ok(c) => c,
+        Result.Err(e) => return Result.Err(JwtError.InvalidKey(format("{}", e))),
+    }
+    let n = (wrapped_key.len() / 8) - 1
+    let mut a = wrapped_key[0..8].to_list()
+    let mut r = List<List<u8>>.new()
+    let mut idx: usize = 0
+    while idx < n {
+        r.push(wrapped_key[(idx + 1) * 8..(idx + 2) * 8].to_list())
+        idx = idx + 1
+    }
+    let mut j: usize = 6
+    while j > 0 {
+        j = j - 1
+        let mut i: usize = n
+        while i > 0 {
+            i = i - 1
+            let t: u64 = ((n * j) + i + 1) as u64
+            let mut a_xor = a.clone()
+            xor_u64_be(&mut a_xor, t)
+            let mut block = List<u8>.new()
+            for b in a_xor.iter() {
+                block.push(b)
+            }
+            for b in r[i].iter() {
+                block.push(b)
+            }
+            let dec = aes.decrypt_block(block.as_slice())
+            a = dec.as_slice()[0..8].to_list()
+            r[i] = dec.as_slice()[8..16].to_list()
+        }
+    }
+    let mut expected_iv = List<u8>.new()
+    expected_iv.resize(8, 0xA6)
+    if !constant_time_eq(a.as_slice(), expected_iv.as_slice()) {
+        return Result.Err(JwtError.DecryptionFailed("AES Key Wrap integrity check failed".to_string()))
+    }
+    let mut out = List<u8>.new()
+    for blk in r.iter() {
+        for b in blk.iter() {
+            out.push(b)
+        }
+    }
+    Result.Ok(out)
+}
+
+priv fn xor_u64_be(buf: &mut List<u8>, val: u64) {
+    let mut k: usize = 0
+    while k < 8 {
+        let shift = (7 - k) * 8
+        buf[k] = buf[k] ^ (((val >> (shift as u64)) & 0xFF) as u8)
+        k = k + 1
+    }
+}
+
+// ---- Content encryption (GCM and CBC-HS) ----
+
+priv fn encrypt_content(
+    enc: JweEnc,
+    cek: [u8],
+    iv: [u8],
+    aad: [u8],
+    plaintext: [u8],
+): Result<(List<u8>, List<u8>), JwtError> {
+    match enc {
+        JweEnc.A128GCM | JweEnc.A192GCM | JweEnc.A256GCM => {
+            let sealed = match aes_gcm_seal(cek, iv, aad, plaintext) {
+                Result.Ok(s) => s,
+                Result.Err(e) => return Result.Err(JwtError.DecryptionFailed(format("{}", e))),
+            }
+            let ct_len = sealed.len() - 16
+            let ct = sealed.as_slice()[0..ct_len].to_list()
+            let tag = sealed.as_slice()[ct_len..sealed.len()].to_list()
+            Result.Ok((ct, tag))
+        }
+        JweEnc.A128CBC_HS256 | JweEnc.A256CBC_HS512 => {
+            let half = cek.len() / 2
+            let mac_key = cek[0..half]
+            let enc_key = cek[half..cek.len()]
+            let hash = if enc == JweEnc.A128CBC_HS256 { HashAlg.Sha256 } else { HashAlg.Sha512 }
+            let ct = match aes_cbc_encrypt(enc_key, iv, plaintext) {
+                Result.Ok(c) => c,
+                Result.Err(e) => return Result.Err(JwtError.DecryptionFailed(format("{}", e))),
+            }
+            let tag = compute_cbc_hmac_tag(hash, mac_key, aad, iv, ct.as_slice(), enc.tag_len())
+            Result.Ok((ct, tag))
+        }
+    }
+}
+
+priv fn decrypt_content(
+    enc: JweEnc,
+    cek: [u8],
+    iv: [u8],
+    aad: [u8],
+    ciphertext: [u8],
+    tag: [u8],
+): Result<List<u8>, JwtError> {
+    if iv.len() != enc.iv_len() {
+        return Result.Err(JwtError.DecryptionFailed("invalid JWE IV length".to_string()))
+    }
+    if tag.len() != enc.tag_len() {
+        return Result.Err(JwtError.DecryptionFailed("invalid JWE authentication tag length".to_string()))
+    }
+    match enc {
+        JweEnc.A128GCM | JweEnc.A192GCM | JweEnc.A256GCM => {
+            let mut combined = List<u8>.new()
+            for b in ciphertext.iter() {
+                combined.push(b)
+            }
+            for b in tag.iter() {
+                combined.push(b)
+            }
+            match aes_gcm_open(cek, iv, aad, combined.as_slice()) {
+                Result.Ok(pt) => Result.Ok(pt),
+                Result.Err(_) => Result.Err(JwtError.DecryptionFailed("GCM authentication failed".to_string())),
+            }
+        }
+        JweEnc.A128CBC_HS256 | JweEnc.A256CBC_HS512 => {
+            let half = cek.len() / 2
+            let mac_key = cek[0..half]
+            let enc_key = cek[half..cek.len()]
+            let hash = if enc == JweEnc.A128CBC_HS256 { HashAlg.Sha256 } else { HashAlg.Sha512 }
+            let expected_tag = compute_cbc_hmac_tag(hash, mac_key, aad, iv, ciphertext, enc.tag_len())
+            if !constant_time_eq(expected_tag.as_slice(), tag) {
+                return Result.Err(JwtError.DecryptionFailed("CBC-HMAC authentication failed".to_string()))
+            }
+            match aes_cbc_decrypt(enc_key, iv, ciphertext) {
+                Result.Ok(pt) => Result.Ok(pt),
+                Result.Err(_) => Result.Err(JwtError.DecryptionFailed("CBC decryption failed".to_string())),
+            }
+        }
+    }
+}
+
+priv fn compute_cbc_hmac_tag(
+    hash: HashAlg,
+    mac_key: [u8],
+    aad: [u8],
+    iv: [u8],
+    ciphertext: [u8],
+    tag_len: usize,
+): List<u8> {
+    let mut mac_input = List<u8>.new()
+    for b in aad.iter() {
+        mac_input.push(b)
+    }
+    for b in iv.iter() {
+        mac_input.push(b)
+    }
+    for b in ciphertext.iter() {
+        mac_input.push(b)
+    }
+    let al: u64 = (aad.len() as u64) * 8
+    let mut k: usize = 0
+    while k < 8 {
+        let shift = (7 - k) * 8
+        mac_input.push(((al >> (shift as u64)) & 0xFF) as u8)
+        k = k + 1
+    }
+    let full = hmac(hash, mac_key, mac_input.as_slice())
+    full.as_slice()[0..tag_len].to_list()
+}

@@ -1,0 +1,65 @@
+// Errors returned by JWT, JWS, JWE, and JWK operations.
+
+/// An error produced while encoding, decoding, signing, verifying, encrypting, or decrypting a JWT/JOSE object.
+enum JwtError : Clone, Eq, Debug {
+    /// The token or JSON structure is malformed (wrong segment count, invalid base64url, or invalid UTF-8).
+    InvalidToken(String),
+    /// The JOSE header is malformed or missing a required field.
+    InvalidHeader(String),
+    /// The payload could not be serialized or deserialized.
+    InvalidPayload(String),
+    /// The cryptographic signature or MAC did not verify.
+    InvalidSignature,
+    /// The key material or JWK is malformed or missing required parameters.
+    InvalidKey(String),
+    /// The algorithm is disallowed (including `alg: none`) or does not match the key type.
+    AlgorithmMismatch(String),
+    /// The `alg` or `enc` parameter is not supported by this package.
+    UnsupportedAlgorithm(String),
+    /// The token's `exp` claim is in the past beyond the configured leeway.
+    Expired,
+    /// The token's `nbf` claim is in the future beyond the configured leeway.
+    NotYetValid,
+    /// The token's `iat` claim is in the future beyond the configured leeway.
+    IssuedInFuture,
+    /// The token's `iss` claim did not match the expected issuer.
+    InvalidIssuer(String),
+    /// The token's `aud` claim did not contain the expected audience.
+    InvalidAudience(String),
+    /// The token's `sub` claim did not match the expected subject.
+    InvalidSubject(String),
+    /// A claim required by validation was absent.
+    MissingClaim(String),
+    /// No matching key (for example by `kid`) was found in the JWK set.
+    KeyNotFound(String),
+    /// JWE decryption, key unwrap, or authentication tag verification failed.
+    DecryptionFailed(String),
+    /// Fetching a remote JWKS failed.
+    FetchFailed(String),
+}
+
+JwtError : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        match *self {
+            JwtError.InvalidToken(msg) => f.write_str(format("invalid token: {}", msg).as_str()),
+            JwtError.InvalidHeader(msg) => f.write_str(format("invalid header: {}", msg).as_str()),
+            JwtError.InvalidPayload(msg) => f.write_str(format("invalid payload: {}", msg).as_str()),
+            JwtError.InvalidSignature => f.write_str("invalid signature"),
+            JwtError.InvalidKey(msg) => f.write_str(format("invalid key: {}", msg).as_str()),
+            JwtError.AlgorithmMismatch(msg) => f.write_str(format("algorithm mismatch: {}", msg).as_str()),
+            JwtError.UnsupportedAlgorithm(msg) => f.write_str(format("unsupported algorithm: {}", msg).as_str()),
+            JwtError.Expired => f.write_str("token has expired"),
+            JwtError.NotYetValid => f.write_str("token is not yet valid"),
+            JwtError.IssuedInFuture => f.write_str("token issued in the future"),
+            JwtError.InvalidIssuer(msg) => f.write_str(format("invalid issuer: {}", msg).as_str()),
+            JwtError.InvalidAudience(msg) => f.write_str(format("invalid audience: {}", msg).as_str()),
+            JwtError.InvalidSubject(msg) => f.write_str(format("invalid subject: {}", msg).as_str()),
+            JwtError.MissingClaim(name) => f.write_str(format("missing required claim: {}", name).as_str()),
+            JwtError.KeyNotFound(msg) => f.write_str(format("key not found: {}", msg).as_str()),
+            JwtError.DecryptionFailed(msg) => f.write_str(format("decryption failed: {}", msg).as_str()),
+            JwtError.FetchFailed(msg) => f.write_str(format("JWKS fetch failed: {}", msg).as_str()),
+        }
+    }
+}
+
+JwtError : Error {}

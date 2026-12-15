@@ -69,6 +69,7 @@ use checks8.{
     check_checksum,
     check_grpc,
     check_http2,
+    check_jwt,
     check_mime,
     check_quic,
     check_rand,
@@ -177,6 +178,9 @@ fn dispatch(name: str, args: &List<String>): i32 {
     }
     if name == "check_checksum" {
         return check_checksum(args)
+    }
+    if name == "check_jwt" {
+        return check_jwt(args)
     }
     if name == "check_protobuf" {
         return check_protobuf(args)
@@ -398,6 +402,7 @@ fn dispatch(name: str, args: &List<String>): i32 {
         println(
             "check_checksum                  checksum package: CRC, Adler-32, xxHash, FNV-1a, SipHash, wyhash (#560)",
         )
+        println("check_jwt                       jwt package: JWS, JWE, JWK/JWKS, JWT claims, RFC 7520 vectors (#558)")
         println("fuzz                            long lexer/parser fuzzing session (#288, #447)")
         return 0
     }

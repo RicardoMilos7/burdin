@@ -61,6 +61,11 @@ Official packages today:
 - `checksum` — fast checksums and non-cryptographic hashes: CRC-32 (IEEE and Castagnoli), CRC-64 (ECMA-182 and XZ),
   Adler-32, xxHash (XXH32, XXH64, XXH3-64, XXH3-128), FNV-1a, SipHash-1-3/2-4, and wyhash, with streaming and one-shot
   APIs and a `HashAdapter` for `std.hash.Hash` (issue #560; `packages/checksum/README.md`, `spec/checksum.md`).
+- `jwt` — JSON Web Tokens, Signatures, Encryption, and Keys (RFC 7515–7519, RFC 7638): JWS compact and JSON
+  serialization (`HS256/384/512`, `RS256/PS256`, `ES256/384`, `EdDSA`), JWK/JWKS with HTTP fetching and caching,
+  JWT claims validation (`exp`, `nbf`, `iat` with leeway, `iss`, `aud`, `sub`, custom claims), `alg: none` and
+  algorithm-confusion rejection by default, and compact JWE (`dir`, `A128/192/256KW`, `A128/192/256GCM`,
+  `A128CBC-HS256`, `A256CBC-HS512`) (issue #558; `packages/jwt/README.md`, `spec/jwt.md`).
 - `bincode` — compact, fast, non-self-describing binary serialization (varint and fixed-width integers, endianness,
   safety limits, and trailing optional fields) on the serialization framework (issue #540; `packages/bincode/README.md`).
 - `msgpack` — MessagePack reader and writer on the serialization framework: all MessagePack types including `ext` and

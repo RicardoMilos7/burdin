@@ -1,0 +1,523 @@
+// JSON Web Key (JWK) and JWK Set (RFC 7517), plus RFC 7638 JWK Thumbprint.
+
+use crypto.{sha256}
+use x509.{Curve, DerWriter, EcPrivateKey, EcPublicKey, RsaPrivateKey, RsaPublicKey}
+
+use errors.JwtError
+use json_util.{JsonValue, encode_json_value, parse_json}
+use keys.{SigningKey, VerifyingKey}
+
+/// A JSON Web Key (RFC 7517).
+struct Jwk : Clone, Eq, Debug {
+    /// Key type: `"oct"`, `"RSA"`, `"EC"`, or `"OKP"`.
+    kty: String,
+    /// Intended public key use (`"use"` in JSON, e.g. `"sig"` or `"enc"`).
+    key_use: Option<String>,
+    /// Key operations (`"key_ops"` in JSON).
+    key_ops: Option<List<String>>,
+    /// Algorithm intended for use with this key (`"alg"`).
+    alg: Option<String>,
+    /// Key ID (`"kid"`).
+    kid: Option<String>,
+    /// Symmetric key value (`"k"`, base64url, for `kty = "oct"`).
+    k: Option<String>,
+    /// RSA modulus (`"n"`, base64url).
+    n: Option<String>,
+    /// RSA public exponent (`"e"`, base64url).
+    e: Option<String>,
+    /// Private exponent (`"d"`, base64url, for RSA, EC, or OKP).
+    d: Option<String>,
+    /// RSA first prime factor (`"p"`, base64url).
+    p: Option<String>,
+    /// RSA second prime factor (`"q"`, base64url).
+    q: Option<String>,
+    /// RSA first factor CRT exponent (`"dp"`, base64url).
+    dp: Option<String>,
+    /// RSA second factor CRT exponent (`"dq"`, base64url).
+    dq: Option<String>,
+    /// RSA first CRT coefficient (`"qi"`, base64url).
+    qi: Option<String>,
+    /// Elliptic curve name (`"crv"`, e.g. `"P-256"`, `"P-384"`, `"Ed25519"`).
+    crv: Option<String>,
+    /// X coordinate or OKP public key (`"x"`, base64url).
+    x: Option<String>,
+    /// Y coordinate for EC keys (`"y"`, base64url).
+    y: Option<String>,
+}
+
+/// A JSON Web Key Set (RFC 7517 Section 5): `{"keys": [...]}`.
+struct JwkSet : Clone, Eq, Debug {
+    keys: List<Jwk>,
+}
+
+Jwk {
+    priv fn empty(kty: str): Jwk {
+        Jwk {
+            kty: kty.to_string(),
+            key_use: Option.None,
+            key_ops: Option.None,
+            alg: Option.None,
+            kid: Option.None,
+            k: Option.None,
+            n: Option.None,
+            e: Option.None,
+            d: Option.None,
+            p: Option.None,
+            q: Option.None,
+            dp: Option.None,
+            dq: Option.None,
+            qi: Option.None,
+            crv: Option.None,
+            x: Option.None,
+            y: Option.None,
+        }
+    }
+
+    /// Creates a symmetric (`oct`) JWK from raw key bytes.
+    fn from_hmac_secret(secret: [u8]): Jwk {
+        let mut jwk = Jwk.empty("oct")
+        jwk.k = Option.Some(base64_url_encode(secret))
+        jwk
+    }
+
+    /// Creates a public RSA JWK from an `x509.RsaPublicKey`.
+    fn from_rsa_public(rsa: &RsaPublicKey): Jwk {
+        let mut jwk = Jwk.empty("RSA")
+        jwk.n = Option.Some(base64_url_encode(rsa.modulus().as_slice()))
+        jwk.e = Option.Some(base64_url_encode(rsa.exponent().as_slice()))
+        jwk
+    }
+
+    /// Creates a public EC JWK from an `x509.EcPublicKey`.
+    fn from_ec_public(ec: &EcPublicKey): Result<Jwk, JwtError> {
+        let coord_len = ec.curve.size()
+        if ec.point.len() != 1 + 2 * coord_len || ec.point[0] != 0x04 {
+            return Result.Err(JwtError.InvalidKey("EC public key must be uncompressed".to_string()))
+        }
+        let mut jwk = Jwk.empty("EC")
+        jwk.crv = Option.Some(ec.curve.name().to_string())
+        jwk.x = Option.Some(base64_url_encode(ec.point.as_slice()[1..1 + coord_len]))
+        jwk.y = Option.Some(base64_url_encode(ec.point.as_slice()[1 + coord_len..1 + 2 * coord_len]))
+        Result.Ok(jwk)
+    }
+
+    /// Creates a private EC JWK from an `x509.EcPrivateKey`.
+    fn from_ec_private(ec: &EcPrivateKey): Result<Jwk, JwtError> {
+        let mut jwk = Jwk.from_ec_public(&ec.public_key())?
+        jwk.d = Option.Some(base64_url_encode(ec.secret.as_slice()))
+        Result.Ok(jwk)
+    }
+
+    /// Creates a public Ed25519 (`OKP`) JWK from a 32-byte public key.
+    fn from_ed25519_public(public_key: [u8]): Result<Jwk, JwtError> {
+        if public_key.len() != 32 {
+            return Result.Err(JwtError.InvalidKey("Ed25519 public key must be 32 bytes".to_string()))
+        }
+        let mut jwk = Jwk.empty("OKP")
+        jwk.crv = Option.Some("Ed25519".to_string())
+        jwk.x = Option.Some(base64_url_encode(public_key))
+        Result.Ok(jwk)
+    }
+
+    /// Creates a private Ed25519 (`OKP`) JWK from a 32-byte seed and its 32-byte public key.
+    fn from_ed25519_seed(seed: [u8], public_key: [u8]): Result<Jwk, JwtError> {
+        if seed.len() != 32 || public_key.len() != 32 {
+            return Result.Err(JwtError.InvalidKey("Ed25519 seed and public key must be 32 bytes".to_string()))
+        }
+        let mut jwk = Jwk.empty("OKP")
+        jwk.crv = Option.Some("Ed25519".to_string())
+        jwk.x = Option.Some(base64_url_encode(public_key))
+        jwk.d = Option.Some(base64_url_encode(seed))
+        Result.Ok(jwk)
+    }
+
+    /// Returns a copy of this JWK with all private key material removed.
+    fn to_public(&self): Jwk {
+        let mut copy = (*self).clone()
+        copy.d = Option.None
+        copy.p = Option.None
+        copy.q = Option.None
+        copy.dp = Option.None
+        copy.dq = Option.None
+        copy.qi = Option.None
+        copy
+    }
+
+    /// Parses a JWK from a JSON string.
+    fn from_json(text: str): Result<Jwk, JwtError> {
+        let val = parse_json(text)?
+        jwk_from_json_value(&val)
+    }
+
+    /// Serializes this JWK to a compact JSON string.
+    fn to_json(&self): String {
+        encode_json_value(&jwk_to_json_value(self))
+    }
+
+    /// Extracts the raw symmetric key bytes from an `oct` JWK.
+    fn to_symmetric_bytes(&self): Result<List<u8>, JwtError> {
+        if self.kty.as_str() != "oct" {
+            return Result.Err(JwtError.InvalidKey(format("expected 'oct' JWK, got '{}'", self.kty)))
+        }
+        match self.k {
+            Option.Some(k_b64) => decode_b64url(k_b64.as_str(), "k"),
+            Option.None => Result.Err(JwtError.InvalidKey("missing 'k' parameter in oct JWK".to_string())),
+        }
+    }
+
+    /// Converts this JWK into a `VerifyingKey`.
+    fn to_verifying_key(&self): Result<VerifyingKey, JwtError> {
+        if self.kty.as_str() == "oct" {
+            let bytes = self.to_symmetric_bytes()?
+            Result.Ok(VerifyingKey.Hmac(bytes))
+        } else if self.kty.as_str() == "RSA" {
+            let n = req_b64(&self.n, "n")?
+            let e = req_b64(&self.e, "e")?
+            let der = encode_rsa_public_pkcs1(n.as_slice(), e.as_slice())
+            match RsaPublicKey.from_pkcs1_der(der.as_slice()) {
+                Result.Ok(rsa) => Result.Ok(VerifyingKey.Rsa(rsa)),
+                Result.Err(err) => Result.Err(JwtError.InvalidKey(format("{}", err))),
+            }
+        } else if self.kty.as_str() == "EC" {
+            let curve = parse_ec_curve(&self.crv)?
+            let x = req_b64(&self.x, "x")?
+            let y = req_b64(&self.y, "y")?
+            let coord_len = curve.size()
+            if x.len() != coord_len || y.len() != coord_len {
+                return Result.Err(JwtError.InvalidKey("EC coordinate length does not match curve".to_string()))
+            }
+            let mut point = List<u8>.new()
+            point.push(0x04)
+            for b in x.iter() {
+                point.push(b)
+            }
+            for b in y.iter() {
+                point.push(b)
+            }
+            Result.Ok(VerifyingKey.Ec(EcPublicKey { curve, point }))
+        } else if self.kty.as_str() == "OKP" {
+            match self.crv {
+                Option.Some(c) => {
+                    if c.as_str() != "Ed25519" {
+                        return Result.Err(JwtError.UnsupportedAlgorithm(format("unsupported OKP curve '{}'", c)))
+                    }
+                }
+                Option.None => return Result.Err(JwtError.InvalidKey("missing 'crv' in OKP JWK".to_string())),
+            }
+            let x = req_b64(&self.x, "x")?
+            VerifyingKey.from_ed25519_public(x.as_slice())
+        } else {
+            Result.Err(JwtError.UnsupportedAlgorithm(format("unsupported JWK kty '{}'", self.kty)))
+        }
+    }
+
+    /// Converts this JWK into a `SigningKey`.
+    fn to_signing_key(&self): Result<SigningKey, JwtError> {
+        if self.kty.as_str() == "oct" {
+            let bytes = self.to_symmetric_bytes()?
+            Result.Ok(SigningKey.Hmac(bytes))
+        } else if self.kty.as_str() == "RSA" {
+            let n = req_b64(&self.n, "n")?
+            let e = req_b64(&self.e, "e")?
+            let d = req_b64(&self.d, "d")?
+            let p = req_b64(&self.p, "p")?
+            let q = req_b64(&self.q, "q")?
+            let dp = req_b64(&self.dp, "dp")?
+            let dq = req_b64(&self.dq, "dq")?
+            let qi = req_b64(&self.qi, "qi")?
+            let der = encode_rsa_private_pkcs1(
+                n.as_slice(),
+                e.as_slice(),
+                d.as_slice(),
+                p.as_slice(),
+                q.as_slice(),
+                dp.as_slice(),
+                dq.as_slice(),
+                qi.as_slice(),
+            )
+            match RsaPrivateKey.from_pkcs1_der(der.as_slice()) {
+                Result.Ok(rsa) => Result.Ok(SigningKey.Rsa(rsa)),
+                Result.Err(err) => Result.Err(JwtError.InvalidKey(format("{}", err))),
+            }
+        } else if self.kty.as_str() == "EC" {
+            let curve = parse_ec_curve(&self.crv)?
+            let d = req_b64(&self.d, "d")?
+            match EcPrivateKey.from_secret(curve, d.as_slice()) {
+                Result.Ok(ec) => Result.Ok(SigningKey.Ec(ec)),
+                Result.Err(err) => Result.Err(JwtError.InvalidKey(format("{}", err))),
+            }
+        } else if self.kty.as_str() == "OKP" {
+            match self.crv {
+                Option.Some(c) => {
+                    if c.as_str() != "Ed25519" {
+                        return Result.Err(JwtError.UnsupportedAlgorithm(format("unsupported OKP curve '{}'", c)))
+                    }
+                }
+                Option.None => return Result.Err(JwtError.InvalidKey("missing 'crv' in OKP JWK".to_string())),
+            }
+            let d = req_b64(&self.d, "d")?
+            SigningKey.from_ed25519_seed(d.as_slice())
+        } else {
+            Result.Err(JwtError.UnsupportedAlgorithm(format("unsupported JWK kty '{}'", self.kty)))
+        }
+    }
+
+    /// Computes the RFC 7638 SHA-256 JWK Thumbprint (base64url-encoded).
+    fn thumbprint_sha256(&self): Result<String, JwtError> {
+        let mut entries = List<(String, JsonValue)>.new()
+        if self.kty.as_str() == "oct" {
+            let k = req_str(&self.k, "k")?
+            entries.push(("k".to_string(), JsonValue.Str(k)))
+            entries.push(("kty".to_string(), JsonValue.Str("oct".to_string())))
+        } else if self.kty.as_str() == "RSA" {
+            let e = req_str(&self.e, "e")?
+            let n = req_str(&self.n, "n")?
+            entries.push(("e".to_string(), JsonValue.Str(e)))
+            entries.push(("kty".to_string(), JsonValue.Str("RSA".to_string())))
+            entries.push(("n".to_string(), JsonValue.Str(n)))
+        } else if self.kty.as_str() == "EC" {
+            let crv = req_str(&self.crv, "crv")?
+            let x = req_str(&self.x, "x")?
+            let y = req_str(&self.y, "y")?
+            entries.push(("crv".to_string(), JsonValue.Str(crv)))
+            entries.push(("kty".to_string(), JsonValue.Str("EC".to_string())))
+            entries.push(("x".to_string(), JsonValue.Str(x)))
+            entries.push(("y".to_string(), JsonValue.Str(y)))
+        } else if self.kty.as_str() == "OKP" {
+            let crv = req_str(&self.crv, "crv")?
+            let x = req_str(&self.x, "x")?
+            entries.push(("crv".to_string(), JsonValue.Str(crv)))
+            entries.push(("kty".to_string(), JsonValue.Str("OKP".to_string())))
+            entries.push(("x".to_string(), JsonValue.Str(x)))
+        } else {
+            return Result.Err(JwtError.UnsupportedAlgorithm(format("unsupported JWK kty '{}'", self.kty)))
+        }
+        let canonical = encode_json_value(&JsonValue.Object(entries))
+        let digest = sha256(canonical.as_bytes())
+        Result.Ok(base64_url_encode(digest.as_slice()))
+    }
+}
+
+JwkSet {
+    /// Creates an empty JWK Set.
+    fn new(): JwkSet {
+        JwkSet { keys: List<Jwk>.new() }
+    }
+
+    /// Parses a JWK Set (`{"keys": [...]}`) from JSON.
+    fn from_json(text: str): Result<JwkSet, JwtError> {
+        let val = parse_json(text)?
+        let keys_val = match val.get("keys") {
+            Option.Some(v) => v,
+            Option.None => return Result.Err(JwtError.InvalidKey("missing 'keys' array in JWK Set".to_string())),
+        }
+        let items = match keys_val.as_array() {
+            Option.Some(a) => a,
+            Option.None => return Result.Err(JwtError.InvalidKey("'keys' in JWK Set must be an array".to_string())),
+        }
+        let mut keys = List<Jwk>.new()
+        for item in items.iter() {
+            keys.push(jwk_from_json_value(&item)?)
+        }
+        Result.Ok(JwkSet { keys })
+    }
+
+    /// Serializes this JWK Set to compact JSON.
+    fn to_json(&self): String {
+        let mut items = List<JsonValue>.new()
+        for k in self.keys.iter() {
+            items.push(jwk_to_json_value(&k))
+        }
+        let mut entries = List<(String, JsonValue)>.new()
+        entries.push(("keys".to_string(), JsonValue.Array(items)))
+        encode_json_value(&JsonValue.Object(entries))
+    }
+
+    /// Finds the first key in the set with matching `kid`.
+    fn find_by_kid(&self, kid: str): Option<Jwk> {
+        for k in self.keys.iter() {
+            match k.kid {
+                Option.Some(id) => {
+                    if id.as_str() == kid {
+                        return Option.Some(k.clone())
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        Option.None
+    }
+}
+
+priv fn req_str(opt: &Option<String>, field: str): Result<String, JwtError> {
+    match *opt {
+        Option.Some(s) => Result.Ok(s.clone()),
+        Option.None => Result.Err(JwtError.InvalidKey(format("missing '{}' parameter in JWK", field))),
+    }
+}
+
+priv fn req_b64(opt: &Option<String>, field: str): Result<List<u8>, JwtError> {
+    let s = req_str(opt, field)?
+    decode_b64url(s.as_str(), field)
+}
+
+priv fn decode_b64url(s: str, field: str): Result<List<u8>, JwtError> {
+    match base64_url_decode(s) {
+        Result.Ok(b) => Result.Ok(b),
+        Result.Err(_) => Result.Err(JwtError.InvalidKey(format("invalid base64url in JWK '{}'", field))),
+    }
+}
+
+priv fn parse_ec_curve(crv: &Option<String>): Result<Curve, JwtError> {
+    match *crv {
+        Option.Some(c) => {
+            if c.as_str() == "P-256" {
+                Result.Ok(Curve.P256)
+            } else if c.as_str() == "P-384" {
+                Result.Ok(Curve.P384)
+            } else {
+                Result.Err(JwtError.UnsupportedAlgorithm(format("unsupported EC curve '{}'", c)))
+            }
+        }
+        Option.None => Result.Err(JwtError.InvalidKey("missing 'crv' in EC JWK".to_string())),
+    }
+}
+
+priv fn encode_rsa_public_pkcs1(n: [u8], e: [u8]): List<u8> {
+    let mut inner = DerWriter.new()
+    inner.write_unsigned(n)
+    inner.write_unsigned(e)
+    let mut outer = DerWriter.new()
+    outer.write_sequence(inner)
+    outer.finish()
+}
+
+priv fn encode_rsa_private_pkcs1(
+    n: [u8],
+    e: [u8],
+    d: [u8],
+    p: [u8],
+    q: [u8],
+    dp: [u8],
+    dq: [u8],
+    qi: [u8],
+): List<u8> {
+    let mut inner = DerWriter.new()
+    inner.write_u64(0)
+    inner.write_unsigned(n)
+    inner.write_unsigned(e)
+    inner.write_unsigned(d)
+    inner.write_unsigned(p)
+    inner.write_unsigned(q)
+    inner.write_unsigned(dp)
+    inner.write_unsigned(dq)
+    inner.write_unsigned(qi)
+    let mut outer = DerWriter.new()
+    outer.write_sequence(inner)
+    outer.finish()
+}
+
+priv fn opt_str_field(val: &JsonValue, name: str): Result<Option<String>, JwtError> {
+    match val.get(name) {
+        Option.None => Result.Ok(Option.None),
+        Option.Some(v) => {
+            match v {
+                JsonValue.Null => Result.Ok(Option.None),
+                JsonValue.Str(s) => Result.Ok(Option.Some(s)),
+                // lint: allow(else_on_local_enum)
+                else => Result.Err(JwtError.InvalidKey(format("JWK '{}' must be a string", name))),
+            }
+        }
+    }
+}
+
+priv fn jwk_from_json_value(val: &JsonValue): Result<Jwk, JwtError> {
+    if val.as_object().is_none() {
+        return Result.Err(JwtError.InvalidKey("JWK must be a JSON object".to_string()))
+    }
+    let kty = match opt_str_field(val, "kty")? {
+        Option.Some(s) => s,
+        Option.None => return Result.Err(JwtError.InvalidKey("missing 'kty' in JWK".to_string())),
+    }
+    let key_ops: Option<List<String>> = match val.get("key_ops") {
+        Option.None => Option.None,
+        Option.Some(v) => {
+            match v {
+                JsonValue.Null => Option.None,
+                JsonValue.Array(arr) => {
+                    let mut ops = List<String>.new()
+                    for item in arr.iter() {
+                        match item.as_str() {
+                            Option.Some(s) => ops.push(s),
+                            Option.None => return Result.Err(
+                                JwtError.InvalidKey("JWK 'key_ops' must contain strings".to_string()),
+                            ),
+                        }
+                    }
+                    Option.Some(ops)
+                }
+                // lint: allow(else_on_local_enum)
+                else => return Result.Err(JwtError.InvalidKey("JWK 'key_ops' must be an array".to_string())),
+            }
+        }
+    }
+    Result.Ok(
+        Jwk {
+            kty,
+            key_use: opt_str_field(val, "use")?,
+            key_ops,
+            alg: opt_str_field(val, "alg")?,
+            kid: opt_str_field(val, "kid")?,
+            k: opt_str_field(val, "k")?,
+            n: opt_str_field(val, "n")?,
+            e: opt_str_field(val, "e")?,
+            d: opt_str_field(val, "d")?,
+            p: opt_str_field(val, "p")?,
+            q: opt_str_field(val, "q")?,
+            dp: opt_str_field(val, "dp")?,
+            dq: opt_str_field(val, "dq")?,
+            qi: opt_str_field(val, "qi")?,
+            crv: opt_str_field(val, "crv")?,
+            x: opt_str_field(val, "x")?,
+            y: opt_str_field(val, "y")?,
+        },
+    )
+}
+
+priv fn push_opt_str(entries: &mut List<(String, JsonValue)>, name: str, opt: &Option<String>) {
+    match *opt {
+        Option.Some(s) => entries.push((name.to_string(), JsonValue.Str(s.clone()))),
+        Option.None => {}
+    }
+}
+
+priv fn jwk_to_json_value(jwk: &Jwk): JsonValue {
+    let mut entries = List<(String, JsonValue)>.new()
+    entries.push(("kty".to_string(), JsonValue.Str(jwk.kty.clone())))
+    push_opt_str(&mut entries, "use", &jwk.key_use)
+    match jwk.key_ops {
+        Option.Some(ops) => {
+            let mut arr = List<JsonValue>.new()
+            for op in ops.iter() {
+                arr.push(JsonValue.Str(op.clone()))
+            }
+            entries.push(("key_ops".to_string(), JsonValue.Array(arr)))
+        }
+        Option.None => {}
+    }
+    push_opt_str(&mut entries, "alg", &jwk.alg)
+    push_opt_str(&mut entries, "kid", &jwk.kid)
+    push_opt_str(&mut entries, "k", &jwk.k)
+    push_opt_str(&mut entries, "n", &jwk.n)
+    push_opt_str(&mut entries, "e", &jwk.e)
+    push_opt_str(&mut entries, "d", &jwk.d)
+    push_opt_str(&mut entries, "p", &jwk.p)
+    push_opt_str(&mut entries, "q", &jwk.q)
+    push_opt_str(&mut entries, "dp", &jwk.dp)
+    push_opt_str(&mut entries, "dq", &jwk.dq)
+    push_opt_str(&mut entries, "qi", &jwk.qi)
+    push_opt_str(&mut entries, "crv", &jwk.crv)
+    push_opt_str(&mut entries, "x", &jwk.x)
+    push_opt_str(&mut entries, "y", &jwk.y)
+    JsonValue.Object(entries)
+}
