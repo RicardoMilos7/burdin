@@ -1106,19 +1106,24 @@ fn check_window(_args: &List<String>): i32 {
     test_package_paren(&mut checker, carrot.as_str(), root.as_str(), "window", &envs)
 
     let work = temp_dir()
+    let app = format("{}/app", work.path())
+    let _ = fs.create_dir_all(app.as_str())
     let program = read_text(format("{}/tests/driver/src/programs/window.txt", root).as_str())
     let binary = build_app(
         &mut checker,
         carrot.as_str(),
         root.as_str(),
-        work.as_str(),
+        app.as_str(),
         "window_fixture",
         program.as_str(),
         "window_fixture",
         "the window fixture program failed to build",
         &envs,
     )
-    let lock_path = format("{}/carrot.lock", work)
+    if binary.len() == 0 {
+        return checker_finish_counted(&checker, "window")
+    }
+    let lock_path = format("{}/carrot.lock", app)
     let fixture_path = format("{}/tests/window/keycodes.tsv", root)
     checker.check(is_file(lock_path.as_str()), "carrot.lock was not written for window_fixture")
     if is_file(lock_path.as_str()) {
