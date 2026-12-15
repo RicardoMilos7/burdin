@@ -185,6 +185,9 @@ pub(crate) enum Request {
     /// An instance of the generic method whose template is [`crate::session::Templates::methods`] entry `usize`,
     /// for these method-level type arguments.
     Method(usize, Vec<Ty>),
+    /// A deferred method of a struct or enum, by the type's key and the method's name (`Globals::method`); the next
+    /// pass creates its function.
+    DeferredMethod((bool, usize), String),
     /// The default method of an interface for a built-in receiver type that has no impl block; the next pass
     /// creates its template from the interface declaration.
     BuiltinMethodTemplate {
@@ -289,9 +292,10 @@ impl Globals {
         self.adt_origin
             .iter()
             .filter(|(_, (t, args))| *t == template && args.iter().enumerate().all(|(i, a)| open(i, a)))
-            .filter_map(|(key, _)| self.methods.get(&(*key, name.to_string())).map(|f| (*key, *f)))
-            .min_by_key(|(key, _)| *key)
-            .map(|(_, f)| f)
+            .map(|(key, _)| *key)
+            .filter(|key| self.has_method(*key, name))
+            .min()
+            .and_then(|key| self.method(key, name))
     }
 
     /// `Option<t>`, the instance of `std`'s enum. `Ty::Error` while the instance is not allocated yet or `std` does
@@ -1704,7 +1708,7 @@ impl Globals {
 
     /// `name` for one more instance: the spelling itself the first time, and `name#2`, `name#3`, ... after that.
     pub(crate) fn unique_instance_name(&mut self, name: String) -> String {
-        let count = self.instance_name_counts.entry(name.clone()).or_insert(0);
+        let count = self.instance_name_counts.or_insert(name.clone(), 0);
         *count += 1;
         if *count == 1 { name } else { format!("{name}#{count}") }
     }

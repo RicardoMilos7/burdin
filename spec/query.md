@@ -50,7 +50,9 @@ new run, with its spans moved to their new positions.
 (`carrot_check`) and compile-time evaluation (`carrot_interp`). The return-origin inference is a fixpoint over all
 signatures, and the move and borrow checks read the whole program's signatures; compile-time evaluation rewrites the
 program. Both are measured by the benchmark (`QL9`), and both are cheap next to a cold analysis on the packages the
-tests use. The step that makes them per function is a later refinement, not a hidden behavior.
+tests use. Neither repeats the work for a library (`spec/ctlib.md`, CL11): its bodies passed the memory checks when it was
+checked, and a constant of `std` or an official package is evaluated only when an evaluation reads it, unless the
+caller sets `Options::every_const`, as the driver does for a command that generates code. The step that makes them per function is a later refinement, not a hidden behavior.
 
 The other documented limit: a declaration edit rechecks every body, because type and function ids are baked into the
 typed tree. A body edit rechecks one body.
@@ -79,7 +81,8 @@ syntax tree was updated by reparsing one body), `files_reused`, `bodies_checked`
 `body_checks` (every check, including a generic body checked again in a later pass), `bodies_reused`, `passes`,
 `memory_checked`, and `memory_reused`. `Db::counters()` sums every analysis so far.
 
-`crates/carrot_query/tests/incremental.rs` pins the behavior: the first analysis checks everything; an analysis with
+`crates/carrot_query/tests/incremental.rs` pins the behavior: the first analysis checks every body of the program
+and takes the libraries' from the cache (`spec/ctlib.md`, CL11); an analysis with
 no edit parses and checks nothing; a body edit rechecks exactly that body and reparses the body, not the file; a body
 that grows moves the functions after it without checking them; a new error is reported at its new position and
 disappears when fixed; a cached diagnostic follows its function when an earlier body grows; a signature edit
@@ -102,6 +105,28 @@ syntax errors; the body of `main` (the parser rewrites it to return a `Result`);
 names `select` generates count the `select`s before it in the file); and a span with more or fewer than one owner.
 `crates/carrot_query/tests/reparse.rs` compares the memoized tree with a full parse (the printed tree, every span
 included) after each of these edits, and covers each fallback.
+
+## Methods created on demand
+
+**QL12. Lazy methods.** A batch build (`Options::lazy_methods`, set by the driver for every command except `--emit`)
+registers the inherent methods of a concrete instance of a `std` or dependency type by name only. The function is
+created, its signature resolved, and its body made available to the demand walk when a lookup names the method: the
+lookup answers "not yet" and asks for it, the drain creates it, and the pass is repeated, as for any other generic instance. The methods of the same type that the created body names (`.name`) are
+created with it, which saves the passes that would ask for them one at a time. A hello-world program creates about
+6,000 functions instead of 8,000.
+
+Interface methods (and every inherent method with an interface method's name), the root package's methods, symbolic
+instances, and the members the compiler looks up itself (`clone`, `eq`, `lt`, `hash_from`, `default`, `iter`,
+`into_iter`, `next`, `to_string`, `into`, `as_slice`, `size`, `align`, `from`, `try_from`, the allocator methods, and
+`drop`) are always created with their type. A name that exists only as a deferred method is still a member: it is a
+duplicate for a later declaration, an available method in "no method" help, and a reason to prefer the method over
+an extension of the same name.
+
+The result is the same program: a run that reports an error inside a library is repeated without lazy methods (and from
+source, `spec/ctlib.md`, CL11), so a program with errors gets exactly the diagnostics an eager run reports. An error in
+the program's own files does not depend on which library methods exist. A run with the cache enabled (a language server) ignores
+the option. The conformance suite runs with it on; `crates/carrot_sema` has unit tests for a deferred method that is
+called, one that is never created, and an error that is reported identically.
 
 ## The tool API
 
@@ -203,14 +228,17 @@ Tests: `position_queries_answer_beside_a_syntax_error` (`crates/carrot_query/tes
 `a_dangling_dot_keeps_its_receiver` and `an_unclosed_call_is_kept_with_the_arguments_read` (`carrot_syntax`).
 
 **QL11. Persistent standard-library cache** (issue #1118). Across invocations, the checker persists the checked
-standard-library constants and metadata so a warm run does not re-check the standard library's own items.
+standard-library constants so a warm run does not re-check them. The checked libraries of `spec/ctlib.md` (CL11-CL13),
+which hold everything else, are kept in `libraries/` in the same places, under keys of their own.
 
 - **Key.** A SHA-256 digest of the cache format version, the compiler version and build identity (the running binary's
-  size and modification time, or `CARROT_STD_CACHE_BUILD_ID` when set), the target triple, the checking flags
+  size and modification time, its SHA-256 for a packaged release (`spec/ctlib.md`, CL17), or `CARROT_STD_CACHE_BUILD_ID`
+  when set), the target triple, the checking flags
   (`traces` / release), and every standard-library module's path and source text. Any change to any of these produces
   a different key and triggers a cold check.
-- **Location.** Read beside the toolchain first (`<exe_dir>/../lib/carrot/std-<key16>.bstd` when present and matching),
-  otherwise under `<cache_root>/std/<key16>.bstd`, where `<cache_root>` is `$CARROT_HOME/cache` when `CARROT_HOME` is
+- **Location.** Read beside the toolchain first (`<exe_dir>/lib/carrot/std-<key16>.bstd` when present and matching),
+  otherwise in the directory `CARROT_STD_CACHE_DIR` names, when it is set (the conformance runner shares one among
+  its tests), otherwise under `<cache_root>/std/<key16>.bstd`, where `<cache_root>` is `$CARROT_HOME/cache` when `CARROT_HOME` is
   set, else `$XDG_CACHE_HOME/carrot`, else `$HOME/.cache/carrot`. `CARROT_NO_STD_CACHE=1` disables reading and writing
   the cache.
 - **Integrity.** Every cache file carries a magic header, the full 32-byte key, and a SHA-256 digest of its payload.

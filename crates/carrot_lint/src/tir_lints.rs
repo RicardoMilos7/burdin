@@ -100,7 +100,7 @@ pub fn check(cx: &Ctx, out: &mut Vec<Finding>) {
         }
     }
     let mut shared = Shared::default();
-    for f in &program.functions {
+    for (_, f) in program.functions.made() {
         analyze(cx, program, &defs, &ast_info, f, &mutates, &mut shared);
     }
     for c in &program.closures {

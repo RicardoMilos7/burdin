@@ -13,7 +13,7 @@ use crate::server::{Reply, ReqError, Server};
 use crate::text::{Encoding, LineIndex, position_json};
 use carrot_query::{Analysis, DefinitionKind};
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// The semantic token types, in legend order.
 pub const TOKEN_TYPES: &[&str] = &[
@@ -314,9 +314,9 @@ fn common(a: &str, b: &str) -> (usize, usize) {
 /// the statement being typed is missing from the first and is still in the second.
 pub(crate) struct Answering<'a> {
     pub(crate) analysis: &'a Analysis,
-    old: Option<Rc<str>>,
+    old: Option<Arc<str>>,
     new: String,
-    older: Option<(&'a Analysis, Rc<str>)>,
+    older: Option<(&'a Analysis, Arc<str>)>,
 }
 
 impl Answering<'_> {

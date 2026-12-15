@@ -221,7 +221,7 @@ impl FnCx<'_> {
     /// rules (`priv`) apply to a method used as a value as they do to a call.
     pub(super) fn user_method(&mut self, ty: &Ty, name: &ast::Ident) -> Option<FuncId> {
         let key = adt_key(ty)?;
-        let f = *self.globals.methods.get(&(key, name.name.clone()))?;
+        let f = self.globals.method(key, &name.name)?;
         self.check_member_access(ty, key, name);
         Some(f)
     }
@@ -372,16 +372,15 @@ impl FnCx<'_> {
             span,
             params,
             ret,
-            locals,
-            body: tir::Block { stmts: Vec::new(), tail: Some(Box::new(body)), close: span },
-            moved: Vec::new(),
-            debug_kills: Vec::new(),
             ret_origins: Vec::new(),
             symbolic: false,
             exported: false,
-            events: Vec::new(),
             internal: false,
             body_checked: true,
+            memory_checked: false,
+            no_const_conds: false,
+            code: tir::Code::new(locals, tir::Block { stmts: Vec::new(), tail: Some(Box::new(body)), close: span })
+                .into(),
         };
         let closure = tir::Closure {
             name: func.name.clone(),

@@ -32,6 +32,16 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         self.cx.struct_type(&fields, false)
     }
 
+    /// The runtime identity of `Program::any_type_ids[index]`: a hash of the type's full name, not its index, because
+    /// the library archives and the program linked with them number the types apart (`spec/ctlib.md`, CL14). The names
+    /// of two types differ: they start with their packages' names.
+    fn type_identity(&self, index: usize) -> inkwell::values::IntValue<'ctx> {
+        let text = self.program.any_type_ids[index].to_string();
+        // FNV-1a.
+        let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+        self.cx.i64_type().const_int(hash, false)
+    }
+
     /// The private constant vtable of `Program::any_vtables[index]`, created on first use.
     pub(super) fn vtable_global(&mut self, index: usize) -> GlobalValue<'ctx> {
         if let Some(global) = self.vtables[index] {
@@ -48,7 +58,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let ty = self.vtable_struct_ty(vtable.iface);
         let name = self.str_literal(format!("{concrete}").as_bytes());
         let mut fields: Vec<BasicValueEnum<'ctx>> = vec![
-            self.cx.i64_type().const_int(vtable.type_id as u64, false).into(),
+            self.type_identity(vtable.type_id).into(),
             self.drop_glue(&concrete).as_global_value().as_pointer_value().into(),
             name.get_field_at_index(0).expect("str has a pointer"),
             name.get_field_at_index(1).expect("str has a length"),
@@ -198,7 +208,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let vtable_ty = self.vtable_struct_ty(iface);
         let id_ptr = self.builder.build_struct_gep(vtable_ty, vtable, 0, "any.type_id").map_err(llvm_err)?;
         let id = self.builder.build_load(self.cx.i64_type(), id_ptr, "any.type_id").map_err(llvm_err)?.into_int_value();
-        let want = self.cx.i64_type().const_int(type_id as u64, false);
+        let want = self.type_identity(type_id);
         let eq = self.builder.build_int_compare(IntPredicate::EQ, id, want, "any.is").map_err(llvm_err)?;
         Ok(Some(eq.into()))
     }
@@ -220,7 +230,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let vtable_ty = self.vtable_struct_ty(iface);
         let id_ptr = self.builder.build_struct_gep(vtable_ty, vtable, 0, "any.type_id").map_err(llvm_err)?;
         let id = self.builder.build_load(self.cx.i64_type(), id_ptr, "any.type_id").map_err(llvm_err)?.into_int_value();
-        let want = self.cx.i64_type().const_int(type_id as u64, false);
+        let want = self.type_identity(type_id);
         let matches = self.builder.build_int_compare(IntPredicate::EQ, id, want, "any.matches").map_err(llvm_err)?;
         let opt_ty = self.option_ty(target);
         let out = self.alloca(opt_ty.into(), "downcast")?;

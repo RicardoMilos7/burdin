@@ -147,6 +147,7 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
         pgo_use: None,
         emit_ir: None,
         emit: Some(&emit),
+        check_only: false,
         link_libs: &[],
         mode: EntryMode::Build,
         diagnostics: &args.diagnostics,
@@ -264,7 +265,7 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
 fn source_text(sources: &carrot_diag::SourceMap, path: &str) -> Option<String> {
     let normalize = |p: &str| p.replace('\\', "/").trim_start_matches("./").to_string();
     let wanted = normalize(path);
-    sources.iter().find(|(_, file)| normalize(&file.path) == wanted).map(|(_, file)| file.text.clone())
+    sources.iter().find(|(_, file)| normalize(&file.path) == wanted).map(|(_, file)| file.text.to_string())
 }
 
 /// Removes the comment lines `render_asm` adds for source locations (`--no-source`).

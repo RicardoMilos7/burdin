@@ -43,7 +43,8 @@ run is the impure surface of CE6.
 A `const` initializer is any expression of a materializable type (CE3); it is evaluated by the engine at compile time,
 with no locals of any function visible. It may call functions, declare locals, loop, and build values. Every constant
 in the program is evaluated once, whether or not it is used, in declaration order, evaluating a constant it refers to
-first; a constant that reaches itself through calls is E0009. The value is then materialized (CE3) at every use, so
+first; a constant that reaches itself through calls is E0009. (Those of `std` and the official packages are known to
+evaluate, so a command that generates no code evaluates only the ones an evaluation reads; `spec/ctlib.md`, CL12.) The value is then materialized (CE3) at every use, so
 `const` still costs nothing beyond the value itself. An array length and a const-generic argument are constants of this
 kind (`spec/const-generics.md`). A `static` is the other global: its initializer is evaluated by these same rules, and
 its value is stored once before `main` runs (`globals.md`, GL1-GL2).

@@ -689,7 +689,7 @@ impl<'a> Checker<'a> {
     fn call(&mut self, f: usize, args: &[tir::Expr], order: &[usize]) {
         // A call the compiler generated (an interpolated string's formatter) borrows for real, but the lens does
         // not show its internals.
-        let generated = self.env.internal.get(f).copied().unwrap_or(false);
+        let generated = self.env.is_internal(f);
         let saved = self.suppress_events;
         self.suppress_events = saved || generated;
         let sig = &self.env.sigs[f];
@@ -715,7 +715,7 @@ impl<'a> Checker<'a> {
                 self.expr(arg, Mode::Use);
             }
         }
-        if self.env.scoped_spawns.get(f).copied().unwrap_or(false) {
+        if self.env.is_scoped_spawn(f) {
             self.scoped_spawn(loans_before, args);
         }
         // A second-class result derived from an argument keeps that argument borrowed until the last use of the
@@ -737,7 +737,7 @@ impl<'a> Checker<'a> {
                 let mutable = param.exclusive || matches!(sig.ret, Ty::Ref { mutable: true, .. });
                 self.add_loan(arg, mutable);
             }
-        } else if !sig.ret.is_second_class() && !self.env.scoped_spawns.get(f).copied().unwrap_or(false) {
+        } else if !sig.ret.is_second_class() && !self.env.is_scoped_spawn(f) {
             let mut i = loans_before;
             while i < self.loans.len() {
                 if self.loans[i].holders.is_empty() && !self.loans[i].pinned {

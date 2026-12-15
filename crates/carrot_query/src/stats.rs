@@ -26,7 +26,7 @@ pub struct RevisionStats {
     pub bodies_checked: Vec<String>,
     /// How many body checks ran in all (a generic body is checked once per pass that needs it).
     pub body_checks: usize,
-    /// How many bodies were taken from the memo.
+    /// How many bodies were taken from the memo, or from a checked library.
     pub bodies_reused: usize,
     /// How many passes over the bodies the checker made.
     pub passes: usize,
@@ -43,6 +43,8 @@ pub struct RevisionStats {
 pub struct Counters {
     pub analyses: usize,
     pub parses: usize,
+    /// Embedded `std` modules whose syntax tree was decoded from `std.ctlib` instead of parsed (`spec/ctlib.md`, CL7).
+    pub decoded: usize,
     pub body_reparses: usize,
     pub bodies_checked: usize,
     pub bodies_reused: usize,

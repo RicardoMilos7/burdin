@@ -406,16 +406,14 @@ impl FnCx<'_> {
             span,
             params: param_ids,
             ret: ret_ty.clone(),
-            locals: child.locals,
-            body: block,
-            moved: Vec::new(),
-            debug_kills: Vec::new(),
             ret_origins: Vec::new(),
             symbolic: false,
             exported: false,
-            events: Vec::new(),
             internal: false,
             body_checked: true,
+            memory_checked: false,
+            no_const_conds: false,
+            code: tir::Code::new(child.locals, block).into(),
         };
         let closure =
             tir::Closure { name: func.name.clone(), span, kind, sig: sig.clone(), captures: captures.clone(), func };

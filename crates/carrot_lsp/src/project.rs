@@ -13,6 +13,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Immutable syntax indexes shared by every package in a server session (`<std>/*.ct` and `<std>/builtins.ct`).
 pub type SharedIndexes = Rc<RefCell<HashMap<String, Rc<FileIndex>>>>;
@@ -42,7 +43,7 @@ impl From<&carrot_query::Location> for Loc {
 }
 
 /// The text of each file of a package, by path, as an analysis saw them.
-pub type Texts = HashMap<String, Rc<str>>;
+pub type Texts = HashMap<String, Arc<str>>;
 
 /// One package root and its database.
 pub struct Package {

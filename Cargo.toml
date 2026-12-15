@@ -23,6 +23,7 @@ carrot_pkg = { path = "crates/carrot_pkg" }
 carrot_lsp = { path = "crates/carrot_lsp" }
 carrot_json = { path = "crates/carrot_json" }
 carrot_sha256 = { path = "crates/carrot_sha256" }
+carrot_ctlib = { path = "crates/carrot_ctlib" }
 carrot_dap = { path = "crates/carrot_dap" }
 carrot_repl = { path = "crates/carrot_repl" }
 carrot_codegen = { path = "crates/carrot_codegen" }

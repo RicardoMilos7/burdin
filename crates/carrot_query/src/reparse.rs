@@ -54,7 +54,7 @@ pub(crate) fn reparse_body(file: FileId, old: &Parsed, new_text: &str) -> Option
     let new_span = Span::new(file, body.lo, new_hi as u32);
     let mut owners = fns_with_body(&mut ast, new_span);
     let [owner] = owners.as_mut_slice() else { return None };
-    owner.body = block;
+    owner.body = block.into();
     Some(ast)
 }
 

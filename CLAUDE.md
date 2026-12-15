@@ -59,7 +59,10 @@ not updated and may disagree with the repository.
    `carrot check --print-instances`;
    `spec/diagnostics.md` is the versioned JSON diagnostic format, the SARIF log, and the links to the error
    reference; `spec/query.md` is the query-based compiler library: the memo, its granularity, cancellation, the
-   budget, the tool API, and the parity between the library and the command line; and `spec/lsp.md` is `carrot lsp`,
+   budget, the tool API, the parity between the library and the command line, and methods created on demand (QL12);
+   `spec/ctlib.md` is the `.ctlib` compiled-library format: the container, validation, the symbol index, the
+   interface and implementation hashes, the embedded `std.ctlib`, checking each library once and loading only what a program
+   uses, the archives of compiled code, relinking, and the `std` a release comes with; and `spec/lsp.md` is `carrot lsp`,
    the language server: transport, lifecycle, positions, packages, every feature, the editor targets, and their tests,
    `spec/repl.md` is `carrot repl`, the session model, the meta-commands, and the editor, `spec/scripts.md` is
    single-file scripts, the shebang, the inline manifest, and the binary cache, `spec/packages.md` is path, git, and
@@ -204,6 +207,7 @@ target/carrot_test_driver check_scripts           check single-file scripts: the
 target/carrot_test_driver check_watch             check `carrot watch`: reruns on edits, ignored files, `run` restarts, changed-modules-first `test`
 target/carrot_test_driver check_cli               check the command surface: every command's help, the golden command list, unknown commands
 target/carrot_test_driver check_verbosity          check `-q`/`--quiet` and `-v`/`--verbose` on build, run, and check: the golden quiet errors, the phases and codegen units
+target/carrot_test_driver check_ctlib             check that builds with the checked and compiled libraries say and do what builds from source do (spec/ctlib.md, CL18)
 target/carrot_test_driver check_profiles          check named build profiles: inheritance, settings, overflow, debug info, per-package overrides
 target/carrot_test_driver check_target            check the target directory's artifact cache: the layout, fingerprints, invalidation, the failure paths (spec/target.md)
 target/carrot_test_driver check_cross             check `--target`: the six targets' objects, the target facts, the per-platform runtime layouts, and the cross link (spec/cross-compilation.md)
@@ -274,6 +278,11 @@ crates/
                             `carrot-toolchain.toml` (`select.rs`), the proxy (`proxy.rs`), the commands (`cli.rs`,
                             `selfcmd.rs`); it links no compiler crate and no LLVM, only carrot_json and carrot_sha256
   carrot_sha256/            SHA-256, shared by the package resolver and the toolchain manager
+  carrot_ctlib/             the `.ctlib` compiled-library format (spec/ctlib.md): the zero-copy container with its
+                            string table and sorted symbol index (`format.rs`), the module index and the interface
+                            and implementation hashes (`index.rs`), and the codec of syntax trees and typed trees
+                            (`codec.rs`, `ast_codec.rs`, `tir_codec.rs`); `carrot_query`'s build script embeds
+                            `std.ctlib`, and `carrot_sema` (`library.rs`, `snapshot.rs`) keeps the checked libraries
   carrot_json/              the JSON value, its parser, and the `Content-Length` framing: shared by the language
                             server and the debug adapter
   carrot_dap/               the debug adapter behind `carrot dap` (spec/debug.md, DBG11): the lldb-dap child
@@ -321,7 +330,7 @@ docs/                     the user-facing error-code reference (checked by carro
                           reference (docs/lints.md, checked by carrot_test_driver check_lint), the platform
                           support matrix and known limitations (checked by carrot_test_driver check_platform_support), and the
                           version/release policy (docs/releasing.md)
-.github/workflows/        ci.yml (pull requests and main; each OS split into fourteen small parallel parts: Rust checks, command checks, and conformance groups) and release.yml (tag, nightly schedule, or manual dry run)
+.github/workflows/        ci.yml (pull requests and main; each OS split into small parallel parts: Rust checks, command checks, and conformance groups) and release.yml (tag, nightly schedule, or manual dry run)
 spec/                     grammar, memory rules, standard-library surface, iteration protocol, derives, extension
                           methods, test runner, the query library, stage 0 scope, stage 1 plan
 tests/                    conformance tests and scripts

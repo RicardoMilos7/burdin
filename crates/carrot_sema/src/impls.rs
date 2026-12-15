@@ -3,6 +3,7 @@
 use crate::builtins::builtin_type;
 use crate::generics::{BUILTIN_INTERFACES, Bound, Head, ImplInfo, param_ty, projection_owner};
 use crate::globals::{FromImpl, Globals, TypeName, adt_key};
+use crate::methods::{Func, MethodInfo};
 use crate::session::{FnItem, ImplTemplate, Sema};
 use carrot_diag::{Code, Diagnostics, Span};
 use carrot_syntax::ast;
@@ -15,7 +16,7 @@ impl<'t> Sema<'t> {
         // An impl whose pattern nests a generic type (`Holder<List<T>>`) needs that type's instance, which can be
         // allocated only once the other impls exist. Such an impl is registered again after them.
         let mut deferred: Vec<(&'t ast::ImplBlock, usize)> = Vec::new();
-        for module in 0..self.module_asts.len() {
+        for module in self.start.module..self.module_asts.len() {
             let ast = self.module_asts[module];
             for item in &ast.items {
                 if let ast::Item::Impl(imp) = item {
@@ -31,15 +32,19 @@ impl<'t> Sema<'t> {
             }
         }
         self.impl_needs_instance = false;
+        let first = self.start.generic_impl;
+        self.add_impls_to_library_instances(first, diags);
         if deferred.is_empty() {
             return;
         }
+        let first = self.tpl.impls.len();
         // The first attempt only queued the instances it needed; allocate them, then register the impls for real.
         let file = self.entry_file();
         self.drain(file, diags);
         for (imp, module) in deferred {
             self.register_impl(imp, module, diags);
         }
+        self.add_impls_to_library_instances(first, diags);
     }
 
     /// Registers an impl block. Methods of an impl on a generic type are registered when each instance of the
@@ -57,7 +62,7 @@ impl<'t> Sema<'t> {
             if Some(*i) == self.globals.iterator_iface || Some(*i) == self.globals.double_ended_iface);
         if iterator && imp.is_unsafe {
             for method in imp.methods.iter().filter(|m| matches!(m.name.name.as_str(), "next" | "next_back")) {
-                self.globals.distinct_item_fns.insert((method.name.span.file.0, method.name.span.lo));
+                self.globals.distinct_item_fns.insert((method.name.span.file, method.name.span.lo));
             }
         }
         if marker && !imp.is_unsafe {
@@ -821,6 +826,7 @@ impl<'t> Sema<'t> {
             self.globals.requests.borrow_mut().push(crate::generics::Request::Adt(g, pattern.clone()));
         }
         let is_drop = matches!(kind, ImplKind::Drop);
+        self.tpl.impls_of.entry(g).or_default().push(self.tpl.impls.len());
         self.tpl.impls.push(ImplTemplate {
             decl: imp,
             module,
@@ -1220,7 +1226,7 @@ impl<'t> Sema<'t> {
             d.label(earlier.span, format!("first conversion from `{source}` here"));
             return;
         }
-        if self.globals.methods.contains_key(&(key, method.to_string())) {
+        if self.globals.has_method(key, method) {
             diags.error(
                 Code::DUPLICATE_NAME,
                 m.name.span,
@@ -1229,7 +1235,7 @@ impl<'t> Sema<'t> {
             return;
         }
         for other in imp.methods.iter().filter(|x| x.name.name != method) {
-            self.add_method(key, self_ty, other, module, &MethodScope::plain(), diags);
+            self.add_method(key, self_ty, other, module, &MethodScope::plain(), false, diags);
         }
         let label = format!("{self_ty}.{method}<{source}>");
         let func = self.push_method(self_ty, m, module, &MethodScope::plain(), label, diags);
@@ -1282,10 +1288,7 @@ impl<'t> Sema<'t> {
             Ty::Enum(a) => self.src.enums[a.id].decl.variants.iter().any(|v| v.name.name == m.name.name),
             _ => false,
         };
-        if self.globals.methods.contains_key(&(key, m.name.name.clone()))
-            || is_variant
-            || self.globals.drop_methods.contains_key(&key)
-        {
+        if self.globals.has_method(key, &m.name.name) || is_variant || self.globals.drop_methods.contains_key(&key) {
             diags.error(
                 Code::DUPLICATE_NAME,
                 m.name.span,
@@ -1403,6 +1406,14 @@ pub(crate) fn check_missing_methods(globals: &Globals, imp: &ast::ImplBlock, ifa
     }
 }
 
+/// The identifiers that follow a `.` in `text`: the members a body names.
+fn dotted_names(text: &str) -> impl Iterator<Item = &str> {
+    text.split('.').skip(1).filter_map(|rest| {
+        let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(rest.len());
+        (end > 0).then(|| &rest[..end])
+    })
+}
+
 /// What the methods of one impl block see of the type parameters, and how they are checked.
 pub(crate) struct MethodScope<'a> {
     pub(crate) subst: &'a [(String, Ty)],
@@ -1435,8 +1446,16 @@ impl<'t> Sema<'t> {
         diags: &mut Diagnostics,
     ) {
         let Some(key) = adt_key(self_ty) else { return };
+        // The inherent methods of a concrete instance from `std` or a dependency are created when a lookup names them
+        // (`spec/query.md`, QL12): most of a `List<T>`'s methods are never called on any one `List<T>`. A library has
+        // every method that is not an instance of a generic one, so its own code holds them (`spec/ctlib.md`, CL14).
+        let defer = self.lazy_methods
+            && !(self.library && scope.subst.is_empty())
+            && iface.is_none()
+            && !scope.symbolic
+            && !self.globals.packages[self.globals.package_of(module)].is_root;
         for m in &imp.methods {
-            self.add_method(key, self_ty, m, module, &scope, diags);
+            self.add_method(key, self_ty, m, module, &scope, defer, diags);
         }
         if let Some((i, args)) = iface {
             // A symbolic instance exists only while a generic body is checked against its bounds; its calls go
@@ -1482,11 +1501,12 @@ impl<'t> Sema<'t> {
                 check_body: scope.check_body,
             };
             for decl in defaults {
-                self.add_method(key, self_ty, decl, iface_module, &default_scope, diags);
+                self.add_method(key, self_ty, decl, iface_module, &default_scope, false, diags);
             }
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn add_method(
         &mut self,
         key: (bool, usize),
@@ -1494,6 +1514,7 @@ impl<'t> Sema<'t> {
         decl: &'t ast::FnDecl,
         module: usize,
         scope: &MethodScope,
+        defer: bool,
         diags: &mut Diagnostics,
     ) {
         // `Type.name`, `.size`, `.align`, `.fields`, and `.variants` are the reflection members, so a function
@@ -1515,15 +1536,35 @@ impl<'t> Sema<'t> {
             Ty::Enum(a) => self.src.enums[a.id].decl.variants.iter().any(|v| v.name.name == decl.name.name),
             _ => false,
         };
-        let method_key = (key, decl.name.name.clone());
         let shares_conversion = matches!(decl.name.name.as_str(), "from" | "try_from")
             && !self.globals.conversions_into(self_ty, &decl.name.name).is_empty();
-        if self.globals.methods.contains_key(&method_key) || clashes_with_variant || shares_conversion {
+        if self.globals.has_method(key, &decl.name.name) || clashes_with_variant || shares_conversion {
             diags.error(
                 Code::DUPLICATE_NAME,
                 decl.name.span,
                 format!("`{self_ty}` already has a member named `{}`", decl.name.name),
             );
+            return;
+        }
+        let mut method = MethodInfo {
+            func: Func::Deferred(self.deferred_srcs.len()),
+            is_priv: decl.is_priv,
+            is_const: decl.is_const,
+            span: decl.name.span,
+            package: self.globals.package_of(module),
+        };
+        if defer && !self.is_eager_method(&decl.name.name) {
+            let deferred = crate::session::DeferredMethod {
+                self_ty: self_ty.clone(),
+                decl,
+                module,
+                subst: scope.subst.to_vec(),
+                bounds: scope.bounds.to_vec(),
+                free: scope.free.to_vec(),
+                check_body: scope.check_body,
+            };
+            self.globals.methods.insert(key, decl.name.name.clone(), method);
+            self.deferred_srcs.push(Some(deferred));
             return;
         }
         let label = format!("{self_ty}.{}", decl.name.name);
@@ -1545,13 +1586,78 @@ impl<'t> Sema<'t> {
                 }
             }
         }
-        self.globals.methods.insert(method_key.clone(), id);
-        if decl.is_const {
-            self.globals.const_methods.insert(method_key.clone());
+        method.func = Func::Created(id);
+        self.globals.methods.insert(key, decl.name.name.clone(), method);
+        if key.1 < if key.0 { self.start.enumeration } else { self.start.strukt } {
+            self.globals.extended_types.push(key);
         }
-        self.globals.method_priv.insert(method_key.clone(), decl.is_priv);
-        self.globals.method_spans.insert(method_key.clone(), decl.name.span);
-        self.globals.method_pkg.insert(method_key, self.globals.package_of(module));
+    }
+
+    /// Whether a method named `name` is always created with its type: the compiler looks these up itself (the derive
+    /// and conversion glue, iteration, allocators, `Display`), and an interface method is called through its bound.
+    fn is_eager_method(&mut self, name: &str) -> bool {
+        const EAGER: [&str; 19] = [
+            "clone",
+            "eq",
+            "lt",
+            "hash_from",
+            "default",
+            "iter",
+            "into_iter",
+            "next",
+            "to_string",
+            "into",
+            "as_slice",
+            "size",
+            "align",
+            "from",
+            "try_from",
+            "allocate",
+            "reallocate",
+            "deallocate",
+            "drop",
+        ];
+        if self.eager_method_names.is_empty() {
+            self.eager_method_names = EAGER.iter().map(|n| n.to_string()).collect();
+        }
+        for i in self.eager_ifaces..self.tpl.ifaces.len() {
+            self.eager_method_names.extend(self.tpl.ifaces[i].methods.iter().map(|m| m.decl.name.name.clone()));
+        }
+        self.eager_ifaces = self.tpl.ifaces.len();
+        self.eager_method_names.contains(name)
+    }
+
+    /// Creates a deferred method a lookup asked for (`spec/query.md`, QL12). Returns whether it did.
+    ///
+    /// The methods of the same type that its body names (`.name`) are created with it: they are almost always called,
+    /// and creating them now saves the pass that would otherwise ask for each in turn.
+    pub(crate) fn create_deferred_method(&mut self, key: (bool, usize), name: String, diags: &mut Diagnostics) -> bool {
+        let mut work = vec![name];
+        let mut created = false;
+        while let Some(name) = work.pop() {
+            let Some(Func::Deferred(source)) = self.globals.methods.get(key, &name).map(|m| m.func) else { continue };
+            let d = self.deferred_srcs[source].take().expect("a deferred method is created once");
+            let scope = MethodScope {
+                subst: &d.subst,
+                bounds: &d.bounds,
+                free: &d.free,
+                symbolic: false,
+                check_body: d.check_body,
+            };
+            let label = format!("{}.{name}", d.self_ty);
+            let id = self.push_method(&d.self_ty, d.decl, d.module, &scope, label, diags);
+            self.globals.methods.create(key, &name, id);
+            created = true;
+            let span = d.decl.body.span();
+            let text = &self.sources.get(span.file).text;
+            let body = text.get(span.lo as usize..span.hi as usize).unwrap_or("");
+            for named in dotted_names(body) {
+                if self.globals.methods.get(key, named).is_some_and(|m| m.created().is_none()) {
+                    work.push(named.to_string());
+                }
+            }
+        }
+        created
     }
 
     /// Creates the function of one method and returns its id. `label` is its name: `Type.name`, or `Type.from<Source>`
@@ -1618,6 +1724,7 @@ impl<'t> Sema<'t> {
         if !generics.is_empty() {
             let template = crate::session::MethodTemplate {
                 decl,
+                identity: id,
                 name: label,
                 module,
                 self_ty: Some(self_ty.clone()),

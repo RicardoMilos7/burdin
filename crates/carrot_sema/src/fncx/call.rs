@@ -1589,8 +1589,8 @@ impl FnCx<'_> {
             base = &**inner;
         }
         adt_key(base)
-            .and_then(|key| self.globals.methods.get(&(key, name.to_string())))
-            .is_some_and(|f| self.globals.method_templates.contains_key(f))
+            .and_then(|key| self.globals.method(key, name))
+            .is_some_and(|f| self.globals.method_templates.contains_key(&f))
     }
 
     /// Whether `ty` (through references) is an `any` value or the dynamic `AnyError`, whose `is` and `downcast` take a
@@ -1775,7 +1775,7 @@ impl FnCx<'_> {
             tir::ExprKind::Call(f, args, _) => {
                 let list = args.first().filter(|a| self.globals.list_parts(&a.ty).is_some())?;
                 let key = adt_key(&list.ty)?;
-                (self.globals.methods.get(&(key, "as_slice".to_string())) == Some(f)).then_some(list)
+                (self.globals.methods.func(key, "as_slice") == Some(*f)).then_some(list)
             }
             _ => None,
         }
@@ -1880,7 +1880,7 @@ impl FnCx<'_> {
         if name.name == "to_string"
             && args.is_empty()
             && self.to_string_via_display(&recv.ty)
-            && !adt_key(&recv.ty).is_some_and(|key| self.globals.methods.contains_key(&(key, "to_string".to_string())))
+            && !adt_key(&recv.ty).is_some_and(|key| self.globals.methods.func(key, "to_string").is_some())
         {
             return self.display_to_string(recv, span);
         }
@@ -1894,12 +1894,12 @@ impl FnCx<'_> {
         // has an `into` method of its own.
         if name.name == "into"
             && args.is_empty()
-            && !adt_key(&recv.ty).is_some_and(|key| self.globals.methods.contains_key(&(key, "into".to_string())))
+            && !adt_key(&recv.ty).is_some_and(|key| self.globals.methods.func(key, "into").is_some())
         {
             return self.convert_into(recv, expect, span);
         }
         if let Some(key) = adt_key(&recv.ty)
-            && let Some(&f) = self.globals.methods.get(&(key, name.name.clone()))
+            && let Some(f) = self.globals.method(key, &name.name)
         {
             self.check_member_access(&recv.ty, key, name);
             self.check_unsafe_call(f, &name.name, name.span);
@@ -2777,9 +2777,8 @@ impl FnCx<'_> {
     pub(super) fn is_assoc_const(&self, ty: &Ty, name: &str) -> bool {
         match ty {
             Ty::Param(_) => self.globals.bound_const(ty, name, &self.bounds),
-            _ => {
-                crate::globals::adt_key(ty).is_some_and(|k| self.globals.const_methods.contains(&(k, name.to_string())))
-            }
+            _ => crate::globals::adt_key(ty)
+                .is_some_and(|k| self.globals.methods.get(k, name).is_some_and(|m| m.is_const)),
         }
     }
 
@@ -2841,8 +2840,7 @@ impl FnCx<'_> {
         }
         // `Type.size()` and `Type.align()`: the C layout of a type, for `repr(C)` size assertions (issue #490).
         if matches!(name.name.as_str(), "size" | "align") && args.is_empty() {
-            let user_method = crate::globals::adt_key(ty)
-                .is_some_and(|key| self.globals.methods.contains_key(&(key, name.name.clone())));
+            let user_method = crate::globals::adt_key(ty).is_some_and(|key| self.globals.has_method(key, &name.name));
             if !user_method {
                 let alignment = name.name == "align";
                 return mk(
@@ -3020,7 +3018,7 @@ impl FnCx<'_> {
         {
             return call;
         }
-        let method = adt_key(ty).and_then(|k| self.globals.methods.get(&(k, name.name.clone())).copied());
+        let method = adt_key(ty).and_then(|k| self.globals.method(k, &name.name));
         let Some(f) = method else {
             if name.name == "default" && args.is_empty() && self.globals.has_default_in(ty, &self.bounds) {
                 return self.default_expr(ty, span);

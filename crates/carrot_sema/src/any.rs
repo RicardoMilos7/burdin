@@ -251,7 +251,12 @@ impl Globals {
     /// Reports E0202 for every recorded `any Interface` whose interface is not object-safe. It runs after all
     /// interface signatures are resolved, so the reasons are the final ones.
     pub(crate) fn check_any_uses(&self, diags: &mut Diagnostics) {
-        let uses = self.any.borrow().uses.clone();
+        self.check_any_uses_from(0, diags);
+    }
+
+    /// Reports E0202 for the recorded uses from `start` on.
+    pub(crate) fn check_any_uses_from(&self, start: usize, diags: &mut Diagnostics) {
+        let uses = self.any.borrow().uses[start.min(self.any.borrow().uses.len())..].to_vec();
         for (id, span) in uses {
             let Some((iface, args)) = self.any.borrow().ifaces.get(id).cloned() else { continue };
             if let Some(reason) = self.any_not_object_safe(iface, &args) {
@@ -291,7 +296,7 @@ impl Globals {
         let mut entries = Vec::new();
         if !methods.is_empty() {
             for method in &methods {
-                let found = adt_key(concrete).and_then(|k| self.methods.get(&(k, method.name.clone())).copied());
+                let found = adt_key(concrete).and_then(|k| self.methods.func(k, &method.name));
                 match found {
                     Some(f) => entries.push(f),
                     None => match self.builtin_format_entry(concrete, iface, methods.len()) {

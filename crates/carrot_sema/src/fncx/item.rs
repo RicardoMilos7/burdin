@@ -216,16 +216,14 @@ fn stub(item: &FnItem) -> tir::Function {
         span: item.decl.span,
         params: Vec::new(),
         ret: Ty::Unit,
-        locals: Vec::new(),
-        body: tir::Block { stmts: Vec::new(), tail: None, close: item.decl.span },
-        moved: Vec::new(),
-        debug_kills: Vec::new(),
         ret_origins: Vec::new(),
         symbolic: true,
         exported: item.is_exported,
-        events: Vec::new(),
         internal: false,
         body_checked: true,
+        memory_checked: false,
+        no_const_conds: false,
+        code: tir::Code::new(Vec::new(), tir::Block { stmts: Vec::new(), tail: None, close: item.decl.span }).into(),
     }
 }
 
@@ -352,16 +350,14 @@ fn check_function_with(
         span: f.span,
         params,
         ret,
-        locals,
-        body,
-        moved: Vec::new(),
-        debug_kills: Vec::new(),
         ret_origins: Vec::new(),
         symbolic: false,
         exported: item.is_exported,
-        events: Vec::new(),
         internal: item.decl.is_priv && globals.std_modules.contains(&item.module),
         body_checked: true,
+        memory_checked: false,
+        no_const_conds: false,
+        code: tir::Code::new(locals, body).into(),
     };
     (function, candidates)
 }

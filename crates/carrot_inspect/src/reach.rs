@@ -5,18 +5,15 @@ use carrot_tir::visit::{Visit, walk_expr};
 use carrot_tir::{Expr, ExprKind, FuncId, Program, Ty};
 use std::collections::HashSet;
 
-/// The functions code generation starts from: `main`, the `test` and `bench` blocks, the exported functions,
-/// the vtable entries, and the allocator implementations of the containers the program stores.
-/// A type's `Drop`, `eq`, `lt`, and `clone` methods are reached when a reachable body mentions that type
-/// (matching `carrot_codegen`'s reachability pass, issue #1119).
+/// The functions code generation starts from: `main`, the `test` and `bench` blocks, and the exported functions.
+/// A type's `Drop`, `eq`, `lt`, `clone`, and allocator methods are reached when a reachable body mentions that type,
+/// and a vtable's when one makes it (matching `carrot_codegen`'s reachability pass, issue #1119).
 pub fn roots(program: &Program) -> Vec<usize> {
     let mut roots: Vec<usize> = Vec::new();
     roots.extend(program.main.map(|id| id.0));
     roots.extend(program.tests.iter().map(|t| t.func.0));
     roots.extend(program.benches.iter().map(|b| b.func.0));
     roots.extend(program.functions.iter().enumerate().filter(|(_, f)| f.exported).map(|(i, _)| i));
-    roots.extend(program.any_vtables.iter().flat_map(|v| v.entries.iter().map(|id| id.0)));
-    roots.extend(program.allocator_fns.iter().flat_map(|f| [f.allocate.0, f.reallocate.0, f.deallocate.0]));
     roots.retain(|&i| i < program.functions.len());
     roots
 }
@@ -77,9 +74,17 @@ impl<'p> Refs<'p> {
                 for f in &fields {
                     self.note_ty(f, span);
                 }
+                let allocator = self.program.allocator_functions(ty).into_iter().flatten();
+                self.calls.extend(allocator.map(|id| (id, span)));
             }
-            Ty::Ref { inner: t, .. } | Ty::Slice(t) | Ty::Array(t, _) | Ty::CPtr(t) | Ty::Heap(t, _) => {
+            Ty::Ref { inner: t, .. } | Ty::Slice(t) | Ty::Array(t, _) | Ty::CPtr(t) => {
                 self.note_ty(t, span);
+            }
+            Ty::Heap(t, alloc) => {
+                self.note_ty(t, span);
+                if let carrot_tir::Alloc::Value(a) = alloc {
+                    self.note_ty(a, span);
+                }
             }
             Ty::Tuple(ts) => {
                 for t in ts {
@@ -97,11 +102,8 @@ impl Visit for Refs<'_> {
         match &e.kind {
             ExprKind::Call(id, _, _) if id.0 < self.program.functions.len() => self.calls.push((*id, e.span)),
             ExprKind::BoxAny { vtable, .. } | ExprKind::AnyView { vtable, .. } => {
-                for entry in &self.program.any_vtables[*vtable].entries {
-                    if entry.0 < self.program.functions.len() {
-                        self.calls.push((*entry, e.span));
-                    }
-                }
+                let entries = self.program.vtable_functions(*vtable);
+                self.calls.extend(entries.into_iter().map(|id| (id, e.span)));
             }
             ExprKind::Closure { closure, .. } if self.seen_closures.insert(*closure) => {
                 let func = &self.program.closures[*closure].func;

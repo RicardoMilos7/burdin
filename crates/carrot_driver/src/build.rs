@@ -275,6 +275,7 @@ fn run_script(
         pgo_use: None,
         emit_ir: None,
         emit: None,
+        check_only: false,
         link_libs: &[],
         mode: EntryMode::Build,
         diagnostics: options.diagnostics,
@@ -523,28 +524,14 @@ pub(crate) fn merge_generated(package: &mut PackageFiles, out_src: &Path) -> Res
 }
 
 /// A stable description of the compiler binary, so a rebuilt compiler reruns the scripts. The version and commit
-/// make the result meaningful across checkouts; the executable's length and modification time make it change
-/// within one commit too.
+/// make the result meaningful across checkouts; the executable's identity makes it change within one commit too.
 pub(crate) fn compiler_fingerprint() -> String {
-    let (length, modified) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| std::fs::metadata(exe).ok())
-        .map(|meta| {
-            let modified = meta
-                .modified()
-                .ok()
-                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_nanos());
-            (meta.len(), modified)
-        })
-        .unwrap_or((0, 0));
     format!(
-        "{} {} llvm {} exe {} {}",
+        "{} {} llvm {} exe {}",
         env!("CARROT_VERSION"),
         env!("CARROT_GIT_COMMIT"),
         carrot_codegen::llvm_version(),
-        length,
-        modified
+        carrot_query::library::compiler_identity()
     )
 }
 

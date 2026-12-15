@@ -19,6 +19,7 @@ carrot_codegen.workspace = true
 carrot_fmt.workspace = true
 
 [dev-dependencies]
+carrot_ctlib.workspace = true
 carrot_query.workspace = true
 
 [[bench]]

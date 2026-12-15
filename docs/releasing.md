@@ -99,7 +99,9 @@ Each job runs `target/carrot_test_driver build_release --target <triple> --out d
    -p carrot_toolchain -p carrot_lsp` and the pinned toolchain;
 2. checks that the binary's `--version` reports the planned version, channel, and target;
 3. smoke-tests `carrot build`, `carrot run`, and `carrot test` on a small program;
-4. writes `carrot-<version>-<target>.tar.gz`, one archive per optional component, and their SHA-256 checksums.
+4. compiles `std` with the compiler it packages, for development builds, release builds, and tests, so a fresh
+   installation does not (`spec/ctlib.md`, CL17);
+5. writes `carrot-<version>-<target>.tar.gz`, one archive per optional component, and their SHA-256 checksums.
 
 The archive is uniform across platforms (`.tar.gz`, not `.zip`) so one packaging path and one installer shape cover
 all five. Its layout is:
@@ -112,6 +114,7 @@ carrot-<version>-<target>/
   README.md
   docs/error-codes.md
   docs/lints.md
+  lib/carrot/       (`std`, checked and compiled, and the hash of the compiler it is for; about 5 MB of the archive)
   packages/         (the official packages, spec/packages.md; the compiler finds them beside itself)
 ```
 
@@ -156,6 +159,8 @@ A release build is made reproducible rather than merely repeatable:
 - archive entries are sorted, every mtime is pinned to `SOURCE_DATE_EPOCH`, uid/gid are `0` (GNU tar) or
   `0`/`root` (bsdtar), the tar format is `ustar`, and gzip is run with `-n`, so the archive has no timestamp or
   builder identity;
+- compiling `std` twice gives the same files: nothing in them records a time, a path, or the installation, and the
+  compiler they are for is named by its SHA-256;
 - `target/carrot_test_driver build_release --verify-reproducible` copies the tree to a second path, builds both copies into separate
   target directories, and requires the two archives to have the same SHA-256. The release workflow's
   `reproducible` job runs it on Linux for every release.
@@ -188,6 +193,8 @@ Both installers:
 - install the archive's `packages/` folder (the official packages) in the install directory, beside the compiler, where
   `carrot` looks for it; an upgrade replaces the folder, and a `packages/` folder that is not Carrot's (its `README.md`
   lacks the `# Official packages` heading) is refused before anything is installed;
+- without the toolchain manager (a release made before it), install no `lib/carrot`: the compiler makes the same files in
+  its cache on first use;
 - run `carrot --version` and warn, with the platform's fix, when the LLVM 23 runtime is missing;
 - put the install directory on `PATH` once: `install.ps1` appends it to the user's `PATH` (`HKCU\Environment`), and
   `install.sh` appends a PATH line to the startup file of zsh (`~/.zshrc`), bash (`~/.bashrc` on Linux,

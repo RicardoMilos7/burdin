@@ -42,7 +42,7 @@ impl<'t> Sema<'t> {
 
     /// Type and interface names first, so that every signature and field can refer to every type.
     pub(crate) fn declare_types(&mut self, diags: &mut Diagnostics) {
-        for module in 0..self.module_asts.len() {
+        for module in self.start.module..self.module_asts.len() {
             for item in &self.module_asts[module].items {
                 self.declare_type_item(module, item, diags);
             }
@@ -250,7 +250,7 @@ impl<'t> Sema<'t> {
 
     /// What interfaces require, and the bounds of generic types.
     pub(crate) fn declare_bounds(&mut self, diags: &mut Diagnostics) {
-        for i in 0..self.tpl.ifaces.len() {
+        for i in self.start.iface..self.tpl.ifaces.len() {
             let decl = self.tpl.ifaces[i];
             for p in &decl.generics {
                 if p.default.is_some() {
@@ -331,7 +331,7 @@ impl<'t> Sema<'t> {
                 self.globals.generic_fns[index].params.iter().cloned().zip(bounds.iter().cloned()).collect();
             self.globals.generic_fns[index].bounds = bounds;
         }
-        for g in 0..self.globals.generic_adts.len() {
+        for g in self.start.generic_adt..self.globals.generic_adts.len() {
             let info = &self.globals.generic_adts[g];
             let module = info.module;
             let generics =
@@ -364,7 +364,7 @@ impl<'t> Sema<'t> {
             is_vararg: false,
             ret: Some(bool_ty),
             where_clause: f.where_clause.clone(),
-            body: ast::Block { stmts: vec![ast::Stmt::Expr(pred.clone())], span: pred.span },
+            body: ast::Block { stmts: vec![ast::Stmt::Expr(pred.clone())], span: pred.span }.into(),
             has_body: true,
             is_const: false,
             preds: Vec::new(),
@@ -430,7 +430,7 @@ impl<'t> Sema<'t> {
     /// Functions, constants, extern functions, and the names of generic functions. Impl blocks are registered
     /// after imports resolve, by [`Sema::register_impls`].
     pub(crate) fn declare_values(&mut self, diags: &mut Diagnostics) {
-        for module in 0..self.module_asts.len() {
+        for module in self.start.module..self.module_asts.len() {
             self.check_predicate_places(module, diags);
             for item in &self.module_asts[module].items {
                 match item {
@@ -1057,7 +1057,7 @@ impl<'t> Sema<'t> {
     /// and variant constructors are matched against, and its methods are checked against the declared bounds.
     /// Default methods of interfaces are checked once with `Self` as a type parameter.
     pub(crate) fn declare_identities(&mut self, diags: &mut Diagnostics) {
-        for g in 0..self.globals.generic_adts.len() {
+        for g in self.start.generic_adt..self.globals.generic_adts.len() {
             let args: Vec<Ty> = self.globals.generic_adts[g].params.iter().map(|p| param_ty(p)).collect();
             // An impl head may already have needed it (`IterMut<&mut List<T, A>>` names the identity of `List`), and a
             // second instance of the same arguments would be a different type with the same spelling.
@@ -1068,7 +1068,8 @@ impl<'t> Sema<'t> {
         }
         // Default methods of interfaces are checked once with `Self` as a type parameter and the interface's own
         // parameters as opaque types.
-        for (i, decl) in self.tpl.ifaces.clone().into_iter().enumerate() {
+        for i in self.start.iface..self.tpl.ifaces.len() {
+            let decl = self.tpl.ifaces[i];
             let module = self.globals.interfaces[i].module;
             let iface_name = self.globals.interfaces[i].name.clone();
             let params = self.globals.interfaces[i].params.clone();
@@ -1550,7 +1551,7 @@ fn dummy_ok_test_fn(name: &str, span: Span) -> ast::FnDecl {
         is_vararg: false,
         ret: Some(ret),
         where_clause: Vec::new(),
-        body: ast::Block { stmts: vec![ast::Stmt::Expr(tail)], span },
+        body: ast::Block { stmts: vec![ast::Stmt::Expr(tail)], span }.into(),
         has_body: true,
         is_const: false,
         preds: Vec::new(),

@@ -1,6 +1,7 @@
 //! The whole program, and the signatures the memory checks read.
 
 use crate::defs::{EnumDef, StructDef};
+use crate::lazy::LazyVec;
 use crate::ops::FuncId;
 use crate::tree::{Closure, Const, Expr, Function};
 use crate::ty::Ty;
@@ -9,14 +10,16 @@ use carrot_diag::Span;
 /// A type-checked program: the input of the memory checks and then of code generation.
 #[derive(Debug)]
 pub struct Program {
-    pub functions: Vec<Function>,
+    /// What the program takes from a library is made when something reads it ([`LazyVec`]): the functions that are
+    /// made are the ones the program can use, and only they have a checked body.
+    pub functions: LazyVec<'static, Function>,
     /// The closure bodies, indexed by [`crate::tree::ExprKind::Closure`].
     pub closures: Vec<Closure>,
     pub consts: Vec<Const>,
-    pub structs: Vec<StructDef>,
-    pub enums: Vec<EnumDef>,
+    pub structs: LazyVec<'static, StructDef>,
+    pub enums: LazyVec<'static, EnumDef>,
     /// One signature per function, in the same order as [`Program::functions`].
-    pub signatures: Vec<Signature>,
+    pub signatures: LazyVec<'static, Signature>,
     /// The C functions the program calls, in the order of its `extern "C"` declarations.
     pub externs: Vec<ExternFn>,
     /// `None` when the program has no `main` (already reported).
@@ -56,6 +59,66 @@ pub struct Program {
     /// The standard library's default allocator type `Global`, when it declares one. A container value whose
     /// allocator became `Global` after substituting a type parameter stores nothing.
     pub global_alloc_ty: Option<Ty>,
+    /// The functions whose compiled code the library archive holds (`spec/ctlib.md`, CL14), when the program was
+    /// checked on top of a checked library.
+    pub precompiled: Option<Precompiled>,
+    /// The functions compile-time evaluation ran: their bodies, not only their signatures, are in what the program
+    /// compiles to (`spec/ctlib.md`, CL16).
+    pub evaluated: Vec<FuncId>,
+    /// How many of the first constants belong to the packages that come with the compiler (`std` and the official
+    /// ones).
+    pub bundled_consts: usize,
+}
+
+/// Which functions and statics of a [`Program`] belong to its checked libraries: the same ones, under the same names,
+/// in every program with the same `layers` (`spec/ctlib.md`, CL14).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Precompiled {
+    /// The libraries, in the order they were checked, each on top of the ones before it.
+    pub layers: Vec<LibraryLayer>,
+    /// The library each function belongs to (an index into `layers`), in the order of [`Program::functions`]: the one
+    /// whose round checked its body, which for an instance of a generic function is the first that used it. Functions
+    /// added later (the static initializer) are past its end and belong to the program.
+    pub owners: Vec<Option<u32>>,
+    /// Which of them are `priv`: a library may have one that nothing calls on this platform.
+    pub private: Vec<bool>,
+    /// The first `consts` entries of [`Program::consts`] are the libraries'.
+    pub consts: usize,
+}
+
+impl Precompiled {
+    /// The library function `index` belongs to.
+    pub fn owner(&self, index: usize) -> Option<usize> {
+        self.owners.get(index).copied().flatten().map(|layer| layer as usize)
+    }
+}
+
+/// One library a program is checked on top of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibraryLayer {
+    pub package: String,
+    /// The key its `.ctlib` file is stored under.
+    pub key: String,
+}
+
+impl Program {
+    /// The functions of `vtable` (an index into `any_vtables`): its own entries and those of the interfaces it can be
+    /// converted to. They are called through the table, so a body that makes one reaches them all.
+    pub fn vtable_functions(&self, vtable: usize) -> Vec<FuncId> {
+        let table = &self.any_vtables[vtable];
+        let mut out = table.entries.clone();
+        for &sup in &table.supers {
+            out.extend(self.vtable_functions(sup));
+        }
+        out
+    }
+
+    /// The functions of the `Allocator` implementation of `ty`, when a container stores an allocator of that type.
+    /// No expression calls them: the container's own operations do (`spec/allocators.md`, AL4).
+    pub fn allocator_functions(&self, ty: &Ty) -> Option<[FuncId; 3]> {
+        let fns = self.allocator_fns.iter().find(|f| &f.ty == ty)?;
+        Some([fns.allocate, fns.reallocate, fns.deallocate])
+    }
 }
 
 /// The three functions of one type's `Allocator` implementation.
@@ -251,6 +314,22 @@ pub struct ExternFn {
     /// (`spec/io.md`, IO4).
     pub blocking: bool,
 }
+
+/// The checked bodies the memory checks read and annotate: a program's, or those of one library round
+/// (`spec/ctlib.md`, CL11), whose signatures are the program's to come.
+pub struct Bodies<'a> {
+    pub functions: &'a mut LazyVec<'static, Function>,
+    pub closures: &'a mut [Closure],
+    pub consts: &'a [Const],
+    pub structs: &'a LazyVec<'static, StructDef>,
+    pub enums: &'a LazyVec<'static, EnumDef>,
+    pub signatures: &'a mut LazyVec<'static, Signature>,
+    pub any_ifaces: &'a [AnyIface],
+}
+
+/// The memory checks, for a stage that cannot call them by name: `carrot_check` comes after the one that checks the
+/// libraries (`spec/ctlib.md`, CL11).
+pub type MemoryCheck = fn(Bodies<'_>, &mut carrot_diag::Diagnostics);
 
 #[derive(Clone, Debug)]
 pub struct ParamSig {

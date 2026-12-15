@@ -5,7 +5,7 @@
 //! modules themselves under the names they are used with (`env.args()`, `process.exit()`). A module keeps its
 //! own declaration or `use` when a prelude name would collide.
 
-use crate::globals::{Global, OpIfaces, TypeName};
+use crate::globals::{Exports, Global, Globals, OpIfaces, Prelude, TypeName};
 use crate::session::Sema;
 
 impl Sema<'_> {
@@ -14,10 +14,20 @@ impl Sema<'_> {
     /// They are ordinary Carrot types, each declared in the standard module of its subject (`option`, `list`, `map`,
     /// `range`, ...), so every module of `std` is searched; imports are not resolved yet, so only a declaration
     /// matches.
+    /// The package `std` and its modules.
+    fn std_modules(&self) -> Option<(usize, Vec<usize>)> {
+        let std_id = self.globals.packages.iter().position(|p| p.name == "std")?;
+        let modules = (0..self.globals.modules.len()).filter(|&m| self.globals.modules[m].package == std_id).collect();
+        Some((std_id, modules))
+    }
+
+    /// Whether this round added `modules`. What a round finds in `std` stays in its library (`spec/ctlib.md`, CL11).
+    fn is_new(&self, modules: &[usize]) -> bool {
+        modules.first().is_some_and(|&m| m >= self.start.module)
+    }
+
     pub(crate) fn find_lang_items(&mut self) {
-        let Some(std_id) = self.globals.packages.iter().position(|p| p.name == "std") else { return };
-        let std_modules: Vec<usize> =
-            (0..self.globals.modules.len()).filter(|&m| self.globals.modules[m].package == std_id).collect();
+        let Some((_, std_modules)) = self.std_modules().filter(|(_, modules)| self.is_new(modules)) else { return };
         let find = |globals: &crate::globals::Globals, name: &str| {
             std_modules.iter().find_map(|&m| match globals.modules[m].types.get(name) {
                 Some(TypeName::GenericAdt(g)) => Some(*g),
@@ -39,15 +49,32 @@ impl Sema<'_> {
     }
 
     pub(crate) fn install_prelude(&mut self) {
-        let Some(std_id) = self.globals.packages.iter().position(|p| p.name == "std") else { return };
-        let std_modules: Vec<usize> =
-            (0..self.globals.modules.len()).filter(|&m| self.globals.modules[m].package == std_id).collect();
-        if std_modules.is_empty() {
-            return;
+        let Some((std_id, std_modules)) = self.std_modules() else { return };
+        if self.is_new(&std_modules) {
+            self.find_std_items(std_id, &std_modules);
+            self.collect_prelude(std_id, &std_modules);
         }
+        self.add_prelude(std_id);
+        if self.mode == crate::EntryMode::Test {
+            let func = |name: &str| match std_value(&self.globals, &std_modules, name) {
+                Some(Global::Func(f)) => Some(f),
+                _ => None,
+            };
+            let generic = |name: &str| match std_value(&self.globals, &std_modules, name) {
+                Some(Global::Generic(g)) => Some(g),
+                _ => None,
+            };
+            let found = (func("test_assert"), generic("test_assert_eq"), generic("test_assert_ne"));
+            (self.globals.test_assert, self.globals.test_assert_eq, self.globals.test_assert_ne) = found;
+            self.install_test_assertions(std_modules.as_slice());
+        }
+    }
+
+    /// Finds the items of `std` the compiler refers to itself.
+    fn find_std_items(&mut self, std_id: usize, std_modules: &[usize]) {
         // Where the compiler finds the standard library's internal names: the iterator protocol's interfaces and
         // the eager `List` helpers, which are `priv` and therefore not copied into other modules.
-        self.globals.std_modules = std_modules.clone();
+        self.globals.std_modules = std_modules.to_vec();
         let find_iface = |globals: &crate::globals::Globals, name: &str| {
             (0..globals.interfaces.len()).find(|&i| {
                 globals.modules[globals.interfaces[i].module].package == std_id
@@ -103,11 +130,11 @@ impl Sema<'_> {
         {
             // `exported_value` also finds `priv` declarations, which is how the compiler reaches these helpers. They
             // live in the standard module of their subject (`error`, `assert`), so every module of `std` is searched.
-            let func = |globals: &crate::globals::Globals, name: &str| match std_value(globals, &std_modules, name) {
+            let func = |globals: &crate::globals::Globals, name: &str| match std_value(globals, std_modules, name) {
                 Some(Global::Func(f)) => Some(f),
                 _ => None,
             };
-            let generic = |globals: &crate::globals::Globals, name: &str| match std_value(globals, &std_modules, name) {
+            let generic = |globals: &crate::globals::Globals, name: &str| match std_value(globals, std_modules, name) {
                 Some(Global::Generic(g)) => Some(g),
                 _ => None,
             };
@@ -127,11 +154,6 @@ impl Sema<'_> {
             self.globals.snapshot_display_gen = generic(&self.globals, "snapshot_display");
             self.globals.testing_caller_fn = func(&self.globals, "caller");
             self.globals.location_from_str_fn = func(&self.globals, "location_from_str");
-            if self.mode == crate::EntryMode::Test {
-                self.globals.test_assert = func(&self.globals, "test_assert");
-                self.globals.test_assert_eq = generic(&self.globals, "test_assert_eq");
-                self.globals.test_assert_ne = generic(&self.globals, "test_assert_ne");
-            }
         }
         self.globals.io_error_kind_ty = self.globals.std_adt_ty("IoErrorKind");
         self.globals.parse_int_error_ty = self.globals.std_adt_ty("ParseIntError");
@@ -139,6 +161,10 @@ impl Sema<'_> {
         self.globals.try_from_int_error_ty = self.globals.std_adt_ty("TryFromIntError");
         self.globals.de_error_ty = self.globals.std_adt_ty("DeError");
         self.globals.assert_error_ty = self.globals.std_adt_ty("AssertError");
+    }
+
+    /// Collects the names every other module sees, and gives `std`'s own modules the few they share.
+    fn collect_prelude(&mut self, std_id: usize, std_modules: &[usize]) {
         // The one-segment standard modules are usable as modules: `env.args()`, `mem.swap(...)`.
         let aliases: Vec<(String, usize)> = std_modules
             .iter()
@@ -147,16 +173,8 @@ impl Sema<'_> {
                 (path.len() == 1).then(|| (path[0].clone(), m))
             })
             .collect();
-        // The public names each standard module exports.
-        type Exports = (
-            Vec<(String, Global)>,
-            Vec<(String, TypeName)>,
-            Vec<(String, usize)>,
-            Vec<(String, Vec<usize>)>,
-            Vec<(String, usize)>,
-        );
         let mut exports: Vec<Exports> = Vec::new();
-        for &src in &std_modules {
+        for &src in std_modules {
             // The facts of the `target` and `build` modules are lowercase constants (`target.os`, `build.debug`;
             // issue #398), and `testing` holds test helpers (`testing.seed()`, `testing.caller()`). Copied
             // everywhere they could shadow user names, so their values are reached through their module (or a
@@ -230,7 +248,12 @@ impl Sema<'_> {
                 }
             }
         }
-        for module in 0..self.globals.modules.len() {
+        *self.globals.prelude = Prelude { aliases, exports };
+    }
+
+    /// Copies the prelude into the modules of this round that are not `std`'s.
+    fn add_prelude(&mut self, std_id: usize) {
+        for module in self.start.module..self.globals.modules.len() {
             if self.globals.modules[module].package == std_id {
                 continue;
             }
@@ -241,24 +264,26 @@ impl Sema<'_> {
             // name (`std.env`'s `args`) would hide the module in expressions, and the module's own `use` wins.
             let own_modules: std::collections::HashSet<String> =
                 self.globals.modules[module].modules.keys().cloned().collect();
-            for (name, target) in &aliases {
-                self.globals.modules[module].modules.entry(name.clone()).or_insert(*target);
+            let Globals { prelude, modules, .. } = &mut self.globals;
+            let names = &mut *modules[module].names;
+            for (name, target) in &prelude.aliases {
+                names.modules.entry(name.clone()).or_insert(*target);
             }
-            for (values, types, ifaces, extensions, annotations) in &exports {
+            for (values, types, ifaces, extensions, annotations) in &prelude.exports {
                 for (name, global) in values {
                     if own_modules.contains(name) {
                         continue;
                     }
-                    self.globals.modules[module].values.entry(name.clone()).or_insert(*global);
+                    names.values.entry(name.clone()).or_insert(*global);
                 }
                 for (name, ty) in types {
-                    self.globals.modules[module].types.entry(name.clone()).or_insert(*ty);
+                    names.types.entry(name.clone()).or_insert(*ty);
                 }
                 for (name, iface) in ifaces {
-                    self.globals.modules[module].ifaces.entry(name.clone()).or_insert(*iface);
+                    names.ifaces.entry(name.clone()).or_insert(*iface);
                 }
                 for (name, id) in annotations {
-                    self.globals.modules[module].annotations.entry(name.clone()).or_insert(*id);
+                    names.annotations.entry(name.clone()).or_insert(*id);
                 }
                 // Two standard modules may extend different receivers under one name (`Option.replace` and
                 // `str.replace`), so the prelude collects the extensions of all of them.
@@ -266,7 +291,7 @@ impl Sema<'_> {
                     if own_extensions.contains(name) {
                         continue;
                     }
-                    let known = self.globals.modules[module].extensions.entry(name.clone()).or_default();
+                    let known = names.extensions.entry(name.clone()).or_default();
                     for ext in exts {
                         if !known.contains(ext) {
                             known.push(*ext);
@@ -274,9 +299,6 @@ impl Sema<'_> {
                     }
                 }
             }
-        }
-        if self.mode == crate::EntryMode::Test {
-            self.install_test_assertions(std_modules.as_slice());
         }
     }
 
@@ -296,7 +318,7 @@ impl Sema<'_> {
         {
             let Some(test_global) = std_value(&self.globals, std_modules, hidden) else { continue };
             let panicking = std_value(&self.globals, std_modules, public);
-            for module in 0..self.globals.modules.len() {
+            for module in self.start.module..self.globals.modules.len() {
                 if self.globals.modules[module].package == self.globals.modules[std_module].package {
                     let declares = self.globals.exported_value(module, hidden).is_some();
                     if !declares && !self.globals.modules[module].values.contains_key(public) {

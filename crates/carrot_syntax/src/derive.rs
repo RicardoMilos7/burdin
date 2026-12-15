@@ -68,7 +68,7 @@ pub fn expand_derives(file: &mut File, id: FileId, diags: &mut Diagnostics) {
         let mut parsed = parse_file(id, lexed, &mut scratch);
         crate::spans::map_spans(&mut parsed, &mut |s| *s = span);
         debug_assert!(!scratch.has_errors(), "generated impl does not parse:\n{text}");
-        file.items.extend(parsed.items);
+        file.items.append(&mut parsed.items);
     }
 }
 
@@ -1684,14 +1684,14 @@ mod tests {
     }
 
     fn only_struct(src: &str) -> StructDecl {
-        match parsed(src).items.into_iter().next() {
+        match parsed(src).into_tree().items.into_iter().next() {
             Some(Item::Struct(s)) => s,
             other => panic!("expected a struct, got {other:?}"),
         }
     }
 
     fn only_enum(src: &str) -> EnumDecl {
-        match parsed(src).items.into_iter().next() {
+        match parsed(src).into_tree().items.into_iter().next() {
             Some(Item::Enum(e)) => e,
             other => panic!("expected an enum, got {other:?}"),
         }

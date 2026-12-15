@@ -49,6 +49,10 @@ use std::path::{Path, PathBuf};
 
 pub use split::{MAX_UNITS, UNIT_INSTRUCTIONS};
 
+/// About this many instructions make one member of the library archive, and the most members it has.
+const LIBRARY_UNIT_INSTRUCTIONS: usize = 4_000;
+const MAX_LIBRARY_UNITS: usize = 64;
+
 /// The optimization level a build asks for (`spec/profiles.md`): LLVM's four. There is no `s` or `z` yet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OptLevel {
@@ -146,6 +150,14 @@ pub struct Options {
     /// module (`spec/target.md`, TG11-TG16). Ignored by every build that always uses one unit for its own reasons
     /// (bitcode, instrumentation, and the inspection outputs).
     pub object_cache: Option<ObjectCache>,
+    /// Where the checked libraries' functions are compiled (`spec/ctlib.md`, CL14).
+    pub library_code: LibraryCode,
+    /// The functions the linked archives define, those of the earlier libraries when an archive is built
+    /// ([`Emitted::library_functions`]).
+    pub library_functions: std::collections::HashSet<String>,
+    /// What the names of the module's local symbols start with once it is split: an archive needs one no other object
+    /// of a program has.
+    pub local_prefix: String,
     /// Build a library rather than a program (`spec/library.md`, LB5 and LB6): no entry point, the static initializer
     /// runs when the object is loaded, every function that is not an exported `extern "C" fn` is local, and the
     /// plain allocator is used, as in a program.
@@ -164,6 +176,9 @@ impl Default for Options {
             debug_assertions: true,
             overflow_checks: true,
             package_flags: Vec::new(),
+            library_code: LibraryCode::Inline,
+            library_functions: Default::default(),
+            local_prefix: "carrot.cgu".to_string(),
             library: false,
             profile_alloc: false,
             profile_cpu: false,
@@ -181,6 +196,59 @@ impl Default for Options {
             sanitize: Sanitizers::default(),
             object_cache: None,
         }
+    }
+}
+
+/// Where the functions of a program's checked libraries ([`carrot_tir::Precompiled`]) are compiled (`spec/ctlib.md`,
+/// CL14).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LibraryCode {
+    /// With the program, as any other function of it.
+    #[default]
+    Inline,
+    /// Not here: the program is linked with the archives [`LibraryCode::Build`] made.
+    Link,
+    /// The archive of one library, at place `layer` of the program's chain: the program is the library's own, and the
+    /// objects hold its code, and the runtime in the first library's. `checking` selects the allocator of `carrot
+    /// test` (`spec/allocators.md`, AL9).
+    Build { checking: bool, layer: usize },
+}
+
+/// Whether the runtime of `program` uses the checking allocator: a `carrot test` build (`spec/allocators.md`, AL9).
+pub fn uses_checking_allocator(program: &Program) -> bool {
+    program.main.is_none() && program.benches.is_empty() && program.fuzz_target.is_none()
+}
+
+/// Whether no function of the program's own has the name of one in `library_functions`, which the archives of its
+/// libraries define: one symbol could then mean two functions.
+pub fn symbols_are_apart(program: &Program, library_functions: &std::collections::HashSet<String>) -> bool {
+    let Some(precompiled) = &program.precompiled else { return true };
+    let mut own =
+        program.functions.made().filter(|(i, f)| !f.symbolic && !f.exported && precompiled.owner(*i).is_none());
+    own.all(|(_, f)| !library_functions.contains(&f.name))
+}
+
+impl Options {
+    /// Whether a build with these options may link `program` with the library archives. The others instrument or print
+    /// the whole module.
+    pub fn can_link_library_code(&self, program: &Program) -> bool {
+        std::env::var_os("CARROT_NO_LIBRARY_CODE").is_none()
+            && program.precompiled.is_some()
+            && self.package_flags.is_empty()
+            && self.units.is_none()
+            && !(self.debug || self.instrument || self.library)
+            // The linker optimizes the whole program, so it gets what the program reaches and not whole libraries.
+            && !self.bitcode
+            && !(self.profile_alloc || self.profile_cpu)
+            && !(self.sanitize.instruments() || self.sanitize.needs_runtime())
+            && self.emit_ir.is_none()
+            && self.pgo_ir.is_none()
+            && self.emit_opt_ir.is_none()
+            && self.emit_bitcode.is_none()
+            && self.emit_asm.is_none()
+            && program.fuzz_target.is_none()
+            // The runtime calls this hook, and the archive's runtime was compiled without it.
+            && !program.functions.made().any(|(_, f)| f.exported && f.name == "carrot_before_panic")
     }
 }
 
@@ -285,9 +353,21 @@ pub fn resolve_jobs(jobs: usize) -> usize {
 
 /// What [`emit_object_timed`] produced: the object files in link order, and how long each codegen unit took, in unit
 /// order. An unsplit program has one unit, which is the whole module (`carrot build -v` prints these).
+#[derive(Default)]
 pub struct Emitted {
     pub objects: Vec<PathBuf>,
     pub unit_times: Vec<std::time::Duration>,
+    /// With [`LibraryCode::Build`], the functions the objects define for a program, by name.
+    pub library_functions: Vec<String>,
+    /// The functions of other archives the objects use, by name.
+    pub library_needs: Vec<String>,
+    /// For Linux, with [`LibraryCode::Build`]: what each of `library_functions` uses, as indices of that list
+    /// followed by `library_needs`. A program exports the functions it reaches, for panic backtraces.
+    pub library_uses: Vec<Vec<usize>>,
+    /// The functions whose bodies the objects have code of, as indices of [`Program::functions`].
+    pub compiled: Vec<usize>,
+    /// Whether the program's bodies, its libraries' included, can start the scheduler of `std.task`.
+    pub runs_tasks: bool,
 }
 
 /// Compiles the program to native object files for the host: `object` itself, and for a program large enough to
@@ -342,9 +422,12 @@ pub fn emit_object_timed(
             packages: opts.package_flags.clone(),
             library: opts.library,
             profile_alloc: opts.profile_alloc,
+            library_code: opts.library_code,
         },
         debug,
     )?;
+    cg.library_functions = opts.library_functions.clone();
+    cg.import_library = opts.opt_level.optimized();
     cg.undefined_checks = opts.sanitize.undefined;
     cg.sanitized = opts.sanitize.needs_runtime();
     if opts.profile_cpu && !opts.library {
@@ -353,10 +436,28 @@ pub fn emit_object_timed(
     }
     cg.program()?;
     cg.finish_debug();
+    let mut emitted = match opts.library_code {
+        LibraryCode::Inline => Emitted::default(),
+        _ => Emitted {
+            library_uses: Vec::new(),
+            library_functions: cg.compiled_library_functions(),
+            library_needs: cg.needed_library_functions(),
+            compiled: cg.compiled_functions().to_vec(),
+            runs_tasks: cg.reaches_task_worker(),
+            ..Default::default()
+        },
+    };
+    if matches!(opts.library_code, LibraryCode::Build { .. })
+        && carrot_tir::target::current().os == carrot_tir::target::Os::Linux
+    {
+        let names: Vec<String> = emitted.library_functions.iter().chain(&emitted.library_needs).cloned().collect();
+        emitted.library_uses = cg.uses_among(&names);
+        emitted.library_uses.truncate(emitted.library_functions.len());
+    }
     // Large arrays and structs move into memory before anything reads the module (issue #1156). Exported functions
     // keep their C signatures.
     let exported: std::collections::HashSet<String> =
-        program.functions.iter().filter(|f| f.exported).map(|f| f.name.clone()).collect();
+        program.functions.made().filter(|(_, f)| f.exported).map(|(_, f)| f.name.clone()).collect();
     legalize::legalize_large_aggregates(&module, &exported);
     if opts.sanitize.address {
         runtime::define_asan_default_options(&context, &module)?;
@@ -375,8 +476,19 @@ pub fn emit_object_timed(
     module.verify().map_err(|e| format!("LLVM module verification failed:\n{}", e.to_string_lossy()))?;
     // The runtime and the glue are generated whole, and most programs use a small part of them: what nothing
     // reaches goes before the backend spends time on it, in both profiles.
+    // In the libraries' archive, code after a `return` another platform's branch folded to goes first: it can be all
+    // that names a C function this platform does not have, which the linker would look for (`spec/ctlib.md`, CL15).
+    // Without optimization nothing else may change: `simplifycfg` turns branches into values that stay in the frame,
+    // and a recursive function then needs far more stack than the same one compiled with the program.
+    let cleanup = match opts.library_code {
+        // What an optimized object imports stays until the inliner has seen it.
+        LibraryCode::Build { .. } if cg.import_library => "function(simplifycfg),globaldce",
+        LibraryCode::Build { .. } => "function(unreachableblockelim),elim-avail-extern,globaldce",
+        _ if cg.import_library => "globaldce",
+        _ => "elim-avail-extern,globaldce",
+    };
     module
-        .run_passes("globaldce", &machine, inkwell::passes::PassBuilderOptions::create())
+        .run_passes(cleanup, &machine, inkwell::passes::PassBuilderOptions::create())
         .map_err(|e| e.to_string_lossy().to_string())?;
     let single = opts.bitcode
         || opts.sanitize.instruments()
@@ -390,18 +502,28 @@ pub fn emit_object_timed(
         1
     } else {
         let (instructions, functions) = split::measure(&module);
-        split::unit_count(instructions, functions, opts.units)
+        match opts.library_code {
+            // The linker takes whole members of an archive, so small ones keep what a program does not use out of it.
+            LibraryCode::Build { .. } => (instructions / LIBRARY_UNIT_INSTRUCTIONS).clamp(1, MAX_LIBRARY_UNITS),
+            _ => split::unit_count(instructions, functions, opts.units),
+        }
     };
-    if units > 1 {
-        let (objects, unit_times) = split::emit_units(
+    let library = matches!(opts.library_code, LibraryCode::Build { .. });
+    if let (LibraryCode::Build { layer, .. }, true) = (opts.library_code, single) {
+        split::separate_functions(&module, layer);
+    }
+    if units > 1 || library && !single {
+        (emitted.objects, emitted.unit_times) = split::emit_units(
             &module,
             units,
             resolve_jobs(opts.jobs),
             opts.opt_level,
             object,
             opts.object_cache.as_ref(),
+            &opts.local_prefix,
+            opts.library_code,
         )?;
-        return Ok(Emitted { objects, unit_times });
+        return Ok(emitted);
     }
     // One unit: the whole module is the unit, and its object is cached the same way (TG12).
     let cache = opts.object_cache.as_ref().filter(|_| !single);
@@ -414,11 +536,14 @@ pub fn emit_object_timed(
         && cache.fetch(key, object)
     {
         cache.prune(&std::iter::once(key.clone()).collect());
-        return Ok(Emitted { objects: vec![object.to_path_buf()], unit_times: vec![cache_started.elapsed()] });
+        emitted.objects = vec![object.to_path_buf()];
+        emitted.unit_times = vec![cache_started.elapsed()];
+        return Ok(emitted);
     }
     let started = std::time::Instant::now();
-    let objects = emit_single(&module, &machine, opts, object, cache, cache_key.as_ref())?;
-    Ok(Emitted { objects, unit_times: vec![started.elapsed()] })
+    emitted.objects = emit_single(&module, &machine, opts, object, cache, cache_key.as_ref())?;
+    emitted.unit_times = vec![started.elapsed()];
+    Ok(emitted)
 }
 
 /// Optimizes the whole module of an unsplit program and writes its one object file (and the artifacts that ask for

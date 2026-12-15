@@ -31,7 +31,8 @@ pub use api::{
     OwnedLocal, Ownership, OwnershipEventInfo, OwnershipEventKind, ParamInfo, Resolution, StmtInfo, StmtKind,
     SyntaxTree, Trivia, TriviaKind, Typed, function_ownership,
 };
+pub use carrot_sema::library;
 pub use carrot_sema::{Edition, EntryMode, ITERATOR_ADAPTER_FNS, ITERATOR_ITEM_FNS, ITERATOR_NUMBER_FNS};
-pub use db::{Analysis, Budget, CancelHandle, Cancelled, Db, Options, Parsed, env_jobs};
+pub use db::{Analysis, Budget, CancelHandle, Cancelled, Db, Layer, Libraries, Options, Parsed, env_jobs};
 pub use navigate::{CallSite, FunctionInfo, LocalInfo, MatchCases, ModuleInfo, Occurrence, PackageInfo, TestInfo};
 pub use stats::{Counters, PhaseTimings, RevisionStats};

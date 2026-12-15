@@ -37,13 +37,20 @@ mod impls;
 mod imports;
 mod instances;
 mod iterators;
+#[cfg(test)]
+mod lazy_method_tests;
+pub mod library;
 mod markers;
 mod materialize;
+mod methods;
 mod opaque;
 mod prelude;
 mod resolve;
+#[cfg(test)]
+mod round_tests;
 mod serial;
 mod session;
+mod snapshot;
 mod std_cache;
 #[cfg(test)]
 mod testutil;
@@ -57,7 +64,7 @@ pub use globals::{ITERATOR_ADAPTER_FNS, ITERATOR_ITEM_FNS, ITERATOR_NUMBER_FNS};
 
 use carrot_diag::{Diagnostics, FileId, SourceMap};
 use carrot_syntax::ast;
-use carrot_tir::Program;
+use carrot_tir::{MemoryCheck, Program};
 use session::Sema;
 
 /// One module of a package: a source file and the path it is known by. A single-file target is one module with an
@@ -124,6 +131,11 @@ pub struct Package<'a> {
     /// The official packages this package could declare but does not. A `use` of one of them that finds nothing
     /// says how to add it (`spec/packages.md`, PKG18); empty for a package that has no manifest to add it to.
     pub official: Vec<String>,
+    /// Whether a build checks the package once, as a library, and keeps the result for later builds
+    /// (`spec/ctlib.md`, CL11-CL13).
+    pub library: library::Library,
+    /// The native libraries the package links on this target, which its library records (CL9).
+    pub link_libs: Vec<String>,
     pub modules: Vec<Module<'a>>,
 }
 
@@ -188,27 +200,343 @@ pub fn check_cached<'a>(
     diags: &mut Diagnostics,
     cache: &mut CheckCache,
 ) -> Option<Program> {
+    check_cached_with(packages, entry_package, entry_module, mode, traces, sources, diags, cache, None)
+}
+
+/// [`check_cached`], on top of the checked libraries (`spec/ctlib.md`, CL11), with the methods of concrete `std` and
+/// dependency instances created only when a body names them (`spec/query.md`, QL12), when `memory` is the memory checks, which a library passes
+/// with its round. A run that reports an error inside a library is repeated without either: which of a library's bodies report a bad
+/// instance depends on the methods that were created.
+#[allow(clippy::too_many_arguments)]
+pub fn check_cached_with<'a>(
+    packages: &'a [Package<'a>],
+    entry_package: usize,
+    entry_module: usize,
+    mode: EntryMode,
+    traces: bool,
+    sources: &'a SourceMap,
+    diags: &mut Diagnostics,
+    cache: &mut CheckCache,
+    memory: Option<MemoryCheck>,
+) -> Option<Program> {
+    if let Some(memory) = memory {
+        let mut lazy_diags = Diagnostics::default();
+        let split = std::env::var_os("CARROT_NO_STD_ROUND").is_none();
+        let mut program = None;
+        if split {
+            program = run_rounds(
+                packages,
+                entry_package,
+                entry_module,
+                mode,
+                traces,
+                sources,
+                memory,
+                &mut lazy_diags,
+                cache,
+            );
+        }
+        // No library to check first, or one that reports something: everything is checked in one round.
+        if program.is_none() && !cache.cancelled() {
+            lazy_diags = Diagnostics::default();
+            program =
+                run_check(packages, entry_package, entry_module, mode, traces, sources, &mut lazy_diags, cache, true);
+        }
+        if cache.cancelled() {
+            return None;
+        }
+        if let Some(program) = program
+            && !reports_in_library(packages, &lazy_diags)
+        {
+            diags.absorb(lazy_diags);
+            return Some(program);
+        }
+    }
+    run_check(packages, entry_package, entry_module, mode, traces, sources, diags, cache, false)
+}
+
+/// Whether an error of `diags` points into a package other than the one being built.
+fn reports_in_library(packages: &[Package], diags: &Diagnostics) -> bool {
+    diags.has_errors() && {
+        let own = |file| packages.iter().any(|p| p.is_root && p.modules.iter().any(|m| m.file == file));
+        diags.iter().any(|d| d.severity == carrot_diag::Severity::Error && !own(d.span.file))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_check<'a>(
+    packages: &'a [Package<'a>],
+    entry_package: usize,
+    entry_module: usize,
+    mode: EntryMode,
+    traces: bool,
+    sources: &'a SourceMap,
+    diags: &mut Diagnostics,
+    cache: &mut CheckCache,
+    lazy_methods: bool,
+) -> Option<Program> {
     let sema_start = std::time::Instant::now();
-    let declarations = cache::declaration_fingerprint(packages, (entry_package, entry_module), mode, traces, sources);
-    cache.begin(declarations);
+    let entry = (entry_package, entry_module);
+    cache.begin(|| cache::declaration_fingerprint(&[], packages, lazy_methods, entry, mode, traces, sources));
     let mut sema = Sema::new(packages, entry_package, entry_module, mode, traces, sources);
-    sema.declare_types(diags);
-    sema.find_lang_items();
-    sema.declare_values(diags);
-    sema.resolve_imports(diags);
-    sema.import_module_extensions(diags);
-    sema.install_prelude();
-    sema.declare_annotation_uses(diags);
-    sema.declare_bounds(diags);
-    sema.register_impls(diags);
-    sema.register_user_derives(diags);
-    sema.declare_identities(diags);
-    sema.register_extensions(diags);
+    sema.lazy_methods = lazy_methods;
+    sema.declare_all(diags);
     let (functions, consts, closures) = sema.settle(diags, cache)?;
     let r = sema.finish(functions, consts, closures, diags);
     let bodies_time = cache.stats().check_bodies_time;
     cache.record_timings(sema_start.elapsed().saturating_sub(bodies_time), bodies_time);
     Some(r)
+}
+
+/// The chain of the libraries among `packages` (`spec/ctlib.md`, CL13).
+fn library_chain(packages: &[Package], traces: bool, sources: &SourceMap) -> library::Chain {
+    let described: Vec<library::Described> = packages
+        .iter()
+        .map(|p| library::Described {
+            name: &p.name,
+            is_root: p.is_root,
+            library: p.library,
+            edition: p.edition,
+            deps: &p.deps,
+            root_module: p.root_module,
+            modules: (p.modules.iter())
+                .map(|m| {
+                    let file = sources.get(m.file);
+                    (m.path.as_slice(), file.path.as_str(), &*file.text)
+                })
+                .collect(),
+        })
+        .collect();
+    library::chain(&described, traces)
+}
+
+/// The packages with the libraries first, in the order of their chain, the new index of each package, and the chain.
+/// `None` when no package is a library. The ids a library round gives do not depend on the program,
+/// because what comes before a library depends only on the chain.
+fn libraries_first<'a>(
+    packages: &[Package<'a>],
+    traces: bool,
+    sources: &SourceMap,
+) -> Option<(Vec<Package<'a>>, Vec<usize>, library::Chain)> {
+    let chain = library_chain(packages, traces, sources);
+    if chain.order.is_empty() {
+        return None;
+    }
+    let order: Vec<usize> =
+        chain.order.iter().copied().chain((0..packages.len()).filter(|i| !chain.order.contains(i))).collect();
+    let mut new_index = vec![0; packages.len()];
+    for (new, &old) in order.iter().enumerate() {
+        new_index[old] = new;
+    }
+    let reordered: Vec<Package<'a>> = order
+        .iter()
+        .map(|&old| {
+            let p = &packages[old];
+            Package {
+                name: p.name.clone(),
+                is_root: p.is_root,
+                edition: p.edition,
+                deps: p.deps.iter().map(|(name, dep)| (name.clone(), new_index[*dep])).collect(),
+                root_module: p.root_module,
+                official: p.official.clone(),
+                library: p.library,
+                link_libs: p.link_libs.clone(),
+                modules: p.modules.iter().map(|m| Module { file: m.file, path: m.path.clone(), ast: m.ast }).collect(),
+            }
+        })
+        .collect();
+    Some((reordered, new_index, chain))
+}
+
+/// The state after the library rounds of the first `layers` packages of `packages`, one round per package (CL11): read from the
+/// library stored last in the chain (CL12), then extended with the ones after it, each checked now and stored for the
+/// next run. Returns the state and how many packages it has; a package that reports anything ends the chain, and the
+/// program's own round checks it and the rest. `None` when not even the first checks, or the run was cancelled.
+fn library_rounds<'a>(
+    packages: &'a [Package<'a>],
+    chain: &library::Chain,
+    layers: usize,
+    traces: bool,
+    sources: &'a SourceMap,
+    memory: MemoryCheck,
+    cache: &mut CheckCache,
+) -> Option<(Sema<'a>, usize)> {
+    let keys = &chain.keys[..layers];
+    let load = |count: usize, bytes: &'static [u8]| {
+        let modules = packages[..count].iter().flat_map(|p| &p.modules);
+        let asts: Vec<&ast::File> = modules.clone().map(|m| m.ast).collect();
+        let files: Vec<FileId> = modules.map(|m| m.file).collect();
+        let mut sema = snapshot::load(bytes, asts, files, EntryMode::Build, traces, sources)?;
+        sema.library_keys = keys[..count].to_vec();
+        sema.library_consts = sema.const_decls.len();
+        Some(sema)
+    };
+    let mut done: Option<(Sema<'a>, &'static [u8])> = None;
+    let mut count = keys.len();
+    // Nothing after a package that is known not to check as a library can be one.
+    for (i, key) in keys.iter().enumerate() {
+        if library::load_state(&packages[i].name, key).is_some_and(<[u8]>::is_empty) {
+            count = i;
+            break;
+        }
+    }
+    while count > 0 && done.is_none() {
+        done = library::load_state(&packages[count - 1].name, &keys[count - 1])
+            .and_then(|bytes| Some((load(count, bytes)?, bytes)));
+        if done.is_none() {
+            count -= 1;
+        }
+    }
+    let round_trip = std::env::var_os("CARROT_SNAPSHOT_ROUNDTRIP").is_some();
+    while count < keys.len() {
+        let (package, key) = (&packages[count], &keys[count]);
+        if library::load_state(&package.name, key).is_some_and(<[u8]>::is_empty) {
+            break;
+        }
+        let (before, bytes) = match done.take() {
+            Some((sema, bytes)) => (sema, Some(bytes)),
+            None => (Sema::empty(EntryMode::Build, traces, sources), None),
+        };
+        match check_library(before, packages, count, memory, cache) {
+            Some(mut sema) => {
+                let embedded = sema.globals.embedded.borrow().clone();
+                let state =
+                    library::save(package, key, &chain.contents[count], sources, &embedded, snapshot::save(&sema));
+                count += 1;
+                if round_trip {
+                    // Continue from the bytes, not from the state that wrote them: what a later run does.
+                    sema = load(count, state).expect("a library's state reads back");
+                }
+                sema.library_keys = keys[..count].to_vec();
+                sema.library_consts = sema.const_decls.len();
+                done = Some((sema, state));
+            }
+            None if cache.cancelled() => return None,
+            None => {
+                library::save(package, key, &chain.contents[count], sources, &[], Vec::new());
+                // The state before it was used up by the attempt; read it again.
+                done = bytes.and_then(|bytes| Some((load(count, bytes)?, bytes)));
+                break;
+            }
+        }
+    }
+    done.map(|(sema, _)| (sema, count))
+}
+
+/// Checks package `index` of `packages` as a library, on top of the state `sema` of the packages before it, and
+/// freezes what checked (CL11). `None` when it reports anything.
+fn check_library<'a>(
+    mut sema: Sema<'a>,
+    packages: &'a [Package<'a>],
+    index: usize,
+    memory: MemoryCheck,
+    cache: &mut CheckCache,
+) -> Option<Sema<'a>> {
+    sema.lazy_methods = true;
+    sema.library = true;
+    sema.start = sema.round_start();
+    sema.reset_table_flags();
+    sema.add_packages(packages, index..index + 1);
+    let mut library_diags = Diagnostics::default();
+    sema.declare_all(&mut library_diags);
+    let (mut functions, consts, mut closures) = sema.settle(&mut library_diags, cache)?;
+    sema.check_declarations(&consts, &mut library_diags);
+    sema.check_memory(memory, &mut functions, &consts, &mut closures, &mut library_diags);
+    if !library_diags.is_empty() {
+        return None;
+    }
+    sema.globals.derive_methods = sema.derive_methods();
+    sema.globals.extended_types.clear();
+    sema.freeze(functions, consts, closures);
+    if packages[index].library == library::Library::Bundled {
+        sema.bundled_consts = sema.const_decls.len();
+    }
+    Some(sema)
+}
+
+/// The last round (CL11): the packages of `packages` after the libraries, on top of the library rounds' `sema`.
+fn program_round<'a>(
+    mut sema: Sema<'a>,
+    packages: &'a [Package<'a>],
+    (entry_package, entry_module): (usize, usize),
+    mode: EntryMode,
+    diags: &mut Diagnostics,
+    cache: &mut CheckCache,
+) -> Option<Program> {
+    sema.library = false;
+    sema.mode = mode;
+    sema.start = sema.round_start();
+    sema.reset_table_flags();
+    let libraries = sema.globals.packages.len();
+    sema.add_packages(packages, libraries..packages.len());
+    sema.entry = sema.first_module_of(entry_package) + entry_module;
+    sema.declare_all(diags);
+    let (functions, consts, closures) = sema.settle(diags, cache)?;
+    Some(sema.finish(functions, consts, closures, diags))
+}
+
+/// The check in rounds (`spec/ctlib.md`, CL11): each library of the program on top of the ones before it, its bodies
+/// checked and frozen, then the other packages on top of them all, reusing those bodies. `None` when no package is a
+/// library or `std` reports anything; the caller then checks the program in one round.
+#[allow(clippy::too_many_arguments)]
+fn run_rounds<'a>(
+    packages: &'a [Package<'a>],
+    entry_package: usize,
+    entry_module: usize,
+    mode: EntryMode,
+    traces: bool,
+    sources: &'a SourceMap,
+    memory: MemoryCheck,
+    diags: &mut Diagnostics,
+    cache: &mut CheckCache,
+) -> Option<Program> {
+    let sema_start = std::time::Instant::now();
+    let (reordered, new_index, chain) = libraries_first(packages, traces, sources)?;
+    let mut library_cache = cache.detached();
+    let (sema, count) =
+        library_rounds(&reordered, &chain, chain.keys.len(), traces, sources, memory, &mut library_cache)?;
+    let entry = (new_index[entry_package], entry_module);
+    let (keys, rest) = (&chain.keys[..count], &reordered[count..]);
+    cache.begin(|| cache::declaration_fingerprint(keys, rest, true, entry, mode, traces, sources));
+    let r = program_round(sema, &reordered, entry, mode, diags, cache)?;
+    let bodies_time = cache.stats().check_bodies_time;
+    cache.record_timings(sema_start.elapsed().saturating_sub(bodies_time), bodies_time);
+    Some(r)
+}
+
+/// The program of the library `layer` of `packages` alone (`spec/ctlib.md`, CL14), on top of the ones before it in
+/// the chain: every body it adds, and no `main`. Its functions have the indices and the names they have in every
+/// program checked on top of the same libraries, so code compiled from it serves them all. `None` when the chain is
+/// shorter than that.
+pub fn library_program(
+    packages: &[Package],
+    layer: usize,
+    traces: bool,
+    sources: &SourceMap,
+    memory: MemoryCheck,
+    diags: &mut Diagnostics,
+) -> Option<Program> {
+    let (reordered, _, chain) = libraries_first(packages, traces, sources)?;
+    let mut cache = CheckCache::disabled();
+    if layer >= chain.keys.len() {
+        return None;
+    }
+    let (sema, count) = library_rounds(&reordered, &chain, layer + 1, traces, sources, memory, &mut cache)?;
+    if count != layer + 1 {
+        return None;
+    }
+    library_only(sema, layer, diags, &mut cache)
+}
+
+/// The program of the last library of `sema`, with nothing added to it.
+fn library_only(mut sema: Sema, layer: usize, diags: &mut Diagnostics, cache: &mut CheckCache) -> Option<Program> {
+    sema.library = false;
+    sema.library_program = Some(layer);
+    sema.start = sema.round_start();
+    sema.reset_table_flags();
+    sema.declare_all(diags);
+    let (functions, consts, closures) = sema.settle(diags, cache)?;
+    Some(sema.finish(functions, consts, closures, diags))
 }
 
 #[cfg(test)]

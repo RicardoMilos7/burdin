@@ -566,5 +566,5 @@ fn mut_name_arg(name: &str, span: Span) -> ast::Arg {
 
 fn adt_method(cx: &FnCx<'_>, ty: &Ty, name: &str) -> Option<tir::FuncId> {
     let key = crate::globals::adt_key(ty)?;
-    cx.globals.methods.get(&(key, name.to_string())).copied()
+    cx.globals.method(key, name)
 }

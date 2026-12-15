@@ -254,6 +254,7 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
         pgo_use: None,
         emit_ir: None,
         emit: None,
+        check_only: true,
         link_libs: &[],
         mode: if args.tests || args.lib_only { EntryMode::Test } else { EntryMode::Build },
         diagnostics: &args.diagnostics,
@@ -604,7 +605,7 @@ impl Merged {
             let merged = *self
                 .by_path
                 .entry(file.path.clone())
-                .or_insert_with(|| self.sources.add(file.path.clone(), file.text.clone()));
+                .or_insert_with(|| self.sources.add_shared(file.path.clone(), file.text.clone()));
             ids.insert(id, merged);
         }
         let mut moved = Diagnostics::default();
@@ -639,8 +640,12 @@ fn ownership_functions<'a>(
 ) -> Vec<(&'a Function, FunctionOwnership, String)> {
     let Some(program) = &front.program else { return Vec::new() };
     let mut out: Vec<(&Function, FunctionOwnership, String)> = Vec::new();
-    let bodies =
-        program.functions.iter().filter(|f| !f.symbolic).chain(program.closures.iter().map(|closure| &closure.func));
+    let bodies = program
+        .functions
+        .made()
+        .map(|(_, f)| f)
+        .filter(|f| !f.symbolic)
+        .chain(program.closures.iter().map(|c| &c.func));
     for function in bodies {
         // Skip the compiler's own items: a generic instance, a test wrapper.
         let generated = function.name.rsplit('.').next().is_some_and(|name| name.starts_with("__"));
@@ -858,7 +863,9 @@ fn message_local(message: &str) -> Option<&str> {
 /// The innermost function or closure whose source contains `span`.
 fn innermost(program: &Program, span: Span) -> Option<&Function> {
     let mut best: Option<&Function> = None;
-    for function in program.functions.iter().filter(|f| !f.symbolic).chain(program.closures.iter().map(|c| &c.func)) {
+    for function in
+        program.functions.made().map(|(_, f)| f).filter(|f| !f.symbolic).chain(program.closures.iter().map(|c| &c.func))
+    {
         let s = function.span;
         if s.file == span.file
             && s.lo <= span.lo

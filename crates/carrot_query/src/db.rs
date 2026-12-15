@@ -18,11 +18,11 @@ use crate::package::{self, Workspace};
 use crate::reparse;
 use crate::stats::{Counters, RevisionStats};
 use carrot_diag::{Diagnostic, Diagnostics, FileId, Severity, SourceMap};
+use carrot_sema::library::{self, Library};
 use carrot_sema::{CheckCache, Edit};
 use carrot_syntax::ast;
 use carrot_tir::Program;
 use std::collections::{BTreeSet, HashMap};
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -48,6 +48,13 @@ pub struct Options {
     pub no_cache: bool,
     /// The most threads the front end may use (`-j`); 0 means `CARROT_JOBS`, then the machine's parallelism.
     pub jobs: usize,
+    /// Check the program on top of its checked libraries (`spec/ctlib.md`, CL11) and create the methods of concrete
+    /// `std` and dependency instances only when a body names them (`spec/query.md`, QL12). A database that keeps
+    /// checked bodies always does.
+    pub lazy_methods: bool,
+    /// Give every constant its value, as code generation needs. Otherwise one of the compiler's own packages that
+    /// no evaluation read keeps its expression.
+    pub every_const: bool,
 }
 
 impl Default for Options {
@@ -61,6 +68,8 @@ impl Default for Options {
             const_steps: None,
             no_cache: false,
             jobs: 0,
+            lazy_methods: false,
+            every_const: false,
         }
     }
 }
@@ -112,23 +121,9 @@ impl Default for Budget {
     }
 }
 
-/// A 128-bit fingerprint of a text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct TextFp(u64, u64);
-
-pub(crate) fn text_fp(text: &str) -> TextFp {
-    let mut a = DefaultHasher::new();
-    text.hash(&mut a);
-    let mut b = DefaultHasher::new();
-    b.write_u64(0x5bd1_e995);
-    text.hash(&mut b);
-    TextFp(a.finish(), b.finish())
-}
-
 /// The syntax of one file at one text.
 pub struct Parsed {
-    pub(crate) fp: TextFp,
-    pub text: Rc<str>,
+    pub text: Arc<str>,
     pub ast: ast::File,
     pub diags: Vec<Diagnostic>,
 }
@@ -136,18 +131,19 @@ pub struct Parsed {
 struct FileSlot {
     /// The path diagnostics show, and the key of [`Db::set_file`].
     path: String,
-    text: Rc<str>,
-    fp: TextFp,
+    text: Arc<str>,
     /// The text the memoized check results were last moved to.
-    analyzed: Rc<str>,
+    analyzed: Arc<str>,
     parsed: Option<Rc<Parsed>>,
 }
 
+#[derive(Clone)]
 struct LayoutModule {
     path: Vec<String>,
     file: FileId,
 }
 
+#[derive(Clone)]
 struct LayoutPackage {
     name: String,
     dir: Option<PathBuf>,
@@ -156,13 +152,41 @@ struct LayoutPackage {
     /// The official packages the package does not declare, for the help on an unresolved `use` (PKG18).
     official: Vec<String>,
     edition: carrot_sema::Edition,
+    /// Whether the package is checked once and stored as a library (`spec/ctlib.md`, CL13).
+    library: Library,
+    /// The native libraries its manifest links on this target.
+    link_libs: Vec<String>,
     modules: Vec<LayoutModule>,
 }
 
+#[derive(Clone)]
 struct Layout {
     packages: Vec<LayoutPackage>,
     entry_package: usize,
     entry_module: usize,
+}
+
+impl Layout {
+    /// The chain of the libraries among the packages, whose files `file` gives the path and the text of.
+    fn library_chain<'a>(&'a self, traces: bool, file: impl Fn(FileId) -> (&'a str, &'a str)) -> library::Chain {
+        let described: Vec<library::Described> = (self.packages.iter().enumerate())
+            .map(|(index, package)| library::Described {
+                name: &package.name,
+                is_root: index == self.entry_package,
+                library: package.library,
+                edition: package.edition,
+                deps: &package.deps,
+                root_module: package.root_module,
+                modules: (package.modules.iter())
+                    .map(|m| {
+                        let (path, text) = file(m.file);
+                        (m.path.as_slice(), path, text)
+                    })
+                    .collect(),
+            })
+            .collect();
+        library::chain(&described, traces)
+    }
 }
 
 /// The query database: file texts in, diagnostics and typed programs out, with everything unchanged between two
@@ -243,14 +267,24 @@ impl Db {
         let official = package::official_names();
         for package in &workspace.packages {
             let mut modules = Vec::new();
+            let overridden = package.modules.iter().any(|m| overrides.contains_key(&m.file));
             for module in &package.modules {
                 let text = match (overrides.get(&module.file), &module.text) {
-                    (Some(text), _) => text.clone(),
-                    (None, Some(text)) => text.to_string(),
+                    (Some(text), _) => Arc::from(text.as_str()),
+                    (None, Some(text)) => Arc::from(&**text),
                     (None, None) => std::fs::read_to_string(&module.file)
-                        .map_err(|e| format!("cannot read {}: {e}", module.file.display()))?,
+                        .map_err(|e| format!("cannot read {}: {e}", module.file.display()))?
+                        .into(),
+                };
+                // An embedded `std` module comes with its syntax tree, decoded instead of parsed (`spec/ctlib.md`, CL7).
+                let syntax = match (overrides.get(&module.file), &module.text) {
+                    (None, Some(std::borrow::Cow::Borrowed(text))) => package::embedded_syntax(text),
+                    _ => None,
                 };
                 let file = db.add_file(package::source_path_text(&module.file), text);
+                if let Some(bytes) = syntax {
+                    db.load_syntax(file, bytes);
+                }
                 modules.push(LayoutModule { path: module.path.clone(), file });
             }
             db.layout.packages.push(LayoutPackage {
@@ -264,20 +298,67 @@ impl Db {
                     .cloned()
                     .collect(),
                 edition: package.edition,
+                library: if overridden { Library::No } else { library_kind(package) },
+                link_libs: package.link_libs.clone(),
                 modules,
             });
         }
         db.layout.entry_module = workspace.entry_module;
+        if db.on_libraries() {
+            db.load_library_syntax();
+        }
         Ok(db)
     }
 
-    fn add_file(&mut self, path: String, text: String) -> FileId {
-        let id = self.sources.add(path.clone(), text.clone());
+    /// Whether the program is checked on top of its checked libraries (`spec/ctlib.md`, CL11).
+    fn on_libraries(&self) -> bool {
+        self.options.lazy_methods || !self.options.no_cache
+    }
+
+    /// The chain of the program's libraries (`spec/ctlib.md`, CL13).
+    fn library_chain(&self) -> library::Chain {
+        self.layout.library_chain(!self.options.release, |file| {
+            let file = &self.files[file.0 as usize];
+            (&file.path, &file.text)
+        })
+    }
+
+    /// Gives the files of every stored library their syntax trees, so nothing of it is parsed (`spec/ctlib.md`, CL7).
+    /// A library's key covers the text of its files, so the trees are the ones the parser would make.
+    fn load_library_syntax(&mut self) {
+        let chain = self.library_chain();
+        for (&index, key) in chain.order.iter().zip(&chain.keys) {
+            let package = &self.layout.packages[index];
+            let files: Vec<FileId> = package.modules.iter().map(|m| m.file).collect();
+            if files.iter().all(|file| self.files[file.0 as usize].parsed.is_some()) {
+                continue;
+            }
+            // The chain was built in this order, so nothing after a missing library is there.
+            let Some(library) = library::open(&package.name, key).and_then(|mut file| file.package()) else { break };
+            if library.module_count() != files.len() {
+                continue;
+            }
+            for (file, module) in files.into_iter().zip(library.modules()) {
+                if let Some(syntax) = module.syntax() {
+                    self.load_syntax(file, syntax);
+                }
+            }
+        }
+    }
+
+    /// Gives file `file` the syntax tree encoded in `bytes`, as if its text had been parsed.
+    fn load_syntax(&mut self, file: FileId, bytes: &'static [u8]) {
+        let slot = &mut self.files[file.0 as usize];
+        let ast = carrot_ctlib::ast_codec::pending_file(bytes, file);
+        slot.parsed = Some(Rc::new(Parsed { text: slot.text.clone(), ast, diags: Vec::new() }));
+        self.counters.decoded += 1;
+    }
+
+    fn add_file(&mut self, path: String, text: Arc<str>) -> FileId {
+        let id = self.sources.add_shared(path.clone(), text.clone());
         debug_assert_eq!(id.0 as usize, self.files.len());
-        let text: Rc<str> = Rc::from(text);
-        let fp = text_fp(&text);
         self.by_path.insert(path.clone(), self.files.len());
-        self.files.push(FileSlot { path, analyzed: text.clone(), text, fp, parsed: None });
+        self.files.push(FileSlot { path, analyzed: text.clone(), text, parsed: None });
         id
     }
 
@@ -289,9 +370,14 @@ impl Db {
         if &*file.text == text {
             return false;
         }
-        file.text = Rc::from(text);
-        file.fp = text_fp(text);
-        self.sources.set_text(FileId(slot as u32), text.to_string());
+        file.text = Arc::from(text);
+        self.sources.set_text(FileId(slot as u32), file.text.clone());
+        // An edited package is checked with the program (`spec/ctlib.md`, CL13).
+        for package in &mut self.layout.packages {
+            if package.modules.iter().any(|m| m.file.0 as usize == slot) {
+                package.library = Library::No;
+            }
+        }
         true
     }
 
@@ -301,7 +387,7 @@ impl Db {
     }
 
     /// The current text of a file of the program as a shared handle, without copying.
-    pub fn file_text_rc(&self, path: &str) -> Option<Rc<str>> {
+    pub fn file_text_rc(&self, path: &str) -> Option<Arc<str>> {
         self.by_path.get(path).map(|&slot| self.files[slot].text.clone())
     }
 
@@ -407,6 +493,25 @@ impl Db {
         }
     }
 
+    /// What a build needs to make the program of the libraries the checked program uses, after [`Db::into_parts`].
+    pub fn libraries(&self) -> Libraries {
+        Libraries { layout: self.layout.clone(), options: self.options.clone() }
+    }
+
+    /// The libraries of the program and what making their code needs, without checking the program. `None` when the
+    /// parser reports anything: a full analysis then says what.
+    #[allow(clippy::type_complexity)]
+    pub fn into_libraries(mut self) -> Option<(Libraries, SourceMap, Vec<(FileId, ast::File)>)> {
+        let parsed = self.parse_all().ok()?;
+        if parsed.iter().any(|p| !p.diags.is_empty()) {
+            return None;
+        }
+        drop(parsed);
+        let libraries = self.libraries();
+        let (sources, parsed) = self.into_parts();
+        Some((libraries, sources, parsed))
+    }
+
     /// Takes the source map and the parsed files out of the database, consuming it. A batch tool that has its
     /// answer (the command line driver) keeps the trees for its later stages; the memo is dropped with the rest.
     pub fn into_parts(mut self) -> (SourceMap, Vec<(FileId, ast::File)>) {
@@ -436,7 +541,7 @@ impl Db {
     fn parse(&mut self, slot: usize) -> Rc<Parsed> {
         let file = &self.files[slot];
         if let Some(parsed) = &file.parsed
-            && parsed.fp == file.fp
+            && (Arc::ptr_eq(&parsed.text, &file.text) || parsed.text == file.text)
         {
             self.last.files_reused += 1;
             return parsed.clone();
@@ -444,14 +549,13 @@ impl Db {
         let id = FileId(slot as u32);
         let text = file.text.clone();
         let path = file.path.clone();
-        let fp = file.fp;
         let old = file.parsed.clone();
         if let Some(old) = old
             && let Some(ast) = reparse::reparse_body(id, &old, &text)
         {
             self.counters.body_reparses += 1;
             self.last.bodies_reparsed.push(path);
-            let parsed = Rc::new(Parsed { fp, text, ast, diags: Vec::new() });
+            let parsed = Rc::new(Parsed { text, ast, diags: Vec::new() });
             self.files[slot].parsed = Some(parsed.clone());
             return parsed;
         }
@@ -459,7 +563,7 @@ impl Db {
         let ast = carrot_syntax::parse(id, &text, &mut diags);
         self.counters.parses += 1;
         self.last.files_parsed.push(path);
-        let parsed = Rc::new(Parsed { fp, text, ast, diags: diags.into_vec() });
+        let parsed = Rc::new(Parsed { text, ast, diags: diags.into_vec() });
         self.files[slot].parsed = Some(parsed.clone());
         parsed
     }
@@ -501,7 +605,7 @@ impl Db {
                 .map(|slot| slot.into_inner().expect("a parser thread panicked").expect("every file is parsed"));
             for (&slot, (ast, diags)) in stale.iter().zip(results) {
                 let file = &self.files[slot];
-                let parsed = Rc::new(Parsed { fp: file.fp, text: file.text.clone(), ast, diags: diags.into_vec() });
+                let parsed = Rc::new(Parsed { text: file.text.clone(), ast, diags: diags.into_vec() });
                 self.counters.parses += 1;
                 self.last.files_parsed.push(file.path.clone());
                 self.files[slot].parsed = Some(parsed);
@@ -525,7 +629,7 @@ impl Db {
     fn pending_edits(&mut self) -> Vec<Edit> {
         let mut edits = Vec::new();
         for (slot, file) in self.files.iter_mut().enumerate() {
-            if Rc::ptr_eq(&file.analyzed, &file.text) || *file.analyzed == *file.text {
+            if Arc::ptr_eq(&file.analyzed, &file.text) || *file.analyzed == *file.text {
                 continue;
             }
             edits.push(diff_edit(FileId(slot as u32), &file.analyzed, &file.text));
@@ -594,10 +698,17 @@ impl Db {
         let cache_wanted = !self.options.no_cache;
         self.check_cache.set_enabled(cache_wanted && !syntax_errors);
 
-        let packages = sema_packages(&self.layout, &parsed);
+        // A package the parser reports anything about is not a library: the report belongs to this program.
+        for package in &mut self.layout.packages {
+            if package.modules.iter().any(|m| !parsed[m.file.0 as usize].diags.is_empty()) {
+                package.library = Library::No;
+            }
+        }
+        let packages = sema_packages(&self.layout, |file| &parsed[file.0 as usize].ast);
         self.check_cache.set_cancel(Some(self.cancel.0.clone()));
         // A debug build records error trace frames; `--release` records none (`spec/errors.md`, ERR7).
-        let checked = carrot_sema::check_cached(
+        let on_libraries = self.on_libraries();
+        let checked = carrot_sema::check_cached_with(
             &packages,
             self.layout.entry_package,
             self.layout.entry_module,
@@ -606,6 +717,7 @@ impl Db {
             &self.sources,
             &mut diags,
             &mut self.check_cache,
+            on_libraries.then_some(carrot_check::check_bodies),
         );
         self.check_cache.set_enabled(cache_wanted);
         let Some(mut program) = checked else { return Err(Cancelled) };
@@ -636,7 +748,7 @@ impl Db {
         // partial).
         if !diags.has_errors() {
             let const_start = std::time::Instant::now();
-            let options = self.const_options();
+            let options = const_options(&self.options);
             carrot_interp::evaluate(&mut program, options, &mut diags);
             self.last.timings.const_eval = const_start.elapsed();
         }
@@ -646,22 +758,161 @@ impl Db {
         Ok(Analysis { diagnostics: diags, program, partial, revision: self.revision, files: self.paths() })
     }
 
-    fn const_options(&self) -> carrot_interp::Options {
-        carrot_interp::Options {
-            overflow_checks: self.options.overflow_checks,
-            debug_assertions: self.options.debug_assertions,
-            steps: self.options.const_steps.unwrap_or(carrot_interp::DEFAULT_STEPS),
-        }
-    }
-
     /// The path of every file, in module order.
     fn paths(&self) -> Vec<String> {
         self.files.iter().map(|f| f.path.clone()).collect()
     }
 }
 
+fn const_options(options: &Options) -> carrot_interp::Options {
+    carrot_interp::Options {
+        overflow_checks: options.overflow_checks,
+        debug_assertions: options.debug_assertions,
+        steps: options.const_steps.unwrap_or(carrot_interp::DEFAULT_STEPS),
+        every_const: options.every_const,
+    }
+}
+
+/// The libraries of a checked program (`spec/ctlib.md`, CL13), apart from the program that uses them.
+pub struct Libraries {
+    layout: Layout,
+    options: Options,
+}
+
+/// One library of a checked program, as its compiled code depends on it (`spec/ctlib.md`, CL14, CL16).
+#[derive(Clone, Debug)]
+pub struct Layer {
+    pub package: String,
+    /// The key of its `.ctlib` file, which covers it and every library before it.
+    pub key: String,
+    /// The hash of its own content, and of what another package can see of it.
+    pub content: String,
+    pub interface: String,
+}
+
+impl Libraries {
+    /// Whether the first `layers` libraries are every package the program's own uses.
+    pub fn covers_dependencies(&self, layers: usize) -> bool {
+        layers + 1 == self.layout.packages.len()
+    }
+
+    /// The libraries of the program, in the order of their chain.
+    pub fn layers(&self, sources: &SourceMap) -> Vec<Layer> {
+        let chain = self.layout.library_chain(!self.options.release, |file| {
+            let file = sources.get(file);
+            (&file.path, &file.text)
+        });
+        (chain.order.iter().zip(chain.keys).zip(chain.contents))
+            .map(|((&index, key), content)| {
+                let package = &self.layout.packages[index];
+                // `std` is part of the compiler, so nothing distinguishes its interface from its content.
+                let interface = match package.name.as_str() {
+                    "std" => content.clone(),
+                    name => library::Inputs::of(name, &key).map(|inputs| inputs.interface).unwrap_or_else(|| {
+                        let modules = (package.modules.iter())
+                            .map(|m| {
+                                carrot_ctlib::index_module(
+                                    m.path.clone(),
+                                    String::new(),
+                                    sources.get(m.file).text.to_string(),
+                                )
+                            })
+                            .collect::<Vec<_>>();
+                        carrot_sha256::to_hex(&carrot_ctlib::package_hashes(&modules).0)
+                    }),
+                };
+                Layer { package: package.name.clone(), key, content, interface }
+            })
+            .collect()
+    }
+
+    /// The packages among `functions` (indices of `program`'s) whose body is not part of the package's interface:
+    /// what holds a copy of one depends on the package's whole content (CL16). `std` and the program's own package
+    /// are left out.
+    pub fn private_bodies(
+        &self,
+        program: &Program,
+        functions: impl Iterator<Item = usize>,
+        parsed: &[(FileId, ast::File)],
+    ) -> BTreeSet<String> {
+        let mut packages = BTreeSet::new();
+        let mut private: HashMap<FileId, BTreeSet<(u32, u32)>> = HashMap::new();
+        for index in functions {
+            let function = &program.functions[index];
+            let file = function.span.file;
+            let Some((_, package)) = (self.layout.packages.iter().enumerate())
+                .filter(|(i, p)| *i != self.layout.entry_package && p.name != "std")
+                .find(|(_, p)| p.modules.iter().any(|m| m.file == file))
+            else {
+                continue;
+            };
+            if packages.contains(&package.name) {
+                continue;
+            }
+            let spans =
+                private.entry(file).or_insert_with(|| carrot_ctlib::private_body_spans(&parsed[file.0 as usize].1));
+            // A function the compiler made from a declaration has the declaration's place, which no body encloses.
+            let close = function.body.close;
+            if spans.iter().any(|&(lo, hi)| lo <= close.lo && close.hi <= hi) {
+                packages.insert(package.name.clone());
+            }
+        }
+        packages
+    }
+
+    /// The program of the library `layer` alone, its place in the chain, ready for code generation (`spec/ctlib.md`,
+    /// CL14). `parsed` and `sources` are what [`Db::into_parts`] returned. On failure, the errors the library reports
+    /// without a program.
+    pub fn program(
+        &self,
+        layer: usize,
+        parsed: &[(FileId, ast::File)],
+        sources: &SourceMap,
+    ) -> Result<Program, String> {
+        let packages = sema_packages(&self.layout, |file| &parsed[file.0 as usize].1);
+        let mut diags = Diagnostics::default();
+        let Some(mut program) = carrot_sema::library_program(
+            &packages,
+            layer,
+            !self.options.release,
+            sources,
+            carrot_check::check_bodies,
+            &mut diags,
+        ) else {
+            return Err("the package does not check as a library".to_string());
+        };
+        crate::memory::MemoryCache::default().check(&mut program, &mut diags, &mut RevisionStats::default());
+        if !diags.has_errors() {
+            let options = carrot_interp::Options { every_const: true, ..const_options(&self.options) };
+            carrot_interp::evaluate(&mut program, options, &mut diags);
+        }
+        // A warning belongs to the program that reaches the body, which only reports it if it checks the body itself.
+        if diags.is_empty() { Ok(program) } else { Err(diags.render(sources)) }
+    }
+}
+
+/// What `package` is to the builds that use it: the embedded `std` (no directory, and every module served from the
+/// embedded library) and the packages in the directory of the official ones (`spec/packages.md`, PKG16) come with the
+/// compiler, and any other package on disk is a dependency. The entry package is checked as itself whatever it is.
+fn library_kind(package: &package::PackageFiles) -> Library {
+    let embedded = package.name == "std"
+        && !package.modules.is_empty()
+        && package.modules.iter().all(|m| matches!(m.text, Some(std::borrow::Cow::Borrowed(_))));
+    let official = |dir: &PathBuf| {
+        package::official_root()
+            .and_then(|root| root.canonicalize().ok())
+            .is_some_and(|root| dir.canonicalize().is_ok_and(|dir| dir.starts_with(&root)))
+    };
+    match &package.dir {
+        None if embedded => Library::Bundled,
+        None => Library::No,
+        Some(dir) if official(dir) => Library::Bundled,
+        Some(_) => Library::Dependency,
+    }
+}
+
 /// The packages the checker reads: the layout over the parsed trees.
-fn sema_packages<'a>(layout: &Layout, parsed: &'a [Rc<Parsed>]) -> Vec<carrot_sema::Package<'a>> {
+fn sema_packages<'a>(layout: &Layout, ast: impl Fn(FileId) -> &'a ast::File + Copy) -> Vec<carrot_sema::Package<'a>> {
     layout
         .packages
         .iter()
@@ -673,13 +924,15 @@ fn sema_packages<'a>(layout: &Layout, parsed: &'a [Rc<Parsed>]) -> Vec<carrot_se
             deps: package.deps.clone(),
             root_module: package.root_module,
             official: package.official.clone(),
+            library: package.library,
+            link_libs: package.link_libs.clone(),
             modules: package
                 .modules
                 .iter()
                 .map(|module| carrot_sema::Module {
                     file: module.file,
                     path: module.path.clone(),
-                    ast: &parsed[module.file.0 as usize].ast,
+                    ast: ast(module.file),
                 })
                 .collect(),
         })

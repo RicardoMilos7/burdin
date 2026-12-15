@@ -376,7 +376,7 @@ fn expand_glob(base_dir: &Path, pattern: &str, exclude: Option<&str>) -> Vec<Pat
 fn parse_wrapper(src: &str, file_id: FileId) -> Option<&'static ast::FnDecl> {
     let mut dummy = Diagnostics::default();
     let parsed = carrot_syntax::parse(file_id, src, &mut dummy);
-    for item in parsed.items {
+    for item in parsed.into_tree().items {
         if let ast::Item::Fn(mut f) = item {
             // The wrapper is the compiler's code, written in the forms before 2027 (`mut __t` at a call) whatever
             // the package's edition: marking it generated checks it that way and never deprecates it (BP12).

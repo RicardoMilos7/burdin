@@ -1,0 +1,191 @@
+use std.atomic.AtomicUsize
+use std.channel.Channel
+use std.env
+use std.fs
+use std.thread
+use std.thread.Thread
+
+// `check_ctlib` (issue #1490): a build that uses the checked and compiled libraries (`spec/ctlib.md`) says and does
+// what a build from source does.
+
+use checks61.{conformance_cases61, elapsed_masked61}
+use harness.{Checker, ProcOut, find_carrot, head_text, is_file, repo_root, run_command, strip_cr, succeeded, text_lines}
+
+/// The environment of a build that checks and compiles the libraries with the program, as if there were none.
+fn from_source69(): List<String> {
+    List<String>.from(["CARROT_NO_STD_ROUND=1".to_string(), "CARROT_NO_LIBRARY_CODE=1".to_string()])
+}
+
+struct Job69 : Clone {
+    label: String,
+    args: List<String>,
+    /// Compare everything the two runs print. Otherwise the runs are tests, and it is enough that the one from source
+    /// passes if the other does.
+    exact: bool,
+}
+
+struct Work69 {
+    jobs: List<Job69>,
+    next: AtomicUsize,
+}
+
+fn report69(out: &ProcOut): String {
+    let text = format("exit {:?}\n{}\n{}", out.code, out.stdout, out.stderr)
+    elapsed_masked61(strip_cr(text.as_str()).as_str())
+}
+
+/// The first line the two reports do not share.
+fn first_difference69(libraries: str, source: str): String {
+    let (a, b) = (text_lines(libraries), text_lines(source))
+    let mut i: usize = 0
+    while i < a.len() && i < b.len() && a[i] == b[i] {
+        i = i + 1
+    }
+    let line = |lines: &List<String>| if i < lines.len() {
+        head_text(lines[i].as_str(), 400)
+    } else {
+        "(nothing)".to_string()
+    }
+    format("with libraries: {}\n  from source:    {}", line(&a), line(&b))
+}
+
+fn run_job69(carrot: str, root: str, job: &Job69): Option<String> {
+    let none = List<String>.new()
+    let source = run_command(carrot, &job.args, root, &from_source69(), "", 1800)
+    if !job.exact && succeeded(&source) {
+        return Option.None
+    }
+    let libraries = run_command(carrot, &job.args, root, &none, "", 1800)
+    let (with, without) = (report69(&libraries), report69(&source))
+    if job.exact && with == without || !job.exact && !succeeded(&libraries) {
+        return Option.None
+    }
+    if job.exact && source.code == libraries.code {
+        // A message with a temporary path or a process id is never the same twice, whatever the libraries do.
+        let again = run_command(carrot, &job.args, root, &none, "", 1800)
+        if report69(&again) != with {
+            return Option.None
+        }
+        // The first run of a package with generated code makes it, and says what it skipped; later runs reuse it.
+        let source_again = run_command(carrot, &job.args, root, &from_source69(), "", 1800)
+        if report69(&source_again) == with {
+            return Option.None
+        }
+    }
+    Option.Some(format("{}: {}", job.label, first_difference69(with.as_str(), without.as_str())))
+}
+
+fn run_jobs69(carrot: str, root: str, jobs: List<Job69>, checker: &mut Checker) {
+    checker.checks = checker.checks + jobs.len() as i64
+    let work = Shared.new(Work69 { jobs: jobs, next: AtomicUsize.new(0) })
+    let found: Channel<Option<String>> = Channel.unbounded()
+    let mut handles = List<Thread<()>>.new()
+    let mut workers = thread.available_parallelism()
+    if workers > 8 {
+        workers = 8
+    }
+    let mut w: usize = 0
+    while w < workers {
+        let work = work.clone()
+        let found = found.clone()
+        let (carrot, root) = (carrot.to_string(), root.to_string())
+        handles.push(thread.spawn(|| {
+                let state = work.get()
+                loop {
+                    let at = state.next.fetch_add(1)
+                    if at >= state.jobs.len() {
+                        break
+                    }
+                    let _ = found.send(run_job69(carrot.as_str(), root.as_str(), &state.jobs[at]))
+                }
+            }))
+        w = w + 1
+    }
+    let mut left = work.get().jobs.len()
+    while left > 0 {
+        match found.recv() {
+            Option.Some(Option.Some(problem)) => checker.problems.push(problem),
+            Option.Some(Option.None) => {}
+            Option.None => break,
+        }
+        left = left - 1
+    }
+    for handle in handles.into_iter() {
+        handle.join()
+    }
+}
+
+/// The names under `Failed:` at the end of a conformance run.
+fn failed69(out: &ProcOut): List<String> {
+    let mut names = List<String>.new()
+    let mut listed = false
+    for line in text_lines(strip_cr(out.stdout.as_str()).as_str()).iter() {
+        if listed && line.starts_with("  ") {
+            names.push(line.trim().to_string())
+        }
+        listed = listed && line.starts_with("  ") || line.as_str() == "Failed:"
+    }
+    names
+}
+
+/// `check_ctlib`: the diagnostics of every conformance test, the conformance suite's runs, and the tests of every
+/// official package, with the libraries and from source.
+fn check_ctlib(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = find_carrot(root.as_str())
+    let mut checker = Checker.new()
+
+    let mut checks = List<Job69>.new()
+    for case in conformance_cases61(root.as_str()).iter() {
+        let mut args = List<String>.from(["check".to_string(), "--diagnostic-format=json".to_string()])
+        if case.kind.as_str() == "carrot-test" || case.kind.as_str() == "test-compile-fail" {
+            args.push("--tests".to_string())
+        }
+        if case.release_only {
+            args.push("--release".to_string())
+        }
+        args.push(case.target.clone())
+        checks.push(Job69 { label: format("carrot check {}", case.rel), args: args, exact: true })
+    }
+    checker.check(checks.len() > 500, format("only {} conformance tests found", checks.len()).as_str())
+    run_jobs69(carrot.as_str(), root.as_str(), checks, &mut checker)
+
+    let mut packages = List<Job69>.new()
+    match fs.read_dir(format("{}/packages", root).as_str()) {
+        Result.Ok(entries) => {
+            for name in entries.iter() {
+                let dir = format("packages/{}", name)
+                if is_file(format("{}/{}/carrot.toml", root, dir).as_str()) {
+                    let args = List<String>.from(["test".to_string(), dir.clone()])
+                    packages.push(Job69 { label: format("carrot test {}", dir), args: args, exact: false })
+                }
+            }
+        }
+        Result.Err(e) => checker.problem(format("packages/ cannot be read: {}", e).as_str()),
+    }
+    checker.check(packages.len() > 20, format("only {} official packages found", packages.len()).as_str())
+    run_jobs69(carrot.as_str(), root.as_str(), packages, &mut checker)
+
+    // The conformance suite itself is this program without arguments.
+    let driver = env.args()[0].clone()
+    let mut envs = from_source69()
+    envs.push(format("CARROT={}", carrot))
+    let suite = run_command(driver.as_str(), &List<String>.new(), root.as_str(), &envs, "", 3600)
+    let failed = failed69(&suite)
+    checker.check(
+        succeeded(&suite) || !failed.is_empty(),
+        format("the conformance suite did not finish from source: {}", head_text(suite.stderr.as_str(), 400)).as_str(),
+    )
+    for name in failed.iter() {
+        let again = run_command(
+            driver.as_str(),
+            &List<String>.from([name.clone()]),
+            root.as_str(),
+            &List<String>.from([format("CARROT={}", carrot)]),
+            "",
+            1800,
+        )
+        checker.check(!succeeded(&again), format("{} passes with the libraries and fails from source", name).as_str())
+    }
+    checker.finish_bespoke("check_ctlib")
+}

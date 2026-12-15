@@ -22,6 +22,7 @@
 //! (issue #436).
 
 use std::fmt::Write as _;
+use std::sync::{Arc, OnceLock};
 
 pub mod edit;
 mod json;
@@ -60,19 +61,26 @@ impl Span {
 
 pub struct SourceFile {
     pub path: String,
-    pub text: String,
-    line_starts: Vec<u32>,
+    pub text: Arc<str>,
+    /// The offset each line starts at, found when something first asks for a line.
+    line_starts: OnceLock<Vec<u32>>,
 }
 
 impl SourceFile {
     pub fn new(path: String, text: String) -> SourceFile {
-        let mut line_starts = vec![0];
-        for (i, b) in text.bytes().enumerate() {
-            if b == b'\n' {
-                line_starts.push(i as u32 + 1);
-            }
-        }
-        SourceFile { path, text, line_starts }
+        SourceFile::shared(path, text.into())
+    }
+
+    /// A file whose text something else holds too.
+    pub fn shared(path: String, text: Arc<str>) -> SourceFile {
+        SourceFile { path, text, line_starts: OnceLock::new() }
+    }
+
+    fn line_starts(&self) -> &[u32] {
+        self.line_starts.get_or_init(|| {
+            let breaks = self.text.bytes().enumerate().filter(|&(_, b)| b == b'\n').map(|(i, _)| i as u32 + 1);
+            std::iter::once(0).chain(breaks).collect()
+        })
     }
 
     /// 1-based line and column of a byte offset. The column counts characters, not bytes.
@@ -84,8 +92,8 @@ impl SourceFile {
     /// The byte range `[start, end)` (without trailing `\r\n`) of a 1-based line.
     pub fn line_byte_range(&self, line: u32) -> (usize, usize) {
         let index = (line as usize).saturating_sub(1);
-        let Some(&start) = self.line_starts.get(index) else { return (self.text.len(), self.text.len()) };
-        let mut end = self.line_starts.get(index + 1).map_or(self.text.len(), |&next| next as usize);
+        let Some(&start) = self.line_starts().get(index) else { return (self.text.len(), self.text.len()) };
+        let mut end = self.line_starts().get(index + 1).map_or(self.text.len(), |&next| next as usize);
         while end > start as usize && matches!(self.text.as_bytes()[end - 1], b'\n' | b'\r') {
             end -= 1;
         }
@@ -100,17 +108,17 @@ impl SourceFile {
 
     /// How many lines the file has.
     pub fn line_count(&self) -> u32 {
-        self.line_starts.len() as u32
+        self.line_starts().len() as u32
     }
 
     /// The line of a byte offset and its column counted three ways, all 1-based: in characters (Unicode scalar
     /// values, what the human format prints), in UTF-8 bytes, and in UTF-16 code units.
     pub fn position(&self, offset: u32) -> Position {
-        let line = match self.line_starts.binary_search(&offset) {
+        let line = match self.line_starts().binary_search(&offset) {
             Ok(i) => i,
             Err(i) => i - 1,
         };
-        let start = self.line_starts[line] as usize;
+        let start = self.line_starts()[line] as usize;
         let end = (offset as usize).min(self.text.len());
         let (column, utf16) = match self.text.get(start..end) {
             Some(prefix) => (prefix.chars().count(), prefix.chars().map(char::len_utf16).sum()),
@@ -144,7 +152,12 @@ pub struct SourceMap {
 
 impl SourceMap {
     pub fn add(&mut self, path: String, text: String) -> FileId {
-        self.files.push(SourceFile::new(path, text));
+        self.add_shared(path, text.into())
+    }
+
+    /// [`SourceMap::add`] for a text something else holds too.
+    pub fn add_shared(&mut self, path: String, text: Arc<str>) -> FileId {
+        self.files.push(SourceFile::shared(path, text));
         FileId(self.files.len() as u32 - 1)
     }
 
@@ -154,9 +167,9 @@ impl SourceMap {
 
     /// Replaces the text of a file, keeping its id and path. The query library uses it when an editor changes a
     /// file, so the ids the syntax trees carry stay valid.
-    pub fn set_text(&mut self, id: FileId, text: String) {
+    pub fn set_text(&mut self, id: FileId, text: Arc<str>) {
         let file = &mut self.files[id.0 as usize];
-        *file = SourceFile::new(std::mem::take(&mut file.path), text);
+        *file = SourceFile::shared(std::mem::take(&mut file.path), text);
     }
 
     /// How many files the map holds.

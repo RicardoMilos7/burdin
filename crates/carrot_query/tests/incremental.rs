@@ -15,8 +15,8 @@ fn the_first_analysis_checks_everything_and_reports_nothing() {
     for name in ["main.main", "math.add", "math.mul", "main.total_area", "main.scaled", "report.describe"] {
         assert!(user.iter().any(|n| n == name), "`{name}` was not checked: {user:?}");
     }
-    // Reachable standard-library items are checked on demand (`spec/check.md`, CK13).
-    assert!(db.stats().body_checks > user.len(), "{}", db.stats().body_checks);
+    // The bodies of `std` come checked, from its library (`spec/ctlib.md`, CL11).
+    assert_eq!(db.stats().bodies_checked.len(), user.len(), "{:?}", db.stats().bodies_checked);
 }
 
 #[test]

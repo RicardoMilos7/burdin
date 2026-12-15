@@ -342,6 +342,8 @@ fn main() {
             deps: Vec::new(),
             root_module: Some(0),
             official: Vec::new(),
+            library: crate::library::Library::No,
+            link_libs: Vec::new(),
             modules: vec![Module { file, path: vec!["main".to_string()], ast: &ast }],
         };
         let program = check(&[pkg], 0, 0, EntryMode::Build, false, &sources, &mut diags);

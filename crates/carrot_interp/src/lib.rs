@@ -13,13 +13,14 @@ mod session;
 mod value;
 
 use carrot_diag::{Code, Diagnostics, FileId, Span};
-use carrot_tir::visit::{Visit, VisitMut, walk_expr, walk_expr_mut};
+use carrot_tir::visit::{VisitMut, has_const_conds, walk_expr_mut};
 use carrot_tir::{
     Block, ConstId, ConstKind, Expr, ExprKind as K, FuncId, Function, Local, Program, Signature, Stmt, Ty,
 };
 use interp::{ConstState, Fault, Interp};
 pub use session::{Bindings, Fault as SessionFault};
 pub use session::{drop_bindings, eval_stmts, session_function};
+use std::collections::BTreeSet;
 pub use value::{Place, Root, Step, Value};
 
 /// How one `carrot test --interpret` case ended (`spec/test-runner.md`, "Interpreting a test").
@@ -86,24 +87,31 @@ pub struct Options {
     pub debug_assertions: bool,
     /// The step budget of each evaluation (CE8).
     pub steps: u64,
+    /// Evaluate the constants of the compiler's own packages that nothing evaluated reads too ([`evaluate`]).
+    pub every_const: bool,
 }
 
 impl Default for Options {
     fn default() -> Options {
-        Options { overflow_checks: true, debug_assertions: true, steps: DEFAULT_STEPS }
+        Options { overflow_checks: true, debug_assertions: true, steps: DEFAULT_STEPS, every_const: true }
     }
 }
 
 /// Runs every compile-time evaluation of `program` and rewrites it so that no compile-time construct is left: every
 /// constant is replaced by its materialized value and every compile-time `if` by its taken branch.
 /// Failures are reported to `diags`; the program is then only fit for more diagnostics, not for code generation.
+///
+/// Without [`Options::every_const`], a constant of the compiler's own packages ([`Program::bundled_consts`]) keeps its
+/// expression unless an evaluation reads it: those are known to evaluate, so a run that generates no code needs none of
+/// their values.
 pub fn evaluate(program: &mut Program, opts: Options, diags: &mut Diagnostics) {
     let mut consts: Vec<ConstState> = program.consts.iter().map(|_| ConstState::Pending).collect();
-    evaluate_consts(program, &mut consts, opts, diags);
-    let mut rw = Rewriter { p: program, consts, opts, diags };
+    let mut ran = BTreeSet::new();
+    evaluate_consts(program, &mut consts, opts, &mut ran, diags);
+    let mut rw = Rewriter { p: program, consts, opts, ran, diags };
     let mut bodies: Vec<(usize, Block)> = Vec::new();
-    for (i, f) in rw.p.functions.iter().enumerate() {
-        if f.symbolic || !contains_const_cond(&f.body) {
+    for (i, f) in rw.p.functions.made() {
+        if f.symbolic || f.no_const_conds || !has_const_conds(&f.body) {
             continue;
         }
         let mut body = f.body.clone();
@@ -113,14 +121,14 @@ pub fn evaluate(program: &mut Program, opts: Options, diags: &mut Diagnostics) {
     }
     let mut closure_bodies: Vec<(usize, Block)> = Vec::new();
     for (i, c) in rw.p.closures.iter().enumerate() {
-        if !contains_const_cond(&c.func.body) {
+        if c.func.no_const_conds || !has_const_conds(&c.func.body) {
             continue;
         }
         let mut body = c.func.body.clone();
         rw.rewrite_block(&c.func.locals, None, &mut body);
         closure_bodies.push((i, body));
     }
-    let Rewriter { consts, .. } = rw;
+    let Rewriter { consts, ran, .. } = rw;
     let mut values = Vec::with_capacity(consts.len());
     for (i, state) in consts.iter().enumerate() {
         if let ConstState::Done(v) = state {
@@ -145,6 +153,7 @@ pub fn evaluate(program: &mut Program, opts: Options, diags: &mut Diagnostics) {
     for (i, body) in closure_bodies {
         program.closures[i].func.body = body;
     }
+    program.evaluated = ran.into_iter().map(FuncId).collect();
     program.static_init = static_init(program);
 }
 
@@ -170,16 +179,14 @@ fn static_init(program: &mut Program) -> Option<FuncId> {
         span,
         params: Vec::new(),
         ret: Ty::Unit,
-        locals: Vec::new(),
-        body: Block { stmts, tail: None, close: span },
-        moved: Vec::new(),
-        debug_kills: Vec::new(),
         ret_origins: Vec::new(),
         symbolic: false,
         exported: false,
-        events: Vec::new(),
         internal: false,
         body_checked: true,
+        memory_checked: false,
+        no_const_conds: false,
+        code: carrot_tir::Code::new(Vec::new(), Block { stmts, tail: None, close: span }).into(),
     };
     let id = FuncId(program.functions.len());
     program.functions.push(func);
@@ -188,15 +195,27 @@ fn static_init(program: &mut Program) -> Option<FuncId> {
 }
 
 /// Evaluates every constant in declaration order (CE2).
-fn evaluate_consts(program: &Program, consts: &mut Vec<ConstState>, opts: Options, diags: &mut Diagnostics) {
+/// The functions it runs are added to `ran`.
+fn evaluate_consts(
+    program: &Program,
+    consts: &mut Vec<ConstState>,
+    opts: Options,
+    ran: &mut BTreeSet<usize>,
+    diags: &mut Diagnostics,
+) {
     for id in 0..program.consts.len() {
         if !matches!(consts[id], ConstState::Pending) {
             continue;
         }
         let c = &program.consts[id];
+        if id < program.bundled_consts && !opts.every_const && c.kind == ConstKind::Const {
+            continue;
+        }
         let (result, trace) = {
             let mut it = Interp::new(program, consts, opts.steps, opts.overflow_checks, opts.debug_assertions);
-            (it.eval_root(&c.locals, &c.value), it.fault_trace)
+            let result = it.eval_root(&c.locals, &c.value);
+            ran.append(&mut it.ran);
+            (result, it.fault_trace)
         };
         match result {
             Ok(v) => consts[id] = ConstState::Done(v),
@@ -291,27 +310,12 @@ fn internal_message(msg: &str) -> String {
     format!("internal error in the constant interpreter: {msg}; please report it")
 }
 
-/// Whether a block has any compile-time condition to evaluate.
-fn contains_const_cond(b: &Block) -> bool {
-    struct Find(bool);
-    impl Visit for Find {
-        fn expr(&mut self, e: &Expr) {
-            if matches!(e.kind, K::ConstCond(_) | K::ConstAssert { .. }) {
-                self.0 = true;
-            } else if !self.0 {
-                walk_expr(self, e);
-            }
-        }
-    }
-    let mut f = Find(false);
-    f.block(b);
-    f.0
-}
-
 struct Rewriter<'a> {
     p: &'a Program,
     consts: Vec<ConstState>,
     opts: Options,
+    /// The functions evaluation has run.
+    ran: BTreeSet<usize>,
     diags: &'a mut Diagnostics,
 }
 
@@ -324,7 +328,9 @@ impl Rewriter<'_> {
             self.opts.overflow_checks,
             self.opts.debug_assertions,
         );
-        it.eval_root(locals, e).map_err(|f| (f, it.fault_trace))
+        let result = it.eval_root(locals, e);
+        self.ran.append(&mut it.ran);
+        result.map_err(|f| (f, it.fault_trace))
     }
 
     fn rewrite_block(&mut self, locals: &[Local], instance: Option<&str>, b: &mut Block) {

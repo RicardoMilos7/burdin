@@ -63,6 +63,7 @@ use checks65.check_test_runner
 use checks66.check_release
 use checks67.{regen_tls, regen_uuid, regen_x509}
 use checks68.{regen_archive, regen_bignum, regen_compress, regen_crypto, regen_math}
+use checks69.check_ctlib
 use checks7.{check_datetime, check_dotenv, check_ini, check_log}
 use checks8.{
     check_charset,
@@ -355,6 +356,9 @@ fn dispatch(name: str, args: &List<String>): i32 {
     }
     if name == "check_inspect" {
         return check_inspect(args)
+    }
+    if name == "check_ctlib" {
+        return check_ctlib(args)
     }
     if name == "check_target" {
         return check_target(args)

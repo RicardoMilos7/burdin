@@ -518,67 +518,45 @@ fn load_impl(
     }
 }
 
+mod std_list {
+    include!("../std_modules.rs");
+}
+pub use std_list::STD_MODULES;
+
+/// The standard library as a compiled library (`spec/ctlib.md`, CL10): built from `std/src` by the build script and
+/// compiled into the driver, so opening it reads no file and copies no source.
+static STD_CTLIB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/std.ctlib"));
+
+/// The embedded standard library, opened. The build script verified it, so it is opened without the checksum pass.
+pub fn std_library() -> carrot_ctlib::Library<'static> {
+    static OPENED: std::sync::OnceLock<carrot_ctlib::Library<'static>> = std::sync::OnceLock::new();
+    *OPENED.get_or_init(|| {
+        carrot_ctlib::Library::open_with(STD_CTLIB, false).expect("the embedded std.ctlib is checked when it is built")
+    })
+}
+
+/// The encoded syntax tree of an embedded `std` module whose text is `text` (`spec/ctlib.md`, CL7): `Some` only when
+/// `text` is the library's own copy, so an edited or replaced module is always parsed.
+pub fn embedded_syntax(text: &str) -> Option<&'static [u8]> {
+    let library = std_library();
+    let range = library.bytes().as_ptr_range();
+    if !range.contains(&text.as_ptr()) {
+        return None;
+    }
+    library.modules().find(|m| std::ptr::eq(m.source(), text)).and_then(|m| m.syntax())
+}
+
 /// The standard library, embedded in the driver so that every program has it without a manifest entry.
-/// A project that declares its own `std` package keeps it instead.
+/// A project that declares its own `std` package keeps it instead. Every module's text is borrowed from the
+/// embedded library.
 fn std_package() -> PackageFiles {
-    let sources: [(&str, &'static str); 50] = [
-        ("alloc", include_str!("../../../std/src/alloc.ct")),
-        ("io", include_str!("../../../std/src/io.ct")),
-        ("fs", include_str!("../../../std/src/fs.ct")),
-        ("env", include_str!("../../../std/src/env.ct")),
-        ("process", include_str!("../../../std/src/process.ct")),
-        ("mem", include_str!("../../../std/src/mem.ct")),
-        ("iter", include_str!("../../../std/src/iter.ct")),
-        ("fmt", include_str!("../../../std/src/fmt.ct")),
-        ("ops", include_str!("../../../std/src/ops.ct")),
-        ("target", include_str!("../../../std/src/target.ct")),
-        ("build", include_str!("../../../std/src/build.ct")),
-        ("cmp", include_str!("../../../std/src/cmp.ct")),
-        ("hash", include_str!("../../../std/src/hash.ct")),
-        ("option", include_str!("../../../std/src/option.ct")),
-        ("set", include_str!("../../../std/src/set.ct")),
-        ("deque", include_str!("../../../std/src/deque.ct")),
-        ("heap", include_str!("../../../std/src/heap.ct")),
-        ("unicode", include_str!("../../../std/src/unicode.ct")),
-        ("text", include_str!("../../../std/src/text.ct")),
-        ("sort", include_str!("../../../std/src/sort.ct")),
-        ("map", include_str!("../../../std/src/map.ct")),
-        ("encoding", include_str!("../../../std/src/encoding.ct")),
-        ("float", include_str!("../../../std/src/float.ct")),
-        ("bytes", include_str!("../../../std/src/bytes.ct")),
-        ("lazy", include_str!("../../../std/src/lazy.ct")),
-        ("path", include_str!("../../../std/src/path.ct")),
-        ("rw", include_str!("../../../std/src/rw.ct")),
-        ("int", include_str!("../../../std/src/int.ct")),
-        ("list", include_str!("../../../std/src/list.ct")),
-        ("task", include_str!("../../../std/src/task.ct")),
-        ("channel", include_str!("../../../std/src/channel.ct")),
-        ("marker", include_str!("../../../std/src/marker.ct")),
-        ("atomic", include_str!("../../../std/src/atomic.ct")),
-        ("sync", include_str!("../../../std/src/sync.ct")),
-        ("thread", include_str!("../../../std/src/thread.ct")),
-        ("reactor", include_str!("../../../std/src/reactor.ct")),
-        ("net", include_str!("../../../std/src/net.ct")),
-        ("time", include_str!("../../../std/src/time.ct")),
-        ("random", include_str!("../../../std/src/random.ct")),
-        ("slice", include_str!("../../../std/src/slice.ct")),
-        ("serialize", include_str!("../../../std/src/serialize.ct")),
-        ("parallel", include_str!("../../../std/src/parallel.ct")),
-        ("anyerror", include_str!("../../../std/src/anyerror.ct")),
-        ("assert", include_str!("../../../std/src/assert.ct")),
-        ("testing", include_str!("../../../std/src/testing.ct")),
-        ("reflect", include_str!("../../../std/src/reflect.ct")),
-        ("cstring", include_str!("../../../std/src/cstring.ct")),
-        ("pty", include_str!("../../../std/src/pty.ct")),
-        ("range", include_str!("../../../std/src/range.ct")),
-        ("array", include_str!("../../../std/src/array.ct")),
-    ];
-    let modules: Vec<ModuleFile> = sources
-        .iter()
-        .map(|(name, text)| ModuleFile {
-            path: vec![name.to_string()],
-            file: PathBuf::from(format!("<std>/{name}.ct")),
-            text: Some(Cow::Borrowed(text)),
+    let library = std_library();
+    let modules: Vec<ModuleFile> = library
+        .modules()
+        .map(|module| ModuleFile {
+            path: module.path(),
+            file: PathBuf::from(module.file()),
+            text: Some(Cow::Borrowed(module.source())),
         })
         .collect();
     let root_module = modules.iter().position(|m| m.path == ["std"]);
@@ -3177,6 +3155,44 @@ pub fn discover_bin_targets(dir: &Path, manifest: &Manifest) -> Result<Vec<Resol
 mod tests {
     use super::*;
     use std::fs;
+
+    /// The embedded `std.ctlib` holds every module of `std/src` but the compiler's own two, byte for byte, and
+    /// passes the full validation a library read from disk gets (`spec/ctlib.md`, CL3, CL10).
+    #[test]
+    fn the_embedded_std_library_matches_std_src() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std/src");
+        let mut on_disk: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.unwrap().file_name().into_string().ok())
+            .filter_map(|name| name.strip_suffix(".ct").map(str::to_string))
+            .filter(|name| name != "builtins" && name != "testout")
+            .collect();
+        on_disk.sort();
+        let mut listed: Vec<String> = STD_MODULES.iter().map(|m| m.to_string()).collect();
+        listed.sort();
+        assert_eq!(listed, on_disk, "crates/carrot_query/std_modules.rs must list every module of std/src");
+
+        assert!(carrot_ctlib::Library::open(STD_CTLIB).is_ok(), "std.ctlib fails validation");
+        let library = std_library();
+        assert_eq!(library.name(), "std");
+        assert_eq!(library.module_count(), STD_MODULES.len());
+        for module in library.modules() {
+            let text = fs::read_to_string(dir.join(format!("{}.ct", module.dotted_path()))).unwrap();
+            assert_eq!(module.source(), text, "std.ctlib is stale for `{}`", module.dotted_path());
+            // The stored syntax tree is the parser's (CL7), and the database is given it instead of parsing.
+            let syntax = module.syntax().expect("every std module parses cleanly, so it stores its tree");
+            assert_eq!(embedded_syntax(module.source()), Some(syntax));
+            let file = carrot_diag::FileId(3);
+            let mut diags = carrot_diag::Diagnostics::default();
+            let parsed = carrot_syntax::parse(file, &text, &mut diags);
+            let decoded = carrot_ctlib::ast_codec::pending_file(syntax, file);
+            assert_eq!(format!("{decoded:?}"), format!("{parsed:?}"), "`{}`", module.dotted_path());
+        }
+        // A copy of a module's text is not the library's own, so it is parsed.
+        let copy = String::from(library.module(0).source());
+        assert_eq!(embedded_syntax(copy.as_str()), None);
+        assert!(library.lookup("Option").next().is_some());
+    }
 
     /// A temporary package directory, removed when the test ends.
     struct TempDir(PathBuf);

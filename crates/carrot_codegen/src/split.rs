@@ -36,7 +36,7 @@ use inkwell::passes::PassBuilderOptions;
 use inkwell::targets::FileType;
 use inkwell::values::FunctionValue;
 
-use crate::{ObjectCache, OptLevel};
+use crate::{LibraryCode, ObjectCache, OptLevel};
 
 /// About this many instructions make one unit: below it, a second thread costs more (reading the bitcode, and a
 /// second copy of the runtime's constants) than it saves. Measured on a generated 16-module package of 65,000
@@ -110,19 +110,20 @@ pub(crate) fn measure(module: &Module<'_>) -> (usize, usize) {
 }
 
 /// Prepares `module` for splitting into `units` units (steps 1-3 above) and returns the plan.
-fn prepare(module: &Module<'_>, units: usize) -> Plan {
+fn prepare(module: &Module<'_>, units: usize, prefix: &str) -> Plan {
     let mut anonymous = 0usize;
     let mut rename = |name: &[u8]| -> String {
         if name.is_empty() {
             anonymous += 1;
-            format!("carrot.cgu.anon.{anonymous}")
+            format!("{prefix}.anon.{anonymous}")
         } else {
-            format!("carrot.cgu.{}", String::from_utf8_lossy(name))
+            format!("{prefix}.{}", String::from_utf8_lossy(name))
         }
     };
     let mut defined = Vec::new();
     for function in module.get_functions() {
-        if function.count_basic_blocks() == 0 {
+        // A copy of a function another object defines belongs to no unit: each one imports it.
+        if function.count_basic_blocks() == 0 || function.get_linkage() == Linkage::AvailableExternally {
             continue;
         }
         let global = function.as_global_value();
@@ -176,9 +177,10 @@ pub(crate) fn unit_path(object: &Path, index: usize) -> PathBuf {
 /// What one codegen unit leaves behind: whether it compiled, its cache key, and how long it took.
 type UnitResult = (Result<Option<String>, String>, Duration);
 
-/// Splits `module` into `units` units and writes one object per unit with `jobs` threads. Returns the objects in unit
+/// Splits `module` into `units` units, and writes one object per unit with `jobs` threads. Returns the objects in unit
 /// order, and how long each unit took in the same order. On failure the error of the first failing unit (in unit
 /// order) is returned.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_units(
     module: &Module<'_>,
     units: usize,
@@ -186,8 +188,10 @@ pub(crate) fn emit_units(
     level: OptLevel,
     object: &Path,
     cache: Option<&ObjectCache>,
+    prefix: &str,
+    library_code: LibraryCode,
 ) -> Result<(Vec<PathBuf>, Vec<Duration>), String> {
-    let plan = prepare(module, units);
+    let plan = prepare(module, units, prefix);
     let bitcode = module.write_bitcode_to_memory();
     let bitcode = bitcode.as_slice();
     let paths: Vec<PathBuf> = (0..plan.units).map(|index| unit_path(object, index)).collect();
@@ -207,7 +211,7 @@ pub(crate) fn emit_units(
                             break;
                         }
                         let started = Instant::now();
-                        let result = emit_unit(bitcode, &plan, index, level, &paths[index], cache);
+                        let result = emit_unit(bitcode, &plan, index, level, &paths[index], cache, library_code);
                         let took = started.elapsed();
                         results.lock().expect("a unit thread panicked")[index] = Some((result, took));
                     }
@@ -235,6 +239,36 @@ pub(crate) fn emit_units(
     Ok((paths, times))
 }
 
+/// Gives each function of a library archive's member a section of its own, so the linker leaves out the ones the
+/// program does not reach (`spec/ctlib.md`, CL15). Mach-O splits a section at its symbols and needs nothing.
+///
+/// Two libraries can each hold the code of one instance of a generic function, when the earlier one came to use it
+/// after the later one was compiled (CL16). The linker keeps one of them.
+pub(crate) fn separate_functions(module: &Module<'_>, layer: usize) {
+    let triple = module.get_triple();
+    let triple = triple.as_str().to_string_lossy();
+    let defined = |f: &FunctionValue<'_>| f.count_basic_blocks() > 0 && f.get_linkage() != Linkage::AvailableExternally;
+    for function in module.get_functions().filter(defined) {
+        let global = function.as_global_value();
+        let name = global.get_name().to_string_lossy().to_string();
+        let shared = layer > 0 && global.get_linkage() == Linkage::External;
+        if shared {
+            global.set_linkage(Linkage::WeakODR);
+        }
+        if triple.contains("windows") {
+            // `link.exe` leaves out sections only when they are COMDATs.
+            let comdat = module.get_or_insert_comdat(&name);
+            comdat.set_selection_kind(match shared {
+                true => inkwell::comdat::ComdatSelectionKind::Any,
+                false => inkwell::comdat::ComdatSelectionKind::NoDuplicates,
+            });
+            global.set_comdat(comdat);
+        } else if !triple.contains("darwin") && !triple.contains("apple") {
+            global.set_section(Some(&format!(".text.{name}")));
+        }
+    }
+}
+
 /// Compiles unit `index` from the whole module's `bitcode` into `path`. With a cache, the unit's object is fetched
 /// when the unit's module (as it is before the optimizer) was compiled before, and stored otherwise; the result is
 /// the cache key the unit used.
@@ -245,6 +279,7 @@ fn emit_unit(
     level: OptLevel,
     path: &Path,
     cache: Option<&ObjectCache>,
+    library_code: LibraryCode,
 ) -> Result<Option<String>, String> {
     let context = Context::create();
     let buffer = MemoryBuffer::create_from_memory_range(bitcode, "carrot-unit");
@@ -253,6 +288,12 @@ fn emit_unit(
     let mut imports = Vec::new();
     for function in module.get_functions() {
         if function.count_basic_blocks() == 0 {
+            continue;
+        }
+        if function.get_linkage() == Linkage::AvailableExternally {
+            // External until what this unit does not own is gone.
+            function.as_global_value().set_linkage(Linkage::External);
+            imports.push(function);
             continue;
         }
         let name = function.get_name().to_bytes();
@@ -292,6 +333,9 @@ fn emit_unit(
         for function in imports {
             function.as_global_value().set_linkage(Linkage::AvailableExternally);
         }
+    }
+    if let LibraryCode::Build { layer, .. } = library_code {
+        separate_functions(&module, layer);
     }
     module
         .verify()

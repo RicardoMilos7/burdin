@@ -12,7 +12,7 @@ use std.thread.Thread
 //   -r, --release       use the release profile (tests marked debug-only are skipped)
 //   -v, --verbose       show diffs and compiler output for failures
 //   -l, --list          list the tests that would run, without running them
-//   -t, --timeout SEC   seconds allowed per test (default 30)
+//   -t, --timeout SEC   seconds allowed per test (default 120)
 //   -j, --jobs N        tests to run in parallel (default: the CPU count, at most 8; 1 is sequential)
 //   -n, --repeat N      run each selected test N times; a test fails when any run fails
 //   --sanitize LIST     build every `run` and `carrot-test` test with `--sanitize=LIST`
@@ -56,7 +56,7 @@ fn usage_text(): String {
     out.push_str("  -r, --release       use the release profile (tests marked debug-only are skipped)\n")
     out.push_str("  -v, --verbose       show diffs and compiler output for failures\n")
     out.push_str("  -l, --list          list the tests that would run, without running them\n")
-    out.push_str("  -t, --timeout SEC   seconds allowed per test (default 30)\n")
+    out.push_str("  -t, --timeout SEC   seconds allowed per test (default 120)\n")
     out.push_str(
         "  -j, --jobs N        tests to run in parallel (default: the CPU count, at most 8; 1 is sequential)\n",
     )
@@ -94,6 +94,9 @@ struct Opts {
     release: bool,
     timeout: i64,
     sanitize: String,
+    /// The cache of the checked and compiled `std` (`spec/ctlib.md`), shared by the run's tests: each one has a
+    /// `CARROT_HOME` of its own, which starts empty.
+    std_cache: String,
 }
 
 fn pass(): Verdict {
@@ -501,9 +504,11 @@ fn first_lines_of(text: str, limit: usize): String {
 fn run_carrot(opts: &Opts, args: &List<String>, stdin: str): ProcOut {
     let work = temp_dir()
     let work_path = work.path().to_string()
-    let envs = List<String>.from(
-        [format("CARROT_HOME={}/.carrot-home", work_path), format("CARROT_TESTS_DIR={}", opts.tests_dir)],
-    )
+    let envs = List<String>.from([
+        format("CARROT_HOME={}/.carrot-home", work_path),
+        format("CARROT_STD_CACHE_DIR={}", opts.std_cache),
+        format("CARROT_TESTS_DIR={}", opts.tests_dir),
+    ])
     let mut full = List<String>.new()
     full.push(opts.carrot.clone())
     for a in args.iter() {
@@ -1087,7 +1092,10 @@ fn test_suggestions(case: &Case, opts: &Opts): Verdict {
     let work_path = work.path().to_string()
     let mut first_args = check_command_args(case)
     first_args.push("--diagnostic-format=json".to_string())
-    let envs = List<String>.from([format("CARROT_HOME={}/.carrot-home", work_path)])
+    let envs = List<String>.from([
+        format("CARROT_HOME={}/.carrot-home", work_path),
+        format("CARROT_STD_CACHE_DIR={}", opts.std_cache),
+    ])
     let out = run_command(opts.carrot.as_str(), &first_args, work_path.as_str(), &envs, "", opts.timeout)
     match timeout_verdict(opts, &out) {
         Option.Some(v) => return v,
@@ -1327,7 +1335,8 @@ fn conformance_main(argv: &List<String>): i32 {
     let mut release = false
     let mut verbose = false
     let mut list_only = false
-    let mut timeout: i64 = 30
+    // Enough for a slow machine to also make the libraries the first tests use (`spec/ctlib.md`).
+    let mut timeout: i64 = 120
     let mut jobs: i64 = 0
     let mut repeat: i64 = 1
     let mut sanitize = String.new()
@@ -1480,12 +1489,14 @@ fn conformance_main(argv: &List<String>): i32 {
         cases[ci].skip = skip
         ci = ci + 1
     }
+    let std_cache = temp_dir()
     let opts = Opts {
         tests_dir: tests_dir.clone(),
         carrot: carrot,
         release: release,
         timeout: timeout,
         sanitize: sanitize,
+        std_cache: std_cache.path().to_string(),
     }
     let mut runnable = List<usize>.new()
     let mut ri: usize = 0
@@ -1584,6 +1595,7 @@ fn run_parallel(cases: &List<Case>, runnable: &List<usize>, opts: &Opts, jobs: i
             release: opts.release,
             timeout: opts.timeout,
             sanitize: opts.sanitize.clone(),
+            std_cache: opts.std_cache.clone(),
         },
         repeat: repeat,
         counter: counter,

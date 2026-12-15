@@ -503,7 +503,7 @@ impl FnCx<'_> {
                 if !self.globals.satisfies(&ty, &Bound::User(iface, Vec::new()), &self.bounds) {
                     return None;
                 }
-                let f = *self.globals.methods.get(&(key, method.to_string()))?;
+                let f = self.globals.method(key, method)?;
                 let sig = &self.globals.sigs[f.0];
                 if sig.params.len() != 2 || !sig.has_self {
                     return None;
@@ -531,7 +531,7 @@ impl FnCx<'_> {
                 if !self.globals.satisfies(&ty, &Bound::User(iface, Vec::new()), &self.bounds) {
                     return None;
                 }
-                let f = *self.globals.methods.get(&(key, method.to_string()))?;
+                let f = self.globals.method(key, method)?;
                 let sig = &self.globals.sigs[f.0];
                 if sig.params.len() != 1 || !sig.has_self {
                     return None;

@@ -33,22 +33,38 @@ pub(crate) struct FnItem<'a> {
     pub(crate) is_exported: bool,
 }
 
+/// A method of a concrete instance that is registered by name but created only when a lookup asks for it: what
+/// [`Sema::register_methods`] would have passed to `push_method`.
+pub(crate) struct DeferredMethod<'t> {
+    pub(crate) self_ty: Ty,
+    pub(crate) decl: &'t ast::FnDecl,
+    pub(crate) module: usize,
+    pub(crate) subst: Vec<(String, Ty)>,
+    pub(crate) bounds: Vec<(String, Vec<Bound>)>,
+    pub(crate) free: Vec<String>,
+    pub(crate) check_body: bool,
+}
+
 /// The generic items of the program, by index.
 #[derive(Default)]
 pub(crate) struct Templates<'t> {
-    pub(crate) structs: Vec<&'t ast::StructDecl>,
-    pub(crate) enums: Vec<&'t ast::EnumDecl>,
-    pub(crate) fns: Vec<&'t ast::FnDecl>,
-    pub(crate) ifaces: Vec<&'t ast::InterfaceDecl>,
-    pub(crate) impls: Vec<ImplTemplate<'t>>,
+    pub(crate) structs: tir::LazyVec<'t, &'t ast::StructDecl>,
+    pub(crate) enums: tir::LazyVec<'t, &'t ast::EnumDecl>,
+    pub(crate) fns: tir::LazyVec<'t, &'t ast::FnDecl>,
+    pub(crate) ifaces: tir::LazyVec<'t, &'t ast::InterfaceDecl>,
+    pub(crate) impls: tir::LazyVec<'t, ImplTemplate<'t>>,
+    /// The impls of each generic type, by its index: those whose [`ImplTemplate::template`] it is.
+    pub(crate) impls_of: tir::FxHashMap<usize, Vec<usize>>,
     /// Every generic method, by the template index [`crate::globals::Globals::method_templates`] stores.
-    pub(crate) methods: Vec<MethodTemplate<'t>>,
+    pub(crate) methods: tir::LazyVec<'t, MethodTemplate<'t>>,
 }
 
 /// A method with its own type parameters. Its identity function is checked with the method's parameters as
 /// opaque types; each call instantiates it for the inferred arguments.
 pub(crate) struct MethodTemplate<'t> {
     pub(crate) decl: &'t ast::FnDecl,
+    /// The function it is declared as, the key of its [`crate::generics::GenericMethod`].
+    pub(crate) identity: FuncId,
     /// The internal name (`List<i32>.map`), for instance names and diagnostics.
     pub(crate) name: String,
     pub(crate) module: usize,
@@ -101,8 +117,8 @@ pub(crate) struct AdtSrcEntry<'t, T> {
 #[derive(Default)]
 pub(crate) struct AdtSrc<'t> {
     /// `None` for the wrapper struct of an `impl Interface` return (`crate::opaque`), which has no declaration.
-    pub(crate) structs: Vec<Option<AdtSrcEntry<'t, ast::StructDecl>>>,
-    pub(crate) enums: Vec<AdtSrcEntry<'t, ast::EnumDecl>>,
+    pub(crate) structs: tir::LazyVec<'t, Option<AdtSrcEntry<'t, ast::StructDecl>>>,
+    pub(crate) enums: tir::LazyVec<'t, AdtSrcEntry<'t, ast::EnumDecl>>,
 }
 
 /// An associated type binding of a generic impl whose `Self` type was not allocated when the impl was registered.
@@ -177,25 +193,33 @@ pub(crate) struct Sema<'t> {
     pub(crate) entry: usize,
     pub(crate) tpl: Templates<'t>,
     pub(crate) src: AdtSrc<'t>,
-    pub(crate) fn_items: Vec<FnItem<'t>>,
-    pub(crate) const_decls: Vec<NamedSrc<'t, ast::ConstDecl>>,
+    pub(crate) fn_items: tir::LazyVec<'t, FnItem<'t>>,
+    /// Parallel to `fn_items`: whether the function is package-private.
+    pub(crate) fn_private: Vec<bool>,
+    /// What the program says of the first functions when it uses no more of them than their place: the functions of
+    /// the libraries this run starts from. Empty when they were checked by this run.
+    pub(crate) fn_headers: tir::LazyVec<'static, FnHeader>,
+    /// `std.task.yield_if_needed` and `std.reactor.offload_blocking`, which code generation calls itself.
+    pub(crate) task_poll: Option<FuncId>,
+    pub(crate) offload_shim: Option<FuncId>,
+    pub(crate) const_decls: tir::LazyVec<'t, NamedSrc<'t, ast::ConstDecl>>,
     /// Maps `(func_id, param_idx)` to the synthetic `ConstId` of its default argument (`spec/arguments.md`, AG2).
     pub(crate) default_const_ids: tir::FxHashMap<(usize, usize), tir::ConstId>,
     /// The synthetic constants for default arguments, in allocation order (starting after `const_decls.len()`).
     pub(crate) default_consts: Vec<DefaultConst<'t>>,
-    pub(crate) alias_decls: Vec<NamedSrc<'t, ast::TypeAliasDecl>>,
+    pub(crate) alias_decls: tir::LazyVec<'t, NamedSrc<'t, ast::TypeAliasDecl>>,
     /// The `extern` declarations whose signatures are resolved once types and imports are known.
-    pub(crate) extern_srcs: Vec<crate::declare::ExternSrc<'t>>,
+    pub(crate) extern_srcs: tir::LazyVec<'t, crate::declare::ExternSrc<'t>>,
     /// The extension method declarations, parallel to [`Globals::extensions`].
-    pub(crate) extension_srcs: Vec<ExtensionSrc<'t>>,
+    pub(crate) extension_srcs: tir::LazyVec<'t, ExtensionSrc<'t>>,
     /// The `annotation` declarations, parallel to [`Globals::annotations`].
-    pub(crate) annotation_srcs: Vec<&'t ast::AnnotationDecl>,
+    pub(crate) annotation_srcs: tir::LazyVec<'t, &'t ast::AnnotationDecl>,
     /// The `extern "C" fn` definitions, for their C-ABI signature checks.
     pub(crate) export_srcs: Vec<(FuncId, &'t ast::ExternFnDecl)>,
     /// Generic functions whose bounds are resolved once imports are known.
     pub(crate) generic_fn_bounds: Vec<(usize, &'t ast::FnDecl, usize)>,
     /// Generic impls whose associated bindings name `Self`: resolved again after the instance exists.
-    pub(crate) pending_assoc: Vec<PendingAssoc<'t>>,
+    pub(crate) pending_assoc: tir::LazyVec<'t, PendingAssoc<'t>>,
     /// Every `Drop::drop` method and where it was declared, to check its signature once all are known.
     pub(crate) drop_checks: Vec<(FuncId, Span)>,
     /// Declare and check the entry package's `test` or `bench` items: what `carrot test` and `carrot bench` build.
@@ -214,6 +238,16 @@ pub(crate) struct Sema<'t> {
     pub(crate) traces: bool,
     /// Whether the generic-instance limit was already reported, so the passes after it do not repeat the error.
     pub(crate) instance_limit_reported: bool,
+    /// Whether the inherent methods of a concrete `std` or official-package instance are created only when a lookup
+    /// names them (`spec/query.md`, QL12).
+    pub(crate) lazy_methods: bool,
+    /// The methods registered but not created when they were, by the number [`crate::methods::Func::Deferred`] has.
+    /// `None` once created.
+    pub(crate) deferred_srcs: tir::LazyVec<'t, Option<DeferredMethod<'t>>>,
+    /// The names that are never deferred: interface methods, and the members the compiler itself looks for.
+    pub(crate) eager_method_names: tir::FxHashSet<String>,
+    /// How many interfaces gave their methods' names to `eager_method_names`.
+    pub(crate) eager_ifaces: usize,
     /// Set while impl blocks are registered, when one names a generic type whose instance does not exist yet.
     pub(crate) impl_needs_instance: bool,
     /// Where the paths, lines, and columns of trace frames come from.
@@ -241,7 +275,7 @@ pub(crate) struct Sema<'t> {
     pub(crate) impl_sigs_clean: Vec<bool>,
     pub(crate) clean_consts: Vec<Option<tir::Const>>,
     pub(crate) clean_const_deps: Vec<Option<ConstDeps>>,
-    pub(crate) clean_bodies: Vec<Option<CleanBody>>,
+    pub(crate) clean_bodies: tir::FxHashMap<usize, CleanBody>,
     pub(crate) first_dirty_impl_method: usize,
     pub(crate) first_dirty_impl_req: usize,
     pub(crate) first_dirty_impl_sig: usize,
@@ -259,6 +293,94 @@ pub(crate) struct Sema<'t> {
     pub(crate) conversions_clean: bool,
     pub(crate) ext_problems_clean: Option<usize>,
     pub(crate) any_uses_clean: Option<usize>,
+    /// Where the current round of the declaration phases starts (`spec/ctlib.md`, CL11): everything before it was
+    /// declared by an earlier round, for packages checked before the ones being added now.
+    pub(crate) start: Start,
+    /// The round checks a library: every body with code is checked, not only what the entry package reaches.
+    pub(crate) library: bool,
+    /// The functions whose bodies did not check in the last pass of a library round: they are not frozen.
+    pub(crate) library_failed: Vec<usize>,
+    /// The keys of the checked libraries this run starts from, in the order of their chain (the first packages).
+    pub(crate) library_keys: Vec<String>,
+    /// How many constants those libraries declare.
+    pub(crate) library_consts: usize,
+    /// How many of those belong to the packages that come with the compiler, the first of the chain.
+    pub(crate) bundled_consts: usize,
+    /// The run makes the program of one library alone (`spec/ctlib.md`, CL14): every body that library froze is in
+    /// it, and it has no `main`.
+    pub(crate) library_program: Option<usize>,
+    /// The functions of this round that are checked only when something uses them: the methods its impl blocks give
+    /// the instances an earlier round made ([`Sema::add_impls_to_library_instances`]).
+    pub(crate) on_demand_fns: tir::FxHashSet<usize>,
+    /// Parallel to `frozen`: the library (its place in the chain) whose round checked the body, or [`NOT_FROZEN`].
+    pub(crate) frozen_in: Vec<u32>,
+    /// Parallel to the first `frozen.len()` functions: the body an earlier round checked, which later rounds reuse
+    /// without checking it again (CL11). `None` for a function whose body was not checked.
+    pub(crate) frozen: tir::LazyVec<'static, Option<FrozenBody>>,
+    /// The closures the frozen bodies create, by the closure ids those bodies use: the first closures of every pass.
+    pub(crate) frozen_closures: Vec<tir::Closure>,
+}
+
+/// Where one round of the declaration phases starts, in each table they walk (`spec/ctlib.md`, CL11).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Start {
+    pub(crate) module: usize,
+    pub(crate) iface: usize,
+    pub(crate) generic_adt: usize,
+    pub(crate) extension: usize,
+    pub(crate) annotation: usize,
+    pub(crate) func: usize,
+    pub(crate) strukt: usize,
+    pub(crate) enumeration: usize,
+    pub(crate) constant: usize,
+    pub(crate) drop_check: usize,
+    pub(crate) alias: usize,
+    pub(crate) extern_src: usize,
+    pub(crate) extern_id: usize,
+    /// The impl blocks of generic types ([`Templates::impls`]).
+    pub(crate) generic_impl: usize,
+}
+
+/// No library froze the body of a function ([`Sema::frozen_in`]).
+pub(crate) const NOT_FROZEN: u32 = u32::MAX;
+
+/// What a program says of a function it does not use.
+#[derive(Clone)]
+pub(crate) struct FnHeader {
+    pub(crate) name: String,
+    pub(crate) span: Span,
+    pub(crate) symbolic: bool,
+    pub(crate) exported: bool,
+    pub(crate) internal: bool,
+}
+
+impl FnHeader {
+    /// The function without a body.
+    pub(crate) fn function(&self) -> tir::Function {
+        tir::Function {
+            name: self.name.clone(),
+            span: self.span,
+            params: Vec::new(),
+            ret: Ty::Unit,
+            ret_origins: Vec::new(),
+            symbolic: self.symbolic,
+            exported: self.exported,
+            internal: self.internal,
+            body_checked: false,
+            memory_checked: false,
+            no_const_conds: false,
+            code: tir::Code::new(Vec::new(), tir::Block { stmts: Vec::new(), tail: None, close: self.span }).into(),
+        }
+    }
+}
+
+/// A body checked in an earlier round, with the functions, types, and closures it reaches (CL11).
+pub(crate) struct FrozenBody {
+    pub(crate) func: Box<tir::Function>,
+    pub(crate) direct_fns: Vec<tir::FuncId>,
+    pub(crate) direct_adts: Vec<(bool, usize)>,
+    /// The closures the body creates itself (not those its closures create).
+    pub(crate) closures: Vec<usize>,
 }
 
 impl<'t> Sema<'t> {
@@ -272,17 +394,80 @@ impl<'t> Sema<'t> {
         traces: bool,
         sources: &'t SourceMap,
     ) -> Self {
-        let mut globals = Globals::default();
-        let mut module_asts = Vec::new();
-        let mut first_module = Vec::new();
-        for (package_id, package) in packages.iter().enumerate() {
-            first_module.push(globals.modules.len());
+        let mut sema = Sema::empty(mode, traces, sources);
+        sema.add_packages(packages, 0..packages.len());
+        sema.entry = sema.first_module_of(entry_package) + entry_module;
+        sema
+    }
+
+    /// Every declaration phase, in order, for the modules added since the round started.
+    pub(crate) fn declare_all(&mut self, diags: &mut Diagnostics) {
+        self.declare_types(diags);
+        self.find_lang_items();
+        self.declare_values(diags);
+        self.resolve_imports(diags);
+        self.import_module_extensions(diags);
+        self.install_prelude();
+        self.declare_annotation_uses(diags);
+        self.declare_bounds(diags);
+        self.register_impls(diags);
+        self.register_user_derives(diags);
+        self.declare_identities(diags);
+        self.register_extensions(diags);
+    }
+
+    /// Where a round that starts now starts: after everything declared so far.
+    pub(crate) fn round_start(&self) -> Start {
+        Start {
+            module: self.module_asts.len(),
+            iface: self.tpl.ifaces.len(),
+            generic_adt: self.globals.generic_adts.len(),
+            extension: self.extension_srcs.len(),
+            annotation: self.annotation_srcs.len(),
+            func: self.fn_items.len(),
+            strukt: self.globals.structs.len(),
+            enumeration: self.globals.enums.len(),
+            constant: self.const_decls.len(),
+            drop_check: self.drop_checks.len(),
+            alias: self.alias_decls.len(),
+            extern_src: self.extern_srcs.len(),
+            extern_id: self.globals.externs.len(),
+            generic_impl: self.tpl.impls.len(),
+        }
+    }
+
+    /// Forgets the whole-table results of the passes before a new round adds declarations: what was clean for the
+    /// tables an earlier round filled says nothing about what this round adds.
+    pub(crate) fn reset_table_flags(&mut self) {
+        self.aliases_clean = false;
+        self.externs_clean = false;
+        self.all_ifaces_clean = false;
+        self.all_consts_clean = false;
+        self.conversions_clean = false;
+        self.ext_problems_clean = None;
+        self.any_uses_clean = None;
+    }
+
+    /// The first module of `package`.
+    pub(crate) fn first_module_of(&self, package: usize) -> usize {
+        self.globals.modules.iter().position(|m| m.package == package).unwrap_or(self.globals.modules.len())
+    }
+
+    /// Adds the packages `range` of `packages` to the program: their package records and their modules, after
+    /// everything already added. A package's id is its index in `packages`, so the packages before `range` must
+    /// already have been added.
+    pub(crate) fn add_packages(&mut self, packages: &'t [crate::Package<'t>], range: std::ops::Range<usize>) {
+        debug_assert_eq!(self.globals.packages.len(), range.start);
+        let globals = &mut self.globals;
+        for package_id in range.clone() {
+            let package = &packages[package_id];
+            let first_module = globals.modules.len();
             globals.packages.push(PackageInfo {
                 name: package.name.clone(),
                 is_root: package.is_root,
                 edition: package.edition,
                 deps: package.deps.iter().cloned().collect(),
-                root_module: None,
+                root_module: package.root_module.map(|module| first_module + module),
                 official: package.official.clone(),
             });
             for module in &package.modules {
@@ -292,50 +477,39 @@ impl<'t> Sema<'t> {
                     package: package_id,
                     path: module.path.clone(),
                     file: module.file,
-                    values: Default::default(),
-                    types: Default::default(),
-                    ifaces: Default::default(),
-                    modules: Default::default(),
-                    extensions: Default::default(),
-                    annotations: Default::default(),
-                    annotation_priv: Default::default(),
-                    reexported_annotations: Default::default(),
-                    value_priv: Default::default(),
-                    type_priv: Default::default(),
-                    iface_priv: Default::default(),
-                    extension_priv: Default::default(),
-                    reexported_values: Default::default(),
-                    reexported_types: Default::default(),
-                    reexported_ifaces: Default::default(),
-                    reexported_modules: Default::default(),
-                    reexported_extensions: Default::default(),
-                    module_imports: Default::default(),
+                    names: Default::default(),
                 });
-                module_asts.push(module.ast);
+                self.module_asts.push(module.ast);
             }
         }
-        for (package_id, package) in packages.iter().enumerate() {
-            globals.packages[package_id].root_module =
-                package.root_module.map(|module| first_module[package_id] + module);
-        }
-        let entry = first_module[entry_package] + entry_module;
+    }
+
+    /// A checker with no packages yet.
+    pub(crate) fn empty(mode: crate::EntryMode, traces: bool, sources: &'t SourceMap) -> Self {
+        let globals = Globals::default();
+        let module_asts = Vec::new();
+        let entry = 0;
         Sema {
             globals,
             module_asts,
             entry,
             tpl: Templates::default(),
             src: AdtSrc::default(),
-            fn_items: Vec::new(),
-            const_decls: Vec::new(),
+            fn_items: Default::default(),
+            fn_private: Vec::new(),
+            fn_headers: Default::default(),
+            task_poll: None,
+            offload_shim: None,
+            const_decls: Default::default(),
             default_const_ids: tir::FxHashMap::default(),
             default_consts: Vec::new(),
-            alias_decls: Vec::new(),
-            extern_srcs: Vec::new(),
-            extension_srcs: Vec::new(),
-            annotation_srcs: Vec::new(),
+            alias_decls: Default::default(),
+            extern_srcs: Default::default(),
+            extension_srcs: Default::default(),
+            annotation_srcs: Default::default(),
             export_srcs: Vec::new(),
             generic_fn_bounds: Vec::new(),
-            pending_assoc: Vec::new(),
+            pending_assoc: Default::default(),
             drop_checks: Vec::new(),
             mode,
             tests: Vec::new(),
@@ -345,6 +519,10 @@ impl<'t> Sema<'t> {
             fuzzes: Vec::new(),
             traces,
             instance_limit_reported: false,
+            lazy_methods: false,
+            deferred_srcs: Default::default(),
+            eager_method_names: Default::default(),
+            eager_ifaces: 0,
             impl_needs_instance: false,
             sources,
             resolve_passes: 0,
@@ -367,7 +545,7 @@ impl<'t> Sema<'t> {
             impl_sigs_clean: Vec::new(),
             clean_consts: Vec::new(),
             clean_const_deps: Vec::new(),
-            clean_bodies: Vec::new(),
+            clean_bodies: Default::default(),
             first_dirty_impl_method: 0,
             first_dirty_impl_req: 0,
             first_dirty_impl_sig: 0,
@@ -385,6 +563,17 @@ impl<'t> Sema<'t> {
             conversions_clean: false,
             ext_problems_clean: None,
             any_uses_clean: None,
+            start: Start::default(),
+            library: false,
+            library_failed: Vec::new(),
+            library_keys: Vec::new(),
+            library_consts: 0,
+            bundled_consts: 0,
+            library_program: None,
+            on_demand_fns: Default::default(),
+            frozen_in: Vec::new(),
+            frozen: Default::default(),
+            frozen_closures: Vec::new(),
         }
     }
 
@@ -394,8 +583,12 @@ impl<'t> Sema<'t> {
         self.globals.sigs.push(Signature::placeholder());
         self.globals.fn_unsafe.push(item.is_unsafe);
         self.globals.fn_spans.push(item.decl.name.span);
-        self.globals.param_spans.push(item.decl.params.iter().map(|p| p.span).collect());
-        self.globals.ret_spans.push(item.decl.ret.as_ref().map(|r| r.span));
+        self.fn_private.push(item.decl.is_priv);
+        match item.name.as_str() {
+            "std.task.yield_if_needed" => self.task_poll = Some(id),
+            "std.reactor.offload_blocking" => self.offload_shim = Some(id),
+            _ => {}
+        }
         self.fn_items.push(item);
         self.sig_clean.push(false);
         id
@@ -432,7 +625,7 @@ impl<'t> Sema<'t> {
         &mut self,
         diags: &mut Diagnostics,
         cache: &mut CheckCache,
-    ) -> Option<(Vec<tir::Function>, Vec<tir::Const>, Vec<tir::Closure>)> {
+    ) -> Option<(tir::LazyVec<'static, tir::Function>, Vec<tir::Const>, Vec<tir::Closure>)> {
         let file = self.entry_file();
         let mut sig_diags;
         let mut body_diags;
@@ -458,6 +651,7 @@ impl<'t> Sema<'t> {
             // The concrete types of `impl Interface` returns come first: a body that calls one is checked against it.
             self.resolve_opaque_returns(&mut body_diags);
             let bodies_start = std::time::Instant::now();
+            let uses_before_bodies = self.globals.any.borrow().uses.len();
             let checked = self.check_bodies(&mut body_diags, cache)?;
             bodies_time += bodies_start.elapsed();
             // Impl signatures and requirements may substitute generic instances, so they run inside the loop:
@@ -475,6 +669,8 @@ impl<'t> Sema<'t> {
                 &mut body_diags,
             );
             if !self.drain(file, &mut alloc_diags) {
+                // The `any` types the last bodies wrote have not been checked by a pass's resolution: no pass follows.
+                self.globals.check_any_uses_from(uses_before_bodies, &mut body_diags);
                 break checked;
             }
         };
@@ -486,41 +682,44 @@ impl<'t> Sema<'t> {
             diags.absorb(sig_diags);
             diags.absorb(body_diags);
         }
+        cache.record_library_bodies(checked.used_frozen.len());
         Some(self.materialize_bodies(checked))
     }
 
     /// The declaration-level checks that need every body done, and the finished program.
     pub(crate) fn finish(
-        self,
-        functions: Vec<tir::Function>,
+        mut self,
+        functions: tir::LazyVec<'static, tir::Function>,
         consts: Vec<tir::Const>,
         closures: Vec<tir::Closure>,
         diags: &mut Diagnostics,
     ) -> tir::Program {
         // A test or bench build replaces the program's entry point with its dispatcher: the user's `main` is not
         // run, and a package whose items all live in other files needs none.
-        let main = if self.mode.wants_main() { self.find_main(diags) } else { None };
-        check_const_cycles(&consts, &self.const_decls.iter().map(|c| c.decl).collect::<Vec<_>>(), diags);
-        let mut checks = Diagnostics::default();
-        self.check_drop_signatures(&mut checks);
-        self.check_export_signatures(&mut checks);
-        check_public_signatures(&self.globals, &self.fn_items, &mut checks);
-        validate_derives(&self.globals, &mut checks);
-        diags.absorb(checks);
+        let main = if self.mode.wants_main() && self.library_program.is_none() { self.find_main(diags) } else { None };
+        self.check_declarations(&consts, diags);
+        let mut owners: Vec<Option<u32>> =
+            self.frozen_in.iter().map(|&layer| (layer != NOT_FROZEN).then_some(layer)).collect();
+        for (id, _) in &self.export_srcs {
+            // An exported function has a C symbol, which each program defines itself.
+            if let Some(owner) = owners.get_mut(id.0) {
+                *owner = None;
+            }
+        }
+        let precompiled = (!self.library_keys.is_empty()).then(|| tir::Precompiled {
+            layers: (self.library_keys.iter().zip(&self.globals.packages))
+                .map(|(key, package)| tir::LibraryLayer { package: package.name.clone(), key: key.clone() })
+                .collect(),
+            owners,
+            private: std::mem::take(&mut self.fn_private),
+            consts: self.library_consts,
+        });
         let (any_ifaces, any_vtables, any_type_ids) = self.globals.any_program_ifaces();
         let allocator_fns = self.globals.allocator_fns();
-        let builtin_derive_methods = self.globals.builtin_derive_methods();
+        let builtin_derive_methods = self.derive_methods();
         let global_alloc_ty = self.globals.global_alloc_ty.clone();
-        let Globals { mut structs, mut enums, sigs, externs, embedded, .. } = self.globals;
-        for (key, eq, lt, clone, hash) in builtin_derive_methods {
-            let derives = if key.0 { &mut enums[key.1].derives } else { &mut structs[key.1].derives };
-            derives.eq_method = eq;
-            derives.lt_method = lt;
-            if let Some(c) = clone {
-                derives.clone_method = Some(c);
-            }
-            derives.hash_method = hash;
-        }
+        let Globals { structs, enums, sigs, externs, embedded, .. } = self.globals;
+        let (structs, enums) = with_derive_methods(builtin_derive_methods, structs, enums);
         let externs = externs
             .into_iter()
             .map(|e| tir::ExternFn {
@@ -553,7 +752,61 @@ impl<'t> Sema<'t> {
             build_inputs: embedded.into_inner(),
             allocator_fns,
             global_alloc_ty,
+            precompiled,
+            evaluated: Vec::new(),
+            bundled_consts: self.bundled_consts,
         }
+    }
+
+    /// Runs the memory checks on the bodies of a library round, so that no program on top of the library does
+    /// (`spec/ctlib.md`, CL11). A body that did not check is not frozen, and neither are the closures only it makes:
+    /// they are not checked here.
+    pub(crate) fn check_memory(
+        &mut self,
+        memory: tir::MemoryCheck,
+        functions: &mut tir::LazyVec<'static, tir::Function>,
+        consts: &[tir::Const],
+        closures: &mut [tir::Closure],
+        diags: &mut Diagnostics,
+    ) {
+        for &i in &self.library_failed {
+            functions[i].body_checked = false;
+            let mut made = crate::bodies::closure_ids(&functions[i].body);
+            while let Some(c) = made.pop() {
+                closures[c].func.body_checked = false;
+                made.extend(crate::bodies::closure_ids(&closures[c].func.body));
+            }
+        }
+        let (any_ifaces, ..) = self.globals.any_program_ifaces();
+        let (structs, enums) =
+            with_derive_methods(self.derive_methods(), self.globals.structs.clone(), self.globals.enums.clone());
+        let bodies = tir::Bodies {
+            functions,
+            closures,
+            consts: &consts[self.start.constant..],
+            structs: &structs,
+            enums: &enums,
+            signatures: &mut self.globals.sigs,
+            any_ifaces: &any_ifaces,
+        };
+        memory(bodies, diags);
+    }
+
+    /// The declaration checks that need every body done. What an earlier round declared was checked by it: a library
+    /// with a problem is not one.
+    pub(crate) fn check_declarations(&self, consts: &[tir::Const], diags: &mut Diagnostics) {
+        check_const_cycles(consts, &self.const_decls, self.start.constant, diags);
+        let mut checks = Diagnostics::default();
+        self.check_drop_signatures(&mut checks);
+        self.check_export_signatures(&mut checks);
+        check_public_signatures(&self.globals, &self.fn_items, &self.start, &mut checks);
+        validate_derives(&self.globals, &self.start, &mut checks);
+        diags.absorb(checks);
+    }
+
+    /// The hand-written interface methods of every type, [`Globals::derive_methods_from`] where this round starts.
+    pub(crate) fn derive_methods(&self) -> Vec<crate::globals::BuiltinDeriveMethods> {
+        self.globals.derive_methods_from(self.start.strukt, self.start.enumeration)
     }
 
     fn find_main(&self, diags: &mut Diagnostics) -> Option<FuncId> {
@@ -649,7 +902,7 @@ impl<'t> Sema<'t> {
     /// passed by address and borrowed exclusively; a read-only `self` is not mutable enough, and `own self`
     /// would move the value that is being dropped.
     fn check_drop_signatures(&self, diags: &mut Diagnostics) {
-        for &(id, span) in &self.drop_checks {
+        for &(id, span) in &self.drop_checks[self.start.drop_check..] {
             let sig = &self.globals.sigs[id.0];
             let receiver = sig.params.first();
             let mut_self = receiver.is_some_and(|p| p.by_ref && p.exclusive);
@@ -665,4 +918,27 @@ impl<'t> Sema<'t> {
             }
         }
     }
+}
+
+/// Gives each type the functions of its hand-written interface methods.
+fn with_derive_methods(
+    methods: Vec<crate::globals::BuiltinDeriveMethods>,
+    structs: tir::LazyVec<'static, tir::StructDef>,
+    enums: tir::LazyVec<'static, tir::EnumDef>,
+) -> (tir::LazyVec<'static, tir::StructDef>, tir::LazyVec<'static, tir::EnumDef>) {
+    let methods: tir::FxHashMap<_, _> =
+        methods.into_iter().map(|(key, eq, lt, clone, hash)| (key, (eq, lt, clone, hash))).collect();
+    let methods = std::rc::Rc::new(methods);
+    let set = move |key: (bool, usize), derives: &mut tir::Derives| {
+        let Some(&(eq, lt, clone, hash)) = methods.get(&key) else { return };
+        derives.eq_method = eq;
+        derives.lt_method = lt;
+        derives.clone_method = clone.or(derives.clone_method);
+        derives.hash_method = hash;
+    };
+    let of_enums = set.clone();
+    (
+        structs.changed(move |i, def| set((false, i), &mut def.derives)),
+        enums.changed(move |i, def| of_enums((true, i), &mut def.derives)),
+    )
 }

@@ -252,9 +252,9 @@ fn stmt_span(s: &Stmt) -> Span {
 pub fn session_function(program: &Program, name: &str, file: carrot_diag::FileId) -> Option<FuncId> {
     program
         .functions
-        .iter()
-        .position(|f| !f.symbolic && f.span.file == file && f.name.rsplit('.').next() == Some(name))
-        .map(FuncId)
+        .made()
+        .find(|(_, f)| !f.symbolic && f.span.file == file && f.name.rsplit('.').next() == Some(name))
+        .map(|(i, _)| FuncId(i))
 }
 
 #[cfg(test)]

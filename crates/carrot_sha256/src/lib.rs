@@ -76,7 +76,7 @@ impl Sha256 {
 
     /// The digest as lowercase hexadecimal.
     pub fn finish_hex(self) -> String {
-        self.finish().iter().map(|b| format!("{b:02x}")).collect()
+        to_hex(&self.finish())
     }
 
     fn compress(&mut self, block: &[u8; 64]) {
@@ -110,6 +110,11 @@ impl Sha256 {
             *state = state.wrapping_add(value);
         }
     }
+}
+
+/// `bytes` as lowercase hexadecimal.
+pub fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The hexadecimal SHA-256 of `data`.

@@ -13,7 +13,7 @@ impl<'t> Sema<'t> {
     /// built-in derive. This runs after the hand-written impl blocks: the interfaces and the types they are
     /// applied to are all known by then.
     pub(crate) fn register_user_derives(&mut self, diags: &mut Diagnostics) {
-        for module in 0..self.module_asts.len() {
+        for module in self.start.module..self.module_asts.len() {
             let ast = self.module_asts[module];
             for item in &ast.items {
                 let (name, generics, derives): (&ast::Ident, &[ast::GenericParam], &[ast::Type]) = match item {

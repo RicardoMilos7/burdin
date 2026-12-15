@@ -1,0 +1,27 @@
+//@ run
+//> 2 7
+
+// An impl block of the program for a generic type of `std` also reaches the instances `std` itself made
+// (`List<i32>`, `Option<i32>`): they were made before the program declared the block (spec/ctlib.md, CL11), and its
+// bodies are checked on an instance only when the program uses them there.
+interface Foo<T> {
+    fn foo(&self): i32
+}
+
+List<C>: Foo<C> {
+    fn foo(&self): i32 {
+        self.len() as i32
+    }
+}
+
+Option<C>: Foo<C> {
+    fn foo(&self): i32 {
+        7
+    }
+}
+
+fn main() {
+    let list: List<i32> = [1, 2].to_list()
+    let some: Option<i32> = Option.Some(1)
+    println("{} {}", list.foo(), some.foo())
+}

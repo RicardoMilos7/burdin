@@ -29,7 +29,7 @@ pub(crate) fn impl_return(decl: &ast::FnDecl) -> Option<&ast::Type> {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn return_type<'t>(
     globals: &mut Globals,
-    structs: &mut Vec<Option<AdtSrcEntry<'t, ast::StructDecl>>>,
+    structs: &mut tir::LazyVec<'t, Option<AdtSrcEntry<'t, ast::StructDecl>>>,
     fn_index: usize,
     ty: &ast::Type,
     self_ty: Option<&Ty>,

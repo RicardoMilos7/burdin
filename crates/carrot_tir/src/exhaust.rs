@@ -484,7 +484,7 @@ mod tests {
 
     fn exhaustive_with_defs(ty: &Ty, pats: &[Pat], structs: &[StructDef], enums: &[EnumDef]) -> bool {
         let refs: Vec<&Pat> = pats.iter().collect();
-        exhaustive(ty, &refs, &TypeDefs { structs, enums })
+        exhaustive(ty, &refs, &TypeDefs { structs: &structs.to_vec().into(), enums: &enums.to_vec().into() })
     }
 
     #[test]
@@ -697,7 +697,7 @@ mod tests {
             ],
         );
         let enums = [shape];
-        let defs = TypeDefs { structs: &[], enums: &enums };
+        let defs = TypeDefs { structs: &[].into(), enums: &enums.into() };
         let ty = Ty::Enum(adt("Shape", 0));
         let dot = Pat::Variant(0, vec![]);
         assert_eq!(missing_patterns(&ty, &[&dot], &defs), ["Shape.Circle(_)", "Shape.Rect(_, _)"]);
@@ -716,7 +716,7 @@ mod tests {
         let shape =
             enum_def("Shape", vec![variant("Dot", vec![]), variant("Circle", vec![field("r", Ty::Int(IntTy::I32))])]);
         let enums = [shape];
-        let defs = TypeDefs { structs: &[], enums: &enums };
+        let defs = TypeDefs { structs: &[].into(), enums: &enums.into() };
         let ty = Ty::Enum(adt("Shape", 0));
         let dot = Pat::Variant(0, vec![]);
         assert_eq!(missing_patterns_in(&ty, &[&dot], &defs, true), [".Circle(_)"]);
@@ -725,7 +725,7 @@ mod tests {
 
     #[test]
     fn missing_patterns_of_tuples() {
-        let defs = TypeDefs { structs: &[], enums: &[] };
+        let defs = TypeDefs { structs: &[].into(), enums: &[].into() };
         let pair = Ty::Tuple(vec![Ty::Bool, Ty::Bool]);
         let tt = Pat::Product(vec![Pat::Bool(true), Pat::Bool(true)]);
         assert_eq!(missing_patterns(&pair, &[&tt], &defs), ["(false, _)", "(true, false)"]);
@@ -733,7 +733,7 @@ mod tests {
 
     fn useful_with(ty: &Ty, previous: &[Pat], pat: &Pat, enums: &[EnumDef]) -> bool {
         let refs: Vec<&Pat> = previous.iter().collect();
-        useful(ty, &refs, pat, &TypeDefs { structs: &[], enums })
+        useful(ty, &refs, pat, &TypeDefs { structs: &[].into(), enums: &enums.to_vec().into() })
     }
 
     #[test]

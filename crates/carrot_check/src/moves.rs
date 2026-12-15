@@ -758,7 +758,7 @@ impl<'a> Checker<'a> {
                 let params = self.env.sigs[f.0].params.clone();
                 // A call the compiler generated (an interpolated string's formatter) is not source code the
                 // annotation shows; its arguments are still walked for their effects.
-                let generated = self.env.internal.get(f.0).copied().unwrap_or(false);
+                let generated = self.env.is_internal(f.0);
                 for i in carrot_tir::eval_order(args.len(), order) {
                     let a = &args[i];
                     let Some(p) = params.get(i) else {

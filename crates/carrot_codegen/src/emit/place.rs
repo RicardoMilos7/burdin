@@ -143,6 +143,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             let global = self.module.add_global(t, None, &format!("carrot.static.{}", c.name));
             global.set_initializer(&t.const_zero());
             global.set_linkage(Linkage::Internal);
+            self.link_library_static(i, global);
             self.statics[i] = Some(global.as_pointer_value());
         }
     }
