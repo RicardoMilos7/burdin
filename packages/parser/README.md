@@ -53,10 +53,10 @@ and retries can repeat side effects in callbacks.
 
 ## Examples and tests
 
-See the [JSON grammar](../../tests/s3_parser/json_example.ct),
-[arithmetic evaluator](../../tests/s3_parser/arithmetic.ct),
-[streaming example](../../tests/s3_parser/stream.ct), and
-[package specification](../../spec/parser.md).
+See the [JSON grammar](https://github.com/RicardoMilos7/carrot/blob/main/tests/s3_parser/json_example.ct),
+[arithmetic evaluator](https://github.com/RicardoMilos7/carrot/blob/main/tests/s3_parser/arithmetic.ct),
+[streaming example](https://github.com/RicardoMilos7/carrot/blob/main/tests/s3_parser/stream.ct), and
+[package specification](https://github.com/RicardoMilos7/carrot/blob/main/spec/parser.md).
 
 Run the unit and conformance tests from the repository root with a built test driver.
 
