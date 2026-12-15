@@ -503,11 +503,16 @@ A dependency table (`path` or `git`) may include a `version = "<req>"` key speci
 requirement (issue #344). A `version` alone without `path` or `git` remains an error until a package registry exists
 (PKG2).
 
-**PKG38. Requirement syntax.** `version` accepts comma-separated comparators (logical AND) using caret (`^1.2.3`, or
-bare `1.2.3`), tilde (`~1.2.3`), wildcard (`*`, `1.*`, `1.2.*`), exact (`=1.2.3`), and comparison (`>`, `>=`, `<`,
-`<=`) operators with full or partial versions. Pre-release versions match only when at least one comparator explicitly
-names a pre-release tag on the same `major.minor.patch`. Malformed requirement syntax is a manifest error naming the
-line. Tests: `crates/carrot_query/src/semver.rs`, `crates/carrot_driver/tests/version_solving.rs`.
+**PKG38. Requirement syntax.** `version` accepts `||`-separated alternatives (logical OR), each a comma-separated
+list of comparators (logical AND) using caret (`^1.2.3`, or bare `1.2.3`), tilde (`~1.2.3`), wildcard (`*`, `1.*`,
+`1.2.*`), exact (`=1.2.3`), and comparison (`>`, `>=`, `<`, `<=`) operators with full or partial versions. A version
+satisfies a requirement when it satisfies every comparator of at least one alternative; an empty alternative or an
+empty comparator is an error. Pre-release versions match only when, within the satisfying alternative, at least one
+comparator explicitly names a pre-release tag on the same `major.minor.patch`. Malformed requirement syntax is a
+manifest error naming the line. The official `semver` package (`packages/semver`, `spec/semver.md`) implements the
+same grammar and matching rules, and both are checked against the fixtures in `tests/semver`. Tests:
+`crates/carrot_query/src/semver.rs` (including `the_shared_fixtures_agree_with_the_carrot_package`),
+`crates/carrot_driver/tests/version_solving.rs`.
 
 **PKG39. Version solving, unification, and minimal-version selection.** The version solver (`crates/carrot_pkg/src/solver.rs`)
 uses a deterministic backtracking constraint solver rather than a pure greedy pass (which fails on diamond constraints)

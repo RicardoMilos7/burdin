@@ -1,0 +1,20 @@
+// Errors returned by version and requirement parsing (issue #575; spec/semver.md, SV9).
+
+/// A version or requirement string that is not valid SemVer 2.0.0.
+///
+/// ```carrot
+/// use semver.Version
+///
+/// fn main() {
+///     match Version.parse("1.2") {
+///         Result.Ok(_) => assert(false),
+///         Result.Err(e) => assert(format("{}", e).contains("expected `major.minor.patch`")),
+///     }
+/// }
+/// ```
+error enum SemverError : Clone, Eq, Debug {
+    /// A version string that does not parse. `input` is the text as given and `reason` explains the fault.
+    InvalidVersion { input: String, reason: String } "invalid version `{input}`: {reason}",
+    /// A requirement string that does not parse. `input` is the text as given and `reason` explains the fault.
+    InvalidRequirement { input: String, reason: String } "invalid version requirement `{input}`: {reason}",
+}

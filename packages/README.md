@@ -61,6 +61,9 @@ Official packages today:
 - `checksum` — fast checksums and non-cryptographic hashes: CRC-32 (IEEE and Castagnoli), CRC-64 (ECMA-182 and XZ),
   Adler-32, xxHash (XXH32, XXH64, XXH3-64, XXH3-128), FNV-1a, SipHash-1-3/2-4, and wyhash, with streaming and one-shot
   APIs and a `HashAdapter` for `std.hash.Hash` (issue #560; `packages/checksum/README.md`, `spec/checksum.md`).
+- `semver` — Semantic Versioning 2.0.0 versions and Cargo-compatible requirements: parsing, precedence, formatting,
+  caret/tilde/wildcard/exact/comparison comparators, comma groups (AND), `||` alternatives (OR), and the same
+  pre-release matching rule as the build tool (issue #575; `packages/semver/README.md`, `spec/semver.md`).
 - `jwt` — JSON Web Tokens, Signatures, Encryption, and Keys (RFC 7515–7519, RFC 7638): JWS compact and JSON
   serialization (`HS256/384/512`, `RS256/PS256`, `ES256/384`, `EdDSA`), JWK/JWKS with HTTP fetching and caching,
   JWT claims validation (`exp`, `nbf`, `iat` with leeway, `iss`, `aud`, `sub`, custom claims), `alg: none` and
