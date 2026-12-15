@@ -1027,6 +1027,61 @@ fn check_jwt(_args: &List<String>): i32 {
     checker_finish_counted(&checker, "jwt")
 }
 
+/// Check the `window` official package: unit tests, implicit `use window` load, official pin,
+/// and the tests/window/keycodes.tsv fixture vectors (#623).
+fn check_window(_args: &List<String>): i32 {
+    let root = repo_root()
+    let carrot = carrot_or_exit(root.as_str())
+    let mut checker = Checker.new()
+    let envs = packages_env(root.as_str())
+    test_package_paren(&mut checker, carrot.as_str(), root.as_str(), "window", &envs)
+
+    let work = temp_dir()
+    let program = read_text(format("{}/tests/driver/src/programs/window.txt", root).as_str())
+    let binary = build_app(
+        &mut checker,
+        carrot.as_str(),
+        root.as_str(),
+        work.as_str(),
+        "window_fixture",
+        program.as_str(),
+        "window_fixture",
+        "the window fixture program failed to build",
+        &envs,
+    )
+    let lock_path = format("{}/carrot.lock", work)
+    let fixture_path = format("{}/tests/window/keycodes.tsv", root)
+    checker.check(is_file(lock_path.as_str()), "carrot.lock was not written for window_fixture")
+    if is_file(lock_path.as_str()) {
+        let lock_text = read_text(lock_path.as_str())
+        checker.check(lock_text.contains("name = \"window\""), "carrot.lock missing `name = \"window\"`")
+        checker.check(lock_text.contains("source = \"official\""), "carrot.lock missing `source = \"official\"`")
+    }
+    checker.check(is_file(fixture_path.as_str()), "tests/window/keycodes.tsv is missing")
+    let no_envs = List<String>.new()
+    let proc = run_bin(binary.as_str(), &List<String>.from([fixture_path]), root.as_str(), &no_envs)
+    checker.check(
+        proc.code == Option.Some(0),
+        format(
+            "the window fixture program failed:\n{}{}",
+            strip_cr(proc.stdout.as_str()),
+            strip_cr(proc.stderr.as_str()),
+        ).as_str(),
+    )
+    let mut saw_summary = false
+    for line in text_lines(proc.stdout.as_str()).iter() {
+        if line.starts_with("cases=") {
+            saw_summary = true
+            checker.check(
+                line.ends_with("failures=0"),
+                format("window fixture summary reports failures: {}", line).as_str(),
+            )
+        }
+    }
+    checker.check(saw_summary, "the window fixture program printed no cases= summary")
+    checker_finish_counted(&checker, "window")
+}
+
 fn fixture_rows(checker: &mut Checker, path: str, name: str): List<List<String>> {
     let mut rows = List<List<String>>.new()
     let all_lines = text_lines(read_text(path).as_str())

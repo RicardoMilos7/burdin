@@ -1,0 +1,201 @@
+use std.env
+use std.fs
+use std.process
+use window.{
+    CursorGrabMode,
+    CursorIcon,
+    DragDropEvent,
+    EventLoop,
+    FullscreenMode,
+    GamepadAxis,
+    GamepadButton,
+    GamepadEvent,
+    GamepadId,
+    ImeEvent,
+    KeyCode,
+    KeyEvent,
+    KeyState,
+    Modifiers,
+    MouseButton,
+    PhysicalPosition,
+    PhysicalSize,
+    RawWindowHandle,
+    ScrollDelta,
+    TouchEvent,
+    TouchPhase,
+    WindowConfig,
+    WindowEvent,
+    cocoa_keycode_to_keycode,
+    wayland_scancode_to_keycode,
+    win32_vk_to_keycode,
+    x11_keysym_to_keycode,
+}
+
+fn keycode_name(k: KeyCode): str {
+    match k {
+        KeyCode.KeyA => "KeyA",
+        KeyCode.KeyZ => "KeyZ",
+        KeyCode.Enter => "Enter",
+        KeyCode.Escape => "Escape",
+        KeyCode.Space => "Space",
+        KeyCode.ArrowUp => "ArrowUp",
+        KeyCode.ArrowDown => "ArrowDown",
+        KeyCode.ArrowLeft => "ArrowLeft",
+        KeyCode.ArrowRight => "ArrowRight",
+        KeyCode.F1 => "F1",
+        KeyCode.F12 => "F12",
+        _ => "Other",
+    }
+}
+
+fn parse_u32(s: str): u32 {
+    let mut n: u32 = 0
+    for b in s.bytes() {
+        if b >= 48 && b <= 57 {
+            n = n * 10 + ((b - 48) as u32)
+        }
+    }
+    n
+}
+
+fn main() {
+    let args = env.args()
+    if args.len() < 2 {
+        eprintln("usage: window_fixture <keycodes.tsv>")
+        process.exit(2)
+    }
+    let raw_bytes = match fs.read(args[1].as_str()) {
+        Result.Ok(b) => b,
+        Result.Err(e) => {
+            eprintln("read fixture failed: {e}")
+            process.exit(1)
+        }
+    }
+    let text = match from_utf8(raw_bytes.as_slice()) {
+        Result.Ok(t) => t,
+        Result.Err(e) => {
+            eprintln("invalid UTF-8 in fixture: {e}")
+            process.exit(1)
+        }
+    }
+
+    let mut cases: u32 = 0
+    let mut failures: u32 = 0
+
+    for raw_line in text.split("\n") {
+        let line = raw_line.trim()
+        if line.is_empty() || line.starts_with("#") {
+            continue
+        }
+        let mut cols = List<String>.new()
+        for part in line.split("\t") {
+            cols.push(part.to_string())
+        }
+        if cols.len() != 3 {
+            eprintln("malformed row: {line}")
+            failures = failures + 1
+            continue
+        }
+        cases = cases + 1
+        let backend = cols[0].as_str()
+        let raw_code = parse_u32(cols[1].as_str())
+        let expected = cols[2].as_str()
+        let actual = if backend == "win32" {
+            keycode_name(win32_vk_to_keycode(raw_code))
+        } else if backend == "cocoa" {
+            keycode_name(cocoa_keycode_to_keycode(raw_code as u16))
+        } else if backend == "x11" {
+            keycode_name(x11_keysym_to_keycode(raw_code))
+        } else if backend == "wayland" {
+            keycode_name(wayland_scancode_to_keycode(raw_code))
+        } else {
+            "UnknownBackend"
+        }
+        if actual != expected {
+            eprintln("FAIL {backend} {raw_code}: got {actual}, expected {expected}")
+            failures = failures + 1
+        }
+    }
+
+    // Exercise headless EventLoop, Window, input events, clipboard, and raw handles.
+    let mut el = EventLoop.headless()
+    let id = match el.create_window(WindowConfig.new("Fixture", 800.0, 600.0).with_scale_factor(2.0)) {
+        Result.Ok(wid) => wid,
+        Result.Err(e) => {
+            eprintln("create_window failed: {e}")
+            process.exit(1)
+        }
+    }
+    cases = cases + 1
+    match el.window_mut(id) {
+        Option.Some(w) => {
+            w.set_fullscreen(FullscreenMode.Borderless)
+            w.set_cursor_icon(CursorIcon.Pointer)
+            w.set_cursor_grab(CursorGrabMode.Confined)
+            w.set_ime_allowed(true)
+            if w.raw_window_handle() != (RawWindowHandle.Headless { id: id.as_u64() }) {
+                failures = failures + 1
+            }
+            w.push_event(WindowEvent.Keyboard(KeyEvent.pressed(KeyCode.KeyA, Modifiers.none())))
+            w.push_event(WindowEvent.Ime(ImeEvent.Commit("ok".to_string())))
+            w.push_event(WindowEvent.MouseInput {
+                button: MouseButton.Left,
+                state: KeyState.Pressed,
+                modifiers: Modifiers.none(),
+            })
+            w.push_event(WindowEvent.MouseWheel {
+                delta: ScrollDelta.PixelDelta { x: 1.0, y: 2.0 },
+                modifiers: Modifiers.none(),
+            })
+            w.push_event(WindowEvent.Touch(TouchEvent {
+                id: 1,
+                phase: TouchPhase.Started,
+                position: PhysicalPosition.new(10, 20),
+                force: Option.None,
+            }))
+            w.push_event(WindowEvent.Gamepad(GamepadEvent.ButtonChanged {
+                id: GamepadId.new(0),
+                button: GamepadButton.South,
+                pressed: true,
+                value: 1.0,
+            }))
+            w.push_event(WindowEvent.Gamepad(GamepadEvent.AxisChanged {
+                id: GamepadId.new(0),
+                axis: GamepadAxis.LeftStickX,
+                value: 0.25,
+            }))
+            w.push_event(WindowEvent.DragDrop(DragDropEvent.Dropped(List<String>.from(["a.txt".to_string()]))))
+            w.set_inner_size(PhysicalSize.new(1024, 768))
+        }
+        Option.None => {
+            failures = failures + 1
+        }
+    }
+    let drained = el.poll_events()
+    if drained.len() < 9 {
+        eprintln("expected at least 9 events, got {drained.len()}")
+        failures = failures + 1
+    }
+    let cb = el.clipboard_mut()
+    match cb.set_text("hello") {
+        Result.Ok(_) => {}
+        Result.Err(_) => {
+            failures = failures + 1
+        }
+    }
+    match cb.get_text() {
+        Result.Ok(Option.Some(s)) => {
+            if s != "hello".to_string() {
+                failures = failures + 1
+            }
+        }
+        _ => {
+            failures = failures + 1
+        }
+    }
+
+    println("cases={cases} failures={failures}")
+    if failures != 0 {
+        process.exit(1)
+    }
+}

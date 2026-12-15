@@ -1,0 +1,384 @@
+use types.{PhysicalPosition, PhysicalSize}
+
+// Keyboard, IME, mouse, touch, gamepad, drag-and-drop, and window events.
+
+/// Physical key code independent of keyboard layout.
+enum KeyCode : Copy, Clone, Eq, Hash, Debug {
+    KeyA,
+    KeyB,
+    KeyC,
+    KeyD,
+    KeyE,
+    KeyF,
+    KeyG,
+    KeyH,
+    KeyI,
+    KeyJ,
+    KeyK,
+    KeyL,
+    KeyM,
+    KeyN,
+    KeyO,
+    KeyP,
+    KeyQ,
+    KeyR,
+    KeyS,
+    KeyT,
+    KeyU,
+    KeyV,
+    KeyW,
+    KeyX,
+    KeyY,
+    KeyZ,
+    Digit0,
+    Digit1,
+    Digit2,
+    Digit3,
+    Digit4,
+    Digit5,
+    Digit6,
+    Digit7,
+    Digit8,
+    Digit9,
+    F1,
+    F2,
+    F3,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
+    Enter,
+    Escape,
+    Backspace,
+    Tab,
+    Space,
+    Minus,
+    Equal,
+    BracketLeft,
+    BracketRight,
+    Backslash,
+    Semicolon,
+    Quote,
+    Backquote,
+    Comma,
+    Period,
+    Slash,
+    ArrowUp,
+    ArrowDown,
+    ArrowLeft,
+    ArrowRight,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Insert,
+    Delete,
+    ShiftLeft,
+    ShiftRight,
+    ControlLeft,
+    ControlRight,
+    AltLeft,
+    AltRight,
+    SuperLeft,
+    SuperRight,
+    CapsLock,
+    NumLock,
+    ScrollLock,
+    PrintScreen,
+    Pause,
+    Unknown(u32),
+}
+
+/// Keyboard modifier state.
+struct Modifiers : Copy, Clone, Eq, Debug {
+    shift: bool,
+    ctrl: bool,
+    alt: bool,
+    super_key: bool,
+    caps_lock: bool,
+    num_lock: bool,
+}
+
+Modifiers {
+    fn none(): Modifiers {
+        Modifiers {
+            shift: false,
+            ctrl: false,
+            alt: false,
+            super_key: false,
+            caps_lock: false,
+            num_lock: false,
+        }
+    }
+
+    fn with_shift(self, v: bool): Modifiers {
+        let mut m = self
+        m.shift = v
+        m
+    }
+
+    fn with_ctrl(self, v: bool): Modifiers {
+        let mut m = self
+        m.ctrl = v
+        m
+    }
+
+    fn with_alt(self, v: bool): Modifiers {
+        let mut m = self
+        m.alt = v
+        m
+    }
+
+    fn with_super(self, v: bool): Modifiers {
+        let mut m = self
+        m.super_key = v
+        m
+    }
+
+    fn is_empty(&self): bool {
+        !self.shift && !self.ctrl && !self.alt && !self.super_key
+    }
+
+    fn to_bits(&self): u32 {
+        let mut bits: u32 = 0
+        if self.shift {
+            bits = bits | 1
+        }
+        if self.ctrl {
+            bits = bits | 2
+        }
+        if self.alt {
+            bits = bits | 4
+        }
+        if self.super_key {
+            bits = bits | 8
+        }
+        if self.caps_lock {
+            bits = bits | 16
+        }
+        if self.num_lock {
+            bits = bits | 32
+        }
+        bits
+    }
+
+    fn from_bits(bits: u32): Modifiers {
+        Modifiers {
+            shift: (bits & 1) != 0,
+            ctrl: (bits & 2) != 0,
+            alt: (bits & 4) != 0,
+            super_key: (bits & 8) != 0,
+            caps_lock: (bits & 16) != 0,
+            num_lock: (bits & 32) != 0,
+        }
+    }
+}
+
+/// Press or release state for keyboard keys and mouse buttons.
+enum KeyState : Copy, Clone, Eq, Debug {
+    Pressed,
+    Released,
+}
+
+/// Keyboard key press or release event.
+struct KeyEvent : Clone, Eq, Debug {
+    code: KeyCode,
+    state: KeyState,
+    repeat: bool,
+    modifiers: Modifiers,
+    text: Option<String>,
+}
+
+KeyEvent {
+    fn pressed(code: KeyCode, modifiers: Modifiers): KeyEvent {
+        KeyEvent {
+            code: code,
+            state: KeyState.Pressed,
+            repeat: false,
+            modifiers: modifiers,
+            text: Option.None,
+        }
+    }
+
+    fn released(code: KeyCode, modifiers: Modifiers): KeyEvent {
+        KeyEvent {
+            code: code,
+            state: KeyState.Released,
+            repeat: false,
+            modifiers: modifiers,
+            text: Option.None,
+        }
+    }
+
+    fn with_text(self, text: str): KeyEvent {
+        let mut ev = self
+        ev.text = Option.Some(text.to_string())
+        ev
+    }
+
+    fn with_repeat(self, repeat: bool): KeyEvent {
+        let mut ev = self
+        ev.repeat = repeat
+        ev
+    }
+}
+
+/// Input Method Editor (IME) composition event.
+enum ImeEvent : Clone, Eq, Debug {
+    Enabled,
+    Preedit {
+        text: String,
+        cursor_start: Option<u64>,
+        cursor_end: Option<u64>,
+    },
+    Commit(String),
+    Disabled,
+}
+
+/// Mouse button identifier.
+enum MouseButton : Copy, Clone, Eq, Hash, Debug {
+    Left,
+    Right,
+    Middle,
+    Back,
+    Forward,
+    Other(u16),
+}
+
+/// Mouse wheel / trackpad scroll delta.
+enum ScrollDelta : Copy, Clone, Eq, Debug {
+    LineDelta {
+        x: f64,
+        y: f64,
+    },
+    PixelDelta {
+        x: f64,
+        y: f64,
+    },
+}
+
+/// Lifecycle phase of a touch contact point.
+enum TouchPhase : Copy, Clone, Eq, Debug {
+    Started,
+    Moved,
+    Ended,
+    Cancelled,
+}
+
+/// Touch input event for a single contact point.
+struct TouchEvent : Copy, Clone, Eq, Debug {
+    id: u64,
+    phase: TouchPhase,
+    position: PhysicalPosition,
+    force: Option<f64>,
+}
+
+/// Unique identifier for a connected gamepad.
+struct GamepadId : Copy, Clone, Eq, Hash, Debug {
+    raw: u32,
+}
+
+GamepadId {
+    fn new(raw: u32): GamepadId {
+        GamepadId { raw: raw }
+    }
+}
+
+/// Standard gamepad button mapping.
+enum GamepadButton : Copy, Clone, Eq, Hash, Debug {
+    South,
+    East,
+    West,
+    North,
+    LeftBumper,
+    RightBumper,
+    LeftTrigger,
+    RightTrigger,
+    Select,
+    Start,
+    Mode,
+    LeftThumb,
+    RightThumb,
+    DPadUp,
+    DPadDown,
+    DPadLeft,
+    DPadRight,
+    Unknown(u16),
+}
+
+/// Standard gamepad analog axis.
+enum GamepadAxis : Copy, Clone, Eq, Hash, Debug {
+    LeftStickX,
+    LeftStickY,
+    RightStickX,
+    RightStickY,
+    LeftTrigger,
+    RightTrigger,
+    Unknown(u16),
+}
+
+/// Gamepad connection and input events.
+enum GamepadEvent : Clone, Eq, Debug {
+    Connected {
+        id: GamepadId,
+        name: String,
+    },
+    Disconnected(GamepadId),
+    ButtonChanged {
+        id: GamepadId,
+        button: GamepadButton,
+        pressed: bool,
+        value: f64,
+    },
+    AxisChanged {
+        id: GamepadId,
+        axis: GamepadAxis,
+        value: f64,
+    },
+}
+
+/// File drag-and-drop events.
+enum DragDropEvent : Clone, Eq, Debug {
+    Hovered(List<String>),
+    Dropped(List<String>),
+    Cancelled,
+}
+
+/// All events delivered by a window or event loop.
+enum WindowEvent : Clone, Eq, Debug {
+    Resized(PhysicalSize),
+    Moved(PhysicalPosition),
+    CloseRequested,
+    Destroyed,
+    Focused(bool),
+    ScaleFactorChanged {
+        scale_factor: f64,
+        new_inner_size: PhysicalSize,
+    },
+    RedrawRequested,
+    Keyboard(KeyEvent),
+    TextInput(String),
+    Ime(ImeEvent),
+    CursorMoved {
+        position: PhysicalPosition,
+    },
+    CursorEntered,
+    CursorLeft,
+    MouseInput {
+        button: MouseButton,
+        state: KeyState,
+        modifiers: Modifiers,
+    },
+    MouseWheel {
+        delta: ScrollDelta,
+        modifiers: Modifiers,
+    },
+    Touch(TouchEvent),
+    Gamepad(GamepadEvent),
+    DragDrop(DragDropEvent),
+}

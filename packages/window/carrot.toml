@@ -1,0 +1,7 @@
+[package]
+name = "window"
+version = "0.1.0"
+edition = "2027"
+
+[target.'cfg(windows)'.link]
+libs = ["user32"]

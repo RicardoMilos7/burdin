@@ -114,6 +114,7 @@ Official packages today:
   contextual auto-escaping, and errors with the template name, line, and column (issue #546; `spec/template.md`,
   `packages/template/README.md`).
 - [`tui`](tui/README.md) — native terminal sessions, task-driven input, double-buffered rendering, layout, widgets, charts and headless tests (issue #270).
+- `window` — cross-platform windowing, DPI scaling, fullscreen, cursor control, keyboard/IME/mouse/touch/gamepad/drag-and-drop events, clipboard, and raw GPU surface handles with Win32, Cocoa, Wayland, X11, and headless backends (issue #623; `packages/window/README.md`, `spec/window.md`).
 - `watch` — cross-platform file and directory watching (`inotify` on Linux, `kqueue` on macOS,
   `ReadDirectoryChangesW` on Windows, and a polling fallback) with recursive watches, event debouncing, rename pairing,
   and `std.channel.Channel<Event>` delivery (issue #592; `packages/watch/README.md`).

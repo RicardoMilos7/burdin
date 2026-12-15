@@ -1,0 +1,113 @@
+use std.target.{Os, os}
+
+use backend_win32
+use types.{BackendKind, WindowError}
+
+// Cross-platform clipboard abstraction with an in-memory backend for headless testing.
+
+/// Content stored on the system or in-memory clipboard.
+enum ClipboardContent : Clone, Eq, Debug {
+    Empty,
+    Text(String),
+    Files(List<String>),
+}
+
+/// In-memory clipboard used by headless windows and unit tests.
+struct MemoryClipboard : Clone, Debug {
+    content: ClipboardContent,
+}
+
+MemoryClipboard {
+    fn new(): MemoryClipboard {
+        MemoryClipboard { content: ClipboardContent.Empty }
+    }
+
+    fn get_text(&self): Option<String> {
+        match self.content {
+            ClipboardContent.Text(s) => Option.Some(s.clone()),
+            _ => Option.None,
+        }
+    }
+
+    fn set_text(&mut self, text: str) {
+        self.content = ClipboardContent.Text(text.to_string())
+    }
+
+    fn get_files(&self): List<String> {
+        match self.content {
+            ClipboardContent.Files(files) => files.clone(),
+            _ => List<String>.new(),
+        }
+    }
+
+    fn set_files(&mut self, files: List<String>) {
+        self.content = ClipboardContent.Files(files)
+    }
+
+    fn clear(&mut self) {
+        self.content = ClipboardContent.Empty
+    }
+
+    fn content(&self): &ClipboardContent {
+        &self.content
+    }
+}
+
+/// Platform or headless clipboard handle.
+struct Clipboard {
+    backend: BackendKind,
+    memory: MemoryClipboard,
+}
+
+Clipboard {
+    fn new(backend: BackendKind): Clipboard {
+        Clipboard {
+            backend: backend,
+            memory: MemoryClipboard.new(),
+        }
+    }
+
+    fn headless(): Clipboard {
+        Clipboard.new(BackendKind.Headless)
+    }
+
+    fn get_text(&self): Result<Option<String>, WindowError> {
+        if self.backend == BackendKind.Headless {
+            return Result.Ok(self.memory.get_text())
+        }
+        if os == Os.Windows {
+            return backend_win32.clipboard_get_text()
+        }
+        Result.Ok(self.memory.get_text())
+    }
+
+    fn set_text(&mut self, text: str): Result<(), WindowError> {
+        self.memory.set_text(text)
+        if self.backend == BackendKind.Headless {
+            return Result.Ok(())
+        }
+        if os == Os.Windows {
+            return backend_win32.clipboard_set_text(text)
+        }
+        Result.Ok(())
+    }
+
+    fn get_files(&self): List<String> {
+        self.memory.get_files()
+    }
+
+    fn set_files(&mut self, files: List<String>) {
+        self.memory.set_files(files)
+    }
+
+    fn clear(&mut self): Result<(), WindowError> {
+        self.memory.clear()
+        if self.backend == BackendKind.Headless {
+            return Result.Ok(())
+        }
+        if os == Os.Windows {
+            return backend_win32.clipboard_clear()
+        }
+        Result.Ok(())
+    }
+}

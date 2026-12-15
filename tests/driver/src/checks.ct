@@ -77,6 +77,7 @@ use checks8.{
     check_tempfile,
     check_url,
     check_uuid,
+    check_window,
 }
 use checks9.{check_json, check_protobuf}
 use genatomic.gen_atomic_std
@@ -182,6 +183,9 @@ fn dispatch(name: str, args: &List<String>): i32 {
     }
     if name == "check_jwt" {
         return check_jwt(args)
+    }
+    if name == "check_window" {
+        return check_window(args)
     }
     if name == "check_protobuf" {
         return check_protobuf(args)
@@ -407,6 +411,7 @@ fn dispatch(name: str, args: &List<String>): i32 {
             "check_checksum                  checksum package: CRC, Adler-32, xxHash, FNV-1a, SipHash, wyhash (#560)",
         )
         println("check_jwt                       jwt package: JWS, JWE, JWK/JWKS, JWT claims, RFC 7520 vectors (#558)")
+        println("check_window                    window package: windows, input events, clipboard, raw handles (#623)")
         println("fuzz                            long lexer/parser fuzzing session (#288, #447)")
         return 0
     }

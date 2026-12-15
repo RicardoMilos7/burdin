@@ -1,0 +1,249 @@
+use std.target.{Os, os}
+
+use events.{KeyCode, KeyEvent, KeyState, Modifiers, MouseButton, WindowEvent}
+use types.{CursorIcon, PhysicalPosition, PhysicalSize, RawDisplayHandle, RawWindowHandle}
+
+// X11 backend: keysym translation, Xcursor names, and Xlib/XCB raw handle helpers.
+
+/// Translates an X11 keysym (`XK_*`) to a cross-platform `KeyCode`.
+fn x11_keysym_to_keycode(keysym: u32): KeyCode {
+    match keysym {
+        0x0061 => KeyCode.KeyA,
+        0x0041 => KeyCode.KeyA,
+        0x0062 => KeyCode.KeyB,
+        0x0042 => KeyCode.KeyB,
+        0x0063 => KeyCode.KeyC,
+        0x0043 => KeyCode.KeyC,
+        0x0064 => KeyCode.KeyD,
+        0x0044 => KeyCode.KeyD,
+        0x0065 => KeyCode.KeyE,
+        0x0045 => KeyCode.KeyE,
+        0x0066 => KeyCode.KeyF,
+        0x0046 => KeyCode.KeyF,
+        0x0067 => KeyCode.KeyG,
+        0x0047 => KeyCode.KeyG,
+        0x0068 => KeyCode.KeyH,
+        0x0048 => KeyCode.KeyH,
+        0x0069 => KeyCode.KeyI,
+        0x0049 => KeyCode.KeyI,
+        0x006A => KeyCode.KeyJ,
+        0x004A => KeyCode.KeyJ,
+        0x006B => KeyCode.KeyK,
+        0x004B => KeyCode.KeyK,
+        0x006C => KeyCode.KeyL,
+        0x004C => KeyCode.KeyL,
+        0x006D => KeyCode.KeyM,
+        0x004D => KeyCode.KeyM,
+        0x006E => KeyCode.KeyN,
+        0x004E => KeyCode.KeyN,
+        0x006F => KeyCode.KeyO,
+        0x004F => KeyCode.KeyO,
+        0x0070 => KeyCode.KeyP,
+        0x0050 => KeyCode.KeyP,
+        0x0071 => KeyCode.KeyQ,
+        0x0051 => KeyCode.KeyQ,
+        0x0072 => KeyCode.KeyR,
+        0x0052 => KeyCode.KeyR,
+        0x0073 => KeyCode.KeyS,
+        0x0053 => KeyCode.KeyS,
+        0x0074 => KeyCode.KeyT,
+        0x0054 => KeyCode.KeyT,
+        0x0075 => KeyCode.KeyU,
+        0x0055 => KeyCode.KeyU,
+        0x0076 => KeyCode.KeyV,
+        0x0056 => KeyCode.KeyV,
+        0x0077 => KeyCode.KeyW,
+        0x0057 => KeyCode.KeyW,
+        0x0078 => KeyCode.KeyX,
+        0x0058 => KeyCode.KeyX,
+        0x0079 => KeyCode.KeyY,
+        0x0059 => KeyCode.KeyY,
+        0x007A => KeyCode.KeyZ,
+        0x005A => KeyCode.KeyZ,
+        0x0030 => KeyCode.Digit0,
+        0x0031 => KeyCode.Digit1,
+        0x0032 => KeyCode.Digit2,
+        0x0033 => KeyCode.Digit3,
+        0x0034 => KeyCode.Digit4,
+        0x0035 => KeyCode.Digit5,
+        0x0036 => KeyCode.Digit6,
+        0x0037 => KeyCode.Digit7,
+        0x0038 => KeyCode.Digit8,
+        0x0039 => KeyCode.Digit9,
+        0xFFBE => KeyCode.F1,
+        0xFFBF => KeyCode.F2,
+        0xFFC0 => KeyCode.F3,
+        0xFFC1 => KeyCode.F4,
+        0xFFC2 => KeyCode.F5,
+        0xFFC3 => KeyCode.F6,
+        0xFFC4 => KeyCode.F7,
+        0xFFC5 => KeyCode.F8,
+        0xFFC6 => KeyCode.F9,
+        0xFFC7 => KeyCode.F10,
+        0xFFC8 => KeyCode.F11,
+        0xFFC9 => KeyCode.F12,
+        0xFF0D => KeyCode.Enter,
+        0xFF1B => KeyCode.Escape,
+        0xFF08 => KeyCode.Backspace,
+        0xFF09 => KeyCode.Tab,
+        0x0020 => KeyCode.Space,
+        0x002D => KeyCode.Minus,
+        0x003D => KeyCode.Equal,
+        0x005B => KeyCode.BracketLeft,
+        0x005D => KeyCode.BracketRight,
+        0x005C => KeyCode.Backslash,
+        0x003B => KeyCode.Semicolon,
+        0x0027 => KeyCode.Quote,
+        0x0060 => KeyCode.Backquote,
+        0x002C => KeyCode.Comma,
+        0x002E => KeyCode.Period,
+        0x002F => KeyCode.Slash,
+        0xFF52 => KeyCode.ArrowUp,
+        0xFF54 => KeyCode.ArrowDown,
+        0xFF51 => KeyCode.ArrowLeft,
+        0xFF53 => KeyCode.ArrowRight,
+        0xFF50 => KeyCode.Home,
+        0xFF57 => KeyCode.End,
+        0xFF55 => KeyCode.PageUp,
+        0xFF56 => KeyCode.PageDown,
+        0xFF63 => KeyCode.Insert,
+        0xFFFF => KeyCode.Delete,
+        0xFFE1 => KeyCode.ShiftLeft,
+        0xFFE2 => KeyCode.ShiftRight,
+        0xFFE3 => KeyCode.ControlLeft,
+        0xFFE4 => KeyCode.ControlRight,
+        0xFFE9 => KeyCode.AltLeft,
+        0xFFEA => KeyCode.AltRight,
+        0xFFEB => KeyCode.SuperLeft,
+        0xFFEC => KeyCode.SuperRight,
+        0xFFE5 => KeyCode.CapsLock,
+        0xFF7F => KeyCode.NumLock,
+        0xFF14 => KeyCode.ScrollLock,
+        0xFF61 => KeyCode.PrintScreen,
+        0xFF13 => KeyCode.Pause,
+        _ => KeyCode.Unknown(keysym),
+    }
+}
+
+/// Maps a `CursorIcon` to a standard Xcursor theme name.
+fn x11_cursor_name(icon: CursorIcon): str {
+    match icon {
+        CursorIcon.Default => "default",
+        CursorIcon.Pointer => "pointer",
+        CursorIcon.Text => "text",
+        CursorIcon.Crosshair => "crosshair",
+        CursorIcon.Move => "move",
+        CursorIcon.NotAllowed => "not-allowed",
+        CursorIcon.Wait => "wait",
+        CursorIcon.Progress => "progress",
+        CursorIcon.Grab => "grab",
+        CursorIcon.Grabbing => "grabbing",
+        CursorIcon.ResizeN => "n-resize",
+        CursorIcon.ResizeS => "s-resize",
+        CursorIcon.ResizeE => "e-resize",
+        CursorIcon.ResizeW => "w-resize",
+        CursorIcon.ResizeNE => "ne-resize",
+        CursorIcon.ResizeNW => "nw-resize",
+        CursorIcon.ResizeSE => "se-resize",
+        CursorIcon.ResizeSW => "sw-resize",
+        CursorIcon.ResizeNS => "ns-resize",
+        CursorIcon.ResizeEW => "ew-resize",
+        CursorIcon.ZoomIn => "zoom-in",
+        CursorIcon.ZoomOut => "zoom-out",
+    }
+}
+
+/// Builds a `RawWindowHandle.Xlib` from Xlib display, window, and visual IDs.
+fn raw_xlib_handle(display: u64, window: u64, visual_id: u64): RawWindowHandle {
+    RawWindowHandle.Xlib {
+        display: display,
+        window: window,
+        visual_id: visual_id,
+    }
+}
+
+/// Builds a `RawDisplayHandle.Xlib`.
+fn raw_xlib_display(display: u64, screen: i32): RawDisplayHandle {
+    RawDisplayHandle.Xlib {
+        display: display,
+        screen: screen,
+    }
+}
+
+/// Decodes an X11 `XEvent` type and payload fields into a `WindowEvent`.
+fn x11_event_to_window_event(event_type: i32, a: i32, b: i32, state: u32): Option<WindowEvent> {
+    let mods = Modifiers {
+        shift: (state & 1) != 0,
+        caps_lock: (state & 2) != 0,
+        ctrl: (state & 4) != 0,
+        alt: (state & 8) != 0,
+        num_lock: (state & 16) != 0,
+        super_key: (state & 64) != 0,
+    }
+    match event_type {
+        2 => Option.Some(WindowEvent.Keyboard(KeyEvent.pressed(x11_keysym_to_keycode(a as u32), mods))),
+        3 => Option.Some(WindowEvent.Keyboard(KeyEvent.released(x11_keysym_to_keycode(a as u32), mods))),
+        4 => {
+            let btn = match a {
+                1 => MouseButton.Left,
+                2 => MouseButton.Middle,
+                3 => MouseButton.Right,
+                8 => MouseButton.Back,
+                9 => MouseButton.Forward,
+                _ => MouseButton.Other(a as u16),
+            }
+            Option.Some(WindowEvent.MouseInput {
+                button: btn,
+                state: KeyState.Pressed,
+                modifiers: mods,
+            })
+        }
+        5 => {
+            let btn = match a {
+                1 => MouseButton.Left,
+                2 => MouseButton.Middle,
+                3 => MouseButton.Right,
+                8 => MouseButton.Back,
+                9 => MouseButton.Forward,
+                _ => MouseButton.Other(a as u16),
+            }
+            Option.Some(WindowEvent.MouseInput {
+                button: btn,
+                state: KeyState.Released,
+                modifiers: mods,
+            })
+        }
+        6 => Option.Some(WindowEvent.CursorMoved {
+            position: PhysicalPosition.new(a, b),
+        }),
+        7 => Option.Some(WindowEvent.CursorEntered),
+        8 => Option.Some(WindowEvent.CursorLeft),
+        9 => Option.Some(WindowEvent.Focused(true)),
+        10 => Option.Some(WindowEvent.Focused(false)),
+        12 => Option.Some(WindowEvent.RedrawRequested),
+        22 => Option.Some(WindowEvent.Resized(PhysicalSize.new(a as u32, b as u32))),
+        33 => Option.Some(WindowEvent.CloseRequested),
+        _ => Option.None,
+    }
+}
+
+extern "C" {
+    fn dlopen(filename: CPtr<u8>, flags: i32): CPtr<u8>
+    fn dlclose(handle: CPtr<u8>): i32
+}
+
+/// Returns `true` if `libX11.so.6` can be loaded at runtime on Linux.
+fn is_x11_available(): bool {
+    if os != Os.Linux {
+        return false
+    }
+    let bytes = "libX11.so.6\0".as_bytes()
+    unsafe {
+        let handle = dlopen((&bytes[0]) as CPtr<u8>, 1)
+        if handle == (0 as CPtr<u8>) {
+            return false
+        }
+        dlclose(handle)
+        true
+    }
+}
