@@ -123,7 +123,6 @@ pub(crate) fn record(
     let path = plan.relink_path();
     let _ = std::fs::remove_file(&path);
     let (Some(libraries), Some(archives)) = (libraries, archives) else { return };
-    let Some(precompiled) = &program.precompiled else { return };
     // `std` is the first library, and it only changes with the compiler.
     if archives.layers.len() < 2
         || program.main.is_none()
@@ -133,7 +132,6 @@ pub(crate) fn record(
     }
     let bodies = emitted.compiled.iter().copied().chain(program.evaluated.iter().map(|f| f.0));
     let copied = libraries.checked.private_bodies(program, bodies, libraries.parsed);
-    let own = emitted.compiled.iter().filter(|&&i| precompiled.owner(i).is_none());
     let mut objects = Vec::new();
     for (index, object) in emitted.objects.iter().enumerate() {
         let Ok(bytes) = std::fs::read(object) else { return };
@@ -149,7 +147,7 @@ pub(crate) fn record(
         copied: (archives.layers.iter().filter(|l| copied.contains(&l.package)))
             .map(|l| (l.package.clone(), l.content.clone()))
             .collect(),
-        defines: own.map(|&i| program.functions[i].name.clone()).collect(),
+        defines: own_functions(program, emitted),
         needs: emitted.library_needs.clone(),
         runs_tasks: emitted.runs_tasks,
         objects,
@@ -157,6 +155,12 @@ pub(crate) fn record(
     let _ = carrot_query::library::store(&path, |staged| {
         std::fs::write(staged, record.render()).map_err(|e| e.to_string())
     });
+}
+
+/// The functions the objects of `emitted` define under names another object could use.
+pub(crate) fn own_functions(program: &carrot_tir::Program, emitted: &carrot_codegen::Emitted) -> Vec<String> {
+    let owned = |i: usize| program.precompiled.as_ref().is_some_and(|p| p.owner(i).is_some());
+    emitted.compiled.iter().filter(|&&i| !owned(i)).map(|&i| program.functions[i].name.clone()).collect()
 }
 
 /// The name of the copy of object `index` that the record at `path` keeps.
@@ -305,11 +309,12 @@ fn link_again(
         }
         return None;
     }
+    let version_script = crate::write_version_script(&dir.path, &archives, &record.defines, &record.needs).ok()?;
     objects.extend(archives.paths);
     let staged = plan.staging().ok()?;
     let libs: Vec<String> = options.link_libs.iter().chain(rust_libs).cloned().collect();
     let started = std::time::Instant::now();
-    let link_options = LinkOptions { drop_unused: true, ..LinkOptions::program(options) };
+    let link_options = LinkOptions { drop_unused: true, version_script, ..LinkOptions::program(options) };
     if let Err(message) = crate::link(&objects, &staged, &libs, &link_options) {
         if options.verbose {
             eprintln!("phase link: the last build's objects do not link again: {message}");
@@ -359,6 +364,7 @@ mod tests {
             layers: vec![layer("std", "s"), layer("dep", "content")],
             runs_tasks: false,
             embedded: Vec::new(),
+            uses: Vec::new(),
         }
     }
 

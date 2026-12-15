@@ -215,6 +215,11 @@ behind a test of `target.os`, as `std`'s do; the code after the test is removed 
 that compiles the libraries' functions itself emits only those the program reaches: the vtables and allocators the
 libraries use for themselves are not roots.
 
+A Linux program exports its Carrot functions, so a panic backtrace without `-g` can name them, and a linker keeps every
+function that is exported. The manifest of an archive therefore lists what each of its functions uses, and the link gets
+a version script that exports the functions of the program and the library functions they reach, and no others. Tests:
+`carrot_test_driver check_build_flags`, which bounds the size of a stripped program.
+
 **CL16. An edit inside a private body only links again.** An edit that changes a dependency's implementation hash and not
 its interface hash (CL6) compiles that package, and nothing that uses it: the archives of the libraries after it are
 keyed by its interface, and the program's objects still fit. A build of a package that links archives records its objects

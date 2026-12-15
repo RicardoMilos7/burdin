@@ -6,7 +6,7 @@ use carrot_codegen::LibraryCode;
 use carrot_diag::{FileId, SourceMap};
 use carrot_query::{Layer, library};
 use carrot_sha256::Sha256;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 /// The checked libraries of one front-end run.
@@ -26,6 +26,40 @@ pub(crate) struct Archives {
     pub(crate) runs_tasks: bool,
     /// The files the libraries embed.
     pub(crate) embedded: Vec<String>,
+    /// Per archive, the functions it defines followed by those of earlier ones it uses, and what each of the first
+    /// uses ([`Manifest::uses`]).
+    pub(crate) uses: Vec<(Vec<String>, Vec<Vec<usize>>)>,
+}
+
+impl Archives {
+    /// The linker version script of a program whose objects define `defines` and use the library functions `needs`.
+    /// `-rdynamic` exports every function of every archive member the link takes, and the linker keeps what is
+    /// exported; with the script it exports the Carrot functions the program reaches, as in a build from source, so
+    /// a panic backtrace can name them.
+    pub(crate) fn version_script(&self, defines: &[String], needs: &[String]) -> String {
+        let mut places: HashMap<&str, (usize, usize)> = HashMap::new();
+        for (archive, (names, uses)) in self.uses.iter().enumerate() {
+            places.extend(names.iter().zip(uses).enumerate().map(|(i, (name, _))| (name.as_str(), (archive, i))));
+        }
+        let mut reached: BTreeSet<&str> = defines.iter().chain(needs).map(String::as_str).collect();
+        let mut pending: Vec<&str> = needs.iter().map(String::as_str).collect();
+        while let Some(name) = pending.pop() {
+            let Some(&(archive, i)) = places.get(name) else { continue };
+            let (names, uses) = &self.uses[archive];
+            pending.extend(
+                uses[i]
+                    .iter()
+                    .filter_map(|&to| names.get(to))
+                    .filter(|name| reached.insert(name.as_str()))
+                    .map(String::as_str),
+            );
+        }
+        // A name between quotes is not a pattern. One with a quote has no spelling there, and is left out.
+        let spelled = reached.iter().filter(|name| !name.contains(['"', '\\', '\n']));
+        let names: String = spelled.map(|name| format!("    \"carrot.{name}\";\n")).collect();
+        let global = if names.is_empty() { String::new() } else { format!("  global:\n{names}") };
+        format!("{{\n{global}  local:\n    carrot.*;\n}};\n")
+    }
 }
 
 /// What an archive holds and what it was made from besides its key, kept in a text file beside it.
@@ -34,6 +68,8 @@ struct Manifest {
     /// The library functions the archive defines, and those of earlier libraries it uses.
     defines: Vec<String>,
     needs: Vec<String>,
+    /// What each function of `defines` uses, as indices of `defines` followed by `needs`. Only on Linux.
+    uses: Vec<Vec<usize>>,
     /// Each file an `embed` of the library read, and the hash of its contents.
     embedded: Vec<(String, String)>,
     /// The earlier libraries whose private bodies are in the archive, and the hash of their content: compile-time
@@ -51,6 +87,10 @@ impl Manifest {
         };
         text.extend(self.defines.iter().map(|name| format!("+{name}\n")));
         text.extend(self.needs.iter().map(|name| format!("-{name}\n")));
+        for uses in &self.uses {
+            let places: Vec<String> = uses.iter().map(usize::to_string).collect();
+            text.push_str(&format!(">{}\n", places.join(" ")));
+        }
         text.push_str(&pairs('e', &self.embedded));
         text.push_str(&pairs('c', &self.copied));
         if self.runs_tasks {
@@ -71,6 +111,7 @@ impl Manifest {
             match line.as_bytes()[0] {
                 b'+' => manifest.defines.push(rest.to_string()),
                 b'-' => manifest.needs.push(rest.to_string()),
+                b'>' => manifest.uses.push(rest.split_whitespace().map(str::parse).collect::<Result<_, _>>().ok()?),
                 b'e' => manifest.embedded.push(pair()?),
                 b'c' => manifest.copied.push(pair()?),
                 _ => return None,
@@ -161,6 +202,7 @@ impl Libraries<'_> {
             layers: Vec::new(),
             runs_tasks: false,
             embedded: Vec::new(),
+            uses: Vec::new(),
         };
         for index in 0..count.min(layers.len()) {
             let Some(stored) = self.archive(&layers[..=index], checking, &made.functions, sources, opts, verbose)
@@ -168,9 +210,11 @@ impl Libraries<'_> {
                 break;
             };
             made.paths.insert(0, stored.path);
-            made.functions.extend(stored.manifest.defines);
+            made.functions.extend(stored.manifest.defines.iter().cloned());
             made.runs_tasks |= index > 0 && stored.manifest.runs_tasks;
             made.embedded.extend(stored.manifest.embedded.into_iter().map(|(path, _)| path));
+            let names = stored.manifest.defines.into_iter().chain(stored.manifest.needs).collect();
+            made.uses.push((names, stored.manifest.uses));
         }
         layers.truncate(made.paths.len());
         made.layers = layers;
@@ -265,6 +309,7 @@ impl Libraries<'_> {
             let manifest = Manifest {
                 defines: emitted.library_functions,
                 needs: emitted.library_needs,
+                uses: emitted.library_uses,
                 embedded: embedded.filter_map(|p| Some((p.clone(), library::content_hash(p)?))).collect(),
                 copied: (before.iter().filter(|l| copied.contains(&l.package)))
                     .map(|l| (l.package.clone(), l.content.clone()))
@@ -305,6 +350,7 @@ mod tests {
         let manifest = Manifest {
             defines: vec!["app.f".to_string(), "std.vec.List<(i32, str)>.push".to_string()],
             needs: vec!["std.vec.grow".to_string()],
+            uses: vec![vec![1, 2], Vec::new()],
             embedded: Vec::new(),
             copied: vec![pair("geometry", "abc")],
             runs_tasks: true,
@@ -320,5 +366,28 @@ mod tests {
         assert!(!manifest.fits(&before, &HashSet::new()), "a function it uses is gone");
         assert!(!manifest.fits(&[layer("geometry", "other")], &defined), "a body it holds a copy of changed");
         assert!(!with_input.fits(&before, &defined), "a file it embeds changed");
+    }
+
+    #[test]
+    fn a_program_exports_its_functions_and_what_it_reaches_in_the_archives() {
+        let names = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let archives = Archives {
+            paths: Vec::new(),
+            functions: HashSet::new(),
+            layers: Vec::new(),
+            runs_tasks: false,
+            embedded: Vec::new(),
+            uses: vec![
+                (names(&["std.a", "std.b", "std.unused", "std.c"]), vec![vec![1], vec![0], vec![3], Vec::new()]),
+                (names(&["dep.f", "dep.g", "std.b"]), vec![vec![2], vec![0]]),
+            ],
+        };
+        let script = archives.version_script(&names(&["main"]), &names(&["dep.f", "gone"]));
+        let expected = ["main", "dep.f", "gone", "std.a", "std.b"];
+        for name in expected {
+            assert!(script.contains(&format!("\"carrot.{name}\";")), "{name} is not in {script}");
+        }
+        assert_eq!(script.matches('"').count(), expected.len() * 2, "{script}");
+        assert!(script.contains("local:\n    carrot.*;"), "{script}");
     }
 }

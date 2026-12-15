@@ -2541,16 +2541,19 @@ pub(crate) fn archive(objects: &[PathBuf], output: &Path) -> Result<(), String> 
         args.push(output.into());
         PathBuf::from("ar")
     };
+    // Apple's `ar` writes the time into the archive unless this is set. GNU's and LLVM's leave it out themselves.
+    let mut command = Command::new(&tool);
+    command.env("ZERO_AR_DATE", "1");
     // `lib` writes each object's path as it was given, so it gets the plain names, from the directory they are in.
     let dir = objects.first().and_then(|object| object.parent());
     match dir.filter(|dir| cfg!(windows) && output.is_absolute() && objects.iter().all(|o| o.parent() == Some(dir))) {
         Some(dir) => {
             args.extend(objects.iter().filter_map(|object| object.file_name().map(OsString::from)));
-            run_tool_in(Command::new(&tool).current_dir(dir), &args)
+            run_tool_in(command.current_dir(dir), &args)
         }
         None => {
             args.extend(objects.iter().map(OsString::from));
-            run_tool(&tool, &args)
+            run_tool_in(&mut command, &args)
         }
     }
 }
@@ -2700,6 +2703,13 @@ fn emit_program_cached(
     if let Some(plan) = relink {
         relink::record(plan, program, &emitted, libraries, archives.as_ref());
     }
+    let version_script = match &archives {
+        Some(archives) if product == Product::Program => {
+            let own = relink::own_functions(program, &emitted);
+            write_version_script(&dir.path, archives, &own, &emitted.library_needs).map_err(fail)?
+        }
+        _ => None,
+    };
     let objects = emitted.objects;
     if options.verbose {
         eprintln!("phase codegen: {}", format_ms(cg_elapsed));
@@ -2742,6 +2752,7 @@ fn emit_program_cached(
         export_dynamic: program_options.export_dynamic && product == Product::Program,
         shared: product == Product::Library(library::Kind::Shared),
         drop_unused: opts.library_code == carrot_codegen::LibraryCode::Link,
+        version_script,
         ..program_options
     };
     let libs: Vec<String> = options.link_libs.iter().chain(rust_libs).cloned().collect();
@@ -3115,6 +3126,8 @@ struct LinkOptions {
     /// Leave out the functions nothing reaches: the libraries' archive gives each one a section (`spec/ctlib.md`,
     /// CL15). MSVC's linker does it by default.
     drop_unused: bool,
+    /// Which functions `export_dynamic` exports, when the program links library archives.
+    version_script: Option<PathBuf>,
 }
 
 impl LinkOptions {
@@ -3129,8 +3142,26 @@ impl LinkOptions {
             sanitize: options.sanitize,
             shared: false,
             drop_unused: false,
+            version_script: None,
         }
     }
+}
+
+/// Writes the version script of a program that links `archives` into `dir` ([`library_code::Archives::version_script`]).
+/// Only Linux programs export their symbols.
+fn write_version_script(
+    dir: &Path,
+    archives: &library_code::Archives,
+    defines: &[String],
+    needs: &[String],
+) -> Result<Option<PathBuf>, String> {
+    if !platform::linux() {
+        return Ok(None);
+    }
+    let path = dir.join("program.version");
+    std::fs::write(&path, archives.version_script(defines, needs))
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(Some(path))
 }
 
 /// Links the object files (which define `main` and the runtime) with libc into the executable `output`.
@@ -3501,6 +3532,9 @@ fn unix_link_args(
     }
     if opts.export_dynamic {
         args.push("-rdynamic".into());
+    }
+    if let Some(script) = &opts.version_script {
+        args.extend(["-Xlinker".into(), "--version-script".into(), "-Xlinker".into(), script.into()]);
     }
     if opts.shared {
         args.push("-shared".into());

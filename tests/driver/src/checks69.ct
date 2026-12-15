@@ -66,6 +66,11 @@ fn run_job69(carrot: str, root: str, job: &Job69): Option<String> {
         if report69(&again) != with {
             return Option.None
         }
+        // The first run of a package with generated code makes it, and says what it skipped; later runs reuse it.
+        let source_again = run_command(carrot, &job.args, root, &from_source69(), "", 1800)
+        if report69(&source_again) == with {
+            return Option.None
+        }
     }
     Option.Some(format("{}: {}", job.label, first_difference69(with.as_str(), without.as_str())))
 }

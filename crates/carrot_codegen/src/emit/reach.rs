@@ -15,7 +15,7 @@
 use crate::LibraryCode;
 use crate::emit::Codegen;
 use carrot_tir as tir;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// What the program can reach: flags indexed like `program.functions` and `program.closures`.
 pub(super) struct Reach {
@@ -151,6 +151,45 @@ impl Codegen<'_, '_> {
             }
         }
         Reach { functions: reachable, closures: closures_reached, task_safepoint }
+    }
+
+    /// For each function of `names`, the others of `names` that it uses, as indices of `names`: directly, or through
+    /// functions and closures that have no name there.
+    pub(crate) fn uses_among(&self, names: &[String]) -> Vec<Vec<usize>> {
+        let program = self.program;
+        let places: HashMap<&str, usize> = names.iter().enumerate().map(|(i, name)| (name.as_str(), i)).collect();
+        let place = |id: tir::FuncId| places.get(program.functions[id.0].name.as_str()).copied();
+        let mut uses = vec![Vec::new(); names.len()];
+        for (i, f) in program.functions.made().filter(|(_, f)| f.body_checked) {
+            let Some(from) = place(tir::FuncId(i)) else { continue };
+            let (mut calls, mut closures, mut seen) = (Vec::new(), Vec::new(), HashSet::new());
+            let (mut entered, mut entered_closures) = (HashSet::from([i]), HashSet::new());
+            let mut found = BTreeSet::new();
+            refs_in(program, &f.locals, &f.body, &mut calls, &mut closures, &mut seen);
+            loop {
+                let body = if let Some(id) = calls.pop() {
+                    if let Some(to) = place(id) {
+                        found.insert(to);
+                        continue;
+                    }
+                    if !entered.insert(id.0) {
+                        continue;
+                    }
+                    &program.functions[id.0]
+                } else if let Some(c) = closures.pop() {
+                    if !entered_closures.insert(c) {
+                        continue;
+                    }
+                    &program.closures[c].func
+                } else {
+                    break;
+                };
+                refs_in(program, &body.locals, &body.body, &mut calls, &mut closures, &mut seen);
+            }
+            found.remove(&from);
+            uses[from] = found.into_iter().collect();
+        }
+        uses
     }
 }
 

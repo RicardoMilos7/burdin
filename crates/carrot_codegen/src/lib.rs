@@ -361,6 +361,9 @@ pub struct Emitted {
     pub library_functions: Vec<String>,
     /// The functions of other archives the objects use, by name.
     pub library_needs: Vec<String>,
+    /// For Linux, with [`LibraryCode::Build`]: what each of `library_functions` uses, as indices of that list
+    /// followed by `library_needs`. A program exports the functions it reaches, for panic backtraces.
+    pub library_uses: Vec<Vec<usize>>,
     /// The functions whose bodies the objects have code of, as indices of [`Program::functions`].
     pub compiled: Vec<usize>,
     /// Whether the program's bodies, its libraries' included, can start the scheduler of `std.task`.
@@ -436,6 +439,7 @@ pub fn emit_object_timed(
     let mut emitted = match opts.library_code {
         LibraryCode::Inline => Emitted::default(),
         _ => Emitted {
+            library_uses: Vec::new(),
             library_functions: cg.compiled_library_functions(),
             library_needs: cg.needed_library_functions(),
             compiled: cg.compiled_functions().to_vec(),
@@ -443,6 +447,13 @@ pub fn emit_object_timed(
             ..Default::default()
         },
     };
+    if matches!(opts.library_code, LibraryCode::Build { .. })
+        && carrot_tir::target::current().os == carrot_tir::target::Os::Linux
+    {
+        let names: Vec<String> = emitted.library_functions.iter().chain(&emitted.library_needs).cloned().collect();
+        emitted.library_uses = cg.uses_among(&names);
+        emitted.library_uses.truncate(emitted.library_functions.len());
+    }
     // Large arrays and structs move into memory before anything reads the module (issue #1156). Exported functions
     // keep their C signatures.
     let exported: std::collections::HashSet<String> =
@@ -467,10 +478,12 @@ pub fn emit_object_timed(
     // reaches goes before the backend spends time on it, in both profiles.
     // In the libraries' archive, code after a `return` another platform's branch folded to goes first: it can be all
     // that names a C function this platform does not have, which the linker would look for (`spec/ctlib.md`, CL15).
+    // Without optimization nothing else may change: `simplifycfg` turns branches into values that stay in the frame,
+    // and a recursive function then needs far more stack than the same one compiled with the program.
     let cleanup = match opts.library_code {
         // What an optimized object imports stays until the inliner has seen it.
         LibraryCode::Build { .. } if cg.import_library => "function(simplifycfg),globaldce",
-        LibraryCode::Build { .. } => "function(simplifycfg),elim-avail-extern,globaldce",
+        LibraryCode::Build { .. } => "function(unreachableblockelim),elim-avail-extern,globaldce",
         _ if cg.import_library => "globaldce",
         _ => "elim-avail-extern,globaldce",
     };
