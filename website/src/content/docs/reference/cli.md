@@ -16,6 +16,10 @@ order.
 
 ## Building and running
 
+On Windows, if antivirus software blocks or removes an executable during a cache check or publication
+(Windows error 225 or 226), Carrot stops with exit code 2 and reports the affected path. Check Windows
+Security’s Protection history for the detection details.
+
 | Command | What it does |
 | --- | --- |
 | `build` | Compile a file or package into an executable. `-o` names the output, `--release` selects the release profile. |

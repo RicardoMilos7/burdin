@@ -2103,6 +2103,7 @@ pub(crate) fn compile_bin(
     // Pre-front-end freshness check (`spec/target.md`, TG4; issue #1122): if every input recorded in the fingerprint
     // still matches on disk and the cached executable is intact, skip the front end, codegen, and link.
     if let Some(hit) = artifact::try_fast_hit_bin(target, options, bin) {
+        let hit = hit.map_err(|(path, error)| antivirus_error(&path, error))?;
         let out_path = match output {
             Some(path) => path.to_path_buf(),
             None => output_dir.join(&hit.stem).with_extension(platform::exe_extension()),
@@ -2317,7 +2318,8 @@ fn write_executable(
     else {
         return emit_program(program, sources, &loaded.stem, output, options, rust_libs, &package_flags);
     };
-    if plan.is_fresh() {
+    let blocked = |error| antivirus_error(&plan.exe, error);
+    if plan.is_fresh().map_err(blocked)? {
         if options.verbose {
             eprintln!("phase cache: the executable is up to date, so codegen and link are skipped");
         }
@@ -2346,13 +2348,24 @@ fn write_executable(
         let _ = std::fs::remove_file(&staged);
         return Err(code);
     }
-    if plan.publish(&staged).is_ok() {
+    if artifact::cache_result(plan.publish(&staged))
+        .map_err(|error| {
+            let _ = std::fs::remove_file(&staged);
+            blocked(error)
+        })?
+        .is_some()
+    {
         return copy_executable(&plan.exe, output);
     }
     // A cache that cannot be written is not a failed build: the staged program is the output.
     let result = copy_executable(&staged, output);
     let _ = std::fs::remove_file(&staged);
     result
+}
+
+fn antivirus_error(path: &Path, error: std::io::Error) -> ExitCode {
+    eprintln!("error: Windows antivirus blocked or removed {}: {error}", path.display());
+    ExitCode::from(2)
 }
 
 /// What a build links: a program, or a library of one kind (`spec/library.md`, LB3).
