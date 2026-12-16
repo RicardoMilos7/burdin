@@ -1,0 +1,118 @@
+use std.env
+use std.process
+use std.time.Duration
+use console.{
+    Alignment,
+    Color,
+    ColorChoice,
+    MultiProgress,
+    ProgressBar,
+    Spinner,
+    Style,
+    Table,
+    color_enabled,
+    confirm,
+    input,
+    input_with_default,
+    multi_select,
+    password,
+    select,
+    terminal_size,
+    truncate,
+    width,
+}
+
+fn selfcheck() {
+    assert_eq(width("hello"), 5)
+    assert_eq(width("界"), 2)
+    assert_eq(width("e\u{301}"), 1)
+    assert_eq(width("🇯🇵"), 2)
+    assert_eq(truncate("a界b", 3).as_str(), "a界")
+
+    let esc = (27 as u32).to_char().unwrap()
+    let styled = Style.new().bold().fg(Color.Red).bg(Color.Blue).render("x")
+    assert_eq(styled.as_str(), format("{esc}[1;31;44mx{esc}[0m").as_str())
+    assert(Style.new().fg(Color.Rgb(1, 2, 3)).render("x").contains("38;2;1;2;3m"))
+    env.set("NO_COLOR", "1").unwrap()
+    assert(!color_enabled(ColorChoice.Auto))
+    env.set("CLICOLOR_FORCE", "1").unwrap()
+    assert(color_enabled(ColorChoice.Auto))
+    let _ = env.remove("NO_COLOR")
+    let _ = env.remove("CLICOLOR_FORCE")
+
+    let size = terminal_size()
+    assert(size.width > 0)
+    assert(size.height > 0)
+
+    let mut table = Table.new()
+    table.header(List<String>.from(["Name".to_string(), "Count".to_string()]))
+    table.row(List<String>.from(["wide界".to_string(), "12".to_string()]))
+    table.row(List<String>.from(["a".to_string(), "3".to_string()]))
+    table.align(1, Alignment.Right)
+    let grid = table.render()
+    assert_eq(grid.lines().count(), 6)
+    assert(grid.contains("│ wide界 │    12 │"))
+    assert(grid.contains("│ a      │     3 │"))
+
+    let bar = ProgressBar.new(10, "Downloading")
+    bar.set_width(10)
+    bar.set_position(5)
+    assert_eq(bar.render().as_str(), "Downloading [█████░░░░░]  50% 5/10")
+    let spinner = Spinner.new("Loading")
+    let first = spinner.render()
+    spinner.tick()
+    assert(spinner.render() != first)
+
+    let multi = MultiProgress.new()
+    multi.add(ProgressBar.new(2, "one"))
+    multi.add(ProgressBar.new(4, "two"))
+    assert_eq(multi.render().lines().count(), 2)
+
+    // Start and stop a background redraw task to exercise the task path.
+    let live = ProgressBar.new(4, "live")
+    live.set_width(4)
+    let mut task = live.start(Duration.from_millis(1))
+    live.set_position(2)
+    task.stop()
+
+    println("cases=12 failures=0")
+    println("tasks=stopped")
+}
+
+fn prompts() {
+    let name = input("name").unwrap()
+    let host = input_with_default("host", "localhost").unwrap()
+    let ok = confirm("continue", false).unwrap()
+    let colors = List<String>.from(["red".to_string(), "green".to_string(), "blue".to_string()])
+    let pick = select("Color", &colors).unwrap()
+    let toppings = List<String>.from(["cheese".to_string(), "basil".to_string(), "olives".to_string()])
+    let picks = multi_select("Toppings", &toppings).unwrap()
+    let secret = password("password").unwrap()
+    println("name={name}")
+    println("host={host}")
+    println("ok={ok}")
+    println("pick={}", colors[pick])
+    let mut labels = List<String>.new()
+    for index in picks {
+        labels.push(toppings[index].clone())
+    }
+    let mut joined = String.new()
+    for i in 0..labels.len() {
+        if i > 0 {
+            joined.push('|')
+        }
+        joined.push_str(labels[i].as_str())
+    }
+    println("picks={joined}")
+    println("password={secret}")
+}
+
+fn main() {
+    let args = env.args()
+    let mode = if args.len() > 1 { args[1].as_str() } else { "selfcheck" }
+    if mode == "prompts" {
+        prompts()
+    } else {
+        selfcheck()
+    }
+}

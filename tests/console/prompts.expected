@@ -1,0 +1,15 @@
+name: host [localhost]: continue [y/N] Color
+  1. red
+  2. green
+  3. blue
+> Toppings
+  1. cheese
+  2. basil
+  3. olives
+> password: 
+name=Ada
+host=localhost
+ok=true
+pick=green
+picks=cheese|olives
+password=secret

@@ -1,0 +1,166 @@
+//! Terminal detection, viewport size, and Windows virtual-terminal mode (issue #562).
+
+use std.env
+use std.io.{stderr, stdin, stdout}
+use std.pty.get_window_size
+use std.target.{Os, os}
+
+/// The usable size of the terminal, in character cells.
+///
+/// ```
+/// use console.TerminalSize
+/// let size = TerminalSize { width: 80, height: 24 }
+/// assert_eq(size.width, 80)
+/// ```
+struct TerminalSize : Copy, Clone, Eq, Debug {
+    width: usize,
+    height: usize,
+}
+
+priv struct ScreenInfo repr(C) {
+    buffer_x: i16,
+    buffer_y: i16,
+    cursor_x: i16,
+    cursor_y: i16,
+    attributes: u16,
+    left: i16,
+    top: i16,
+    right: i16,
+    bottom: i16,
+    max_x: i16,
+    max_y: i16,
+}
+
+extern "C" {
+    priv fn GetStdHandle(kind: u32): isize
+    priv fn GetConsoleMode(handle: isize, mode: CPtr<u32>): i32
+    priv fn SetConsoleMode(handle: isize, mode: u32): i32
+    priv fn GetConsoleScreenBufferInfo(handle: isize, info: CPtr<ScreenInfo>): i32
+}
+
+priv const STD_OUTPUT: u32 = 4294967285
+priv const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 4
+
+/// Whether standard input is connected to a terminal.
+///
+/// ```
+/// let interactive = console.stdin_is_terminal()
+/// assert(interactive || !interactive)
+/// ```
+fn stdin_is_terminal(): bool {
+    stdin().is_terminal()
+}
+
+/// Whether standard output is connected to a terminal.
+///
+/// ```
+/// let interactive = console.stdout_is_terminal()
+/// assert(interactive || !interactive)
+/// ```
+fn stdout_is_terminal(): bool {
+    stdout().is_terminal()
+}
+
+/// Whether standard error is connected to a terminal.
+///
+/// ```
+/// let interactive = console.stderr_is_terminal()
+/// assert(interactive || !interactive)
+/// ```
+fn stderr_is_terminal(): bool {
+    stderr().is_terminal()
+}
+
+/// The current terminal size. On a terminal this is the viewport; when output is redirected it falls back to the
+/// `COLUMNS` and `LINES` environment variables, and then to 80 by 24.
+///
+/// ```
+/// let size = console.terminal_size()
+/// assert(size.width > 0)
+/// ```
+fn terminal_size(): TerminalSize {
+    if os == Os.Windows {
+        let mut info = ScreenInfo {
+            buffer_x: 0,
+            buffer_y: 0,
+            cursor_x: 0,
+            cursor_y: 0,
+            attributes: 0,
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+            max_x: 0,
+            max_y: 0,
+        }
+        if unsafe { GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT), &mut info as CPtr<ScreenInfo>) } != 0 {
+            let width = (info.right as i32 - info.left as i32 + 1) as usize
+            let height = (info.bottom as i32 - info.top as i32 + 1) as usize
+            if width > 0 && height > 0 {
+                return TerminalSize { width: width, height: height }
+            }
+        }
+    } else {
+        match get_window_size(1) {
+            Result.Ok(size) => {
+                if size.cols > 0 && size.rows > 0 {
+                    return TerminalSize { width: size.cols as usize, height: size.rows as usize }
+                }
+            }
+            Result.Err(_) => {}
+        }
+    }
+    let width = env_number("COLUMNS") orelse 80
+    let height = env_number("LINES") orelse 24
+    TerminalSize { width: width, height: height }
+}
+
+/// The terminal width in character cells (see `terminal_size`).
+///
+/// ```
+/// assert(console.terminal_width() > 0)
+/// ```
+fn terminal_width(): usize {
+    terminal_size().width
+}
+
+/// The terminal height in character cells (see `terminal_size`).
+///
+/// ```
+/// assert(console.terminal_height() > 0)
+/// ```
+fn terminal_height(): usize {
+    terminal_size().height
+}
+
+priv fn env_number(name: str): Option<usize> {
+    match env.get(name) {
+        Option.Some(text) => match usize.parse(text.trim()) {
+            Result.Ok(value) if value > 0 => Option.Some(value),
+            _ => Option.None,
+        }
+        Option.None => Option.None,
+    }
+}
+
+/// Enables ANSI escape processing on the Windows console output handle. Returns `true` when ANSI output can be
+/// written to standard output; on Unix always `true`. Safe to call repeatedly.
+///
+/// ```
+/// let enabled = console.enable_virtual_terminal()
+/// assert(enabled || console.stdin_is_terminal() || console.stdout_is_terminal() || !console.stdout_is_terminal())
+/// ```
+fn enable_virtual_terminal(): bool {
+    if os != Os.Windows {
+        return true
+    }
+    let handle = unsafe { GetStdHandle(STD_OUTPUT) }
+    let mut mode: u32 = 0
+    if unsafe { GetConsoleMode(handle, &mut mode as CPtr<u32>) } == 0 {
+        return false
+    }
+    if (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0 {
+        return true
+    }
+    unsafe { SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0 }
+}

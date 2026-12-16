@@ -1,0 +1,178 @@
+//! Unit tests and examples for the `console` package.
+
+use std.env
+use std.time.{Duration, sleep}
+
+use progress.{MultiProgress, ProgressBar, Spinner}
+use prompt.PromptError
+use style.{Color, ColorChoice, Style}
+use table.{Alignment, Table}
+use terminal.{terminal_height, terminal_size, terminal_width}
+use width.{truncate, width}
+
+test "unicode width covers ascii, wide, combining, and emoji clusters" {
+    assert_eq(width("hello"), 5)?
+    assert_eq(width("界"), 2)?
+    assert_eq(width("e\u{301}"), 1)?
+    assert_eq(width("🇯🇵"), 2)?
+    assert_eq(width("👩‍💻"), 2)?
+    assert_eq(width("\n"), 0)?
+    assert_eq(width("a界b"), 4)?
+}
+
+test "truncate stops before a glyph that would cross the limit" {
+    assert_eq(truncate("abcdef", 3).as_str(), "abc")?
+    assert_eq(truncate("a界b", 2).as_str(), "a")?
+    assert_eq(truncate("a界b", 3).as_str(), "a界")?
+    assert_eq(truncate("e\u{301}x", 1).as_str(), "e\u{301}")?
+    assert_eq(truncate("hello", 0).as_str(), "")?
+}
+
+test "styles render ANSI SGR codes in a stable order" {
+    let esc = (27 as u32).to_char().unwrap()
+    let s = Style.new().bold().underline().fg(Color.Red).bg(Color.Blue)
+    assert_eq(s.render("x").as_str(), format("{esc}[1;4;31;44mx{esc}[0m").as_str())?
+    let rgb = Style.new().fg(Color.Rgb(1, 2, 3)).render("x")
+    assert(rgb.contains("38;2;1;2;3m"))?
+    let indexed = Style.new().bg(Color.Indexed(200)).render("x")
+    assert(indexed.contains("48;5;200m"))?
+    assert_eq(Style.new().render("plain").as_str(), "plain")?
+    assert(Style.new().dim().italic().blink().reverse().hidden().strikethrough().render("x").contains("2;3;5;7;8;9m"))?
+}
+
+test "color policy honors NO_COLOR and CLICOLOR_FORCE" {
+    let old_no = env.get("NO_COLOR")
+    let old_force = env.get("CLICOLOR_FORCE")
+    let old_clicolor = env.get("CLICOLOR")
+    let old_term = env.get("TERM")
+    let _ = env.remove("NO_COLOR")
+    let _ = env.remove("CLICOLOR_FORCE")
+    let _ = env.remove("CLICOLOR")
+    let _ = env.set("TERM", "xterm-256color")
+    assert(color_enabled_always())?
+    assert(!style.color_enabled(ColorChoice.Never))?
+    let _ = env.set("NO_COLOR", "1")
+    assert(!style.color_enabled(ColorChoice.Auto))?
+    let _ = env.set("CLICOLOR_FORCE", "1")
+    assert(style.color_enabled(ColorChoice.Auto))?
+    let _ = env.remove("CLICOLOR_FORCE")
+    let _ = env.set("CLICOLOR", "0")
+    let _ = env.remove("NO_COLOR")
+    assert(!style.color_enabled(ColorChoice.Auto))?
+    restore_env("NO_COLOR", old_no)
+    restore_env("CLICOLOR_FORCE", old_force)
+    restore_env("CLICOLOR", old_clicolor)
+    restore_env("TERM", old_term)
+}
+
+priv fn color_enabled_always(): bool {
+    style.color_enabled(ColorChoice.Always)
+}
+
+priv fn restore_env(name: str, value: Option<String>) {
+    match value {
+        Option.Some(v) => {
+            let _ = env.set(name, v.as_str())
+        }
+        Option.None => {
+            let _ = env.remove(name)
+        }
+    }
+}
+
+test "terminal size is at least one by one" {
+    let size = terminal_size()
+    assert(size.width > 0)?
+    assert(size.height > 0)?
+    assert_eq(terminal_width(), size.width)?
+    assert_eq(terminal_height(), size.height)?
+}
+
+test "tables align by display width with right and center columns" {
+    let mut t = Table.new()
+    t.header(List<String>.from(["Name".to_string(), "Count".to_string(), "Note".to_string()]))
+    t.row(List<String>.from(["wide界".to_string(), "12".to_string(), "ok".to_string()]))
+    t.row(List<String>.from(["a".to_string(), "3".to_string(), "".to_string()]))
+    t.align(1, Alignment.Right)
+    t.align(2, Alignment.Center)
+    let out = t.render()
+    let lines: List<String> = out.lines().collect()
+    assert_eq(lines.len(), 6)?
+    assert(lines[0].starts_with("┌"))?
+    assert(lines[5].starts_with("└"))?
+    assert(out.contains("wide界"))?
+    assert(lines[3].contains("    12 │"))?
+    assert(lines[4].contains("     3 │"))?
+}
+
+test "empty table renders nothing and ragged rows are padded" {
+    let t = Table.new()
+    assert_eq(t.render().as_str(), "")?
+    let mut ragged = Table.new()
+    ragged.row(List<String>.from(["a".to_string()]))
+    ragged.row(List<String>.from(["long".to_string(), "b".to_string()]))
+    let out = ragged.render()
+    assert(out.contains("│ a    │   │"))?
+    assert(out.contains("│ long │ b │"))?
+}
+
+test "progress bar renders position, percent, and clamps values" {
+    let bar = ProgressBar.new(10, "Downloading")
+    bar.set_width(10)
+    bar.set_position(5)
+    assert_eq(bar.render().as_str(), "Downloading [█████░░░░░]  50% 5/10")?
+    bar.inc(99)
+    assert_eq(bar.position(), 10)?
+    assert(bar.render().contains("100% 10/10"))?
+    bar.set_position(0)
+    bar.set_message("Done")
+    assert(bar.render().starts_with("Done "))?
+    bar.set_width(0)
+    assert(bar.render().contains("] "))?
+}
+
+test "progress bar and spinner clones share state" {
+    let animated = ProgressBar.new(4, "work")
+    let copy = animated.clone()
+    copy.set_position(2)
+    assert_eq(animated.position(), 2)?
+    let spinner = Spinner.new("Loading")
+    let first = spinner.render()
+    spinner.tick()
+    assert(spinner.render() != first)?
+    assert(spinner.render().ends_with(" Loading"))?
+}
+
+test "multi progress joins bars and clones share it" {
+    let multi = MultiProgress.new()
+    assert_eq(multi.render().as_str(), "")?
+    let a = ProgressBar.new(2, "one")
+    let b = ProgressBar.new(4, "two")
+    b.set_position(2)
+    multi.add(a)
+    multi.add(b)
+    let copy = multi.clone()
+    let text = copy.render()
+    let lines: List<String> = text.lines().collect()
+    assert_eq(lines.len(), 2)?
+    assert(lines[0].contains("one"))?
+    assert(lines[1].contains("two"))?
+    assert(lines[1].contains("50%"))?
+}
+
+test "background progress task stops promptly" {
+    let bar = ProgressBar.new(10, "unit")
+    bar.set_width(4)
+    let mut task = bar.start(Duration.from_millis(1))
+    sleep(Duration.from_millis(5))
+    bar.set_position(3)
+    task.stop()
+    task.stop()
+    assert_eq(bar.position(), 3)?
+}
+
+test "prompt errors format their messages" {
+    let e = PromptError.OutOfRange { text: "9".to_string(), count: 3 }
+    assert(format("{}", e).contains("between 1 and 3"))?
+    assert(format("{}", PromptError.EmptyChoices).contains("no choices"))?
+}

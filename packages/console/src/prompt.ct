@@ -1,0 +1,284 @@
+//! Interactive terminal prompts: confirm, input, password (no echo), select, and multi-select (issue #562).
+
+use std.io.{stdin, stdout}
+use std.target.{Os, os}
+
+/// A prompt could not read an answer or the answer was not valid.
+///
+/// ```
+/// use console.PromptError
+/// let e = PromptError.InvalidAnswer { text: "maybe".to_string() }
+/// assert(format("{}", e).contains("maybe"))
+/// ```
+error enum PromptError : Clone, Eq, Debug {
+    EndOfInput "unexpected end of input",
+    InvalidAnswer { text: String } "invalid answer '{text}'",
+    OutOfRange { text: String, count: usize } "choice '{text}' must be between 1 and {count}",
+    EmptyChoices "there are no choices to select from",
+    Io { message: String } "input failed: {message}",
+}
+
+priv struct LinuxTermios : Copy repr(C) {
+    input: u32,
+    output: u32,
+    control: u32,
+    local: u32,
+    line: u8,
+    chars: [u8; 32],
+    input_speed: u32,
+    output_speed: u32,
+}
+
+priv struct DarwinTermios : Copy repr(C) {
+    input: u64,
+    output: u64,
+    control: u64,
+    local: u64,
+    chars: [u8; 20],
+    input_speed: u64,
+    output_speed: u64,
+}
+
+extern "C" {
+    priv fn tcgetattr(fd: i32, mode: CPtr<CVoid>): i32
+    priv fn tcsetattr(fd: i32, action: i32, mode: CPtr<CVoid>): i32
+    priv fn GetStdHandle(kind: u32): isize
+    priv fn GetConsoleMode(handle: isize, mode: CPtr<u32>): i32
+    priv fn SetConsoleMode(handle: isize, mode: u32): i32
+}
+
+priv const STD_INPUT: u32 = 4294967286
+priv const ENABLE_ECHO_INPUT: u32 = 4
+priv const ECHO_BIT: u32 = 8
+priv const ECHO_BIT_DARWIN: u64 = 8
+
+priv fn flush_stdout() {
+    let mut out = stdout()
+    let _ = out.flush()
+}
+
+priv fn read_plain_line(): Result<String, PromptError> {
+    let mut input = stdin()
+    match input.read_line() {
+        Result.Ok(Option.Some(line)) => Result.Ok(line),
+        Result.Ok(Option.None) => Result.Err(PromptError.EndOfInput),
+        Result.Err(e) => Result.Err(PromptError.Io { message: format("{}", e) }),
+    }
+}
+
+priv fn read_unix_secret(): Result<String, PromptError> {
+    if os == Os.MacOs {
+        let mut original = DarwinTermios {
+            input: 0,
+            output: 0,
+            control: 0,
+            local: 0,
+            chars: [0; 20],
+            input_speed: 0,
+            output_speed: 0,
+        }
+        if unsafe { tcgetattr(0, &mut original as CPtr<CVoid>) } != 0 {
+            return read_plain_line()
+        }
+        let mut masked = original
+        masked.local = masked.local & !ECHO_BIT_DARWIN
+        if unsafe { tcsetattr(0, 0, &masked as CPtr<CVoid>) } != 0 {
+            return read_plain_line()
+        }
+        let result = read_plain_line()
+        let _ = unsafe { tcsetattr(0, 0, &original as CPtr<CVoid>) }
+        result
+    } else {
+        let mut original = LinuxTermios {
+            input: 0,
+            output: 0,
+            control: 0,
+            local: 0,
+            line: 0,
+            chars: [0; 32],
+            input_speed: 0,
+            output_speed: 0,
+        }
+        if unsafe { tcgetattr(0, &mut original as CPtr<CVoid>) } != 0 {
+            return read_plain_line()
+        }
+        let mut masked = original
+        masked.local = masked.local & !ECHO_BIT
+        if unsafe { tcsetattr(0, 0, &masked as CPtr<CVoid>) } != 0 {
+            return read_plain_line()
+        }
+        let result = read_plain_line()
+        let _ = unsafe { tcsetattr(0, 0, &original as CPtr<CVoid>) }
+        result
+    }
+}
+
+priv fn read_secret_line(): Result<String, PromptError> {
+    if !stdin().is_terminal() {
+        return read_plain_line()
+    }
+    if os == Os.Windows {
+        let handle = unsafe { GetStdHandle(STD_INPUT) }
+        let mut mode: u32 = 0
+        if unsafe { GetConsoleMode(handle, &mut mode as CPtr<u32>) } == 0 {
+            return read_plain_line()
+        }
+        if unsafe { SetConsoleMode(handle, mode & !ENABLE_ECHO_INPUT) } == 0 {
+            return read_plain_line()
+        }
+        let result = read_plain_line()
+        let _ = unsafe { SetConsoleMode(handle, mode) }
+        result
+    } else {
+        read_unix_secret()
+    }
+}
+
+/// Asks a yes/no question and reads one line. An empty answer takes `default`; `y`, `yes`, `true`, and `1` (any
+/// case) are yes, and `n`, `no`, `false`, and `0` are no.
+///
+/// ```,no_run
+/// use console.confirm
+/// if confirm("Continue?", true).unwrap() {
+///     println("continuing")
+/// }
+/// ```
+fn confirm(question: str, default: bool): Result<bool, PromptError> {
+    let hint = if default { "Y/n" } else { "y/N" }
+    print("{} [{}] ", question, hint)
+    flush_stdout()
+    let line = read_plain_line()?
+    let answer = line.trim().to_lowercase()
+    if answer.len() == 0 {
+        return Result.Ok(default)
+    }
+    if answer.as_str() == "y" || answer.as_str() == "yes" || answer.as_str() == "true" || answer.as_str() == "1" {
+        return Result.Ok(true)
+    }
+    if answer.as_str() == "n" || answer.as_str() == "no" || answer.as_str() == "false" || answer.as_str() == "0" {
+        return Result.Ok(false)
+    }
+    Result.Err(PromptError.InvalidAnswer { text: answer })
+}
+
+/// Prints `question`, reads a line, and returns it with surrounding white space trimmed.
+///
+/// ```,no_run
+/// use console.input
+/// let name = input("Your name").unwrap()
+/// println("hello {name}")
+/// ```
+fn input(question: str): Result<String, PromptError> {
+    print("{}: ", question)
+    flush_stdout()
+    let line = read_plain_line()?
+    Result.Ok(line.trim().to_string())
+}
+
+/// Like `input`, but an empty answer returns `default`. The prompt shows `[default]`.
+///
+/// ```,no_run
+/// use console.input_with_default
+/// let host = input_with_default("Host", "localhost").unwrap()
+/// ```
+fn input_with_default(question: str, default: str): Result<String, PromptError> {
+    print("{} [{}]: ", question, default)
+    flush_stdout()
+    let line = read_plain_line()?
+    let answer = line.trim()
+    if answer.len() == 0 {
+        return Result.Ok(default.to_string())
+    }
+    Result.Ok(answer.to_string())
+}
+
+/// Prints `question`, reads a line with terminal echo turned off when standard input is a terminal, and restores
+/// the terminal settings before returning. The typed text is returned without trimming.
+///
+/// ```,no_run
+/// use console.password
+/// let secret = password("Password").unwrap()
+/// ```
+fn password(question: str): Result<String, PromptError> {
+    print("{}: ", question)
+    flush_stdout()
+    let result = read_secret_line()
+    println("")
+    result
+}
+
+priv fn show_options(options: &List<String>) {
+    for i in 0..options.len() {
+        println("  {}. {}", i + 1, options[i])
+    }
+}
+
+/// Shows the numbered `options` after `question` and reads a one-based choice, returning its zero-based index.
+/// An empty list is `PromptError.EmptyChoices`.
+///
+/// ```,no_run
+/// use console.select
+/// let colors = List<String>.from(["red".to_string(), "green".to_string(), "blue".to_string()])
+/// let picked = select("Color", &colors).unwrap()
+/// println("{}", colors[picked])
+/// ```
+fn select(question: str, options: &List<String>): Result<usize, PromptError> {
+    if options.len() == 0 {
+        return Result.Err(PromptError.EmptyChoices)
+    }
+    println("{}", question)
+    show_options(options)
+    print("> ")
+    flush_stdout()
+    let line = read_plain_line()?
+    let text = line.trim().to_string()
+    let choice = match usize.parse(text.as_str()) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err(PromptError.InvalidAnswer { text: text }),
+    }
+    if choice < 1 || choice > options.len() {
+        return Result.Err(PromptError.OutOfRange { text: text, count: options.len() })
+    }
+    Result.Ok(choice - 1)
+}
+
+/// Shows the numbered `options` after `question` and reads comma-separated one-based choices, returning their
+/// zero-based indices in the order given, without duplicates. An empty line selects nothing.
+///
+/// ```,no_run
+/// use console.multi_select
+/// let toppings = List<String>.from(["cheese".to_string(), "basil".to_string(), "olives".to_string()])
+/// let picked = multi_select("Toppings", &toppings).unwrap()
+/// for index in picked {
+///     println("{}", toppings[index])
+/// }
+/// ```
+fn multi_select(question: str, options: &List<String>): Result<List<usize>, PromptError> {
+    if options.len() == 0 {
+        return Result.Err(PromptError.EmptyChoices)
+    }
+    println("{}", question)
+    show_options(options)
+    print("> ")
+    flush_stdout()
+    let line = read_plain_line()?
+    let mut picked = List<usize>.new()
+    for part in line.split(",") {
+        let text = part.trim().to_string()
+        if text.len() == 0 {
+            continue
+        }
+        let choice = match usize.parse(text.as_str()) {
+            Result.Ok(value) => value,
+            Result.Err(_) => return Result.Err(PromptError.InvalidAnswer { text: text }),
+        }
+        if choice < 1 || choice > options.len() {
+            return Result.Err(PromptError.OutOfRange { text: text, count: options.len() })
+        }
+        let index = choice - 1
+        if !picked.contains(&index) {
+            picked.push(index)
+        }
+    }
+    Result.Ok(picked)
+}
