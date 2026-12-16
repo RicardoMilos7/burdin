@@ -126,6 +126,9 @@ fn copy_tree(src: &Path, dst: &Path, top: bool) -> Result<(), String> {
         if top && (name == ".git" || name == "target") {
             continue;
         }
+        if name == "carrot.lock" && (top || src.join("carrot.toml").is_file()) {
+            continue;
+        }
         let from = entry.path();
         let to = dst.join(&name);
         let meta = entry.metadata().map_err(|e| format!("cannot stat {}: {e}", from.display()))?;

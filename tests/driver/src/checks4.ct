@@ -608,6 +608,7 @@ fn check_ci(_args: &List<String>): i32 {
         "carrot_test_driver check_cross",
         "carrot_test_driver check_bindgen",
         "carrot_test_driver check_library",
+        "carrot_test_driver check_lockfiles",
         "carrot_test_driver check_rust_interop",
         "carrot_test_driver check_diagnostics",
         "carrot_test_driver check_error_docs",

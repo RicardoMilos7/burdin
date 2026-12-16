@@ -13,7 +13,7 @@ dependencies = []
 name = "crypto"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:87b30fc338f17c7eea90480eca6bc088859d92f94cc51f9c8da996c191731001"
+checksum = "sha256:27e831d19595db10d1f944314781a8b3054c73fe0b4d2087ea4b69f5deec90c5"
 dependencies = []
 
 [[package]]
@@ -27,7 +27,7 @@ dependencies = []
 name = "dbnet"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:0338817073c14f768612b089ac4f0e01da25513b4ef7933834c03581ad99de31"
+checksum = "sha256:d49f1c21af8e820b512131b0446073b4a49f92cdf2f94b0a8a830ffd4a8f4a28"
 dependencies = ["crypto", "db", "tls"]
 
 [[package]]

@@ -88,7 +88,8 @@ pub fn vendor(dir: &Path) -> Result<Vendored, String> {
 }
 
 /// Copies the files of the package at `source` into `target`, leaving out the top-level `.git` and `target`
-/// directories exactly as the checksum does (PKG7), so a copy has the same checksum as its checkout.
+/// directories and package `carrot.lock` files exactly as the checksum does (PKG7), so a copy has the same
+/// checksum as its checkout.
 pub(crate) fn copy_tree(source: &Path, target: &Path) -> Result<(), String> {
     copy_dir(source, target, true)
 }
@@ -100,6 +101,9 @@ fn copy_dir(source: &Path, target: &Path, top: bool) -> Result<(), String> {
         let entry = entry.map_err(|e| format!("cannot read {}: {e}", source_path_text(source)))?;
         let name = entry.file_name();
         if top && (name == ".git" || name == "target") {
+            continue;
+        }
+        if name == "carrot.lock" && (top || source.join("carrot.toml").is_file()) {
             continue;
         }
         let from = entry.path();

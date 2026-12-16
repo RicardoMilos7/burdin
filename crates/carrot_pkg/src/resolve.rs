@@ -147,6 +147,17 @@ pub fn differences(old: Option<&Lockfile>, new: &Lockfile) -> Vec<String> {
                 show(&package.checksum),
                 show(&locked.checksum)
             ));
+        } else if package.git.is_some() && locked.checksum != package.checksum {
+            // A lockfile written before PKG7 left the package's own carrot.lock out of the checksum still matches
+            // its commit; the next unlocked build records the new checksum.
+            let show = |checksum: &Option<String>| checksum.clone().unwrap_or_else(|| "none".to_string());
+            reasons.push(format!(
+                "`{}` has checksum {} but carrot.lock records {}; the lockfile was written before a package's own \
+                 carrot.lock was left out of the checksum",
+                package.name,
+                show(&package.checksum),
+                show(&locked.checksum)
+            ));
         }
         if locked.dependencies != package.dependencies {
             reasons.push(format!(
@@ -618,7 +629,7 @@ impl Walker<'_> {
                 let dir = git::restore(url, &commit, &vendored)?;
                 let sum = checksum(&dir)?;
                 if let Some(expected) = pinned.and_then(|p| p.checksum.as_deref())
-                    && expected != sum
+                    && !checksum_matches_legacy(&dir, expected, &sum)?
                 {
                     return Err(format!(
                         "the files of git dependency `{key}` ({url} at {commit}) do not match the checksum in \
@@ -662,7 +673,7 @@ impl Walker<'_> {
                 let dir = git::restore(url, &commit, &mirror_dir)?;
                 let sum = checksum(&dir)?;
                 if let Some(expected) = pinned.and_then(|p| p.checksum.as_deref())
-                    && expected != sum
+                    && !checksum_matches_legacy(&dir, expected, &sum)?
                 {
                     return Err(format!(
                         "the files of git dependency `{key}` ({url} at {commit}) do not match the checksum in \
@@ -684,7 +695,7 @@ impl Walker<'_> {
                     };
                     let checksum = checksum(&dir)?;
                     if let Some(expected) = &package.checksum
-                        && *expected != checksum
+                        && !checksum_matches_legacy(&dir, expected, &checksum)?
                     {
                         return Err(format!(
                             "the files of git dependency `{key}` ({url} at {commit}) do not match the checksum in \
@@ -724,11 +735,26 @@ impl Walker<'_> {
 }
 
 /// `sha256:<hex>` of a package's files: every file under `dir` except the top-level `.git` and `target`
-/// directories (build output), in byte order of their `/`-separated relative paths, each hashed as its path, a NUL,
-/// its length in decimal, a NUL, and its bytes (PKG7).
+/// directories (build output) and the `carrot.lock` of the package or of any nested package (generated metadata,
+/// not source), in byte order of their `/`-separated relative paths, each hashed as its path, a NUL, its length in
+/// decimal, a NUL, and its bytes (PKG7, PKG17).
 pub fn checksum(dir: &Path) -> Result<String, String> {
+    checksum_files(dir, false)
+}
+
+/// Whether `expected` is `sum` or the checksum an older carrot computed with the package's own top-level
+/// `carrot.lock` included (PKG7). Such a lockfile still matches its pinned commit and is rewritten to the current
+/// checksum on the next unlocked build.
+fn checksum_matches_legacy(dir: &Path, expected: &str, sum: &str) -> Result<bool, String> {
+    if expected == sum {
+        return Ok(true);
+    }
+    Ok(checksum_files(dir, true)? == expected)
+}
+
+fn checksum_files(dir: &Path, include_lockfile: bool) -> Result<String, String> {
     let mut files: Vec<(String, PathBuf)> = Vec::new();
-    collect_files(dir, "", &mut files)?;
+    collect_files(dir, "", include_lockfile, &mut files)?;
     files.sort();
     let mut hasher = Sha256::new();
     for (relative, path) in files {
@@ -742,7 +768,12 @@ pub fn checksum(dir: &Path) -> Result<String, String> {
     Ok(format!("sha256:{}", hasher.finish_hex()))
 }
 
-fn collect_files(dir: &Path, prefix: &str, files: &mut Vec<(String, PathBuf)>) -> Result<(), String> {
+fn collect_files(
+    dir: &Path,
+    prefix: &str,
+    include_lockfile: bool,
+    files: &mut Vec<(String, PathBuf)>,
+) -> Result<(), String> {
     let entries = std::fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", source_path_text(dir)))?;
     for entry in entries {
         let entry = entry.map_err(|e| format!("cannot read {}: {e}", source_path_text(dir)))?;
@@ -750,10 +781,13 @@ fn collect_files(dir: &Path, prefix: &str, files: &mut Vec<(String, PathBuf)>) -
         if prefix.is_empty() && (name == ".git" || name == "target") {
             continue;
         }
+        if !include_lockfile && name == "carrot.lock" && (prefix.is_empty() || dir.join("carrot.toml").is_file()) {
+            continue;
+        }
         let relative = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
         let path = entry.path();
         if path.is_dir() {
-            collect_files(&path, &relative, files)?;
+            collect_files(&path, &relative, include_lockfile, files)?;
         } else {
             files.push((relative, path));
         }
@@ -988,6 +1022,33 @@ mod tests {
         assert_eq!(checksum(&dir).unwrap(), first, "build output changed the checksum");
         fs::write(dir.join("src").join("lib.ct"), "fn g() {}\n").unwrap();
         assert_ne!(checksum(&dir).unwrap(), first);
+    }
+
+    #[test]
+    fn checksums_ignore_the_packages_own_top_level_lockfile() {
+        let s = Scratch::new("sum-lock");
+        let dir = s.package("lib", "[package]\nname = \"lib\"\n");
+        let first = checksum(&dir).unwrap();
+        // Refreshing the package's own carrot.lock does not change the checksum other lockfiles record for it.
+        fs::write(dir.join("carrot.lock"), "version = 1\n").unwrap();
+        assert_eq!(checksum(&dir).unwrap(), first, "the top-level carrot.lock changed the checksum");
+        fs::write(dir.join("carrot.lock"), "version = 1\n# refreshed\n").unwrap();
+        assert_eq!(checksum(&dir).unwrap(), first);
+        // A nested package's own lockfile is metadata too, so an official package with examples stays stable.
+        fs::create_dir_all(dir.join("examples").join("demo").join("src")).unwrap();
+        fs::write(dir.join("examples").join("demo").join("carrot.toml"), "[package]\nname = \"demo\"\n").unwrap();
+        let with_nested = checksum(&dir).unwrap();
+        assert_ne!(with_nested, first, "a nested package's files are package content");
+        fs::write(dir.join("examples").join("demo").join("carrot.lock"), "version = 1\n").unwrap();
+        assert_eq!(checksum(&dir).unwrap(), with_nested, "a nested package's carrot.lock changed the checksum");
+        // Only a package lockfile is metadata; an unrelated file named carrot.lock inside src/ is package content.
+        fs::write(dir.join("src").join("carrot.lock"), "version = 1\n").unwrap();
+        assert_ne!(checksum(&dir).unwrap(), first);
+        // The pre-PKG7 checksum that included the top-level lockfile is still recognized for pinned checkouts.
+        let legacy = checksum_files(&dir, true).unwrap();
+        assert!(legacy != checksum(&dir).unwrap());
+        assert!(checksum_matches_legacy(&dir, &legacy, &checksum(&dir).unwrap()).unwrap());
+        assert!(!checksum_matches_legacy(&dir, "sha256:bad", &checksum(&dir).unwrap()).unwrap());
     }
 
     #[test]

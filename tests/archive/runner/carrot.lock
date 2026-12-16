@@ -6,8 +6,8 @@ version = 1
 name = "archive"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:9b7102b3edec1a84b8bd0eae35fc7a6346b581d0edc30075050f93fc4b7dab8d"
-dependencies = ["compress", "crypto"]
+checksum = "sha256:ce37eb8e890f027da6821db41ab75673ea130418ebd9e3d990fd041ac9aefc28"
+dependencies = ["charset", "compress", "crypto"]
 
 [[package]]
 name = "arckat"
@@ -15,15 +15,22 @@ version = "0.1.0"
 dependencies = ["archive", "compress"]
 
 [[package]]
+name = "charset"
+version = "0.1.0"
+source = "official"
+checksum = "sha256:f7c9f40c81600c4bc36cb97c6b6a32b6d754b26701740a9eb76f8ae740800140"
+dependencies = []
+
+[[package]]
 name = "compress"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:33430d28d67e4ea0b00c93c6cf60d57eae8ad927709389752185a02af2c27bef"
+checksum = "sha256:9412b07c6728cdb41751973c19333319e2d3a1df18bc0beb9617158a0d0f76cc"
 dependencies = []
 
 [[package]]
 name = "crypto"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:e1d4263cefc374487bd9d008aa3e167bb829eccb89850971fcbb4ec71b2722b6"
+checksum = "sha256:27e831d19595db10d1f944314781a8b3054c73fe0b4d2087ea4b69f5deec90c5"
 dependencies = []
