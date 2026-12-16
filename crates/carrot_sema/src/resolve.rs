@@ -481,10 +481,11 @@ impl Sema<'_> {
             self.first_dirty_default_sig += 1;
         }
         for i in self.first_dirty_default_sig..self.fn_items.len() {
-            let item = &self.fn_items[i];
+            // A clean one is skipped before its item is read: reading an item decodes it from its library.
             if self.default_sig_clean[i] {
                 continue;
             }
+            let item = &self.fn_items[i];
             let diags_before = diags.len();
             let reqs_before = self.globals.requests.borrow().len();
             let mut sig = std::mem::replace(&mut self.globals.sigs[i], Signature::placeholder());

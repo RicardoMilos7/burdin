@@ -721,6 +721,7 @@ impl<'t> Sema<'t> {
             private: std::mem::take(&mut self.fn_private),
             consts: self.library_consts,
         });
+        let extra_consts = self.extra_consts(&consts);
         let (any_ifaces, any_vtables, any_type_ids) = self.globals.any_program_ifaces();
         let allocator_fns = self.globals.allocator_fns();
         let builtin_derive_methods = self.derive_methods();
@@ -756,13 +757,32 @@ impl<'t> Sema<'t> {
             any_ifaces,
             any_vtables,
             any_type_ids,
-            build_inputs: embedded.into_inner(),
+            // The checker keeps portable names (CL19); a build watches the files themselves.
+            build_inputs: (embedded.into_inner().iter())
+                .map(|name| carrot_diag::resolve_portable(name).display().to_string())
+                .collect(),
             allocator_fns,
             global_alloc_ty,
             precompiled,
             evaluated: Vec::new(),
             bundled_consts: self.bundled_consts,
+            extra_consts,
         }
+    }
+
+    /// Per constant of `consts`, whether it belongs to a package no root package reaches: one the program has only
+    /// because the bundle of the official packages does (`spec/ctlib.md`, CL17). Empty when there is none.
+    fn extra_consts(&self, consts: &[tir::Const]) -> Vec<bool> {
+        if self.library || self.library_program.is_some() {
+            return Vec::new();
+        }
+        let reached = self.globals.reached_packages();
+        if reached.iter().all(|&r| r) {
+            return Vec::new();
+        }
+        let files: tir::FxHashSet<FileId> =
+            (self.globals.modules.iter()).filter(|m| !reached[m.package]).map(|m| m.file).collect();
+        consts.iter().map(|c| files.contains(&c.span.file)).collect()
     }
 
     /// Runs the memory checks on the bodies of a library round, so that no program on top of the library does

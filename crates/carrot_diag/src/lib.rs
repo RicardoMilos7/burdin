@@ -26,9 +26,11 @@ use std::sync::{Arc, OnceLock};
 
 pub mod edit;
 mod json;
+mod portable;
 mod sarif;
 
 pub use json::{JSON_VERSION, Json};
+pub use portable::{PACKAGES_PREFIX, portable_path, resolve_portable, set_packages_root};
 pub use sarif::{Rule, SARIF_SCHEMA, SARIF_VERSION, Tool};
 
 /// The root of the hosted error reference and lint reference. A code's page is `<URL_BASE>/errors/<code>` (and

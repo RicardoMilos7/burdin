@@ -2580,11 +2580,13 @@ pub(crate) fn archive(objects: &[PathBuf], output: &Path) -> Result<(), String> 
         args.push(format!("/OUT:{}", output.display()).into());
         msvc_lib_tool()
     } else {
-        args.push("rcs".into());
+        // `D` leaves the time and the owner out; a distribution may build GNU `ar` to keep them by default (Fedora
+        // does). Apple's `ar` has no `D`, and takes `ZERO_AR_DATE` below instead.
+        args.push(if cfg!(target_os = "macos") { "rcs" } else { "rcsD" }.into());
         args.push(output.into());
         PathBuf::from("ar")
     };
-    // Apple's `ar` writes the time into the archive unless this is set. GNU's and LLVM's leave it out themselves.
+    // Apple's `ar` writes the time into the archive unless this is set.
     let mut command = Command::new(&tool);
     command.env("ZERO_AR_DATE", "1");
     // `lib` writes each object's path as it was given, so it gets the plain names, from the directory they are in.
@@ -2733,6 +2735,16 @@ fn emit_program_cached(
         let count = program.precompiled.as_ref()?.layers.len();
         libraries.archives(count, checking, sources, &opts, options.verbose)
     });
+    // The run that makes the bundle of the official packages makes every archive, whether or not this program, which
+    // uses all of them, can link them (CL17).
+    if archives.is_none()
+        && carrot_query::library::make_bundle()
+        && let Some(libraries) = libraries
+        && let Some(precompiled) = program.precompiled.as_ref()
+    {
+        let checking = carrot_codegen::uses_checking_allocator(program);
+        let _ = libraries.archives(precompiled.layers.len(), checking, sources, &opts, options.verbose);
+    }
     let archives = archives.filter(|archives| carrot_codegen::symbols_are_apart(program, &archives.functions));
     if let Some(archives) = &archives {
         opts.library_code = carrot_codegen::LibraryCode::Link;

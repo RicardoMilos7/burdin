@@ -477,6 +477,11 @@ impl LibraryFile {
         Some(LibraryFile { file, head, table })
     }
 
+    /// The length of one section, read from the section table alone. `None` when the file has no such section.
+    pub fn section_len(&self, tag: [u8; 4]) -> Option<usize> {
+        self.table.find(tag).map(|entry| entry.len as usize)
+    }
+
     /// The bytes of one section, verified.
     pub fn section(&mut self, tag: [u8; 4]) -> Option<Vec<u8>> {
         let entry = *self.table.find(tag)?;

@@ -403,3 +403,103 @@ fn a_packaged_compiler_uses_the_std_it_came_with() {
     dir.write("two/lib/carrot/compiler", "1 other\n");
     assert!(carrot("two", &[]), "another compiler's files were used");
 }
+
+/// Official packages for a bundle: `shout` uses `mark`, and `tally` has a constant read from a file and a static.
+const OFFICIAL: &[(&str, &str)] = &[
+    ("mark/carrot.toml", "[package]\nname = \"mark\"\nversion = \"0.1.0\"\nedition = \"2027\"\n"),
+    ("mark/src/mark.ct", "fn bang(): i32 {\n    33\n}\n"),
+    ("shout/carrot.toml", "[package]\nname = \"shout\"\nversion = \"0.1.0\"\nedition = \"2027\"\n"),
+    ("shout/src/shout.ct", "use mark.bang\n\nfn loud(): i32 {\n    bang() + 1\n}\n"),
+    ("tally/carrot.toml", "[package]\nname = \"tally\"\nversion = \"0.1.0\"\nedition = \"2027\"\n"),
+    ("tally/src/count.txt", "40"),
+    (
+        "tally/src/tally.ct",
+        "const START: str = embed(\"count.txt\")\n\nstatic mut TOTAL: i64 = 2\n\nfn add(n: i64): i64 {\n    unsafe {\n        TOTAL += n\n        TOTAL\n    }\n}\n\nfn start(): str {\n    START\n}\n",
+    ),
+];
+
+#[test]
+fn a_packaged_compiler_uses_the_official_packages_it_came_with() {
+    let dir = TempDir::new("bundled");
+    dir.write("uses_all.ct", "use mark\nuse shout\nuse tally\n\nfn main() {\n    println(\"all\")\n}\n");
+    dir.write("uses_mark.ct", "use mark\n\nfn main() {\n    println(\"{mark.bang()}\")\n}\n");
+    dir.write(
+        "uses_both.ct",
+        "use shout\nuse tally\n\nfn main() {\n    println(\"{shout.loud()} {tally.start()} {tally.add(5)}\")\n}\n",
+    );
+    let compiler = Path::new(env!("CARGO_BIN_EXE_carrot"));
+    let bytes = fs::read(compiler).expect("read the compiler");
+    let identity = format!("{} {}\n", bytes.len(), carrot_sha256::hex(&bytes));
+    let name = compiler.file_name().expect("a file name");
+    // Builds `program` with the compiler of `release` and the packages beside it, and gives the log and the output.
+    let carrot = |release: &str, program: &str, variables: &[(&str, PathBuf)]| -> (String, String) {
+        let exe = dir.0.join(if cfg!(windows) { "main.exe" } else { "main" });
+        let mut command = Command::new(dir.0.join(release).join(name));
+        command.args(["build", "-v", program, "-o"]).arg(&exe).current_dir(&dir.0);
+        command
+            .env_remove("CARROT_NO_LIBRARY_CODE")
+            .env_remove("CARROT_NO_STD_CACHE")
+            .env_remove("CARROT_STD_CACHE_DIR")
+            .env_remove("CARROT_PACKAGES")
+            .env_remove("CARROT_MAKE_BUNDLE");
+        command.env("CARROT_HOME", dir.0.join(release).join("home")).envs(variables.iter().cloned());
+        let out = command.output().expect("run the packaged compiler");
+        let log = text(&out.stderr);
+        assert!(out.status.success(), "{log}");
+        (log.clone(), run(&exe))
+    };
+    let library_files = |release: &str| -> Vec<(String, Vec<u8>)> {
+        let entries = fs::read_dir(dir.0.join(release).join("lib/carrot/libraries")).expect("read the libraries");
+        let mut files: Vec<(String, Vec<u8>)> = entries
+            .map(|entry| entry.expect("read an entry"))
+            .map(|entry| {
+                (entry.file_name().to_string_lossy().to_string(), fs::read(entry.path()).expect("read a file"))
+            })
+            .collect();
+        files.sort();
+        files
+    };
+    // Two releases in different places make the same bundle: the files of the packages, beside the compiler as in a
+    // release archive, have portable names.
+    for release in ["one", "two"] {
+        for (path, source) in OFFICIAL {
+            dir.write(&format!("{release}/packages/{path}"), source);
+        }
+        dir.write(&format!("{release}/lib/carrot/compiler"), &identity);
+        fs::copy(compiler, dir.0.join(release).join(name)).expect("copy the compiler");
+        let variables = [
+            ("CARROT_STD_CACHE_DIR", dir.0.join(release).join("lib/carrot")),
+            ("CARROT_MAKE_BUNDLE", PathBuf::from("1")),
+        ];
+        let (log, printed) = carrot(release, "uses_all.ct", &variables);
+        assert_eq!(printed, "all\n");
+        for package in ["mark", "shout", "tally"] {
+            assert!(log.contains(&format!("phase library code `{package}`:")), "{package} was not compiled: {log}");
+        }
+    }
+    let names = |files: &[(String, Vec<u8>)]| files.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
+    let (one, two) = (library_files("one"), library_files("two"));
+    assert_eq!(names(&one), names(&two));
+    assert!(one == two, "the bundles of one compiler differ: {:?}", names(&one));
+    assert_eq!(names(&one).iter().filter(|name| name.ends_with(".bundle")).count(), 1, "{:?}", names(&one));
+    // Only the last library of the bundle keeps the checked state; the others keep their packages.
+    let ctlib = |package: &str| {
+        one.iter().find(|(name, _)| name.starts_with(&format!("{package}-")) && name.ends_with(".ctlib"))
+    };
+    let (mark, tally) = (ctlib("mark").expect("mark's library"), ctlib("tally").expect("tally's library"));
+    assert!(mark.1.len() < tally.1.len() / 4, "mark keeps a state: {} and {} bytes", mark.1.len(), tally.1.len());
+
+    // An installed release checks and compiles none of them, whichever it uses, and leaves the cache alone.
+    let (log, printed) = carrot("two", "uses_mark.ct", &[]);
+    assert_eq!(printed, "33\n");
+    assert!(!log.contains("phase library code"), "{log}");
+    let (log, printed) = carrot("two", "uses_both.ct", &[]);
+    assert_eq!(printed, "34 40 7\n");
+    assert!(!log.contains("phase library code"), "{log}");
+    assert!(!dir.0.join("two/home/cache/std/libraries").exists(), "the cache was written");
+    // An edited package is not the bundled one: it is checked and compiled again.
+    dir.write("two/packages/mark/src/mark.ct", "fn bang(): i32 {\n    32\n}\n");
+    let (log, printed) = carrot("two", "uses_mark.ct", &[]);
+    assert_eq!(printed, "32\n");
+    assert!(log.contains("phase library code `mark`:"), "{log}");
+}

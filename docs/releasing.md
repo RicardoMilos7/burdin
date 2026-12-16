@@ -99,8 +99,9 @@ Each job runs `target/carrot_test_driver build_release --target <triple> --out d
    -p carrot_toolchain -p carrot_lsp` and the pinned toolchain;
 2. checks that the binary's `--version` reports the planned version, channel, and target;
 3. smoke-tests `carrot build`, `carrot run`, and `carrot test` on a small program;
-4. compiles `std` with the compiler it packages, for development builds, release builds, and tests, so a fresh
-   installation does not (`spec/ctlib.md`, CL17);
+4. compiles `std` and then every official package with the compiler it packages, for development builds, release
+   builds, and tests, so a fresh installation does not (`spec/ctlib.md`, CL17): a program that uses them all is built
+   with `CARROT_MAKE_BUNDLE=1`, which takes a few minutes and about 4 GB of memory;
 5. writes `carrot-<version>-<target>.tar.gz`, one archive per optional component, and their SHA-256 checksums.
 
 The archive is uniform across platforms (`.tar.gz`, not `.zip`) so one packaging path and one installer shape cover
@@ -114,7 +115,8 @@ carrot-<version>-<target>/
   README.md
   docs/error-codes.md
   docs/lints.md
-  lib/carrot/       (`std`, checked and compiled, and the hash of the compiler it is for; about 5 MB of the archive)
+  lib/carrot/       (`std` and the bundle of the official packages, checked and compiled, and the hash of the
+                    compiler they are for; about 80 MB of the archive, 5 MB of it `std`)
   packages/         (the official packages, spec/packages.md; the compiler finds them beside itself)
 ```
 
@@ -159,8 +161,8 @@ A release build is made reproducible rather than merely repeatable:
 - archive entries are sorted, every mtime is pinned to `SOURCE_DATE_EPOCH`, uid/gid are `0` (GNU tar) or
   `0`/`root` (bsdtar), the tar format is `ustar`, and gzip is run with `-n`, so the archive has no timestamp or
   builder identity;
-- compiling `std` twice gives the same files: nothing in them records a time, a path, or the installation, and the
-  compiler they are for is named by its SHA-256;
+- compiling `std` and the official packages twice gives the same files: nothing in them records a time, a path, or the
+  installation (the packages' files have portable names, CL19), and the compiler they are for is named by its SHA-256;
 - `target/carrot_test_driver build_release --verify-reproducible` copies the tree to a second path, builds both copies into separate
   target directories, and requires the two archives to have the same SHA-256. The release workflow's
   `reproducible` job runs it on Linux for every release.

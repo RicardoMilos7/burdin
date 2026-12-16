@@ -14,7 +14,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             Some(span) => {
                 let file = self.sources.get(span.file);
                 let (line, column) = file.line_col(span.lo);
-                format!("{}:{line}:{column}", file.path)
+                // The archive of an official package reports the same place wherever it was compiled (CL19).
+                format!("{}:{line}:{column}", carrot_diag::portable_path(&file.path))
             }
             None => "<runtime>".to_string(),
         };

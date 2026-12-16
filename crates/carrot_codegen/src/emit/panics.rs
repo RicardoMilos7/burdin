@@ -14,7 +14,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
     ) -> ((BasicValueEnum<'ctx>, BasicValueEnum<'ctx>), IntValue<'ctx>, IntValue<'ctx>) {
         let file = self.sources.get(span.file);
         let (line, col) = file.line_col(span.lo);
-        let path = self.str_literal(file.path.clone().as_bytes());
+        // The archive of an official package reports the same place wherever it was compiled (CL19).
+        let path = self.str_literal(carrot_diag::portable_path(&file.path).as_bytes());
         let ptr = path.get_field_at_index(0).expect("str has a pointer");
         let len = path.get_field_at_index(1).expect("str has a length");
         let i32_ty = self.cx.i32_type();

@@ -112,8 +112,9 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         // The sweep: every other externally visible function with a body (`main`, an exported `extern "C" fn`).
         // The unreachable functions have internal linkage (they are `dead_function` stubs) and so do the
         // runtime's own functions, so neither can appear here.
-        let listed: std::collections::HashSet<_> = self
-            .functions
+        // Only the places of made functions hold one: the others held a stand-in that is deleted by now.
+        let made: Vec<FunctionValue<'ctx>> = program.functions.made().map(|(i, _)| self.functions[i]).collect();
+        let listed: std::collections::HashSet<_> = made
             .iter()
             .chain(self.closure_funcs.iter())
             .chain(self.closure_drops.iter())
@@ -127,7 +128,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             if listed.contains(&name)
                 || value.get_linkage() != Linkage::External
                 || value.count_basic_blocks() == 0
-                || self.functions.iter().any(|f| f.get_name().to_string_lossy() == name)
+                || made.iter().any(|f| f.get_name().to_string_lossy() == name)
             {
                 continue;
             }

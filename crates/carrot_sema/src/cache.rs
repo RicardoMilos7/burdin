@@ -172,7 +172,7 @@ pub(crate) fn fp_of_bytes(bytes: &[u8]) -> Fp {
 pub(crate) fn fp_of_files(paths: &[String]) -> Fp {
     let mut h = Fingerprinter::new();
     for path in paths {
-        (path, std::fs::read(path).ok()).hash(&mut h);
+        (path, std::fs::read(carrot_diag::resolve_portable(path)).ok()).hash(&mut h);
     }
     h.finish_fp()
 }
@@ -980,7 +980,9 @@ impl CheckCache {
             && let Some(entry) = self.entries.get_mut(&entry_key)
             && entry.span == key.span
             && (entry.closures.is_empty() || entry.closure_base == sink_len)
-            && entry.embeds.iter().all(|(path, fp)| std::fs::read(path).is_ok_and(|bytes| fp_of_bytes(&bytes) == *fp))
+            && entry.embeds.iter().all(|(path, fp)| {
+                std::fs::read(carrot_diag::resolve_portable(path)).is_ok_and(|bytes| fp_of_bytes(&bytes) == *fp)
+            })
         {
             entry.used = self.generation;
             for d in &entry.diags {

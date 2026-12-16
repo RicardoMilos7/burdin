@@ -213,8 +213,11 @@ impl Sema<'_> {
                 demand.enqueue(tir::FuncId(i));
             }
         }
+        // A program defines the C symbols of the packages it uses; a library, those of its own package.
+        let reached = self.globals.reached_packages();
         for &(id, _) in &self.export_srcs {
-            if self.fn_items[id.0].is_exported {
+            let package = self.globals.package_of(self.fn_items[id.0].module);
+            if self.fn_items[id.0].is_exported && (self.library || self.library_program.is_some() || reached[package]) {
                 demand.enqueue(id);
             }
         }
@@ -462,6 +465,18 @@ impl Sema<'_> {
         for i in checked.used_clean_fns {
             if let Some(cached) = self.clean_bodies.remove(&i) {
                 functions.set(i, cached.func);
+            }
+        }
+        // A package the program has only because of the bundle of the official packages defines no C symbol in it
+        // (`spec/ctlib.md`, CL17).
+        if !self.library && self.library_program.is_none() {
+            let reached = self.globals.reached_packages();
+            for &(id, _) in &self.export_srcs {
+                if !reached[self.globals.package_of(self.fn_items[id.0].module)] {
+                    let mut function = self.header(id.0).function();
+                    function.exported = false;
+                    functions.set(id.0, function);
+                }
             }
         }
         let consts: Vec<tir::Const> = checked
@@ -1100,6 +1115,7 @@ mod tests {
                 root_module: Some(0),
                 official: Vec::new(),
                 library: crate::library::Library::No,
+                content: None,
                 link_libs: Vec::new(),
                 modules: vec![Module { file: dep_id, path: vec!["lib".to_string()], ast: &dep_ast }],
             }]
@@ -1113,6 +1129,7 @@ mod tests {
                     root_module: Some(0),
                     official: Vec::new(),
                     library: crate::library::Library::No,
+                    content: None,
                     link_libs: Vec::new(),
                     modules: vec![Module { file: dep_id, path: vec!["lib".to_string()], ast: &dep_ast }],
                 },
@@ -1124,6 +1141,7 @@ mod tests {
                     root_module: Some(0),
                     official: Vec::new(),
                     library: crate::library::Library::No,
+                    content: None,
                     link_libs: Vec::new(),
                     modules: vec![Module { file: app_id, path: vec!["main".to_string()], ast: &app_ast }],
                 },

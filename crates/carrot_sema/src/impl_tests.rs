@@ -19,6 +19,7 @@ fn codes(source: &str) -> Vec<String> {
         root_module: None,
         official: Vec::new(),
         library: crate::library::Library::No,
+        content: None,
         link_libs: Vec::new(),
         modules: vec![Module { file, path: Vec::new(), ast: &ast }],
     }];
@@ -43,6 +44,7 @@ fn errors_with_official(source: &str, official: &[&str]) -> Vec<(String, Vec<Str
         root_module: None,
         official: official.iter().map(|name| name.to_string()).collect(),
         library: crate::library::Library::No,
+        content: None,
         link_libs: Vec::new(),
         modules: vec![Module { file, path: Vec::new(), ast: &ast }],
     }];

@@ -176,8 +176,10 @@ pub fn evaluate(program: &mut Program, opts: Options, diags: &mut Diagnostics) {
 /// GL1), and returns its id. A static's initializer is already a materialized value (CE3) and names no static (GL1),
 /// so the order does not matter. `None` when the program declares no static.
 fn static_init(program: &mut Program) -> Option<FuncId> {
+    // The statics of a package only the bundle gave the program are never read, so nothing stores them (CL17).
+    let extra = |i: usize| program.extra_consts.get(i).copied().unwrap_or(false);
     let statics: Vec<usize> =
-        (0..program.consts.len()).filter(|&i| program.consts[i].kind != ConstKind::Const).collect();
+        (0..program.consts.len()).filter(|&i| program.consts[i].kind != ConstKind::Const && !extra(i)).collect();
     let first = *statics.first()?;
     let stmts = statics
         .iter()
@@ -225,6 +227,10 @@ fn evaluate_consts(
         }
         let c = &program.consts[id];
         if id < program.bundled_consts && !opts.every_const && c.kind == ConstKind::Const {
+            continue;
+        }
+        // Nothing the program uses can read a constant of a package only the bundle gave it (CL17).
+        if program.extra_consts.get(id).copied().unwrap_or(false) {
             continue;
         }
         let (result, trace) = {

@@ -68,6 +68,10 @@ pub struct Program {
     /// How many of the first constants belong to the packages that come with the compiler (`std` and the official
     /// ones).
     pub bundled_consts: usize,
+    /// Per constant, whether it belongs to a package the program has only because the bundle of the official packages
+    /// does (`spec/ctlib.md`, CL17): nothing the program uses can read it, so nothing evaluates it. Empty when there
+    /// is none.
+    pub extra_consts: Vec<bool>,
 }
 
 /// Which functions and statics of a [`Program`] belong to its checked libraries: the same ones, under the same names,

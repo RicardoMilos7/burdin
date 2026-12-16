@@ -16,6 +16,7 @@ fn errors(source: &str) -> Vec<String> {
         root_module: None,
         official: vec![],
         library: crate::library::Library::No,
+        content: None,
         link_libs: vec![],
         modules: vec![Module { file, path: vec![], ast: &ast }],
     }];

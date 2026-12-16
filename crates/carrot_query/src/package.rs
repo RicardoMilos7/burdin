@@ -644,7 +644,10 @@ pub fn official_roots() -> Vec<PathBuf> {
 
 /// The first of [`official_roots`] that is a directory.
 pub fn official_root() -> Option<PathBuf> {
-    official_roots().into_iter().find(|root| root.is_dir())
+    let root = official_roots().into_iter().find(|root| root.is_dir())?;
+    // What the compiler keeps of the packages names their files relative to this directory (`spec/ctlib.md`, CL19).
+    carrot_diag::set_packages_root(&root);
+    Some(root)
 }
 
 /// The names of the official packages in `root`, sorted: its subdirectories that hold a `carrot.toml`.

@@ -140,6 +140,10 @@ pub struct Package<'a> {
     pub library: library::Library,
     /// The native libraries the package links on this target, which its library records (CL9).
     pub link_libs: Vec<String>,
+    /// The hash of the package's content (`library::Chain::contents`) when it is already known: a package that came
+    /// from a shipped bundle of the official packages (`spec/ctlib.md`, CL17), whose text is the library's own.
+    /// `None` hashes the modules.
+    pub content: Option<String>,
     pub modules: Vec<Module<'a>>,
 }
 
@@ -243,8 +247,8 @@ pub fn check_cached_with<'a>(
         // No library to check first, or one that reports something: everything is checked in one round.
         if program.is_none() && !cache.cancelled() {
             lazy_diags = Diagnostics::default();
-            program =
-                run_check(packages, entry_package, entry_module, mode, traces, sources, &mut lazy_diags, cache, true);
+            let (reached, entry) = reached_only(packages, entry_package);
+            program = run_check(&reached, entry, entry_module, mode, traces, sources, &mut lazy_diags, cache, true);
         }
         if cache.cancelled() {
             return None;
@@ -256,7 +260,48 @@ pub fn check_cached_with<'a>(
             return Some(program);
         }
     }
-    run_check(packages, entry_package, entry_module, mode, traces, sources, diags, cache, false)
+    let (reached, entry) = reached_only(packages, entry_package);
+    run_check(&reached, entry, entry_module, mode, traces, sources, diags, cache, false)
+}
+
+/// `packages` without the ones no root package reaches through its dependencies, and the new index of the entry
+/// package: what a check in one round from source reads. Such a package is in the program only because the bundle of
+/// the official packages has it (`spec/ctlib.md`, CL17), and checking it from source would only take time.
+fn reached_only<'a>(packages: &[Package<'a>], entry_package: usize) -> (Vec<Package<'a>>, usize) {
+    let mut reached: Vec<bool> = packages.iter().map(|p| p.is_root).collect();
+    reached[entry_package] = true;
+    let mut pending: Vec<usize> = (0..packages.len()).filter(|&i| reached[i]).collect();
+    while let Some(package) = pending.pop() {
+        for &(_, dep) in &packages[package].deps {
+            if !reached[dep] {
+                reached[dep] = true;
+                pending.push(dep);
+            }
+        }
+    }
+    let mut new_index = vec![usize::MAX; packages.len()];
+    for (new, old) in (0..packages.len()).filter(|&i| reached[i]).enumerate() {
+        new_index[old] = new;
+    }
+    let kept = (0..packages.len())
+        .filter(|&i| reached[i])
+        .map(|i| {
+            let p = &packages[i];
+            Package {
+                name: p.name.clone(),
+                is_root: p.is_root,
+                edition: p.edition,
+                deps: p.deps.iter().map(|(name, dep)| (name.clone(), new_index[*dep])).collect(),
+                root_module: p.root_module,
+                official: p.official.clone(),
+                library: p.library,
+                link_libs: p.link_libs.clone(),
+                content: p.content.clone(),
+                modules: p.modules.iter().map(|m| Module { file: m.file, path: m.path.clone(), ast: m.ast }).collect(),
+            }
+        })
+        .collect();
+    (kept, new_index[entry_package])
 }
 
 /// Whether an error of `diags` points into a package other than the one being built.
@@ -300,6 +345,7 @@ fn library_chain(packages: &[Package], traces: bool, sources: &SourceMap) -> lib
             name: &p.name,
             is_root: p.is_root,
             library: p.library,
+            content: p.content.as_deref(),
             edition: p.edition,
             deps: &p.deps,
             root_module: p.root_module,
@@ -344,6 +390,7 @@ fn libraries_first<'a>(
                 root_module: p.root_module,
                 official: p.official.clone(),
                 library: p.library,
+                content: p.content.clone(),
                 link_libs: p.link_libs.clone(),
                 modules: p.modules.iter().map(|m| Module { file: m.file, path: m.path.clone(), ast: m.ast }).collect(),
             }
@@ -377,10 +424,17 @@ fn library_rounds<'a>(
     };
     let mut done: Option<(Sema<'a>, &'static [u8])> = None;
     let mut count = keys.len();
+    // The run that makes the bundle of the official packages checks again every package whose state it does not hold:
+    // making a library's archive needs the state after it, and the bundle's files keep only the last (CL17).
+    if library::make_bundle() {
+        while count > 0 && !library::in_memory(&keys[count - 1]) {
+            count -= 1;
+        }
+    }
     // Nothing after a package that is known not to check as a library can be one.
     for (i, key) in keys.iter().enumerate() {
-        if library::load_state(&packages[i].name, key).is_some_and(<[u8]>::is_empty) {
-            count = i;
+        if library::refused(&packages[i].name, key) {
+            count = count.min(i);
             break;
         }
     }
@@ -394,7 +448,7 @@ fn library_rounds<'a>(
     let round_trip = std::env::var_os("CARROT_SNAPSHOT_ROUNDTRIP").is_some();
     while count < keys.len() {
         let (package, key) = (&packages[count], &keys[count]);
-        if library::load_state(&package.name, key).is_some_and(<[u8]>::is_empty) {
+        if library::refused(&package.name, key) {
             break;
         }
         let (before, bytes) = match done.take() {
@@ -404,8 +458,20 @@ fn library_rounds<'a>(
         match check_library(before, packages, count, memory, cache) {
             Some(mut sema) => {
                 let embedded = sema.globals.embedded.borrow().clone();
-                let state =
-                    library::save(package, key, &chain.contents[count], sources, &embedded, snapshot::save(&sema));
+                // A bundle of the official packages keeps one state, after the last of them (CL17).
+                let keep_state = !library::make_bundle()
+                    || package.library != library::Library::Bundled
+                    || count == 0
+                    || count + 1 == library::bundled_prefix(packages, keys.len());
+                let state = library::save(
+                    package,
+                    key,
+                    &chain.contents[count],
+                    sources,
+                    &embedded,
+                    snapshot::save(&sema),
+                    keep_state,
+                );
                 count += 1;
                 if round_trip {
                     // Continue from the bytes, not from the state that wrote them: what a later run does.
@@ -417,12 +483,16 @@ fn library_rounds<'a>(
             }
             None if cache.cancelled() => return None,
             None => {
-                library::save(package, key, &chain.contents[count], sources, &[], Vec::new());
+                library::save(package, key, &chain.contents[count], sources, &[], Vec::new(), true);
                 // The state before it was used up by the attempt; read it again.
                 done = bytes.and_then(|bytes| Some((load(count, bytes)?, bytes)));
                 break;
             }
         }
+    }
+    // Only a run over the whole chain, every library of which checked, makes the bundle.
+    if library::make_bundle() && count == keys.len() && keys.len() == chain.keys.len() {
+        library::write_bundle(packages, chain, count);
     }
     done.map(|(sema, _)| (sema, count))
 }
