@@ -14,7 +14,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             // them, but a panic in scheduler code can stop inside one.
             let before: std::collections::HashSet<_> =
                 self.module.get_functions().map(|f| f.get_name().to_string_lossy().to_string()).collect();
-            crate::taskrt::link(self.cx, self.module, &self.triple)?;
+            crate::taskrt::link(self.cx, self.module, &self.triple, self.partition.is_some())?;
             for f in self.module.get_functions() {
                 if !before.contains(&f.get_name().to_string_lossy().to_string()) {
                     self.taskrt_fns.push(f);

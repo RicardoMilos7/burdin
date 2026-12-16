@@ -139,11 +139,13 @@ Tests: `carrot_test_driver check_target` (a build with a broken `CARROT_CC` stil
 Issue #243. The artifact cache above skips code generation when nothing changed. The object cache makes a build that
 did change cheaper: each codegen unit's object file (`crates/carrot_codegen/src/split.rs`, issue #334) is kept under
 a hash of its module, so only the units whose code changed are optimized and compiled again. The linker still runs
-whenever the artifact cache misses. The decision on the parallel code generation model is that it stays as it is:
-code generation covers the whole program except the libraries' compiled code (`spec/ctlib.md`, CL14): the typed tree is
-lowered to one LLVM module on one thread, the module is cut into
-units by function, and the units are compiled in parallel on `-j` threads. The object cache sits on top of that split;
-it does not change it.
+whenever the artifact cache misses. Code generation covers the whole program except the libraries' compiled code
+(`spec/ctlib.md`, CL14). Each function the program compiles is owned by one unit, chosen by a hash of its symbol, and
+each unit is lowered from the typed tree into an LLVM module of its own and compiled, on `-j` threads
+(`crates/carrot_codegen/src/partition.rs`, issue #1483). A build that reads the whole module (`-g`, `--sanitize`,
+instrumentation, `--emit` of IR, bitcode, or assembly, a library, and the libraries' archives) lowers the program into
+one module and cuts it into units instead (`split.rs`). The object cache sits on top of either; it does not change
+them.
 
 **TG11. Where.** A cacheable build (TG2) keeps the objects of its units in `<package>/target/carrot/<profile>/objects/<kind>/`
 (`kind` is `bin` or `test`, as in TG1), one file per unit named `<key>.o` (`<key>.obj` with MSVC), where `<key>` is
@@ -154,7 +156,7 @@ Tests: `carrot_test_driver check_target` (the layout; a debug build writes no ob
 
 **TG12. The key.** The key hashes, in order: the format (`carrot-object-v1`), the compiler's identity (TG3's
 `compiler` line), the optimization level, the target triple, and the unit's module as LLVM bitcode, taken after the
-unit has been cut out of the whole module and before the optimizer runs. That module is the whole input of the
+unit has been lowered (or cut out of the whole module) and before the optimizer runs. That module is the whole input of the
 optimizer and the backend, so equal keys give equal objects. It contains the unit's own functions, a declaration of
 everything another unit owns, and in a release build the small functions of other units that may be inlined; it also
 carries the panic messages' file names and line numbers. Hashes are of contents, never of modification times.
@@ -176,9 +178,10 @@ directory and renamed, so an interrupted build or two builds at once never leave
 cache that cannot be created or written is a miss, never a failed build.
 
 **TG15. What a change rebuilds.** An edit to one function changes the module of the unit that owns it, and of any unit
-that inlined it in a release build; every other unit's key is the same, so only those units are compiled. The split is
-by contiguous runs of functions balanced by instruction count (`split.rs`), so an edit that changes a function's size
-enough to move a unit boundary, and one that changes the number of units, also rebuilds the neighbouring units. After a
+that inlined it in a release build; every other unit's key is the same, so only those units are compiled. A function's
+unit is chosen by a hash of its symbol, not by its place or size (issue #1483), so adding, removing, or growing a
+function moves no other function; an edit that changes the number of units, which follows the size of the program,
+rebuilds every unit. After a
 build the cache keeps exactly the objects that build used and removes the others, as TG7 keeps one executable: going
 back to an earlier source compiles again.
 Tests: `carrot_test_driver check_target` (an edit to one function keeps the objects of other units, and the objects of the

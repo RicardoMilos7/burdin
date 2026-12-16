@@ -14,14 +14,16 @@
 
 use crate::LibraryCode;
 use crate::emit::Codegen;
+use crate::emit::library_code::Selection;
 use carrot_tir as tir;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// What the program can reach: flags indexed like `program.functions` and `program.closures`.
-pub(super) struct Reach {
-    pub(super) functions: Vec<bool>,
-    pub(super) closures: Vec<bool>,
-    pub(super) task_safepoint: Option<usize>,
+#[derive(Clone)]
+pub(crate) struct Reach {
+    pub(crate) functions: Vec<bool>,
+    pub(crate) closures: Vec<bool>,
+    pub(crate) task_safepoint: Option<usize>,
 }
 
 /// The function with this name, among those the program can use.
@@ -29,9 +31,9 @@ fn find(program: &tir::Program, name: &str) -> Option<usize> {
     program.functions.made().find(|(_, f)| f.name == name).map(|(i, _)| i)
 }
 
-impl Codegen<'_, '_> {
+impl Selection<'_> {
     /// The functions and closure bodies the program can reach.
-    pub(super) fn reachable(&self) -> Reach {
+    pub(crate) fn reachable(&self) -> Reach {
         // The poll is inserted when the scheduler can run at all, which a walk that stops at the library's functions
         // would not see.
         let leaves: Vec<bool> = (0..self.program.functions.len()).map(|i| self.is_library_leaf(i)).collect();
@@ -43,7 +45,7 @@ impl Codegen<'_, '_> {
             // Any program may run tasks, so the code of every library polls, as that of the first does.
             LibraryCode::Build { layer: 1.., .. } => {
                 let poll = find(self.program, "std.task.yield_if_needed");
-                Reach { task_safepoint: poll.filter(|&i| self.library_owned[i]), ..stopped }
+                Reach { task_safepoint: poll.filter(|&i| self.owned[i]), ..stopped }
             }
             _ => stopped,
         }
@@ -151,6 +153,18 @@ impl Codegen<'_, '_> {
             }
         }
         Reach { functions: reachable, closures: closures_reached, task_safepoint }
+    }
+}
+
+impl Codegen<'_, '_> {
+    /// The functions and closure bodies the program can reach.
+    pub(super) fn reachable(&self) -> Reach {
+        self.selection().reachable()
+    }
+
+    /// Whether the program can start the scheduler of `std.task`, through the bodies of its libraries included.
+    pub(crate) fn reaches_task_worker(&self) -> bool {
+        self.selection().reaches_task_worker()
     }
 
     /// For each function of `names`, the others of `names` that it uses, as indices of `names`: directly, or through

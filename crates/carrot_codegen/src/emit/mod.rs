@@ -17,13 +17,14 @@ mod frames;
 mod function;
 mod glue;
 mod iterate;
-mod library_code;
+pub(crate) mod library_code;
 mod locals;
 mod ops;
 mod panics;
+mod partition;
 mod pattern;
 mod place;
-mod reach;
+pub(crate) mod reach;
 mod scope;
 mod scripts;
 mod slices;
@@ -245,6 +246,8 @@ pub(crate) struct Codegen<'ctx, 'a> {
     /// The opaque inline-asm call `black_box` passes a value's stack slot through (`spec/bench.md`, BN9), created
     /// on first use.
     blackbox_asm: Option<PointerValue<'ctx>>,
+    /// When the program is lowered one codegen unit at a time (`partition.rs`): the split, and this unit's index.
+    pub(crate) partition: Option<(&'a crate::partition::Plan, usize)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -384,6 +387,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             return_env: None,
             return_consume: None,
             blackbox_asm: None,
+            partition: None,
         })
     }
 

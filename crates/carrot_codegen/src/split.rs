@@ -1,6 +1,10 @@
 //! Parallel code generation (issue #334): the finished module is split into codegen units, and each unit is
 //! optimized and compiled to its own object file on its own thread.
 //!
+//! This is the path of the builds that read the whole module (`-g`, sanitizers, instrumentation, `--emit`, a
+//! library, and the libraries' archives). Every other build lowers each unit on its own (`partition.rs`, issue
+//! #1483), with the same unit count and the same owner for each function ([`unit_count`], [`assign`]).
+//!
 //! The typed tree is lowered to one LLVM module first, on one thread; that part is a small share of a build. The
 //! expensive part is LLVM's optimizer and instruction selection, and those work on one module at a time, so the
 //! module is cut into units the way LLVM's own `SplitModule` does it:
@@ -186,7 +190,7 @@ pub(crate) fn unit_path(object: &Path, index: usize) -> PathBuf {
 }
 
 /// What one codegen unit leaves behind: whether it compiled, its cache key, and how long it took.
-type UnitResult = (Result<Option<String>, String>, Duration);
+pub(crate) type UnitResult = (Result<Option<String>, String>, Duration);
 
 /// Splits `module` into `units` units, and writes one object per unit with `jobs` threads. Returns the objects in unit
 /// order, and how long each unit took in the same order. On failure the error of the first failing unit (in unit
@@ -353,6 +357,19 @@ fn emit_unit(
             .verify()
             .map_err(|e| format!("LLVM verification of codegen unit {index} failed:\n{}", e.to_string_lossy()))?;
     }
+    compile_unit(&module, &machine, level, path, cache)
+}
+
+/// Optimizes a finished unit and writes its object to `path`. With a cache, the object is fetched when the unit's
+/// module (as it is before the optimizer) was compiled before, and stored otherwise; the result is the cache key the
+/// unit used.
+pub(crate) fn compile_unit(
+    module: &Module<'_>,
+    machine: &inkwell::targets::TargetMachine,
+    level: OptLevel,
+    path: &Path,
+    cache: Option<&ObjectCache>,
+) -> Result<Option<String>, String> {
     let key = cache.map(|c| {
         let unit = module.write_bitcode_to_memory();
         let triple = module.get_triple();
@@ -367,10 +384,10 @@ fn emit_unit(
         // The imports this unit never calls go before the optimizer spends time on them.
         let pipeline = format!("globaldce,{}", level.pipeline());
         module
-            .run_passes(&pipeline, &machine, PassBuilderOptions::create())
+            .run_passes(&pipeline, machine, PassBuilderOptions::create())
             .map_err(|e| e.to_string_lossy().to_string())?;
     }
-    machine.write_to_file(&module, FileType::Object, path).map_err(|e| e.to_string_lossy().to_string())?;
+    machine.write_to_file(module, FileType::Object, path).map_err(|e| e.to_string_lossy().to_string())?;
     if let (Some(cache), Some(key)) = (cache, &key) {
         cache.store(key, path);
     }
